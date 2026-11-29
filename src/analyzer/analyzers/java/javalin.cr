@@ -1,7 +1,10 @@
 require "../../../models/analyzer"
 require "../../engines/java_engine"
 require "../../../miniparsers/jvm_lambda_dsl_extractor_ts"
+require "../../../miniparsers/java_parameter_extractor_ts"
+require "../../../miniparsers/kotlin_parameter_extractor_ts"
 require "../../../miniparsers/kotlin_route_extractor_ts"
+require "../../../utils/jvm_literal"
 require "../../../utils/url_path"
 
 module Analyzer::Java
@@ -49,6 +52,8 @@ module Analyzer::Java
 
     def analyze
       include_callee = callees_needed?
+      java_dto_builder = Noir::TreeSitterJavaDtoIndex.new
+      kotlin_dto_builder = Noir::TreeSitterKotlinDtoIndex.new
       file_list = all_files()
       file_list.each do |path|
         next unless jvm_source?(path)
@@ -71,8 +76,17 @@ module Analyzer::Java
                  else
                    Noir::TreeSitterJvmLambdaDslExtractor.extract_routes(content, CONFIG, include_callees: include_callee)
                  end
+        java_dto_index : Noir::TreeSitterJavaDtoIndex::Index? = nil
+        kotlin_dto_index : Noir::TreeSitterKotlinDtoIndex::Index? = nil
+        if routes.any? { |route| route.body_type.try(&.present?) }
+          if kotlin
+            kotlin_dto_index = kotlin_dto_builder.build_for(path, content)
+          else
+            java_dto_index = java_dto_builder.build_for(path, content)
+          end
+        end
         routes.each do |route|
-          @result << build_endpoint(route, path, context_path)
+          @result << build_endpoint(route, path, context_path, java_dto_index, kotlin_dto_index)
         end
 
         collect_static_file_endpoints(config_source, constants, kotlin).each do |entry|
@@ -87,15 +101,15 @@ module Analyzer::Java
 
     private def build_endpoint(route : Noir::TreeSitterJvmLambdaDslExtractor::Route,
                                path : String,
-                               context_path : String) : Endpoint
+                               context_path : String,
+                               java_dto_index : Noir::TreeSitterJavaDtoIndex::Index?,
+                               kotlin_dto_index : Noir::TreeSitterKotlinDtoIndex::Index?) : Endpoint
       params = [] of Param
       route.query_params.each { |name| params << Param.new(name, "", "query") }
       route.form_params.each { |name| params << Param.new(name, "", "form") }
       route.header_params.each { |name| params << Param.new(name, "", "header") }
       route.cookie_params.each { |name| params << Param.new(name, "", "cookie") }
-      if route.has_body?
-        params << Param.new("body", route.body_type || "", "json")
-      end
+      emit_body_params(route, java_dto_index, kotlin_dto_index, params) if route.has_body?
 
       details = Details.new(PathInfo.new(path, route.line + 1))
       endpoint = Endpoint.new(Noir::URLPath.join_trimmed(context_path, route.path), route.verb, params, details)
@@ -109,6 +123,57 @@ module Analyzer::Java
       end
 
       endpoint
+    end
+
+    private def emit_body_params(route : Noir::TreeSitterJvmLambdaDslExtractor::Route,
+                                 java_dto_index : Noir::TreeSitterJavaDtoIndex::Index?,
+                                 kotlin_dto_index : Noir::TreeSitterKotlinDtoIndex::Index?,
+                                 sink : Array(Param))
+      if body_type = route.body_type
+        unless body_type.empty?
+          return if emit_java_dto_params(body_type, java_dto_index, sink)
+          return if emit_kotlin_dto_params(body_type, kotlin_dto_index, sink)
+        end
+      end
+
+      unless route.body_params.empty?
+        route.body_params.each { |name| sink << Param.new(name, "", "json") }
+        return
+      end
+
+      sink << Param.new("body", route.body_type || "", "json")
+    end
+
+    private def emit_java_dto_params(body_type : String,
+                                     dto_index : Noir::TreeSitterJavaDtoIndex::Index?,
+                                     sink : Array(Param)) : Bool
+      return false unless dto_index
+      fields = dto_index[body_type]? || dto_index[body_type.rpartition('.').last]?
+      return false unless fields
+
+      emitted = false
+      fields.each do |field|
+        next if field.json_ignored?
+        sink << Param.new(field.json_name, Noir::JvmLiteral.value_of(field.init_value), "json")
+        emitted = true
+      end
+      emitted
+    end
+
+    private def emit_kotlin_dto_params(body_type : String,
+                                       dto_index : Noir::TreeSitterKotlinDtoIndex::Index?,
+                                       sink : Array(Param)) : Bool
+      return false unless dto_index
+      fields = dto_index[body_type]? || dto_index[body_type.rpartition('.').last]?
+      return false unless fields
+
+      emitted = false
+      fields.each do |field|
+        next if field.server_managed? || field.json_ignored?
+        sink << Param.new(field.json_name, field.literal_default, "json")
+        emitted = true
+      end
+      emitted
     end
 
     private def collect_static_file_endpoints(content : String,

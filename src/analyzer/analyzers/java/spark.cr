@@ -77,7 +77,11 @@ module Analyzer::Java
       route.path.scan(%r{/:([A-Za-z_][A-Za-z0-9_]*)}) do |match|
         params << Param.new(match[1], "", "path")
       end
-      params << Param.new("body", "", "json") if route.has_body?
+      if !route.body_params.empty?
+        route.body_params.each { |name| params << Param.new(name, "", "json") }
+      elsif route.has_body?
+        params << Param.new("body", "", "json")
+      end
 
       details = Details.new(PathInfo.new(path, route.line + 1))
       endpoint = Endpoint.new(route.path, route.verb, params, details)

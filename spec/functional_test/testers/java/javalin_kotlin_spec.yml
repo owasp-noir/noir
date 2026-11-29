@@ -53,14 +53,16 @@ endpoints:
   - url: "/users"
     method: "POST"
     params:
-      - {name: "body", type: "json", value: "User"}
+      - {name: "name", type: "json"}
+      - {name: "email", type: "json"}
     callees:
       - {name: "UserRepository.save", line: 69}
   - url: "/users/{id}"
     method: "PUT"
     params:
       - {name: "id", type: "path"}
-      - {name: "body", type: "json", value: "User"}
+      - {name: "name", type: "json"}
+      - {name: "email", type: "json"}
   - url: "/login"
     method: "POST"
     params:

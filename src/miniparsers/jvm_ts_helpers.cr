@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "../utils/c_comments"
 
 module Noir
   # Private tree-sitter helpers that several JVM extractors used to carry
@@ -17,6 +18,72 @@ module Noir
     # binds `sort` through its own resolver, and a `PageRequest` one is not
     # resolved as a `Pageable` at all.
     PAGING_TYPES = Set{"Pageable", "PageRequest", "Sort"}
+
+    # Assignment hops to follow from a raw body read (`getRequestBody()`,
+    # `req.body()`) to a parsed JSON object (`reader` -> `body` -> `json`).
+    JSON_BODY_TAINT_ROUNDS = 6
+
+    # Extracts first-level JSON keys read from a raw request body in Java
+    # handlers (org.json `JSONObject`, org.json.simple `JSONParser`, Gson
+    # `JsonParser`, Jackson `ObjectMapper#readTree`, `Map`, etc.).
+    #
+    # Follows assignments (and `sb.append(var)`) from `body_read_re` to local
+    # variables holding the parsed object, then collects `get*("k")`,
+    # `opt*("k")`, `path("k")`, `has*("k")`, and `containsKey("k")` calls on
+    # those variables (as well as inline parser wrappers). Values pulled out
+    # by key are not followed further, so nested keys stay out of the
+    # top-level list.
+    def self.extract_json_body_keys(text : String, body_read_re : Regex) : Array(String)
+      keys = [] of String
+      return keys unless text.includes?('"') && text.matches?(body_read_re)
+      text = Noir::CComments.strip(text, leak_unterminated_tail: true)
+      return keys unless text.includes?('"') && text.matches?(body_read_re)
+
+      tainted = [] of String
+      text.scan(/\b([A-Za-z_]\w*)\s*=(?!=)[^;=]*?#{body_read_re.source}/) do |match|
+        tainted << match[1] unless tainted.includes?(match[1])
+      end
+
+      JSON_BODY_TAINT_ROUNDS.times do
+        added = false
+        tainted.dup.each do |source|
+          escaped = Regex.escape(source)
+          # `x = ... source ...;` but not `x = source.get("key")`.
+          text.scan(/\b([A-Za-z_]\w*)\s*=(?!=)[^;=]*?\b#{escaped}\b(?!\s*\.\s*(?:(?:get|opt|path|has)\w*|containsKey)\s*\(\s*")/) do |match|
+            next if tainted.includes?(match[1])
+            tainted << match[1]
+            added = true
+          end
+          # `sb.append(source)`
+          text.scan(/\b([A-Za-z_]\w*)\s*\.\s*append\s*\(\s*#{escaped}\b/) do |match|
+            next if tainted.includes?(match[1])
+            tainted << match[1]
+            added = true
+          end
+        end
+        break unless added
+      end
+
+      key_access = /\.\s*(?!getBytes\b)(?:(?:get|opt|path|has)\w*|containsKey)\s*\(\s*"([^"]+)"\s*[,)]/
+      inline_wrap = /(?:new\s+[\w.]+\s*\(|[\w.]+\s*\.\s*(?:parse\w*|readTree)\s*\()/
+      as_json_obj = /(?:\s*\.\s*getAsJsonObject\s*\(\s*\))?/
+
+      tainted.each do |name|
+        escaped = Regex.escape(name)
+        text.scan(/\b#{escaped}\s*#{key_access.source}/) do |match|
+          keys << match[1] unless keys.includes?(match[1])
+        end
+        text.scan(/#{inline_wrap.source}[^;]{0,300}?\b#{escaped}\b[^;]{0,300}?\)#{as_json_obj.source}\s*#{key_access.source}/) do |match|
+          keys << match[1] unless keys.includes?(match[1])
+        end
+      end
+
+      text.scan(/#{inline_wrap.source}[^;]{0,300}?#{body_read_re.source}[^;]{0,300}?\)#{as_json_obj.source}\s*#{key_access.source}/) do |match|
+        keys << match[1] unless keys.includes?(match[1])
+      end
+
+      keys
+    end
 
     # Java route and parameter literals. Unlike TreeSitter.decode_string_literal,
     # an empty decoded buffer stays empty; there is no raw-source fallback.
@@ -141,7 +208,8 @@ module Noir
         Noir::TreeSitter.each_named_arg(args) do |arg|
           next unless Noir::TreeSitter.node_type(arg) == "class_literal"
           Noir::TreeSitter.each_named_child(arg) do |child|
-            if Noir::TreeSitter.node_type(child) == "type_identifier"
+            case Noir::TreeSitter.node_type(child)
+            when "type_identifier", "scoped_type_identifier"
               return Noir::TreeSitter.node_text(child, source)
             end
           end

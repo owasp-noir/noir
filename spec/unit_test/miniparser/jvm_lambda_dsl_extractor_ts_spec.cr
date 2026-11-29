@@ -375,4 +375,55 @@ describe Noir::TreeSitterJvmLambdaDslExtractor do
       {"POST", "/login"},
     ])
   end
+
+  it "extracts JSON body keys parsed from req.body() in lambda handlers" do
+    spark_body_config = Noir::TreeSitterJvmLambdaDslExtractor::Config.new(
+      verb_methods: {"post" => "POST"},
+      nest_methods: Set{"path"},
+      body_methods: Set{"body", "bodyAsBytes"}
+    )
+
+    source = <<-JAVA
+      import static spark.Spark.*;
+      import com.google.gson.JsonParser;
+
+      public class Application {
+          void register() {
+              post("/webhook", (req, res) -> {
+                  var json = JsonParser.parseString(req.body()).getAsJsonObject();
+                  // String ignored = json.get("commented").getAsString();
+                  String secret = json.get("secret").getAsString();
+                  String orderId = json.get("orderId").getAsString();
+                  return "ok";
+              });
+              post("/raw", (req, res) -> req.body());
+          }
+      }
+      JAVA
+
+    routes = Noir::TreeSitterJvmLambdaDslExtractor.extract_routes(source, spark_body_config)
+    routes.map { |r| {r.verb, r.path, r.has_body?, r.body_params} }.should eq([
+      {"POST", "/webhook", true, ["secret", "orderId"]},
+      {"POST", "/raw", true, [] of String},
+    ])
+  end
+
+  it "extracts qualified class literal types from bodyAsClass" do
+    source = <<-JAVA
+      import io.javalin.Javalin;
+
+      public class Application {
+          void register(Javalin app) {
+              app.post("/webhook", ctx -> {
+                  Outer.Hook h = ctx.bodyAsClass(Outer.Hook.class);
+              });
+          }
+      }
+      JAVA
+
+    routes = Noir::TreeSitterJvmLambdaDslExtractor.extract_routes(source, config)
+    routes.map { |r| {r.verb, r.path, r.has_body?, r.body_type} }.should eq([
+      {"POST", "/webhook", true, "Outer.Hook"},
+    ])
+  end
 end

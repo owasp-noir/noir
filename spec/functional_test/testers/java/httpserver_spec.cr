@@ -32,6 +32,12 @@ expected_endpoints = [
   Endpoint.new("/api", "DELETE"),
   # Single-argument createContext.
   Endpoint.new("/status", "GET"),
+  # JSON keys parsed from getRequestBody().
+  Endpoint.new("/webhook", "POST", [
+    Param.new("secret", "", "json"),
+    Param.new("orderId", "", "json"),
+    Param.new("data", "", "json"),
+  ]),
 ]
 
 tester = FunctionalTester.new("fixtures/java/httpserver/", {
@@ -45,6 +51,15 @@ it "does not surface a body param on the GET branch of a method-dispatching hand
   users_get.should_not be_nil
   users_get.try do |endpoint|
     endpoint.params.any? { |param| param.name == "body" }.should be_false
+  end
+end
+
+it "does not flatten nested JSON keys or emit generic body when keys are extracted", tags: "functional" do
+  webhook = tester.app.endpoints.find { |e| e.url == "/webhook" && e.method == "POST" }
+  webhook.should_not be_nil
+  webhook.try do |endpoint|
+    names = endpoint.params.map(&.name)
+    names.should eq(["secret", "orderId", "data"])
   end
 end
 
