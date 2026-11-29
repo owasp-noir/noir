@@ -344,6 +344,9 @@ module LLM
   # A dated snapshot or channel id (`claude-opus-4-20250514`,
   # `gemini-3-pro-preview`) resolves to its base entry; a tier variant
   # (`-mini`, `-fast`) has its own window and needs its own entry.
+  #
+  # Gemini 4 shares one 1,048,576-token window between input, thinking and
+  # output, so its budget leaves out the 65,536-token default output.
   MODEL_TOKEN_LIMITS = {
     "openai" => {
       "gpt-3.5-turbo"        => 16385,
@@ -545,6 +548,7 @@ module LLM
       "gemini-3.5-flash-lite" => 1048576,
       "gemini-3.6-flash"      => 1048576,
       "gemini-3.8-flash"      => 1048576,
+      "gemini-4-argon"        => 983040,
       "default"               => 32760,
     },
     "cohere" => {
