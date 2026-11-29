@@ -140,6 +140,10 @@ describe LLM do
         openai["gpt-6-luna"].should eq(922000)
       end
 
+      it "includes gpt-6-cyber with 922000 tokens" do
+        openai["gpt-6-cyber"].should eq(922000)
+      end
+
       it "has default of 8000" do
         openai["default"].should eq(8000)
       end
