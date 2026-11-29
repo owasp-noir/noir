@@ -203,6 +203,10 @@ describe LLM do
         xai["grok-4.20-0309-reasoning"].should eq(1000000)
       end
 
+      it "includes grok-4.20-0309-non-reasoning with 1000000 tokens" do
+        xai["grok-4.20-0309-non-reasoning"].should eq(1000000)
+      end
+
       it "has default of 8000" do
         xai["default"].should eq(8000)
       end
