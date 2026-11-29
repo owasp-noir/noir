@@ -552,6 +552,7 @@ module LLM
       "gemini-4-carbon"       => 983040,
       "gemini-4-hydrogen"     => 983040,
       "gemini-4-neon"         => 983040,
+      "gemini-flash-latest"   => 1048576,
       "default"               => 32760,
     },
     "cohere" => {

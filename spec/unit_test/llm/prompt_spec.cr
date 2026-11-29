@@ -418,6 +418,10 @@ describe LLM do
         google["gemini-4-neon"].should eq(983040)
       end
 
+      it "includes gemini-flash-latest with 1048576 tokens" do
+        google["gemini-flash-latest"].should eq(1048576)
+      end
+
       it "has default of 32760" do
         google["default"].should eq(32760)
       end
