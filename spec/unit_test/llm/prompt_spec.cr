@@ -121,6 +121,13 @@ describe LLM do
         openai["gpt-5.6-luna"].should eq(922000)
       end
 
+      it "sizes the gpt-5.6 alias like GPT-5.6 Sol, which it routes to" do
+        openai["gpt-5.6"].should eq(openai["gpt-5.6-sol"])
+        # gpt-5.6-cyber is a separate, Responses-only model, not a snapshot
+        # of the alias.
+        LLM.model_token_limit(openai, "gpt-5.6-cyber").should be_nil
+      end
+
       it "has default of 8000" do
         openai["default"].should eq(8000)
       end
