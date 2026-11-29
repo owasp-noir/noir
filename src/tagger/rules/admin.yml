@@ -14,11 +14,16 @@ match:
     # A static asset (`/css/admin.theme.css`, `/js/admin-panel.js`) is a file
     # served to everyone, not an administrative handler, so it is exempt.
     - all:
-        - path_segment: [admin, admins, administrator, administration, administrative,
-                         superuser, superadmin, sysadmin, backoffice, impersonate, godmode,
-                         # The admin directory of gnuboard and the Korean
-                         # sites built on it (`/adm/member_list.php`).
-                         adm, mng]
+        - any:
+            - path_segment: [admin, admins, administrator, administration, administrative,
+                             superuser, superadmin, sysadmin, backoffice, impersonate, godmode,
+                             # The admin directory of gnuboard and the Korean
+                             # sites built on it (`/adm/member_list.php`).
+                             adm]
+            # MNG is also the country code for Mongolia.
+            - all:
+                - path_segment: mng
+                - not: { url_contains: /country/mng }
         - not:
             path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
                              woff, woff2, ttf, otf, eot]
@@ -36,6 +41,8 @@ examples:
     - { url: /admin/users }
     - { method: POST, url: /wp-admin/options.php }
     - { url: /adm/member_list.php }
+    - { url: /mng/board/noticeList }
+    - { url: /admin/country/MNG }
     - { method: PATCH, url: /api/users/42, params: [{ name: isSuperuser, type: json }] }
     - { method: POST, url: /api/session, params: [{ name: run_as, type: json }] }
   no_match:
@@ -45,3 +52,5 @@ examples:
     - { method: QUERY, url: /api/roles, params: [{ name: privilege, type: form }] }
     - { url: /static/css/admin.theme.css }
     - { url: /js/admin-panel.js?v=2 }
+    - { url: /mng/board/notice.js }
+    - { url: /country/MNG } # Country code for Mongolia, not management
