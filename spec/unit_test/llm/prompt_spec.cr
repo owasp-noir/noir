@@ -289,6 +289,10 @@ describe LLM do
         azure["gpt-6-luna"].should eq(922000)
       end
 
+      it "includes gpt-6.1-sol with 922000 tokens" do
+        azure["gpt-6.1-sol"].should eq(922000)
+      end
+
       it "has default of 8000" do
         azure["default"].should eq(8000)
       end
