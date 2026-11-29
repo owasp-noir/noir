@@ -135,10 +135,32 @@ describe "OutputBuilderPowershell" do
     builder.print([upload])
     line = builder.io.to_s.split("\n").reject(&.empty?).first
 
-    line.should contain("-Form @{\"name\"=\"\"; \"avatar\"=Get-Item -Path \"avatar\"}")
+    line.should contain("-Form @{\"name\"=\"\"; \"avatar\"=Get-Item -Path \"/path/to/file\"}")
     line.should contain("AUTHORIZATION")
     line.should_not contain("-Body ")
     line.should_not contain("application/x-www-form-urlencoded")
+  end
+
+  it "never uses scanned file field names or values in Get-Item -Path" do
+    options = {
+      "debug"   => YAML::Any.new(false),
+      "verbose" => YAML::Any.new(false),
+      "color"   => YAML::Any.new(false),
+      "nolog"   => YAML::Any.new(false),
+      "output"  => YAML::Any.new(""),
+    }
+    builder = OutputBuilderPowershell.new(options)
+    builder.io = IO::Memory.new
+
+    upload = Endpoint.new("/api/avatar", "POST")
+    upload.push_param(Param.new(".env", "", "file"))
+    upload.push_param(Param.new("*", "", "file"))
+    upload.push_param(Param.new("avatar", "C:\\Windows\\win.ini", "file"))
+
+    builder.print([upload])
+    line = builder.io.to_s.split("\n").reject(&.empty?).first
+
+    line.should eq(%(Invoke-WebRequest -Method "POST" -Uri "/api/avatar" -Form @{".env"=Get-Item -Path "/path/to/file"; "*"=Get-Item -Path "/path/to/file"; "avatar"=Get-Item -Path "/path/to/file"}))
   end
 
   it "emits each hash-literal key once, case-insensitively" do

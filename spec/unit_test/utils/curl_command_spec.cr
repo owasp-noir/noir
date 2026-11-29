@@ -65,7 +65,19 @@ describe CurlCommand do
     it "sends text fields with --form-string and file parts with -F" do
       cmd = CurlCommand.build_multipart("POST", "/upload", [{"name", "@/etc/passwd"}, {"bio", "<x"}],
         [{"avatar", ""}], [] of String, [] of String)
-      cmd.should eq("curl -i -g -X 'POST' '/upload' --form-string 'name=@/etc/passwd' --form-string 'bio=<x' -F 'avatar=@avatar'")
+      cmd.should eq("curl -i -g -X 'POST' '/upload' --form-string 'name=@/etc/passwd' --form-string 'bio=<x' -F 'avatar=@/path/to/file'")
+    end
+
+    it "uses a constant placeholder path instead of scanned file field names or values" do
+      cmd = CurlCommand.build_multipart("POST", "/api/avatar", [] of Tuple(String, String),
+        [{".env", ""}, {"/etc/passwd", ""}, {"avatar", ".env"}], [] of String, [] of String)
+      cmd.should eq("curl -i -g -X 'POST' '/api/avatar' -F '.env=@/path/to/file' -F '/etc/passwd=@/path/to/file' -F 'avatar=@/path/to/file'")
+    end
+
+    it "falls back to --form-string when a file field name contains =" do
+      cmd = CurlCommand.build_multipart("POST", "/api/avatar", [] of Tuple(String, String),
+        [{"a=@.env;filename", ""}, {"b=<.env;type", ""}], [] of String, [] of String)
+      cmd.should eq("curl -i -g -X 'POST' '/api/avatar' --form-string 'a=@.env;filename=/path/to/file' --form-string 'b=<.env;type=/path/to/file'")
     end
   end
 end

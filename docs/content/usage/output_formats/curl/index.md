@@ -68,24 +68,24 @@ When an endpoint has a `param_type: file` field (a multipart upload found in the
 
 | Format | Shape |
 |--------|-------|
-| cURL (`-f curl`) | `--form-string 'field=value'` for other form fields (sent verbatim, so a value starting with `@` or `<` is not read as a file), `-F 'avatar=@avatar'` for each file |
-| HTTPie (`-f httpie`) | `--form` with `field=value` and `avatar@avatar` |
-| PowerShell (`-f powershell`) | `-Form @{ "field"="…"; "avatar"=Get-Item -Path "avatar" }` (PowerShell sets the multipart `Content-Type` itself) |
+| cURL (`-f curl`) | `--form-string 'field=value'` for other form fields (sent verbatim, so a value starting with `@` or `<` is not read as a file), `-F 'avatar=@/path/to/file'` for each file |
+| HTTPie (`-f httpie`) | `--form` with `field=value` and `avatar@/path/to/file` |
+| PowerShell (`-f powershell`) | `-Form @{ "field"="…"; "avatar"=Get-Item -Path "/path/to/file" }` (PowerShell sets the multipart `Content-Type` itself) |
 
 Example (`POST /upload` with form field `title` and file field `avatar`):
 
 ```bash
 # cURL
-curl -i -g -X 'POST' 'https://www.example.com/upload' --form-string 'title=' -F 'avatar=@avatar'
+curl -i -g -X 'POST' 'https://www.example.com/upload' --form-string 'title=' -F 'avatar=@/path/to/file'
 
 # HTTPie
-http --form 'POST' 'https://www.example.com/upload' 'title=' 'avatar@avatar'
+http --form 'POST' 'https://www.example.com/upload' 'title=' 'avatar@/path/to/file'
 
 # PowerShell
-Invoke-WebRequest -Method "POST" -Uri "https://www.example.com/upload" -Form @{"title"=""; "avatar"=Get-Item -Path "avatar"}
+Invoke-WebRequest -Method "POST" -Uri "https://www.example.com/upload" -Form @{"title"=""; "avatar"=Get-Item -Path "/path/to/file"}
 ```
 
-The file path is a placeholder named after the field. `--pvalue` does not fill file fields, so replace the path by hand. Without a file field, output stays on the urlencoded examples above.
+The file path is always the fixed `/path/to/file` placeholder (never derived from the scanned field name or value, so a path-like field name such as `.env` cannot upload a local file). `--pvalue` does not fill file fields, so replace the path by hand. Without a file field, output stays on the urlencoded examples above.
 
 ## XML request bodies
 
