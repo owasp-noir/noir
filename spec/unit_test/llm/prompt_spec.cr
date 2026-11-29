@@ -128,6 +128,10 @@ describe LLM do
         LLM.model_token_limit(openai, "gpt-5.6-cyber").should be_nil
       end
 
+      it "includes gpt-6-astra with 922000 tokens" do
+        openai["gpt-6-astra"].should eq(922000)
+      end
+
       it "has default of 8000" do
         openai["default"].should eq(8000)
       end
