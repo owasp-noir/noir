@@ -287,16 +287,56 @@ describe LLM do
         azure["gpt-4.1"].should eq(1000000)
       end
 
-      it "includes gpt-5.6-sol with 1000000 tokens" do
-        azure["gpt-5.6-sol"].should eq(1000000)
+      it "includes gpt-5.6-sol with 922000 tokens" do
+        azure["gpt-5.6-sol"].should eq(922000)
       end
 
-      it "includes gpt-5.6-terra with 1000000 tokens" do
-        azure["gpt-5.6-terra"].should eq(1000000)
+      it "includes gpt-5.6-terra with 922000 tokens" do
+        azure["gpt-5.6-terra"].should eq(922000)
       end
 
-      it "includes gpt-5.6-luna with 1000000 tokens" do
-        azure["gpt-5.6-luna"].should eq(1000000)
+      it "includes gpt-5.6-luna with 922000 tokens" do
+        azure["gpt-5.6-luna"].should eq(922000)
+      end
+
+      it "includes gpt-5.4 with 922000 tokens" do
+        azure["gpt-5.4"].should eq(922000)
+      end
+
+      it "includes gpt-5.4-mini with 272000 tokens" do
+        azure["gpt-5.4-mini"].should eq(272000)
+      end
+
+      it "includes gpt-5.5 with 922000 tokens" do
+        azure["gpt-5.5"].should eq(922000)
+      end
+
+      it "includes gpt-6-astra with 922000 tokens" do
+        azure["gpt-6-astra"].should eq(922000)
+      end
+
+      it "includes gpt-6-sol with 922000 tokens" do
+        azure["gpt-6-sol"].should eq(922000)
+      end
+
+      it "includes gpt-6-luna with 922000 tokens" do
+        azure["gpt-6-luna"].should eq(922000)
+      end
+
+      it "includes gpt-6.1-sol with 922000 tokens" do
+        azure["gpt-6.1-sol"].should eq(922000)
+      end
+
+      it "includes gpt-6.1-terra with 922000 tokens" do
+        azure["gpt-6.1-terra"].should eq(922000)
+      end
+
+      it "includes gpt-6.2-astra with 922000 tokens" do
+        azure["gpt-6.2-astra"].should eq(922000)
+      end
+
+      it "includes gpt-6.2-sol with 922000 tokens" do
+        azure["gpt-6.2-sol"].should eq(922000)
       end
 
       it "has default of 8000" do
