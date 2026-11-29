@@ -401,7 +401,7 @@ module LLM
       "grok-4-fast-reasoning"     => 2000000,
       "grok-4-fast-non-reasoning" => 2000000,
       "grok-4.1-fast"             => 2000000,
-      "grok-4.20"                 => 2000000,
+      "grok-4.20"                 => 1000000,
       "grok-4.3"                  => 2000000,
       "grok-4.5"                  => 500000,
       "grok-4.5-latest"           => 500000,
