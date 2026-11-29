@@ -396,6 +396,7 @@ module LLM
       "gpt-6-cyber"          => 922000,
       "gpt-6.1-sol"          => 922000,
       "gpt-6.1-terra"        => 922000,
+      "gpt-6.2-astra"        => 922000,
       "default"              => 8000,
     },
     "xai" => {
