@@ -97,7 +97,7 @@ PATCH /items/:id  src/handlers.go:18  go_gin  handler=updateItem@src/items.go:40
   or `prefix` (an nginx/Ingress prefix location, a Go ServeMux `/x/`
   subtree). `exact_ci` / `pattern_ci` / `wildcard_ci` differ from the route
   only in letter case (routers that ignore case: ASP.NET, Express, Koa) and are
-  ranked after case-exact matches. A `cli://` row is traced by its own URL. Every matching route is
+  ranked after case-exact matches. A `cli://` or `mcp://` row is traced by its own URL. Every matching route is
   printed, most specific first; which one the framework dispatches to is its
   rule, so take the first. A HEAD request traces to the GET route. On a miss
   it prints `candidates` (the closest routes by shared segments, case and
@@ -113,7 +113,7 @@ Filters AND together; a comma list inside one filter is OR.
 --method GET,POST        --url <glob|substr>      --path <glob|substr>
 --handler <glob|substr>  --tech go_gin,python_django   --tag auth,admin
 --param <name,..>        --param-type query,json,form,header,cookie,path
---protocol http,ws,cli   --guard | --no-guard
+--protocol http,ws,cli,mcp   --guard | --no-guard
 --sink <kind,..|any>     --source <kind,..|any>   --signal <kind,..|any>
 --validator <kind,..|any> --seen-in <view,..>   --not-seen-in <view,..>
 ```

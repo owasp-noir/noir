@@ -1,5 +1,5 @@
 fixture: fixtures/python/fastmcp_capabilities/
-counts: {techs: 1, endpoints: 25}
+counts: {techs: 1, endpoints: 28}
 options:
   include_callee: true
 endpoints:
@@ -127,3 +127,16 @@ endpoints:
     protocol: "mcp"
     params:
       - {name: "message", type: "json"}
+  # registry.py: `self` is a server only inside a server class, and a
+  # variable holding the function is not the name it is registered under.
+  - url: "mcp://Toolbox/tools/{extra}"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://Toolbox/tools/ping"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "target", type: "json"}
+  - url: "mcp://Toolbox-Server/tools/{fn}"
+    method: "MCP"
+    protocol: "mcp"

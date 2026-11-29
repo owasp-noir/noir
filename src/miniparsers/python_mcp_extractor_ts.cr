@@ -428,7 +428,8 @@ module Noir::TreeSitterPythonMcpExtractor
       when Import
         value unless value.mod.empty?
       when Parameter
-        injected_server(value, name) if allow_injected
+        return unless allow_injected
+        {"self", "cls"}.includes?(name) ? instance_server(site) : injected_server(value, name)
       when Node
         if server = server_assignment(value, name)
           return server unless server.sdk == SDK::LowLevel
@@ -440,6 +441,20 @@ module Noir::TreeSitterPythonMcpExtractor
         parameter = binding(text(right), value).try(&.last)
         injected_server(parameter, name.lchop("self.")) if parameter.is_a?(Parameter)
       end
+    end
+
+    # `self.tool(...)` registers on the instance, so the enclosing class has to
+    # be a server class. The `self` of any other class is not a server,
+    # whatever the file imports.
+    private def instance_server(site : Node) : Server?
+      definition = Tree.parent(site)
+      while definition && Tree.node_type(definition) != "class_definition"
+        definition = Tree.parent(definition)
+      end
+      return unless definition
+      owner = class_owner(definition, Set(Int32).new) || return
+      return if owner.is_a?(SDK) && owner.low_level?
+      Server.new(owner, nil, Tree.field(definition, "name").try { |name| text(name) }, injected: true)
     end
 
     private def collect_decorators(node : Node)
@@ -504,18 +519,29 @@ module Noir::TreeSitterPythonMcpExtractor
       reference = text(handler)
       name = reference.split('.').last
       def_line = nil
+      # A bare name that holds the function (a parameter, a loop variable, the
+      # result of a call) is not the name it is registered under.
+      named = true
       if {"identifier", "attribute"}.includes?(Tree.node_type(handler))
         definition = handler_binding(reference, site)
+        variable = Tree.node_type(handler) == "identifier"
         case definition
         when Import
           name = definition.name unless definition.mod.empty?
         when Node
-          def_line = Tree.node_start_row(definition) if Tree.node_type(definition) == "function_definition"
+          case Tree.node_type(definition)
+          when "function_definition" then def_line = Tree.node_start_row(definition)
+          when "class_definition"
+          else named = !variable
+          end
+        else
+          named = !variable
         end
       else
         name = reference
+        named = false
       end
-      register(registration, site, name, def_line, wrapper)
+      register(registration, site, name, def_line, wrapper, handler_named: named)
     end
 
     private def handler_binding(reference : String, site : Node) : Binding?
@@ -531,7 +557,8 @@ module Noir::TreeSitterPythonMcpExtractor
       @bindings[{row, method}]? if row
     end
 
-    private def register(expression : Node, site : Node, handler : String, def_line : Int32?, wrapper : Node? = nil)
+    private def register(expression : Node, site : Node, handler : String, def_line : Int32?, wrapper : Node? = nil,
+                         *, handler_named : Bool = true)
       call = Tree.node_type(expression) == "call" ? expression : nil
       function = call ? Tree.field(call, "function") : expression
       return unless function && Tree.node_type(function) == "attribute"
@@ -558,7 +585,7 @@ module Noir::TreeSitterPythonMcpExtractor
       literal = explicit.try { |node| Python.string_literal(node, @source) }
       name = literal || explicit.try { |node| text(node) } || handler
       @registrations << Registration.new(server, kind, name, Tree.node_start_row(site) + 1,
-        def_line, uri, name_resolved: explicit.nil? || !literal.nil?)
+        def_line, uri, name_resolved: explicit ? !literal.nil? : handler_named)
     end
 
     private def string_or_constant(node : Node, site : Node) : String?
