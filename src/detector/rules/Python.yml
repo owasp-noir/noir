@@ -219,7 +219,14 @@ FastMCP:
           - regex: '(?m)^\s*(?:from\s+(?:fastmcp|mcp\.server\.fastmcp)(?:\.[\w.]+)?\s+import\b|import[ \t]+(?:fastmcp|mcp\.server\.fastmcp)\b)'
       - all:
           - contains: 'FastMCP'
-          - regex: '(?m)^[ \t]*from[ \t]+mcp\.server[ \t]+import[ \t]*(?:\(\s*(?:#[^\n]*\n\s*|\w+(?:[ \t]+as[ \t]+\w+)?\s*,\s*)*|(?:\w+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*)FastMCP\b'
+          - any:
+              - regex: '(?m)^[ \t]*from[ \t]+mcp\.server[ \t]+import[ \t]*(?:\(\s*(?:#[^\n]*\n\s*|\w+(?:[ \t]+as[ \t]+\w+)?\s*,\s*)*|(?:\w+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*)FastMCP\b'
+              - all:
+                  - regex: '(?m)^[ \t]*import[ \t]+mcp\.server[ \t]*(?:[,;#]|\r?$)'
+                  - regex: '(?m)^[^#\n]*(?<![\w.])mcp\.server\.FastMCP[ \t]*\('
+              - all:
+                  - regex: '(?m)^[ \t]*from[ \t]+mcp[ \t]+import[ \t]*(?:\(\s*)?(?:[^#)\n]*,\s*)?server\b'
+                  - regex: '(?m)^[^#\n]*(?<![\w.])server\.FastMCP[ \t]*\('
   examples:
     match:
       - path: 'server.py'
@@ -230,6 +237,8 @@ FastMCP:
       - {path: 'server.py', content: "from mcp.server.fastmcp import FastMCP"}
       - {path: 'server.py', content: "from mcp.server import FastMCP"}
       - {path: 'server.py', content: "from mcp.server import (\n    Context,  # Used in handlers\n    FastMCP as MCP,\n)"}
+      - {path: 'server.py', content: "import mcp.server\napp = mcp.server.FastMCP('qualified')"}
+      - {path: 'server.py', content: "from mcp import server\napp = server.FastMCP('module')"}
       - {path: 'server.py', content: "import fastmcp"}
     no_match:
       - path: 'app.py'
@@ -239,6 +248,8 @@ FastMCP:
       - {path: 'server.txt', content: "from fastmcp import FastMCP"}
       - {path: 'server.py', content: "from mcp.server import Server"}
       - {path: 'server.py', content: "from mcp.server import Server as FastMCP"}
+      - {path: 'server.py', content: "import mcp.server\napp = mcp.server.Server('low-level')"}
+      - {path: 'server.py', content: "from mcp import server\napp = server.Server('low-level')"}
 
 MCP:
   key: python_mcp

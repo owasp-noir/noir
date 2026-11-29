@@ -37,7 +37,7 @@ module Analyzer::Python::McpSupport
     # Keep just the files with registrations for the endpoint pass.
     files = ordered_parallel_analyze(python_source_files) do |path|
       source = read_file_content(path)
-      next unless source.includes?("fastmcp") || source.includes?("mcp.server") || source.matches?(
+      next unless source.includes?("fastmcp") || source.includes?("mcp.server") || source.includes?(".FastMCP") || source.matches?(
                     /\.\s*(?:tool|prompt|resource|add_tool|custom_route)\b|\binput(?:Schema|_schema)\b|(?m:^[ \t]*class[ \t]+\w+\s*\()/)
 
       declarations = McpExtractor.extract(source)

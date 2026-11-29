@@ -515,34 +515,15 @@ module Noir::TreeSitterPythonMcpExtractor
     end
 
     private def direct_handler(call : Node) : Node?
-      handler = argument(call, "", 0).try { |expression| Tree.unwrap_expression(expression) } || return
-      return unless {"identifier", "attribute", "lambda"}.includes?(Tree.node_type(handler))
-      return if string_or_constant(handler, call)
-      if Tree.node_type(handler) == "identifier"
-        assignment = binding(text(handler), call).try(&.last)
-        if assignment.is_a?(Node) && Tree.node_type(assignment) == "assignment"
-          assigned = Tree.field(assignment, "right").try { |expression| Tree.unwrap_expression(expression) }
-          return if assigned && ({"string", "concatenated_string"}.includes?(Tree.node_type(assigned)) || string_or_constant(assigned, assignment))
-        end
-      end
-
-      # A decorator or the inner call of a decorator factory already has
-      # its own registration path.
-      expression = call
-      parent = Tree.parent(expression)
+      # Registration by direct call discards the result. Any surrounding
+      # expression may consume a decorator factory instead.
+      parent = Tree.parent(call)
       while parent && Tree.node_type(parent) == "parenthesized_expression"
-        expression = parent
-        parent = Tree.parent(expression)
+        parent = Tree.parent(parent)
       end
-      if parent
-        case Tree.node_type(parent)
-        when "decorator"
-          return
-        when "call"
-          return if Tree.field(parent, "function").try(&.id) == expression.id
-        end
-      end
-      handler
+      return unless parent && Tree.node_type(parent) == "expression_statement"
+      handler = argument(call, "", 0).try { |expression| Tree.unwrap_expression(expression) } || return
+      handler if {"identifier", "attribute", "lambda"}.includes?(Tree.node_type(handler))
     end
 
     private def register_handler(registration : Node, site : Node, handler : Node, *, direct : Bool = false)
@@ -556,29 +537,44 @@ module Noir::TreeSitterPythonMcpExtractor
       reference = text(handler)
       name = reference.split('.').last
       def_line = nil
-      # A bare name that holds the function (a parameter, a loop variable, the
-      # result of a call) is not the name it is registered under.
-      named = true
-      if {"identifier", "attribute"}.includes?(Tree.node_type(handler))
+      named = false
+      kind = Tree.node_type(handler)
+      if {"identifier", "attribute"}.includes?(kind)
         definition = handler_binding(reference, site)
-        variable = Tree.node_type(handler) == "identifier"
+        return if direct && !direct_callable?(definition, kind, reference)
         case definition
         when Import
           name = definition.name unless definition.mod.empty?
+          named = true
         when Node
           case Tree.node_type(definition)
-          when "function_definition" then def_line = Tree.node_start_row(definition)
+          when "function_definition"
+            def_line = Tree.node_start_row(definition)
+            named = true
           when "class_definition"
-          else named = !variable
+            named = true
           end
-        else
-          named = !variable
         end
       else
         name = reference
-        named = false
       end
       register(registration, site, name, def_line, wrapper, handler_named: named, direct: direct)
+    end
+
+    private def direct_callable?(definition : Binding?, kind : String, reference : String) : Bool
+      case definition
+      when Import
+        !definition.mod.empty?
+      when Node
+        type = Tree.node_type(definition)
+        if kind == "identifier"
+          {"function_definition", "class_definition"}.includes?(type)
+        else
+          type == "function_definition" && {"self", "cls"}.includes?(reference.partition('.').first)
+        end
+      else
+        false
+      end
     end
 
     private def handler_binding(reference : String, site : Node) : Binding?
@@ -586,7 +582,12 @@ module Noir::TreeSitterPythonMcpExtractor
       value = binding(head, site).try(&.last)
       return value if dot.empty?
 
-      row = if head == "self"
+      if value.is_a?(Import) && symbol(reference, site)
+        member = method.split('.').last
+        return Import.new(value.qualified, member, member)
+      end
+
+      row = if {"self", "cls"}.includes?(head) && value.is_a?(Parameter)
               class_row(site)
             elsif value.is_a?(Node) && Tree.node_type(value) == "class_definition"
               Tree.node_start_row(value)
