@@ -113,8 +113,8 @@ describe LLM do
         openai["gpt-5.6-sol"].should eq(922000)
       end
 
-      it "includes gpt-5.6-terra with 1000000 tokens" do
-        openai["gpt-5.6-terra"].should eq(1000000)
+      it "includes gpt-5.6-terra with 922000 tokens" do
+        openai["gpt-5.6-terra"].should eq(922000)
       end
 
       it "includes gpt-5.6-luna with 1000000 tokens" do
