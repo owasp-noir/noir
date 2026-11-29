@@ -185,6 +185,10 @@ describe LLM do
         LLM.model_token_limit(xai, "grok-4.7-latest").should eq(500000)
       end
 
+      it "includes grok-build-latest with 500000 tokens" do
+        xai["grok-build-latest"].should eq(500000)
+      end
+
       it "has default of 8000" do
         xai["default"].should eq(8000)
       end

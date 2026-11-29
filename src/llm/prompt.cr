@@ -405,6 +405,7 @@ module LLM
       "grok-4.3"                  => 1000000,
       "grok-4.5"                  => 500000,
       "grok-4.5-latest"           => 500000,
+      "grok-build-latest"         => 500000,
       "grok-4.6"                  => 500000,
       "grok-4.7"                  => 500000,
       "grok-code-fast"            => 2000000,
