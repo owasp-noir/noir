@@ -573,12 +573,15 @@ describe "OutputBuilderHtml" do
     endpoint = Endpoint.new("/upload.php", "POST")
     endpoint.push_param(Param.new("name", "@/etc/passwd", "form"))
     endpoint.push_param(Param.new("avatar", "", "file"))
+    endpoint.push_param(Param.new(".env", "", "file"))
 
     builder.print([endpoint])
     output = builder.io.to_s
 
     output.should contain("--form-string &#39;name=@/etc/passwd&#39;")
-    output.should contain("-F &#39;avatar=@avatar&#39;")
+    output.should contain("-F &#39;avatar=@/path/to/file&#39;")
+    output.should contain("-F &#39;.env=@/path/to/file&#39;")
+    output.should_not contain("-F &#39;.env=@.env&#39;")
     output.should_not contain("-F &#39;name=")
   end
 

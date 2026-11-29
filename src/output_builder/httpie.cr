@@ -25,8 +25,7 @@ class OutputBuilderHttpie < OutputBuilder
           when "form"
             request_items << CurlCommand.shell_quote("#{item_name(param.name)}=#{param.value}")
           when "file"
-            filename = param.value.empty? ? param.name : param.value
-            request_items << CurlCommand.shell_quote("#{item_name(param.name)}@#{filename}")
+            request_items << CurlCommand.shell_quote("#{item_name(param.name)}@#{CurlCommand::FILE_PLACEHOLDER}")
           end
         end
       elsif !baked[:body].empty?
@@ -97,11 +96,13 @@ class OutputBuilderHttpie < OutputBuilder
   # HTTPie splits a request item at its first `=`, `:`, `@` or `;`, so a
   # field named `@type` (JSON-LD), `a:b`, `c=d` or `a;b` came out as a file
   # upload, a header, a truncated field or an "Invalid item" error. A
-  # backslash makes the next separator literal. JSON items also go through
+  # backslash makes the next separator literal, so `\` itself is escaped too
+  # (otherwise `a\@.env` became `a\\@.env` with an unescaped `@`, and a
+  # trailing `\` swallowed the separator). JSON items also go through
   # HTTPie's nested-JSON syntax, where `a[b]` builds an object — so there,
   # and only there, `[`/`]` are escaped too (under `--form` HTTPie would keep
   # the backslash).
   private def item_name(name : String, json : Bool = false) : String
-    name.gsub(json ? /[=:@;\[\]]/ : /[=:@;]/) { |sep| "\\#{sep}" }
+    name.gsub(json ? /[\\=:@;\[\]]/ : /[\\=:@;]/) { |sep| "\\#{sep}" }
   end
 end

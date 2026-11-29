@@ -65,20 +65,30 @@ module CurlCommand
     parts.join(" ")
   end
 
+  # Constant placeholder path for `param_type: file` uploads across curl,
+  # HTTPie, and PowerShell. Never derived from the scanned field name or
+  # value so an untrusted parameter such as `upload.single('.env')` cannot
+  # produce a command that reads a local file when run.
+  FILE_PLACEHOLDER = "/path/to/file"
+
   # Upload endpoints (`param_type: file`) must use `-F` so curl sends
   # multipart/form-data. `--data-raw` cannot carry a file part, and the
   # previous builders simply dropped every file field — `POST /modern.php`
   # printed only `name=` while `-f postman` / OAS kept `avatar`.
   #
-  # `file_fields` are `(name, path_hint)`; an empty hint uses the field name
-  # as the `@filename` placeholder (same idea as Postman's empty `src`).
+  # File parts always use `FILE_PLACEHOLDER` instead of the scanned field
+  # name or value so a path-like name (`.env`, `/etc/passwd`) cannot make
+  # the emitted command upload a real local file.
   #
   # Text fields go out as `--form-string`, which curl sends verbatim. Under
   # `-F` a value opening with `<` or `@` is read from a local file, and a
   # `;type=` / `;filename=` suffix is parsed as a part attribute — so a
   # `--pvalue` payload such as `<script>…` failed with curl error 26, and
-  # `@/etc/passwd` would have uploaded that file. Only the file parts keep
-  # `-F`, because there the `@` is the point.
+  # `@/etc/passwd` would have uploaded that file. Only file parts without
+  # `=` in the field name keep `-F`, because curl always splits `-F` on the
+  # first `=` with no escape; a file field name containing `=` (such as
+  # `a=@.env;filename`) falls back to `--form-string` so it cannot smuggle
+  # a file read (`@`, `<`, `;headers=<`).
   def self.build_multipart(method : String, url : String,
                            text_fields : Array(Tuple(String, String)),
                            file_fields : Array(Tuple(String, String)),
@@ -90,10 +100,14 @@ module CurlCommand
       parts << shell_quote("#{name}=#{value}")
     end
 
-    file_fields.each do |name, path_hint|
-      filename = path_hint.empty? ? name : path_hint
-      parts << "-F"
-      parts << shell_quote("#{name}=@#{filename}")
+    file_fields.each do |name, _|
+      if name.includes?('=')
+        parts << "--form-string"
+        parts << shell_quote("#{name}=#{FILE_PLACEHOLDER}")
+      else
+        parts << "-F"
+        parts << shell_quote("#{name}=@#{FILE_PLACEHOLDER}")
+      end
     end
 
     # curl sets the multipart Content-Type (with boundary) itself when `-F`

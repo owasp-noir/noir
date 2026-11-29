@@ -134,7 +134,7 @@ describe "OutputBuilderCurl" do
     line = builder.io.to_s.split("\n").reject(&.empty?).first
 
     line.should contain("--form-string 'name='")
-    line.should contain("-F 'avatar=@avatar'")
+    line.should contain("-F 'avatar=@/path/to/file'")
     line.should contain("-H 'AUTHORIZATION;'")
     line.should_not contain("--data-raw")
     line.should_not contain("Content-Type: application/x-www-form-urlencoded")
@@ -169,7 +169,36 @@ describe "OutputBuilderCurl" do
     line.should_not contain("-F 'name=")
     line.should_not contain("-F 'path=")
     line.should_not contain("-F 'kind=")
-    line.should contain("-F 'avatar=@avatar'")
+    line.should contain("-F 'avatar=@/path/to/file'")
+  end
+
+  # A file field named `.env` (or `a=@.env;filename`) from scanned source must
+  # never become `@.env` in the generated command.
+  it "never uses scanned file field names or values as local upload paths" do
+    options = {
+      "debug"   => YAML::Any.new(false),
+      "verbose" => YAML::Any.new(false),
+      "color"   => YAML::Any.new(false),
+      "nolog"   => YAML::Any.new(false),
+      "output"  => YAML::Any.new(""),
+    }
+    builder = OutputBuilderCurl.new(options)
+    builder.io = IO::Memory.new
+
+    upload = Endpoint.new("/api/avatar", "POST")
+    upload.push_param(Param.new(".env", "", "file"))
+    upload.push_param(Param.new("avatar", "/etc/passwd", "file"))
+    upload.push_param(Param.new("a=@.env;filename", "", "file"))
+
+    builder.print([upload])
+    line = builder.io.to_s.split("\n").reject(&.empty?).first
+
+    line.should contain("-F '.env=@/path/to/file'")
+    line.should contain("-F 'avatar=@/path/to/file'")
+    line.should contain("--form-string 'a=@.env;filename=/path/to/file'")
+    line.should_not contain("-F '.env=@.env'")
+    line.should_not contain("-F 'avatar=@/etc/passwd'")
+    line.should_not contain("-F 'a=@.env")
   end
 
   # `-I` refuses to combine with `--data-raw` or `-F`, so the HEAD an ANY

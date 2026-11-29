@@ -68,24 +68,24 @@ Invoke-WebRequest -Method "GET" -Uri "https://www.example.com/token" -Body "clie
 
 | 형식 | 형태 |
 |------|------|
-| cURL (`-f curl`) | 나머지 form 필드는 `--form-string 'field=value'`(값을 그대로 보내므로 `@`나 `<`로 시작하는 값도 파일로 읽지 않음), 각 파일은 `-F 'avatar=@avatar'` |
-| HTTPie (`-f httpie`) | `--form`과 함께 `field=value`, `avatar@avatar` |
-| PowerShell (`-f powershell`) | `-Form @{ "field"="…"; "avatar"=Get-Item -Path "avatar" }` (multipart `Content-Type`은 PowerShell이 설정) |
+| cURL (`-f curl`) | 나머지 form 필드는 `--form-string 'field=value'`(값을 그대로 보내므로 `@`나 `<`로 시작하는 값도 파일로 읽지 않음), 각 파일은 `-F 'avatar=@/path/to/file'` |
+| HTTPie (`-f httpie`) | `--form`과 함께 `field=value`, `avatar@/path/to/file` |
+| PowerShell (`-f powershell`) | `-Form @{ "field"="…"; "avatar"=Get-Item -Path "/path/to/file" }` (multipart `Content-Type`은 PowerShell이 설정) |
 
 예시 (`title` form 필드와 `avatar` 파일 필드가 있는 `POST /upload`):
 
 ```bash
 # cURL
-curl -i -g -X 'POST' 'https://www.example.com/upload' --form-string 'title=' -F 'avatar=@avatar'
+curl -i -g -X 'POST' 'https://www.example.com/upload' --form-string 'title=' -F 'avatar=@/path/to/file'
 
 # HTTPie
-http --form 'POST' 'https://www.example.com/upload' 'title=' 'avatar@avatar'
+http --form 'POST' 'https://www.example.com/upload' 'title=' 'avatar@/path/to/file'
 
 # PowerShell
-Invoke-WebRequest -Method "POST" -Uri "https://www.example.com/upload" -Form @{"title"=""; "avatar"=Get-Item -Path "avatar"}
+Invoke-WebRequest -Method "POST" -Uri "https://www.example.com/upload" -Form @{"title"=""; "avatar"=Get-Item -Path "/path/to/file"}
 ```
 
-파일 경로는 필드 이름을 딴 자리표시자입니다. `--pvalue`는 파일 필드를 채우지 않으니 경로는 직접 바꾸세요. 파일 필드가 없으면 위의 urlencoded 예시 형태 그대로 나옵니다.
+파일 경로는 항상 고정 자리표시자 `/path/to/file`을 사용합니다(`.env`처럼 경로 형태인 필드 이름이나 값이 로컬 파일을 업로드하지 않도록 스캔된 값을 경로에 쓰지 않습니다). `--pvalue`는 파일 필드를 채우지 않으니 경로는 직접 바꾸세요. 파일 필드가 없으면 위의 urlencoded 예시 형태 그대로 나옵니다.
 
 ## XML 요청 본문
 

@@ -46,9 +46,8 @@ class OutputBuilderPowershell < OutputBuilder
 
         if !file_fields.empty?
           form_parts = form_fields.map { |name, value| {name, "\"#{escape_powershell(value)}\""} }
-          file_fields.each do |name, path_hint|
-            filename = path_hint.empty? ? name : path_hint
-            form_parts << {name, "Get-Item -Path \"#{escape_powershell(filename)}\""}
+          file_fields.each do |name, _|
+            form_parts << {name, "Get-Item -Path \"#{CurlCommand::FILE_PLACEHOLDER}\""}
           end
           cmd += " -Form #{hash_literal(form_parts)}"
         elsif !baked[:body].empty?
