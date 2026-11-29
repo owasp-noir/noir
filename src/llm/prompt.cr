@@ -388,7 +388,7 @@ module LLM
       "gpt-5.5-nano"         => 1000000,
       "gpt-5.6-sol"          => 922000,
       "gpt-5.6-terra"        => 922000,
-      "gpt-5.6-luna"         => 1000000,
+      "gpt-5.6-luna"         => 922000,
       "default"              => 8000,
     },
     "xai" => {
