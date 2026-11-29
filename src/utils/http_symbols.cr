@@ -53,6 +53,13 @@ SYNTHETIC_ENDPOINT_METHODS = ["ANY", "PUBLISH", "SUBSCRIBE", "SEND", "RECEIVE"]
 # The synthetic verb CLI entry points carry (`cli://<binary>/<subcommand>`).
 CLI_ENDPOINT_METHOD = "CLI"
 
+# The synthetic verb MCP entry points carry (`mcp://<server>/tools/<name>`).
+# Not in `ENDPOINT_METHODS`: the probe matchers read that list to decide
+# whether a bare `--probe-match` pattern names a verb or a URL substring.
+# MCP endpoints are never probed, and `mcp` is a URL substring people do
+# filter on (a streamable HTTP server is usually mounted at `/mcp`).
+MCP_ENDPOINT_METHOD = "MCP"
+
 # Known endpoint verbs. Consumers that have to
 # tell "this token names a method" from "this token is part of a URL"
 # (the probe matchers) read this instead of keeping their own list.

@@ -64,8 +64,10 @@ class EndpointOptimizer
       # a literal `:lobby` that this pass would otherwise misread as an
       # Express-style `:name` path parameter. Mobile deep links are NOT
       # skipped here: their `myapp://host/:id` URLs legitimately carry path
-      # params that this pass extracts.
-      if endpoint.cli? || endpoint.realtime?
+      # params that this pass extracts. MCP URLs are kept verbatim as well:
+      # a `{NAME}` segment there is a tool name the analyzer could not read,
+      # and a resource's URI variables are added by the analyzer itself.
+      if endpoint.cli? || endpoint.mcp? || endpoint.realtime?
         final << endpoint
         next
       end
