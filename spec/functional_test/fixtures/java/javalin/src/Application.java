@@ -146,6 +146,16 @@ public class Application {
 
         app.post("/webhooks/{webhookId}", Application::handleWebhook);
 
+        app.post("/webhook", ctx -> {
+            Hook h = ctx.bodyAsClass(Hook.class);
+            ctx.json(h);
+        });
+
+        app.post("/external", ctx -> {
+            ctx.bodyAsClass(ExternalPayload.class);
+            ctx.status(202);
+        });
+
         app.ws(API_PREFIX + SOCKET_PATH + "/{roomId}", ws -> {
             ws.onConnect(ctx -> {
                 String roomId = ctx.pathParam("roomId");
@@ -172,6 +182,13 @@ public class Application {
 
     static class Team {
         public String name;
+    }
+
+    static class Hook {
+        public String secret;
+        public String orderId;
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        public String internal;
     }
 
     private static void deleteTeam(io.javalin.http.Context ctx) {

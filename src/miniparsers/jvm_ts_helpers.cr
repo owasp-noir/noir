@@ -208,7 +208,8 @@ module Noir
         Noir::TreeSitter.each_named_arg(args) do |arg|
           next unless Noir::TreeSitter.node_type(arg) == "class_literal"
           Noir::TreeSitter.each_named_child(arg) do |child|
-            if Noir::TreeSitter.node_type(child) == "type_identifier"
+            case Noir::TreeSitter.node_type(child)
+            when "type_identifier", "scoped_type_identifier"
               return Noir::TreeSitter.node_text(child, source)
             end
           end

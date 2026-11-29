@@ -407,4 +407,23 @@ describe Noir::TreeSitterJvmLambdaDslExtractor do
       {"POST", "/raw", true, [] of String},
     ])
   end
+
+  it "extracts qualified class literal types from bodyAsClass" do
+    source = <<-JAVA
+      import io.javalin.Javalin;
+
+      public class Application {
+          void register(Javalin app) {
+              app.post("/webhook", ctx -> {
+                  Outer.Hook h = ctx.bodyAsClass(Outer.Hook.class);
+              });
+          }
+      }
+      JAVA
+
+    routes = Noir::TreeSitterJvmLambdaDslExtractor.extract_routes(source, config)
+    routes.map { |r| {r.verb, r.path, r.has_body?, r.body_type} }.should eq([
+      {"POST", "/webhook", true, "Outer.Hook"},
+    ])
+  end
 end

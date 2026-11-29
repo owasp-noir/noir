@@ -1,5 +1,5 @@
 fixture: fixtures/java/javalin/
-counts: {techs: 1, endpoints: 36}
+counts: {techs: 1, endpoints: 38}
 endpoints:
   - url: "/hello"
     method: "GET"
@@ -8,12 +8,14 @@ endpoints:
   - url: "/users"
     method: "POST"
     params:
-      - {name: "body", type: "json", value: "User"}
+      - {name: "name", type: "json"}
+      - {name: "email", type: "json"}
   - url: "/users/{id}"
     method: "PUT"
     params:
       - {name: "id", type: "path"}
-      - {name: "body", type: "json", value: "User"}
+      - {name: "name", type: "json"}
+      - {name: "email", type: "json"}
       - {name: "X-Trace", type: "header"}
   - url: "/api/status"
     method: "GET"
@@ -22,7 +24,7 @@ endpoints:
   - url: "/api/v1/submit"
     method: "POST"
     params:
-      - {name: "body", type: "json", value: "Submission"}
+      - {name: "content", type: "json"}
       - {name: "X-Token", type: "header"}
   - url: "/api/v1/items/{itemId}"
     method: "GET"
@@ -95,14 +97,23 @@ endpoints:
     method: "POST"
     params:
       - {name: "importId", type: "path"}
-      - {name: "body", type: "json", value: "ImportRequest"}
+      - {name: "source", type: "json"}
   - url: "/webhooks/{webhookId}"
     method: "POST"
     params:
       - {name: "webhookId", type: "path"}
       - {name: "dryRun", type: "query"}
       - {name: "X-Signature", type: "header"}
-      - {name: "body", type: "json", value: "WebhookPayload"}
+      - {name: "event", type: "json"}
+  - url: "/webhook"
+    method: "POST"
+    params:
+      - {name: "secret", type: "json"}
+      - {name: "orderId", type: "json"}
+  - url: "/external"
+    method: "POST"
+    params:
+      - {name: "body", type: "json", value: "ExternalPayload"}
   - url: "/**"
     method: "GET"
   - url: "/api/assets/**"
@@ -120,7 +131,7 @@ endpoints:
     method: "PUT"
     params:
       - {name: "teamId", type: "path"}
-      - {name: "body", type: "json", value: "Team"}
+      - {name: "name", type: "json"}
   - url: "/api/teams/{teamId}"
     method: "DELETE"
     params:
