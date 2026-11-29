@@ -1,0 +1,95 @@
+fixture: fixtures/javascript/mcp_legacy/
+counts: {techs: 1, endpoints: 20}
+options:
+  include_callee: true
+endpoints:
+  - url: "mcp://legacy/tools/callback-only"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://legacy/tools/described"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://legacy/tools/with-shape"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "filename", type: "json"}
+  - url: "mcp://legacy/tools/described-shape"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://legacy/tools/shape-hints"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "filename", type: "json"}
+  - url: "mcp://legacy/tools/described-shape-hints"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "filename", type: "json"}
+  - url: "mcp://legacy/tools/only-hints"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://legacy/resources/legacy-fixed"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://legacy/resources/legacy-template"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "id", type: "path"}
+  - url: "mcp://legacy/prompts/plain"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://legacy/prompts/described"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://legacy/prompts/shaped"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "filename", type: "json"}
+  - url: "mcp://legacy/prompts/described-shape"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "filename", type: "json"}
+  - url: "mcp://low-level/tools/typed"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://low-level/tools/inline"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "number", type: "json"}
+  - url: "mcp://low-level/tools/pushed"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "arg", type: "json"}
+  - url: "mcp://low-level/tools/{DYNAMIC_NAME}"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://commonjs/tools/exported"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "enabled", type: "json"}
+  - url: "mcp://commonjs/tools/external"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "enabled", type: "json"}
+    callees:
+      - {name: "runExternal", path: "./spec/functional_test/fixtures/javascript/mcp_legacy/exports.cjs", line: 6}
+  - url: "mcp://commonjs/tools/direct-module"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "q", type: "json"}
+    callees:
+      - {name: "runDirect", path: "./spec/functional_test/fixtures/javascript/mcp_legacy/handler.cjs", line: 2}

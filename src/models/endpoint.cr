@@ -69,13 +69,29 @@ struct Endpoint
     @url.starts_with?("ws://") || @url.starts_with?("wss://")
   end
 
+  # Model Context Protocol entry points: what an MCP server offers a client.
+  # One endpoint per tool, resource or prompt, addressed as
+  # `mcp://<server>/tools/<name>`, `mcp://<server>/resources/<name>` or
+  # `mcp://<server>/prompts/<name>`. The method is the synthetic verb "MCP".
+  # Tool and prompt arguments are params of type "json" (they travel as the
+  # JSON-RPC `arguments` object); the variables of a resource URI template
+  # are params of type "path", and the template itself is `metadata["uri"]`.
+  # A client reaches these over JSON-RPC, not as HTTP requests, so they are
+  # handled like CLI endpoints: kept out of HTTP-shaped output and probing,
+  # with the URL kept verbatim by the optimizer.
+  MCP_PROTOCOLS = Set{"mcp"}
+
+  def mcp? : Bool
+    MCP_PROTOCOLS.includes?(@protocol)
+  end
+
   # True for endpoints whose URL is not an HTTP path and must be preserved
-  # verbatim — mobile deep-link schemes, CLI command surfaces and realtime
-  # `ws://` event surfaces. The optimizer skips URL normalization for
-  # these, and the HTTP output builders / active deliverers skip them
+  # verbatim — mobile deep-link schemes, CLI command surfaces, MCP tools and
+  # realtime `ws://` event surfaces. The optimizer skips URL normalization
+  # for these, and the HTTP output builders / active deliverers skip them
   # entirely.
   def non_http? : Bool
-    mobile? || cli? || realtime?
+    mobile? || cli? || mcp? || realtime?
   end
 
   # True when the URL is a regular expression rather than a path: a regex

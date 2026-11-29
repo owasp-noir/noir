@@ -19,16 +19,23 @@ module Noir::CLI::TraceCommand
     if first.includes?(' ')
       method, path = first.split(' ', 2).map(&.strip)
       # `FOO /x` names no method; a bare `GET ` has no path.
-      return {nil, positionals} if path.empty? || !::endpoint_method_token?(method)
+      return {nil, positionals} if path.empty? || !method_token?(method)
       return {Target.new(method.upcase, path), positionals[1..]}
     end
-    if ::endpoint_method_token?(first)
+    if method_token?(first)
       path = positionals[1]?
       return {nil, positionals} unless path
       return {Target.new(first.upcase, path), positionals[2..]}
     end
     return {Target.new(nil, first), positionals[1..]} if first.starts_with?('/') || first.includes?("://")
     {nil, positionals}
+  end
+
+  # `MCP` is a verb an endpoint carries without being in `ENDPOINT_METHODS`
+  # (see `MCP_ENDPOINT_METHOD`), so `trace "MCP mcp://server/tools/add"`
+  # needs it named here.
+  def self.method_token?(token : String) : Bool
+    ::endpoint_method_token?(token) || token.upcase == ::MCP_ENDPOINT_METHOD
   end
 
   def self.run(argv : Array(String))

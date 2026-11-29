@@ -413,7 +413,7 @@ module Noir
       bindings
     end
 
-    private def enclosing_function_rows(node : LibTreeSitter::TSNode) : Array(Int32)
+    def enclosing_function_rows(node : LibTreeSitter::TSNode) : Array(Int32)
       rows = [] of Int32
       current = Noir::TreeSitter.parent(node)
       while current
@@ -490,7 +490,7 @@ module Noir
     # Module-level `NAME = <string expression>` bindings, read top down so a
     # constant can build on an earlier one (`USERS = API + "/users"`). A name
     # bound twice is left out: which value is live is not known.
-    private def module_strings(root : LibTreeSitter::TSNode, source : String) : Hash(String, String)
+    def module_strings(root : LibTreeSitter::TSNode, source : String) : Hash(String, String)
       strings = {} of String => String
       return strings unless source.includes?('=')
       seen = Set(String).new
@@ -511,6 +511,21 @@ module Noir
         end
       end
       strings
+    end
+
+    # Read quoted Python strings without treating f-strings or bytes as names.
+    def string_literal(node : LibTreeSitter::TSNode, source : String) : String?
+      node = Noir::TreeSitter.unwrap_expression(node)
+      case Noir::TreeSitter.node_type(node)
+      when "string"
+        start = Noir::TreeSitter.first_named_child(node) || return
+        prefix = Noir::TreeSitter.node_text(start, source).split(/['"]/, 2).first
+        decode_string(node, source) unless prefix.matches?(/[fb]/i)
+      when "concatenated_string"
+        parts = [] of String
+        Noir::TreeSitter.each_named_arg(node) { |part| parts << (string_literal(part, source) || return) }
+        parts.join
+      end
     end
 
     # The value of a string expression: a literal, an f-string, a name (plain
@@ -617,16 +632,18 @@ module Noir
 
     # Given a `call` node that represents `<router>.<method>(...)` or
     # `<router>.route(...)`, returns {router_name, attribute, paths,
-    # methods, keywords} or nil.
-    private def decode_route_call(call : LibTreeSitter::TSNode,
-                                  source : String,
-                                  router_names : Array(String)?,
-                                  extra_attributes : Hash(String, String)? = nil,
-                                  bare_route : Bool = false,
-                                  pathless : Bool = false,
-                                  bare_routers : Array(String)? = nil,
-                                  rule_wrappers : Bool = false,
-                                  strings : Hash(String, String) = NO_STRINGS) : Tuple(String, String, Array(String), Array(String), Hash(String, String), String)?
+    # methods, keywords} or nil. Callers resolving dotted receivers may opt
+    # in once they have checked the receiver's binding.
+    def decode_route_call(call : LibTreeSitter::TSNode,
+                          source : String,
+                          router_names : Array(String)?,
+                          extra_attributes : Hash(String, String)? = nil,
+                          bare_route : Bool = false,
+                          pathless : Bool = false,
+                          bare_routers : Array(String)? = nil,
+                          rule_wrappers : Bool = false,
+                          strings : Hash(String, String) = NO_STRINGS,
+                          dotted_receiver : Bool = false) : Tuple(String, String, Array(String), Array(String), Hash(String, String), String)?
       function = Noir::TreeSitter.field(call, "function")
       return unless function
 
@@ -643,7 +660,7 @@ module Noir
         object = Noir::TreeSitter.field(function, "object")
         attribute = Noir::TreeSitter.field(function, "attribute")
         return unless object && attribute
-        return unless Noir::TreeSitter.node_type(object) == "identifier"
+        return unless Noir::TreeSitter.node_type(object) == "identifier" || (dotted_receiver && Noir::TreeSitter.node_type(object) == "attribute")
         return unless Noir::TreeSitter.node_type(attribute) == "identifier"
 
         router_name = Noir::TreeSitter.node_text(object, source)

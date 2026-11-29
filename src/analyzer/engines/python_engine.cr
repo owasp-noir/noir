@@ -133,7 +133,7 @@ module Analyzer::Python
       end
     end
 
-    # Default for per-file adapters (FastHTML, FastMCP, Frappe, Odoo): they
+    # Default for per-file adapters (FastHTML, Frappe, Odoo): they
     # define only `analyze_file(path, base_path) : Array(Endpoint)?`, run here
     # over every production source with results in input order. Every other
     # subclass overrides `analyze`.

@@ -213,9 +213,20 @@ FastMCP:
   key: python_fastmcp
   files: {extensions: [.py]}
   match:
-    all:
-      - contains: 'fastmcp'
-      - regex: '(?ms)^\s*(?:from\s+(?:fastmcp|mcp\.server\.fastmcp)(?:\.[\w.]+)?\s+import\b|import\s+fastmcp\b)'
+    any:
+      - all:
+          - contains: 'fastmcp'
+          - regex: '(?m)^\s*(?:from\s+(?:fastmcp|mcp\.server\.fastmcp)(?:\.[\w.]+)?\s+import\b|import[ \t]+(?:fastmcp|mcp\.server\.fastmcp)\b)'
+      - all:
+          - contains: 'FastMCP'
+          - any:
+              - regex: '(?m)^[ \t]*from[ \t]+mcp\.server[ \t]+import[ \t]*(?:\(\s*(?:#[^\n]*\n\s*|\w+(?:[ \t]+as[ \t]+\w+)?\s*,\s*)*|(?:\w+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*)FastMCP\b'
+              - all:
+                  - regex: '(?m)^[ \t]*import[ \t]+mcp\.server[ \t]*(?:[,;#]|\r?$)'
+                  - regex: '(?m)^[^#\n]*(?<![\w.])mcp\.server\.FastMCP[ \t]*\('
+              - all:
+                  - regex: '(?m)^[ \t]*from[ \t]+mcp[ \t]+import[ \t]*(?:\(\s*)?(?:[^#)\n]*,\s*)?server\b'
+                  - regex: '(?m)^[^#\n]*(?<![\w.])server\.FastMCP[ \t]*\('
   examples:
     match:
       - path: 'server.py'
@@ -224,6 +235,10 @@ FastMCP:
           mcp = FastMCP("demo")
       - {path: 'auth.py', content: "from fastmcp.server.auth.providers.jwt import JWTVerifier"}
       - {path: 'server.py', content: "from mcp.server.fastmcp import FastMCP"}
+      - {path: 'server.py', content: "from mcp.server import FastMCP"}
+      - {path: 'server.py', content: "from mcp.server import (\n    Context,  # Used in handlers\n    FastMCP as MCP,\n)"}
+      - {path: 'server.py', content: "import mcp.server\napp = mcp.server.FastMCP('qualified')"}
+      - {path: 'server.py', content: "from mcp import server\napp = server.FastMCP('module')"}
       - {path: 'server.py', content: "import fastmcp"}
     no_match:
       - path: 'app.py'
@@ -231,6 +246,37 @@ FastMCP:
           # a fastmcp server lives elsewhere
           from starlette.applications import Starlette
       - {path: 'server.txt', content: "from fastmcp import FastMCP"}
+      - {path: 'server.py', content: "from mcp.server import Server"}
+      - {path: 'server.py', content: "from mcp.server import Server as FastMCP"}
+      - {path: 'server.py', content: "import mcp.server\napp = mcp.server.Server('low-level')"}
+      - {path: 'server.py', content: "from mcp import server\napp = server.Server('low-level')"}
+
+MCP:
+  key: python_mcp
+  files: {extensions: [.py]}
+  match:
+    any:
+      - regex: '(?m)^\s*from[ \t]+mcp\.server(?:\.(?!fastmcp\b)[\w.]+)?[ \t]+import\b'
+      - regex: '(?m)^\s*import[ \t]+mcp\.server(?:\.(?!fastmcp\b)[\w.]+)?(?:[ \t,]|$)'
+      - all:
+          - regex: '(?m)^\s*(?:from[ \t]+mcp(?:\.types)?[ \t]+import[ \t]*(?:\([^)]*\b(?:Tool|types)\b|[^\n#]*\b(?:Tool|types)\b)|import[ \t]+mcp\.types\b)'
+          - regex: '\b(?:inputSchema|input_schema)\s*='
+  examples:
+    match:
+      - {path: 'server.py', content: 'from mcp.server.mcpserver import MCPServer'}
+      - {path: 'server.py', content: 'from mcp.server import MCPServer'}
+      - {path: 'tools.py', content: 'from mcp.server.mcpserver import Context'}
+      - {path: 'tools.py', content: 'from mcp.server.context import ServerRequestContext'}
+      - {path: 'server.py', content: 'from mcp.server.lowlevel import Server'}
+      - {path: 'server.py', content: "from mcp.server import (\n    Server as LowLevelServer,\n)"}
+      - {path: 'server.py', content: "import mcp.types as types\nentry = types.Tool(name='x', input_schema={})"}
+      - {path: 'server.py', content: "from mcp import Tool\nentry = Tool(name='x', inputSchema={})"}
+    no_match:
+      - {path: 'client.py', content: "from mcp import ClientSession, types\nfrom mcp.client import Client"}
+      - {path: 'client.py', content: 'import mcp.client'}
+      - {path: 'server.py', content: 'from mcp.server.fastmcp import FastMCP'}
+      - {path: 'unrelated.py', content: "from another_sdk import Tool\nentry = Tool(name='x', input_schema={})"}
+      - {path: 'server.txt', content: 'from mcp.server.mcpserver import MCPServer'}
 
 Flask:
   key: python_flask

@@ -1,0 +1,165 @@
+fixture: fixtures/python/mcp_receivers/
+counts: {techs: 2, endpoints: 33}
+options:
+  include_callee: true
+endpoints:
+  - url: "mcp://external-fast/tools/optional_fast"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "app_name", type: "json"}
+  - url: "mcp://external-fast/resources/from_union"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "item", type: "path"}
+  - url: "mcp://external-official/prompts/official_prompt"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "subject", type: "json"}
+  - url: "mcp://external-fast/tools/subclass_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "keyword", type: "json"}
+  - url: "mcp://external-fast/tools/unknown_type"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://external-fast/tools/untyped_fast"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "topic", type: "json"}
+  - url: "mcp://external-official/tools/typed_attribute"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://external-official/tools/stacked"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "app_name", type: "json"}
+      - {name: "location", type: "json"}
+    callees:
+      - {name: "subprocess.run", path: "./spec/functional_test/fixtures/python/mcp_receivers/official.py", line: 30}
+  - url: "mcp://external-official/tools/at_init"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "key", type: "json"}
+  - url: "mcp://external-official/tools/cross_method"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "option", type: "json"}
+    callees:
+      - {name: "subprocess.run", path: "./spec/functional_test/fixtures/python/mcp_receivers/official.py", line: 43}
+  - url: "mcp://external-official/prompts/bound_prompt"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "title", type: "json"}
+  - url: "mcp://inherited/tools/region"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "code", type: "json"}
+  - url: "mcp://backup/prompts/standby"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "message", type: "json"}
+  - url: "mcp://receiver/tools/ambiguous_project"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://host/prompts/fallback_prompt"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://inherited/tools/nested_search"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "query", type: "json"}
+  - url: "mcp://re-exported/tools/reexported"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://review/tools/selected"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "item_id", type: "json"}
+  - url: "mcp://review/tools/plain"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://review/tools/plain2"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://review/prompts/review_prompt"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "topic", type: "json"}
+  - url: "mcp://review/tools/const_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "x", type: "json"}
+  - url: "mcp://review/tools/{DYNAMIC_FACTORY_NAME}"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "query", type: "json"}
+  - url: "mcp://review/tools/{DYNAMIC_DECORATOR_NAME}"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "limit", type: "json"}
+  - url: "mcp://mcp/tools/selected"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "item_id", type: "json"}
+  - url: "mcp://mcp/tools/load"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "key", type: "json"}
+  - url: "mcp://qualified/tools/qualified_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://module-server/tools/module_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://review/tools/neg"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://review/tools/str"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://review/tools/direct_lambda"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://review/tools/constructor_tool"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://review/tools/{runtime_member}"
+    method: "MCP"
+    protocol: "mcp"
