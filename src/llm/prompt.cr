@@ -404,6 +404,7 @@ module LLM
       "grok-4.20"                 => 1000000,
       "grok-4.20-reasoning"       => 1000000,
       "grok-4.20-non-reasoning"   => 1000000,
+      "grok-4.20-0309-reasoning"  => 1000000,
       "grok-4.3"                  => 1000000,
       "grok-4.5"                  => 500000,
       "grok-4.5-latest"           => 500000,
