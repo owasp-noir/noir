@@ -239,7 +239,7 @@ module Noir::TreeSitterPythonMcpExtractor
     end
 
     private def fastmcp_namespace?(name : String) : Bool
-      namespace?(name, "fastmcp") || namespace?(name, "mcp.server.fastmcp")
+      name == "mcp.server.FastMCP" || namespace?(name, "fastmcp") || namespace?(name, "mcp.server.fastmcp")
     end
 
     private def note_sdk_import(name : String)
@@ -248,7 +248,7 @@ module Noir::TreeSitterPythonMcpExtractor
         @constructor_names << "FastMCP"
       elsif namespace?(name, "mcp.server")
         @file_sdk ||= SDK::MCPServer
-        @constructor_names << "MCPServer" << "Server"
+        @constructor_names << "FastMCP" << "MCPServer" << "Server"
       end
     end
 
@@ -270,9 +270,9 @@ module Noir::TreeSitterPythonMcpExtractor
 
     private def sdk_class(qualified : String?) : SDK?
       case qualified
-      when /\A(?:fastmcp|mcp\.server\.fastmcp)\.(?:\w+\.)*FastMCP\z/                 then SDK::FastMCP
-      when /\Amcp\.server\.mcpserver\.(?:\w+\.)*MCPServer\z/, "mcp.server.MCPServer" then SDK::MCPServer
-      when "mcp.server.lowlevel.Server", "mcp.server.Server"                         then SDK::LowLevel
+      when /\A(?:fastmcp|mcp\.server\.fastmcp)\.(?:\w+\.)*FastMCP\z/, "mcp.server.FastMCP" then SDK::FastMCP
+      when /\Amcp\.server\.mcpserver\.(?:\w+\.)*MCPServer\z/, "mcp.server.MCPServer"       then SDK::MCPServer
+      when "mcp.server.lowlevel.Server", "mcp.server.Server"                               then SDK::LowLevel
       end
     end
 
@@ -463,7 +463,7 @@ module Noir::TreeSitterPythonMcpExtractor
       name = Tree.field(definition, "name") || return
       Tree.each_named_arg(node) do |decorator|
         next unless Tree.node_type(decorator) == "decorator"
-        expr = Tree.first_named_arg(decorator) || next
+        expr = Tree.first_named_arg(decorator).try { |expression| Tree.unwrap_expression(expression) } || next
         def_line = Tree.node_start_row(definition)
         if Tree.node_type(expr) == "call" && (function = Tree.field(expr, "function")) &&
            Tree.field(function, "attribute").try { |attribute| text(attribute) == "custom_route" }
@@ -483,16 +483,22 @@ module Noir::TreeSitterPythonMcpExtractor
     end
 
     private def collect_call(node : Node)
-      function = Tree.field(node, "function") || return
+      function = Tree.field(node, "function").try { |expression| Tree.unwrap_expression(expression) } || return
       case Tree.node_type(function)
       when "call"
         handler = argument(node, "", 0) || return
         register_handler(function, node, handler)
       when "attribute"
         attribute = Tree.field(function, "attribute") || return
-        if text(attribute) == "add_tool"
+        case text(attribute)
+        when "add_tool"
           handler = argument(node, "fn", 0) || return
           register_handler(node, node, handler)
+          return
+        when "tool", "prompt"
+          if handler = direct_handler(node)
+            register_handler(node, node, handler, direct: true)
+          end
           return
         end
       end
@@ -508,7 +514,38 @@ module Noir::TreeSitterPythonMcpExtractor
       end
     end
 
-    private def register_handler(registration : Node, site : Node, handler : Node)
+    private def direct_handler(call : Node) : Node?
+      handler = argument(call, "", 0).try { |expression| Tree.unwrap_expression(expression) } || return
+      return unless {"identifier", "attribute", "lambda"}.includes?(Tree.node_type(handler))
+      return if string_or_constant(handler, call)
+      if Tree.node_type(handler) == "identifier"
+        assignment = binding(text(handler), call).try(&.last)
+        if assignment.is_a?(Node) && Tree.node_type(assignment) == "assignment"
+          assigned = Tree.field(assignment, "right").try { |expression| Tree.unwrap_expression(expression) }
+          return if assigned && ({"string", "concatenated_string"}.includes?(Tree.node_type(assigned)) || string_or_constant(assigned, assignment))
+        end
+      end
+
+      # A decorator or the inner call of a decorator factory already has
+      # its own registration path.
+      expression = call
+      parent = Tree.parent(expression)
+      while parent && Tree.node_type(parent) == "parenthesized_expression"
+        expression = parent
+        parent = Tree.parent(expression)
+      end
+      if parent
+        case Tree.node_type(parent)
+        when "decorator"
+          return
+        when "call"
+          return if Tree.field(parent, "function").try(&.id) == expression.id
+        end
+      end
+      handler
+    end
+
+    private def register_handler(registration : Node, site : Node, handler : Node, *, direct : Bool = false)
       handler = Tree.unwrap_expression(handler)
       wrapper = nil
       if Tree.node_type(handler) == "call" && (function = Tree.field(handler, "function")) &&
@@ -541,7 +578,7 @@ module Noir::TreeSitterPythonMcpExtractor
         name = reference
         named = false
       end
-      register(registration, site, name, def_line, wrapper, handler_named: named)
+      register(registration, site, name, def_line, wrapper, handler_named: named, direct: direct)
     end
 
     private def handler_binding(reference : String, site : Node) : Binding?
@@ -558,7 +595,7 @@ module Noir::TreeSitterPythonMcpExtractor
     end
 
     private def register(expression : Node, site : Node, handler : String, def_line : Int32?, wrapper : Node? = nil,
-                         *, handler_named : Bool = true)
+                         *, handler_named : Bool = true, direct : Bool = false)
       call = Tree.node_type(expression) == "call" ? expression : nil
       function = call ? Tree.field(call, "function") : expression
       return unless function && Tree.node_type(function) == "attribute"
@@ -579,10 +616,10 @@ module Noir::TreeSitterPythonMcpExtractor
           explicit = argument(call, "name", 1) || wrapper.try { |node| argument(node, "name", 1) }
           kind = "tool"
         else
-          explicit = argument(call, "name", 0)
+          explicit = argument(call, "name", direct ? 1 : 0)
         end
       end
-      literal = explicit.try { |node| Python.string_literal(node, @source) }
+      literal = explicit.try { |node| string_or_constant(node, site) }
       name = literal || explicit.try { |node| text(node) } || handler
       @registrations << Registration.new(server, kind, name, Tree.node_start_row(site) + 1,
         def_line, uri, name_resolved: explicit ? !literal.nil? : handler_named)

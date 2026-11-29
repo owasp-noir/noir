@@ -1,5 +1,5 @@
 fixture: fixtures/python/mcp_receivers/
-counts: {techs: 2, endpoints: 15}
+counts: {techs: 2, endpoints: 25}
 options:
   include_callee: true
 endpoints:
@@ -83,3 +83,51 @@ endpoints:
     protocol: "mcp"
     params:
       - {name: "value", type: "json"}
+  - url: "mcp://inherited/tools/nested_search"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "query", type: "json"}
+  - url: "mcp://re-exported/tools/reexported"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://review/tools/selected"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "item_id", type: "json"}
+  - url: "mcp://review/tools/plain"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://review/tools/plain2"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://review/prompts/review_prompt"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "topic", type: "json"}
+  - url: "mcp://review/tools/{handler}"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://review/tools/const_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "x", type: "json"}
+  - url: "mcp://review/tools/{DYNAMIC_FACTORY_NAME}"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "query", type: "json"}
+  - url: "mcp://review/tools/{DYNAMIC_DECORATOR_NAME}"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "limit", type: "json"}

@@ -7,7 +7,8 @@ module Analyzer::Python::McpSupport
   include StarletteEndpointSupport
 
   alias McpExtractor = Noir::TreeSitterPythonMcpExtractor
-  alias McpImports = Hash(McpExtractor::Import, McpExtractor::FileDeclarations?)
+  record McpImport, path : ::String, declarations : McpExtractor::FileDeclarations
+  alias McpImports = Hash(Tuple(::String, McpExtractor::Import), McpImport?)
   alias ProjectNames = Hash(Tuple(::String, McpExtractor::SDK), ::String?)
   record SourceDeclarations, source : ::String, declarations : McpExtractor::FileDeclarations
   record McpScan, project_names : ProjectNames, files : Hash(::String, SourceDeclarations)
@@ -59,7 +60,7 @@ module Analyzer::Python::McpSupport
     project = nil
     imports = McpImports.new
     constructors.compact_map do |constructor|
-      sdk = resolve_mcp_sdk(constructor, imports, path, python_base_path_for(path))
+      sdk = resolve_mcp_sdk(constructor, imports, path)
       if sdk && !sdk.low_level? && (name = constructor.name)
         project ||= python_project_root(path)
         { {project, sdk}, name }
@@ -75,8 +76,9 @@ module Analyzer::Python::McpSupport
     imports = McpImports.new
     project = nil
     endpoints = declarations.registrations.compact_map do |registration|
-      server = resolve_mcp_server(registration.server, imports, path, base_path)
-      next unless server && mcp_owner?(server, imports, path, base_path)
+      resolved = resolve_mcp_server(registration.server, imports, path, base_path) || next
+      server, declaration_path = resolved
+      next unless mcp_owner?(server, imports, declaration_path)
 
       params = registration.schema_params.map { |name| Param.new(name, "", "json") }
       def_line = registration.def_line
@@ -102,8 +104,9 @@ module Analyzer::Python::McpSupport
     end
 
     declarations.custom_routes.each do |route|
-      server = resolve_mcp_server(route.server, imports, path, base_path)
-      next unless server && mcp_owner?(server, imports, path, base_path)
+      resolved = resolve_mcp_server(route.server, imports, path, base_path) || next
+      server, declaration_path = resolved
+      next unless mcp_owner?(server, imports, declaration_path)
       endpoints.concat(mcp_custom_route_endpoints(route, path, base_path, source, lines))
     end
     endpoints
@@ -140,33 +143,37 @@ module Analyzer::Python::McpSupport
   end
 
   private def resolve_mcp_server(server : McpExtractor::Server | McpExtractor::Import,
-                                 imports : McpImports, path : ::String, base_path : ::String) : McpExtractor::Server?
-    return server if server.is_a?(McpExtractor::Server)
-    imported_mcp_declarations(server, imports, path, base_path).try(&.servers[server.name]?)
+                                 imports : McpImports, path : ::String, base_path : ::String) : Tuple(McpExtractor::Server, ::String)?
+    return {server, path} if server.is_a?(McpExtractor::Server)
+    imported = imported_mcp_declarations(server, imports, path, base_path) || return
+    binding = imported.declarations.servers[server.name]? || return
+    {binding, imported.path}
   end
 
   private def resolve_mcp_sdk(server : McpExtractor::Server, imports : McpImports,
-                              path : ::String, base_path : ::String) : McpExtractor::SDK?
+                              path : ::String) : McpExtractor::SDK?
     sdk = server.sdk
     return sdk if sdk.is_a?(McpExtractor::SDK)
+    base_path = python_base_path_for(path)
     sdk.each do |base|
-      resolved = imported_mcp_declarations(base, imports, path, base_path).try(&.classes[base.name]?)
+      resolved = imported_mcp_declarations(base, imports, path, base_path).try(&.declarations.classes[base.name]?)
       return resolved if resolved.is_a?(McpExtractor::SDK)
     end
     nil
   end
 
-  private def mcp_owner?(server : McpExtractor::Server, imports : McpImports, path : ::String, base_path : ::String) : Bool
-    sdk = resolve_mcp_sdk(server, imports, path, base_path)
+  private def mcp_owner?(server : McpExtractor::Server, imports : McpImports, path : ::String) : Bool
+    sdk = resolve_mcp_sdk(server, imports, path)
     sdk == mcp_sdk || (sdk == McpExtractor::SDK::LowLevel && !server.binding && mcp_sdk.mcp_server?)
   end
 
   private def imported_mcp_declarations(import : McpExtractor::Import, imports : McpImports,
-                                        path : ::String, base_path : ::String) : McpExtractor::FileDeclarations?
-    imports.fetch(import) { imports[import] = read_mcp_import(import, path, base_path) }
+                                        path : ::String, base_path : ::String) : McpImport?
+    key = {path, import}
+    imports.fetch(key) { imports[key] = read_mcp_import(import, path, base_path) }
   end
 
-  private def read_mcp_import(import : McpExtractor::Import, path : ::String, base_path : ::String) : McpExtractor::FileDeclarations?
+  private def read_mcp_import(import : McpExtractor::Import, path : ::String, base_path : ::String) : McpImport?
     # Absolute imports in a monorepo often start at the Python project or its
     # src layout. Resolve the single statement to preserve local alias scope.
     project = python_project_root(path)
@@ -178,7 +185,7 @@ module Analyzer::Python::McpSupport
       target ||= Noir::ImportGraph::Python.find_imported_symbols(root, path, statement)[import.local]?.try(&.first)
       next unless target && (registered = locator.source_path?(target))
       next if python_test_path?(registered)
-      return McpExtractor.extract(read_file_content(registered))
+      return McpImport.new(registered, McpExtractor.extract(read_file_content(registered)))
     end
     nil
   end

@@ -213,9 +213,13 @@ FastMCP:
   key: python_fastmcp
   files: {extensions: [.py]}
   match:
-    all:
-      - contains: 'fastmcp'
-      - regex: '(?m)^\s*(?:from\s+(?:fastmcp|mcp\.server\.fastmcp)(?:\.[\w.]+)?\s+import\b|import[ \t]+(?:fastmcp|mcp\.server\.fastmcp)\b)'
+    any:
+      - all:
+          - contains: 'fastmcp'
+          - regex: '(?m)^\s*(?:from\s+(?:fastmcp|mcp\.server\.fastmcp)(?:\.[\w.]+)?\s+import\b|import[ \t]+(?:fastmcp|mcp\.server\.fastmcp)\b)'
+      - all:
+          - contains: 'FastMCP'
+          - regex: '(?m)^[ \t]*from[ \t]+mcp\.server[ \t]+import[ \t]*(?:\(\s*(?:#[^\n]*\n\s*|\w+(?:[ \t]+as[ \t]+\w+)?\s*,\s*)*|(?:\w+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*)FastMCP\b'
   examples:
     match:
       - path: 'server.py'
@@ -224,6 +228,8 @@ FastMCP:
           mcp = FastMCP("demo")
       - {path: 'auth.py', content: "from fastmcp.server.auth.providers.jwt import JWTVerifier"}
       - {path: 'server.py', content: "from mcp.server.fastmcp import FastMCP"}
+      - {path: 'server.py', content: "from mcp.server import FastMCP"}
+      - {path: 'server.py', content: "from mcp.server import (\n    Context,  # Used in handlers\n    FastMCP as MCP,\n)"}
       - {path: 'server.py', content: "import fastmcp"}
     no_match:
       - path: 'app.py'
@@ -231,6 +237,8 @@ FastMCP:
           # a fastmcp server lives elsewhere
           from starlette.applications import Starlette
       - {path: 'server.txt', content: "from fastmcp import FastMCP"}
+      - {path: 'server.py', content: "from mcp.server import Server"}
+      - {path: 'server.py', content: "from mcp.server import Server as FastMCP"}
 
 MCP:
   key: python_mcp
