@@ -466,7 +466,7 @@ module LLM
       "gpt-5.5-pro"          => 1000000,
       "gpt-5.5-mini"         => 1000000,
       "gpt-5.6-sol"          => 922000,
-      "gpt-5.6-terra"        => 1000000,
+      "gpt-5.6-terra"        => 922000,
       "gpt-5.6-luna"         => 1000000,
       "default"              => 8000,
     },
