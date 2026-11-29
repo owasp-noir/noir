@@ -215,7 +215,7 @@ FastMCP:
   match:
     all:
       - contains: 'fastmcp'
-      - regex: '(?ms)^\s*(?:from\s+(?:fastmcp|mcp\.server\.fastmcp)(?:\.[\w.]+)?\s+import\b|import\s+fastmcp\b)'
+      - regex: '(?m)^\s*(?:from\s+(?:fastmcp|mcp\.server\.fastmcp)(?:\.[\w.]+)?\s+import\b|import[ \t]+(?:fastmcp|mcp\.server\.fastmcp)\b)'
   examples:
     match:
       - path: 'server.py'
@@ -231,6 +231,33 @@ FastMCP:
           # a fastmcp server lives elsewhere
           from starlette.applications import Starlette
       - {path: 'server.txt', content: "from fastmcp import FastMCP"}
+
+MCP:
+  key: python_mcp
+  files: {extensions: [.py]}
+  match:
+    any:
+      - regex: '(?m)^\s*from[ \t]+mcp\.server(?:\.(?!fastmcp\b)[\w.]+)?[ \t]+import\b'
+      - regex: '(?m)^\s*import[ \t]+mcp\.server(?:\.(?!fastmcp\b)[\w.]+)?(?:[ \t,]|$)'
+      - all:
+          - regex: '(?m)^\s*(?:from[ \t]+mcp(?:\.types)?[ \t]+import[ \t]*(?:\([^)]*\b(?:Tool|types)\b|[^\n#]*\b(?:Tool|types)\b)|import[ \t]+mcp\.types\b)'
+          - regex: '\b(?:inputSchema|input_schema)\s*='
+  examples:
+    match:
+      - {path: 'server.py', content: 'from mcp.server.mcpserver import MCPServer'}
+      - {path: 'server.py', content: 'from mcp.server import MCPServer'}
+      - {path: 'tools.py', content: 'from mcp.server.mcpserver import Context'}
+      - {path: 'tools.py', content: 'from mcp.server.context import ServerRequestContext'}
+      - {path: 'server.py', content: 'from mcp.server.lowlevel import Server'}
+      - {path: 'server.py', content: "from mcp.server import (\n    Server as LowLevelServer,\n)"}
+      - {path: 'server.py', content: "import mcp.types as types\nentry = types.Tool(name='x', input_schema={})"}
+      - {path: 'server.py', content: "from mcp import Tool\nentry = Tool(name='x', inputSchema={})"}
+    no_match:
+      - {path: 'client.py', content: "from mcp import ClientSession, types\nfrom mcp.client import Client"}
+      - {path: 'client.py', content: 'import mcp.client'}
+      - {path: 'server.py', content: 'from mcp.server.fastmcp import FastMCP'}
+      - {path: 'unrelated.py', content: "from another_sdk import Tool\nentry = Tool(name='x', input_schema={})"}
+      - {path: 'server.txt', content: 'from mcp.server.mcpserver import MCPServer'}
 
 Flask:
   key: python_flask

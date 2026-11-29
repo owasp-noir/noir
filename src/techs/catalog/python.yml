@@ -152,6 +152,18 @@ python_fastmcp:
     websocket: false
   context: {callee: true}
 
+python_mcp:
+  framework: "Model Context Protocol Python SDK"
+  language: "Python"
+  similar: ["python-mcp", "python_mcp", "mcp-python-sdk"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: true, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 python_flask:
   framework: "Flask"
   language: "Python"

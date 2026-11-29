@@ -1,0 +1,57 @@
+fixture: fixtures/python/mcp/
+counts: {techs: 2, endpoints: 12}
+endpoints:
+  - url: "mcp://compat/tools/compatibility_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "text", type: "json"}
+  - url: "mcp://official/tools/summarize"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "text", type: "json"}
+  - url: "mcp://official/tools/conversion"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "number", type: "json"}
+  - url: "mcp://official/tools/added"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "number", type: "json"}
+  - url: "mcp://official/prompts/intro"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "name", type: "json"}
+  - url: "mcp://official/resources/document"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "doc_id", type: "path"}
+  - url: "mcp://low-level/tools/older"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "text", type: "json"}
+      - {name: "limit", type: "json"}
+  - url: "mcp://low-level/tools/newer"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://low-level/tools/opaque_schema"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://server/tools/unassigned"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://factory/tools/factory_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "text", type: "json"}
+  - url: "/official-health"
+    method: "GET"
