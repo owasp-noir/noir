@@ -1,5 +1,5 @@
 fixture: fixtures/java/spark/
-counts: {techs: 1, endpoints: 14}
+counts: {techs: 1, endpoints: 15}
 endpoints:
   - url: "/**"
     method: "GET"
@@ -51,3 +51,8 @@ endpoints:
     protocol: "ws"
     params:
       - {name: "roomId", type: "path"}
+  - url: "/webhook"
+    method: "POST"
+    params:
+      - {name: "secret", type: "json"}
+      - {name: "orderId", type: "json"}

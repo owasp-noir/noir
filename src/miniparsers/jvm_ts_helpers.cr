@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "../utils/c_comments"
 
 module Noir
   # Private tree-sitter helpers that several JVM extractors used to carry
@@ -34,6 +35,8 @@ module Noir
     # top-level list.
     def self.extract_json_body_keys(text : String, body_read_re : Regex) : Array(String)
       keys = [] of String
+      return keys unless text.includes?('"') && text.matches?(body_read_re)
+      text = Noir::CComments.strip(text, leak_unterminated_tail: true)
       return keys unless text.includes?('"') && text.matches?(body_read_re)
 
       tainted = [] of String

@@ -66,6 +66,14 @@ public class Application {
             });
             webSocket(SOCKET_PATH + "/:roomId", EventsSocket.class);
         });
+
+        post("/webhook", (req, res) -> {
+            var json = com.google.gson.JsonParser.parseString(req.body()).getAsJsonObject();
+            // String ignored = json.get("commented").getAsString();
+            String secret = json.get("secret").getAsString();
+            String orderId = json.get("orderId").getAsString();
+            return "ok";
+        });
     }
 
     static class EventsSocket {

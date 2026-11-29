@@ -78,6 +78,7 @@ module Noir
       getter router_receivers : Set(String)
       # Required receiver member, or nil for legacy setters on any receiver.
       getter static_methods : Hash(String, String?)
+      getter body_read_re : Regex?
 
       def initialize(@verb_methods,
                      @nest_methods,
@@ -93,6 +94,7 @@ module Noir
                      @websocket_methods = Set(String).new,
                      @router_receivers = Set(String).new,
                      @static_methods = Hash(String, String?).new)
+        @body_read_re = @body_methods.empty? ? nil : /\b(?:#{@body_methods.map { |method| Regex.escape(method) }.join("|")})\s*\(\s*\)/
       end
     end
 
@@ -107,6 +109,7 @@ module Noir
       getter form_params : Array(String)
       getter header_params : Array(String)
       getter cookie_params : Array(String)
+      getter body_params : Array(String)
       # 1-hop callees out of the handler lambda body. `path` is filled
       # in by the analyzer (the route extractor doesn't carry the file
       # path itself); each tuple is (callee_name, line_1_based).
@@ -114,7 +117,7 @@ module Noir
 
       def initialize(@verb, @path, @line, @body_type, @has_body,
                      @query_params, @form_params, @header_params, @cookie_params,
-                     @callees, @protocol = "http")
+                     @callees, @protocol = "http", @body_params = [] of String)
       end
     end
 
@@ -231,6 +234,7 @@ module Noir
       form_params = [] of String
       header_params = [] of String
       cookie_params = [] of String
+      body_params = [] of String
       body_type : String? = nil
       has_body = false
       callees = [] of Tuple(String, Int32)
@@ -252,6 +256,9 @@ module Noir
             has_body = true
           end
         end
+        if has_body && body_type.nil? && (body_re = config.body_read_re)
+          body_params = JvmTsHelpers.extract_json_body_keys(Noir::TreeSitter.node_text(body, source), body_re)
+        end
         # JavaCalleeExtractor takes (name, file_path, line); the route
         # extractor doesn't carry the file path, so drop the placeholder
         # here and let the analyzer attach the real path when it builds
@@ -265,7 +272,7 @@ module Noir
       end
 
       routes << Route.new(verb, full_path, line, body_type, has_body,
-        query_params, form_params, header_params, cookie_params, callees, protocol)
+        query_params, form_params, header_params, cookie_params, callees, protocol, body_params)
     end
 
     private def emit_handler_route(call : LibTreeSitter::TSNode,
