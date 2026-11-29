@@ -154,8 +154,9 @@ describe LLM do
         LLM.model_token_limit(xai, "grok-4.20-0309").should eq(1000000)
       end
 
-      it "includes grok-4.3 with 2000000 tokens" do
-        xai["grok-4.3"].should eq(2000000)
+      it "includes grok-4.3 with 1000000 tokens" do
+        xai["grok-4.3"].should eq(1000000)
+        LLM.model_token_limit(xai, "grok-4.3-latest").should eq(1000000)
       end
 
       it "includes grok-4.5 with 500000 tokens" do
