@@ -1,5 +1,5 @@
 fixture: fixtures/python/mcp_receivers/
-counts: {techs: 2, endpoints: 25}
+counts: {techs: 2, endpoints: 33}
 options:
   include_callee: true
 endpoints:
@@ -113,9 +113,6 @@ endpoints:
     protocol: "mcp"
     params:
       - {name: "topic", type: "json"}
-  - url: "mcp://review/tools/{handler}"
-    method: "MCP"
-    protocol: "mcp"
   - url: "mcp://review/tools/const_tool"
     method: "MCP"
     protocol: "mcp"
@@ -131,3 +128,38 @@ endpoints:
     protocol: "mcp"
     params:
       - {name: "limit", type: "json"}
+  - url: "mcp://mcp/tools/selected"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "item_id", type: "json"}
+  - url: "mcp://mcp/tools/load"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "key", type: "json"}
+  - url: "mcp://qualified/tools/qualified_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://module-server/tools/module_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://review/tools/neg"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://review/tools/str"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://review/tools/direct_lambda"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://review/tools/constructor_tool"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://review/tools/{runtime_member}"
+    method: "MCP"
+    protocol: "mcp"
