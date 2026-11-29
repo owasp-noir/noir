@@ -80,7 +80,9 @@ module Noir
                    "generator_function", "generator_function_declaration", "method_definition"}
     REFERENCES = {"identifier", "member_expression", "subscript_expression"}
     STRINGS    = {"string", "template_string"}
-    MAX_HOPS   = 16
+    # Expressions that can produce a name without being one.
+    COMPUTED_NAMES = {"binary_expression", "call_expression", "ternary_expression", "parenthesized_expression", "await_expression"}
+    MAX_HOPS       = 16
 
     SDK_TYPE_MODULES   = %w[@modelcontextprotocol/sdk @modelcontextprotocol/server @modelcontextprotocol/core @modelcontextprotocol/client]
     SDK_SERVER_MODULES = %w[@modelcontextprotocol/sdk @modelcontextprotocol/server]
@@ -224,9 +226,9 @@ module Noir
         return if args.size < (kind == "resource" ? 4 : 3)
       else
         receiver = TS.field(fn, "object") || return
-        return unless legacy_call?(kind, args)
         receiver_evidence = receiver_kind(receiver)
         return if receiver_evidence.not_server?
+        return unless legacy_call?(kind, args, computed_name: receiver_evidence.server?)
       end
 
       handler, callees = callback_facts(callback)
@@ -257,7 +259,11 @@ module Noir
       with_value(args[-2]) { |_, config| TS.node_type(config) == "object" } || false
     end
 
-    private def legacy_call?(kind : String, args : Array(Node)) : Bool
+    # On a receiver known to be a server the name may be any expression that
+    # yields a string (`PREFIX + "search"`, `nameFor(tool)`): the registration
+    # is real and is reported with its name unread. An unknown receiver needs
+    # a name that reads as one.
+    private def legacy_call?(kind : String, args : Array(Node), *, computed_name : Bool = false) : Bool
       minimum, maximum = case kind
                          when "tool"     then {2, 5}
                          when "resource" then {3, 4}
@@ -265,7 +271,8 @@ module Noir
                          end
       return false unless args.size.in?(minimum..maximum)
       name_type = TS.node_type(args.first)
-      return false unless STRINGS.includes?(name_type) || REFERENCES.includes?(name_type)
+      return false unless STRINGS.includes?(name_type) || REFERENCES.includes?(name_type) ||
+                          (computed_name && COMPUTED_NAMES.includes?(name_type))
       callback = args.last
       type = TS.node_type(callback)
       return true if FUNCTIONS.includes?(type)

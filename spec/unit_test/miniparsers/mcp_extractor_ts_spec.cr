@@ -390,6 +390,20 @@ describe Noir::TreeSitterMcpExtractor do
     ])
   end
 
+  it "keeps a computed name on a known server and requires a readable one elsewhere" do
+    source = <<-TS
+      const server = new McpServer();
+      server.tool(PREFIX + "search", { q: z.string() }, () => {});
+      server.prompt(nameFor("ask"), () => {});
+      server.tool({ not: "a name" }, () => {});
+      ctx.server.tool(PREFIX + "other", () => {});
+      TS
+    result = Noir::TreeSitterMcpExtractor.extract(source, in_package: true).not_nil!
+    result.registrations.map { |entry| {entry.kind, entry.name, entry.name_resolved, entry.params} }.should eq([
+      {"tool", "PREFIX + \"search\"", false, ["q"]}, {"prompt", "nameFor(\"ask\")", false, [] of String},
+    ])
+  end
+
   it "does not read through nearer destructured, default, rest, loop, or catch bindings" do
     source = <<-JS
       const name = "outer";
