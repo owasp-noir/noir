@@ -149,12 +149,14 @@ describe LLM do
         xai["grok-code-fast-1"].should eq(2000000)
       end
 
-      it "includes grok-4.20 with 2000000 tokens" do
-        xai["grok-4.20"].should eq(2000000)
+      it "includes grok-4.20 with 1000000 tokens" do
+        xai["grok-4.20"].should eq(1000000)
+        LLM.model_token_limit(xai, "grok-4.20-0309").should eq(1000000)
       end
 
-      it "includes grok-4.3 with 2000000 tokens" do
-        xai["grok-4.3"].should eq(2000000)
+      it "includes grok-4.3 with 1000000 tokens" do
+        xai["grok-4.3"].should eq(1000000)
+        LLM.model_token_limit(xai, "grok-4.3-latest").should eq(1000000)
       end
 
       it "includes grok-4.5 with 500000 tokens" do
@@ -171,6 +173,38 @@ describe LLM do
 
       it "includes grok-build-0.1 with 256000 tokens" do
         xai["grok-build-0.1"].should eq(256000)
+      end
+
+      it "includes grok-4.6 with 500000 tokens" do
+        xai["grok-4.6"].should eq(500000)
+        LLM.model_token_limit(xai, "grok-4.6-latest").should eq(500000)
+      end
+
+      it "includes grok-4.7 with 500000 tokens" do
+        xai["grok-4.7"].should eq(500000)
+        LLM.model_token_limit(xai, "grok-4.7-latest").should eq(500000)
+      end
+
+      it "includes grok-build-latest with 500000 tokens" do
+        xai["grok-build-latest"].should eq(500000)
+      end
+
+      it "includes grok-4.20-reasoning with 1000000 tokens" do
+        xai["grok-4.20-reasoning"].should eq(1000000)
+        LLM.model_token_limit(xai, "grok-4.20-reasoning-latest").should eq(1000000)
+      end
+
+      it "includes grok-4.20-non-reasoning with 1000000 tokens" do
+        xai["grok-4.20-non-reasoning"].should eq(1000000)
+        LLM.model_token_limit(xai, "grok-4.20-non-reasoning-latest").should eq(1000000)
+      end
+
+      it "includes grok-4.20-0309-reasoning with 1000000 tokens" do
+        xai["grok-4.20-0309-reasoning"].should eq(1000000)
+      end
+
+      it "includes grok-4.20-0309-non-reasoning with 1000000 tokens" do
+        xai["grok-4.20-0309-non-reasoning"].should eq(1000000)
       end
 
       it "has default of 8000" do
