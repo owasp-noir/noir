@@ -47,11 +47,13 @@ MCP mcp://weather/resources/station
 
 | 언어 | 기술 | 읽는 내용 |
 |---|---|---|
-| Python | `python_fastmcp` | [FastMCP](https://gofastmcp.com)와 공식 SDK의 `mcp.server.fastmcp`: `@mcp.tool`, `@mcp.resource`, `@mcp.prompt`, 호출형 `mcp.tool(name="x")(fn)`, `mcp.add_tool(fn)`. `@mcp.custom_route`로 추가한 HTTP 라우트는 일반 HTTP 엔드포인트로 보고합니다. |
+| Python | `python_fastmcp` | [FastMCP](https://gofastmcp.com)와 공식 SDK의 `mcp.server.fastmcp`: `@mcp.tool`, `@mcp.resource`, `@mcp.prompt`, 호출형 `mcp.tool(name="x")(fn)`과 `mcp.tool(fn)`, `mcp.add_tool(fn)`. `@mcp.custom_route`로 추가한 HTTP 라우트는 일반 HTTP 엔드포인트로 보고합니다. |
 | Python | `python_mcp` | 공식 `mcp` 패키지: 같은 데코레이터를 쓰는 `MCPServer`, 그리고 tool을 `Tool(name=..., inputSchema={...})`로 선언하는 저수준 `Server`. |
 | JavaScript / TypeScript | `js_mcp` | 공식 SDK(`@modelcontextprotocol/sdk`, `@modelcontextprotocol/server` 모두): `registerTool`, `registerResource`, `registerPrompt`, 이전 방식인 `tool`, `resource`, `prompt` 오버로드, 그리고 tool이 `name`과 `inputSchema`를 가진 객체로 선언되는 저수준 `Server`. |
 
 인자는 Python에서는 함수 시그니처에서, TypeScript에서는 입력 스키마(Zod shape, `z.object({...})`, JSON Schema 리터럴)에서 읽습니다. FastMCP의 `Context`처럼 프레임워크가 주입하는 파라미터는 인자가 아닙니다.
+
+등록 코드는 서버를 만드는 곳과 떨어져 있는 경우가 많습니다. Python에서는 다른 모듈에서 import한 서버, 함수 인자로 받은 서버, `self`에 보관한 서버, SDK 서버 클래스의 서브클래스로 만든 서버를 따라갑니다. TypeScript에서는 SDK에 의존하는 패키지의 모든 파일을 읽고, 워크스페이스 패키지 하나를 거쳐 SDK에 의존하는 패키지도 읽습니다.
 
 ## 조회
 

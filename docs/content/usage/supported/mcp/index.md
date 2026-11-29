@@ -47,11 +47,13 @@ A tool registered under a name Noir could not read to a string, such as a consta
 
 | Language | Technology | What is read |
 |---|---|---|
-| Python | `python_fastmcp` | [FastMCP](https://gofastmcp.com) and the official SDK's `mcp.server.fastmcp`: `@mcp.tool`, `@mcp.resource`, `@mcp.prompt`, the call form `mcp.tool(name="x")(fn)` and `mcp.add_tool(fn)`. HTTP routes added with `@mcp.custom_route` are reported as ordinary HTTP endpoints. |
+| Python | `python_fastmcp` | [FastMCP](https://gofastmcp.com) and the official SDK's `mcp.server.fastmcp`: `@mcp.tool`, `@mcp.resource`, `@mcp.prompt`, the call forms `mcp.tool(name="x")(fn)` and `mcp.tool(fn)`, and `mcp.add_tool(fn)`. HTTP routes added with `@mcp.custom_route` are reported as ordinary HTTP endpoints. |
 | Python | `python_mcp` | The official `mcp` package: `MCPServer` with the same decorators, and the low-level `Server`, whose tools are declared as `Tool(name=..., inputSchema={...})`. |
 | JavaScript / TypeScript | `js_mcp` | The official SDK, both `@modelcontextprotocol/sdk` and `@modelcontextprotocol/server`: `registerTool`, `registerResource`, `registerPrompt`, the older `tool`, `resource` and `prompt` overloads, and the low-level `Server`, whose tools are objects with a `name` and an `inputSchema`. |
 
 Arguments come from the function signature in Python and from the input schema in TypeScript: a Zod shape, `z.object({...})` or a JSON Schema literal. Parameters the framework injects, such as a FastMCP `Context`, are not arguments.
+
+Registration is often written away from where the server is built. In Python, Noir follows a server that is imported from another module, passed to a function as a parameter, kept on `self`, or built from a subclass of the SDK's server class. In TypeScript, every file of a package that depends on the SDK is read, and so is a package that depends on it through one workspace package.
 
 ## Querying
 
