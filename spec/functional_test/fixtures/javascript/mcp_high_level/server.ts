@@ -32,3 +32,18 @@ server.registerResource("unread-uri", getUri(), {}, async () => {});
 server.registerPrompt("describe", { argsSchema: z.object({ topic: z.string() }) }, async () => {});
 
 registerHelpers(server);
+
+import * as namespace from "./constants.js";
+server.tool("namespace", namespace.searchSchema, namespace.handleSearch);
+const loaded = await import("./constants.js");
+server.tool("awaited", loaded.searchSchema, loaded.handleSearch);
+
+server.registerTool(ToolName.ECHO, { inputSchema: { message: z.string() } }, async () => {});
+server.registerTool(ToolName.ADD, { inputSchema: { a: z.number(), b: z.number() } }, async () => {});
+server.registerTool({}, {}, async () => {});
+
+class Agent {}
+const agent = new Agent();
+window.prompt("Enter value", fallback);
+llm.prompt("Summarize this", options);
+agent.tool("agent-tool", fn);

@@ -10,12 +10,14 @@ module Noir
     alias Node = LibTreeSitter::TSNode
     alias TS = TreeSitter
 
-    record Import, source : String, path : String, exported : String?
+    record Import, source : String, path : String
     record Registration, kind : String, name : String, name_resolved : Bool,
       line : Int32, params : Array(String), uri : String?,
       handler : Handler?, callees : Array(JSCalleeExtractor::Entry)
     record FileResult, registrations : Array(Registration), server_names : Array(String)
-    private record Binding, value : Node?
+    private record ModuleBinding, specifier : String, exported : String? = nil
+    private record Binding, value : Node? = nil, type : Node? = nil,
+      imported : ModuleBinding? = nil, immutable : Bool = true, parameter : Bool = false
 
     METHOD_KINDS = {
       "registerTool" => "tool", "registerResource" => "resource", "registerPrompt" => "prompt",
@@ -28,7 +30,9 @@ module Noir
     STRINGS    = {"string", "template_string"}
     MAX_HOPS   = 16
 
-    SDK_TYPE_MODULES = %w[@modelcontextprotocol/sdk @modelcontextprotocol/server @modelcontextprotocol/core @modelcontextprotocol/client]
+    SDK_TYPE_MODULES   = %w[@modelcontextprotocol/sdk @modelcontextprotocol/server @modelcontextprotocol/core @modelcontextprotocol/client]
+    SDK_SERVER_MODULES = %w[@modelcontextprotocol/sdk @modelcontextprotocol/server]
+    SERVER_TYPES       = {"McpServer", "Server"}
 
     def self.extract(source : String, path : String = "source.ts", in_package : Bool = false,
                      include_callees : Bool = false, imports : Proc(String, Import?)? = nil, *, via_workspace : Bool = false) : FileResult?
@@ -37,7 +41,7 @@ module Noir
       result = nil
       TS.parse_js_family(source, path) do |root|
         extractor = new(source, path, root, include_callees, imports)
-        full_scope = in_package || (has_sdk_marker && extractor.sdk_import?(root))
+        full_scope = in_package || (has_sdk_marker && extractor.sdk_imported)
         result = extractor.extract(workspace_only: !full_scope) if full_scope || via_workspace
       end
       result
@@ -47,7 +51,11 @@ module Noir
                              @imports : Proc(String, Import?)? = nil)
     end
 
-    protected def sdk_import?(node : Node) : Bool
+    protected getter sdk_imported : Bool do
+      @source.includes?("@modelcontextprotocol/") && sdk_import?(@root)
+    end
+
+    private def sdk_import?(node : Node) : Bool
       specifier = case TS.node_type(node)
                   when "import_statement"
                     TS.field(node, "source")
@@ -158,7 +166,8 @@ module Noir
       elsif modern
         return if args.size < (kind == "resource" ? 4 : 3)
       else
-        return unless legacy_call?(kind, args)
+        receiver = TS.field(fn, "object") || return
+        return unless legacy_call?(kind, args) && legacy_server?(receiver, callback)
       end
 
       handler, callees = callback_facts(callback)
@@ -209,6 +218,106 @@ module Noir
       FUNCTIONS.includes?(declaration_type) || REFERENCES.includes?(declaration_type) || declaration_type == "call_expression"
     end
 
+    private def legacy_server?(receiver : Node, callback : Node) : Bool
+      receiver = TS.unwrap_expression(receiver)
+      return false unless identifier?(receiver) || this_member(receiver)
+      if server_expression?(receiver)
+        return true
+      end
+
+      identifier?(receiver) && File.extname(@path).in?(".js", ".mjs", ".cjs") &&
+        FUNCTIONS.includes?(TS.node_type(callback)) && sdk_imported &&
+        (local_binding(receiver).try(&.parameter) || false)
+    end
+
+    private def server_expression?(node : Node, depth : Int32 = 0) : Bool
+      return false if depth >= MAX_HOPS
+      node = TS.unwrap_expression(node)
+      case TS.node_type(node)
+      when "new_expression"
+        constructor = TS.field(node, "constructor") || return false
+        sdk_server_reference?(constructor, allow_ambient: true)
+      when "identifier"
+        binding = local_binding(node) || return false
+        return true if sdk_server_type?(binding.type)
+        binding.value.try { |value| server_expression?(value, depth + 1) } || false
+      else
+        property = this_member(node) || return false
+        body = enclosing_class(node) || return false
+        class_server_property?(body, property, depth + 1)
+      end
+    end
+
+    private def sdk_server_type?(type_annotation : Node?) : Bool
+      type = type_annotation.try { |node| TS.first_named_arg(node) } || return false
+      if TS.node_type(type) == "generic_type"
+        type = TS.field(type, "name") || return false
+      end
+      sdk_server_reference?(type)
+    end
+
+    private def sdk_server_reference?(node : Node, *, allow_ambient : Bool = false) : Bool
+      if TS.node_type(node).in?("identifier", "type_identifier")
+        binding = local_binding(node)
+        return allow_ambient && SERVER_TYPES.includes?(text(node)) unless binding
+        imported = binding.imported || return false
+        return SERVER_TYPES.includes?(imported.exported) && sdk_server_module?(imported.specifier)
+      end
+
+      namespace = TS.field(node, "object") || TS.field(node, "module") || return false
+      return false unless identifier?(namespace)
+      member = member_name(node) || TS.field(node, "name").try { |name| text(name) }
+      imported = local_binding(namespace).try(&.imported) || return false
+      imported.exported.nil? && SERVER_TYPES.includes?(member) && sdk_server_module?(imported.specifier)
+    end
+
+    private def sdk_server_module?(specifier : String) : Bool
+      !client_import?(specifier) && SDK_SERVER_MODULES.any? { |sdk| specifier == sdk || specifier.starts_with?("#{sdk}/") }
+    end
+
+    private def class_server_property?(body : Node, property : String, depth : Int32) : Bool
+      TS.each_named_arg(body) do |member|
+        case TS.node_type(member)
+        when "public_field_definition", "field_definition"
+          key = TS.field(member, "name") || TS.field(member, "property") || next
+          next unless text(key) == property || literal(key) == property
+          return true if sdk_server_type?(TS.field(member, "type"))
+          if value = TS.field(member, "value")
+            return true if server_expression?(value, depth)
+          end
+        when "method_definition"
+          if TS.field(member, "name").try { |name| text(name) == "constructor" }
+            if param = parameter_node(member, property)
+              return true if parameter_property?(param) && sdk_server_type?(TS.field(param, "type"))
+            end
+          end
+          return true if server_property_assignment?(member, property, depth)
+        end
+      end
+      false
+    end
+
+    private def parameter_property?(parameter : Node) : Bool
+      LibTreeSitter.ts_node_child_count(parameter).times do |i|
+        child = LibTreeSitter.ts_node_child(parameter, i)
+        return true if TS.node_type(child).in?("accessibility_modifier", "readonly")
+      end
+      false
+    end
+
+    private def server_property_assignment?(node : Node, property : String, depth : Int32) : Bool
+      type = TS.node_type(node)
+      return false if type == "class_body" || (FUNCTIONS.includes?(type) && !type.in?("arrow_function", "method_definition"))
+      if type == "assignment_expression"
+        left = TS.field(node, "left")
+        if left && this_member(left) == property
+          return true if TS.field(node, "right").try { |right| server_expression?(right, depth) }
+        end
+      end
+      TS.each_named_arg(node) { |child| return true if server_property_assignment?(child, property, depth) }
+      false
+    end
+
     private def readable_name(node : Node, resolve_const : Bool) : {String, Bool}
       name = if resolve_const
                with_value(node) { |owner, value| owner.literal(value) }
@@ -216,8 +325,7 @@ module Noir
                literal(node)
              end
       return {name, true} if name
-      node = TS.unwrap_expression(node)
-      {identifier?(node) ? text(node) : "dynamic", false}
+      {text(node), false}
     end
 
     private def config_keys(config : Node, kind : String) : Array(String)?
@@ -258,7 +366,8 @@ module Noir
       schema = property_value(node, "inputSchema") || return
       name_node = property_value(node, "name") || return
       return unless TS.node_type(TS.unwrap_expression(name_node)) == "string" || tool_declaration_evidence
-      name, resolved = readable_name(name_node, resolve_const: false)
+      member = member_name(TS.unwrap_expression(name_node))
+      name, resolved = readable_name(name_node, resolve_const: !member.nil?)
       Registration.new("tool", name, resolved, TS.node_start_row(node) + 1,
         schema_keys(schema) || [] of String, nil, nil, [] of JSCalleeExtractor::Entry)
     end
@@ -308,11 +417,8 @@ module Noir
         when "object"
           type = owner.literal(owner.property_value(value, "type"))
           properties = owner.property_value(value, "properties")
-          if type == "object"
-            properties ? owner.with_value(properties) { |context, shape| context.object_keys(shape) } : [] of String
-          else
-            owner.object_keys(value)
-          end
+          keys = properties.try { |props| owner.with_value(props) { |context, shape| context.object_keys(shape) } }
+          keys || (type == "object" ? [] of String : owner.object_keys(value))
         when "call_expression"
           owner.call_schema_keys(value, depth + 1)
         when "member_expression", "subscript_expression"
@@ -326,25 +432,42 @@ module Noir
     protected def call_schema_keys(call : Node, depth : Int32) : Array(String)?
       fn = TS.field(call, "function") || return
       args = arguments(call)
-      if (member_name(fn) || text(fn)).in?("object", "strictObject")
+      method = member_name(fn) || text(fn)
+      if method.in?("object", "strictObject")
         return args.first?.try { |arg| with_value(arg) { |owner, shape| owner.object_keys(shape) } }
       end
       # Look through a chain before visiting wrapper arguments. Never descend
       # into callback bodies or treat an arbitrary options object as a schema.
-      if receiver = TS.field(fn, "object")
-        if TS.node_type(receiver).in?("call_expression", "identifier", "member_expression")
-          if keys = schema_keys(receiver, depth)
-            return keys
-          end
-        end
+      keys = TS.field(fn, "object").try { |receiver| schema_keys(receiver, depth) }
+      case method
+      when "extend", "merge", "and"
+        extra = args.first?.try { |arg| schema_keys(arg, depth) }
+        return (keys | extra) if keys && extra
+        return keys || extra
+      when "pick", "omit"
+        mask = args.first?.try { |arg| schema_mask(arg) }
+        return keys unless keys && mask
+        return method == "pick" ? (keys & mask) : (keys - mask)
       end
+      return keys if keys
+
       args.each do |arg|
-        next unless TS.node_type(arg).in?("call_expression", "identifier", "member_expression")
+        next unless TS.node_type(arg).in?("call_expression", "identifier", "member_expression", "subscript_expression")
         if keys = schema_keys(arg, depth)
           return keys
         end
       end
       nil
+    end
+
+    private def schema_mask(node : Node) : Array(String)?
+      return unless TS.node_type(node) == "object"
+      keys = [] of String
+      TS.each_named_arg(node) do |child|
+        entry = property(child) || return
+        keys << entry[0]
+      end
+      keys
     end
 
     private def resource_uri(node : Node) : String?
@@ -361,13 +484,9 @@ module Noir
       empty = [] of JSCalleeExtractor::Entry
       reference = REFERENCES.includes?(TS.node_type(callback))
       name = reference ? text(callback) : "closure"
-      facts = if (member = member_name(callback)) && (receiver = TS.field(callback, "object"))
-                if TS.node_type(receiver) == "this"
-                  class_handler(callback, member).try { |method| callback_definition(method, name) }
-                else
-                  with_value(receiver) do |owner, object|
-                    owner.object_handler(object, member).try { |method| owner.callback_definition(method, name) }
-                  end
+      facts = if member = this_member(callback)
+                enclosing_class(callback).try do |body|
+                  method_definition(body, member).try { |method| callback_definition(method, name) }
                 end
               else
                 with_value(callback) { |owner, node| owner.callback_definition(node, name) }
@@ -382,14 +501,30 @@ module Noir
       end
     end
 
-    protected def object_handler(object : Node, name : String) : Node?
-      return unless TS.node_type(object) == "object"
-      property_value(object, name) || method_definition(object, name)
+    private def member_value(node : Node, name : String) : Node?
+      case TS.node_type(node)
+      when "object"
+        property_value(node, name) || method_definition(node, name)
+      when "enum_declaration"
+        if body = TS.field(node, "body")
+          TS.each_named_arg(body) do |entry|
+            key = TS.field(entry, "name") || next
+            return TS.field(entry, "value") if text(key) == name || literal(key) == name
+          end
+        end
+      end
     end
 
-    private def class_handler(reference : Node, name : String) : Node?
+    private def this_member(node : Node) : String?
+      receiver = TS.field(node, "object") || return
+      member_name(node) if TS.node_type(receiver) == "this"
+    end
+
+    private def enclosing_class(reference : Node) : Node?
       while scope = TS.parent(reference)
-        return method_definition(scope, name) if TS.node_type(scope) == "class_body"
+        type = TS.node_type(scope)
+        return scope if type == "class_body"
+        return if FUNCTIONS.includes?(type) && !type.in?("arrow_function", "method_definition")
         reference = scope
       end
       nil
@@ -415,76 +550,202 @@ module Noir
       TS.node_type(node).in?("identifier", "shorthand_property_identifier")
     end
 
-    # Resolve visible, immutable declarations. A parameter or mutable
-    # binding shadows any outer constant with the same name.
+    # Find the nearest binding, even if its value is unavailable.
     private def local_binding(use : Node) : Binding?
       name = text(use)
       node = use
       while scope = TS.parent(node)
         type = TS.node_type(scope)
-        if type.in?("program", "statement_block")
+        case type
+        when "program", "statement_block", "switch_body"
           if binding = scope_binding(scope, name)
             return binding
           end
-        elsif FUNCTIONS.includes?(type) && parameter?(scope, name)
-          return Binding.new(nil)
+        when "for_in_statement", "catch_clause"
+          pattern = type == "catch_clause" ? TS.field(scope, "parameter") : TS.field(scope, "left") if type == "catch_clause" || TS.field(scope, "kind")
+          return Binding.new if pattern && pattern_binds?(pattern, name)
+        when "for_statement"
+          if initializer = TS.field(scope, "initializer")
+            if initializer_binding = declaration_binding(initializer, name)
+              return initializer_binding
+            end
+          end
+        else
+          if FUNCTIONS.includes?(type)
+            if param = parameter_node(scope, name)
+              return Binding.new(type: TS.field(param, "type"), parameter: true)
+            end
+            if type != "method_definition" && TS.field(scope, "name").try { |id| text(id) == name }
+              return Binding.new(scope)
+            end
+          end
         end
         node = scope
       end
       nil
     end
 
-    private def parameter?(fn : Node, name : String) : Bool
-      return true if TS.field(fn, "parameter").try { |param| text(param) == name }
+    private def parameter_node(fn : Node, name : String) : Node?
+      if single = TS.field(fn, "parameter")
+        return single if pattern_binds?(single, name)
+      end
       if params = TS.field(fn, "parameters")
         TS.each_named_arg(params) do |param|
           binding = TS.field(param, "pattern") || param
-          return true if TS.node_type(binding) == "identifier" && text(binding) == name
+          return param if pattern_binds?(binding, name)
         end
       end
-      false
+      nil
+    end
+
+    private def pattern_binds?(pattern : Node, name : String) : Bool
+      case TS.node_type(pattern)
+      when "identifier", "shorthand_property_identifier_pattern"
+        text(pattern) == name
+      when "assignment_pattern", "object_assignment_pattern"
+        TS.field(pattern, "left").try { |node| pattern_binds?(node, name) } || false
+      when "pair_pattern"
+        TS.field(pattern, "value").try { |node| pattern_binds?(node, name) } || false
+      when "object_pattern", "array_pattern", "rest_pattern"
+        TS.each_named_arg(pattern) { |node| return true if pattern_binds?(node, name) }
+        false
+      else
+        false
+      end
     end
 
     private def scope_binding(scope : Node, name : String) : Binding?
       TS.each_named_arg(scope) do |stmt|
         stmt = TS.field(stmt, "declaration") || next if TS.node_type(stmt) == "export_statement"
-        case TS.node_type(stmt)
-        when "function_declaration", "generator_function_declaration"
-          return Binding.new(stmt) if TS.field(stmt, "name").try { |id| text(id) == name }
-        when "lexical_declaration", "variable_declaration"
-          TS.each_named_arg(stmt) do |decl|
-            id = TS.field(decl, "name") || next
-            next unless TS.node_type(id) == "identifier" && text(id) == name
-            value = TS.field(decl, "value") if TS.field(stmt, "kind").try { |kind| text(kind) == "const" }
-            return Binding.new(value)
+        if binding = declaration_binding(stmt, name)
+          return binding
+        end
+      end
+      nil
+    end
+
+    private def declaration_binding(stmt : Node, name : String) : Binding?
+      case TS.node_type(stmt)
+      when "function_declaration", "generator_function_declaration", "class_declaration", "enum_declaration",
+           "interface_declaration", "type_alias_declaration"
+        return Binding.new(stmt) if TS.field(stmt, "name").try { |id| text(id) == name }
+      when "lexical_declaration", "variable_declaration"
+        immutable = TS.field(stmt, "kind").try { |kind| text(kind) == "const" } || false
+        TS.each_named_arg(stmt) do |decl|
+          pattern = TS.field(decl, "name") || next
+          next unless pattern_binds?(pattern, name)
+          value = TS.field(decl, "value")
+          if TS.node_type(pattern) == "identifier"
+            imported = value.try { |node| module_binding(node) }
+            return Binding.new(value, TS.field(decl, "type"), imported, immutable)
+          end
+          imported = value.try { |node| module_binding(node) }
+          if imported && imported.exported.nil? && (key = imported_key(pattern, name))
+            return Binding.new(imported: ModuleBinding.new(imported.specifier, key), immutable: immutable)
+          end
+          return Binding.new
+        end
+      when "import_statement"
+        if imported = static_import(stmt, name)
+          return Binding.new(imported: imported)
+        end
+      end
+      nil
+    end
+
+    private def imported_key(pattern : Node, name : String) : String?
+      return unless TS.node_type(pattern) == "object_pattern"
+      TS.each_named_arg(pattern) do |item|
+        return name if TS.node_type(item) == "shorthand_property_identifier_pattern" && text(item) == name
+        next unless TS.node_type(item) == "pair_pattern"
+        value = TS.field(item, "value") || next
+        next unless identifier?(value) && text(value) == name
+        key = TS.field(item, "key") || next
+        return TS.node_type(key) == "property_identifier" ? text(key) : literal(key)
+      end
+    end
+
+    private def static_import(stmt : Node, local : String) : ModuleBinding?
+      specifier = literal(TS.field(stmt, "source")) || return
+      clause = TS.first_named_arg(stmt) || return
+      return unless TS.node_type(clause) == "import_clause"
+      TS.each_named_arg(clause) do |node|
+        case TS.node_type(node)
+        when "identifier"
+          return ModuleBinding.new(specifier, "default") if text(node) == local
+        when "namespace_import"
+          return ModuleBinding.new(specifier) if TS.first_named_arg(node).try { |id| text(id) == local }
+        when "named_imports"
+          TS.each_named_arg(node) do |import|
+            name = TS.field(import, "name") || next
+            alias_node = TS.field(import, "alias") || name
+            return ModuleBinding.new(specifier, literal(name) || text(name)) if text(alias_node) == local
           end
         end
       end
       nil
     end
 
-    protected def with_value(node : Node, allow_import : Bool = true, &block : TreeSitterMcpExtractor, Node -> T) : T? forall T
-      MAX_HOPS.times do
+    private def module_binding(node : Node) : ModuleBinding?
+      node = TS.unwrap_expression(node)
+      exported = member_name(node)
+      if exported
+        node = TS.field(node, "object") || return
         node = TS.unwrap_expression(node)
-        return block.call(self, node) unless identifier?(node)
-        if binding = local_binding(node)
-          node = binding.value || return
-          next
-        end
-        if allow_import && (dependency = @imports.try(&.call(text(node))))
-          return with_import(dependency, &block)
-        end
-        return
       end
-      nil
+      awaited = TS.node_type(node) == "await_expression"
+      node = TS.first_named_arg(node) || return if awaited
+      return unless TS.node_type(node) == "call_expression"
+      fn = TS.field(node, "function") || return
+      return unless text(fn) == "require" || (awaited && text(fn) == "import")
+      args = TS.field(node, "arguments") || return
+      if specifier = literal(TS.first_named_arg(args))
+        ModuleBinding.new(specifier, exported)
+      end
     end
 
-    private def with_import(dependency : Import, &block : TreeSitterMcpExtractor, Node -> T) : T? forall T
+    # Resolve a member chain from its base. The pending member names travel
+    # into imported modules while their trees are alive.
+    protected def with_value(node : Node, allow_import : Bool = true, members : Array(String)? = nil,
+                             &block : TreeSitterMcpExtractor, Node -> T) : T? forall T
+      pending = members || [] of String
+      fallback = nil.as(Node?)
+      MAX_HOPS.times do
+        node = TS.unwrap_expression(node)
+        if identifier?(node)
+          binding = local_binding(node) || break
+          break unless binding.immutable
+          if imported = binding.imported
+            exported = imported.exported || pending.pop? || break
+            if allow_import
+              result = with_import(imported.specifier, exported, pending, &block)
+              return result unless result.nil?
+            end
+            break
+          end
+          node = binding.value || break
+        elsif (key = member_name(node)) && (receiver = TS.field(node, "object"))
+          fallback ||= node if pending.empty?
+          pending << key
+          node = receiver
+        elsif key = pending.pop?
+          node = member_value(node, key) || break
+        else
+          return block.call(self, node)
+        end
+      end
+      # A fluent schema's .shape has no literal member to resolve.
+      fallback.try { |member| block.call(self, member) }
+    end
+
+    private def with_import(specifier : String, export_name : String, members : Array(String),
+                            &block : TreeSitterMcpExtractor, Node -> T) : T? forall T
+      dependency = @imports.try(&.call(specifier)) || return
       result = nil
       TS.parse_js_family(dependency.source, dependency.path) do |root|
         owner = self.class.new(dependency.source, dependency.path, root, @include_callees)
-        if exported = owner.exported_value(dependency.exported || "default")
-          result = owner.with_value(exported, &block)
+        if exported = owner.exported_value(export_name)
+          result = owner.with_value(exported, members: members, &block)
         end
       end
       result
@@ -503,7 +764,7 @@ module Noir
           return value
         end
         if decl = TS.field(stmt, "declaration")
-          if FUNCTIONS.includes?(TS.node_type(decl))
+          if FUNCTIONS.includes?(TS.node_type(decl)) || TS.node_type(decl) == "enum_declaration"
             return decl if TS.field(decl, "name").try { |name| text(name) == wanted }
           elsif TS.field(decl, "kind").try { |kind| text(kind) == "const" }
             TS.each_named_arg(decl) do |binding|
@@ -530,7 +791,7 @@ module Noir
       value = TS.field(assignment, "right") || return
       if text(target) == "module.exports"
         return value if wanted == "default"
-        return property_value(TS.unwrap_expression(value), wanted)
+        return with_value(value) { |_, object| member_value(object, wanted) }
       end
       return unless member_name(target) == wanted
       value if TS.field(target, "object").try { |owner| text(owner).in?("exports", "module.exports") }

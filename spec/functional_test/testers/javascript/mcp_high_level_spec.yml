@@ -1,5 +1,5 @@
 fixture: fixtures/javascript/mcp_high_level/
-counts: {techs: 1, endpoints: 15}
+counts: {techs: 1, endpoints: 20}
 options:
   include_callee: true
 endpoints:
@@ -27,7 +27,7 @@ endpoints:
     protocol: "mcp"
     params:
       - {name: "count", type: "json"}
-  - url: "mcp://Demo-Server/tools/{dynamic}"
+  - url: "mcp://Demo-Server/tools/{getName}"
     method: "MCP"
     protocol: "mcp"
   - url: "mcp://Demo-Server/resources/info"
@@ -73,3 +73,31 @@ endpoints:
     protocol: "mcp"
     params:
       - {name: "language", type: "json"}
+  - url: "mcp://Demo-Server/tools/namespace"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "query", type: "json"}
+    callees:
+      - {name: "searchIndex", path: "./spec/functional_test/fixtures/javascript/mcp_high_level/constants.ts", line: 10}
+  - url: "mcp://Demo-Server/tools/awaited"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "query", type: "json"}
+    callees:
+      - {name: "searchIndex", path: "./spec/functional_test/fixtures/javascript/mcp_high_level/constants.ts", line: 10}
+  - url: "mcp://Demo-Server/tools/{ToolName.ECHO}"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "message", type: "json"}
+  - url: "mcp://Demo-Server/tools/{ToolName.ADD}"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "a", type: "json"}
+      - {name: "b", type: "json"}
+  - url: "mcp://Demo-Server/tools/{dynamic}"
+    method: "MCP"
+    protocol: "mcp"
