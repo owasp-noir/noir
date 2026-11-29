@@ -406,6 +406,10 @@ describe LLM do
         google["gemini-4-argon"].should eq(983040)
       end
 
+      it "includes gemini-4-carbon with 983040 tokens" do
+        google["gemini-4-carbon"].should eq(983040)
+      end
+
       it "has default of 32760" do
         google["default"].should eq(32760)
       end
