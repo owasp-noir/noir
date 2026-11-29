@@ -337,9 +337,10 @@ module LLM
   #
   # The budget sizes the prompt alone, so where output shares or has its
   # own cap it is the *input* limit: GPT-5 through 5.3 take 272k of their
-  # 400k window, and the o-series leaves half of 200k for reasoning. A
-  # budget sized at the window ships bundles the API rejects whole. Claude
-  # Sonnet 4/4.5 reach 1M only behind a beta header this client never sends.
+  # 400k window, GPT-5.6 and GPT-6 922k of 1.05M, and the o-series leaves
+  # half of 200k for reasoning. A budget sized at the window ships bundles
+  # the API rejects whole. Claude Sonnet 4/4.5 reach 1M only behind a beta
+  # header this client never sends.
   #
   # A dated snapshot or channel id (`claude-opus-4-20250514`,
   # `gemini-3-pro-preview`) resolves to its base entry; a tier variant
@@ -389,9 +390,18 @@ module LLM
       "gpt-5.5-pro"          => 1000000,
       "gpt-5.5-mini"         => 1000000,
       "gpt-5.5-nano"         => 1000000,
-      "gpt-5.6-sol"          => 1000000,
-      "gpt-5.6-terra"        => 1000000,
-      "gpt-5.6-luna"         => 1000000,
+      "gpt-5.6"              => 922000,
+      "gpt-5.6-sol"          => 922000,
+      "gpt-5.6-terra"        => 922000,
+      "gpt-5.6-luna"         => 922000,
+      "gpt-6-astra"          => 922000,
+      "gpt-6-sol"            => 922000,
+      "gpt-6-luna"           => 922000,
+      "gpt-6-cyber"          => 922000,
+      "gpt-6.1-sol"          => 922000,
+      "gpt-6.1-terra"        => 922000,
+      "gpt-6.2-astra"        => 922000,
+      "gpt-6.2-sol"          => 922000,
       "default"              => 8000,
     },
     "xai" => {

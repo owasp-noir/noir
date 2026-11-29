@@ -109,16 +109,56 @@ describe LLM do
         openai["gpt-5.5"].should eq(1000000)
       end
 
-      it "includes gpt-5.6-sol with 1000000 tokens" do
-        openai["gpt-5.6-sol"].should eq(1000000)
+      it "includes gpt-5.6-sol with 922000 tokens" do
+        openai["gpt-5.6-sol"].should eq(922000)
       end
 
-      it "includes gpt-5.6-terra with 1000000 tokens" do
-        openai["gpt-5.6-terra"].should eq(1000000)
+      it "includes gpt-5.6-terra with 922000 tokens" do
+        openai["gpt-5.6-terra"].should eq(922000)
       end
 
-      it "includes gpt-5.6-luna with 1000000 tokens" do
-        openai["gpt-5.6-luna"].should eq(1000000)
+      it "includes gpt-5.6-luna with 922000 tokens" do
+        openai["gpt-5.6-luna"].should eq(922000)
+      end
+
+      it "sizes the gpt-5.6 alias like GPT-5.6 Sol, which it routes to" do
+        openai["gpt-5.6"].should eq(openai["gpt-5.6-sol"])
+        # gpt-5.6-cyber is a separate, Responses-only model, not a snapshot
+        # of the alias.
+        LLM.model_token_limit(openai, "gpt-5.6-cyber").should be_nil
+      end
+
+      it "includes gpt-6-astra with 922000 tokens" do
+        openai["gpt-6-astra"].should eq(922000)
+      end
+
+      it "includes gpt-6-sol with 922000 tokens" do
+        openai["gpt-6-sol"].should eq(922000)
+      end
+
+      it "includes gpt-6-luna with 922000 tokens" do
+        openai["gpt-6-luna"].should eq(922000)
+      end
+
+      it "includes gpt-6-cyber with 922000 tokens" do
+        openai["gpt-6-cyber"].should eq(922000)
+      end
+
+      it "includes gpt-6.1-sol with 922000 tokens" do
+        openai["gpt-6.1-sol"].should eq(922000)
+      end
+
+      it "includes gpt-6.1-terra with 922000 tokens" do
+        openai["gpt-6.1-terra"].should eq(922000)
+      end
+
+      it "includes gpt-6.2-astra with 922000 tokens" do
+        openai["gpt-6.2-astra"].should eq(922000)
+        LLM.model_token_limit(openai, "openai/gpt-6.2-astra").should eq(922000)
+      end
+
+      it "includes gpt-6.2-sol with 922000 tokens" do
+        openai["gpt-6.2-sol"].should eq(922000)
       end
 
       it "has default of 8000" do
