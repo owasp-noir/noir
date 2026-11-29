@@ -25,6 +25,11 @@ module McpEndpointSupport
   # `#`), a `trace "MCP <url>"` argument (a space) or a line of plain output.
   MCP_UNSAFE_SEGMENT_RE = /[^\p{L}\p{N}._~-]+/
 
+  # An unread name is shown as the expression that produced it. An identifier
+  # or a member chain is short; a call with arguments or a multi-line ternary
+  # is not, and the URL only has to tell two unread names apart.
+  MCP_UNREAD_NAME_MAX = 64
+
   # RFC 6570 operators that open a URI template expression. `?` and `&` make
   # the variables query parameters; the rest stay in the path.
   MCP_URI_QUERY_OPERATORS = {'?', '&'}
@@ -81,7 +86,7 @@ module McpEndpointSupport
                    server_fallback : String? = nil, uri : String? = nil,
                    name_resolved : Bool = true) : Endpoint
     segment = mcp_segment(name) || "unnamed"
-    segment = "{#{segment}}" unless name_resolved
+    segment = "{#{segment[0, MCP_UNREAD_NAME_MAX].rstrip('-')}}" unless name_resolved
     url = "mcp://#{mcp_server_segment(server, server_fallback)}/#{MCP_KIND_SEGMENTS[kind]}/#{segment}"
 
     all_params = params.dup

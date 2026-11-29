@@ -90,6 +90,18 @@ describe McpEndpointSupport do
     end
   end
 
+  it "caps the expression shown for an unread name" do
+    expression = "buildName({ prefix: env.PREFIX, parts: [alpha, beta, gamma, delta, epsilon, zeta] })"
+    endpoint = support.mcp_endpoint("tool", expression, "index.ts", 1, name_resolved: false)
+    segment = endpoint.url.lchop("mcp://server/tools/")
+    segment.should eq("{buildName-prefix-env.PREFIX-parts-alpha-beta-gamma-delta-epsilon}")
+    segment.size.should be <= McpEndpointSupport::MCP_UNREAD_NAME_MAX + 2
+
+    # A resolved name is the tool's real name and is never cut.
+    long_name = "a" * 100
+    support.mcp_endpoint("tool", long_name, "index.ts", 1).url.should eq("mcp://server/tools/#{long_name}")
+  end
+
   it "the optimizer adds no path parameter for a brace segment of an mcp URL" do
     endpoint = support.mcp_endpoint("tool", "TOOL_NAME", "index.ts", 1, name_resolved: false)
     optimized = EndpointOptimizer.new(NoirLogger.new(false, false, false, true), create_test_options).optimize([endpoint])
