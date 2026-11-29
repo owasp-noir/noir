@@ -15,9 +15,61 @@ module Noir
       line : Int32, params : Array(String), uri : String?,
       handler : Handler?, callees : Array(JSCalleeExtractor::Entry)
     record FileResult, registrations : Array(Registration), server_names : Array(String)
-    private record ModuleBinding, specifier : String, exported : String? = nil
+    private record ModuleBinding, specifier : String, exported : String? = nil, commonjs : Bool = false
     private record Binding, value : Node? = nil, type : Node? = nil,
-      imported : ModuleBinding? = nil, immutable : Bool = true, parameter : Bool = false
+      imported : ModuleBinding? = nil, immutable : Bool = true
+
+    private enum Receiver
+      NotServer
+      Unknown
+      Server
+    end
+
+    # A back edge provides no evidence. Results that depend on a back edge
+    # or the depth limit are reusable within this lookup only: a later lookup
+    # can start on the other side of a cycle and find independent evidence.
+    private class ResolutionMemo(K, V)
+      @complete = {} of K => V
+      @current = {} of K => V
+      @depth = 0
+      @incomplete = 0
+
+      def resolve(key : K, fallback : V, & : -> V) : V
+        return @complete[key] if @complete.has_key?(key)
+        return incomplete(@current[key]) if @current.has_key?(key)
+
+        checkpoint = @incomplete
+        walk_cutoffs = Fiber.current.noir_ts_walk_cutoffs
+        @current[key] = fallback
+        @depth += 1
+        begin
+          result = yield
+          if checkpoint == @incomplete && walk_cutoffs == Fiber.current.noir_ts_walk_cutoffs
+            @complete[key] = result
+            @current.delete(key)
+          else
+            @current[key] = result
+          end
+          result
+        ensure
+          @depth -= 1
+          if @depth.zero?
+            @current.clear
+            @incomplete = 0
+          end
+        end
+      end
+
+      def incomplete(fallback : V) : V
+        @incomplete += 1
+        fallback
+      end
+    end
+
+    private alias Span = Tuple(UInt32, UInt32)
+    @receivers = ResolutionMemo(Tuple(Span, Symbol, String?), Receiver).new
+    @schemas = ResolutionMemo(Span, Array(String)?).new
+    @scope_bindings = {} of Tuple(Span, String) => Binding?
 
     METHOD_KINDS = {
       "registerTool" => "tool", "registerResource" => "resource", "registerPrompt" => "prompt",
@@ -33,6 +85,7 @@ module Noir
     SDK_TYPE_MODULES   = %w[@modelcontextprotocol/sdk @modelcontextprotocol/server @modelcontextprotocol/core @modelcontextprotocol/client]
     SDK_SERVER_MODULES = %w[@modelcontextprotocol/sdk @modelcontextprotocol/server]
     SERVER_TYPES       = {"McpServer", "Server"}
+    GLOBAL_RECEIVERS   = {"window", "globalThis", "document", "console", "process", "navigator"}
 
     def self.extract(source : String, path : String = "source.ts", in_package : Bool = false,
                      include_callees : Bool = false, imports : Proc(String, Import?)? = nil, *, via_workspace : Bool = false) : FileResult?
@@ -94,6 +147,10 @@ module Noir
 
     private def text(node : Node) : String
       TS.node_text(node, @source)
+    end
+
+    private def span(node : Node) : Span
+      {LibTreeSitter.ts_node_start_byte(node), LibTreeSitter.ts_node_end_byte(node)}
     end
 
     protected def literal(node : Node?) : String?
@@ -167,11 +224,13 @@ module Noir
         return if args.size < (kind == "resource" ? 4 : 3)
       else
         receiver = TS.field(fn, "object") || return
-        return unless legacy_call?(kind, args) && legacy_server?(receiver, callback)
+        return unless legacy_call?(kind, args)
+        receiver_evidence = receiver_kind(receiver)
+        return if receiver_evidence.not_server?
       end
 
       handler, callees = callback_facts(callback)
-      return if workspace_only && !handler.try(&.line)
+      return if (workspace_only || receiver_evidence.try(&.unknown?)) && !handler.try(&.line)
 
       name, resolved = readable_name(registered_name, resolve_const: true)
       keys = case kind
@@ -205,7 +264,8 @@ module Noir
                          else                 {2, 4}
                          end
       return false unless args.size.in?(minimum..maximum)
-      return false unless TS.node_type(args.first).in?("string", "template_string", "identifier")
+      name_type = TS.node_type(args.first)
+      return false unless STRINGS.includes?(name_type) || REFERENCES.includes?(name_type)
       callback = args.last
       type = TS.node_type(callback)
       return true if FUNCTIONS.includes?(type)
@@ -218,42 +278,124 @@ module Noir
       FUNCTIONS.includes?(declaration_type) || REFERENCES.includes?(declaration_type) || declaration_type == "call_expression"
     end
 
-    private def legacy_server?(receiver : Node, callback : Node) : Bool
-      receiver = TS.unwrap_expression(receiver)
-      return false unless identifier?(receiver) || this_member(receiver)
-      if server_expression?(receiver)
-        return true
-      end
-
-      identifier?(receiver) && File.extname(@path).in?(".js", ".mjs", ".cjs") &&
-        FUNCTIONS.includes?(TS.node_type(callback)) && sdk_imported &&
-        (local_binding(receiver).try(&.parameter) || false)
+    protected def receiver_kind(node : Node, depth : Int32 = 0) : Receiver
+      return @receivers.incomplete(Receiver::Unknown) if depth >= MAX_HOPS
+      node = TS.unwrap_expression(node)
+      @receivers.resolve({span(node), :expression, nil}, Receiver::NotServer) { classify_receiver(node, depth) }
     end
 
-    private def server_expression?(node : Node, depth : Int32 = 0) : Bool
-      return false if depth >= MAX_HOPS
-      node = TS.unwrap_expression(node)
+    private def classify_receiver(node : Node, depth : Int32) : Receiver
       case TS.node_type(node)
       when "new_expression"
-        constructor = TS.field(node, "constructor") || return false
-        sdk_server_reference?(constructor, allow_ambient: true)
-      when "identifier"
-        binding = local_binding(node) || return false
-        return true if sdk_server_type?(binding.type)
-        binding.value.try { |value| server_expression?(value, depth + 1) } || false
+        constructor = TS.field(node, "constructor") || return Receiver::Unknown
+        sdk_server_reference?(constructor, allow_ambient: true) ? Receiver::Server : Receiver::NotServer
+      when "identifier", "shorthand_property_identifier"
+        binding = local_binding(node)
+        return GLOBAL_RECEIVERS.includes?(text(node)) ? Receiver::NotServer : Receiver::Unknown unless binding
+        typed = receiver_type(binding.type)
+        return typed unless typed.unknown?
+        if imported = binding.imported
+          return imported_receiver(imported, depth)
+        end
+        binding.value.try { |value| receiver_kind(value, depth + 1) } || Receiver::Unknown
+      when "call_expression"
+        fn = TS.field(node, "function") || return Receiver::Unknown
+        with_value(fn) { |owner, value| owner.factory_receiver(value, depth + 1) } || Receiver::Unknown
+      when "this"
+        body = enclosing_class(node) || return Receiver::Unknown
+        klass = TS.parent(body) || return Receiver::Unknown
+        if base = class_base(klass)
+          return Receiver::Server if sdk_server_reference?(base, allow_ambient: true)
+        end
+        Receiver::NotServer
       else
-        property = this_member(node) || return false
-        body = enclosing_class(node) || return false
-        class_server_property?(body, property, depth + 1)
+        if property = this_member(node)
+          if body = enclosing_class(node)
+            return class_receiver(body, property, depth)
+          end
+        elsif (member = member_name(node)) && (object = TS.field(node, "object")) && identifier?(object)
+          binding = local_binding(object)
+          return Receiver::NotServer if !binding && GLOBAL_RECEIVERS.includes?(text(object))
+          if imported = binding.try(&.imported)
+            if imported.exported.nil?
+              return imported_receiver(imported, depth, member)
+            end
+          end
+        end
+        Receiver::Unknown
       end
     end
 
-    private def sdk_server_type?(type_annotation : Node?) : Bool
-      type = type_annotation.try { |node| TS.first_named_arg(node) } || return false
-      if TS.node_type(type) == "generic_type"
-        type = TS.field(type, "name") || return false
+    private def imported_receiver(imported : ModuleBinding, depth : Int32, member : String? = nil) : Receiver
+      name = imported.exported || member || ("default" if imported.commonjs)
+      if name
+        result = in_import(imported.specifier, name) { |owner, value| owner.receiver_kind(value, depth + 1) }
+        return result if result
       end
-      sdk_server_reference?(type)
+      if relative_module?(imported.specifier) || sdk_server_module?(imported.specifier)
+        Receiver::Unknown
+      else
+        Receiver::NotServer
+      end
+    end
+
+    private def class_base(klass : Node) : Node?
+      TS.each_named_arg(klass) do |child|
+        next unless TS.node_type(child) == "class_heritage"
+        if clause = TS.first_named_arg(child)
+          return TS.node_type(clause) == "extends_clause" ? TS.field(clause, "value") : clause
+        end
+      end
+    end
+
+    private def receiver_type(type_annotation : Node?) : Receiver
+      type = type_annotation.try { |node| TS.first_named_arg(node) } || return Receiver::Unknown
+      if TS.node_type(type) == "generic_type"
+        type = TS.field(type, "name") || return Receiver::Unknown
+      end
+      return Receiver::Server if sdk_server_reference?(type)
+      if TS.node_type(type).in?("type_identifier", "nested_type_identifier", "predefined_type") &&
+         !text(type).in?("any", "unknown")
+        Receiver::NotServer
+      else
+        Receiver::Unknown
+      end
+    end
+
+    protected def factory_receiver(fn : Node, depth : Int32) : Receiver
+      return @receivers.incomplete(Receiver::Unknown) if depth >= MAX_HOPS
+      return Receiver::Unknown unless FUNCTIONS.includes?(TS.node_type(fn))
+      @receivers.resolve({span(fn), :factory, nil}, Receiver::NotServer) do
+        factory_result(fn, depth)
+      end
+    end
+
+    private def factory_result(fn : Node, depth : Int32) : Receiver
+      typed = receiver_type(TS.field(fn, "return_type"))
+      return typed if typed.server?
+      body = TS.field(fn, "body") || return typed
+      observed = if TS.node_type(body) == "statement_block"
+                   returned_receiver(body, depth)
+                 else
+                   receiver_kind(body, depth + 1)
+                 end
+      return Receiver::Server if observed.try(&.server?)
+      typed.unknown? ? (observed || typed) : typed
+    end
+
+    private def returned_receiver(node : Node, depth : Int32) : Receiver?
+      type = TS.node_type(node)
+      return if FUNCTIONS.includes?(type) || type == "class_body"
+      if type == "return_statement"
+        value = TS.first_named_arg(node)
+        return value ? receiver_kind(value, depth + 1) : Receiver::NotServer
+      end
+      result = nil.as(Receiver?)
+      TS.each_named_arg(node) do |child|
+        result = stronger_receiver(result, returned_receiver(child, depth))
+        return result if result.try(&.server?)
+      end
+      result
     end
 
     private def sdk_server_reference?(node : Node, *, allow_ambient : Bool = false) : Bool
@@ -261,61 +403,90 @@ module Noir
         binding = local_binding(node)
         return allow_ambient && SERVER_TYPES.includes?(text(node)) unless binding
         imported = binding.imported || return false
-        return SERVER_TYPES.includes?(imported.exported) && sdk_server_module?(imported.specifier)
+        name = imported.exported == "default" ? text(node) : imported.exported
+        return SERVER_TYPES.includes?(name) && server_class_module?(imported.specifier)
       end
 
       namespace = TS.field(node, "object") || TS.field(node, "module") || return false
       return false unless identifier?(namespace)
       member = member_name(node) || TS.field(node, "name").try { |name| text(name) }
       imported = local_binding(namespace).try(&.imported) || return false
-      imported.exported.nil? && SERVER_TYPES.includes?(member) && sdk_server_module?(imported.specifier)
+      imported.exported.nil? && SERVER_TYPES.includes?(member) && server_class_module?(imported.specifier)
+    end
+
+    private def relative_module?(specifier : String) : Bool
+      specifier.starts_with?("./") || specifier.starts_with?("../")
+    end
+
+    private def server_class_module?(specifier : String) : Bool
+      sdk_server_module?(specifier) || relative_module?(specifier)
     end
 
     private def sdk_server_module?(specifier : String) : Bool
       !client_import?(specifier) && SDK_SERVER_MODULES.any? { |sdk| specifier == sdk || specifier.starts_with?("#{sdk}/") }
     end
 
-    private def class_server_property?(body : Node, property : String, depth : Int32) : Bool
+    private def class_receiver(body : Node, property : String, depth : Int32) : Receiver
+      @receivers.resolve({span(body), :property, property}, Receiver::NotServer) do
+        inspect_class_property(body, property, depth)
+      end
+    end
+
+    private def inspect_class_property(body : Node, property : String, depth : Int32) : Receiver
+      assignments = nil.as(Receiver?)
       TS.each_named_arg(body) do |member|
         case TS.node_type(member)
         when "public_field_definition", "field_definition"
           key = TS.field(member, "name") || TS.field(member, "property") || next
           next unless text(key) == property || literal(key) == property
-          return true if sdk_server_type?(TS.field(member, "type"))
+          typed = receiver_type(TS.field(member, "type"))
+          return typed unless typed.unknown?
           if value = TS.field(member, "value")
-            return true if server_expression?(value, depth)
+            assignments = stronger_receiver(assignments, receiver_kind(value, depth + 1))
           end
         when "method_definition"
           if TS.field(member, "name").try { |name| text(name) == "constructor" }
             if param = parameter_node(member, property)
-              return true if parameter_property?(param) && sdk_server_type?(TS.field(param, "type"))
+              if child_token?(param, "accessibility_modifier", "readonly")
+                typed = receiver_type(TS.field(param, "type"))
+                return typed unless typed.unknown?
+              end
             end
           end
-          return true if server_property_assignment?(member, property, depth)
+          assignments = stronger_receiver(assignments, property_assignment_receiver(member, property, depth))
         end
       end
-      false
+      assignments || Receiver::Unknown
     end
 
-    private def parameter_property?(parameter : Node) : Bool
-      LibTreeSitter.ts_node_child_count(parameter).times do |i|
-        child = LibTreeSitter.ts_node_child(parameter, i)
-        return true if TS.node_type(child).in?("accessibility_modifier", "readonly")
+    private def child_token?(node : Node, *types : String) : Bool
+      LibTreeSitter.ts_node_child_count(node).times do |i|
+        child = LibTreeSitter.ts_node_child(node, i)
+        return true if types.includes?(TS.node_type(child))
       end
       false
     end
 
-    private def server_property_assignment?(node : Node, property : String, depth : Int32) : Bool
+    private def property_assignment_receiver(node : Node, property : String, depth : Int32) : Receiver?
       type = TS.node_type(node)
-      return false if type == "class_body" || (FUNCTIONS.includes?(type) && !type.in?("arrow_function", "method_definition"))
+      return if type == "class_body" || (FUNCTIONS.includes?(type) && !type.in?("arrow_function", "method_definition"))
+      result = nil.as(Receiver?)
       if type == "assignment_expression"
         left = TS.field(node, "left")
         if left && this_member(left) == property
-          return true if TS.field(node, "right").try { |right| server_expression?(right, depth) }
+          result = TS.field(node, "right").try { |right| receiver_kind(right, depth + 1) }
         end
       end
-      TS.each_named_arg(node) { |child| return true if server_property_assignment?(child, property, depth) }
-      false
+      TS.each_named_arg(node) do |child|
+        return result if result.try(&.server?)
+        result = stronger_receiver(result, property_assignment_receiver(child, property, depth))
+      end
+      result
+    end
+
+    private def stronger_receiver(left : Receiver?, right : Receiver?) : Receiver?
+      return right unless left
+      right && right.value > left.value ? right : left
     end
 
     private def readable_name(node : Node, resolve_const : Bool) : {String, Bool}
@@ -411,19 +582,23 @@ module Noir
     end
 
     protected def schema_keys(node : Node, depth : Int32 = 0) : Array(String)?
-      return if depth >= MAX_HOPS
-      with_value(node) do |owner, value|
+      return @schemas.incomplete(nil) if depth >= MAX_HOPS
+      with_value(node) { |owner, value| owner.schema_value_keys(value, depth) }
+    end
+
+    protected def schema_value_keys(value : Node, depth : Int32) : Array(String)?
+      @schemas.resolve(span(value), nil) do
         case TS.node_type(value)
         when "object"
-          type = owner.literal(owner.property_value(value, "type"))
-          properties = owner.property_value(value, "properties")
-          keys = properties.try { |props| owner.with_value(props) { |context, shape| context.object_keys(shape) } }
-          keys || (type == "object" ? [] of String : owner.object_keys(value))
+          type = literal(property_value(value, "type"))
+          properties = property_value(value, "properties")
+          keys = properties.try { |props| with_value(props) { |context, shape| context.object_keys(shape) } }
+          keys || (type == "object" ? [] of String : object_keys(value))
         when "call_expression"
-          owner.call_schema_keys(value, depth + 1)
+          call_schema_keys(value, depth + 1)
         when "member_expression", "subscript_expression"
-          if owner.member_name(value) == "shape"
-            TS.field(value, "object").try { |schema| owner.schema_keys(schema, depth + 1) }
+          if member_name(value) == "shape"
+            TS.field(value, "object").try { |schema| schema_keys(schema, depth + 1) }
           end
         end
       end
@@ -573,7 +748,7 @@ module Noir
         else
           if FUNCTIONS.includes?(type)
             if param = parameter_node(scope, name)
-              return Binding.new(type: TS.field(param, "type"), parameter: true)
+              return Binding.new(type: TS.field(param, "type"))
             end
             if type != "method_definition" && TS.field(scope, "name").try { |id| text(id) == name }
               return Binding.new(scope)
@@ -615,9 +790,24 @@ module Noir
     end
 
     private def scope_binding(scope : Node, name : String) : Binding?
+      key = {span(scope), name}
+      return @scope_bindings[key] if @scope_bindings.has_key?(key)
+      walk_cutoffs = Fiber.current.noir_ts_walk_cutoffs
+      binding = find_scope_binding(scope, name)
+      @scope_bindings[key] = binding if walk_cutoffs == Fiber.current.noir_ts_walk_cutoffs
+      binding
+    end
+
+    private def find_scope_binding(scope : Node, name : String) : Binding?
       TS.each_named_arg(scope) do |stmt|
-        stmt = TS.field(stmt, "declaration") || next if TS.node_type(stmt) == "export_statement"
-        if binding = declaration_binding(stmt, name)
+        type = TS.node_type(stmt)
+        stmt = TS.field(stmt, "declaration") || next if type == "export_statement"
+        binding = if type.in?("switch_case", "switch_default")
+                    scope_binding(stmt, name)
+                  else
+                    declaration_binding(stmt, name)
+                  end
+        if binding
           return binding
         end
       end
@@ -697,10 +887,11 @@ module Noir
       node = TS.first_named_arg(node) || return if awaited
       return unless TS.node_type(node) == "call_expression"
       fn = TS.field(node, "function") || return
-      return unless text(fn) == "require" || (awaited && text(fn) == "import")
+      commonjs = text(fn) == "require"
+      return unless commonjs || (awaited && text(fn) == "import")
       args = TS.field(node, "arguments") || return
       if specifier = literal(TS.first_named_arg(args))
-        ModuleBinding.new(specifier, exported)
+        ModuleBinding.new(specifier, exported, commonjs)
       end
     end
 
@@ -716,7 +907,7 @@ module Noir
           binding = local_binding(node) || break
           break unless binding.immutable
           if imported = binding.imported
-            exported = imported.exported || pending.pop? || break
+            exported = imported.exported || pending.pop? || ("default" if imported.commonjs) || break
             if allow_import
               result = with_import(imported.specifier, exported, pending, &block)
               return result unless result.nil?
@@ -740,12 +931,19 @@ module Noir
 
     private def with_import(specifier : String, export_name : String, members : Array(String),
                             &block : TreeSitterMcpExtractor, Node -> T) : T? forall T
+      in_import(specifier, export_name) do |owner, exported|
+        owner.with_value(exported, members: members, &block)
+      end
+    end
+
+    # Imported trees have no loader, so a lookup can cross one module boundary.
+    private def in_import(specifier : String, export_name : String, &block : TreeSitterMcpExtractor, Node -> T) : T? forall T
       dependency = @imports.try(&.call(specifier)) || return
       result = nil
       TS.parse_js_family(dependency.source, dependency.path) do |root|
         owner = self.class.new(dependency.source, dependency.path, root, @include_callees)
         if exported = owner.exported_value(export_name)
-          result = owner.with_value(exported, members: members, &block)
+          result = block.call(owner, exported)
         end
       end
       result
@@ -764,11 +962,13 @@ module Noir
           return value
         end
         if decl = TS.field(stmt, "declaration")
+          return decl if wanted == "default" && child_token?(stmt, "default")
           if FUNCTIONS.includes?(TS.node_type(decl)) || TS.node_type(decl) == "enum_declaration"
             return decl if TS.field(decl, "name").try { |name| text(name) == wanted }
-          elsif TS.field(decl, "kind").try { |kind| text(kind) == "const" }
+          elsif TS.node_type(decl).in?("lexical_declaration", "variable_declaration")
             TS.each_named_arg(decl) do |binding|
-              return TS.field(binding, "value") if TS.field(binding, "name").try { |id| text(id) == wanted }
+              name = TS.field(binding, "name") || next
+              return name if identifier?(name) && text(name) == wanted
             end
           end
         end

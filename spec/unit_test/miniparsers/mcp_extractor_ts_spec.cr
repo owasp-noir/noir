@@ -229,19 +229,165 @@ describe Noir::TreeSitterMcpExtractor do
     ])
   end
 
-  it "accepts an untyped JavaScript parameter only with an SDK import and an inline handler" do
+  it "requires function evidence for unknown receivers in JavaScript and TypeScript" do
     source = <<-JS
       const sdk = require("@modelcontextprotocol/sdk/server/mcp.js");
       function install(server) {
         server.tool("inline", () => {});
         server.tool("reference", fn);
+        server.tool("known-reference", local);
         window.prompt("browser", () => {});
       }
+      function local() {}
       JS
-    Noir::TreeSitterMcpExtractor.extract(source, "script.cjs").not_nil!.registrations.map(&.name).should eq(["inline"])
-    Noir::TreeSitterMcpExtractor.extract(source, "script.ts").not_nil!.registrations.should be_empty
+    expected = ["inline", "known-reference"]
+    Noir::TreeSitterMcpExtractor.extract(source, "script.cjs").not_nil!.registrations.map(&.name).should eq(expected)
+    Noir::TreeSitterMcpExtractor.extract(source, "script.ts").not_nil!.registrations.map(&.name).should eq(expected)
     Noir::TreeSitterMcpExtractor.extract(source.lines.skip(1).join("\n"), "script.js", in_package: true)
-      .not_nil!.registrations.should be_empty
+      .not_nil!.registrations.map(&.name).should eq(expected)
+  end
+
+  it "finds imported servers, factory results, context members, inherited servers and barrel constructors" do
+    imports = ->(specifier : String) do
+      case specifier
+      when "../server.js"
+        Noir::TreeSitterMcpExtractor::Import.new(<<-TS, "server.ts")
+          import { McpServer } from "@modelcontextprotocol/server";
+          export const server = new McpServer();
+          export let typedServer: McpServer;
+          export function build(): McpServer { return runtimeFactory(); }
+          TS
+      when "./barrel"
+        Noir::TreeSitterMcpExtractor::Import.new(
+          %(export { McpServer } from "@modelcontextprotocol/server";), "barrel.ts")
+      end
+    end
+    source = <<-TS
+      import { server, typedServer, build } from "../server.js";
+      import { McpServer } from "./barrel";
+      import { logger } from "other-library";
+      import { pending } from "./unavailable";
+      const made = createServer();
+      const built = build();
+      type ProjectServer = McpServer;
+      function createServer(): ProjectServer { return new McpServer(); }
+      server.tool("imported-server", { q: z.string() }, cb);
+      typedServer.tool("imported-typed-server", cb);
+      made.tool("local-factory", cb);
+      built.tool("imported-factory", cb);
+      ctx.server.tool("context-member", () => {});
+      pending.prompt("unavailable-project-import", () => {});
+      logger.tool("foreign-import", () => {});
+      class Mine extends McpServer {
+        setup() { this.prompt("inherited-server", cb); }
+      }
+      class Logger {
+        setup() { this.prompt("foreign-this", () => {}); }
+      }
+      new McpServer().resource("barrel-constructor", "test://uri", cb);
+      TS
+    result = Noir::TreeSitterMcpExtractor.extract(source, in_package: true, imports: imports).not_nil!
+    result.registrations.map(&.name).should eq([
+      "imported-server", "imported-typed-server", "local-factory", "imported-factory", "context-member",
+      "unavailable-project-import", "inherited-server", "barrel-constructor",
+    ])
+    result.registrations.first.params.should eq(["q"])
+  end
+
+  it "bounds duplicate self-assignments, property cycles and recursive factories" do
+    assignments = Array.new(10, "this.a = this.a;").join("\n")
+    source = <<-TS
+      class Service {
+        install() {
+          #{assignments}
+          this.a.tool("self", () => {});
+          this.b.tool("pair", () => {});
+          this.ready.tool("ready", cb);
+          this.linked.tool("linked", cb);
+        }
+        first() { this.b = this.c; }
+        second() { this.c = this.b; }
+        configure() {
+          this.ready = this.linked;
+          this.linked = this.ready;
+          this.ready = new McpServer();
+        }
+      }
+      function make() { return make(); }
+      const recursive = make();
+      recursive.tool("factory-cycle", () => {});
+      TS
+    result = Noir::TreeSitterMcpExtractor.extract(source, in_package: true).not_nil!
+    result.registrations.map(&.name).should eq(["ready", "linked"])
+  end
+
+  it "uses module.exports for a bare require value and preserves namespace import semantics" do
+    imports = ->(specifier : String) do
+      case specifier
+      when "./shape.cjs"
+        Noir::TreeSitterMcpExtractor::Import.new("module.exports = { q: z.string() };", "shape.cjs")
+      when "./shape.js"
+        Noir::TreeSitterMcpExtractor::Import.new("export default { q: z.string() };", "shape.ts")
+      end
+    end
+    source = <<-TS
+      import * as shape from "./shape.js";
+      const commonjs = require("./shape.cjs");
+      const server = new McpServer();
+      server.tool("direct", commonjs, cb);
+      server.tool("namespace", shape, cb);
+      server.tool("default-member", shape.default, cb);
+      TS
+    result = Noir::TreeSitterMcpExtractor.extract(source, in_package: true, imports: imports).not_nil!
+    result.registrations.map { |entry| {entry.name, entry.params} }.should eq([
+      {"direct", ["q"]}, {"namespace", [] of String}, {"default-member", ["q"]},
+    ])
+  end
+
+  it "bounds repeated aliases in a cyclic schema while retaining independent keys" do
+    arguments = Array.new(10, "cycle").join(", ")
+    source = <<-TS
+      const cycle = wrap(#{arguments});
+      const composed = cycle.and(z.object({ q: z.string() }));
+      server.registerTool("cycle", { inputSchema: cycle }, () => {});
+      server.registerTool("composed", { inputSchema: composed }, () => {});
+      TS
+    result = Noir::TreeSitterMcpExtractor.extract(source, in_package: true).not_nil!
+    result.registrations.map(&.params).should eq([[] of String, ["q"]])
+  end
+
+  it "reads declarations in switch cases and defaults before the outer scope" do
+    source = <<-TS
+      const name = "outer";
+      switch (kind) {
+        case 1:
+          const name = "inner";
+          server.registerTool(name, {}, cb);
+          break;
+      }
+      switch (kind) {
+        default:
+          const name = "fallback";
+          server.registerTool(name, {}, cb);
+      }
+      server.registerTool(name, {}, cb);
+      TS
+    result = Noir::TreeSitterMcpExtractor.extract(source, in_package: true).not_nil!
+    result.registrations.map(&.name).should eq(["inner", "fallback", "outer"])
+  end
+
+  it "accepts member and subscript names across the older overloads" do
+    source = <<-TS
+      const server = new McpServer();
+      const Names = { ECHO: "echo", DOCS: "docs" } as const;
+      server.tool(Names.ECHO, { message: z.string() }, () => {});
+      server.resource(Names["DOCS"], "test://uri", () => {});
+      server.prompt(Unknown["ASK"], () => {});
+      TS
+    result = Noir::TreeSitterMcpExtractor.extract(source, in_package: true).not_nil!
+    result.registrations.map { |entry| {entry.name, entry.name_resolved, entry.params} }.should eq([
+      {"echo", true, ["message"]}, {"docs", true, [] of String}, {"Unknown[\"ASK\"]", false, [] of String},
+    ])
   end
 
   it "does not read through nearer destructured, default, rest, loop, or catch bindings" do
