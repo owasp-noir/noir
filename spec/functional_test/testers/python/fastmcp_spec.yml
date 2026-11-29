@@ -7,7 +7,7 @@
 # fixtures also import Starlette, which is detected (2 techs) but reports
 # none of these routes.
 fixture: fixtures/python/fastmcp/
-counts: {techs: 2, endpoints: 10}
+counts: {techs: 2, endpoints: 11}
 endpoints:
   - url: "/health"
     method: "GET"
@@ -41,3 +41,9 @@ endpoints:
     method: "GET"
   - url: "/local"
     method: "POST"
+  - url: "mcp://demo/tools/add"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "a", type: "json"}
+      - {name: "b", type: "json"}

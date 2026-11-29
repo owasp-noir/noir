@@ -1,0 +1,129 @@
+fixture: fixtures/python/fastmcp_capabilities/
+counts: {techs: 1, endpoints: 25}
+options:
+  include_callee: true
+endpoints:
+  - url: "mcp://Example-Server/tools/bare"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+      - {name: "active", type: "json"}
+  - url: "mcp://Example-Server/tools/empty_tool"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://Example-Server/tools/fixed_command"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "label", type: "json"}
+    callees:
+      - {name: "subprocess.run", path: "./spec/functional_test/fixtures/python/fastmcp_capabilities/server.py", line: 26}
+  - url: "mcp://Example-Server/tools/positional_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://Example-Server/prompts/bare_prompt"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "topic", type: "json"}
+  - url: "mcp://Example-Server/prompts/empty_prompt"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "topic", type: "json"}
+  - url: "mcp://Example-Server/prompts/named_prompt"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "subject", type: "json"}
+      - {name: "extra", type: "json"}
+  - url: "mcp://Example-Server/prompts/positional_prompt"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "person", type: "json"}
+  - url: "mcp://Example-Server/resources/item"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "item_id", type: "path"}
+  - url: "mcp://Example-Server/resources/search"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "q", type: "query"}
+      - {name: "page", type: "query"}
+  - url: "mcp://Example-Server/tools/call_empty"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://Example-Server/tools/call_named_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://Example-Server/prompts/call_prompt"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "topic", type: "json"}
+  - url: "mcp://Example-Server/tools/external_tool"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://Example-Server/tools/add_plain"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "amount", type: "json"}
+  - url: "mcp://Example-Server/tools/added_name"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "amount", type: "json"}
+  - url: "mcp://Example-Server/tools/wrapped_name"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "object_id", type: "json"}
+  - url: "mcp://Example-Server/tools/imported_tool"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://Example-Server/tools/{TOOL_NAME}"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://Example-Server/prompts/{f-prompt--TOOL_NAME}"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "topic", type: "json"}
+  - url: "mcp://mcp/tools/method_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "key", type: "json"}
+  - url: "mcp://mcp/tools/nested"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://factory/tools/factory_tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "parameter", type: "json"}
+  - url: "mcp://shared/tools/relative_call"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "value", type: "json"}
+  - url: "mcp://shared/prompts/absolute_call"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "message", type: "json"}
