@@ -542,6 +542,7 @@ module LLM
       "gemini-3.1-flash"      => 1048576,
       "gemini-3.1-flash-lite" => 1048576,
       "gemini-3.5-flash"      => 1048576,
+      "gemini-3.5-flash-lite" => 1048576,
       "default"               => 32760,
     },
     "cohere" => {
