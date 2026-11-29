@@ -1,0 +1,75 @@
+fixture: fixtures/javascript/mcp_high_level/
+counts: {techs: 1, endpoints: 15}
+options:
+  include_callee: true
+endpoints:
+  - url: "mcp://Demo-Server/tools/run"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "message", type: "json"}
+      - {name: "retry-count", type: "json"}
+      - {name: "notify", type: "json"}
+    callees:
+      - {name: "child_process.exec", path: "./spec/functional_test/fixtures/javascript/mcp_high_level/server.ts", line: 13}
+  - url: "mcp://Demo-Server/tools/strict"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "item", type: "json"}
+  - url: "mcp://Demo-Server/tools/wrapped"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "raw", type: "json"}
+  - url: "mcp://Demo-Server/tools/json-schema"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "count", type: "json"}
+  - url: "mcp://Demo-Server/tools/{dynamic}"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://Demo-Server/resources/info"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://Demo-Server/resources/metrics"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "period", type: "path"}
+  - url: "mcp://Demo-Server/resources/status"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://Demo-Server/resources/files"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "path", type: "path"}
+      - {name: "format", type: "query"}
+  - url: "mcp://Demo-Server/resources/unread-uri"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://Demo-Server/prompts/describe"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "topic", type: "json"}
+  - url: "mcp://Demo-Server/tools/search"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "query", type: "json"}
+    callees:
+      - {name: "searchIndex", path: "./spec/functional_test/fixtures/javascript/mcp_high_level/constants.ts", line: 10}
+  - url: "mcp://Demo-Server/tools/local"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://Demo-Server/tools/{UNKNOWN_TOOL}"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://Demo-Server/prompts/find"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "language", type: "json"}

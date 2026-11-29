@@ -256,6 +256,18 @@ js_koa:
     websocket: false
   context: {callee: true, guards: true}
 
+js_mcp:
+  framework: "MCP SDK"
+  language: "JavaScript"
+  similar: ["js-mcp", "js_mcp", "@modelcontextprotocol/sdk", "@modelcontextprotocol/server", "mcp-typescript-sdk"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: true, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 js_medusa:
   framework: "Medusa"
   language: "JavaScript"

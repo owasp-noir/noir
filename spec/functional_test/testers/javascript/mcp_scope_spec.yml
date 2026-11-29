@@ -1,0 +1,27 @@
+fixture: fixtures/javascript/mcp_scope/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "mcp://workspace-fallback/tools/ambiguous-file"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://workspace-fallback/tools/ambiguous-package"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://outside-fallback/tools/type-only"
+    method: "MCP"
+    protocol: "mcp"
+  - url: "mcp://workbench/tools/workbench-tool"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "limit", type: "json"}
+  - url: "mcp://workbench/resources/source"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "item", type: "path"}
+  - url: "mcp://workbench/prompts/idea"
+    method: "MCP"
+    protocol: "mcp"
+    params:
+      - {name: "topic", type: "json"}

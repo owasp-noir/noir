@@ -596,6 +596,41 @@ Koa:
     no_match:
       - {path: index.js, content: "# unrelated framework"}
 
+Mcp:
+  key: js_mcp
+  gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx], basenames: [package.json]}
+  match:
+    any:
+      - all:
+          - files: {basenames: [package.json]}
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['@modelcontextprotocol/sdk', '@modelcontextprotocol/server']]
+      - all:
+          - files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
+          - any:
+              - javascript_import: '@modelcontextprotocol/sdk'
+              - javascript_import: '@modelcontextprotocol/sdk/server/mcp'
+              - javascript_import: '@modelcontextprotocol/sdk/server/mcp.js'
+              - javascript_import: '@modelcontextprotocol/sdk/server/index'
+              - javascript_import: '@modelcontextprotocol/sdk/server/index.js'
+              - javascript_import: '@modelcontextprotocol/sdk/server'
+              - javascript_import: '@modelcontextprotocol/sdk/types'
+              - javascript_import: '@modelcontextprotocol/sdk/types.js'
+              - javascript_import: '@modelcontextprotocol/server'
+  examples:
+    match:
+      - {path: package.json, content: '{"dependencies":{"@modelcontextprotocol/sdk":"^1.0.0"}}'}
+      - {path: package.json, content: '{"peerDependencies":{"@modelcontextprotocol/server":"^2.0.0"}}'}
+      - {path: tools.ts, content: "import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';"}
+      - {path: server.cjs, content: "const { Server } = require('@modelcontextprotocol/sdk/server/index.js');"}
+      - {path: tools.ts, content: "import type { Tool } from '@modelcontextprotocol/sdk/types.js';"}
+      - {path: server.mts, content: "import { McpServer } from '@modelcontextprotocol/server';"}
+    no_match:
+      - {path: client.ts, content: "import { Client } from '@modelcontextprotocol/sdk/client/index.js';"}
+      - {path: client.ts, content: "import { Client } from '@modelcontextprotocol/client';"}
+      - {path: client.ts, content: "import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';"}
+      - {path: package.json, content: '{"dependencies":{"@modelcontextprotocol/client":"1"},"name":"@modelcontextprotocol/server"}'}
+      - {path: notes.js, content: "// import { McpServer } from '@modelcontextprotocol/server';"}
+
 Moleculer:
   key: js_moleculer
   gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx], basenames: [package.json]}
