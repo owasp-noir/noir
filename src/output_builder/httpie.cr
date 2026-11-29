@@ -23,7 +23,7 @@ class OutputBuilderHttpie < OutputBuilder
         endpoint.params.each do |param|
           case param.request_type
           when "form"
-            request_items << CurlCommand.shell_quote("#{item_name(param.name)}=#{param.value}")
+            request_items << CurlCommand.shell_quote("#{item_name(param.name)}=#{item_value(param.value)}")
           when "file"
             request_items << CurlCommand.shell_quote("#{item_name(param.name)}@#{CurlCommand::FILE_PLACEHOLDER}")
           end
@@ -35,7 +35,7 @@ class OutputBuilderHttpie < OutputBuilder
             if json_data.as_h?
               json_data.as_h.each do |key, value|
                 if value.raw.is_a?(String)
-                  request_items << CurlCommand.shell_quote("#{item_name(key, json: true)}=#{value.as_s}")
+                  request_items << CurlCommand.shell_quote("#{item_name(key, json: true)}=#{item_value(value.as_s)}")
                 else
                   request_items << CurlCommand.shell_quote("#{item_name(key, json: true)}:=#{value.to_json}")
                 end
@@ -61,7 +61,7 @@ class OutputBuilderHttpie < OutputBuilder
           # shell-quoted item per param is exact.
           endpoint.params.each do |param|
             next unless param.request_type == "form"
-            request_items << CurlCommand.shell_quote("#{item_name(param.name)}=#{param.value}")
+            request_items << CurlCommand.shell_quote("#{item_name(param.name)}=#{item_value(param.value)}")
           end
         end
       end
@@ -79,8 +79,9 @@ class OutputBuilderHttpie < OutputBuilder
         parts << CurlCommand.shell_quote(baked[:url])
         parts.concat(request_items)
 
-        baked[:header].each do |header|
-          parts << CurlCommand.shell_quote(header)
+        endpoint.params.each do |param|
+          next unless param.request_type == "header"
+          parts << CurlCommand.shell_quote("#{item_name(param.name)}: #{param.value}")
         end
 
         unless baked[:cookie].empty?
@@ -104,5 +105,14 @@ class OutputBuilderHttpie < OutputBuilder
   # the backslash).
   private def item_name(name : String, json : Bool = false) : String
     name.gsub(json ? /[\\=:@;\[\]]/ : /[\\=:@;]/) { |sep| "\\#{sep}" }
+  end
+
+  # HTTPie matches the longest separator at the first unescaped position, so a
+  # string value opening with `@` or `=` turns `key=@file`, `key==@file`, or
+  # `key==val` into a local file-embed (`=@`, `==@`) or query (`==`) item.
+  # Escaping that leading character keeps `=` as the separator and sends the
+  # literal value.
+  private def item_value(value : String) : String
+    value.starts_with?('@') || value.starts_with?('=') ? "\\#{value}" : value
   end
 end

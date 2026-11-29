@@ -259,4 +259,41 @@ describe "OutputBuilderHttpie" do
     lines[1].should eq("http --form 'PUT' '/ld' '\\@f=' 'g\\:h[i]=' 'tail\\\\=1'")
     lines[2].should eq("http --form 'POST' '/up' 'a\\@b@/path/to/file' 'a\\\\\\@.env\\;type\\=x@/path/to/file' 'end\\\\@/path/to/file'")
   end
+
+  it "prevents form/json values and header names from triggering HTTPie file reads" do
+    options = {
+      "debug"   => YAML::Any.new(false),
+      "verbose" => YAML::Any.new(false),
+      "color"   => YAML::Any.new(false),
+      "nolog"   => YAML::Any.new(false),
+      "output"  => YAML::Any.new(""),
+    }
+    builder = OutputBuilderHttpie.new(options)
+    builder.io = IO::Memory.new
+
+    # Leading `@` or `=` in a string value turns `key=@file` / `key==@file` /
+    # `key==val` into HTTPie's file-embed or query-param separators, and an
+    # unescaped `@` in a header name turns it into a file upload under `--form`.
+    upload = Endpoint.new("/upload", "POST")
+    upload.push_param(Param.new("path", "@/etc/passwd", "form"))
+    upload.push_param(Param.new("eq", "=@.env", "form"))
+    upload.push_param(Param.new("avatar", "", "file"))
+    upload.push_param(Param.new("a@.env;type=x", "", "header"))
+
+    form = Endpoint.new("/form", "POST")
+    form.push_param(Param.new("note", "@.env", "form"))
+    form.push_param(Param.new("expr", "=1", "form"))
+
+    json = Endpoint.new("/json", "POST")
+    json.push_param(Param.new("path", "@.env", "json"))
+    json.push_param(Param.new("eq", "=@.env", "json"))
+    json.push_param(Param.new("a=@.env", "1", "header"))
+
+    builder.print([upload, form, json])
+    lines = builder.io.to_s.split("\n").reject(&.empty?)
+
+    lines[0].should eq("http --form 'POST' '/upload' 'path=\\@/etc/passwd' 'eq=\\=@.env' 'avatar@/path/to/file' 'a\\@.env\\;type\\=x: '")
+    lines[1].should eq("http --form 'POST' '/form' 'note=\\@.env' 'expr=\\=1'")
+    lines[2].should eq("http 'POST' '/json' 'path=\\@.env' 'eq=\\=@.env' 'a\\=\\@.env: 1'")
+  end
 end
