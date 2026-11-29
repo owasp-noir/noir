@@ -25,7 +25,7 @@ module Analyzer::Javascript
         dir = js_package_dir(path, owners)
         in_package = dir ? owners[dir] : false
         via_workspace = dir ? workspace_dirs.includes?(dir) : false
-        if extracted = Extractor.extract(source, path, in_package, include_callees, import_callback(source, path), via_workspace: via_workspace)
+        if extracted = Extractor.extract(source, path, in_package, include_callees, module_loader(path), via_workspace: via_workspace)
           {path, dir, extracted}
         end
       end
@@ -43,7 +43,9 @@ module Analyzer::Javascript
 
         extracted.registrations.each do |registration|
           params = registration.params.map { |name| Param.new(name, "", "json") }
-          endpoint = mcp_endpoint(registration.kind, registration.name, path, registration.line,
+          name = registration.name
+          name = "dynamic" if !registration.name_resolved && !mcp_segment(name)
+          endpoint = mcp_endpoint(registration.kind, name, path, registration.line,
             params: params, server: server, server_fallback: fallback, uri: registration.uri,
             name_resolved: registration.name_resolved)
           endpoint.handler = registration.handler
@@ -88,15 +90,10 @@ module Analyzer::Javascript
       end
     end
 
-    private def import_callback(source : String, path : String) : Proc(String, Extractor::Import?)
-      imports = nil.as(Noir::JSHandlerResolver::Imports?)
-      ->(name : String) do
-        imports ||= Noir::JSHandlerResolver.imports_of(source, path)
-        if binding = imports.try(&.[name]?)
-          specifier, exported = binding
-          if target = Noir::JSHandlerResolver.resolve_specifier(path, specifier)
-            Extractor::Import.new(read_file_content(target), target, exported)
-          end
+    private def module_loader(path : String) : Proc(String, Extractor::Import?)
+      ->(specifier : String) do
+        if target = Noir::JSHandlerResolver.resolve_specifier(path, specifier)
+          Extractor::Import.new(read_file_content(target), target)
         end
       end
     end
