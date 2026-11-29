@@ -277,6 +277,10 @@ describe LLM do
         azure["gpt-5.5"].should eq(922000)
       end
 
+      it "includes gpt-6-astra with 922000 tokens" do
+        azure["gpt-6-astra"].should eq(922000)
+      end
+
       it "has default of 8000" do
         azure["default"].should eq(8000)
       end
