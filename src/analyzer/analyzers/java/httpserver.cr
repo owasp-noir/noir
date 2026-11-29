@@ -3,6 +3,7 @@ require "../../engines/java_engine"
 require "../../../ext/tree_sitter/tree_sitter"
 require "../../../miniparsers/java_callee_extractor"
 require "../../../miniparsers/java_route_extractor_ts"
+require "../../../miniparsers/jvm_ts_helpers"
 
 module Analyzer::Java
   # JDK built-in HTTP server (`com.sun.net.httpserver.HttpServer`,
@@ -139,6 +140,7 @@ module Analyzer::Java
       methods = ["GET"]
       header_params = [] of String
       has_body = false
+      json_body_params = [] of String
       callees = [] of Tuple(String, String, Int32)
 
       if body
@@ -147,13 +149,20 @@ module Analyzer::Java
         methods = detected unless detected.empty?
         header_params = detect_headers(body_text)
         has_body = body_text.matches?(RE_BODY)
+        json_body_params = Noir::JvmTsHelpers.extract_json_body_keys(body_text, RE_BODY) if has_body
         callees = Noir::JavaCalleeExtractor.callees_in_body(body, content, path) if include_callee
       end
 
       methods.each do |verb|
         params = [] of Param
         header_params.each { |name| params << Param.new(name, "", "header") }
-        params << Param.new("body", "", "json") if has_body && BODY_VERBS.includes?(verb)
+        if has_body && BODY_VERBS.includes?(verb)
+          if json_body_params.empty?
+            params << Param.new("body", "", "json")
+          else
+            json_body_params.each { |name| params << Param.new(name, "", "json") }
+          end
+        end
 
         endpoint = Endpoint.new(route_path, verb, params, Details.new(PathInfo.new(path, line)))
         callees.each do |entry|
