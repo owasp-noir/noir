@@ -218,7 +218,7 @@ noir query [filters] [paths...] [flags]
 - `--method GET,POST`: HTTP 메서드 (`--method POST`는 `ANY`로 선언된 라우트도 매칭하며, `--method ANY`는 `ANY` 라우트만 매칭)
 - `--project <dir,...>`: 스캔 기준 경로에 상대적인 모노레포 프로젝트 디렉터리 (정확히 일치하거나, `*`, `?`, `[` 포함 시 글롭 매칭)
 - `--tech <name,...>`: 기술 이름 (예: `go_gin`, `python_django`)
-- `--tag <name,...>`: 태그 이름 (`auth`, `admin` 등)
+- `--tag <name,...>`: 태그 이름 (`auth`, `admin`, `login`, `payment`, `pii`, `webhook`, 등)
 - `--param <name,...>`: 파라미터 이름 (헤더 파라미터는 대소문자 구분 없음)
 - `--param-type <type,...>`: 파라미터 위치/유형 (`query`, `json`, `form`, `header`, `cookie`, `path`)
 - `--protocol <proto,...>`: 프로토콜 (`http`, `ws`, `cli` 등)
@@ -227,6 +227,15 @@ noir query [filters] [paths...] [flags]
 - `--signal <kind,...|any>`: 파생 보안 리뷰 신호 포함 (`idor_review`, `ssrf`, `open_redirect` 등)
 - `--validator <kind,...|any>`: 이 유형의 검증기 포함
 - `--resolution <value,...>`: 이 값 중 하나로 표시된 주장이 하나 이상 있음 (`heuristic`, `unresolved`. [resolution](@/usage/output_formats/json/index.ko.md) 참고). 다른 값은 사용법 오류
+
+`login`, `payment`, `pii`, `webhook` 같은 용도 태그는 `-T`로 스캔한 뒤에 이렇게 골라
+볼 수 있습니다.
+
+```bash
+noir scan ./myapp -T -f json -o report.json
+noir query --tag webhook --from report.json
+noir query --tag payment,pii --no-guard --from report.json
+```
 
 Go는 `prefix`, `handler`, `guard` 세 주장을 표시합니다. `guard: heuristic`은 모든 Go auth/authz 가드 경로가 이름, 모양, 텍스트 수준의 범위 추정에 의존한다는 뜻이며, 가드 태그에 이 표시가 없으면 적어도 하나를 따라가서 확인한 것이지 모두 확인한 것은 아닙니다. 가드 태그가 없는 엔드포인트는 표시하지 않으며, `resolution`이 없다는 것은 표시된 것이 없다는 뜻이지 모든 주장이 검증되었다는 뜻은 아닙니다.
 
