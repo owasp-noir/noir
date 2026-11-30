@@ -8,6 +8,9 @@ tag:
   tagger: RPC
   description: JSON-RPC or XML-RPC endpoint; many methods sit behind one URL, so check authorization per method, look for exposed internal methods, and review batch calls and XML-RPC system.multicall for brute-force amplification.
 match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
   any:
     # `/xmlrpc.php` splits on `.` into an `xmlrpc` segment, and `/json-rpc`
     # into `json` + `rpc`. gRPC is a different protocol: `grpc` is its own
@@ -15,7 +18,7 @@ match:
     - path_segment: [rpc, xmlrpc, jsonrpc]
     # Every JSON-RPC 2.0 request carries `"jsonrpc": "2.0"`. `method`,
     # `params` and `id` are too common to count on their own.
-    - param: { name: jsonrpc }
+    - param: { name: jsonrpc, type: json }
 examples:
   match:
     - { method: POST, url: /xmlrpc.php }
@@ -27,3 +30,5 @@ examples:
     - { method: POST, url: /grpc/health }
     - { method: POST, url: /helloworld.Greeter/SayHello }
     - { method: POST, url: /api/users, params: [{ name: method, type: json }, { name: params, type: json }, { name: id, type: json }] }
+    - { url: /static/js/json-rpc.js }
+    - { url: /api/docs, params: [{ name: jsonrpc, value: "2.0" }] }

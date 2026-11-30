@@ -9,7 +9,11 @@ tag:
   tagger: Cron
   description: Scheduled job trigger endpoint; check that it verifies the scheduler (a shared secret such as CRON_SECRET, an OIDC token, or a platform header that cannot be spoofed from outside), and that repeated or concurrent runs are safe.
 match:
-  not: { protocol: cli }
+  not:
+    any:
+      - protocol: [cli, mcp]
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
   any:
     # `/api/cron-key` manages the key instead of running the job.
     - all:
@@ -41,3 +45,5 @@ examples:
     - { url: /api/jobs/run }
     - { method: CLI, url: "cli://sharedtool/jobs/run", protocol: cli }
     - { method: CLI, url: "cli://sharedtool/cron/cleanup", protocol: cli }
+    - { url: /assets/cron.js }
+    - { method: MCP, url: "mcp://tools/tools/run-cron", protocol: mcp }

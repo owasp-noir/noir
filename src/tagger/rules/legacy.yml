@@ -9,7 +9,7 @@ tag:
   description: Legacy or deprecated endpoint; check that it enforces the same authentication, authorization and input validation as the route that replaced it, and whether it still needs to be reachable at all.
 match:
   all:
-    - not: { protocol: cli }
+    - not: { protocol: [cli, mcp] }
     - not:
         path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
                          woff, woff2, ttf, otf, eot]
@@ -36,3 +36,4 @@ examples:
     - { url: /assets/legacy.js }
     - { url: /api/v1/users }
     - { method: CLI, url: "cli://sharedtool/legacy/export", protocol: cli }
+    - { method: MCP, url: "mcp://tools/tools/legacy-export", protocol: mcp }

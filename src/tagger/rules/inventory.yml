@@ -7,6 +7,9 @@ tag:
   tagger: Inventory
   description: Stock or warehouse endpoint; review for quantity tampering (negative or oversized amounts), race conditions between concurrent stock updates, and IDOR on another warehouse's or seller's inventory.
 match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
   any:
     - path_segment: [inventory, inventories, warehouse, warehouses]
     # `stock` is also a share price (`/stocks/AAPL`) and a kind of photo
@@ -34,3 +37,4 @@ examples:
     - { url: /stock-photos/items }
     - { url: /store/items }
     - { url: /api/products }
+    - { url: /assets/inventory.svg }

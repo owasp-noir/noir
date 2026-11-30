@@ -6,6 +6,9 @@ tag:
   tagger: Audit
   description: Audit or log endpoint; review access and protection against log tampering.
 match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
   any:
     - path_segment: [audit, audits, log, logs]
     - all:
@@ -25,3 +28,5 @@ examples:
     - { url: /blog/posts }
     - { url: /orders/history }
     - { url: /orders/activity }
+    - { url: /static/js/activity.js }
+    - { url: /css/audit.css }
