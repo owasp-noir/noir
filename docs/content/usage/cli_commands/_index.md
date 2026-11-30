@@ -224,7 +224,7 @@ Filters that accept a comma-separated list match with OR:
 - `--method GET,POST`: HTTP method (`--method POST` also matches routes declared as `ANY`, while `--method ANY` matches only `ANY` routes)
 - `--project <dir,...>`: project directory of a monorepo relative to the scan base (exact, or glob when containing `*`, `?`, `[`)
 - `--tech <name,...>`: technology name (e.g. `go_gin`, `python_django`)
-- `--tag <name,...>`: tag name (`auth`, `admin`, ...)
+- `--tag <name,...>`: tag name (`auth`, `admin`, `login`, `payment`, `pii`, `webhook`, ...)
 - `--param <name,...>`: parameter name (case-insensitive for header parameters)
 - `--param-type <type,...>`: parameter type (`query`, `json`, `form`, `header`, `cookie`, `path`)
 - `--protocol <proto,...>`: protocol (`http`, `ws`, `cli`, ...)
@@ -233,6 +233,15 @@ Filters that accept a comma-separated list match with OR:
 - `--signal <kind,...|any>`: carries a derived signal (`idor_review`, `ssrf`, `open_redirect`, ...)
 - `--validator <kind,...|any>`: carries a validator of this kind
 - `--resolution <value,...>`: at least one claim is marked with one of these values (`heuristic`, `unresolved`; see [resolution](@/usage/output_formats/json/index.md)). Any other value is a usage error
+
+Purpose tags such as `login`, `payment`, `pii` and `webhook` can be picked out after a
+scan with `-T`:
+
+```bash
+noir scan ./myapp -T -f json -o report.json
+noir query --tag webhook --from report.json
+noir query --tag payment,pii --no-guard --from report.json
+```
 
 Go marks three claims: `prefix`, `handler` and `guard`. `guard: heuristic` means every Go auth/authz guard path used a name, shape or text-level scope match; an unmarked guarded Go endpoint has at least one followed guard, not necessarily all of them. Endpoints without guard tags are left unmarked, and absence of `resolution` means nothing was marked, not that every claim was verified.
 
