@@ -9,6 +9,9 @@ tag:
   tagger: IdentityVerification
   description: Identity verification endpoint; check that the result is confirmed server-side with the provider instead of trusted from the client, that a verification cannot be replayed or reused by another account, and that CI/DI values are not exposed.
 match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
   any:
     # PortOne V2 looks a verification up at /identity-verifications/{id}.
     - url_contains: [identity-verification, identity_verification, identityverification]
@@ -37,6 +40,7 @@ examples:
     - { url: /plugin/okname/hpcert1.php }
     - { method: POST, url: /plugin/okname/ipin2.php, params: [{ name: encPsnlInfo, type: form }] }
     - { method: POST, url: /bbs/cert_result.php, params: [{ name: hs_cert_svc_tx_seqno, type: form }] }
+    - { url: /plugin/okname/ipin1.php }
   no_match:
     - { method: POST, url: /api/builds, params: [{ name: ci, type: json }] }
     - { method: POST, url: /api/password/reset }
@@ -44,3 +48,4 @@ examples:
     - { method: POST, url: /email/verify, params: [{ name: token }] }
     - { method: POST, url: /order/inicis/return, params: [{ name: authUrl }, { name: authToken }] }
     - { url: /plugin/editor/cheditor5/upload.php }
+    - { url: /plugin/okname/assets/certification.js }

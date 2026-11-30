@@ -9,8 +9,7 @@ tag:
   description: Data synchronization endpoint; review for missing authentication on a route that returns or overwrites many records at once, IDOR on the account or tenant being synchronized, and replayed or out-of-order sync requests.
 match:
   all:
-    # A CLI command is not a route.
-    - not: { protocol: cli }
+    - not: { protocol: [cli, mcp] }
     # `/async` splits into the single segment `async`, which is not listed.
     - path_segment: [sync, resync, synchronize, synchronise, synchronization, synchronisation]
     # A static asset (`/js/sync.js`) is a script served to everyone, not the
@@ -32,3 +31,4 @@ examples:
     - { url: /static/js/sync.js }
     - { method: CLI, url: "cli://sharedtool/sync/run", protocol: cli }
     - { url: /api/users }
+    - { method: MCP, url: "mcp://tools/tools/data-sync", protocol: mcp }

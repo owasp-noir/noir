@@ -10,6 +10,9 @@ tag:
 match:
   all:
     - not:
+        path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+    - not:
         path_segment: mcp
     - any:
         # OpenAI-compatible routes. `completions` alone also counts finished
@@ -51,3 +54,5 @@ examples:
     # for Clova
     - { url: /api/my-chat-completions }
     - { url: /docs/api-tools }
+    - { url: /docs/v3/chat-completions.js }
+    - { url: /img/embeddings.svg }

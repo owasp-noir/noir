@@ -9,8 +9,12 @@ tag:
 match:
   all:
     - any:
-        - path_segment: [apikey, apikeys]
-        - url_contains: [api-key, api_key]
+        - path_segment: [apikey, apikeys, apitoken, apitokens, personalaccesstoken, personalaccesstokens]
+        - all:
+            - url_contains: [/api-key, /api_key, /api-token, /api_token, /personal-access-token, /personal_access_token]
+            - path_segment: [key, keys, token, tokens]
+        # A query attached to the last URL segment can hide it from path_segment.
+        - url_contains: [/api-key?, /api-keys?, /api_key?, /api_keys?, /api-token?, /api-tokens?, /api_token?, /api_tokens?]
     - not:
         path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
                          woff, woff2, ttf, otf, eot]
@@ -21,9 +25,14 @@ examples:
     - { url: "/users/{id}/api_keys" }
     - { method: POST, url: /api/api-keys }
     - { method: DELETE, url: "/api/api-keys/{id}" }
+    - { url: /settings/api-tokens }
+    - { url: "/api/api-keys?scope=read" }
+    - { method: POST, url: /users/me/personal_access_tokens }
   no_match:
     - { url: "/caches/{id}/keys" }
     - { url: /.well-known/jwks.json }
     - { url: /api/products }
     - { url: /js/api-keys.js }
     - { url: /css/apikeys.css }
+    - { url: /api/api-keywords }
+    - { url: /oauth/access-tokens }

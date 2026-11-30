@@ -14,7 +14,11 @@ match:
                          woff, woff2, ttf, otf, eot]
     - any:
         - path_segment: [survey, surveys, questionnaire, questionnaires, polls]
-        # Use the path and parameters to distinguish polls from long polling.
+        # Voting is a stronger signal than paging or the surrounding resource.
+        - all:
+            - path_segment: poll
+            - path_segment: [vote, votes, answer, answers, response, responses, results]
+        # Use the path and parameters to distinguish a bare poll from long polling.
         - all:
             - path_segment: poll
             - not:
@@ -32,6 +36,7 @@ examples:
     - { method: POST, url: "/api/polls/{id}/responses" }
     - { method: POST, url: /api/questionnaire }
     - { url: /uss/olp/qim/EgovQustnrItemManageList.do }
+    - { url: "/events/{id}/poll/results", params: [{ name: cursor }] }
   no_match:
     - { url: /api/events/poll }
     - { url: /poll, params: [{ name: timeout }] }
@@ -40,3 +45,4 @@ examples:
     - { url: /api/posts }
     - { url: /static/js/poll.js }
     - { url: /static/js/qustnr.js }
+    - { url: /poll, params: [{ name: cursor }] }

@@ -27,15 +27,14 @@ match:
         - not:
             path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
                              woff, woff2, ttf, otf, eot]
-    # A privilege grant on any route, e.g. PATCH /users/{id} with is_admin.
-    - param:
-        name: [is_admin, is_superuser, is_superadmin, is_staff, is_root, make_admin,
-               grant_admin, admin_only, superadmin, sudo, impersonate]
-    # Weaker hints that are also read-only filters (GET /roles?privilege=x),
-    # so only on a state-changing method.
+    # Explicit privilege-changing actions can also be exposed through GET.
+    - param: { name: [make_admin, grant_admin, sudo, impersonate] }
+    # Role flags can grant privilege on a write or filter a read-only listing.
     - all:
         - method_not: safe
-        - param: { name: [run_as, as_user, elevate, privilege, privileged] }
+        - param:
+            name: [is_admin, is_superuser, is_superadmin, is_staff, is_root, admin_only, superadmin,
+                   run_as, as_user, elevate, privilege, privileged]
 examples:
   match:
     - { url: /admin/users }
@@ -45,6 +44,7 @@ examples:
     - { url: /admin/country/MNG }
     - { method: PATCH, url: /api/users/42, params: [{ name: isSuperuser, type: json }] }
     - { method: POST, url: /api/session, params: [{ name: run_as, type: json }] }
+    - { url: /account, params: [{ name: impersonate }] }
   no_match:
     - { url: /badminton/courts }
     - { url: /sym/cal/EgovAdministDayCalendar.do }
@@ -54,3 +54,4 @@ examples:
     - { url: /js/admin-panel.js?v=2 }
     - { url: /mng/board/notice.js }
     - { url: /country/MNG } # Country code for Mongolia, not management
+    - { url: /directory, params: [{ name: is_admin, value: "true" }] }

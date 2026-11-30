@@ -11,6 +11,9 @@ tag:
   tagger: Session
   description: Session or token lifecycle endpoint; review for session fixation, refresh token reuse and rotation, and sessions or tokens that stay valid after logout.
 match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
   any:
     - all:
         - path_segment: [session, sessions, token, tokens, revoke, introspect]
@@ -19,19 +22,20 @@ match:
         - not:
             path_segment: [csrf, xsrf, captcha, recaptcha, reset, confirm, confirmation,
                            verify, verification, invite, invitation, unsubscribe]
-        # API keys and personal access tokens belong to the api_key tagger.
+        # API key management and push token registration are separate lifecycles.
         - not:
-            url_contains: [api-token, api_token, apitoken, access-tokens, personal-access]
-        - not:
-            path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
-                             woff, woff2, ttf, otf, eot]
+            any:
+              - url_contains: [api-token, api_token, apitoken, personal-access, personal_access, personalaccesstoken]
+              - all:
+                  - path_segment: [push, device, devices, fcm, apns]
+                  - path_segment: [token, tokens]
     # `refresh` alone also names cache, feed and data reloads.
     - all:
         - path_segment: refresh
         - not:
             path_segment: [cache, caches, feed, feeds, index, data, view, views, stats, sitemap]
     # A refresh token in the request makes any route a token refresh.
-    - param: { name: refresh_token }
+    - param: { name: refresh_token, type: [query, form, json, header, cookie] }
 examples:
   match:
     - { method: POST, url: /refresh }
@@ -40,6 +44,8 @@ examples:
     - { method: DELETE, url: /api/sessions/42 }
     - { method: POST, url: /oauth/revoke }
     - { method: POST, url: /api/auth/renew, params: [{ name: refreshToken, type: json }] }
+    - { method: POST, url: /oauth/access-tokens }
+    - { method: POST, url: /auth/refresh-token }
   no_match:
     - { method: POST, url: /cache/refresh }
     - { url: /api/csrf-token }
@@ -47,3 +53,8 @@ examples:
     - { method: POST, url: /password/reset/token }
     - { url: /static/js/session.js }
     - { url: /blog/posts }
+    - { url: /static/js/refresh.js }
+    - { method: POST, url: /push/token }
+    - { method: POST, url: /devices/fcm/token }
+    - { url: /users/me/personal_access_tokens }
+    - { url: "/api/files/{refresh_token}", params: [{ name: refresh_token, type: path }] }
