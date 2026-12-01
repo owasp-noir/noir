@@ -1295,7 +1295,7 @@ describe "trace and query route matching (#3277)" do
     routes = [
       endpoint("GET", "/plugins/{name}/assets/{*resource}"),
       endpoint("GET", "/kt/{path...}"),
-      endpoint("GET", "/koa/:path*"),
+      endpoint("GET", "/koa/:path*", tech: "js_koa"),
       endpoint("GET", "/py/{*file_path}"),
     ]
     trace.call(routes, "GET", "/plugins/foo/assets/a/b/c.js").should eq([{"/plugins/{name}/assets/{*resource}", "wildcard"}])
@@ -1305,7 +1305,7 @@ describe "trace and query route matching (#3277)" do
     trace.call(routes, "GET", "/koa").should eq([{"/koa/:path*", "wildcard"}])
     trace.call(routes, "GET", "/koa/").should eq([{"/koa/:path*", "wildcard"}])
     trace.call(routes, "GET", "/koax").should be_empty
-    trace.call([endpoint("GET", "/tree/:path+")], "GET", "/tree").should be_empty
+    trace.call([endpoint("GET", "/tree/:path+", tech: "js_koa")], "GET", "/tree").should be_empty
   end
 
   it "ranks a catch-all with a literal prefix above a bare one" do
