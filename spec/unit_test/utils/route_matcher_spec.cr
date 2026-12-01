@@ -61,6 +61,12 @@ describe "Noir::RouteMatcher.trace" do
     matches.map(&.endpoint.url).should eq([exact.url])
   end
 
+  it "keeps a required trailing slash when retrying a PHP alias against a regex" do
+    route = regex_route("^/files/[0-9]+/$", technology: "php_nextcloud")
+    Noir::RouteMatcher.trace([route], "GET", "/index.php/files/12/").map(&.endpoint).should eq([route])
+    Noir::RouteMatcher.trace([route], "GET", "/index.php/files/12").should be_empty
+  end
+
   it "treats the case-folded pass over a route regex the same way" do
     route = regex_route("/(a|aa)+c", technology: "js_express")
 

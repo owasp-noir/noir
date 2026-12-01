@@ -375,10 +375,10 @@ module Noir::RouteMatcher
       matches = trace_path(formatted, method, bare).select(&.matched_by.in?("exact", "pattern", "exact_ci", "pattern_ci")) + matches unless formatted.empty?
     end
     return matches unless matches.empty?
-    alias_path = if wanted.starts_with?("/index.php/")
-                   wanted.lchop("/index.php")
-                 elsif wanted.starts_with?("/ocs/v1.php/")
-                   "/ocs/v2.php" + wanted.lchop("/ocs/v1.php")
+    alias_path = if target.starts_with?("/index.php/")
+                   target.lchop("/index.php")
+                 elsif target.starts_with?("/ocs/v1.php/")
+                   "/ocs/v2.php" + target.lchop("/ocs/v1.php")
                  end
     return matches unless alias_path
     php = endpoints.select { |endpoint| endpoint.details.technology.try(&.starts_with?("php_")) }
