@@ -2237,7 +2237,7 @@ module Analyzer::Python
       json_variable_names = [] of ::String
       codeblock_lines.each do |codeblock_line|
         if codeblock_line.includes?("json.loads")
-          match = codeblock_line.match /([a-zA-Z_][a-zA-Z0-9_]*).*=\s*json\.loads\(request\.(?:data|get_data\()/
+          match = codeblock_line.match /([a-zA-Z_][a-zA-Z0-9_]*).*=\s*json\.loads\s*\(\s*(?:s\s*=\s*)?request\.(?:data\b|get_data\s*\()/
           if !match.nil? && match.size == 2 && !json_variable_names.includes?(match[1])
             json_variable_names << match[1]
           end

@@ -117,6 +117,16 @@ def webhook_text():
     event = json.loads(request.get_data(as_text=True))
     return jsonify({'type': event['type']})
 
+@app.route('/webhook_spacing', methods=['POST'])
+def webhook_spacing():
+    event = json.loads( request.get_data () )
+    return jsonify({'type': event['type']})
+
+@app.route('/webhook_keyword', methods=['POST'])
+def webhook_keyword():
+    event = json.loads(s=request.get_data(as_text=True))
+    return jsonify({'type': event['type']})
+
 @app.route('/')
 def index():
     return render_template('index.html')
