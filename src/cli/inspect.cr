@@ -604,13 +604,37 @@ module Noir::CLI::Inspect
 
   # ---- reach: file[:line] → endpoints that touch it -----------------------
 
-  # Component-wise suffix match: `users.go` and `api/users.go` both name
-  # `src/api/users.go`; `sers.go` does not.
-  def self.path_matches?(recorded : String?, wanted : String) : Bool
-    return false unless recorded
-    recorded = recorded.lchop("./")
-    return false unless recorded.ends_with?(wanted)
-    recorded.size == wanted.size || recorded[recorded.size - wanted.size - 1] == '/'
+  private class ReachPath
+    @base : String?
+    @path : String
+    @suffix : String
+    @matches = {} of String => Bool
+
+    def initialize(file : String)
+      path = Path.new(file)
+      spelling = path.to_posix(mappings: false).to_s
+      # An explicit path identifies one file. A bare name or unanchored
+      # path is a suffix, which is also useful for reports from another machine.
+      @base = Dir.current if path.anchor || spelling.starts_with?("./") || spelling.starts_with?("../")
+      @path = normalize(path)
+      @suffix = "/#{@path}"
+    end
+
+    def matches?(recorded : String?) : Bool
+      return false if recorded.nil? || recorded.empty?
+      @matches.fetch(recorded) do
+        path = normalize(Path.new(recorded))
+        @matches[recorded] = path == @path || (@base.nil? && path.ends_with?(@suffix))
+      end
+    end
+
+    private def normalize(path : Path) : String
+      if base = @base
+        path = path.expand(base)
+      end
+      normalized = path.normalize.to_posix(mappings: false).to_s
+      path.windows? ? normalized.downcase : normalized
+    end
   end
 
   # Every endpoint with evidence in `file`, each with its `via` list; with
@@ -618,27 +642,27 @@ module Noir::CLI::Inspect
   # ponytail: declaration lines only — no function spans, so `:line` orders
   # rather than filters. Tree-sitter spans would make it a filter.
   def self.reach(endpoints : Array(Endpoint), file : String, line : Int32?, full : Bool) : Array(Row)
-    file = resolve_reach_path(file)
+    target = ReachPath.new(file)
     rows = endpoints.compact_map do |endpoint|
       via = [] of Via
       declared = nil
       endpoint.details.code_paths.each do |cp|
-        next unless path_matches?(cp.path, file)
+        next unless target.matches?(cp.path)
         declared ||= cp
         via << Via.new("route", nil, cp.line, cp.path)
       end
-      if (handler = endpoint.handler) && path_matches?(handler.path, file)
+      if (handler = endpoint.handler) && target.matches?(handler.path)
         via << Via.new("handler", handler.name, handler.line, handler.path)
       end
       endpoint.callees.each do |callee|
-        via << Via.new("callee", callee.name, callee.line, callee.path) if path_matches?(callee.path, file)
+        via << Via.new("callee", callee.name, callee.line, callee.path) if target.matches?(callee.path)
       end
       # Signals are derived from the other buckets, not located in the file.
       if context = endpoint.ai_context
         {"guard" => context.guards, "source" => context.sources, "sink" => context.sinks,
          "validator" => context.validators}.each do |kind, entries|
           entries.each do |entry|
-            via << Via.new(kind, entry.name, entry.line, entry.path) if path_matches?(entry.path, file)
+            via << Via.new(kind, entry.name, entry.line, entry.path) if target.matches?(entry.path)
           end
         end
       end
@@ -666,15 +690,6 @@ module Noir::CLI::Inspect
       rows.sort_by! { |row| (l = row.nearest_line) ? (l - line).abs : Int32::MAX }
     end
     rows
-  end
-
-  private def self.resolve_reach_path(file : String) : String
-    return file.lchop("./") unless file.starts_with?("./") || Path.new(file).absolute?
-
-    absolute = File.expand_path(file)
-    cwd = File.expand_path(".")
-    prefix = cwd.ends_with?(File::SEPARATOR_STRING) ? cwd : "#{cwd}#{File::SEPARATOR_STRING}"
-    absolute.starts_with?(prefix) ? absolute[prefix.size..] : absolute
   end
 
   # ---- query: AND-ed filters, comma lists OR ------------------------------

@@ -195,8 +195,12 @@ noir trace <URL> [paths...] [flags]              # 해당 경로의 모든 HTTP 
 noir reach <FILE[:LINE]> [paths...] [flags]
 ```
 
-`reach`는 `FILE`을 경로 접미사로 보고 Noir가 기록한 모든 위치(라우트 선언, 핸들러
-정의, callee, 가드, 소스, 싱크, 검증기)와 비교해 근거를 `via`(`kind:name@line` 또는
+`reach`는 Noir가 기록한 라우트 선언, 핸들러 정의, callee, 가드, 소스, 싱크,
+검증기에서 `FILE`을 찾습니다. `users.go`나 `api/users.go`는 경로 접미사로
+비교합니다. 절대 경로나 `./`, `../`로 시작하는 경로는 현재 디렉터리를 기준으로
+파일 하나를 지정합니다. 다른 체크아웃에서 생성한 보고서에는 경로 접미사를 사용하세요.
+
+근거는 `via`(`kind:name@line` 또는
 `kind@line`)에 나열합니다. 그 행의 파일 밖에 있는 근거에는 경로(`@path:line`)가
 붙습니다. `:LINE`을 주면 근거와 행을 그 줄에서 가까운 순으로 정렬하고 `nearest_line`을 채웁니다.
 Noir는 함수 범위가 아니라 선언 줄만 기록하므로, 줄 번호는 필터가 아니라 정렬
