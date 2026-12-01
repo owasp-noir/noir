@@ -57,3 +57,16 @@ hak:
     - kind: github
       handle: hak-owasp-noir-bot
       url: https://github.com/apps/hak-owasp-noir-bot
+
+jake-tao:
+  name: Jake Tao
+  role: "Guest Writer"
+  bio: "Maintains Resource Planet, a Chinese-language learning resource directory."
+  image: https://github.com/JonathanOwenTJ.png
+  links:
+    - kind: github
+      handle: JonathanOwenTJ
+      url: https://github.com/JonathanOwenTJ
+    - kind: website
+      label: Resource Planet
+      url: https://resources.packscena.com/
