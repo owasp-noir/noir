@@ -11,5 +11,6 @@ func main() {
 	mux.HandleFunc("GET /api/v1/users", h)
 	mux.HandleFunc("GET /teams/{team}/assets/", h)
 	mux.HandleFunc("GET /teams/{team}/summary/{$}", h)
+	mux.HandleFunc("GET /files/{path...}", h)
 	http.ListenAndServe(":8080", mux)
 }

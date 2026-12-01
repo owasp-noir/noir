@@ -10,6 +10,7 @@ expected_endpoints = [
   Endpoint.new("/api/v1/users", "GET"),
   Endpoint.new("/teams/{team}/assets/", "GET", [Param.new("team", "", "path")]),
   Endpoint.new("/teams/{team}/summary/", "GET", [Param.new("team", "", "path")]),
+  Endpoint.new("/files/{path...}", "GET"),
 ]
 
 tester = FunctionalTester.new("fixtures/go/http_subtree/", {
@@ -34,6 +35,14 @@ describe "net/http subtree patterns", tags: "functional" do
     Noir::CLI::Inspect.trace(endpoints, "GET", "/teams/eng/summary/").map(&.endpoint.url).should eq(["/teams/{team}/summary/"])
     ["/reader/api/0", "/exact", "/api/v1/users/", "/teams/eng/assets", "/teams/eng/summary", "/teams/eng/summary/a"].each do |path|
       Noir::CLI::Inspect.trace(endpoints, "GET", path).should be_empty, path
+    end
+  end
+
+  it "requires the slash before a zero-segment rest wildcard" do
+    endpoints = tester.app.endpoints
+    Noir::CLI::Inspect.trace(endpoints, "GET", "/files").should be_empty
+    ["/files/", "/files/a/b"].each do |path|
+      Noir::CLI::Inspect.trace(endpoints, "GET", path).map(&.matched_by).should eq(["wildcard"]), path
     end
   end
 end

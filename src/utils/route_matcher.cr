@@ -1,7 +1,6 @@
 require "uri"
 require "../models/endpoint"
 require "../techs/techs"
-require "./url_path"
 require "./http_symbols"
 require "./utils"
 
@@ -38,17 +37,18 @@ module Noir::RouteMatcher
   def route_regex(endpoint : Endpoint, ignore_case : Bool = false) : Regex?
     options = ignore_case ? Regex::Options::IGNORE_CASE : Regex::Options::None
     route = request_path(endpoint.url)
-    route = strip_trailing_slash(route) unless serve_mux_path?(endpoint)
     if endpoint.regex_path?
-      # Grouped, so each branch of an alternation is anchored.
-      return Regex.new("\\A(?:#{URLPath.strip_regex_anchors(route).rchop('/')})/?\\z", options) rescue nil
+      # The report already contains a regex. Keep its escapes and slash
+      # requirements intact while anchoring every branch of an alternation.
+      return Regex.new("\\A(?:#{route})\\z", options) rescue nil
     end
     technology = endpoint.details.technology || ""
     star_needs_one = ONE_OR_MORE_STAR_TECHS.includes?(technology)
     if serve_mux_path?(endpoint)
       suffix = serve_mux_subtree?(endpoint) && route.ends_with?('/') ? ".*" : ""
-      return Regex.new("\\A#{route_pattern(route, star_needs_one)}#{suffix}\\z", options) rescue nil
+      return Regex.new("\\A#{route_pattern(route, require_rest_slash: true)}#{suffix}\\z", options) rescue nil
     end
+    route = strip_trailing_slash(route)
     # Hono's trailing `/*` also serves the path before it: `/static/*`
     # answers `/static`. Express, Koa and Fastify need the slash.
     if technology == "js_hono" && route.ends_with?("/*")
@@ -69,7 +69,7 @@ module Noir::RouteMatcher
     CASE_INSENSITIVE_ROUTER_TECHS.includes?(technology) || technology.starts_with?("cs_aspnet")
   end
 
-  private def route_pattern(route : String, star_needs_one : Bool = false) : String
+  private def route_pattern(route : String, star_needs_one : Bool = false, *, require_rest_slash : Bool = false) : String
     parts = [] of String
     scan_placeholders(route) do |kind, text|
       case kind
@@ -78,7 +78,7 @@ module Noir::RouteMatcher
         # constraint, so `/api/x` is not served by the SPA fallback it excludes.
         constraint = rest_constraint(text)
         guard = constraint ? "(?=(?:#{constraint})\\z)" : ""
-        if text.matches?(ZERO_OR_MORE) && parts.last? == "/" && !(star_needs_one && text.starts_with?("{*"))
+        if !require_rest_slash && text.matches?(ZERO_OR_MORE) && parts.last? == "/" && !(star_needs_one && text.starts_with?("{*"))
           parts.pop
           # With a constraint the empty rest must satisfy it too.
           empty_ok = constraint.nil? || Regex.new("\\A(?:#{constraint})\\z").matches?("")
@@ -86,7 +86,7 @@ module Noir::RouteMatcher
         else
           parts << "#{guard}.*"
         end
-      when :optional then parts << "(?:#{route_pattern(text, star_needs_one)})?"
+      when :optional then parts << "(?:#{route_pattern(text, star_needs_one, require_rest_slash: require_rest_slash)})?"
       when :one
         if (text.starts_with?(':') && text.ends_with?('?')) || (text.starts_with?('{') && text.ends_with?("?}"))
           # Express 4 `:id?` and ASP.NET `{id?}` make the slash before them
@@ -254,9 +254,8 @@ module Noir::RouteMatcher
   # other scheme (`ws://`, `cli://shopctl/users`, a deep link) names the
   # surface, so it stays: `/users` is not the CLI's `users` command.
   def request_path(url : String) : String
-    if url =~ %r{\Ahttps?://[^/]*(/.*)?\z}i
-      path = $~[1]? || "/"
-      return path
+    if match = url.match(%r{\Ahttps?://[^/?#]*(/.*)?}i)
+      return match[1]? || "/"
     end
     url
   end
@@ -332,7 +331,13 @@ module Noir::RouteMatcher
   def method_serves?(declared : String, wanted : String?) : Bool
     return true unless wanted
     declared = declared.upcase
-    declared == wanted || ::synthetic_any_method?(declared) || (wanted == "HEAD" && declared == "GET")
+    return true if declared == wanted || (wanted == "HEAD" && declared == "GET")
+    ::synthetic_any_method?(declared) && (::ALLOWED_HTTP_METHODS.includes?(wanted) || ::synthetic_any_method?(wanted))
+  end
+
+  private def method_priority(declared : String, wanted : String?) : Int32
+    return 0 if wanted.nil? || declared.compare(wanted, case_insensitive: true) == 0
+    ::synthetic_any_method?(declared) ? 2 : 1
   end
 
   RAILS_FORMAT_SUFFIX = /\.[A-Za-z0-9]+\z/
@@ -355,8 +360,9 @@ module Noir::RouteMatcher
   end
 
   private def trace_matches(endpoints : Array(Endpoint), method : String?, path : String) : Array(Match)
-    matches = trace_path(endpoints, method, path)
-    wanted = strip_trailing_slash(request_target(path))
+    target = request_target(path)
+    matches = trace_path(endpoints, method, target)
+    wanted = strip_trailing_slash(target)
     if matches.none?(&.matched_by.in?("exact", "pattern", "exact_ci", "pattern_ci")) && (bare = wanted.sub(RAILS_FORMAT_SUFFIX, "")) != wanted && !bare.empty?
       formatted = endpoints.select { |endpoint| FORMAT_SUFFIX_TECHS.includes?(endpoint.details.technology || "") }
       matches = trace_path(formatted, method, bare).select(&.matched_by.in?("exact", "pattern", "exact_ci", "pattern_ci")) + matches unless formatted.empty?
@@ -372,18 +378,20 @@ module Noir::RouteMatcher
     trace_path(php, method, alias_path)
   end
 
-  private def trace_path(endpoints : Array(Endpoint), method : String?, path : String) : Array(Match)
-    unslashed = request_target(path)
-    trimmed = strip_trailing_slash(unslashed)
+  private def trace_path(endpoints : Array(Endpoint), method : String?, target : String) : Array(Match)
+    trimmed = strip_trailing_slash(target)
     exact = [] of Match
     pattern = [] of {Match, {Int32, Int32, Int32, Int32}}
     folded = [] of {Match, {Int32, Int32, Int32, Int32}}
     endpoints.each do |endpoint|
       next unless method_serves?(endpoint.method, method)
-      strict_slash = serve_mux_path?(endpoint)
-      wanted = strict_slash ? unslashed : trimmed
+      is_regex = endpoint.regex_path?
+      strict_slash = is_regex || serve_mux_path?(endpoint)
+      wanted = strict_slash ? target : trimmed
       route = strict_slash ? request_path(endpoint.url) : normalize(endpoint.url)
-      if route == wanted
+      fold_case = case_insensitive_router?(endpoint)
+      exact_ci = fold_case && !is_regex && route.compare(wanted, case_insensitive: true) == 0
+      if !is_regex && route == wanted
         exact << Match.new(endpoint, "exact")
         # The pattern comes from the scanned source and may backtrack past PCRE2's
         # match limit, which raises instead of failing to match; that route is
@@ -395,23 +403,21 @@ module Noir::RouteMatcher
           spec = specificity(endpoint.url)
           pattern << {Match.new(endpoint, spec[0] > 0 ? "wildcard" : "pattern"), spec}
         end
-      elsif case_insensitive_router?(endpoint) && (route.compare(wanted, case_insensitive: true) == 0 || ((regex = route_regex(endpoint, true)) && regex_matches_bounded?(regex, wanted)))
+      elsif exact_ci || (fold_case && (regex = route_regex(endpoint, true)) && regex_matches_bounded?(regex, wanted))
         # A case-folded hit ranks below every case-exact pattern match.
         spec = specificity(endpoint.url)
-        kind = route.compare(wanted, case_insensitive: true) == 0 ? "exact_ci" : (spec[0] > 0 ? "wildcard_ci" : "pattern_ci")
+        kind = exact_ci ? "exact_ci" : (spec[0] > 0 ? "wildcard_ci" : "pattern_ci")
         folded << {Match.new(endpoint, kind), spec}
-      elsif prefix_serves?(endpoint, unslashed)
+      elsif prefix_serves?(endpoint, target)
         # Ranked as the catch-all it is: `/api/` reads as `/api/**`.
         pattern << {Match.new(endpoint, "prefix"), specificity("#{route.rchop('/')}/**")}
       end
     end
-    # Most specific first, so `--limit 1` is the route a router would pick.
-    pattern.sort_by!(&.[1])
-    folded.sort_by! { |m, spec| {m.matched_by == "exact_ci" ? 0 : 1, spec} }
-    # A route declared for the request's own method before an any-method
-    # one at the same path (a proxy redirect rule beside the app's view).
-    declared, any = exact.partition { |m| !method || !::synthetic_any_method?(m.endpoint.method.upcase) }
-    declared + any + pattern.map(&.[0]) + folded.map(&.[0])
+    # Rank path specificity first, then prefer explicit methods within ties.
+    exact.sort_by! { |m| method_priority(m.endpoint.method, method) }
+    pattern.sort_by! { |m, spec| {spec, method_priority(m.endpoint.method, method)} }
+    folded.sort_by! { |m, spec| {m.matched_by == "exact_ci" ? 0 : 1, spec, method_priority(m.endpoint.method, method)} }
+    exact + pattern.map(&.[0]) + folded.map(&.[0])
   end
 
   def literal_anchor?(url : String) : Bool

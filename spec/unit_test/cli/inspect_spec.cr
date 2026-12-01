@@ -133,6 +133,13 @@ describe Noir::CLI::Inspect do
       Noir::CLI::Inspect.trace(endpoints, "GET", "http://localhost:8080/users/42?expand=1").map(&.endpoint.url).should eq(["/users/{id}"])
     end
 
+    it "treats an absolute URL with only a query or fragment as a request to the root" do
+      routes = [endpoint("GET", "/"), endpoint("GET", "/items")]
+      ["https://example.test?next=/items", "HTTP://example.test:8080#/items"].each do |url|
+        Noir::CLI::Inspect.trace(routes, "GET", url).map(&.endpoint.url).should eq(["/"]), url
+      end
+    end
+
     it "filters by method, treating ANY as every method, and ignores method when nil" do
       Noir::CLI::Inspect.trace(endpoints, "DELETE", "/users/42").map(&.endpoint.url).should eq(["/users/:id"])
       Noir::CLI::Inspect.trace(endpoints, "POST", "/any").size.should eq(1)
@@ -145,6 +152,13 @@ describe Noir::CLI::Inspect do
       Noir::CLI::Inspect.trace(php, "GET", "/ocs/v1.php/apps/deck/files/1").size.should eq(1)
       go = [endpoint("GET", "/apps/x")]
       Noir::CLI::Inspect.trace(go, "GET", "/index.php/apps/x").should be_empty
+    end
+
+    it "keeps encoded query and fragment separators inside the aliased PHP path" do
+      php = [endpoint("GET", "/files/report", tech: "php_nextcloud"), endpoint("GET", "/files/{name}", tech: "php_nextcloud")]
+      ["/index.php/files/report%3Fdraft?download=1", "/index.php/files/report%23draft"].each do |path|
+        Noir::CLI::Inspect.trace(php, "GET", path).map(&.endpoint.url).should eq(["/files/{name}"]), path
+      end
     end
 
     it "traces a Rails request with a .format suffix to the route when only a catch-all matched" do
@@ -754,6 +768,20 @@ describe "query verb reliability (#3139)" do
     get = endpoint("GET", "/owners", "a.java", 1)
     Noir::CLI::Inspect.trace([get], "HEAD", "/owners").map(&.matched_by).should eq(["exact"])
     Noir::CLI::Inspect.trace([get], "POST", "/owners").should be_empty
+  end
+
+  it "ranks explicit HEAD before GET fallback and ANY for equally specific routes" do
+    {"/item" => "/item", "/items/{id}" => "/items/1", "/Status" => "/status"}.each do |route, path|
+      routes = ["GET", "ANY", "HEAD"].map { |method| endpoint(method, route, tech: "js_express") }
+      Noir::CLI::Inspect.trace(routes, "HEAD", path).map(&.endpoint.method).should eq(["HEAD", "GET", "ANY"]), path
+    end
+  end
+
+  it "does not count an HTTP ANY route as a match for a messaging verb" do
+    routes = [endpoint("ANY", "/feed"), endpoint("SUBSCRIBE", "/feed")]
+    Noir::CLI::Inspect.trace(routes, "SUBSCRIBE", "/feed").map(&.endpoint.method).should eq(["SUBSCRIBE"])
+    Noir::CLI::Inspect.trace(routes, "CONNECT", "/feed").map(&.endpoint.method).should eq(["ANY"])
+    Noir::CLI::Inspect.trace(routes, "ANY", "/feed").map(&.endpoint.method).should eq(["ANY"])
   end
 
   it "requires one parameter to satisfy --param and --param-type together" do
