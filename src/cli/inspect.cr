@@ -831,6 +831,7 @@ module Noir::CLI::Inspect
     "kong-path-type"           => {"prefix" => "prefix"},
     "haproxy-path-type"        => {"prefix" => "prefix", "exact" => "exact"},
     "apache-path-type"         => {"prefix" => "prefix", "proxy" => "prefix"},
+    "traefik-path-type"        => {"prefix" => "prefix"},
   }
   # The tag that marks a row as the rewritten upstream path, not a rule a
   # client request meets.
@@ -848,8 +849,7 @@ module Noir::CLI::Inspect
   # `exact`, `prefix`, or nil when the row is no rule this version reads.
   # ponytail: regex and implementation-specific rules are not used (they
   # count only through an exact merge); envoy and netlify tag neither the
-  # match type nor their rewrite/redirect rows, traefik not Path from
-  # PathPrefix (read as exact). Upgrade path: a path-type tag on each.
+  # match type nor their rewrite/redirect rows.
   def self.gateway_rule_type(endpoint : Endpoint) : String?
     return if endpoint.regex_path?
     types = endpoint.tags.compact_map do |tag|
@@ -873,9 +873,10 @@ module Noir::CLI::Inspect
     type
   end
 
-  private def self.gateway_string_prefix?(endpoint : Endpoint) : Bool
-    endpoint.tags.any? do |tag|
-      Noir::RouteMatcher::STRING_PREFIX_TAGS[tag.name]?.try(&.includes?(tag.description)) && gateway_tag_type(endpoint, tag) == "prefix"
+  private def self.gateway_string_prefix(endpoint : Endpoint) : Tag?
+    endpoint.tags.find do |tag|
+      (tag.name == "traefik-path-type" || Noir::RouteMatcher::STRING_PREFIX_TAGS[tag.name]?.try(&.includes?(tag.description))) &&
+        gateway_tag_type(endpoint, tag) == "prefix"
     end
   end
 
@@ -887,6 +888,7 @@ module Noir::CLI::Inspect
     case technology
     when "kamal" then return only.call("kamal-source", ["proxy"]) ? "prefix" : "exact"
     when "tyk" then return endpoint.tags.any?(&.name.==("tyk-policy")) ? "exact" : "prefix" # listen_path
+    when "traefik" then return "exact"                                                      # PathPrefix requires analyzer evidence.
     when "apigee"
       return "prefix" unless endpoint.tags.any?(&.name.==("apigee-flow")) # BasePath
     when "caddy"
@@ -923,7 +925,11 @@ module Noir::CLI::Inspect
       # ponytail: a merged row does not say which file is the gateway's; the
       # merge appends the folded rule's declaration last.
       location = views(endpoint).size == 1 ? paths.first? : paths.last?
-      string_prefix = type == "prefix" && gateway_string_prefix?(endpoint)
+      prefix_tag = gateway_string_prefix(endpoint) if type == "prefix"
+      if prefix_tag && (tag_path = prefix_tag.path)
+        location = PathInfo.new(tag_path, prefix_tag.line)
+      end
+      string_prefix = !prefix_tag.nil?
       path = gateway_rule_path(endpoint.url, type, string_prefix)
       GatewayRule.new(type, path, endpoint.url, any ? "ANY" : endpoint.method.upcase, location, string_prefix)
     end
@@ -950,7 +956,7 @@ module Noir::CLI::Inspect
     return true if gateway_rule(endpoint, rules)
     views = views(endpoint)
     return false unless views.includes?("gateway")
-    views.size == 1 || !(gateway_rule_type(endpoint) == "prefix" && gateway_rule_path(endpoint.url, "prefix", gateway_string_prefix?(endpoint)) == "/")
+    views.size == 1 || !(gateway_rule_type(endpoint) == "prefix" && gateway_rule_path(endpoint.url, "prefix", !gateway_string_prefix(endpoint).nil?) == "/")
   end
 
   # `scope` is every endpoint the rules may come from: a diff queries only

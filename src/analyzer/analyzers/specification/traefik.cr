@@ -12,7 +12,7 @@ module Analyzer::Specification
     def analyze
       # Shared across every file so one route defined in two providers
       # (a TOML and a YAML dynamic-config pair) is emitted once.
-      seen = Set(String).new
+      seen = Hash({String, String}, Int32).new
 
       each_spec_file_with_details(Noir::LocatorKeys::TRAEFIK_SPEC) do |path, details|
         content = read_file_content(path)
@@ -26,7 +26,7 @@ module Analyzer::Specification
       @result
     end
 
-    private def process_yaml(content : String, details : Details, seen : Set(String))
+    private def process_yaml(content : String, details : Details, seen : Hash({String, String}, Int32))
       parse_all_yaml_template(content).each do |data|
         extract_dynamic_config_rules(data).each { |rule| parse_rule(rule, details, seen) }
         extract_compose_label_rules(data).each { |rule| parse_rule(rule, details, seen) }
@@ -36,7 +36,7 @@ module Analyzer::Specification
       logger.debug "Failed to parse Traefik YAML document: #{e}"
     end
 
-    private def process_toml(content : String, details : Details, seen : Set(String))
+    private def process_toml(content : String, details : Details, seen : Hash({String, String}, Int32))
       current_section = ""
 
       content.each_line do |line|
@@ -133,17 +133,23 @@ module Analyzer::Specification
       key.starts_with?("traefik.http.routers.") && key.ends_with?(".rule")
     end
 
-    private def parse_rule(rule : String, details : Details, seen : Set(String))
+    private def parse_rule(rule : String, details : Details, seen : Hash({String, String}, Int32))
       alternatives = split_top_level(rule, "||")
       alternatives.each do |alt|
         methods = [] of String
         paths = [] of String
         regex_paths = Set(String).new
+        literal_prefix = false
 
         scan_matchers(alt) do |name, args|
           case name.downcase
-          when "path", "pathprefix"
+          when "path"
             args.each { |arg| paths << Noir::URLPath.normalize(arg.strip) }
+          when "pathprefix"
+            args.each do |arg|
+              literal_prefix = arg.starts_with?('/') && !arg.matches?(/[{}*?#]/)
+              paths << Noir::URLPath.normalize(arg.strip)
+            end
           when "pathregexp"
             args.each do |arg|
               path = Noir::URLPath.normalize(Noir::URLPath.strip_regex_anchors(arg).strip)
@@ -155,6 +161,13 @@ module Analyzer::Specification
           end
         end
 
+        # A second path/method matcher or a nested alternative changes the
+        # scope of the prefix. Only mark a literal prefix that bounds the
+        # whole branch, since the query uses it to cover other paths.
+        prefix_tag = if literal_prefix && paths.size == 1 && methods.size <= 1 && !alt.includes?('!') && !alt.includes?("||")
+                       location = details.code_paths.first?
+                       Tag.new("traefik-path-type", "prefix", "traefik_analyzer", location.try(&.path), location.try(&.line))
+                     end
         paths = ["/"] of String if paths.empty?
         # A rule with no `Method()` matcher matches every verb. `GET` claimed
         # the route answered one verb and hid the rest; `ANY` is the label the
@@ -163,11 +176,15 @@ module Analyzer::Specification
 
         paths.each do |path|
           methods.each do |method|
-            key = "#{method}::#{path}"
-            next if seen.includes?(key)
-            seen << key
+            key = {method, path}
+            if index = seen[key]?
+              @result[index].add_tag(prefix_tag) if prefix_tag
+              next
+            end
+            seen[key] = @result.size
             endpoint = Endpoint.new(path, method, [] of Param, details)
             endpoint.kind = "regex" if regex_paths.includes?(path)
+            endpoint.add_tag(prefix_tag) if prefix_tag
             @result << endpoint
           end
         end
