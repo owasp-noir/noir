@@ -1,0 +1,111 @@
+fixture: fixtures/php/php_switch_router/
+counts: {techs: 1, endpoints: 22}
+endpoints:
+  # php-javascript/index.php routes with `switch ($requestUri)`. Its case
+  # labels are the routes, reported as written with no directory prefix, and
+  # the file's own /php-javascript/index.php is not reported.
+  - url: "/confirm/payment"
+    method: "POST"
+  - url: "/callback-auth"
+    method: "GET"
+    params:
+      - {name: "code", type: "query"}
+  # api.php: `$path` is one hop from `$uri`. The header read before the
+  # switch applies to every route; reads inside a case stay on that route.
+  # A negated `!==` check is not the route's method, so the case falls back
+  # to GET, plus POST because it reads the JSON body.
+  - url: "/orders/confirm"
+    method: "GET"
+    params:
+      - {name: "X-API-TOKEN", type: "header"}
+  - url: "/orders/confirm"
+    method: "POST"
+    params:
+      - {name: "orderId", type: "json"}
+      - {name: "amount", type: "json"}
+      - {name: "X-API-TOKEN", type: "header"}
+  # Stacked labels share one body.
+  - url: "/search"
+    method: "GET"
+    params:
+      - {name: "q", type: "query"}
+      - {name: "X-API-TOKEN", type: "header"}
+  - url: "/find"
+    method: "GET"
+    params:
+      - {name: "q", type: "query"}
+      - {name: "X-API-TOKEN", type: "header"}
+  - url: "/profile"
+    method: "PUT"
+    params:
+      - {name: "name", type: "form"}
+      - {name: "id", type: "query"}
+      - {name: "X-API-TOKEN", type: "header"}
+  - url: "/profile"
+    method: "PATCH"
+    params:
+      - {name: "name", type: "form"}
+      - {name: "id", type: "query"}
+      - {name: "X-API-TOKEN", type: "header"}
+  - url: "/items"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "X-API-TOKEN", type: "header"}
+  - url: "/items"
+    method: "DELETE"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "X-API-TOKEN", type: "header"}
+  - url: "/health"
+    method: "GET"
+    params:
+      - {name: "X-API-TOKEN", type: "header"}
+  # action.php switches on a query param, not the request path.
+  - url: "/action.php"
+    method: "GET"
+    params:
+      - {name: "action", type: "query"}
+      - {name: "y", type: "query"}
+  # fallback.php switches on the request path but has no literal route.
+  - url: "/fallback.php"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/first"
+    method: "POST"
+    params:
+      - {name: "first", type: "query"}
+      - {name: "id", type: "query"}
+      - {name: "id", type: "form"}
+  - url: "/second"
+    method: "POST"
+    params:
+      - {name: "id", type: "query"}
+      - {name: "id", type: "form"}
+  - url: "/discard-json"
+    method: "DELETE"
+    params:
+      - {name: "reason", type: "json"}
+  - url: "/query-explicit"
+    method: "QUERY"
+    params:
+      - {name: "term", type: "query"}
+  - url: "/literal-method"
+    method: "GET"
+  - url: "/empty-last"
+    method: "GET"
+  - url: "/query_switch.php"
+    method: "GET"
+    params:
+      - {name: "needle", type: "query"}
+  - url: "/local_scope.php"
+    method: "GET"
+    params:
+      - {name: "action", type: "query"}
+      - {name: "name", type: "query"}
+  - url: "/reassigned.php"
+    method: "GET"
+    params:
+      - {name: "mode", type: "query"}
+      - {name: "name", type: "query"}
