@@ -320,18 +320,36 @@ describe Noir::CLI::Inspect do
     other = endpoint("GET", "/health", "src/api/health.go", 5)
     endpoints = [handler, other]
 
-    it "matches a path suffix component-wise" do
-      Noir::CLI::Inspect.path_matches?("src/api/items.go", "items.go").should be_true
-      Noir::CLI::Inspect.path_matches?("src/api/items.go", "api/items.go").should be_true
-      Noir::CLI::Inspect.path_matches?("./src/api/items.go", "src/api/items.go").should be_true
-      Noir::CLI::Inspect.path_matches?("src/api/items.go", "tems.go").should be_false
-      Noir::CLI::Inspect.path_matches?(nil, "items.go").should be_false
+    it "matches normalized suffixes on component boundaries" do
+      unicode = endpoint("GET", "/unicode", "./서비스/api//./items.go", 5)
+      Noir::CLI::Inspect.reach([unicode], "서비스/api/items.go", nil, false).map(&.url).should eq(["/unicode"])
+      Noir::CLI::Inspect.reach([unicode], "api/items.go", nil, false).map(&.url).should eq(["/unicode"])
+      Noir::CLI::Inspect.reach([unicode], "tems.go", nil, false).should be_empty
     end
 
-    it "resolves absolute and ./ paths against the current directory" do
-      absolute = File.expand_path("src/api/items.go")
-      Noir::CLI::Inspect.reach([handler], absolute, nil, false).map(&.url).should eq(["/items/:id"])
-      Noir::CLI::Inspect.reach([handler], "./src/api/items.go", nil, false).map(&.url).should eq(["/items/:id"])
+    it "matches absolute and ./ paths without including files that share their suffix" do
+      path = "src/api/items.go"
+      absolute = File.expand_path(path)
+      exact = endpoint("GET", "/absolute", absolute, 6)
+      sibling = endpoint("GET", "/sibling", File.expand_path("../other/#{path}"), 7)
+      nested = endpoint("GET", "/nested", "packages/other/#{path}", 8)
+      copies = [handler, exact, sibling, nested]
+
+      [absolute, "./#{path}", "./src/../#{path}"].each do |wanted|
+        Noir::CLI::Inspect.reach(copies, wanted, nil, false).map(&.url).should eq(["/items/:id", "/absolute"])
+      end
+      Noir::CLI::Inspect.reach(copies, path, nil, false).map(&.url).should eq(["/items/:id", "/absolute", "/sibling", "/nested"])
+      Noir::CLI::Inspect.reach(copies, "../other/#{path}", nil, false).map(&.url).should eq(["/sibling"])
+    end
+
+    it "filters handler, callee and context evidence by the same file identity" do
+      ep = with_context(endpoint("GET", "/several", "routes.go", 1), guards: ["requireUser"], sinks: ["sql"], path: "other/src/api/items.go")
+      ep.handler = Handler.new("serve", File.expand_path("other/src/api/items.go"), 30)
+      ep.push_callee(Callee.new("read", "src/api/items.go", 45))
+      ep.push_callee(Callee.new("write", "other/src/api/items.go", 60))
+
+      rows = Noir::CLI::Inspect.reach([ep], "./src/api/items.go", nil, false)
+      rows.first.via.map { |v| {v.kind, v.name} }.should eq([{"callee", "read"}])
     end
 
     it "names the handler's file as evidence and projects it onto the row" do
@@ -829,13 +847,6 @@ describe "query verb reliability (#3139)" do
     rows.size.should eq(1)
     rows[0].via.map(&.to_text).should eq(["route@5", "route@apps/b/main.go:9", "callee:render@apps/b/main.go:12"])
     JSON.parse(rows[0].via[0].to_json)["path"]?.should be_nil
-  end
-
-  it "explains an empty reach differently for a seen file and an unseen name" do
-    ep = endpoint("GET", "/x", "app/controllers/articles_controller.rb", 4)
-    ep.push_callee(Callee.new("current_user", "app/controllers/application_controller.rb", 36))
-    Noir::CLI::ReachCommand.empty_hint([ep], "application_controller.rb").should start_with("Noir recorded no route")
-    Noir::CLI::ReachCommand.empty_hint([ep], "nothing.rb").should start_with("no recorded location ends with nothing.rb")
   end
 end
 

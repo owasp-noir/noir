@@ -199,9 +199,13 @@ also printed after the match in case the request path was a typo.
 noir reach <FILE[:LINE]> [paths...] [flags]
 ```
 
-`reach` matches `FILE` as a path suffix against every location Noir recorded:
-route declarations, the handler definition, callees, guards, sources, sinks,
-and validators. It lists the evidence in `via` (`kind:name@line` or
+`reach` looks for `FILE` in recorded route declarations, handler definitions,
+callees, guards, sources, sinks, and validators. Names such as `users.go` and
+`api/users.go` match path suffixes. Absolute paths and paths starting with
+`./` or `../` identify one file from the current directory. Use a suffix for
+reports whose paths come from another checkout.
+
+It lists the evidence in `via` (`kind:name@line` or
 `kind@line`), and an entry outside the row's own file carries its path (`@path:line`).
 When `:LINE` is given, evidence and rows are ordered by distance to that line
 and `nearest_line` is set. Noir records declaration lines, not function
