@@ -37,15 +37,18 @@ module Noir::RouteMatcher
   # pattern Noir cannot turn into one.
   def route_regex(endpoint : Endpoint, ignore_case : Bool = false) : Regex?
     options = ignore_case ? Regex::Options::IGNORE_CASE : Regex::Options::None
-    # The request is compared without its trailing slash, so the route loses
-    # its own first: Django's `x/<int:pk>/` must match `/x/5`.
-    route = strip_trailing_slash(request_path(endpoint.url))
+    route = request_path(endpoint.url)
+    route = strip_trailing_slash(route) unless serve_mux_path?(endpoint)
     if endpoint.regex_path?
       # Grouped, so each branch of an alternation is anchored.
       return Regex.new("\\A(?:#{URLPath.strip_regex_anchors(route).rchop('/')})/?\\z", options) rescue nil
     end
     technology = endpoint.details.technology || ""
     star_needs_one = ONE_OR_MORE_STAR_TECHS.includes?(technology)
+    if serve_mux_path?(endpoint)
+      suffix = serve_mux_subtree?(endpoint) && route.ends_with?('/') ? ".*" : ""
+      return Regex.new("\\A#{route_pattern(route, star_needs_one)}#{suffix}\\z", options) rescue nil
+    end
     # Hono's trailing `/*` also serves the path before it: `/static/*`
     # answers `/static`. Express, Koa and Fastify need the slash.
     if technology == "js_hono" && route.ends_with?("/*")
@@ -291,35 +294,37 @@ module Noir::RouteMatcher
   # Proxy rules that serve every path under their own, by the path-type tag
   # the analyzer sets: nginx `location /api/`, haproxy `path_beg` and Istio
   # `prefix` compare strings (`/api` serves `/apis`); Ingress and Gateway
-  # API `Prefix` compare whole segments. A Go ServeMux pattern ending in `/`
-  # serves its subtree (gin's or Echo's `/x/` is one route, and `/x/{$}`
-  # only `/x/`).
+  # API `Prefix` compare whole segments.
   #
   # A proxy rule merged into a code route (an Ingress `Prefix` folded into
   # `POST /api/users`) keeps its tag, but the code serves only its own
   # route, so the proxy tags count only on a row no code analyzer reported.
   STRING_PREFIX_TAGS = {
     "nginx-path-type" => {"prefix", "prefix-stop"}, "haproxy-path-type" => {"prefix"},
-    "virtualservice-path-type" => {"prefix"}, "go-http-path-type" => {"subtree"},
+    "virtualservice-path-type" => {"prefix"},
   }
   SEGMENT_PREFIX_TAGS = {"ingress-path-type" => {"prefix"}, "gateway-path-type" => {"pathprefix"}}
-  CODE_PREFIX_TAGS    = Set{"go-http-path-type"}
+
+  private def serve_mux_path?(endpoint : Endpoint) : Bool
+    endpoint.details.technology == "go_http" || serve_mux_subtree?(endpoint)
+  end
+
+  # A subtree pattern may have placeholders before its trailing slash. An
+  # exact-end pattern (`/x/{$}`) has the same reported path and no subtree tag.
+  private def serve_mux_subtree?(endpoint : Endpoint) : Bool
+    endpoint.tags.any? { |tag| tag.name == "go-http-path-type" && tag.description == "subtree" }
+  end
 
   # Whether `endpoint` serves `path` (query and fragment already dropped)
   # under one of those prefix rules.
   private def prefix_serves?(endpoint : Endpoint, path : String) : Bool
     technologies = endpoint.details.technologies.empty? ? [endpoint.details.technology || ""] : endpoint.details.technologies
-    proxy_only = technologies.all? { |technology| NoirTechs::DECLARATION_TECHS.includes?(technology) }
+    return false unless technologies.all? { |technology| NoirTechs::DECLARATION_TECHS.includes?(technology) }
     route = request_path(endpoint.url)
-    return path.starts_with?(route) if endpoint.tags.any? { |t| prefix_tag?(t, STRING_PREFIX_TAGS, proxy_only) }
-    return false unless endpoint.tags.any? { |t| prefix_tag?(t, SEGMENT_PREFIX_TAGS, proxy_only) }
+    return path.starts_with?(route) if endpoint.tags.any? { |t| STRING_PREFIX_TAGS[t.name]?.try(&.includes?(t.description)) }
+    return false unless endpoint.tags.any? { |t| SEGMENT_PREFIX_TAGS[t.name]?.try(&.includes?(t.description)) }
     route = strip_trailing_slash(route)
     route == "/" || path.starts_with?("#{route}/")
-  end
-
-  private def prefix_tag?(tag : Tag, table, proxy_only : Bool) : Bool
-    return false unless table[tag.name]?.try(&.includes?(tag.description))
-    proxy_only || CODE_PREFIX_TAGS.includes?(tag.name)
   end
 
   # Whether a route declared for `declared` serves a `wanted` request method.
@@ -369,21 +374,27 @@ module Noir::RouteMatcher
 
   private def trace_path(endpoints : Array(Endpoint), method : String?, path : String) : Array(Match)
     unslashed = request_target(path)
-    wanted = strip_trailing_slash(unslashed)
+    trimmed = strip_trailing_slash(unslashed)
     exact = [] of Match
     pattern = [] of {Match, {Int32, Int32, Int32, Int32}}
     folded = [] of {Match, {Int32, Int32, Int32, Int32}}
     endpoints.each do |endpoint|
       next unless method_serves?(endpoint.method, method)
-      route = normalize(request_path(endpoint.url))
+      strict_slash = serve_mux_path?(endpoint)
+      wanted = strict_slash ? unslashed : trimmed
+      route = strict_slash ? request_path(endpoint.url) : normalize(endpoint.url)
       if route == wanted
         exact << Match.new(endpoint, "exact")
         # The pattern comes from the scanned source and may backtrack past PCRE2's
         # match limit, which raises instead of failing to match; that route is
         # then simply not the one that served the request.
       elsif (regex = route_regex(endpoint)) && regex_matches_bounded?(regex, wanted)
-        spec = specificity(endpoint.url)
-        pattern << {Match.new(endpoint, spec[0] > 0 ? "wildcard" : "pattern"), spec}
+        if serve_mux_subtree?(endpoint) && route.ends_with?('/')
+          pattern << {Match.new(endpoint, "prefix"), specificity("#{route}**")}
+        else
+          spec = specificity(endpoint.url)
+          pattern << {Match.new(endpoint, spec[0] > 0 ? "wildcard" : "pattern"), spec}
+        end
       elsif case_insensitive_router?(endpoint) && (route.compare(wanted, case_insensitive: true) == 0 || ((regex = route_regex(endpoint, true)) && regex_matches_bounded?(regex, wanted)))
         # A case-folded hit ranks below every case-exact pattern match.
         spec = specificity(endpoint.url)
