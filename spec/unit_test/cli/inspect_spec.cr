@@ -765,9 +765,21 @@ describe "query verb reliability (#3139)" do
   end
 
   it "traces HEAD to the GET route" do
-    get = endpoint("GET", "/owners", "a.java", 1)
+    get = endpoint("GET", "/owners", "server.go", 1, tech: "go_http")
     Noir::CLI::Inspect.trace([get], "HEAD", "/owners").map(&.matched_by).should eq(["exact"])
     Noir::CLI::Inspect.trace([get], "POST", "/owners").should be_empty
+  end
+
+  it "requires an explicit HEAD registration in Gin and FastAPI" do
+    ["go_gin", "python_fastapi"].each do |technology|
+      get_only = endpoint("GET", "/get-only", tech: technology)
+      get = endpoint("GET", "/explicit-head", tech: technology)
+      head = endpoint("HEAD", "/explicit-head", tech: technology)
+      routes = [get_only, get, head]
+      Noir::CLI::Inspect.trace(routes, "GET", "/get-only").map(&.endpoint).should eq([get_only])
+      Noir::CLI::Inspect.trace(routes, "HEAD", "/get-only").should be_empty
+      Noir::CLI::Inspect.trace(routes, "HEAD", "/explicit-head").map(&.endpoint).should eq([head])
+    end
   end
 
   it "ranks explicit HEAD before GET fallback and ANY for equally specific routes" do

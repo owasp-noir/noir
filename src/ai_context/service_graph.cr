@@ -55,7 +55,7 @@ module NoirAIContext::ServiceGraph
               found = Noir::RouteMatcher.trace(candidates, target.method, url)
               if target.template && (shape = Noir::RouteMatcher.template_shape(url))
                 candidates.each do |callee|
-                  next unless Noir::RouteMatcher.method_serves?(callee.method, target.method)
+                  next unless Noir::RouteMatcher.method_serves?(callee, target.method)
                   next unless Noir::RouteMatcher.template_shape(callee.url) == shape
                   found << Noir::RouteMatcher::Match.new(callee, "template") unless found.any? { |match| reference(match.endpoint) == reference(callee) }
                 end

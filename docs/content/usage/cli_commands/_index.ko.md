@@ -171,10 +171,10 @@ noir trace <URL> [paths...] [flags]              # 해당 경로의 모든 HTTP 
 ```
 
 `trace`는 실제 요청 경로를 선언된 라우트에 대응시킵니다. `/api/users/42`는
-`/api/users/{id}`, `:id`, `<int:pk>`, `[id]`, `*`에 매칭되고, HEAD 요청은 GET
-라우트에 대응됩니다. 메서드를 생략하면 그 경로에 매칭되는 라우트를 메서드와
-상관없이 나열합니다. `noir trace "POST /api/users/42" ./app`처럼 스캔 대상 경로를
-직접 전달할 수도 있습니다.
+`/api/users/{id}`, `:id`, `<int:pk>`, `[id]`, `*`에 매칭됩니다. 라우터가 HEAD 요청을
+자동으로 처리하는 경우 GET 라우트에도 매칭됩니다. 메서드를 생략하면 그 경로에
+매칭되는 라우트를 메서드와 상관없이 나열합니다.
+`noir trace "POST /api/users/42" ./app`처럼 스캔 대상 경로를 직접 전달할 수도 있습니다.
 
 매칭되는 라우트는 가장 구체적인 것부터 전부 출력하며 `matched_by`(`exact`, `pattern`,
 `wildcard`, 그리고 프록시 접두사 location이나 Go ServeMux의 `/x/` 하위 트리의 경우

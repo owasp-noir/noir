@@ -326,12 +326,16 @@ module Noir::RouteMatcher
     route == "/" || path.starts_with?("#{route}/")
   end
 
-  # Whether a route declared for `declared` serves a `wanted` request method.
-  # Frameworks answer HEAD from the GET route, so a HEAD request traces to it.
-  def method_serves?(declared : String, wanted : String?) : Bool
+  # Both routers require a separate HEAD registration for a GET route.
+  EXPLICIT_HEAD_TECHS = Set{"go_gin", "python_fastapi"}
+
+  def method_serves?(endpoint : Endpoint, wanted : String?) : Bool
     return true unless wanted
-    declared = declared.upcase
-    return true if declared == wanted || (wanted == "HEAD" && declared == "GET")
+    declared = endpoint.method.upcase
+    return true if declared == wanted
+    if wanted == "HEAD" && declared == "GET"
+      return !EXPLICIT_HEAD_TECHS.includes?(endpoint.details.technology || "")
+    end
     ::synthetic_any_method?(declared) && (::ALLOWED_HTTP_METHODS.includes?(wanted) || ::synthetic_any_method?(wanted))
   end
 
@@ -384,7 +388,7 @@ module Noir::RouteMatcher
     pattern = [] of {Match, {Int32, Int32, Int32, Int32}}
     folded = [] of {Match, {Int32, Int32, Int32, Int32}}
     endpoints.each do |endpoint|
-      next unless method_serves?(endpoint.method, method)
+      next unless method_serves?(endpoint, method)
       is_regex = endpoint.regex_path?
       strict_slash = is_regex || serve_mux_path?(endpoint)
       wanted = strict_slash ? target : trimmed

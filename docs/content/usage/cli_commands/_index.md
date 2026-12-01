@@ -173,10 +173,10 @@ noir trace <URL> [paths...] [flags]              # every method at that path
 ```
 
 `trace` maps a concrete request path onto the declared route: `/api/users/42`
-matches `/api/users/{id}`, `:id`, `<int:pk>`, `[id]` and `*`, and a HEAD
-request traces to the GET route. When no method is given, it lists matching
-routes for any method at that path. Live scan paths can be passed directly,
-such as `noir trace "POST /api/users/42" ./app`.
+matches `/api/users/{id}`, `:id`, `<int:pk>`, `[id]` and `*`. A HEAD request
+also traces to GET on routers that provide an automatic fallback. When no
+method is given, it lists matching routes for any method at that path. Live scan
+paths can be passed directly, such as `noir trace "POST /api/users/42" ./app`.
 
 Every matching route is printed, most specific first, with `matched_by`
 (`exact`, `pattern`, `wildcard`, or `prefix` for a proxy prefix location or
