@@ -70,6 +70,8 @@ module Noir
       # Inside the braces; for a brace-less body, the single statement (or an
       # arrow function's expression).
       property body : Range(Int32, Int32) = 0...0
+      # End of the first unconditional control transfer in a switch case.
+      property case_exit : Int32? = nil
       property? braced = false
       # Function/method/class name.
       property name : String? = nil
@@ -416,8 +418,12 @@ module Noir
           current.body = pos...pos
           current.stop = pos
         else
+          start = pos
           pos = Math.max(parse_statement(pos, to, current || switch), pos + 1)
           if node = current
+            if !node.case_exit && %w[break continue return throw exit die].any? { |keyword| kw?(start, keyword) }
+              node.case_exit = pos
+            end
             node.body = node.body.begin...pos
             node.stop = pos
           end

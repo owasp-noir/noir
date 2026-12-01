@@ -1,5 +1,5 @@
 fixture: fixtures/php/php_switch_router/
-counts: {techs: 1, endpoints: 13}
+counts: {techs: 1, endpoints: 22}
 endpoints:
   # php-javascript/index.php routes with `switch ($requestUri)`. Its case
   # labels are the routes, reported as written with no directory prefix, and
@@ -72,3 +72,40 @@ endpoints:
     method: "GET"
     params:
       - {name: "page", type: "query"}
+  - url: "/first"
+    method: "POST"
+    params:
+      - {name: "first", type: "query"}
+      - {name: "id", type: "query"}
+      - {name: "id", type: "form"}
+  - url: "/second"
+    method: "POST"
+    params:
+      - {name: "id", type: "query"}
+      - {name: "id", type: "form"}
+  - url: "/discard-json"
+    method: "DELETE"
+    params:
+      - {name: "reason", type: "json"}
+  - url: "/query-explicit"
+    method: "QUERY"
+    params:
+      - {name: "term", type: "query"}
+  - url: "/literal-method"
+    method: "GET"
+  - url: "/empty-last"
+    method: "GET"
+  - url: "/query_switch.php"
+    method: "GET"
+    params:
+      - {name: "needle", type: "query"}
+  - url: "/local_scope.php"
+    method: "GET"
+    params:
+      - {name: "action", type: "query"}
+      - {name: "name", type: "query"}
+  - url: "/reassigned.php"
+    method: "GET"
+    params:
+      - {name: "mode", type: "query"}
+      - {name: "name", type: "query"}
