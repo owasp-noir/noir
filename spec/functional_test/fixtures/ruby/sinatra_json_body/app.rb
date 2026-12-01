@@ -36,3 +36,30 @@ post '/import' do
   settings = JSON.parse(File.read('settings.json'))
   settings['notABodyKey']
 end
+
+post '/replace-json' do
+  data = JSON.parse(request.body.read)
+  data['retained']
+  data = JSON.parse(File.read('settings.json'))
+  data['local_setting']
+end
+
+post '/replace-raw' do
+  raw = request.body.read
+  raw = File.read('settings.json')
+  data = JSON.parse(raw)
+  data['local_setting']
+end
+
+post '/nested-json' do
+  customer = JSON.parse(request.body.read)['customer']
+  customer['email']
+  request.body.rewind
+  data = JSON.parse(request.body.read); data['before']; data = data['nested']; data['also_ignored']
+end
+
+post '/quoted-example' do
+  logger.info("data = JSON.parse(request.body.read)")
+  data = load_settings
+  data['local_setting']
+end

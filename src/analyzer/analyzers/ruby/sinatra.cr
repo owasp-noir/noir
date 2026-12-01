@@ -1,5 +1,7 @@
 require "../../engines/ruby_engine"
 require "../../../utils/call_fold"
+require "../../../utils/jvm_delimiter"
+require "../../../utils/top_level_split"
 
 module Analyzer::Ruby
   class Sinatra < RubyEngine
@@ -255,48 +257,66 @@ module Analyzer::Ruby
       params
     end
 
-    # Variables bound to the request body inside the current route: `raw`
-    # holds `request.body.read`, `parsed` holds `JSON.parse` of it.
+    # Locals currently bound to the raw request body or its full JSON object.
     private class SinatraJsonBody
-      getter raw = [] of String
-      getter parsed = [] of String
+      getter raw = Set(String).new
+      getter parsed = Set(String).new
     end
 
-    # `raw = request.body.read`
-    JSON_BODY_RAW_RE = /(?<![\w.@$])([a-z_]\w*)\s*(?:\|\|)?=(?![=~>])\s*request\.body\.read\b(?!\s*[.\[])/
-    # `data = JSON.parse(request.body.read)` or `JSON.parse(raw, symbolize_names: true)`.
-    JSON_BODY_PARSE_RE = /(?<![\w.@$])([a-z_]\w*)\s*(?:\|\|)?=(?![=~>])\s*(?:::)?JSON\.parse!?\s*\(\s*(?:(request\.body\.read)\b|([a-z_]\w*)\s*[,)])/
-    # `JSON.parse(request.body.read)['secret']`, read without a variable.
-    JSON_BODY_DIRECT_RE = /(?:::)?JSON\.parse!?\s*\(\s*request\.body\.read\s*(?:,[^()]*)?\)\s*\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/
+    JSON_BODY_ASSIGN_RE  = /(?<![\w.@$])([a-z_]\w*)\s*(\|\|=|=(?![=~>]))/
+    JSON_BODY_RAW_RE     = /\Arequest\.body\.read\b(?:\(\s*\))?/
+    JSON_BODY_PARSE_RE   = /(?<![\w.:])(?:::)?JSON\.parse!?\s*(\()\s*(request\.body\.read\b(?:\(\s*\))?|[a-z_]\w*)\s*(?=[,)])/
+    JSON_BODY_KEY_RE     = /\A\s*(?:\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]|\.(?:fetch|dig)\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])\s*(?=[,)]))/
+    JSON_BODY_RHS_END_RE = /\A\s*(?:\z|[})]|\b(?:end|if|unless)\b)/
+    JSON_BODY_STATEMENTS = Noir::TopLevelSplit::Rules.new
 
-    # First-level keys of a JSON request body read on `line`, which belongs
-    # to a route. Assignments on the line are recorded in `body` first, so
-    # `data = JSON.parse(request.body.read); data['a']` reads `a`. Only
-    # first-level keys are reported: `data['customer']['email']` and
-    # `data.dig('customer', 'email')` are the `customer` key.
     private def json_body_params(line : String, body : SinatraJsonBody) : Array(Param)
       params = [] of Param
-      return params if body.parsed.empty? && !line.includes?("JSON") && !line.includes?("request.body")
+      return params if body.raw.empty? && body.parsed.empty? && !line.includes?("JSON") && !line.includes?("request.body")
 
-      line.scan(JSON_BODY_RAW_RE) do |m|
-        body.raw << m[1] unless body.raw.includes?(m[1])
-      end
-      line.scan(JSON_BODY_PARSE_RE) do |m|
-        next unless m[2]? || body.raw.includes?(m[3])
-        body.parsed << m[1] unless body.parsed.includes?(m[1])
-      end
-      line.scan(JSON_BODY_DIRECT_RE) do |m|
-        params << Param.new((m[1]? || m[2]?).to_s, "", "json")
-      end
+      statements = line.includes?(';') ? Noir::TopLevelSplit.split(line, ';', JSON_BODY_STATEMENTS) : [line]
+      statements.each do |statement|
+        masked = Noir::RubyCalleeExtractor.strip_comment(statement)
+        assignment = JSON_BODY_ASSIGN_RE.match(masked)
+        parsed_rhs = false
 
-      body.parsed.each do |var|
-        next unless line.includes?(var)
-        line.scan(/(?<![\w.@$])#{Regex.escape(var)}\s*(?:\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]|\.(?:fetch|dig)\s*\(\s*(?::(\w+)|['"]([^'"]+)['"]))/) do |m|
-          name = (m[1]? || m[2]? || m[3]? || m[4]?).to_s
-          params << Param.new(name, "", "json") unless name.empty?
+        # Record reads before updating the local: the right-hand side can
+        # still read the old value, as in data = data['customer'].
+        body.parsed.each do |var|
+          next unless masked.includes?(var)
+          masked.scan(/(?<![\w.@$])#{Regex.escape(var)}\b/) do |match|
+            add_sinatra_json_key(params, statement[match.end(0)..])
+          end
         end
+        masked.scan(JSON_BODY_PARSE_RE) do |match|
+          source = match[2]
+          next unless source.starts_with?("request.body.read") || body.raw.includes?(source)
+          next unless close = Noir::JvmDelimiter.find_matching_delimiter(masked, match.begin(1), '(', ')')
+          add_sinatra_json_key(params, statement[(close + 1)..])
+          if assignment && match.begin(0) >= assignment.end(0) && masked[assignment.end(0)...match.begin(0)].blank?
+            parsed_rhs = masked[(close + 1)..].matches?(JSON_BODY_RHS_END_RE)
+          end
+        end
+
+        next unless assignment
+        name = assignment[1]
+        next if assignment[2] == "||=" && (body.raw.includes?(name) || body.parsed.includes?(name))
+
+        rhs = masked[assignment.end(0)..].lstrip
+        raw = JSON_BODY_RAW_RE.match(rhs)
+        body.raw.delete(name)
+        body.parsed.delete(name)
+        body.raw << name if raw && rhs[raw.end(0)..].matches?(JSON_BODY_RHS_END_RE)
+        body.parsed << name if parsed_rhs
       end
       params
+    end
+
+    private def add_sinatra_json_key(params : Array(Param), suffix : String)
+      if match = JSON_BODY_KEY_RE.match(suffix)
+        name = (match[1]? || match[2]? || match[3]? || match[4]?).to_s
+        params << Param.new(name, "", "json")
+      end
     end
 
     private def sinatra_prefixed_path(prefix_stack : Array(NamedTuple(depth: Int32, path: String)), path : String, mount_prefix : String = "") : String
