@@ -1,5 +1,7 @@
 require "../../engines/ruby_engine"
 require "../../../utils/call_fold"
+require "../../../utils/jvm_delimiter"
+require "../../../utils/top_level_split"
 
 module Analyzer::Ruby
   class Sinatra < RubyEngine
@@ -31,6 +33,7 @@ module Analyzer::Ruby
         prefix_stack = [] of NamedTuple(depth: Int32, path: String)
         mount_prefix = ""
         depth = 0
+        json_body = SinatraJsonBody.new
         lines.each_with_index do |line, index|
           next unless line.valid_encoding?
           # Skip Ruby comment lines — `sinatra-contrib/lib/sinatra/
@@ -55,6 +58,8 @@ module Analyzer::Ruby
 
           route_endpoints = line_to_endpoints(stripped)
           unless route_endpoints.empty?
+            # A body parsed in an earlier route is not this route's body.
+            json_body = SinatraJsonBody.new
             route_endpoints.each do |endpoint|
               endpoint.url = sinatra_prefixed_path(prefix_stack, endpoint.url, mount_prefix)
               details = Details.new(PathInfo.new(path, index + 1))
@@ -72,19 +77,21 @@ module Analyzer::Ruby
             end
           end
 
-          line_to_params(param_lines[index].lstrip).each do |param|
-            target_endpoints = if route_endpoints.empty?
-                                 if (route_depth = active_route_depth) && !active_route_endpoints.empty? && depth >= route_depth
-                                   active_route_endpoints
-                                 else
-                                   [] of Endpoint
-                                 end
+          target_endpoints = if route_endpoints.empty?
+                               if (route_depth = active_route_depth) && !active_route_endpoints.empty? && depth >= route_depth
+                                 active_route_endpoints
                                else
-                                 route_endpoints
+                                 [] of Endpoint
                                end
+                             else
+                               route_endpoints
+                             end
 
+          unless target_endpoints.empty?
+            params = line_to_params(param_lines[index].lstrip)
+            params.concat json_body_params(param_lines[index], json_body)
             target_endpoints.each do |endpoint|
-              endpoint.push_param(param)
+              params.each { |param| endpoint.push_param(param) }
             end
           end
 
@@ -248,6 +255,68 @@ module Analyzer::Ruby
       end
 
       params
+    end
+
+    # Locals currently bound to the raw request body or its full JSON object.
+    private class SinatraJsonBody
+      getter raw = Set(String).new
+      getter parsed = Set(String).new
+    end
+
+    JSON_BODY_ASSIGN_RE  = /(?<![\w.@$])([a-z_]\w*)\s*(\|\|=|=(?![=~>]))/
+    JSON_BODY_RAW_RE     = /\Arequest\.body\.read\b(?:\(\s*\))?/
+    JSON_BODY_PARSE_RE   = /(?<![\w.:])(?:::)?JSON\.parse!?\s*(\()\s*(request\.body\.read\b(?:\(\s*\))?|[a-z_]\w*)\s*(?=[,)])/
+    JSON_BODY_KEY_RE     = /\A\s*(?:\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]|\.(?:fetch|dig)\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])\s*(?=[,)]))/
+    JSON_BODY_RHS_END_RE = /\A\s*(?:\z|[})]|\b(?:end|if|unless)\b)/
+    JSON_BODY_STATEMENTS = Noir::TopLevelSplit::Rules.new
+
+    private def json_body_params(line : String, body : SinatraJsonBody) : Array(Param)
+      params = [] of Param
+      return params if body.raw.empty? && body.parsed.empty? && !line.includes?("JSON") && !line.includes?("request.body")
+
+      statements = line.includes?(';') ? Noir::TopLevelSplit.split(line, ';', JSON_BODY_STATEMENTS) : [line]
+      statements.each do |statement|
+        masked = Noir::RubyCalleeExtractor.strip_comment(statement)
+        assignment = JSON_BODY_ASSIGN_RE.match(masked)
+        parsed_rhs = false
+
+        # Record reads before updating the local: the right-hand side can
+        # still read the old value, as in data = data['customer'].
+        body.parsed.each do |var|
+          next unless masked.includes?(var)
+          masked.scan(/(?<![\w.@$])#{Regex.escape(var)}\b/) do |match|
+            add_sinatra_json_key(params, statement[match.end(0)..])
+          end
+        end
+        masked.scan(JSON_BODY_PARSE_RE) do |match|
+          source = match[2]
+          next unless source.starts_with?("request.body.read") || body.raw.includes?(source)
+          next unless close = Noir::JvmDelimiter.find_matching_delimiter(masked, match.begin(1), '(', ')')
+          add_sinatra_json_key(params, statement[(close + 1)..])
+          if assignment && match.begin(0) >= assignment.end(0) && masked[assignment.end(0)...match.begin(0)].blank?
+            parsed_rhs = masked[(close + 1)..].matches?(JSON_BODY_RHS_END_RE)
+          end
+        end
+
+        next unless assignment
+        name = assignment[1]
+        next if assignment[2] == "||=" && (body.raw.includes?(name) || body.parsed.includes?(name))
+
+        rhs = masked[assignment.end(0)..].lstrip
+        raw = JSON_BODY_RAW_RE.match(rhs)
+        body.raw.delete(name)
+        body.parsed.delete(name)
+        body.raw << name if raw && rhs[raw.end(0)..].matches?(JSON_BODY_RHS_END_RE)
+        body.parsed << name if parsed_rhs
+      end
+      params
+    end
+
+    private def add_sinatra_json_key(params : Array(Param), suffix : String)
+      if match = JSON_BODY_KEY_RE.match(suffix)
+        name = (match[1]? || match[2]? || match[3]? || match[4]?).to_s
+        params << Param.new(name, "", "json")
+      end
     end
 
     private def sinatra_prefixed_path(prefix_stack : Array(NamedTuple(depth: Int32, path: String)), path : String, mount_prefix : String = "") : String
