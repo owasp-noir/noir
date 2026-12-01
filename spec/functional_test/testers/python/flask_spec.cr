@@ -12,6 +12,8 @@ expected_endpoints = [
   Endpoint.new("/search", "QUERY", [Param.new("criteria", "", "json")]),
   Endpoint.new("/lookup", "GET", [Param.new("term", "", "query")]),
   Endpoint.new("/lookup", "QUERY", [Param.new("term", "", "query")]),
+  Endpoint.new("/webhook", "POST", [Param.new("secret", "", "json"), Param.new("orderId", "", "json")]),
+  Endpoint.new("/webhook_text", "POST", [Param.new("type", "", "json")]),
   Endpoint.new("/", "GET"),
 ]
 

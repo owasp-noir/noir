@@ -96,6 +96,8 @@ describe Noir::TreeSitterPythonRouteExtractor do
       {"/search", ["QUERY"], "search_record"},
       {"/sign", ["GET", "POST"], "sign_sample"},
       {"/update_record", ["POST"], "update_record"},
+      {"/webhook", ["POST"], "webhook"},
+      {"/webhook_text", ["POST"], "webhook_text"},
     ])
 
     decos.each(&.router_name.should eq("app"))
