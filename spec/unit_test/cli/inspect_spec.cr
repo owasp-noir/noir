@@ -574,8 +574,8 @@ describe Noir::CLI::Inspect do
       File.write(json_path, {"endpoints" => [ep], "passive_results" => [] of String, "errors" => [] of String}.to_json)
       File.write(jsonl_path, "#{ep.to_json}\n{\"id\":\"secret\",\"info\":{}}\n{\"tech\":\"x\",\"message\":\"m\"}\n")
       begin
-        Noir::CLI::Inspect.load_report(json_path).map(&.url).should eq(["/x"])
-        Noir::CLI::Inspect.load_report(jsonl_path).map(&.url).should eq(["/x"])
+        Noir::CLI::Inspect.load_report(json_path).first.endpoints.map(&.url).should eq(["/x"])
+        Noir::CLI::Inspect.load_report(jsonl_path).first.endpoints.map(&.url).should eq(["/x"])
       ensure
         File.delete?(json_path)
         File.delete?(jsonl_path)
@@ -589,7 +589,7 @@ describe Noir::CLI::Inspect do
       File.write(path, {"added" => [endpoint("GET", "/new")], "removed" => [endpoint("GET", "/gone")],
                         "changed" => [endpoint("POST", "/edited")], "changes" => [] of String, "errors" => [] of String}.to_json)
       begin
-        load = ->(changes : Array(String)) { Noir::CLI::Inspect.load_report(path, changes).map(&.url) }
+        load = ->(changes : Array(String)) { Noir::CLI::Inspect.load_report(path, changes).flat_map(&.endpoints).map(&.url) }
         load.call([] of String).should eq(["/new", "/edited"])
         load.call(["removed"]).should eq(["/gone"])
         load.call(["changed", "added"]).should eq(["/new", "/edited"])
@@ -982,6 +982,7 @@ describe "query --behind-gateway / --not-behind-gateway (#3565)" do
   root = rule.call("ANY", "/", "nginx", {"nginx-path-type" => "prefix"}, 70)
   rules = [api, api_v1, health, regex, rewrite, post_only, root]
   code = {
+    "GET /api/"              => endpoint("GET", "/api/"),
     "GET /api"               => endpoint("GET", "/api"),
     "GET /api/users"         => endpoint("GET", "/api/users"),
     "GET /api/v1/orders/:id" => endpoint("GET", "/api/v1/orders/:id"),
@@ -1020,11 +1021,37 @@ describe "query --behind-gateway / --not-behind-gateway (#3565)" do
 
   it "covers a prefix at a segment boundary, an exact path, and ignores regex and rewrite rows" do
     names.call(query.call(["--seen-in", "code", "--behind-gateway"])).should eq([
-      "GET /api", "GET /api/users", "GET /api/v1/orders/:id", "GET /health", "POST /upload/file",
+      "GET /api/", "GET /api/users", "GET /api/v1/orders/:id", "GET /health", "POST /upload/file",
     ])
     names.call(query.call(["--seen-in", "code", "--not-behind-gateway"])).should eq([
-      "GET /apix", "GET /health/deep", "GET /admin/users", "GET /internal/x", "PUT /upload/file",
+      "GET /api", "GET /apix", "GET /health/deep", "GET /admin/users", "GET /internal/x", "PUT /upload/file",
     ])
+  end
+
+  it "uses string prefixes for nginx, HAProxy and Istio, and full paths for exact rules" do
+    gateway = [
+      rule.call("ANY", "/users", "nginx", {"nginx-path-type" => "prefix-stop"}, 81),
+      rule.call("ANY", "/assets", "haproxy", {"haproxy-path-type" => "prefix"}, 82),
+      rule.call("ANY", "/cart", "istio_virtualservice", {"virtualservice-path-type" => "prefix"}, 83),
+      rule.call("ANY", "/orders", "k8s_ingress", {"ingress-path-type" => "prefix"}, 84),
+      rule.call("ANY", "/users", "nginx", {"nginx-path-type" => "exact"}, 85),
+      rule.call("ANY", "/health/", "nginx", {"nginx-path-type" => "exact"}, 86),
+    ]
+    routes = %w[/users /users-v2 /assets.json /cart-v2 /orders/ /orders-v2 /health /health/].map { |url| endpoint("GET", url) }
+    f = Noir::CLI::QueryCommand.parse_filters(%w[--seen-in code --behind-gateway]).filters
+    rows = Noir::CLI::Inspect.query(gateway + routes, f, false)
+    rows.map(&.url).should eq(%w[/users /users-v2 /assets.json /cart-v2 /orders/ /health/])
+    rows.first.via.map(&.to_text).should eq(["gateway_exact:/users@deploy/gw.conf:85"])
+  end
+
+  it "skips outbound clients and non-HTTP entry points in both gateway filters" do
+    client = endpoint("GET", "/api/client")
+    client.internal = true
+    cli = endpoint("CLI", "cli://app/health", tech: "python_cli")
+    cli.protocol = "cli"
+    f = Noir::CLI::QueryCommand.parse_filters(%w[--seen-in code --behind-gateway]).filters
+    Noir::CLI::Inspect.query([api, client, cli], f, false).should be_empty
+    Noir::CLI::Inspect.query([api, client, cli], f.copy_with(behind_gateway: false), false).should be_empty
   end
 
   it "never returns a gateway's own row under --not-behind-gateway" do
@@ -1045,7 +1072,7 @@ describe "query --behind-gateway / --not-behind-gateway (#3565)" do
   it "does not count a catch-all `/` rule, and says how many routes only it covers" do
     f = Noir::CLI::QueryCommand.parse_filters(["--seen-in", "code", "--behind-gateway"]).filters
     Noir::CLI::Inspect.filter_warnings(endpoints, f).should eq([
-      "5 routes are under only a catch-all `/` gateway rule and not counted as behind a gateway: deploy/gw.conf:70",
+      "6 routes are under only a catch-all `/` gateway rule and not counted as behind a gateway: deploy/gw.conf:70",
     ])
     Noir::CLI::Inspect.filter_warnings(rules[0..-2] + code.values, f).should be_empty
   end

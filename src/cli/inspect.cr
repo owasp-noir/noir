@@ -121,35 +121,27 @@ module Noir::CLI::Inspect
   DIFF_CHANGES    = %w[added changed removed]
   DEFAULT_CHANGES = %w[added changed]
 
+  # In a diff, match current rows against current rules and removed rows
+  # against old rules. A saved diff only contains some of each side's rows.
+  record EndpointBatch, endpoints : Array(Endpoint), scope : Array(Endpoint), partial_scope : Bool = false
+
   # The endpoint list to query: a saved report or a live scan. `changes` is
   # query's `--change` list (empty when not given). trace and reach pass nil:
   # a diff is a set of endpoints to filter, and scanning only its new side
   # behind their back would answer a question nobody asked.
   #
-  # `scope`, when given, receives every endpoint the scan saw: a diff returns
-  # only what changed, and `--behind-gateway` needs the rules that did not.
-  # Added and changed rows are read against the new side's rules, removed
-  # ones against the old side's.
-  # ponytail: asked together, the two sides pool their rules, so a route
-  # added under a rule the same change removed still reads as covered; a
-  # diff report read with `--from` carries only its changed rows.
-  #
   # `verb` and `verb_flags` name the verb's own flags for an unknown-flag
   # error: a typo in argv is more often one of them than a scan flag.
   def self.load(common : Common, scan_argv : Array(String), changes : Array(String)? = nil,
-                scope : Array(Endpoint)? = nil, *, verb : String,
-                verb_flags : Array(String) = [] of String) : Array(Endpoint)
+                *, verb : String, verb_flags : Array(String) = [] of String) : Array(EndpointBatch)
     unknown = unknown_flags(report_scan_args(scan_argv))
     unless unknown.empty?
       Noir::CLI.die(unknown_flag_message(verb, unknown, verb_flags, scanning: common.from.nil?), EXIT_USAGE)
     end
-    endpoints = load_endpoints(common, scan_argv, changes, scope)
-    scope.concat(endpoints) if scope && scope.empty?
-    endpoints
+    load_endpoints(common, scan_argv, changes)
   end
 
-  private def self.load_endpoints(common : Common, scan_argv : Array(String), changes : Array(String)?,
-                                  scope : Array(Endpoint)?) : Array(Endpoint)
+  private def self.load_endpoints(common : Common, scan_argv : Array(String), changes : Array(String)?) : Array(EndpointBatch)
     if from = common.from
       # Nothing is scanned, so a scan path or flag here is a mistake — and a
       # mistyped filter (`--no-gaurd`) would otherwise return the whole
@@ -184,21 +176,25 @@ module Noir::CLI::Inspect
       options["include_callee"] = YAML::Any.new(true)
       ScanCommand.prepare!(options, args)
       app, old = ScanCommand.collect(options)
-      return app.endpoints unless old && changes
+      return [EndpointBatch.new(app.endpoints, app.endpoints)] unless old && changes
       result = app.diff(old)
-      categories = change_categories(changes)
-      if scope
-        scope.concat(app.endpoints) unless categories == ["removed"]
-        scope.concat(old.endpoints) if categories.includes?("removed")
-      end
-      categories.flat_map do |category|
-        case category
-        when "added"   then result[:added]
-        when "removed" then result[:removed]
-        else                result[:changed]
-        end
-      end
+      diff_batches(change_categories(changes), result[:added], result[:changed], result[:removed], app.endpoints, old.endpoints)
     end
+  end
+
+  private def self.diff_batches(categories : Array(String), added : Array(Endpoint), changed : Array(Endpoint), removed : Array(Endpoint),
+                                current_scope : Array(Endpoint)? = nil, previous_scope : Array(Endpoint)? = nil) : Array(EndpointBatch)
+    batches = [] of EndpointBatch
+    if categories.any? { |category| category != "removed" }
+      selected = [] of Endpoint
+      selected.concat(added) if categories.includes?("added")
+      selected.concat(changed) if categories.includes?("changed")
+      batches << EndpointBatch.new(selected, current_scope || (added + changed), current_scope.nil?)
+    end
+    if categories.includes?("removed")
+      batches << EndpointBatch.new(removed, previous_scope || removed, previous_scope.nil?)
+    end
+    batches
   end
 
   def self.change_categories(changes : Array(String)) : Array(String)
@@ -279,12 +275,11 @@ module Noir::CLI::Inspect
   # Reads the endpoints of a `-f json` document or a `-f jsonl` stream, or
   # the `changes` categories of a `noir scan --diff-* -f json` report.
   # Passive findings and failure lines (jsonl) are told apart by shape.
-  def self.load_report(path : String, changes : Array(String)? = nil) : Array(Endpoint)
+  def self.load_report(path : String, changes : Array(String)? = nil) : Array(EndpointBatch)
     text = File.read(path)
     # A `-f json` document parses whole; a `-f jsonl` stream does not (or is
     # a single endpoint line), so it falls back to one object per line.
     report = false
-    diff = false
     objects = begin
       doc = JSON.parse(text)
       if doc.as_h? && (list = doc["endpoints"]?)
@@ -292,27 +287,35 @@ module Noir::CLI::Inspect
         list.as_a? || Noir::CLI.die("--from #{path}: expected `endpoints` to be an array", EXIT_USAGE)
       elsif doc.as_h? && DIFF_CHANGES.all? { |category| doc[category]?.try(&.as_a?) }
         Noir::CLI.die("--from #{path} is a diff report, which `noir query` reads", EXIT_USAGE) unless changes
-        report = diff = true
-        change_categories(changes).flat_map { |category| doc[category].as_a }
+        categories = change_categories(changes)
+        current = categories.any? { |category| category != "removed" }
+        added = current ? report_endpoints(doc["added"].as_a) : [] of Endpoint
+        changed = current ? report_endpoints(doc["changed"].as_a) : [] of Endpoint
+        removed = categories.includes?("removed") ? report_endpoints(doc["removed"].as_a) : [] of Endpoint
+        return diff_batches(categories, added, changed, removed)
       else
         [doc]
       end
     rescue JSON::ParseException
       text.each_line.compact_map { |line| line.blank? ? nil : JSON.parse(line) }.to_a
     end
-    endpoints = objects.compact_map do |obj|
-      next unless obj.as_h? && obj["url"]? && obj["method"]?
-      Endpoint.from_json(obj.to_json)
-    end
+    endpoints = report_endpoints(objects)
     if !report && endpoints.empty?
       Noir::CLI.die("--from #{path}: not a noir report (expected `noir scan -f json` or `-f jsonl` output)", EXIT_USAGE)
     end
-    if !diff && changes.try(&.present?)
+    if changes.try(&.present?)
       Noir::CLI.die("--change needs a diff, and --from #{path} is not a diff report (`noir scan --diff-ref <rev> -f json`)", EXIT_USAGE)
     end
-    endpoints
+    [EndpointBatch.new(endpoints, endpoints)]
   rescue ex : IO::Error | JSON::ParseException | JSON::SerializableError
     Noir::CLI.die("--from #{path}: #{ex.message}", EXIT_USAGE)
+  end
+
+  private def self.report_endpoints(objects : Array(JSON::Any)) : Array(Endpoint)
+    objects.compact_map do |obj|
+      next unless obj.as_h? && obj["url"]? && obj["method"]?
+      Endpoint.from_json(obj.to_json)
+    end
   end
 
   # Guards that gate *who* may call the route. Rate limiting and CSRF checks
@@ -725,6 +728,7 @@ module Noir::CLI::Inspect
         return false if (views & not_seen_in).present?
       end
       unless (b = behind_gateway).nil?
+        return false if endpoint.internal || endpoint.non_http?
         return false unless b == Inspect.behind_gateway?(endpoint, gateway_rules || [] of GatewayRule)
       end
       return false unless tags.empty? || endpoint.tags.any? { |t| tags.includes?(t.name) }
@@ -781,7 +785,7 @@ module Noir::CLI::Inspect
 
   # A gateway row read as a rule. `path` is the comparable form (see
   # `gateway_key`), `url` the row as reported, for the evidence.
-  record GatewayRule, type : String, path : String, url : String, method : String, location : PathInfo? do
+  record GatewayRule, type : String, path : String, url : String, method : String, location : PathInfo?, string_prefix : Bool do
     # A prefix rule on `/` covers everything, and is as often a static file
     # server in front of nothing (#3565), so it is not coverage.
     def catch_all? : Bool
@@ -791,7 +795,8 @@ module Noir::CLI::Inspect
     def covers?(route : String, route_method : String) : Bool
       return false unless ::synthetic_any_method?(method) || method == route_method.upcase
       return route == path if type == "exact"
-      catch_all? ? route.starts_with?('/') : (route == path || route.starts_with?("#{path}/"))
+      return route.starts_with?(path) if string_prefix || catch_all?
+      route == path || route.starts_with?("#{path}/")
     end
 
     def via : Via
@@ -833,12 +838,7 @@ module Noir::CLI::Inspect
   def self.gateway_rule_type(endpoint : Endpoint) : String?
     return if endpoint.regex_path?
     types = endpoint.tags.compact_map do |tag|
-      next unless type = GATEWAY_PATH_TYPES[tag.name]?.try(&.[tag.description]?)
-      if source = GATEWAY_REWRITE_SOURCES[tag.name]?
-        origins = endpoint.tags.select(&.name.==(source))
-        next if origins.present? && origins.all?(&.description.==("rewrite"))
-      end
-      type
+      gateway_tag_type(endpoint, tag)
     end
     technologies(endpoint).each do |technology|
       next unless GATEWAY_URL_TECHS.includes?(technology)
@@ -847,6 +847,21 @@ module Noir::CLI::Inspect
       end
     end
     types.includes?("prefix") ? "prefix" : types.first?
+  end
+
+  private def self.gateway_tag_type(endpoint : Endpoint, tag : Tag) : String?
+    type = GATEWAY_PATH_TYPES[tag.name]?.try(&.[tag.description]?) || return
+    if source = GATEWAY_REWRITE_SOURCES[tag.name]?
+      origins = endpoint.tags.select(&.name.==(source))
+      return if origins.present? && origins.all?(&.description.==("rewrite"))
+    end
+    type
+  end
+
+  private def self.gateway_string_prefix?(endpoint : Endpoint) : Bool
+    endpoint.tags.any? do |tag|
+      Noir::RouteMatcher::STRING_PREFIX_TAGS[tag.name]?.try(&.includes?(tag.description)) && gateway_tag_type(endpoint, tag) == "prefix"
+    end
   end
 
   private def self.gateway_url_type(endpoint : Endpoint, technology : String) : String?
@@ -870,19 +885,21 @@ module Noir::CLI::Inspect
     "prefix"
   end
 
-  # The path as rules compare it: no query, no trailing slash, every
-  # whole-segment placeholder spelled `{}` (as the optimizer's dedup does).
-  def self.gateway_key(url : String) : String
-    Noir::URLPath.unify_path_placeholders(normalize(url))
+  # The path as rules compare it: no query, every whole-segment placeholder
+  # spelled `{}` (as the optimizer's dedup does). Keep the trailing slash
+  # for exact and string-prefix rules.
+  private def self.gateway_key(url : String) : String
+    Noir::URLPath.unify_path_placeholders(request_path(url).split('#', 2)[0].split('?', 2)[0])
   end
 
-  # A rule's path, its subtree spelling (`/*`, `{proxy+}`) dropped.
-  private def self.gateway_rule_path(url : String) : String
-    gateway_key(url.sub(GATEWAY_SUBTREE, "")).presence || "/"
+  private def self.gateway_rule_path(url : String, type : String, string_prefix : Bool) : String
+    return gateway_key(url) if type == "exact" || string_prefix
+    strip_trailing_slash(gateway_key(url.sub(GATEWAY_SUBTREE, ""))).presence || "/"
   end
 
   def self.gateway_rules(endpoints : Array(Endpoint)) : Array(GatewayRule)
     endpoints.compact_map do |endpoint|
+      next if endpoint.internal || endpoint.non_http?
       next unless views(endpoint).includes?("gateway") && (type = gateway_rule_type(endpoint))
       # An Ingress rule routes every method; one folded into a code route
       # took that route's method (see the optimizer's `fold_proxy_routes`).
@@ -891,7 +908,9 @@ module Noir::CLI::Inspect
       # ponytail: a merged row does not say which file is the gateway's; the
       # merge appends the folded rule's declaration last.
       location = views(endpoint).size == 1 ? paths.first? : paths.last?
-      GatewayRule.new(type, gateway_rule_path(endpoint.url), endpoint.url, any ? "ANY" : endpoint.method.upcase, location)
+      string_prefix = type == "prefix" && gateway_string_prefix?(endpoint)
+      path = gateway_rule_path(endpoint.url, type, string_prefix)
+      GatewayRule.new(type, path, endpoint.url, any ? "ANY" : endpoint.method.upcase, location, string_prefix)
     end
   end
 
@@ -899,11 +918,12 @@ module Noir::CLI::Inspect
   # ponytail: rules × routes with a string check; index by first segment if
   # a gateway with thousands of rules ever makes it slow.
   def self.gateway_rule(endpoint : Endpoint, rules : Array(GatewayRule), catch_all : Bool = false) : GatewayRule?
+    return if endpoint.internal || endpoint.non_http?
     route = gateway_key(endpoint.url)
     best = nil
     rules.each do |rule|
       next unless rule.catch_all? == catch_all && rule.covers?(route, endpoint.method)
-      best = rule if best.nil? || rule.path.size > best.path.size
+      best = rule if best.nil? || rule.path.size > best.path.size || (rule.path.size == best.path.size && rule.type == "exact" && best.type != "exact")
     end
     best
   end
@@ -915,7 +935,7 @@ module Noir::CLI::Inspect
     return true if gateway_rule(endpoint, rules)
     views = views(endpoint)
     return false unless views.includes?("gateway")
-    views.size == 1 || !(gateway_rule_type(endpoint) == "prefix" && gateway_rule_path(endpoint.url) == "/")
+    views.size == 1 || !(gateway_rule_type(endpoint) == "prefix" && gateway_rule_path(endpoint.url, "prefix", gateway_string_prefix?(endpoint)) == "/")
   end
 
   # `scope` is every endpoint the rules may come from: a diff queries only
@@ -987,12 +1007,8 @@ module Noir::CLI::Inspect
   # for `file_io`) or a report scanned without `--ai-context` is said out
   # loud instead of returning an empty answer that looks final.
   def self.filter_warnings(endpoints : Array(Endpoint), filters : Filters) : Array(String)
-    warnings = [] of String
+    warnings = gateway_filter_warnings(endpoints, filters)
     warnings << GATEWAY_JOIN_NOTE if gateway_join?(filters)
-    filters = with_gateway_rules(filters, endpoints)
-    if warning = catch_all_warning(endpoints, filters)
-      warnings << warning
-    end
     asks_context = !filters.guard.nil? || !(filters.sinks.empty? && filters.sources.empty? && filters.signals.empty? && filters.validators.empty?)
     if asks_context && endpoints.none?(&.ai_context)
       warnings << "no endpoint carries ai_context; scan with --ai-context (or drop --from)"
@@ -1014,9 +1030,7 @@ module Noir::CLI::Inspect
       {"tech", filters.techs, endpoints.flat_map { |e| technologies(e) }},
       # `--not-seen-in spec` on a scan with no spec keeps every route, which
       # reads like a finding; this says there was nothing to compare with.
-      # `--behind-gateway` asks for the gateway view only when no rule was
-      # read: a diff's rows need not hold the gateway rows behind its rules.
-      {"view", filters.seen_in.flatten + filters.not_seen_in + (filters.gateway_rules.try(&.empty?) ? ["gateway"] : [] of String), endpoints.flat_map { |e| views(e) }},
+      {"view", (filters.seen_in.flatten + filters.not_seen_in).uniq, endpoints.flat_map { |e| views(e) }},
       {"tag", filters.tags, endpoints.flat_map(&.tags.map(&.name))},
       {"param", filters.params, endpoints.flat_map(&.params.map(&.name))},
       {"param type", filters.param_types, endpoints.flat_map { |e| e.params.flat_map { |p| [p.param_type, p.request_type] } }},
@@ -1052,6 +1066,18 @@ module Noir::CLI::Inspect
   end
 
   GATEWAY_JOIN_NOTE = "--seen-in/--not-seen-in join gateway rules to a route only on an exact method and path; for the routes under a prefix rule use --behind-gateway or --not-behind-gateway"
+
+  def self.gateway_filter_warnings(endpoints : Array(Endpoint), filters : Filters, scope : Array(Endpoint) = endpoints) : Array(String)
+    return [] of String if filters.behind_gateway.nil?
+    filters = with_gateway_rules(filters, scope)
+    if warning = catch_all_warning(endpoints, filters)
+      return [warning]
+    end
+    return [] of String unless filters.gateway_rules.try(&.empty?)
+    seen = scope.flat_map { |endpoint| views(endpoint) }.uniq!.sort!
+    return [] of String if seen.includes?("gateway")
+    ["no endpoint carries view gateway; in this report: #{seen.empty? ? "(none)" : seen.join(", ")}"]
+  end
 
   # Routes that only a catch-all `/` rule covers are not counted as behind a
   # gateway; this says how many, and which rules, so the count is not silent.

@@ -308,13 +308,14 @@ Gateway rules are the weak side of this. Through `--seen-in` a gateway rule join
 
 `--behind-gateway` keeps the endpoints a gateway sits in front of, and `--not-behind-gateway` keeps the others. An endpoint is behind a gateway when a gateway reported it too (an exact merge, the same as `--seen-in gateway`), or when a gateway rule covers its path:
 
-- an exact rule covers the route with the same path;
-- a prefix rule covers its own path and every path below it at a segment boundary: `/api` covers `/api` and `/api/users`, not `/apix`. A trailing slash on the rule does not matter;
-- the rule's method has to be the route's, unless the rule takes any method (`ANY`), which is what most gateway rules declare.
+- An exact rule covers the route with the same path, including any trailing slash.
+- nginx `location`, HAProxy `path_beg`, and Istio prefix rules compare the start of the path as text. `/api` covers `/apix`, and `/api/` covers paths beginning with `/api/`.
+- A segment prefix rule, such as Ingress `Prefix`, covers its own path and paths below it. `/api` covers `/api` and `/api/users`. `/apix` is outside that prefix, and a trailing slash on the rule is ignored.
+- The rule's method has to be the route's, unless the rule takes any method (`ANY`), which is what most gateway rules declare.
 
 The match type comes from the analyzer: the path-type of nginx `location`, Ingress, Gateway API `HTTPRoute`, Istio, Kong, HAProxy and Apache, and the path's own shape (`/api/*`, `/api/**`, `{proxy+}`) for Spring Cloud Gateway, YARP, APISIX, Caddy, API Gateway (serverless.yml, CloudFormation, CDK, Terraform) and the other gateways. The rows for a rewritten upstream path (an Ingress `rewrite-target`, an Istio or Gateway API rewrite) are not rules a client request meets, so they cover nothing.
 
-A catch-all prefix rule on `/` covers every route, and is as often a static file server in front of nothing, so it does not count. stderr says how many routes only a catch-all covers and names its file and line. With `--behind-gateway`, each row names the rule that covers it in `via` (`gateway_prefix` or `gateway_exact`, the rule's path, its file and line); the longest rule wins when several cover the route. Rows a gateway reported itself are never returned by `--not-behind-gateway`.
+A catch-all prefix rule on `/` covers every route, and is as often a static file server in front of nothing, so it does not count. stderr says how many routes only a catch-all covers and names its file and line. With `--behind-gateway`, each row names the rule that covers it in `via` (`gateway_prefix` or `gateway_exact`, the rule's path, its file and line). The longest rule wins, with exact rules preferred at equal length. Both filters skip outbound client declarations and non-HTTP entry points. Rows a gateway reported itself are never returned by `--not-behind-gateway`.
 
 ```bash
 noir query --seen-in code --not-behind-gateway ./app      # served, with no gateway rule in front
@@ -328,7 +329,7 @@ Limits of this version:
 - Regex and implementation-specific rules are not read. They still count when one merged with the route exactly.
 - Monorepo projects are not separated: a rule in one project covers routes of the others.
 - Envoy and Netlify rules are not read, since their rows do not record the match type or tell a rewrite or redirect apart; Traefik rules are read as exact, since `Path` and `PathPrefix` look the same.
-- Over a diff, added and changed routes are read against the new side's rules and removed ones against the old side's. A diff report read with `--from` holds only the changed rows, so only the rules among them count.
+- Over a diff, added and changed routes use the new side's rules and removed routes use the old side's, even when queried together. `--from` reads only the rules recorded on each side of a saved diff and warns about this on stderr. Use a live diff to include unchanged rules.
 
 Pattern matching rules:
 - Glob characters (`*`, `?`, `[`): `*` crosses `/` and `{id}` is treated literally. Without glob characters, the pattern is matched as a substring.
