@@ -1,0 +1,28 @@
+fixture: fixtures/ruby/sinatra_json_body/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  # Keys read off `JSON.parse(request.body.read)` are JSON body params.
+  - url: "/webhook"
+    method: "POST"
+    params:
+      - {name: "secret", type: "json"}
+      - {name: "orderId", type: "json"}
+  # One hop through `raw = request.body.read`, symbol keys, `fetch` and
+  # `dig` (first level only), next to an ordinary `params` read.
+  - url: "/orders"
+    method: "POST"
+    params:
+      - {name: "amount", type: "json"}
+      - {name: "currency", type: "json"}
+      - {name: "shipping", type: "json"}
+      - {name: "coupon", type: "query"}
+  - url: "/status"
+    method: "PUT"
+    params:
+      - {name: "state", type: "json"}
+  # A variable named like an earlier route's body is not this route's body,
+  # and a parsed file is not the request body.
+  - url: "/profile"
+    method: "PATCH"
+  - url: "/import"
+    method: "POST"

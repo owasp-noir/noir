@@ -31,6 +31,7 @@ module Analyzer::Ruby
         prefix_stack = [] of NamedTuple(depth: Int32, path: String)
         mount_prefix = ""
         depth = 0
+        json_body = SinatraJsonBody.new
         lines.each_with_index do |line, index|
           next unless line.valid_encoding?
           # Skip Ruby comment lines — `sinatra-contrib/lib/sinatra/
@@ -55,6 +56,8 @@ module Analyzer::Ruby
 
           route_endpoints = line_to_endpoints(stripped)
           unless route_endpoints.empty?
+            # A body parsed in an earlier route is not this route's body.
+            json_body = SinatraJsonBody.new
             route_endpoints.each do |endpoint|
               endpoint.url = sinatra_prefixed_path(prefix_stack, endpoint.url, mount_prefix)
               details = Details.new(PathInfo.new(path, index + 1))
@@ -72,19 +75,21 @@ module Analyzer::Ruby
             end
           end
 
-          line_to_params(param_lines[index].lstrip).each do |param|
-            target_endpoints = if route_endpoints.empty?
-                                 if (route_depth = active_route_depth) && !active_route_endpoints.empty? && depth >= route_depth
-                                   active_route_endpoints
-                                 else
-                                   [] of Endpoint
-                                 end
+          target_endpoints = if route_endpoints.empty?
+                               if (route_depth = active_route_depth) && !active_route_endpoints.empty? && depth >= route_depth
+                                 active_route_endpoints
                                else
-                                 route_endpoints
+                                 [] of Endpoint
                                end
+                             else
+                               route_endpoints
+                             end
 
+          unless target_endpoints.empty?
+            params = line_to_params(param_lines[index].lstrip)
+            params.concat json_body_params(param_lines[index], json_body)
             target_endpoints.each do |endpoint|
-              endpoint.push_param(param)
+              params.each { |param| endpoint.push_param(param) }
             end
           end
 
@@ -247,6 +252,50 @@ module Analyzer::Ruby
         params << Param.new(name, "", "cookie") unless name.empty?
       end
 
+      params
+    end
+
+    # Variables bound to the request body inside the current route: `raw`
+    # holds `request.body.read`, `parsed` holds `JSON.parse` of it.
+    private class SinatraJsonBody
+      getter raw = [] of String
+      getter parsed = [] of String
+    end
+
+    # `raw = request.body.read`
+    JSON_BODY_RAW_RE = /(?<![\w.@$])([a-z_]\w*)\s*(?:\|\|)?=(?![=~>])\s*request\.body\.read\b(?!\s*[.\[])/
+    # `data = JSON.parse(request.body.read)` or `JSON.parse(raw, symbolize_names: true)`.
+    JSON_BODY_PARSE_RE = /(?<![\w.@$])([a-z_]\w*)\s*(?:\|\|)?=(?![=~>])\s*(?:::)?JSON\.parse!?\s*\(\s*(?:(request\.body\.read)\b|([a-z_]\w*)\s*[,)])/
+    # `JSON.parse(request.body.read)['secret']`, read without a variable.
+    JSON_BODY_DIRECT_RE = /(?:::)?JSON\.parse!?\s*\(\s*request\.body\.read\s*(?:,[^()]*)?\)\s*\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/
+
+    # First-level keys of a JSON request body read on `line`, which belongs
+    # to a route. Assignments on the line are recorded in `body` first, so
+    # `data = JSON.parse(request.body.read); data['a']` reads `a`. Only
+    # first-level keys are reported: `data['customer']['email']` and
+    # `data.dig('customer', 'email')` are the `customer` key.
+    private def json_body_params(line : String, body : SinatraJsonBody) : Array(Param)
+      params = [] of Param
+      return params if body.parsed.empty? && !line.includes?("JSON") && !line.includes?("request.body")
+
+      line.scan(JSON_BODY_RAW_RE) do |m|
+        body.raw << m[1] unless body.raw.includes?(m[1])
+      end
+      line.scan(JSON_BODY_PARSE_RE) do |m|
+        next unless m[2]? || body.raw.includes?(m[3])
+        body.parsed << m[1] unless body.parsed.includes?(m[1])
+      end
+      line.scan(JSON_BODY_DIRECT_RE) do |m|
+        params << Param.new((m[1]? || m[2]?).to_s, "", "json")
+      end
+
+      body.parsed.each do |var|
+        next unless line.includes?(var)
+        line.scan(/(?<![\w.@$])#{Regex.escape(var)}\s*(?:\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]|\.(?:fetch|dig)\s*\(\s*(?::(\w+)|['"]([^'"]+)['"]))/) do |m|
+          name = (m[1]? || m[2]? || m[3]? || m[4]?).to_s
+          params << Param.new(name, "", "json") unless name.empty?
+        end
+      end
       params
     end
 
