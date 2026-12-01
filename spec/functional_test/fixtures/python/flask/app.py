@@ -104,6 +104,29 @@ def lookup_record():
     term = request.args.get('term')
     return jsonify({'term': term})
 
+@app.route('/webhook', methods=['POST'])
+def webhook():
+    # get_data() is the body as bytes, the same value as request.data
+    data = json.loads(request.get_data())
+    secret = data['secret']
+    order_id = data['orderId']
+    return 'ok'
+
+@app.route('/webhook_text', methods=['POST'])
+def webhook_text():
+    event = json.loads(request.get_data(as_text=True))
+    return jsonify({'type': event['type']})
+
+@app.route('/webhook_spacing', methods=['POST'])
+def webhook_spacing():
+    event = json.loads( request.get_data () )
+    return jsonify({'type': event['type']})
+
+@app.route('/webhook_keyword', methods=['POST'])
+def webhook_keyword():
+    event = json.loads(s=request.get_data(as_text=True))
+    return jsonify({'type': event['type']})
+
 @app.route('/')
 def index():
     return render_template('index.html')

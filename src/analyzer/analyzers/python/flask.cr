@@ -2226,7 +2226,9 @@ module Analyzer::Python
 
     # Names bound to the request's JSON body in `codeblock_lines`.
     private def json_variable_names(codeblock_lines : Array(::String)) : Array(::String)
-      # Parse JSON variable names (e.g. data = json.loads(request.data), data = request.json)
+      # Parse JSON variable names (e.g. data = json.loads(request.data), data = request.json).
+      # `request.get_data()` returns the same body bytes as `request.data`, with
+      # or without arguments such as `as_text=True`.
       #
       # The `(ident).*=` shape backtracks catastrophically over a long run of word
       # characters (the trailing literal's required code unit is a plain letter, so
@@ -2235,7 +2237,7 @@ module Analyzer::Python
       json_variable_names = [] of ::String
       codeblock_lines.each do |codeblock_line|
         if codeblock_line.includes?("json.loads")
-          match = codeblock_line.match /([a-zA-Z_][a-zA-Z0-9_]*).*=\s*json\.loads\(request\.data/
+          match = codeblock_line.match /([a-zA-Z_][a-zA-Z0-9_]*).*=\s*json\.loads\s*\(\s*(?:s\s*=\s*)?request\.(?:data\b|get_data\s*\()/
           if !match.nil? && match.size == 2 && !json_variable_names.includes?(match[1])
             json_variable_names << match[1]
           end
