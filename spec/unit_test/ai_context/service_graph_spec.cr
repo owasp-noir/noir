@@ -81,6 +81,20 @@ describe NoirAIContext::ServiceGraph do
     end
   end
 
+  it "respects explicit HEAD registration when resolving outbound path templates" do
+    caller = service_endpoint("web", "/start", snippet: "axios.head(`/orders/${id}`)")
+    get = service_endpoint("orders", "/orders/<int:pk>")
+    details = get.details
+    details.technology = "python_fastapi"
+    get.details = details
+    head = service_endpoint("orders", "/orders/<int:pk>", "HEAD")
+
+    NoirAIContext::ServiceGraph.apply([caller, get, head])
+
+    caller.calls.first.matches.map(&.endpoint.method).should eq(["HEAD"])
+    get.called_by.should be_empty
+  end
+
   it "does not default a dynamic fetch method to GET or take another line's URL" do
     sink = AIContextEntry.new("outbound_http", "fetch", snippet: "fetch('/orders', options)")
     NoirAIContext::OutboundRequest.targets(sink).first.method.should be_nil

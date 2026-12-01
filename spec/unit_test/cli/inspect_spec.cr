@@ -67,7 +67,7 @@ describe Noir::CLI::Inspect do
 
   describe ".trace" do
     endpoints = [
-      endpoint("GET", "/users"),
+      endpoint("GET", "/users", tech: "js_express"),
       endpoint("GET", "/users/{id}"),
       endpoint("DELETE", "/users/:id"),
       endpoint("GET", "/files/*filepath"),
@@ -133,6 +133,13 @@ describe Noir::CLI::Inspect do
       Noir::CLI::Inspect.trace(endpoints, "GET", "http://localhost:8080/users/42?expand=1").map(&.endpoint.url).should eq(["/users/{id}"])
     end
 
+    it "treats an absolute URL with only a query or fragment as a request to the root" do
+      routes = [endpoint("GET", "/"), endpoint("GET", "/items")]
+      ["https://example.test?next=/items", "HTTP://example.test:8080#/items"].each do |url|
+        Noir::CLI::Inspect.trace(routes, "GET", url).map(&.endpoint.url).should eq(["/"]), url
+      end
+    end
+
     it "filters by method, treating ANY as every method, and ignores method when nil" do
       Noir::CLI::Inspect.trace(endpoints, "DELETE", "/users/42").map(&.endpoint.url).should eq(["/users/:id"])
       Noir::CLI::Inspect.trace(endpoints, "POST", "/any").size.should eq(1)
@@ -145,6 +152,13 @@ describe Noir::CLI::Inspect do
       Noir::CLI::Inspect.trace(php, "GET", "/ocs/v1.php/apps/deck/files/1").size.should eq(1)
       go = [endpoint("GET", "/apps/x")]
       Noir::CLI::Inspect.trace(go, "GET", "/index.php/apps/x").should be_empty
+    end
+
+    it "keeps encoded query and fragment separators inside the aliased PHP path" do
+      php = [endpoint("GET", "/files/report", tech: "php_nextcloud"), endpoint("GET", "/files/{name}", tech: "php_nextcloud")]
+      ["/index.php/files/report%3Fdraft?download=1", "/index.php/files/report%23draft"].each do |path|
+        Noir::CLI::Inspect.trace(php, "GET", path).map(&.endpoint.url).should eq(["/files/{name}"]), path
+      end
     end
 
     it "traces a Rails request with a .format suffix to the route when only a catch-all matched" do
@@ -769,9 +783,35 @@ describe "query verb reliability (#3139)" do
   end
 
   it "traces HEAD to the GET route" do
-    get = endpoint("GET", "/owners", "a.java", 1)
+    get = endpoint("GET", "/owners", "server.go", 1, tech: "go_http")
     Noir::CLI::Inspect.trace([get], "HEAD", "/owners").map(&.matched_by).should eq(["exact"])
     Noir::CLI::Inspect.trace([get], "POST", "/owners").should be_empty
+  end
+
+  it "requires an explicit HEAD registration in Gin and FastAPI" do
+    ["go_gin", "python_fastapi"].each do |technology|
+      get_only = endpoint("GET", "/get-only", tech: technology)
+      get = endpoint("GET", "/explicit-head", tech: technology)
+      head = endpoint("HEAD", "/explicit-head", tech: technology)
+      routes = [get_only, get, head]
+      Noir::CLI::Inspect.trace(routes, "GET", "/get-only").map(&.endpoint).should eq([get_only])
+      Noir::CLI::Inspect.trace(routes, "HEAD", "/get-only").should be_empty
+      Noir::CLI::Inspect.trace(routes, "HEAD", "/explicit-head").map(&.endpoint).should eq([head])
+    end
+  end
+
+  it "ranks explicit HEAD before GET fallback and ANY for equally specific routes" do
+    {"/item" => "/item", "/items/{id}" => "/items/1", "/Status" => "/status"}.each do |route, path|
+      routes = ["GET", "ANY", "HEAD"].map { |method| endpoint(method, route, tech: "js_express") }
+      Noir::CLI::Inspect.trace(routes, "HEAD", path).map(&.endpoint.method).should eq(["HEAD", "GET", "ANY"]), path
+    end
+  end
+
+  it "does not count an HTTP ANY route as a match for a messaging verb" do
+    routes = [endpoint("ANY", "/feed"), endpoint("SUBSCRIBE", "/feed")]
+    Noir::CLI::Inspect.trace(routes, "SUBSCRIBE", "/feed").map(&.endpoint.method).should eq(["SUBSCRIBE"])
+    Noir::CLI::Inspect.trace(routes, "CONNECT", "/feed").map(&.endpoint.method).should eq(["ANY"])
+    Noir::CLI::Inspect.trace(routes, "ANY", "/feed").map(&.endpoint.method).should eq(["ANY"])
   end
 
   it "requires one parameter to satisfy --param and --param-type together" do
@@ -1247,6 +1287,23 @@ describe "trace and query route matching (#3277)" do
     trace.call([mux, exact, gin], "GET", "/assets/app.js").should be_empty
   end
 
+  it "preserves trailing slashes on Gin and FastAPI literal, parameterized, and wildcard routes" do
+    {"go_gin" => "/files/*rest", "python_fastapi" => "/files/{*rest}"}.each do |technology, wildcard|
+      routes = [
+        endpoint("GET", "/items", tech: technology),
+        endpoint("GET", "/teams/{id}/", tech: technology),
+        endpoint("GET", wildcard, tech: technology),
+      ]
+      trace.call(routes, "GET", "/items").should eq([{"/items", "exact"}])
+      trace.call(routes, "GET", "/items/").should be_empty
+      trace.call(routes, "GET", "/teams/7/").should eq([{"/teams/{id}/", "pattern"}])
+      trace.call(routes, "GET", "/teams/7").should be_empty
+      trace.call(routes, "GET", "/files").should be_empty
+      trace.call(routes, "GET", "/files/").should eq([{wildcard, "wildcard"}])
+      trace.call(routes, "GET", "/files/file/path").should eq([{wildcard, "wildcard"}])
+    end
+  end
+
   it "holds Next.js and axum {*name} to one segment or more, Spring's to zero or more" do
     next_route = endpoint("GET", "/api/auth/{*nextauth}", tech: "js_nextjs")
     axum = endpoint("GET", "/ax/{*key}", tech: "rust_axum")
@@ -1276,7 +1333,7 @@ describe "trace and query route matching (#3277)" do
     routes = [
       endpoint("GET", "/plugins/{name}/assets/{*resource}"),
       endpoint("GET", "/kt/{path...}"),
-      endpoint("GET", "/koa/:path*"),
+      endpoint("GET", "/koa/:path*", tech: "js_koa"),
       endpoint("GET", "/py/{*file_path}"),
     ]
     trace.call(routes, "GET", "/plugins/foo/assets/a/b/c.js").should eq([{"/plugins/{name}/assets/{*resource}", "wildcard"}])
@@ -1286,7 +1343,7 @@ describe "trace and query route matching (#3277)" do
     trace.call(routes, "GET", "/koa").should eq([{"/koa/:path*", "wildcard"}])
     trace.call(routes, "GET", "/koa/").should eq([{"/koa/:path*", "wildcard"}])
     trace.call(routes, "GET", "/koax").should be_empty
-    trace.call([endpoint("GET", "/tree/:path+")], "GET", "/tree").should be_empty
+    trace.call([endpoint("GET", "/tree/:path+", tech: "js_koa")], "GET", "/tree").should be_empty
   end
 
   it "ranks a catch-all with a literal prefix above a bare one" do
