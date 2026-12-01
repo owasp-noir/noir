@@ -67,7 +67,7 @@ describe Noir::CLI::Inspect do
 
   describe ".trace" do
     endpoints = [
-      endpoint("GET", "/users"),
+      endpoint("GET", "/users", tech: "js_express"),
       endpoint("GET", "/users/{id}"),
       endpoint("DELETE", "/users/:id"),
       endpoint("GET", "/files/*filepath"),
@@ -1247,6 +1247,23 @@ describe "trace and query route matching (#3277)" do
     trace.call([mux, exact, gin], "GET", "/static/js/app.js").should eq([{"/static/", "prefix"}])
     trace.call([mux, exact, gin], "GET", "/exact/x").should be_empty
     trace.call([mux, exact, gin], "GET", "/assets/app.js").should be_empty
+  end
+
+  it "preserves trailing slashes on Gin and FastAPI routes and catch-alls" do
+    {"go_gin" => "/files/*rest", "python_fastapi" => "/files/{*rest}"}.each do |technology, wildcard|
+      routes = [
+        endpoint("GET", "/items", tech: technology),
+        endpoint("GET", "/teams/{id}/", tech: technology),
+        endpoint("GET", wildcard, tech: technology),
+      ]
+      trace.call(routes, "GET", "/items").should eq([{"/items", "exact"}])
+      trace.call(routes, "GET", "/items/").should be_empty
+      trace.call(routes, "GET", "/teams/7/").should eq([{"/teams/{id}/", "pattern"}])
+      trace.call(routes, "GET", "/teams/7").should be_empty
+      trace.call(routes, "GET", "/files").should be_empty
+      trace.call(routes, "GET", "/files/").should eq([{wildcard, "wildcard"}])
+      trace.call(routes, "GET", "/files/file/path").should eq([{wildcard, "wildcard"}])
+    end
   end
 
   it "holds Next.js and axum {*name} to one segment or more, Spring's to zero or more" do

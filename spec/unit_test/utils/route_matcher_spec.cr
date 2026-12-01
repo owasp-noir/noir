@@ -35,12 +35,14 @@ describe "Noir::RouteMatcher.trace" do
     report = regex_route("^/report/[0-9]+\\.json$")
     slashed = regex_route("^/rev/[0-9]+/$")
     optional = regex_route("^/optional/[0-9]+/?$")
-    endpoints = [report, slashed, optional]
+    numeric = regex_route("/label/[0-9]+")
+    endpoints = [report, slashed, optional, numeric]
     {
       "/report/12.json" => [report],
       "/rev/3/"         => [slashed],
       "/optional/1"     => [optional],
       "/optional/1/"    => [optional],
+      "/label/123"      => [numeric],
     }.each do |path, expected|
       Noir::RouteMatcher.trace(endpoints, "GET", path).map(&.endpoint).should eq(expected), path
     end
@@ -48,7 +50,7 @@ describe "Noir::RouteMatcher.trace" do
       Noir::RouteMatcher.trace(endpoints, "GET", path).should be_empty, path
     end
     # A request identical to the regex text still has to satisfy the regex.
-    Noir::RouteMatcher.trace(endpoints, "GET", "/rev/[0-9]+/").should be_empty
+    Noir::RouteMatcher.trace(endpoints, "GET", numeric.url).should be_empty
   end
 
   it "keeps matching an exact route next to a regex that cannot be judged" do

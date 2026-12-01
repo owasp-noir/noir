@@ -42,13 +42,13 @@ module Noir::RouteMatcher
       # requirements intact while anchoring every branch of an alternation.
       return Regex.new("\\A(?:#{route})\\z", options) rescue nil
     end
-    technology = endpoint.details.technology || ""
-    star_needs_one = ONE_OR_MORE_STAR_TECHS.includes?(technology)
-    if serve_mux_path?(endpoint)
+    if strict_slash_path?(endpoint)
       suffix = serve_mux_subtree?(endpoint) && route.ends_with?('/') ? ".*" : ""
       return Regex.new("\\A#{route_pattern(route, require_rest_slash: true)}#{suffix}\\z", options) rescue nil
     end
     route = strip_trailing_slash(route)
+    technology = endpoint.details.technology || ""
+    star_needs_one = ONE_OR_MORE_STAR_TECHS.includes?(technology)
     # Hono's trailing `/*` also serves the path before it: `/static/*`
     # answers `/static`. Express, Koa and Fastify need the slash.
     if technology == "js_hono" && route.ends_with?("/*")
@@ -304,8 +304,11 @@ module Noir::RouteMatcher
   }
   SEGMENT_PREFIX_TAGS = {"ingress-path-type" => {"prefix"}, "gateway-path-type" => {"pathprefix"}}
 
-  private def serve_mux_path?(endpoint : Endpoint) : Bool
-    endpoint.details.technology == "go_http" || serve_mux_subtree?(endpoint)
+  # These routers may redirect to add or remove a slash before dispatching.
+  STRICT_SLASH_TECHS = Set{"go_http", "go_gin", "python_fastapi"}
+
+  private def strict_slash_path?(endpoint : Endpoint) : Bool
+    STRICT_SLASH_TECHS.includes?(endpoint.details.technology || "") || serve_mux_subtree?(endpoint)
   end
 
   # A subtree pattern may have placeholders before its trailing slash. An
@@ -390,7 +393,7 @@ module Noir::RouteMatcher
     endpoints.each do |endpoint|
       next unless method_serves?(endpoint, method)
       is_regex = endpoint.regex_path?
-      strict_slash = is_regex || serve_mux_path?(endpoint)
+      strict_slash = is_regex || strict_slash_path?(endpoint)
       wanted = strict_slash ? target : trimmed
       route = strict_slash ? request_path(endpoint.url) : normalize(endpoint.url)
       fold_case = case_insensitive_router?(endpoint)
