@@ -571,6 +571,16 @@ struct Tag
     @line = line && line > 0 ? line : nil
   end
 
+  def guard? : Bool
+    return true if name == "auth" || name == "authz"
+    return false if name == "anonymous" || name == "denied"
+    tagger.downcase.ends_with?("_auth")
+  end
+
+  def guard_name : String
+    description.starts_with?("Protected by ") ? description.sub(/^Protected by\s+/, "") : name
+  end
+
   # Tagger of an access rule a declaration states for its own route (nginx
   # `auth_basic`, an Ingress `auth-url`, OAS `security`). It names the
   # technology because the rule belongs to one declaration: the optimizer

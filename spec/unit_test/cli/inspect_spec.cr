@@ -408,6 +408,59 @@ describe Noir::CLI::Inspect do
       rows.first.path.should eq("basic/main.go")
       rows.first.line.should eq(17)
     end
+
+    it "keeps the matched file on full rows with multiple declarations" do
+      ep = endpoint("GET", "/ping", "other/hello.go", 31)
+      ep.details.add_path(PathInfo.new("basic/main.go", 17))
+      row = Noir::CLI::Inspect.reach([ep], "basic/main.go", 17, true).first
+
+      JSON.parse(row.to_json)["via"][0]["path"].should eq("basic/main.go")
+      row.to_text.should contain("via=route@basic/main.go:17")
+    end
+
+    it "ranks older report locations without a positive line after known lines" do
+      legacy = endpoint("GET", "/legacy")
+      legacy.details.add_path(PathInfo.from_json(%({"path":"main.go","line":0})))
+      legacy.push_callee(Callee.new("unknown", "main.go", Int32::MIN))
+      located = endpoint("GET", "/located", "main.go", 50)
+
+      rows = Noir::CLI::Inspect.reach([legacy, located], "main.go", 1, false)
+      rows.map(&.url).should eq(["/located", "/legacy"])
+      rows.map(&.nearest_line).should eq([50, nil])
+      rows.last.line.should be_nil
+      rows.last.via.map(&.line).should eq([nil, nil])
+    end
+
+    it "uses recorded guard and clause locations without counting permissive tags as guards" do
+      guarded = endpoint("GET", "/guarded", "routes.go", 1)
+      clause = Access::Clause.new([Access::Atom.new(:role, "staff")], "staff policy", "auth/policy.go", 18)
+      guarded.add_tag(Tag.new("authz", "Protected by staff check", "go_auth", "auth/guard.go", 9, [clause]))
+      open = endpoint("GET", "/open", "routes.go", 2)
+      open.add_tag(Tag.new("anonymous", "Public route", "go_auth", "auth/policy.go", 12))
+
+      guard = Noir::CLI::Inspect.reach([guarded, open], "auth/guard.go", nil, false).first
+      guard.via.map(&.to_text).should eq(["guard:staff check@auth/guard.go:9"])
+      policy = Noir::CLI::Inspect.reach([guarded, open], "auth/policy.go", 18, false)
+      policy.map(&.url).should eq(["/guarded"])
+      policy.first.via.map(&.to_text).should eq(["guard:staff check@auth/policy.go:18"])
+      policy.first.nearest_line.should eq(18)
+    end
+
+    it "includes context-only callees and coalesces guard and callee copies" do
+      ep = endpoint("GET", "/items", "routes.go", 1)
+      ep.push_callee(Callee.new("check", "auth/guard.go", 9))
+      ep.add_tag(Tag.new("auth", "Protected by check", "go_auth", "auth/guard.go", 9))
+      context = AIContext.new
+      context.push_guard(AIContextEntry.new("auth_guard", "check", path: "auth/guard.go", line: 9))
+      context.push_callee(AIContextEntry.new("callee", "check", path: "auth/guard.go", line: 9))
+      context.push_callee(AIContextEntry.new("callee", "lookup", path: "store.go", line: 20))
+      ep.ai_context = context
+
+      guards = Noir::CLI::Inspect.reach([ep], "auth/guard.go", nil, false).first
+      guards.via.map(&.to_text).should eq(["callee:check@auth/guard.go:9", "guard:check@auth/guard.go:9"])
+      callees = Noir::CLI::Inspect.reach([ep], "store.go", nil, false).first
+      callees.via.map(&.to_text).should eq(["callee:lookup@store.go:20"])
+    end
   end
 
   describe ".query" do
