@@ -1249,7 +1249,7 @@ describe "trace and query route matching (#3277)" do
     trace.call([mux, exact, gin], "GET", "/assets/app.js").should be_empty
   end
 
-  it "preserves trailing slashes on Gin and FastAPI routes and catch-alls" do
+  it "preserves trailing slashes on Gin and FastAPI literal, parameterized, and wildcard routes" do
     {"go_gin" => "/files/*rest", "python_fastapi" => "/files/{*rest}"}.each do |technology, wildcard|
       routes = [
         endpoint("GET", "/items", tech: technology),
