@@ -773,6 +773,47 @@ describe "noir CLI surface (built binary)" do
     end
   end
 
+  it "uses a Traefik PathPrefix for gateway coverage and keeps Path exact" do
+    base = File.tempname("noir-query-traefik-")
+    begin
+      Dir.mkdir(base)
+      File.write(File.join(base, "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+      paths = %w[/v1 /v1/users /v1beta /admin /admin/users /book/featured /book/other /excluded/users /literal/child]
+      File.write(File.join(base, "app.rb"), "require 'sinatra'\n" + paths.join { |path| "get '#{path}' do\nend\n" })
+      File.write(File.join(base, "dynamic.yml"), <<-TRAEFIK)
+        http:
+          routers:
+            exact-first:
+              rule: "Path(`/v1`)"
+            api:
+              rule: "Host(`api.example.com`) && PathPrefix(`/v1`)"
+            admin:
+              rule: "Path(`/admin`) && Method(`GET`)"
+            narrow:
+              rule: "PathPrefix(`/book`) && Path(`/book/featured`)"
+            negated:
+              rule: "!PathPrefix(`/excluded/`)"
+            literal-star:
+              rule: "Path(`/literal*`)"
+        TRAEFIK
+      flags = %w[query --seen-in code --behind-gateway -f json --no-color]
+      scan_flags = [base, "--no-color", "--no-log"]
+      scan = run_noir(%w[scan -f json] + scan_flags)
+      scan.exit_code.should eq(0), scan.stderr
+      report = File.join(base, "report.json")
+      File.write(report, scan.stdout)
+      [scan_flags, ["--from", report]].each do |source|
+        result = run_noir(flags + source)
+        result.exit_code.should eq(0), result.stderr
+        rows = JSON.parse(result.stdout).as_a
+        rows.map(&.["url"].as_s).sort!.should eq(%w[/admin /book/featured /v1 /v1/users /v1beta])
+        rows.find!(&.["url"].as_s.==("/v1beta"))["via"][0]["kind"].as_s.should eq("gateway_prefix")
+      end
+    ensure
+      FileUtils.rm_rf(base)
+    end
+  end
+
   describe "broken pipe" do
     # `noir list techs` writes far more than a pipe buffer holds, so a
     # reader that stops early (`| head`) closes the pipe mid-write. Scan's

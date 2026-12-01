@@ -313,7 +313,7 @@ Gateway rules are the weak side of this. Through `--seen-in` a gateway rule join
 `--behind-gateway` keeps the endpoints a gateway sits in front of, and `--not-behind-gateway` keeps the others. An endpoint is behind a gateway when a gateway reported it too (an exact merge, the same as `--seen-in gateway`), or when a gateway rule covers its path:
 
 - An exact rule covers the route with the same path, including any trailing slash.
-- nginx `location`, HAProxy `path_beg`, and Istio prefix rules compare the start of the path as text. `/api` covers `/apix`, and `/api/` covers paths beginning with `/api/`.
+- nginx `location`, HAProxy `path_beg`, Istio prefix, and Traefik `PathPrefix` rules compare the start of the path as text. `/api` covers `/apix`, and `/api/` covers paths beginning with `/api/`.
 - A segment prefix rule, such as Ingress `Prefix`, covers its own path and paths below it. `/api` covers `/api` and `/api/users`. `/apix` is outside that prefix, and a trailing slash on the rule is ignored.
 - The rule's method has to be the route's, unless the rule takes any method (`ANY`), which is what most gateway rules declare.
 
@@ -332,7 +332,7 @@ Limits of this version:
 - Path rewrites are not applied: behind `StripPrefix` or a `proxy_pass` with a path, the route the service declares is not under the rule's path, so it reads as not behind.
 - Regex and implementation-specific rules are not read. They still count when one merged with the route exactly.
 - Monorepo projects are not separated: a rule in one project covers routes of the others.
-- Envoy and Netlify rules are not read, since their rows do not record the match type or tell a rewrite or redirect apart; Traefik rules are read as exact, since `Path` and `PathPrefix` look the same.
+- Envoy and Netlify rules are not read, since their rows do not record the match type or tell a rewrite or redirect apart. Traefik prefix coverage requires a simple literal `PathPrefix` recorded by the scan. Older reports only carry its path.
 - Over a diff, added and changed routes use the new side's rules and removed routes use the old side's, even when queried together. `--from` reads only the rules recorded on each side of a saved diff and warns about this on stderr. Use a live diff to include unchanged rules.
 
 Pattern matching rules:
