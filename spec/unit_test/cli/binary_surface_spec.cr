@@ -692,6 +692,63 @@ describe "noir CLI surface (built binary)" do
   # `query` used to hand the diff flags to the scan and drop them, so the
   # whole surface came back as if it were the diff.
   describe "query over a diff" do
+    it "uses each revision's gateway rules for live and saved diff queries" do
+      base = File.tempname("noir-query-gateway-diff-")
+      old = File.join(base, "old")
+      current = File.join(base, "current")
+      begin
+        {old => {"/retired", "/current"}, current => {"/current", "/retired"}}.each do |side, (prefix, other)|
+          Dir.mkdir_p(side)
+          File.write(File.join(side, "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+          File.write(File.join(side, "app.rb"), <<-RUBY)
+            require 'sinatra'
+            get '#{prefix}/covered' do
+            end
+            get '#{other}/uncovered' do
+            end
+            get '/stable/unchanged-gateway-#{File.basename(side)}' do
+            end
+            get '/current/changed' do
+              #{side == current ? "params[:page]" : ":ok"}
+            end
+            RUBY
+          File.write(File.join(side, "nginx.conf"), <<-NGINX)
+            server {
+              listen 80;
+              location #{prefix}/ {
+                proxy_pass http://app;
+              }
+              location /stable/ {
+                proxy_pass http://app;
+              }
+            }
+            NGINX
+        end
+        live = [current, "--diff-path", old, "--no-color", "--no-log"]
+        filters = ["--seen-in", "code", "--change", "added,removed", "-f", "json"]
+        query = ->(source : Array(String), filter : String) do
+          result = run_noir(["query", filter] + filters + source)
+          result.exit_code.should eq(0), result.stderr
+          JSON.parse(result.stdout).as_a.map(&.["url"].as_s).sort!
+        end
+        query.call(live, "--behind-gateway").should eq(%w[/current/covered /retired/covered /stable/unchanged-gateway-current /stable/unchanged-gateway-old])
+        query.call(live, "--not-behind-gateway").should eq(%w[/current/uncovered /retired/uncovered])
+
+        diff = run_noir(["scan", "-f", "json"] + live)
+        diff.exit_code.should eq(0), diff.stderr
+        report = File.join(base, "diff.json")
+        File.write(report, diff.stdout)
+        query.call(["--from", report], "--behind-gateway").should eq(%w[/current/covered /retired/covered])
+        saved = run_noir(["query", "--behind-gateway", "--from", report] + filters)
+        saved.stderr.should contain("gateway coverage in a saved diff uses only the rules recorded on each side")
+        changed = run_noir(%w[query --behind-gateway --seen-in code --change changed -f json --from] + [report])
+        changed.exit_code.should eq(0), changed.stderr
+        JSON.parse(changed.stdout).as_a.map(&.["url"].as_s).should eq(["/current/changed"])
+      ensure
+        FileUtils.rm_rf(base)
+      end
+    end
+
     it "queries only what the diff names and gates with --fail-on-match" do
       removed = run_noir(["query", FIXTURE, "--diff-path", DIFF_FIXTURE, "--change", "removed",
                           "--count", "--fail-on-match", "--no-color", "--no-log"])

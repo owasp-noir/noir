@@ -223,11 +223,17 @@ module Noir::CLI::QueryCommand
     Noir::CLI.die("noir query: #{errors.join("; ")}", Inspect::EXIT_USAGE) unless errors.empty?
 
     positionals, scan_args = Inspect.split_positionals(parsed.rest)
-    scope = [] of Endpoint
-    endpoints = Inspect.load(common, scan_args + positionals, parsed.changes, scope, verb: "query", verb_flags: FLAGS)
-    filters = Inspect.with_gateway_rules(parsed.filters, scope)
-    Inspect.query_warnings(endpoints, filters, parsed.excludes).each { |w| STDERR.puts "noir query: #{w}" }
-    rows = Inspect.query(endpoints, filters, common.full, parsed.excludes)
+    batches = Inspect.load(common, scan_args + positionals, parsed.changes, verb: "query", verb_flags: FLAGS)
+    warnings = Inspect.query_warnings(batches.flat_map(&.endpoints), parsed.filters.copy_with(behind_gateway: nil), parsed.excludes)
+    if !parsed.filters.behind_gateway.nil? && batches.any?(&.partial_scope)
+      warnings << "gateway coverage in a saved diff uses only the rules recorded on each side. Use --diff-ref or --diff-path to include unchanged rules"
+    end
+    rows = batches.flat_map do |batch|
+      filters = Inspect.with_gateway_rules(parsed.filters, batch.scope)
+      warnings.concat(Inspect.gateway_filter_warnings(batch.endpoints, filters, batch.scope))
+      Inspect.query(batch.endpoints, filters, common.full, parsed.excludes)
+    end
+    warnings.uniq!.each { |w| STDERR.puts "noir query: #{w}" }
     exit(exit_code(Inspect.emit(rows, common), parsed.fail_on_match, rows.size))
   end
 

@@ -306,13 +306,14 @@ noir query --seen-in gateway ./app                        # 게이트웨이·라
 
 `--behind-gateway`는 앞에 게이트웨이가 있는 엔드포인트를, `--not-behind-gateway`는 나머지를 남깁니다. 게이트웨이도 그 엔드포인트를 보고했거나(정확히 합쳐진 경우로, `--seen-in gateway`와 같음), 게이트웨이 규칙이 그 경로를 포괄하면 게이트웨이 뒤에 있는 것으로 봅니다.
 
-- exact 규칙은 경로가 같은 라우트를 포괄합니다.
-- prefix 규칙은 자기 경로와, 세그먼트 경계에서 그 아래로 이어지는 경로를 포괄합니다. `/api`는 `/api`와 `/api/users`를 포괄하고 `/apix`는 포괄하지 않습니다. 규칙 끝의 슬래시는 따지지 않습니다.
+- exact 규칙은 끝의 슬래시까지 경로가 같은 라우트를 포괄합니다.
+- nginx `location`, HAProxy `path_beg`, Istio의 prefix 규칙은 경로의 시작 부분을 문자열로 비교합니다. `/api`는 `/apix`도 포괄하고, `/api/`는 `/api/`로 시작하는 경로를 포괄합니다.
+- Ingress `Prefix` 같은 세그먼트 기준 규칙은 자기 경로와 그 아래 경로를 포괄합니다. `/api`는 `/api`와 `/api/users`를 포괄합니다. `/apix`는 범위 밖이며 규칙 끝의 슬래시는 무시합니다.
 - 규칙의 메서드가 라우트의 메서드와 같아야 합니다. 다만 규칙이 모든 메서드(`ANY`)를 받으면 메서드를 보지 않으며, 게이트웨이 규칙은 대부분 이렇게 선언됩니다.
 
 매치 방식은 분석기가 남긴 정보에서 읽습니다. nginx `location`, Ingress, Gateway API `HTTPRoute`, Istio, Kong, HAProxy, Apache는 경로 유형 태그를 보고, Spring Cloud Gateway, YARP, APISIX, Caddy, API Gateway(serverless.yml, CloudFormation, CDK, Terraform) 등 나머지 게이트웨이는 경로 모양(`/api/*`, `/api/**`, `{proxy+}`)을 봅니다. 재작성된 업스트림 경로 행(Ingress `rewrite-target`, Istio나 Gateway API의 rewrite)은 클라이언트 요청이 거치는 규칙이 아니므로 아무것도 포괄하지 않습니다.
 
-`/`에 걸린 catch-all prefix 규칙은 모든 라우트를 포괄하고, 실제로는 아무것도 앞에 두지 않은 정적 파일 서버인 경우도 많아서 세지 않습니다. catch-all만 포괄하는 라우트가 몇 개인지는 stderr에 그 규칙의 파일과 줄과 함께 나옵니다. `--behind-gateway`를 쓰면 각 행의 `via`에 그 행을 포괄하는 규칙(`gateway_prefix` 또는 `gateway_exact`, 규칙 경로, 파일과 줄)이 붙습니다. 여러 규칙이 포괄하면 가장 긴 규칙을 보여 줍니다. 게이트웨이가 직접 보고한 행은 `--not-behind-gateway`에 나오지 않습니다.
+`/`에 걸린 catch-all prefix 규칙은 모든 라우트를 포괄하고, 실제로는 아무것도 앞에 두지 않은 정적 파일 서버인 경우도 많아서 세지 않습니다. catch-all만 포괄하는 라우트가 몇 개인지는 stderr에 그 규칙의 파일과 줄과 함께 나옵니다. `--behind-gateway`를 쓰면 각 행의 `via`에 그 행을 포괄하는 규칙(`gateway_prefix` 또는 `gateway_exact`, 규칙 경로, 파일과 줄)이 붙습니다. 가장 긴 규칙을 보여 주고, 길이가 같으면 exact 규칙을 우선합니다. 두 필터 모두 아웃바운드 클라이언트 선언과 비HTTP 진입점을 건너뜁니다. 게이트웨이가 직접 보고한 행은 `--not-behind-gateway`에 나오지 않습니다.
 
 ```bash
 noir query --seen-in code --not-behind-gateway ./app      # 서빙되지만 앞에 게이트웨이 규칙이 없음
@@ -326,7 +327,7 @@ noir query --seen-in code --behind-gateway -f text ./app  # 행마다 앞에 있
 - regex 규칙과 implementation-specific 규칙은 읽지 않습니다. 라우트와 정확히 합쳐진 경우에는 그대로 셉니다.
 - 모노레포 프로젝트를 구분하지 않습니다. 한 프로젝트의 규칙이 다른 프로젝트의 라우트도 포괄합니다.
 - Envoy와 Netlify 규칙은 읽지 않습니다. 매치 방식도 기록되지 않고 rewrite·redirect 행도 구분되지 않기 때문입니다. Traefik은 `Path`와 `PathPrefix`가 똑같이 보여서 exact로 읽습니다.
-- 변경분에서는 추가·변경된 라우트를 새 쪽 규칙으로, 삭제된 라우트를 옛 쪽 규칙으로 판단합니다. `--from`으로 읽는 diff 리포트에는 바뀐 행만 있으므로 그 안의 규칙만 셉니다.
+- 추가·변경·삭제를 함께 조회해도 추가·변경된 라우트에는 새 쪽 규칙을, 삭제된 라우트에는 옛 쪽 규칙을 적용합니다. `--from`은 저장된 diff의 각 버전에 기록된 규칙만 읽고 stderr에 경고를 출력합니다. 변경되지 않은 규칙까지 적용하려면 양쪽을 스캔하는 diff를 사용합니다.
 
 패턴 매칭 규칙:
 - 글롭 문자(`*`, `?`, `[`): `*`는 `/`를 넘어 매칭되고 `{id}`는 글자 그대로 비교됩니다. 글롭 문자가 없으면 부분 문자열로 매칭됩니다.
