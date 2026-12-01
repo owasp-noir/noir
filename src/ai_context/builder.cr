@@ -1241,7 +1241,7 @@ module NoirAIContext
       # reported. Without one the handler checks the secret itself
       # (`X-Gitlab-Token` on a webhook), which is worth the signal.
       if pattern.kind == "credential_input" && presented_credential_slot?(param.param_type)
-        return endpoint.tags.any? { |tag| guard_tag?(tag) }
+        return endpoint.tags.any?(&.guard?)
       end
       return false unless pattern.kind == "identifier_input"
       return true if endpoint.internal
@@ -1324,7 +1324,7 @@ module NoirAIContext
       endpoint.tags.each do |tag|
         next if skip_tag_signal?(context, endpoint, tag)
 
-        is_guard = guard_tag?(tag)
+        is_guard = tag.guard?
         # `authz` tags (NestJS @Roles, Rails authorize*, …) must become
         # authz_guard, not auth_guard — otherwise role checks look like
         # authentication and trigger false authz_absence.
@@ -1335,7 +1335,7 @@ module NoirAIContext
                       else
                         tag.name
                       end
-        signal_name = is_guard ? guard_name_from_tag(tag) : tag_signal_name(tag)
+        signal_name = is_guard ? tag.guard_name : tag_signal_name(tag)
         confidence = (tag.name == "auth" || tag.name == "authz") ? 86 : 74
         tag_path = tag.path
         entry_path = tag_path || anchor.try(&.path)
@@ -2823,20 +2823,6 @@ module NoirAIContext
         (tag.name == "graphql-root" && tag.description == "Mutation") ||
           (tag.name == "graphql" && tag.description.starts_with?("Mutation."))
       end
-    end
-
-    private def guard_tag?(tag : Tag) : Bool
-      return true if tag.name == "auth" || tag.name == "authz"
-      # A framework's statement that the route admits anonymous callers, or
-      # that it admits no caller at all.
-      return false if tag.name == "anonymous" || tag.name == "denied"
-      tag.tagger.downcase.ends_with?("_auth")
-    end
-
-    private def guard_name_from_tag(tag : Tag) : String
-      description = tag.description
-      return description.sub(/^Protected by\s+/, "") if description.starts_with?("Protected by ")
-      tag.name
     end
 
     private def spring_authorization_annotation_tag?(tag : Tag) : Bool

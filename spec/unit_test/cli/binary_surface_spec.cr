@@ -103,6 +103,31 @@ describe "noir CLI surface (built binary)" do
     end
   end
 
+  it "reaches Rails guards from a scan report without AI context" do
+    fixture = File.join(REPO_ROOT, "spec", "functional_test", "fixtures", "ruby", "rails_auth")
+    scan = run_noir(["scan", fixture, "-T", "-f", "json", "--no-log"])
+    scan.exit_code.should eq(0)
+
+    report = File.tempfile("noir-reach-guards", ".json")
+    report.print(scan.stdout)
+    report.close
+
+    result = run_noir(["reach", "application_controller.rb:20", "--from", report.path])
+    result.exit_code.should eq(0)
+    result.stderr.should be_empty
+    rows = result.stdout.lines.map { |row| JSON.parse(row) }
+    rows.map { |row| "#{row["method"].as_s} #{row["url"].as_s}" }.sort!.should eq(
+      ["DELETE /posts/:id", "GET /articles/feed", "GET /posts/:id", "POST /posts"]
+    )
+    rows.each do |row|
+      evidence = row["via"].as_a
+      evidence.map { |entry| {entry["kind"].as_s, entry["line"].as_i} }.should eq([{"guard", 20}])
+      row["nearest_line"].as_i.should eq(20)
+    end
+  ensure
+    report.try &.delete
+  end
+
   describe "terminal-flag rewriting" do
     it "leaves a subcommand's own -v alone" do
       # `noir rules update -v` used to print the version and exit 0 —

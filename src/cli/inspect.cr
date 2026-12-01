@@ -662,19 +662,27 @@ module Noir::CLI::Inspect
       end
       # Signals are derived from the other buckets, not located in the file.
       if context = endpoint.ai_context
-        {"guard" => context.guards, "source" => context.sources, "sink" => context.sinks,
+        {"callee" => context.callees, "guard" => context.guards, "source" => context.sources, "sink" => context.sinks,
          "validator" => context.validators}.each do |kind, entries|
           entries.each do |entry|
             via << Via.new(kind, entry.name, entry.line, entry.path) if target.matches?(entry.path)
           end
         end
       end
-      next if via.empty?
-      # Static assets and merged copies repeat the same evidence verbatim.
-      via.uniq! { |v| {v.kind, v.name, v.line, v.path} }
-      if line
-        via.sort_by! { |v| (l = v.line) ? (l - line).abs : Int32::MAX }
+      # A scan report can carry the original guard tags without AI context.
+      endpoint.tags.each do |tag|
+        next unless tag.guard?
+        name = tag.guard_name
+        if target.matches?(tag.path)
+          via << Via.new("guard", name, tag.line, tag.path)
+        end
+        if clauses = tag.requires
+          clauses.each do |clause|
+            via << Via.new("guard", name, clause.line, clause.path) if target.matches?(clause.path)
+          end
+        end
       end
+      next if via.empty?
       row = Row.build(endpoint, full)
       # The row names the declaration in *this* file, not whichever merged
       # copy the optimizer listed first.
@@ -682,9 +690,20 @@ module Noir::CLI::Inspect
         row.path = declared.path
         row.line = declared.line
       end
-      # Evidence in the row's own file needs no path; the rest keeps one.
-      own = row.path || declared.try(&.path)
-      via.map! { |v| v.path = nil if v.path == own; v }
+      # Older reports may use line 0 for an unknown location.
+      row.line = nil if (declared_line = row.line) && declared_line <= 0
+      own = row.path
+      via.map! do |evidence|
+        evidence.line = nil if (evidence_line = evidence.line) && evidence_line <= 0
+        # Full rows have no top-level path. Keep their evidence self-contained.
+        evidence.path = nil if evidence.path == own
+        evidence
+      end
+      # Static assets and merged copies repeat the same evidence verbatim.
+      via.uniq! { |v| {v.kind, v.name, v.line, v.path} }
+      if line
+        via.sort_by! { |v| (l = v.line) ? (l - line).abs : Int32::MAX }
+      end
       row.via = via
       row.nearest_line = via.first.line if line
       row
