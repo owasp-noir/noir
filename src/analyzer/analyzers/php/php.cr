@@ -1,5 +1,6 @@
 require "../../engines/php_engine"
 require "../../../utils/call_fold"
+require "./php_switch_routes"
 
 module Analyzer::Php
   class Php < PhpEngine
@@ -252,6 +253,12 @@ module Analyzer::Php
       include_callee = callees_needed?
 
       content = read_file_content(path)
+      # A front controller that routes with `switch ($uri)` is its routes;
+      # `/index.php` itself is not an address of its own then.
+      if routes = switch_route_endpoints(content, path, include_callee)
+        return routes
+      end
+
       params_query = [] of Param
       params_body = [] of Param
       methods = [] of String
@@ -259,17 +266,7 @@ module Analyzer::Php
       # Pure-PHP still emits a GET pseudo-endpoint per file even when no
       # superglobals are present. Only the per-line param walk is gated.
       if content.includes?("$_") || content.includes?("filter_input")
-        # Comments are already gone, so the fold needs no cutting; it joins
-        # a wrapped `filter_input(` / `INPUT_GET,` / `'q'` / `)` read.
-        Noir::CallFold.fold(php_code(content).lines) { |l| l }.each do |line|
-          if line.matches?(ALLOW_PATTERNS_RE)
-            each_superglobal_read(line) do |source, name|
-              apply_param_reference(source, name, params_query, params_body, methods)
-            end
-          end
-        rescue
-          next
-        end
+        scan_superglobal_reads(php_code(content), params_query, params_body, methods)
       end
 
       # A JSON API reads its body from `php://input` instead of `$_POST`.
@@ -315,6 +312,24 @@ module Analyzer::Php
       endpoints
     end
 
+    # Every superglobal read in `code`, which has its comments blanked
+    # already, so the fold needs no cutting; it joins a wrapped
+    # `filter_input(` / `INPUT_GET,` / `'q'` / `)` read.
+    private def scan_superglobal_reads(code : String,
+                                       params_query : Array(Param),
+                                       params_body : Array(Param),
+                                       methods : Array(String))
+      Noir::CallFold.fold(code.lines) { |l| l }.each do |line|
+        if line.matches?(ALLOW_PATTERNS_RE)
+          each_superglobal_read(line) do |source, name|
+            apply_param_reference(source, name, params_query, params_body, methods)
+          end
+        end
+      rescue
+        next
+      end
+    end
+
     private def apply_param_reference(method : String,
                                       param_name : String,
                                       params_query : Array(Param),
@@ -357,6 +372,13 @@ module Analyzer::Php
     # Only the first level is reported: `$data['customer']['email']` is the
     # `customer` key. A method call (`$json->toArray()`) is not a key.
     private def php_input_json_keys(code : String) : Array(String)?
+      json_vars = php_input_json_vars(code)
+      json_vars && php_json_keys(code, json_vars)
+    end
+
+    # Variables holding the decoded JSON body, or nil when `code` does not
+    # read the request body at all.
+    private def php_input_json_vars(code : String) : Array(String)?
       raw_vars = code.scan(PHP_INPUT_VAR_RE).map(&.[1])
       json_vars = code.scan(PHP_INPUT_JSON_VAR_RE).map(&.[1])
       return if raw_vars.empty? && json_vars.empty? && !code.matches?(/#{PHP_INPUT_READ}/)
@@ -364,9 +386,13 @@ module Analyzer::Php
       raw_vars.uniq.each do |raw|
         code.scan(/\$(\w+)\s*=\s*json_decode\s*\(\s*\$#{Regex.escape(raw)}\b/) { |m| json_vars << m[1] }
       end
+      json_vars.uniq
+    end
 
+    # First-level keys read off `json_vars` in `code`, in first-seen order.
+    private def php_json_keys(code : String, json_vars : Array(String)) : Array(String)
       keys = [] of String
-      json_vars.uniq.each do |var|
+      json_vars.each do |var|
         escaped = Regex.escape(var)
         code.scan(/\$#{escaped}\s*(?:\[\s*['"]([^'"\]]+)['"]\s*\]|->\s*([A-Za-z_]\w*)(?!\w|\s*\())/) do |m|
           name = m[1]? || m[2]?
