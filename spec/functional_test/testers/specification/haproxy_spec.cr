@@ -41,4 +41,12 @@ describe "HAProxy rule tags", tags: "functional" do
       endpoint.tags.find!(&.name.==("haproxy-ignore-case")).description.should eq("prefix")
     end
   end
+
+  it "preserves literal path fetches with their own flags for trace" do
+    raw_path = ->(url : String) { tester.endpoints.find!(&.url.==(url)).tags.select(&.name.==("haproxy-raw-path")).map(&.description) }
+    raw_path.call("/assets/").should eq(["prefix-i /assets/"])
+    raw_path.call("/healthz").should eq(["exact /healthz"])
+    raw_path.call("/api/admin").should eq(["prefix /api/admin"])
+    raw_path.call("/legacy/").should be_empty
+  end
 end

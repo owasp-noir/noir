@@ -113,6 +113,69 @@ describe "Noir::RouteMatcher.trace" do
     Noir::RouteMatcher.trace([code], "GET", "/assets/thing").map(&.matched_by).should eq(["pattern"])
   end
 
+  it "matches HAProxy path ACLs against the escaped request path from a saved scan" do
+    details = Details.new
+    details.technology = "haproxy"
+    endpoints = [
+      {"/raw/part", "/raw//part", "exact", false},
+      {"/enc%20path", "/enc%20path", "exact", false},
+      {"/literal/[id]", "/literal/[id]", "exact", false},
+      {"/Assets/", "/Assets/", "prefix", true},
+      {"/legacy", "/legacy", "exact", true},
+    ].map do |url, path, mode, ignore_case|
+      endpoint = Endpoint.new(url, "ANY", details)
+      endpoint.add_tag(Tag.new("haproxy-path-type", mode, "haproxy_analyzer"))
+      endpoint.add_tag(Tag.new("haproxy-ignore-case", mode, "haproxy_analyzer")) if ignore_case
+      unless path == "/legacy"
+        endpoint.add_tag(Tag.new("haproxy-raw-path", "#{mode}#{"-i" if ignore_case} #{path}", "haproxy_analyzer"))
+      end
+      Endpoint.from_json(endpoint.to_json)
+    end
+
+    {
+      "/raw//part?test=1" => {"/raw/part", "exact"},
+      "raw//part"         => {"/raw/part", "exact"},
+      "/enc%20path"       => {"/enc%20path", "exact"},
+      "/literal/[id]"     => {"/literal/[id]", "exact"},
+      "/assets/icon"      => {"/Assets/", "prefix_ci"},
+      "/ASSETS/"          => {"/Assets/", "exact_ci"},
+      "/LEGACY"           => {"/legacy", "exact_ci"},
+    }.each do |path, expected|
+      Noir::RouteMatcher.trace(endpoints, "GET", path).map { |match| {match.endpoint.url, match.matched_by} }.should eq([expected]), path
+    end
+    ["/raw/part", "/enc%2520path", "/literal/7", "/assets", "/raw//part/"].each do |path|
+      Noir::RouteMatcher.trace(endpoints, "GET", path).should be_empty, path
+    end
+  end
+
+  it "matches Caddy path declarations with path cleaning, case folding and glob boundaries" do
+    details = Details.new
+    details.technology = "caddy"
+    endpoints = %w[/Health/ /API* /share/*/info *.info */needle/*].map do |path|
+      endpoint = Endpoint.new(path.starts_with?('/') ? path : "/#{path}", "GET", details)
+      endpoint.add_tag(Tag.new("caddy-source", "handle", "caddy_analyzer"))
+      endpoint.add_tag(Tag.new("caddy-path", path, "caddy_analyzer"))
+      endpoint
+    end
+    endpoints = Array(Endpoint).from_json(endpoints.to_json)
+
+    {
+      "/health/"                 => {"/Health/", "exact_ci"},
+      "/tmp/../Health%2F"        => {"/Health/", "exact"},
+      "/ApiV2/notes"             => {"/API*", "prefix_ci"},
+      "/share//v2/info"          => {"/share/*/info", "wildcard"},
+      "/share/v2/INFO"           => {"/share/*/info", "wildcard_ci"},
+      "/any/directory/FILE.INFO" => {"/*.info", "wildcard_ci"},
+      "/a/b/needle/c/d"          => {"/*/needle/*", "wildcard"},
+    }.each do |path, expected|
+      Noir::RouteMatcher.trace(endpoints, "GET", path).map { |match| {match.endpoint.url, match.matched_by} }.should eq([expected]), path
+    end
+    ["/Health", "/Health/child", "/share/a/b/info", "/share/info"].each do |path|
+      Noir::RouteMatcher.trace(endpoints, "GET", path).should be_empty, path
+    end
+    Noir::RouteMatcher.trace(endpoints, "HEAD", "/Health/").should be_empty
+  end
+
   it "evaluates nginx path regexes with their original anchors, escapes, and case flags" do
     declare = ->(route : String, pattern : String, fold_case : Bool) do
       details = Details.new

@@ -269,6 +269,7 @@ module Analyzer::Specification
       use_hosts.each do |host|
         endpoint = Endpoint.new(path, method, detail)
         endpoint.add_tag(Tag.new("caddy-source", origin, "caddy_analyzer"))
+        endpoint.add_tag(Tag.new("caddy-path", path, "caddy_analyzer", source_path, line))
         endpoint.add_tag(Tag.new("caddy-host", host, "caddy_analyzer")) unless host.empty?
         endpoint.add_tag(Tag.new("caddy-redirect-target", target, "caddy_analyzer")) if target && !target.empty?
         @result << endpoint

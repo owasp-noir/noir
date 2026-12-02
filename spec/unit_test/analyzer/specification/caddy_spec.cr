@@ -51,7 +51,7 @@ describe "Caddy Analyzer" do
       api.example.com {
           @api {
               method GET POST
-              path /api/*
+              path /api/* *.info
           }
           handle @api {
               reverse_proxy api:8000
@@ -61,9 +61,14 @@ describe "Caddy Analyzer" do
 
     pairs = endpoints.map { |e| {e.url, e.method} }.sort!
     pairs.should eq([
+      {"*.info", "GET"},
+      {"*.info", "POST"},
       {"/api/*", "GET"},
       {"/api/*", "POST"},
     ])
+    endpoints.select(&.url.==("*.info")).each do |endpoint|
+      tag_descriptions(endpoint, "caddy-path").should eq(["*.info"])
+    end
   end
 
   it "parses caddy.json apps.http.servers.routes" do

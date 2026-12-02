@@ -604,7 +604,7 @@ module Noir::CLI::Inspect
   # the request may be a typo of a real route: the nearest declared routes,
   # wildcard routes left out. Empty when any match is exact or a pattern.
   def self.wildcard_only_candidates(endpoints : Array(Endpoint), matches : Array(Match), path : String) : Array(Row)
-    return [] of Row if matches.empty? || matches.any? { |m| !{"wildcard", "prefix", "wildcard_ci"}.includes?(m.matched_by) }
+    return [] of Row if matches.empty? || matches.any? { |m| !{"wildcard", "prefix", "wildcard_ci", "prefix_ci"}.includes?(m.matched_by) }
     wildcard_urls = matches.map(&.endpoint.url).to_set
     candidates(endpoints, path).reject { |row| wildcard_urls.includes?(row.url) }
   end
