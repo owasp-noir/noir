@@ -665,7 +665,9 @@ class EndpointOptimizer
     end
     dup = promote_scalar_context(dup, tiny_tmp)
     dup = absorb_technologies(dup, tiny_tmp)
-    dup.handler ||= tiny_tmp.handler
+    if handler = tiny_tmp.handler
+      dup.handler = dup.handler.try(&.with_locations_from(handler)) || handler
+    end
     # After promotion, so a specification's bare `{id}` does not erase the
     # code constraint it was just replaced with.
     drop_foreign_placeholder_constraint(dup, tiny_tmp)

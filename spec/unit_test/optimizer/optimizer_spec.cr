@@ -1889,6 +1889,26 @@ describe "EndpointOptimizer" do
       result[0].internal.should be_true
     end
 
+    it "keeps other handler locations on merged routes without sharing them with siblings" do
+      optimizer = EndpointOptimizer.new(logger, options)
+      shared = Handler.new("serve", "base.rb", 4)
+      first = tech_endpoint("/status", "GET", "ruby_rails", "routes.rb", 1)
+      first.handler = shared
+      sibling = tech_endpoint("/ready", "GET", "ruby_rails", "routes.rb", 2)
+      sibling.handler = shared
+      alternate = tech_endpoint("/status", "GET", "ruby_rails", "routes.rb", 3)
+      alternate.handler = Handler.new("serve", "base.rb", 4)
+      alternate.handler.not_nil!.dispatch_path = "another_controller.rb"
+
+      rows = optimizer.optimize_endpoints([first, sibling, alternate])
+
+      merged = rows.find!(&.url.==("/status")).handler.not_nil!
+      merged.location.should eq(shared.location)
+      merged.other_locations.should eq([alternate.handler.not_nil!.location])
+      rows.find!(&.url.==("/ready")).handler.not_nil!.other_locations.should be_nil
+      shared.other_locations.should be_nil
+    end
+
     it "makes the code handler primary over infra declarations that sort first" do
       optimizer = EndpointOptimizer.new(logger, options)
 

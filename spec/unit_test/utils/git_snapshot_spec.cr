@@ -188,6 +188,9 @@ describe Noir::GitSnapshot do
     endpoint = Endpoint.new("/a", "GET")
     endpoint.handler = Handler.new("handle", "/tmp/snap/tree/app/handlers.rb", 12)
     endpoint.handler.not_nil!.dispatch_path = "/tmp/snap/tree/app/controller.rb"
+    endpoint.handler.not_nil!.other_locations = [
+      Handler::Location.new("alternate", "/tmp/snap/tree/app/alternate.rb", 7, "/tmp/snap/tree/app/alternate_controller.rb"),
+    ]
     endpoint.push_callee(Callee.new("User.find", "/tmp/snap/tree/app/models/user.rb", 7))
     endpoint.push_callee(Callee.new("helper"))
     context = AIContext.new
@@ -205,6 +208,9 @@ describe Noir::GitSnapshot do
     relocated.ai_context.not_nil!.sinks.first.path.should eq("app/run.rb")
     relocated.handler.not_nil!.path.should eq("app/handlers.rb")
     relocated.handler.not_nil!.dispatch_path.should eq("app/controller.rb")
+    relocated.handler.not_nil!.other_locations.should eq([
+      Handler::Location.new("alternate", "app/alternate.rb", 7, "app/alternate_controller.rb"),
+    ])
     endpoint.handler.not_nil!.path.should eq("/tmp/snap/tree/app/handlers.rb")
   end
 end
