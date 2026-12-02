@@ -898,6 +898,44 @@ describe "noir CLI surface (built binary)" do
     end
   end
 
+  it "uses Caddy's case-insensitive string prefixes for gateway coverage" do
+    base = File.tempname("noir-query-caddy-")
+    begin
+      Dir.mkdir(base)
+      File.write(File.join(base, "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+      covered = %w[/v1/users /admin/child /api/things /assets /assets/logo /assets-v2 /case/item /status].map { |path| {"GET", path} }
+      covered << {"POST", "/api/things"}
+      uncovered = %w[/api /v1 /admin /old /case /Casefold /status/child /glob/other].map { |path| {"GET", path} }
+      uncovered << {"DELETE", "/api/things"}
+      routes = (covered + uncovered).join { |(method, path)| "#{method.downcase} '#{path}' do\nend\n" }
+      File.write(File.join(base, "app.rb"), "require 'sinatra'\n" + routes)
+      fixture = File.read(File.join(REPO_ROOT, "spec", "functional_test", "fixtures", "specification", "caddy", "Caddyfile"))
+      File.write(File.join(base, "Caddyfile"), fixture.rstrip.rchop('}') + <<-CADDY)
+            reverse_proxy /assets* localhost:8080
+            reverse_proxy /Case/* localhost:8080
+            reverse_proxy /Status localhost:8080
+            reverse_proxy /glob/*/info localhost:8080
+        }
+        CADDY
+      live = [base, "--no-log"]
+      scan = run_noir(%w[scan --no-color -f json] + live)
+      scan.exit_code.should eq(0), scan.stderr
+      report = File.join(base, "scan.json")
+      File.write(report, scan.stdout)
+      flags = %w[query --seen-in code --no-color -f json]
+      [live, ["--from", report]].each do |source|
+        {"--behind-gateway" => covered, "--not-behind-gateway" => uncovered}.each do |flag, expected|
+          result = run_noir(flags + [flag] + source)
+          result.exit_code.should eq(0), result.stderr
+          rows = JSON.parse(result.stdout).as_a
+          rows.map { |row| {row["method"].as_s, row["url"].as_s} }.sort!.should eq(expected.sort)
+        end
+      end
+    ensure
+      FileUtils.rm_rf(base)
+    end
+  end
+
   describe "broken pipe" do
     # `noir list techs` writes far more than a pipe buffer holds, so a
     # reader that stops early (`| head`) closes the pipe mid-write. Scan's

@@ -1197,6 +1197,22 @@ describe "query --behind-gateway / --not-behind-gateway (#3565)" do
     Noir::CLI::Inspect.filter_warnings([home], f).first.should start_with("1 route is under only a catch-all")
   end
 
+  it "keeps a Caddy redirect merged into code out of gateway coverage" do
+    redirect = merged_endpoint("ANY", "/legacy", ["js_express", "caddy"])
+    redirect.add_tag(Tag.new("caddy-source", "redir", "caddy_analyzer"))
+    f = Noir::CLI::QueryCommand.parse_filters(["--not-behind-gateway"]).filters
+    names.call(Noir::CLI::Inspect.query([redirect], f, false)).should eq(["ANY /legacy"])
+  end
+
+  it "applies the HAProxy case flag only to the match type that declared it" do
+    asset = rule.call("ANY", "/assets/", "haproxy", {"haproxy-path-type" => "prefix", "haproxy-ignore-case" => "prefix"}, 81)
+    mixed = rule.call("ANY", "/Mixed", "haproxy", {"haproxy-path-type" => "prefix", "haproxy-ignore-case" => "exact"}, 82)
+    paths = %w[/ASSETS/logo /ASSETS /MIXED /Mixed/child /MIXED/child /health /HEALTH]
+    routes = paths.map { |path| endpoint("GET", path) }
+    f = Noir::CLI::QueryCommand.parse_filters(%w[--behind-gateway --seen-in code]).filters
+    Noir::CLI::Inspect.query([asset, mixed, health] + routes, f, false).map(&.url).should eq(%w[/ASSETS/logo /MIXED /Mixed/child /health])
+  end
+
   it "reads the rules from the whole scope, not only the rows queried (a diff)" do
     f = Noir::CLI::Inspect.with_gateway_rules(Noir::CLI::QueryCommand.parse_filters(["--behind-gateway"]).filters, endpoints)
     names.call(Noir::CLI::Inspect.query([code["GET /api/users"]], f, false)).should eq(["GET /api/users"])

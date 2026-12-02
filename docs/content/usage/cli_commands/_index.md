@@ -322,6 +322,10 @@ The match type comes from the analyzer: the path-type of nginx `location`, Ingre
 
 Envoy coverage uses forwarding rules with a case-sensitive `path`, `prefix`, or `path_separated_prefix` and an optional exact `:method` match. The scan records the rule's original method even when it merges into a code endpoint. Redirects, direct responses, and upstream rewrite targets remain visible in the gateway view. Code coverage uses the client-facing forwarding rule, and only its supported path and method conditions. Each rule is evaluated independently of Envoy's route order.
 
+Caddy coverage compares literal paths and paths with one trailing `*` without regard to case. `/api*` covers `/apix` and `/api`, while `/api/*` covers paths beginning with `/api/`. Redirects, `respond` directives, and more complex path patterns remain visible in the gateway view.
+
+HAProxy exact and prefix rules honor `-i` when the scan records it for that rule.
+
 A catch-all prefix rule on `/` covers every route, and is as often a static file server in front of nothing, so it does not count. stderr says how many routes only a catch-all covers and names its file and line. With `--behind-gateway`, each row names the rule that covers it in `via` (`gateway_prefix` or `gateway_exact`, the rule's path, its file and line). The longest rule wins, with exact rules preferred at equal length. Both filters skip outbound client declarations and non-HTTP entry points. Rows a gateway reported itself are never returned by `--not-behind-gateway`.
 
 ```bash
