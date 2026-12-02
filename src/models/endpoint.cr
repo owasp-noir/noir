@@ -636,6 +636,11 @@ class Handler
   include YAML::Serializable
   property name, path, line
 
+  record Location, name : String, path : String?, line : Int32?, dispatch_path : String? = nil do
+    include JSON::Serializable
+    include YAML::Serializable
+  end
+
   # The file of the class the route dispatches to, when that is not `path`:
   # a Rails action defined in a concern or a parent class runs with the
   # routed controller's callback chain.
@@ -643,7 +648,37 @@ class Handler
   @[YAML::Field(emit_null: false)]
   property dispatch_path : String? = nil
 
+  # Other definitions or routed controllers recorded before registrations
+  # collapsed into the same endpoint. Keep the primary handler's fields.
+  @[JSON::Field(emit_null: false)]
+  @[YAML::Field(emit_null: false)]
+  property other_locations : Array(Location)? = nil
+
   def initialize(@name : String, @path : String? = nil, @line : Int32? = nil)
+  end
+
+  def location : Location
+    Location.new(@name, @path, @line, @dispatch_path)
+  end
+
+  def with_locations_from(other : Handler) : Handler
+    primary = location
+    alternate = other.location
+    return self if alternate == primary && other.other_locations.nil?
+
+    existing = @other_locations || [] of Location
+    additions = [alternate]
+    other.other_locations.try { |locations| additions.concat(locations) }
+    additions.reject! do |candidate|
+      candidate == primary || existing.includes?(candidate) ||
+        (candidate.path.to_s.empty? && candidate.dispatch_path.to_s.empty?)
+    end
+    return self if additions.empty?
+
+    # A handler can be shared by multiple endpoints before optimization.
+    copy = dup
+    copy.other_locations = (existing + additions).uniq!
+    copy
   end
 
   def_equals_and_hash @name, @path, @line

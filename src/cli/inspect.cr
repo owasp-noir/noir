@@ -678,11 +678,9 @@ module Noir::CLI::Inspect
         via << Via.new("route", nil, cp.line, cp.path)
       end
       if handler = endpoint.handler
-        if target.matches?(handler.path)
-          via << Via.new("handler", handler.name, handler.line, handler.path)
-        end
-        if target.matches?(handler.dispatch_path)
-          via << Via.new("dispatch", handler.name, path: handler.dispatch_path)
+        add_handler_evidence(via, target, handler.location)
+        if locations = handler.other_locations
+          locations.each { |location| add_handler_evidence(via, target, location) }
         end
       end
       endpoint.callees.each do |callee|
@@ -740,6 +738,15 @@ module Noir::CLI::Inspect
       rows.sort_by! { |row| (l = row.nearest_line) ? (l - line).abs : Int32::MAX }
     end
     rows
+  end
+
+  private def self.add_handler_evidence(via : Array(Via), target : ReachPath, location : Handler::Location)
+    if target.matches?(location.path)
+      via << Via.new("handler", location.name, location.line, location.path)
+    end
+    if target.matches?(location.dispatch_path)
+      via << Via.new("dispatch", location.name, path: location.dispatch_path)
+    end
   end
 
   # ---- query: AND-ed filters, comma lists OR ------------------------------

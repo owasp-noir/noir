@@ -37,9 +37,14 @@ module Noir
             callee
           end
           if handler = endpoint.handler
-            path = handler.path.try { |value| relocate_path(value, pairs) }
-            relocated = Handler.new(handler.name, path, handler.line)
-            relocated.dispatch_path = handler.dispatch_path.try { |value| relocate_path(value, pairs) }
+            relocate = ->(path : String?) { path.try { |value| relocate_path(value, pairs) } }
+            relocated = Handler.new(handler.name, relocate.call(handler.path), handler.line)
+            relocated.dispatch_path = relocate.call(handler.dispatch_path)
+            if locations = handler.other_locations
+              relocated.other_locations = locations.map do |location|
+                Handler::Location.new(location.name, relocate.call(location.path), location.line, relocate.call(location.dispatch_path))
+              end
+            end
             endpoint.handler = relocated
           end
           if context = endpoint.ai_context

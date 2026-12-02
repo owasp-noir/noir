@@ -211,6 +211,8 @@ It lists the evidence in `via` (`kind:name@line` or
 `kind@line`), and an entry outside the row's own file carries its path (`@path:line`).
 For inherited Rails actions, `dispatch` points to the routed controller's file
 and `handler` points to the action definition.
+When several registrations merge into one endpoint, `reach` checks their
+recorded handler locations as well.
 When `:LINE` is given, evidence and rows are ordered by distance to that line
 and `nearest_line` is set when a line is recorded. File-only evidence sorts
 after evidence with a line. The query uses locations recorded by the scan.
