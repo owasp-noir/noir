@@ -63,6 +63,20 @@ describe Noir::CLI::Inspect do
       positionals.should eq(["GET", "/x", "./other", "-weird"])
       flags.should eq(["-b", "./app", "--debug", "--exclude-path=foo"])
     end
+
+    it "separates the optional AI context list from file targets" do
+      positionals, flags = Noir::CLI::Inspect.split_positionals(["--ai-context", "src/app.rb", "./app"])
+      positionals.should eq(["src/app.rb", "./app"])
+      flags.should eq(["--ai-context="])
+
+      positionals, flags = Noir::CLI::Inspect.split_positionals(["--ai-context", "guards,", "sinks", "src/app.rb", "./app"])
+      positionals.should eq(["src/app.rb", "./app"])
+      flags.should eq(["--ai-context=guards,sinks"])
+
+      positionals, flags = Noir::CLI::Inspect.split_positionals(["--", "--ai-context"])
+      positionals.should eq(["--ai-context"])
+      flags.should be_empty
+    end
   end
 
   describe ".trace" do
@@ -355,6 +369,32 @@ describe Noir::CLI::Inspect do
       Noir::CLI::Inspect.reach(copies, path, nil, false).map(&.url).should eq(["/items/:id", "/absolute", "/sibling", "/nested"])
       Noir::CLI::Inspect.reach(copies, "../other/#{path}", nil, false).map(&.url).should eq(["/sibling"])
     end
+
+    it "recognizes drive-rooted Windows paths regardless of the host" do
+      windows = endpoint("GET", "/windows", "C:/work/team/src/Users.go", 5)
+      backslash = endpoint("GET", "/backslash", %q(C:\work\team\src\Handlers.go), 6)
+      other_drive = endpoint("GET", "/other-drive", "D:/work/team/src/Users.go", 7)
+      lookalike = endpoint("GET", "/lookalike", "backup/C:/work/team/src/Users.go", 8)
+      recorded = [windows, backslash, other_drive, lookalike]
+
+      rows = Noir::CLI::Inspect.reach(recorded, %q(c:\work\team\src\users.go), nil, false)
+      rows.map(&.url).should eq(["/windows"])
+      rows.first.path.should eq("C:/work/team/src/Users.go")
+      Noir::CLI::Inspect.reach(recorded, "C:/work/team/src/Users.go", nil, false).map(&.url).should eq(["/windows"])
+      Noir::CLI::Inspect.reach(recorded, "src/handlers.go", nil, false).map(&.url).should eq(["/backslash"])
+      Noir::CLI::Inspect.reach([windows, other_drive, backslash], %q(src\users.go), nil, false).map(&.url).sort!.should eq(["/other-drive", "/windows"])
+    end
+
+    {% unless flag?(:win32) %}
+      it "keeps case and literal backslashes in POSIX paths" do
+        mixed_case = endpoint("GET", "/case", "/work/team/src/Users.go", 5)
+        literal = endpoint("GET", "/literal", %q(/work/team/src\Handlers.go), 6)
+        recorded = [mixed_case, literal]
+        Noir::CLI::Inspect.reach(recorded, "src/users.go", nil, false).should be_empty
+        Noir::CLI::Inspect.reach(recorded, "src/Handlers.go", nil, false).should be_empty
+        Noir::CLI::Inspect.reach(recorded, %q(src\Handlers.go), nil, false).map(&.url).should eq(["/literal"])
+      end
+    {% end %}
 
     it "filters handler, callee and context evidence by the same file identity" do
       ep = with_context(endpoint("GET", "/several", "routes.go", 1), guards: ["requireUser"], sinks: ["sql"], path: "other/src/api/items.go")

@@ -103,6 +103,15 @@ describe "noir CLI surface (built binary)" do
     end
   end
 
+  it "keeps the reach target after --ai-context with or without a feature list" do
+    fixture = File.join(REPO_ROOT, "spec", "functional_test", "fixtures", "javascript", "fastify_route_handler_ref")
+    [[] of String, ["guards,", "sinks"]].each do |features|
+      result = run_noir(["reach", "--ai-context"] + features + ["controllers/orders.js", fixture, "--no-log", "--count"])
+      result.exit_code.should eq(0)
+      result.stdout.strip.should eq("2")
+    end
+  end
+
   it "reaches Rails guards from a scan report without AI context" do
     fixture = File.join(REPO_ROOT, "spec", "functional_test", "fixtures", "ruby", "rails_auth")
     scan = run_noir(["scan", fixture, "-T", "-f", "json", "--no-log"])

@@ -99,6 +99,10 @@ module Noir::CLI::Inspect
       if arg == "--"
         positionals.concat(args[i + 1..])
         break
+      elsif arg == "--ai-context"
+        option, i = Noir::OptionsParsing.take_ai_context_option(args, i)
+        flags << option
+        next
       elsif arg.starts_with?("-") && arg.size > 1
         flags << arg
         unless arg.includes?("=")
@@ -610,33 +614,52 @@ module Noir::CLI::Inspect
   private class ReachPath
     @base : String?
     @path : String
-    @suffix : String
+    @windows : Bool
+    @windows_path : String
     @matches = {} of String => Bool
 
     def initialize(file : String)
-      path = Path.new(file)
+      path = read_path(file)
       spelling = path.to_posix(mappings: false).to_s
       # An explicit path identifies one file. A bare name or unanchored
       # path is a suffix, which is also useful for reports from another machine.
       @base = Dir.current if path.anchor || spelling.starts_with?("./") || spelling.starts_with?("../")
       @path = normalize(path)
-      @suffix = "/#{@path}"
+      @windows = path.windows?
+      @windows_path = (@base || @windows) ? @path : normalize(Path.windows(file))
     end
 
     def matches?(recorded : String?) : Bool
       return false if recorded.nil? || recorded.empty?
       @matches.fetch(recorded) do
-        path = normalize(Path.new(recorded))
-        @matches[recorded] = path == @path || (@base.nil? && path.ends_with?(@suffix))
+        path = read_path(recorded)
+        key = normalize(path)
+        matched = if @base
+                    path.windows? == @windows && key == @path
+                  else
+                    suffix_matches?(key, path.windows? ? @windows_path : @path)
+                  end
+        @matches[recorded] = matched
       end
     end
 
+    private def read_path(spelling : String) : Path
+      # A drive root supplies the path syntax even on a POSIX host. Keep
+      # unmarked paths native, where a backslash can be part of a name.
+      spelling.matches?(/\A[A-Za-z]:[\\\/]/) ? Path.windows(spelling) : Path.new(spelling)
+    end
+
     private def normalize(path : Path) : String
-      if base = @base
+      if (base = @base) && path.relative? && path.windows? == Path::Kind.native.windows?
         path = path.expand(base)
       end
       normalized = path.normalize.to_posix(mappings: false).to_s
       path.windows? ? normalized.downcase : normalized
+    end
+
+    private def suffix_matches?(path : String, suffix : String) : Bool
+      path == suffix ||
+        (path.ends_with?(suffix) && path.byte_at(path.bytesize - suffix.bytesize - 1) == '/'.ord)
     end
   end
 
