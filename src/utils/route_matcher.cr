@@ -2,6 +2,7 @@ require "uri"
 require "../models/endpoint"
 require "../techs/techs"
 require "./http_symbols"
+require "./top_level_split"
 require "./utils"
 
 # Shared request-to-route matching for trace and service links.
@@ -42,19 +43,19 @@ module Noir::RouteMatcher
       # requirements intact while anchoring every branch of an alternation.
       return Regex.new("\\A(?:#{route})\\z", options) rescue nil
     end
+    technology = endpoint.details.technology || ""
     if strict_slash_path?(endpoint)
       suffix = serve_mux_subtree?(endpoint) && route.ends_with?('/') ? ".*" : ""
-      return Regex.new("\\A#{route_pattern(route, require_rest_slash: true)}#{suffix}\\z", options) rescue nil
+      return Regex.new("\\A#{route_pattern(route, technology: technology, require_rest_slash: true)}#{suffix}\\z", options) rescue nil
     end
     route = strip_trailing_slash(route)
-    technology = endpoint.details.technology || ""
     star_needs_one = ONE_OR_MORE_STAR_TECHS.includes?(technology)
     # Hono's trailing `/*` also serves the path before it: `/static/*`
     # answers `/static`. Express, Koa and Fastify need the slash.
     if technology == "js_hono" && route.ends_with?("/*")
       return Regex.new("\\A#{route_pattern(route.rchop("/*"), star_needs_one)}(?:/.*)?\\z", options) rescue nil
     end
-    Regex.new("\\A#{route_pattern(route, star_needs_one)}/?\\z", options) rescue nil
+    Regex.new("\\A#{route_pattern(route, star_needs_one, technology: technology)}/?\\z", options) rescue nil
   end
 
   # Routers that match literal path text without regard to case by default:
@@ -69,7 +70,7 @@ module Noir::RouteMatcher
     CASE_INSENSITIVE_ROUTER_TECHS.includes?(technology) || technology.starts_with?("cs_aspnet")
   end
 
-  private def route_pattern(route : String, star_needs_one : Bool = false, *, require_rest_slash : Bool = false) : String
+  private def route_pattern(route : String, star_needs_one : Bool = false, *, technology : String = "", require_rest_slash : Bool = false) : String
     parts = [] of String
     scan_placeholders(route) do |kind, text|
       case kind
@@ -84,18 +85,19 @@ module Noir::RouteMatcher
           empty_ok = constraint.nil? || Regex.new("\\A(?:#{constraint})\\z").matches?("")
           parts << "(?:/#{guard}.*)#{empty_ok ? "?" : ""}"
         else
-          parts << "#{guard}.*"
+          rest = technology == "python_django" && text.starts_with?("<path:") ? ".+" : ".*"
+          parts << "#{guard}#{rest}"
         end
-      when :optional then parts << "(?:#{route_pattern(text, star_needs_one, require_rest_slash: require_rest_slash)})?"
+      when :optional then parts << "(?:#{route_pattern(text, star_needs_one, technology: technology, require_rest_slash: require_rest_slash)})?"
       when :one
         if (text.starts_with?(':') && text.ends_with?('?')) || (text.starts_with?('{') && text.ends_with?("?}"))
           # Express 4 `:id?` and ASP.NET `{id?}` make the slash before them
           # optional too: `/posts/:id?` serves both `/posts` and `/posts/5`.
           slash = parts.last? == "/" ? parts.pop : ""
           required = text.ends_with?('?') ? text.rchop('?') : "#{text.rchop("?}")}}"
-          parts << "(?:#{slash}#{typed_segment(required)})?"
+          parts << "(?:#{slash}#{typed_segment(required, technology)})?"
         else
-          parts << typed_segment(text)
+          parts << typed_segment(text, technology)
         end
       else parts << Regex.escape(text)
       end
@@ -169,7 +171,10 @@ module Noir::RouteMatcher
   # `{action:star|unstar}`). `/v1/datasets/kb-legal/documents` is not
   # `/v1/datasets/<uuid:dataset_id>/documents`, and `/o/r/info/refs` is not
   # `/{owner}/{repo}/{type:issues}/{index}`.
-  private def typed_segment(placeholder : String) : String
+  private def typed_segment(placeholder : String, technology : String = "") : String
+    if technology.in?("python_django", "python_flask") && (pattern = python_segment(placeholder, technology))
+      return pattern
+    end
     case placeholder
     when /\A<int:|\A\{\w+:(?:int|long)\}\z/ then "\\d+"
     when /\A<uuid:|\A\{\w+:guid\}\z/        then "[0-9a-fA-F]{8}-?(?:[0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}"
@@ -177,6 +182,45 @@ module Noir::RouteMatcher
     when /\A:\w+[({](.+)[)}]\z/             then constraint_segment($1)
     when /\A\$\w+<(.+)>\z/                  then constraint_segment($1)
     else                                         "[^/]+"
+    end
+  end
+
+  PYTHON_CONVERTER  = /\A<([a-z]+)(?:\((.*)\))?:[A-Za-z_]\w*>\z/
+  DJANGO_CONVERTERS = {
+    "int"  => "[0-9]+",
+    "slug" => "[A-Za-z0-9_-]+",
+    "uuid" => "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+  }
+  SIGNED_CONVERTER = /\A\s*signed\s*=\s*(True|False)\s*\z/
+
+  private def python_segment(placeholder : String, technology : String) : String?
+    converter = placeholder.match(PYTHON_CONVERTER) || return
+    name = converter[1]
+    args = converter[2]?.try(&.strip)
+    if technology == "python_django"
+      return DJANGO_CONVERTERS[name]? if args.nil?
+      return
+    end
+
+    case name
+    when "int", "float"
+      signed = args.try(&.match(SIGNED_CONVERTER))
+      return if args && !args.empty? && signed.nil?
+      number = name == "int" ? "\\p{Nd}+" : "\\p{Nd}+\\.\\p{Nd}+"
+      "#{signed.try(&.[1]) == "True" ? "-?" : ""}#{number}"
+    when "uuid"
+      "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}" if args.nil? || args.empty?
+    when "any"
+      return unless args
+      alternatives = Noir::TopLevelSplit.split(args, ',', Noir::TopLevelSplit::Rules::PYTHON).map do |argument|
+        value = case token = argument.strip
+                when /\A"([^"\/]*)"\z/, /\A'([^'\/]*)'\z/ then $1
+                when /\A[A-Za-z_][A-Za-z0-9_.]*\z/        then token unless token.in?("True", "False", "None")
+                end
+        return if value.nil? || value.empty?
+        Regex.escape(value)
+      end
+      "(?:#{alternatives.join('|')})" unless alternatives.empty?
     end
   end
 
@@ -226,7 +270,7 @@ module Noir::RouteMatcher
   # Among routes with a catch-all the literal text comes first:
   # `/media/:id/*any` is more specific than `/*unmatched_route`, though it
   # has one more param.
-  def specificity(url : String) : {Int32, Int32, Int32, Int32}
+  def specificity(url : String, technology : String = "") : {Int32, Int32, Int32, Int32}
     rest = 0
     one = 0
     literal = 0
@@ -236,7 +280,7 @@ module Noir::RouteMatcher
       when :rest then rest += 1
       when :one, :optional
         one += 1
-        constrained += 1 if kind == :one && typed_segment(text) != "[^/]+"
+        constrained += 1 if kind == :one && typed_segment(text, technology) != "[^/]+"
       else literal += text.size
       end
     end
@@ -336,7 +380,7 @@ module Noir::RouteMatcher
   SEGMENT_PREFIX_TAGS = {"ingress-path-type" => {"prefix"}, "gateway-path-type" => {"pathprefix"}}
 
   # These routers may redirect to add or remove a slash before dispatching.
-  STRICT_SLASH_TECHS = Set{"go_gin", "python_fastapi"}
+  STRICT_SLASH_TECHS = Set{"go_gin", "python_django", "python_fastapi"}
 
   private def strict_slash_path?(endpoint : Endpoint) : Bool
     STRICT_SLASH_TECHS.includes?(endpoint.details.technology || "") || serve_mux_path?(endpoint)
@@ -529,12 +573,12 @@ module Noir::RouteMatcher
         if serve_mux_subtree?(endpoint) && route.ends_with?('/')
           pattern << {Match.new(endpoint, "prefix"), specificity("#{route}**")}
         else
-          spec = specificity(endpoint.url)
+          spec = specificity(endpoint.url, endpoint.details.technology || "")
           pattern << {Match.new(endpoint, spec[0] > 0 ? "wildcard" : "pattern"), spec}
         end
       elsif exact_ci || (fold_case && (regex = route_regex(endpoint, true)) && regex_matches_bounded?(regex, wanted))
         # A case-folded hit ranks below every case-exact pattern match.
-        spec = specificity(endpoint.url)
+        spec = specificity(endpoint.url, endpoint.details.technology || "")
         kind = exact_ci ? "exact_ci" : (spec[0] > 0 ? "wildcard_ci" : "pattern_ci")
         folded << {Match.new(endpoint, kind), spec}
       end

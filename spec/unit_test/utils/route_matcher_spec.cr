@@ -152,6 +152,40 @@ describe "Noir::RouteMatcher.trace" do
     Noir::RouteMatcher.trace([route], "GET", "/FILES/12/").should be_empty
   end
 
+  it "honors Django converter values and the registered trailing slash" do
+    details = Details.new
+    details.technology = "python_django"
+    routes = ["/slug/<slug:value>/", "/item/<uuid:value>/", "/number/<int:value>", "/tree/<path:value>"].map do |url|
+      Endpoint.new(url, "GET", details)
+    end
+
+    ["/slug/valid_name-1/", "/item/12345678-1234-1234-1234-123456789abc/", "/number/12", "/tree/a/b"].each do |path|
+      Noir::RouteMatcher.trace(routes, "GET", path).size.should eq(1), path
+    end
+    ["/slug/valid_name-1", "/slug/has%20space/", "/slug/caf%C3%A9/", "/item/12345678-1234-1234-1234-123456789ABC/",
+     "/item/12345678123412341234123456789abc/", "/number/%D9%A1%D9%A2", "/number/12/", "/tree/"].each do |path|
+      Noir::RouteMatcher.trace(routes, "GET", path).should be_empty, path
+    end
+  end
+
+  it "matches Flask numbers, UUIDs, and simple choices with Werkzeug's converters" do
+    details = Details.new
+    details.technology = "python_flask"
+    routes = ["/numbers/<int:value>", "/signed/<int(signed=True):value>", "/decimal/<float:value>", "/offset/<float(signed=True):value>",
+              "/item/<uuid:value>", "/page/<any(about, help):value>", %q(/ref/<any("a,b", "v1.2"):value>)].map do |url|
+      Endpoint.new(url, "GET", details)
+    end
+
+    ["/numbers/12", "/numbers/%D9%A1%D9%A2", "/signed/-12", "/decimal/1.25", "/offset/-1.25", "/item/12345678-1234-1234-1234-123456789ABC",
+     "/page/about", "/page/help", "/ref/a,b", "/ref/v1.2"].each do |path|
+      Noir::RouteMatcher.trace(routes, "GET", path).size.should eq(1), path
+    end
+    ["/numbers/-12", "/signed/text", "/signed/1.2", "/decimal/-1.25", "/decimal/1", "/decimal/a.b", "/item/12345678123412341234123456789abc",
+     "/page/other", "/ref/b", "/ref/v1x2"].each do |path|
+      Noir::RouteMatcher.trace(routes, "GET", path).should be_empty, path
+    end
+  end
+
   it "treats the case-folded pass over a route regex the same way" do
     route = regex_route("/(a|aa)+c", technology: "js_express")
 
