@@ -269,14 +269,14 @@ Single-value pattern filters (`<glob|substr>`):
 - `--handler <glob|substr>`: handler function name, or handler source file path
 
 Boolean switches (mutually exclusive):
-- `--guard` / `--no-guard`: endpoint has or lacks an auth guard (`ai_context.guards`; rate limiting and CSRF checks do not count as a guard)
+- `--guard` / `--no-guard` select endpoints with or without an auth guard. They use AI context and recorded access tags, including tags in saved scans. Rate limiting and CSRF checks are outside these filters.
 - `--behind-gateway` / `--not-behind-gateway`: endpoint has or lacks a gateway rule in front of it (see [Behind a gateway](#behind-a-gateway))
 
 Access requirements (read from guard tags and their [`requires`](@/usage/output_formats/json/index.md) field):
 - `--requires <atom,...>`: the endpoint's requirement names one of these atoms. An atom is `kind:value` for `role`, `permission` and `scope` (`role:ADMIN`, `permission:posts:write`, `scope:read:pets`; the value runs from the first colon to the end), or a bare `authenticated`, `anonymous`, `deny` or `unresolved`. `unresolved` matches any guard Noir could not read. `anonymous` matches a declaration that admits anonymous callers, such as a `@PermitAll` handler. It matches the declaration, not the outcome: another guard on the route may still refuse them, and a route with no guard found is what `--no-guard` asks for.
 - `--reachable-by <principal>`: a caller holding this one value is not denied. The principal is `anonymous`, `authenticated`, `role:X`, `permission:X` or `scope:X`, read like a column of the [access matrix](@/usage/output_formats/access_matrix/index.md). A route with no guard found is reachable by everyone. A route behind a guard Noir could not read is kept, and its row names each such guard in `via` as `access_unknown` with the guard's text, file and line. A kept row without it is a definite yes.
 
-A guard tag whose tagger records no `requires` still counts: an `auth` tag reads as "signed in, plus a check Noir could not read", and an `authz` tag as a check Noir could not read. Outbound client declarations never match either filter. Both filters work with `--exclude`. These two read tags, while `--guard` reads `ai_context.guards`, so the answers can differ. A report scanned with neither `-T` nor `--ai-context` has no guard tags, so every route reads as unguarded, and stderr says so.
+A guard tag whose tagger records no `requires` still counts: an `auth` tag reads as "signed in, plus a check Noir could not read", and an `authz` tag as a check Noir could not read. Outbound client declarations never match either filter. Both filters work with `--exclude` and read access clauses from tags. `--guard` also uses guards found in AI context. An access rule that admits anonymous callers is treated as open, with any restrictions from other layers still in effect.
 
 ```bash
 noir query --requires role:ADMIN ./app
@@ -348,7 +348,7 @@ Pattern matching rules:
 - Glob characters (`*`, `?`, `[`): `*` crosses `/` and `{id}` is treated literally. Without glob characters, the pattern is matched as a substring.
 - `--param` with `--param-type`: both conditions must be satisfied by the same parameter.
 - `any` keyword: for `--sink`, `--source`, `--signal`, and `--validator`, `any` matches any non-empty bucket.
-- Warnings on stderr: if a filter value is not present anywhere in the report, Noir prints a warning on stderr with the values that do exist in the report. If context filters (`--guard`, `--sink`, etc.) are used on a report scanned without `--ai-context`, stderr warns that no endpoint carries AI context.
+- Noir warns on stderr when a filter asks for a value absent from the report and lists the values it found. Context filters such as `--sink` warn when AI context is absent. The guard filters warn when the report has neither AI context nor recorded access tags.
 
 #### Query over a diff
 

@@ -327,9 +327,29 @@ module Noir::CLI::Inspect
   # and "no auth" is what `--no-guard` asks.
   NON_AUTH_GUARD_KINDS = {"rate_limit_guard", "csrf_guard"}
 
-  def self.auth_guards(context : AIContext?) : Array(AIContextEntry)
-    return [] of AIContextEntry unless context
-    context.guards.reject { |g| NON_AUTH_GUARD_KINDS.includes?(g.kind) }
+  private def self.access_evidence_tag?(tag : Tag) : Bool
+    tag.guard? || tag.name.in?("anonymous", "denied") || !tag.requires.nil?
+  end
+
+  def self.auth_guard_names(endpoint : Endpoint) : Array(String)
+    open_tags, guard_tags = endpoint.tags.select { |tag| access_evidence_tag?(tag) }.partition do |tag|
+      if clauses = tag.requires
+        clauses.all? { |clause| clause.any_of.any?(&.kind.anonymous?) }
+      else
+        tag.name == "anonymous"
+      end
+    end
+    if context = endpoint.ai_context
+      names = context.guards.compact_map do |entry|
+        next if NON_AUTH_GUARD_KINDS.includes?(entry.kind)
+        # Older reports may have promoted a tag that admits anonymous callers
+        # into a context guard. Keep evidence from other layers.
+        next if open_tags.any? { |tag| tag.tagger == entry.source && tag.guard_name == entry.name }
+        entry.name
+      end
+      return names.uniq! unless names.empty?
+    end
+    guard_tags.map(&.guard_name).uniq!
   end
 
   # Signals worth filtering on: the route/detector/method ones restate
@@ -451,9 +471,8 @@ module Noir::CLI::Inspect
       row.params = endpoint.params.map { |p| "#{p.name}:#{p.param_type}" }
       row.tags = endpoint.tags.map(&.name).uniq!
       row.callees = endpoint.callees.map(&.name).uniq!
+      row.guards = Inspect.auth_guard_names(endpoint)
       if context = endpoint.ai_context
-        # The same guards `--guard` counts: a rate limiter is not "who may call".
-        row.guards = Inspect.auth_guards(context).map(&.name).uniq!
         row.sinks = context.sinks.map(&.kind).uniq!
         row.signals = Inspect.derived_signals(context).map do |signal|
           signal.kind == "priority_review" ? "priority_review:#{signal.name}" : signal.kind
@@ -805,7 +824,7 @@ module Noir::CLI::Inspect
         # An outbound client declaration (Feign, `@HttpExchange`) is not served
         # here, so it is neither guarded nor open.
         return false if endpoint.internal
-        return false unless g == !Inspect.auth_guards(context).empty?
+        return false unless g == !Inspect.auth_guard_names(endpoint).empty?
       end
       return false unless Inspect.bucket_matches?(sinks, context.try(&.sinks))
       return false unless Inspect.bucket_matches?(sources, context.try(&.sources))
@@ -1130,10 +1149,13 @@ module Noir::CLI::Inspect
   def self.filter_warnings(endpoints : Array(Endpoint), filters : Filters) : Array(String)
     warnings = gateway_filter_warnings(endpoints, filters)
     warnings << GATEWAY_JOIN_NOTE if gateway_join?(filters)
-    asks_context = !filters.guard.nil? || !(filters.sinks.empty? && filters.sources.empty? && filters.signals.empty? && filters.validators.empty?)
+    asks_context = !(filters.sinks.empty? && filters.sources.empty? && filters.signals.empty? && filters.validators.empty?)
     if asks_context && endpoints.none?(&.ai_context)
       warnings << "no endpoint carries ai_context; scan with --ai-context (or drop --from)"
       return warnings
+    end
+    if !filters.guard.nil? && endpoints.none? { |endpoint| endpoint.ai_context || endpoint.tags.any? { |tag| access_evidence_tag?(tag) } }
+      warnings << "no endpoint carries ai_context or guard tags. Scan with --ai-context or -T to collect guard evidence"
     end
     access_atoms = filters.requires.dup
     if (principal = filters.reachable_by) && !(principal.kind.anonymous? || principal.kind.authenticated?)
