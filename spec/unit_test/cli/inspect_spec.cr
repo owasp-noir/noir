@@ -533,7 +533,7 @@ describe Noir::CLI::Inspect do
       {f.url, f.path, f.handler}.should eq({"/a;x=1,2/b", "src/a,b.go", "h,i"})
     end
 
-    it "tells guarded from unguarded, counting a missing context, a rate limiter or a CSRF check as unguarded" do
+    it "tells guarded from unguarded, leaving rate limits and CSRF checks out of access evidence" do
       limited = endpoint("POST", "/2fa", "src/2fa.go", 1)
       ctx = AIContext.new
       ctx.push_guard(AIContextEntry.new("rate_limit_guard", "rateLimit"))
@@ -548,6 +548,49 @@ describe Noir::CLI::Inspect do
       f = Noir::CLI::QueryCommand.parse_filters(["--guard"]).filters
       Noir::CLI::Inspect.query(all, f, false).map(&.url).should eq(["/admin/users"])
       Noir::CLI::QueryCommand.parse_filters(["--guard", "--no-guard"]).errors.should eq(["--guard and --no-guard are exclusive"])
+    end
+
+    it "uses restrictive access tags when the context has no auth guard" do
+      tagged = endpoint("GET", "/tagged")
+      tagged.add_tag(Tag.new("authz", "Protected by policy", "app_auth"))
+      context = AIContext.new
+      context.push_guard(AIContextEntry.new("rate_limit_guard", "rateLimit"))
+      tagged.ai_context = context
+      denied = endpoint("GET", "/denied")
+      denied.add_tag(Tag.new("denied", "Denied by policy", "app_auth", requires: [Access::Clause.new([Access::Atom.new(:deny)], "policy")]))
+      client = endpoint("GET", "/client")
+      client.internal = true
+      client.add_tag(Tag.new("auth", "Protected by client auth", "app_auth"))
+      f = Noir::CLI::Inspect::Filters.new(guard: true)
+      rows = Noir::CLI::Inspect.query([tagged, denied, client, bare], f, false)
+      rows.map(&.url).should eq(["/tagged", "/denied"])
+      rows.first.guards.should eq(["policy"])
+      Noir::CLI::Inspect.query([tagged, denied, client, bare], f.copy_with(guard: false), false).map(&.url).should eq(["/health"])
+      Noir::CLI::Inspect.filter_warnings([denied, bare], f).should be_empty
+      Noir::CLI::Inspect.filter_warnings([bare], f).first.should contain("ai_context or guard tags")
+    end
+
+    it "drops context copies of tags that admit anonymous callers and keeps independent guards" do
+      optional = endpoint("GET", "/optional")
+      choice = Access::Clause.new([Access::Atom.new(:anonymous), Access::Atom.new(:role, "ADMIN")], "optional")
+      optional.add_tag(Tag.new("auth", "Protected by optional", "app_auth", requires: [choice]))
+      context = AIContext.new
+      context.push_guard(AIContextEntry.new("auth_guard", "optional", source: "app_auth"))
+      optional.ai_context = context
+      layered = endpoint("GET", "/layered")
+      layered.add_tag(optional.tags.first)
+      layered.add_tag(Tag.new("authz", "Protected by policy", "separate_auth"))
+      layered.ai_context = context
+      verified = endpoint("GET", "/verified")
+      verified.add_tag(optional.tags.first)
+      verified_context = AIContext.new
+      verified_context.push_guard(AIContextEntry.new("auth_guard", "optional", source: "app_auth"))
+      verified_context.push_guard(AIContextEntry.new("authz_guard", "verify", source: "callee"))
+      verified.ai_context = verified_context
+      f = Noir::CLI::Inspect::Filters.new(guard: true)
+      rows = Noir::CLI::Inspect.query([optional, layered, verified], f, false)
+      rows.map { |row| {row.url, row.guards} }.should eq([{"/layered", ["policy"]}, {"/verified", ["verify"]}])
+      Noir::CLI::Inspect.query([optional, layered, verified], f.copy_with(guard: false), false).map(&.url).should eq(["/optional"])
     end
 
     it "ignores restating signals for --signal any and matches a relative path glob as a suffix" do

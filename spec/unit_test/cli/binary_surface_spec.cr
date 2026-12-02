@@ -945,6 +945,33 @@ describe "noir CLI surface (built binary)" do
     end
   end
 
+  it "uses declared OpenAPI guard evidence in a report without AI context" do
+    fixture = File.join(REPO_ROOT, "spec", "functional_test", "fixtures", "specification", "oas3", "security_schemes")
+    report = File.tempname("noir-query-guard-")
+    begin
+      scan = run_noir(["scan", fixture, "--no-color", "--no-log", "-f", "json"])
+      scan.exit_code.should eq(0), scan.stderr
+      JSON.parse(scan.stdout)["endpoints"].as_a.none? { |row| row["ai_context"]? }.should be_true
+      File.write(report, scan.stdout)
+      source = ["--from", report, "--no-color", "-f", "json"]
+      guarded = run_noir(["query", "--guard"] + source)
+      guarded.exit_code.should eq(0), guarded.stderr
+      guarded.stderr.should be_empty
+      rows = JSON.parse(guarded.stdout).as_a
+      rows.map { |row| {row["method"].as_s, row["url"].as_s} }.sort!.should eq([{"GET", "/items"}, {"GET", "/search"}, {"POST", "/items"}])
+      rows.find!(&.["method"].as_s.==("POST"))["guards"][0].as_s.should eq("OAS security BearerAuth")
+      open_routes = run_noir(["query", "--no-guard"] + source)
+      open_routes.exit_code.should eq(0), open_routes.stderr
+      open_routes.stderr.should be_empty
+      JSON.parse(open_routes.stdout).as_a.map(&.["url"].as_s).should eq(["/public"])
+      gate = run_noir(%w[query --no-guard --url /items --fail-on-match] + source)
+      gate.exit_code.should eq(0), gate.stderr
+      JSON.parse(gate.stdout).as_a.should be_empty
+    ensure
+      File.delete?(report)
+    end
+  end
+
   describe "broken pipe" do
     # `noir list techs` writes far more than a pipe buffer holds, so a
     # reader that stops early (`| head`) closes the pipe mid-write. Scan's
