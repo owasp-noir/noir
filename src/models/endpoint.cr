@@ -638,10 +638,9 @@ class Handler
 
   # The file of the class the route dispatches to, when that is not `path`:
   # a Rails action defined in a concern or a parent class runs with the
-  # routed controller's callback chain, which the auth taggers read. Scan
-  # time only; never serialized.
-  @[JSON::Field(ignore: true)]
-  @[YAML::Field(ignore: true)]
+  # routed controller's callback chain.
+  @[JSON::Field(emit_null: false)]
+  @[YAML::Field(emit_null: false)]
   property dispatch_path : String? = nil
 
   def initialize(@name : String, @path : String? = nil, @line : Int32? = nil)

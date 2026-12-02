@@ -64,7 +64,7 @@ Both `/users` and `/orders/<order_id>` appear. Their `via` fields point to recor
 
 The line number ranks matches, but it does not restrict the result to a function containing that line. Noir records declaration locations rather than complete function spans. JSON and JSONL output also include `nearest_line` when you supply a line number.
 
-`reach` uses path suffixes, so `helpers.py` is enough here. In a larger repository, use a longer suffix to distinguish files with the same name. It checks recorded route, handler, callee, guard, source, sink, and validator locations. It is not a complete call graph, and it does not follow inheritance or dynamic loading. An empty result means no recorded connection matched, not that a change cannot affect a route.
+`reach` accepts path suffixes, so `helpers.py` is enough here. In a larger repository, use a longer suffix to distinguish files with the same name. It checks locations already recorded by the scan. For an inherited Rails action, that includes the routed controller and the file that defines the action. An empty result means the scan recorded no matching connection.
 
 ## Trace starts with the request you have
 

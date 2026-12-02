@@ -207,10 +207,11 @@ reports whose paths come from another checkout.
 
 It lists the evidence in `via` (`kind:name@line` or
 `kind@line`), and an entry outside the row's own file carries its path (`@path:line`).
+For inherited Rails actions, `dispatch` points to the routed controller's file
+and `handler` points to the action definition.
 When `:LINE` is given, evidence and rows are ordered by distance to that line
-and `nearest_line` is set. Noir records declaration lines, not function
-spans, so the line orders rather than filters. Inheritance and dynamic loading
-are not followed.
+and `nearest_line` is set when a line is recorded. File-only evidence sorts
+after evidence with a line. The query uses locations recorded by the scan.
 
 If no recorded location matches `FILE`, `reach` prints a hint on
 stderr and exits with code 1. If `:LINE` is given but no line was recorded for
