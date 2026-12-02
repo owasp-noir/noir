@@ -273,6 +273,11 @@ describe "Nginx Analyzer" do
       {"/api/v1/users", ""},
       {"/plain/", ""},
     ])
+    endpoints.flat_map { |e| tag_descriptions(e, "nginx-path-regex") }.sort!.should eq([
+      "\\.php$",
+      "^/(fonts|assets)/.*\\.(eot|ttf)$",
+      "^/api/v1/users$",
+    ])
   end
 
   it "emits method-specific endpoints from if (\\$request_method) blocks" do

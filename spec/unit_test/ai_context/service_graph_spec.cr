@@ -145,6 +145,20 @@ describe NoirAIContext::ServiceGraph do
     caller.calls.first.matches.first.matched_by.should eq("path_prefix")
   end
 
+  it "does not link an nginx regex based on a matching suffix alone" do
+    caller = service_endpoint("web", "/start", snippet: "fetch('/other/status')")
+    callee = service_endpoint("status", "/status")
+    details = callee.details
+    details.technology = "nginx"
+    callee.details = details
+    callee.add_tag(Tag.new("nginx-path-type", "regex", "nginx_analyzer"))
+    callee.add_tag(Tag.new("nginx-path-regex", "/status", "nginx_analyzer"))
+
+    Noir::RouteMatcher.trace([callee], "GET", "/other/status").map(&.matched_by).should eq(["pattern"])
+    NoirAIContext::ServiceGraph.apply([caller, callee])
+    caller.calls.first.matches.should be_empty
+  end
+
   it "preserves route variants with different request conditions through tracing and reports" do
     caller = service_endpoint("web", "/start", snippet: "fetch('/orders')")
     one = service_endpoint("orders", "/orders", snippet: "fetch('/one')")
