@@ -872,8 +872,8 @@ module Noir::CLI::Inspect
 
   # `exact`, `prefix`, or nil when the row is no rule this version reads.
   # ponytail: regex and implementation-specific rules are not used (they
-  # count only through an exact merge); envoy and netlify tag neither the
-  # match type nor their rewrite/redirect rows.
+  # count only through an exact merge). Envoy rules keep their own method
+  # and are read independently in `envoy_gateway_rules`.
   def self.gateway_rule_type(endpoint : Endpoint) : String?
     return if endpoint.regex_path?
     types = endpoint.tags.compact_map do |tag|
@@ -938,25 +938,43 @@ module Noir::CLI::Inspect
     strip_trailing_slash(gateway_key(url.sub(GATEWAY_SUBTREE, ""))).presence || "/"
   end
 
+  private def self.envoy_gateway_rules(endpoint : Endpoint) : Array(GatewayRule)
+    path = Noir::URLPath.before_query_or_fragment(request_path(endpoint.url))
+    endpoint.tags.compact_map do |tag|
+      next unless tag.name == "envoy-route"
+      match, _, method = tag.description.partition(' ')
+      next if method.empty?
+      next unless match.in?("exact", "prefix", "segment-prefix")
+      type = match == "exact" ? "exact" : "prefix"
+      location = tag.path.try { |file| PathInfo.new(file, tag.line) }
+      GatewayRule.new(type, path, endpoint.url, method, location, match == "prefix")
+    end
+  end
+
   def self.gateway_rules(endpoints : Array(Endpoint)) : Array(GatewayRule)
-    endpoints.compact_map do |endpoint|
+    rules = [] of GatewayRule
+    endpoints.each do |endpoint|
       next if endpoint.internal || endpoint.non_http?
-      next unless views(endpoint).includes?("gateway") && (type = gateway_rule_type(endpoint))
+      reported = views(endpoint)
+      next unless reported.includes?("gateway")
+      rules.concat(envoy_gateway_rules(endpoint)) if endpoint.tags.any?(&.name.==("envoy-route"))
+      next unless type = gateway_rule_type(endpoint)
       # An Ingress rule routes every method; one folded into a code route
       # took that route's method (see the optimizer's `fold_proxy_routes`).
       any = ::synthetic_any_method?(endpoint.method) || endpoint.tags.any?(&.name.==("ingress-path-type"))
       paths = endpoint.details.code_paths
       # ponytail: a merged row does not say which file is the gateway's; the
       # merge appends the folded rule's declaration last.
-      location = views(endpoint).size == 1 ? paths.first? : paths.last?
+      location = reported.size == 1 ? paths.first? : paths.last?
       prefix_tag = gateway_string_prefix(endpoint) if type == "prefix"
       if prefix_tag && (tag_path = prefix_tag.path)
         location = PathInfo.new(tag_path, prefix_tag.line)
       end
       string_prefix = !prefix_tag.nil?
       path = gateway_rule_path(endpoint.url, type, string_prefix)
-      GatewayRule.new(type, path, endpoint.url, any ? "ANY" : endpoint.method.upcase, location, string_prefix)
+      rules << GatewayRule.new(type, path, endpoint.url, any ? "ANY" : endpoint.method.upcase, location, string_prefix)
     end
+    rules
   end
 
   # The longest rule covering the route, among the catch-all rules or the others.
@@ -980,7 +998,13 @@ module Noir::CLI::Inspect
     return true if gateway_rule(endpoint, rules)
     views = views(endpoint)
     return false unless views.includes?("gateway")
-    views.size == 1 || !(gateway_rule_type(endpoint) == "prefix" && gateway_rule_path(endpoint.url, "prefix", !gateway_string_prefix(endpoint).nil?) == "/")
+    return true if views.size == 1
+    # A folded Envoy row can be a redirect, a local response, an upstream
+    # rewrite target, or a catch-all. Mere provenance does not cover code.
+    if endpoint.tags.any?(&.name.==("envoy-route")) && technologies(endpoint).none? { |tech| tech != "envoy" && NoirTechs.view(tech) == "gateway" }
+      return false
+    end
+    !(gateway_rule_type(endpoint) == "prefix" && gateway_rule_path(endpoint.url, "prefix", !gateway_string_prefix(endpoint).nil?) == "/")
   end
 
   # `scope` is every endpoint the rules may come from: a diff queries only

@@ -839,6 +839,65 @@ describe "noir CLI surface (built binary)" do
     end
   end
 
+  it "uses Envoy forwarding evidence for gateway coverage in live and saved scans" do
+    base = File.tempname("noir-query-envoy-")
+    begin
+      Dir.mkdir(base)
+      FileUtils.cp_r(File.join(REPO_ROOT, "spec", "functional_test", "fixtures", "specification", "envoy"), File.join(base, "existing"))
+      File.write(File.join(base, "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+      covered = %w[/v1/users-v2 /separated/list /admin /status /api-v2 /folded /mixed /mixed/child].map { |path| {"GET", path} }
+      covered << {"POST", "/folded/child"}
+      uncovered = %w[/separated-other /status/child / /legacy /local /conditional /conditional/child].map { |path| {"GET", path} }
+      uncovered.concat([{"POST", "/admin"}, {"POST", "/mixed/child"}])
+      routes = (covered + uncovered).join { |(method, path)| "#{method.downcase} '#{path}' do\nend\n" }
+      File.write(File.join(base, "app.rb"), "require 'sinatra'\n" + routes)
+      File.write(File.join(base, "regression.yaml"), <<-ENVOY)
+        virtual_hosts:
+          - name: regression
+            domains: ["*"]
+            routes:
+              - match: {prefix: /folded}
+                route: {cluster: app}
+              - match:
+                  prefix: /mixed
+                  headers: [{name: ":method", string_match: {exact: GET}}]
+                route: {cluster: app}
+              - match: {path: /mixed}
+                route: {cluster: app}
+              - match: {path: /legacy}
+                redirect: {path_redirect: /v1/users}
+              - match: {path: /local}
+                direct_response: {status: 200}
+              - match:
+                  prefix: /conditional
+                  query_parameters: [{name: enabled, present_match: true}]
+                route: {cluster: app}
+        ENVOY
+      live = [base, "--no-log"]
+      scan = run_noir(%w[scan --no-color -f json] + live)
+      scan.exit_code.should eq(0), scan.stderr
+      report = File.join(base, "scan.json")
+      File.write(report, scan.stdout)
+      flags = %w[query --seen-in code --no-color -f json]
+      [live, ["--from", report]].each do |source|
+        {"--behind-gateway" => covered, "--not-behind-gateway" => uncovered}.each do |flag, expected|
+          result = run_noir(flags + [flag] + source)
+          result.exit_code.should eq(0), result.stderr
+          rows = JSON.parse(result.stdout).as_a
+          rows.map { |row| {row["method"].as_s, row["url"].as_s} }.sort!.should eq(expected.sort)
+          if flag == "--behind-gateway"
+            via = rows.find!(&.["url"].as_s.==("/mixed/child"))["via"][0]
+            via["kind"].as_s.should eq("gateway_prefix")
+            via["name"].as_s.should eq("/mixed")
+            File.basename(via["path"].as_s).should eq("regression.yaml")
+          end
+        end
+      end
+    ensure
+      FileUtils.rm_rf(base)
+    end
+  end
+
   describe "broken pipe" do
     # `noir list techs` writes far more than a pipe buffer holds, so a
     # reader that stops early (`| head`) closes the pipe mid-write. Scan's
