@@ -654,8 +654,13 @@ module Noir::CLI::Inspect
         declared ||= cp
         via << Via.new("route", nil, cp.line, cp.path)
       end
-      if (handler = endpoint.handler) && target.matches?(handler.path)
-        via << Via.new("handler", handler.name, handler.line, handler.path)
+      if handler = endpoint.handler
+        if target.matches?(handler.path)
+          via << Via.new("handler", handler.name, handler.line, handler.path)
+        end
+        if target.matches?(handler.dispatch_path)
+          via << Via.new("dispatch", handler.name, path: handler.dispatch_path)
+        end
       end
       endpoint.callees.each do |callee|
         via << Via.new("callee", callee.name, callee.line, callee.path) if target.matches?(callee.path)

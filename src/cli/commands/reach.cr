@@ -59,11 +59,11 @@ module Noir::CLI::ReachCommand
       path suffix (`users.go`, `api/users.go`) to match across directories.
       Absolute paths and paths starting with `./` or `../` match one file
       from the current directory. Each `via` entry outside the row's own
-      file carries its path.
+      file carries its path. For inherited Rails actions, `dispatch` points
+      to the routed controller and `handler` points to the action definition.
       With `:LINE`, evidence is ordered by distance to that line and
-      `nearest_line` is set; Noir records declaration lines, not function
-      spans, so the line orders rather than filters. Inheritance and dynamic
-      loading are not followed.
+      `nearest_line` is set when a line is recorded. The query uses recorded
+      locations and orders all matches, including file-only evidence.
 
       #{Noir::CLI.section("EXAMPLES:")}
         noir reach src/handlers/users.go:57 ./app

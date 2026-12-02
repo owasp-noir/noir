@@ -1,4 +1,5 @@
 require "../../func_spec.cr"
+require "../../../../src/cli/inspect"
 
 # Regression test for #1358: Rails routes.rb DSL features (namespace, scope,
 # nested resources, member/collection, only:/except:, controller: override,
@@ -343,6 +344,32 @@ it "points an inherited action's handler at the parent's def", tags: "functional
   handler.name.should eq("notifications#update")
   handler.path.to_s.should end_with("app/controllers/preferences/base_controller.rb")
   handler.line.should eq(4)
+end
+
+it "reaches inherited actions from the routed controller in live and saved scans", tags: "functional" do
+  scanned = tester.app.endpoints
+  saved = Array(Endpoint).from_json(scanned.to_json)
+
+  [scanned, saved].each do |endpoints|
+    rows = Noir::CLI::Inspect.reach(endpoints, "preferences/notifications_controller.rb", 1, false)
+    rows.map { |row| "#{row.method} #{row.url}" }.sort!.should eq([
+      "GET /preferences/notifications",
+      "PATCH /preferences/notifications",
+      "PUT /preferences/notifications",
+    ])
+    rows.each do |row|
+      evidence = row.via.first
+      row.via.size.should eq(1)
+      evidence.kind.should eq("dispatch")
+      evidence.path.to_s.should end_with("preferences/notifications_controller.rb")
+      row.nearest_line.should be_nil
+    end
+
+    definitions = Noir::CLI::Inspect.reach(endpoints, "preferences/base_controller.rb", 4, false)
+    update = definitions.find!(&.method.==("PATCH"))
+    update.via.find!(&.kind.==("handler")).line.should eq(4)
+    update.via.none?(&.kind.==("dispatch")).should be_true
+  end
 end
 
 it "resolves a `?` action to its `def`", tags: "functional" do
