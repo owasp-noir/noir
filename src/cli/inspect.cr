@@ -847,7 +847,7 @@ module Noir::CLI::Inspect
 
   # A gateway row read as a rule. `path` is the comparable form (see
   # `gateway_key`), `url` the row as reported, for the evidence.
-  record GatewayRule, type : String, path : String, url : String, method : String, location : PathInfo?, string_prefix : Bool do
+  record GatewayRule, type : String, path : String, url : String, method : String, location : PathInfo?, string_prefix : Bool, ignore_case : Bool = false do
     # A prefix rule on `/` covers everything, and is as often a static file
     # server in front of nothing (#3565), so it is not coverage.
     def catch_all? : Bool
@@ -856,6 +856,7 @@ module Noir::CLI::Inspect
 
     def covers?(route : String, route_method : String) : Bool
       return false unless ::synthetic_any_method?(method) || method == route_method.upcase
+      route = route.downcase if ignore_case
       return route == path if type == "exact"
       return route.starts_with?(path) if string_prefix || catch_all?
       route == path || route.starts_with?("#{path}/")
@@ -889,7 +890,7 @@ module Noir::CLI::Inspect
   GATEWAY_SUBTREE = %r{(?:/\*\*|/\{\*{1,2}[^{}/]*\}|/\{[^{}/]+\+\}|/:\w+\*|\*)\z}
   # Gateways that record no path-type tag, so the URL's shape says. Spring
   # PathPattern and Apigee's `MatchesPath` read a lone `*` as one segment.
-  GATEWAY_URL_TECHS = Set{"apigee", "apisix", "aws_cdk", "aws_cloudformation", "caddy", "cloudflare_wrangler", "kamal", "krakend",
+  GATEWAY_URL_TECHS = Set{"apigee", "apisix", "aws_cdk", "aws_cloudformation", "cloudflare_wrangler", "kamal", "krakend",
                           "ocelot", "serverless_framework", "spring_cloud_gateway", "terraform", "traefik", "tyk", "vercel", "yarp"}
   GATEWAY_STAR_SEGMENT_TECHS = Set{"apigee", "spring_cloud_gateway"}
 
@@ -938,8 +939,6 @@ module Noir::CLI::Inspect
     when "traefik" then return "exact"                                                      # PathPrefix requires analyzer evidence.
     when "apigee"
       return "prefix" unless endpoint.tags.any?(&.name.==("apigee-flow")) # BasePath
-    when "caddy"
-      return if only.call("caddy-source", ["redir", "respond"])
     when "vercel"
       return if only.call("vercel-rule", ["redirect", "header"])
     end
@@ -974,6 +973,30 @@ module Noir::CLI::Inspect
     end
   end
 
+  private def self.caddy_gateway_rule(endpoint : Endpoint, location : PathInfo?) : GatewayRule?
+    origins = endpoint.tags.select(&.name.==("caddy-source"))
+    return if origins.present? && origins.all?(&.description.in?("redir", "respond"))
+    path = request_path(endpoint.url)
+    return unless path.starts_with?('/') || path == "*"
+    # Caddy treats a single final `*` as a string prefix, preserving any
+    # slash before it. Other globs, placeholders and escapes need a matcher.
+    return if path.matches?(/[%?#\[\]{}\\]/)
+    prefix = path.ends_with?('*')
+    path = path.rchop('*').presence || "/" if prefix
+    return if path.includes?('*')
+    type = prefix ? "prefix" : "exact"
+    GatewayRule.new(type, path.downcase, endpoint.url, endpoint.method.upcase, location, prefix, ignore_case: true)
+  end
+
+  private def self.haproxy_casefold_rules(endpoint : Endpoint) : Array(GatewayRule)
+    path = Noir::URLPath.before_query_or_fragment(request_path(endpoint.url)).downcase
+    endpoint.tags.compact_map do |tag|
+      next unless tag.name == "haproxy-ignore-case" && tag.description.in?("exact", "prefix")
+      location = tag.path.try { |file| PathInfo.new(file, tag.line) }
+      GatewayRule.new(tag.description, path, endpoint.url, "ANY", location, tag.description == "prefix", ignore_case: true)
+    end
+  end
+
   def self.gateway_rules(endpoints : Array(Endpoint)) : Array(GatewayRule)
     rules = [] of GatewayRule
     endpoints.each do |endpoint|
@@ -981,14 +1004,18 @@ module Noir::CLI::Inspect
       reported = views(endpoint)
       next unless reported.includes?("gateway")
       rules.concat(envoy_gateway_rules(endpoint)) if endpoint.tags.any?(&.name.==("envoy-route"))
-      next unless type = gateway_rule_type(endpoint)
-      # An Ingress rule routes every method; one folded into a code route
-      # took that route's method (see the optimizer's `fold_proxy_routes`).
-      any = ::synthetic_any_method?(endpoint.method) || endpoint.tags.any?(&.name.==("ingress-path-type"))
+      rules.concat(haproxy_casefold_rules(endpoint)) if endpoint.tags.any?(&.name.==("haproxy-ignore-case"))
       paths = endpoint.details.code_paths
       # ponytail: a merged row does not say which file is the gateway's; the
       # merge appends the folded rule's declaration last.
       location = reported.size == 1 ? paths.first? : paths.last?
+      if technologies(endpoint).includes?("caddy") && !endpoint.regex_path? && (rule = caddy_gateway_rule(endpoint, location))
+        rules << rule
+      end
+      next unless type = gateway_rule_type(endpoint)
+      # An Ingress rule routes every method; one folded into a code route
+      # took that route's method (see the optimizer's `fold_proxy_routes`).
+      any = ::synthetic_any_method?(endpoint.method) || endpoint.tags.any?(&.name.==("ingress-path-type"))
       prefix_tag = gateway_string_prefix(endpoint) if type == "prefix"
       if prefix_tag && (tag_path = prefix_tag.path)
         location = PathInfo.new(tag_path, prefix_tag.line)
@@ -1022,11 +1049,13 @@ module Noir::CLI::Inspect
     views = views(endpoint)
     return false unless views.includes?("gateway")
     return true if views.size == 1
-    # A folded Envoy row can be a redirect, a local response, an upstream
-    # rewrite target, or a catch-all. Mere provenance does not cover code.
-    if endpoint.tags.any?(&.name.==("envoy-route")) && technologies(endpoint).none? { |tech| tech != "envoy" && NoirTechs.view(tech) == "gateway" }
-      return false
+    # Caddy and newer Envoy reports can distinguish coverage from a redirect,
+    # local response or upstream rewrite. Keep the fallback for other gateways.
+    envoy_evidence = endpoint.tags.any?(&.name.==("envoy-route"))
+    provenance_only = technologies(endpoint).any? do |tech|
+      NoirTechs.view(tech) == "gateway" && tech != "caddy" && !(tech == "envoy" && envoy_evidence)
     end
+    return false unless provenance_only
     !(gateway_rule_type(endpoint) == "prefix" && gateway_rule_path(endpoint.url, "prefix", !gateway_string_prefix(endpoint).nil?) == "/")
   end
 

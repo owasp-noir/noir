@@ -29,7 +29,7 @@ module Analyzer::Specification
     # Modes whose pattern is a routable path, with the tag each one gets.
     PATH_TYPES = {"str" => "exact", "beg" => "prefix", "reg" => "regex", "dir" => "dir"}
 
-    private record Rec, path : String, path_type : String, line : Int32, tags : Array(Tag)
+    private record Rec, path : String, path_type : String, line : Int32, tags : Array(Tag), ignore_case : Bool
 
     def analyze
       each_spec_file_with_details(Noir::LocatorKeys::HAPROXY_SPEC) do |path, details|
@@ -51,9 +51,9 @@ module Analyzer::Specification
           acls.clear
         elsif m = ACL_RE.match(line)
           indexes = acls[m[1]] ||= [] of Int32
-          patterns(m[2], m[3]? || "").each do |pattern, path_type|
+          patterns(m[2], m[3]? || "").each do |pattern, path_type, ignore_case|
             indexes << recs.size
-            recs << Rec.new(pattern, path_type, number, [] of Tag)
+            recs << Rec.new(pattern, path_type, number, [] of Tag, ignore_case)
           end
         elsif rule = RULE_RE.match(line)
           tag = rule_tag(line)
@@ -62,8 +62,8 @@ module Analyzer::Specification
 
           condition.scan(ANON_RE) do |anon|
             positive = keyword_if == anon[1].empty?
-            patterns(anon[2], anon[3]).each do |pattern, path_type|
-              recs << Rec.new(pattern, path_type, number, positive && tag ? [tag] : [] of Tag)
+            patterns(anon[2], anon[3]).each do |pattern, path_type, ignore_case|
+              recs << Rec.new(pattern, path_type, number, positive && tag ? [tag] : [] of Tag, ignore_case)
             end
           end
           next unless tag
@@ -81,6 +81,9 @@ module Analyzer::Specification
         endpoint = Endpoint.new(rec.path, "ANY", details_at(details, rec.line))
         endpoint.kind = "regex" if rec.path_type == "regex" && Noir::URLPath.regex_route?(rec.path)
         endpoint.add_tag(Tag.new("haproxy-path-type", rec.path_type, "haproxy_analyzer"))
+        if rec.ignore_case && rec.path_type.in?("exact", "prefix")
+          endpoint.add_tag(Tag.new("haproxy-ignore-case", rec.path_type, "haproxy_analyzer", endpoint.details.code_paths.first?.try(&.path), rec.line))
+        end
         # `add_tag` keeps one tag per name: an ACL behind two `use_backend`
         # rules names both backends in one tag.
         rec.tags.group_by(&.name).each do |name, group|
@@ -98,10 +101,10 @@ module Analyzer::Specification
       end
     end
 
-    # `{pattern, path type}` for each routable pattern after the fetch,
-    # skipping flags (`-i`, `-m beg`, `-f file`, ...).
-    private def patterns(fetch : String, args : String) : Array({String, String})
+    # Keep each literal pattern's case flag with its match type.
+    private def patterns(fetch : String, args : String) : Array({String, String, Bool})
       mode = MODES[fetch.lchop("path").lchop("url")]
+      ignore_case = false
       values = [] of String
       tokens = args.split
       i = 0
@@ -110,6 +113,9 @@ module Analyzer::Specification
         if token == "-m"
           mode = tokens[i + 1]? || mode
           i += 2
+        elsif token == "-i"
+          ignore_case = true if values.empty?
+          i += 1
         elsif token.in?("-f", "-u") # take a file / an ACL id; `-M` is a bare flag
           i += 2
         elsif token.starts_with?('-')
@@ -120,11 +126,11 @@ module Analyzer::Specification
         end
       end
 
-      return [] of {String, String} unless path_type = PATH_TYPES[mode]?
+      return [] of {String, String, Bool} unless path_type = PATH_TYPES[mode]?
       values.compact_map do |value|
         value = value.strip('"').strip('\'')
         value = Noir::URLPath.strip_regex_anchors(value) if mode == "reg"
-        {value, path_type} if value.starts_with?('/')
+        {value, path_type, ignore_case} if value.starts_with?('/')
       end
     end
   end
