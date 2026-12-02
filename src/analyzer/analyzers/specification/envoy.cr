@@ -30,8 +30,6 @@ module Analyzer::Specification
     VIRTUAL_HOSTS_KEY = YAML::Any.new("virtual_hosts")
     DOMAINS_KEY       = YAML::Any.new("domains")
     ROUTES_KEY        = YAML::Any.new("routes")
-    MATCH_KEY         = YAML::Any.new("match")
-    ROUTE_KEY         = YAML::Any.new("route")
 
     # A route without a `:method` header matcher serves every method.
     METHOD_ANY = "ANY"
@@ -61,7 +59,7 @@ module Analyzer::Specification
         domains = domain_list(vh_h[DOMAINS_KEY]?)
         if routes_node = vh_h[ROUTES_KEY]?
           if routes = routes_node.as_a?
-            routes.each { |route| process_route_yaml(route, domains, details) }
+            routes.each { |route| process_route(route, domains, details) }
           end
         end
       end
@@ -80,23 +78,6 @@ module Analyzer::Specification
       end
     end
 
-    private def process_route_yaml(route : YAML::Any, domains : Array(String), details : Details)
-      return unless route_h = route.as_h?
-      return unless match = route_h[MATCH_KEY]?
-
-      path = extract_path(match)
-      return if path.nil? || path.empty?
-
-      method = extract_method(match) || METHOD_ANY
-      emit(path, method, domains, details, regex: !!(match["safe_regex"]? || match["regex"]?))
-
-      if (route_action = route_h[ROUTE_KEY]?) && route_action.as_h?
-        if rewrite = route_action["prefix_rewrite"]?.try(&.as_s?)
-          emit(rewrite, method, domains, details) unless rewrite == path
-        end
-      end
-    end
-
     # ── JSON processing ───────────────────────────────────────────────────────
 
     private def process_json(data : JSON::Any, details : Details)
@@ -108,7 +89,7 @@ module Analyzer::Specification
         domains = domain_list(vh_h["domains"]?)
         if routes_node = vh_h["routes"]?
           if routes = routes_node.as_a?
-            routes.each { |route| process_route_json(route, domains, details) }
+            routes.each { |route| process_route(route, domains, details) }
           end
         end
       end
@@ -127,24 +108,47 @@ module Analyzer::Specification
       end
     end
 
-    private def process_route_json(route : JSON::Any, domains : Array(String), details : Details)
-      return unless route_h = route.as_h?
-      return unless match = route_h["match"]?
+    # ── Shared helpers ────────────────────────────────────────────────────────
 
-      path = extract_path(match)
-      return if path.nil? || path.empty?
-
+    private def process_route(route, domains : Array(String), details : Details)
+      return unless route.as_h? && (match = route["match"]?)
+      return unless path_match = extract_path(match)
+      path, type = path_match
+      return if path.empty?
       method = extract_method(match) || METHOD_ANY
-      emit(path, method, domains, details, regex: !!(match["safe_regex"]? || match["regex"]?))
+      action = route["route"]?
+      forwards = action && action.as_h?
+      # The original method travels with the path match because an ANY row
+      # can be folded into a code endpoint whose method belongs to the app.
+      evidence = if forwards && type != "regex" && simple_match?(match, method)
+                   "#{type} #{method}"
+                 else
+                   "unclassified"
+                 end
+      emit(path, method, domains, details, evidence, regex: type == "regex")
 
-      if (route_action = route_h["route"]?) && route_action.as_h?
-        if rewrite = route_action["prefix_rewrite"]?.try(&.as_s?)
-          emit(rewrite, method, domains, details) unless rewrite == path
-        end
+      if action && forwards && (rewrite = action["prefix_rewrite"]?.try(&.as_s?))
+        emit(rewrite, method, domains, details, "rewrite") unless rewrite == path
       end
     end
 
-    # ── Shared helpers ────────────────────────────────────────────────────────
+    MATCH_KEYS = Set{"path", "prefix", "path_separated_prefix", "case_sensitive", "headers"}
+
+    private def simple_match?(match, method : String) : Bool
+      return false unless match.as_h.keys.all? { |key| MATCH_KEYS.includes?(key.to_s) }
+      return false if (cs = match["case_sensitive"]?) && cs.as_bool? != true
+      return true unless headers = match["headers"]?
+      return false unless list = headers.as_a?
+      return true if list.empty?
+      return false unless list.size == 1 && method != METHOD_ANY
+      header = list.first
+      return false if header["invert_match"]?.try(&.as_bool?)
+      if exact = header["exact_match"]?.try(&.as_s?)
+        return exact == method
+      end
+      string_match = header["string_match"]?
+      !!(string_match && string_match["exact"]?.try(&.as_s?) == method && !string_match["ignore_case"]?.try(&.as_bool?))
+    end
 
     private def domain_list(node) : Array(String)
       return [] of String if node.nil?
@@ -152,24 +156,24 @@ module Analyzer::Specification
       arr.compact_map(&.as_s?).reject { |d| d.empty? || d == "*" }
     end
 
-    private def extract_path(match) : String?
+    private def extract_path(match) : {String, String}?
       return unless match.as_h?
       if prefix = match["prefix"]?.try(&.as_s?)
-        return prefix
+        return {prefix, "prefix"}
       end
       if path = match["path"]?.try(&.as_s?)
-        return path
+        return {path, "exact"}
       end
       # `path_separated_prefix` matches the prefix on a `/` boundary. It is a
       # distinct match type in the proto, so a route that uses it was invisible.
       if separated = match["path_separated_prefix"]?.try(&.as_s?)
-        return separated
+        return {separated, "segment-prefix"}
       end
       if (safe_regex = match["safe_regex"]?) && safe_regex.as_h?
-        return safe_regex["regex"]?.try(&.as_s?).try { |regex| Noir::URLPath.strip_regex_anchors(regex) }
+        return safe_regex["regex"]?.try(&.as_s?).try { |regex| {Noir::URLPath.strip_regex_anchors(regex), "regex"} }
       end
       # Envoy v2 legacy field
-      match["regex"]?.try(&.as_s?).try { |regex| Noir::URLPath.strip_regex_anchors(regex) }
+      match["regex"]?.try(&.as_s?).try { |regex| {Noir::URLPath.strip_regex_anchors(regex), "regex"} }
     end
 
     private def extract_method(match) : String?
@@ -194,10 +198,12 @@ module Analyzer::Specification
     # The optimizer dedupes on (method, url), so emitting one endpoint per
     # domain would drop every domain but the first. Fold them into a single
     # comma-joined tag instead — same shape as the kamal and apisix analyzers.
-    private def emit(url : String, method : String, domains : Array(String), details : Details, regex : Bool = false)
+    private def emit(url : String, method : String, domains : Array(String), details : Details, evidence : String, regex : Bool = false)
       endpoint = Endpoint.new(url, method, details)
       endpoint.kind = "regex" if regex && Noir::URLPath.regex_route?(url)
       endpoint.add_tag(Tag.new("envoy-domain", domains.join(", "), "envoy_analyzer")) unless domains.empty?
+      location = details.code_paths.first?
+      endpoint.add_tag(Tag.new("envoy-route", evidence, "envoy_analyzer", location.try(&.path), location.try(&.line)))
       @result << endpoint
     end
   end
