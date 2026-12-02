@@ -72,7 +72,7 @@ module NoirAIContext::ServiceGraph
                 next unless wanted == anchor[1] || wanted.starts_with?("#{anchor[1]}/")
               end
               # An all-path fallback alone is no evidence of a service target.
-              if Noir::RouteMatcher.specificity(match.endpoint.url)[0] > 0
+              if match.matched_by == "prefix" || Noir::RouteMatcher.specificity(match.endpoint.url)[0] > 0
                 next unless Noir::RouteMatcher.literal_anchor?(match.endpoint.url)
               end
               basis = absolute?(url) && absolute?(match.endpoint.url) ? "url" : "path"

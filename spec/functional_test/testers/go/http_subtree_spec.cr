@@ -11,6 +11,9 @@ expected_endpoints = [
   Endpoint.new("/teams/{team}/assets/", "GET", [Param.new("team", "", "path")]),
   Endpoint.new("/teams/{team}/summary/", "GET", [Param.new("team", "", "path")]),
   Endpoint.new("/files/{path...}", "GET"),
+  Endpoint.new("/bridge/{path...}", "CONNECT"),
+  Endpoint.new("/bridge-exact/name", "CONNECT"),
+  Endpoint.new("/protocol", "TRACE"),
 ]
 
 tester = FunctionalTester.new("fixtures/go/http_subtree/", {
@@ -44,5 +47,21 @@ describe "net/http subtree patterns", tags: "functional" do
     ["/files/", "/files/a/b"].each do |path|
       Noir::CLI::Inspect.trace(endpoints, "GET", path).map(&.matched_by).should eq(["wildcard"]), path
     end
+  end
+
+  it "honors path cleanup redirects and the ServeMux exception for CONNECT" do
+    endpoints = tester.app.endpoints
+    ["/api//v1/users", "https://example.test/api//v1/users?x=1", "/teams/./summary/", "/files/a/../b", "/files/.", "/files/.."].each do |path|
+      Noir::CLI::Inspect.trace(endpoints, "GET", path).should be_empty, path
+    end
+    Noir::CLI::Inspect.trace(endpoints, "GET", "/teams/%2E/summary/").map(&.endpoint.url).should eq(["/teams/{team}/summary/"])
+    Noir::CLI::Inspect.trace(endpoints, "GET", "/files/a/%2e%2e/b").map(&.endpoint.url).should eq(["/files/{path...}"])
+    ["/bridge//a", "/bridge/a/../b"].each do |path|
+      Noir::CLI::Inspect.trace(endpoints, "CONNECT", path).map(&.endpoint.url).should eq(["/bridge/{path...}"]), path
+      Noir::CLI::Inspect.trace(endpoints, nil, path).map(&.endpoint.method).should eq(["CONNECT"]), path
+    end
+    Noir::CLI::Inspect.trace(endpoints, "CONNECT", "/bridge-exact/name").map(&.endpoint.url).should eq(["/bridge-exact/name"])
+    Noir::CLI::Inspect.trace(endpoints, "CONNECT", "/bridge-exact//name").should be_empty
+    Noir::CLI::Inspect.trace(endpoints, "TRACE", "/protocol").map(&.endpoint.url).should eq(["/protocol"])
   end
 end

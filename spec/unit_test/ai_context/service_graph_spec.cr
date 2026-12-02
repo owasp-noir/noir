@@ -128,6 +128,23 @@ describe NoirAIContext::ServiceGraph do
     caller.calls.first.matches.first.matched_by.should eq("url_wildcard")
   end
 
+  it "requires a literal anchor for a gateway prefix to become a service link" do
+    caller = service_endpoint("web", "/start", snippet: "fetch('/orders/latest')")
+    routes = {"fallback" => "/", "orders" => "/orders"}.map do |project, path|
+      endpoint = service_endpoint(project, path)
+      details = endpoint.details
+      details.technology = "traefik"
+      endpoint.details = details
+      endpoint.add_tag(Tag.new("traefik-path-type", "prefix", "traefik_analyzer"))
+      endpoint
+    end
+
+    NoirAIContext::ServiceGraph.apply([caller] + routes)
+
+    caller.calls.first.matches.map(&.endpoint.project).should eq(["orders"])
+    caller.calls.first.matches.first.matched_by.should eq("path_prefix")
+  end
+
   it "preserves route variants with different request conditions through tracing and reports" do
     caller = service_endpoint("web", "/start", snippet: "fetch('/orders')")
     one = service_endpoint("orders", "/orders", snippet: "fetch('/one')")

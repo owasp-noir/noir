@@ -67,6 +67,32 @@ describe "Noir::RouteMatcher.trace" do
     Noir::RouteMatcher.trace([route], "GET", "/index.php/files/12").should be_empty
   end
 
+  it "matches tagged string prefixes literally, including Traefik PathPrefix" do
+    {"traefik" => "traefik-path-type", "nginx" => "nginx-path-type"}.each do |technology, tag|
+      details = Details.new
+      details.technology = technology
+      routes = [Endpoint.new("/edge", "GET", details), Endpoint.new("/assets/", "GET", details)]
+      routes.each { |endpoint| endpoint.add_tag(Tag.new(tag, "prefix", "#{technology}_analyzer")) }
+
+      {
+        "/edge"         => {"/edge", "exact"},
+        "/edge/a"       => {"/edge", "prefix"},
+        "/edge-v2"      => {"/edge", "prefix"},
+        "/assets/"      => {"/assets/", "exact"},
+        "/assets/logo"  => {"/assets/", "prefix"},
+        "/assets/?v=12" => {"/assets/", "exact"},
+      }.each do |path, expected|
+        Noir::RouteMatcher.trace(routes, "GET", path).map { |match| {match.endpoint.url, match.matched_by} }.should eq([expected]), path
+      end
+      Noir::RouteMatcher.trace(routes, "GET", "/assets").should be_empty
+      Noir::RouteMatcher.trace(routes, "GET", "/assets-v2/logo").should be_empty
+      Noir::RouteMatcher.trace(routes, "POST", "/edge/a").should be_empty
+      if technology == "traefik"
+        Noir::RouteMatcher.trace(routes, "HEAD", "/edge/a").should be_empty
+      end
+    end
+  end
+
   it "treats the case-folded pass over a route regex the same way" do
     route = regex_route("/(a|aa)+c", technology: "js_express")
 

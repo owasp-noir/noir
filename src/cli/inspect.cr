@@ -894,7 +894,7 @@ module Noir::CLI::Inspect
 
   private def self.gateway_string_prefix(endpoint : Endpoint) : Tag?
     endpoint.tags.find do |tag|
-      (tag.name == "traefik-path-type" || Noir::RouteMatcher::STRING_PREFIX_TAGS[tag.name]?.try(&.includes?(tag.description))) &&
+      Noir::RouteMatcher::STRING_PREFIX_TAGS[tag.name]?.try(&.includes?(tag.description)) &&
         gateway_tag_type(endpoint, tag) == "prefix"
     end
   end
