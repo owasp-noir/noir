@@ -287,6 +287,29 @@ module Noir::RouteMatcher
     end.join('/')
   end
 
+  # nginx selects locations using the decoded, normalized URI. An escaped
+  # slash becomes a separator, and dot segments are removed after decoding.
+  private def nginx_request_target(path : String, target : String) : String?
+    return target unless path.includes?('%') || path.matches?(DOT_SEGMENT)
+    decoded = URI.decode(path)
+    return if decoded.includes?('\0')
+
+    segments = [] of String
+    decoded.split('/', remove_empty: true).each do |segment|
+      case segment
+      when "."  then next
+      when ".." then return unless segments.pop?
+      else           segments << segment
+      end
+    end
+    return "/" if segments.empty?
+
+    trailing_slash = decoded.ends_with?('/') || decoded.ends_with?("/.") || decoded.ends_with?("/..")
+    "/#{segments.join('/')}#{trailing_slash ? "/" : ""}"
+  rescue URI::Error
+    nil
+  end
+
   # Whether `query --method` lists a route declared for `declared`. An
   # `ANY` row (nginx, Apache, `router.all`) serves every HTTP verb, so
   # `--method POST` lists it, as `trace` does; `--method ANY` lists only
@@ -333,9 +356,60 @@ module Noir::RouteMatcher
     string_prefix = endpoint.tags.any? { |t| STRING_PREFIX_TAGS[t.name]?.try(&.includes?(t.description)) }
     segment_prefix = endpoint.tags.any? { |t| SEGMENT_PREFIX_TAGS[t.name]?.try(&.includes?(t.description)) }
     return unless string_prefix || segment_prefix
-    technologies = endpoint.details.technologies.empty? ? [endpoint.details.technology || ""] : endpoint.details.technologies
-    return unless technologies.all? { |technology| NoirTechs::DECLARATION_TECHS.includes?(technology) }
+    return unless declaration_only?(endpoint)
     string_prefix ? :string : :segment
+  end
+
+  private def declaration_only?(endpoint : Endpoint) : Bool
+    technologies = endpoint.details.technologies.empty? ? [endpoint.details.technology || ""] : endpoint.details.technologies
+    technologies.all? { |technology| NoirTechs::DECLARATION_TECHS.includes?(technology) }
+  end
+
+  private def nginx_path_type?(endpoint : Endpoint, *types : String) : Bool
+    endpoint.tags.any? { |tag| tag.name == "nginx-path-type" && types.includes?(tag.description) }
+  end
+
+  def nginx_regex_location?(endpoint : Endpoint) : Bool
+    nginx_path_type?(endpoint, "regex", "regex-i") && declaration_only?(endpoint)
+  end
+
+  private def nginx_regex_match(endpoint : Endpoint, route : String, target : String) : String?
+    rules = endpoint.tags.select { |tag| tag.name.in?("nginx-path-regex", "nginx-path-regex-i") }
+    if rules.empty?
+      # Older reports only store the normalized spelling and the case flag.
+      fold_case = nginx_path_type?(endpoint, "regex-i")
+      if endpoint.regex_path?
+        return "pattern" if (regex = route_regex(endpoint)) && regex_matches_bounded?(regex, target)
+        return "pattern_ci" if fold_case && (regex = route_regex(endpoint, true)) && regex_matches_bounded?(regex, target)
+      else
+        return "exact" if route == target
+        return "exact_ci" if fold_case && route.compare(target, case_insensitive: true) == 0
+      end
+      return
+    end
+
+    # nginx searches the URI with PCRE. Only the configured anchors constrain
+    # the match to the start or end of the URI.
+    return "pattern" if rules.any? { |rule| nginx_regex_matches?(rule.description, target) }
+    "pattern_ci" if rules.any? { |rule| rule.name == "nginx-path-regex-i" && nginx_regex_matches?(rule.description, target, true) }
+  end
+
+  private def nginx_regex_matches?(rule : String, target : String, ignore_case : Bool = false) : Bool
+    options = ignore_case ? Regex::Options::IGNORE_CASE : Regex::Options::None
+    regex_matches_bounded?(Regex.new(rule, options), target)
+  rescue ArgumentError
+    false
+  end
+
+  private def proxy_prefix_match(type : Symbol, route : String, target : String, trimmed : String) : String?
+    if type == :segment
+      route = strip_trailing_slash(route)
+      return "exact" if route == trimmed
+      "prefix" if route == "/" || target.starts_with?("#{route}/")
+    else
+      return "exact" if route == target
+      "prefix" if target.starts_with?(route)
+    end
   end
 
   # These routers require HEAD to be registered independently of GET.
@@ -356,9 +430,9 @@ module Noir::RouteMatcher
     ::synthetic_any_method?(declared) ? 2 : 1
   end
 
-  RAILS_FORMAT_SUFFIX     = /\.[A-Za-z0-9]+\z/
-  FORMAT_SUFFIX_TECHS     = Set{"ruby_rails", "ruby_grape"}
-  SERVE_MUX_REDIRECT_PATH = %r{//|(?:\A|/)\.{1,2}(?:/|\z)}
+  RAILS_FORMAT_SUFFIX = /\.[A-Za-z0-9]+\z/
+  FORMAT_SUFFIX_TECHS = Set{"ruby_rails", "ruby_grape"}
+  DOT_SEGMENT         = %r{(?:\A|/)\.{1,2}(?:/|\z)}
 
   # Routes matching a concrete request, exact matches first. A PHP front
   # controller also answers its routes under another spelling: `/index.php/x`
@@ -379,12 +453,7 @@ module Noir::RouteMatcher
   private def trace_matches(endpoints : Array(Endpoint), method : String?, path : String) : Array(Match)
     escaped_path = escaped_request_path(path)
     target = normalize_request_target(escaped_path)
-    # ServeMux redirects duplicate slashes and dot segments in the escaped
-    # request path. CONNECT is compared without that cleanup.
-    if escaped_path.matches?(SERVE_MUX_REDIRECT_PATH)
-      unclean_path = normalize_request_target(escaped_path, collapse_slashes: false)
-    end
-    matches = trace_path(endpoints, method, target, unclean_path)
+    matches = trace_path(endpoints, method, target, escaped_path)
     wanted = strip_trailing_slash(target)
     if matches.none?(&.matched_by.in?("exact", "pattern", "exact_ci", "pattern_ci")) && (bare = wanted.sub(RAILS_FORMAT_SUFFIX, "")) != wanted && !bare.empty?
       formatted = endpoints.select { |endpoint| FORMAT_SUFFIX_TECHS.includes?(endpoint.details.technology || "") }
@@ -401,7 +470,14 @@ module Noir::RouteMatcher
     trace_path(php, method, alias_path)
   end
 
-  private def trace_path(endpoints : Array(Endpoint), method : String?, target : String, unclean_path : String? = nil) : Array(Match)
+  private def trace_path(endpoints : Array(Endpoint), method : String?, target : String, escaped_path : String? = nil) : Array(Match)
+    # ServeMux decides whether to redirect before decoding the request path.
+    if escaped_path && (escaped_path.includes?("//") || escaped_path.matches?(DOT_SEGMENT))
+      unclean_path = normalize_request_target(escaped_path, collapse_slashes: false)
+    end
+    if target.starts_with?('/')
+      nginx_target = escaped_path ? nginx_request_target(escaped_path, target) : target
+    end
     trimmed = strip_trailing_slash(target)
     exact = [] of Match
     pattern = [] of {Match, {Int32, Int32, Int32, Int32}}
@@ -409,20 +485,29 @@ module Noir::RouteMatcher
     endpoints.each do |endpoint|
       next unless method_serves?(endpoint, method)
       is_regex = endpoint.regex_path?
-      if !is_regex && (prefix_type = proxy_prefix_type(endpoint))
-        # String prefixes preserve a trailing slash. Segment prefixes match
-        # only complete segments and ignore a trailing slash on the rule.
+      nginx_exact = nginx_path_type?(endpoint, "exact") && declaration_only?(endpoint)
+      nginx_regex = nginx_regex_location?(endpoint)
+      prefix_type = proxy_prefix_type(endpoint) if !is_regex || nginx_exact || nginx_regex
+      if nginx_exact || nginx_regex || prefix_type
         route = request_path(endpoint.url)
-        if prefix_type == :segment
-          route = strip_trailing_slash(route)
-          wanted = trimmed
-        else
-          wanted = target
-        end
-        if route == wanted
-          exact << Match.new(endpoint, "exact")
-        elsif target.starts_with?(prefix_type == :segment && route != "/" ? "#{route}/" : route)
-          pattern << {Match.new(endpoint, "prefix"), specificity("#{route.rchop('/')}/**")}
+        wanted = if nginx_exact || nginx_regex || nginx_path_type?(endpoint, "prefix", "prefix-stop")
+                   nginx_target || next
+                 else
+                   target
+                 end
+        matched_by = "exact" if nginx_exact && route == wanted
+        matched_by ||= nginx_regex_match(endpoint, route, wanted) if nginx_regex
+        matched_by ||= proxy_prefix_match(prefix_type, route, wanted, strip_trailing_slash(wanted)) if prefix_type
+        next unless matched_by
+        case matched_by
+        when "exact"
+          exact << Match.new(endpoint, matched_by)
+        when "prefix"
+          pattern << {Match.new(endpoint, matched_by), specificity("#{route.rchop('/')}/**")}
+        when "pattern", "pattern_ci", "exact_ci"
+          spec = specificity(route)
+          label = spec[0] > 0 ? matched_by.sub("pattern", "wildcard") : matched_by
+          (label.ends_with?("_ci") ? folded : pattern) << {Match.new(endpoint, label), spec}
         end
         next
       end

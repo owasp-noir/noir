@@ -93,6 +93,65 @@ describe "Noir::RouteMatcher.trace" do
     end
   end
 
+  it "matches exact nginx locations as literal paths and keeps their slash distinctions" do
+    details = Details.new
+    details.technology = "nginx"
+    routes = [Endpoint.new("/health/", "ANY", details), Endpoint.new("/assets/[id]", "ANY", details)]
+    routes.each { |endpoint| endpoint.add_tag(Tag.new("nginx-path-type", "exact", "nginx_analyzer")) }
+
+    ["/health/", "/assets/[id]", "/assets%2F%5Bid%5D", "/health%2F", "/health/.", "/tmp/%2E%2E/health/"].each do |path|
+      Noir::RouteMatcher.trace(routes, "GET", path).map(&.matched_by).should eq(["exact"]), path
+    end
+    ["/health", "/health/child", "/assets/thing", "/../health/", "/health%00/", "/health%zz/"].each do |path|
+      Noir::RouteMatcher.trace(routes, "GET", path).should be_empty, path
+    end
+
+    code = routes.last
+    details.technology = "js_express"
+    details.technologies = ["js_express", "nginx"]
+    code.details = details
+    Noir::RouteMatcher.trace([code], "GET", "/assets/thing").map(&.matched_by).should eq(["pattern"])
+  end
+
+  it "evaluates nginx path regexes with their original anchors, escapes, and case flags" do
+    declare = ->(route : String, pattern : String, fold_case : Bool) do
+      details = Details.new
+      details.technology = "nginx"
+      endpoint = Endpoint.new(route, "ANY", details)
+      endpoint.add_tag(Tag.new("nginx-path-type", fold_case ? "regex-i" : "regex", "nginx_analyzer"))
+      endpoint.add_tag(Tag.new(fold_case ? "nginx-path-regex-i" : "nginx-path-regex", pattern, "nginx_analyzer"))
+      endpoint
+    end
+    files = declare.call("/files/[a-z0-9]+.json", %q(^/files/[a-z0-9]+\.json$), true)
+    reports = declare.call("/reports/", "^/reports/", false)
+    php = declare.call("/.php", %q(\.php$), false)
+    shared = declare.call("/shared", "^/shared$", true)
+    shared.tags << Tag.new("nginx-path-type", "exact", "nginx_analyzer")
+    routes = Array(Endpoint).from_json([files, reports, php, shared].to_json)
+
+    {
+      "/files/a1.json"          => {files.url, "pattern"},
+      "/files/a/%2E%2E/a1.json" => {files.url, "pattern"},
+      "/FILES/A1.JSON"          => {files.url, "pattern_ci"},
+      "/reports/2026"           => {reports.url, "pattern"},
+      "/docs/index.php"         => {php.url, "pattern"},
+      "/shared"                 => {shared.url, "exact"},
+      "/SHARED"                 => {shared.url, "pattern_ci"},
+    }.each do |path, match|
+      Noir::RouteMatcher.trace(routes, "GET", path).map { |m| {m.endpoint.url, m.matched_by} }.should eq([match]), path
+    end
+    ["/files/a1xjson", "/files/a1.json/", "/reports", "/docs/index.php/extra", "/shared/", "cli://tool/index.php", "cli://tool/%69ndex.php"].each do |path|
+      Noir::RouteMatcher.trace(routes, "GET", path).should be_empty, path
+    end
+  end
+
+  it "uses the case flag on old nginx reports that lack the original regex" do
+    route = regex_route("/files/[0-9]+", technology: "nginx")
+    route.add_tag(Tag.new("nginx-path-type", "regex-i", "nginx_analyzer"))
+    Noir::RouteMatcher.trace([route], "GET", "/FILES/12").map(&.matched_by).should eq(["pattern_ci"])
+    Noir::RouteMatcher.trace([route], "GET", "/FILES/12/").should be_empty
+  end
+
   it "treats the case-folded pass over a route regex the same way" do
     route = regex_route("/(a|aa)+c", technology: "js_express")
 

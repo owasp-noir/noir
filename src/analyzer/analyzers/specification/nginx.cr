@@ -540,14 +540,19 @@ module Analyzer::Specification
                   else           "prefix"
                   end
 
-      regex = path_type.starts_with?("regex") && Noir::URLPath.regex_route?(path)
-      path = Noir::URLPath.strip_regex_anchors(path) if path_type.starts_with?("regex")
+      regex_source = path if path_type.starts_with?("regex")
+      regex = regex_source && Noir::URLPath.regex_route?(regex_source)
+      path = Noir::URLPath.strip_regex_anchors(path) if regex_source
       detail = Details.new(PathInfo.new(file, line))
       hosts = [""] if hosts.empty?
       hosts.each do |host|
         endpoint = Endpoint.new(path, method, detail)
         endpoint.kind = "regex" if regex
         endpoint.add_tag(Tag.new("nginx-path-type", path_type, "nginx_analyzer"))
+        if regex_source
+          name = path_type == "regex-i" ? "nginx-path-regex-i" : "nginx-path-regex"
+          endpoint.add_tag(Tag.new(name, regex_source, "nginx_analyzer", file, line))
+        end
         endpoint.add_tag(Tag.new("nginx-host", host, "nginx_analyzer")) unless host.empty?
         endpoint.protocol = "https" if tls
         @result << endpoint

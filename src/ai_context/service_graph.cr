@@ -63,7 +63,8 @@ module NoirAIContext::ServiceGraph
               found
             end
             matches.each do |match|
-              if match.endpoint.regex_path?
+              nginx_pattern = match.matched_by.in?("pattern", "pattern_ci", "wildcard", "wildcard_ci") && Noir::RouteMatcher.nginx_regex_location?(match.endpoint)
+              if match.endpoint.regex_path? || nginx_pattern
                 # Regex punctuation is not a literal path anchor. Require a
                 # complete literal leading segment before trusting a regex.
                 route = Noir::URLPath.strip_regex_anchors(Noir::RouteMatcher.request_path(match.endpoint.url).gsub("\\/", "/"))
