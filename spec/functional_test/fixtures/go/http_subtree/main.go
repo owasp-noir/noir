@@ -12,5 +12,8 @@ func main() {
 	mux.HandleFunc("GET /teams/{team}/assets/", h)
 	mux.HandleFunc("GET /teams/{team}/summary/{$}", h)
 	mux.HandleFunc("GET /files/{path...}", h)
+	mux.HandleFunc("CONNECT /bridge/{path...}", h)
+	mux.HandleFunc("CONNECT /bridge-exact/name", h)
+	mux.HandleFunc("TRACE /protocol", h)
 	http.ListenAndServe(":8080", mux)
 }

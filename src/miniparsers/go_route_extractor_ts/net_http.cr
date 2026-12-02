@@ -436,7 +436,7 @@ module Noir
       if m = raw_path.match(/^([A-Z]+)\s+(.*)$/i)
         candidate_verb = m[1].upcase
         candidate_path = m[2]
-        if HTTP_VERB_METHODS.includes?(candidate_verb) || candidate_verb == "ANY" || candidate_verb == "ALL"
+        if ALLOWED_HTTP_METHODS.includes?(candidate_verb) || synthetic_any_method?(candidate_verb)
           verb = candidate_verb
           path = candidate_path
         end

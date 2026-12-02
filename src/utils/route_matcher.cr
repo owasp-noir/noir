@@ -269,10 +269,18 @@ module Noir::RouteMatcher
   # one segment, since a router splits before it decodes). A declared route
   # is written decoded, so `/%C3%A9t%C3%A9` has to be read as `/été`.
   def request_target(path : String) : String
-    path = request_path(path).split('#', 2)[0].split('?', 2)[0]
+    normalize_request_target(escaped_request_path(path))
+  end
+
+  private def escaped_request_path(path : String) : String
+    request_path(path).split('#', 2)[0].split('?', 2)[0]
+  end
+
+  private def normalize_request_target(path : String, *, collapse_slashes : Bool = true) : String
     return path if path.includes?("://")
     path = "/#{path}" unless path.starts_with?('/')
-    path.gsub(%r{/{2,}}, "/").split('/', remove_empty: false).map do |segment|
+    path = path.gsub(%r{/{2,}}, "/") if collapse_slashes
+    path.split('/', remove_empty: false).map do |segment|
       segment.includes?('%') ? URI.decode(segment).gsub('/', "%2F") : segment
     rescue URI::Error
       segment
@@ -300,15 +308,19 @@ module Noir::RouteMatcher
   # route, so the proxy tags count only on a row no code analyzer reported.
   STRING_PREFIX_TAGS = {
     "nginx-path-type" => {"prefix", "prefix-stop"}, "haproxy-path-type" => {"prefix"},
-    "virtualservice-path-type" => {"prefix"},
+    "virtualservice-path-type" => {"prefix"}, "traefik-path-type" => {"prefix"},
   }
   SEGMENT_PREFIX_TAGS = {"ingress-path-type" => {"prefix"}, "gateway-path-type" => {"pathprefix"}}
 
   # These routers may redirect to add or remove a slash before dispatching.
-  STRICT_SLASH_TECHS = Set{"go_http", "go_gin", "python_fastapi"}
+  STRICT_SLASH_TECHS = Set{"go_gin", "python_fastapi"}
 
   private def strict_slash_path?(endpoint : Endpoint) : Bool
-    STRICT_SLASH_TECHS.includes?(endpoint.details.technology || "") || serve_mux_subtree?(endpoint)
+    STRICT_SLASH_TECHS.includes?(endpoint.details.technology || "") || serve_mux_path?(endpoint)
+  end
+
+  private def serve_mux_path?(endpoint : Endpoint) : Bool
+    endpoint.details.technology == "go_http" || serve_mux_subtree?(endpoint)
   end
 
   # A subtree pattern may have placeholders before its trailing slash. An
@@ -317,20 +329,17 @@ module Noir::RouteMatcher
     endpoint.tags.any? { |tag| tag.name == "go-http-path-type" && tag.description == "subtree" }
   end
 
-  # Whether `endpoint` serves `path` (query and fragment already dropped)
-  # under one of those prefix rules.
-  private def prefix_serves?(endpoint : Endpoint, path : String) : Bool
+  private def proxy_prefix_type(endpoint : Endpoint) : Symbol?
+    string_prefix = endpoint.tags.any? { |t| STRING_PREFIX_TAGS[t.name]?.try(&.includes?(t.description)) }
+    segment_prefix = endpoint.tags.any? { |t| SEGMENT_PREFIX_TAGS[t.name]?.try(&.includes?(t.description)) }
+    return unless string_prefix || segment_prefix
     technologies = endpoint.details.technologies.empty? ? [endpoint.details.technology || ""] : endpoint.details.technologies
-    return false unless technologies.all? { |technology| NoirTechs::DECLARATION_TECHS.includes?(technology) }
-    route = request_path(endpoint.url)
-    return path.starts_with?(route) if endpoint.tags.any? { |t| STRING_PREFIX_TAGS[t.name]?.try(&.includes?(t.description)) }
-    return false unless endpoint.tags.any? { |t| SEGMENT_PREFIX_TAGS[t.name]?.try(&.includes?(t.description)) }
-    route = strip_trailing_slash(route)
-    route == "/" || path.starts_with?("#{route}/")
+    return unless technologies.all? { |technology| NoirTechs::DECLARATION_TECHS.includes?(technology) }
+    string_prefix ? :string : :segment
   end
 
-  # Both routers require a separate HEAD registration for a GET route.
-  EXPLICIT_HEAD_TECHS = Set{"go_gin", "python_fastapi"}
+  # These routers require HEAD to be registered independently of GET.
+  EXPLICIT_HEAD_TECHS = Set{"go_gin", "python_fastapi", "traefik"}
 
   def method_serves?(endpoint : Endpoint, wanted : String?) : Bool
     return true unless wanted
@@ -347,8 +356,9 @@ module Noir::RouteMatcher
     ::synthetic_any_method?(declared) ? 2 : 1
   end
 
-  RAILS_FORMAT_SUFFIX = /\.[A-Za-z0-9]+\z/
-  FORMAT_SUFFIX_TECHS = Set{"ruby_rails", "ruby_grape"}
+  RAILS_FORMAT_SUFFIX     = /\.[A-Za-z0-9]+\z/
+  FORMAT_SUFFIX_TECHS     = Set{"ruby_rails", "ruby_grape"}
+  SERVE_MUX_REDIRECT_PATH = %r{//|(?:\A|/)\.{1,2}(?:/|\z)}
 
   # Routes matching a concrete request, exact matches first. A PHP front
   # controller also answers its routes under another spelling: `/index.php/x`
@@ -367,8 +377,14 @@ module Noir::RouteMatcher
   end
 
   private def trace_matches(endpoints : Array(Endpoint), method : String?, path : String) : Array(Match)
-    target = request_target(path)
-    matches = trace_path(endpoints, method, target)
+    escaped_path = escaped_request_path(path)
+    target = normalize_request_target(escaped_path)
+    # ServeMux redirects duplicate slashes and dot segments in the escaped
+    # request path. CONNECT is compared without that cleanup.
+    if escaped_path.matches?(SERVE_MUX_REDIRECT_PATH)
+      unclean_path = normalize_request_target(escaped_path, collapse_slashes: false)
+    end
+    matches = trace_path(endpoints, method, target, unclean_path)
     wanted = strip_trailing_slash(target)
     if matches.none?(&.matched_by.in?("exact", "pattern", "exact_ci", "pattern_ci")) && (bare = wanted.sub(RAILS_FORMAT_SUFFIX, "")) != wanted && !bare.empty?
       formatted = endpoints.select { |endpoint| FORMAT_SUFFIX_TECHS.includes?(endpoint.details.technology || "") }
@@ -385,7 +401,7 @@ module Noir::RouteMatcher
     trace_path(php, method, alias_path)
   end
 
-  private def trace_path(endpoints : Array(Endpoint), method : String?, target : String) : Array(Match)
+  private def trace_path(endpoints : Array(Endpoint), method : String?, target : String, unclean_path : String? = nil) : Array(Match)
     trimmed = strip_trailing_slash(target)
     exact = [] of Match
     pattern = [] of {Match, {Int32, Int32, Int32, Int32}}
@@ -393,8 +409,29 @@ module Noir::RouteMatcher
     endpoints.each do |endpoint|
       next unless method_serves?(endpoint, method)
       is_regex = endpoint.regex_path?
+      if !is_regex && (prefix_type = proxy_prefix_type(endpoint))
+        # String prefixes preserve a trailing slash. Segment prefixes match
+        # only complete segments and ignore a trailing slash on the rule.
+        route = request_path(endpoint.url)
+        if prefix_type == :segment
+          route = strip_trailing_slash(route)
+          wanted = trimmed
+        else
+          wanted = target
+        end
+        if route == wanted
+          exact << Match.new(endpoint, "exact")
+        elsif target.starts_with?(prefix_type == :segment && route != "/" ? "#{route}/" : route)
+          pattern << {Match.new(endpoint, "prefix"), specificity("#{route.rchop('/')}/**")}
+        end
+        next
+      end
       strict_slash = is_regex || strict_slash_path?(endpoint)
       wanted = strict_slash ? target : trimmed
+      if unclean_path && serve_mux_path?(endpoint)
+        next unless (method || endpoint.method) == "CONNECT"
+        wanted = unclean_path
+      end
       route = strict_slash ? request_path(endpoint.url) : normalize(endpoint.url)
       fold_case = case_insensitive_router?(endpoint)
       exact_ci = fold_case && !is_regex && route.compare(wanted, case_insensitive: true) == 0
@@ -415,9 +452,6 @@ module Noir::RouteMatcher
         spec = specificity(endpoint.url)
         kind = exact_ci ? "exact_ci" : (spec[0] > 0 ? "wildcard_ci" : "pattern_ci")
         folded << {Match.new(endpoint, kind), spec}
-      elsif prefix_serves?(endpoint, target)
-        # Ranked as the catch-all it is: `/api/` reads as `/api/**`.
-        pattern << {Match.new(endpoint, "prefix"), specificity("#{route.rchop('/')}/**")}
       end
     end
     # Rank path specificity first, then prefer explicit methods within ties.
