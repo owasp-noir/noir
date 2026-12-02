@@ -354,6 +354,18 @@ module Noir::RouteMatcher
     nil
   end
 
+  # Ordinary Caddy path matchers operate on the decoded, cleaned path and
+  # preserve a final slash from the request.
+  private def caddy_request_target(path : String, target : String) : String?
+    return target unless path.includes?('%') || path.matches?(DOT_SEGMENT)
+    decoded = URI.decode(path)
+    return if decoded.includes?('\0')
+    decoded = "/#{decoded}" unless decoded.starts_with?('/')
+    Path.posix(decoded).normalize(remove_final_separator: false).to_s
+  rescue URI::Error
+    nil
+  end
+
   # Whether `query --method` lists a route declared for `declared`. An
   # `ANY` row (nginx, Apache, `router.all`) serves every HTTP verb, so
   # `--method POST` lists it, as `trace` does; `--method ANY` lists only
@@ -396,8 +408,10 @@ module Noir::RouteMatcher
     endpoint.tags.any? { |tag| tag.name == "go-http-path-type" && tag.description == "subtree" }
   end
 
-  private def proxy_prefix_type(endpoint : Endpoint) : Symbol?
-    string_prefix = endpoint.tags.any? { |t| STRING_PREFIX_TAGS[t.name]?.try(&.includes?(t.description)) }
+  private def proxy_prefix_type(endpoint : Endpoint, *, skip_haproxy : Bool = false) : Symbol?
+    string_prefix = endpoint.tags.any? do |tag|
+      (!skip_haproxy || tag.name != "haproxy-path-type") && STRING_PREFIX_TAGS[tag.name]?.try(&.includes?(tag.description))
+    end
     segment_prefix = endpoint.tags.any? { |t| SEGMENT_PREFIX_TAGS[t.name]?.try(&.includes?(t.description)) }
     return unless string_prefix || segment_prefix
     return unless declaration_only?(endpoint)
@@ -407,6 +421,90 @@ module Noir::RouteMatcher
   private def declaration_only?(endpoint : Endpoint) : Bool
     technologies = endpoint.details.technologies.empty? ? [endpoint.details.technology || ""] : endpoint.details.technologies
     technologies.all? { |technology| NoirTechs::DECLARATION_TECHS.includes?(technology) }
+  end
+
+  private def haproxy_literal_path?(endpoint : Endpoint) : Bool
+    endpoint.tags.any? { |tag| tag.name == "haproxy-path-type" && tag.description.in?("exact", "prefix") } && declaration_only?(endpoint)
+  end
+
+  private def haproxy_path_match(endpoint : Endpoint, route : String, target : String, escaped_path : String?) : String?
+    raw_rules = endpoint.tags.select(&.name.==("haproxy-raw-path"))
+    if raw_rules.present? && escaped_path
+      escaped_path = "/#{escaped_path}" unless escaped_path.starts_with?('/')
+      raw_rules.each do |rule|
+        mode, _, path = rule.description.partition(' ')
+        next unless mode.in?("exact", "exact-i", "prefix", "prefix-i") && path.starts_with?('/')
+        if matched_by = haproxy_literal_match(mode.rchop("-i"), path, escaped_path, mode.ends_with?("-i"))
+          return matched_by
+        end
+      end
+      return
+    end
+
+    # Older reports store the normalized path and the case flag separately.
+    endpoint.tags.each do |tag|
+      next unless tag.name == "haproxy-path-type" && tag.description.in?("exact", "prefix")
+      ignore_case = endpoint.tags.any? { |flag| flag.name == "haproxy-ignore-case" && flag.description == tag.description }
+      if matched_by = haproxy_literal_match(tag.description, route, target, ignore_case)
+        return matched_by
+      end
+    end
+  end
+
+  private def haproxy_literal_match(mode : String, route : String, target : String, ignore_case : Bool) : String?
+    return "exact" if target == route
+    return "prefix" if mode == "prefix" && target.starts_with?(route)
+    return unless ignore_case
+    route = route.downcase(:ascii)
+    target = target.downcase(:ascii)
+    return "exact_ci" if target == route
+    "prefix_ci" if mode == "prefix" && target.starts_with?(route)
+  end
+
+  private def caddy_path_rules(endpoint : Endpoint) : Array(String)?
+    return unless endpoint.tags.any?(&.name.==("caddy-source")) && declaration_only?(endpoint)
+    rules = endpoint.tags.compact_map { |tag| tag.description if tag.name == "caddy-path" }
+    if rules.empty?
+      route = request_path(endpoint.url)
+      # A legacy slash-prefixed URL could be a rewritten suffix matcher.
+      return if route.rchop('*').includes?('*')
+      rules = [route]
+    end
+    # Escaped paths and extended glob syntax have their own matcher rules.
+    return if rules.any? { |rule| rule.includes?("//") || rule.matches?(/[%?#\[\]{}\\]/) }
+    rules
+  end
+
+  private def caddy_path_match(rules : Array(String), target : String) : {String, String}?
+    folded = target.downcase
+    rules.each do |rule|
+      if matched_by = caddy_rule_match(rule, target)
+        return {matched_by, rule}
+      end
+    end
+    rules.each do |rule|
+      if matched_by = caddy_rule_match(rule.downcase, folded)
+        return {"#{matched_by}_ci", rule}
+      end
+    end
+  end
+
+  private def caddy_rule_match(rule : String, path : String) : String?
+    return "wildcard" if rule == "*"
+    stars = rule.count('*')
+    if stars == 0
+      "exact" if path == rule
+    elsif stars == 1 && rule.ends_with?('*')
+      "prefix" if path.starts_with?(rule.rchop('*'))
+    elsif stars == 1 && rule.starts_with?('*')
+      "wildcard" if path.ends_with?(rule.lchop('*'))
+    elsif stars == 2 && rule.starts_with?('*') && rule.ends_with?('*')
+      "wildcard" if path.includes?(rule[1...-1])
+    else
+      # Interior wildcards use Go's path glob, where * stays in one segment.
+      glob = rule.split('*', remove_empty: false).map! { |part| Regex.escape(part) }.join("[^/]*")
+      "wildcard" if regex_matches_bounded?(Regex.new("\\A#{glob}\\z"), path)
+    end
   end
 
   private def nginx_path_type?(endpoint : Endpoint, *types : String) : Bool
@@ -457,7 +555,7 @@ module Noir::RouteMatcher
   end
 
   # These routers require HEAD to be registered independently of GET.
-  EXPLICIT_HEAD_TECHS = Set{"go_gin", "python_fastapi", "traefik"}
+  EXPLICIT_HEAD_TECHS = Set{"go_gin", "python_fastapi", "traefik", "caddy"}
 
   def method_serves?(endpoint : Endpoint, wanted : String?) : Bool
     return true unless wanted
@@ -521,6 +619,7 @@ module Noir::RouteMatcher
     end
     if target.starts_with?('/')
       nginx_target = escaped_path ? nginx_request_target(escaped_path, target) : target
+      caddy_target = escaped_path ? caddy_request_target(escaped_path, target) : target
     end
     trimmed = strip_trailing_slash(target)
     exact = [] of Match
@@ -531,24 +630,31 @@ module Noir::RouteMatcher
       is_regex = endpoint.regex_path?
       nginx_exact = nginx_path_type?(endpoint, "exact") && declaration_only?(endpoint)
       nginx_regex = nginx_regex_location?(endpoint)
-      prefix_type = proxy_prefix_type(endpoint) if !is_regex || nginx_exact || nginx_regex
-      if nginx_exact || nginx_regex || prefix_type
+      haproxy = haproxy_literal_path?(endpoint)
+      caddy_rules = caddy_path_rules(endpoint)
+      prefix_type = proxy_prefix_type(endpoint, skip_haproxy: haproxy) if !is_regex || nginx_exact || nginx_regex
+      if nginx_exact || nginx_regex || prefix_type || haproxy || caddy_rules
         route = request_path(endpoint.url)
-        wanted = if nginx_exact || nginx_regex || nginx_path_type?(endpoint, "prefix", "prefix-stop")
-                   nginx_target || next
-                 else
-                   target
-                 end
-        matched_by = "exact" if nginx_exact && route == wanted
-        matched_by ||= nginx_regex_match(endpoint, route, wanted) if nginx_regex
-        matched_by ||= proxy_prefix_match(prefix_type, route, wanted, strip_trailing_slash(wanted)) if prefix_type
+        if haproxy && target.starts_with?('/')
+          matched_by = haproxy_path_match(endpoint, route, target, escaped_path)
+        end
+        if !matched_by && caddy_rules && caddy_target && (caddy_match = caddy_path_match(caddy_rules, caddy_target))
+          matched_by, route = caddy_match
+          route = route.rchop('*') if matched_by.in?("prefix", "prefix_ci")
+        end
+        wanted = nginx_exact || nginx_regex || nginx_path_type?(endpoint, "prefix", "prefix-stop") ? nginx_target : target
+        if wanted
+          matched_by ||= "exact" if nginx_exact && route == wanted
+          matched_by ||= nginx_regex_match(endpoint, route, wanted) if nginx_regex
+          matched_by ||= proxy_prefix_match(prefix_type, route, wanted, strip_trailing_slash(wanted)) if prefix_type
+        end
         next unless matched_by
         case matched_by
         when "exact"
           exact << Match.new(endpoint, matched_by)
-        when "prefix"
-          pattern << {Match.new(endpoint, matched_by), specificity("#{route.rchop('/')}/**")}
-        when "pattern", "pattern_ci", "exact_ci"
+        when "prefix", "prefix_ci"
+          (matched_by == "prefix_ci" ? folded : pattern) << {Match.new(endpoint, matched_by), specificity("#{route.rchop('/')}/**")}
+        when "pattern", "pattern_ci", "exact_ci", "wildcard", "wildcard_ci"
           spec = specificity(route)
           label = spec[0] > 0 ? matched_by.sub("pattern", "wildcard") : matched_by
           (label.ends_with?("_ci") ? folded : pattern) << {Match.new(endpoint, label), spec}

@@ -14,10 +14,10 @@ module Analyzer::Specification
 
     SECTION_RE = /^(?:global|defaults|frontend|backend|listen|resolvers|peers|userlist|program|cache|mailers|ring|http-errors)\b/
     FETCH      = /(?:path|url)(?:_beg|_end|_reg|_dir|_sub)?/
-    ACL_RE     = /^acl\s+(\S+)\s+(#{FETCH})(?:,\S+)?(?:\s+(.*))?$/
+    ACL_RE     = /^acl\s+(\S+)\s+(#{FETCH})(,\S+)?(?:\s+(.*))?$/
     # HAProxy needs whitespace before an anonymous ACL's closing `}`, so a
     # regex quantifier (`{1,2}`) inside the pattern does not end it.
-    ANON_RE    = /(!?)\s*\{\s*(#{FETCH})(?:,\S+)?\s+(.*?)\s+\}/
+    ANON_RE    = /(!?)\s*\{\s*(#{FETCH})(,\S+)?\s+(.*?)\s+\}/
     RULE_RE    = /\s(if|unless)\s+(.+)$/
     BACKEND_RE = /^use_backend\s+(\S+)/
     DENY_RE    = /^(?:http-request\s+(deny|reject|tarpit|silent-drop)|tcp-request\s+\S+\s+(reject)|block)\b/
@@ -29,7 +29,7 @@ module Analyzer::Specification
     # Modes whose pattern is a routable path, with the tag each one gets.
     PATH_TYPES = {"str" => "exact", "beg" => "prefix", "reg" => "regex", "dir" => "dir"}
 
-    private record Rec, path : String, path_type : String, line : Int32, tags : Array(Tag), ignore_case : Bool
+    private record Rec, path : String, path_type : String, line : Int32, tags : Array(Tag), ignore_case : Bool, raw_path : Bool
 
     def analyze
       each_spec_file_with_details(Noir::LocatorKeys::HAPROXY_SPEC) do |path, details|
@@ -51,9 +51,10 @@ module Analyzer::Specification
           acls.clear
         elsif m = ACL_RE.match(line)
           indexes = acls[m[1]] ||= [] of Int32
-          patterns(m[2], m[3]? || "").each do |pattern, path_type, ignore_case|
+          raw_path = m[2].starts_with?("path") && m[3]?.nil?
+          patterns(m[2], m[4]? || "").each do |pattern, path_type, ignore_case|
             indexes << recs.size
-            recs << Rec.new(pattern, path_type, number, [] of Tag, ignore_case)
+            recs << Rec.new(pattern, path_type, number, [] of Tag, ignore_case, raw_path)
           end
         elsif rule = RULE_RE.match(line)
           tag = rule_tag(line)
@@ -62,8 +63,9 @@ module Analyzer::Specification
 
           condition.scan(ANON_RE) do |anon|
             positive = keyword_if == anon[1].empty?
-            patterns(anon[2], anon[3]).each do |pattern, path_type, ignore_case|
-              recs << Rec.new(pattern, path_type, number, positive && tag ? [tag] : [] of Tag, ignore_case)
+            raw_path = anon[2].starts_with?("path") && anon[3]?.nil?
+            patterns(anon[2], anon[4]).each do |pattern, path_type, ignore_case|
+              recs << Rec.new(pattern, path_type, number, positive && tag ? [tag] : [] of Tag, ignore_case, raw_path)
             end
           end
           next unless tag
@@ -83,6 +85,10 @@ module Analyzer::Specification
         endpoint.add_tag(Tag.new("haproxy-path-type", rec.path_type, "haproxy_analyzer"))
         if rec.ignore_case && rec.path_type.in?("exact", "prefix")
           endpoint.add_tag(Tag.new("haproxy-ignore-case", rec.path_type, "haproxy_analyzer", endpoint.details.code_paths.first?.try(&.path), rec.line))
+        end
+        if rec.raw_path && rec.path_type.in?("exact", "prefix")
+          mode = rec.ignore_case ? "#{rec.path_type}-i" : rec.path_type
+          endpoint.add_tag(Tag.new("haproxy-raw-path", "#{mode} #{rec.path}", "haproxy_analyzer", endpoint.details.code_paths.first?.try(&.path), rec.line))
         end
         # `add_tag` keeps one tag per name: an ACL behind two `use_backend`
         # rules names both backends in one tag.

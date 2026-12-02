@@ -107,7 +107,7 @@ module Noir::CLI::TraceCommand
       prints the nearest routes as candidates and exits 1. Pattern matches are
       ordered most-specific first (`matched_by`: exact, pattern, wildcard, or
       prefix for a proxy prefix location or a Go ServeMux `/x/` subtree; `exact_ci`,
-      `pattern_ci`, `wildcard_ci` for a match that differs only in letter case, listed
+      `pattern_ci`, `wildcard_ci`, `prefix_ci` for a match that differs only in letter case, listed
       last for case-insensitive rules such as Express routes and nginx `~*`).
       HEAD also traces to GET on routers that provide an automatic fallback.
       Every match is printed in order of specificity. Actual dispatch follows
