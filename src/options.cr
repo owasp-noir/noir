@@ -279,29 +279,29 @@ module Noir::OptionsParsing
     while i < args.size
       arg = args[i]
       if arg == "--ai-context"
-        if i + 1 < args.size && ai_context_feature_list?(args[i + 1])
-          # Greedily absorb space-separated continuations of a comma list:
-          # `--ai-context guards, sinks` shell-splits into "guards," + "sinks",
-          # and without this the trailing "sinks" was mistaken for a positional
-          # scan path ("Base path does not exist: sinks").
-          features = [args[i + 1]]
-          j = i + 2
-          while features.last.ends_with?(",") && j < args.size && ai_context_feature_list?(args[j])
-            features << args[j]
-            j += 1
-          end
-          result << "--ai-context=#{features.join.rstrip(",")}"
-          i = j
-        else
-          result << "--ai-context="
-          i += 1
-        end
+        arg, i = take_ai_context_option(args, i)
       else
-        result << arg
         i += 1
       end
+      result << arg
     end
     result
+  end
+
+  # Inspection commands also separate scan flags from their own positional
+  # target, so both parsers agree on where the optional list ends.
+  def take_ai_context_option(args : Array(String), index : Int32) : {String, Int32}
+    first = args[index + 1]?
+    return {"--ai-context=", index + 1} unless first && ai_context_feature_list?(first)
+
+    # Shells split `guards, sinks` into two arguments.
+    features = [first]
+    cursor = index + 2
+    while features.last.ends_with?(",") && (value = args[cursor]?) && ai_context_feature_list?(value)
+      features << value
+      cursor += 1
+    end
+    {"--ai-context=#{features.join.rstrip(",")}", cursor}
   end
 
   # Split `TYPE=VAL` (or bare `VAL` → all-types) and route it into the
