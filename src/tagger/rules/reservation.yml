@@ -1,0 +1,23 @@
+key: reservation
+name: Reservation Tagger
+summary: Identifies reservation, booking and appointment endpoints
+order: 550
+tag:
+  tagger: Reservation
+  description: Reservation, booking or appointment endpoint. Review authorization to view or cancel another user's booking and race conditions that can lead to double booking.
+match:
+  path_segment: [reservation, reservations, booking, bookings, appointment, appointments, reserve]
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+examples:
+  match:
+    - { method: POST, url: /reservation }
+    - { url: "/bookings/{id}" }
+    - { method: DELETE, url: "/api/appointments/{id}" }
+    - { method: POST, url: /slots/reserve }
+  no_match:
+    - { url: /docs/reserved-words }
+    - { url: /catalog/books }
+    - { url: /health/rsv }
+    - { url: /static/js/booking.js }
