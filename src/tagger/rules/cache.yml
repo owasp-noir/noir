@@ -1,0 +1,33 @@
+key: cache
+name: Cache Tagger
+summary: Identifies cache lookup and invalidation endpoints
+order: 440
+tag:
+  tagger: Cache
+  description: Cache lookup or invalidation endpoint. Check whether callers can read another user's cached data or disrupt service by clearing caches.
+match:
+  protocol: [http, https]
+  any:
+    # PURGE explicitly invalidates the requested URL, including static assets.
+    - method: PURGE
+    - all:
+        - not:
+            path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                             woff, woff2, ttf, otf, eot]
+        # Bare actions such as `flush` also name queue and database operations.
+        - path_segment: [cache, caches, purgecache, cachepurge, flushcache,
+                         cacheflush, invalidatecache, cacheinvalidate]
+examples:
+  match:
+    - { url: /actuator/caches }
+    - { url: "/api/cache/keys/{key}" }
+    - { method: POST, url: /admin/cache/flush }
+    - { method: POST, url: /admin/invalidateCache }
+    - { method: PURGE, url: /assets/app.css }
+  no_match:
+    - { url: /cache/img.png }
+    - { url: "/static/cache.js?v=2" }
+    - { method: POST, url: /admin/jobs/queue/flush }
+    - { method: DELETE, url: "/admin/refunds/{id}/purge" }
+    - { url: /api/cacheable-products }
+    - { method: CLI, url: "cli://tools/cache/flush", protocol: cli }
