@@ -1,0 +1,40 @@
+# Public syndication feeds and activity timelines serve updates to readers.
+key: feed
+name: Feed Tagger
+summary: Identifies RSS, Atom and activity feed endpoints
+order: 460
+tag:
+  tagger: Feed
+  description: Syndication or activity feed endpoint. Check that it filters private content and that private feed URLs can be revoked.
+match:
+  protocol: [http, https]
+  method: [GET, HEAD]
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+  any:
+    - path_segment: [feed, feeds, rss]
+    - path_extension: atom
+    # Atom names other resources too. An XML representation is a feed signal.
+    - all:
+        - path_segment: atom
+        - path_extension: xml
+    - all:
+        - path_segment: timeline
+        - not:
+            path_segment: [project, projects, release, releases, roadmap]
+examples:
+  match:
+    - { method: HEAD, url: /feed }
+    - { url: /rss.xml }
+    - { url: /blog/atom.xml }
+    - { url: /updates.atom }
+    - { url: /timeline }
+    - { url: "/users/{id}/timeline" }
+  no_match:
+    - { url: /chemistry/atom }
+    - { url: /products/atomic-clock }
+    - { url: "/projects/{id}/timeline" }
+    - { url: /feedback }
+    - { method: POST, url: /zoo/feed }
+    - { url: /assets/feed.js }
