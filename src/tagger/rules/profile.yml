@@ -1,0 +1,33 @@
+key: profile
+name: Profile Tagger
+summary: Identifies user profile and current-account endpoints
+order: 300
+tag:
+  tagger: Profile
+  description: User profile or current-account endpoint. Review access to other users' profiles and which fields a caller can update.
+match:
+  path_segment: [me, profile, profiles, whoami]
+  not:
+    any:
+      - path_segment: [login, logon, signin, signup, register, registration,
+                       logout, logoff, signout, password, passwd, forgot, reset,
+                       resetpassword, passwordreset, forgotpassword, changepassword]
+      - url_contains: [/sign-in, /sign_in, /sign-up, /sign_up, /sign-out, /sign_out]
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+examples:
+  match:
+    - { url: /api/me }
+    - { method: PATCH, url: /account/profile }
+    - { url: /auth/whoami }
+    - { url: "/users/{id}/profile" }
+  no_match:
+    - { url: /api/media }
+    - { url: /api/members }
+    - { url: /services/apexrest/Account/* }
+    - { method: POST, url: "/accounts/{id}/transfer" }
+    - { method: POST, url: /api/me/password/reset }
+    - { method: POST, url: /api/me/resetPassword }
+    - { method: POST, url: /api/profile/forgotPassword }
+    - { method: POST, url: /api/profile/sign_up }
+    - { url: /assets/profile.svg }
