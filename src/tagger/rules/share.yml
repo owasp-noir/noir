@@ -1,0 +1,28 @@
+key: share
+name: Share Tagger
+summary: Identifies shared link endpoints
+order: 450
+tag:
+  tagger: Share
+  description: Endpoint that creates, manages or opens a shared link. Check token entropy, expiration and access scope.
+match:
+  protocol: [http, https]
+  path_segment: [share, shares, shared, sharing]
+  not:
+    any:
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+      # Share counts measure popularity and do not open or create links.
+      - path_segment: [count, counts]
+examples:
+  match:
+    - { method: POST, url: "/api/documents/{id}/share" }
+    - { url: "/shared/{token}" }
+    - { method: HEAD, url: /shared }
+    - { method: DELETE, url: "/api/shares/{id}" }
+  no_match:
+    - { url: /shared/assets/app.css }
+    - { url: "/assets/share-icon.svg?v=2" }
+    - { url: "/articles/{id}/share-count" }
+    - { url: /prices/shareholder }
+    - { method: CLI, url: "cli://documents/share", protocol: cli }
