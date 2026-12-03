@@ -1,0 +1,41 @@
+# Calendar entries and event schedules often expose attendees and locations.
+key: calendar
+name: Calendar Tagger
+summary: Identifies calendar and event schedule endpoints
+order: 470
+tag:
+  tagger: Calendar
+  description: Calendar or event schedule endpoint. Check access to event details and whether private subscription URLs can be revoked.
+match:
+  protocol: [http, https]
+  not:
+    any:
+      - path_segment: [cron, crons, cronjob, cronjobs, scheduler]
+      - param: { type: header, name: [x_cloudscheduler, x_cloudscheduler_jobname, x_appengine_cron] }
+      - all:
+          - method_not: safe
+          - path_segment: [job, jobs, task, tasks]
+          - path_segment: [run, trigger, execute]
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+  any:
+    - path_segment: [calendar, calendars]
+    - path_extension: ics
+    # Generic schedules can also refer to job automation, shipments or films.
+    - all:
+        - path_segment: [schedule, schedules]
+        - not:
+            path_segment: [job, jobs, task, tasks, shipping, shipment, shipments, delivery,
+                           deliveries, screening, screenings, showtime, showtimes]
+examples:
+  match:
+    - { url: /v2/schedules }
+    - { method: POST, url: /rest/calendars }
+    - { url: "/users/{id}/meetings.ics" }
+  no_match:
+    - { url: /cron/calendar/update }
+    - { method: POST, url: /jobs/schedule/run }
+    - { method: POST, url: /jobs/calendar/run }
+    - { url: /schedules/daily-report, params: [{ name: X-Appengine-Cron, type: header }] }
+    - { url: /shipping/schedule }
+    - { url: /assets/calendar.css }
