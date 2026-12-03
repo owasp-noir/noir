@@ -1,0 +1,28 @@
+key: order
+name: Order Tagger
+summary: Identifies order and shopping cart endpoints
+order: 290
+tag:
+  tagger: Order
+  description: Order or shopping cart endpoint. Review access to other customers' orders and enforcement of quantity, price, and order state.
+match:
+  path_segment: [order, orders, cart, carts, basket, baskets]
+  not:
+    any:
+      - url_contains: [/work-order, /work_order]
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+examples:
+  match:
+    - { url: /Orders }
+    - { method: POST, url: /api/orders/ }
+    - { method: PATCH, url: "/api/cart/items/{id}" }
+    - { url: /shop/basket }
+    - { url: /api/purchase-orders }
+    - { method: POST, url: /api/orders, params: [{ name: total, type: json }] }
+  no_match:
+    - { url: /api/products, params: [{ name: order }] }
+    - { url: /api/work-orders }
+    - { url: /api/work_orders }
+    - { url: /api/basketball }
+    - { url: /assets/cart.svg }
