@@ -1,0 +1,33 @@
+# Version and build metadata can reveal details about the deployed software.
+key: version
+name: Version Tagger
+summary: Identifies version and build information endpoints
+order: 490
+tag:
+  tagger: Version
+  description: Version or build information endpoint. Review which application, framework and dependency details are visible without authentication.
+match:
+  protocol: [http, https]
+  method: [GET, HEAD]
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+  any:
+    - path_segment: [version, versions, buildinfo]
+    # "Info" alone could be about a user or other resource.
+    - all:
+        - path_segment: info
+        - path_segment: [actuator, build]
+examples:
+  match:
+    - { url: /api/v1/version }
+    - { url: /api/versions }
+    - { url: /buildinfo }
+    - { method: HEAD, url: /ops/build-info }
+    - { url: /actuator/info }
+  no_match:
+    - { url: /user/info }
+    - { url: /api/info }
+    - { url: /api/v1/orders }
+    - { url: /assets/version.js }
+    - { method: POST, url: /api/version }
