@@ -1,0 +1,29 @@
+key: settings
+name: Settings Tagger
+summary: Identifies settings and configuration endpoints
+order: 320
+tag:
+  tagger: Settings
+  description: User or system settings endpoint. Check authorization and which configuration fields callers can read or change.
+match:
+  protocol: [http, https]
+  path_segment: [settings, setting, config, configs, configuration, preference, preferences]
+  not:
+    any:
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+      # `config.php` is commonly an include file. PHP settings pages still match.
+      - all:
+          - path_extension: php
+          - url_contains: /config.php
+examples:
+  match:
+    - { url: /config }
+    - { url: /admin/config/ }
+    - { method: PATCH, url: /account/preferences }
+    - { url: /account/settings.php }
+  no_match:
+    - { url: /includes/config.php }
+    - { url: "/static/js/settings.js?v=2" }
+    - { url: /api/reconfiguration-jobs }
+    - { method: CLI, url: "cli://tools/settings", protocol: cli }
