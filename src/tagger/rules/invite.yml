@@ -1,0 +1,22 @@
+key: invite
+name: Invite Tagger
+summary: Identifies invitation sending and acceptance endpoints
+order: 540
+tag:
+  tagger: Invite
+  description: Invitation endpoint. Review token strength and expiration, recipient verification, and authorization to grant the invited role.
+match:
+  path_segment: [invite, invites, invitation, invitations]
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+examples:
+  match:
+    - { method: POST, url: /invite }
+    - { url: "/invitations/{token}" }
+    - { method: POST, url: "/teams/{id}/invites" }
+    - { method: POST, url: "/invitations/{token}/accept" }
+  no_match:
+    - { url: /invitee }
+    - { url: /members/membership }
+    - { url: /assets/invitation.svg }
