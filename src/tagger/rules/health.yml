@@ -1,0 +1,37 @@
+key: health
+name: Health Tagger
+summary: Identifies health check, liveness and readiness endpoints
+order: 310
+tag:
+  tagger: Health
+  description: Service health or probe endpoint. Check whether it exposes dependency status or other internal details.
+match:
+  protocol: [http, https]
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+  any:
+    - path_segment: [health, healthz, healthcheck, healthchecks, livez, readyz,
+                     liveness, readiness]
+    # Short probe names can also be application actions or resource states.
+    - all:
+        - path_segment: [live, ready]
+        - path_segment: [probe, probes, actuator]
+    - all:
+        - path_segment: ping
+        - method: [GET, HEAD]
+        - not: { param: { type: path } }
+examples:
+  match:
+    - { url: /_health }
+    - { method: HEAD, url: /readyz }
+    - { url: /management/actuator/health }
+    - { url: /api/ping }
+    - { url: /probes/ready }
+  no_match:
+    - { url: "/orders/{id}/status" }
+    - { url: /orders/ready }
+    - { url: /live/streams }
+    - { url: "/api/devices/{id}/ping", params: [{ name: id, type: path }] }
+    - { url: /assets/health.css }
+    - { method: GET, url: /ws/ping, protocol: ws }
