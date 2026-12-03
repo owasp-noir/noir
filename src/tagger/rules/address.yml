@@ -1,0 +1,34 @@
+key: address
+name: Address Tagger
+summary: Identifies postal and shipping address endpoints
+order: 530
+tag:
+  tagger: Address
+  description: Postal or shipping address endpoint. Review authorization to view or change another user's address and exposure of personal information.
+match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+  any:
+    # Juso and AddrLink are names used by the Korean road-name address API.
+    - path_segment: [zipcode, zipcodes, postcode, postcodes, postalcode, postalcodes,
+                     juso, addrlink]
+    - all:
+        - path_segment: [address, addresses]
+        # "Address" also labels wallet, network and email endpoints.
+        - not:
+            path_segment: [wallet, wallets, ip, ipv4, ipv6, mac, email, emails]
+examples:
+  match:
+    - { url: /address }
+    - { method: PATCH, url: /shipping/address }
+    - { url: /zipcode }
+    - { url: /juso/search }
+    - { url: /addrlink/addrLinkApi.do }
+    - { url: "/customers/{id}/addresses" }
+  no_match:
+    - { url: /wallet/address }
+    - { url: /network/ip-address }
+    - { url: /account/email-address }
+    - { url: /shipping/tracking }
+    - { url: /assets/address.js }
