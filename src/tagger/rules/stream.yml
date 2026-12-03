@@ -1,0 +1,44 @@
+# Long-lived HTTP streams, including server-sent events and video streams.
+key: stream
+name: Stream Tagger
+summary: Identifies HTTP streaming and server-sent event endpoints
+order: 480
+tag:
+  tagger: Stream
+  description: HTTP streaming endpoint. Check connection limits and whether streams stop when credentials expire or access is revoked.
+match:
+  protocol: [http, https]
+  not:
+    any:
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+      # WebSocket libraries can expose an HTTP transport or upgrade endpoint.
+      - url_contains: [socket.io, sockjs]
+      - path_segment: [websocket, websockets]
+      - param: { type: header, name: [sec_websocket_key, sec_websocket_accept] }
+      - param: { type: header, name: upgrade, value_contains: websocket }
+      - param:
+          type: header
+          name: [sec_websocket_version, sec_websocket_protocol, sec_websocket_extensions]
+          min: 2
+  any:
+    - path_segment: [stream, streams, streaming, sse, eventstream]
+    - param: { type: header, name: accept, value_contains: text/event-stream }
+examples:
+  match:
+    - { url: /stream-bytes }
+    - { url: /Documents/Stream }
+    - { url: /events/sse }
+    - { method: POST, url: /responses, params: [{ name: Accept, value: text/event-stream, type: header }] }
+    - { url: "/video/{id}/stream" }
+    - { url: /stream, params: [{ name: Sec-WebSocket-Version, type: header }] }
+  no_match:
+    - { url: /stream, protocol: wss }
+    - { url: /stream/socket.io }
+    - { url: /stream, params: [{ name: Upgrade, value: websocket, type: header }] }
+    - url: /stream
+      params:
+        - { name: Sec-WebSocket-Version, type: header }
+        - { name: Sec-WebSocket-Protocol, type: header }
+    - { url: /assets/stream.js }
+    - { url: /events/poll }
