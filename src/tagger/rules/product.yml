@@ -1,0 +1,31 @@
+key: product
+name: Product Tagger
+summary: Identifies product and catalog endpoints
+order: 520
+tag:
+  tagger: Product
+  description: Product or catalog endpoint. Review authorization to view unpublished products and change prices, discounts, or stock.
+match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+  any:
+    - path_segment: [product, products, goods]
+    - all:
+        - path_segment: [catalog, catalogs, catalogue, catalogues]
+        # The registry API uses _catalog to list container repositories.
+        - not:
+            url_contains: /v2/_catalog
+examples:
+  match:
+    - { url: /catalog }
+    - { url: /products }
+    - { method: POST, url: /products }
+    - { url: /goods/view }
+    - { url: "/api/catalogue/{id}" }
+  no_match:
+    - { url: /v2/_catalog }
+    - { url: "/registry/v2/_catalog?n=100" }
+    - { url: /work/items }
+    - { url: /productivity/reports }
+    - { url: /assets/js/products.js }
