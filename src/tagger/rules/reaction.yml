@@ -1,0 +1,33 @@
+key: reaction
+name: Reaction Tagger
+summary: Identifies likes, votes, follows, bookmarks and other reactions
+order: 430
+tag:
+  tagger: Reaction
+  description: Reaction endpoint. Review duplicate or concurrent submissions that can inflate counts, authorization to act on behalf of another user, and access to private bookmarks.
+match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+  any:
+    - path_segment: [reaction, reactions, like, likes, unlike, vote, votes, upvote, downvote,
+                     favorite, favorites, favourite, favourites, bookmark, bookmarks,
+                     wishlist, wishlists, unfollow]
+    - all:
+        - path_segment: follow
+        - not:
+            url_contains: [/follow-up, /follow_up, /follow.up]
+examples:
+  match:
+    - { url: /votes }
+    - { method: POST, url: "/posts/{id}/like" }
+    - { method: POST, url: "/users/{id}/follow" }
+    - { method: POST, url: "/users/{id}/unfollow" }
+    - { method: DELETE, url: "/bookmarks/{id}" }
+    - { url: /account/wishlist }
+    - { url: "/issues/{id}/reactions" }
+  no_match:
+    - { url: /recommendations }
+    - { url: /customers/follow-up }
+    - { url: /support/follow_up }
+    - { url: /static/js/votes.js }
