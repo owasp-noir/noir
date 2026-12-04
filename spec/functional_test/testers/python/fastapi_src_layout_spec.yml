@@ -1,0 +1,11 @@
+fixture: fixtures/python/fastapi_src_layout/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/orders/{order_id}"
+    method: "GET"
+    params:
+      - {name: "order_id", type: "path"}
+  - url: "/invoices/{invoice_id}"
+    method: "GET"
+    params:
+      - {name: "invoice_id", type: "path"}
