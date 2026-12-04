@@ -996,7 +996,13 @@ module Analyzer::CSharp::Common
   protected def body_type_params(param_def : String, param_type : String, file : String,
                                  lines : Array(String), masked_lines : Array(String)) : Array(Param)?
     decl = param_def.gsub(ATTRIBUTE_LIST_RE, "").sub(/=.*/m, "").gsub(/\b(?:ref|out|in|params|this)\s+/, "").strip
-    type = decl.sub(/\s*[A-Za-z_]\w*\z/, "").rchop('?')
+    type = decl.sub(/\s*[A-Za-z_]\w*\z/, "")
+    body_type_params_for_type(type, param_type, file, lines, masked_lines)
+  end
+
+  protected def body_type_params_for_type(type : String, param_type : String, file : String,
+                                          lines : Array(String), masked_lines : Array(String)) : Array(Param)?
+    type = type.rchop('?')
     if param_type == "json" && (element = type.match(JSON_COLLECTION_BODY_RE))
       type = element[1]? || element[2]
     end

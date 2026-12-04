@@ -58,6 +58,22 @@ expected_endpoints = [
   # `async context => …` is the RequestDelegate overload: `context` is the
   # HttpContext, not a query value.
   Endpoint.new("/raw", "GET"),
+  Endpoint.new("/webhook", "POST", [
+    Param.new("secret", "", "json"),
+    Param.new("orderId", "", "json"),
+  ]),
+  Endpoint.new("/webhook-bound", "POST", [
+    Param.new("secret", "", "json"),
+    Param.new("orderId", "", "json"),
+  ]),
+  Endpoint.new("/webhook-named", "POST", [
+    Param.new("event_type", "", "json"),
+  ]),
+  Endpoint.new("/webhook-context", "POST", [
+    Param.new("secret", "", "json"),
+    Param.new("orderId", "", "json"),
+  ]),
+  Endpoint.new("/webhook-nonrequest", "POST"),
 ]
 
 tester = FunctionalTester.new("fixtures/csharp/aspnet_core_minimal_api/", {

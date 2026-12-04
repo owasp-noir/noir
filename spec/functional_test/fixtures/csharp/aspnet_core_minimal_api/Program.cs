@@ -1,6 +1,10 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
+using System.Collections.Generic;
+using System.Text.Json.Serialization;
+using System.Threading.Tasks;
 
 var builder = WebApplication.CreateBuilder(args);
 var app = builder.Build();
@@ -56,9 +60,39 @@ app.MapGroup("/chain")
 app.MapGet("/smile-(", (string a) => a);
 app.MapMethods("/after-smile", new[] { "PUT" }, (string q) => q);
 
+app.MapPost("/webhook", async (HttpRequest req) =>
+{
+    var body = await req.ReadFromJsonAsync<Hook>();
+    return Results.Ok(body?.OrderId);
+});
+app.MapPost("/webhook-bound", (Hook body) => Results.Ok(body.OrderId));
+app.MapPost("/webhook-named", ReadWebhook);
+app.MapPost("/webhook-context", async context =>
+{
+    var body = await context.Request.ReadFromJsonAsync<Hook[]>();
+    await context.Response.WriteAsJsonAsync(body);
+});
+app.MapPost("/webhook-nonrequest", async ([FromServices] HookReader reader, HttpRequest req) =>
+{
+    // Compare with req.ReadFromJsonAsync<Hook>().
+    var example = "req.ReadFromJsonAsync<Hook>()";
+    return Results.Ok(await reader.ReadFromJsonAsync<Hook>());
+});
+
+static async Task<IResult> ReadWebhook(Microsoft.AspNetCore.Http.HttpContext context) =>
+    Results.Ok(await context.Request.ReadFromJsonAsync<List<NamedHook>>());
+
 app.Run();
 
 record CreateUserRequest(string Name);
 record UpdateUserRequest(string Name);
 record CreateOrderRequest(string Id);
 record SearchFilter(string Keyword);
+record Hook(string Secret, string OrderId);
+record NamedHook([property: JsonPropertyName("event_type")] string EventType,
+    [property: JsonIgnore] string? LocalNote = null);
+
+interface HookReader
+{
+    ValueTask<T?> ReadFromJsonAsync<T>();
+}

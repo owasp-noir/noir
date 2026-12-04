@@ -244,6 +244,11 @@ module Noir
       Unit.new(@types, @top_types)
     end
 
+    # Parses source containing only a comma-separated parameter list.
+    def parse_parameter_list : Array(Parameter)
+      parse_params(0, @size)
+    end
+
     private def line_of(offset : Int32) : Int32
       index = @line_starts.bsearch_index { |start| start > offset } || @line_starts.size
       index - 1
@@ -506,7 +511,7 @@ module Noir
       end
       params = nil
       if @m[j]? == '(' && (close = matching(j, stop))
-        params = parse_params(j, close)
+        params = parse_params(j + 1, close)
         j = close + 1
       end
       # The base list and constraints run to the body or the `;`.
@@ -684,7 +689,7 @@ module Noir
         head = head[0, lt]
       end
       return_type = kind == :method ? return_type_text(from, from + head.size, name) : ""
-      params = parse_params(paren, close)
+      params = parse_params(paren + 1, close)
       j = skip_ws(close + 1, stop)
       initializer = nil
       initializer_args = nil
@@ -821,8 +826,8 @@ module Noir
       attrs
     end
 
-    private def parse_params(open : Int32, close : Int32) : Array(Parameter)
-      split_top(open + 1, close, angles: true).compact_map do |(from, to)|
+    private def parse_params(start : Int32, close : Int32) : Array(Parameter)
+      split_top(start, close, angles: true).compact_map do |(from, to)|
         i = skip_ws(from, to)
         attrs = [] of Attribute
         while i < to && @m[i] == '['
