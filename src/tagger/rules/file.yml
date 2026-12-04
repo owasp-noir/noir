@@ -1,0 +1,41 @@
+key: file
+name: File Tagger
+summary: Identifies stored file, document and attachment endpoints
+order: 350
+tag:
+  tagger: File
+  description: Stored file or attachment endpoint. Check authorization for individual files and validation of any caller-supplied paths.
+match:
+  protocol: [http, https]
+  path_segment: [file, files, document, documents, attachment, attachments, photo, photos]
+  not:
+    any:
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+      # Static catch-all mounts can omit a path parameter that a handler reads.
+      - all:
+          - url_contains: ["/*", "{*", "...}"]
+          - not: { param: { type: path } }
+      # Explicit upload and download actions have their own taggers.
+      - path_segment: [upload, uploads, import, imports, download, downloads, export, exports]
+      - all:
+          - method: [POST, PUT, PATCH]
+          - param: { type: file }
+examples:
+  match:
+    - { url: "/api/files/{id}" }
+    - { url: "/api/files/{*path}", params: [{ name: path, type: path }] }
+    - { url: "/files/*path", params: [{ name: path, type: path }] }
+    - { method: PUT, url: /document }
+    - { method: DELETE, url: "/messages/{messageId}/attachments/{attachmentId}" }
+    - { url: /photos }
+  no_match:
+    - { url: /images/logo.png }
+    - { url: /files/banner.svg }
+    - { url: "/files/*" }
+    - { url: "/files/**" }
+    - { url: "/files/{path...}" }
+    - { method: POST, url: /files/upload }
+    - { method: POST, url: /photos, params: [{ name: photo, type: file }] }
+    - { url: "/files/{id}/download" }
+    - { url: /media/settings }
