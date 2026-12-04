@@ -43,12 +43,15 @@ jobs:
 | `url` | 엔드포인트의 기준 URL (`-u/--url`) | 아니오 | `` |
 | `format` | 출력 형식 (`plain`, `yaml`, `json`, `jsonl`, `markdown-table`, `curl`, `httpie`, `oas2`, `oas3` 등) | 아니오 | `json` |
 | `output_file` | 결과를 파일로 저장 (`-o/--output`) | 아니오 | `` |
-| `techs` | 추가할 기술 지정 (`-t/--techs`) | 아니오 | `` |
+| `techs` | 자동으로 감지한 기술에 쉼표로 구분한 기술을 추가 (`-t/--techs`) | 아니오 | `` |
+| `only_techs` | 자동 감지 대상을 쉼표로 구분한 기술로 제한 (`--only-techs`) | 아니오 | `` |
 | `exclude_techs` | 제외할 기술 지정 (`--exclude-techs`) | 아니오 | `` |
+| `exclude_path` | `base_path` 기준으로 쉼표로 구분한 글롭에 맞는 파일과 디렉터리를 제외 (`--exclude-path`) | 아니오 | `` |
 | `passive_scan` | 패시브 보안 스캔 켜기 (`-P/--passive-scan`) | 아니오 | `false` |
 | `passive_scan_severity` | 패시브 스캔 최소 심각도 (`critical`, `high`, `medium`, `low`) | 아니오 | `high` |
 | `use_all_taggers` | 모든 태거 활성화 (`-T/--use-all-taggers`) | 아니오 | `false` |
 | `use_taggers` | 특정 태거만 활성화 (`--use-taggers`) | 아니오 | `` |
+| `tagger_rules` | 워크스페이스 기준으로 파일이나 디렉터리 하나에서 커스텀 YAML 태그 규칙을 불러옴 (`--tagger-rules`) | 아니오 | `` |
 | `include_path` | `plain` 출력에 소스 파일 경로 추가. JSON에는 항상 들어 있음 (`--include path`) | 아니오 | `false` |
 | `verbose` | 상세 출력 (`--verbose`) | 아니오 | `false` |
 | `debug` | 디버그 출력 (`-d/--debug`) | 아니오 | `false` |
@@ -130,6 +133,20 @@ jobs:
         with:
           name: noir-security-results
           path: noir-results.json
+~~~
+
+### 스캔 범위 지정
+
+이 예시는 자동 감지 대상을 Express와 FastAPI로 제한하고, `src` 아래 의존성 디렉터리를 건너뛰며, 워크스페이스의 `.github/noir/taggers` 디렉터리에서 커스텀 규칙을 불러옵니다. 커스텀 규칙은 `use_all_taggers`를 켜지 않아도 실행됩니다.
+
+~~~yaml
+- name: Run OWASP Noir with custom scope
+  uses: owasp-noir/noir@main
+  with:
+    base_path: 'src'
+    only_techs: 'js_express,python_fastapi'
+    exclude_path: 'vendor,node_modules'
+    tagger_rules: '.github/noir/taggers'
 ~~~
 
 ### 모노레포 매트릭스

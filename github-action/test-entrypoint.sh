@@ -185,6 +185,52 @@ else
   note_fail "command echo printed a secret value (or was missing)"
 fi
 
+echo "[7] only_techs, exclude_path and workspace-relative tagger_rules"
+ws="$(mktemp -d)"
+cp -R "$FIXTURE" "$ws/src"
+mkdir "$ws/team rules"
+cat >"$ws/team rules/action.yml" <<'YAML'
+key: action_rule_check
+name: Action rule check
+summary: Test rule for the Action entrypoint
+order: 1000
+tag:
+  tagger: Action
+  description: Verifies an Action input can load a custom rule
+match:
+  path_segment: paren
+YAML
+if docker run --rm \
+    -v "$ws":/github/workspace \
+    -w /github/workspace \
+    -e GITHUB_OUTPUT=/github/workspace/.noir-output \
+    -e INPUT_BASE_PATH=src \
+    -e INPUT_ONLY_TECHS=crystal_kemal,crystal_amber \
+    -e INPUT_EXCLUDE_PATH='kemal_callees/**,amber_callees/**' \
+    -e INPUT_TAGGER_RULES='team rules/action.yml' \
+    --entrypoint /entrypoint.sh \
+    "$IMAGE" >"$ws/stdout" 2>"$ws/stderr"; then
+  ep="$(gh_output "$ws" | sed -n 's/^endpoints=//p')"
+  if jq -e '(.scan_technologies | sort) == ["crystal_amber", "crystal_kemal"]' <<<"$ep" >/dev/null; then
+    note_pass "auto-detection is limited to the two requested technologies"
+  else
+    note_fail "only_techs did not restrict auto-detection"
+  fi
+  if jq -e 'all(.endpoints[].details.code_paths[]?; .path | test("/(kemal_callees|amber_callees)/") | not)' <<<"$ep" >/dev/null; then
+    note_pass "both exclude_path globs removed matching routes"
+  else
+    note_fail "exclude_path allowed routes from an excluded path"
+  fi
+  if jq -e 'any(.endpoints[]; .url == "/paren" and any(.tags[]; .name == "action_rule_check"))' <<<"$ep" >/dev/null; then
+    note_pass "custom rule loaded from a workspace path with spaces"
+  else
+    note_fail "tagger_rules did not apply the custom tag"
+  fi
+else
+  note_fail "entrypoint exited non-zero"
+  cat "$ws/stderr" >&2 || true
+fi
+
 echo
 if [[ "$fail_count" -eq 0 ]]; then
   echo "All action entrypoint checks passed."

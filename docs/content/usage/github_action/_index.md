@@ -43,12 +43,15 @@ jobs:
 | `url` | Base URL for endpoints (equivalent to `-u/--url`) | No | `` |
 | `format` | Output format (`plain`, `yaml`, `json`, `jsonl`, `markdown-table`, `curl`, `httpie`, `oas2`, `oas3`, etc.) | No | `json` |
 | `output_file` | Write results to a file (equivalent to `-o/--output`) | No | `` |
-| `techs` | Technologies to include (equivalent to `-t/--techs`) | No | `` |
+| `techs` | Add comma-separated technologies to those automatically detected (`-t/--techs`) | No | `` |
+| `only_techs` | Restrict automatic detection to comma-separated technologies (`--only-techs`) | No | `` |
 | `exclude_techs` | Technologies to exclude (`--exclude-techs`) | No | `` |
+| `exclude_path` | Skip files and directories matching comma-separated globs relative to `base_path` (`--exclude-path`) | No | `` |
 | `passive_scan` | Enable passive security scan (`-P/--passive-scan`) | No | `false` |
 | `passive_scan_severity` | Minimum severity for passive scan (`critical`, `high`, `medium`, `low`) | No | `high` |
 | `use_all_taggers` | Enable all taggers (`-T/--use-all-taggers`) | No | `false` |
 | `use_taggers` | Enable specific taggers (`--use-taggers`) | No | `` |
+| `tagger_rules` | Load custom YAML tag rules from one file or directory relative to the workspace (`--tagger-rules`) | No | `` |
 | `include_path` | Add source file paths to `plain` output; JSON always has them (`--include path`) | No | `false` |
 | `verbose` | Verbose output (`--verbose`) | No | `false` |
 | `debug` | Debug output (`-d/--debug`) | No | `false` |
@@ -130,6 +133,20 @@ jobs:
         with:
           name: noir-security-results
           path: noir-results.json
+~~~
+
+### Scan With Custom Scope
+
+This example limits automatic detection to Express and FastAPI, skips dependency directories under `src`, and loads custom rules from the workspace's `.github/noir/taggers` directory. Custom rules run without `use_all_taggers`.
+
+~~~yaml
+- name: Run OWASP Noir with custom scope
+  uses: owasp-noir/noir@main
+  with:
+    base_path: 'src'
+    only_techs: 'js_express,python_fastapi'
+    exclude_path: 'vendor,node_modules'
+    tagger_rules: '.github/noir/taggers'
 ~~~
 
 ### Monorepo Matrix
