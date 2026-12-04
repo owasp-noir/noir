@@ -154,6 +154,7 @@ These tags say what an endpoint is for, so reviewers can start with the high-sta
 | `llm` | LLM-backed chat, completion, and embedding endpoints | Prompt injection, context exposure, request quotas, and safe output handling |
 | `location` | Location and geolocation data | Access to location history and coordinate precision |
 | `login` | Sign-in, sign-up, and sign-out flows | Rate limits, account enumeration, and logout CSRF |
+| `member` | Member administration and account lifecycle | Member enumeration, authorization to change member records, and handling of locked or dormant accounts |
 | `messaging` | SMS and KakaoTalk message sending | Sender and recipient validation, authorization, and sending limits |
 | `notification` | Push and in-app notifications | Notification ownership and permission to send to users or topics |
 | `order` | Orders and shopping carts | Order ownership and enforcement of price, quantity, and state |

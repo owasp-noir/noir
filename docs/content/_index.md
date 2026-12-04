@@ -111,7 +111,7 @@ template = "landing"
     <article class="cell cell-e" data-reveal style="--reveal-delay: 140ms">
       <div class="cell-body">
         <h3>Semantic tags</h3>
-        <p>68 general taggers label endpoints and parameters.</p>
+        <p>69 general taggers label endpoints and parameters.</p>
         <div class="tag-cloud">
           <code>account_recovery</code><code>address</code><code>admin</code><code>api_docs</code><code>api_key</code><code>approval</code>
           <code>audit</code><code>backup</code><code>bulk</code><code>cache</code><code>calendar</code><code>captcha</code>
@@ -119,7 +119,7 @@ template = "landing"
           <code>device</code><code>export</code><code>feed</code><code>file</code><code>file_upload</code><code>gift</code>
           <code>graphql</code><code>health</code><code>hunt</code><code>identity_verification</code><code>image</code><code>inventory</code>
           <code>invite</code><code>jwt</code><code>legacy</code><code>llm</code><code>location</code><code>login</code>
-          <code>mcp</code><code>messaging</code><code>notification</code><code>oauth</code><code>order</code><code>payment</code>
+          <code>mcp</code><code>member</code><code>messaging</code><code>notification</code><code>oauth</code><code>order</code><code>payment</code>
           <code>permission</code><code>pii</code><code>product</code><code>profile</code><code>promotion</code><code>proxy</code>
           <code>reaction</code><code>redirect</code><code>report</code><code>reservation</code><code>rpc</code><code>search</code>
           <code>session</code><code>settings</code><code>share</code><code>shipping</code><code>soap</code><code>stream</code>

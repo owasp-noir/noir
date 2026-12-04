@@ -1,0 +1,53 @@
+key: member
+name: Member Tagger
+summary: Identifies member administration and account lifecycle endpoints
+order: 390
+tag:
+  tagger: Member
+  description: Member management endpoint. Review protections against member enumeration, unauthorized changes to member records, and incorrect transitions for locked or dormant accounts.
+match:
+  protocol: [http, https]
+  not:
+    any:
+      # Organization membership is covered by the tenant tagger.
+      - path_segment: [tenant, tenants, org, orgs, organization, organizations,
+                       organisation, organisations, workspace, workspaces, team, teams]
+      - path_segment: [login, logon, signin, signup, register, registration,
+                       logout, logoff, signout, password, passwd, inicis, okname]
+      - url_contains: [/sign-in, /sign_in, /sign-up, /sign_up, /sign-out, /sign_out,
+                       actionlogin, actionlogout, egovloginusr,
+                       identity-verification, identity_verification, identityverification,
+                       /member_cert_refresh, /member_cert_cleanup,
+                       /uss/umt/egovmbersbscrb, /uss/umt/egovmberpassword]
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+  any:
+    # Gnuboard uses compound paths such as member_confirm.php.
+    - path_segment: [member, members, membership, memberships]
+    # eGovFrame names the actions in its member management controller EgovMber*.
+    - url_contains: /uss/umt/egovmber
+examples:
+  match:
+    - { url: /bbs/member_confirm.php }
+    - { method: POST, url: /bbs/member_leave.php }
+    - { url: /adm/member_list.php }
+    - { url: /uss/umt/EgovMberManage.do }
+    - { method: POST, url: /uss/umt/EgovMberInsert.do }
+    - { method: POST, url: /uss/umt/EgovMberLockIncorrect.do }
+    - { method: PATCH, url: "/api/members/{id}" }
+  no_match:
+    - { url: /phone/number }
+    - { url: /auth/remember-me }
+    - { url: "/orgs/{org}/members" }
+    - { url: "/teams/{team}/members" }
+    - { method: POST, url: /members/sign-up }
+    - { method: POST, url: /members/login }
+    - { method: POST, url: /member/actionLogin.do }
+    - { method: POST, url: /member/actionLogout.do }
+    - { url: /members/egovLoginUsr.do }
+    - { method: POST, url: /uss/umt/EgovMberSbscrb.do }
+    - { method: POST, url: /uss/umt/EgovMberPasswordUpdt.do }
+    - { method: POST, url: /members/identity-verification/complete }
+    - { method: POST, url: /member/inicis/success }
+    - { url: /bbs/member_cert_refresh.php }
+    - { url: /static/js/member.js }
