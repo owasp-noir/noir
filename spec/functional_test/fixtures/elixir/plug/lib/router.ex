@@ -85,7 +85,22 @@ defmodule ElixirPlug.Router do
 
   # Match with via option
   match "/webhook", via: [:post, :put] do
-    send_resp(conn, 200, "Webhook received")
+    {:ok, body, conn} = Plug.Conn.read_body(
+      conn,
+      length: 64_000
+    )
+    data = Jason.decode!(body)
+    secret = data["secret"]
+    _duplicate = data["secret"]
+    _event = Map.fetch!(data, "event")
+    _example = 'data["quoted"]'
+    _sigil = ~S(log(data["sigil"]))
+    _more_text = ~S|note; data["semicolon_sigil"]|
+    # data["commented"]
+
+    data = Jason.decode!(~s({"local": "value"}))
+    _local = data["local"]
+    send_resp(conn, 200, "Webhook received: #{secret}")
   end
 
   # Simple match (defaults to GET)
@@ -101,6 +116,9 @@ defmodule ElixirPlug.Router do
 
   # `via:` also accepts a single atom, not just a list
   match "/webhook-query", via: :query do
+    body = ~s({"unrelated": "value"})
+    data = Jason.decode!(body)
+    _unrelated = data["unrelated"]
     send_resp(conn, 200, "Webhook query received")
   end
 

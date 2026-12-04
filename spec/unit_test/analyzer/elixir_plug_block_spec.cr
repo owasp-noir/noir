@@ -39,4 +39,33 @@ describe Analyzer::Elixir::Plug do
     routes["PUT /after"].should eq(["after:form"])
     routes["DELETE /trailing"].should be_empty
   end
+
+  it "keeps JSON bindings local to their route and nested branch" do
+    source = <<-ELIXIR
+      defmodule MyRouter do
+        use Plug.Router
+
+        post "/raw" do
+          {:ok, data, conn} = read_body(conn)
+          data = Jason.decode!(data)
+          if enabled?() do
+            data = Jason.decode!(~s({"local": 1}))
+            _local = data["local"]
+          else
+            _branch = data["branch"]
+          end
+          _outside = data["outside"]
+        end
+
+        post "/other" do
+          data = Jason.decode!(~s({"unrelated": 1}))
+          _unrelated = data["unrelated"]
+        end
+      end
+      ELIXIR
+
+    routes = plug_routes(source)
+    routes["POST /raw"].should eq(["branch:json", "outside:json"])
+    routes["POST /other"].should be_empty
+  end
 end

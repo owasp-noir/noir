@@ -32,6 +32,13 @@ describe Noir::CallFold do
     ])
   end
 
+  it "can blank consumed lines without shifting subsequent source lines" do
+    lines = ["f(", "  x = arg()", ")", "g(x)"]
+    Noir::CallFold.fold(lines, keep_continuations: false) { |l| l }.should eq([
+      "f(x = arg())", "", "", "g(x)",
+    ])
+  end
+
   it "leaves comments, strings and long calls unfolded" do
     lines = ["  # params.fetch(", "  #   :ghost)", "  x = \"(\" + y", "  z"]
     Noir::CallFold.fold(lines) { |l| cut_hash_comment(l) }.should eq(["", "", "  x = \"(\" + y", "  z"])

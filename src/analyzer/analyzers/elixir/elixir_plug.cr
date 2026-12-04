@@ -1,4 +1,5 @@
 require "../../engines/elixir_engine"
+require "../../../miniparsers/elixir_plug_json_body"
 require "../../../utils/call_fold"
 
 module Analyzer::Elixir
@@ -225,10 +226,11 @@ module Analyzer::Elixir
       # Find the end of the current route block (find matching "end")
       end_index = block_end || find_block_end(lines, start_index)
       return params if end_index == -1
+      block_lines = lines[start_index..end_index]
 
       # Extract parameters from the block content, with a wrapped read
       # (`get_req_header(` / `conn,` / `"x-key"` / `)`) folded.
-      Noir::CallFold.fold(lines[start_index..end_index]) { |l| strip_trailing_comment(l) }.each do |line|
+      Noir::CallFold.fold(block_lines) { |l| strip_trailing_comment(l) }.each do |line|
         has_conn = line.includes?("conn.")
         has_header = line.includes?("get_req_header")
         next unless has_conn || has_header
@@ -295,6 +297,10 @@ module Analyzer::Elixir
             end
           end
         end
+      end
+
+      Noir::ElixirPlugJsonBody.keys(block_lines) { |line| elixir_block_depth_delta(line) }.each do |key|
+        params << Param.new(key, "", "json")
       end
 
       params
