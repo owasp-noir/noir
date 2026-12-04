@@ -22,11 +22,19 @@ inputs:
     required: false
     default: ""
   techs:
-    description: Specify the technologies to use (equivalent to -t/--techs)
+    description: Add comma-separated technologies to those automatically detected (equivalent to -t/--techs)
+    required: false
+    default: ""
+  only_techs:
+    description: Restrict automatic detection to comma-separated technologies (equivalent to --only-techs)
     required: false
     default: ""
   exclude_techs:
     description: Specify the technologies to be excluded (equivalent to --exclude-techs)
+    required: false
+    default: ""
+  exclude_path:
+    description: Skip files and directories matching comma-separated globs relative to base_path (equivalent to --exclude-path)
     required: false
     default: ""
   passive_scan:
@@ -43,6 +51,10 @@ inputs:
     default: "false"
   use_taggers:
     description: Activates specific taggers (equivalent to --use-taggers)
+    required: false
+    default: ""
+  tagger_rules:
+    description: Load custom YAML tag rules from a workspace-relative file or directory (equivalent to --tagger-rules)
     required: false
     default: ""
   include_path:
@@ -204,6 +216,10 @@ runs:
     - name: Run Noir
       id: noir
       shell: bash
+      env:
+        INPUT_ONLY_TECHS: ${{ inputs.only_techs }}
+        INPUT_EXCLUDE_PATH: ${{ inputs.exclude_path }}
+        INPUT_TAGGER_RULES: ${{ inputs.tagger_rules }}
       run: |
         # Captured rather than left to `bash -e`: a `fail_on` match exits
         # non-zero on purpose, and the outputs below still have to be
@@ -221,11 +237,14 @@ runs:
           -e INPUT_FORMAT="${{ inputs.format }}" \
           -e INPUT_OUTPUT_FILE="${{ inputs.output_file }}" \
           -e INPUT_TECHS="${{ inputs.techs }}" \
+          -e INPUT_ONLY_TECHS \
           -e INPUT_EXCLUDE_TECHS="${{ inputs.exclude_techs }}" \
+          -e INPUT_EXCLUDE_PATH \
           -e INPUT_PASSIVE_SCAN="${{ inputs.passive_scan }}" \
           -e INPUT_PASSIVE_SCAN_SEVERITY="${{ inputs.passive_scan_severity }}" \
           -e INPUT_USE_ALL_TAGGERS="${{ inputs.use_all_taggers }}" \
           -e INPUT_USE_TAGGERS="${{ inputs.use_taggers }}" \
+          -e INPUT_TAGGER_RULES \
           -e INPUT_INCLUDE_PATH="${{ inputs.include_path }}" \
           -e INPUT_VERBOSE="${{ inputs.verbose }}" \
           -e INPUT_DEBUG="${{ inputs.debug }}" \

@@ -31,11 +31,14 @@ url="${INPUT_URL:-}"
 format="${INPUT_FORMAT:-json}"
 output_file="${INPUT_OUTPUT_FILE:-/tmp/noir_output.json}"
 techs="${INPUT_TECHS:-}"
+only_techs="${INPUT_ONLY_TECHS:-}"
 exclude_techs="${INPUT_EXCLUDE_TECHS:-}"
+exclude_path="${INPUT_EXCLUDE_PATH:-}"
 passive_scan="${INPUT_PASSIVE_SCAN:-false}"
 passive_scan_severity="${INPUT_PASSIVE_SCAN_SEVERITY:-high}"
 use_all_taggers="${INPUT_USE_ALL_TAGGERS:-false}"
 use_taggers="${INPUT_USE_TAGGERS:-}"
+tagger_rules="${INPUT_TAGGER_RULES:-}"
 include_path="${INPUT_INCLUDE_PATH:-false}"
 verbose="${INPUT_VERBOSE:-false}"
 debug="${INPUT_DEBUG:-false}"
@@ -69,7 +72,9 @@ set -- noir -b "$base_path" -f "$format" -o "$output_file"
 [ "$no_log" = "true" ]  && set -- "$@" --no-log
 [ -n "$url" ]           && set -- "$@" -u "$url"
 [ -n "$techs" ]         && set -- "$@" -t "$techs"
+[ -n "$only_techs" ]    && set -- "$@" --only-techs "$only_techs"
 [ -n "$exclude_techs" ] && set -- "$@" --exclude-techs "$exclude_techs"
+[ -n "$exclude_path" ]  && set -- "$@" --exclude-path "$exclude_path"
 
 if [ "$passive_scan" = "true" ]; then
     set -- "$@" -P
@@ -78,6 +83,7 @@ fi
 
 [ "$use_all_taggers" = "true" ]  && set -- "$@" -T
 [ -n "$use_taggers" ]            && set -- "$@" --use-taggers "$use_taggers"
+[ -n "$tagger_rules" ]           && set -- "$@" --tagger-rules "$tagger_rules"
 [ "$include_path" = "true" ]     && set -- "$@" --include-path
 [ "$verbose" = "true" ]          && set -- "$@" --verbose
 [ "$debug" = "true" ]            && set -- "$@" -d
