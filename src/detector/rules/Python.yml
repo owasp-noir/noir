@@ -115,6 +115,26 @@ Cli:
     no_match:
       - {path: 'app.py', content: "# import argparse"}
 
+Connexion:
+  key: python_connexion
+  files: {extensions: [.py]}
+  match:
+    all:
+      - contains: connexion
+      - any:
+          - regex: '(^|\n)\s*import\s+(?:[\w.]+\s*,\s*)*connexion(\s|,|\.|$)'
+          - regex: '(^|\n)\s*from\s+connexion(\.\w+)*\s+import\s+'
+  examples:
+    match:
+      - {path: app.py, content: "import connexion\napp = connexion.App(__name__)"}
+      - {path: app.py, content: "from connexion import FlaskApp"}
+      - {path: app.py, content: "import os, connexion"}
+      - {path: app.py, content: "from connexion.resolver import RestyResolver"}
+    no_match:
+      - {path: app.py, content: "# import connexion"}
+      - {path: app.py, content: "import connexion_utils"}
+      - {path: app.txt, content: "import connexion"}
+
 Django:
   key: python_django
   files: {extensions: [.py]}

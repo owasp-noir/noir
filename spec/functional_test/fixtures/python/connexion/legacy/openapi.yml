@@ -1,0 +1,18 @@
+# Kept for reference: no `add_api` call loads this document.
+openapi: 3.0.1
+info:
+  title: Legacy API
+  version: "0.9"
+paths:
+  /legacy/users/register:
+    post:
+      operationId: api.users.register
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username: {type: string}
+      responses:
+        "200": {description: Registered}

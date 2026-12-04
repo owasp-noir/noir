@@ -1,0 +1,75 @@
+openapi: 3.0.1
+info:
+  title: Connexion fixture
+  version: "1.0"
+servers:
+  - url: /api/{version}
+    variables:
+      version: {default: v1}
+paths:
+  /users/register:
+    post:
+      operationId: api.users.register
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username: {type: string}
+                password: {type: string}
+      responses:
+        "200": {description: Registered}
+  /users/{username}/email:
+    put:
+      operationId: api.users.update_email
+      parameters:
+        - {name: username, in: path, required: true, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: {type: string}
+      responses:
+        "200": {description: Updated}
+  /users:
+    get:
+      x-openapi-router-controller: api.users
+      operationId: search
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+      responses:
+        "200": {description: Users}
+  /orders:
+    post:
+      operationId: api.orders.Orders.create
+      requestBody:
+        x-body-name: order
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sku: {type: string}
+      responses:
+        "200": {description: Created}
+  /login:
+    post:
+      operationId: api.users.login
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                username: {type: string}
+                password: {type: string}
+      responses:
+        "200": {description: Logged in}
+  /health:
+    get:
+      operationId: api.status.health
+      responses:
+        "200": {description: OK}

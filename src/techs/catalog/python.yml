@@ -78,6 +78,20 @@ python_cli:
     static_path: false
     websocket: false
 
+python_connexion:
+  framework: "Connexion"
+  language: "Python"
+  similar: ["connexion", "python-connexion", "python_connexion"]
+  supported:
+    endpoint: true
+    method: true
+    # Routes and path parameters come from the OpenAPI document the app
+    # loads; the analyzer adds what each operation's handler reads.
+    params: {query: true, path: true, body: true, header: true, cookie: true}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 python_django:
   framework: "Django"
   language: "Python"

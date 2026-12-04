@@ -1,0 +1,44 @@
+fixture: fixtures/python/connexion/
+counts: {techs: 3, endpoints: 7}
+endpoints:
+  # `admin` is read by the handler but absent from the request schema.
+  - url: "/api/v1/users/register"
+    method: "POST"
+    params:
+      - {name: "admin", type: "json"}
+      - {name: "username", type: "json"}
+      - {name: "password", type: "json"}
+  # Keys read off the `body` argument Connexion passes the request body in.
+  - url: "/api/v1/users/{username}/email"
+    method: "PUT"
+    params:
+      - {name: "notify", type: "json"}
+      - {name: "email", type: "json"}
+      - {name: "username", type: "path"}
+  # Handler named by `x-openapi-router-controller` plus a bare operationId.
+  - url: "/api/v1/users"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "q", type: "query"}
+  # A class attribute as handler, with the body argument renamed by `x-body-name`.
+  - url: "/api/v1/orders"
+    method: "POST"
+    params:
+      - {name: "sku", type: "json"}
+      - {name: "coupon", type: "json"}
+  # A form body reaches the handler through the same argument.
+  - url: "/api/v1/login"
+    method: "POST"
+    params:
+      - {name: "username", type: "form"}
+      - {name: "otp", type: "form"}
+      - {name: "password", type: "form"}
+  # No implementation to read: the document's row stands alone.
+  - url: "/api/v1/health"
+    method: "GET"
+  # Not loaded by `add_api`, so its handler-shaped operationId is not followed.
+  - url: "/legacy/users/register"
+    method: "POST"
+    params:
+      - {name: "username", type: "json"}
