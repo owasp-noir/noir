@@ -21,16 +21,6 @@ module Analyzer::Specification
       server_base_path(servers.as_a.compact_map { |server_obj| server_url_yaml(server_obj) if server_obj.as_h? })
     end
 
-    # A path item's or operation's own `servers`, which replace the
-    # enclosing ones, or `fallback` when it declares none usable.
-    private def scoped_base_path(servers : (JSON::Any | YAML::Any)?, fallback : String) : String
-      return fallback unless list = servers.try(&.as_a?)
-      urls = list.compact_map do |server_obj|
-        server_obj.is_a?(JSON::Any) ? (server_url_json(server_obj) if server_obj.as_h?) : (server_url_yaml(server_obj) if server_obj.as_h?)
-      end
-      urls.any? { |url| (server_url_path(url) rescue nil) } ? server_base_path(urls) : fallback
-    end
-
     # Maps an OAS3 request-body content type to a Noir param type.
     private def param_type_for_content(content_type : String) : String?
       media_type = content_type.split(';', 2).first.strip.downcase
@@ -46,19 +36,6 @@ module Analyzer::Specification
           "json"
         end
       end
-    end
-
-    private def server_url_yaml(server_obj : YAML::Any) : String
-      url = server_obj[YAML::Any.new("url")]?.try(&.as_s?) || ""
-      if variables_node = server_obj[YAML::Any.new("variables")]?
-        if variables = variables_node.as_h?
-          variables.each do |name, variable_obj|
-            default = variable_obj.as_h?.try(&.[YAML::Any.new("default")]?).try(&.as_s?)
-            url = url.gsub("{#{name}}", default) if default
-          end
-        end
-      end
-      url
     end
 
     # Walks an OAS3 schema, emitting one Param per top-level property.
