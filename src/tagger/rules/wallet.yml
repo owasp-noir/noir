@@ -1,0 +1,26 @@
+# Wallet endpoints: balance reads and money movement (deposit / withdraw).
+key: wallet
+name: Wallet Tagger
+summary: Identifies wallet, balance, deposit and withdrawal endpoints
+order: 650
+tag:
+  tagger: Wallet
+  description: Wallet endpoint (balance inquiry, deposit, withdrawal); review for concurrent-withdrawal races, IDOR on another user's wallet, and negative-amount abuse.
+match:
+  any:
+    - path_segment: [wallet, wallets, balance, withdraw, withdrawal, deposit]
+    - param:
+        name: [wallet_id, walletId, balance, amount, deposit, withdraw, withdrawal]
+examples:
+  match:
+    - { method: GET, url: /wallet/balance }
+    - { method: POST, url: /wallets/42/withdraw }
+    - { method: POST, url: /wallet/deposit, params: [{ name: amount, type: json }] }
+    - { method: GET, url: /api/wallets/42 }
+    - { method: POST, url: /withdraw, params: [{ name: amount, type: json }] }
+  no_match:
+    - { url: /balancer/health }
+    - { url: /api/load-balancer }
+    - { method: POST, url: /api/payment/refund }
+    - { url: /api/cards/verify }
+    - { url: /api/user/preferences }
