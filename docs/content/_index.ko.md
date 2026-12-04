@@ -113,9 +113,20 @@ template = "landing"
     <article class="cell cell-e" data-reveal style="--reveal-delay: 140ms">
       <div class="cell-body">
         <h3>의미 태그</h3>
-        <p>17개의 태거가 어디부터 살펴봐야 하는지 알려주는 속성을 엔드포인트에 붙입니다.</p>
+        <p>일반 태거 68개가 엔드포인트와 파라미터에 태그를 붙입니다.</p>
         <div class="tag-cloud">
-          <code>cors</code><code>jwt</code><code>oauth</code><code>graphql</code><code>pii</code><code>payment</code><code>file_upload</code><code>webhook</code><code>websocket</code><code>soap</code><code>crypto</code><code>debug</code><code>admin</code><code>account_recovery</code><code>api_docs</code><code>hunt</code><code>mcp</code>
+          <code>account_recovery</code><code>address</code><code>admin</code><code>api_docs</code><code>api_key</code><code>approval</code>
+          <code>audit</code><code>backup</code><code>bulk</code><code>cache</code><code>calendar</code><code>captcha</code>
+          <code>comment</code><code>consent</code><code>cors</code><code>cron</code><code>crypto</code><code>debug</code>
+          <code>device</code><code>export</code><code>feed</code><code>file</code><code>file_upload</code><code>gift</code>
+          <code>graphql</code><code>health</code><code>hunt</code><code>identity_verification</code><code>image</code><code>inventory</code>
+          <code>invite</code><code>jwt</code><code>legacy</code><code>llm</code><code>location</code><code>login</code>
+          <code>mcp</code><code>messaging</code><code>notification</code><code>oauth</code><code>order</code><code>payment</code>
+          <code>permission</code><code>pii</code><code>product</code><code>profile</code><code>promotion</code><code>proxy</code>
+          <code>reaction</code><code>redirect</code><code>report</code><code>reservation</code><code>rpc</code><code>search</code>
+          <code>session</code><code>settings</code><code>share</code><code>shipping</code><code>soap</code><code>stream</code>
+          <code>subscription</code><code>support</code><code>survey</code><code>sync</code><code>tenant</code><code>version</code>
+          <code>webhook</code><code>websocket</code>
         </div>
       </div>
     </article>
