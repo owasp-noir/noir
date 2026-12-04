@@ -1,0 +1,36 @@
+key: comment
+name: Comment Tagger
+summary: Identifies comment, review and reply endpoints
+order: 340
+tag:
+  tagger: Comment
+  description: Comment, review or reply endpoint. Review how user-submitted content is rendered, spam controls, and authorization to edit or delete another user's contribution.
+match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+  any:
+    - path_segment: [comment, comments, reply, replies]
+    - all:
+        - path_segment: [review, reviews]
+        # Code review records are separate from their discussion endpoints.
+        - not:
+            any:
+              - path_segment: [pulls, pullrequests, mergerequests]
+              - url_contains: [/pull-requests/, /pull_requests/, /merge-requests/, /merge_requests/,
+                               /code-review, /code_review, /code.review]
+examples:
+  match:
+    - { method: POST, url: /comment }
+    - { method: POST, url: /replies }
+    - { url: /reviews }
+    - { url: "/products/{id}/reviews" }
+    - { method: DELETE, url: "/comments/{id}" }
+    - { url: "/pulls/{id}/reviews/{review_id}/comments" }
+  no_match:
+    - { url: "/pulls/{id}/reviews" }
+    - { url: "/projects/{id}/merge_requests/{request_id}/reviews" }
+    - { url: "/code-review/{id}" }
+    - { method: POST, url: /support/feedback }
+    - { url: /documents/preview }
+    - { url: /static/js/comments.js }
