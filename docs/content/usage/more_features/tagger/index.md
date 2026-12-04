@@ -58,7 +58,7 @@ noir scan <BASE_PATH> --tagger-rules ./team-rules
 noir list taggers --tagger-rules ./team-rules   # check the rules and their examples without scanning
 ```
 
-To load the rules on every scan, set `tagger_rules_path` in the config file. If a rule file is malformed, or its `key` is already taken by another tagger, the scan stops before it starts and the error names the file. If an `examples` entry doesn't behave as stated, noir prints a warning. The [rule format](https://github.com/owasp-noir/noir/blob/main/src/tagger/rules/README.md) lists every condition. Several built-in taggers (`admin`, `payment`, `soap`, `cors`, `websocket`, `webhook`, `crypto`) use the same format.
+To load the rules on every scan, set `tagger_rules_path` in the config file. If a rule file is malformed, or its `key` is already taken by another tagger, the scan stops before it starts and the error names the file. If an `examples` entry doesn't behave as stated, noir prints a warning. The [rule format](https://github.com/owasp-noir/noir/blob/main/src/tagger/rules/README.md) lists every condition. The built-in YAML rules for `login`, `payment`, `export`, and `cron` include examples that show which endpoints match. [Built-in YAML rules](https://github.com/owasp-noir/noir/tree/main/src/tagger/rules)
 
 ## Output
 
@@ -108,11 +108,13 @@ Run `noir list taggers` for the current list.
 | Category | Taggers | What they tag |
 |---|---|---|
 | Parameter vulnerability classes | `hunt` | Parameters whose names match known risky patterns (`sqli`, `ssrf`, `idor`, `file-inclusion`, `command-injection`, …) |
-| Protocol / interface | `graphql`, `soap`, `websocket`, `mcp`, `cors` | Endpoints that use that protocol or interface |
+| Protocol / interface | `graphql`, `soap`, `websocket`, `mcp`, `cors`, `rpc` | Endpoints that use that protocol or interface |
 | Authentication & tokens | `oauth`, `jwt` | OAuth and JWT authentication endpoints |
 | Framework-aware auth | `django_auth`, `flask_auth`, `fastapi_auth`, `python_misc_auth`, `spring_auth`, `jaxrs_auth`, `quarkus_auth`, `micronaut_auth`, `java_misc_auth`, `ktor_auth`, `scala_auth`, `express_auth`, `nestjs_auth`, `hono_auth`, `nextjs_auth`, `adonisjs_auth`, `medusa_auth`, `socketio_auth`, `js_misc_auth`, `go_auth`, `rust_auth`, `ruby_auth`, `php_auth`, `aspnet_auth`, `fastendpoints_auth`, `elixir_auth`, `swift_auth`, `crystal_auth`, `perl_auth` | Endpoints that require login, with `auth`. `nestjs_auth` and `ruby_auth` also add `authz` when a role or policy check guards the route |
-| Endpoint purpose | `pii`, `admin`, `payment`, `webhook`, `crypto`, `debug`, `api_docs`, `account_recovery`, `file_upload` | What an endpoint is for (see below) |
+| Endpoint purpose | `login`, `payment`, `pii`, `webhook`, and others | See [Endpoint purpose](#endpoint-purpose) |
 | Framework protections and risks | `rails_security`, `spring_security`, `rust_security`, `go_security` | Security controls, and disabled secure defaults (see below) |
+
+`rpc` marks JSON-RPC and XML-RPC interfaces, which can dispatch several methods through one endpoint.
 
 ### Endpoint purpose
 
@@ -120,15 +122,65 @@ These tags say what an endpoint is for, so reviewers can start with the high-sta
 
 | Tag | What it marks | What to check |
 |---|---|---|
-| `pii` | Handles personal data (SSN, card data, contact details) | Data exposure and over-collection |
+| `account_recovery` | Password reset/change, email change, MFA/OTP, and verification endpoints, where account takeover usually happens | Reset-token leaks, host-header injection in reset links, account enumeration, and missing rate limits |
+| `address` | Postal and shipping addresses | Access to saved addresses and personal data exposure |
 | `admin` | Admin or privileged routes (`/admin`, parameters that change privileges) | Broken access control and privilege escalation |
-| `payment` | Payment and financial transaction endpoints | Amount/price tampering, currency confusion, and IDOR on financial records |
-| `webhook` | Inbound webhook and callback endpoints | Signature validation, replay protection, and SSRF on outbound calls |
+| `api_docs` | API documentation and schema endpoints (Swagger, OpenAPI, GraphiQL, ReDoc, WSDL) | They show the whole API and are often left without auth |
+| `api_key` | API key management | Key exposure and access to other users' keys |
+| `approval` | Approval and rejection workflows | Required approval steps, approver permissions, and edits after approval |
+| `audit` | Audit logs and activity history | Read permissions and protection against log changes |
+| `backup` | Backups, restores, and data dumps | Backup exposure and restore permissions |
+| `bulk` | Batch and bulk operations | Per-item authorization, request limits, and fields open to bulk updates |
+| `cache` | Cache lookup and invalidation | Access to cached data and permission to clear the cache |
+| `calendar` | Calendars and event schedules | Access to event details and revocation of private calendar links |
+| `captcha` | CAPTCHA generation and verification | Server-side verification and challenge reuse |
+| `comment` | Comments, reviews, and replies | Content sanitization, spam controls, and edit or deletion permissions |
+| `consent` | Terms and consent records | Permission to change consent and limits on granted scopes |
+| `cron` | Scheduled job triggers | Scheduler authentication and safe repeated or concurrent runs |
 | `crypto` | Endpoints that encrypt, decrypt, sign, hash, or manage keys | Weak algorithms, padding/signing oracles, reused IVs or salts, and key exposure |
 | `debug` | Debug, diagnostic, and internal-only endpoints (debug consoles/toggles, profilers, actuator/management, pprof, heap/thread dumps, `/internal` APIs) | These should not be public. Check for information exposure and unsafe diagnostic actions |
-| `api_docs` | API documentation and schema endpoints (Swagger, OpenAPI, GraphiQL, ReDoc, WSDL) | They show the whole API and are often left without auth |
-| `account_recovery` | Password reset/change, email change, MFA/OTP, and verification endpoints, where account takeover usually happens | Reset-token leaks, host-header injection in reset links, account enumeration, and missing rate limits |
+| `device` | Device and push token registration | Account ownership and removal of obsolete tokens |
+| `export` | Data export and download | Exported record permissions and CSV formula handling |
+| `feed` | RSS, Atom, and activity feeds | Private content filtering and feed link revocation |
+| `file` | Stored files and attachments | File ownership checks and safe path handling |
 | `file_upload` | File upload endpoints | Unrestricted upload, path traversal, and malicious file handling |
+| `gift` | Gift sending and claiming | Recipient checks and duplicate claims |
+| `health` | Health, liveness, and readiness probes | Exposure of internal details or dependency status |
+| `identity_verification` | Identity verification flows | Server-side verification with the provider and protection of identity identifiers |
+| `image` | Image resizing, cropping, and thumbnails | Size limits and safe handling of image sources |
+| `inventory` | Inventory, stock, and warehouses | Quantity validation, concurrent updates, and warehouse access |
+| `invite` | Invitation sending and acceptance | Token expiry, intended recipient, and who can grant the role |
+| `legacy` | Legacy and deprecated endpoints | Current access controls and continued need for the route |
+| `llm` | LLM-backed chat, completion, and embedding endpoints | Prompt injection, context exposure, request quotas, and safe output handling |
+| `location` | Location and geolocation data | Access to location history and coordinate precision |
+| `login` | Sign-in, sign-up, and sign-out flows | Rate limits, account enumeration, and logout CSRF |
+| `messaging` | SMS and KakaoTalk message sending | Sender and recipient validation, authorization, and sending limits |
+| `notification` | Push and in-app notifications | Notification ownership and permission to send to users or topics |
+| `order` | Orders and shopping carts | Order ownership and enforcement of price, quantity, and state |
+| `payment` | Payment and financial transaction endpoints | Amount/price tampering, currency confusion, and IDOR on financial records |
+| `permission` | Roles and permissions | Authorization for role assignments and policy changes |
+| `pii` | Handles personal data (SSN, card data, contact details) | Data exposure and over-collection |
+| `product` | Products and catalogs | Access to unpublished items and permission to change prices or stock |
+| `profile` | User profiles and current-account details | Profile ownership and fields a caller can update |
+| `promotion` | Coupons, points, rewards, and gift cards | Code reuse and balance changes |
+| `proxy` | Server-side proxying and URL fetching | Allowed destinations and handling of forwarded credentials |
+| `reaction` | Likes, votes, follows, and bookmarks | Duplicate submissions and access to private reactions |
+| `redirect` | Client redirects | Validation of redirect destinations |
+| `report` | Reports, analytics, and statistics | Data access restrictions and query limits |
+| `reservation` | Reservations, bookings, and appointments | Booking ownership, cancellation permissions, and concurrent requests |
+| `search` | Search, lookup, and autocomplete | Access filtering, query handling, and page size limits |
+| `session` | Session and token lifecycle | Token rotation and invalidation after logout |
+| `settings` | User and system settings | Permissions and fields exposed for reads or updates |
+| `share` | Shared links | Token strength, expiration, and access scope |
+| `shipping` | Shipping, delivery, and parcel tracking | Access to shipment details and changes after payment |
+| `stream` | HTTP streaming and server-sent events | Connection limits and access after credentials expire |
+| `subscription` | Subscription and unsubscribe flows | Authorization to change other users' subscriptions and paid status |
+| `support` | Customer support, inquiries, and tickets | Ticket ownership and handling of customer-submitted content |
+| `survey` | Surveys and polls | Duplicate responses, anonymity, and access to results |
+| `sync` | Data synchronization | Account or tenant isolation, replay protection, and update ordering |
+| `tenant` | Teams, organizations, and workspaces | Tenant isolation and permission to manage members and roles |
+| `version` | Application version and build information | Exposure of framework, dependency, or build details |
+| `webhook` | Inbound webhook and callback endpoints | Signature validation, replay protection, and SSRF on outbound calls |
 
 ### Framework protections and risks
 
