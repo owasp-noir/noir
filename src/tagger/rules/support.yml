@@ -1,0 +1,31 @@
+key: support
+name: Support Tagger
+summary: Identifies customer contact, inquiry and support ticket endpoints
+order: 420
+tag:
+  tagger: Support
+  description: Customer support endpoint. Check who can read or update inquiries and how user-submitted content is displayed to support staff.
+match:
+  protocol: [http, https]
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+  any:
+    - path_segment: [contact, inquiry, inquiries, qna, support, helpdesk]
+    # A ticket needs support context. It can also be a booking or credential.
+    - all:
+        - path_segment: [ticket, tickets]
+        - path_segment: [customer, help]
+examples:
+  match:
+    - { url: /Contact.aspx }
+    - { method: POST, url: /contact }
+    - { method: POST, url: /shop/qna }
+    - { url: "/helpdesk/tickets/{ticketId}" }
+    - { url: "/customer/tickets/{ticketId}" }
+  no_match:
+    - { url: "/address-book/contacts/{contactId}" }
+    - { url: "/concerts/{concertId}/tickets" }
+    - { method: POST, url: /oauth/ticket }
+    - { url: /tickets }
+    - { url: /assets/support.svg }
