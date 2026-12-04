@@ -1,0 +1,37 @@
+key: report
+name: Report Tagger
+summary: Identifies reporting, analytics and statistics endpoints
+order: 330
+tag:
+  tagger: Report
+  description: Reporting, analytics or statistics endpoint. Review whether users can query data outside their permitted scope and whether expensive queries are bounded.
+match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
+  any:
+    - path_segment: [stats, statistics, analytics, metrics]
+    - all:
+        - path_segment: [report, reports, reporting]
+        - not:
+            any:
+              - path_segment: [abuse, spam]
+              # A singular report action on social content usually flags abuse.
+              - all:
+                  - method: POST
+                  - path_segment: report
+                  - path_segment: [post, posts, comment, comments, message, messages, user, users]
+examples:
+  match:
+    - { url: /report }
+    - { url: /Reports }
+    - { url: /metrics }
+    - { url: /dashboard/stats }
+    - { url: /api/analytics }
+    - { method: POST, url: /reports/sales/run }
+    - { url: /reports/users }
+  no_match:
+    - { method: POST, url: "/posts/{id}/report" }
+    - { method: POST, url: /report/abuse }
+    - { url: /dashboard }
+    - { url: /assets/js/report.js }
