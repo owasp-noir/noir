@@ -437,6 +437,15 @@ module Analyzer::Python
         end
       end
 
+      # A top-level package that lives under another directory of the
+      # checkout (`src/acme/` with `src` on PYTHONPATH, a path-dependency
+      # beside the app) is another `sys.path` entry too: names the roots
+      # above could not place are looked up there.
+      package_root_imports(file_path, source || read_file_content(file_path), app_base_path).each do |name, import_info|
+        existing = import_modules[name]?
+        import_modules[name] = import_info if existing.nil? || existing[0].empty?
+      end
+
       # The module resolver leaves a name bound to a package — `from .
       # import auth` (auth/), or `from app.routes import router` defined in
       # routes/__init__.py — with an empty path, which cut every prefix
