@@ -66,6 +66,7 @@ module Analyzer::Python
       include_router_map = Hash(::String, Hash(::String, Router)).new
       fastapi_app_instances = [] of Tuple(::String, ::String)
       parameter_app_instances = [] of Tuple(::String, ::String)
+      module_level_routers = Set(Tuple(::String, ::String)).new
 
       begin
         # Iterate through all Python files in all base paths. Pulls from
@@ -126,6 +127,12 @@ module Analyzer::Python
               unless match.nil?
                 router = Router.new("")
                 router_instance_name = match[1]
+                # `module.router` names the module-level router, so a
+                # function-local one of the same name (a factory's) does not
+                # replace its prefix.
+                module_level = !original_line.starts_with?(' ') && !original_line.starts_with?('\t')
+                next if !module_level && module_level_routers.includes?({path, router_instance_name})
+                module_level_routers << {path, router_instance_name} if module_level
                 if param_codes = effective_line.split(match[2], 2)[1]?
                   if raw_prefix = extract_python_keyword_expression(param_codes, "prefix")
                     router = router_prefix(raw_prefix, source, import_modules)
@@ -138,6 +145,13 @@ module Analyzer::Python
                   include_router_map[path] = {router_instance_name => router}
                 end
               end
+            end
+
+            # Where a function binds the name of a module-level router
+            # again, its routes and includes belong to that local.
+            include_router_map[path]?.try &.each do |name, registered|
+              next unless module_level_routers.includes?({path, name}) && Noir::PythonFactoryCall.rebound_in_function?(source, name)
+              registered.module_scope = Noir::PythonFactoryCall.owned_ranges(codelines, 0...codelines.size, name)
             end
           end
         end
@@ -196,6 +210,7 @@ module Analyzer::Python
           instance_mounts.each do |instance_name, router_class|
             codelines.each_with_index do |line, index|
               next if in_docstring[index] || line.lstrip.starts_with?("#")
+              next unless router_class.covers?(index)
 
               # FastAPI route decorators routinely span multiple
               # lines:
@@ -377,7 +392,9 @@ module Analyzer::Python
         names.each do |name|
           next unless (target = resolve_router_reference(path, source, import_modules, include_router_map, name)) && target.key[0] != path
           next unless router = include_router_map[target.key[0]]?.try(&.[target.key[1]]?)
-          (uses[path] ||= [] of Tuple(::String, Router)).concat(router.mounts.map { |mounted| {name, target.guessed ? Router.new(mounted.prefix, true, mounted.registration_unknown?) : mounted} })
+          # A function-local router is not the module attribute imported
+          # here, and the lines a mount covers are the defining file's.
+          (uses[path] ||= [] of Tuple(::String, Router)).concat(router.mounts.reject(&.scope).map { |mounted| {name, Router.new(mounted.prefix, target.guessed || mounted.guessed?, mounted.registration_unknown?)} })
         end
       end
       uses
@@ -557,7 +574,8 @@ module Analyzer::Python
         # diamond-shaped include graph is not re-walked once per path.
         visit_key = "#{file}::#{instance_name}"
         next if visited.includes?(visit_key)
-        next unless visited.add?("#{visit_key}\0#{router_prefix}\0#{guessed}\0#{own_prefix.try(&.prefix)}")
+        scope = own_prefix.try(&.scope)
+        next unless visited.add?("#{visit_key}\0#{router_prefix}\0#{guessed}\0#{own_prefix.try(&.prefix)}\0#{scope}")
         visited.add(visit_key)
 
         # PREPEND the inherited prefix to the router's own. The
@@ -573,11 +591,14 @@ module Analyzer::Python
         #
         # A router a factory function built takes its prefix from the
         # call's arguments, so the call site's own prefix stands in for the
-        # constructor's.
+        # constructor's. Such a router is a local of the factory, so the
+        # mount serves only the routes and includes in the factory's body
+        # (two factories in one file may both name theirs `router`).
         own = own_prefix || router_class
         mounted = Router.new(combine_fastapi_router_prefixes(router_prefix, own.prefix))
         inherited_guess = guessed || own.guessed?
-        router_class.add_mount(mounted.prefix, inherited_guess)
+        router_class.add_mount(mounted.prefix, inherited_guess, scope)
+        own_lines = own_prefix ? scope : router_class.module_scope
 
         # Parse `{app}.include_router(...)` calls. Real FastAPI apps
         # often use keyword form (`router=users.router`) and nested
@@ -585,7 +606,7 @@ module Analyzer::Python
         # with the same top-level splitter used by route decorators
         # instead of a comma split or a regex that stops at the first
         # nested `)`.
-        extract_include_router_calls(source, instance_name).each do |args|
+        extract_include_router_calls(source, instance_name, own_lines).each do |args|
           router_instance_name = extract_include_router_target(args)
           next if router_instance_name.empty?
 
@@ -609,7 +630,7 @@ module Analyzer::Python
 
         # `app.mount("/sub", subapi)` serves the sub-application's routes
         # under the mount path, like an include_router prefix.
-        extract_app_mount_calls(source, instance_name).each do |args|
+        extract_app_mount_calls(source, instance_name, own_lines).each do |args|
           next unless mount = parse_app_mount(args, source, import_modules)
           mount_path = mount[0]
           if target = resolve_router_reference(file, source, import_modules, include_router_map, mount[1])
@@ -798,16 +819,19 @@ module Analyzer::Python
       project_roots.find { |root| Noir::PathScope.under_root?(path, root) } || python_base_path_for(path)
     end
 
-    private def extract_include_router_calls(source : ::String, instance_name : ::String) : Array(::String)
+    # With `scope`, only the calls on those lines (a factory's own router).
+    private def extract_include_router_calls(source : ::String, instance_name : ::String,
+                                             scope : Router::Scope? = nil) : Array(::String)
       res = instance_regexes(instance_name)
-      extract_instance_calls(source, "include_router", res.include_router_guard, res.include_router_call)
+      extract_instance_calls(source, "include_router", res.include_router_guard, res.include_router_call, scope)
     end
 
     # Argument text of every `<instance>.mount(...)` that mounts an app
     # rather than `StaticFiles` (those are emitted as static routes).
-    private def extract_app_mount_calls(source : ::String, instance_name : ::String) : Array(::String)
+    private def extract_app_mount_calls(source : ::String, instance_name : ::String,
+                                        scope : Router::Scope? = nil) : Array(::String)
       res = instance_regexes(instance_name)
-      extract_instance_calls(source, ".mount", res.mount_guard, res.static_mount).reject(&.includes?("StaticFiles"))
+      extract_instance_calls(source, ".mount", res.mount_guard, res.static_mount, scope).reject(&.includes?("StaticFiles"))
     end
 
     # Whether `instance` serves anything itself: a route decorator, an
@@ -820,13 +844,15 @@ module Analyzer::Python
         source.matches?(res.include_router_guard) || source.matches?(res.programmatic_guard)
     end
 
-    private def extract_instance_calls(source : ::String, needle : ::String, guard : Regex, call : Regex) : Array(::String)
+    private def extract_instance_calls(source : ::String, needle : ::String, guard : Regex, call : Regex,
+                                       scope : Router::Scope? = nil) : Array(::String)
       calls = [] of ::String
       # One scan of the source before splitting it: most instances make
       # no such call, and this runs once per instance per file.
       return calls unless source.matches?(guard)
       lines = source.split("\n")
       lines.each_with_index do |line, index|
+        next if scope && scope.none?(&.includes?(index))
         stripped = line.lstrip
         next if stripped.starts_with?("#")
         next unless line.includes?(needle) && line.matches?(guard)
@@ -924,11 +950,19 @@ module Analyzer::Python
       lines = factory_source.split("\n")
       def_line, body = Noir::PythonFactoryCall.function_span(lines, factory_name) || return
       routers = include_router_map[factory_file]? || return
-      router_name = Noir::PythonFactoryCall.returned_names(lines, body).find { |name| routers.has_key?(name) } || return
-      constructor = body.find { |i| lines[i].matches?(/^\s*#{Regex.escape(router_name)}\s*(?::[^=]+)?=.*\(/) } || return
+      # The router is the factory's own local: its routes are the ones on
+      # the factory's lines, not those of a same-named router elsewhere in
+      # the file or in a nested function that binds the name again.
+      router_name, scope, constructor = Noir::PythonFactoryCall.returned_names(lines, body).uniq.compact_map do |name|
+        next unless routers.has_key?(name)
+        owned = Noir::PythonFactoryCall.owned_ranges(lines, body, name)
+        next unless owned.any? { |range| Noir::PythonFactoryCall.returned_names(lines, range).includes?(name) }
+        ctor = owned.each.flat_map(&.each).find { |i| lines[i].matches?(/^\s*#{Regex.escape(name)}\s*(?::[^=]+)?=.*\(/) } || next
+        {name, owned, ctor}
+      end.first? || return
       constructor_call = join_until_python_call_closes(lines, constructor, lines[constructor]).partition('(')[2]
       raw_prefix = extract_python_keyword_expression(constructor_call, "prefix")
-      return {RouterReference.new({factory_file, router_name}), Router.new("")} unless raw_prefix
+      return {RouterReference.new({factory_file, router_name}), Router.new("", scope: scope)} unless raw_prefix
 
       factory_modules = find_fastapi_imported_modules(fastapi_base_path_for(factory_file, @fastapi_project_roots), factory_file, factory_source)
       params = parse_function_def(lines, def_line).try(&.params) || [] of FunctionParameter
@@ -949,7 +983,7 @@ module Analyzer::Python
       end
 
       prefix = router_prefix(substitute_factory_params(raw_prefix, bindings), factory_source, factory_modules, keep_leading_literal: true)
-      {RouterReference.new({factory_file, router_name}), prefix}
+      {RouterReference.new({factory_file, router_name}), Router.new(prefix.prefix, prefix.guessed?, scope: scope)}
     end
 
     # Bind the call's string arguments into a prefix expression: a bare
@@ -2445,32 +2479,66 @@ module Analyzer::Python
   class Router
     UNREAD_PREFIX = "\u{FDD0}"
 
+    # Source line ranges a router's routes must sit in.
+    alias Scope = Array(Range(Int32, Int32))
+
     property prefix : ::String
     # Effective prefixes this router is served under, one per inclusion
     # path from an app (`include_router(r, prefix="/v1")` and again under
-    # "/v2" gives two). Empty when no app includes it.
-    getter mounted_prefixes = [] of ::String
+    # "/v2" gives two), each with the lines it serves (nil for the whole
+    # file). Empty when no app includes it.
+    @mounted = [] of Tuple(::String, Scope?)
 
-    @guessed_prefixes = Set(::String).new
+    @guessed_prefixes = Set(Tuple(::String, Scope?)).new
     getter? guessed : Bool
     getter? registration_unknown : Bool
+    # A router a factory function builds is a local of that function:
+    # only the routes declared in its body are its own.
+    getter scope : Scope?
+    # For a module-level router whose name a function also binds locally,
+    # the lines where the name means the module-level router.
+    property module_scope : Scope?
+    # Lines a scoped mount of the same name claims, which a mount of the
+    # file-level router does not serve.
+    @excluded : Scope
 
-    def initialize(@prefix : ::String, @guessed = false, @registration_unknown = false)
+    def initialize(@prefix : ::String, @guessed = false, @registration_unknown = false,
+                   @scope : Scope? = nil, @excluded : Scope = Scope.new, @module_scope : Scope? = nil)
+    end
+
+    def mounted_prefixes : Array(::String)
+      @mounted.map(&.[0]).uniq!
     end
 
     # An exact include establishes this path even if a second alias was guessed.
-    def add_mount(prefix : ::String, guessed : Bool)
-      unless @mounted_prefixes.includes?(prefix)
-        @mounted_prefixes << prefix
-        @guessed_prefixes << prefix if guessed
+    def add_mount(prefix : ::String, guessed : Bool, scope : Scope? = nil)
+      key = {prefix, scope}
+      unless @mounted.includes?(key)
+        @mounted << key
+        @guessed_prefixes << key if guessed
       end
-      @guessed_prefixes.delete(prefix) unless guessed
+      @guessed_prefixes.delete(key) unless guessed
     end
 
     # One router per mounted prefix, or itself when never included.
     def mounts : Array(Router)
-      return [Router.new(@prefix, @guessed, registration_unknown: true)] if @mounted_prefixes.empty?
-      @mounted_prefixes.map { |mounted_prefix| Router.new(mounted_prefix, @guessed_prefixes.includes?(mounted_prefix)) }
+      module_lines = @module_scope
+      return [Router.new(@prefix, @guessed, registration_unknown: true, module_scope: module_lines)] if @mounted.empty?
+      claimed = @mounted.compact_map(&.[1]).flatten
+      @mounted.map do |key|
+        if scope = key[1]
+          Router.new(key[0], @guessed_prefixes.includes?(key), scope: scope)
+        else
+          Router.new(key[0], @guessed_prefixes.includes?(key), excluded: claimed, module_scope: module_lines)
+        end
+      end
+    end
+
+    # Whether a route declared on line `index` belongs to this mount.
+    def covers?(index : Int32) : Bool
+      return false if (own = @scope) && own.none?(&.includes?(index))
+      return false if (module_lines = @module_scope) && module_lines.none?(&.includes?(index))
+      @excluded.none?(&.includes?(index))
     end
 
     def prefix_unresolved? : Bool

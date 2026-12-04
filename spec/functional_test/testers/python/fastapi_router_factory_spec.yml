@@ -3,8 +3,14 @@
 # `/status` (#4114). The argument may be positional, a keyword, a default,
 # an f-string field or a name the call was bound to, and the same factory
 # called twice serves both prefixes.
+#
+# A factory's router is a local of the factory, so only the routes and
+# includes in its body are its own (#4117): two factories that both name
+# their router `router` keep their routes apart, a module-level `router`
+# keeps only its module-level routes, and a nested function or an uncalled
+# factory that binds the name again lends nothing to either.
 fixture: fixtures/python/fastapi_router_factory/
-counts: {techs: 1, endpoints: 7}
+counts: {techs: 1, endpoints: 13}
 endpoints:
   - url: "/v2/status"
     method: "GET"
@@ -23,4 +29,16 @@ endpoints:
   - url: "/named/status"
     method: "GET"
   - url: "/legacy/ping"
+    method: "GET"
+  - url: "/made/extra/x"
+    method: "GET"
+  - url: "/made/built"
+    method: "GET"
+  - url: "/mixed/plain"
+    method: "GET"
+  - url: "/orders/sub/item"
+    method: "GET"
+  - url: "/users/list"
+    method: "GET"
+  - url: "/orders/recent"
     method: "GET"
