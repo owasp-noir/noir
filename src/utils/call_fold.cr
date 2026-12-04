@@ -16,9 +16,9 @@ module Noir
     # `lines`, same size, each cut by the block (the language's comment
     # stripper) and rstripped. A line that leaves a `(` or `[` open is
     # followed by its (stripped) continuation lines, which also come back
-    # as themselves, so a per-line scan over the result finds everything it
-    # found on the comment-cut lines plus the wrapped reads.
-    def fold(lines : Array(String), & : String -> String) : Array(String)
+    # as themselves by default. Stateful callers can blank the consumed
+    # lines to avoid processing parts of the same statement twice.
+    def fold(lines : Array(String), *, keep_continuations : Bool = true, & : String -> String) : Array(String)
       cut = lines.map { |line| (yield line).rstrip }
       folded = cut.dup
       i = 0
@@ -47,6 +47,9 @@ module Noir
         next if depth > 0 # unclosed: resume at the next line, which may open its own read
 
         folded[start] = drop_trailing_commas(joined)
+        unless keep_continuations
+          (i...j).each { |index| folded[index] = "" }
+        end
         i = j
       end
       folded

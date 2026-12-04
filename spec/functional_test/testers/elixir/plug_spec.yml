@@ -45,8 +45,14 @@ endpoints:
       - {name: "path", type: "path"}
   - url: "/webhook"
     method: "POST"
+    params:
+      - {name: "secret", type: "json"}
+      - {name: "event", type: "json"}
   - url: "/webhook"
     method: "PUT"
+    params:
+      - {name: "secret", type: "json"}
+      - {name: "event", type: "json"}
   - url: "/simple"
     method: "GET"
   # RFC 10008 HTTP QUERY method: bare `query/2` macro and `via: :query`
