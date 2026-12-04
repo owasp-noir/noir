@@ -33,6 +33,8 @@ class PiiTagger < Tagger
     # resident registration number as `ihidNum`, short for the Korean
     # term for a unique identification number.
     "ihidnum", "ihid_num",
+    # Short alias for a Korean business registration number.
+    "biz_no",
   }
 
   # Single, unambiguous tokens. Matched anywhere in a (normalized) param
@@ -41,6 +43,8 @@ class PiiTagger < Tagger
   STRONG_TOKENS = Set{
     "ssn", "cvv", "cvc", "cvv2", "iban", "passport", "dob",
     "aadhaar", "aadhar", "juminno", "juminbunho", "ihidnum",
+    # eGovFrame corporate registration number.
+    "jurirno",
   }
 
   # Identifiers that are only unambiguous as a run of tokens. Matched as
@@ -58,6 +62,10 @@ class PiiTagger < Tagger
     "alien_reg_no",
     "foreigner_registration_number", "foreigner_registration_no", "foreigner_registration_num",
     "foreign_registration_number", "foreign_registration_no",
+    # Korean business and corporate registration numbers.
+    "saupja_regist_no",
+    "business_registration_number", "business_registration_no",
+    "corporate_registration_number", "corporate_registration_no",
   ]
 
   # Weaker individually (a single one shows up in countless benign
