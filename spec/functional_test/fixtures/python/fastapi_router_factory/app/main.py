@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from .routers import factory, legacy
+from .routers import factory, legacy, mixed, twins
 from .routers.factory import make_router
 
 app = FastAPI()
@@ -26,3 +26,11 @@ app.include_router(named)
 
 # a plain router keeps its own prefix
 app.include_router(legacy.router)
+
+# two factories in one file whose routers are both named `router`
+app.include_router(twins.make_users("/users"))
+app.include_router(twins.make_orders("/orders"))
+
+# a module-level `router` next to factories that bind the name locally
+app.include_router(mixed.router)
+app.include_router(mixed.make_mixed("/made"))
