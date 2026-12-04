@@ -1,0 +1,26 @@
+# A router built inside a function takes its prefix from the call site:
+# `app.include_router(make_router("/v2"))` serves `/v2/status`, not
+# `/status` (#4114). The argument may be positional, a keyword, a default,
+# an f-string field or a name the call was bound to, and the same factory
+# called twice serves both prefixes.
+fixture: fixtures/python/fastapi_router_factory/
+counts: {techs: 1, endpoints: 7}
+endpoints:
+  - url: "/v2/status"
+    method: "GET"
+  - url: "/edge/v3/status"
+    method: "GET"
+  - url: "/orders/{order_id}"
+    method: "GET"
+    params:
+      - {name: "order_id", type: "path"}
+  - url: "/shop/{order_id}"
+    method: "GET"
+    params:
+      - {name: "order_id", type: "path"}
+  - url: "/api/v9/ping"
+    method: "GET"
+  - url: "/named/status"
+    method: "GET"
+  - url: "/legacy/ping"
+    method: "GET"

@@ -3,6 +3,7 @@ require "../../../utils/top_level_split"
 require "../../../miniparsers/python_route_extractor_ts"
 require "./python_helper"
 require "../../../miniparsers/python_declarations"
+require "../../../miniparsers/python_factory_call"
 
 module Analyzer::Python
   class FastAPI < PythonEngine
@@ -538,7 +539,8 @@ module Analyzer::Python
                                 app_base_path : ::String,
                                 router_prefix : ::String = "",
                                 target_instance_name : ::String? = nil,
-                                visited : Set(::String) = Set(::String).new, guessed : Bool = false)
+                                visited : Set(::String) = Set(::String).new, guessed : Bool = false,
+                                own_prefix : Router? = nil)
       return if file.empty? || !File.exists?(file)
 
       # Parse the source file for router configuration
@@ -555,7 +557,7 @@ module Analyzer::Python
         # diamond-shaped include graph is not re-walked once per path.
         visit_key = "#{file}::#{instance_name}"
         next if visited.includes?(visit_key)
-        next unless visited.add?("#{visit_key}\0#{router_prefix}\0#{guessed}")
+        next unless visited.add?("#{visit_key}\0#{router_prefix}\0#{guessed}\0#{own_prefix.try(&.prefix)}")
         visited.add(visit_key)
 
         # PREPEND the inherited prefix to the router's own. The
@@ -568,8 +570,13 @@ module Analyzer::Python
         # `items.router` both declare `prefix=...` at construction
         # time, but their routes were surfacing without the
         # `/users` / `/items` segment.
-        mounted = Router.new(combine_fastapi_router_prefixes(router_prefix, router_class.prefix))
-        inherited_guess = guessed || router_class.guessed?
+        #
+        # A router a factory function built takes its prefix from the
+        # call's arguments, so the call site's own prefix stands in for the
+        # constructor's.
+        own = own_prefix || router_class
+        mounted = Router.new(combine_fastapi_router_prefixes(router_prefix, own.prefix))
+        inherited_guess = guessed || own.guessed?
         router_class.add_mount(mounted.prefix, inherited_guess)
 
         # Parse `{app}.include_router(...)` calls. Real FastAPI apps
@@ -582,14 +589,21 @@ module Analyzer::Python
           router_instance_name = extract_include_router_target(args)
           next if router_instance_name.empty?
 
-          raw_value = extract_python_keyword_expression(args, "prefix")
+          raw_value = top_level_keyword_expression(args, "prefix")
           prefix = raw_value ? router_prefix(raw_value, source, import_modules, keep_leading_literal: true) : Router.new("")
 
           # Register router's prefix recursively, so the included router's
           # OWN `include_router` calls are processed under the inherited
           # prefix too.
-          if target = resolve_router_reference(file, source, import_modules, include_router_map, router_instance_name)
-            configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(prefix.prefix), target.key[1], visited, inherited_guess || prefix.guessed? || target.guessed)
+          # A call (`make_router("/v2")`) builds its router; a name that no
+          # router answers to may be bound to such a call.
+          factory_prefix = nil
+          target = Noir::PythonFactoryCall.parse_call(router_instance_name) ? nil : resolve_router_reference(file, source, import_modules, include_router_map, router_instance_name)
+          if target.nil? && (built = resolve_router_factory_call(file, source, import_modules, include_router_map, router_instance_name))
+            target, factory_prefix = built
+          end
+          if target
+            configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(prefix.prefix), target.key[1], visited, inherited_guess || prefix.guessed? || target.guessed, own_prefix: factory_prefix)
           end
         end
 
@@ -886,6 +900,107 @@ module Analyzer::Python
         end
         nil
       end
+    end
+
+    # The router a factory call builds, and the prefix it gets from the
+    # call's arguments: `make_router("/v2")` for
+    # `def make_router(prefix): router = APIRouter(prefix=prefix); ...;
+    # return router`, called inline, through a module, or via a name bound
+    # to the call.
+    private def resolve_router_factory_call(file : ::String,
+                                            source : ::String,
+                                            import_modules : Hash(::String, Tuple(::String, Int32)),
+                                            include_router_map : Hash(::String, Hash(::String, Router)),
+                                            expression : ::String) : Tuple(RouterReference, Router)?
+      expr = expression.strip
+      if expr.matches?(VAR_NAME_FULL_RE)
+        lines = source.split("\n")
+        index = lines.index(&.matches?(/^\s*#{Regex.escape(expr)}\s*(?::[^=]+)?=\s*[A-Za-z_]/)) || return
+        expr = join_until_python_call_closes(lines, index, lines[index]).partition('=')[2]
+      end
+      call = Noir::PythonFactoryCall.parse_call(expr) || return
+      factory_file, factory_name = resolve_factory_definition(file, source, call.callee) || return
+      factory_source = read_file_content(factory_file)
+      lines = factory_source.split("\n")
+      def_line, body = Noir::PythonFactoryCall.function_span(lines, factory_name) || return
+      routers = include_router_map[factory_file]? || return
+      router_name = Noir::PythonFactoryCall.returned_names(lines, body).find { |name| routers.has_key?(name) } || return
+      constructor = body.find { |i| lines[i].matches?(/^\s*#{Regex.escape(router_name)}\s*(?::[^=]+)?=.*\(/) } || return
+      constructor_call = join_until_python_call_closes(lines, constructor, lines[constructor]).partition('(')[2]
+      raw_prefix = extract_python_keyword_expression(constructor_call, "prefix")
+      return {RouterReference.new({factory_file, router_name}), Router.new("")} unless raw_prefix
+
+      factory_modules = find_fastapi_imported_modules(fastapi_base_path_for(factory_file, @fastapi_project_roots), factory_file, factory_source)
+      params = parse_function_def(lines, def_line).try(&.params) || [] of FunctionParameter
+      call_args = split_python_arguments(call.args).map(&.strip).reject(&.empty?)
+      bindings = Hash(::String, ::String).new
+      params.each_with_index do |param, position|
+        name = param.name
+        next if name.starts_with?('*') || name.empty?
+        keyword = call_args.find(&.matches?(/\A#{Regex.escape(name)}\s*=(?!=)/)).try(&.partition('=')[2].strip)
+        positional = call_args.reject { |arg| top_level_keyword_argument?(arg) }[position]?
+        if value = keyword || positional
+          if resolved = resolve_string_expression(value, source, import_modules)
+            bindings[name] = resolved
+          end
+        elsif !param.default.empty? && (resolved = resolve_string_expression(param.default, factory_source, factory_modules))
+          bindings[name] = resolved
+        end
+      end
+
+      prefix = router_prefix(substitute_factory_params(raw_prefix, bindings), factory_source, factory_modules, keep_leading_literal: true)
+      {RouterReference.new({factory_file, router_name}), prefix}
+    end
+
+    # Bind the call's string arguments into a prefix expression: a bare
+    # parameter, a `+` operand, or an f-string `{field}`.
+    private def substitute_factory_params(expression : ::String, bindings : Hash(::String, ::String)) : ::String
+      return expression if bindings.empty?
+      (split_python_expression(expression, '+') || [expression]).map do |part|
+        operand = part.strip
+        if value = bindings[operand]?
+          value.inspect
+        elsif operand.matches?(/\A[rRuU]*[fF][rRuU]*['"]/)
+          bindings.reduce(operand) { |text, (name, value)| text.gsub("{#{name}}", value) }
+        else
+          operand
+        end
+      end.join(" + ")
+    end
+
+    # The file and name of the function a call's callee names: defined in
+    # `file`, or imported by name, alias or module.
+    private def resolve_factory_definition(file : ::String,
+                                           source : ::String,
+                                           callee : ::String) : Tuple(::String, ::String)?
+      module_name, _, name = callee.rpartition('.')
+      if module_name.empty? && source.matches?(/^\s*(?:async\s+)?def\s+#{Regex.escape(name)}\s*\(/)
+        return {file, name}
+      end
+
+      ([fastapi_base_path_for(file, @fastapi_project_roots), File.dirname(file)] + @fastapi_project_roots).uniq.each do |root|
+        symbols = Noir::ImportGraph::Python.find_imported_symbols(root, file, source)
+        if module_name.empty?
+          symbol = symbols[name]? || next
+          return symbol if symbol[0].presence && !symbol[1].empty?
+        else
+          symbol = symbols[module_name]? || next
+          return {symbol[0], name} if symbol[1].empty? && !symbol[0].empty?
+        end
+      end
+      nil
+    end
+
+    # The expression of a top-level `keyword=...` argument, so a keyword
+    # inside a nested call does not stand in for it.
+    private def top_level_keyword_expression(args : ::String, keyword : ::String) : ::String?
+      split_python_arguments(args).each do |arg|
+        if match = arg.strip.match(/\A#{Regex.escape(keyword)}\s*=(?!=)\s*(.*)\z/m)
+          value = match[1].strip
+          return value unless value.empty?
+        end
+      end
+      nil
     end
 
     private def fastapi_original_import_name(file : ::String,
