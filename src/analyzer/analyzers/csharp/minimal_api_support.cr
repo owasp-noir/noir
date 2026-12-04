@@ -307,7 +307,10 @@ module Analyzer::CSharp::MinimalApiSupport
     binding = HandlerInputs.new(extra_params)
     handler_argument = map_call_arguments(block).last? || ""
     lambda_params = extract_lambda_param_list(handler_argument)
-    bind_handler_params(binding, lambda_params, route, methods.first, file) unless lambda_params.empty?
+    unless lambda_params.empty?
+      bind_handler_params(binding, lambda_params, route, methods.first, file)
+      extra_params.concat(extract_json_body_reads(handler_argument, lambda_params, file, implicit_context: true))
+    end
 
     name = handler_method_name(handler_argument)
     handlers = name ? resolve_handler_methods(name, file, line - 1) : [] of BoundMethod
@@ -315,6 +318,7 @@ module Analyzer::CSharp::MinimalApiSupport
       bind_handler_params(binding, decl.parameters, route, methods.first, handler_file)
       handler_consts = string_consts(csharp_code(handler_file).code_lines) if decl.body.matches?(CONST_REFERENCE_RE)
       extra_params.concat(extract_params_from_block(decl.body, handler_consts))
+      extra_params.concat(extract_json_body_reads(decl.body, decl.parameters, handler_file))
     end
 
     if versioned_route?(part, block)
@@ -637,6 +641,13 @@ module Analyzer::CSharp::MinimalApiSupport
     end
 
     params.uniq { |param| {param.name, param.param_type} }
+  end
+
+  private def extract_json_body_reads(body : String, parameters : String, file : String, implicit_context : Bool = false) : Array(Param)
+    Noir::CSharpHandlerDeclarations.json_body_types(body, parameters, implicit_context).flat_map do |type|
+      lexer = csharp_code(file)
+      body_type_params_for_type(type, "json", file, lexer.code_lines, lexer.masked_lines) || [] of Param
+    end
   end
 
   private def extract_bind_params_from_file(block : String, lines : Array(String), masked_lines : Array(String)) : Array(Param)

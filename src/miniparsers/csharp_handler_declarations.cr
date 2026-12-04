@@ -9,6 +9,43 @@ module Noir
     getter unit : CSharpDecl::Unit
     @starts = [0]
 
+    # A simple or dotted receiver, then a type with at most one nested
+    # generic argument list. Request DTOs can include a collection wrapper.
+    READ_JSON_BODY_RE = /(?<![\w@.])(@?[A-Za-z_]\w*(?:\s*\.\s*@?[A-Za-z_]\w*)*)\s*\.\s*ReadFromJsonAsync\s*<([^<>(),{};]+(?:<[^<>(),{};]+>[^<>(),{};]*)?)>\s*\(/
+
+    def self.json_body_types(body : String, parameter_list : String, implicit_context : Bool = false) : Array(String)
+      return [] of String unless body.includes?("ReadFromJsonAsync")
+
+      parameters = CSharpDeclParser.new(CSharpLexer.new(parameter_list)).parse_parameter_list
+      receivers = Set(String).new
+      parameters.each do |param|
+        case param.type.lchop("global::").rchop('?')
+        when "HttpRequest", "Microsoft.AspNetCore.Http.HttpRequest"
+          receivers << param.name
+        when "HttpContext", "Microsoft.AspNetCore.Http.HttpContext"
+          receivers << "#{param.name}.Request"
+        when ""
+          # An untyped single lambda argument uses RequestDelegate.
+          receivers << "#{param.name}.Request" if implicit_context && parameters.size == 1
+        end
+      end
+      return [] of String if receivers.empty?
+
+      lexer = CSharpLexer.new(body)
+      lexer.masked_source.scan(READ_JSON_BODY_RE).compact_map do |match|
+        # A member after another expression (`GetReader(). req`) is not the
+        # handler parameter even when its name is the same.
+        before = match.begin - 1
+        while before >= 0 && lexer.masked[before].whitespace?
+          before -= 1
+        end
+        next if before >= 0 && lexer.masked[before] == '.'
+
+        receiver = match[1].gsub(/[\s@]/, "")
+        match[2].gsub(/\s+|\bglobal::/, "") if receivers.includes?(receiver)
+      end.uniq!
+    end
+
     def initialize(@lexer : CSharpLexer)
       @unit = CSharpDeclParser.parse(@lexer)
       @lexer.masked.each_with_index { |char, index| @starts << index + 1 if char == '\n' }
