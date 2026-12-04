@@ -24,7 +24,7 @@ module Noir::ElixirPlugJsonBody
 
   # Follow local bindings from Plug.Conn.read_body to Jason.decode! within
   # one route. The caller supplies the Elixir block depth calculation.
-  def self.keys(lines : Array(String), &block_depth_delta : String -> Int32) : Set(String)
+  def self.keys(lines : Array(String), & : String -> Int32) : Set(String)
     keys = Set(String).new
     return keys unless lines.any?(&.includes?("read_body")) && lines.any?(&.includes?("Jason.decode!"))
 
