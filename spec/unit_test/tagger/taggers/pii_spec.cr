@@ -186,7 +186,7 @@ describe "PiiTagger" do
       # are not identity numbers.
       [
         "juminCenterId", "jumin_center_name", "residentCount", "resident_name",
-        "registrationNumber", "vehicle_registration_number", "businessRegistrationNo",
+        "registrationNumber", "vehicle_registration_number",
         "alienCount", "foreignerType", "rrnSetId", "error_rrn_code", "corrn",
       ].each do |name|
         endpoint = Endpoint.new("/api/items", "POST", [
@@ -232,6 +232,41 @@ describe "PiiTagger" do
         tagger.perform([endpoint])
 
         endpoint.tags.size.should eq(0), "expected #{name} not to be tagged"
+      end
+    end
+
+    it "tags Korean business and corporate registration number parameters" do
+      tagger = PiiTagger.new(default_tagger_options)
+
+      [
+        "saupjaRegistNo", "seller.saupja_regist_no", "jurirno", "companyJurirno",
+        "businessRegistrationNumber", "businessRegistrationNo", "corporateRegistrationNumber",
+        "corporate-registration-no", "bizNo", "BIZ_NO",
+      ].each do |name|
+        endpoint = Endpoint.new("/api/businesses", "POST", [
+          Param.new(name, "", "query"),
+        ])
+
+        tagger.perform([endpoint])
+
+        endpoint.tags.map(&.name).should eq(["pii"]), "expected #{name} to be tagged"
+      end
+    end
+
+    it "does not tag generic business or registration fields" do
+      tagger = PiiTagger.new(default_tagger_options)
+
+      [
+        "brn", "brnCode", "biz", "bizCategory", "bizNoticeId", "bizNoSortOrder",
+        "saupjaRegistDate", "businessRegistrationStatus", "corporateRegistrationDate",
+      ].each do |name|
+        endpoint = Endpoint.new("/api/businesses", "GET", [
+          Param.new(name, "", "query"),
+        ])
+
+        tagger.perform([endpoint])
+
+        endpoint.tags.should be_empty, "expected #{name} not to be tagged"
       end
     end
   end
