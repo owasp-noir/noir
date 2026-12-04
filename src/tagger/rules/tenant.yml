@@ -1,0 +1,37 @@
+key: tenant
+name: Tenant Tagger
+summary: Identifies tenant, organization, workspace and team endpoints
+order: 410
+tag:
+  tagger: Tenant
+  description: Shared workspace or organization endpoint. Check tenant isolation and authorization to manage members and roles.
+match:
+  protocol: [http, https]
+  not:
+    any:
+      - path_segment: [invite, invites, invitation, invitations]
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+  any:
+    - path_segment: [tenant, tenants, organization, organizations, organisation,
+                     organisations, org, orgs, workspace, workspaces]
+    - all:
+        - path_segment: [team, teams]
+        # Teams are also sports resources. This exclusion is specific to `team`.
+        - not:
+            path_segment: [sport, sports, player, players, roster, rosters, league,
+                           leagues, scores, standings]
+examples:
+  match:
+    - { url: /tenant }
+    - { method: PATCH, url: "/api/organizations/{orgId}/members/{memberId}" }
+    - { url: "/orgs/{orgId}/workspaces" }
+    - { url: "/teams/{teamId}/members" }
+    - { url: "/workspaces/{workspaceId}/league/standings" }
+  no_match:
+    - { url: "/teams/{teamId}/players" }
+    - { url: /sports/teams }
+    - { url: /products/organic }
+    - { method: POST, url: "/api/teams/{teamId}/invites" }
+    - { url: /static/js/workspace.js }
+    - { method: CLI, url: "cli://tools/teams", protocol: cli }
