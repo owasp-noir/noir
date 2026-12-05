@@ -1506,10 +1506,12 @@ module Noir
     # scoped walker can resolve a constant/variable path argument to its
     # literal value. Conflicting redefinitions are dropped by
     # `collect_string_values`.
-    def extract_string_values(source : String) : Hash(String, String)
+    # `top_level_only` keeps package-level `const`/`var` specs only, for a
+    # map read with `LEXICAL_BINDINGS`.
+    def extract_string_values(source : String, top_level_only : Bool = false) : Hash(String, String)
       result = Hash(String, String).new
       Noir::TreeSitter.parse_go(source) do |root|
-        result = collect_string_values(root, source)
+        result = collect_string_values(root, source, top_level_only: top_level_only)
       end
       result
     end
@@ -1545,7 +1547,7 @@ module Noir
       binding = bindings[LibTreeSitter.ts_node_start_byte(call)]?
       return yield values unless binding
       name, paths = binding
-      paths.flat_map { |path| yield values.merge({name => path}) }
+      paths.flat_map { |path| yield values.merge({name => path, RANGE_BOUND + name => ""}) }
     end
 
     private def collect_string_range(body, literal, var, source, string_values, calls)
@@ -1826,7 +1828,7 @@ module Noir
         # both feed the scoped walker so a `r.Get(tokenPath, h)` whose
         # path is a constant resolves to its literal value.
         string_values = external_string_values.dup
-        collect_string_values(root, source).each { |k, v| string_values[k] = v }
+        collect_string_values(root, source, top_level_only: string_values.has_key?(LEXICAL_BINDINGS)).each { |k, v| string_values[k] = v }
         helpers = collect_route_helpers(root, source, config.prefix_method)
         helpers.file = file
         helpers.external = external
@@ -1937,13 +1939,16 @@ module Noir
       end
     end
 
-    private def collect_string_values(root : LibTreeSitter::TSNode, source : String, seed : Hash(String, String)? = nil) : Hash(String, String)
+    private def collect_string_values(root : LibTreeSitter::TSNode, source : String, seed : Hash(String, String)? = nil,
+                                      top_level_only : Bool = false) : Hash(String, String)
       values = seed ? seed.dup : Hash(String, String).new
       collect_environment_defaults(root, source, values) if source.includes?("Getenv")
       ambiguous = Set(String).new
       loop do
         changed = false
         Noir::TreeSitter.walk(root) do |node|
+          local = top_level_only && !package_level?(node)
+          next if local && !values.has_key?(UNREAD_WRAPPERS)
           name_value = string_assignment(node, source, values)
           next unless name_value
           name, value, expr = name_value
@@ -1951,7 +1956,7 @@ module Noir
             values["#{UNREAD_PREFIX}#{name}"] = ""
             changed = true
           end
-          next if ambiguous.includes?(name)
+          next if local || ambiguous.includes?(name)
           if old_value = values[name]?
             next if old_value == value
             values.delete(name)
@@ -3083,6 +3088,7 @@ module Noir
         if values.has_key?(ENV_BINDINGS) && values.has_key?("env:#{name}") && (scoped = environment_binding(node, name, source, values))
           return scoped
         end
+        return lexical_string(node, name, source, values, depth, partial) if values.has_key?(LEXICAL_BINDINGS)
         values[name]?
       when "binary_expression"
         left = Noir::TreeSitter.field(node, "left")
@@ -3264,7 +3270,11 @@ module Noir
         child = Noir::TreeSitter.first_named_child(node)
         child ? unresolved_operand?(child, source, values, depth + 1) : false
       when "identifier"
-        string_expr_text(node, source, values, depth + 1).nil? && !literal_bound?(node, Noir::TreeSitter.node_text(node, source), source)
+        name = Noir::TreeSitter.node_text(node, source)
+        return false unless string_expr_text(node, source, values, depth + 1).nil?
+        # A range variable shadows any same-named literal around it.
+        return true if values.has_key?(LEXICAL_BINDINGS) && lexical_binding(node, name, source).try(&.range)
+        !literal_bound?(node, name, source)
       else
         string_expr_text(node, source, values, depth + 1).nil?
       end

@@ -107,18 +107,21 @@ module Analyzer::Go
       # `const tokenPath = "/api/v2/token"`). Conflicting redefinitions
       # across files are dropped so an ambiguous name never resolves to
       # the wrong path. Seed it with GoEngine's project-wide exported
-      # constants and string wrappers, just as Gin/Echo/Mux do.
+      # constants and string wrappers, just as Gin/Echo/Mux do. Only
+      # package-level names go in: a name declared inside a function is
+      # read at its own declaration (`LEXICAL_BINDINGS`).
       string_seed = go_string_seed
       @external_string_seed = string_seed
       package_string_values = Hash(String, Hash(String, String)).new
       chi_dirs.each do |dir|
         next unless files = package_files[dir]?
         merged = string_seed.dup
+        merged[Noir::TreeSitterGoRouteExtractor::LEXICAL_BINDINGS] = ""
         ambiguous = Set(String).new
         files.each do |fp|
           content = file_contents_cache[fp]?
           next unless content
-          Noir::TreeSitterGoRouteExtractor.extract_string_values(content).each do |name, value|
+          Noir::TreeSitterGoRouteExtractor.extract_string_values(content, top_level_only: true).each do |name, value|
             next if ambiguous.includes?(name)
             if (existing = merged[name]?) && existing != value
               merged.delete(name)
@@ -174,7 +177,7 @@ module Analyzer::Go
         scan_lines = source_lines(scan_path, file_contents_cache[scan_path])
         scan_lines.each_with_index do |scan_line, scan_index|
           next unless scan_line.includes?(".Mount(")
-          target = parse_mount_target(mount_call(scan_lines, scan_index, dir), string_values_for(dir))
+          target = parse_mount_target(mount_call(scan_lines, scan_index, dir), string_values_for(dir), file_contents_cache[scan_path], scan_index)
           next unless target
           target_dir = resolve_mount_dir(scan_path, dir, target, file_contents_cache)
           next unless target_dir
@@ -286,7 +289,7 @@ module Analyzer::Go
           end
 
           if line.includes?(".Mount(")
-            if (target = parse_mount_target(mount_call(lines, index, dir), string_values_for(dir))) &&
+            if (target = parse_mount_target(mount_call(lines, index, dir), string_values_for(dir), content, index)) &&
                (target_dir = resolve_mount_dir(path, dir, target, file_contents_cache))
               types = mount_scopes[index]?.try { |site| mount_arguments.try(&.[site.offset]?) }
               endpoints = expand_mounted_router(target_dir, target[:func_name], target[:recv_type],
@@ -348,13 +351,20 @@ module Analyzer::Go
     # found. Call arguments are allowed (`actions.Routes(prefix)`) —
     # the body is what matters. Returns nil for unsupported targets
     # (a bare variable `r.Mount("/x", sub)`, or a prefix that cannot be
-    # resolved to one string).
-    private def parse_mount_target(line : String, string_values : Hash(String, String) = Hash(String, String).new) : MountTarget?
+    # resolved to one string). With `LEXICAL_BINDINGS` a named prefix is
+    # read at the call on `row` of `content`, and one not read in full
+    # mounts as an unread prefix.
+    private def parse_mount_target(line : String, string_values : Hash(String, String) = Hash(String, String).new,
+                                   content : String? = nil, row : Int32 = -1) : MountTarget?
       m = line.match(/\.Mount\(\s*(?:"([^"]*)"|((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*))\s*,\s*(.*)$/)
       return unless m
       prefix = m[1]?
       if prefix.nil?
-        prefix = string_values[m[2]]?
+        prefix = if content && string_values.has_key?(Noir::TreeSitterGoRouteExtractor::LEXICAL_BINDINGS)
+                   Noir::TreeSitterGoRouteExtractor.chi_mount_prefix(content, row, string_values)
+                 else
+                   string_values[m[2]]?
+                 end
         return unless prefix
       end
       rest = m[3]
@@ -572,8 +582,9 @@ module Analyzer::Go
     end
 
     private def mounted_endpoint(ep, scope, prefix) : Endpoint
-      ep.url = mount_join(mount_join(scope.try(&.path) || "", prefix), ep.url)
-      if scope.try(&.prefix_unresolved?)
+      unread = Noir::TreeSitterGoRouteExtractor.unread_prefix?(prefix)
+      ep.url = mount_join(mount_join(scope.try(&.path) || "", prefix.delete(Noir::TreeSitterGoRouteExtractor::UNREAD_PREFIX)), ep.url)
+      if unread || scope.try(&.prefix_unresolved?)
         ep.mark_resolution("prefix")
       elsif scope.try(&.prefix_heuristic?) && !ep.resolution.try(&.has_key?("prefix"))
         ep.mark_resolution("prefix", Endpoint::RESOLUTION_HEURISTIC)
@@ -686,7 +697,7 @@ module Analyzer::Go
               line = lines[row]
               row += 1
               next unless line.includes?(".Mount(")
-              target = parse_mount_target(mount_call(lines, row - 1, dir), string_values)
+              target = parse_mount_target(mount_call(lines, row - 1, dir), string_values, content, row - 1)
               next unless target
               target_dir = resolve_mount_dir(search_path, dir, target, file_contents_cache)
               next unless target_dir
