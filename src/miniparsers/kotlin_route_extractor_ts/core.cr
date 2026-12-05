@@ -330,12 +330,14 @@ module Noir
                             string_constants = Hash(String, String).new,
                             local_string_constants : Hash(String, String)? = nil,
                             inert_annotations : Set(String)? = nil,
-                            meta_mappings : MetaMappings? = nil) : Array(Route)
+                            meta_mappings : MetaMappings? = nil,
+                            referenced_elsewhere : Proc(String, Bool)? = nil) : Array(Route)
       routes = [] of Route
       file_constants = local_string_constants || extract_string_constants(source)
       walk_classes(root, source, MappingPrefixes.new([""]), routes, string_constants, file_constants, inert_annotations: inert_annotations, meta_mappings: meta_mappings)
       collect_gateway_routes(source, string_constants, routes)
       collect_webflux_functional_routes(source, routes)
+      collect_route_builder_routes(root, source, string_constants, file_constants, routes, referenced_elsewhere)
       routes
     end
 

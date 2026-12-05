@@ -27,6 +27,8 @@ module Analyzer::Kotlin
     @injected_receiver_types = Hash(Tuple(String, String), Hash(String, String)).new
     # ponytail: keyed by simple name scan-wide, not by import visibility.
     @meta_mappings = Noir::TreeSitterKotlinRouteExtractor::MetaMappings.new
+    @jvm_source_files : Array(String)? = nil
+    @name_uses = {} of Tuple(String, String) => Bool
 
     SPRING_FRAMEWORK_CALLEE_NAMES = Set{
       "ok", "created", "accepted", "noContent", "notFound", "badRequest",
@@ -69,7 +71,7 @@ module Analyzer::Kotlin
     )
     STOMP_ROUTE_MARKER_RE       = Regex.union("addEndpoint", "addHandler", "@MessageMapping", "@SubscribeMapping")
     GRAPHQL_ROUTE_MARKER_RE     = Regex.union("@QueryMapping", "@MutationMapping", "@SubscriptionMapping", "@SchemaMapping")
-    FUNCTIONAL_ROUTER_MARKER_RE = Regex.union("coRouter", "router {")
+    FUNCTIONAL_ROUTER_MARKER_RE = Regex.union("coRouter", "router {", "RouterFunctions")
     CONTROLLER_ANNOTATION_RE    = Regex.union("RestController", "Controller")
     CLASS_OR_OBJECT_RE          = Regex.union("class", "object")
 
@@ -565,6 +567,16 @@ module Analyzer::Kotlin
       end
     end
 
+    # Whether `name` appears in any Kotlin or Java source but `path`, where it
+    # may mount a route-builder helper under a prefix this file cannot see.
+    private def name_used_in_other_source?(name : String, path : String) : Bool
+      sources = @jvm_source_files ||= all_files().select { |file| file.ends_with?(".kt") || file.ends_with?(".kts") || file.ends_with?(".java") }
+      @name_uses.put_if_absent({name, path}) do
+        word = /\b#{Regex.escape(name)}\b/
+        sources.any? { |file| file != path && read_file_content(file).matches?(word) }
+      end
+    end
+
     private def stomp_route_file?(content : String) : Bool
       content.matches?(STOMP_ROUTE_MARKER_RE)
     end
@@ -788,7 +800,8 @@ module Analyzer::Kotlin
 
         routes = Noir::TreeSitterKotlinRouteExtractor.extract_routes_from(
           root, content, string_constants, local_string_constants,
-          spring6_module?(project_root) ? spring_inert_annotations(path) : nil, @meta_mappings
+          spring6_module?(project_root) ? spring_inert_annotations(path) : nil, @meta_mappings,
+          ->(name : String) { name_used_in_other_source?(name, path) }
         )
         implementations = Noir::TreeSitterKotlinRouteExtractor.extract_controller_interface_implementations_from(
           root, content, string_constants, local_string_constants
