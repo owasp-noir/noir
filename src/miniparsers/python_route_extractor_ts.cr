@@ -423,30 +423,317 @@ module Noir
       rows
     end
 
-    # Literal values of a for target at each direct call statement in its
-    # suite. A nested scope or reassignment must not inherit a stale value.
-    def loop_call_strings(source : String) : Hash(Tuple(Int32, String), Array(String))
-      bindings = {} of Tuple(Int32, String) => Array(String)
-      return bindings unless source.includes?("for ") && source.includes?("add_api_")
+    # A value a loop target binds: its source text (a plain string literal
+    # normalized to `"..."`, anything compound parenthesized), the string
+    # when it is one, and the items of a tuple, list or dict pair.
+    record LoopValue, text : String, string : String?, parts : Array(LoopValue)?
+
+    LOOP_ITERATION_LIMIT = 512
+    LOOP_EXITS           = %w[continue_statement break_statement return_statement raise_statement]
+    LOOP_SCOPES          = %w[lambda list_comprehension set_comprehension dictionary_comprehension generator_expression named_expression]
+    LOOP_ATOMS           = %w[string concatenated_string identifier attribute call subscript list tuple set dictionary integer float true false none parenthesized_expression]
+
+    # Each call statement that sits directly in the body of `for` loops over
+    # literal tables, keyed by its 0-based row and byte column (so calls
+    # sharing a row keep their own iterations), as one call text per
+    # iteration with the loop targets replaced by the element source
+    # (`app.add(p, h)` over `[("/a", ha)]` -> `app.add("/a", ha)`). A table
+    # is an inline list, tuple or set, a dict's `.items()`, or a name bound
+    # once to one and used nowhere else but loops; `imported` returns the
+    # literal for a name the file only imports. A loop that can skip the
+    # call or rebinds a name it uses is not read; an outer loop that cannot
+    # be read drops every iteration when the call reads its targets.
+    def loop_bound_calls(source : String, &imported : String -> String?) : Hash(Tuple(Int32, Int32), Array(String))
+      calls = {} of Tuple(Int32, Int32) => Array(String)
+      return calls unless source.includes?("for ")
       TreeSitter.parse_python(source) do |root|
         TreeSitter.walk(root) do |node|
-          next unless TreeSitter.node_type(node) == "for_statement"
-          target = TreeSitter.field(node, "left") || next
-          values = TreeSitter.field(node, "right") || next
-          body = TreeSitter.field(node, "body") || next
-          next unless TreeSitter.node_type(target) == "identifier" && TreeSitter.node_type(values).in?("list", "tuple")
-          name = TreeSitter.node_text(target, source)
-          paths = decode_path_list(values, source)
-          TreeSitter.each_named_child(body) do |statement|
-            next if TreeSitter.node_type(statement) == "comment"
-            break unless TreeSitter.node_type(statement) == "expression_statement"
-            call = TreeSitter.first_named_child(statement)
-            break unless call && TreeSitter.node_type(call) == "call"
-            bindings[{TreeSitter.node_start_row(call), name}] = paths unless paths.empty?
-          end
+          next unless TreeSitter.node_type(node) == "expression_statement"
+          next unless (call = TreeSitter.first_named_child(node)) && TreeSitter.node_type(call) == "call"
+          texts = loop_iterations(root, node, call, source, imported)
+          point = LibTreeSitter.ts_node_start_point(call)
+          calls[{point.row.to_i, point.column.to_i}] = texts unless texts.empty?
         end
       end
-      bindings
+      calls
+    end
+
+    def loop_bound_calls(source : String) : Hash(Tuple(Int32, Int32), Array(String))
+      loop_bound_calls(source) { |_| nil.as(String?) }
+    end
+
+    # The literal the module-level `name` in `source` is bound to, when that
+    # one assignment is its only binding and nothing but loops reads it.
+    def module_table_literal(source : String, name : String) : String?
+      return unless source.includes?(name)
+      text = nil.as(String?)
+      TreeSitter.parse_python(source) do |root|
+        text = table_literal(root, name, source, nil) { |_| nil.as(String?) }
+      end
+      text
+    end
+
+    private def loop_iterations(root, statement, call, source, imported) : Array(String)
+      none = [] of String
+      args = TreeSitter.field(call, "arguments") || return none
+      function = TreeSitter.field(call, "function") || return none
+      chain = [] of Tuple(LibTreeSitter::TSNode, LibTreeSitter::TSNode, LibTreeSitter::TSNode)
+      child = statement
+      while (block = TreeSitter.parent(child)) && TreeSitter.node_type(block) == "block" &&
+            (loop_node = TreeSitter.parent(block)) && TreeSitter.node_type(loop_node) == "for_statement"
+        chain << {loop_node, block, child}
+        child = loop_node
+      end
+      return none if chain.empty?
+      # The loop targets the call reads: rebinding one of them in a body
+      # would make the substituted text wrong.
+      targets = chain.flat_map { |entry| TreeSitter.field(entry[0], "left").try { |t| loop_target_names(t, source) } || [] of String }
+      used = Set(String).new
+      TreeSitter.walk(args) { |n| used << TreeSitter.node_text(n, source) if TreeSitter.node_type(n) == "identifier" && targets.includes?(TreeSitter.node_text(n, source)) }
+      return none if used.empty?
+      envs = [{} of String => LoopValue]
+      chain.each do |entry|
+        level = loop_level(root, entry[0], entry[1], entry[2], used, source, imported) || return none
+        envs = level.flat_map { |outer| envs.map { |inner| outer.merge(inner) } }
+        return none if envs.size > LOOP_ITERATION_LIMIT
+      end
+      head = TreeSitter.node_text(function, source)
+      envs.map { |env| "#{head}#{substitute_args(args, env, source) || return none}".gsub(/\s*\n\s*/, " ") }.uniq!
+    end
+
+    # One environment per iteration of `loop_node` that reaches `child`, nil
+    # when its targets, its table or the statements around `child` in its
+    # body are not read. An exit before `child` can skip any row; one after
+    # it ends the loop, so only the first row is certain. A loop whose
+    # targets the call does not read binds nothing.
+    private def loop_level(root, loop_node, block, child, used, source, imported) : Array(Hash(String, LoopValue))?
+      target = TreeSitter.field(loop_node, "left") || return
+      names = loop_target_names(target, source) || return
+      before = true
+      bad = false
+      stop = false
+      TreeSitter.each_named_child(block) do |statement|
+        rest = statement
+        if same_node?(statement, child)
+          before = false
+          # An inner loop's `else` runs after it, in this loop's body.
+          rest = TreeSitter.field(statement, "alternative") || next
+        end
+        TreeSitter.walk(rest) do |n|
+          exits = LOOP_EXITS.includes?(TreeSitter.node_type(n))
+          bad ||= before && exits
+          stop ||= exits
+          bad ||= loop_bound_names(n, source).any? { |name| used.includes?(name) && (before || !names.includes?(name)) }
+        end
+      end
+      return if bad
+      return [{} of String => LoopValue] unless names.any? { |name| used.includes?(name) }
+      values = loop_table(root, loop_node, source, imported) || return
+      values = values.first(1) if stop
+      single = TreeSitter.node_type(target) == "identifier"
+      values.map do |value|
+        next {names[0] => value} if single
+        parts = value.parts
+        return unless parts && parts.size == names.size
+        names.zip(parts).to_h
+      end
+    end
+
+    private def loop_target_names(target, source) : Array(String)?
+      case TreeSitter.node_type(target)
+      when "identifier"
+        [TreeSitter.node_text(target, source)]
+      when "pattern_list", "tuple_pattern", "list_pattern"
+        names = [] of String
+        TreeSitter.each_named_child(target) do |n|
+          return unless TreeSitter.node_type(n) == "identifier"
+          names << TreeSitter.node_text(n, source)
+        end
+        names unless names.empty? || names.uniq.size != names.size
+      end
+    end
+
+    # Names `node` itself binds (assignment and loop targets, walrus, `as`,
+    # `global`, imports, `del`, nested definitions).
+    private def loop_bound_names(node, source) : Array(String)
+      binder = case TreeSitter.node_type(node)
+               when "assignment", "augmented_assignment", "for_statement", "for_in_clause" then TreeSitter.field(node, "left")
+               when "named_expression", "function_definition", "class_definition"          then TreeSitter.field(node, "name")
+               when "as_pattern"                                                           then TreeSitter.field(node, "alias")
+               when "global_statement", "nonlocal_statement", "delete_statement", "import_statement", "import_from_statement"
+                 node
+               end
+      names = [] of String
+      binder.try { |b| TreeSitter.walk(b) { |n| names << TreeSitter.node_text(n, source) if TreeSitter.node_type(n) == "identifier" } }
+      names
+    end
+
+    # The elements the loop's iterable yields: a literal list/tuple/set, a
+    # dict literal's `.items()` as pairs, or the same through a table name.
+    private def loop_table(root, loop_node, source, imported) : Array(LoopValue)?
+      iterable = TreeSitter.field(loop_node, "right") || return
+      items = false
+      if TreeSitter.node_type(iterable) == "call" && (function = TreeSitter.field(iterable, "function")) &&
+         TreeSitter.node_type(function) == "attribute" && TreeSitter.field(function, "attribute").try { |a| TreeSitter.node_text(a, source) } == "items" &&
+         TreeSitter.field(iterable, "arguments").try { |a| TreeSitter.named_arg_count(a) } == 0
+        iterable = TreeSitter.field(function, "object") || return
+        items = true
+      end
+      return table_values(iterable, source, items) unless TreeSitter.node_type(iterable) == "identifier"
+      literal = table_literal(root, TreeSitter.node_text(iterable, source), source, loop_node) { |name| imported.call(name) } || return
+      values = nil.as(Array(LoopValue)?)
+      TreeSitter.parse_python(literal) do |table_root|
+        statement = TreeSitter.first_named_child(table_root)
+        node = statement.try { |s| TreeSitter.first_named_child(s) }
+        values = table_values(node, literal, items) if node && !TreeSitter.node_has_error?(table_root)
+      end
+      values
+    end
+
+    private def table_values(node, source, items) : Array(LoopValue)?
+      return unless TreeSitter.node_type(node).in?(items ? %w[dictionary] : %w[list tuple set])
+      values = [] of LoopValue
+      TreeSitter.each_named_arg(node) do |element|
+        if items
+          return unless TreeSitter.node_type(element) == "pair" && (key = TreeSitter.field(element, "key")) && (value = TreeSitter.field(element, "value"))
+          values << LoopValue.new(TreeSitter.node_text(element, source), nil, [loop_value(key, source) || return, loop_value(value, source) || return])
+        else
+          values << (loop_value(element, source) || return)
+        end
+      end
+      values
+    end
+
+    private def loop_value(node, source) : LoopValue?
+      return if TreeSitter.node_type(node).ends_with?("splat")
+      comment = false
+      TreeSitter.walk(node) { |n| comment ||= TreeSitter.node_type(n) == "comment" }
+      return if comment
+      inner = TreeSitter.unwrap_expression(node)
+      parts = nil.as(Array(LoopValue)?)
+      if TreeSitter.node_type(inner).in?("tuple", "list")
+        list = [] of LoopValue
+        TreeSitter.each_named_arg(inner) { |e| list << (loop_value(e, source) || return) }
+        parts = list
+      end
+      string = string_literal(inner, source)
+      text = TreeSitter.node_text(node, source).gsub(/\s*\n\s*/, " ")
+      if string && !string.matches?(/["\\\n]/)
+        text = %("#{string}")
+      elsif !LOOP_ATOMS.includes?(TreeSitter.node_type(node))
+        text = "(#{text})"
+      end
+      LoopValue.new(text, string, parts)
+    end
+
+    # The literal `name` is bound to: its one assignment in this file, at
+    # module level or earlier in the loop's own function, else what
+    # `imported` returns for a name the file only imports. Nil when the
+    # name is used anywhere but that binding, imports and loop headers.
+    private def table_literal(root, name, source, loop_node, &imported : String -> String?) : String?
+      assignments = [] of LibTreeSitter::TSNode
+      imports = 0
+      bad = false
+      TreeSitter.walk(root) do |n|
+        next unless TreeSitter.node_type(n) == "identifier" && TreeSitter.node_text(n, source) == name
+        parent = TreeSitter.parent(n) || next
+        case TreeSitter.node_type(parent)
+        when "attribute"        then next if field_node?(parent, "attribute", n)
+        when "keyword_argument" then next if field_node?(parent, "name", n)
+        when "assignment"
+          next assignments << parent if field_node?(parent, "left", n)
+        end
+        if (holder = TreeSitter.parent(parent)) && (TreeSitter.node_type(parent).starts_with?("import") || TreeSitter.node_type(holder).starts_with?("import"))
+          imports += 1
+        elsif !loop_header_table?(parent, n)
+          bad = true
+        end
+      end
+      return if bad
+      if assignments.size == 1 && imports == 0
+        assignment = assignments[0]
+        statement = TreeSitter.parent(assignment) || return
+        holder = TreeSitter.parent(statement) || return
+        scope = enclosing_function_rows(assignment).first? || -1
+        loop_scope = loop_node ? (enclosing_function_rows(loop_node).first? || -1) : -1
+        return unless TreeSitter.node_type(statement) == "expression_statement" && (scope == -1 || scope == loop_scope)
+        return if loop_node && scope == loop_scope && TreeSitter.node_start_row(assignment) >= TreeSitter.node_start_row(loop_node)
+        return unless TreeSitter.node_type(holder) == "module" || TreeSitter.parent(holder).try { |f| TreeSitter.node_type(f) == "function_definition" }
+        TreeSitter.field(assignment, "right").try { |right| TreeSitter.node_text(right, source) }
+      elsif assignments.empty? && imports == 1 && loop_node
+        imported.call(name)
+      end
+    end
+
+    # Whether `n` (a child of `parent`) is a `for` loop's table, as itself or
+    # as the receiver of its `.items()`.
+    private def loop_header_table?(parent, n) : Bool
+      node = n
+      if TreeSitter.node_type(parent) == "attribute" && field_node?(parent, "object", n)
+        call = TreeSitter.parent(parent)
+        return false unless call && TreeSitter.node_type(call) == "call"
+        node = call
+      end
+      header = TreeSitter.parent(node)
+      !!header && TreeSitter.node_type(header) == "for_statement" && field_node?(header, "right", node)
+    end
+
+    # `args` with each bound identifier replaced by its value's text and an
+    # f-string field naming a bound string by that string. Keyword and
+    # attribute names, and nested scopes (lambdas, comprehensions), stay as
+    # written. Nil when an f-string field uses a bound name it cannot fill.
+    private def substitute_args(args, env, source) : String?
+      edits = [] of Tuple(Int32, Int32, String)
+      bad = false
+      TreeSitter.walk(args) do |n|
+        start, finish = node_span(n)
+        next if (last = edits.last?) && start < last[1]
+        type = TreeSitter.node_type(n)
+        if type == "comment"
+          edits << {start, finish, ""}
+        elsif LOOP_SCOPES.includes?(type)
+          edits << {start, finish, TreeSitter.node_text(n, source)}
+        elsif type == "interpolation"
+          expression = TreeSitter.first_named_child(n)
+          value = expression.try { |e| env[TreeSitter.node_text(e, source)]? if TreeSitter.node_type(e) == "identifier" }
+          inside = false
+          TreeSitter.walk(n) { |i| inside ||= TreeSitter.node_type(i) == "identifier" && env.has_key?(TreeSitter.node_text(i, source)) }
+          string = value.try(&.string)
+          if string && TreeSitter.named_arg_count(n) == 1 && !string.matches?(/[{}'"\\\n]/)
+            edits << {start, finish, string}
+          elsif inside
+            bad = true
+          else
+            edits << {start, finish, TreeSitter.node_text(n, source)}
+          end
+        elsif type == "identifier" && (value = env[TreeSitter.node_text(n, source)]?)
+          parent = TreeSitter.parent(n)
+          next if parent && (field_node?(parent, "name", n) || field_node?(parent, "attribute", n))
+          edits << {start, finish, value.text}
+        end
+      end
+      return if bad
+      base, stop = node_span(args)
+      String.build do |io|
+        position = base
+        edits.each do |start, finish, text|
+          io << source.byte_slice(position, start - position) << text
+          position = finish
+        end
+        io << source.byte_slice(position, stop - position)
+      end
+    end
+
+    private def node_span(node) : Tuple(Int32, Int32)
+      {LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i}
+    end
+
+    private def same_node?(a, b) : Bool
+      node_span(a) == node_span(b) && TreeSitter.node_type(a) == TreeSitter.node_type(b)
+    end
+
+    private def field_node?(parent, name, node) : Bool
+      TreeSitter.field(parent, name).try { |f| same_node?(f, node) } || false
     end
 
     # The string constants `source` binds at module level, by name.
