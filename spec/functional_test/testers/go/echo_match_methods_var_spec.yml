@@ -1,0 +1,27 @@
+# On an Echo router or group, `g.Match(writeMethods, "/config", h)` reads
+# the verbs of a package-level `var writeMethods = []string{...}` (#4123),
+# from this file or another file of the package, when that is the name's only binding, every element is a
+# verb literal or `http.MethodX`, and no other use could change it. A slice
+# assigned in a function (/mutable), shadowed by a local (/shadow), holding
+# a non-verb element (/mixed), built by append (/append), element-written
+# in another file (/tweaked), from another package (/external) or passed
+# to a Match on a value that is no Echo router (/fake12) stays unread, as
+# before.
+fixture: fixtures/go/echo_match_methods_var/
+counts: {techs: 1, endpoints: 15}
+endpoints:
+  - {url: "/admin/config", method: "DELETE"}
+  - {url: "/admin/config", method: "POST"}
+  - {url: "/admin/config", method: "PUT"}
+  - {url: "/admin/deep/x", method: "DELETE"}
+  - {url: "/admin/deep/x", method: "POST"}
+  - {url: "/admin/deep/x", method: "PUT"}
+  - {url: "/form", method: "GET"}
+  - {url: "/form", method: "POST"}
+  - {url: "/bulk", method: "DELETE"}
+  - {url: "/bulk", method: "POST"}
+  - {url: "/bulk", method: "PUT"}
+  - {url: "/sibling", method: "PATCH"}
+  - {url: "/inline", method: "GET"}
+  - {url: "/inline", method: "POST"}
+  - {url: "/health", method: "GET"}

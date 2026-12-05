@@ -51,7 +51,9 @@ module Analyzer::Go
           router_fields: receivers,
           static_methods: STATIC_METHODS,
           # The package's other files, so a mount's receiver is checked against their bindings.
-          package_sources: package_paths[File.dirname(path)].compact_map { |other| file_contents[other] unless other == path }
+          package_sources: package_paths[File.dirname(path)].compact_map { |other| file_contents[other] unless other == path },
+          # `e.Match(writeMethods, ...)` with a package-level `[]string` of verbs.
+          methods_vars: true
         )
         # A helper's routes on a group no call site gave a readable prefix (#3567).
         by_name = Set({Int32, String}).new
