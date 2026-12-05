@@ -25,6 +25,12 @@ match:
     # Values KCB posts back with the result: the mobile transaction number
     # and the encrypted i-PIN personal info.
     - param: { name: [hs_cert_svc_tx_seqno, encPsnlInfo] }
+    # NHN KCP mobile identity verification, as gnuboard5 ships it under
+    # /plugin/kcpcert/ and /plugin/kcpcert_v2/. `kcp_cert_lib_ver` (v1) and
+    # `reg_cert_key` / `kcp_page_submit_yn` (v2) are KCP-specific fields, so
+    # they also catch a copy of the plugin served from another path.
+    - url_contains: [/plugin/kcpcert]
+    - param: { name: [kcp_cert_lib_ver, reg_cert_key, kcp_page_submit_yn] }
     # CI (connecting information) and DI (duplication information) identify
     # a verified person. Each name is short and common, so take both.
     - all:
@@ -41,6 +47,11 @@ examples:
     - { method: POST, url: /plugin/okname/ipin2.php, params: [{ name: encPsnlInfo, type: form }] }
     - { method: POST, url: /bbs/cert_result.php, params: [{ name: hs_cert_svc_tx_seqno, type: form }] }
     - { url: /plugin/okname/ipin1.php }
+    - { url: /plugin/kcpcert/kcpcert_form.php }
+    - { method: POST, url: /plugin/kcpcert/kcpcert_result.php, params: [{ name: enc_cert_data, type: form }] }
+    - { url: /plugin/kcpcert_v2/kcpcert_form.php }
+    - { method: POST, url: /member/cert/result, params: [{ name: reg_cert_key, type: form }] }
+    - { method: POST, url: /bbs/cert_result.php, params: [{ name: kcp_cert_lib_ver, type: form }] }
   no_match:
     - { method: POST, url: /api/builds, params: [{ name: ci, type: json }] }
     - { method: POST, url: /api/password/reset }
@@ -49,3 +60,6 @@ examples:
     - { method: POST, url: /order/inicis/return, params: [{ name: authUrl }, { name: authToken }] }
     - { url: /plugin/editor/cheditor5/upload.php }
     - { url: /plugin/okname/assets/certification.js }
+    - { url: /plugin/kcpcert/lib/kcpcert.js }
+    - { method: POST, url: /api/certificates, params: [{ name: cert_no, type: json }] }
+    - { method: POST, url: /api/orders, params: [{ name: site_cd, type: json }] }
