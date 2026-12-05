@@ -1,0 +1,93 @@
+# #4138: `PathMatchConfigurer.addPathPrefix(prefix, HandlerTypePredicate...)`
+# prefixes every handler class the predicate accepts; the first matching rule wins.
+fixture: fixtures/java/spring_path_prefix/
+counts: {techs: 1, endpoints: 28}
+endpoints:
+  # forBasePackage: the package and its sub-packages, not a look-alike package.
+  - url: "/api/pfx/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/inner/x"
+    method: "GET"
+  - url: "/api/bare"
+    method: "GET"
+  - url: "/other/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  # Route inherited from an interface: the implementing class decides.
+  - url: "/api/impl/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  # Both the package rule and the annotation rule accept it: the first one wins.
+  - url: "/api/both/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  # forAnnotation, directly and through a meta-annotation.
+  - url: "/v2/annot/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/v2/meta/x"
+    method: "GET"
+  # forAssignableType, directly and through an intermediate base class.
+  - url: "/asg/assign/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/asg/deep/x"
+    method: "GET"
+  # A constant prefix chained onto the previous call, with two packages.
+  - url: "/v3/ma/x"
+    method: "GET"
+  - url: "/v3/mb/x"
+    method: "GET"
+  - url: "/cls/cp/x"
+    method: "GET"
+  # builder() selectors are alternatives.
+  - url: "/mix/mxa/x"
+    method: "GET"
+  - url: "/mix/mxb/x"
+    method: "GET"
+  # Anonymous configurer returned from a @Bean method.
+  - url: "/bean/bp/x"
+    method: "GET"
+  - url: "/plain/x"
+    method: "GET"
+  # A lambda testing the class name is read; a class that reaches a method
+  # reference keeps its own path, since whether it accepts the class is not read.
+  - url: "/first/fc/x"
+    method: "GET"
+  - url: "/lam/lamc/x"
+    method: "GET"
+  - url: "/ac/x"
+    method: "GET"
+  # Two configurers in one file both prefix this package; their order is
+  # not known, so no prefix is applied. A package only one of them names is.
+  - url: "/sc/x"
+    method: "GET"
+  - url: "/solo/so/x"
+    method: "GET"
+  # Spring never creates a configurer with no stereotype, nor runs a @Bean
+  # method of a class that is not a bean: their prefixes are not applied.
+  # A @Component configurer is a bean like a @Configuration one.
+  - url: "/items/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/hd/x"
+    method: "GET"
+  - url: "/cmp/cm/x"
+    method: "GET"
+  # forAnnotation(RestController.class) with a placeholder prefix: a controller
+  # importing the annotation package on demand is prefixed; a plain @Controller
+  # (which @RestController is meta-annotated with, not the reverse) is not.
+  - url: "/v9/wild/x"
+    method: "GET"
+  - url: "/o"
+    method: "GET"
+  - url: "/n"
+    method: "GET"

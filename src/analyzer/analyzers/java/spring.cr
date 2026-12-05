@@ -3,6 +3,7 @@ require "../../engines/spring_annotation_support"
 require "../../../miniparsers/java_route_extractor_ts"
 require "../../../miniparsers/java_parameter_extractor_ts"
 require "../../../miniparsers/java_callee_extractor"
+require "../../../miniparsers/spring_path_prefix_extractor_ts"
 require "../../../utils/spring_property_path"
 require "../../engines/java_engine"
 require "../../../utils/path_scope"
@@ -68,7 +69,8 @@ module Analyzer::Java
     STOMP_PREFIX_RE           = Regex.union("setApplicationDestinationPrefixes")
     SPRING_WEB_BIND_RE        = Regex.union(SPRING_WEB_BIND_PACKAGE)
     META_ANNOTATION_RE        = Regex.union("@interface")
-    SPRING_INDEX_PRESCREEN_RE = Regex.union("setApplicationDestinationPrefixes", SPRING_WEB_BIND_PACKAGE)
+    PATH_PREFIX_RE            = Regex.union("addPathPrefix")
+    SPRING_INDEX_PRESCREEN_RE = Regex.union("setApplicationDestinationPrefixes", SPRING_WEB_BIND_PACKAGE, "addPathPrefix")
     INJECTED_META_RE          = Regex.union(Noir::TreeSitterJavaParameterExtractor::INJECTED_PARAM_ANNOTATIONS.map { |name| "@#{name}" })
     # `implements Formatter<PetType>` / `Converter<String, PetType>`: the target type.
     CONVERTER_TARGET_RE = /\b(?:Formatter|Converter)\s*<\s*(?:[\w.]+\s*,\s*)?(?:[\w]+\.)*(\w+)\s*>/
@@ -159,8 +161,11 @@ module Analyzer::Java
       # servlet paths come from `spring_path_config` (application.yml
       # / .properties under each project root).
       java_files = get_files_by_extension(".java").reject { |path| JavaEngine.test_path?(base_relative_path(path)) }
-      path_configs, spring_property_maps, stomp_prefixes, meta_annotation_index, interface_route_index, injected_annotation_index, converted_type_index, advice_disallowed_index =
+      path_configs, spring_property_maps, stomp_prefixes, meta_annotation_index, interface_route_index, injected_annotation_index, converted_type_index, advice_disallowed_index, path_prefix_rules =
         build_spring_indexes(java_files)
+      # Class facts for `addPathPrefix` predicates, read only when a rule exists.
+      prefix_types = Noir::SpringPathPrefix::TypeIndex.new
+      java_files.each { |path| Noir::TreeSitter.parse_java(read_file_content(path)) { |root| prefix_types.add(path, root, read_file_content(path)) } } unless path_prefix_rules.empty?
 
       java_files.each do |path|
         project_root = project_root_for(path)
@@ -168,6 +173,7 @@ module Analyzer::Java
         spring_properties = spring_property_maps[project_root]? || {} of String => String
         stomp_application_prefixes = stomp_prefixes[project_root]? || [""]
         configured_base_path = path_config.web_base_path
+        prefix_rules = path_prefix_rules[project_root]? || [] of Noir::SpringPathPrefix::Rule
         injected_annotations = injected_annotation_index[project_root]?
         resolver_bound = resolver_injected_annotations(path)
         injected_annotations = (injected_annotations || Set(String).new) | resolver_bound unless resolver_bound.empty?
@@ -248,10 +254,12 @@ module Analyzer::Java
               line = route.line + 1
               details = Details.new(@annotations.bind(PathInfo.new(path, line), route.method_name, offset: route.declaration_byte))
 
+              handler_prefix, prefix_how = is_internal_client ? {"", nil.as(String?)} : Noir::SpringPathPrefix.prefix_for(prefix_rules, prefix_types.fqn_for(path, route.class_name), prefix_types)
               endpoint = spring_endpoint(spring_properties,
-                Noir::URLPath.join_rooted(base_path, route.path),
+                Noir::URLPath.join_rooted(base_path, handler_prefix.empty? ? route.path : Noir::URLPath.join_rooted(handler_prefix, route.path)),
                 route.verb, parameters, details, is_internal_client
               )
+              prefix_how.try { |how| endpoint.mark_resolution("prefix", how) }
               endpoint.mark_resolution("prefix") if route.prefix_unresolved?
               endpoint.route_conditions = route.params
               endpoint.handler = jvm_route_handler(route, path)
@@ -297,10 +305,12 @@ module Analyzer::Java
                   implementation.annotated_method_names.includes?(entry.route.method_name)
                 end
                 entry_params = interface_route_params(entries, dto_builder, injected_annotations, converted_types, injected_types)
+                handler_prefix, prefix_how = Noir::SpringPathPrefix.prefix_for(prefix_rules, prefix_types.fqn_for(path, implementation.class_name), prefix_types)
                 entries.each_with_index do |entry, entry_index|
                   entry_route = entry.route
                   implementation.paths.each do |implementation_path|
                     inherited_path = Noir::URLPath.join_rooted(implementation_path, entry_route.path)
+                    inherited_path = Noir::URLPath.join_rooted(handler_prefix, inherited_path) unless handler_prefix.empty?
                     parameters = entry_params[entry_index].dup
                     merge_route_condition_params(parameters, Noir::TreeSitterJavaRouteExtractor.request_params(implementation.params + entry_route.params))
 
@@ -309,6 +319,7 @@ module Analyzer::Java
                       Noir::URLPath.join_rooted(configured_base_path, inherited_path),
                       entry_route.verb, parameters, details
                     )
+                    prefix_how.try { |how| endpoint.mark_resolution("prefix", how) }
                     endpoint.mark_resolution("prefix") if entry_route.prefix_unresolved? || implementation.prefix_unresolved?
                     endpoint.route_conditions = implementation.params + entry_route.params
                     # The body lives on the `@Override`, not the interface method;
@@ -500,6 +511,7 @@ module Analyzer::Java
       Hash(String, Set(String)),
       Hash(String, Set(String)),
       Hash(String, Array(String)),
+      Hash(String, Array(Noir::SpringPathPrefix::Rule)),
     )
       path_configs = Hash(String, SpringPathConfig).new
       spring_property_maps = Hash(String, Hash(String, String)).new
@@ -514,6 +526,8 @@ module Analyzer::Java
       converted_types = Hash(String, Set(String)).new
       # Per project root: fields a `@ControllerAdvice` `@InitBinder` disallows for every controller.
       advice_disallowed = Hash(String, Array(String)).new
+      # Per project root: `addPathPrefix` rules in registration order.
+      path_prefix_rules = Hash(String, Array(Noir::SpringPathPrefix::Rule)).new
       project_roots = Set(String).new
 
       java_files.each do |path|
@@ -534,7 +548,8 @@ module Analyzer::Java
         next unless needs_injected || content_matches?(content, SPRING_INDEX_PRESCREEN_RE)
         needs_stomp = content_matches?(content, STOMP_PREFIX_RE)
         needs_meta = content_matches?(content, SPRING_WEB_BIND_RE) && content_matches?(content, META_ANNOTATION_RE)
-        next unless needs_stomp || needs_meta || needs_injected
+        needs_prefix = content_matches?(content, PATH_PREFIX_RE)
+        next unless needs_stomp || needs_meta || needs_injected || needs_prefix
 
         Noir::TreeSitter.parse_java(content) do |root|
           constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, java_project_constants(path))
@@ -555,6 +570,7 @@ module Analyzer::Java
             end
           end
 
+          (path_prefix_rules[project_root] ||= [] of Noir::SpringPathPrefix::Rule).concat(Noir::SpringPathPrefix.extract_rules(root, content, constants, path)) if needs_prefix
           if needs_injected
             names = Noir::TreeSitterJavaParameterExtractor.extract_injected_annotation_types_from(root, content)
             (injected_annotations[project_root] ||= Set(String).new).concat(names) unless names.empty?
@@ -569,7 +585,7 @@ module Analyzer::Java
       end
 
       interface_index = collect_interface_route_index(java_files, meta_index)
-      {path_configs, spring_property_maps, stomp_prefixes, meta_index, interface_index, injected_annotations, converted_types, advice_disallowed}
+      {path_configs, spring_property_maps, stomp_prefixes, meta_index, interface_index, injected_annotations, converted_types, advice_disallowed, path_prefix_rules}
     end
 
     private def collect_interface_route_index(java_files : Array(String),
