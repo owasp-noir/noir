@@ -391,11 +391,19 @@ module Noir
                        literal_join : Bool = false,
                        router_fields : Set(String) = Set(String).new,
                        static_methods : Array(String) = [] of String,
-                       package_sources : Array(String) = [] of String) : Array(Route)
+                       package_sources : Array(String) = [] of String,
+                       methods_vars : Bool = false) : Array(Route)
       routes = [] of Route
       group_prefixes = external_groups.dup
       all_handle_many = handle_many_methods.dup
       all_handle_many << handle_many_method if handle_many_method && !all_handle_many.includes?(handle_many_method)
+      # `methods_vars` (Echo): a handle-many methods argument named by a
+      # variable, on a receiver `echo_receiver?` accepts, is read through
+      # `package_methods_var` over this file and `package_sources`.
+      methods_var = if methods_vars
+                      cache = Hash(String, Array(String)?).new
+                      ->(name : String) { cache.put_if_absent(name) { package_methods_var(name, [source] + package_sources, all_handle_many) } }
+                    end
       Noir::TreeSitter.parse_go(source) do |root|
         string_values = collect_string_values(root, source, string_seed)
         mux_chained_operands = Set(String).new
@@ -448,7 +456,7 @@ module Noir
             found << route
           elsif handle_method && (route = decode_handle_call(node, source, group_prefixes, handle_method, group_method, group_aliases, values, router_fields))
             found << route
-          elsif !all_handle_many.empty? && (many = decode_handle_many_call(node, source, group_prefixes, all_handle_many, group_method, group_aliases, values, router_fields)) && !many.empty?
+          elsif !all_handle_many.empty? && (many = decode_handle_many_call(node, source, group_prefixes, all_handle_many, group_method, group_aliases, values, router_fields, methods_var)) && !many.empty?
             found.concat(many)
           elsif handlefunc_methods && !mux_chained_operands.includes?(node_key(node))
             # Mux's `.Methods(...)` can list several verbs at once
@@ -2615,7 +2623,8 @@ module Noir
                                         group_method : String = "Group",
                                         group_aliases : Array(String) = [] of String,
                                         string_values : Hash(String, String) = Hash(String, String).new,
-                                        router_fields : Set(String) = Set(String).new) : Array(Route)
+                                        router_fields : Set(String) = Set(String).new,
+                                        methods_var : Proc(String, Array(String)?)? = nil) : Array(Route)
       empty = [] of Route
       function = Noir::TreeSitter.field(call, "function")
       return empty unless function
@@ -2638,9 +2647,19 @@ module Noir
       handler_text = ""
       handler_row = nil
       handler_args = [] of String
+      # With `methods_var` the first argument is the methods slot: a value
+      # it does not read leaves the route unread rather than taking the
+      # path for a verb.
+      first = !methods_var.nil?
       Noir::TreeSitter.each_named_arg(args) do |arg|
         type = Noir::TreeSitter.node_type(arg)
         string_arg = type == "interpreted_string_literal" || type == "raw_string_literal"
+        if first && type == "identifier" && methods_var && echo_receiver?(operand, source) &&
+           (resolved = methods_var.call(Noir::TreeSitter.node_text(arg, source)))
+          verbs = resolved.dup
+          first = false
+          next
+        end
         # Every argument after the path is a handler (middleware first).
         if !path_lit.nil? && !string_arg
           handler_text = Noir::TreeSitter.node_text(arg, source) if handler_text.empty?
@@ -2670,6 +2689,8 @@ module Noir
             verbs << candidate unless candidate.empty?
           end
         end
+        return empty if first && verbs.empty?
+        first = false
       end
 
       return empty if verbs.empty? || path_lit.nil?
