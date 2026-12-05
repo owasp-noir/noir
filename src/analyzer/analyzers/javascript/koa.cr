@@ -1,6 +1,8 @@
 require "../../engines/javascript_engine"
 require "../../../miniparsers/js_route_extractor"
 require "../../../miniparsers/import_graph"
+require "../../../miniparsers/js_loop_mount_table"
+require "../../../miniparsers/js_router_bindings"
 require "../../../models/code_locator"
 require "../../../utils/js_literal_scanner"
 require "../../../utils/top_level_split"
@@ -35,7 +37,7 @@ module Analyzer::Javascript
         content = read_file_content(path)
         next if Noir::JSRouteExtractor.other_shared_extractor_framework?(content, :koa)
         parser_endpoints = Noir::JSRouteExtractor.extract_routes(path, content, @is_debug,
-          include_callees: include_callee)
+          include_callees: include_callee, koa_bindings: true)
         parser_endpoints.each do |endpoint|
           if endpoint.details.code_paths.empty?
             endpoint.details = Details.new(PathInfo.new(path))
@@ -93,15 +95,39 @@ module Analyzer::Javascript
       edges = [] of Tuple(String, String, String)
       keys = Hash(String, Noir::LocatorKey(Array(String))).new
 
+      # Functions that take a router parameter (`registerBilling(r)`), by
+      # file: a call handing them a router binds the parameter.
+      sources = Hash(String, String).new
+      functions = Hash(String, Array(Noir::JSRouterBindings::FunctionDef)).new
       all_files.each do |path|
         next unless [".js", ".ts", ".mts", ".cts", ".mjs", ".cjs"].any? { |ext| path.ends_with?(ext) }
         content = read_file_content(path)
-        # Cheap gate: a mount chain pairs `.use(` with `.routes(` or `mount(`.
-        next unless content.includes?(".use(") && (content.includes?(".routes(") || content.includes?("ount("))
         next if Noir::JSRouteExtractor.test_file?(path, content)
         next if Noir::JSRouteExtractor.minified_content?(content)
-        # `.use(/* x */ '/api', router.routes())` must keep its prefix.
-        content = Noir::JSRouteExtractor.strip_js_comments(content)
+        sources[path] = content = Noir::JSRouteExtractor.strip_js_comments(content)
+        defs = Noir::JSRouterBindings.functions(content).reject(&.params.empty?)
+        functions[path] = defs unless defs.empty?
+      rescue e
+        logger.debug "koa router helper scan failed for #{path}: #{e.message}"
+      end
+      # A helper that only hands its router on (`registerAdmin(r)` calling
+      # `registerAudit(r)`) is one once its callee is.
+      helpers = Hash(String, Array(Noir::JSRouterBindings::FunctionDef)).new
+      helper_names = Set(String).new
+      MAX_KOA_REEXPORT_DEPTH.times do
+        found = functions.to_h do |path, defs|
+          {path, defs.select { |func| func.params.any? { |param| Noir::JSRouterBindings.router_param?(sources[path], func, param, helper_names) } }}
+        end.reject { |_, defs| defs.empty? }.transform_keys { |path| Noir::PathScope.expand(path) }
+        names = found.values.flat_map(&.map(&.name)).to_set
+        helpers = found
+        break if names == helper_names
+        helper_names = names
+      end
+
+      sources.each do |path, content|
+        # Cheap gate: a mount chain pairs `.use(` with `.routes(` or `mount(`.
+        mounts = content.includes?(".use(") && (content.includes?(".routes(") || content.includes?("ount("))
+        next unless mounts || helper_names.any? { |name| content.includes?(name) }
 
         # Map local identifiers to the router file they import.
         imports = Hash(String, String).new
@@ -125,7 +151,7 @@ module Analyzer::Javascript
           next unless resolved
           (m[1]? || m[2]).split(',').each do |item|
             parts = item.strip.split(/\s*:\s*|\s+as\s+/)
-            named_imports[parts.last] = {resolved, parts.first} if parts.all?(&.matches?(/\A[A-Za-z_$][\w$]*\z/))
+            named_imports[parts.last] = named_export_target(resolved, parts.first, boundary) if parts.all?(&.matches?(/\A[A-Za-z_$][\w$]*\z/))
           end
         end
         # A router returned by an imported factory (`const items =
@@ -162,7 +188,17 @@ module Analyzer::Javascript
         ctor_prefixes = Hash(String, String).new
         content.scan(KOA_CTOR_PREFIX_RE) { |m| ctor_prefixes[m[1]] = m[2] }
         file_edges = [] of Tuple(String, String, String)
+        # `for (const [p, r] of [['/users', users], …]) tbl.use(p, r.routes())`
+        if mounts
+          Noir::JSLoopMountTable.expand(content, Set(String).new, koa: true).each do |at, loop_mounts|
+            parent = content[at..].match(/\A[A-Za-z_$][\w$]*/).try(&.[0]) || next
+            loop_mounts.each do |mount|
+              file_edges << {parent, Noir::URLPath.join(ctor_prefixes[parent]? || "", mount.prefix), mount.router}
+            end
+          end
+        end
         content.scan(KOA_USE_CALL_RE) do |m|
+          next unless mounts
           args = Noir::JSLiteralScanner.extract_paren_content_at_byte(content, m.byte_end(0)).try(&.content)
           next unless args
           parts = Noir::TopLevelSplit.split(args, ',', Noir::TopLevelSplit::Rules::JS_POSITIONAL_ARGS).map(&.strip)
@@ -180,7 +216,8 @@ module Analyzer::Javascript
             end
           end
         end
-        next if file_edges.empty?
+        call_edges = helper_call_edges(path, content, boundary, helpers, imports, named_imports, node_for, keys)
+        next if file_edges.empty? && call_edges.empty?
 
         in_file_children = file_edges.map(&.[2]).to_set
         file_node = "file:#{Noir::PathScope.expand(path)}"
@@ -189,6 +226,10 @@ module Analyzer::Javascript
           parent_node = node_for.call(parent)
           edges << {file_node, "", parent_node} if parent_node.starts_with?("local:") && !in_file_children.includes?(parent)
           edges << {parent_node, mount, node_for.call(child)}
+        end
+        call_edges.each do |name, parent_node, mount, child_node|
+          edges << {file_node, "", parent_node} if parent_node.starts_with?("local:") && !in_file_children.includes?(name)
+          edges << {parent_node, mount, child_node}
         end
       rescue e
         logger.debug "koa mount prefix resolution failed for #{path}: #{e.message}"
@@ -202,6 +243,78 @@ module Analyzer::Javascript
           locator.push(key, prefix) unless locator.all(key).includes?(prefix)
         end
       end
+    end
+
+    # Edges binding a helper's router parameter to each call's argument:
+    # `registerBilling(bill)` mounts `bill`'s own prefix onto the parameter
+    # `r` of `registerBilling`, wherever that function is defined. An
+    # argument that is the caller's own router parameter chains the helpers.
+    # Each edge is {argument name, argument node, mount, parameter node}.
+    private def helper_call_edges(path : String, content : String, boundary : String?,
+                                  helpers : Hash(String, Array(Noir::JSRouterBindings::FunctionDef)),
+                                  imports : Hash(String, String), named_imports : Hash(String, Tuple(String, String)),
+                                  node_for : Proc(String, String), keys : Hash(String, Noir::LocatorKey(Array(String)))) : Array(Tuple(String, String, String, String))
+      result = [] of Tuple(String, String, String, String)
+      # Callee name in this file => {defining file, helper}.
+      targets = Hash(String, Tuple(String, Noir::JSRouterBindings::FunctionDef)).new
+      helpers[Noir::PathScope.expand(path)]?.try &.each { |func| targets[func.name] ||= {path, func} }
+      named_imports.each do |local, (file, name)|
+        func = helpers[Noir::PathScope.expand(file)]?.try(&.find(&.name.==(name))) || next
+        targets[local] = {file, func}
+      end
+      imports.each do |local, file|
+        func = helpers[Noir::PathScope.expand(file)]?.try do |defs|
+          name = sources_default_function(file)
+          defs.find(&.name.==(name))
+        end || next
+        targets[local] = {file, func}
+      end
+      return result if targets.empty?
+
+      defs = Noir::JSRouterBindings.functions(content)
+      decls = Noir::JSRouterBindings.router_decls(content, defs)
+      repeated = decls.map(&.name).tally.select { |_, count| count > 1 }.keys.to_set
+      Noir::JSRouterBindings.calls(content, targets.keys.to_set).each do |call|
+        file, func = targets[call.callee]
+        caller = Noir::JSRouterBindings.enclosing(defs, call.pos)
+        call.args.each_with_index do |arg, i|
+          next unless arg && (param = func.params[i]?)
+          next if param.empty?
+          param_node = "param:#{Noir::PathScope.expand(file)}##{func.name}##{param}"
+          keys[param_node] ||= Analyzer::Javascript::ExpressConstants.param_key(Noir::PathScope.expand(file), func.name, param)
+          if caller && caller.params.includes?(arg)
+            caller_node = "param:#{Noir::PathScope.expand(path)}##{caller.name}##{arg}"
+            keys[caller_node] ||= Analyzer::Javascript::ExpressConstants.param_key(Noir::PathScope.expand(path), caller.name, arg)
+            result << {arg, caller_node, "", param_node}
+          elsif decl = Noir::JSRouterBindings.decl_at(decls, arg, call.pos)
+            # Same-named routers in different functions are different
+            # bindings.
+            node = repeated.includes?(arg) ? "local:#{path}##{arg}@#{decl.pos}" : node_for.call(arg)
+            result << {arg, node, decl.prefix, param_node}
+          elsif imports.has_key?(arg) || named_imports.has_key?(arg)
+            result << {arg, node_for.call(arg), "", param_node}
+          end
+        end
+      end
+      result
+    end
+
+    private def sources_default_function(file : String) : String?
+      Noir::JSRouterBindings.default_function(read_file_content(file))
+    rescue
+      nil
+    end
+
+    # The {file, name} a named import of `name` from `file` resolves to,
+    # followed through `export { a as b } from './x'` barrels.
+    private def named_export_target(file : String, name : String, boundary : String?, depth : Int32 = 0) : Tuple(String, String)
+      return {file, name} if depth >= MAX_KOA_REEXPORT_DEPTH
+      content = Noir::JSRouteExtractor.strip_js_comments(read_file_content(file))
+      specifier, original = Noir::JSRouterBindings.reexport(content, name) || return {file, name}
+      target = Noir::ImportGraph.resolve_relative_import(file, specifier, boundary: boundary) || return {file, name}
+      named_export_target(target, original, boundary, depth + 1)
+    rescue
+      {file, name}
     end
 
     # The file whose routes a default import of `file` names, followed
