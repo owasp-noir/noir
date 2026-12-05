@@ -42,6 +42,7 @@ module Analyzer::Go
       router_fields = package_router_fields(file_contents, ROUTER_TYPES, named_scope.import_dirs, package_groups)
       field_prefixes = BuilderFieldIndex.new
       builder_prefixes_by_dir = resolve_router_builder_prefixes(file_contents, package_groups, BUILDER_TYPES, uncalled, router_fields, field_prefixes)
+      package_paths = file_contents.keys.group_by { |file| File.dirname(file) }
       each_framework_route_file(file_contents, framework_dirs, IMPORT_MARKER, ["Handle", "Static"]) do |path, content, dir|
         lines = GoEngine.strip_comments(content).lines
         last_endpoints = [] of Endpoint
@@ -71,8 +72,12 @@ module Analyzer::Go
         # `r.Match([]string{"GET", "HEAD"}, path, handler)` alongside the
         # verb shortcuts (`r.GET`, etc.), so opt into the method-first
         # decoders so those registrations surface as endpoints too.
+        # A method slot named by a variable (`r.Match(methods, ...)`) is read
+        # at its declaration, local or in any file of the package.
         ts_routes = Noir::TreeSitterGoRouteExtractor.extract_routes(content, cross_file_groups, handle_method: "Handle",
-          handle_many_methods: ["Match"], string_seed: string_seed, router_fields: receivers)
+          handle_many_methods: ["Match"], string_seed: string_seed, router_fields: receivers,
+          package_sources: package_paths[dir].compact_map { |other| file_contents[other] unless other == path },
+          method_values: true)
         if fields = field_prefixes[dir]?
           ts_routes = Noir::TreeSitterGoRouteExtractor.place_field_routes(content, ts_routes, fields)
         end

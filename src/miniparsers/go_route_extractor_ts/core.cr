@@ -392,7 +392,8 @@ module Noir
                        router_fields : Set(String) = Set(String).new,
                        static_methods : Array(String) = [] of String,
                        package_sources : Array(String) = [] of String,
-                       methods_vars : Bool = false) : Array(Route)
+                       methods_vars : Bool = false,
+                       method_values : Bool = false) : Array(Route)
       routes = [] of Route
       group_prefixes = external_groups.dup
       all_handle_many = handle_many_methods.dup
@@ -404,6 +405,12 @@ module Noir
                       cache = Hash(String, Array(String)?).new
                       ->(name : String) { cache.put_if_absent(name) { package_methods_var(name, [source] + package_sources, all_handle_many) } }
                     end
+      # `method_values` (Gin): a method slot named by a variable is read
+      # through `method_value` over this file and `package_sources`.
+      method_reader = if method_values
+                        slot_calls = handle_method.is_a?(String) ? [handle_method] : (handle_method || [] of String).dup
+                        MethodValueReader.new(source, package_sources, slot_calls + all_handle_many)
+                      end
       Noir::TreeSitter.parse_go(source) do |root|
         string_values = collect_string_values(root, source, string_seed)
         mux_chained_operands = Set(String).new
@@ -454,9 +461,9 @@ module Noir
           found = [] of Route
           if verb_calls && (route = decode_verb_call(node, source, group_prefixes, extra_verbs, group_method, group_aliases, values, closure_groups, literal_join, declarers, router_fields, static_methods))
             found << route
-          elsif handle_method && (route = decode_handle_call(node, source, group_prefixes, handle_method, group_method, group_aliases, values, router_fields))
+          elsif handle_method && (route = decode_handle_call(node, source, group_prefixes, handle_method, group_method, group_aliases, values, router_fields, method_reader))
             found << route
-          elsif !all_handle_many.empty? && (many = decode_handle_many_call(node, source, group_prefixes, all_handle_many, group_method, group_aliases, values, router_fields, methods_var)) && !many.empty?
+          elsif !all_handle_many.empty? && (many = decode_handle_many_call(node, source, group_prefixes, all_handle_many, group_method, group_aliases, values, router_fields, methods_var, method_reader)) && !many.empty?
             found.concat(many)
           elsif handlefunc_methods && !mux_chained_operands.includes?(node_key(node))
             # Mux's `.Methods(...)` can list several verbs at once
@@ -2536,7 +2543,8 @@ module Noir
                                    group_method : String = "Group",
                                    group_aliases : Array(String) = [] of String,
                                    string_values : Hash(String, String) = Hash(String, String).new,
-                                   router_fields : Set(String) = Set(String).new) : Route?
+                                   router_fields : Set(String) = Set(String).new,
+                                   method_reader : MethodValueReader? = nil) : Route?
       function = Noir::TreeSitter.field(call, "function")
       return unless function
       return unless Noir::TreeSitter.node_type(function) == "selector_expression"
@@ -2559,7 +2567,21 @@ module Noir
       path_lit = nil
       handler_text = ""
       handler_args = [] of String
+      # With `method_reader` the first argument is the method slot: a name
+      # it does not read leaves the route unread rather than taking the
+      # path for the method.
+      slot = !method_reader.nil?
       Noir::TreeSitter.each_named_arg(args) do |arg|
+        if slot && method_reader && Noir::TreeSitter.node_type(arg) == "identifier"
+          slot = false
+          value = method_reader.read(arg)
+          method_lit = value.verbs.first if value && !value.slice
+          # A name that spells a verb (`MethodGet`), read as before.
+          method_lit ||= decode_method_token(arg, source).presence
+          next if method_lit
+          return
+        end
+        slot = false
         # A route table's field (`r.Handle(rt.method, rt.path, rt.handler)`),
         # bound by `table_routes`.
         if path_lit.nil? && Noir::TreeSitter.node_type(arg) == "selector_expression" &&
@@ -2629,7 +2651,8 @@ module Noir
                                         group_aliases : Array(String) = [] of String,
                                         string_values : Hash(String, String) = Hash(String, String).new,
                                         router_fields : Set(String) = Set(String).new,
-                                        methods_var : Proc(String, Array(String)?)? = nil) : Array(Route)
+                                        methods_var : Proc(String, Array(String)?)? = nil,
+                                        method_reader : MethodValueReader? = nil) : Array(Route)
       empty = [] of Route
       function = Noir::TreeSitter.field(call, "function")
       return empty unless function
@@ -2656,8 +2679,17 @@ module Noir
       # it does not read leaves the route unread rather than taking the
       # path for a verb.
       first = !methods_var.nil?
+      slot = !method_reader.nil?
       Noir::TreeSitter.each_named_arg(args) do |arg|
         type = Noir::TreeSitter.node_type(arg)
+        if slot && method_reader && type == "identifier"
+          value = method_reader.read(arg)
+          return empty unless value && value.slice
+          verbs = value.verbs.dup
+          slot = false
+          next
+        end
+        slot = false
         string_arg = type == "interpreted_string_literal" || type == "raw_string_literal"
         if first && type == "identifier" && methods_var && echo_receiver?(operand, source) &&
            (resolved = methods_var.call(Noir::TreeSitter.node_text(arg, source)))

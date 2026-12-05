@@ -59,7 +59,13 @@ module Noir
       values = Noir::TreeSitter.field(spec, "value")
       return unless names == 1 && values && Noir::TreeSitter.named_arg_count(values) == 1
       literal = Noir::TreeSitter.first_named_arg(values)
-      return unless literal && Noir::TreeSitter.node_type(literal) == "composite_literal"
+      string_slice_verbs(literal, source) if literal
+    end
+
+    # The verbs of a `[]string{...}` literal whose elements are each a verb
+    # literal or an `http.MethodX` selector; nil for anything else.
+    private def string_slice_verbs(literal : LibTreeSitter::TSNode, source : String) : Array(String)?
+      return unless Noir::TreeSitter.node_type(literal) == "composite_literal"
       type = Noir::TreeSitter.field(literal, "type")
       body = Noir::TreeSitter.field(literal, "body")
       return unless type && body && Noir::TreeSitter.node_text(type, source) == "[]string"
