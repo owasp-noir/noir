@@ -1,0 +1,98 @@
+# Kotlin code using Spring's Java-style functional builder (#4154):
+# `RouterFunctions.route()` verbs, `.path`/`.nest` lambdas, add/and/andRoute
+# composition, the static route()/nest() factories, an imported `route()`,
+# constants, split statements on a local `val b` in two functions and a
+# helper function. Left out on purpose: the computed `"/v/" + V_SEG` path,
+# the `method(..)` predicate, `/v/nest` without its `{id}` and the
+# cross-wired `/v/a/two` and `/v/b/one`, `/default/{id}` from a parameter
+# named like a constant, and the unprefixed `/leaf` and `/users` of a
+# helper and a property mounted under nest (the exact count pins them), and
+# `/people` of the Cross.kt helper that Config.kt mounts under `/cross`.
+# The `@GetMapping` and `router { }` neighbours keep working.
+fixture: fixtures/kotlin/spring_route_builder/
+counts: {techs: 1, endpoints: 37}
+endpoints:
+  - url: "/fn/person/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/fn/person"
+    method: "POST"
+  - url: "/nested/person/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/comp/b"
+    method: "GET"
+  - url: "/comp/c"
+    method: "GET"
+  - url: "/fn/person"
+    method: "GET"
+  - url: "/nested/person"
+    method: "GET"
+  - url: "/nested/person"
+    method: "POST"
+  - url: "/lam/a"
+    method: "GET"
+  - url: "/comp/a"
+    method: "GET"
+  - url: "/comp/person/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/comp/person"
+    method: "POST"
+  - url: "/nested/pet/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/nested/pet"
+    method: "GET"
+  - url: "/nested/pet"
+    method: "POST"
+  - url: "/v/ctl"
+    method: "GET"
+  - url: "/v/static"
+    method: "GET"
+  - url: "/v/static"
+    method: "POST"
+  - url: "/v/nest/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/v/a/one"
+    method: "GET"
+  - url: "/v/b/two"
+    method: "GET"
+  - url: "/v/alias"
+    method: "GET"
+  - url: "/v/pred/x"
+    method: "GET"
+  - url: "/v/pred/y"
+    method: "GET"
+  - url: "/v/p1/p2/leaf"
+    method: "GET"
+  - url: "/v/const/x"
+    method: "GET"
+  - url: "/v/const/tpl"
+    method: "GET"
+  - url: "/v/helper/a"
+    method: "GET"
+  - url: "/v/helper/b"
+    method: "GET"
+  - url: "/v/dsl"
+    method: "GET"
+  - url: "/v/builder"
+    method: "GET"
+  - url: "/v/api/users"
+    method: "GET"
+  - url: "/v/api/leaf"
+    method: "GET"
+  - url: "/it/x"
+    method: "GET"
+  - url: "/it/nest/y"
+    method: "GET"
+  - url: "/it/nest/y"
+    method: "POST"
+  - url: "/it/outer/inner/z"
+    method: "GET"
