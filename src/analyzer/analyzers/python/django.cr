@@ -574,6 +574,7 @@ module Analyzer::Python
 
       urlpatterns_contents.each do |urlpatterns_content|
         list_line = list_start_line(original_content, urlpatterns_content)
+        urlpatterns_content = route_comprehension(django_urls.filepath, urlpatterns_content) || urlpatterns_content
         splatted_router_names(urlpatterns_content).each do |router_name|
           endpoints.concat extract_drf_router_endpoints_for_router(django_urls, "", router_name, drf_router_registrations,
             package_map, import_aliases, route_path)
@@ -807,6 +808,7 @@ module Analyzer::Python
     FSTRING_ROUTE_RE = /(?<![\w'"])[rR]?[fF][rR]?(['"])([^'"\n]*\{[A-Za-z_]\w*\}[^'"\n]*)\1/
     FSTRING_FIELD_RE = /\{([A-Za-z_]\w*)\}/
     MODULE_STRING_RE = /^([A-Za-z_]\w*)\s*(?::\s*str\s*)?=\s*[rR]?(['"])([^'"\n]*)\2\s*$/m
+    LOOP_TARGETS_RE  = /\bfor\s+\(?\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*,?\s*\)?\s+in\b/
     @urlconf_sources = Hash(::String, ::String).new
 
     private def urlconf_source(path : ::String) : ::String
@@ -815,6 +817,9 @@ module Analyzer::Python
         if content.includes?('{') && content.matches?(FSTRING_ROUTE_RE)
           strings = Hash(::String, ::String).new
           content.scan(MODULE_STRING_RE) { |m| strings[m[1]] ||= m[3] }
+          # A loop or comprehension target is not the module string: a
+          # module-level `for` rebinds it, a comprehension shadows it.
+          content.scan(LOOP_TARGETS_RE) { |m| m[1].split(',').each { |name| strings.delete(name.strip) } }
           content = content.gsub(FSTRING_ROUTE_RE) do |literal, m|
             fields = m[2].scan(FSTRING_FIELD_RE).map(&.[1])
             next literal unless fields.all? { |name| strings.has_key?(name) }
@@ -823,6 +828,19 @@ module Analyzer::Python
         end
         content
       end
+    end
+
+    # `[path(f"{name}/", view) for name, view in SECTIONS.items()]`: one
+    # route call per row of a literal module table, its targets bound, on
+    # the list's first line. Nil unless every row binds with certainty.
+    private def route_comprehension(path : ::String, text : ::String) : ::String?
+      return unless text.includes?("for")
+      text = text.split('\n').map { |line| strip_python_comment(line) }.join('\n')
+      lines = read_file_content(path).split('\n')
+      comprehension = Noir::PythonLiteralTable.comprehension(text) { |name| python_module_table(path, lines, name) } || return
+      return unless comprehension.element.matches?(/\A(?:url|path|re_path)\s*\(/)
+      calls = comprehension.rows.map { |row| Noir::PythonLiteralTable.bind(comprehension.element, row) || return }
+      "[#{calls.join(", ")}]"
     end
 
     # 1-based line in `content` where the list body `body` starts, or nil
