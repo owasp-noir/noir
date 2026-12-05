@@ -1,0 +1,27 @@
+# `r.Mount(prefix, f())` where `f` registers nothing and returns another
+# router: a one-line body, a method on a local receiver, a wrapper whose
+# argument is the router, a local holding the router, several returns of
+# which only one yields routes, and a delegate in another file. Each
+# mounted route takes the prefix; the endpoint count fails if one is also
+# reported bare.
+fixture: fixtures/go/chi_mount_return_delegate/
+counts: {techs: 1, endpoints: 8}
+endpoints:
+  - url: "/admin/users"
+    method: "GET"
+  - url: "/svc/status"
+    method: "GET"
+  - url: "/reports/daily"
+    method: "GET"
+  - url: "/billing/invoices"
+    method: "POST"
+  - url: "/feature/flags"
+    method: "GET"
+  - url: "/health"
+    method: "GET"
+  - url: "/orders/"
+    method: "GET"
+  - url: "/orders/{orderID}"
+    method: "DELETE"
+    params:
+      - {name: "orderID", type: "path"}

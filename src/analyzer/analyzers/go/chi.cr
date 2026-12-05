@@ -607,8 +607,104 @@ module Analyzer::Go
     # the resolver could not tell apart.
     MAX_MOUNT_DEPTH = 8
 
-    # `return HandlerWithOptions(si, ...)` / `return generated.Handler(s)`.
-    DELEGATE_RETURN_RE = /^\s*return\s+(?:(\w+)\.)?(\w+)\s*\(/
+    # A router-returning function a mounted body hands out instead of
+    # registering routes: `f(...)` (`qualifier` nil), `pkg.f(...)`, or a
+    # method on a receiver of package type `recv_type`. `direct` marks the
+    # returned call itself, whose concrete arguments are bound. `inner` is
+    # the one call argument of a wrapper such as `passthrough(inner())`,
+    # tried when the wrapper itself yields no routes.
+    class Delegate
+      getter qualifier : String?, name : String, recv_type : String?
+      getter? direct : Bool
+      property inner : Delegate? = nil
+
+      def initialize(@qualifier, @name, @recv_type, @direct)
+      end
+    end
+
+    # The delegates of every `return` in `body` (closures excluded), in
+    # source order. Only the first value of each return is read, and only
+    # an expression whose target is certain becomes a delegate.
+    private def returned_delegates(body : LibTreeSitter::TSNode, source : String) : Array(Delegate)
+      delegates = [] of Delegate
+      each_return(body) do |statement|
+        list = Noir::TreeSitter.first_named_arg(statement) || next
+        expr = Noir::TreeSitter.node_type(list) == "expression_list" ? Noir::TreeSitter.first_named_arg(list) : list
+        next unless expr
+        delegate_of(expr, source, true, 0).try { |d| delegates << d }
+      end
+      delegates
+    end
+
+    private def each_return(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->) : Nil
+      Noir::TreeSitter.each_named_child(node) do |child|
+        case Noir::TreeSitter.node_type(child)
+        when "return_statement" then yield child
+        when "func_literal"     then next
+        else                         each_return(child, &block)
+        end
+      end
+    end
+
+    private def delegate_of(expr : LibTreeSitter::TSNode, source : String, direct : Bool, depth : Int32) : Delegate?
+      return if depth > 4
+      case Noir::TreeSitter.node_type(expr)
+      when "parenthesized_expression"
+        inner = Noir::TreeSitter.first_named_arg(expr) || return
+        delegate_of(inner, source, direct, depth + 1)
+      when "identifier"
+        # `h := inner(); return h`: the one initializer of a local never
+        # assigned again. A parameter or a reassigned local is unknown.
+        name = Noir::TreeSitter.node_text(expr, source)
+        value = Noir::TreeSitterGoRouteExtractor.local_initializer(expr, name, source) || return
+        delegate_of(value, source, false, depth + 1)
+      when "call_expression"
+        function = Noir::TreeSitter.field(expr, "function") || return
+        delegate = case Noir::TreeSitter.node_type(function)
+                   when "identifier"
+                     Delegate.new(nil, Noir::TreeSitter.node_text(function, source), nil, direct)
+                   when "selector_expression"
+                     operand = Noir::TreeSitter.field(function, "operand") || return
+                     field = Noir::TreeSitter.field(function, "field") || return
+                     return unless Noir::TreeSitter.node_type(operand) == "identifier"
+                     qualifier = Noir::TreeSitter.node_text(operand, source)
+                     method = Noir::TreeSitter.node_text(field, source)
+                     if local = Noir::GoBinding.local(qualifier, expr, source)
+                       # `s.build()`: a method on a receiver whose type is
+                       # declared in this package.
+                       type = local_type(local, source) || return
+                       Delegate.new(nil, method, type, direct)
+                     else
+                       Delegate.new(qualifier, method, nil, direct)
+                     end
+                   end
+        return unless delegate
+        delegate.inner = wrapped_delegate(expr, source, depth)
+        delegate
+      end
+    end
+
+    # The single call argument of a wrapper call that is itself a delegate.
+    private def wrapped_delegate(call : LibTreeSitter::TSNode, source : String, depth : Int32) : Delegate?
+      args = Noir::TreeSitter.field(call, "arguments") || return
+      found = [] of Delegate
+      Noir::TreeSitter.each_named_arg(args) do |arg|
+        next unless Noir::TreeSitter.node_type(arg) == "call_expression"
+        delegate_of(arg, source, false, depth + 1).try { |d| found << d }
+      end
+      found.first if found.size == 1
+    end
+
+    # The package-local type of a receiver, parameter or `x := &T{}`.
+    private def local_type(local : Noir::GoBinding::Local, source : String) : String?
+      type = local.type.lchop('*').strip
+      if type.empty? && (value = local.value)
+        value = Noir::TreeSitter.field(value, "operand") if Noir::TreeSitter.node_type(value) == "unary_expression"
+        return unless value && Noir::TreeSitter.node_type(value) == "composite_literal"
+        type = Noir::TreeSitter.field(value, "type").try { |t| Noir::TreeSitter.node_text(t, source) } || return
+      end
+      type if type.matches?(/\A\w+\z/)
+    end
 
     # Extracts endpoints from a router function definition declared in
     # the Go package at `dir`, searching every `.go` file there.
@@ -653,7 +749,7 @@ module Analyzer::Go
         next unless content.includes?(func_name)
 
         found = false
-        body_rows = {0, -1}
+        delegates = [] of Delegate
         returned_types = Hash(Int32, Noir::GoBinding::Destination).new
         bound_types = Noir::GoBinding::Arguments.new
         returned_arguments = nil
@@ -685,13 +781,13 @@ module Analyzer::Go
               returned_arguments = Noir::TreeSitterGoRouteExtractor.returned_struct_arguments(body, content, search_path, scope.structs)
             end
             Noir::TreeSitterGoRouteExtractor.walk_chi_public(body, content, collected, string_values, helpers)
+            delegates = returned_delegates(body, content)
 
             lines = source_lines(search_path, content)
             mount_scopes = mount_scopes_for(content, dir)
             mount_arguments = Noir::GoBinding.builder_arguments(body, content, search_path, "Mount", bound_types) unless mount_scopes.empty?
             first_row = Noir::TreeSitter.node_start_row(body)
             last_row = Noir::TreeSitter.node_end_row(body)
-            body_rows = {first_row, last_row}
             row = first_row
             while row <= last_row && row < lines.size
               line = lines[row]
@@ -721,18 +817,13 @@ module Analyzer::Go
         endpoints.concat(nested)
 
         if collected.empty? && nested.empty?
-          # ponytail: the first `return f(...)` / `return pkg.f(...)` that
-          # yields routes, matched by name, and a constructor's declared
-          # result type, within MAX_MOUNT_DEPTH. A router kept in a variable
-          # first, or an interface result, would need type inference.
+          # ponytail: the first returned delegate that yields routes, and a
+          # constructor's declared result type, within MAX_MOUNT_DEPTH. An
+          # interface result would need type inference.
           delegated = [] of Endpoint
-          lines = source_lines(search_path, content)
-          (body_rows[0]..body_rows[1]).each do |row|
-            m = lines[row]?.try(&.match(DELEGATE_RETURN_RE)) || next
-            delegate_dir = (qualifier = m[1]?) ? import_dir(search_path, qualifier, file_contents_cache) : dir
-            next unless delegate_dir
-            delegated = expand_mounted_router(delegate_dir, m[2], nil,
-              package_files, file_contents_cache, ancestors + [key], arguments: returned_arguments, argument_types: returned_types)
+          delegates.each do |delegate|
+            delegated = expand_delegate(delegate, search_path, dir, package_files, file_contents_cache,
+              ancestors + [key], returned_arguments, returned_types)
             break unless delegated.empty?
           end
           if delegated.empty? && then_method && (rt = result_type)
@@ -745,6 +836,28 @@ module Analyzer::Go
       end
 
       endpoints
+    end
+
+    private def expand_delegate(delegate : Delegate, search_path : String, dir : String,
+                                package_files : Hash(String, Array(String)),
+                                file_contents_cache : Hash(String, String), ancestors : Array(String),
+                                returned_arguments, returned_types) : Array(Endpoint)
+      delegated = [] of Endpoint
+      delegate_dir = (qualifier = delegate.qualifier) ? import_dir(search_path, qualifier, file_contents_cache) : dir
+      if delegate_dir
+        delegated = if delegate.direct?
+                      expand_mounted_router(delegate_dir, delegate.name, delegate.recv_type,
+                        package_files, file_contents_cache, ancestors, arguments: returned_arguments, argument_types: returned_types)
+                    else
+                      expand_mounted_router(delegate_dir, delegate.name, delegate.recv_type,
+                        package_files, file_contents_cache, ancestors)
+                    end
+      end
+      if delegated.empty? && (inner = delegate.inner)
+        delegated = expand_delegate(inner, search_path, dir, package_files, file_contents_cache,
+          ancestors, nil, nil)
+      end
+      delegated
     end
 
     private def routes_endpoints(route_file, content, routes, destinations = Noir::GoBinding::Arguments.new,
