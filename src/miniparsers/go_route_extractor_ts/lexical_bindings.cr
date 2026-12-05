@@ -32,6 +32,16 @@ module Noir::TreeSitterGoRouteExtractor
     string_expr_text(value, source, values, depth + 1, partial)
   end
 
+  # The value a local `name := v` gave `name` at `use`, when nothing may
+  # assign it again before the use. Nil for a parameter, a range or
+  # multi-value binding, a plain `=` assignment, or a package-level name.
+  def local_initializer(use : LibTreeSitter::TSNode, name : String, source : String) : LibTreeSitter::TSNode?
+    binding = lexical_binding(use, name, source) || return
+    return if binding.range || LexicalAST.node_type(binding.declaration) != "short_var_declaration"
+    value = binding.value || return
+    value unless reassigned?(binding.declaration, use, name, source)
+  end
+
   # Nearest declaration first: earlier statements of each enclosing block
   # (a `{}` block or a `case`/`default` clause, which holds its statements
   # itself), then an `if`/`switch`/`for` header, then the function's
