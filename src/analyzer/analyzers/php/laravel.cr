@@ -4,6 +4,7 @@ require "../../../utils/char_offsets"
 require "../../../utils/http_symbols"
 require "./laravel_middleware"
 require "./laravel_route_loops"
+require "./laravel_values"
 
 module Analyzer::Php
   class Laravel < PhpEngine
@@ -31,9 +32,11 @@ module Analyzer::Php
     # `namespace` (`'namespace' => 'App\\Http\\Controllers'` / `Route::namespace(...)`)
     # qualifies the string actions in the body; `middleware` is the names
     # the group applies.
-    # `uses` is the closure's `use ($a, $b)` capture list.
-    private record RouteGroup, prefix : String, body : String, body_start : Int32, body_end : Int32, controller : String?,
-      namespace : String?, middleware : Array(String), uses : Array(String)
+    # `uses` is the closure's `use ($a, $b)` capture list, `captured` the
+    # values the body's variables hold on entry. `prefix` is nil when the
+    # group sets one that does not evaluate.
+    private record RouteGroup, prefix : String?, body : String, body_start : Int32, body_end : Int32, controller : String?,
+      namespace : String?, middleware : Array(String), uses : Array(String), captured : Hash(String, String?)
 
     # `chain` is the fluent prelude before the call (`middleware('auth')->`).
     private record ResourceRouteCall, resource : String, statement : String, start_pos : Int32, chain : String
@@ -58,7 +61,8 @@ module Analyzer::Php
       namespace : String?,
       middleware : Array(String),
       arrays : Hash(String, LiteralArray),
-      scopes : Array(Range(Int32, Int32))
+      scopes : Array(Range(Int32, Int32)),
+      values : ValueScope
 
     # {body, controller file, body start line, request params, handler,
     # middleware the routed controller's constructor applies to the action}
@@ -69,6 +73,9 @@ module Analyzer::Php
     # Prefix each route file is loaded under, keyed by its expanded path.
     # Built once before the parallel file scan, so workers only read it.
     @route_file_prefixes = {} of String => String
+    # Route files loaded under a group prefix that does not evaluate: their
+    # endpoints are marked `resolution["prefix"] = "unresolved"`.
+    @route_file_prefix_unresolved = Set(String).new
 
     # Middleware names (group names, aliases, class names) each route file is
     # loaded under, and the auth guard each project's middleware groups and
@@ -135,7 +142,8 @@ module Analyzer::Php
         expanded = Noir::PathScope.expand(path)
         prefix = @route_file_prefixes[expanded]? || default_route_file_prefix(path)
         middleware = @route_file_middleware[expanded]? || default_route_file_middleware(path)
-        endpoints = analyze_routes_content(php_code(content), prefix, path, include_callee, imports: imports, middleware: middleware)
+        endpoints = analyze_routes_content(php_code(content), prefix, path, include_callee, imports: imports, middleware: middleware,
+          prefix_unresolved: @route_file_prefix_unresolved.includes?(expanded))
       rescue e
         logger.debug "Error analyzing routes file #{path}: #{e}"
         Noir::SkippedFiles.record(tech, path, e.message.presence || e.class.name)
@@ -174,9 +182,9 @@ module Analyzer::Php
       prefixes = {} of String => String
       # Route files another route file loads (`Route::prefix('v1')->group(base_path('routes/api/v1.php'))`,
       # `require __DIR__.'/admin.php'` inside a group): loaded file => {includer,
-      # prefix, middleware} relative to the includer, resolved once every
-      # provider has been read.
-      included = {} of String => Tuple(String, String, Array(String))
+      # prefix, middleware, prefix unresolved} relative to the includer,
+      # resolved once every provider has been read.
+      included = {} of String => Tuple(String, String, Array(String), Bool)
       php_source_files.each do |path|
         bootstrap = path.ends_with?("/bootstrap/app.php")
         route_file = !bootstrap && laravel_route_file?(path)
@@ -190,63 +198,69 @@ module Analyzer::Php
             next unless content.includes?(".php")
             base = composer_project_root(path).presence || laravel_project_root(path) || ""
             local, names = {} of String => String, {} of String => Array(String)
-            collect_route_wiring(php_code(content), path, base, local, names, sibling_refs: true)
+            unread = Set(String).new
+            collect_route_wiring(php_code(content), path, base, local, names, unread, sibling_refs: true)
             includer = Noir::PathScope.expand(path)
-            local.each { |file, prefix| included[file] ||= {includer, prefix, names[file]} unless file == includer }
+            local.each { |file, prefix| included[file] ||= {includer, prefix, names[file], unread.includes?(file)} unless file == includer }
             next
           end
           next unless content.includes?("routes/") || content.includes?("Routes/")
           base = bootstrap ? File.dirname(File.dirname(path)) : composer_project_root(path)
-          collect_route_wiring(php_code(content), path, base, prefixes, @route_file_middleware) unless base.empty?
+          collect_route_wiring(php_code(content), path, base, prefixes, @route_file_middleware, @route_file_prefix_unresolved) unless base.empty?
         rescue e
           logger.debug "Error reading Laravel route wiring #{path}: #{e}"
         end
       end
       included.each_key do |file|
         next if prefixes.has_key?(file)
-        prefixes[file], @route_file_middleware[file] = included_route_wiring(file, included, prefixes)
+        prefixes[file], @route_file_middleware[file], unread = included_route_wiring(file, included, prefixes)
+        @route_file_prefix_unresolved << file if unread
       end
       prefixes
     end
 
-    # {prefix, middleware} a route file is loaded under: its provider wiring,
-    # else its includer's plus the groups around the include, else the default.
-    private def included_route_wiring(file : String, included : Hash(String, Tuple(String, String, Array(String))),
-                                      prefixes : Hash(String, String), depth : Int32 = 0) : Tuple(String, Array(String))
+    # {prefix, middleware, prefix unresolved} a route file is loaded under:
+    # its provider wiring, else its includer's plus the groups around the
+    # include, else the default.
+    private def included_route_wiring(file : String, included : Hash(String, Tuple(String, String, Array(String), Bool)),
+                                      prefixes : Hash(String, String), depth : Int32 = 0) : Tuple(String, Array(String), Bool)
       if prefix = prefixes[file]?
-        return {prefix, @route_file_middleware[file]? || default_route_file_middleware(file)}
+        return {prefix, @route_file_middleware[file]? || default_route_file_middleware(file), @route_file_prefix_unresolved.includes?(file)}
       end
       if depth < 8 && (edge = included[file]?)
-        includer, prefix, names = edge
-        outer_prefix, outer_names = included_route_wiring(includer, included, prefixes, depth + 1)
-        return {build_full_path(outer_prefix, prefix), outer_names + names}
+        includer, prefix, names, unread = edge
+        outer_prefix, outer_names, outer_unread = included_route_wiring(includer, included, prefixes, depth + 1)
+        return {build_full_path(outer_prefix, prefix), outer_names + names, unread || outer_unread}
       end
-      {default_route_file_prefix(file), default_route_file_middleware(file)}
+      {default_route_file_prefix(file), default_route_file_middleware(file), false}
     end
 
     # A route file may also load a sibling by a `__DIR__`-relative path
     # without `routes/` in it (`require __DIR__.'/admin.php'`): `sibling_refs`.
     PHP_FILE_REF_RE = /(['"])([^'"\n]*\.php)\1/
 
-    private def collect_route_wiring(content : String, source_path : String, base : String, prefixes : Hash(String, String), middleware : Hash(String, Array(String)), sibling_refs : Bool = false) : Nil
+    private def collect_route_wiring(content : String, source_path : String, base : String, prefixes : Hash(String, String), middleware : Hash(String, Array(String)),
+                                     unresolved : Set(String), sibling_refs : Bool = false) : Nil
       # `use Illuminate\Support\Facades\Route as Facade;` -> read `Facade::` as `Route::`.
       if aliased = content.match(/\buse\s+\\?Illuminate\\Support\\Facades\\Route\s+as\s+(\w+)\s*;/)
         content = content.gsub(/\b#{aliased[1]}::/, "Route::")
       end
       parser = Noir::PhpBlockParser.new(content)
       lexer = parser.lexer
-      # {open paren, close paren, prefix} of every `Route::…->group(` call,
-      # outermost first. A `Route::group([...], …)` carries its prefix in the
-      # leading options array rather than the chain.
-      groups = [] of Tuple(Int32, Int32, String, Array(String))
+      # {open paren, close paren, prefix (nil: not read), middleware} of
+      # every `Route::…->group(` call, outermost first. A `Route::group([...], …)`
+      # carries its prefix in the leading options array rather than the chain.
+      groups = [] of Tuple(Int32, Int32, String?, Array(String))
       imports = parse_use_imports(content)
+      namespace = content.match(NAMESPACE_DECL_RE).try(&.[1])
+      values = ValueScope.new(source_path, imports, namespace, vars: variable_table(content, parser), parser: parser)
       each_group_call(parser) do |start, open, close|
         prelude = lexer.source(start..open)
         if options = content.match(/\G\s*(?:\[|array\s*\()/i, open + 1)
           options_end = parser.close_of(options.end(0) - 1)
           prelude += lexer.source(options.begin(0)..options_end) if options_end
         end
-        groups << {open, close, extract_group_prefix(prelude, source_path), middleware_names(prelude.includes?("config") ? resolve_config_calls(prelude, source_path) : prelude, imports)}
+        groups << {open, close, extract_group_prefix(prelude, values.copy_with(at: start, klass: enclosing_class(parser, start, namespace))), middleware_names(prelude.includes?("config") ? resolve_config_calls(prelude, source_path) : prelude, imports)}
         open + 1
       end
 
@@ -260,7 +274,7 @@ module Analyzer::Php
         next if sibling_refs && !dir_relative && !ref[2].matches?(/[Rr]outes\//)
         relative_to = dir_relative ? File.dirname(source_path) : base
         enclosing = groups.select { |(open, close, _, _)| open < at && at < close }
-        prefix = enclosing.reduce("") { |acc, group| build_full_path(acc, group[2]) }
+        prefix = enclosing.reduce("") { |acc, group| build_full_path(acc, group[2] || "") }
         names = enclosing.flat_map(&.[3])
         if api_spans.any?(&.includes?(at))
           prefix = build_full_path(api_prefix, prefix)
@@ -269,7 +283,10 @@ module Analyzer::Php
           names = ["web"] + names + ["#{ACCESS_ENTRY}web"]
         end
         file = Noir::PathScope.expand(File.join(relative_to, ref[2]))
-        prefixes[file] ||= prefix
+        unless prefixes.has_key?(file)
+          prefixes[file] = prefix
+          unresolved << file if enclosing.any?(&.[2].nil?)
+        end
         middleware[file] ||= names
       end
     end
@@ -332,7 +349,14 @@ module Analyzer::Php
     # A route's path argument, quotes included (`laravel_path_arg` folds it):
     # a string literal, or literals and simple expressions joined with `.`
     # (`'/a/' . config('x.y')`, `'/c/' . $prefix`). One capture.
-    PATH_ARG = %q((['"][^'"]*['"](?:\s*\.\s*(?:['"][^'"]*['"]|\$\w+(?:->\w+)*|[\w\\]+(?:::\w+)?\s*\((?:[^()'"]++|['"][^'"]*['"])*+\)))*))
+    PATH_LITERAL     = %q(['"][^'"]*['"])
+    PATH_TAIL        = %q((?:\s*\.\s*(?:['"][^'"]*['"]|\$\w+(?:->\w+)*|[\w\\]+(?:::\w+)?\s*\((?:[^()'"]++|['"][^'"]*['"])*+\)))*)
+    LITERAL_PATH_ARG = "(" + PATH_LITERAL + PATH_TAIL + ")"
+    # It may also open with a class constant or a backed enum case
+    # (`Paths::HOME`, `Ver::V1->value`), which `eval_php_string` reads; the
+    # route is skipped when that does not resolve. Named `path`.
+    PATH_CONST = %q(\\?[A-Za-z_][\w\\]*::(?!class\b)\w++(?:\s*->\s*value\b)?(?!\s*(?:[\x28\[]|::|->)))
+    PATH_ARG   = "(?<path>(?:" + PATH_LITERAL + "|" + PATH_CONST + ")" + PATH_TAIL + ")"
 
     # `Route::get('/x', …)` and friends: the verb is capture 1, the path
     # capture 2.
@@ -366,7 +390,7 @@ module Analyzer::Php
     # Any `Route::…('path', …` registration, whatever verb or chain precedes
     # it. Used only to locate handler-closure bodies up front; the six scans
     # above are what actually decide which registrations become endpoints.
-    ROUTE_REGISTRATION_RE = /Route::(?:\w+\s*\([^;]*?\)\s*->\s*)*\w+\s*\(\s*(?:(?:\[[^\]]*\]|['"][^'"]*['"])\s*,\s*)?#{PATH_ARG}\s*,/mi
+    ROUTE_REGISTRATION_RE = /Route::(?:\w+\s*\([^;]*?\)\s*->\s*)*\w+\s*\(\s*(?:(?:\[[^\]]*\]|['"][^'"]*['"])\s*,\s*)?#{LITERAL_PATH_ARG}\s*,/mi
 
     private def analyze_routes_content(content : String,
                                        prefix : String,
@@ -380,7 +404,9 @@ module Analyzer::Php
                                        middleware : Array(String) = [] of String,
                                        arrays : Hash(String, LiteralArray)? = nil,
                                        budget : LoopBudget = LoopBudget.new,
-                                       loop_body : Bool = false) : Array(Endpoint)
+                                       loop_body : Bool = false,
+                                       prefix_unresolved : Bool = false,
+                                       captured : Hash(String, String?) = NO_CAPTURES) : Array(Endpoint)
       endpoints = [] of Endpoint
       # One structural pass over this file/body. `PhpLexer` masks strings,
       # comments and heredoc/nowdoc bodies a single time; every
@@ -396,13 +422,15 @@ module Analyzer::Php
       arrays ||= literal_array_assignments(content, lexer)
       # Function bodies in this content: a file-scope variable is not seen there.
       scopes = arrays.empty? ? [] of Range(Int32, Int32) : function_scopes(content, lexer)
-      route_groups = extract_route_groups(content, parser, imports, arrays, file_path, scopes)
+      values = ValueScope.new(file_path, imports, vars: variable_table(content, parser), parser: parser, captured: captured)
+      route_groups = extract_route_groups(content, parser, imports, arrays, values, scopes)
       # `foreach` loops over a constant literal array register one route per
       # entry: their bodies are scanned once per entry instead of once as
       # written, which would emit `{$name}` as a placeholder and no handler.
       expanded_loops = expand_route_loops(content, lexer, arrays, budget) do |body, body_start, visible|
         analyze_routes_content(body, prefix, file_path, include_callee, base_line + offsets.line(body_start) - 1, imports, php_mode: true,
-          controller: controller, namespace: namespace, middleware: middleware, arrays: visible, budget: budget, loop_body: true)
+          controller: controller, namespace: namespace, middleware: middleware, arrays: visible, budget: budget, loop_body: true,
+          prefix_unresolved: prefix_unresolved)
       end
       loop_bodies = expanded_loops.map(&.[0])
       route_groups.reject! { |group| loop_bodies.any?(&.includes?(group.body_start)) }
@@ -417,7 +445,7 @@ module Analyzer::Php
       handler_bodies = collect_handler_bodies(offsets, base_line, lexer)
       flag_unresolved_route_args(content, lexer, handler_bodies + loop_bodies, budget) if loop_body
       handler_bodies.concat(loop_bodies)
-      ctx = RouteScanContext.new(offsets, file_path, include_callee, base_line, lexer, imports, route_groups, skip_ranges, handler_bodies, controller, namespace, middleware, arrays, scopes)
+      ctx = RouteScanContext.new(offsets, file_path, include_callee, base_line, lexer, imports, route_groups, skip_ranges, handler_bodies, controller, namespace, middleware, arrays, scopes, values)
 
       # 1. Verb routes. Every scan below walks the body the same way, with the
       # same guards — `each_laravel_route` holds that walk once. What differs
@@ -428,44 +456,47 @@ module Analyzer::Php
 
       # Simple routes: Route::get, Route::post, etc.
       each_laravel_route(ctx, VERB_REGEX) do |route_match|
-        verb, route_path = route_match[1], laravel_path_arg(route_match[2], ctx.file_path)
+        verb, route_path = route_match[1], laravel_path_arg(route_match[2], ctx.values)
         emit_handler_route(endpoints, ctx, route_match, [verb.upcase], build_full_path(prefix, route_path))
       end
 
       # The same verbs behind a fluent chain, which may carry a `->prefix(...)`.
       each_laravel_route(ctx, CHAINED_VERB_REGEX) do |route_match|
-        chain, verb, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], ctx.file_path)
-        emit_handler_route(endpoints, ctx, route_match, [verb.upcase], chained_full_path(prefix, chain, route_path, ctx.file_path))
+        chain, verb, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], ctx.values)
+        full_path, unread = chained_full_path(prefix, chain, route_path, ctx.values.copy_with(at: ctx.offsets.begin(route_match)))
+        marking_unread_prefix(endpoints, unread) { emit_handler_route(endpoints, ctx, route_match, [verb.upcase], full_path) }
       end
 
       # Route::match(['get', 'post'], ...) / Route::addRoute('QUERY', ...) — the verbs come from the array or string literal.
       each_laravel_route(ctx, MATCH_REGEX) do |route_match|
-        verb_array, route_path = route_match[1], laravel_path_arg(route_match[2], ctx.file_path)
+        verb_array, route_path = route_match[1], laravel_path_arg(route_match[2], ctx.values)
         emit_handler_route(endpoints, ctx, route_match, extract_methods_from_array(verb_array), build_full_path(prefix, route_path))
       end
 
       # Chained Route::match / Route::addRoute
       each_laravel_route(ctx, CHAINED_MATCH_REGEX) do |route_match|
-        chain, verb_array, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], ctx.file_path)
-        emit_handler_route(endpoints, ctx, route_match, extract_methods_from_array(verb_array), chained_full_path(prefix, chain, route_path, ctx.file_path))
+        chain, verb_array, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], ctx.values)
+        full_path, unread = chained_full_path(prefix, chain, route_path, ctx.values.copy_with(at: ctx.offsets.begin(route_match)))
+        marking_unread_prefix(endpoints, unread) { emit_handler_route(endpoints, ctx, route_match, extract_methods_from_array(verb_array), full_path) }
       end
 
       # Route::any(...) — one registration standing for every verb.
       each_laravel_route(ctx, ANY_REGEX) do |route_match|
-        route_path = laravel_path_arg(route_match[1], ctx.file_path)
+        route_path = laravel_path_arg(route_match[1], ctx.values)
         emit_handler_route(endpoints, ctx, route_match, ANY_ROUTE_HTTP_METHODS, build_full_path(prefix, route_path))
       end
 
       # Static routes: no handler to walk into.
       each_laravel_route(ctx, STATIC_ROUTE_REGEX) do |route_match|
-        kind, route_path = route_match[1], laravel_path_arg(route_match[2], ctx.file_path)
+        kind, route_path = route_match[1], laravel_path_arg(route_match[2], ctx.values)
         emit_static_route(endpoints, ctx, route_match, build_full_path(prefix, route_path), static_route_methods(kind))
       end
 
       # Static routes behind a fluent chain.
       each_laravel_route(ctx, CHAINED_STATIC_ROUTE_REGEX) do |route_match|
-        chain, kind, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], ctx.file_path)
-        emit_static_route(endpoints, ctx, route_match, chained_full_path(prefix, chain, route_path, ctx.file_path), static_route_methods(kind))
+        chain, kind, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], ctx.values)
+        full_path, unread = chained_full_path(prefix, chain, route_path, ctx.values.copy_with(at: ctx.offsets.begin(route_match)))
+        marking_unread_prefix(endpoints, unread) { emit_static_route(endpoints, ctx, route_match, full_path, static_route_methods(kind)) }
       end
 
       each_laravel_route(ctx, VOLT_ROUTE_REGEX) do |route_match|
@@ -484,10 +515,13 @@ module Analyzer::Php
           actions = resource_actions_for_statement(call.statement, default_resource_actions(kind, call.statement))
           parameter_overrides = resource_parameter_overrides_for_statement(call.statement)
           call_line = base_line + offsets.line(call.start_pos) - 1
-          resource_prefix = call.chain.empty? ? prefix : build_full_path(prefix, extract_group_prefix("Route::#{call.chain}", file_path))
+          chain_prefix = call.chain.empty? ? "" : extract_group_prefix("Route::#{call.chain}", values.copy_with(at: call.start_pos))
+          resource_prefix = build_full_path(prefix, chain_prefix || "")
           resource_entries(kind, call, lexer, call_line).each do |name, statement, line|
             templates = resource_route_templates(resource_prefix, name, parameter_overrides, kind, statement.matches?(SHALLOW_RE))
-            endpoints.concat(create_resource_endpoints(templates, file_path, line, actions, statement, include_callee, imports, resource_controller_cache, middleware, scoped_arrays(arrays, scopes, call.start_pos), call.start_pos, namespace))
+            marking_unread_prefix(endpoints, chain_prefix.nil?) do
+              endpoints.concat(create_resource_endpoints(templates, file_path, line, actions, statement, include_callee, imports, resource_controller_cache, middleware, scoped_arrays(arrays, scopes, call.start_pos), call.start_pos, namespace))
+            end
           end
         end
       end
@@ -495,23 +529,38 @@ module Analyzer::Php
       # 3. Group routes (recursive). Extract group bodies before scanning nested
       # routes so prefixed groups do not also emit unprefixed endpoints.
       route_groups.each do |group|
-        new_prefix = group.prefix.empty? ? prefix : build_full_path(prefix, group.prefix)
+        group_prefix = group.prefix || ""
+        new_prefix = group_prefix.empty? ? prefix : build_full_path(prefix, group_prefix)
         group_base_line = base_line + offsets.line(group.body_start) - 1
         endpoints.concat(analyze_routes_content(group.body, new_prefix, file_path, include_callee, group_base_line, imports, php_mode: true,
           controller: group.controller || controller, namespace: nested_namespace(namespace, group.namespace), middleware: middleware + group.middleware,
-          arrays: arrays_captured_by(arrays, group.uses, group.body_start), budget: budget, loop_body: loop_body))
+          arrays: arrays_captured_by(arrays, group.uses, group.body_start), budget: budget, loop_body: loop_body,
+          prefix_unresolved: prefix_unresolved || group.prefix.nil?, captured: group.captured))
       end
 
       # 4. The expanded loops' routes.
       expanded_loops.each { |(_, loop_endpoints)| endpoints.concat(loop_endpoints) }
 
+      # Under a prefix that does not evaluate, a route keeps the path it adds
+      # but is marked: the URL it is served at is not known.
+      endpoints.map!(&.mark_resolution("prefix")) if prefix_unresolved
       endpoints
+    end
+
+    # Marks the endpoints the block appends when `unread` (a fluent chain's
+    # prefix that does not evaluate). Returns what the block returns.
+    private def marking_unread_prefix(endpoints : Array(Endpoint), unread : Bool, &)
+      from = endpoints.size
+      result = yield
+      (from...endpoints.size).each { |i| endpoints[i] = endpoints[i].mark_resolution("prefix") } if unread
+      result
     end
 
     # Walk `regex` over the body and yield every match that is a real
     # top-level route registration, skipping two kinds of match:
     #
-    #   * inside a `Route::…->group(...)` body — the recursive group pass at
+    #   * inside (or running into) a `Route::…->group(...)` body — the
+    #     recursive group pass at
     #     the end of `analyze_routes_content` re-scans those bodies with the
     #     group prefix applied, so emitting here too would also emit them
     #     unprefixed;
@@ -528,13 +577,21 @@ module Analyzer::Php
       while route_match = offsets.match(regex, pos)
         start = offsets.begin(route_match)
         pos = if inside_laravel_group_body?(start, ctx.route_groups) ||
+                 enters_laravel_group_body?(start, offsets.end(route_match), ctx.route_groups) ||
                  inside_php_skip_range?(start, ctx.skip_ranges) ||
-                 inside_handler_body?(start, ctx.handler_bodies)
+                 inside_handler_body?(start, ctx.handler_bodies) ||
+                 unresolved_constant_path?(route_match, ctx.values)
                 offsets.end(route_match)
               else
                 yield route_match
               end
       end
+    end
+
+    # A path argument that opens with a constant the evaluator cannot read.
+    private def unresolved_constant_path?(route_match : Regex::MatchData, values : ValueScope) : Bool
+      raw = route_match["path"]? || return false
+      !raw.starts_with?('\'') && !raw.starts_with?('"') && eval_php_string(raw, values).nil?
     end
 
     # Whether `offset` falls inside some route handler's closure body.
@@ -713,9 +770,10 @@ module Analyzer::Php
     # `config('x.y')` with a literal default resolved, and any other
     # expression kept as a `{name}` placeholder (`'/c/' . $prefix` ->
     # `/c/{prefix}`).
-    private def laravel_path_arg(raw : String, file_path : String) : String
+    private def laravel_path_arg(raw : String, values : ValueScope) : String
       return raw[1...-1] if raw.size >= 2 && raw.index(raw[0], 1) == raw.size - 1
-      raw = resolve_config_calls(raw, file_path) if raw.includes?("config")
+      return eval_php_string(raw, values) || "" unless raw.starts_with?('\'') || raw.starts_with?('"')
+      raw = resolve_config_calls(raw, values.file) if raw.includes?("config")
       path = String::Builder.new
       pos = 0
       while pos < raw.size && (m = raw.match(PATH_PIECE_RE, pos))
@@ -733,9 +791,10 @@ module Analyzer::Php
     # to `extract_group_prefix` as the `Route::…` text it would have seen ahead
     # of a `group(`, so `Route::prefix('v1')->get('/x')` picks its prefix up
     # exactly like a `Route::prefix('v1')->group(...)` body does.
-    private def chained_full_path(prefix : String, chain : String, route_path : String, path : String) : String
-      chain_prefix = extract_group_prefix("Route::#{chain}", path)
-      build_full_path(build_full_path(prefix, chain_prefix), route_path)
+    # Also whether the chain's prefix is unresolved.
+    private def chained_full_path(prefix : String, chain : String, route_path : String, values : ValueScope) : Tuple(String, Bool)
+      chain_prefix = extract_group_prefix("Route::#{chain}", values)
+      {build_full_path(build_full_path(prefix, chain_prefix || ""), route_path), chain_prefix.nil?}
     end
 
     # Attach callees for a route handler. Inline `function`/`fn` closures
@@ -1283,7 +1342,7 @@ module Analyzer::Php
     # `Route::namespace('X')` in a group's chain, or the `'namespace' => 'X'` attribute.
     GROUP_NAMESPACE_RE = /(?:(?:->|::)namespace\s*\(\s*|['"]namespace['"]\s*=>\s*)['"]([\w\\]+)['"]/i
 
-    private def extract_route_groups(content : String, parser : Noir::PhpBlockParser, imports : Hash(String, String), arrays : Hash(String, LiteralArray), file_path : String, scopes : Array(Range(Int32, Int32))) : Array(RouteGroup)
+    private def extract_route_groups(content : String, parser : Noir::PhpBlockParser, imports : Hash(String, String), arrays : Hash(String, LiteralArray), values : ValueScope, scopes : Array(Range(Int32, Int32))) : Array(RouteGroup)
       groups = [] of RouteGroup
       lexer = parser.lexer
       each_group_call(parser) do |group_start, open, close|
@@ -1297,7 +1356,10 @@ module Analyzer::Php
         controller = prelude.match(GROUP_CONTROLLER_RE).try(&.[1])
         namespace = prelude.match(GROUP_NAMESPACE_RE).try(&.[1])
         uses = closure.uses.try { |list| lexer.source(list).scan(/\$(\w+)/).map(&.[1]) } || [] of String
-        groups << RouteGroup.new(extract_group_prefix(prelude, file_path), lexer.source(closure.body), body_start, body_end, controller, namespace, middleware_names(expand_middleware_vars(prelude, scoped_arrays(arrays, scopes, group_start), group_start), imports), uses)
+        body = lexer.source(closure.body)
+        groups << RouteGroup.new(extract_group_prefix(prelude, values.copy_with(at: group_start)), body, body_start, body_end, controller, namespace,
+          middleware_names(expand_middleware_vars(prelude, scoped_arrays(arrays, scopes, group_start), group_start), imports), uses,
+          closure_captures(body, values.copy_with(at: body_start)))
         body_end + 1
       end
       groups
@@ -1358,19 +1420,6 @@ module Analyzer::Php
       nil
     end
 
-    private def extract_group_prefix(prelude : String, path : String) : String
-      prelude = resolve_config_calls(prelude, path) if prelude.includes?("config")
-      if prefix_match = prelude.match(/(?:->|::)prefix\s*\(\s*['"]([^'"]+)['"]\s*\)/i)
-        return prefix_match[1]
-      end
-
-      if prefix_match = prelude.match(/['"]prefix['"]\s*=>\s*['"]([^'"]+)['"]/i)
-        return prefix_match[1]
-      end
-
-      ""
-    end
-
     # `config('portfolio.path')` / `config('x.y', 'default')`.
     CONFIG_CALL_RE = /\bconfig\s*\(\s*['"]([\w-]+(?:\.[\w-]+)+)['"]\s*(?:,\s*(['"])([^'"]*)\2\s*)?\)/
     # A config value the scan can read: a literal, or `env('X', 'literal')`
@@ -1418,6 +1467,13 @@ module Analyzer::Php
 
     private def inside_laravel_group_body?(pos : Int32, groups : Array(RouteGroup)) : Bool
       groups.any? { |group| pos >= group.body_start && pos < group.body_end }
+    end
+
+    # A fluent-chain match that opens at a group call and runs into its body
+    # (`Route::group([...], function () { Route::prefix(X)->get(...)`): the
+    # route it ends on belongs to the body, which the group pass scans.
+    private def enters_laravel_group_body?(start : Int32, stop : Int32, groups : Array(RouteGroup)) : Bool
+      groups.any? { |group| start < group.body_start && group.body_start < stop }
     end
 
     private def create_resource_endpoints(templates : Array(ResourceEndpointTemplate),
