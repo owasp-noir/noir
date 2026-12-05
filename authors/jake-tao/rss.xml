@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>OWASP Noir - Authors: jake-tao</title>
+    <link>https://owasp-noir.github.io/noir/authors/jake-tao/</link>
+    <description>Hunt every endpoint in your code. Noir statically analyses source across 32 languages and 267 frameworks, exposing shadow APIs and mapping the attack surface.</description>
+    <atom:link href="https://owasp-noir.github.io/noir/authors/jake-tao/rss.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>Review Hono route changes before release with Noir</title>
+      <link>https://owasp-noir.github.io/noir/blog/hono-route-inventory-diff/</link>
+      <guid>https://owasp-noir.github.io/noir/blog/hono-route-inventory-diff/</guid>
+      <description>Use a small synthetic Hono fixture to turn an endpoint diff into a focused release review.</description>
+      <content:encoded><![CDATA[<p>A new endpoint can be intentional and still deserve a second look. For example, adding search to a resource catalog changes the set of routes that users can reach. A route inventory makes that change visible before a release, even when the application cannot be run in the review environment.</p>
+<p>This example is synthetic: it is not production source and does not make a claim about a deployed application's security. I ran the commands below with Noir 1.5.0. The draft was prepared with AI assistance, and the results were reproduced locally.</p>
+<h2 id="create-a-small-before-and-after-fixture">Create a small before-and-after fixture</h2>
+<p>Make two directories, <code>before</code> and <code>after</code>. Put this in <code>before/app.ts</code>:</p>
+<pre><code class="language-ts hljs">import { Hono } from 'hono'
+
+const app = new Hono()
+app.get('/resources', (c) =&gt; c.json({ items: [] }))
+app.get('/resources/:slug', (c) =&gt; c.json({ slug: c.req.param('slug') }))
+export default app
+</code></pre>
+<p>Copy that file to <code>after/app.ts</code>, then add this route before <code>export default app</code>:</p>
+<pre><code class="language-ts hljs">app.post('/api/search', async (c) =&gt; c.json({ query: (await c.req.json()).query }))
+</code></pre>
+<p>These handlers are intentionally minimal examples, not a production-ready API. Noir analyzes the source; the demo does not need a running Hono server or installed Hono package.</p>
+<h2 id="compare-the-inventories">Compare the inventories</h2>
+<p>From the parent of <code>before</code> and <code>after</code>, run:</p>
+<pre><code class="language-sh hljs">noir scan after --only-techs js_hono --diff-path before --format json --no-color
+</code></pre>
+<p>With the fixture above, Noir reported one added route and no removed or changed routes:</p>
+<pre><code class="language-json hljs">{
+  &quot;added&quot;: [{ &quot;method&quot;: &quot;POST&quot;, &quot;url&quot;: &quot;/api/search&quot; }],
+  &quot;removed&quot;: [],
+  &quot;changed&quot;: []
+}
+</code></pre>
+<p>The output above is an excerpt: the actual report includes additional endpoint details. The separate baseline and updated scans found two and three routes respectively. The path parameter <code>slug</code> was present in the endpoint details for the detail route.</p>
+<p>To make an unexpected addition visible to a CI job, add <code>--fail-on added</code>:</p>
+<pre><code class="language-sh hljs">noir scan after --only-techs js_hono --diff-path before \
+  --format json --no-color --fail-on added &gt; route-diff.json
+</code></pre>
+<p>In this fixture the command returned exit code <code>3</code>, with <code>POST /api/search</code> in <code>added</code>. That is a review signal, not a verdict that the route is dangerous. A team can choose a different policy for intentional additions; make sure the CI job also treats tool errors separately from an expected diff.</p>
+<h2 id="what-to-review-after-the-diff">What to review after the diff</h2>
+<p>For each added route, confirm the expected HTTP method and public path, then inspect the handler and its surrounding middleware. For the sample search route, a reviewer would check the accepted request shape, input limits, error handling and whether the route is meant to be public. The sample has no authentication or limits; it is there to demonstrate an inventory change, not to recommend that implementation.</p>
+<p>There is a useful limit in this example. Noir extracted the <code>slug</code> path parameter, but the generated report did <strong>not</strong> identify <code>query</code> as a body parameter for the <code>c.req.json()</code> expression shown above. A missing parameter in the static report is not proof that the handler reads no input. Read the handler and test the running application separately where appropriate.</p>
+<p>Likewise, a source-based list cannot prove that an endpoint is deployed, externally reachable, correctly authorized, or free of vulnerabilities. Dynamic routing, framework conventions and analyzer coverage can affect what appears. Keep the report as a way to focus human review, and compare it with runtime and deployment evidence rather than treating it as a complete security assessment.</p>
+<p>Reports may include source paths and endpoint details. Before uploading them as CI artifacts or sharing them outside the team, decide who can access them and whether those details should be redacted.</p>
+]]></content:encoded>
+      <pubDate>Tue, 01 Dec 2026 00:00:00 +0000</pubDate>
+      <category>tips</category>
+      <category>hono</category>
+      <category>workflow</category>
+    </item>
+  </channel>
+</rss>
