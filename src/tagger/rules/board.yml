@@ -1,0 +1,46 @@
+# Bulletin board (게시판) endpoints: posts, attachments and per-board
+# permissions are common places for stored XSS, unrestricted uploads and
+# broken access control. Kanban-style boards are not bulletin boards, so a
+# `board`/`boards` segment next to `card`/`cards` is left out.
+key: board
+name: Board Tagger
+summary: Identifies bulletin board endpoints
+order: 380
+tag:
+  tagger: Board
+  description: Bulletin board endpoint; review for stored XSS in posts and attachments, unrestricted file upload, and per-board or per-post access control (private posts, attachments).
+match:
+  not:
+    any:
+      # Static assets served from a board directory are not handlers.
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+      # gnuboard's include files are pulled into other pages, not screens.
+      - url_contains: [/_common, /_head, /_tail]
+      # Kanban and task boards share the word `board` with bulletin boards.
+      - all:
+          - path_segment: [board, boards]
+          - path_segment: [card, cards]
+  any:
+    # gnuboard, the e-government standard framework common components
+    # (`/cop/bbs/...`), and most Korean bulletin boards use these segments.
+    - path_segment: [bbs, bulletin, bulletins, board, boards]
+examples:
+  match:
+    - { url: /bbs/board.php, params: [{ name: bo_table, value: free }] }
+    - { url: /bbs/view.php, params: [{ name: wr_id, value: "42" }] }
+    - { url: /cop/bbs/selectArticleList.do }
+    - { url: /api/boards/42/posts }
+    - { url: /bulletin/list }
+    - { method: POST, url: /board/write }
+    - { url: /board/list }
+  no_match:
+    - { url: /boards/42/cards }
+    - { method: POST, url: /api/boards/42/cards, params: [{ name: title, type: json }] }
+    - { url: /dashboard }
+    - { url: /onboarding/steps }
+    - { url: /keyboard/layouts }
+    - { url: /scoreboard }
+    - { url: /static/js/board.js }
+    - { url: /bbs/_common.php }
+    - { url: /bbs/_head.php }
