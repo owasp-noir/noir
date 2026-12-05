@@ -1,0 +1,22 @@
+# Gin's `r.Match(methods, path, h)` and `r.Handle(m, path, h)` read a
+# method slot named by a variable (#4131): a local `:=` or `var`, a copy of
+# one, or the one package-level `var`/`const` of the package, holding a
+# verb literal, `http.MethodX` or a `[]string` of those. Two functions'
+# same-named locals keep their own verbs, and a local shadowing the
+# package slice is read at the local. A variable reassigned (/reassigned),
+# grown by append (/grown), bound from a call (/call) or a parameter
+# (/param) stays unread, as before.
+fixture: fixtures/go/gin_method_values/
+counts: {techs: 1, endpoints: 11}
+endpoints:
+  - {url: "/webhook", method: "GET"}
+  - {url: "/webhook", method: "POST"}
+  - {url: "/config", method: "PUT"}
+  - {url: "/chain", method: "PATCH"}
+  - {url: "/admin", method: "DELETE"}
+  - {url: "/admin", method: "PATCH"}
+  - {url: "/purge", method: "DELETE"}
+  - {url: "/shared", method: "GET"}
+  - {url: "/first", method: "HEAD"}
+  - {url: "/second", method: "DELETE"}
+  - {url: "/shadowed", method: "PUT"}
