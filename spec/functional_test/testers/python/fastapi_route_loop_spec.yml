@@ -1,0 +1,94 @@
+# `add_api_route(...)` / `add_api_websocket_route(...)` called in a `for`
+# loop over a literal table registers one route per row. The table is a
+# named module-level list (local or imported), an inline literal, a dict's
+# `.items()` or a list of names; the loop may unpack path, handler and
+# methods, and nest. A loop that can `continue` before the call
+# (`/maybe/...`) and a table appended to after its literal (`/grown/...`)
+# are not read, and two loops reusing their target names keep their own
+# rows. An outer loop over a call (`region + leaf`) leaves the call
+# unexpanded, and a loop that exits after the call (`/once/...`,
+# `/early/...`) registers only its first row. Two loop-bound calls on one row
+# (`/q1`, `/admin/q1/z`) each keep their own rows. A handler named only in
+# another module's table has no params here.
+fixture: fixtures/python/fastapi_route_loop/
+counts: {techs: 1, endpoints: 36}
+endpoints:
+  - url: "/orders/list"
+    method: "GET"
+  - url: "/orders/cancel"
+    method: "POST"
+  - url: "/orders/search"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+  - url: "/catalog/detail"
+    method: "GET"
+  - url: "/catalog/delete"
+    method: "DELETE"
+  - url: "/inline/stats"
+    method: "GET"
+  - url: "/inline/refund"
+    method: "PUT"
+  - url: "/pages/tags"
+    method: "GET"
+  - url: "/pages/labels"
+    method: "GET"
+  - url: "/kw/archive"
+    method: "GET"
+  - url: "/kw/export"
+    method: "PATCH"
+  - url: "/setup/page"
+    method: "GET"
+  - url: "/setup/internal"
+    method: "POST"
+  - url: "/plain/one"
+    method: "GET"
+  - url: "/plain/two"
+    method: "GET"
+  - url: "/joined/a"
+    method: "DELETE"
+  - url: "/joined/b"
+    method: "DELETE"
+  - url: "/reuse/first"
+    method: "GET"
+  - url: "/reuse/second"
+    method: "POST"
+  - url: "/sockets/feed"
+    method: "GET"
+    protocol: "ws"
+  - url: "/verbs/bulk"
+    method: "GET"
+  - url: "/verbs/bulk"
+    method: "POST"
+  - url: "/verbs/replace"
+    method: "PUT"
+  - url: "/docs/intro"
+    method: "GET"
+  - url: "/docs/faq"
+    method: "GET"
+  - url: "/v1/status"
+    method: "GET"
+  - url: "/v2/status"
+    method: "GET"
+  - url: "/once/first"
+    method: "GET"
+    params:
+      - {name: "a", type: "query"}
+  - url: "/early/first"
+    method: "GET"
+    params:
+      - {name: "c", type: "query"}
+  - url: "/local/one"
+    method: "GET"
+  - url: "/reports/daily"
+    method: "GET"
+  - url: "/reports/monthly"
+    method: "POST"
+  - url: "/q1"
+    method: "GET"
+  - url: "/q2"
+    method: "GET"
+  - url: "/admin/q1/z"
+    method: "GET"
+  - url: "/admin/q2/z"
+    method: "GET"

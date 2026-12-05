@@ -206,7 +206,10 @@ module Analyzer::Python
           codelines = source.split("\n")
           # A worked `@app.get(...)` example in a docstring is prose.
           in_docstring = Helper.docstring_line_flags(codelines)
-          loop_strings = Noir::TreeSitterPythonRouteExtractor.loop_call_strings(source)
+          loop_calls = Hash(Tuple(Int32, Int32), Array(::String)).new
+          if source.includes?("add_api_")
+            loop_calls = Noir::TreeSitterPythonRouteExtractor.loop_bound_calls(source) { |name| imported_table_literal(name, import_modules) }
+          end
           instance_mounts.each do |instance_name, router_class|
             codelines.each_with_index do |line, index|
               next if in_docstring[index] || line.lstrip.starts_with?("#")
@@ -311,7 +314,7 @@ module Analyzer::Python
               # without trying to find a handler def — the handler is
               # passed by reference as the 2nd positional argument.
               prog_line = coalesce_programmatic_call(codelines, index, line, instance_name)
-              each_programmatic_route(prog_line, instance_name, source, import_modules, loop_strings, index) do |prog_attr, prog_path, prog_tail|
+              each_programmatic_route(prog_line, instance_name, source, import_modules, loop_iterations(loop_calls, line, index, instance_name)) do |prog_attr, prog_path, prog_tail|
                 prog_websocket_route = prog_attr.includes?("websocket")
                 prog_methods = extract_declared_methods(prog_tail)
                 if prog_methods.empty?
@@ -1454,20 +1457,41 @@ module Analyzer::Python
                                         instance_name : ::String,
                                         source : ::String,
                                         import_modules : Hash(::String, Tuple(::String, Int32)),
-                                        loop_strings : Hash(Tuple(Int32, ::String), Array(::String)), row : Int32, &)
-      match = line.match(instance_regexes(instance_name).programmatic_route)
-      return unless match
+                                        iterations : Array(::String)?, &)
+      # A call in a loop over a literal table runs once per row, read from
+      # the call text with the loop targets bound; when no row yields a
+      # path, the call is read as written.
+      routes = (iterations || [] of ::String).compact_map { |text| programmatic_route(text, instance_name, source, import_modules) }
+      routes << (programmatic_route(line, instance_name, source, import_modules) || return) if routes.empty?
+      routes.each { |route| yield *route }
+    end
 
-      attr = match[1]
-      args = match[2]
-      path_expr = extract_route_path_expression(args)
-      return unless path_expr
+    private def programmatic_route(line : ::String, instance_name : ::String, source : ::String,
+                                   import_modules : Hash(::String, Tuple(::String, Int32))) : Tuple(::String, ::String, ::String)?
+      match = line.match(instance_regexes(instance_name).programmatic_route) || return
+      path_expr = extract_route_path_expression(match[2]) || return
+      path = resolve_string_expression(path_expr, source, import_modules) || return
+      {match[1], path, match[2]}
+    end
 
-      if paths = loop_strings[{row, path_expr}]?
-        paths.each { |path| yield attr, path, args }
-      elsif path = resolve_string_expression(path_expr, source, import_modules)
-        yield attr, path, args
-      end
+    # The iterations of the loop-bound call this instance's
+    # `add_api_route(` on row `index` belongs to: the last call statement
+    # starting on that row at or before it. Calls sharing a row each keep
+    # their own.
+    private def loop_iterations(loop_calls : Hash(Tuple(Int32, Int32), Array(::String)), line : ::String,
+                                index : Int32, instance_name : ::String) : Array(::String)?
+      return if loop_calls.empty?
+      match = line.match(instance_regexes(instance_name).programmatic_guard) || return
+      column = line.char_index_to_byte_index(match.begin(0)) || return
+      key = loop_calls.each_key.select { |(row, col)| row == index && col <= column }.max_by? { |(_, col)| col }
+      key.try { |found| loop_calls[found] }
+    end
+
+    # The literal table an imported `name` is bound to in its module.
+    private def imported_table_literal(name : ::String, import_modules : Hash(::String, Tuple(::String, Int32))) : ::String?
+      module_path = import_modules[name]?.try(&.first)
+      return if module_path.nil? || module_path.empty? || !File.exists?(module_path)
+      Noir::TreeSitterPythonRouteExtractor.module_table_literal(read_file_content(module_path), name)
     end
 
     private def parse_fastapi_static_mount(line : ::String,
@@ -2450,7 +2474,7 @@ module Analyzer::Python
     # back to the verb implied by the attribute name).
     private def extract_declared_methods(extra_params : ::String) : Array(::String)
       methods = [] of ::String
-      list_match = extra_params.match(/methods\s*=\s*[\[(]([^\])]*)[\])]/)
+      list_match = extra_params.match(/methods\s*=\s*[\[(]([^\])]*)[\])]/) || extra_params.match(/methods\s*=\s*\{([^}]*)\}/)
       if list_match
         list_match[1].scan(/['"]([A-Za-z]+)['"]/) do |m|
           methods << m[1].upcase
