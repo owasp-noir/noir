@@ -1,0 +1,66 @@
+# `urlpatterns = [path(f"{name}/", view) for name, view in TABLE.items()]`
+# over a literal table serves one route per entry. A comprehension Noir
+# cannot evaluate (imported, function-local or mutated table, `%`,
+# `.format`, a statement loop) reports nothing rather than `/{name}/`.
+fixture: fixtures/python/django_route_comprehension/
+counts: {techs: 1, endpoints: 26}
+endpoints:
+  - url: "/filtered/ka/"
+    method: "GET"
+  - url: "/filtered/kc/"
+    method: "GET"
+  - url: "/filtered/only/ka/"
+    method: "GET"
+  # A generator consumed by list() is expanded; a sliced, conditional or
+  # statement-loop form is not, and never reads as `/forms/sq/{k}/`.
+  - url: "/forms/gen/la/"
+    method: "GET"
+  - url: "/forms/gen/lb/"
+    method: "GET"
+  - url: "/forms/kept/"
+    method: "GET"
+  - url: "/names/literal/"
+    method: "GET"
+  - url: "/names/pa/"
+    method: "GET"
+  - url: "/names/pb/"
+    method: "GET"
+  - url: "/nested/nest/na/"
+    method: "GET"
+  - url: "/nested/nest/nb/"
+    method: "GET"
+  - url: "/nested/rng/page0/"
+    method: "GET"
+  - url: "/nested/rng/page1/"
+    method: "GET"
+  - url: "/pairs/alpha/"
+    method: "GET"
+  - url: "/pairs/beta/"
+    method: "GET"
+  # A loop target in an unrelated helper keeps the module string.
+  - url: "/scoped/api/home/"
+    method: "GET"
+  - url: "/twice/ga/"
+    method: "GET"
+  - url: "/twice/gb/"
+    method: "GET"
+  - url: "/twice/plain/"
+    method: "GET"
+  - url: "/twice/ra/"
+    method: "GET"
+  - url: "/twice/rb/"
+    method: "GET"
+  - url: "/shadow/sa/<int:pk>/"
+    method: "GET"
+    params:
+      - {name: "pk", type: "path"}
+  - url: "/shadow/sb/<int:pk>/"
+    method: "GET"
+    params:
+      - {name: "pk", type: "path"}
+  - url: "/"
+    method: "GET"
+  - url: "/docs/"
+    method: "GET"
+  - url: "/blog/"
+    method: "GET"

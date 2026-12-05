@@ -578,7 +578,7 @@ module Analyzer::Python
           endpoints.concat extract_drf_router_endpoints_for_router(django_urls, "", router_name, drf_router_registrations,
             package_map, import_aliases, route_path)
         end
-        extract_route_mappings(urlpatterns_content).each do |route_mapping|
+        extract_route_mappings(urlpatterns_content, django_urls.filepath).each do |route_mapping|
           route, view, offset, verb = route_mapping
           entry_path = route_entry_path(route_path, list_line, offset)
           route = normalize_django_route(route)
@@ -815,9 +815,11 @@ module Analyzer::Python
         if content.includes?('{') && content.matches?(FSTRING_ROUTE_RE)
           strings = Hash(::String, ::String).new
           content.scan(MODULE_STRING_RE) { |m| strings[m[1]] ||= m[3] }
+          # Inside a loop or comprehension binding a field, it is the target.
+          scopes = binding_scopes(content)
           content = content.gsub(FSTRING_ROUTE_RE) do |literal, m|
             fields = m[2].scan(FSTRING_FIELD_RE).map(&.[1])
-            next literal unless fields.all? { |name| strings.has_key?(name) }
+            next literal unless fields.all? { |name| strings.has_key?(name) && scopes.none? { |s| s[0].includes?(m.begin(0)) && s[1].includes?(name) } }
             "#{m[1]}#{m[2].gsub(FSTRING_FIELD_RE) { |_, f| strings[f[1]] }}#{m[1]}"
           end
         end
@@ -1427,12 +1429,17 @@ module Analyzer::Python
     # `{route, view, line offset}` per `path|re_path|url(...)` entry in
     # `content`; the offset is the entry's 0-based line within `content`,
     # for `route_entry_path` to turn into a file line.
-    private def extract_route_mappings(content : ::String) : Array(Tuple(::String, ::String, Int32, ::String?))
+    #
+    # With `source_path` (the urlconf `content` was read from), list
+    # comprehensions over a literal table are expanded first and a route
+    # concatenating plain literals (`"a" + "b/"`) is read whole.
+    private def extract_route_mappings(content : ::String, source_path : ::String? = nil) : Array(Tuple(::String, ::String, Int32, ::String?))
       mappings = [] of Tuple(::String, ::String, Int32, ::String?)
       # Comments go first: a commented-out `path(...)` or a `(` in a
       # trailing comment would otherwise be read as code once lines are
       # joined into one logical call.
       lines = content.split("\n").map { |line| strip_python_comment(line) }
+      lines = expand_route_comprehensions(lines.join("\n"), source_path).split("\n") if source_path
       # Last line of the call just read: every top-level call on it is
       # already mapped, and a call nested in its arguments (an inline
       # `include([...])` or Channels `URLRouter([...])` body, however its
@@ -1456,6 +1463,8 @@ module Analyzer::Python
         # or an inline `include([...])` body), so read every top-level call.
         route_call_args(logical_line).each do |args, wrapper|
           next if args.size < 2
+          # A literal route built from a loop target left unbound.
+          next if source_path && args[0].matches?(COMP_LITERAL_RE) && reads_loop_target?(args[0], comprehension_env(source_path)[2])
 
           # A wrapper without verb keywords (`distill_path("about/", view)`)
           # reads like `path(...)`.
@@ -1482,7 +1491,8 @@ module Analyzer::Python
           end
           view_expr ||= ""
 
-          route = Helper.extract_python_string(args[0])
+          route = plain_literal_concat(args[0]) if source_path && split_python_expression_terms(args[0]).size > 1
+          route ||= Helper.extract_python_string(args[0])
           route ||= extract_python_keyword_string(args, "route")
           route ||= extract_python_keyword_string(args, "regex")
 
@@ -1517,6 +1527,377 @@ module Analyzer::Python
       end
 
       mappings
+    end
+
+    # `[path(f"{name}/", view) for name, view in SECTIONS.items()]`: Django
+    # runs the comprehension, so each entry of a literal table is one route,
+    # its targets bound in the route and the view. A route reading a loop
+    # target Noir cannot evaluate (an imported or local table, `%`,
+    # `.format`, a subscripted list) is dropped, never read as `/{name}/`.
+    COMP_TARGETS_RE    = /\A\(?\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*,?\s*\)?\z/
+    COMP_STRING_RE     = /\A(?:'([^'"\\\n{}]*)'|"([^'"\\\n{}]*)")\z/
+    COMP_ITEM_RE       = /\A(?:'[^'"\\\n{}]*'|"[^'"\\\n{}]*"|[A-Za-z_][\w.]*|\d+)\z/
+    COMP_LITERAL_RE    = /(?<![\w'"])([rRuUfF]{0,2})(?:'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)")/
+    COMP_PLAIN_RE      = /\A\s*[rRuU]?(?:'([^'\n]*)'|"([^"\n]*)")/
+    COMP_FILTER_RE     = /\A\s*([A-Za-z_]\w*)\s+(==|!=|not\s+in|in)\s+(.+?)\s*\z/m
+    COMP_ROUTE_CALL_RE = /\A(?:url|path|re_path)\s*\(/
+    COMP_RANGE_CAP     = 64
+    @comprehension_envs = Hash(::String, Tuple(Hash(::String, ::String), Array(::String), Set(::String))).new
+
+    # The string a `+` / implicit concatenation of plain (non-f) literals
+    # spells, else nil.
+    private def plain_literal_concat(expression : ::String) : ::String?
+      value = ""
+      split_python_expression_terms(expression).each do |term|
+        rest = term.strip
+        return unless piece = rest.match(COMP_PLAIN_RE)
+        while piece
+          value += piece[1]? || piece[2]
+          rest = rest[piece[0].size..]
+          piece = rest.match(COMP_PLAIN_RE)
+        end
+        return unless rest.blank?
+      end
+      value
+    end
+
+    # `text` with each list comprehension of route calls replaced by its
+    # entries (or by `[]`), keeping its line count.
+    private def expand_route_comprehensions(text : ::String, path : ::String) : ::String
+      return text unless text.matches?(/\bfor\b/)
+      chars = text.chars
+      String.build do |io|
+        i = 0
+        quote : Char? = nil
+        while i < chars.size
+          ch = chars[i]
+          if quote
+            if ch == '\\' && i + 1 < chars.size
+              io << ch
+              i += 1
+              ch = chars[i]
+            elsif ch == quote
+              quote = nil
+            end
+          elsif ch == '\'' || ch == '"'
+            quote = ch
+          elsif (ch == '[' || ch == '(') && list_head?(chars, i) && (close = comprehension_scan(chars, i)[1]) &&
+                ",)]+".includes?(chars[skip_space(chars, close + 1, 1)]? || ',') &&
+                (replacement = comprehension_replacement(chars[i + 1...close].join, path))
+            io << ch << replacement << chars[close] << "\n" * chars[i..close].count('\n')
+            i = close + 1
+            next
+          end
+          io << ch
+          i += 1
+        end
+      end
+    end
+
+    # Depth-0 `for`/`in`/`if`/`async`/`lambda` words of the bracket opened
+    # at `open` (offsets inside it), or of all of `chars` when `open` is
+    # nil, and the index of that bracket's close.
+    private def comprehension_scan(chars : Array(Char), open : Int32?) : Tuple(Array(Tuple(Int32, ::String)), Int32?)
+      words = [] of Tuple(Int32, ::String)
+      depth = open ? 0 : 1
+      quote : Char? = nil
+      i = open || 0
+      while i < chars.size
+        ch = chars[i]
+        if quote
+          if ch == '\\'
+            i += 1
+          elsif ch == quote
+            quote = nil
+          end
+        elsif ch == '\'' || ch == '"'
+          quote = ch
+        elsif "([{".includes?(ch)
+          depth += 1
+        elsif ")]}".includes?(ch)
+          depth -= 1
+          return {words, i} if depth == 0
+        elsif depth == 1 && (ch.ascii_letter? || ch == '_') && (i == 0 || !(chars[i - 1].ascii_alphanumeric? || chars[i - 1] == '_'))
+          j = i
+          while j < chars.size && (chars[j].ascii_alphanumeric? || chars[j] == '_')
+            j += 1
+          end
+          word = chars[i...j].join
+          words << {open ? i - open - 1 : i, word} if {"for", "in", "if", "async", "lambda"}.includes?(word)
+          i = j
+          next
+        end
+        i += 1
+      end
+      {words, nil}
+    end
+
+    # Whether the bracket at `open` starts a list Django receives whole (a
+    # list, or a generator `list()`/`tuple()` consumes) rather than one a
+    # ternary picks or a call's own parentheses; the caller checks that
+    # nothing subscripts or compares it.
+    private def list_head?(chars : Array(Char), open : Int32) : Bool
+      before = skip_space(chars, open - 1, -1)
+      if chars[open] == '('
+        word = before
+        while word >= 0 && (chars[word].ascii_alphanumeric? || chars[word] == '_')
+          word -= 1
+        end
+        return false unless before >= 0 && {"list", "tuple"}.includes?(chars[word + 1..before].join)
+        before = skip_space(chars, word, -1)
+      end
+      before < 0 || "([,=+*".includes?(chars[before])
+    end
+
+    private def skip_space(chars : Array(Char), at : Int32, step : Int32) : Int32
+      while at >= 0 && at < chars.size && chars[at].whitespace?
+        at += step
+      end
+      at
+    end
+
+    # The entries `e1, e2` of a comprehension of route calls over a literal
+    # table, nil for any other bracket.
+    private def comprehension_replacement(inner : ::String, path : ::String) : ::String?
+      words = comprehension_scan(inner.chars, nil)[0]
+      fors = words.select { |word| word[1] == "for" }
+      return if fors.empty?
+      element = inner[0...fors[0][0]].strip.gsub('\n', ' ')
+      return unless element.matches?(COMP_ROUTE_CALL_RE)
+      comprehension_entries(inner, words, fors, element, path).try(&.join(", "))
+    end
+
+    # Whether a route expression reads one of the file's loop targets (a
+    # bare name or an f-string field) that was not bound to a literal.
+    private def reads_loop_target?(expression : ::String, targets : Set(::String)) : Bool
+      names = [] of ::String
+      rest = expression.gsub(COMP_LITERAL_RE) do |_, m|
+        names.concat((m[2]? || m[3]).scan(/(?<!\{)\{([A-Za-z_]\w*)/).map(&.[1])) if m[1].downcase.includes?('f')
+        " "
+      end
+      # A call (`_("about/")`) is not read as its name.
+      names.concat(rest.scan(COMP_NAME_RE).reject { |m| rest[m.end(0)..].lstrip.starts_with?('(') }.map(&.[1]))
+      names.any? { |name| targets.includes?(name) }
+    end
+
+    # Char spans of `content` in which a `for` binds names, with those
+    # names: a comprehension's brackets and a `for` statement's body.
+    private def binding_scopes(content : ::String) : Array(Tuple(Range(Int32, Int32), Array(::String)))
+      scopes = [] of Tuple(Range(Int32, Int32), Array(::String))
+      targets = ->(at : Int32) { content.match(/\Gfor\s+([\w\s,()\[\]]+?)\s+in\b/, at).try(&.[1].split(/[\s,()\[\]]+/).reject(&.empty?)) || [] of ::String }
+      starts = [0]
+      content.each_char_with_index { |char, k| starts << k + 1 if char == '\n' }
+      lines = content.split('\n')
+      lines.each_with_index do |line, idx|
+        next unless head = line.match(/\A[ \t]*(?:async[ \t]+)?for\b/)
+        last = idx
+        ((idx + 1)...lines.size).each do |j|
+          next if lines[j].blank?
+          break unless lines[j].size - lines[j].lstrip.size > line.size - line.lstrip.size
+          last = j
+        end
+        scopes << {starts[idx]..(starts[last] + lines[last].size), targets.call(starts[idx] + head[0].size - 3)}
+      end
+      chars = content.chars
+      stack = [] of Tuple(Int32, Array(::String))
+      quote : Char? = nil
+      i = 0
+      while i < chars.size
+        ch = chars[i]
+        if quote
+          i += 1 if ch == '\\'
+          quote = nil if ch == quote
+        elsif ch == '#'
+          i = (content.index('\n', i) || chars.size) - 1
+        elsif ch == '\'' || ch == '"'
+          quote = ch
+        elsif "([{".includes?(ch)
+          stack << {i, [] of ::String}
+        elsif ")]}".includes?(ch)
+          if (open = stack.pop?) && !open[1].empty?
+            scopes << {open[0]..i, open[1]}
+          end
+        elsif ch == 'f' && !stack.empty? && (i == 0 || !(chars[i - 1].ascii_alphanumeric? || chars[i - 1] == '_'))
+          stack.last[1].concat(targets.call(i))
+        end
+        i += 1
+      end
+      scopes
+    end
+
+    private def comprehension_entries(inner : ::String, words : Array(Tuple(Int32, ::String)), fors : Array(Tuple(Int32, ::String)),
+                                      element : ::String, path : ::String) : Array(::String)?
+      # One `for`, no nested comprehension, lambda or conditional entry, at
+      # most one `if` filter.
+      return if fors.size > 1 || words.any? { |word| word[1] == "async" || word[1] == "lambda" || (word[1] == "if" && word[0] < fors[0][0]) }
+      return if element.gsub(COMP_LITERAL_RE, "\"\"").matches?(/\bfor\b/)
+      in_word = words.find { |word| word[1] == "in" && word[0] > fors[0][0] } || return
+      ifs = words.select { |word| word[1] == "if" && word[0] > in_word[0] }
+      return if ifs.size > 1
+      targets = inner[fors[0][0] + 3...in_word[0]].strip.match(COMP_TARGETS_RE).try(&.[1].split(',').map(&.strip)) || return
+      return if targets.uniq.size != targets.size
+      table = comprehension_table(inner[in_word[0] + 2...(ifs.first?.try(&.[0]) || inner.size)], targets.size, path) || return
+      condition = ifs.first?.try { |word| inner[word[0] + 2..] }
+      strings = comprehension_env(path)[0]
+      table.compact_map do |entry|
+        binding = targets.zip(entry).to_h
+        if condition
+          keep = comprehension_filter(condition, binding)
+          return if keep.nil?
+          next unless keep
+        end
+        bound = bind_comprehension_entry(element, binding, strings)
+        route = comprehension_route_arg(bound) || return
+        return unless plain_literal_concat(route)
+        bound
+      end
+    end
+
+    # The route argument of a `path(...)` call: `route=`/`regex=`, else the first.
+    private def comprehension_route_arg(call : ::String) : ::String?
+      args = route_call_args(call).first?.try(&.[0]) || return
+      keyword = args.find(&.matches?(/\A\s*(?:route|regex)\s*=(?!=)/))
+      keyword ? keyword.sub(/\A\s*\w+\s*=/, "") : args[0]?
+    end
+
+    COMP_NAME_RE = /(?<![\w.])([A-Za-z_]\w*)\b(?!\s*=(?!=))/
+
+    # `element` with its targets bound: f-string fields read the entry's
+    # string (or a module-level string), and a bare target is replaced by
+    # the entry's text (`views.docs`). A field it cannot read stays an
+    # f-string, which the caller rejects as a route.
+    private def bind_comprehension_entry(element : ::String, binding : Hash(::String, ::String),
+                                         strings : Hash(::String, ::String)) : ::String
+      String.build do |io|
+        pos = 0
+        while literal = COMP_LITERAL_RE.match(element, pos)
+          io << element[pos...literal.begin(0)].gsub(COMP_NAME_RE) { |word, m| binding[m[1]]? || word }
+          io << bind_fstring(literal, binding, strings)
+          pos = literal.end(0)
+        end
+        io << element[pos..].gsub(COMP_NAME_RE) { |word, m| binding[m[1]]? || word }
+      end
+    end
+
+    private def bind_fstring(literal : Regex::MatchData, binding : Hash(::String, ::String),
+                             strings : Hash(::String, ::String)) : ::String
+      prefix = literal[1].downcase
+      return literal[0] unless prefix.includes?('f')
+      quote = literal[2]? ? '\'' : '"'
+      bound = true
+      value = (literal[2]? || literal[3]).gsub(/\{\{|\}\}|\{([^{}]*)\}/) do |field, m|
+        next field[0].to_s unless name = m[1]?
+        text = binding.has_key?(name) ? comprehension_string(binding[name]) : strings[name]?
+        bound = false unless text
+        text || field
+      end
+      bound ? "#{prefix.includes?('r') ? "r" : ""}#{quote}#{value}#{quote}" : literal[0]
+    end
+
+    # The text a bound entry spells in an f-string: a string literal's
+    # value or a `range()` integer.
+    private def comprehension_string(item : ::String) : ::String?
+      return item if item.matches?(/\A\d+\z/)
+      item.match(COMP_STRING_RE).try { |m| m[1]? || m[2] }
+    end
+
+    # `target ==|!=|in|not in <string literal(s)>`: whether the entry is
+    # kept; nil for any other condition.
+    private def comprehension_filter(condition : ::String, binding : Hash(::String, ::String)) : Bool?
+      m = condition.match(COMP_FILTER_RE) || return
+      value = binding[m[1]]?.try(&.match(COMP_STRING_RE)).try { |s| s[1]? || s[2] } || return
+      operator, rhs = m[2].gsub(/\s+/, " "), m[3]
+      if operator == "==" || operator == "!="
+        literal = rhs.match(COMP_STRING_RE) || return
+        return (value == (literal[1]? || literal[2])) == (operator == "==")
+      end
+      return unless rhs.matches?(/\A[\[({].*[\])}]\z/m)
+      members = split_python_arguments(rhs[1...-1]).map(&.strip).reject(&.empty?).map do |member|
+        member.match(COMP_STRING_RE).try { |s| s[1]? || s[2] } || return
+      end
+      members.includes?(value) == (operator == "in")
+    end
+
+    # One entry (its `arity` item texts) per element of the iterable: a
+    # literal or a module-level table, a dict through `.items()`/`.keys()`/
+    # `.values()`, or `range(<int>)`. Nil when any element is not a plain
+    # string, (dotted) name or integer.
+    private def comprehension_table(iterable : ::String, arity : Int32, path : ::String) : Array(Array(::String))?
+      iterable = iterable.strip
+      if range = iterable.match(/\Arange\s*\(\s*(\d+)\s*\)\z/)
+        count = range[1].to_i
+        return if count > COMP_RANGE_CAP || arity != 1
+        return (0...count).map { |i| [i.to_s] }
+      end
+      view = nil
+      if method = iterable.match(/\A(.+?)\s*\.\s*(items|keys|values)\s*\(\s*\)\z/m)
+        iterable, view = method[1].strip, method[2]
+      end
+      literal = iterable.matches?(/\A[A-Za-z_]\w*\z/) ? module_literal_table(path, iterable) : iterable
+      return unless literal && literal.size >= 2
+      open, close, body = literal[0], literal[-1], literal[1...-1]
+      items = split_python_arguments(body).map(&.strip)
+      items.pop if items.size > 1 && items.last.empty?
+      return if items.any?(&.empty?)
+      entries = if open == '{' && close == '}'
+                  pairs = items.map do |item|
+                    pair = item.match(/\A('[^'"\\\n{}]*'|"[^'"\\\n{}]*")\s*:\s*(.+)\z/m) || return
+                    [pair[1], pair[2].strip]
+                  end
+                  return if pairs.uniq(&.[0]).size != pairs.size
+                  case view
+                  when "items"  then pairs
+                  when "values" then pairs.map { |pair| [pair[1]] }
+                  else               pairs.map { |pair| [pair[0]] }
+                  end
+                elsif !view && ((open == '[' && close == ']') || (open == '(' && close == ')'))
+                  # `("a")` is a parenthesised string, not a tuple.
+                  return if open == '(' && items.size == 1 && !body.rstrip.ends_with?(',')
+                  items.map do |item|
+                    next [item] unless item.matches?(/\A[\[(].*[\])]\z/m)
+                    parts = split_python_arguments(item[1...-1]).map(&.strip)
+                    parts.pop if parts.size > 1 && parts.last.empty?
+                    parts
+                  end
+                else
+                  return
+                end
+      entries if entries.all? { |entry| entry.size == arity && entry.all?(&.matches?(COMP_ITEM_RE)) }
+    end
+
+    # The literal a module-level `name` is bound to, when that is its only
+    # binding and every other line naming it reads it as `in name[.items()]`.
+    private def module_literal_table(path : ::String, name : ::String) : ::String?
+      lines = comprehension_env(path)[1]
+      word = /\b#{name}\b/
+      binding_re = /\A#{name}[ \t]*(?::[^=\n]*)?=(?!=)[ \t]*(?=[\[({])/
+      read_re = /\bin\s+#{name}\b(?:\s*\.\s*(?:items|keys|values)\s*\(\s*\))?/
+      span = nil
+      lines.each_with_index do |line, idx|
+        next if (span && idx <= span[1]) || !line.matches?(word) || line.lstrip.starts_with?('#')
+        if span.nil? && line.matches?(binding_re)
+          last = idx
+          depth = 0
+          (idx...lines.size).each do |j|
+            depth += python_paren_delta(lines[j]) + python_bracket_delta(lines[j]) + python_delimiter_delta(lines[j], '{', '}')
+            last = j
+            break if depth <= 0
+          end
+          span = {idx, last}
+        elsif line.gsub(read_re, "").matches?(word)
+          return
+        end
+      end
+      span.try { |s| (s[0]..s[1]).map { |i| strip_python_comment(lines[i]).strip }.join(' ').sub(binding_re, "").strip }
+    end
+
+    private def comprehension_env(path : ::String) : Tuple(Hash(::String, ::String), Array(::String), Set(::String))
+      @comprehension_envs[path] ||= begin
+        source = urlconf_source(path)
+        strings = Hash(::String, ::String).new
+        source.scan(MODULE_STRING_RE) { |m| strings[m[1]] ||= m[3] }
+        {strings, source.split("\n"), binding_scopes(read_file_content(path)).flat_map(&.[1]).to_set}
+      end
     end
 
     private def normalize_django_route(route : ::String) : ::String
@@ -1842,7 +2223,7 @@ module Analyzer::Python
         endpoints.concat extract_drf_router_endpoints_for_router(django_urls, mount_route, router_name, drf_router_registrations,
           package_map, import_aliases, route_path)
       end
-      extract_route_mappings(pattern_content).each do |route_mapping|
+      extract_route_mappings(pattern_content, django_urls.filepath).each do |route_mapping|
         route, view, offset, verb = route_mapping
         entry_path = route_entry_path(route_path, list_line, offset)
         route = normalize_django_route(route)
