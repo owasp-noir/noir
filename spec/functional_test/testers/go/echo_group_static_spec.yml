@@ -1,0 +1,55 @@
+# `Group.Static` and `Group.File` register `g.prefix + path`, like `g.GET`
+# (#4124): a mount takes the prefix its receiver gives a verb, for a plain,
+# nested, inline or package-level group and a group handed to a helper
+# (once per call-site prefix). Where that prefix is not certain the path
+# stays as written: the root router, a root reached through a struct field,
+# a group whose prefix is read at run time, a helper no call site hands a
+# group, a root parameter or local named like another function's group, a
+# name rebound to a second group before the call, a value that is no
+# router, and a package-level root or group whose name another function
+# binds to a local group (s16, s18, s11), and a package-level group another
+# file of its package assigns (p10, p11).
+fixture: fixtures/go/echo_group_static/
+counts: {techs: 1, endpoints: 41}
+endpoints:
+  - {url: "/api/docs/index.txt", method: "GET"}
+  - {url: "/api/openapi.json", method: "GET"}
+  - {url: "/api/ping", method: "GET"}
+  - {url: "/v2/admin/assets/nested.txt", method: "GET"}
+  - {url: "/v2/admin/nested.json", method: "GET"}
+  - {url: "/inline/s/inline.txt", method: "GET"}
+  - {url: "/inline/robots.txt", method: "GET"}
+  - {url: "/h/hd/h.txt", method: "GET"}
+  - {url: "/h/hping", method: "GET"}
+  - {url: "/grp/media/media.txt", method: "GET"}
+  - {url: "/grp/users", method: "GET"}
+  - {url: "/pub/pub.txt", method: "GET"}
+  - {url: "/root.json", method: "GET"}
+  - {url: "/s1/a.txt", method: "GET"}
+  - {url: "/s2.json", method: "GET"}
+  - {url: "/f3/a.txt", method: "GET"}
+  - {url: "/pkg/pkgget", method: "GET"}
+  - {url: "/pkg/pkgfile.json", method: "GET"}
+  - {url: "/fake.json", method: "GET"}
+  - {url: "/rootr/pub.txt", method: "GET"}
+  - {url: "/admin/stats", method: "GET"}
+  - {url: "/unread.json", method: "GET"}
+  - {url: "/v1/unreadget", method: "GET"}
+  - {url: "/t1/twice.json", method: "GET"}
+  - {url: "/t2/twice.json", method: "GET"}
+  - {url: "/orphan.json", method: "GET"}
+  - {url: "/apix/health", method: "GET"}
+  - {url: "/viaroot.json", method: "GET"}
+  - {url: "/one.json", method: "GET"}
+  - {url: "/gb/two.json", method: "GET"}
+  - {url: "/pub16/pub.txt", method: "GET"}
+  - {url: "/root16.json", method: "GET"}
+  - {url: "/v1/users16", method: "GET"}
+  - {url: "/static18/pub.txt", method: "GET"}
+  - {url: "/admin18/stats", method: "GET"}
+  - {url: "/pkgfile11.json", method: "GET"}
+  - {url: "/local11/l", method: "GET"}
+  - {url: "/f10.json", method: "GET"}
+  - {url: "/pkg10/g10", method: "GET"}
+  - {url: "/f11.json", method: "GET"}
+  - {url: "/decl11/g11", method: "GET"}

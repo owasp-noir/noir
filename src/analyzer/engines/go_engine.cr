@@ -868,7 +868,8 @@ module Analyzer::Go
     def unread_builder_routes(content : String, builder_type : String, dir_prefixes : Hash(String, Set(String))?,
                               cross_file_groups : Hash(String, String), handle_method : String? = nil,
                               string_seed : Hash(String, String)? = nil, literal_join : Bool = false,
-                              by_name : Set({Int32, String})? = nil) : Set({Int32, String})
+                              by_name : Set({Int32, String})? = nil,
+                              static_methods : Array(String) = [] of String) : Set({Int32, String})
       found = Set({Int32, String}).new
       return found unless content.includes?(builder_type)
       qualifier, _, type_name = builder_type.lchop('*').rpartition('.')
@@ -883,7 +884,7 @@ module Analyzer::Go
         next if binding && by_name.nil?
         prefix = "#{Noir::TreeSitterGoRouteExtractor::UNREAD_PREFIX}#{binding}"
         Noir::TreeSitterGoRouteExtractor.extract_routes_from_function(content, fn, {rb.param => prefix},
-          handle_method: handle_method, string_seed: string_seed, literal_join: literal_join).each do |route|
+          handle_method: handle_method, string_seed: string_seed, literal_join: literal_join, static_methods: static_methods).each do |route|
           next unless route.prefix_unresolved? && rb.start_row <= route.line <= rb.end_row
           if binding && by_name
             by_name << {route.line, route.path}
