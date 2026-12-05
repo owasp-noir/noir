@@ -1,0 +1,48 @@
+# register_blueprint() in a `for` loop over a literal table (dict .items(),
+# list of tuples, inline literal) registers each entry under its own
+# url_prefix. A mutated table, a rebound loop target or an entry that is not
+# a Blueprint keeps the blueprint's routes unprefixed, as before, and so
+# does a table another module can reach (f4c/plugins.py mutates it).
+fixture: fixtures/python/flask_blueprint_loop/
+counts: {techs: 1, endpoints: 17}
+endpoints:
+  - url: "/api/v1/users/<int:uid>"
+    method: "GET"
+    params:
+      - {name: "uid", type: "path"}
+  - url: "/api/v1/shop/orders/"
+    method: "GET"
+  - url: "/api/v2/users/<int:uid>"
+    method: "GET"
+    params:
+      - {name: "uid", type: "path"}
+  - url: "/lt/a"
+    method: "GET"
+  - url: "/lt/b"
+    method: "GET"
+  - url: "/inline-a/ia"
+    method: "GET"
+  - url: "/inline-b/ib"
+    method: "GET"
+  - url: "/own-a/oa"
+    method: "GET"
+  - url: "/m"
+    method: "GET"
+  - url: "/r"
+    method: "GET"
+  - url: "/n"
+    method: "GET"
+  - url: "/plain/p"
+    method: "GET"
+  - url: "/sb/shadow"
+    method: "GET"
+  - url: "/sa/other"
+    method: "GET"
+  - url: "/f4c-users/<int:uid>"
+    method: "GET"
+    params:
+      - {name: "uid", type: "path"}
+  - url: "/f4c-orders/"
+    method: "GET"
+  - url: "/v2only"
+    method: "GET"

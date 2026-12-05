@@ -674,6 +674,140 @@ module Analyzer::Python
       end
     end
 
+    LOOP_STRING_RE     = /'[^'\\\n]*'|"[^"\\\n]*"/
+    LOOP_ITEM_RE       = /(?:#{LOOP_STRING_RE}|[A-Za-z_][\w.]*)/
+    LOOP_DICT_ENTRY_RE = /(#{LOOP_ITEM_RE})\s*:\s*(#{LOOP_ITEM_RE})/
+    LOOP_PAIR_RE       = /[(\[]\s*(#{LOOP_ITEM_RE})\s*,\s*(#{LOOP_ITEM_RE})\s*,?\s*[)\]]/
+    LOOP_DICT_RE       = /\A\{\s*(?:#{LOOP_DICT_ENTRY_RE}\s*,\s*)*#{LOOP_DICT_ENTRY_RE}\s*,?\s*\}\z/
+    LOOP_LIST_RE       = /\A[\[(]\s*(?:#{LOOP_PAIR_RE}\s*,\s*)*#{LOOP_PAIR_RE}\s*,?\s*[\])]\z/
+    LOOP_HEADER_RE     = /\A\s*for\s+\(?\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*,?\s*\)?\s+in\s+(.+?)\s*:\s*\z/
+    LOOP_CALL_RE       = /\A\s*#{PythonEngine::DOT_NATION}\.register_blueprint\(\s*(?:blueprint\s*=\s*)?([A-Za-z_]\w*)\s*(?:,\s*url_prefix\s*=\s*([A-Za-z_]\w*)\s*)?,?\s*\)\s*\z/
+
+    # The {first, second} element texts of a literal loop table: a dict
+    # (`dict`) `{k: v, ...}`, or a list/tuple of 2-item tuples or lists.
+    # Nil unless every element is a plain string literal or a (dotted) name.
+    def self.loop_table_pairs(literal : ::String, dict : Bool) : Array(Tuple(::String, ::String))?
+      literal = literal.strip
+      return unless literal.matches?(dict ? LOOP_DICT_RE : LOOP_LIST_RE)
+      pairs = literal.scan(dict ? LOOP_DICT_ENTRY_RE : LOOP_PAIR_RE).map { |m| {m[1], m[2]} }
+      # `(("/a", bp))` is one 2-tuple, not a tuple of one pair.
+      return if literal.starts_with?('(') && pairs.size == 1 && !literal.matches?(/,\s*\)\z/)
+      pairs
+    end
+
+    # The text of a plain `'...'` / `"..."` literal, else nil.
+    def self.loop_string_value(token : ::String) : ::String?
+      token[1...-1] if token.matches?(/\A(?:#{LOOP_STRING_RE})\z/)
+    end
+
+    # Lines `start` onward joined until their (), [] and {} balance, full
+    # comment lines dropped, with the index of the last line read.
+    private def loop_literal_span(lines : Array(::String), start : Int32) : Tuple(::String, Int32)?
+      pieces = [] of ::String
+      depth = 0
+      i = start
+      while i < lines.size
+        line = lines[i]
+        unless line.lstrip.starts_with?('#')
+          pieces << line.strip
+          depth += python_paren_delta(line) + python_bracket_delta(line) + python_delimiter_delta(line, '{', '}')
+        end
+        return {pieces.join(' '), i} if depth <= 0
+        i += 1
+      end
+    end
+
+    # The literal module-level `name` is bound to, when that binding is the
+    # only line naming it besides `for ... in name[.items()]:` headers, and
+    # no other scanned module names it (`app.MOUNTS["/x"] = ...`).
+    private def module_loop_table(path : ::String, lines : Array(::String), name : ::String) : ::String?
+      word = /\b#{name}\b/
+      others = get_files_by_extension(".py").reject(path)
+      return if others.any? { |other| (content = fetch_file_content(other)).includes?(name) && content.matches?(word) }
+      binding_re = /\A#{name}[ \t]*(?::[^=]*)?=[ \t]*(?=[\[({])/
+      header_re = /\A\s*for\b.*\bin\s+#{name}(?:\.items\(\))?\s*:\s*\z/
+      binding = nil
+      lines.each_with_index do |line, idx|
+        next if !line.matches?(word) || line.lstrip.starts_with?('#')
+        if line.matches?(binding_re) && binding.nil?
+          binding = idx
+        elsif !line.matches?(header_re)
+          return
+        end
+      end
+      text, _ = loop_literal_span(lines, binding || return) || return
+      text.sub(binding_re, "")
+    end
+
+    # `name` in a loop table as the Blueprint it names, when no other
+    # assignment or `for` header in the file can rebind it first.
+    private def loop_table_blueprint(path : ::String, lines : Array(::String), name : ::String, header_index : Int32) : Tuple(::String, ::String)?
+      unless name.includes?('.')
+        assignment = /\A\s*#{name}\s*(?::[^=]*)?=(?!=)/
+        return if lines.count(&.matches?(assignment)) > 1
+        lines.each_with_index do |line, idx|
+          next if idx == header_index
+          targets = line.match(/\A\s*(?:async\s+)?for\s+(.*?)\s+in\b/).try(&.[1])
+          return if targets && targets.matches?(/\b#{name}\b/)
+        end
+      end
+      declaration = blueprint_declaration(path, name) || return
+      variable = get_parser(declaration[0]).@global_variables[declaration[1]]?
+      factory_blueprint(declaration) if variable && variable.type == "Blueprint"
+    end
+
+    # `for P, B in TABLE.items():` / `for P, B in TABLE:` whose body runs
+    # `x.register_blueprint(B, url_prefix=P)` (or `(B)`) registers each
+    # entry: {blueprint declaration, url_prefix or nil} per entry. Nil unless
+    # TABLE is a literal (inline, or a module name bound once and never
+    # touched again) of string prefixes and Blueprints, and the body neither
+    # rebinds P or B nor can leave the loop before the call.
+    private def loop_table_registrations(path : ::String, lines : Array(::String), line_index : Int32,
+                                         call : ::String) : Array(Tuple(Tuple(::String, ::String), ::String?))?
+      call_match = call.match(LOOP_CALL_RE) || return
+      call_indent = indent_of(lines[line_index])
+      return if call_indent == 0
+      header_index = (line_index - 1).downto(0).find { |j| lines[j].matches?(/\A\s*for\b/) && indent_of(lines[j]) < call_indent } || return
+      header, header_end = loop_literal_span(lines, header_index) || return
+      return unless header_end < line_index
+      header_match = header.match(LOOP_HEADER_RE) || return
+      targets = {header_match[1], header_match[2]}
+      blueprint_at = targets.index(call_match[1]) || return
+      return if targets[0] == targets[1] || ((prefix_arg = call_match[2]?) && prefix_arg != targets[1 - blueprint_at])
+
+      loop_indent = indent_of(lines[header_index])
+      call_end = python_call_span(lines, line_index, lines[line_index])[1]
+      target_re = /\b(?:#{targets[0]}|#{targets[1]})\b/
+      ((header_end + 1)...lines.size).each do |i|
+        line = lines[i]
+        next if line.blank? || line.lstrip.starts_with?('#')
+        if i < line_index
+          # The call sits directly in this loop's body, after statements
+          # that cannot leave the loop.
+          return if indent_of(line) < call_indent || line.matches?(/\A\s*(?:break|continue|return|raise|yield)\b/)
+        elsif i > call_end
+          break if indent_of(line) <= loop_indent
+        else
+          next
+        end
+        return if line.matches?(target_re)
+      end
+
+      table = header_match[3]
+      dict = table.ends_with?(".items()")
+      table = table.rchop(".items()").rstrip if dict
+      table = module_loop_table(path, lines, table) || return if table.matches?(/\A[A-Za-z_]\w*\z/)
+      pairs = FlaskFamily.loop_table_pairs(table, dict) || return
+      return if dict && pairs.uniq(&.[0]).size != pairs.size
+      pairs.map do |pair|
+        prefix = FlaskFamily.loop_string_value(pair[1 - blueprint_at]) || return
+        name = pair[blueprint_at]
+        return if FlaskFamily.loop_string_value(name)
+        blueprint = loop_table_blueprint(path, lines, name, header_index) || return
+        {blueprint, prefix_arg ? prefix : nil}
+      end
+    end
+
     private def record_family_blueprint_registration(path : ::String, base_path : ::String,
                                                      lines : Array(::String), api_instances : Hash(::String, ::String),
                                                      state : BlueprintScanState, line_index : Int32,
@@ -695,6 +829,10 @@ module Analyzer::Python
         # Keep declarations, not call-site spellings. Classify the parent only
         # after every file's Blueprint declarations have been discovered.
         parent = registered_blueprint_declaration(path, lines, api_instances, parent_name, line_index) || {path, parent_name}
+        if entries = loop_table_registrations(path, lines, line_index, original_line)
+          entries.each { |child, mount| state.cross_file_mounts << {parent[0], parent[1], child[0], child[1], mount} }
+          return
+        end
         child = registered_blueprint_declaration(path, lines, api_instances, blueprint_name, line_index) || {path, blueprint_name}
         (mount_prefixes.empty? ? [nil] : mount_prefixes).each do |mount|
           state.cross_file_mounts << {parent[0], parent[1], child[0], child[1], mount}
