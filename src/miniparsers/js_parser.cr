@@ -68,6 +68,13 @@ module Noir
     getter local_chains = {} of Tuple(String, String) => Array(LocalMount)
 
     @supports_named_routes : Bool = false
+    # koa-router only (`koa_bindings`): each `const|let|var r = new …Router(…)`
+    # of a name declared more than once, with its own prefix and block, so a
+    # route takes the prefix of the binding in scope rather than of every
+    # same-named router in the file.
+    record RouterDecl, prefix : String, scope_start : Int32, scope_end : Int32
+    @router_decls = {} of String => Array(RouterDecl)
+    @prefix_called = Set(String).new
     # Paths `format_regex_path` made from a RegExp literal that is still a
     # pattern, so `parse_routes` can mark the routes built on them.
     @regex_paths = Set(String).new
@@ -113,7 +120,8 @@ module Noir
     # in any other framework's file `.on(` is an event listener.
     def initialize(@source : String, @this_receiver_ok : Bool = true, constants : Hash(String, String)? = nil,
                    @resolve_mount_prefixes : Bool = false, @mount_middleware : Proc(String, Bool)? = nil,
-                   mount_constants : Hash(String, String)? = nil, @source_path : String = "source.tsx", @on_routes : Bool = false, @record_middleware : Bool = false)
+                   mount_constants : Hash(String, String)? = nil, @source_path : String = "source.tsx", @on_routes : Bool = false, @record_middleware : Bool = false,
+                   @koa_bindings : Bool = false)
       source = @source
       lexer = JSLexer.new(source)
       @tokens = drop_type_arguments(lexer.tokenize)
@@ -284,7 +292,11 @@ module Noir
       # Handles middleware chains like app.use('/api', auth, router)
       # Express only: `for (const [p, r] of Object.entries(table)) app.use(p, r)`
       # mounts each entry of a certain literal table (see JSLoopMountTable).
-      loop_mounts = @resolve_mount_prefixes ? JSLoopMountTable.expand(@source, @express_routers) : nil
+      loop_mounts = if @resolve_mount_prefixes
+                      JSLoopMountTable.expand(@source, @express_routers)
+                    elsif @koa_bindings
+                      JSLoopMountTable.expand(@source, Set(String).new, koa: true)
+                    end
       idx = 0
       while idx < @tokens.size - 5
         if loop_mounts && @tokens[idx].type == :identifier && (mounts = loop_mounts[@tokens[idx].position]?)
@@ -329,6 +341,12 @@ module Noir
             child = @tokens[idx + 4].value
             if @tokens[idx + 2].value == "use" && @express_routers.includes?(child) && @tokens[idx + 5].type == :rparen
               router_parents[child] << parent_router
+            elsif @koa_bindings && @tokens[idx + 2].value == "use" && child != parent_router && koa_pathless_child?(idx + 5)
+              # koa-router: `parent.use(child.routes())` serves the child
+              # under the parent's prefix.
+              router_parents[child] << parent_router unless router_parents[child].includes?(parent_router)
+              router_prefixes[child] << "" if router_prefixes[child].empty?
+              router_variables.add(child)
             end
             idx += 1
             next
@@ -549,6 +567,7 @@ module Noir
     # `router.get(...)` calls emit their full paths.
     private def scan_router_constructor_prefixes(router_prefixes : Hash(String, Array(String)), router_variables : Set(String),
                                                  router_parents : Hash(String, Array(String)))
+      scan_koa_router_decls if @koa_bindings
       idx = 0
       while idx < @tokens.size - 6
         if @tokens[idx].type == :identifier &&
@@ -615,6 +634,7 @@ module Noir
            (@tokens[idx + 2].value == "prefix" || @tokens[idx + 2].value == "basePath") &&
            @tokens[idx + 3].type == :lparen
           router_var = @tokens[idx].value
+          @prefix_called << router_var
           # `const api = app.basePath('/api')` returns a new instance under
           # `app` and leaves `app` itself unprefixed.
           if @tokens[idx + 2].value == "basePath" && idx >= 2 && @tokens[idx - 1].value == "=" && @tokens[idx - 2].type == :identifier
@@ -1454,6 +1474,7 @@ module Noir
     # Fast path: scan tokens for the most common route patterns without full parsing
     private def fast_scan_routes(router_prefixes : Hash(String, Array(String)) = Hash(String, Array(String)).new) : Array(JSRoutePattern)
       results = [] of JSRoutePattern
+      fast_scan_loop_routes(router_prefixes, results) if @koa_bindings
 
       idx = 0
       limit = @tokens.size
@@ -1474,7 +1495,7 @@ module Noir
 
           # Create one route for each path with prefix
           start_pos = @tokens[idx].position
-          each_prefixed_path(paths, router_var, router_prefixes) do |path_entry, prefixed_path|
+          each_prefixed_path(paths, router_var, router_prefixes, start_pos) do |path_entry, prefixed_path|
             results << create_route_with_params(method, prefixed_path, path_entry.path, start_pos, path_entry.is_regex?, router_var)
           end
 
@@ -1498,7 +1519,7 @@ module Noir
           paths = route_path_entries_from_args(idx + 5, allow_named_route: named_route_receiver?(router_var), receiver: router_var)
 
           start_pos = @tokens[idx].position
-          each_prefixed_path(paths, router_var, router_prefixes) do |path_entry, prefixed_path|
+          each_prefixed_path(paths, router_var, router_prefixes, start_pos) do |path_entry, prefixed_path|
             results << create_route_with_params(method, prefixed_path, path_entry.path, start_pos, path_entry.is_regex?, router_var)
           end
 
@@ -1518,7 +1539,7 @@ module Noir
           if path_idx && !methods.empty? && !router_var.matches?(EVENT_EMITTER_RECEIVER) && route_handler_arg?(idx + 3)
             paths = route_path_entries_from_args(path_idx, receiver: router_var)
             start_pos = @tokens[idx].position
-            each_prefixed_path(paths, router_var, router_prefixes) do |path_entry, prefixed_path|
+            each_prefixed_path(paths, router_var, router_prefixes, start_pos) do |path_entry, prefixed_path|
               methods.each do |method|
                 results << create_route_with_params(method, prefixed_path, path_entry.path, start_pos, path_entry.is_regex?, router_var)
               end
@@ -1556,7 +1577,7 @@ module Noir
 
           route_rparen = skip_matching_paren(idx + 3)
           if route_rparen
-            each_prefixed_path(paths, router_var, router_prefixes) do |path_entry, prefixed_path|
+            each_prefixed_path(paths, router_var, router_prefixes, @tokens[idx].position) do |path_entry, prefixed_path|
               # Walk the chained calls that follow `route(...)`. A member-call
               # chain is contiguous: the only thing that may follow the
               # closing paren and still belong to this statement is the '.'
@@ -1593,6 +1614,73 @@ module Noir
       end
 
       results
+    end
+
+    # koa-router `for (const e of [{ method: 'get', path: '/x' }]) r[e.method](e.path, h)`
+    # (see `JSLoopMountTable.expand_routes`).
+    private def fast_scan_loop_routes(router_prefixes : Hash(String, Array(String)), results : Array(JSRoutePattern)) : Nil
+      JSLoopMountTable.expand_routes(@source).each do |at, routes|
+        receiver = @tokens.find { |token| token.position == at && token.type == :identifier } || next
+        routes.each do |route|
+          path = PathEntry.new(route.path, false)
+          each_prefixed_path([path], receiver.value, router_prefixes, at) do |entry, prefixed_path|
+            results << create_route_with_params(route.method, prefixed_path, entry.path, at, false, receiver.value)
+          end
+        end
+      end
+    end
+
+    # `.use(` argument at `idx` is `child.routes()` or `child` alone.
+    private def koa_pathless_child?(idx : Int32) : Bool
+      return true if @tokens[idx]?.try(&.type) == :rparen
+      @tokens[idx]?.try(&.type) == :dot && @tokens[idx + 1]?.try(&.value) == "routes" &&
+        @tokens[idx + 2]?.try(&.type) == :lparen && @tokens[idx + 3]?.try(&.type) == :rparen &&
+        @tokens[idx + 4]?.try(&.type) == :rparen
+    end
+
+    # Record each `const|let|var r = new …Router(…)` with its prefix and the
+    # block that scopes it, kept only for names declared more than once.
+    private def scan_koa_router_decls : Nil
+      blocks = [] of Tuple(Int32, Int32)
+      stack = [] of Int32
+      @tokens.each do |token|
+        if token.type == :lbrace
+          stack << token.position
+        elsif token.type == :rbrace && (open = stack.pop?)
+          blocks << {open, token.position}
+        end
+      end
+      @tokens.each_with_index do |token, idx|
+        next unless token.value.in?("const", "let", "var")
+        name = @tokens[idx + 1]?
+        next unless name && name.type == :identifier && @tokens[idx + 2]?.try(&.value) == "=" &&
+                    @tokens[idx + 3]?.try(&.value) == "new" && @tokens[idx + 4]?.try(&.value.ends_with?("Router"))
+        prefix = ""
+        if @tokens[idx + 5]?.try(&.type) == :lparen && @tokens[idx + 6]?.try(&.type) == :lbrace
+          j = idx + 7
+          while j + 2 < @tokens.size && @tokens[j].type != :rbrace
+            if @tokens[j].value == "prefix" && @tokens[j + 1].type == :colon && @tokens[j + 2].type == :string
+              prefix = @tokens[j + 2].value
+              break
+            end
+            j += 1
+          end
+        end
+        scope = blocks.select { |open, close| open < token.position && token.position < close }.min_by? { |open, close| close - open }
+        (@router_decls[name.value] ||= [] of RouterDecl) << RouterDecl.new(prefix, scope.try(&.[0]) || -1, scope.try(&.[1]) || Int32::MAX)
+      end
+      @router_decls.select! { |_, decls| decls.size > 1 }
+    end
+
+    # The own prefix of the declaration of `name` in scope at `at`, for a
+    # koa-router name declared more than once and never mounted or
+    # re-prefixed in this file; nil leaves the name-keyed prefixes.
+    private def scoped_router_prefix(name : String, at : Int32) : Array(String)?
+      return if at < 0 || @router_decls.empty?
+      decls = @router_decls[name]? || return
+      return if @prefix_called.includes?(name) || @router_parents[name]?.try(&.empty?.!)
+      decl = decls.select { |d| d.scope_start < at && at < d.scope_end }.min_by? { |d| d.scope_end - d.scope_start } || return
+      [decl.prefix]
     end
 
     # An event emitter's `.on('get', '/room/1', cb)` has the shape of Hono's
@@ -2190,9 +2278,10 @@ module Noir
       paths : Array(PathEntry),
       router_var : String,
       router_prefixes : Hash(String, Array(String)),
+      at : Int32 = -1,
       & : PathEntry, String ->
     )
-      prefixes_to_apply = router_prefixes.fetch(router_var, [""])
+      prefixes_to_apply = scoped_router_prefix(router_var, at) || router_prefixes.fetch(router_var, [""])
 
       paths.each do |path_entry|
         base_path = path_entry.path

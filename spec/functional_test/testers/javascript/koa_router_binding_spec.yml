@@ -1,0 +1,49 @@
+# koa-router routers passed by value (issue #4132): a router handed to a
+# helper function (called twice, and through a nested helper), a router
+# imported through a named re-export (also renamed with `as`), a pathless
+# `parent.use(child.routes())` under a parameterised prefix, routes and
+# mounts registered by a loop over a literal table, and two same-named
+# routers in different functions, which must not share a prefix.
+fixture: fixtures/javascript/koa_router_binding/
+counts: {techs: 1, endpoints: 16}
+endpoints:
+  - url: "/bill/invoices/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/bill/local"
+    method: "GET"
+  - url: "/one/ping"
+    method: "GET"
+  - url: "/two/ping"
+    method: "GET"
+  - url: "/adm/stats"
+    method: "GET"
+  - url: "/adm/audit/logs"
+    method: "GET"
+  - url: "/api/accounts/me"
+    method: "GET"
+  - url: "/api/feed/latest"
+    method: "GET"
+  - url: "/pv/v:version/items/:id"
+    method: "GET"
+    params:
+      - {name: "version", type: "path"}
+      - {name: "id", type: "path"}
+  - url: "/pq/v:version/things/:id"
+    method: "GET"
+    params:
+      - {name: "version", type: "path"}
+      - {name: "id", type: "path"}
+  - url: "/dyn/orders"
+    method: "GET"
+  - url: "/dyn/orders"
+    method: "POST"
+  - url: "/tbl/users/all"
+    method: "GET"
+  - url: "/tbl/posts/all"
+    method: "GET"
+  - url: "/fac/status"
+    method: "GET"
+  - url: "/hello"
+    method: "GET"

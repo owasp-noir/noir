@@ -80,7 +80,8 @@ module Noir
                             resolve_mount_prefixes : Bool = false,
                             local_mounts : Hash(String, Array(String))? = nil,
                             middleware : ExpressMiddleware? = nil,
-                            on_routes : Bool = false) : Array(Endpoint)
+                            on_routes : Bool = false,
+                            koa_bindings : Bool = false) : Array(Endpoint)
       return [] of Endpoint unless File.exists?(file_path)
 
       begin
@@ -127,7 +128,7 @@ module Noir
         constants = content.includes?("${") || content.includes?('+') || content.matches?(MEMBER_PATH_ARG_RE, options: Noir::TextFile::MATCH_OPTIONS) ? file_string_constants(file_path, content, resolve_mount_prefixes || on_routes) : nil
         mount_constants = (resolve_mount_prefixes || on_routes) ? (constants || file_string_constants(file_path, content, true)) : nil
         mount_middleware = resolve_mount_prefixes ? ->(expression : String) { mount_middleware?(expression, content, file_path) } : nil
-        parser = JSParser.new(content, source_path: file_path, this_receiver_ok: content_matches?(content, SERVER_EVIDENCE_MARKER), constants: constants, mount_constants: mount_constants, resolve_mount_prefixes: resolve_mount_prefixes, mount_middleware: mount_middleware, on_routes: on_routes, record_middleware: !middleware.nil?)
+        parser = JSParser.new(content, source_path: file_path, this_receiver_ok: content_matches?(content, SERVER_EVIDENCE_MARKER), constants: constants, mount_constants: mount_constants, resolve_mount_prefixes: resolve_mount_prefixes, mount_middleware: mount_middleware, on_routes: on_routes, record_middleware: !middleware.nil?, koa_bindings: koa_bindings)
         route_patterns = parser.parse_routes
         # Helpers run after extraction and need the same relative local mounts.
         if resolve_mount_prefixes
@@ -349,8 +350,23 @@ module Noir
             end
             containing_functions.sort_by! { |_, span| span }
 
+            # koa-router: a router handed to a helper (`registerBilling(bill)`)
+            # serves the helper's routes on that parameter (or a router
+            # mounted on it) under the argument's prefixes.
+            if koa_bindings
+              containing_functions.each do |func_name, _|
+                bound = ->(name : String) { locator.all(Analyzer::Javascript::ExpressConstants.param_key(absolute_file_path, func_name, name)).reject(&.empty?) }
+                root = bound.call(pattern.receiver).empty? ? parser.nearest_ancestor(pattern.receiver) { |name| !bound.call(name).empty? } : pattern.receiver
+                if root
+                  prefixes = bound.call(root)
+                  break
+                end
+              end
+            end
+
             # Walk outward through enclosing functions until we find one with prefixes
             containing_functions.each do |func_name, _|
+              break unless prefixes.empty?
               func_prefixes = prefixes_by_function[func_name]
               unless func_prefixes.empty?
                 owner_keys = [Analyzer::Javascript::ExpressConstants.function_key(absolute_file_path, func_name).name] if middleware
