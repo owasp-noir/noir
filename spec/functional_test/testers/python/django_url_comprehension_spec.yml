@@ -1,0 +1,36 @@
+# `urlpatterns = [path(f"{name}/", view) for name, view in SECTIONS.items()]`
+# over a literal module table serves one route per entry (issue #4137).
+# A comprehension Noir cannot read with certainty (a substring filter, a
+# table mutated after its literal) keeps the unexpanded route, and a name a
+# module-level loop rebinds is not read as the module string.
+fixture: fixtures/python/django_url_comprehension/
+counts: {techs: 1, endpoints: 11}
+endpoints:
+  - url: "/docs/"
+    method: "GET"
+  - url: "/blog/"
+    method: "GET"
+  - url: "/pairs/about/"
+    method: "GET"
+  - url: "/pairs/team/"
+    method: "GET"
+  - url: "/pairs/intro/"
+    method: "GET"
+  - url: "/pairs/faq/"
+    method: "GET"
+  - url: "/filtered/alpha/"
+    method: "GET"
+  - url: "/filtered/gamma/"
+    method: "GET"
+  - url: "/substring/{k}/"
+    method: "GET"
+    params:
+      - {name: "k", type: "path"}
+  - url: "/leaked/{name}/"
+    method: "GET"
+    params:
+      - {name: "name", type: "path"}
+  - url: "/mutated/{key}/"
+    method: "GET"
+    params:
+      - {name: "key", type: "path"}

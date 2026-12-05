@@ -1,6 +1,7 @@
 require "../../models/analyzer"
 require "../../miniparsers/import_graph"
 require "../../miniparsers/python_callee_extractor"
+require "../../miniparsers/python_literal_table"
 require "../../utils/top_level_split"
 require "../../utils/call_fold"
 require "../analyzers/python/python_helper"
@@ -1303,6 +1304,16 @@ module Analyzer::Python
         i += 1
       end
       {depth, triple, bytes.size}
+    end
+
+    # The literal module-level `name` in `path` (split as `lines`) is bound
+    # to, per `Noir::PythonLiteralTable.module_binding`, when no other
+    # scanned module names it either (`app.MOUNTS["/x"] = ...`).
+    protected def python_module_table(path : ::String, lines : Array(::String), name : ::String) : ::String?
+      word = /\b#{name}\b/
+      others = get_files_by_extension(".py").reject(path)
+      return if others.any? { |other| (content = read_file_content(other)).includes?(name) && content.matches?(word) }
+      Noir::PythonLiteralTable.module_binding(lines, name)
     end
 
     def strip_python_comment(line : ::String) : ::String
