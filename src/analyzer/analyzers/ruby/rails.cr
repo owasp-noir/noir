@@ -1399,23 +1399,34 @@ module Analyzer::Ruby
 
     # A `%w[...].each do |var|` / `%i[...].each_with_index do |var, i|`
     # block over a STATIC literal list unrolls to one copy of its body per
-    # element with the loop variable's `#{var}` interpolations substituted.
-    # discourse alone wraps ~46 routes in `%w[users u].each` — without this,
-    # `get "#{root_path}/..."` leaks `{root_path}` into ~130 endpoints (a
-    # fabricated path param) AND the real /users + /u variants are lost.
+    # element, with the block params bound to that element's value (see
+    # `bind_loop_body`). discourse alone wraps ~46 routes in `%w[users u].each`
+    # — without this, `get "#{root_path}/..."` leaks `{root_path}` into ~130
+    # endpoints (a fabricated path param) AND the real /users + /u variants
+    # are lost.
     #
-    # Only literal `%w`/`%i` receivers are expanded: a dynamic
-    # `Model.scopes.each do |s|` cannot be resolved to values at parse time,
-    # so it is left for the normal parser (its block opens a neutral frame).
-    #
-    # A `Const.list` receiver (`Discourse.filters.each do |filter|`) unrolls
-    # too when the app defines it as a literal list (see `constant_list`).
-    # The brace form `RECV.each { |x| get "#{x}" }` is the same block on one
-    # line. A `[:about, "contact"]` literal unrolls when every element is a
-    # symbol or string literal.
-    LOOP_RECEIVER  = /(?:%[wi][\[\(\{][^\]\)\}]*[\]\)\}]|(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\.[a-z_]\w*|\[[^\]]*\])/
-    LOOP_OPENER    = /^(?:%[wi][\[\(\{]([^\]\)\}]*)[\]\)\}]|((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\.[a-z_]\w*)|(\[[^\]]*\]))\s*\.each(?:_with_index)?\s+do\s*\|\s*([a-z_]\w*)[^|]*\|\s*$/
-    LOOP_ONE_LINER = /^(#{LOOP_RECEIVER})\s*\.each(?:_with_index)?\s*\{\s*\|\s*([a-z_]\w*)[^|]*\|\s*(.+?)\s*\}\s*$/
+    # A receiver unrolls only when every value is a literal: `%w`/`%i`, a
+    # `[:about, "contact"]` array, a `{ "v1" => "x" }` / `{ v1: "x" }` hash
+    # bound as `|key, value|`, an integer range `(1..3)`, a `Const.list` the
+    # app defines as a literal list (see `constant_list`), or a local or
+    # constant this file assigns one such literal and never changes (see
+    # `loop_locals`). A dynamic `Model.scopes.each do |s|` cannot be resolved
+    # to values at parse time, so it is left for the normal parser (its block
+    # opens a neutral frame). The brace form `RECV.each { |x| get "#{x}" }` is
+    # the same block on one line.
+    LOOP_RECEIVER        = /(?:%[wi][\[\(\{][^\]\)\}]*[\]\)\}]|(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\.[a-z_]\w*|\[[^\]]*\])/
+    LOOP_LEGACY_RECEIVER = /\A#{LOOP_RECEIVER}\z/
+    LOOP_LIST_LITERAL    = /(?:%[wi][\[\(\{][^\]\)\}]*[\]\)\}]|\[[^\]]*\]|\{[^{}]*\}|\(\s*-?\d+\s*\.\.\.?\s*-?\d+\s*\))/
+    LOOP_ANY_RECEIVER    = /(?:#{LOOP_RECEIVER}|#{LOOP_LIST_LITERAL}|(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*|[a-z_]\w*)/
+    LOOP_OPENER          = /^(#{LOOP_ANY_RECEIVER})\s*\.(each(?:_with_index|_pair)?)\s+do\s*\|([^|]*)\|\s*$/
+    LOOP_ONE_LINER       = /^(#{LOOP_ANY_RECEIVER})\s*\.(each(?:_with_index|_pair)?)\s*\{\s*\|([^|]*)\|\s*(.+?)\s*\}\s*$/
+    LOOP_LOCAL_ASSIGN    = /\A([A-Za-z_]\w*)\s*=\s*(#{LOOP_LIST_LITERAL})\s*(?:\.freeze)?\s*\z/
+    LOOP_LOCAL_NAME      = /\A(?:[a-z_]\w*|(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)\z/
+    LOOP_PARAM           = /\A[a-z_]\w*\z/
+    LOOP_CONST_METHOD    = /\A(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\.[a-z_]\w*\z/
+    # The only methods a bound variable may be called with and still be a
+    # known value (`"#{kind.pluralize}"`); any other call stays unresolved.
+    LOOP_VAR_METHODS = {"to_s", "to_sym", "pluralize", "singularize"}
 
     # noir scans arbitrary untrusted repos, so loop unrolling must not be a DoS
     # vector — expansion is multiplicative (elements ^ nesting). A crafted
@@ -1431,20 +1442,22 @@ module Analyzer::Ruby
     # Unrolled copies keep the line of the body statement they came from:
     # a route written once inside `%w[a b].each do |x|` really is declared
     # on that one line, whichever value the copy carries.
-    private def expand_static_loops(lines : Array(RouteLine), depth : Int32 = 0) : Array(RouteLine)
+    private def expand_static_loops(lines : Array(RouteLine), depth : Int32 = 0,
+                                    locals : Hash(String, RouteLine)? = nil) : Array(RouteLine)
       return lines if depth > MAX_LOOP_DEPTH
       return lines unless lines.any? { |l| l.text.includes?(".each") && (l.text.matches?(LOOP_OPENER) || l.text.matches?(LOOP_ONE_LINER)) }
 
-      lines = lines.flat_map { |l| one_line_loop(l) }
+      locals ||= loop_locals(lines)
+      lines = lines.flat_map { |l| one_line_loop(l, locals) }
       result = [] of RouteLine
       index = 0
       while index < lines.size
         line = lines[index]
-        if (m = line.text.match(LOOP_OPENER)) && (values = loop_values(m))
-          var = m[4]
+        if (m = line.text.match(LOOP_OPENER)) && (rows = loop_rows(m[1], m[2], m[3], line.line, locals))
+          params = m[3].split(',').map(&.strip)
           # Something extends the list with a value only runtime knows: the
           # unrolled copies are a floor, so the block also stays as written.
-          open_ended = m[2]? && constant_list(m[2]).try { |list| !list.complete }
+          open_ended = m[1].matches?(LOOP_CONST_METHOD) && constant_list(m[1]).try { |list| !list.complete }
 
           # Walk to the `end` that closes this `.each do`, mirroring the main
           # parser's one-block-open-per-line / `end`-pops-one model.
@@ -1463,22 +1476,21 @@ module Analyzer::Ruby
             cursor += 1
           end
 
-          if values.size > MAX_LOOP_VALUES || result.size > MAX_LOOP_OUTPUT
+          if rows.size > MAX_LOOP_VALUES || result.size > MAX_LOOP_OUTPUT
             # Over budget: emit the block verbatim so the main parser handles
             # it as a neutral frame instead of unrolling an attacker-sized fan-out.
             (index..cursor).each { |i| result << lines[i] if i < lines.size }
           else
-            expanded_body = expand_static_loops(body, depth + 1)
-            # Precompile the substitution once per loop var (Crystal recompiles
-            # an interpolated regex literal on every match).
-            pattern = Regex.new("\\#\\{\\s*#{Regex.escape(var)}\\s*\\}")
-            values.each do |value|
+            expanded_body = expand_static_loops(body, depth + 1, locals)
+            rows.each do |row|
               break if result.size > MAX_LOOP_OUTPUT
-              expanded_body.each { |unrolled| result << unrolled.with_text(unrolled.text.gsub(pattern, value)) }
+              env = Hash(String, String).new
+              params.each_with_index { |param, i| env[param] = row[i] if i < row.size && param.matches?(LOOP_PARAM) }
+              bind_loop_body(expanded_body, env).each { |unrolled| result << unrolled }
             end
           end
           if open_ended
-            expanded_open = expand_static_loops(body, depth + 1)
+            expanded_open = expand_static_loops(body, depth + 1, locals)
             expanded_open.each { |kept| result << kept }
           end
           index = cursor + 1 # skip the closing `end`
@@ -1491,24 +1503,245 @@ module Analyzer::Ruby
       result
     end
 
-    private def loop_values(m : Regex::MatchData) : Array(String)?
-      return m[1].split(/\s+/).reject(&.empty?) if m[1]?
-      return constant_list(m[2]).try(&.values) if m[2]?
+    # One row of block-param values per iteration, or nil when any value is
+    # not a literal: `%w[a b].each` -> [["a"], ["b"]], `.each_with_index`
+    # adds the index, `{ "v1" => "x" }.each do |k, v|` -> [["v1", "x"]].
+    private def loop_rows(receiver : String, method : String, params : String, at_line : Int32,
+                          locals : Hash(String, RouteLine)) : Array(Array(String))?
+      names = params.split(',').map(&.strip)
+      return unless names.first?.try(&.matches?(LOOP_PARAM))
+      if receiver.matches?(LOOP_LOCAL_NAME)
+        return unless (assigned = locals[receiver]?) && assigned.line < at_line
+        receiver = assigned.text
+      end
+      if receiver.starts_with?('{')
+        return unless method != "each_with_index" && names.size == 2 && (pairs = loop_hash_pairs(receiver))
+        return pairs.map { |key, value| [key, value] }
+      end
+      return if method == "each_pair"
+      return unless values = loop_values(receiver)
+      return values.map { |value| [value] } unless method == "each_with_index"
+      values.map_with_index { |value, i| [value, i.to_s] }
+    end
+
+    private def loop_values(receiver : String) : Array(String)?
+      return receiver[3...-1].split(/\s+/).reject(&.empty?) if receiver.starts_with?('%')
+      if m = receiver.match(/\A\(\s*(-?\d+)\s*(\.\.\.?)\s*(-?\d+)\s*\)\z/)
+        return unless (first = m[1].to_i64?) && (last = m[3].to_i64?)
+        last -= 1 if m[2] == "..."
+        return unless last >= first && last - first < MAX_LOOP_VALUES
+        return (first..last).map(&.to_s)
+      end
+      return constant_list(receiver).try(&.values) if receiver.matches?(LOOP_CONST_METHOD)
+      return unless receiver.starts_with?('[')
       values = [] of String
-      m[3][1...-1].split(',').each do |item|
+      receiver[1...-1].split(',').each do |item|
         item = item.strip
         next if item.empty?
-        return unless lit = item.match(/\A(?::(\w+)|'([\w\/-]*)'|"([\w\/-]*)")\z/)
-        values << (lit[1]? || lit[2]? || lit[3]?).to_s
+        return unless value = loop_literal(item)
+        values << value
       end
       values.empty? ? nil : values
     end
 
+    private def loop_hash_pairs(receiver : String) : Array(Tuple(String, String))?
+      pairs = [] of Tuple(String, String)
+      receiver[1...-1].split(',').each do |entry|
+        entry = entry.strip
+        next if entry.empty?
+        if m = entry.match(/\A(\w+):\s+(.+)\z/)
+          key = m[1]
+        elsif m = entry.match(/\A(.+?)\s*=>\s*(.+)\z/)
+          key = loop_literal(m[1])
+        end
+        return unless m && key && (value = loop_literal(m[2]))
+        pairs << {key, value}
+      end
+      pairs.empty? ? nil : pairs
+    end
+
+    # The value of a symbol, string or integer literal; nil for anything
+    # else, an interpolated string included.
+    private def loop_literal(item : String) : String?
+      return unless m = item.strip.match(/\A(?::(\w+)|'([^'\\]*)'|"([^"\\]*)"|(-?\d+))\z/)
+      value = (m[1]? || m[2]? || m[3]? || m[4]?).to_s
+      value unless value.includes?("\#{")
+    end
+
+    # Locals and constants this routes file assigns a literal list exactly
+    # once and never changes, keyed to that literal and its line. A name that
+    # is reassigned, mutated (`<<`, `push`, `x[k] =`, a bang method) or
+    # rebound as a block or method parameter anywhere in the file is left out.
+    private def loop_locals(lines : Array(RouteLine)) : Hash(String, RouteLine)
+      found = Hash(String, RouteLine).new
+      unsafe = Set(String).new
+      lines.each do |line|
+        text = line.text
+        text.scan(/\|([^|]*)\|/) { |pm| pm[1].scan(/[A-Za-z_]\w*/) { |n| unsafe << n[0] } }
+        text.scan(/[A-Za-z_]\w*/) { |n| unsafe << n[0] } if text.starts_with?("def ")
+        text.scan(/(?<![\w.:@$])((?:::)?[A-Za-z_][\w:]*)\s*(?:<<|\[[^\]]*\]\s*[-+*\/|&]?=(?![=~>])|\.(?:push|concat|unshift|prepend|append|insert|store|delete\w*|clear|replace|merge|update|fill)\b|\.\w+!)/) { |mm| unsafe << mm[1] }
+        next unless am = text.match(/\A((?:::)?[A-Za-z_][\w:]*)\s*(?:[-+*\/|&]|\|\||&&|<<|>>|\*\*)?=(?![=~>])/)
+        if found.has_key?(am[1]) || !(lm = text.match(LOOP_LOCAL_ASSIGN))
+          unsafe << am[1]
+        else
+          found[am[1]] = RouteLine.new(lm[2], line.line)
+        end
+      end
+      unsafe.each { |name| found.delete(name) }
+      found
+    end
+
     # `RECV.each { |x| stmt }` as the `do` / `end` block `expand_static_loops`
     # unrolls, when `RECV` is a list it can resolve.
-    private def one_line_loop(line : RouteLine) : Array(RouteLine)
+    private def one_line_loop(line : RouteLine, locals : Hash(String, RouteLine)) : Array(RouteLine)
       return [line] unless line.text.includes?(".each") && (m = line.text.match(LOOP_ONE_LINER))
-      [line.with_text("#{m[1]}.each do |#{m[2]}|"), line.with_text(m[3]), line.with_text("end")]
+      legacy = m[2] != "each_pair" && m[1].matches?(LOOP_LEGACY_RECEIVER) && m[3].matches?(/\A\s*[a-z_]\w*/)
+      return [line] unless legacy || loop_rows(m[1], m[2], m[3], line.line, locals)
+      [line.with_text("#{m[1]}.#{m[2]} do |#{m[3].strip}|"), line.with_text(m[4]), line.with_text("end")]
+    end
+
+    # One unrolled copy of a loop body: every use of a block param that is
+    # certainly that param becomes its value. A nested block that rebinds
+    # the same name (`|name|`) shadows it for the lines it covers.
+    private def bind_loop_body(body : Array(RouteLine), env : Hash(String, String)) : Array(RouteLine)
+      return body if env.empty?
+      interpolation = Regex.new("\\#\\{\\s*(#{env.keys.map { |k| Regex.escape(k) }.join('|')})(?:\\.(#{LOOP_VAR_METHODS.join('|')}))?\\s*\\}")
+      shadows = [] of Array(String)
+      rebound = Set(String).new
+      body.map do |line|
+        text = line.text
+        own = [] of String
+        text.scan(/\|([^|]*)\|/) { |pm| pm[1].scan(/[a-z_]\w*/) { |n| own << n[0] if env.has_key?(n[0]) } }
+        hidden = shadows.flatten + own + rebound.to_a
+        if end_line?(text)
+          shadows.pop?
+        elsif opens_do_block?(text) || opens_keyword_block?(text)
+          shadows << own
+        end
+        live = hidden.empty? ? env : env.reject { |name, _| hidden.includes?(name) }
+        next line if live.empty? || live.keys.none? { |name| text.includes?(name) }
+        text = text.gsub(interpolation) do |match, im|
+          (value = live[im[1]]?) ? inflect_loop_value(value, im[2]?) : match
+        end
+        line.with_text(bind_bare_loop_vars(text, live, rebound))
+      end
+    end
+
+    private def inflect_loop_value(value : String, method : String?) : String
+      case method
+      when "pluralize"   then Noir::RubyInflector.pluralize(value)
+      when "singularize" then Noir::RubyInflector.singularize(value)
+      else                    value
+      end
+    end
+
+    # Replaces a bare bound variable outside string literals with its value
+    # as a quoted string (`get name, to: dest` -> `get "ping", to: "system#ping"`).
+    # A token that is a method name (`x.name`, `name(`), symbol (`:name`),
+    # hash key (`name:`), ivar/gvar, assignment target or receiver of any
+    # other call (`name.upcase`) is left alone. A param this line assigns or
+    # mutates (`name = ...`, `name += ...`, `name << ...`, `name.sub!`) goes
+    # into `rebound`, so the rest of the body no longer binds it.
+    LOOP_VAR_REBIND = /\A\s*(?:(?:[-+*\/%|&^]|\|\||&&|<<|>>|\*\*)?=(?![=~>])|<<|\.\w+!|\.(?:concat|prepend|insert|replace|clear)\b)/
+
+    private def bind_bare_loop_vars(text : String, env : Hash(String, String), rebound : Set(String)) : String
+      chars = text.chars
+      String.build do |io|
+        i = 0
+        while i < chars.size
+          c = chars[i]
+          if j = skip_literal(chars, i)
+            chars[i...j].each { |ch| io << ch }
+            i = j
+          elsif (c.ascii_letter? || c == '_') && (i == 0 || !(chars[i - 1].ascii_alphanumeric? || chars[i - 1] == '_'))
+            j = word_end(chars, i)
+            ident = chars[i...j].join
+            if env.has_key?(ident) && !(i > 0 && {'.', ':', '@', '$'}.includes?(chars[i - 1])) &&
+               (chars[j..].join.matches?(LOOP_VAR_REBIND) ||
+               (chars[...i].join.matches?(/\A[\w\s,*]*\z/) && chars[j..].join.matches?(/\A[\w\s,*]*=(?![=~>])/)))
+              rebound << ident
+            end
+            stop, value = rebound.includes?(ident) ? {j, nil} : bare_loop_value(chars, i, j, env[ident]?)
+            if value
+              io << '"' << value << '"'
+              i = stop
+            else
+              io << ident
+              i = j
+            end
+          else
+            io << c
+            i += 1
+          end
+        end
+      end
+    end
+
+    private def bare_loop_value(chars : Array(Char), start : Int32, stop : Int32, value : String?) : Tuple(Int32, String?)
+      return {stop, nil} unless value && value.matches?(/\A[\w\/.#:*-]*\z/)
+      return {stop, nil} if start > 0 && {'.', ':', '@', '$'}.includes?(chars[start - 1])
+      return {stop, nil} if stop < chars.size && {'?', '!', ':', '(', '['}.includes?(chars[stop])
+      method = nil
+      if stop < chars.size && chars[stop] == '.'
+        k = word_end(chars, stop + 1)
+        method = chars[(stop + 1)...k].join
+        return {stop, nil} if !LOOP_VAR_METHODS.includes?(method) || (k < chars.size && {'?', '!', '(', '.'}.includes?(chars[k]))
+        stop = k
+      end
+      k = stop
+      while k < chars.size && chars[k] == ' '
+        k += 1
+      end
+      return {stop, nil} if k < chars.size && chars[k] == '=' && !(k + 1 < chars.size && {'=', '~', '>'}.includes?(chars[k + 1]))
+      {stop, inflect_loop_value(value, method)}
+    end
+
+    private def word_end(chars : Array(Char), from : Int32) : Int32
+      stop = from
+      while stop < chars.size && (chars[stop].ascii_alphanumeric? || chars[stop] == '_')
+        stop += 1
+      end
+      stop
+    end
+
+    # The index just past the string, `%w[...]` or `/regex/` literal that
+    # opens at `start`; nil when none does.
+    private def skip_literal(chars : Array(Char), start : Int32) : Int32?
+      quote = chars[start]
+      if quote == '%' && start + 2 < chars.size && "wiWIqQ".includes?(chars[start + 1]) &&
+         (close = {'[' => ']', '(' => ')', '{' => '}', '<' => '>'}[chars[start + 2]]?)
+        return (chars.index(close, start + 3) || chars.size - 1) + 1
+      end
+      if quote == '/'
+        before = start - 1
+        while before >= 0 && chars[before] == ' '
+          before -= 1
+        end
+        return unless before < 0 || "(,=:[{>!&|".includes?(chars[before])
+      elsif quote != '"' && quote != '\''
+        return
+      end
+      i = start + 1
+      while i < chars.size
+        c = chars[i]
+        if c == '\\'
+          i += 2
+          next
+        end
+        return i + 1 if c == quote
+        if quote != '\'' && c == '#' && i + 1 < chars.size && chars[i + 1] == '{'
+          depth = 0
+          while i < chars.size
+            depth += 1 if chars[i] == '{'
+            depth -= 1 if chars[i] == '}'
+            i += 1
+            break if depth == 0 && chars[i - 1] == '}'
+          end
+          next
+        end
+        i += 1
+      end
+      chars.size
     end
 
     # The elements of `Const.name` when the app defines it as a literal list
