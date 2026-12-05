@@ -1,0 +1,103 @@
+# A route helper that registers through `app.route(path).get(...)` takes
+# its path from the call site, like the verb-call form. The arrow that
+# rebinds `base`, a path the call site does not spell out and a router
+# mounted in the same file or never mounted register nothing. A literal
+# route on the chain's line is kept. A reassigned parameter, a non-Route
+# link or `?.` leave the chain to the parser; `.all()` is not forwarded.
+fixture: fixtures/javascript/express_route_chain_helper/
+counts: {techs: 1, endpoints: 32}
+endpoints:
+  - url: "/archive/health"
+    method: "GET"
+  - url: "/books"
+    method: "GET"
+  - url: "/books"
+    method: "POST"
+  - url: "/books/:id"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/books/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/books/:id"
+    method: "PUT"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/authors"
+    method: "GET"
+  - url: "/authors"
+    method: "POST"
+  - url: "/authors/:id"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/authors/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/authors/:id"
+    method: "PUT"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/archive/books/export"
+    method: "GET"
+  - url: "/archive/books/export"
+    method: "POST"
+  - url: "/posts/:postId/tags"
+    method: "GET"
+    params:
+      - {name: "postId", type: "path"}
+  - url: "/posts/:postId/tags"
+    method: "POST"
+    params:
+      - {name: "postId", type: "path"}
+  - url: "/posts/count"
+    method: "GET"
+  - url: "/legacy"
+    method: "GET"
+  - url: "/legacy/:legacyId"
+    method: "GET"
+    params:
+      - {name: "legacyId", type: "path"}
+  - url: "/health"
+    method: "GET"
+  - url: "/one"
+    method: "GET"
+  - url: "/{base}/z"
+    method: "GET"
+    params:
+      - {name: "base", type: "path"}
+  - url: "/{base}/odd"
+    method: "GET"
+    params:
+      - {name: "base", type: "path"}
+  - url: "/{base}/odd"
+    method: "PUT"
+    params:
+      - {name: "base", type: "path"}
+  - url: "/m"
+    method: "GET"
+  - url: "/m"
+    method: "POST"
+  - url: "/status"
+    method: "GET"
+  - url: "/status"
+    method: "HEAD"
+  - url: "/api/items"
+    method: "GET"
+  - url: "/api/items"
+    method: "POST"
+  - url: "/api/items/:id"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/items/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/items/:id"
+    method: "PUT"
+    params:
+      - {name: "id", type: "path"}

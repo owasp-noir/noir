@@ -83,7 +83,8 @@ module Analyzer::Javascript
       path_after : String,
       line : Int32,
       middleware : Array(ForwardArgument),
-      handler_arg : Int32? = nil do
+      handler_arg : Int32? = nil,
+      chain : Bool = false do
       def site(file : String) : Site
         Site.new(file, line, verb.to_s.upcase, template)
       end
@@ -115,8 +116,10 @@ module Analyzer::Javascript
       variadic : Bool,
       router_arg : Int32,
       forwards : Array(Forward) do
-      def template_only? : Bool
-        forwards.none? { |f| f.path_before.empty? && f.path_after.empty? }
+      # Route-chain forwards are judged apart from verb-call forwards, so
+      # adding them never changes how a verb-call forward is held.
+      def template_only?(forward : Forward) : Bool
+        forwards.none? { |f| f.chain == forward.chain && f.path_before.empty? && f.path_after.empty? }
       end
     end
 
@@ -151,6 +154,16 @@ module Analyzer::Javascript
     # Over 15k JS/TS files (78 MB) the gate alone takes 23ms against 330ms
     # for the full pattern, and it rejects all but a few hundred files.
     FORWARD_CALL_GATE = /(?:\[\s*[A-Za-z_$][\w$]*\s*\]|\.\s*(?:get|post|put|delete|patch|head|options|all))\s*\(\s*(?:`[^`\n]*`|[A-Za-z_$][\w$]*)\s*,/
+
+    # `recv.route(path).get(…).post(…)`: Express's route builder. The path
+    # sits in the head and each verb in a later link, so `FORWARD_CALL_RE`
+    # never sees it. Group 1 is the receiver, group 2 the sole argument.
+    ROUTE_CHAIN_RE   = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*route\s*\(\s*(`[^`\n]*`|[A-Za-z_$][\w$]*)\s*\)/
+    ROUTE_CHAIN_GATE = /\.\s*route\s*\(\s*(?:`[^`\n]*`|[A-Za-z_$][\w$]*)\s*\)\s*\./
+
+    # One link after the head, anchored at its end: a computed `[`, a member
+    # call (`.get(`), or a member without a call (`.x`, `?.`, `.`).
+    CHAIN_LINK_RE = /\s*(?:(\[)|\.\s*([A-Za-z_$][\w$]*)\s*(\()?|(\??\.))/
 
     # Function definitions whose parameter list can be read positionally.
     # The captured name is the local one; for `helpers.setupApiRoute = …`
@@ -278,8 +291,9 @@ module Analyzer::Javascript
         # helper is included below even when it imports nothing.
         imports = content.includes?("require") || content.includes?("import")
         js_files << file if imports
-        next unless content.matches?(FORWARD_CALL_GATE, options: Noir::TextFile::MATCH_OPTIONS)
-        next unless content.matches?(FORWARD_CALL_RE, options: Noir::TextFile::MATCH_OPTIONS)
+        next unless (content.matches?(FORWARD_CALL_GATE, options: Noir::TextFile::MATCH_OPTIONS) &&
+                    content.matches?(FORWARD_CALL_RE, options: Noir::TextFile::MATCH_OPTIONS)) ||
+                    (content.includes?("route") && content.matches?(ROUTE_CHAIN_GATE, options: Noir::TextFile::MATCH_OPTIONS))
         next if Noir::JSRouteExtractor.minified_content?(content)
         next if test_tree?(file)
         next if Noir::JSRouteExtractor.test_stub_only?(file, content)
@@ -635,9 +649,19 @@ module Analyzer::Javascript
     def forward_lines(file : String) : Set(Int32)
       lines = Set(Int32).new
       if specs = @helpers[Noir::PathScope.expand(file)]?
-        specs.each_value { |spec| spec.forwards.each { |forward| lines << forward.line } unless spec.template_only? }
+        specs.each_value { |spec| spec.forwards.each { |forward| lines << forward.line unless forward.chain || spec.template_only?(forward) } }
       end
       lines
+    end
+
+    # The route-chain counterpart of `forward_lines`, matched by line, verb
+    # and template, so another registration on the same line is kept.
+    def chain_sites(file : String) : Array(Site)
+      sites = [] of Site
+      @helpers[Noir::PathScope.expand(file)]?.try &.each_value do |spec|
+        spec.forwards.each { |f| sites << f.site(spec.file) if f.chain && !spec.template_only?(f) }
+      end
+      sites
     end
 
     # Keep the body as evidence until a caller supplies a path. A dynamically
@@ -645,8 +669,7 @@ module Analyzer::Javascript
     def template_sites(file : String) : Array(Site)
       sites = [] of Site
       @helpers[Noir::PathScope.expand(file)]?.try &.each_value do |spec|
-        next unless spec.template_only?
-        spec.forwards.each { |f| sites << f.site(spec.file) }
+        spec.forwards.each { |f| sites << f.site(spec.file) if spec.template_only?(f) }
       end
       sites
     end
@@ -733,11 +756,14 @@ module Analyzer::Javascript
           elsif path.starts_with?('/')
             paths << {path, nil, false}
           end
-          site = forward.site(spec.file) if spec.template_only?
+          site = forward.site(spec.file) if spec.template_only?(forward)
           binding = args[spec.router_arg][0].strip
           local = CodeLocator.instance.all(ExpressConstants.binding_key(target_file, binding))
+          next if forward.chain && local.empty? && (mounted_here?(content, binding) || (prefixes == [""] && !express_app?(content, binding)))
           mounted = local.empty? ? prefixes : prefixes.flat_map { |outer| local.map { |inner| Noir::JSMountPrefix.join(outer, inner) } }
           paths.uniq!
+          # A route chain reports only a path read in full at the call site.
+          paths.reject! { |candidate, resolution, fallback| resolution || fallback || Noir::JSMountPrefix.marked?(candidate) } if forward.chain
           verbs = method == "ALL" ? ANY_ROUTE_HTTP_METHODS : [method]
           mounted.each do |prefix|
             steps = helper_middleware(forward, spec, file, args, prefix)
@@ -768,7 +794,8 @@ module Analyzer::Javascript
       receiver : String,
       verb_var : String?,
       literal_verb : String?,
-      path_expr : String
+      path_expr : String,
+      verb_pos : Int32? = nil
 
     private record FunctionDef,
       name : String,
@@ -788,7 +815,8 @@ module Analyzer::Javascript
       # held the whole scan for 12 s. `CharOffsets` keeps them O(1)/O(log n).
       src = Noir::CharOffsets.new(content)
       matches = forward_matches(src)
-      return specs unless matches.any?(&.receiver.matches?(ROUTER_PARAM_RE))
+      chains = route_chain_matches(src)
+      return specs unless matches.any?(&.receiver.matches?(ROUTER_PARAM_RE)) || chains.any?(&.receiver.matches?(ROUTER_PARAM_RE))
 
       functions = function_defs(src)
       return specs if functions.empty?
@@ -800,6 +828,8 @@ module Analyzer::Javascript
         @logger.debug "Skipping #{file} for route helpers (#{functions.size} functions x #{matches.size} forwards)"
         return specs
       end
+      # Route chains only join within the same budget.
+      matches.concat(chains) unless functions.size.to_i64 * (matches.size + chains.size) > MAX_ATTRIBUTION_WORK
 
       # Attribute each forwarded call to the innermost function containing
       # it, so a callback nested in a helper does not turn its enclosing
@@ -826,6 +856,7 @@ module Analyzer::Javascript
 
         forwards = [] of Forward
         func_matches.each do |match|
+          next if match.verb_pos && (!direct_statement?(src, func, match.pos) || rebinds?(src, func, match))
           forward = build_forward(file, src, match, param_index)
           next unless forward
           next if forwards.any? { |f| same_forward?(f, forward) }
@@ -885,7 +916,7 @@ module Analyzer::Javascript
 
       arguments = if close = Noir::JSLiteralScanner.find_matching_paren(src, match.open_paren)
                     Noir::TopLevelSplit.split(src.slice(match.open_paren + 1, close), ',', Noir::TopLevelSplit::Rules::JS_POSITIONAL_ARGS)
-                      .reject(&.blank?).skip(1)
+                      .reject(&.blank?).skip(match.verb_pos ? 0 : 1)
                   else
                     [] of String
                   end
@@ -896,7 +927,65 @@ module Analyzer::Javascript
         inner = Noir::JSHandlerResolver.unwrap(text, src.content, file) || break
         text = inner[0]
       end
-      Forward.new(match.receiver, verb, verb_arg, path_arg, path_parameter, before, after, src.line(match.pos), middleware, param_index[text]?)
+      Forward.new(match.receiver, verb, verb_arg, path_arg, path_parameter, before, after,
+        src.line(match.verb_pos || match.pos), middleware, param_index[text]?, !match.verb_pos.nil?)
+    end
+
+    # One match per verb link of `recv.route(path).v1(…).v2(…)`, positioned
+    # at the head; `verb_pos` is the verb, where the parser puts the route.
+    # Any link other than a verb call with arguments (`.foo(h)`, `[k](h)`,
+    # `?.get(h)`, `.get()`) drops the whole chain.
+    private def route_chain_matches(src : Noir::CharOffsets) : Array(ForwardMatch)
+      matches = [] of ForwardMatch
+      content = src.content
+      return matches unless content.includes?("route")
+      content.scan(ROUTE_CHAIN_RE) do |m|
+        links = [] of ForwardMatch
+        pos = m.byte_end(0)
+        complete = true
+        while link = CHAIN_LINK_RE.match_at_byte_index(content, pos, options: Regex::MatchOptions::ANCHORED)
+          open = link[3]? ? link.byte_begin(3) : -1
+          close = open >= 0 ? Noir::JSLiteralScanner.find_matching_paren_at_byte(content, open) : nil
+          verb = link[2]?
+          if close.nil? || verb.nil? || !HTTP_VERBS.includes?(verb) || content.byte_slice(open + 1, close - open - 1).blank?
+            complete = false
+            break
+          end
+          # `.all(auth)` is as often middleware as a handler: not forwarded.
+          links << ForwardMatch.new(src.begin(m), src.char(open), m[1], nil, verb, m[2], src.char(link.byte_begin(2))) unless verb == "all"
+          pos = close + 1
+        end
+        matches.concat(links) if complete
+      end
+      matches
+    end
+
+    # A route chain written directly in `func`'s body: at the top nesting
+    # level and at the start of a statement, so no nested callback, arrow
+    # or block can rebind the helper's parameters around it.
+    private def direct_statement?(src : Noir::CharOffsets, func : FunctionDef, pos : Int32) : Bool
+      code = Noir::JSLiteralScanner.blank_literals(src.slice(func.body_start + 1, pos))
+      depth = 0
+      code.each_char do |char|
+        case char
+        when '(', '[', '{' then depth += 1
+        when ')', ']', '}' then return false if (depth -= 1) < 0
+        end
+      end
+      depth == 0 && (code.rstrip.empty? || code.rstrip[-1].in?(';', '{', '}', ')'))
+    end
+
+    # The chain's router or path parameter assigned or redeclared anywhere in
+    # the helper body (`app = express.Router()`, `base += '/x'`,
+    # `[base] = …`, `let base`), so the call-site argument may not be what
+    # the chain sees.
+    private def rebinds?(src : Noir::CharOffsets, func : FunctionDef, match : ForwardMatch) : Bool
+      body = Noir::JSLiteralScanner.blank_literals(src.slice(func.body_start + 1, func.body_end))
+      names = [match.receiver, parse_path_expression(match.path_expr).try(&.[0])].compact
+      names.any? do |name|
+        n = Regex.escape(name)
+        body.matches?(/(?<![\w$.])#{n}\s*(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*\/%&|^])?=(?![=>])|(?:\+\+|--)\s*#{n}(?![\w$])|(?<![\w$.])#{n}\s*(?:\+\+|--)|\b(?:let|var|const|function|class)\s+#{n}(?![\w$])|[\[{][^\[\]{}=;]*(?<![\w$.])#{n}(?![\w$])[^\[\]{}=;]*[\]}]\s*=(?![=>])|\b(?:let|var|const)\s*[\[{][^=;]*(?<![\w$.])#{n}(?![\w$])/)
+      end
     end
 
     # Fixed signatures let us follow each argument of the actual registration
@@ -1139,6 +1228,21 @@ module Analyzer::Javascript
       path = forward.path_before + value + forward.path_after
       path = "/" + path if unread && forward.path_before.empty? && !path.starts_with?('/')
       {path, unread}
+    end
+
+    # A router mounted in the call-site file (`app.use('/shop', shop)`) has a
+    # prefix this pass does not apply. A route chain registered on it, or on
+    # a non-identifier receiver, is not reported rather than reported at the
+    # root.
+    private def mounted_here?(content : String, binding : String) : Bool
+      return true unless binding.matches?(IDENTIFIER)
+      content.matches?(/\.\s*use\s*\((?:[^()]|\([^()]*\))*?(?<![\w$.])#{Regex.escape(binding)}\s*[,)]/)
+    end
+
+    # `const app = express()`: served at the root. Any other router in a file
+    # nobody mounts may be mounted anywhere, or nowhere.
+    private def express_app?(content : String, binding : String) : Bool
+      content.matches?(/\b(?:const|let|var)\s+#{Regex.escape(binding)}\s*=\s*express\s*\(\s*\)/)
     end
 
     # A quoted or backticked literal, with the quotes removed. Backticks

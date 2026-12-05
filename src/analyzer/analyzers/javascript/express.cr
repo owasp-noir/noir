@@ -59,11 +59,13 @@ module Analyzer::Javascript
         # The real registrations come from the call sites below.
         helper_forward_lines = helper_scanner.forward_lines(path)
         template_sites = helper_scanner.template_sites(path)
+        chain_sites = helper_scanner.chain_sites(path)
         parser_endpoints.each do |endpoint|
           unless helper_forward_lines.empty?
             first_line = endpoint.details.code_paths.first?.try(&.line)
             next if first_line && helper_forward_lines.includes?(first_line)
           end
+          next if chain_sites.any?(&.matches?(endpoint))
 
           # Use the line number already set by the extractor; fall back to path-only if missing
           if endpoint.details.code_paths.empty?
