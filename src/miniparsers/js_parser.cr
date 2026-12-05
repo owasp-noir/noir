@@ -3,6 +3,7 @@ require "../minilexers/js_lexer"
 require "../utils/url_path/params"
 require "./js_mount_prefix"
 require "./js_registrar_defaults"
+require "./js_loop_mount_table"
 require "../utils/top_level_split"
 require "../utils/js_literal_scanner"
 require "set"
@@ -281,8 +282,25 @@ module Noir
 
       # First pass: scan for router.use("/prefix", ..., routerVariable) patterns
       # Handles middleware chains like app.use('/api', auth, router)
+      # Express only: `for (const [p, r] of Object.entries(table)) app.use(p, r)`
+      # mounts each entry of a certain literal table (see JSLoopMountTable).
+      loop_mounts = @resolve_mount_prefixes ? JSLoopMountTable.expand(@source, @express_routers) : nil
       idx = 0
       while idx < @tokens.size - 5
+        if loop_mounts && @tokens[idx].type == :identifier && (mounts = loop_mounts[@tokens[idx].position]?)
+          parent_router = @tokens[idx].value
+          mounts.each do |mount|
+            prefix = JSMountPrefix.read("'#{mount.prefix}'", @mount_constants, @source, mount.prefix, legacy_constants: @constants)
+            if @record_middleware
+              @local_sites[{parent_router, mount.router, prefix}] ||= LocalMount.new(parent_router, mount.router, prefix, @tokens[idx + 2].position)
+            end
+            router_prefixes[mount.router] << prefix unless router_prefixes[mount.router].includes?(prefix)
+            router_parents[mount.router] << parent_router unless router_parents[mount.router].includes?(parent_router)
+            router_variables.add(mount.router)
+          end
+          idx += 1
+          next
+        end
         # Pattern: identifier.use('/prefix', ...), or a chain link
         # `new Hono().basePath('/api').route('/books', books)`.
         if (@tokens[idx].type == :identifier ||
