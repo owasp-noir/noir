@@ -27,6 +27,12 @@ module Analyzer::Go
       framework_dirs = framework_package_dirs(file_contents, IMPORT_MARKER)
       named_scope = named_handler_scope(file_contents)
       router_fields = package_router_fields(file_contents, ROUTER_TYPES, named_scope.import_dirs, package_groups)
+      # `app.Use("/john", micro)` / `app.Mount(...)`: each package's sub-app
+      # mounts, resolved by binding across its files.
+      mounted_apps = Hash(String, Noir::TreeSitterGoRouteExtractor::MountedApps).new
+      file_contents.group_by { |file, _| File.dirname(file) }.each_value do |entries|
+        mounted_apps.merge!(Noir::TreeSitterGoRouteExtractor.sub_app_mounts(entries.to_h, IMPORT_MARKER, %w[Mount Use]))
+      end
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
         next unless File.exists?(path)
@@ -42,11 +48,12 @@ module Analyzer::Go
         # argument list.
         receivers, cross_file_groups = file_router_receivers(router_fields, path, content, ts_groups_for_directory(package_groups, dir))
         # `app.Route("/r", func(r fiber.Router){...})` scopes a prefix to
-        # the closure; `app.Mount("/mnt", micro)` prefixes a sub-app.
+        # the closure; `app.Mount("/mnt", micro)` prefixes a sub-app by
+        # name, and `mounted_apps` corrects that by binding.
         ts_routes = Noir::TreeSitterGoRouteExtractor.extract_routes(
           content, cross_file_groups, handle_method: "Add",
           closure_group_methods: ["Route"], mount_methods: ["Mount"],
-          router_fields: receivers)
+          router_fields: receivers, mounted_apps: mounted_apps[path]?)
         routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
         ts_routes.each do |r|
           routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route

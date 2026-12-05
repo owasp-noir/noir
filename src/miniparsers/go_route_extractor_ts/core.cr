@@ -266,6 +266,25 @@ module Noir
         placed
       end
 
+      # This registration with `base`, the group prefix the name map placed
+      # it under, replaced by `prefix` (see `sub_app_mounts`). Nil when the
+      # path does not start with `base` or `base` was not read in full.
+      def remounted(base : String, prefix : String) : self?
+        return if @prefix_unresolved || base.includes?(UNREAD_PREFIX) || base.includes?(HEURISTIC_PREFIX)
+        rest = @path
+        unless base.empty?
+          head = base.rstrip('/')
+          return unless rest == head || rest.starts_with?("#{head}/")
+          rest = rest[head.size..]
+        end
+        placed = self
+        placed.place!(Noir::TreeSitterGoRouteExtractor.group_join(prefix, rest))
+        placed
+      end
+
+      protected def place!(@path : String)
+      end
+
       # Marks the route (see `GoEngine#unread_builder_routes`).
       def unresolve_prefix! : self
         @prefix_unresolved = true
@@ -393,7 +412,8 @@ module Noir
                        static_methods : Array(String) = [] of String,
                        package_sources : Array(String) = [] of String,
                        methods_vars : Bool = false,
-                       method_values : Bool = false) : Array(Route)
+                       method_values : Bool = false,
+                       mounted_apps : MountedApps? = nil) : Array(Route)
       routes = [] of Route
       group_prefixes = external_groups.dup
       all_handle_many = handle_many_methods.dup
@@ -491,6 +511,9 @@ module Noir
             route
           end unless conflicting.empty?
           found.map! { |route| mark_unbound_static(route, node, root, source, declarations, group_prefixes, external_groups, static_methods, package_sources) } unless static_methods.empty?
+          if mounted_apps && !mounted_apps.empty?
+            found.map! { |route| remount(route, node, source, group_prefixes, mounted_apps) }
+          end
           routes.concat(found)
         end
       end
@@ -518,6 +541,21 @@ module Noir
       end
       route.prefix_heuristic = true
       route
+    end
+
+    # A route on a mounted sub-app or on a group built on one, found by
+    # its receiver's binding (see `sub_app_mounts`), takes that binding's
+    # full prefix. Any other route keeps the name map's.
+    private def remount(route : Route, node : LibTreeSitter::TSNode, source : String,
+                        groups : Hash(String, String), apps : MountedApps) : Route
+      name = route.router_name
+      return route unless name.matches?(Noir::GoBinding::IDENT)
+      prefix = if local = Noir::GoBinding.local(name, node, source)
+                 apps.locals[LibTreeSitter.ts_node_start_byte(local.declaration)]? unless local.parameter
+               elsif !function_declares?(name, node, source)
+                 apps.package_vars[name]?
+               end
+      prefix ? route.remounted(groups[name]? || "", prefix) || route : route
     end
 
     # Whether `name` is bound in the file at least once, and every binding
