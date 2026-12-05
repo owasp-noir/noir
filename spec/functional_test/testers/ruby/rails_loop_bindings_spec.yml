@@ -1,0 +1,52 @@
+# Loop block params bound to literal values: a bare param as a path, scope,
+# `module:` or `to:` argument, hash literal and range receivers, a local or
+# constant list, `each_with_index` and the one-line brace form. Loops over
+# values only runtime knows, a reassigned constant, a mutated local and a
+# param read through another method emit nothing, and an inner block that
+# rebinds the name keeps the outer value out of its body. A param the body
+# reassigns or mutates is no longer bound after that line.
+fixture: fixtures/ruby/rails_loop_bindings/
+counts: {techs: 1, endpoints: 42}
+endpoints:
+  - {url: "/res_a", method: "GET"}
+  - {url: "/res_b", method: "GET"}
+  - {url: "/v1/tables", method: "GET"}
+  - {url: "/v2/tables", method: "GET"}
+  - {url: "/health", method: "GET"}
+  - {url: "/ping", method: "GET"}
+  - {url: "/status", method: "GET"}
+  - {url: "/sym_a", method: "GET"}
+  - {url: "/sym_b", method: "GET"}
+  - {url: "/kw/kw_a", method: "GET"}
+  - {url: "/kw/kw_b", method: "GET"}
+  - {url: "/hp1", method: "GET"}
+  - {url: "/hp2", method: "GET"}
+  - {url: "/o1/p", method: "GET"}
+  - {url: "/o1/q", method: "GET"}
+  - {url: "/o2/p", method: "GET"}
+  - {url: "/o2/q", method: "GET"}
+  - {url: "/ns/inner1", method: "GET"}
+  - {url: "/ns/inner2", method: "GET"}
+  - {url: "/ol1", method: "GET"}
+  - {url: "/ol2", method: "GET"}
+  - {url: "/c1", method: "GET"}
+  - {url: "/c2", method: "GET"}
+  - {url: "/lv1", method: "GET"}
+  - {url: "/lv2", method: "GET"}
+  - {url: "/ei1", method: "GET"}
+  - {url: "/ei2", method: "GET"}
+  - {url: "/r1", method: "GET"}
+  - {url: "/r2", method: "GET"}
+  - {url: "/hs1/item", method: "GET"}
+  - {url: "/hs2/item", method: "GET"}
+  - {url: "/rk1", method: "GET"}
+  - {url: "/rk2", method: "GET"}
+  - {url: "/photos/recent", method: "GET"}
+  - {url: "/videos/recent", method: "GET"}
+  - {url: "/s1", method: "GET"}
+  - {url: "/s2", method: "GET"}
+  - {url: "/s3", method: "GET"}
+  - {url: "/sh1/in", method: "GET"}
+  - {url: "/x_n1", method: "GET"}
+  - {url: "/x_n2", method: "GET"}
+  - {url: "/n3", method: "GET"}
