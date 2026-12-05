@@ -1,0 +1,210 @@
+# `add_url_rule(view_func=...)` with the view class named through the
+# module that declares it (`resources.OrderAPI`, `shop.extra.views.X`),
+# an import alias, a positional view, or a name bound to `X.as_view()` in
+# the registering function (the same name in two functions): a MethodView
+# serves the verbs it defines, a View its `methods`, and `methods=` on
+# the call wins. An f-string rule is served once per value its fields
+# take in a literal `for` loop around the call, or at every call of the
+# function it sits in (literal arguments, or targets of a literal loop),
+# here or through an import. A loop over a function's result, a call site
+# that passes a runtime value, a function also called under an import
+# alias, and a `.format()` / `+` rule stay as before: the raw rule, or no
+# row. A router the function takes as a parameter is the one each call
+# passes (a blueprint serves its url_prefix); a call passing a router this
+# cannot name leaves the rule unresolved. No `{slug}` / `{name}` /
+# `{color}` rule is left once it resolves.
+fixture: fixtures/python/flask_view_targets/
+counts: {techs: 1, endpoints: 60}
+endpoints:
+  # Same-file class (worked before).
+  - url: "/ping"
+    method: "GET"
+  - url: "/ping"
+    method: "POST"
+  # Module-qualified MethodView, View and a deeper dotted module.
+  - url: "/orders/<int:id>"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/orders/<int:id>"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/health"
+    method: "GET"
+  - url: "/health"
+    method: "POST"
+  - url: "/deep"
+    method: "GET"
+  - url: "/deep"
+    method: "PUT"
+  # A function view stays GET.
+  - url: "/status"
+    method: "GET"
+  # Helper binding `view = X.as_view(...)`, called from a literal loop.
+  - url: "/v1/invoices/<int:id>"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/v1/invoices/<int:id>"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/v1/receipts/<int:id>"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/v1/receipts/<int:id>"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  # Blueprint url_prefix with a qualified view class.
+  - url: "/admin/orders"
+    method: "GET"
+  - url: "/admin/orders"
+    method: "DELETE"
+  - url: "/qualified/<int:id>"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/qualified/<int:id>"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  # `from ... import TaskAPI as TA`.
+  - url: "/aliased"
+    method: "GET"
+  - url: "/aliased"
+    method: "POST"
+  - url: "/aliased"
+    method: "PATCH"
+  # Imported bare class (worked before).
+  - url: "/plain/<int:id>"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/plain/<int:id>"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/positional"
+    method: "GET"
+  - url: "/positional"
+    method: "PUT"
+  - url: "/override"
+    method: "POST"
+  # `view` bound to a different class in two functions.
+  - url: "/first/<int:id>"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/first/<int:id>"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/second"
+    method: "GET"
+  - url: "/second"
+    method: "PUT"
+  # Helper called twice (positional and keyword argument) and once
+  # through its module from another file.
+  - url: "/named/alpha"
+    method: "GET"
+  - url: "/named/alpha"
+    method: "POST"
+  - url: "/named/alpha"
+    method: "PATCH"
+  - url: "/named/beta"
+    method: "GET"
+  - url: "/named/beta"
+    method: "POST"
+  - url: "/named/beta"
+    method: "PATCH"
+  - url: "/named/gamma"
+    method: "GET"
+  - url: "/named/gamma"
+    method: "POST"
+  - url: "/named/gamma"
+    method: "PATCH"
+  # One call passes a runtime value: unresolved, kept as before.
+  - url: "/reports/{kind}"
+    method: "GET"
+    params:
+      - {name: "kind", type: "path"}
+  # Also called as `tag_route(...)` after `import bind_tag as tag_route`.
+  - url: "/tags/{tag}"
+    method: "GET"
+    params:
+      - {name: "tag", type: "path"}
+  # Direct literal loop.
+  - url: "/colors/green"
+    method: "GET"
+  - url: "/colors/green"
+    method: "PUT"
+  - url: "/colors/amber"
+    method: "GET"
+  - url: "/colors/amber"
+    method: "PUT"
+  # Loop over a function's result: unresolved, kept as before.
+  - url: "/regions/{region}"
+    method: "GET"
+    params:
+      - {name: "region", type: "path"}
+  # The issue's loop table, bare class names in its first column.
+  - url: "/api/users/<int:id>"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/users/<int:id>"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/stories/<int:id>"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/stories/<int:id>"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  # Helper whose router parameter is a blueprint with a url_prefix.
+  - url: "/catalog/books/<int:id>"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/catalog/books/<int:id>"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/catalog/games/<int:id>"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/catalog/games/<int:id>"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  # The same helper called with a different blueprint each time.
+  - url: "/east/things/red"
+    method: "GET"
+  - url: "/east/things/red"
+    method: "PUT"
+  - url: "/west/things/blue"
+    method: "GET"
+  - url: "/west/things/blue"
+    method: "PUT"
+  # One call passes its caller's parameter: unresolved, kept as before.
+  - url: "/attached/{name}"
+    method: "GET"
+    params:
+      - {name: "name", type: "path"}
+  # A loop that can leave after its first item (a `break` after the call,
+  # here or around the helper's call site): the raw rule, as before.
+  - url: "/brk/{w}"
+    method: "GET"
+    params:
+      - {name: "w", type: "path"}
+  - url: "/init/{n}"
+    method: "GET"
+    params:
+      - {name: "n", type: "path"}

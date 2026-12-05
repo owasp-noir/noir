@@ -2,6 +2,7 @@ require "../../models/analyzer"
 require "../../miniparsers/import_graph"
 require "../../miniparsers/python_callee_extractor"
 require "../../miniparsers/python_literal_table"
+require "../../miniparsers/python_call_bindings"
 require "../../utils/top_level_split"
 require "../../utils/call_fold"
 require "../analyzers/python/python_helper"
@@ -1314,6 +1315,21 @@ module Analyzer::Python
       others = get_files_by_extension(".py").reject(path)
       return if others.any? { |other| (content = read_file_content(other)).includes?(name) && content.matches?(word) }
       Noir::PythonLiteralTable.module_binding(lines, name)
+    end
+
+    # The `def` and calls of the function `name` in every scanned source, as
+    # {file, lines, site}. Nil when any line names it other than as one
+    # call (`Noir::PythonCallBindings.call_sites`).
+    protected def python_call_sites(name : ::String) : Array(Tuple(::String, Array(::String), Noir::PythonCallBindings::Site))?
+      sites = [] of Tuple(::String, Array(::String), Noir::PythonCallBindings::Site)
+      python_source_files.each do |file|
+        content = read_file_content(file)
+        next unless content.includes?(name)
+        lines = content.lines
+        found = Noir::PythonCallBindings.call_sites(lines, name, Helper.docstring_line_flags(lines)) || return
+        found.each { |site| sites << {file, lines, site} }
+      end
+      sites
     end
 
     def strip_python_comment(line : ::String) : ::String

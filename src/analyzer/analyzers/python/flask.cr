@@ -58,7 +58,11 @@ module Analyzer::Python
     RESOURCE_REGISTRAR_DEF_RE = /^(\s*)(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(\s*self\s*,\s*resource\b/
 
     @routes = Hash(::String, Array(Tuple(Int32, ::String, ::String, ::String))).new
-    @class_views = Hash(::String, Array(Tuple(Int32, ::String, ::String, ::String, ::String, Array(::String)))).new
+    # {line, file, rule, class name, view name, methods, resolved class}:
+    # the resolved `{file, class line}` is set when the registration names
+    # its view class by an expression `resolve_view_target` followed.
+    alias ClassView = Tuple(Int32, ::String, ::String, ::String, ::String, Array(::String), Tuple(::String, Int32)?)
+    @class_views = Hash(::String, Array(ClassView)).new
     @function_views = [] of Tuple(Endpoint, ::String, ::String)
 
     # `Api(...)`/`add_namespace(...)`/`routes=` registration matchers
@@ -387,12 +391,7 @@ module Analyzer::Python
       rest = args.reject { |arg| arg.same?(routes_arg) || arg.strip.empty? }.join(",").gsub(" ", "")
       routes_list.scan(/[rf]?['"]([^'"]*)['"]/) do |route_match|
         route_path = route_match[1]
-        class_name, view_name = resolve_add_url_rule_view(fs, rest)
-        if class_name.empty?
-          emit_add_url_rule_function_view(fs, state, line_index, router_name, route_path, rest)
-        else
-          record_add_url_rule_class_view(fs, line_index, router_name, route_path, class_name, view_name, rest)
-        end
+        record_add_url_rule_view(fs, state, line_index, router_name, route_path, rest, resolve_view_target(fs, rest, line_index))
       end
     end
 
@@ -578,6 +577,32 @@ module Analyzer::Python
       route_path = extract_add_url_rule_route_path(effective_add_url_rule, args_str)
       return if route_path.empty?
 
+      # An f-string rule (`f"/api/{name}"`) is served once per value its
+      # fields take; one that cannot be evaluated keeps the raw rule and
+      # the registration read as before.
+      rule = f_string_rule(effective_add_url_rule)
+      rules = rule ? expand_rule_fields(fs, line_index, rule, router_name) : [{route_path, fs.path, router_name}]
+      target = resolve_view_target(fs, args_str, line_index)
+      # A view read by name resolves in this file, so its router must too.
+      rules = nil if target.nil? && rules.try(&.any? { |expanded| expanded[1] != fs.path })
+      unless rules
+        record_add_url_rule_view(fs, state, line_index, router_name, route_path, args_str, nil)
+        return
+      end
+      rules.each do |path, router_file, router|
+        record_add_url_rule_view(fs, state, line_index, router, path, args_str, target, router_file)
+      end
+    end
+
+    # Records one `add_url_rule` registration: the view class `target`
+    # names, else the class or function view read from the call's text.
+    private def record_add_url_rule_view(fs : SourceScan, state : BlueprintScanState, line_index : Int32,
+                                         router_name : ::String, route_path : ::String, args_str : ::String,
+                                         target : Tuple(::String, Int32)?, router_file : ::String = fs.path) : Nil
+      if target
+        record_add_url_rule_class_view(fs, line_index, router_name, route_path, "", "", args_str, target, router_file)
+        return
+      end
       class_name, view_name = resolve_add_url_rule_view(fs, args_str)
       if class_name.empty?
         emit_add_url_rule_function_view(fs, state, line_index, router_name, route_path, args_str)
@@ -656,6 +681,177 @@ module Analyzer::Python
       end
 
       {class_name, view_name}
+    end
+
+    AS_VIEW_CALL_RE = /\A(#{DOT_NATION})\.as_view\(/
+    PYTHON_NAME_RE  = /\A[A-Za-z_]\w*\z/
+    ROUTER_DECL_RE  = /\A[A-Za-z_]\w*\s*(?::[^=]*)?=\s*(?:[A-Za-z_]\w*\.)*(?:Flask|Blueprint)\(/
+
+    # A rule with the file and name of the router it is served on.
+    alias ExpandedRule = Tuple(::String, ::String, ::String)
+    # The texts one call binds, with the file the call is in.
+    alias CallRow = Tuple(Hash(::String, ::String), ::String)
+
+    # The view class a registration's `view_func` (keyword, else the third
+    # or second positional argument) names, as {file, class line}:
+    # `<a.b.C>.as_view(...)`, or a name bound once in its scope (or, from a
+    # top-level function, at module level) to one. The class is the one
+    # declared in this file or reached through its imports; nil for
+    # anything else, so a function or unresolved view keeps the reading by
+    # name.
+    private def resolve_view_target(fs : SourceScan, args_str : ::String, line_index : Int32) : Tuple(::String, Int32)?
+      parts = split_python_call_args(args_str)
+      expr = parts.find(&.starts_with?("view_func=")).try(&.lchop("view_func="))
+      unless expr
+        positional = parts.take_while { |part| !part.matches?(/\A#{PYTHON_VAR_NAME_REGEX}=(?!=)/) }
+        expr = positional.size >= 3 ? positional[2] : positional[1]?
+      end
+      return unless expr
+      dotted = as_view_class(expr)
+      dotted ||= scoped_view_binding(fs, expr, line_index) if expr.matches?(PYTHON_NAME_RE)
+      return unless dotted
+      unless dotted.includes?('.')
+        index = find_python_class_def(fs.lines, dotted)
+        return {fs.path, index} if index >= 0
+      end
+      file, name = imported_declaration(fs.path, dotted) || return
+      index = name.empty? ? -1 : find_python_class_def(fetch_file_lines(file), name)
+      {file, index} if index >= 0
+    end
+
+    # `C` of an expression that is exactly one `C.as_view(...)` call.
+    private def as_view_class(expr : ::String) : ::String?
+      expr = expr.strip
+      m = expr.match(AS_VIEW_CALL_RE) || return
+      rest = Noir::TopLevelSplit.split(expr[m[0].size..], ')', Noir::TopLevelSplit::Rules::PYTHON)
+      m[1] if rest.size == 2 && rest[1].blank?
+    end
+
+    # The class `name = C.as_view(...)` binds `name` to where it is used
+    # at `line_index`: the only binding of `name` in the enclosing scope,
+    # before the use, or the only module-level one when a top-level
+    # function neither binds nor takes it.
+    private def scoped_view_binding(fs : SourceScan, name : ::String, line_index : Int32) : ::String?
+      scope = Noir::PythonCallBindings.enclosing_scope(fs.lines, line_index, fs.docstring_flags)
+      bindings = Noir::PythonCallBindings.bindings(fs.lines, name, scope, fs.docstring_flags)
+      if scope && bindings.empty?
+        return unless indent_of(fs.lines[scope]) == 0 && fs.lines[scope].matches?(Noir::PythonCallBindings::DEF_RE)
+        return if parse_function_def(fs.lines, scope).try(&.params.any?(&.name.lchop("*").lchop("*").==(name)))
+        bindings = Noir::PythonCallBindings.bindings(fs.lines, name, nil, fs.docstring_flags)
+      elsif bindings.size == 1 && bindings[0] > line_index
+        return
+      end
+      return unless bindings.size == 1
+      text, _ = python_call_span(fs.lines, bindings[0], fs.lines[bindings[0]])
+      rhs = text.match(/\A\s*#{name}\s*(?::[^=]*)?=(?!=)(.*)\z/m) || return
+      as_view_class(rhs[1])
+    end
+
+    # The `f'...'` rule literal of an `add_url_rule(...)` call, read where
+    # `extract_add_url_rule_route_path` reads the rule, when it has fields.
+    private def f_string_rule(call : ::String) : ::String?
+      args = call.match(/\.add_url_rule\((.+)\)/m).try(&.[1]) || return
+      token = args.match(/rule\s*=\s*([rf]?['"][^'"]*['"])/).try(&.[1]) ||
+              args.match(/^\s*([rf]?['"][^'"]*['"])(?!\s*(?:\+|%|\.\w))/).try(&.[1])
+      token if token && token.starts_with?('f') && token.gsub(/\{\{|\}\}/, "").includes?('{')
+    end
+
+    # The rules an f-string `rule` on `router` at `line_index` is served
+    # under: one per binding of its fields, taken from the literal-table
+    # `for` loop the call sits directly in, or from every call of the
+    # top-level function it sits directly in. A router that function takes
+    # as a parameter is the one each of its calls passes. Nil unless every
+    # field is a string and every router certain at each of those.
+    private def expand_rule_fields(fs : SourceScan, line_index : Int32, rule : ::String, router : ::String) : Array(ExpandedRule)?
+      fields = rule.gsub(/\{\{|\}\}/, "").scan(/\{([^{}]*)\}/).map(&.[1].strip).uniq!
+      return if fields.includes?(router) || !fields.all?(&.matches?(PYTHON_NAME_RE))
+      scope = Noir::PythonCallBindings.enclosing_scope(fs.lines, line_index, fs.docstring_flags)
+      # The router is a parameter of the function the call runs in (an
+      # enclosing function's parameter is out of reach).
+      param = false
+      outer = scope
+      while outer
+        if parse_function_def(fs.lines, outer).try(&.params.any?(&.name.==(router)))
+          return unless outer == scope
+          param = true
+          break
+        end
+        outer = Noir::PythonCallBindings.enclosing_scope(fs.lines, outer, fs.docstring_flags)
+      end
+      rows = if loop = Noir::PythonCallBindings.loop_rows(fs.lines, line_index) { |name| python_module_table(fs.path, fs.lines, name) }
+               targets, items, header = loop
+               return if targets.includes?(router) || !fields.all? { |field| targets.includes?(field) }
+               routers = param ? call_rows(fs, header, [router], router) : [{ {router => router}, fs.path }]
+               routers.try(&.flat_map { |(bound, file)| items.map { |item| {item.merge(bound), file} } })
+             else
+               call_rows(fs, line_index, param ? fields + [router] : fields, param ? router : nil)
+             end
+      return if rows.nil? || rows.empty?
+      rows.map do |(row, file)|
+        bound = Noir::PythonLiteralTable.bind(rule, row) || return
+        path = Noir::PythonLiteralTable.string_value(bound) || return
+        param ? {path, file, row[router]} : {path, fs.path, router}
+      end.uniq!
+    end
+
+    # `names` (parameters of the top-level function the statement at
+    # `index` runs directly in) bound at each call of that function in the
+    # scanned sources: a field to a string argument or default, or to a
+    # target of the literal-table loop around the call; the `router`
+    # parameter to a name `known_router?` accepts. Nil when any line
+    # naming the function is not a call this can read.
+    private def call_rows(fs : SourceScan, index : Int32, names : Array(::String), router : ::String?) : Array(CallRow)?
+      _, def_index, header_end = Noir::PythonCallBindings.direct_block(fs.lines, index, Noir::PythonCallBindings::DEF_RE) || return
+      return unless indent_of(fs.lines[def_index]) == 0
+      return if Noir::PythonCallBindings.rebinds?(fs.lines, header_end + 1, index, names)
+      params = parse_function_def(fs.lines, def_index).try(&.params) || return
+      return if params.any? { |param| param.name.starts_with?('*') || param.name == "/" }
+      return unless names.all? { |name| params.any?(&.name.==(name)) }
+      helper = fs.lines[def_index].match(FUNCTION_DEF_RE).try(&.[1]) || return
+      return unless find_function_def(fs.lines, helper) == def_index
+      sites = python_call_sites(helper) || return
+      # A module defining its own function of that name calls that one.
+      shadowing = sites.compact_map { |file, _, site| file if site.definition && file != fs.path }
+      rows = [] of CallRow
+      sites.each do |file, lines, site|
+        if site.definition
+          return if file == fs.path && site.index != def_index
+          next
+        end
+        next if site.callee == helper && shadowing.includes?(file)
+        return unless (file == fs.path && site.callee == helper) || imported_declaration(file, site.callee) == {fs.path, helper}
+        text, _ = python_call_span(lines, site.index, lines[site.index])
+        values = Noir::PythonCallBindings.call_arguments(text, site.callee, params.map(&.name)) || return
+        names.each { |name| values[name] = values[name]? || params.find(&.name.==(name)).try(&.default).presence || return }
+        return if router && !values[router].matches?(PYTHON_NAME_RE)
+        loop_names = names.compact_map { |name| values[name] unless name == router || Noir::PythonLiteralTable.string_value(values[name]) }
+        targets, items = [] of ::String, [Hash(::String, ::String).new]
+        unless loop_names.empty?
+          targets, items, _ = Noir::PythonCallBindings.loop_rows(lines, site.index) { |name| python_module_table(file, lines, name) } || return
+          return unless loop_names.all? { |name| targets.includes?(name) }
+        end
+        items.each do |item|
+          bound = names.to_h { |name| {name, item[values[name]]? || values[name]} }
+          return if router && !known_router?(file, site, bound[router], fs.path, router)
+          rows << {bound, file}
+        end
+      end
+      rows
+    end
+
+    # Whether the router name `name` a call at `site` in `file` passes is
+    # one the helper's own `receiver` in `helper_file` already reads as
+    # (the same name in that file), or, at module level, a `Flask(...)` /
+    # `Blueprint(...)` bound once there or in the module it imports it from.
+    private def known_router?(file : ::String, site : Noir::PythonCallBindings::Site, name : ::String,
+                              helper_file : ::String, receiver : ::String) : Bool
+      return true if file == helper_file && name == receiver
+      return false if site.scope || !name.matches?(PYTHON_NAME_RE)
+      decl_file, decl = imported_declaration(file, name) || {file, name}
+      return false if decl.empty?
+      lines = fetch_file_lines(decl_file)
+      binds = Noir::PythonCallBindings.bindings(lines, decl, nil, Helper.docstring_line_flags(lines))
+      binds.size == 1 && lines[binds[0]].matches?(ROUTER_DECL_RE)
     end
 
     # Split the positional arguments of an `add_url_rule(...)` call,
@@ -786,7 +982,8 @@ module Analyzer::Python
 
     private def record_add_url_rule_class_view(fs : SourceScan, line_index : Int32, router_name : ::String,
                                                route_path : ::String, class_name : ::String,
-                                               view_name : ::String, args_str : ::String) : Nil
+                                               view_name : ::String, args_str : ::String,
+                                               target : Tuple(::String, Int32)? = nil, router_file : ::String = fs.path) : Nil
       # Extract methods list
       methods = [] of ::String
       methods_match = args_str.match /methods=[\[\(](.*?)[\]\)]/m
@@ -799,10 +996,8 @@ module Analyzer::Python
       end
 
       # Store class view registration
-      class_view_info = Tuple(Int32, ::String, ::String, ::String, ::String, Array(::String)).new(
-        line_index, fs.path, route_path, class_name, view_name, methods
-      )
-      @class_views[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, ::String, Array(::String))
+      class_view_info = ClassView.new(line_index, router_file, route_path, class_name, view_name, methods, target)
+      @class_views[router_name] ||= [] of ClassView
       @class_views[router_name] << class_view_info
     end
 
@@ -828,9 +1023,9 @@ module Analyzer::Python
                 break if part.matches?(/\A#{PYTHON_VAR_NAME_REGEX}\s*=/) # keyword args terminate the URL list
                 url_match = part.match(/\A[rf]?['"]([^'"]*)['"]\z/)
                 next unless url_match
-                @class_views[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, ::String, Array(::String))
-                @class_views[router_name] << Tuple(Int32, ::String, ::String, ::String, ::String, Array(::String)).new(
-                  line_index, fs.path, url_match[1], resource_class, "", [] of ::String
+                @class_views[router_name] ||= [] of ClassView
+                @class_views[router_name] << ClassView.new(
+                  line_index, fs.path, url_match[1], resource_class, "", [] of ::String, nil
                 )
               end
             end
@@ -1010,20 +1205,22 @@ module Analyzer::Python
       import_map_by_path = Hash(::String, Hash(::String, Tuple(::String, Int32))).new
       @class_views.each do |router_name, class_view_list|
         class_view_list.each do |class_view_info|
-          _, path, route_path, class_name, _, methods = class_view_info
+          _, path, route_path, class_name, _, methods, target = class_view_info
 
           prefixes = router_prefixes(state.path_api_instances, state.register_blueprint, path, router_name)
 
           # Try to use parser to find class definition, otherwise assume same file
           class_file = path
           parser = get_parser(path)
-          if parser.@global_variables.has_key?(class_name)
+          if target
+            class_file = target[0]
+          elsif parser.@global_variables.has_key?(class_name)
             gv = parser.@global_variables[class_name]
             class_file = gv.path
           end
 
           class_lines = fetch_file_lines(class_file)
-          class_def_index = find_python_class_def(class_lines, class_name)
+          class_def_index = target ? target[1] : find_python_class_def(class_lines, class_name)
 
           # Parser globals only track assignments (not `class`/`def`
           # definitions), so an imported Resource/view class
