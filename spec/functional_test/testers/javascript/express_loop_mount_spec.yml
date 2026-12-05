@@ -1,0 +1,47 @@
+# `for (const [prefix, router] of Object.entries(table)) app.use(prefix, router)`
+# and its array/forEach forms mount each entry of a certain literal table.
+# Mutated, logged, non-router and exported tables keep their bare paths.
+fixture: fixtures/javascript/express_loop_mount/
+counts: {techs: 1, endpoints: 15}
+endpoints:
+  # entries.js: Object.entries over a const table, a nested router under a
+  # loop-mounted one, and an ordinary literal mount beside the loop.
+  - url: "/users/"
+    method: "GET"
+  - url: "/orders/:orderId"
+    method: "GET"
+    params:
+      - {name: "orderId", type: "path"}
+  - url: "/users/:id/posts/"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/health/ping"
+    method: "GET"
+  # pairs.js: array of pairs, then an inline object literal (two loops).
+  - url: "/items/"
+    method: "POST"
+  - url: "/tags/:tag"
+    method: "GET"
+    params:
+      - {name: "tag", type: "path"}
+  - url: "/books/"
+    method: "GET"
+  - url: "/authors/"
+    method: "GET"
+  # foreach.js: Object.entries(table).forEach and array forEach.
+  - url: "/reports/daily"
+    method: "GET"
+  - url: "/audits/"
+    method: "GET"
+  - url: "/extras/info"
+    method: "GET"
+  # Not certain: unchanged from a scan without loop expansion.
+  - url: "/open"
+    method: "GET"
+  - url: "/current"
+    method: "GET"
+  - url: "/mine"
+    method: "GET"
+  - url: "/active"
+    method: "GET"
