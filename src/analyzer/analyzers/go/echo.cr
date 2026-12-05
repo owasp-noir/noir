@@ -8,6 +8,9 @@ module Analyzer::Go
     BUILDER_TYPE  = "*echo.Group"
     # Struct field types that hold a router (`s.echo.GET(...)`).
     ROUTER_TYPES = {IMPORT_MARKER => %w[Echo Group]}
+    # Mounts a group registers as `g.prefix + path`, the way it does a verb.
+    STATIC_METHODS = %w[Static File]
+    STATIC_VERBS   = STATIC_METHODS.map(&.upcase)
 
     def analyze
       # Source Analysis
@@ -29,6 +32,7 @@ module Analyzer::Go
       framework_dirs = framework_package_dirs(file_contents, IMPORT_MARKER)
       named_scope = named_handler_scope(file_contents, infer_module: true)
       resolver = Noir::GoRequestParamExtractor::Resolver.new(named_scope.bodies, file_contents, named_scope.import_dirs, "echo", named_scope.structs)
+      package_paths = file_contents.keys.group_by { |file| File.dirname(file) }
       router_fields = package_router_fields(file_contents, ROUTER_TYPES, named_scope.import_dirs, package_groups)
       each_framework_route_file(file_contents, framework_dirs, IMPORT_MARKER, ["Add", "Match", "Static", "File"]) do |path, content, dir|
         lines = GoEngine.strip_comments(content).lines
@@ -44,17 +48,21 @@ module Analyzer::Go
           handle_many_methods: ["Match"],
           string_seed: string_seed,
           literal_join: true,
-          router_fields: receivers
+          router_fields: receivers,
+          static_methods: STATIC_METHODS,
+          # The package's other files, so a mount's receiver is checked against their bindings.
+          package_sources: package_paths[File.dirname(path)].compact_map { |other| file_contents[other] unless other == path }
         )
         # A helper's routes on a group no call site gave a readable prefix (#3567).
         by_name = Set({Int32, String}).new
-        unread = unread_builder_routes(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups, "Add", string_seed, literal_join: true, by_name: by_name)
+        unread = unread_builder_routes(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups, "Add", string_seed, literal_join: true, by_name: by_name, static_methods: STATIC_METHODS)
         ts_routes.map! do |route|
           key = {route.line, route.path}
           route.unresolve_prefix! if unread.includes?(key)
           route.prefix_heuristic = true if by_name.includes?(key)
           route
         end unless unread.empty? && by_name.empty?
+        static_routes, ts_routes = ts_routes.partition { |route| STATIC_VERBS.includes?(route.verb) }
         routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
         ts_routes.each do |r|
           routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route
@@ -84,14 +92,15 @@ module Analyzer::Go
           imported_methods: import_path_method_bodies
         )
 
-        # `e.Static("/url", "./dir")` — same shape as Gin/Fiber/etc.
-        Noir::TreeSitterGoRouteExtractor.extract_simple_statics(content).each do |sp|
-          public_dirs << static_dir_entry(path, sp.url_prefix, sp.disk_path)
-        end
-
-        # `e.File("/url", "disk/path")` — single-file static route.
-        Noir::TreeSitterGoRouteExtractor.extract_simple_statics(content, method_name: "File").each do |sp|
-          public_dirs << static_dir_entry(path, sp.url_prefix, sp.disk_path)
+        # `e.Static("/url", "./dir")` — same shape as Gin/Fiber/etc. — and
+        # `e.File("/url", "disk/path")`, a single-file static route. A group
+        # receiver's prefix is applied where the verb path reads it.
+        STATIC_METHODS.each do |method_name|
+          Noir::TreeSitterGoRouteExtractor.extract_simple_statics(content, method_name: method_name).each do |sp|
+            group_static_urls(sp, method_name.upcase, static_routes, content, expand_builders, string_seed).each do |url|
+              public_dirs << static_dir_entry(path, url, sp.disk_path)
+            end
+          end
         end
 
         # The lines credited to `last_endpoints` since their route, read as
@@ -146,6 +155,31 @@ module Analyzer::Go
       resolve_public_dirs(public_dirs)
 
       result
+    end
+
+    # The URLs a static mount serves: under the group prefix its receiver
+    # gives a verb on the same line (once per call-site prefix inside a
+    # router-builder helper), when every such prefix is read in full.
+    # Otherwise the path as written, as for the root router.
+    private def group_static_urls(sp, verb, static_routes, content, expansions, string_seed) : Array(String)
+      fallback = [sp.url_prefix]
+      if expansion = expansions.find { |_, rb, _| rb.start_row <= sp.line <= rb.end_row }
+        fn, rb, pset = expansion
+        routes = pset.map do |prefix|
+          Noir::TreeSitterGoRouteExtractor.extract_routes_from_function(content, fn, {rb.param => prefix},
+            handle_method: "Add", string_seed: string_seed, literal_join: true, static_methods: STATIC_METHODS)
+        end
+      else
+        routes = [static_routes]
+      end
+      urls = routes.map do |found|
+        found = found.select { |r| r.line == sp.line && r.verb == verb && r.raw_path == sp.url_prefix }
+        return fallback unless found.size == 1
+        route = found.first
+        return fallback if route.prefix_unresolved? || route.prefix_heuristic? || (sp.url_prefix.empty? && route.path == "/")
+        route.path
+      end
+      urls.uniq
     end
 
     private def add_echo_body_params(lines, file, eps, resolver)
