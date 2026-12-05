@@ -4,6 +4,7 @@ require "../../../miniparsers/java_route_extractor_ts"
 require "../../../miniparsers/java_parameter_extractor_ts"
 require "../../../miniparsers/java_callee_extractor"
 require "../../../miniparsers/spring_path_prefix_extractor_ts"
+require "../../../miniparsers/java_loop_binding_ts"
 require "../../../utils/spring_property_path"
 require "../../engines/java_engine"
 require "../../../utils/path_scope"
@@ -395,7 +396,7 @@ module Analyzer::Java
           # {verb calls, nest prefixes, offset of the block in `content`}.
           # The first two hold positions relative to the block, so the block's
           # own offset is what turns a call position into a file line.
-          route_blocks = [] of Tuple(Array(RouterCall), Array(Tuple(Int32, Int32, String)), Int32)
+          route_blocks = [] of Tuple(Array(RouterCall), Array(NestRegion), Int32)
           reactive_callees = {} of String => Array(Callee)
           # `{method name => params}` for `this::handler` references, and
           # `{block offset, call position} => params` for inline lambdas.
@@ -429,7 +430,7 @@ module Analyzer::Java
               # builder.GET("/name/{name}", ...))` surfaced as
               # `GET /name/{name}` instead of `GET /product/name/{name}`.
               calls = collect_router_route_calls(method_code, constants)
-              route_blocks << {calls, collect_nest_prefixes(method_code, constants), block_offset}
+              route_blocks << {calls, collect_nest_prefixes(method_code, constants, root, content, block_offset), block_offset}
               calls.each do |call|
                 next unless lambda = call[5]
                 lambda_handler_texts[{block_offset, call[0]}] = lambda
@@ -454,33 +455,42 @@ module Analyzer::Java
           route_blocks.each do |calls, nest_prefixes, block_offset|
             mount = mounts.find { |from, to, _| block_offset >= from && block_offset < to }.try(&.[2])
             calls.each do |call|
-              pos, method, endpoint, handler_ref, verb_pos, _ = call
-              nest_prefix = ""
-              nest_prefixes.each do |start_b, end_b, prefix|
-                if pos >= start_b && pos < end_b
-                  nest_prefix = Noir::URLPath.join_rooted(nest_prefix, prefix)
+              pos, method, endpoint, handler_ref, verb_pos, _, inherits = call
+              enclosing = nest_prefixes.select { |start_b, end_b, _| pos >= start_b && pos < end_b }
+              unresolved = enclosing.any? { |region| region[2].nil? }
+              # A pattern-less verb matches any path its prefix leaves, so it
+              # is only a route under prefixes that all resolve.
+              next if inherits && (enclosing.empty? || unresolved)
+              # Outermost first; a region with several alternatives (a prefix
+              # bound by a loop over a literal table) multiplies the URLs.
+              nest_options = [""]
+              enclosing.each do |region|
+                next unless prefixes = region[2]
+                nest_options = nest_options.flat_map { |base| prefixes.map { |prefix| Noir::URLPath.join_rooted(base, prefix) } }
+              end
+              nest_options.each do |nest_prefix|
+                composed = nest_prefix.empty? ? endpoint : Noir::URLPath.join_rooted(nest_prefix, endpoint)
+                composed = Noir::URLPath.join_rooted(mount, composed) if mount
+                details = Details.new(PathInfo.new(path, line_number_for_index(content, block_offset + verb_pos)))
+                reactive_endpoint = spring_endpoint(spring_properties,
+                  Noir::URLPath.join_rooted(configured_base_path, composed),
+                  method, details
+                )
+
+                if include_callee && !handler_ref.empty?
+                  if handler_callees = reactive_callees[handler_ref]?
+                    handler_callees.each { |callee| reactive_endpoint.push_callee(callee) }
+                  end
                 end
-              end
-              composed = nest_prefix.empty? ? endpoint : Noir::URLPath.join_rooted(nest_prefix, endpoint)
-              composed = Noir::URLPath.join_rooted(mount, composed) if mount
-              details = Details.new(PathInfo.new(path, line_number_for_index(content, block_offset + verb_pos)))
-              reactive_endpoint = spring_endpoint(spring_properties,
-                Noir::URLPath.join_rooted(configured_base_path, composed),
-                method, details
-              )
 
-              if include_callee && !handler_ref.empty?
-                if handler_callees = reactive_callees[handler_ref]?
-                  handler_callees.each { |callee| reactive_endpoint.push_callee(callee) }
+                request_params = handler_ref.empty? ? lambda_handler_params[{block_offset, pos}]? : handler_params[handler_ref]?
+                if request_params
+                  request_params.each { |param| reactive_endpoint.push_param(param) }
                 end
-              end
+                reactive_endpoint.mark_resolution("prefix") if unresolved
 
-              request_params = handler_ref.empty? ? lambda_handler_params[{block_offset, pos}]? : handler_params[handler_ref]?
-              if request_params
-                request_params.each { |param| reactive_endpoint.push_param(param) }
+                @result << reactive_endpoint
               end
-
-              @result << reactive_endpoint
             end
           end
         end
@@ -1063,8 +1073,8 @@ module Analyzer::Java
     # whose match position falls inside `[start, end)` should have
     # `prefix` prepended.
     # {match position, verb, path, handler method name, verb position,
-    #  inline lambda handler text}.
-    alias RouterCall = Tuple(Int32, String, String, String, Int32, String?)
+    #  inline lambda handler text, pattern-less builder call}.
+    alias RouterCall = Tuple(Int32, String, String, String, Int32, String?, Bool)
 
     private def collect_router_route_calls(code : String,
                                            constants : Hash(String, String)) : Array(RouterCall)
@@ -1079,12 +1089,14 @@ module Analyzer::Java
         args = code[(open_idx + 1)...close_idx]
         arg_list = top_level_arguments(args)
         first_arg = arg_list.first? || ""
-        # Builder `.GET(h::list)` / `.POST(req -> …)` has no pattern of its
-        # own: it matches the enclosing `path(...)` / `nest(...)` prefix.
-        path_less = first_arg.includes?("::") || first_arg.includes?("->")
-        # `.GET(path("/x").and(accept(...)), h)` puts the pattern in a
-        # predicate, like `nest(path("/x"), ...)`.
-        path = path_less ? "" : (resolve_router_path(first_arg, constants) || path_predicate_prefix(first_arg, constants))
+        # The first argument is the pattern when it is a string, or a
+        # predicate holding `path(...)` (`.GET(path("/x").and(..), h)`).
+        path = resolve_router_path(first_arg, constants) || path_predicate_prefix(first_arg, constants)
+        # Builder `.GET(handler)` and `.GET(accept(JSON), handler)` name no
+        # pattern: they match the enclosing `path(...)` / `nest(...)` prefix,
+        # and the emitter keeps them only under a known one.
+        inherits = path.nil? && pattern_less_verb_call?(code, match, arg_list)
+        path = "" if inherits
         next unless path
 
         # The handler is the second argument of `.GET("/x", this::handle)`
@@ -1093,7 +1105,7 @@ module Analyzer::Java
         # 1-hop callees out of that handler body (WebFlux/servlet-fn
         # RouterFunction handlers carry the real behaviour worth surfacing
         # for ai-context).
-        handler_arg = path_less ? first_arg : arg_list[1]?
+        handler_arg = inherits && arg_list.size == 1 ? first_arg : arg_list[1]?
         if handler_arg.nil? && match[1] != "."
           outer_open = (match.end(1) || 0) - 1
           if outer_close = JavaEngine.find_matching_paren(code, outer_open)
@@ -1106,10 +1118,58 @@ module Analyzer::Java
         # `.route(\n  GET("/hello")` declares the route on the `GET` line, not
         # on the `route(` line that opens the statement.
         lambda = handler_arg if handler_arg && handler_ref.empty? && handler_arg.includes?("->")
-        calls << {match.begin || 0, match[2], path.gsub(/\n/, ""), handler_ref, match.begin(2) || match.begin || 0, lambda}
+        calls << {match.begin || 0, match[2], path.gsub(/\n/, ""), handler_ref, match.begin(2) || match.begin || 0, lambda, inherits}
       end
 
       calls
+    end
+
+    PATTERN_LESS_PREDICATE_RE = /\A(?:RequestPredicates\s*\.\s*)?(?:accept|contentType|param|queryParam|headers|methods?|pathExtension|all)\s*\(/
+
+    # A builder verb call `.GET(handler)` / `.GET(predicate, handler)` whose
+    # predicate checks no path. The receiver is a chained call or a builder
+    # lambda parameter (`b -> b.GET(...)`), so `RequestPredicates.GET(X)` or
+    # an HTTP client's `client.GET(uri)` is not one.
+    private def pattern_less_verb_call?(code : String, match : Regex::MatchData, arg_list : Array(String)) : Bool
+      return false unless match[1] == "."
+      start = match.begin
+      receiver = code[Math.max(0, start - 64)...start].rstrip
+      unless receiver.ends_with?(')')
+        return false unless name = receiver[/(?<![\w$.])([A-Za-z_$][\w$]*)\z/, 1]?
+        return false unless code[0...start].matches?(/(?<![\w$.])#{Regex.escape(name)}\s*\)?\s*->/)
+      end
+      case arg_list.size
+      when 1 then true
+      when 2 then Spring.pattern_less_predicate?(arg_list[0])
+      else        false
+      end
+    end
+
+    # `accept(JSON)`, `RequestPredicates.param("v", "1")`, a lambda or
+    # method reference, and their `.and(...)` / `.or(...)` / `.negate()`
+    # chains: predicates that never carry a path pattern.
+    def self.pattern_less_predicate?(expression : String, depth = 0) : Bool
+      return false if depth > 8
+      expr = expression.strip
+      while expr.starts_with?('(') && JavaEngine.find_matching_paren(expr, 0) == expr.size - 1
+        expr = expr[1...-1].strip
+      end
+      return true if expr.matches?(/\A(?:\([^()]*\)|[\w$]+)\s*->|\A[\w$.]+\s*::\s*[\w$]+\z/)
+      return false unless found = expr.match(PATTERN_LESS_PREDICATE_RE)
+      return false unless close = JavaEngine.find_matching_paren(expr, found.end(0) - 1)
+      rest = expr[(close + 1)..].lstrip
+      until rest.empty?
+        if negate = rest.match(/\A\.\s*negate\s*\(\s*\)/)
+          rest = rest[negate.end(0)..].lstrip
+        elsif chain = rest.match(/\A\.\s*(?:and|or)\s*\(/)
+          stop = JavaEngine.find_matching_paren(rest, chain.end(0) - 1)
+          return false unless stop && pattern_less_predicate?(rest[chain.end(0)...stop], depth + 1)
+          rest = rest[(stop + 1)..].lstrip
+        else
+          return false
+        end
+      end
+      true
     end
 
     # Halo mounts what a `CustomEndpoint` bean's `endpoint()` returns under
@@ -1381,9 +1441,18 @@ module Analyzer::Java
       end
     end
 
+    # {start, end, prefixes} of a `nest(...)` / `.path(...)` argument range.
+    # `prefixes` holds one alternative per value the prefix can take (a loop
+    # over a literal table gives several) and is nil when a prefix exists
+    # but cannot be evaluated.
+    alias NestRegion = Tuple(Int32, Int32, Array(String)?)
+
     private def collect_nest_prefixes(code : String,
-                                      constants : Hash(String, String)) : Array(Tuple(Int32, Int32, String))
-      regions = [] of Tuple(Int32, Int32, String)
+                                      constants : Hash(String, String),
+                                      root : LibTreeSitter::TSNode,
+                                      content : String,
+                                      offset : Int32) : Array(NestRegion)
+      regions = [] of NestRegion
 
       # `nest(path("/p"), …)` / `.andNest(path("/p"), …)` carry the prefix
       # in a predicate; the builder's `.path("/p", b -> …)` carries it as a
@@ -1395,17 +1464,31 @@ module Analyzer::Java
 
         args = code[(open_idx + 1)...close_idx]
         predicate = first_argument(args)
-        prefix = if match[1]?
-                   path_predicate_prefix(predicate, constants)
-                 elsif args.includes?("->")
-                   resolve_router_path(predicate, constants)
-                 end
-        next unless prefix
-
-        regions << {open_idx, close_idx, prefix}
+        if match[1]?
+          if prefix = path_predicate_prefix(predicate, constants)
+            regions << {open_idx, close_idx, [prefix]}
+          elsif top_level_arguments(args).size == 2 && !Spring.pattern_less_predicate?(predicate)
+            regions << {open_idx, close_idx, nil}
+          end
+        elsif args.includes?("->")
+          prefixes = resolve_router_path(predicate, constants).try { |prefix| [prefix] }
+          arg_list = top_level_arguments(args)
+          next unless prefixes || (arg_list.size == 2 && arg_list[1].matches?(/\A(?:\([^()]*\)|[\w$]+)\s*->/))
+          prefixes ||= loop_bound_prefixes(predicate, root, content, offset + open_idx, constants)
+          regions << {open_idx, close_idx, prefixes}
+        end
       end
 
       regions
+    end
+
+    # One prefix per element when the prefix is a loop variable (or a record
+    # component of one) over a literal table; nil when not certain.
+    private def loop_bound_prefixes(expression : String, root : LibTreeSitter::TSNode, content : String,
+                                    position : Int32, constants : Hash(String, String)) : Array(String)?
+      return unless byte = content.char_index_to_byte_index(position)
+      return unless values = Noir::JavaLoopBinding.element_values(root, content, byte, expression)
+      values.map { |value| resolve_router_path(value, constants) || return }.uniq!
     end
 
     NEST_CALL_RE = /(?<![\w$])(?:(nest|andNest)|(?<=\.)path)\s*\(/
