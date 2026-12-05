@@ -707,7 +707,7 @@ module Analyzer::Python
     # entry: {blueprint declaration, url_prefix or nil} per entry. Nil unless
     # TABLE is a literal (inline, or a module name bound once and never
     # touched again) of string prefixes and Blueprints, and the body neither
-    # rebinds P or B nor can leave the loop before the call.
+    # rebinds P or B nor holds a statement that can leave the loop.
     private def loop_table_registrations(path : ::String, lines : Array(::String), line_index : Int32,
                                          call : ::String) : Array(Tuple(Tuple(::String, ::String), ::String?))?
       call_match = call.match(LOOP_CALL_RE) || return
@@ -720,6 +720,7 @@ module Analyzer::Python
       targets = {header_match[1], header_match[2]}
       blueprint_at = targets.index(call_match[1]) || return
       return if targets[0] == targets[1] || ((prefix_arg = call_match[2]?) && prefix_arg != targets[1 - blueprint_at])
+      return if Noir::PythonCallBindings.body_exits?(lines, header_index, header_end)
 
       loop_indent = indent_of(lines[header_index])
       call_end = python_call_span(lines, line_index, lines[line_index])[1]
