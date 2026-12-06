@@ -1,0 +1,70 @@
+# #4159: an engine's own `config/routes.rb` (`X::Engine.routes.draw`) is drawn
+# under every `mount X::Engine` of the host walk, with the full prefix of the
+# enclosing namespace, and resolves controllers the host app autoloads.
+# Exact counts pin that no unprefixed (/articles, /counts) or namespace-less
+# (/audit/entries) copy is reported.
+fixture: fixtures/ruby/rails_engine_mounts/
+counts: {techs: 1, endpoints: 18}
+endpoints:
+  # Engine routes, controllers in the host app/controllers.
+  - url: "/engine/articles"
+    method: "GET"
+    params:
+      - {name: "tag", type: "query"}
+  - url: "/engine/articles/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/engine/status"
+    method: "GET"
+    params: []
+  # Hash-rocket mount, namespace inside the engine.
+  - url: "/store/products"
+    method: "GET"
+    params: []
+  - url: "/store/admin/orders"
+    method: "GET"
+    params: []
+  # Mounted inside a host namespace; the engine owns its controllers.
+  - url: "/ops/audit/entries"
+    method: "GET"
+    params: []
+  # `as:` before `at:`.
+  - url: "/old/notes"
+    method: "GET"
+    params: []
+  # The same engine mounted twice.
+  - url: "/t1/counts"
+    method: "GET"
+    params: []
+  - url: "/t2/counts"
+    method: "GET"
+    params: []
+  # Already reported: an engine with its own controllers, and the mount lines.
+  - url: "/inner/widgets"
+    method: "GET"
+    params: []
+  - url: "/posts"
+    method: "GET"
+    params: []
+  - url: "/engine"
+    method: "GET"
+    params: []
+  - url: "/store"
+    method: "GET"
+    params: []
+  - url: "/ops/audit"
+    method: "GET"
+    params: []
+  - url: "/old"
+    method: "GET"
+    params: []
+  - url: "/t1"
+    method: "GET"
+    params: []
+  - url: "/t2"
+    method: "GET"
+    params: []
+  - url: "/inner"
+    method: "GET"
+    params: []

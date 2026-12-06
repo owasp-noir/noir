@@ -247,6 +247,16 @@ module Analyzer::Ruby
     # lives in a different file (a plugin.rb, the host app's routes), so we
     # resolve it cross-file once up front.
     @engine_mount_prefixes = Hash(EngineMountKey, String).new
+    # Engine constant -> every `mount` of it the route walk passed:
+    # {mounting framework root, full prefix}, nil for a non-literal `at:`.
+    # Unlike `@engine_mount_prefixes` this sees the enclosing namespace or
+    # scope and keeps every mount of the constant.
+    @walked_mounts = Hash(String, Array(Tuple(String, String?))).new
+    # While an engine's routes are drawn under one of `@walked_mounts`: that
+    # mount ({constant, prefix}) and the mounting app's root, whose
+    # controllers Rails also autoloads for the engine.
+    @drawing_mount : Tuple(String, String)? = nil
+    @host_roots = [] of String
     @constant_lists = Hash(String, Noir::RubyConstantList::Result?).new
     @known_files = Set(String).new
     @gemfile_public_roots : Array(Tuple(String, String))? = nil
@@ -254,6 +264,7 @@ module Analyzer::Ruby
     @callback_chain : Noir::RailsCallbackChain? = nil
     @framework_roots = [] of String
     @controller_roots = Hash(String, Array(String)).new
+    @hosted_controller_roots = Hash(Tuple(String, Array(String)), Array(String)).new
     # Engine constant -> controller directory of the module it isolates
     # (`isolate_namespace Shop` -> `shop`; "" for a non-isolated engine), and
     # framework root -> the isolated directory of an engine under its `lib/`,
@@ -285,9 +296,14 @@ module Analyzer::Ruby
       framework_roots = base_paths if framework_roots.empty?
       @framework_roots = framework_roots
       @controller_roots.clear
+      @hosted_controller_roots.clear
+      @walked_mounts.clear
       index_engine_namespaces(files, framework_roots)
 
-      framework_roots.each do |framework_root|
+      # An engine's own routes file is drawn after the apps that mount it,
+      # so the walk has recorded where (see `parse_engine_routes`).
+      engine_roots = framework_roots.select { |root| engine_routes_const(root) }
+      (framework_roots - engine_roots + engine_roots).each do |framework_root|
         begin
           get_public_files(files, framework_root).each do |file|
             # Scan-base-relative, never absolute: the leftmost `/public/`
@@ -307,7 +323,7 @@ module Analyzer::Ruby
         next unless known_file?(routes_path)
         next if hanami_router_file?(routes_path)
 
-        parse_routes_file(routes_path, framework_root)
+        parse_engine_routes(routes_path, framework_root) || parse_routes_file(routes_path, framework_root)
       end
 
       drop_foreign_segment_params
@@ -324,6 +340,43 @@ module Analyzer::Ruby
       parsed_route_files = Set(String).new
       @disabled_route_verbs = Set(String).new
       parse_routes_file(routes_path, framework_root, parsed_route_files, [] of Frame, {} of String => ConcernBody)
+    end
+
+    # The engine constant a framework root's routes file draws for
+    # (`Blorgh::Engine.routes.draw`) when that is all it draws: one constant,
+    # declared as a `Rails::Engine` in the scan, and no application draw.
+    private def engine_routes_const(framework_root : String) : String?
+      routes_path = "#{framework_root}/config/routes.rb"
+      return unless known_file?(routes_path)
+      content = ruby_source(routes_path)
+      return if content.includes?("Rails.application.routes")
+      consts = content.scan(/^\s*(?:::)?([A-Z][\w:]*)\.routes\.draw\b/m).map(&.[1]).uniq!
+      consts.first if consts.size == 1 && @engine_namespaces.has_key?(consts.first)
+    end
+
+    # Draws an engine's routes once under each literal `mount` of it the
+    # walk recorded in another app of the same scan base, with that app's
+    # controllers as a fallback controller root. False (draw as before) when
+    # there is none: the engine is mounted nowhere in the scan, only by a
+    # file the walk does not read, or only at a non-literal path.
+    private def parse_engine_routes(routes_path : String, framework_root : String) : Bool
+      return false unless const = engine_routes_const(framework_root)
+      base = configured_base_for(routes_path)
+      mounts = (@walked_mounts[const]? || [] of Tuple(String, String?)).compact_map do |host, prefix|
+        {host, prefix} if prefix && host != framework_root && configured_base_for("#{host}/config/routes.rb") == base
+      end.uniq!
+      return false if mounts.empty?
+      begin
+        mounts.each do |host, prefix|
+          @drawing_mount = {const, prefix}
+          @host_roots = [host]
+          parse_routes_file(routes_path, framework_root)
+        end
+      ensure
+        @drawing_mount = nil
+        @host_roots = [] of String
+      end
+      true
     end
 
     private def known_file?(path : String) : Bool
@@ -519,7 +572,8 @@ module Analyzer::Ruby
         # Spree draws with `Spree::Core::Engine.add_routes do`.
         if opens_block && (em = line.match(/^(?:::)?([A-Z][A-Za-z0-9_:]*)\.(?:routes\.draw|add_routes)\b/))
           @disabled_route_verbs.clear # a new mapper
-          mount_prefix = @engine_mount_prefixes[{configured_base_for(scan.routes_path), em[1]}]?
+          drawing = @drawing_mount
+          mount_prefix = drawing && drawing[0] == em[1] ? drawing[1] : @engine_mount_prefixes[{configured_base_for(scan.routes_path), em[1]}]?
           isolated = @engine_namespaces[em[1]]? || @isolated_namespaces[scan.framework_root]? || ""
           if mount_prefix && !mount_prefix.empty?
             scan.stack << Frame.new(:scope, path: mount_prefix, controller_subdir: isolated)
@@ -1126,11 +1180,18 @@ module Analyzer::Ruby
       elsif m = rest.match(/=>\s*['"]([^'"]+)['"]/)
         at_path = m[1]
       end
+      const = rest.match(/\A\s*\(?\s*(?:::)?([A-Z][\w:]*)\s*(?:,|=>)/).try(&.[1])
+      if const && (at_path.nil? || at_path.includes?("\#{"))
+        (@walked_mounts[const] ||= [] of Tuple(String, String?)) << {scan.framework_root, nil}
+      end
       return unless at_path
 
       prefix = current_path_prefix(scan.stack)
       normalized = at_path.starts_with?("/") ? at_path : "/#{at_path}"
       url = prefix.empty? ? normalized : "/#{prefix}#{normalized}"
+      if const && !at_path.includes?("\#{")
+        (@walked_mounts[const] ||= [] of Tuple(String, String?)) << {scan.framework_root, normalize_mount_prefix(url)}
+      end
       @result << Endpoint.new(url, "GET", scan.details)
     end
 
@@ -3312,6 +3373,15 @@ module Analyzer::Ruby
     # to `eager_load_paths`, a non-isolated engine's `app/controllers`).
     # One under a nested app with its own `config/routes.rb` is that app's.
     private def controller_roots(framework_root : String) : Array(String)
+      own = own_controller_roots(framework_root)
+      return own if @host_roots.empty?
+      # A mounted engine's own controllers first, so a host controller of the
+      # same name never shadows one, then those of the app mounting it.
+      @hosted_controller_roots[{framework_root, @host_roots}] ||=
+        (own + @host_roots.flat_map { |host| own_controller_roots(host) }).uniq
+    end
+
+    private def own_controller_roots(framework_root : String) : Array(String)
       @controller_roots[framework_root] ||= begin
         prefix = "#{framework_root}/"
         nested = @framework_roots.select { |root| root != framework_root && root.starts_with?(prefix) }
