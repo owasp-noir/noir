@@ -64,9 +64,17 @@ module Noir
       end
     end
 
+    # A constructor parameter of a composed annotation and the mapping
+    # attribute its `@get:AliasFor` binds it to: `:path`, `:method`, `:none`
+    # (sets no route attribute) or `:unknown` (cannot tell, so a use that
+    # passes it leaves its routes flagged unresolved).
+    record MetaParam, name : String, target : Symbol, empty_default : Bool, vararg : Bool = false
+
     # What a composed annotation (`annotation class X` carrying a mapping
-    # annotation) maps: the verb its mapping fixes, else its `method =` list.
-    record MetaMapping, verb : String?, paths : Array(String), methods : Array(String)
+    # annotation) maps: the verb its mapping fixes, else its `method =` list,
+    # plus its constructor parameters in declaration order.
+    record MetaMapping, verb : String?, paths : Array(String), methods : Array(String),
+      params : Array(MetaParam) = [] of MetaParam
     alias MetaMappings = Hash(String, MetaMapping)
 
     struct ControllerInterfaceImplementation
@@ -363,10 +371,17 @@ module Noir
       if Noir::TreeSitter.node_type(root) == "class_declaration" && annotation_class?(root, source)
         each_annotation(root, source) do |name, args|
           next unless ANNOTATION_VERBS.has_key?(name)
-          sink[type_identifier_text(root, source)] = MetaMapping.new(
+          key = type_identifier_text(root, source)
+          mapping = MetaMapping.new(
             ANNOTATION_VERBS[name], annotation_paths(args, source, string_constants, local_string_constants),
-            annotation_methods(args, source)
+            annotation_methods(args, source), meta_params(root, source, name)
           )
+          # The index is keyed by simple name: when two declarations in one
+          # source share it, a use cannot tell which one applies.
+          if (seen = sink[key]?) && seen != mapping
+            mapping = mapping.copy_with(params: [] of MetaParam)
+          end
+          sink[key] = mapping
           break
         end
         return
@@ -388,10 +403,11 @@ module Noir
     def extract_controller_interface_implementations_from(root : LibTreeSitter::TSNode,
                                                           source : String,
                                                           string_constants = Hash(String, String).new,
-                                                          local_string_constants : Hash(String, String)? = nil) : Array(ControllerInterfaceImplementation)
+                                                          local_string_constants : Hash(String, String)? = nil,
+                                                          meta_mappings : MetaMappings? = nil) : Array(ControllerInterfaceImplementation)
       implementations = [] of ControllerInterfaceImplementation
       file_constants = local_string_constants || extract_string_constants(source)
-      walk_controller_interface_implementations(root, source, implementations, string_constants, file_constants)
+      walk_controller_interface_implementations(root, source, implementations, string_constants, file_constants, meta_mappings: meta_mappings)
       implementations
     end
 
@@ -428,11 +444,11 @@ module Noir
         case Noir::TreeSitter.node_type(child)
         when "class_declaration", "object_declaration", "interface_declaration"
           process_class(child, source, outer_prefixes, pending, routes, string_constants, local_string_constants, depth + 1, inert_annotations: inert_annotations, meta_mappings: meta_mappings)
-          orphan_class = recoverable_orphan_class(child, source, outer_prefixes, pending, string_constants, local_string_constants)
+          orphan_class = recoverable_orphan_class(child, source, outer_prefixes, pending, string_constants, local_string_constants, meta_mappings)
           pending = [] of LibTreeSitter::TSNode
         when "prefix_expression"
-          if recover_split_constructor_prefix(child, source, outer_prefixes, routes, string_constants, local_string_constants) ||
-             recover_infix_class_prefix(child, source, outer_prefixes, routes, string_constants, local_string_constants)
+          if recover_split_constructor_prefix(child, source, outer_prefixes, routes, string_constants, local_string_constants, meta_mappings) ||
+             recover_infix_class_prefix(child, source, outer_prefixes, routes, string_constants, local_string_constants, meta_mappings)
             pending = [] of LibTreeSitter::TSNode
           else
             pending << child if prefix_expression_has_annotation?(child)
@@ -441,7 +457,7 @@ module Noir
         when "ERROR"
           if ctx = orphan_class
             class_name, class_prefixes = ctx
-            collect_recovered_function_routes(child, source, class_name, class_prefixes, routes, string_constants, local_string_constants)
+            collect_recovered_function_routes(child, source, class_name, class_prefixes, routes, string_constants, local_string_constants, meta_mappings)
           else
             walk_classes(child, source, outer_prefixes, routes, string_constants, local_string_constants, depth + 1, inert_annotations: inert_annotations, meta_mappings: meta_mappings)
           end
@@ -455,7 +471,7 @@ module Noir
         when "call_expression"
           if ctx = orphan_class
             class_name, class_prefixes = ctx
-            collect_recovered_function_routes(child, source, class_name, class_prefixes, routes, string_constants, local_string_constants)
+            collect_recovered_function_routes(child, source, class_name, class_prefixes, routes, string_constants, local_string_constants, meta_mappings)
           else
             walk_classes(child, source, outer_prefixes, routes, string_constants, local_string_constants, depth + 1, inert_annotations: inert_annotations, meta_mappings: meta_mappings)
           end
@@ -474,7 +490,8 @@ module Noir
                                          outer_prefixes : MappingPrefixes,
                                          pending : Array(LibTreeSitter::TSNode),
                                          string_constants : Hash(String, String),
-                                         local_string_constants : Hash(String, String)) : Tuple(String, MappingPrefixes)?
+                                         local_string_constants : Hash(String, String),
+                                         meta_mappings : MetaMappings? = nil) : Tuple(String, MappingPrefixes)?
       return if class_body(node)
       return if feign_client?(node, source)
       return if abstract_type?(node, source)
@@ -482,7 +499,7 @@ module Noir
       class_name = type_identifier_text(node, source)
       return if class_name.empty?
 
-      {class_name, join_prefixes(outer_prefixes, class_mapping_prefixes(node, source, pending, string_constants, local_string_constants))}
+      {class_name, join_prefixes(outer_prefixes, class_mapping_prefixes(node, source, pending, string_constants, local_string_constants, meta_mappings))}
     end
 
     private def recover_split_constructor_prefix(node : LibTreeSitter::TSNode,
@@ -490,7 +507,8 @@ module Noir
                                                  outer_prefixes : MappingPrefixes,
                                                  routes : Array(Route),
                                                  string_constants : Hash(String, String),
-                                                 local_string_constants : Hash(String, String)) : Bool
+                                                 local_string_constants : Hash(String, String),
+                                                 meta_mappings : MetaMappings? = nil) : Bool
       text = Noir::TreeSitter.node_text(node, source)
       return false unless text.includes?(" constructor")
       return false unless text.includes?(" fun ")
@@ -498,8 +516,8 @@ module Noir
       match = text.match(/\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\b/)
       return false unless match
 
-      class_prefixes = join_prefixes(outer_prefixes, split_constructor_prefixes(node, source, string_constants, local_string_constants))
-      collect_recovered_function_routes(node, source, match[1], class_prefixes, routes, string_constants, local_string_constants)
+      class_prefixes = join_prefixes(outer_prefixes, split_constructor_prefixes(node, source, string_constants, local_string_constants, meta_mappings))
+      collect_recovered_function_routes(node, source, match[1], class_prefixes, routes, string_constants, local_string_constants, meta_mappings)
       true
     end
 
@@ -513,16 +531,17 @@ module Noir
                                            outer_prefixes : MappingPrefixes,
                                            routes : Array(Route),
                                            string_constants : Hash(String, String),
-                                           local_string_constants : Hash(String, String)) : Bool
+                                           local_string_constants : Hash(String, String),
+                                           meta_mappings : MetaMappings? = nil) : Bool
       infix = infix_class_expression(node, source)
       return false unless infix
       return true if collect_stray_annotations(node, source).any? { |entry| entry[0] == "FeignClient" }
 
       class_name = Noir::TreeSitter.node_text(LibTreeSitter.ts_node_named_child(infix, 1_u32), source)
-      class_prefixes = join_prefixes(outer_prefixes, infix_class_mapping_prefixes(node, source, string_constants, local_string_constants))
+      class_prefixes = join_prefixes(outer_prefixes, infix_class_mapping_prefixes(node, source, string_constants, local_string_constants, meta_mappings))
       collect_recovered_function_routes(
         LibTreeSitter.ts_node_named_child(infix, 2_u32), source, class_name,
-        class_prefixes, routes, string_constants, local_string_constants
+        class_prefixes, routes, string_constants, local_string_constants, meta_mappings
       )
       true
     end
@@ -532,27 +551,33 @@ module Noir
     private def infix_class_mapping_prefixes(node : LibTreeSitter::TSNode,
                                              source : String,
                                              string_constants : Hash(String, String),
-                                             local_string_constants : Hash(String, String)) : MappingPrefixes
+                                             local_string_constants : Hash(String, String),
+                                             meta_mappings : MetaMappings? = nil) : MappingPrefixes
       unresolved = false
       unread_paths = Set(String).new
+      composed_paths = [] of ComposedPrefix
       collect_stray_annotations(node, source).each do |entry|
         name, args = entry
+        next if stray_composed_paths(name, args, source, string_constants, local_string_constants, meta_mappings, composed_paths)
         next unless ANNOTATION_VERBS.has_key?(name)
         paths = annotation_paths(args, source, string_constants, local_string_constants, unread_paths: unread_paths)
         return MappingPrefixes.new(paths, unread_paths: unread_paths) unless paths.empty?
         unresolved ||= unread_mapping_argument?(args, source, string_constants, local_string_constants)
       end
-      MappingPrefixes.new([""], unresolved)
+      composed_prefixes(composed_paths, unresolved, unread_paths)
     end
 
     private def split_constructor_prefixes(node : LibTreeSitter::TSNode,
                                            source : String,
                                            string_constants : Hash(String, String),
-                                           local_string_constants : Hash(String, String)) : MappingPrefixes
+                                           local_string_constants : Hash(String, String),
+                                           meta_mappings : MetaMappings? = nil) : MappingPrefixes
       unresolved = false
       unread_paths = Set(String).new
+      composed_paths = [] of ComposedPrefix
       collect_stray_annotations(node, source).each do |entry|
         name, args = entry
+        next if stray_composed_paths(name, args, source, string_constants, local_string_constants, meta_mappings, composed_paths)
         next unless ANNOTATION_VERBS.has_key?(name)
         next unless args
         buf = [] of String
@@ -564,7 +589,7 @@ module Noir
       if match = text.match(/@(?:[A-Za-z_][A-Za-z0-9_.]*\.)?RequestMapping\s*\(\s*"([^"]*)"/)
         return MappingPrefixes.new([match[1]])
       end
-      MappingPrefixes.new([""], unresolved)
+      composed_prefixes(composed_paths, unresolved, unread_paths)
     end
 
     private def process_class(node : LibTreeSitter::TSNode,
@@ -660,14 +685,15 @@ module Noir
                                                           implementations : Array(ControllerInterfaceImplementation),
                                                           string_constants : Hash(String, String),
                                                           local_string_constants : Hash(String, String),
-                                                          depth : Int32 = 0)
+                                                          depth : Int32 = 0,
+                                                          meta_mappings : MetaMappings? = nil)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
       if Noir::TreeSitter.node_type(node) == "class_declaration" && !interface_decl?(node, source)
         interface_names = implemented_interface_names(node, source)
         if !interface_names.empty? && spring_controller_class?(node, source)
           class_name = type_identifier_text(node, source)
-          mapping = class_mapping_prefixes(node, source, [] of LibTreeSitter::TSNode, string_constants, local_string_constants)
+          mapping = class_mapping_prefixes(node, source, [] of LibTreeSitter::TSNode, string_constants, local_string_constants, meta_mappings)
           mapping.paths.each do |class_prefix|
             implementations << ControllerInterfaceImplementation.new(
               class_name, interface_names, class_prefix, Noir::TreeSitter.node_start_row(node), mapping.unread?(class_prefix)
@@ -677,7 +703,7 @@ module Noir
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
-        walk_controller_interface_implementations(child, source, implementations, string_constants, local_string_constants, depth + 1)
+        walk_controller_interface_implementations(child, source, implementations, string_constants, local_string_constants, depth + 1, meta_mappings)
       end
     end
 
@@ -726,15 +752,16 @@ module Noir
                                                   routes : Array(Route),
                                                   string_constants : Hash(String, String),
                                                   local_string_constants : Hash(String, String),
+                                                  meta_mappings : MetaMappings? = nil,
                                                   depth : Int32 = 0)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       if Noir::TreeSitter.node_type(node) == "function_declaration"
-        collect_function_routes(node, source, class_name, class_prefixes, routes, string_constants, local_string_constants)
+        collect_function_routes(node, source, class_name, class_prefixes, routes, string_constants, local_string_constants, meta_mappings: meta_mappings)
         return
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
-        collect_recovered_function_routes(child, source, class_name, class_prefixes, routes, string_constants, local_string_constants, depth + 1)
+        collect_recovered_function_routes(child, source, class_name, class_prefixes, routes, string_constants, local_string_constants, meta_mappings, depth + 1)
       end
     end
 
@@ -805,8 +832,10 @@ module Noir
       each_annotation(class_decl, source) do |name, args|
         if ANNOTATION_VERBS.has_key?(name)
           paths = annotation_paths(args, source, string_constants, local_string_constants, unread_paths: unread_paths)
-        elsif meta = meta_mappings.try &.[name]?
-          paths = meta.paths
+        elsif composed = composed_class_paths(name, args, source, string_constants, local_string_constants, meta_mappings)
+          paths = composed.paths
+          unread_paths.concat(composed.unread_paths)
+          unresolved ||= composed.unread
         else
           next
         end
@@ -820,9 +849,11 @@ module Noir
       # file). The argument node here is a `parenthesized_expression`
       # rather than a `value_arguments`, so we collect string literals
       # directly.
+      composed_paths = [] of ComposedPrefix
       stray_annotation_nodes.each do |stray|
         collect_stray_annotations(stray, source).each do |entry|
           name, args = entry
+          next if stray_composed_paths(name, args, source, string_constants, local_string_constants, meta_mappings, composed_paths)
           next unless ANNOTATION_VERBS.has_key?(name)
           next unless args
           buf = [] of String
@@ -831,7 +862,7 @@ module Noir
           unresolved ||= unread_mapping_argument?(args, source, string_constants, local_string_constants)
         end
       end
-      MappingPrefixes.new([""], unresolved)
+      composed_prefixes(composed_paths, unresolved, unread_paths)
     end
 
     # ponytail: nested multi-path mappings multiply, so the product is cut
@@ -910,15 +941,22 @@ module Noir
         verb_default = meta ? meta.verb : ANNOTATION_VERBS[ann_name]?
 
         unread_paths = Set(String).new
-        paths = meta ? meta.paths : annotation_paths(args, source, string_constants, local_string_constants, unread_paths: unread_paths)
-        missing = paths.empty? && unread_mapping_argument?(args, source, string_constants, local_string_constants)
+        use = meta && resolve_meta_use(meta, args, source, string_constants, local_string_constants)
+        if use
+          paths = use.paths
+          unread_paths = use.unread
+          missing = use.unresolved
+        else
+          paths = meta ? meta.paths : annotation_paths(args, source, string_constants, local_string_constants, unread_paths: unread_paths)
+          missing = paths.empty? && unread_mapping_argument?(args, source, string_constants, local_string_constants)
+        end
         paths = [""] if paths.empty?
 
         verbs =
           if verb_default
             [verb_default]
           else
-            methods = meta ? meta.methods : annotation_methods(args, source)
+            methods = use ? use.methods : meta ? meta.methods : annotation_methods(args, source)
             # Spring maps a method-less `@RequestMapping` to every verb.
             methods.empty? ? ["ANY"] : methods
           end

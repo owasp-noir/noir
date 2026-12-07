@@ -1,0 +1,60 @@
+# Composed mapping annotations whose path or method comes from the use site
+# through `@get:AliasFor` (#4165): positional and named arguments, a renamed
+# parameter, several paths, a constant, an aliased method, a class-level
+# prefix, a class prefix around the composed method (also in a class the
+# grammar reads as an expression) and a use by fully qualified name.
+# `@Tagged` has no alias, so its argument is not a path and the route stays
+# at /tag. Two annotation classes are named `Scoped` and `Marked`; each use
+# resolves through its import, so /scoped/x is read and the plain `Marked`
+# maps nothing (no /marked). A vararg path binds every positional argument.
+# The `@ApiRoot` prefix also applies on a class that is not first in its
+# file, so /deep is absent. The static `@AuditGet` keeps working.
+fixture: fixtures/kotlin/spring_composed_alias/
+counts: {techs: 1, endpoints: 23}
+endpoints:
+  - url: "/admin/users"
+    method: "GET"
+  - url: "/admin/named"
+    method: "GET"
+  - url: "/admin/m1"
+    method: "GET"
+  - url: "/admin/m2"
+    method: "GET"
+  - url: "/admin/const"
+    method: "GET"
+  - url: "/admin/pathkw"
+    method: "POST"
+  - url: "/admin/renamed"
+    method: "GET"
+  - url: "/admin/renamed_pos"
+    method: "GET"
+  - url: "/admin/flex"
+    method: "PUT"
+  - url: "/admin/imported"
+    method: "DELETE"
+  - url: "/audit"
+    method: "GET"
+  - url: "/scoped/x"
+    method: "GET"
+  - url: "/tag"
+    method: "GET"
+  - url: "/v9/items"
+    method: "GET"
+  - url: "/v9/deep"
+    method: "GET"
+  - url: "/base/x"
+    method: "GET"
+  - url: "/base/plain"
+    method: "GET"
+  - url: "/first/f"
+    method: "GET"
+  - url: "/v10/items"
+    method: "GET"
+  - url: "/v10/deep"
+    method: "GET"
+  - url: "/marked/real"
+    method: "GET"
+  - url: "/r/v2"
+    method: "POST"
+  - url: "/r/v3"
+    method: "POST"
