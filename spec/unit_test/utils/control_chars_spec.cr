@@ -34,7 +34,7 @@ describe ControlChars do
     end
 
     it "keeps the 0xa0-0xbf characters that share the 0xC2 lead byte" do
-      ControlChars.escape("nbsp £").should eq("nbsp £")
+      ControlChars.escape("nbsp\u00a0£").should eq("nbsp\u00a0£")
       ControlChars.escape("¿").should eq("¿")
     end
 
@@ -57,7 +57,7 @@ describe ControlChars do
     end
 
     it "is false for printable and non-ASCII characters" do
-      [' ', 'a', '~', ' ', '¿', '£', '한'].each do |char|
+      [' ', 'a', '~', '\u00a0', '¿', '£', '한'].each do |char|
         ControlChars.control?(char).should be_false
       end
     end
@@ -75,7 +75,7 @@ describe ControlChars do
     end
 
     it "hits on the 0xC2 lead byte even when the character is printable" do
-      ControlChars.may_contain?("nbsp ").should be_true
+      ControlChars.may_contain?("nbsp\u00a0").should be_true
     end
 
     it "is false for non-ASCII text without a 0xC2 lead byte" do
