@@ -1,0 +1,9 @@
+# `e.File("/", "assets/index.html")` serves a single file at the root.
+# Chomping the mount's trailing slash used to leave an empty URL.
+fixture: fixtures/go/echo_file_root/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/favicon.ico"
+    method: "GET"
+  - url: "/"
+    method: "GET"
