@@ -25,8 +25,10 @@ module Analyzer::Kotlin
     # walks the whole tree, and every handler in a controller asks for
     # the same class.
     @injected_receiver_types = Hash(Tuple(String, String), Hash(String, String)).new
-    # ponytail: keyed by simple name scan-wide, not by import visibility.
+    # Composed mappings by simple name, for names one annotation type
+    # declares; names several share resolve per file through its imports.
     @meta_mappings = Noir::TreeSitterKotlinRouteExtractor::MetaMappings.new
+    @meta_candidates = Noir::TreeSitterKotlinRouteExtractor::MetaCandidates.new
     @jvm_source_files : Array(String)? = nil
     @name_uses = {} of Tuple(String, String) => Bool
 
@@ -220,15 +222,7 @@ module Analyzer::Kotlin
       # legitimately span build modules, so they resolve against the merged
       # view of every base; in a single-base scan this is just the one map.
       string_constants = merge_string_constants(string_constants_by_base)
-      file_list.each do |path|
-        content = read_file_content(path)
-        next unless content.includes?("annotation class") && content.matches?(SPRING_MAPPING_ANNOTATION_RE)
-        Noir::TreeSitter.parse_kotlin(content) do |root|
-          Noir::TreeSitterKotlinRouteExtractor.extract_meta_mappings_from(
-            root, content, @meta_mappings, string_constants, local_string_constants[path]? || Hash(String, String).new
-          )
-        end
-      end
+      collect_meta_mappings(file_list, string_constants, local_string_constants)
       interface_route_index = collect_interface_route_index(file_list, string_constants, local_string_constants)
       method_index = (include_callee || functional_router_seen) ? collect_method_index(file_list) : SpringMethodIndex.new
       stomp_prefixes = stomp_application_prefixes_for(file_list, string_constants, local_string_constants)
@@ -392,7 +386,7 @@ module Analyzer::Kotlin
           next if package_name.empty?
 
           Noir::TreeSitterKotlinRouteExtractor.extract_interface_routes_from(
-            root, content, string_constants, local_string_constants[path]?, @meta_mappings
+            root, content, string_constants, local_string_constants[path]?, meta_mappings_for(content)
           ).each do |interface_name, routes|
             routes.each do |route|
               index.add(package_name, interface_name, SpringInterfaceRouteEntry.new(route, path, content, package_name))
@@ -598,8 +592,50 @@ module Analyzer::Kotlin
         spring_controller_interface_candidate_file?(content)
     end
 
+    private def collect_meta_mappings(file_list : Array(String),
+                                      string_constants : Hash(String, String),
+                                      local_string_constants : Hash(String, Hash(String, String)))
+      declared = Noir::TreeSitterKotlinRouteExtractor::MetaCandidates.new
+      file_list.each do |path|
+        content = read_file_content(path)
+        next unless content.includes?("annotation")
+        package, names = Noir::TreeSitterKotlinRouteExtractor.annotation_declarations(content)
+        mappings = Noir::TreeSitterKotlinRouteExtractor::MetaMappings.new
+        if content.includes?("annotation class") && content.matches?(SPRING_MAPPING_ANNOTATION_RE)
+          Noir::TreeSitter.parse_kotlin(content) do |root|
+            Noir::TreeSitterKotlinRouteExtractor.extract_meta_mappings_from(
+              root, content, mappings, string_constants, local_string_constants[path]? || Hash(String, String).new
+            )
+          end
+        end
+        (names | mappings.keys).each { |name| (declared[name] ||= [] of Tuple(String, Noir::TreeSitterKotlinRouteExtractor::MetaMapping?)) << {package, mappings[name]?} }
+      end
+      return if declared.each_value.all?(&.all?(&.[1].nil?))
+      # A Kotlin use can name a Java annotation type too.
+      get_files_by_extension(".java").each do |path|
+        content = read_file_content(path)
+        next unless content.includes?("@interface")
+        package, names = Noir::TreeSitterKotlinRouteExtractor.annotation_declarations(content)
+        names.each { |name| declared[name] << {package, nil} if declared.has_key?(name) }
+      end
+      declared.each do |name, entries|
+        first = entries.first[1]
+        if entries.all? { |entry| entry[1] == first }
+          @meta_mappings[name] = first if first
+        else
+          @meta_candidates[name] = entries
+        end
+      end
+    end
+
     private def kotlin_spring_mapping_route_file?(content : String) : Bool
-      content.matches?(SPRING_MAPPING_ANNOTATION_RE) || @meta_mappings.each_key.any? { |name| content.includes?("@#{name}") }
+      content.matches?(SPRING_MAPPING_ANNOTATION_RE) ||
+        @meta_mappings.each_key.any? { |name| content.includes?("@#{name}") } ||
+        @meta_candidates.each_key.any? { |name| content.includes?("@#{name}") }
+    end
+
+    private def meta_mappings_for(content : String) : Noir::TreeSitterKotlinRouteExtractor::MetaMappings
+      Noir::TreeSitterKotlinRouteExtractor.meta_mappings_for_source(content, @meta_mappings, @meta_candidates)
     end
 
     private def spring_gateway_route_file?(content : String) : Bool
@@ -797,14 +833,15 @@ module Analyzer::Kotlin
 
         project_root = project_root_for(path)
         webflux_base_path = (path_configs[project_root]? || SpringPathConfig.new).web_base_path
+        file_meta_mappings = meta_mappings_for(content)
 
         routes = Noir::TreeSitterKotlinRouteExtractor.extract_routes_from(
           root, content, string_constants, local_string_constants,
-          spring6_module?(project_root) ? spring_inert_annotations(path) : nil, @meta_mappings,
+          spring6_module?(project_root) ? spring_inert_annotations(path) : nil, file_meta_mappings,
           ->(name : String) { name_used_in_other_source?(name, path) }
         )
         implementations = Noir::TreeSitterKotlinRouteExtractor.extract_controller_interface_implementations_from(
-          root, content, string_constants, local_string_constants
+          root, content, string_constants, local_string_constants, file_meta_mappings
         )
         stomp_routes =
           if stomp_route_file?(content)
