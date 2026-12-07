@@ -1,5 +1,5 @@
 require "../../../spec_helper"
-require "../../../../src/detector/detectors/specification/odata"
+require "../../../../src/detector/detectors/specification/*"
 
 private ODATA_V4_METADATA = <<-XML
   <?xml version="1.0" encoding="utf-8"?>

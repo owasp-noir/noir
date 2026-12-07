@@ -1,5 +1,5 @@
 require "../../../spec_helper"
-require "../../../../src/detector/detectors/specification/typespec"
+require "../../../../src/detector/detectors/specification/*"
 
 describe "Detect TypeSpec" do
   options = create_test_options
