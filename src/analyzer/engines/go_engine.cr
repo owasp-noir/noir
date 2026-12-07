@@ -1487,7 +1487,11 @@ module Analyzer::Go
           # `get_files_by_prefix` matches any file starting with the prefix
           # ("public" matches "public2"), so require a directory boundary.
           next unless path == full_path || path.starts_with?(dir_prefix)
-          result << Endpoint.new("#{static_url}#{path.lchop(full_path)}", "GET", Details.new(PathInfo.new(path)))
+          # A single file served at the root (`e.File("/", "index.html")`)
+          # leaves no path once the mount's trailing slash is chomped.
+          url = "#{static_url}#{path.lchop(full_path)}"
+          url = "/" if url.empty?
+          result << Endpoint.new(url, "GET", Details.new(PathInfo.new(path)))
         end
       end
     end
