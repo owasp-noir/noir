@@ -7,9 +7,12 @@ tag:
   tagger: Payment
   description: Payment or financial transaction endpoint; review for business-logic flaws (amount/price tampering, currency confusion), IDOR on financial records, and replay.
 match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
   any:
     - path_segment: [payment, payments, checkout, billing, invoice, invoices,
-                     refund, refunds, payout, payouts, withdrawal, withdrawals,
+                     refund, refunds, payout, payouts,
                      paypal, stripe, braintree, pay, purchase, purchases, samsungpay,
                      brandpay]
     # Card / bank data names a payment flow on any route.
@@ -27,11 +30,11 @@ match:
         - param: { name: amount }
         - param: { name: [currency, currency_code] }
     # Segments that are payment-y only next to a money parameter
-    # (/orders alone is usually a plain listing).
+    # (/orders alone is usually a plain listing; /member/withdrawal is account deletion).
     - all:
         - path_segment: [charge, charges, transaction, transactions, subscription,
-                         subscriptions, withdraw, transfer, transfers, deposit,
-                         deposits, wallet, wallets, order, orders]
+                         subscriptions, withdraw, withdrawal, withdrawals, transfer,
+                         transfers, deposit, deposits, wallet, wallets, order, orders]
         - param:
             name: [amount, currency, currency_code, price, total, subtotal, balance,
                    total_amount, amount_due, grand_total]
@@ -42,6 +45,7 @@ examples:
     - { method: POST, url: /api/orders, params: [{ name: cardNumber, type: json }] }
     - { method: POST, url: /api/transfer, params: [{ name: amount, type: json }, { name: currency, type: json }] }
     - { method: POST, url: /api/orders, params: [{ name: total, type: json }] }
+    - { method: POST, url: /api/withdrawal, params: [{ name: amount, type: json }] }
     - { method: POST, url: /confirm, params: [{ name: paymentKey, type: json }, { name: orderId, type: json }] }
     - { method: POST, url: /brandpay/approve }
     - { method: GET, url: /order/complete, params: [{ name: paymentId }] }
@@ -49,6 +53,8 @@ examples:
   no_match:
     - { url: /api/orders }
     - { url: /api/users, params: [{ name: amount }] }
+    - { method: POST, url: /member/withdrawal }
+    - { url: /static/js/checkout.js }
     - { method: POST, url: /api/keys, params: [{ name: api_key, type: json }] }
     - { url: /samsung/support }
     - { method: POST, url: /brands/qna }
