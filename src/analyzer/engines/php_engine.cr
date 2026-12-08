@@ -423,9 +423,11 @@ module Analyzer::Php
     # or `request()->getContent()`.
     ILLUMINATE_CONTENT_READ = %q((?:\$request|(?<![>:\w$])request\(\s*\))\s*->\s*getContent\s*\(\s*\))
     # `$raw = $request->getContent();`: the variable holding the raw body.
-    ILLUMINATE_CONTENT_VAR_RE = /\$(\w+)\s*=\s*#{ILLUMINATE_CONTENT_READ}/
+    ILLUMINATE_CONTENT_VAR_RE = /(?<![\w$>:])\$(\w+)\s*=\s*#{ILLUMINATE_CONTENT_READ}\s*;/
     # `$data = json_decode(request()->getContent(), true);`
-    ILLUMINATE_CONTENT_JSON_VAR_RE = /\$(\w+)\s*=\s*json_decode\s*\(\s*#{ILLUMINATE_CONTENT_READ}/
+    ILLUMINATE_JSON_ASSIGN         = %q((?<![\w$>:])\$(\w+)\s*=\s*(?:\x5c)?json_decode\s*\x28\s*)
+    ILLUMINATE_CONTENT_JSON_VAR_RE = /#{ILLUMINATE_JSON_ASSIGN}#{ILLUMINATE_CONTENT_READ}\s*(?=[,)])/
+    ILLUMINATE_ALIAS_JSON_VAR_RE   = /#{ILLUMINATE_JSON_ASSIGN}\$(\w+)\s*(?=[,)])/
 
     # Keys read off a body the handler decodes itself, as a webhook does:
     #
@@ -436,22 +438,32 @@ module Analyzer::Php
     #   $event = json_decode($raw);
     #   $event->type
     private def illuminate_decoded_body_params(body : String) : Array(Param)
-      json_vars = body.scan(ILLUMINATE_CONTENT_JSON_VAR_RE).map(&.[1])
-      body.scan(ILLUMINATE_CONTENT_VAR_RE).map(&.[1]).uniq!.each do |raw|
-        body.scan(/\$(\w+)\s*=\s*json_decode\s*\(\s*\$#{Regex.escape(raw)}\b/) { |m| json_vars << m[1] }
+      lexer = Noir::PhpLexer.new(body, php_mode: true)
+      raw_vars = Hash(String, Int32).new
+      body.scan(ILLUMINATE_CONTENT_VAR_RE) do |match|
+        raw_vars[match[1]] ||= match.end(0) if lexer.in_code?(match.begin(0))
       end
-      php_json_keys(body, json_vars.uniq).map { |name| Param.new(name, "", "json") }
+      json_vars = body.scan(ILLUMINATE_CONTENT_JSON_VAR_RE).compact_map do |match|
+        match[1] if lexer.in_code?(match.begin(0))
+      end
+      body.scan(ILLUMINATE_ALIAS_JSON_VAR_RE) do |match|
+        if (raw_end = raw_vars[match[2]]?) && raw_end <= match.begin(0) && lexer.in_code?(match.begin(0))
+          json_vars << match[1]
+        end
+      end
+      php_json_keys(body, json_vars.uniq!, lexer).map { |name| Param.new(name, "", "json") }
     end
 
     # First-level keys read off `json_vars` in `code`, in first-seen order:
     # `$data['orderId']` (array style) or `$json->orderId` (object style).
     # `$data['customer']['email']` is the `customer` key, and a method call
     # (`$json->toArray()`) is not a key.
-    protected def php_json_keys(code : String, json_vars : Array(String)) : Array(String)
+    protected def php_json_keys(code : String, json_vars : Array(String), lexer : Noir::PhpLexer? = nil) : Array(String)
       keys = [] of String
       json_vars.each do |var|
         escaped = Regex.escape(var)
         code.scan(/\$#{escaped}\s*(?:\[\s*['"]([^'"\]]+)['"]\s*\]|->\s*([A-Za-z_]\w*)(?!\w|\s*\())/) do |m|
+          next if lexer && !lexer.in_code?(m.begin(0))
           name = m[1]? || m[2]?
           keys << name if name && !keys.includes?(name)
         end
