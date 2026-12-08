@@ -16,6 +16,11 @@ for (const path of ['/recent', '/popular', '/featured']) {
 }
 const status = '/status';
 app.get(`${status}/ready`, reply);
+const availability = '/availability';
+app.get('/inventory' + '/summary', reply);
+app.get('/inventory' + availability, reply);
+app.get(['/inventory' + '/authors', '/help'], reply);
+app.route('/inventory' + '/events').post(reply);
 app.route('/echo').all(reply);
 app.get(/^\/isbn\/(?<number>\d+)$/, reply);
 app.get('/search', reply);

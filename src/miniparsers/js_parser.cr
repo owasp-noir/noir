@@ -333,7 +333,15 @@ module Noir
             args = JSLiteralScanner.extract_paren_content(@source, @tokens[idx + 3].position + 2)
             first = args.try { |a| TopLevelSplit.split(a.content, ',', TopLevelSplit::Rules::JS_POSITIONAL_ARGS).first? }
             if first && !first.starts_with?('[') && !(@mount_middleware.try(&.call(first)) || JSMountPrefix.middleware?(first, @source))
-              prefixes = [JSMountPrefix.read(first, @mount_constants, @source, prefixes.first?, legacy_constants: @constants)]
+              # Unresolved mounts retain the prefix the lexer used to see
+              # and mark it as partial. Verb paths require the full expression.
+              token = @tokens[idx + 4]
+              legacy_prefix = if token.type == :string
+                                token.value if valid_route_path?(token.value)
+                              else
+                                prefixes.first?
+                              end
+              prefixes = [JSMountPrefix.read(first, @mount_constants, @source, legacy_prefix, legacy_constants: @constants)]
             end
           end
           if prefixes.empty?
@@ -716,10 +724,13 @@ module Noir
           depth -= 1
         end
 
-        # Only extract path tokens at the top level of the array
-        if depth == 0
+        # Read each top-level element once. Operands after a `+` belong
+        # to that element and do not register separate routes.
+        if depth == 0 && (idx == start_idx + 1 || @tokens[idx - 1].type == :comma)
           if token.type == :string
-            paths << PathEntry.new(token.value, false)
+            if entry = string_path_entry(idx)
+              paths << entry
+            end
           elsif token.type == :regex
             paths << PathEntry.new(format_regex_path(token.value), true)
           elsif token.type == :identifier || token.type == :template_literal
@@ -735,6 +746,16 @@ module Noir
       end
 
       paths
+    end
+
+    private def string_path_entry(idx : Int32) : PathEntry?
+      if @tokens[idx + 1]?.try(&.type) == :plus
+        # A partial read such as `'/files/' + suffix()` cannot establish
+        # that the literal on its own is served.
+        resolve_dynamic_path(idx, strict: true).try { |path| PathEntry.new(path, false) }
+      else
+        PathEntry.new(@tokens[idx].value, false)
+      end
     end
 
     # A verb on an unrelated receiver can look like a registration. Wait
@@ -785,7 +806,9 @@ module Noir
       if token.type == :lbracket
         paths = extract_array_paths(start_idx)
       elsif token.type == :string
-        paths << PathEntry.new(token.value, false)
+        if entry = string_path_entry(start_idx)
+          paths << entry
+        end
       elsif token.type == :template_literal || token.type == :identifier || (token.value == "this" && @tokens[start_idx + 1]?.try(&.type) == :dot)
         if token.type.in?(:identifier, :template_literal) && (scoped = loop_paths(start_idx, token))
           return scoped
@@ -2206,7 +2229,7 @@ module Noir
     end
 
     # Resolve dynamic path construction (template literals and concatenation)
-    private def resolve_dynamic_path(start_idx : Int32) : String?
+    private def resolve_dynamic_path(start_idx : Int32, *, strict : Bool = false) : String?
       return if start_idx >= @tokens.size
 
       # Handle pure template literal case: `${variable}/path`
@@ -2221,7 +2244,7 @@ module Noir
       end
 
       # Handle string concatenation cases (including template literals in concatenation)
-      result = ""
+      result = String::Builder.new
       idx = start_idx
 
       # Parse concatenation chain: var1 + var2 + '/path' + var3
@@ -2230,27 +2253,31 @@ module Noir
            (member_end = member_chain_end(idx)) > idx + 1 &&
            (member = @constants[member_name(idx, member_end)]?)
           # `ROUTES.users`, `this.path`: a member of an object constant.
-          result += member
+          result << member
           idx = member_end - 1
         elsif @tokens[idx].type == :identifier
           var_name = @tokens[idx].value
-          if @constants.has_key?(var_name)
-            result += @constants[var_name]
+          if value = @constants[var_name]?
+            result << value
           else
-            result += var_name # Keep variable name if not resolved
+            return if strict
+            result << var_name # Keep variable name if not resolved
           end
         elsif @tokens[idx].type == :string
-          result += @tokens[idx].value
+          result << @tokens[idx].value
         elsif @tokens[idx].type == :template_literal
           template = @tokens[idx].value
           # Basic variable substitution for ${variable} patterns
           @constants.each do |const_name, const_value|
             template = template.gsub("${#{const_name}}", const_value)
           end
-          result += template
+          return if strict && template.includes?("${")
+          result << template
         elsif @tokens[idx].type == :plus
+          return if strict
           # Continue to next token
         else
+          return if strict
           # End of concatenation chain
           break
         end
@@ -2265,7 +2292,9 @@ module Noir
         end
       end
 
-      result.empty? ? nil : result
+      return if strict && !@tokens[idx]?.try(&.type.in?(:comma, :rparen, :rbracket))
+      path = result.to_s
+      strict ? path : path.presence
     end
 
     private def member_name(start_idx : Int32, end_idx : Int32) : String
