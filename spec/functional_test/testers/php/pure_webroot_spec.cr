@@ -54,13 +54,13 @@ it "keeps served PHP scripts with Laravel-like routing text", tags: "functional"
     File.write(File.join(root, "public/routes/web.php"), <<-'PHP')
       <?php
       use Illuminate\Support\Facades\Route;
-      Route::get('/example', fn () => 'example');
+      Route::addRoute(['GET'], '/example', fn () => 'example');
       PHP
     File.write(File.join(root, "routes/api.php"), <<-'PHP')
       <?php
       use Illuminate\Support\Facades\Route;
       // Route::get('/example', fn () => 'example');
-      echo 'standalone';
+      echo Route::has('example') ? 'registered' : 'standalone';
       PHP
 
     tester = FunctionalTester.new("served PHP scripts", nil, nil, {
@@ -68,6 +68,33 @@ it "keeps served PHP scripts with Laravel-like routing text", tags: "functional"
       "only_techs" => YAML::Any.new("php_pure"),
     })
     tester.endpoints.map(&.url).sort!.should eq %w[/index.php /routes/api.php /routes/web.php]
+  ensure
+    FileUtils.rm_rf(root)
+  end
+end
+
+it "emits registered Laravel routes without serving their partially scanned route file", tags: "functional" do
+  root = File.tempname("php_partial_laravel_routes")
+  begin
+    Dir.mkdir_p(File.join(root, "routes"))
+    registrations = {
+      "Route::addRoute(['GET'], '/added', fn () => 'example');"   => "/added",
+      "Route::permanentRedirect('/old', '/new');"                 => "/old",
+      "Route::apiSingleton('account', AccountController::class);" => "/account",
+      "Route::name('named')->get('/named', fn () => 'example');"  => "/named",
+    }
+    registrations.each do |registration, url|
+      File.write(File.join(root, "routes/web.php"), <<-PHP)
+        <?php
+        use Illuminate\\Support\\Facades\\Route;
+        #{registration}
+        PHP
+
+      scan = FunctionalTester.new("partial Laravel route file", nil, nil, {
+        "base" => YAML::Any.new([YAML::Any.new(root)]),
+      })
+      scan.endpoints.map(&.url).uniq!.should eq([url])
+    end
   ensure
     FileUtils.rm_rf(root)
   end

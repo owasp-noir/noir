@@ -1,5 +1,6 @@
 require "../../engines/php_engine"
 require "../../../utils/call_fold"
+require "../../../utils/char_offsets"
 require "./php_switch_routes"
 
 module Analyzer::Php
@@ -89,7 +90,9 @@ module Analyzer::Php
     HIDDEN_DIR_URL_RE = %r{(?:^|/)\.(?!well-known/)[^/]+/}
 
     LARAVEL_ROUTE_IMPORT_RE = /\buse\s+\\?Illuminate\\Support\\Facades\\Route\s*;/i
-    LARAVEL_ROUTE_CALL_RE   = /\bRoute\s*::\s*(?:get|post|put|patch|delete|options|any|match|group|prefix|middleware|resource|apiResource|redirect|view)\s*\(/i
+    LARAVEL_ROUTE_CALL_RE   = /\bRoute\s*::\s*(\w+)\s*\(/i
+    LARAVEL_ROUTE_CHAIN_RE  = /\G\s*->\s*(\w+)\s*\(/i
+    LARAVEL_ROUTE_METHOD_RE = /\A(?:get|post|put|patch|delete|options|head|query|any|match|addRoute|group|prefix|middleware|(?:api)?(?:resources?|singleton)|redirect|permanentRedirect|view|inertia|livewire)\z/i
 
     # Document roots discovered in this scan.
     #
@@ -325,8 +328,24 @@ module Analyzer::Php
       return false unless File.basename(path).in?("web.php", "api.php") && File.basename(File.dirname(path)) == "routes"
       return false unless content.matches?(LARAVEL_ROUTE_IMPORT_RE)
 
-      code = Noir::PhpLexer.new(content).masked.join
-      code.matches?(LARAVEL_ROUTE_IMPORT_RE) && code.matches?(LARAVEL_ROUTE_CALL_RE)
+      lexer = Noir::PhpLexer.new(content)
+      code = lexer.masked.join
+      return false unless code.matches?(LARAVEL_ROUTE_IMPORT_RE)
+
+      offsets = Noir::CharOffsets.new(code)
+      code.scan(LARAVEL_ROUTE_CALL_RE) do |call|
+        loop do
+          return true if call[1].matches?(LARAVEL_ROUTE_METHOD_RE)
+
+          # Follow registrar calls such as Route::name(...)->get(...).
+          closing = lexer.matching_delimiter(offsets.end(call) - 1)
+          break unless closing
+          chained = offsets.match(LARAVEL_ROUTE_CHAIN_RE, closing + 1)
+          break unless chained
+          call = chained
+        end
+      end
+      false
     end
 
     # Every superglobal read in `code`, which has its comments blanked
