@@ -237,8 +237,9 @@ module Analyzer::Php
 
     # Route files can include siblings relative to __DIR__ or files in the
     # application's own app directory via app_path().
-    PHP_FILE_REF_RE      = /(['"])([^'"\n]*\.php)\1/
-    APP_ROUTE_INCLUDE_RE = /\b(?:require|include)(?:_once)?\s*\(?\s*\\?app_path\s*\(\s*\z/
+    PHP_FILE_REF_RE        = /(['"])([^'"\n]*\.php)\1/
+    APP_ROUTE_INCLUDE_RE   = /\b(?:require|include)(?:_once)?\s*\(?\s*\\?app_path\s*\(\s*\z/
+    APP_ROUTE_GROUP_ARG_RE = /\G\s*(?:,\s*)?\\?app_path\s*\(\s*(['"])[^'"\n]*\.php\1\s*,?\s*\)\s*,?\s*\)/i
 
     private def collect_route_wiring(content : String, source_path : String, base : String, prefixes : Hash(String, String), middleware : Hash(String, Array(String)),
                                      unresolved : Set(String), sibling_refs : Bool = false) : Nil
@@ -252,14 +253,19 @@ module Analyzer::Php
       # every `Route::…->group(` call, outermost first. A `Route::group([...], …)`
       # carries its prefix in the leading options array rather than the chain.
       groups = [] of Tuple(Int32, Int32, String?, Array(String))
+      app_path_offsets = Set(Int32).new
       imports = parse_use_imports(content)
       namespace = content.match(NAMESPACE_DECL_RE).try(&.[1])
       values = ValueScope.new(source_path, imports, namespace, vars: variable_table(content, parser), parser: parser)
       each_group_call(parser) do |start, open, close|
         prelude = lexer.source(start..open)
-        if options = content.match(/\G\s*(?:\[|array\s*\()/i, open + 1)
-          options_end = parser.close_of(options.end(0) - 1)
-          prelude += lexer.source(options.begin(0)..options_end) if options_end
+        argument_start = open + 1
+        if (options = content.match(/\G\s*(?:\[|array\s*\()/i, argument_start)) && (options_end = parser.close_of(options.end(0) - 1))
+          prelude += lexer.source(options.begin(0)..options_end)
+          argument_start = options_end + 1
+        end
+        if (argument = content.match(APP_ROUTE_GROUP_ARG_RE, argument_start)) && argument.end(0) == close + 1
+          app_path_offsets << argument.begin(1)
         end
         groups << {open, close, extract_group_prefix(prelude, values.copy_with(at: start, klass: enclosing_class(parser, start, namespace))), middleware_names(prelude.includes?("config") ? resolve_config_calls(prelude, source_path) : prelude, imports)}
         open + 1
@@ -273,7 +279,7 @@ module Analyzer::Php
         at = ref.begin(0)
         before_path = content[Math.max(0, at - 64)...at]
         dir_relative = before_path.matches?(/__DIR__\s*\.\s*\z/)
-        app_relative = sibling_refs && !base.empty? && before_path.matches?(APP_ROUTE_INCLUDE_RE)
+        app_relative = !base.empty? && (app_path_offsets.includes?(at) || (sibling_refs && before_path.matches?(APP_ROUTE_INCLUDE_RE)))
         next if sibling_refs && !dir_relative && !app_relative && !ref[2].matches?(/[Rr]outes\//)
         relative_to = if dir_relative
                         File.dirname(source_path)

@@ -4,8 +4,8 @@ require "../../func_spec.cr"
 # middleware of the groups around the include, on top of its includer's:
 # `Route::prefix('v1')->group(base_path('routes/api/v1.php'))` in
 # `routes/api.php`, `require __DIR__.'/admin.php'` inside an `auth` group,
-# a chain `api.php` -> `api/v1.php` -> `api/v1/beta.php`, and a route loaded
-# from the application directory with `app_path`. A top-level `require` adds nothing.
+# a chain `api.php` -> `api/v1.php` -> `api/v1/beta.php`, and routes loaded
+# from the application directory with `app_path` in a `require` or `group`.
 expected_endpoints = [
   Endpoint.new("/", "GET"),
   Endpoint.new("/admin/dashboard", "GET"),
@@ -13,6 +13,7 @@ expected_endpoints = [
   Endpoint.new("/api/v1/beta/flags", "GET"),
   Endpoint.new("/api/v2/orders", "GET"),
   Endpoint.new("/api/v3/projects", "GET"),
+  Endpoint.new("/api/v4/teams", "GET"),
   Endpoint.new("/login", "GET"),
 ]
 
@@ -29,6 +30,7 @@ describe "Laravel route file includes", tags: "functional" do
     tags.call("/admin/dashboard").should contain("auth")
     tags.call("/api/v2/orders").should contain("auth")
     tags.call("/api/v3/projects").should contain("auth")
+    tags.call("/api/v4/teams").should contain("auth")
     tags.call("/api/v1/users").should_not contain("auth")
     tags.call("/login").should_not contain("auth")
   end
