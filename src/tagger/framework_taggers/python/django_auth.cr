@@ -383,6 +383,10 @@ class DjangoAuthTagger < FrameworkTagger
       current = lines[idx].strip
       # Stop at blank lines or other definitions
       break if current.empty?
+      if current.starts_with?('#')
+        idx -= 1
+        next
+      end
       break if current.starts_with?("class ") || (current.starts_with?("def ") && idx < endpoint_line - 2)
 
       # The decorator's arguments may wrap onto the lines below it.

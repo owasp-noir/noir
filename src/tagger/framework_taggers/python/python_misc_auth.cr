@@ -197,8 +197,13 @@ class PythonMiscAuthTagger < FrameworkTagger
     while idx >= 0 && idx >= func_line - 5
       current = lines[idx].strip
       break if current.empty? && idx < func_line - 1
+      if current.starts_with?('#')
+        idx -= 1
+        next
+      end
+      break if current.matches?(/\A(?:async\s+def|def|class|import|from)\b/)
 
-      matched(all_patterns, current).try { |hit| found << hit }
+      matched(all_patterns, current.sub(/#.*/, "").strip).try { |hit| found << hit }
 
       idx -= 1
     end
@@ -206,6 +211,7 @@ class PythonMiscAuthTagger < FrameworkTagger
   end
 
   SANIC_ROUTE = /\A@[\w.]+\.(?:route|get|post|put|patch|delete|head|options|websocket)\s*\(/
+  PYTHON_TEST = Noir::FileRole::Convention.new(:test, path: /(?:\A|\/)tests?\//, name: /\A(?:test_.*|.*_test|conftest)\.py\z/)
 
   private def matched(patterns : Array({Regex, String}), line : String) : {String?, String}?
     patterns.each { |pattern, desc| return {desc, line} if line.matches?(pattern) }
@@ -263,15 +269,19 @@ class PythonMiscAuthTagger < FrameworkTagger
   private def litestar_backends : Array(LitestarBackend)
     @litestar_backends ||= begin
       found = [] of LitestarBackend
-      sources = collect_files_by_extension(".py").compact_map { |file| read_file(file).try { |content| {file, content} } }
+      sources = collect_files_by_extension(".py").compact_map do |file|
+        next unless file_role(file, PYTHON_TEST).production?
+        read_file(file).try { |content| {file, content} }
+      end
       sources.each do |file, content|
         next unless content.includes?("Auth")
         lines = content.lines
         lines.each_with_index do |line, idx|
+          next if line.lstrip.starts_with?('#')
           m = line.match(LITESTAR_AUTH_BACKEND) || next
           wired = /\b#{Regex.escape(m[1])}\.(?:on_app_init|middleware)\b/
           wiring = sources.compact_map do |other, text|
-            next unless text.matches?(wired)
+            next unless text.each_line.any? { |l| !l.lstrip.starts_with?('#') && l.matches?(wired) }
             other if other == file || python_imported_symbols(other)[m[1]]?.try(&.[0]) == file
           end
           next if wiring.empty?

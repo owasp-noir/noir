@@ -203,7 +203,7 @@ class FlaskAuthTagger < FrameworkTagger
       router = route_line.strip.match(ROUTE_DECORATOR).try(&.[1]) || next
       hook = "@#{router}.before_request"
       lines.each_with_index do |text, idx|
-        next unless text.strip == hook
+        next unless text.sub(/#.*/, "").strip == hook
         def_idx = idx + 1
         while def_idx < lines.size && lines[def_idx].lstrip.starts_with?('@')
           entry = Listed.new(path_info.path, lines[def_idx].strip, lines[def_idx].strip)
@@ -496,7 +496,10 @@ class FlaskAuthTagger < FrameworkTagger
   private def login_disabled? : Bool
     if (known = @login_disabled).nil?
       known = @login_disabled = collect_files_by_extension(".py").any? do |file|
-        file_role(file, PYTHON_TEST).production? && !!CodeLocator.instance.read_source(file).try(&.matches?(LOGIN_DISABLED_SET))
+        next false unless file_role(file, PYTHON_TEST).production?
+        source = CodeLocator.instance.read_source(file) || next false
+        next false unless source.includes?("LOGIN_DISABLED")
+        source.each_line.any? { |line| line.sub(/#.*/, "").matches?(LOGIN_DISABLED_SET) }
       end
     end
     known

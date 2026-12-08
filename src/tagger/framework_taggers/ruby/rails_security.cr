@@ -85,10 +85,12 @@ class RailsSecurityTagger < FrameworkTagger
   private def class_macro_flags(path : String, lines : Array(String)) : Array(UInt8)
     @class_macro_flags[path] ||= lines.map do |line|
       current = line.strip
+      next 0_u8 if current.starts_with?('#')
+      code = current.sub(/\s+#.*/, "")
       flags = 0_u8
-      flags |= CSRF_LINE if current.matches?(CSRF_ANY)
-      flags |= RATE_LIMIT_LINE if current.matches?(RATE_LIMIT_PATTERN)
-      flags |= CLASS_LINE if current.starts_with?("class ")
+      flags |= CSRF_LINE if code.matches?(CSRF_ANY)
+      flags |= RATE_LIMIT_LINE if code.matches?(RATE_LIMIT_PATTERN)
+      flags |= CLASS_LINE if code.starts_with?("class ")
       flags
     end
   end
@@ -243,7 +245,12 @@ class RailsSecurityTagger < FrameworkTagger
     end_idx = [action_line + 25, lines.size - 1].min
 
     while idx <= end_idx
-      current = lines[idx].strip
+      raw = lines[idx].strip
+      if raw.starts_with?('#')
+        idx += 1
+        next
+      end
+      current = raw.sub(/\s+#.*/, "")
       # Stop at the next method definition (left the action body).
       break if current.starts_with?("def ") && idx > action_line
 
@@ -274,10 +281,10 @@ class RailsSecurityTagger < FrameworkTagger
   # With no filter it applies to every action. An unknown action name is
   # treated conservatively: skip for only:, keep for except:.
   private def macro_applies?(line : String, action_name : String?) : Bool
-    if line.includes?("only:")
-      action_in_filter?(line, action_name)
-    elsif line.includes?("except:")
-      !action_in_filter?(line, action_name)
+    if idx = line.index(/\bonly\s*:/)
+      action_in_filter?(line[idx..], action_name)
+    elsif idx = line.index(/\bexcept\s*:/)
+      !action_in_filter?(line[idx..], action_name)
     else
       true
     end
