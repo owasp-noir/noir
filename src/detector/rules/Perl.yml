@@ -5,7 +5,7 @@ Catalyst:
     any:
       - all:
           - files: {basenames: [cpanfile, Makefile.PL, dist.ini, META.json, META.yml]}
-          - contains: 'Catalyst'
+          - regex: '(?m)^[^#\n]*(?:[''"]Catalyst(?:::[\w:]+)?[''"]|^[ \t]*Catalyst(?:::[\w:]+)?[ \t]*(?:=>|=|:))'
       - all:
           - files: {extensions: [.pl, .pm, .psgi, .t]}
           - contains:
@@ -50,6 +50,8 @@ Catalyst:
           package MyApp::Controller::Api;
           use CatalystX::Routes;
     no_match:
+      - {path: 'cpanfile', content: "# requires 'Catalyst::Runtime';\nrequires 'DBI';"}
+      - {path: 'Makefile.PL', content: "WriteMakefile(ABSTRACT => 'Not built with Catalyst');"}
       - path: 'script/plain.pl'
         content: |-
           use strict;
@@ -74,7 +76,7 @@ Dancer2:
     any:
       - all:
           - files: {basenames: [cpanfile, cpanfile.snapshot, Makefile.PL, dist.ini, META.json, META.yml]}
-          - contains: 'Dancer2'
+          - regex: '(?m)^[^#\n]*(?:[''"]Dancer2(?:::[\w:]+)?[''"]|^[ \t]*Dancer2(?:::[\w:]+)?(?:-[0-9]|[ \t]+[0-9>=<]|[ \t]*(?:=>|=|:)))'
       - all:
           - files: {extensions: [.pl, .pm, .psgi, .t]}
           - contains:
@@ -126,6 +128,7 @@ Dancer2:
 
           1;
     no_match:
+      - {path: 'cpanfile', content: "# requires 'Dancer2';\nrequires 'DBI';"}
       - path: 'script/plain.pl'
         content: |-
           use strict;
@@ -151,8 +154,8 @@ Mojolicious:
   match:
     any:
       - all:
-          - files: {extensions: [cpanfile, Makefile.PL, dist.ini, META.json, META.yml]}
-          - contains: 'Mojolicious'
+          - files: {basenames: [cpanfile, Makefile.PL, dist.ini, META.json, META.yml]}
+          - regex: '(?m)^[^#\n]*(?:[''"]Mojolicious(?:::[\w:]+)?[''"]|^[ \t]*Mojolicious(?:::[\w:]+)?[ \t]*(?:=>|=|:))'
       - all:
           - files: {extensions: [.pl, .pm, .psgi, .t]}
           - contains:
@@ -195,6 +198,7 @@ Mojolicious:
 
           1;
     no_match:
+      - {path: 'cpanfile', content: "# requires 'Mojolicious';\nrequires 'DBI';"}
       - path: 'script/plain.pl'
         content: |-
           use strict;

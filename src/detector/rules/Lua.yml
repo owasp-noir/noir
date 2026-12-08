@@ -27,7 +27,7 @@ Lapis:
     any:
       - all:
           - files: {extensions: [.rockspec]}
-          - regex: '\blapis\b'
+          - regex: '[''"]lapis(?:\s|[''"~<>=])'
           - contains:
               - 'dependencies'
               - 'dependency'
@@ -53,6 +53,11 @@ Lapis:
       - {path: 'app.lua', content: "local app = lapis.Application()"}
       - {path: 'app.moon', content: "class extends lapis.Application"}
     no_match:
+      - path: 'x.rockspec'
+        content: |-
+          package = "x"
+          description = { summary = "Inspired by lapis web framework" }
+          dependencies = { "lua >= 5.1" }
       - {path: 'app.lua', content: "print('hi')"}
       - {path: 'app.rb', content: "require 'lapis'"}
 

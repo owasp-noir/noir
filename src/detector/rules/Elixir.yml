@@ -162,9 +162,7 @@ Plug:
     any:
       - all:
           - files: {path_segments: [mix.exs]}
-          - contains:
-              - '{:plug,'
-              - 'plug:'
+          - regex: '(?m)^[^#\n]*(?:\{\s*:plug\s*,|\bplug:\s*["''])'
       - all:
           - files: {extensions: [.ex, .exs]}
           - not:

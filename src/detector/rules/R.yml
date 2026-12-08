@@ -3,17 +3,17 @@ Plumber:
   files: {extensions: [.R, .r]}
   match:
     any:
-      - regex: 'library\s*\(\s*plumber\s*\)'
-      - regex: 'require\s*\(\s*plumber\s*\)'
+      - regex: '(?m)^[^#\n]*\b(?:library|require)\s*\(\s*[''"]?plumber[''"]?\s*(?:,|\))'
       - regex: '(?msi)^\s*#\*\s*@(?:get|post|put|delete|patch|head|options|apiTitle|apiDescription|param|serializer)\b'
-      - regex: '(?i)\bpr_(?:get|post|put|delete|patch|head|options|handle|mount)\b'
-      - contains: 'plumber::'
+      - regex: '(?m)^[^#\n]*(?i)\bpr_(?:get|post|put|delete|patch|head|options|handle|mount)\b'
+      - regex: '(?m)^[^#\n]*\bplumber::'
   examples:
     match:
       - path: api.R
         content: |-
           library(plumber)
           library(ggplot2)
+      - {path: api.R, content: 'library("plumber")'}
       - path: api.R
         content: |-
           #* @get /echo
@@ -27,6 +27,7 @@ Plumber:
             pr_get("/hello", function() "Hello") %>%
             pr_run()
     no_match:
+      - {path: script.R, content: "# library(plumber)\nmean(1:10)"}
       - path: script.R
         content: |-
           print("Hello World")

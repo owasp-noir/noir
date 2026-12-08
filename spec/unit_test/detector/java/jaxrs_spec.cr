@@ -81,7 +81,7 @@ describe "Detect Java JAX-RS" do
 
     begin
       opts = create_test_options
-      opts["base"] = [root]
+      opts["base"] = YAML::Any.new([YAML::Any.new(root)])
       instance = Detector::Java::JaxRs.new opts
       instance.detect(resource, File.read(resource)).should be_false
     ensure

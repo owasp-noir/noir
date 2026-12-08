@@ -4,8 +4,11 @@ Cowboy:
   match:
     any:
       - all:
-          - files: {extensions: [.app.src], basenames: [rebar.config, erlang.mk]}
-          - regex: '(?:^|[\s,{"])cowboy(?:_[a-z]+)?(?=$|[\s,}"])'
+          - files: {extensions: [.app.src], basenames: [rebar.config]}
+          - regex: '(?m)^[^%\n"]*(?:(?:[{\[,][ \t]*|^[ \t]*)cowboy(?:_[a-z]+)?(?=[ \t]*(?:[,}\]]|$|%)))'
+      - all:
+          - files: {basenames: [erlang.mk]}
+          - regex: '(?m)^[^#\n]*\bDEPS\b[^\n]*\bcowboy(?:_[a-z]+)?\b'
       - all:
           - files: {extensions: [.erl, .hrl]}
           - any:
@@ -25,6 +28,8 @@ Cowboy:
               {cowboy, "2.10.0"},
               {jsx, "3.1.0"}
           ]}.
+      - {path: 'rebar.config', content: "{deps, [cowboy]}."}
+      - {path: 'erlang.mk', content: "DEPS = cowboy jsx"}
       - path: 'src/my_app.erl'
         content: |-
           -module(my_app).
@@ -41,6 +46,8 @@ Cowboy:
 
           init(Req, State) -> {cowboy_rest, Req, State}.
     no_match:
+      - {path: 'rebar.config', content: "% {cowboy, \"2.10.0\"}\n{deps, [jsx]}."}
+      - {path: 'my_app.app.src', content: "{application, my_app, [{description, \"Not a cowboy app\"}]}."}
       - path: 'mix.exs'
         content: |-
           defmodule MyApp.MixProject do
@@ -68,8 +75,11 @@ Elli:
   match:
     any:
       - all:
-          - files: {extensions: [.app.src], basenames: [rebar.config, erlang.mk]}
-          - regex: '(?:^|[\s,{"])elli(?:_[a-z]+)?(?=$|[\s,}"])'
+          - files: {extensions: [.app.src], basenames: [rebar.config]}
+          - regex: '(?m)^[^%\n"]*(?:(?:[{\[,][ \t]*|^[ \t]*)elli(?:_[a-z]+)?(?=[ \t]*(?:[,}\]]|$|%)))'
+      - all:
+          - files: {basenames: [erlang.mk]}
+          - regex: '(?m)^[^#\n]*\bDEPS\b[^\n]*\belli(?:_[a-z]+)?\b'
       - all:
           - files: {extensions: [.erl, .hrl]}
           - any:
@@ -84,6 +94,7 @@ Elli:
           {deps, [
               {elli, "3.3.0"}
           ]}.
+      - {path: 'rebar.config', content: "{deps, [elli]}."}
       - path: 'src/my_callback.erl'
         content: |-
           -module(my_callback).
@@ -92,6 +103,8 @@ Elli:
           handle(Req, _Args) ->
               handle(Req#req.method, elli_request:path(Req), Req).
     no_match:
+      - {path: 'rebar.config', content: "% {elli, \"3.3.0\"}"}
+      - {path: 'my_app.app.src', content: "{application, my_app, [{description, \"elli benchmark\"}]}."}
       - path: 'src/math_utils.erl'
         content: |-
           -module(math_utils).

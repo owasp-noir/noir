@@ -8,7 +8,7 @@ Giraffe:
           - regex: '(?ms)^\s*nuget\s+Giraffe(?:\s|$)'
       - all:
           - files: {extensions: [.fsproj, .csproj]}
-          - regex: '<PackageReference\s+Include="Giraffe"'
+          - regex: '(?m)^(?![ \t]*<!--).*<PackageReference\s+Include\s*=\s*["'']Giraffe["'']'
       - all:
           - files: {extensions: [.fs, .fsx]}
           - any:
@@ -31,5 +31,6 @@ Giraffe:
           let webApp = route "/" >=> text "ok"
       - {path: 'Program.fs', content: "let app: HttpHandler = choose [ route \"/x\" >=> text \"\" ]"}
     no_match:
+      - {path: 'App.fsproj', content: "<!-- <PackageReference Include=\"Giraffe\" Version=\"6.0.0\" /> -->"}
       - {path: 'Program.fs', content: "let main () = printfn \"hi\""}
       - {path: 'Program.cs', content: "open Giraffe"}
