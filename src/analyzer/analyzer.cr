@@ -157,7 +157,7 @@ private def analyze_scanned_endpoints(options, techs, logger, failures, openapi_
               raw_model
             end
     logger.sub "➔ AI Analyzer: Server=#{Noir::Redact.url(provider)}, Model=#{model}"
-    techs << "ai"
+    techs << "ai" unless techs.includes?("ai")
   end
 
   # Run tech analyzers concurrently to avoid long stalls from a single analyzer
