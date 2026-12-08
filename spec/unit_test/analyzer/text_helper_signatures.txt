@@ -287,13 +287,15 @@ src/tagger/framework_taggers/java/spring_auth.cr: private def each_statement(cod
 src/analyzer/engines/play_route_support.cr: private def split_route_action_params(params_str : String) : Array(String)
 src/analyzer/engines/play_route_support.cr: private def top_level_operator_index(text : String, operator : String) : Int32?
 
-# javascript (9 / 22 / 20)
+# javascript (10 / 22 / 20)
 # JSLiteralScanner handles regex context, character classes and nested template substitutions. JSRouteExtractor additionally handles URL slashes and line resynchronization. Positional splitting treats backticks as flat quotes and keeps empty slots. The CLI and parser also match already-tokenized input.
+# JSRouteExtractor's public comment stripper caches the result of its one private masking implementation.
 # Mask
 src/analyzer/analyzers/javascript/egg.cr: private def controller_code(file : String) : String
 src/analyzer/engines/javascript_engine.cr: protected def string_literal_mask(content : String) : Array(Bool)
 src/miniparsers/js_route_extractor.cr: private def self.stripped_source(path : String) : String
 src/miniparsers/js_route_extractor.cr: def self.strip_js_comments(content : String) : String
+src/miniparsers/js_route_extractor.cr: private def self.mask_js_comments(content : String) : String
 src/tagger/framework_taggers/javascript/express_auth.cr: private def code_with_words(text : String) : String
 src/tagger/framework_taggers/javascript/js_read_shape.cr: private def blank_strings(code : String) : String
 src/tagger/framework_taggers/javascript/nextjs_auth.cr: private def typed_code(line : String) : String
