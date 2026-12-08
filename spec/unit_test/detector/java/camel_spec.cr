@@ -32,4 +32,13 @@ describe "Detect Java Apache Camel" do
   it "unrelated YAML mapping" do
     instance.detect("application.yml", "server:\n  port: 8080\nrest:\n  path: /x\n").should be_false
   end
+  it "does not match generic YAML lists with scalar from/route keys" do
+    instance.detect("redirects.yml", "- from: /old\n  to: /new\n").should be_false
+    instance.detect("routes.yml", "- route: /api/v1\n  target: backend\n").should be_false
+    instance.detect("gateway.yml", "- route:\n    path: /api\n    service: users\n").should be_false
+  end
+  it "matches uppercase Java and XML extensions" do
+    instance.detect("RestRoutes.JAVA", "import org.apache.camel.builder.RouteBuilder;").should be_true
+    instance.detect("ROUTES.XML", "<routes xmlns=\"http://camel.apache.org/schema/spring\"/>").should be_true
+  end
 end

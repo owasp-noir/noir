@@ -17,7 +17,7 @@ module Detector::CSharp
     def detect(filename : String, file_contents : String) : Bool
       check_routeconfig filename, file_contents
 
-      if filename.includes?("packages.config")
+      if File.basename(filename).downcase == "packages.config"
         return true if file_contents.includes?("Microsoft.AspNet.Mvc")
       end
 
@@ -41,7 +41,7 @@ module Detector::CSharp
     end
 
     def check_routeconfig(filename : String, file_contents : String)
-      return unless filename.includes?("RouteConfig.cs")
+      return unless File.basename(filename).downcase == "routeconfig.cs"
 
       if file_contents.includes?(".MapRoute")
         locator = CodeLocator.instance

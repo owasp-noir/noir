@@ -101,6 +101,10 @@ describe "Detect C# ASP.Net MVC" do
     instance.detect("Controllers/UsersController.cs", source).should be_false
   end
 
+  it "does not match backup or prefix-named packages.config files" do
+    instance.detect("backup.packages.config", "<package id=\"Microsoft.AspNet.Mvc\" version=\"5.2.9\" />").should be_false
+  end
+
   it "does not match unrelated cs file" do
     source = <<-CS
       using System;

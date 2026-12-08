@@ -11,7 +11,7 @@ module Detector::Groovy
     # is what answers — and keeping it a pure string test keeps the
     # per-file lookup off the base resolution.
     detector_for "groovy_grails",
-      extensions: %w[.groovy .gsp .gradle .gradle.kts .java .yml .yaml .xml],
+      extensions: %w[.groovy .gsp .gradle .gradle.kts .yml .yaml .xml],
       path_segments: %w[/grails-app/]
 
     GRADLE_FILES = {"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
@@ -24,7 +24,7 @@ module Detector::Groovy
          (file_contents.match(/['"]org\.grails(?:\.[a-z0-9_]+)?:[\w.-]+/) ||
          file_contents.match(/group:\s*['"]org\.grails(?:\.[a-z0-9_]+)?['"]/) ||
          file_contents.match(/apply\s+plugin:\s*['"]org\.grails\./) ||
-         file_contents.match(/id\s+['"]org\.grails\./))
+         file_contents.match(/\bid(?:\s*\(\s*|\s+)['"]org\.grails\./))
         return true
       end
 
@@ -48,15 +48,21 @@ module Detector::Groovy
       # GSP (Groovy Server Pages) files only exist in Grails projects.
       return true if filename.ends_with?(".gsp")
 
-      # `application.yml` / `application.groovy` carrying a `grails:` block.
-      if (base == "application.yml" || base == "application.groovy") &&
+      # `application.yml` / `application.yaml` carrying a `grails:` block, or
+      # `application.groovy` carrying Groovy ConfigSlurper `grails { ... }` / `grails.* =`.
+      if (base == "application.yml" || base == "application.yaml") &&
          file_contents.match(/^\s*grails\s*:/m)
+        return true
+      end
+
+      if base == "application.groovy" &&
+         file_contents.match(/^\s*grails\s*(?:\{|(?:\.[\w-]+)+\s*=)/m)
         return true
       end
 
       return false unless filename.ends_with?(".groovy")
 
-      return true if file_contents.includes?("import grails.")
+      return true if file_contents.matches?(/^\s*import\s+(?:static\s+)?grails\./m)
 
       false
     end

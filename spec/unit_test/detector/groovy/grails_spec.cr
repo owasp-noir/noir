@@ -95,6 +95,25 @@ describe "Detect Groovy Grails" do
     instance.detect("project/src/main/groovy/Foo.groovy", "import grails.gorm.transactions.Transactional").should be_true
   end
 
+  it "build_gradle_kts_with_kotlin_dsl_plugin" do
+    content = <<-GRADLE
+      plugins {
+          id("org.grails.grails-web") version "6.1.0"
+      }
+      GRADLE
+    instance.detect("build.gradle.kts", content).should be_true
+  end
+
+  it "application_yaml_and_application_groovy" do
+    instance.detect("application.yaml", "grails:\n  profile: web\n").should be_true
+    instance.detect("application.groovy", "grails.plugin.springsecurity.active = true\n").should be_true
+    instance.detect("application.groovy", "grails {\n  mime.types = []\n}\n").should be_true
+  end
+
+  it "ignores_commented_grails_import" do
+    instance.detect("project/src/main/groovy/Foo.groovy", "// import grails.web.Controller\nprintln 'hi'").should be_false
+  end
+
   it "non_groovy_file_outside_grails_app" do
     instance.detect("project/src/main/groovy/Foo.groovy", "println 'hi'").should be_false
   end
