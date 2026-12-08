@@ -351,7 +351,24 @@ class FunctionalTester
   end
 
   def perform_tests
+    if output = ENV["NOIR_ANALYZER_BENCHMARK_MANIFEST"]?
+      record_benchmark_case(output)
+    end
     test_detect
     test_analyze
+  end
+
+  # The benchmark reads the same expectations as these specs, including
+  # handwritten cases registered alongside the YAML fixtures.
+  private def record_benchmark_case(output : String)
+    defaults = ConfigInitializer.new.default_options
+    options = @app.options.reject { |name, value| name == "nolog" || defaults[name]? == value }
+    endpoints = @expected_endpoints.map do |endpoint|
+      {url: endpoint.url, method: endpoint.method, protocol: endpoint.protocol,
+       params: endpoint.params.map { |param| {name: param.name, type: param.param_type} }}
+    end
+    File.open(output, "a") do |io|
+      io.puts({fixture: @path, options: options, counts: @expected_count, endpoints: endpoints}.to_json)
+    end
   end
 end
