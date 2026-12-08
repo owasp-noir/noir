@@ -22,7 +22,10 @@ class OutputBuilderOas3 < OutputBuilder
       parameters = [] of Hash(String, JSON::Any)
       json_properties = {} of String => JSON::Any
       xml_properties = {} of String => JSON::Any
+      json_required = [] of String
+      xml_required = [] of String
       form_properties = {} of String => JSON::Any
+      form_required = [] of String
       file_properties = {} of String => JSON::Any
 
       url_parts = split_route_url(endpoint)
@@ -38,33 +41,37 @@ class OutputBuilderOas3 < OutputBuilder
         case param.request_type
         when "json"
           # JSON body parameters go into requestBody
-          json_properties[param.name] = schema_string
+          json_properties[param.name] = param_schema(param.schema)
+          json_required << param.name if param.required
         when "form"
           # Form data parameters go into requestBody
-          form_properties[param.name] = schema_string
+          form_properties[param.name] = param_schema(param.schema)
+          form_required << param.name if param.required
         when "file"
           # Upload fields used to fall through to `in: query` (same class of
           # bug `body` → `json` already fixed). Postman already emits them as
           # formdata files; OAS must put them in multipart/form-data.
           file_properties[param.name] = json_any({"type" => "string", "format" => "binary"})
+          form_required << param.name if param.required
         when "xml"
           # Play `asXml` / Tapir `xmlBody` record a whole request body as
           # `param_type: xml` (name typically `body`). The default branch
           # used to emit `in: query`. Mirror the JSON requestBody shape
           # under `application/xml`.
-          xml_properties[param.name] = schema_string
+          xml_properties[param.name] = param_schema(param.schema)
+          xml_required << param.name if param.required
         when "header"
           # Header parameters
-          parameters << openapi_parameter(param.name, "header", false)
+          parameters << openapi_parameter(param, "header")
         when "path"
           # Path parameters
-          parameters << openapi_parameter(param.name, "path", true)
+          parameters << openapi_parameter(param, "path")
         when "cookie"
           # Cookie parameters (supported in OAS3)
-          parameters << openapi_parameter(param.name, "cookie", false)
+          parameters << openapi_parameter(param, "cookie")
         else
           # Default to query parameter
-          parameters << openapi_parameter(param.name, "query", false)
+          parameters << openapi_parameter(param, "query")
         end
       end
 
@@ -95,12 +102,12 @@ class OutputBuilderOas3 < OutputBuilder
 
       # Add requestBody for JSON content
       unless json_properties.empty?
-        request_content["application/json"] = object_body(json_properties)
+        request_content["application/json"] = object_body(json_properties, json_required)
       end
 
       # Add requestBody for XML content (Play asXml / Tapir xmlBody)
       unless xml_properties.empty?
-        request_content["application/xml"] = object_body(xml_properties)
+        request_content["application/xml"] = object_body(xml_properties, xml_required)
       end
 
       # Add requestBody for form / file uploads. A file field forces
@@ -108,9 +115,9 @@ class OutputBuilderOas3 < OutputBuilder
       # urlencoded cannot carry a binary part. File-only uploads still get
       # multipart rather than a misleading query parameter.
       if !file_properties.empty?
-        request_content["multipart/form-data"] = object_body(form_properties.merge(file_properties))
+        request_content["multipart/form-data"] = object_body(form_properties.merge(file_properties), form_required.uniq!)
       elsif !form_properties.empty?
-        request_content["application/x-www-form-urlencoded"] = object_body(form_properties)
+        request_content["application/x-www-form-urlencoded"] = object_body(form_properties, form_required)
       end
 
       unless request_content.empty?
@@ -150,8 +157,8 @@ class OutputBuilderOas3 < OutputBuilder
     ob_puts oas3_hash.to_pretty_json
   end
 
-  private def object_body(properties : Hash(String, JSON::Any)) : JSON::Any
-    json_any({"schema" => {"type" => "object", "properties" => properties}})
+  private def object_body(properties : Hash(String, JSON::Any), required : Array(String)) : JSON::Any
+    json_any({"schema" => object_schema(properties, required)})
   end
 
   # `[]?`, not `[]`: `config_initializer` seeds every key for CLI runs, but a

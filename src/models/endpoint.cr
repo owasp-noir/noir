@@ -225,8 +225,15 @@ struct Endpoint
   # `params_to_hash`/`==` already collapse on name+request_type, so deduping
   # here only trims redundant entries.
   def push_param(param : Param)
-    return if @params.any? { |existing| existing.name == param.name && existing.request_type == param.request_type }
-    @params << param
+    if index = @params.index { |existing| existing.name == param.name && existing.request_type == param.request_type }
+      return if param.schema.nil? && param.required.nil?
+      existing = @params[index]
+      existing.schema ||= param.schema
+      existing.required = param.required if existing.required.nil?
+      @params[index] = existing
+    else
+      @params << param
+    end
   end
 
   # Add a callee, deduping by (name, path) and enforcing the
@@ -277,6 +284,31 @@ struct Endpoint
   end
 end
 
+# Shape metadata is optional so inventory from older analyzers and saved
+# reports keeps its existing representation.
+class ParamSchema
+  include JSON::Serializable
+  include YAML::Serializable
+
+  alias Scalar = String | Bool | Int64 | Float64
+
+  getter data_type : String
+  @[JSON::Field(key: "enum")]
+  @[YAML::Field(key: "enum")]
+  getter enum_values : Array(Scalar)?
+  getter properties : Array(Param)?
+  getter items : ParamSchema?
+
+  def initialize(@data_type : String, *, @enum_values : Array(Scalar)? = nil,
+                 @properties : Array(Param)? = nil, @items : ParamSchema? = nil)
+  end
+
+  def detached_copy : ParamSchema
+    ParamSchema.new(@data_type, enum_values: @enum_values.try(&.dup),
+      properties: @properties.try(&.map(&.detached_copy)), items: @items.try(&.detached_copy))
+  end
+end
+
 struct Param
   include JSON::Serializable
   include YAML::Serializable
@@ -296,6 +328,9 @@ struct Param
     @param_type = param_type
     @tags = [] of Tag
   end
+
+  property schema : ParamSchema? = nil
+  property required : Bool? = nil
 
   def name=(name : String)
     @name = Param.scrub(name)
@@ -345,6 +380,8 @@ struct Param
   def detached_copy : Param
     copy = Param.new(@name, @value, @param_type)
     @tags.each { |tag| copy.add_tag(tag) }
+    copy.schema = @schema.try(&.detached_copy)
+    copy.required = @required
     copy
   end
 end

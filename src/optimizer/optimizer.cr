@@ -197,7 +197,10 @@ class EndpointOptimizer
       seen_params = Set(Tuple(String, String)).new
       endpoint.params.each do |param|
         next if param.name.includes?(" ") || param.name.blank?
-        next unless seen_params.add?({param.name, param.request_type})
+        unless seen_params.add?({param.name, param.request_type})
+          tiny_tmp.push_param(param) if param.schema || !param.required.nil?
+          next
+        end
         # `request_type`, not `param_type`: the fourteen analyzers that
         # spell a request body `body` rather than `json` produce params no
         # `--pvalue json=` (or `--pvalue any=`) rule ever matched, so their
@@ -490,8 +493,7 @@ class EndpointOptimizer
       next if drop_sample_body && collection_body_param?(param)
       next if skip_path && param.param_type == "path"
 
-      existing_param = target.params.find { |target_param| target_param.name == param.name && target_param.request_type == param.request_type }
-      target.params << param unless existing_param
+      target.push_param(param)
     end
   end
 

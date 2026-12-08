@@ -1721,11 +1721,17 @@ module Analyzer::Python
           end
         end
 
+        result = Param.new(fastapi_wire_name(param, param_type), default_value, param_type)
         if param_type == "json"
-          fields.clear if fastapi_param_declaration(param).matches?(BODY_EMBED_RE)
-          bodies[params.size] = fields
+          embedded = fastapi_param_declaration(param).matches?(BODY_EMBED_RE)
+          bodies[params.size] = embedded ? [] of Param : fields
+          if fields.any? { |field| field.schema || !field.required.nil? }
+            result.schema = ParamSchema.new("object", properties: fields)
+          end
         end
-        params << Param.new(fastapi_wire_name(param, param_type), default_value, param_type)
+        result.schema ||= fastapi_annotation_schema(param.type, source, path, base_path, [] of Tuple(::String?, ::String))
+        result.required = python_input_required(param.default) if result.schema
+        params << result
       end
 
       if bodies.size == 1 && params.none? { |param| param.param_type == "form" }
@@ -2375,22 +2381,31 @@ module Analyzer::Python
     def find_base_model_params(source : ::String, class_name : ::String, param_name : ::String,
                                visited : Set(::String) = Set(::String).new,
                                path : ::String? = nil, base_path : ::String? = nil,
-                               location : ::String = "json") : Array(Param)
-      fields = [] of Tuple(::String, Bool, ::String)
+                               location : ::String = "json", schema_ancestors = [] of Tuple(::String?, ::String)) : Array(Param)
+      fields = [] of ModelField
       result = collect_model_fields(source, class_name, param_name, visited, path, base_path, fields)
       return result if result.is_a?(Array(Param))
       camel = result
-      fields.map do |name, explicit, default|
-        Param.new(camel && !explicit ? name.split('_').map_with_index { |part, i| i == 0 ? part : part.capitalize }.join : name, default, location)
+      ancestors = schema_ancestors + [{path, class_name}]
+      fields.map do |field|
+        name = field.name
+        name = name.split('_').map_with_index { |part, i| i == 0 ? part : part.capitalize }.join if camel && !field.explicit_alias
+        param = Param.new(name, return_literal_value(field.default), location)
+        param.schema = fastapi_annotation_schema(field.type_hint, field.source, field.path, base_path, ancestors)
+        param.required = python_input_required(field.default)
+        param
       end
     end
 
-    # Fills `fields` with `{wire name, explicit alias?, default}` for
+    private record ModelField, name : ::String, explicit_alias : Bool, type_hint : ::String,
+      default : ::String, source : ::String, path : ::String?
+
+    # Fills `fields` with input declarations for
     # `class_name` and its bases, returning whether an alias generator
     # camelizes them (nil when none is set), or the enum shortcut params.
     private def collect_model_fields(source : ::String, class_name : ::String, param_name : ::String,
                                      visited : Set(::String), path : ::String?, base_path : ::String?,
-                                     fields : Array(Tuple(::String, Bool, ::String))) : Bool? | Array(Param)
+                                     fields : Array(ModelField)) : Bool? | Array(Param)
       return unless visited.add?("#{path}\u{0}#{class_name}")
       class_codeblock = parse_code_block(source, /\s*class\s*#{class_name}\s*\(/)
       return if class_codeblock.nil?
@@ -2433,11 +2448,93 @@ module Analyzer::Python
         next if field.nil? || field.type.empty? || field.type.starts_with?("ClassVar")
 
         name = model_field_wire_name(field.name, field.default)
-        fields.reject! { |existing| existing[0] == name }
-        fields << {name, name != field.name, return_literal_value(field.default)}
+        fields.reject! { |existing| existing.name == name }
+        fields << ModelField.new(name, name != field.name, field.type, field.default, source, path)
       end
 
       camel
+    end
+
+    private def fastapi_scalar_schema(type_hint : ::String) : ParamSchema?
+      return unless type = fastapi_peeled_type(type_hint)
+      data_type = case type
+                  when "str"   then "string"
+                  when "bool"  then "boolean"
+                  when "int"   then "integer"
+                  when "float" then "number"
+                  end
+      ParamSchema.new(data_type) if data_type
+    end
+
+    private def fastapi_annotation_schema(type_hint : ::String, source : ::String, path : ::String?,
+                                          base_path : ::String?, ancestors : Array(Tuple(::String?, ::String)), depth = 0) : ParamSchema?
+      if scalar = fastapi_scalar_schema(type_hint)
+        return scalar
+      end
+      return if ancestors.size + depth >= 8
+      type = fastapi_peeled_type(type_hint) || type_hint.strip
+      if array = type.match(/\A(?:typing\.)?(?:list|List|set|Set|Sequence)\[(.+)\]\z/m)
+        items = fastapi_annotation_schema(array[1], source, path, base_path, ancestors, depth + 1)
+        return ParamSchema.new("array", items: items)
+      end
+      if literal = type.match(/\A(?:typing(?:_extensions)?\.)?Literal\[(.+)\]\z/m)
+        return fastapi_literal_schema(literal[1])
+      end
+      return ParamSchema.new("object") if type.matches?(DICT_BODY_TYPE_RE)
+      return unless path && base_path && (reference = fastapi_model_name(type, qualified: true))
+      return unless resolved = resolve_model_reference(reference, source, path, base_path)
+      model, model_source, model_path = resolved
+      return if ancestors.includes?({model_path, model})
+
+      fields = find_base_model_params(model_source, model, model, path: model_path, base_path: base_path, schema_ancestors: ancestors)
+      return if fields.empty? || fields.any? { |field| field.request_type != "json" }
+      ParamSchema.new("object", properties: fields)
+    end
+
+    private def fastapi_literal_schema(arguments : ::String) : ParamSchema?
+      values = [] of ParamSchema::Scalar
+      split_python_top_level(arguments, ',').each do |argument|
+        token = argument.strip
+        next if token.empty?
+        if quote = token.match(/\A(?:"([^"\\]*)"|'([^'\\]*)')\z/m)
+          values << (quote[1]? || quote[2])
+        elsif token.in?("True", "False")
+          values << (token == "True")
+        elsif number = token.to_i64?
+          values << number
+        elsif (number = token.to_f64?) && number.finite?
+          values << number
+        else
+          return
+        end
+      end
+
+      return if values.empty?
+      data_type = if values.all?(::String)
+                    "string"
+                  elsif values.all?(Bool)
+                    "boolean"
+                  elsif values.all?(Int64)
+                    "integer"
+                  elsif values.all? { |value| value.is_a?(Int64 | Float64) }
+                    "number"
+                  end
+      ParamSchema.new(data_type, enum_values: values) if data_type
+    end
+
+    private def python_input_required(expression : ::String) : Bool
+      default = expression.strip
+      if call = default.match(/\A(?:[\w.]+\.)?(?:Field|Body|Form|Query|Header|Cookie|Path)\((.*)\)\z/m)
+        arguments = split_python_top_level(call[1], ',')
+        return false if arguments.any?(&.matches?(/^\s*default_factory\s*=/))
+        keyword = arguments.find(&.matches?(/^\s*default\s*=/))
+        return python_input_required(keyword.split('=', 2)[1]) if keyword
+
+        first = arguments.first?.try(&.strip)
+        return true if first.nil? || first.matches?(/\A\w+\s*=/)
+        default = first
+      end
+      default.in?("", "...", "Ellipsis")
     end
 
     # Finds parameters in dictionary structures
