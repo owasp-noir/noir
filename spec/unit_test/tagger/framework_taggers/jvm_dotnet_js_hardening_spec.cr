@@ -167,22 +167,39 @@ describe "Framework taggers JVM / .NET / JS hardening" do
     end
   end
 
-  it "does not promote template-literal Hono .use() prefixes to global auth" do
+  it "scopes literal Hono .use() paths, including those containing dollar signs" do
     files = {
       "src/app.ts" => <<-TS,
         import { Hono } from 'hono';
         const app = new Hono();
         app.use(`/admin/*`, bearerAuth({ token: 'x' }));
+        app.use('/odata/$metadata', bearerAuth({ token: 'x' }));
+        app.use(`/status/$details`, bearerAuth({ token: 'x' }));
+        app.use(`/region/${region}`, bearerAuth({ token: 'x' }));
         // app.use(jwt({ secret: 'y' }));
         app.get('/public', (c) => c.text('ok'));
+        app.get('/admin/items', (c) => c.text('ok'));
+        app.get('/odata/$metadata', (c) => c.text('ok'));
+        app.get(`/status/$details`, (c) => c.text('ok'));
         TS
     }
     with_temp_fw_project(files) do |dir, paths|
-      ep = Endpoint.new("/public", "GET", [] of Param, make_details(paths["src/app.ts"], 5, "js_hono"))
+      locator = CodeLocator.instance
+      locator.clear_all
+      locator.register_file(paths["src/app.ts"], files["src/app.ts"])
+      public_ep = Endpoint.new("/public", "GET", [] of Param, make_details(paths["src/app.ts"], 8, "js_hono"))
+      private_eps = {"/admin/items", "/odata/$metadata", "/status/$details"}.map_with_index do |url, i|
+        Endpoint.new(url, "GET", [] of Param, make_details(paths["src/app.ts"], 9 + i, "js_hono"))
+      end.to_a
       tagger = HonoAuthTagger.new(fw_hardening_options(dir))
-      tagger.perform([ep])
+      tagger.perform([public_ep] + private_eps)
 
-      ep.tags.any? { |t| t.name == "auth" }.should be_false
+      public_ep.tags.any? { |t| t.name == "auth" }.should be_false
+      private_eps.each do |endpoint|
+        fail "Expected an auth tag for #{endpoint.url}" unless endpoint.tags.any? { |tag| tag.name == "auth" }
+      end
+    ensure
+      CodeLocator.instance.clear_all
     end
   end
 

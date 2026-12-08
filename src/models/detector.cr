@@ -358,10 +358,9 @@ class Detector
   # top-level declaration, so a template string further down never counts.
   private def go_imports?(file_contents : String, marker : Regex) : Bool
     in_block = false
-    in_comment = false
-    file_contents.each_line do |raw|
-      code, in_comment = strip_go_line_comments(raw, in_comment)
-      line = code.strip
+    code = Noir::CComments.strip(file_contents, raw_quotes: "`")
+    code.each_line do |raw|
+      line = raw.strip
       next if line.empty?
 
       unless in_block
@@ -382,68 +381,6 @@ class Detector
     return true if line.size == 6
     ch = line[6]
     ch.whitespace? || ch == '(' || ch == '"' || ch == '`'
-  end
-
-  private def strip_go_line_comments(raw : String, in_comment : Bool) : {String, Bool}
-    bytes = raw.to_slice
-    i = 0
-    comment = in_comment
-    in_double = false
-    in_raw = false
-    out = String::Builder.new(bytes.size)
-
-    while i < bytes.size
-      b = bytes[i]
-      if comment
-        if b == '*'.ord && i + 1 < bytes.size && bytes[i + 1] == '/'.ord
-          comment = false
-          out.write_byte(' '.ord.to_u8)
-          i += 2
-        else
-          i += 1
-        end
-        next
-      end
-
-      if in_double
-        out.write_byte(b)
-        if b == '\\'.ord && i + 1 < bytes.size
-          out.write_byte(bytes[i + 1])
-          i += 2
-          next
-        end
-        in_double = false if b == '"'.ord
-        i += 1
-        next
-      end
-
-      if in_raw
-        out.write_byte(b)
-        in_raw = false if b == '`'.ord
-        i += 1
-        next
-      end
-
-      if b == '/'.ord && i + 1 < bytes.size
-        nxt = bytes[i + 1]
-        if nxt == '/'.ord
-          break
-        elsif nxt == '*'.ord
-          comment = true
-          i += 2
-          next
-        end
-      elsif b == '"'.ord
-        in_double = true
-      elsif b == '`'.ord
-        in_raw = true
-      end
-
-      out.write_byte(b)
-      i += 1
-    end
-
-    {out.to_s, comment}
   end
 
   # A document that matched this format's content marker but could not be

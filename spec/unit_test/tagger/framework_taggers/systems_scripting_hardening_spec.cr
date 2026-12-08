@@ -68,6 +68,28 @@ describe "Framework taggers systems & scripting hardening" do
     end
   end
 
+  it "reads a Rust request guard after a signature line comment" do
+    files = {
+      "src/routes.rs" => <<-RS,
+        use shared_auth::AuthGuard;
+
+        #[get("/profile/<id>")]
+        async fn profile(
+            id: u64, // Account identifier
+            _guard: AuthGuard,
+        ) -> String {
+            id.to_string()
+        }
+        RS
+    }
+    with_temp_sys_project(files) do |dir, paths|
+      ep = Endpoint.new("/profile/{id}", "GET", [] of Param, make_details(paths["src/routes.rs"], 3, "rust_rocket"))
+      RustAuthTagger.new(sys_fw_options(dir)).perform([ep])
+
+      ep.tags.map(&.description).should contain("Protected by Rust AuthGuard request guard")
+    end
+  end
+
   it "skips _test.go and commented middleware in GoSecurityTagger" do
     files = {
       "main_test.go" => <<-GO,
@@ -138,15 +160,18 @@ describe "Framework taggers systems & scripting hardening" do
   it "follows nested .grouped() variable chains in SwiftAuthTagger" do
     files = {
       "routes.swift" => <<-SWIFT,
-        func routes(_ app: Application) {
-            let protected = app.grouped(User.guardMiddleware())
-            let v1 = protected.grouped("v1")
-            v1.get("profile") { req in "me" }
+        struct RouteRegistrar {
+            let app: Application
+            func register() {
+                let protected = self.app.grouped(User.guardMiddleware())
+                let v1 = protected.grouped("v1")
+                v1.get("profile") { req in "me" }
+            }
         }
         SWIFT
     }
     with_temp_sys_project(files) do |dir, paths|
-      ep = Endpoint.new("/v1/profile", "GET", [] of Param, make_details(paths["routes.swift"], 4, "swift_vapor"))
+      ep = Endpoint.new("/v1/profile", "GET", [] of Param, make_details(paths["routes.swift"], 6, "swift_vapor"))
       tagger = SwiftAuthTagger.new(sys_fw_options(dir))
       tagger.perform([ep])
 

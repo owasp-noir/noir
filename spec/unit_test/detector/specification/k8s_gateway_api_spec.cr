@@ -66,6 +66,16 @@ describe "Detect Kubernetes Gateway API manifests" do
     instance.detect("broken.yaml", src).should be_false
   end
 
+  it "does not treat nested template values as a top-level HTTPRoute" do
+    values = <<-YAML
+      items:
+        - apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          spec: {rules: []}
+      YAML
+    instance.detect("chart/values.yaml", values).should be_false
+  end
+
   # Helm chart `templates/` manifests failed the strict parse and were
   # dropped with no endpoint and no error.
   it "detects a Helm-templated manifest" do

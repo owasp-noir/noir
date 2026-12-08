@@ -59,21 +59,15 @@ class ApiDocsTagger < Tagger
     end
   end
 
-  private def stripped_path(url : String) : String
-    path = url.split("?", 2)[0].split("#", 2)[0].downcase
-    path = path.sub(/\A(?:https?|wss?):\/\/[^\/]*/, "")
-    path.sub(/\A[a-z][a-z0-9+.-]*:\/\//, "")
-  end
-
   private def doc_segments(url : String) : Array(String)
-    stripped_path(url).split(/[\/.]+/, remove_empty: true)
+    Noir::URLPath.tag_path(url).split(/[\/.]+/, remove_empty: true)
   end
 
   private def doc_segment?(segment : String, url : String) : Bool
     return false unless DOC_SEGMENTS_NORMALIZED.includes?(segment)
     return true unless NAMESPACE_DOC_SEGMENTS.includes?(segment)
 
-    path = stripped_path(url).split("/", remove_empty: true)
+    path = Noir::URLPath.tag_path(url).split("/", remove_empty: true)
     last = path.last? || ""
     parts = last.split(".")
     return true if parts[0].gsub(/[-_]/, "") == segment

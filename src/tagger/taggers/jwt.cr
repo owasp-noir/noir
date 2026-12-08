@@ -89,9 +89,7 @@ class JwtTagger < Tagger
   end
 
   private def auth_url?(url : String) : Bool
-    path = url.split("?", 2)[0].split("#", 2)[0].downcase
-    path = path.sub(/\A(?:https?|wss?):\/\/[^\/]*/, "")
-    path = path.sub(/\A[a-z][a-z0-9+.-]*:\/\//, "")
+    path = Noir::URLPath.tag_path(url)
     parts = path.tr("-", "_").split(/[\/\.]+/, remove_empty: true)
     parts.any? { |part| AUTH_PATH_PARTS.includes?(part) }
   end

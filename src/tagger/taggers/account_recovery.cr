@@ -116,8 +116,7 @@ class AccountRecoveryTagger < Tagger
   # after stripping in-segment punctuation, so `/twofactorsomething` does
   # not match.
   private def mfa_squished_segment?(url : String) : Bool
-    path = url.split("?", 2)[0].split("#", 2)[0]
-    path.downcase.split("/").any? do |segment|
+    Noir::URLPath.tag_path(url).split("/").any? do |segment|
       STRONG_SQUISHED_SEGMENTS.includes?(segment.gsub(/[^a-z0-9]/, ""))
     end
   end

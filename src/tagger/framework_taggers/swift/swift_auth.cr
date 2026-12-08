@@ -160,7 +160,7 @@ class SwiftAuthTagger < FrameworkTagger
   # When `line` binds `receiver` via `let/var receiver = parent.grouped(...)`,
   # returns `parent` so nested `.grouped()` chains continue walking upward.
   private def assigned_group_parent(line : String, receiver : String) : String?
-    if assign = line.match(/(?:let|var)\s+(\w+)\s*=\s*(\$0|\w+)\.group(?:ed)?\s*\(/)
+    if assign = line.match(/(?:let|var)\s+(\w+)\s*=\s*((?:\$0|\w+)(?:\.\w+)*)\.group(?:ed)?\s*\(/)
       return assign[2] if assign[1] == receiver
     end
     nil

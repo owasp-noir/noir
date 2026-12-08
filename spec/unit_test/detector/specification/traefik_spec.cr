@@ -58,6 +58,42 @@ describe "Detect Traefik dynamic config" do
     instance.detect("inventory.yaml", content).should be_false
   end
 
+  it "detects Compose router rules in service and Swarm labels" do
+    compose = <<-YAML
+      x-labels: &labels
+        traefik.http.routers.api.rule: 'PathPrefix(`/v1`)'
+      services:
+        api:
+          image: test
+          labels: *labels
+      YAML
+    swarm = <<-YAML
+      services:
+        api:
+          image: test
+          deploy:
+            labels:
+              - 'traefik.http.routers.api.rule=PathPrefix(`/v1`)'
+      YAML
+    instance.detect("compose.yml", compose).should be_true
+    instance.detect("stack.yml", swarm).should be_true
+  end
+
+  it "requires a router rule in a supported Compose label collection" do
+    compose = <<-YAML
+      x-labels:
+        traefik.http.routers.api.rule: 'PathPrefix(`/v1`)'
+      services:
+        api:
+          image: test
+          environment:
+            EXAMPLE: 'traefik.http.routers.api.rule=PathPrefix(`/v1`)'
+          labels:
+            traefik.http.routers.api.entrypoints: web
+      YAML
+    instance.detect("compose.yml", compose).should be_false
+  end
+
   it "detects multi-document yaml with IngressRoute in a later document" do
     content = <<-YAML
       apiVersion: v1

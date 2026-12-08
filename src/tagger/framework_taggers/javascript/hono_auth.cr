@@ -68,7 +68,7 @@ class HonoAuthTagger < FrameworkTagger
       close = Noir::JSLiteralScanner.find_matching_paren(code, m.end(0) - 1) || next
       receiver = code[0...m.begin(0)].match(/([A-Za-z_$][\w$]*)\s*\z/).try(&.[1]) || ""
       args = Noir::TopLevelSplit.split(code[m.end(0)...close], ',', Noir::TopLevelSplit::Rules::JS_POSITIONAL_ARGS).map(&.strip).reject(&.empty?)
-      path = args.first?.try { |first| first.match(/\A['"`]([^'"`$]*)['"`]\z/).try(&.[1]) }
+      path = args.first?.try { |first| path_literal(first) }
       args = args[1..] if path
       @uses << HonoUse.new(expanded, receiver, code[0...m.begin(0)].count('\n') + 1, path, args, apps.includes?(receiver))
     end
@@ -98,22 +98,16 @@ class HonoAuthTagger < FrameworkTagger
         lines = Noir::CComments.strip(raw, quotes: %("'`)).split('\n', remove_empty: false)
         lines.each_with_index do |line, idx|
           next unless line.matches?(USE_CALL)
-          stripped = use_statement(lines, idx)
+          args = use_arguments(lines, idx)
+          first = args.first? || next
 
           # Match app.use('/prefix', authMiddleware), app.use('/prefix/*', …)
           # and the app-wide app.use('*', …)
-          if stripped =~ /(?:app|router|hono)\.use\s*\(\s*['"`]([^'"`$]+)['"`]\s*,/
-            prefix = $1
-            if has_auth_middleware_in_line?(use_middleware(stripped))
-              @use_auth_scopes << {prefix: prefix, description: "Protected by Hono app.use() auth on #{prefix}"}
-            end
-          end
-
-          # Global app.use(auth) — do not treat template-literal prefixes as global.
-          if stripped =~ /(?:app|router|hono)\.use\s*\(\s*(?![\s'"`])/
-            if has_auth_middleware_in_line?(use_middleware(stripped))
-              @use_auth_scopes << {prefix: "/", description: "Protected by Hono global auth middleware"}
-            end
+          if (prefix = path_literal(first)) && auth_middleware?(args[1..])
+            @use_auth_scopes << {prefix: prefix, description: "Protected by Hono app.use() auth on #{prefix}"}
+          elsif !first[0].in?('\'', '"', '`') && auth_middleware?(args)
+            # An interpolated path does not establish a global scope.
+            @use_auth_scopes << {prefix: "/", description: "Protected by Hono global auth middleware"}
           end
         end
       end
@@ -123,32 +117,28 @@ class HonoAuthTagger < FrameworkTagger
   USE_CALL           = /(?:app|router|hono)\.use\s*\(/
   MAX_USE_CALL_LINES = 40
 
-  # The `use(...)` call opened on line `idx`, read to its closing paren.
-  private def use_statement(lines : Array(String), idx : Int32) : String
+  # The arguments of a `use(...)` call opened on line `idx`.
+  private def use_arguments(lines : Array(String), idx : Int32) : Array(String)
     text = lines[idx, MAX_USE_CALL_LINES].join('\n')
-    head = text.match(USE_CALL) || return lines[idx].strip
-    close = Noir::JSLiteralScanner.find_matching_paren(text, head.end(0) - 1) || return lines[idx].strip
-    text[head.begin(0)..close]
+    head = text.match(USE_CALL) || return [] of String
+    close = Noir::JSLiteralScanner.find_matching_paren(text, head.end(0) - 1) || return [] of String
+    Noir::TopLevelSplit.split(text[head.end(0)...close], ',', Noir::TopLevelSplit::Rules::JS_POSITIONAL_ARGS).map(&.strip).reject(&.empty?)
   end
 
-  # The middleware arguments of a `use(...)` call, without the inline
-  # functions: their body is what they do, not a middleware name
-  # (`async (c, next) => { if (token) c.set('user', await verifyToken(token)) … }`).
-  private def use_middleware(statement : String) : String
-    head = statement.match(USE_CALL) || return statement
-    close = Noir::JSLiteralScanner.find_matching_paren(statement, head.end(0) - 1) || return statement
-    args = Noir::TopLevelSplit.split(statement[head.end(0)...close], ',', Noir::TopLevelSplit::Rules::JS_POSITIONAL_ARGS)
-    args.reject(&.matches?(Noir::JSRouteExtractor::INLINE_FUNCTION_RE)).join(", ")
+  private def path_literal(text : String) : String?
+    if match = text.match(/\A(?:'([^']*)'|"([^"]*)"|`([^`]*)`)\z/)
+      path = match[1]? || match[2]?
+      return path if path
+      template = match[3]
+      template unless template.includes?("${")
+    end
   end
 
-  private def has_auth_middleware_in_line?(line : String) : Bool
-    HONO_AUTH_MIDDLEWARE.each do |pattern, _|
-      return true if line.matches?(pattern)
+  # Match named middleware without reading into inline function bodies.
+  private def auth_middleware?(args : Array(String)) : Bool
+    args.any? do |arg|
+      !arg.matches?(Noir::JSRouteExtractor::INLINE_FUNCTION_RE) && !middleware_description(arg).nil?
     end
-    CUSTOM_AUTH_NAMES.each do |pattern|
-      return true if line.matches?(pattern)
-    end
-    false
   end
 
   private def check_endpoint(endpoint : Endpoint)
@@ -329,7 +319,7 @@ class HonoAuthTagger < FrameworkTagger
     return if outside.matches?(ROUTE_DECLARATION)
     args = Noir::TopLevelSplit.split(text[head.end(0)...close], ',', Noir::TopLevelSplit::Rules::JS_POSITIONAL_ARGS).map(&.strip).reject(&.empty?)
     receiver = text[0, head.begin(0)].match(/([A-Za-z_$][\w$]*)\s*\z/).try(&.[1])
-    path = args.first?.try { |first| first.match(/\A['"`]([^'"`$]*)['"`]\z/).try(&.[1]) }
+    path = args.first?.try { |first| path_literal(first) }
     RouteCall.new(receiver, path, start + 1, args.size >= 3 ? args[1...-1] : [] of String)
   end
 

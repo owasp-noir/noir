@@ -399,7 +399,7 @@ class SpringSecurityTagger < FrameworkTagger
       next if line < 1 || line > lines.size
       idx = line - 1
 
-      if desc = check_cross_origin(ctx.path, lines, idx)
+      if desc = check_cross_origin(ctx.path, lines, c_code_lines(ctx.path, ctx.full_content), idx)
         endpoint.add_tag(Tag.new("cors", desc, "spring_security"))
       end
 
@@ -418,16 +418,16 @@ class SpringSecurityTagger < FrameworkTagger
 
   # `@CrossOrigin` on the handler (walk the annotation block above it) or on
   # the controller class (applies to every handler in the file).
-  private def check_cross_origin(path : String, lines : Array(String), method_idx : Int32) : String?
+  private def check_cross_origin(path : String, lines : Array(String), code_lines : Array(String), method_idx : Int32) : String?
     # Check the endpoint line itself (e.g. `@CrossOrigin @GetMapping("/x")` or
     # when the analyzer points directly at `@CrossOrigin`), then walk above and
     # below within the same member's annotation block.
-    current_self = strip_inline_comment(lines[method_idx])
+    current_self = code_lines[method_idx].strip
     return describe_cross_origin(current_self) if current_self.matches?(/@CrossOrigin\b/)
 
     idx = method_idx - 1
     while idx >= 0 && idx >= method_idx - 15
-      current = strip_inline_comment(lines[idx])
+      current = code_lines[idx].strip
       if current.empty?
         idx -= 1
         next
@@ -439,23 +439,16 @@ class SpringSecurityTagger < FrameworkTagger
       idx -= 1
     end
 
-    annotation_lines_below(lines, method_idx, "@").each do |below|
-      clean = strip_inline_comment(below)
-      return describe_cross_origin(clean) if clean.matches?(/@CrossOrigin\b/)
+    annotation_lines_below(lines, method_idx, "@", code_lines: code_lines).each do |below|
+      return describe_cross_origin(below) if below.matches?(/@CrossOrigin\b/)
     end
 
     # Class-level: a @CrossOrigin sitting on the controller declaration.
-    if class_line = class_level_annotation(path, lines, "@CrossOrigin")
+    if class_line = class_level_annotation(path, code_lines, "@CrossOrigin")
       return describe_cross_origin(class_line, class_level: true)
     end
 
     nil
-  end
-
-  private def strip_inline_comment(line : String) : String
-    stripped = line.strip
-    return "" if stripped.starts_with?("//") || stripped.starts_with?("/*") || stripped.starts_with?("*")
-    Noir::CComments.strip(stripped).strip
   end
 
   private def describe_cross_origin(line : String, class_level : Bool = false) : String

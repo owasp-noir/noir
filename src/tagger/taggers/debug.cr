@@ -99,9 +99,7 @@ class DebugTagger < Tagger
   # HTTP/WS host authority, and custom URI schemes (such as mobile
   # reverse-domain bundle IDs).
   private def internal_segment?(url : String) : Bool
-    path = url.split("?", 2)[0].split("#", 2)[0].downcase
-    path = path.sub(/\A(?:https?|wss?):\/\/[^\/]*/, "")
-    path = path.sub(/\A[a-z][a-z0-9+.-]*:\/\//, "")
+    path = Noir::URLPath.tag_path(url)
     path.split(/[\/.]+/, remove_empty: true).any? { |seg| INTERNAL_SEGMENTS.includes?(seg) }
   end
 end

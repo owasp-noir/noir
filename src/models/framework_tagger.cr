@@ -34,6 +34,7 @@ class FrameworkTagger < Tagger
   @base_paths : Array(String)
   @file_cache : Hash(String, String)
   @lines_cache : Hash(String, Array(String))
+  @c_code_lines_cache = Hash(String, Array(String)).new
   @project_roots = Hash({String, String}, String?).new
 
   def initialize(options : Hash(String, YAML::Any))
@@ -234,6 +235,10 @@ class FrameworkTagger < Tagger
     lines
   end
 
+  protected def c_code_lines(path : String, content : String) : Array(String)
+    @c_code_lines_cache[path] ||= Noir::CComments.strip(content, raw_quotes: path.ends_with?(".kt") ? "`" : "").split('\n')
+  end
+
   # For each index of `items`, the closest index at or before it whose item
   # satisfies the block (-1 if none), built once per file and kept in
   # `cache` under `path`. For the "find the enclosing declaration" walks
@@ -259,13 +264,14 @@ class FrameworkTagger < Tagger
   # inside an annotation's still-open brackets belongs to it, comment lines
   # are skipped, and anything else — the declaration, a blank line — ends
   # the stack.
-  def annotation_lines_below(lines : Array(String), route_idx : Int32, marker : String, limit : Int32 = 15) : Array(String)
+  def annotation_lines_below(lines : Array(String), route_idx : Int32, marker : String, limit : Int32 = 15,
+                             *, code_lines : Array(String) = lines) : Array(String)
     below = [] of String
     return below unless 0 <= route_idx < lines.size
     # Below a method declaration is its body, not more annotations.
-    return below unless lines[route_idx].strip.starts_with?(marker)
+    return below unless code_lines[route_idx].strip.starts_with?(marker)
 
-    depth, declared = scan_annotations(lines[route_idx], marker)
+    depth, declared = scan_annotations(code_lines[route_idx], marker)
     # `@GetMapping("/x") fun x() = ...` declares the handler on the route
     # line itself, so the annotations below it belong to the next handler.
     return below if declared
@@ -273,7 +279,7 @@ class FrameworkTagger < Tagger
     idx = route_idx + 1
     last = {route_idx + limit, lines.size - 1}.min
     while idx <= last
-      current = lines[idx].strip
+      current = code_lines[idx].strip
       if depth > 0
         below << current
         depth += bracket_balance(current)
@@ -281,8 +287,10 @@ class FrameworkTagger < Tagger
         below << current
         depth, declared = scan_annotations(current, marker)
         break if declared
-      elsif !annotation_comment?(current)
-        break
+      else
+        original = lines[idx].strip
+        masked_comment = current.empty? && !original.empty?
+        break unless masked_comment || annotation_comment?(original)
       end
       idx += 1
     end

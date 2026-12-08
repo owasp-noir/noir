@@ -6,6 +6,8 @@ require "./php_access"
 
 @[Noir::TaggerFor(key: "php_auth", name: "PHP Auth Tagger", desc: "Identifies PHP authentication patterns (Laravel, Symfony, CakePHP)", order: 140)]
 class PhpAuthTagger < FrameworkTagger
+  @php_code_lines = Hash(String, NamedTuple(code: Array(String), annotations: Array(String))).new
+
   # Laravel middleware patterns.
   #
   # `(?:->|::)` so the leading form is recognized too: `Route::middleware('auth')
@@ -209,7 +211,16 @@ class PhpAuthTagger < FrameworkTagger
 
       # Check controller constructor middleware (walk back to find class),
       # Symfony attributes/annotations above the method, then the method body.
-      if found = check_controller_middleware(lines, line_idx) || check_annotations_above(lines, line_idx) || check_method_body(lines, line_idx)
+      content = read_file(path_info.path) || next
+      source = @php_code_lines[path_info.path] ||= begin
+        lexer = Noir::PhpLexer.new(content, php_mode: !content.includes?("<?"))
+        code = lexer.without_comments(keep_docblocks: false).split('\n')
+        annotations = content.matches?(/@(?:IsGranted|Security)\b/) ? lexer.without_comments.split('\n') : code
+        {code: code, annotations: annotations}
+      end
+      if found = check_controller_middleware(source[:code], line_idx) ||
+                 check_annotations_above(lines, source[:annotations], line_idx) ||
+                 check_method_body(lines, line_idx)
         return add_guard(endpoint, found[0], found[1])
       end
     end
@@ -586,7 +597,7 @@ class PhpAuthTagger < FrameworkTagger
     # Walk backwards to find __construct or class-level middleware
     idx = action_line
     while idx >= 0
-      current = strip_php_comment(lines[idx])
+      current = lines[idx].strip
       if current.empty?
         idx -= 1
         next
@@ -616,16 +627,9 @@ class PhpAuthTagger < FrameworkTagger
     true
   end
 
-  private def strip_php_comment(line : String) : String
-    stripped = line.strip
-    return "" if stripped.starts_with?("//") || stripped.starts_with?("/*") || stripped.starts_with?("*")
-    return "" if stripped.starts_with?("#") && !stripped.starts_with?("#[")
-    stripped.sub(/\s*\/\/.*/, "").strip
-  end
-
-  private def check_annotations_above(lines : Array(String), method_line : Int32) : Tuple(String, String)?
-    if self_line = lines[method_line]?
-      clean_self = strip_php_comment(self_line)
+  private def check_annotations_above(lines : Array(String), code_lines : Array(String), method_line : Int32) : Tuple(String, String)?
+    if self_line = code_lines[method_line]?
+      clean_self = self_line.strip
       SYMFONY_PATTERNS.each do |pattern, desc|
         return {desc, clean_self} if clean_self.matches?(pattern)
       end
@@ -633,7 +637,7 @@ class PhpAuthTagger < FrameworkTagger
 
     idx = method_line - 1
     while idx >= 0 && idx >= method_line - 8
-      current = strip_php_comment(lines[idx])
+      current = code_lines[idx].strip
       break if current.empty? && idx < method_line - 1
       if current.empty?
         idx -= 1
@@ -651,10 +655,9 @@ class PhpAuthTagger < FrameworkTagger
     end
 
     # `#[Route]` then `#[IsGranted]` is as protected as the reverse order.
-    annotation_lines_below(lines, method_line, "#[").each do |below|
-      clean = strip_php_comment(below)
+    annotation_lines_below(lines, method_line, "#[", code_lines: code_lines).each do |below|
       SYMFONY_PATTERNS.each do |pattern, desc|
-        return {desc, clean} if clean.matches?(pattern)
+        return {desc, below} if below.matches?(pattern)
       end
     end
 

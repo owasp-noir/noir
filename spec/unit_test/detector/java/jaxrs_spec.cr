@@ -71,11 +71,24 @@ describe "Detect Java JAX-RS" do
     instance.detect("/nowhere/ProxyResource.java", hybrid_src).should be_true
   end
 
-  it "checks ancestor pom.xml up to scan base in multi-module derivative projects" do
+  it "keeps a Jersey module independent of the Maven aggregator's managed dependencies" do
     root = File.tempname("noir_jaxrs_multimodule")
     sub_src = File.join(root, "api/src/main/java/org/acme")
     Dir.mkdir_p(sub_src)
-    File.write(File.join(root, "pom.xml"), "<dependency><groupId>io.quarkus</groupId></dependency>\n")
+    File.write(File.join(root, "pom.xml"), <<-XML)
+      <project>
+        <packaging>pom</packaging>
+        <modules><module>api</module></modules>
+        <dependencyManagement><dependencies>
+          <dependency><groupId>io.quarkus</groupId><artifactId>quarkus-bom</artifactId></dependency>
+        </dependencies></dependencyManagement>
+      </project>
+      XML
+    File.write(File.join(root, "api/pom.xml"), <<-XML)
+      <project><dependencies>
+        <dependency><groupId>org.glassfish.jersey.core</groupId><artifactId>jersey-server</artifactId></dependency>
+      </dependencies></project>
+      XML
     resource = File.join(sub_src, "GreetingResource.java")
     File.write(resource, "import jakarta.ws.rs.Path;\n")
 
@@ -83,7 +96,7 @@ describe "Detect Java JAX-RS" do
       opts = create_test_options
       opts["base"] = YAML::Any.new([YAML::Any.new(root)])
       instance = Detector::Java::JaxRs.new opts
-      instance.detect(resource, File.read(resource)).should be_false
+      instance.detect(resource, File.read(resource)).should be_true
     ensure
       FileUtils.rm_rf(root)
     end

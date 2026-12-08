@@ -25,6 +25,12 @@ describe "Tagger core and general tagger hardening" do
       NoirTagRules.url_parts("cli://tools/settings").should eq(%w[tools settings])
       NoirTagRules.url_parts("mcp://tools/run-cron").should eq(%w[tools run cron])
     end
+
+    it "retains route syntax and the segments after an optional parameter or regex group" do
+      NoirTagRules.url_parts("/users/:id?/settings?scope=read#top").should eq(%w[users :id? settings])
+      NoirTagRules.url_parts("/users/{id?}/settings?preview").should eq(%w[users {id?} settings])
+      NoirTagRules.url_parts("/(?:api|svc)/settings").should eq(%w[(?:api|svc) settings])
+    end
   end
 
   describe "McpTagger" do

@@ -106,9 +106,12 @@ class JavaMiscAuthTagger < FrameworkTagger
           endpoint.add_tag(Tag.new("auth", description, "java_misc_auth", requires: JavaAccess.signed_in(found[1], description)))
           return
         end
-      elsif description = check_route_auth(lines, line_idx) || check_handler_body(lines, line_idx)
-        endpoint.add_tag(Tag.new("auth", "Protected by #{description}", "java_misc_auth"))
-        return
+      elsif content = read_file(path_info.path)
+        code = c_code_lines(path_info.path, content)
+        if description = check_route_auth(code, line_idx) || check_handler_body(code, line_idx)
+          endpoint.add_tag(Tag.new("auth", "Protected by #{description}", "java_misc_auth"))
+          return
+        end
       end
     end
   end
@@ -119,8 +122,7 @@ class JavaMiscAuthTagger < FrameworkTagger
     min_idx = [line_idx - 10, 0].max
     idx = line_idx
     while idx >= min_idx
-      raw = lines[idx]
-      current = strip_misc_comment(raw)
+      current = lines[idx].strip
       if current.empty? || import_line?(current)
         idx -= 1
         next
@@ -136,7 +138,7 @@ class JavaMiscAuthTagger < FrameworkTagger
 
   private def check_handler_body(lines : Array(String), line_idx : Int32) : String?
     ((line_idx + 1)..[line_idx + 15, lines.size - 1].min).each do |idx|
-      current = strip_misc_comment(lines[idx])
+      current = lines[idx].strip
       next if current.empty?
       break if idx > line_idx + 1 && current.matches?(/\A@(?:Get|Post|Put|Delete|Patch|Head|Options)\b/)
       ALL_PATTERNS.each do |pattern, desc|
@@ -145,12 +147,6 @@ class JavaMiscAuthTagger < FrameworkTagger
       break if current == "}"
     end
     nil
-  end
-
-  private def strip_misc_comment(line : String) : String
-    stripped = line.strip
-    return "" if stripped.starts_with?("//") || stripped.starts_with?("/*") || stripped.starts_with?("*")
-    Noir::CComments.strip(stripped).strip
   end
 
   private def misc_member_boundary?(line : String) : Bool

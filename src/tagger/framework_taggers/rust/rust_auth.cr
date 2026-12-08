@@ -1304,7 +1304,7 @@ class RustAuthTagger < FrameworkTagger
           current = lines[sig_idx]
           sig_idx += 1
         end
-        signature = Noir::CComments.strip(sig_lines.join(" "))
+        signature = Noir::CComments.strip(sig_lines.join('\n')).tr("\n", " ")
         # Slice to the parameter list before return type `->` or body `{` so
         # return types like `-> Json<Admin>` do not match as request guards.
         if cut = signature.index("->") || signature.index('{')

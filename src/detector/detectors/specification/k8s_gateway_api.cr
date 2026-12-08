@@ -42,13 +42,7 @@ module Detector::Specification
       return false unless root = doc.as_h?
       api_version = root[YAML::Any.new("apiVersion")]?.try(&.as_s?) || ""
       kind = root[YAML::Any.new("kind")]?.try(&.as_s?) || ""
-      return true if api_version.includes?("gateway.networking.k8s.io/") && kind == "HTTPRoute"
-
-      if items = root[YAML::Any.new("items")]?.try(&.as_a?)
-        return items.any? { |item| http_route_doc?(item) }
-      end
-
-      false
+      api_version.starts_with?("gateway.networking.k8s.io/") && kind == "HTTPRoute"
     end
 
     private def route_present?(content : String) : Bool

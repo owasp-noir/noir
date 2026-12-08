@@ -180,8 +180,8 @@ Echo:
           package gen
 
           import (
-          	/* "github.com/labstack/echo/v4" */
-          	"fmt"
+            /* "github.com/labstack/echo/v4" */
+            "fmt"
           )
       - path: gen.go
         content: |

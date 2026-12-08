@@ -12,13 +12,13 @@ module Detector::Specification
     detector_for "nginx", idempotent: false, extensions: %w[.conf .tmpl .template .j2],
       path_segments: %w[/sites-available/ /sites-enabled/]
 
-    LOCATION_BRACE_RE = /^\s*location\s+(?:(?:=|~\*|~|\^~)\s+)?\S+\s*\{/
-    LOCATION_HEAD_RE  = /^\s*location\s+(?:(?:=|~\*|~|\^~)\s+)?[^\s=;\#{}]+\s*$/
+    # Nginx permits a modifier glued to its argument, such as `location =/health`.
+    LOCATION_RE = /^location\s+(?:(=|~\*|~|\^~)\s*)?(\S+)/
     # A `server` block whose locations all sit in `include`d files.
     SERVER_RE  = /^\s*server\s*(?:\{|$)/
     INCLUDE_RE = /^\s*include\s+\S+\s*;/
     # Whole-content necessary-condition guard for `nginx_shape?`: a line can
-    # only match LOCATION_* if "location" appears in the raw content — or
+    # only match LOCATION_RE if "location" appears in the raw content — or
     # if a template action is spliced out of the middle of the word
     # (`loc{{x}}ation`), which the `\{\{` disjunct keeps on the slow path.
     # Comment stripping only truncates lines, so it can never assemble the
@@ -60,8 +60,12 @@ module Detector::Specification
         return true if pending_location && stripped.starts_with?('{')
         pending_location = false
 
-        return true if line.matches?(LOCATION_BRACE_RE)
-        pending_location = line.matches?(LOCATION_HEAD_RE)
+        if (location = LOCATION_RE.match(stripped)) && !location[2].in?("=", "~", "~*", "^~", "{")
+          target = location[2]
+          tail = stripped[location.end(0)..].lstrip
+          return true if target.ends_with?('{') || tail.starts_with?('{')
+          pending_location = tail.empty? && !target.ends_with?(';')
+        end
         server ||= line.matches?(SERVER_RE)
         includes ||= line.matches?(INCLUDE_RE)
       end

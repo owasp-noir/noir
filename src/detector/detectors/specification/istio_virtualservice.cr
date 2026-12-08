@@ -42,13 +42,7 @@ module Detector::Specification
       return false unless root = doc.as_h?
       api_version = root[YAML::Any.new("apiVersion")]?.try(&.as_s?) || ""
       kind = root[YAML::Any.new("kind")]?.try(&.as_s?) || ""
-      return true if api_version.includes?("networking.istio.io/") && kind == "VirtualService"
-
-      if items = root[YAML::Any.new("items")]?.try(&.as_a?)
-        return items.any? { |item| virtual_service_doc?(item) }
-      end
-
-      false
+      api_version.starts_with?("networking.istio.io/") && kind == "VirtualService"
     end
 
     private def virtual_service_present?(content : String) : Bool

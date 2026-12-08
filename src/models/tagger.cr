@@ -1,4 +1,5 @@
 require "./logger"
+require "../utils/url_path"
 
 # Marks a `Tagger` (or `FrameworkTagger`) subclass as one entry in the
 # tagger registry.
@@ -91,10 +92,7 @@ class Tagger
   # hostnames cannot masquerade as path segments, and drops custom `scheme://`
   # prefixes while preserving the path/command tokens that follow.
   private def url_parts(url : String) : Array(String)
-    path = url.split("?", 2)[0].split("#", 2)[0].downcase
-    path = path.sub(/\A(?:https?|wss?):\/\/[^\/]*/, "")
-    path = path.sub(/\A[a-z][a-z0-9+.-]*:\/\//, "")
-    path.split(/[\/\-_\.]+/).reject(&.empty?)
+    Noir::URLPath.tag_path(url).split(/[\/\-_\.]+/, remove_empty: true)
   end
 
   STATIC_ASSET_EXTENSIONS = Set{
@@ -103,7 +101,7 @@ class Tagger
   }
 
   private def static_asset_url?(url : String) : Bool
-    last = url.split("?", 2)[0].split("#", 2)[0].split("/").last? || ""
+    last = Noir::URLPath.tag_path(url).split("/").last? || ""
     ext = File.extname(last).lstrip('.').downcase
     STATIC_ASSET_EXTENSIONS.includes?(ext)
   end

@@ -1,5 +1,6 @@
 require "../../engines/specification_engine"
 require "../../../utils/top_level_split"
+require "../../../miniparsers/traefik_compose"
 require "set"
 
 module Analyzer::Specification
@@ -29,7 +30,7 @@ module Analyzer::Specification
     private def process_yaml(content : String, details : Details, seen : Hash({String, String}, Int32))
       parse_all_yaml_template(content).each do |data|
         extract_dynamic_config_rules(data).each { |rule| parse_rule(rule, details, seen) }
-        extract_compose_label_rules(data).each { |rule| parse_rule(rule, details, seen) }
+        Noir::TraefikCompose.each_router_rule(data) { |rule| parse_rule(rule, details, seen) }
         extract_ingress_route_rules(data).each { |rule| parse_rule(rule, details, seen) }
       end
     rescue e
@@ -67,45 +68,11 @@ module Analyzer::Specification
 
       routers_h.each_value do |router_any|
         next unless router = router_any.as_h?
-        rule = router[YAML::Any.new("rule")]?.try(&.to_s)
+        rule = router[YAML::Any.new("rule")]?.try(&.as_s?)
         rules << rule if rule
       end
 
       rules
-    end
-
-    private def extract_compose_label_rules(data : YAML::Any) : Array(String)
-      rules = [] of String
-      return rules unless root = data.as_h?
-      services = root[YAML::Any.new("services")]?
-      return rules unless services_h = services.try(&.as_h?)
-
-      services_h.each_value do |service_any|
-        next unless service = service_any.as_h?
-        # Swarm mode reads only `deploy.labels`.
-        deploy_labels = service[YAML::Any.new("deploy")]?.try(&.as_h?).try(&.[YAML::Any.new("labels")]?)
-        [service[YAML::Any.new("labels")]?, deploy_labels].each { |labels| collect_label_rules(labels, rules) if labels }
-      end
-
-      rules
-    end
-
-    private def collect_label_rules(labels : YAML::Any, rules : Array(String))
-      if labels_h = labels.as_h?
-        labels_h.each do |k, v|
-          key = k.to_s
-          next unless traefik_rule_label?(key)
-          rules << v.to_s
-        end
-      elsif labels_a = labels.as_a?
-        labels_a.each do |entry|
-          value = entry.to_s
-          next unless match = value.match(/^(traefik\.http\.routers\.[^.]+\.rule)\s*=\s*(.+)$/)
-          key = match[1]
-          next unless traefik_rule_label?(key)
-          rules << strip_quotes(match[2].strip)
-        end
-      end
     end
 
     private def extract_ingress_route_rules(data : YAML::Any) : Array(String)
@@ -122,15 +89,11 @@ module Analyzer::Specification
 
       routes_a.each do |route_any|
         next unless route = route_any.as_h?
-        match = route[YAML::Any.new("match")]?.try(&.to_s)
+        match = route[YAML::Any.new("match")]?.try(&.as_s?)
         rules << match if match
       end
 
       rules
-    end
-
-    private def traefik_rule_label?(key : String) : Bool
-      key.starts_with?("traefik.http.routers.") && key.ends_with?(".rule")
     end
 
     private def parse_rule(rule : String, details : Details, seen : Hash({String, String}, Int32))
@@ -240,12 +203,6 @@ module Analyzer::Specification
 
     private def split_top_level(input : String, delimiter : String) : Array(String)
       Noir::TopLevelSplit.split(input, delimiter, SPLIT_RULES)
-    end
-
-    private def strip_quotes(value : String) : String
-      return value[1...-1] if value.starts_with?('"') && value.ends_with?('"') && value.size >= 2
-      return value[1...-1] if value.starts_with?('\'') && value.ends_with?('\'') && value.size >= 2
-      value
     end
 
     private def unescape_toml_string(value : String) : String

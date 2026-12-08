@@ -91,9 +91,7 @@ class OAuthTagger < Tagger
       end
     end
 
-    path = path.split("?", 2)[0]
-    path = path.split("#", 2)[0]
-    path.downcase
+    Noir::URLPath.route_pattern(path).downcase
   end
 
   # Split the path into `/`-`-`-`_`-`.`-delimited tokens (the loose form used

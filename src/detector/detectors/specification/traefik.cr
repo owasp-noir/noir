@@ -1,6 +1,7 @@
 require "../../../models/detector"
 require "../../../utils/yaml"
 require "../../../models/code_locator"
+require "../../../miniparsers/traefik_compose"
 
 module Detector::Specification
   class Traefik < Detector
@@ -55,30 +56,14 @@ module Detector::Specification
     private def ingress_route?(data : YAML::Any) : Bool
       return false unless root = data.as_h?
       kind = root[YAML::Any.new("kind")]?.try(&.as_s?) || ""
-      if kind == "IngressRoute"
-        api_version = root[YAML::Any.new("apiVersion")]?.try(&.as_s?) || ""
-        return api_version.empty? || api_version.includes?("traefik.io/") || api_version.includes?("traefik.containo.us/")
-      end
-
-      if items = root[YAML::Any.new("items")]?.try(&.as_a?)
-        return items.any? { |item| ingress_route?(item) }
-      end
-
-      false
+      return false unless kind == "IngressRoute"
+      api_version = root[YAML::Any.new("apiVersion")]?.try(&.as_s?) || ""
+      api_version.empty? || api_version.starts_with?("traefik.io/") || api_version.starts_with?("traefik.containo.us/")
     end
 
-    private def traefik_router_label?(node : YAML::Any) : Bool
-      if str = node.as_s?
-        str.includes?("traefik.http.routers.")
-      elsif arr = node.as_a?
-        arr.any? { |item| traefik_router_label?(item) }
-      elsif hash = node.as_h?
-        hash.any? do |k, v|
-          (k.as_s?.try(&.includes?("traefik.http.routers.")) || false) || traefik_router_label?(v)
-        end
-      else
-        false
-      end
+    private def traefik_router_label?(document : YAML::Any) : Bool
+      Noir::TraefikCompose.each_router_rule(document) { return true }
+      false
     end
   end
 end

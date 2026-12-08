@@ -47,9 +47,9 @@ module Detector::Java
     end
 
     private def derivative_project?(filename : String) : Bool
-      root, base = project_root_and_base_for(filename)
+      root = project_root_for(filename)
       @derivative_cache_mutex.synchronize do
-        @derivative_cache.put_if_absent(root) { compute_derivative_project(root, base) }
+        @derivative_cache.put_if_absent(root) { compute_derivative_project(root) }
       end
     end
 
@@ -62,7 +62,7 @@ module Detector::Java
     # both `java_jaxrs` and `java_helidon_mp` for the same project.
     DERIVATIVE_MANIFEST_GLOBS = %w[pom.xml build.gradle build.gradle.kts]
 
-    private def compute_derivative_project(root : String, base : String) : Bool
+    private def compute_derivative_project(root : String) : Bool
       locator = CodeLocator.instance
       candidates = if locator.scan_files_active?
                      files = locator.source_files_under(File.join(root, "src", "main", "java"), ".java") +
@@ -75,7 +75,7 @@ module Detector::Java
                      files = %w[src/main/java/**/*.java src/main/kotlin/**/*.kt].flat_map { |glob| glob_under(root, glob) }
                      files.empty? ? %w[**/*.java **/*.kt].flat_map { |glob| glob_under(root, glob) } : files
                    end
-      candidates.concat(manifest_candidates(root, base))
+      candidates.concat(DERIVATIVE_MANIFEST_GLOBS.map { |name| File.join(root, name) })
 
       candidates.any? do |path|
         next false unless File.file?(path)
@@ -89,31 +89,9 @@ module Detector::Java
       end
     end
 
-    # Checks manifests in `root` and ancestor directories up to `base` so
-    # multi-module Quarkus/Dropwizard/Helidon builds whose parent `pom.xml`
-    # or `build.gradle(.kts)` declares the framework do not double-report
-    # submodules as plain JAX-RS.
-    private def manifest_candidates(root : String, base : String) : Array(String)
-      manifests = DERIVATIVE_MANIFEST_GLOBS.map { |name| File.join(root, name) }
-      return manifests if base.empty?
-
-      normalized_base = Noir::PathScope.normalize_root(base)
-      current = Noir::PathScope.normalize_root(root)
-      return manifests unless Noir::PathScope.under_normalized_root?(current, normalized_base)
-
-      while current != normalized_base
-        parent = File.dirname(current)
-        break if parent == current || !Noir::PathScope.under_normalized_root?(parent, normalized_base)
-        DERIVATIVE_MANIFEST_GLOBS.each { |name| manifests << File.join(parent, name) }
-        current = parent
-      end
-      manifests
-    end
-
-    private def project_root_and_base_for(path : String) : Tuple(String, String)
+    private def project_root_for(path : String) : String
       base = @base_paths.size <= 1 ? @base_path : (Noir::PathScope.longest_base(path, @base_paths) || @base_path)
-      root = Noir::PathScope.marker_root(path, base, {"/src/main/java/", "/src/main/kotlin/"}) || File.dirname(path)
-      {root, base}
+      Noir::PathScope.marker_root(path, base, {"/src/main/java/", "/src/main/kotlin/"}) || File.dirname(path)
     end
   end
 end

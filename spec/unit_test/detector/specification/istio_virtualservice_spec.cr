@@ -58,6 +58,16 @@ describe "Detect Istio VirtualService manifest" do
     instance.detect("broken.yaml", src).should be_false
   end
 
+  it "does not treat nested template values as a top-level VirtualService" do
+    values = <<-YAML
+      items:
+        - apiVersion: networking.istio.io/v1
+          kind: VirtualService
+          spec: {http: []}
+      YAML
+    instance.detect("chart/values.yaml", values).should be_false
+  end
+
   # Helm chart `templates/` manifests failed the strict parse and were
   # dropped with no endpoint and no error.
   it "detects a Helm-templated manifest" do
