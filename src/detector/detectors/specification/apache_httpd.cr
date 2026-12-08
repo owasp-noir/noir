@@ -22,10 +22,9 @@ module Detector::Specification
       "Redirect",
       "RedirectMatch",
     ]
-    APACHE_HINTS = APACHE_DIRECTIVES.flat_map do |directive|
-      hint = directive.lchop("<")
-      [hint, hint.downcase]
-    end
+    APACHE_HINT_RE = /(?:VirtualHost|Location|LocationMatch|Directory|RewriteRule|Alias|ScriptAlias|ProxyPass|ProxyPassMatch|Redirect|RedirectMatch)/i
+    ALIAS_LINE_RE  = /\Aalias[ \t]+(?:"\/[^"]*"|\/\S*)[ \t]+\S/i
+    REDIRECT_RE    = /\Aredirect[ \t]+(?:(?:permanent|temp|seeother|gone|[34]\d\d)[ \t]+)?(?:"\/[^"]*"|\/\S*)(?:[ \t]+\S|[ \t]*\z)/i
 
     def detect(filename : String, file_contents : String) : Bool
       return false unless applicable?(filename)
@@ -46,8 +45,8 @@ module Detector::Specification
     # other server. The content guard below is the authoritative
     # check; this is just a fast skip for paths that scream nginx.
     private def nginx_only?(filename : String) : Bool
-      lower = filename.downcase
-      lower.includes?("/nginx/") || lower.ends_with?("nginx.conf")
+      lower = base_relative_path(filename).downcase
+      lower.includes?("/nginx/") || lower.ends_with?("/nginx.conf")
     end
 
     private def apache_conf?(filename : String) : Bool
@@ -56,7 +55,7 @@ module Detector::Specification
     end
 
     private def apache_shape?(content : String) : Bool
-      return false unless APACHE_HINTS.any? { |directive| content.includes?(directive) }
+      return false unless content.matches?(APACHE_HINT_RE)
 
       content.each_line do |raw|
         line = raw.lstrip
@@ -73,8 +72,17 @@ module Detector::Specification
 
       end_index = directive.size
       return true if end_index >= line.size
+      return false unless line[end_index].whitespace?
 
-      line[end_index].whitespace?
+      stripped = line.rstrip
+      case directive
+      when "Alias"
+        !stripped.ends_with?(';') && stripped.matches?(ALIAS_LINE_RE)
+      when "Redirect"
+        !stripped.ends_with?(';') && stripped.matches?(REDIRECT_RE)
+      else
+        true
+      end
     end
 
     # Shared with `Analyzer::Specification::ApacheHttpd`.

@@ -47,4 +47,16 @@ describe "Detect Apache httpd config" do
   it "ignores nginx.conf even if directives overlap" do
     instance.detect("nginx.conf", src).should be_false
   end
+
+  it "detects uppercase directives and valid Alias/Redirect directives" do
+    instance.detect("vhost.conf", "PROXYPASS /api http://backend\n").should be_true
+    instance.detect("vhost.conf", "Alias /static /var/www/static\n").should be_true
+    instance.detect("vhost.conf", "Redirect permanent /old https://example.com/new\n").should be_true
+  end
+
+  it "rejects Nginx alias, modprobe alias, and INI Alias/Redirect assignments" do
+    instance.detect("site.conf", "alias /var/www/static;\n").should be_false
+    instance.detect("modprobe.conf", "alias eth0 e1000\n").should be_false
+    instance.detect("app.conf", "Alias = primary\nRedirect = /login\n").should be_false
+  end
 end
