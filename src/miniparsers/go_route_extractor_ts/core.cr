@@ -462,9 +462,12 @@ module Noir
         closure_groups = closure_group_methods.empty? ? [] of ClosureGroup : collect_closure_groups(root, source, closure_group_methods, group_prefixes)
 
         subrouters = [] of SubrouterDecl
+        mux_helpers = mux_route_helpers(root, source) if handlefunc_methods
+        mux_closures = Set(String).new if mux_helpers && !mux_helpers.empty?
         if handlefunc_methods
           Noir::TreeSitter.walk(root) do |node|
             collect_subrouter_decl(node, source, subrouters)
+            collect_mux_closure(node, source, mux_closures) if mux_closures
             next unless Noir::TreeSitter.node_type(node) == "call_expression"
             next unless mux_route_chain_call?(node, source)
             function = Noir::TreeSitter.field(node, "function")
@@ -498,6 +501,9 @@ module Noir
         Noir::TreeSitter.walk(root) do |node|
           next unless Noir::TreeSitter.node_type(node) == "call_expression"
           found = decode_string_range(node, string_values, string_calls) { |values| decode.call(node, values) }
+          if found.empty? && mux_helpers && mux_closures
+            found = mux_forwarded_routes(node, source, group_prefixes, string_values, mux_helpers, mux_closures)
+          end
           if found.empty? && !tables.empty?
             found = table_routes(node, source, tables, string_values) { |values| decode.call(node, values) }
           end

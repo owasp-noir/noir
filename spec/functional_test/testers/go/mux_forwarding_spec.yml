@@ -1,0 +1,9 @@
+fixture: fixtures/go/mux_forwarding/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - {url: /v1/one, method: GET}
+  - {url: /v1/one, method: HEAD}
+  - {url: /legacy/one, method: GET}
+  - {url: /legacy/one, method: HEAD}
+  - {url: /service/v1/two, method: POST}
+  - {url: /service/legacy/two, method: POST}
