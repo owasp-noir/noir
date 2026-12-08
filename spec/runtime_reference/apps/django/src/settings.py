@@ -1,0 +1,3 @@
+SECRET_KEY = "runtime-reference"
+ROOT_URLCONF = "urls"
+REST_FRAMEWORK = {"UNAUTHENTICATED_USER": None}

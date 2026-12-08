@@ -181,11 +181,11 @@ A technology measured on one repository is a single data point.
 
 ## Runtime route reference
 
-For Express, Hono, FastAPI and Gin, Noir also compares its HTTP endpoints with the framework's registered routes. On these small purpose-written apps, precision is the share of reported method/path pairs in the route table. Recall is the share of registered pairs Noir finds. The scoreboard measures agreement with real repositories’ OpenAPI contracts, where an undocumented route can still be live. The runtime corpus covers selected routing features and cannot estimate accuracy across production applications. It scores registration only. Parameters, guards and implicit dispatch such as HEAD falling back to GET are outside the comparison.
+For Express, Hono, FastAPI, Gin, Django, NestJS, Spring, Rails, Laravel and ASP.NET Core, Noir also compares its HTTP endpoints with the framework's registered routes. On these small purpose-written apps, precision is the share of reported method/path pairs in the route table. Recall is the share of registered pairs Noir finds. The scoreboard measures agreement with real repositories’ OpenAPI contracts, where an undocumented route can still be live. The runtime corpus covers selected routing features and cannot estimate accuracy across production applications. It scores registration only. Parameters, guards and implicit dispatch such as HEAD falling back to GET are outside the comparison.
 
-Run `just runtime-reference` to generate the sorted tables and their framework versions and UTC dates. Express records a route-level `.all()` as `_all`, rendered as `ALL`. Hono reports `ALL` and its pass-through middleware is excluded. FastAPI lists the methods supplied to `api_route` and the reference app disables automatic docs. Gin lists each verb registered by `Any`. The comparison preserves these method differences and applies Noir’s placeholder normalization on both sides.
+Run `just runtime-reference` to generate the sorted tables from the pinned runtimes. Use `just runtime-reference django` to refresh one application. Each `routes.json` lists `method` and `path` pairs. Its `provenance.json` records the framework, its runtime version and the UTC generation date. Express records a route-level `.all()` as `_all`, rendered as `ALL`. Hono reports `ALL` and its pass-through middleware is excluded. FastAPI lists the methods supplied to `api_route` and the reference app disables automatic docs. Gin lists each verb registered by `Any`. The comparison preserves these method differences and applies Noir’s placeholder normalization on both sides.
 
-The functional suite scans only each app’s `src/`. A missing `routes.json` makes that example pending. Each app’s `known-gaps.txt` records missed and extra pairs. A new difference fails the spec, and a resolved difference fails until its entry is removed.
+To reproduce a runtime row with another tool, scan the same app’s `src/` and compare its normalized HTTP method/path pairs to the matching `routes.json`. Use the intersection over the registered pairs for recall and over the reported pairs for precision. The functional suite scans only each app’s `src/`. A missing `routes.json` makes that example pending. Each app’s `known-gaps.txt` records missed and extra pairs. A new difference fails the spec, and a resolved difference fails until its entry is removed.
 
 ## Method
 
@@ -197,6 +197,10 @@ The original endpoint series uses a combined scan with the pinned code analyzers
 - **Agreement** = matched / (matched + code-only), the share of code output also documented. It is a lower bound on precision if matched spec operations are valid, not measured precision. Real undocumented health, admin and UI routes lower it.
 - **Marked** counts code endpoints carrying any nonempty `resolution` map once. Each `claim:status` is also counted separately against the same code denominator; claims can overlap. Unmarked does not mean verified correct. This scan runs with taggers and AI context disabled.
 - Empty denominators are `null` in results and `n/a` in tables. Only HTTP rows that Noir imports can enter the denominators. Schema types, values, WebSocket operations and runtime reachability are outside these measurements.
+
+### Reproduce a repository row with another tool
+
+Check out the commit listed for the row and scan its `scope` with the same `exclude_paths`. Read HTTP operations from the listed `specs`, including their server paths. Apply `spec_prefix` only when the row declares it. Match by method and path, replacing whole-segment path parameters with `{}` on both sides. Keep literal path case and trailing slashes. Report the matched, spec-only and code-only counts before applying the two ratios above.
 
 ### Detection, parameters and guards
 

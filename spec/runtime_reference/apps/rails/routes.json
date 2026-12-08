@@ -1,0 +1,22 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/books"
+  },
+  {
+    "method": "GET",
+    "path": "/api/books/{id}"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/books/{id}"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/books/{id}"
+  },
+  {
+    "method": "POST",
+    "path": "/api/books/{id}/reserve"
+  }
+]

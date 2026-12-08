@@ -1,0 +1,7 @@
+{
+  "name": "noir/runtime-reference",
+  "require": {
+    "illuminate/routing": "12.11.0",
+    "illuminate/events": "12.11.0"
+  }
+}

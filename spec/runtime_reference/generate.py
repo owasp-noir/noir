@@ -1,6 +1,7 @@
 """Refresh the runtime manifests with each app's pinned container."""
 
 from datetime import datetime, timezone
+import argparse
 import json
 from pathlib import Path
 import subprocess
@@ -8,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 
 APPS = Path(__file__).resolve().parent / "apps"
-NAMES = ("express", "hono", "fastapi", "gin")
+NAMES = ("express", "hono", "fastapi", "gin", "django", "nestjs", "spring", "rails", "laravel", "aspnet")
 
 
 def generate(name, staging):
@@ -39,13 +40,20 @@ def generate(name, staging):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("apps", nargs="*", metavar="app", help="app names (default: every app)")
+    names = tuple(dict.fromkeys(parser.parse_args().apps)) or NAMES
+    unknown = set(names).difference(NAMES)
+    if unknown:
+        parser.error(f"unknown apps: {', '.join(sorted(unknown))}; choose from {', '.join(NAMES)}")
+
     # Finish every build, dump and validation before replacing existing files.
     with TemporaryDirectory(dir=APPS.parent) as tmp:
-        for name in NAMES:
+        for name in names:
             staging = Path(tmp) / name
             staging.mkdir()
             generate(name, staging)
-        for name in NAMES:
+        for name in names:
             for filename in ("provenance.json", "routes.json"):
                 (Path(tmp) / name / filename).replace(APPS / name / filename)
 

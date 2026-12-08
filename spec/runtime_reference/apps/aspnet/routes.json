@@ -1,0 +1,18 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/catalog/Books"
+  },
+  {
+    "method": "GET",
+    "path": "/api/catalog/Books/{id:int}"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/catalog/Books/{id:int}"
+  },
+  {
+    "method": "POST",
+    "path": "/api/catalog/Books/{id:int}/reservations"
+  }
+]

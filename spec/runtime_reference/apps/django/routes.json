@@ -1,0 +1,22 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/catalog/books/"
+  },
+  {
+    "method": "GET",
+    "path": "/api/catalog/books/{pk}/"
+  },
+  {
+    "method": "POST",
+    "path": "/api/catalog/books/{pk}/reserve/"
+  },
+  {
+    "method": "GET",
+    "path": "/api/catalog/editions/{edition}/"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/catalog/editions/{edition}/"
+  }
+]
