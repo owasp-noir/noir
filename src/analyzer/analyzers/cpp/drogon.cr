@@ -86,19 +86,17 @@ module Analyzer::Cpp
       # Blank out comments first so commented-out routes and documentation
       # examples (e.g. `/** ADD_METHOD_TO(...) */`) are never mistaken for code.
       content = Noir::CppCalleeExtractor.strip_comments(content)
-      lines = content.split("\n")
-      file_params = extract_params(lines)
 
-      extract_register_handler_endpoints(path, content, lines, file_params, include_callee).each do |endpoint|
+      extract_register_handler_endpoints(path, content, include_callee).each do |endpoint|
         @result << endpoint
       end
 
-      extract_macro_endpoints(path, content, file_params, include_callee).each do |endpoint|
+      extract_macro_endpoints(path, content, include_callee).each do |endpoint|
         @result << endpoint
       end
     end
 
-    private def extract_register_handler_endpoints(path : String, content : String, lines : Array(String), file_params : Array(Param), include_callee : Bool) : Array(Endpoint)
+    private def extract_register_handler_endpoints(path : String, content : String, include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
 
       # For each registerHandler("/path") call, the method list `{Get, Post}`
@@ -163,7 +161,7 @@ module Analyzer::Cpp
     #   ADD_METHOD_TO(Ctrl::fn, "/path", Get)     — absolute path
     #   ADD_METHOD_VIA_REGEX(Ctrl::fn, "/re", Get)— absolute regex path
     #   PATH_ADD("/path", Get)                    — HttpSimpleController, absolute path
-    private def extract_macro_endpoints(path : String, content : String, file_params : Array(Param), include_callee : Bool) : Array(Endpoint)
+    private def extract_macro_endpoints(path : String, content : String, include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
       scopes = controller_scopes(content)
 
@@ -172,9 +170,9 @@ module Analyzer::Cpp
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
-        handler = normalize_handler_target(args[0])
-        full = join_controller_path(prefix_for(scopes, call_start), raw_path)
-        add_macro_endpoints(endpoints, path, content, full, args[2..], handler, file_params, include_callee, call_start)
+        body = extract_method_body(content, normalize_handler_target(args[0]))
+        full = join_controller_path(controller_scope_at(scopes, call_start).try(&.[2]), raw_path)
+        add_macro_endpoints(endpoints, path, content, full, args[2..], body, include_callee, call_start)
       end
 
       # ADD_METHOD_TO: absolute path.
@@ -182,8 +180,8 @@ module Analyzer::Cpp
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
-        handler = normalize_handler_target(args[0])
-        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], handler, file_params, include_callee, call_start)
+        body = extract_method_body(content, normalize_handler_target(args[0]))
+        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start)
       end
 
       # ADD_METHOD_VIA_REGEX: absolute regex path.
@@ -191,16 +189,17 @@ module Analyzer::Cpp
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
-        handler = normalize_handler_target(args[0])
-        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], handler, file_params, include_callee, call_start, via_regex: true)
+        body = extract_method_body(content, normalize_handler_target(args[0]))
+        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start, via_regex: true)
       end
 
-      # PATH_ADD: HttpSimpleController, absolute path, no handler reference.
+      # Every PATH_ADD on an HttpSimpleController dispatches to its request handler.
       each_macro_call(content, "PATH_ADD") do |args, call_start|
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
-        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], nil, file_params, include_callee, call_start)
+        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "asyncHandleHttpRequest")
+        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start)
       end
 
       # WS_PATH_ADD: WebSocketController, absolute path, upgrade is an HTTP GET.
@@ -208,7 +207,8 @@ module Analyzer::Cpp
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
-        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], nil, file_params, include_callee, call_start, protocol: "ws")
+        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection")
+        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, protocol: "ws")
       end
 
       # WS_ADD_PATH_VIA_REGEX: WebSocketController, absolute regex path.
@@ -216,7 +216,8 @@ module Analyzer::Cpp
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
-        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], nil, file_params, include_callee, call_start, via_regex: true, protocol: "ws")
+        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection")
+        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, via_regex: true, protocol: "ws")
       end
 
       endpoints
@@ -227,8 +228,7 @@ module Analyzer::Cpp
                                     content : String,
                                     raw_path : String,
                                     method_args : Array(String),
-                                    handler : HandlerTarget?,
-                                    file_params : Array(Param),
+                                    handler_body : Tuple(String, Int32)?,
                                     include_callee : Bool,
                                     call_start : Int32,
                                     via_regex : Bool = false,
@@ -237,14 +237,12 @@ module Analyzer::Cpp
       methods = parse_methods(method_args.reject(&.lstrip.starts_with?('"')).join(","))
       line_number = Noir::CppCalleeExtractor.line_number_for(content, call_start)
 
-      if handler && !handler[1].empty?
-        handler_params = params_for_handler(content, handler)
-        handler_callees = include_callee ? callees_for_handler(content, path, handler) : [] of Noir::CppCalleeExtractor::Entry
-      else
-        # HttpSimpleController (PATH_ADD) has a single fixed handler, so the
-        # best available signal is the parameters seen anywhere in the file.
-        handler_params = file_params
-        handler_callees = [] of Noir::CppCalleeExtractor::Entry
+      handler_params = [] of Param
+      handler_callees = [] of Noir::CppCalleeExtractor::Entry
+      if handler_body
+        body, start_line = handler_body
+        handler_params = extract_params(body.lines)
+        handler_callees = Noir::CppCalleeExtractor.callees_for_body(body, path, start_line) if include_callee
       end
 
       methods.each do |m|
@@ -297,14 +295,25 @@ module Analyzer::Cpp
       end
     end
 
-    private def prefix_for(scopes : Array(ControllerScope), pos : Int32) : String?
+    private def controller_scope_at(scopes : Array(ControllerScope), pos : Int32) : ControllerScope?
       best : ControllerScope? = nil
       scopes.each do |scope|
         open_brace, close_brace, _ = scope
         next unless pos > open_brace && pos < close_brace
         best = scope if best.nil? || (close_brace - open_brace) < (best[1] - best[0])
       end
-      best.try &.[2]
+      best
+    end
+
+    private def controller_handler_body(content : String, scope : ControllerScope?, method_name : String) : Tuple(String, Int32)?
+      return unless scope
+
+      open_brace, close_brace, prefix = scope
+      body = extract_method_body_in_range(content, method_name, {open_brace + 1, close_brace})
+      return body if body
+
+      owner = prefix.split('/').last
+      extract_method_body_in_range(content, "#{Regex.escape(owner)}\\s*::\\s*#{method_name}", {0, content.bytesize})
     end
 
     # Collects every class/struct body in the file together with the URL prefix
@@ -392,14 +401,6 @@ module Analyzer::Cpp
     # inside quotes, per-kind clamped depth, trailing empty dropped).
     private def split_top_level_args(raw : String) : Array(String)
       Noir::TopLevelSplit.split(raw, ',', Noir::TopLevelSplit::Rules::CPP)
-    end
-
-    private def callees_for_handler(content : String, path : String, handler_target : HandlerTarget) : Array(Noir::CppCalleeExtractor::Entry)
-      block = extract_method_body(content, handler_target)
-      return [] of Noir::CppCalleeExtractor::Entry unless block
-
-      body, start_line = block
-      Noir::CppCalleeExtractor.callees_for_body(body, path, start_line)
     end
 
     private def extract_method_body(content : String, handler_target : HandlerTarget) : Tuple(String, Int32)?
