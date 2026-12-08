@@ -39,8 +39,8 @@ CakePHP:
   match:
     any:
       - all:
-          - files: {extensions: [composer.json]}
-          - contains: 'cakephp/cakephp'
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency: cakephp/cakephp
       - all:
           - files: {basenames: [cake, cake.php]}
           - contains: 'Cake\Console\CommandRunner'
@@ -108,7 +108,7 @@ Cli:
   match:
     regex:
       - '\buse\s+Symfony\\Component\\Console\b'
-      - '\bclass\s+\w+\s+extends\s+(?:\\?Symfony\\Component\\Console\\Command\\)?Command\b'
+      - '\bclass\s+\w+\s+extends\s+\\?Symfony\\Component\\Console\\Command\\Command\b'
       - '#\[\s*AsCommand\b'
       - '\buse\s+LaravelZero\\Framework\b'
       - '\buse\s+League\\CLImate\\CLImate\b'
@@ -124,6 +124,7 @@ Cli:
       - {path: 'app.php', content: "<?php $options = getopt(\"hv\");"}
     no_match:
       - {path: 'app.php', content: "<?php echo $argc;"}
+      - {path: 'src/CreateUser.php', content: "<?php class CreateUser extends Command {}"}
 
 CodeIgniter:
   key: php_codeigniter
@@ -131,8 +132,8 @@ CodeIgniter:
   match:
     any:
       - all:
-          - files: {extensions: [composer.json]}
-          - contains:
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency:
               - 'codeigniter4/framework'
               - 'codeigniter4/codeigniter4'
               - 'codeigniter/framework'
@@ -207,13 +208,14 @@ CodeIgniter:
 
 Drupal:
   key: php_drupal
-  gate: {extensions: [.php, .module, .install, .theme, .profile, .inc, .yml, .yaml], basenames: [composer.json]}
+  gate: {extensions: [.php, .module, .install, .theme, .profile, .inc, .yml, .yaml], basenames: [composer.json, composer.lock]}
   match:
     any:
       - all:
-          - files: {basenames: [composer.json]}
-          - contains:
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency:
               - 'drupal/core'
+              - 'drupal/core-recommended'
               - 'drupal/recommended-project'
               - 'drupal/legacy-project'
       - files: {extensions: [.routing.yml, .routing.yaml]}
@@ -226,16 +228,17 @@ Drupal:
               - 'type: profile'
       - all:
           - files: {extensions: [.module, .install, .theme, .profile]}
-          - contains:
-              - '<?php'
-              - 'Drupal'
-              - 'hook_'
+          - contains: '<?php'
+          - any:
+              - contains:
+                  - 'Drupal'
+                  - 'hook_'
+              - regex: '\bfunction\s+[a-z0-9_]+_(?:help|menu|routing|form_alter|install|uninstall|schema|update_\d+|theme|preprocess_\w*)\s*\('
       - all:
           - files: {extensions: [.php]}
           - contains:
               - 'use Drupal\'
               - 'namespace Drupal\'
-              - 'extends ControllerBase'
   examples:
     match:
       - path: 'composer.json'
@@ -268,6 +271,8 @@ Drupal:
           class ExampleController extends ControllerBase {}
     no_match:
       - {path: 'index.php', content: "<?php echo 'Hello World';"}
+      - {path: 'src/Controller/Base.php', content: "<?php class Home extends ControllerBase {}"}
+      - {path: 'scripts/setup.install', content: "<?php echo 'installing';"}
       - path: 'services.yml'
         content: |-
           services:
@@ -286,12 +291,12 @@ Drupal:
 
 Folio:
   key: php_folio
-  gate: {extensions: [.php], basenames: [composer.json]}
+  gate: {extensions: [.php], basenames: [composer.json, composer.lock]}
   match:
     any:
       - all:
-          - files: {basenames: [composer.json]}
-          - contains: '"laravel/folio"'
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency: 'laravel/folio'
       - all:
           - files: {extensions: [.php]}
           - contains: 'Folio'
@@ -321,8 +326,8 @@ Hyperf:
   match:
     any:
       - all:
-          - files: {extensions: [composer.json]}
-          - contains:
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency:
               - 'hyperf/hyperf'
               - 'hyperf/framework'
               - 'hyperf/http-server'
@@ -411,12 +416,14 @@ Laminas:
 
 Livewire:
   key: php_livewire
-  gate: {extensions: [.php], basenames: [composer.json]}
+  gate: {extensions: [.php], basenames: [composer.json, composer.lock]}
   match:
     any:
       - all:
-          - files: {basenames: [composer.json]}
-          - regex: '"livewire/(?:livewire|volt)"\s*:'
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency:
+              - 'livewire/livewire'
+              - 'livewire/volt'
       - all:
           - files: {extensions: [.php]}
           - contains: 'Livewire\'
@@ -453,8 +460,8 @@ Lumen:
   match:
     any:
       - all:
-          - files: {extensions: [composer.json]}
-          - contains: 'laravel/lumen-framework'
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency: 'laravel/lumen-framework'
       - all:
           - files: {path_segments: [bootstrap/app.php]}
           - contains: 'Laravel\Lumen\Application'
@@ -575,7 +582,7 @@ Phalcon:
               - 'phalcon/migrations'
       - all:
           - files: {extensions: [.ini], basenames: [php.ini]}
-          - regex: '(?i)extension\s*=\s*["'']?phalcon(?:\.(?:so|dll))?["'']?'
+          - regex: '(?mi)^[ \t]*extension\s*=\s*["'']?phalcon(?:\.(?:so|dll))?["'']?'
       - all:
           - files: {extensions: [.php, .phtml]}
           - any:
@@ -619,6 +626,7 @@ Phalcon:
       - {path: 'controller.php', content: "<?php use Illuminate\\Http\\Request;"}
       - {path: 'composer.json', content: "{\"require\": {\"laravel/framework\": \"^10.0\"}}"}
       - {path: 'php.ini', content: "extension=redis.so"}
+      - {path: 'php.ini', content: ";extension=phalcon.so"}
 
 Php:
   key: php_pure
@@ -641,8 +649,8 @@ Slim:
   match:
     any:
       - all:
-          - files: {extensions: [composer.json]}
-          - contains: 'slim/slim'
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency: 'slim/slim'
       - all:
           - files: {extensions: [.php]}
           - contains:
@@ -681,8 +689,12 @@ Symfony:
   match:
     any:
       - all:
-          - files: {extensions: [composer.json]}
-          - contains: 'symfony/'
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency:
+              - 'symfony/framework-bundle'
+              - 'symfony/http-kernel'
+              - 'symfony/routing'
+              - 'symfony/symfony'
       - all:
           - files: {path_segments: [config/bundles.php]}
           - contains: 'Symfony\'
@@ -691,7 +703,7 @@ Symfony:
           - contains: 'App\'
       - all:
           - files: {extensions: [.php]}
-          - regex: '(?:^|\n|<\?php\s)[ \t]*use\s+Symfony\\[^;\n]*;'
+          - regex: '(?:^|\n|<\?php\s)[ \t]*use\s+Symfony\\(?:Bundle\\|Component\\(?:Routing|HttpKernel|HttpFoundation)\\)[^;\n]*;'
       - all:
           - files: {path_segments: [src/Kernel.php, public/index.php]}
           - contains: 'Symfony'
@@ -732,6 +744,12 @@ Symfony:
           use App\Kernel;
           require Symfony\Runtime\Autoloader;
     no_match:
+      - {path: 'composer.json', content: "{\"require\": {\"laravel/framework\": \"^11.0\", \"symfony/console\": \"^7.0\"}}"}
+      - path: 'src/Command/RunCommand.php'
+        content: |-
+          <?php
+          use Symfony\Component\Console\Command\Command;
+          class RunCommand extends Command {}
       - path: 'public/index.php'
         content: |-
           <?php
@@ -771,14 +789,19 @@ ThinkPHP:
   match:
     any:
       - all:
-          - files: {extensions: [composer.json]}
-          - contains: 'topthink/framework'
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency: 'topthink/framework'
       - all:
           - files: {basenames: [think]}
           - contains:
               - 'think\App'
               - 'think\Console'
-      - files: {path_segments: [route/route.php, route/app.php]}
+      - all:
+          - files: {path_segments: [route/route.php, route/app.php]}
+          - contains:
+              - 'think\facade\Route'
+              - 'think\Route'
+              - 'Route::'
       - all:
           - files: {extensions: [.php]}
           - regex:
@@ -787,5 +810,7 @@ ThinkPHP:
   examples:
     match:
       - {path: 'app.php', content: "<?php use think\\App;"}
+      - {path: 'route/app.php', content: "<?php\nuse think\\facade\\Route;\nRoute::get('hello', 'index/hello');"}
     no_match:
       - {path: 'app.php', content: "<?php echo 'think';"}
+      - {path: 'route/app.php', content: "<?php return [];"}
