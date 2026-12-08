@@ -27,7 +27,8 @@ module Detector::Specification
       base = File.basename(filename).downcase
       return true if base.includes?("deploy") || base.includes?("kamal")
       rel = base_relative_path(filename).gsub('\\', '/')
-      rel.includes?("/.kamal/") || rel.includes?("/config/deploy/")
+      rel.includes?("/.kamal/") || rel.starts_with?(".kamal/") ||
+        rel.includes?("/config/deploy/") || rel.starts_with?("config/deploy/")
     end
 
     # Cheap substring pre-check ahead of the (relatively costly) YAML

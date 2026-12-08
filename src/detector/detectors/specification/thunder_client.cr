@@ -13,7 +13,8 @@ module Detector::Specification
 
     def applicable?(filename : String) : Bool
       return false unless filename.downcase.ends_with?(".json")
-      base_relative_path(filename).gsub('\\', '/').includes?("/thunder-tests/")
+      rel = base_relative_path(filename).gsub('\\', '/')
+      rel.includes?("/thunder-tests/") || rel.starts_with?("thunder-tests/")
     end
 
     # `thunderclient.json` is an array of requests; `collections/*.json` is
