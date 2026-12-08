@@ -1504,7 +1504,7 @@ This is the map: every framework Noir can read, and how much of each one it unde
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">Phoenix</h3>
+    <h3 class="tech-card-title">Phoenix <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">
@@ -4502,7 +4502,7 @@ This is the map: every framework Noir can read, and how much of each one it unde
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">Laravel</h3>
+    <h3 class="tech-card-title">Laravel <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">
@@ -5953,7 +5953,7 @@ This is the map: every framework Noir can read, and how much of each one it unde
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">Rails</h3>
+    <h3 class="tech-card-title">Rails <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">
@@ -6066,7 +6066,7 @@ This is the map: every framework Noir can read, and how much of each one it unde
 
 <div class="tech-grid">
   <article class="tech-card">
-    <h3 class="tech-card-title">Actix Web</h3>
+    <h3 class="tech-card-title">Actix Web <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">

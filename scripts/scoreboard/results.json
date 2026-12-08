@@ -1,6 +1,6 @@
 {
-  "measured_on": "2026-11-22",
-  "analyzer_revision": "cf17712744df4334c00705d50f8ec7411f7b7820",
+  "measured_on": "2026-12-08",
+  "analyzer_revision": "9a213187789b360541d058b405d80b384e01610f",
   "technologies": [
     {
       "matched": 16,
@@ -85,6 +85,101 @@
           "value": 1.0,
           "sample_size": 0,
           "unlabelled": 0,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 126,
+      "spec_only": 0,
+      "code_only": 17,
+      "recall": 1.0,
+      "agreement": 0.8811188811188811,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "elixir_phoenix",
+      "detection": {
+        "detected_repositories": 1,
+        "other_technologies": [
+          "elixir_bandit",
+          "elixir_phoenix_channel",
+          "elixir_plug",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 126,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "params": {
+        "both": 112,
+        "spec_only": 95,
+        "code_only": 0,
+        "recall": 0.5410628019323671,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 36,
+        "spec_only": 2,
+        "code_only": 0,
+        "recall": 0.9473684210526315,
+        "agreement": 1.0
+      },
+      "repositories": 1,
+      "audit": {
+        "matched": 126,
+        "spec_only": 0,
+        "code_only": 17,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 17,
+          "labelled": 0,
+          "unlabelled": 17,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 17,
           "cannot_tell": 0
         },
         "estimated_recall": {
@@ -412,19 +507,19 @@
       }
     },
     {
-      "matched": 91,
-      "spec_only": 64,
-      "code_only": 286,
-      "recall": 0.5870967741935483,
-      "agreement": 0.2413793103448276,
+      "matched": 125,
+      "spec_only": 30,
+      "code_only": 320,
+      "recall": 0.8064516129032258,
+      "agreement": 0.2808988764044944,
       "marked": 108,
       "marked_matched": 26,
       "marked_code_only": 82,
-      "marked_share": 0.2864721485411141,
+      "marked_share": 0.24269662921348314,
       "claims": {
         "prefix:heuristic": {
           "count": 108,
-          "share": 0.2864721485411141
+          "share": 0.24269662921348314
         }
       },
       "name": "go_mux",
@@ -444,38 +539,38 @@
       },
       "guards": {
         "both_guarded": 0,
-        "both_open": 90,
+        "both_open": 124,
         "spec_guarded_code_open": 1,
         "spec_open_code_guarded": 0
       },
       "params": {
-        "both": 51,
-        "spec_only": 97,
+        "both": 79,
+        "spec_only": 265,
         "code_only": 0,
-        "recall": 0.34459459459459457,
+        "recall": 0.22965116279069767,
         "agreement": 1.0
       },
       "body_fields": {
         "both": 0,
-        "spec_only": 92,
+        "spec_only": 138,
         "code_only": 0,
         "recall": 0.0,
         "agreement": null
       },
       "repositories": 2,
       "audit": {
-        "matched": 91,
-        "spec_only": 64,
-        "code_only": 286,
+        "matched": 125,
+        "spec_only": 30,
+        "code_only": 320,
         "marked_matched": 26,
         "marked_code_only": 82,
         "code_sample": {
           "sampled": 16,
-          "labelled": 16,
-          "unlabelled": 0,
-          "stale": 16,
+          "labelled": 9,
+          "unlabelled": 7,
+          "stale": 23,
           "verdicts": {
-            "real": 16,
+            "real": 9,
             "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
@@ -489,12 +584,12 @@
         },
         "spec_sample": {
           "sampled": 9,
-          "labelled": 9,
-          "unlabelled": 0,
-          "stale": 0,
+          "labelled": 2,
+          "unlabelled": 7,
+          "stale": 7,
           "verdicts": {
-            "miss": 4,
-            "not_served": 5,
+            "miss": 0,
+            "not_served": 2,
             "wrong_address": 0,
             "covered": 0,
             "cannot_tell": 0
@@ -502,14 +597,14 @@
         },
         "estimated_precision": {
           "value": 1.0,
-          "sample_size": 16,
-          "unlabelled": 0,
+          "sample_size": 9,
+          "unlabelled": 7,
           "cannot_tell": 0
         },
         "estimated_recall": {
-          "value": 0.7428571428571429,
-          "sample_size": 9,
-          "unlabelled": 0,
+          "value": 1.0,
+          "sample_size": 2,
+          "unlabelled": 7,
           "cannot_tell": 0
         }
       }
@@ -609,21 +704,21 @@
     {
       "matched": 411,
       "spec_only": 20,
-      "code_only": 264,
+      "code_only": 257,
       "recall": 0.9535962877030162,
-      "agreement": 0.6088888888888889,
-      "marked": 228,
+      "agreement": 0.6152694610778443,
+      "marked": 221,
       "marked_matched": 108,
-      "marked_code_only": 120,
-      "marked_share": 0.3377777777777778,
+      "marked_code_only": 113,
+      "marked_share": 0.33083832335329344,
       "claims": {
         "prefix:heuristic": {
           "count": 217,
-          "share": 0.3214814814814815
+          "share": 0.3248502994011976
         },
         "prefix:unresolved": {
-          "count": 11,
-          "share": 0.016296296296296295
+          "count": 4,
+          "share": 0.005988023952095809
         }
       },
       "name": "js_express",
@@ -664,23 +759,23 @@
       "audit": {
         "matched": 411,
         "spec_only": 20,
-        "code_only": 264,
+        "code_only": 257,
         "marked_matched": 108,
-        "marked_code_only": 120,
+        "marked_code_only": 113,
         "code_sample": {
           "sampled": 17,
-          "labelled": 17,
-          "unlabelled": 0,
-          "stale": 0,
+          "labelled": 11,
+          "unlabelled": 6,
+          "stale": 6,
           "verdicts": {
-            "real": 15,
-            "false_positive": 1,
-            "wrong_address": 1,
+            "real": 11,
+            "false_positive": 0,
+            "wrong_address": 0,
             "cannot_tell": 0
           },
           "marked_by_verdict": {
-            "real": 3,
-            "false_positive": 1,
+            "real": 1,
+            "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
           }
@@ -699,15 +794,113 @@
           }
         },
         "estimated_precision": {
-          "value": 0.9167078189300413,
-          "sample_size": 17,
-          "unlabelled": 0,
+          "value": 1.0,
+          "sample_size": 11,
+          "unlabelled": 6,
           "cannot_tell": 0
         },
         "estimated_recall": {
           "value": 0.9939540507859734,
           "sample_size": 8,
           "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 13,
+      "spec_only": 300,
+      "code_only": 365,
+      "recall": 0.04153354632587859,
+      "agreement": 0.03439153439153439,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "php_laravel",
+      "detection": {
+        "detected_repositories": 1,
+        "other_technologies": [
+          "android",
+          "apache_httpd",
+          "ios",
+          "oas3",
+          "php_cli",
+          "php_pure",
+          "php_symfony"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 13,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "params": {
+        "both": 8,
+        "spec_only": 11,
+        "code_only": 0,
+        "recall": 0.42105263157894735,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 5,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "repositories": 1,
+      "audit": {
+        "matched": 13,
+        "spec_only": 300,
+        "code_only": 365,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 13,
+          "labelled": 0,
+          "unlabelled": 13,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 12,
+          "labelled": 0,
+          "unlabelled": 12,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 13,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 12,
           "cannot_tell": 0
         }
       }
@@ -838,6 +1031,7 @@
           "oas3",
           "python_cli",
           "python_fastmcp",
+          "python_mcp",
           "python_starlette"
         ],
         "forced_only": 0,
@@ -916,61 +1110,156 @@
       }
     },
     {
-      "matched": 287,
-      "spec_only": 0,
-      "code_only": 17,
-      "recall": 1.0,
-      "agreement": 0.944078947368421,
+      "matched": 159,
+      "spec_only": 7,
+      "code_only": 595,
+      "recall": 0.9578313253012049,
+      "agreement": 0.21087533156498675,
       "marked": 0,
       "marked_matched": 0,
       "marked_code_only": 0,
       "marked_share": 0.0,
       "claims": {},
-      "name": "ts_nestjs",
+      "name": "ruby_rails",
       "detection": {
         "detected_repositories": 1,
         "other_technologies": [
-          "js_express",
-          "js_socketio",
-          "oas3"
+          "js_nextjs",
+          "nginx",
+          "oas3",
+          "ruby_actioncable",
+          "ruby_cli"
         ],
         "forced_only": 0,
         "automatic_only": 0
       },
       "guards": {
-        "both_guarded": 268,
-        "both_open": 19,
+        "both_guarded": 145,
+        "both_open": 14,
         "spec_guarded_code_open": 0,
         "spec_open_code_guarded": 0
       },
       "params": {
-        "both": 312,
-        "spec_only": 35,
-        "code_only": 2,
-        "recall": 0.899135446685879,
-        "agreement": 0.9936305732484076
+        "both": 292,
+        "spec_only": 36,
+        "code_only": 22,
+        "recall": 0.8902439024390244,
+        "agreement": 0.9299363057324841
       },
       "body_fields": {
-        "both": 492,
-        "spec_only": 3,
-        "code_only": 1,
-        "recall": 0.9939393939393939,
-        "agreement": 0.9979716024340771
+        "both": 269,
+        "spec_only": 50,
+        "code_only": 97,
+        "recall": 0.8432601880877743,
+        "agreement": 0.7349726775956285
       },
       "repositories": 1,
       "audit": {
-        "matched": 287,
-        "spec_only": 0,
-        "code_only": 17,
+        "matched": 159,
+        "spec_only": 7,
+        "code_only": 595,
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 17,
-          "labelled": 17,
-          "unlabelled": 0,
+          "sampled": 18,
+          "labelled": 0,
+          "unlabelled": 18,
           "stale": 0,
           "verdicts": {
-            "real": 17,
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 7,
+          "labelled": 0,
+          "unlabelled": 7,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 18,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 7,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 69,
+      "spec_only": 0,
+      "code_only": 35,
+      "recall": 1.0,
+      "agreement": 0.6634615384615384,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "rust_actix_web",
+      "detection": {
+        "detected_repositories": 1,
+        "other_technologies": [
+          "oas3",
+          "rust_cli"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 5,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 64
+      },
+      "params": {
+        "both": 149,
+        "spec_only": 11,
+        "code_only": 0,
+        "recall": 0.93125,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 3,
+        "spec_only": 145,
+        "code_only": 0,
+        "recall": 0.02027027027027027,
+        "agreement": 1.0
+      },
+      "repositories": 1,
+      "audit": {
+        "matched": 69,
+        "spec_only": 0,
+        "code_only": 35,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 25,
+          "labelled": 0,
+          "unlabelled": 25,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
             "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
@@ -996,15 +1285,116 @@
           }
         },
         "estimated_precision": {
-          "value": 1.0,
-          "sample_size": 17,
-          "unlabelled": 0,
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 25,
           "cannot_tell": 0
         },
         "estimated_recall": {
           "value": 1.0,
           "sample_size": 0,
           "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 346,
+      "spec_only": 1,
+      "code_only": 481,
+      "recall": 0.9971181556195965,
+      "agreement": 0.4183796856106409,
+      "marked": 522,
+      "marked_matched": 59,
+      "marked_code_only": 463,
+      "marked_share": 0.6311970979443773,
+      "claims": {
+        "prefix:unresolved": {
+          "count": 522,
+          "share": 0.6311970979443773
+        }
+      },
+      "name": "ts_nestjs",
+      "detection": {
+        "detected_repositories": 2,
+        "other_technologies": [
+          "js_cli",
+          "js_express",
+          "js_http",
+          "js_socketio",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 325,
+        "both_open": 19,
+        "spec_guarded_code_open": 2,
+        "spec_open_code_guarded": 0
+      },
+      "params": {
+        "both": 404,
+        "spec_only": 101,
+        "code_only": 12,
+        "recall": 0.8,
+        "agreement": 0.9711538461538461
+      },
+      "body_fields": {
+        "both": 563,
+        "spec_only": 10,
+        "code_only": 21,
+        "recall": 0.9825479930191972,
+        "agreement": 0.964041095890411
+      },
+      "repositories": 2,
+      "audit": {
+        "matched": 346,
+        "spec_only": 1,
+        "code_only": 481,
+        "marked_matched": 59,
+        "marked_code_only": 463,
+        "code_sample": {
+          "sampled": 24,
+          "labelled": 12,
+          "unlabelled": 12,
+          "stale": 5,
+          "verdicts": {
+            "real": 12,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 1,
+          "labelled": 0,
+          "unlabelled": 1,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 12,
+          "unlabelled": 12,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 1,
           "cannot_tell": 0
         }
       }
@@ -1118,21 +1508,21 @@
     {
       "matched": 358,
       "spec_only": 20,
-      "code_only": 253,
+      "code_only": 246,
       "recall": 0.9470899470899471,
-      "agreement": 0.5859247135842881,
-      "marked": 228,
+      "agreement": 0.5927152317880795,
+      "marked": 221,
       "marked_matched": 108,
-      "marked_code_only": 120,
-      "marked_share": 0.37315875613747956,
+      "marked_code_only": 113,
+      "marked_share": 0.3658940397350993,
       "claims": {
         "prefix:heuristic": {
           "count": 217,
-          "share": 0.35515548281505727
+          "share": 0.35927152317880795
         },
         "prefix:unresolved": {
-          "count": 11,
-          "share": 0.01800327332242226
+          "count": 4,
+          "share": 0.006622516556291391
         }
       },
       "name": "NodeBB",
@@ -1184,23 +1574,23 @@
       "audit": {
         "matched": 358,
         "spec_only": 20,
-        "code_only": 253,
+        "code_only": 246,
         "marked_matched": 108,
-        "marked_code_only": 120,
+        "marked_code_only": 113,
         "code_sample": {
           "sampled": 9,
-          "labelled": 9,
-          "unlabelled": 0,
-          "stale": 0,
+          "labelled": 3,
+          "unlabelled": 6,
+          "stale": 6,
           "verdicts": {
-            "real": 7,
-            "false_positive": 1,
-            "wrong_address": 1,
+            "real": 3,
+            "false_positive": 0,
+            "wrong_address": 0,
             "cannot_tell": 0
           },
           "marked_by_verdict": {
-            "real": 3,
-            "false_positive": 1,
+            "real": 1,
+            "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
           }
@@ -1219,9 +1609,9 @@
           }
         },
         "estimated_precision": {
-          "value": 0.9079832696853974,
-          "sample_size": 9,
-          "unlabelled": 0,
+          "value": 1.0,
+          "sample_size": 3,
+          "unlabelled": 6,
           "cannot_tell": 0
         },
         "estimated_recall": {
@@ -1451,6 +1841,112 @@
       }
     },
     {
+      "matched": 159,
+      "spec_only": 7,
+      "code_only": 595,
+      "recall": 0.9578313253012049,
+      "agreement": 0.21087533156498675,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "chatwoot",
+      "url": "https://github.com/chatwoot/chatwoot",
+      "commit": "17b76b7355253480fff81c3fd6eb731d5a09fd1d",
+      "technologies": [
+        "ruby_rails"
+      ],
+      "scope": ".",
+      "specs": [
+        "swagger/swagger.json"
+      ],
+      "params": {
+        "both": 292,
+        "spec_only": 36,
+        "code_only": 22,
+        "recall": 0.8902439024390244,
+        "agreement": 0.9299363057324841
+      },
+      "body_fields": {
+        "both": 269,
+        "spec_only": 50,
+        "code_only": 97,
+        "recall": 0.8432601880877743,
+        "agreement": 0.7349726775956285
+      },
+      "guards": {
+        "both_guarded": 145,
+        "both_open": 14,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "js_nextjs",
+          "nginx",
+          "oas3",
+          "ruby_actioncable",
+          "ruby_cli"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "ruby_rails",
+      "audit": {
+        "matched": 159,
+        "spec_only": 7,
+        "code_only": 595,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 18,
+          "labelled": 0,
+          "unlabelled": 18,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 7,
+          "labelled": 0,
+          "unlabelled": 7,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 18,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 7,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
       "matched": 53,
       "spec_only": 0,
       "code_only": 11,
@@ -1649,6 +2145,114 @@
           "value": 1.0,
           "sample_size": 0,
           "unlabelled": 0,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 126,
+      "spec_only": 0,
+      "code_only": 17,
+      "recall": 1.0,
+      "agreement": 0.8811188811188811,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "firezone",
+      "url": "https://github.com/firezone/firezone",
+      "commit": "6fecaf3646c3a238eb6a02eaa7b0226bcbabd924",
+      "technologies": [
+        "elixir_phoenix"
+      ],
+      "scope": "elixir/lib/portal_api",
+      "specs": [
+        "elixir/priv/static/openapi.json"
+      ],
+      "support_files": [
+        "elixir/mix.exs"
+      ],
+      "params": {
+        "both": 112,
+        "spec_only": 95,
+        "code_only": 0,
+        "recall": 0.5410628019323671,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 36,
+        "spec_only": 2,
+        "code_only": 0,
+        "recall": 0.9473684210526315,
+        "agreement": 1.0
+      },
+      "guards": {
+        "both_guarded": 126,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "elixir_bandit",
+          "elixir_phoenix_channel",
+          "elixir_plug",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "elixir_phoenix",
+      "audit": {
+        "matched": 126,
+        "spec_only": 0,
+        "code_only": 17,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 17,
+          "labelled": 0,
+          "unlabelled": 17,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 17,
           "cannot_tell": 0
         },
         "estimated_recall": {
@@ -1934,12 +2538,12 @@
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 17,
-          "labelled": 17,
+          "sampled": 12,
+          "labelled": 12,
           "unlabelled": 0,
-          "stale": 0,
+          "stale": 5,
           "verdicts": {
-            "real": 17,
+            "real": 12,
             "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
@@ -1966,7 +2570,7 @@
         },
         "estimated_precision": {
           "value": 1.0,
-          "sample_size": 17,
+          "sample_size": 12,
           "unlabelled": 0,
           "cannot_tell": 0
         },
@@ -1974,6 +2578,114 @@
           "value": 1.0,
           "sample_size": 0,
           "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 13,
+      "spec_only": 300,
+      "code_only": 365,
+      "recall": 0.04153354632587859,
+      "agreement": 0.03439153439153439,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "invoiceshelf",
+      "url": "https://github.com/InvoiceShelf/InvoiceShelf",
+      "commit": "59a418750d0869542a9ddc09d04d095de53a8257",
+      "technologies": [
+        "php_laravel"
+      ],
+      "scope": ".",
+      "specs": [
+        "public/openapi.json"
+      ],
+      "params": {
+        "both": 8,
+        "spec_only": 11,
+        "code_only": 0,
+        "recall": 0.42105263157894735,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 5,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "guards": {
+        "both_guarded": 13,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "android",
+          "apache_httpd",
+          "ios",
+          "oas3",
+          "php_cli",
+          "php_pure",
+          "php_symfony"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "php_laravel",
+      "audit": {
+        "matched": 13,
+        "spec_only": 300,
+        "code_only": 365,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 13,
+          "labelled": 0,
+          "unlabelled": 13,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 12,
+          "labelled": 0,
+          "unlabelled": 12,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 13,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 12,
           "cannot_tell": 0
         }
       }
@@ -2030,6 +2742,7 @@
           "oas3",
           "python_cli",
           "python_fastmcp",
+          "python_mcp",
           "python_starlette"
         ],
         "forced_only": 0,
@@ -2197,11 +2910,11 @@
       }
     },
     {
-      "matched": 65,
-      "spec_only": 63,
-      "code_only": 198,
-      "recall": 0.5078125,
-      "agreement": 0.24714828897338403,
+      "matched": 99,
+      "spec_only": 29,
+      "code_only": 232,
+      "recall": 0.7734375,
+      "agreement": 0.2990936555891239,
       "marked": 0,
       "marked_matched": 0,
       "marked_code_only": 0,
@@ -2218,22 +2931,22 @@
         "docs/data/openapi.yml"
       ],
       "params": {
-        "both": 44,
-        "spec_only": 97,
+        "both": 72,
+        "spec_only": 265,
         "code_only": 0,
-        "recall": 0.3120567375886525,
+        "recall": 0.21364985163204747,
         "agreement": 1.0
       },
       "body_fields": {
         "both": 0,
-        "spec_only": 92,
+        "spec_only": 138,
         "code_only": 0,
         "recall": 0.0,
         "agreement": null
       },
       "guards": {
         "both_guarded": 0,
-        "both_open": 64,
+        "both_open": 98,
         "spec_guarded_code_open": 1,
         "spec_open_code_guarded": 0
       },
@@ -2250,18 +2963,18 @@
       },
       "technology": "go_mux",
       "audit": {
-        "matched": 65,
-        "spec_only": 63,
-        "code_only": 198,
+        "matched": 99,
+        "spec_only": 29,
+        "code_only": 232,
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
           "sampled": 8,
-          "labelled": 8,
-          "unlabelled": 0,
-          "stale": 0,
+          "labelled": 1,
+          "unlabelled": 7,
+          "stale": 7,
           "verdicts": {
-            "real": 8,
+            "real": 1,
             "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
@@ -2275,12 +2988,12 @@
         },
         "spec_sample": {
           "sampled": 8,
-          "labelled": 8,
-          "unlabelled": 0,
-          "stale": 0,
+          "labelled": 1,
+          "unlabelled": 7,
+          "stale": 7,
           "verdicts": {
-            "miss": 4,
-            "not_served": 4,
+            "miss": 0,
+            "not_served": 1,
             "wrong_address": 0,
             "covered": 0,
             "cannot_tell": 0
@@ -2288,14 +3001,124 @@
         },
         "estimated_precision": {
           "value": 1.0,
-          "sample_size": 8,
-          "unlabelled": 0,
+          "sample_size": 1,
+          "unlabelled": 7,
           "cannot_tell": 0
         },
         "estimated_recall": {
-          "value": 0.6735751295336787,
-          "sample_size": 8,
-          "unlabelled": 0,
+          "value": 1.0,
+          "sample_size": 1,
+          "unlabelled": 7,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 59,
+      "spec_only": 1,
+      "code_only": 464,
+      "recall": 0.9833333333333333,
+      "agreement": 0.11281070745697896,
+      "marked": 522,
+      "marked_matched": 59,
+      "marked_code_only": 463,
+      "marked_share": 0.9980879541108987,
+      "claims": {
+        "prefix:unresolved": {
+          "count": 522,
+          "share": 0.9980879541108987
+        }
+      },
+      "name": "novu",
+      "url": "https://github.com/novuhq/novu",
+      "commit": "8d9ccb7135dddc07bb6c57482f6e1f52f55ca896",
+      "technologies": [
+        "ts_nestjs"
+      ],
+      "scope": "apps/api",
+      "specs": [
+        "apps/api/swagger-spec.json"
+      ],
+      "params": {
+        "both": 92,
+        "spec_only": 66,
+        "code_only": 10,
+        "recall": 0.5822784810126582,
+        "agreement": 0.9019607843137255
+      },
+      "body_fields": {
+        "both": 71,
+        "spec_only": 7,
+        "code_only": 20,
+        "recall": 0.9102564102564102,
+        "agreement": 0.7802197802197802
+      },
+      "guards": {
+        "both_guarded": 57,
+        "both_open": 0,
+        "spec_guarded_code_open": 2,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "js_cli",
+          "js_express",
+          "js_http",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "ts_nestjs",
+      "audit": {
+        "matched": 59,
+        "spec_only": 1,
+        "code_only": 464,
+        "marked_matched": 59,
+        "marked_code_only": 463,
+        "code_sample": {
+          "sampled": 12,
+          "labelled": 0,
+          "unlabelled": 12,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 1,
+          "labelled": 0,
+          "unlabelled": 1,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 12,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 1,
           "cannot_tell": 0
         }
       }
@@ -2741,6 +3564,112 @@
       }
     },
     {
+      "matched": 69,
+      "spec_only": 0,
+      "code_only": 35,
+      "recall": 1.0,
+      "agreement": 0.6634615384615384,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "qdrant",
+      "url": "https://github.com/qdrant/qdrant",
+      "commit": "9195906acdca6701c8cff9e348e3779ba7be4a9e",
+      "technologies": [
+        "rust_actix_web"
+      ],
+      "scope": "src",
+      "specs": [
+        "docs/redoc/master/openapi.json"
+      ],
+      "support_files": [
+        "Cargo.toml"
+      ],
+      "params": {
+        "both": 149,
+        "spec_only": 11,
+        "code_only": 0,
+        "recall": 0.93125,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 3,
+        "spec_only": 145,
+        "code_only": 0,
+        "recall": 0.02027027027027027,
+        "agreement": 1.0
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 5,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 64
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3",
+          "rust_cli"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "rust_actix_web",
+      "audit": {
+        "matched": 69,
+        "spec_only": 0,
+        "code_only": 35,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 25,
+          "labelled": 0,
+          "unlabelled": 25,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 25,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
       "matched": 153,
       "spec_only": 19,
       "code_only": 115,
@@ -2856,52 +3785,52 @@
     }
   ],
   "total": {
-    "matched": 2297,
-    "spec_only": 150,
-    "code_only": 1535,
-    "marked_matched": 415,
-    "marked_code_only": 350,
+    "matched": 2757,
+    "spec_only": 424,
+    "code_only": 3038,
+    "marked_matched": 474,
+    "marked_code_only": 806,
     "code_sample": {
-      "sampled": 178,
-      "labelled": 178,
-      "unlabelled": 0,
-      "stale": 28,
+      "sampled": 258,
+      "labelled": 160,
+      "unlabelled": 98,
+      "stale": 46,
       "verdicts": {
-        "real": 176,
-        "false_positive": 1,
-        "wrong_address": 1,
+        "real": 160,
+        "false_positive": 0,
+        "wrong_address": 0,
         "cannot_tell": 0
       },
       "marked_by_verdict": {
-        "real": 32,
-        "false_positive": 1,
+        "real": 30,
+        "false_positive": 0,
         "wrong_address": 0,
         "cannot_tell": 0
       }
     },
     "spec_sample": {
-      "sampled": 39,
-      "labelled": 39,
-      "unlabelled": 0,
-      "stale": 6,
+      "sampled": 59,
+      "labelled": 32,
+      "unlabelled": 27,
+      "stale": 13,
       "verdicts": {
-        "miss": 4,
-        "not_served": 14,
+        "miss": 0,
+        "not_served": 11,
         "wrong_address": 6,
         "covered": 15,
         "cannot_tell": 0
       }
     },
     "estimated_precision": {
-      "value": 0.9853282301090235,
-      "sample_size": 178,
-      "unlabelled": 0,
+      "value": null,
+      "sample_size": 160,
+      "unlabelled": 98,
       "cannot_tell": 0
     },
     "estimated_recall": {
-      "value": 0.9804193565597823,
-      "sample_size": 39,
-      "unlabelled": 0,
+      "value": null,
+      "sample_size": 32,
+      "unlabelled": 27,
       "cannot_tell": 0
     }
   }

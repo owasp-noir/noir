@@ -194,10 +194,11 @@ describe Scoreboard do
     expect_raises(Exception, /differs from declared basePath/) { Scoreboard.strip_spec_prefix!(doc, "/service") }
   end
 
-  it "includes service exclusions in the snapshot identity" do
-    repo = JSON.parse(%({"name":"service","exclude_paths":["./install"],"note":"evidence"}))
-    Scoreboard.pin(repo).keys.sort!.should eq(%w[exclude_paths name])
+  it "includes service exclusions and supporting files in the snapshot identity" do
+    repo = JSON.parse(%({"name":"service","exclude_paths":["./install"],"support_files":["Cargo.toml"],"note":"evidence"}))
+    Scoreboard.pin(repo).keys.sort!.should eq(%w[exclude_paths name support_files])
     Scoreboard.pin(repo)["exclude_paths"][0].as_s.should eq("./install")
+    Scoreboard.pin(repo)["support_files"][0].as_s.should eq("Cargo.toml")
   end
 
   it "counts files the automatic scan skipped without failing the measurement" do

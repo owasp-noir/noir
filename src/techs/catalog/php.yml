@@ -97,6 +97,7 @@ php_laminas:
   context: {callee: true, guards: true}
 
 php_laravel:
+  tier: core
   framework: "Laravel"
   language: "PHP"
   similar: ["laravel", "php-laravel", "php_laravel"]

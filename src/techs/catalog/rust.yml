@@ -1,4 +1,5 @@
 rust_actix_web:
+  tier: core
   framework: "Actix Web"
   language: "Rust"
   similar: ["actix-web", "actix_web", "rust-actix-web", "rust_actix_web"]
