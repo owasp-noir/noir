@@ -235,9 +235,10 @@ module Analyzer::Php
       {default_route_file_prefix(file), default_route_file_middleware(file), false}
     end
 
-    # A route file may also load a sibling by a `__DIR__`-relative path
-    # without `routes/` in it (`require __DIR__.'/admin.php'`): `sibling_refs`.
-    PHP_FILE_REF_RE = /(['"])([^'"\n]*\.php)\1/
+    # Route files can include siblings relative to __DIR__ or files in the
+    # application's own app directory via app_path().
+    PHP_FILE_REF_RE      = /(['"])([^'"\n]*\.php)\1/
+    APP_ROUTE_INCLUDE_RE = /\b(?:require|include)(?:_once)?\s*\(?\s*\\?app_path\s*\(\s*\z/
 
     private def collect_route_wiring(content : String, source_path : String, base : String, prefixes : Hash(String, String), middleware : Hash(String, Array(String)),
                                      unresolved : Set(String), sibling_refs : Bool = false) : Nil
@@ -270,9 +271,17 @@ module Analyzer::Php
 
       content.scan(sibling_refs ? PHP_FILE_REF_RE : ROUTE_FILE_REF_RE) do |ref|
         at = ref.begin(0)
-        dir_relative = content[Math.max(0, at - 16)...at].matches?(/__DIR__\s*\.\s*\z/)
-        next if sibling_refs && !dir_relative && !ref[2].matches?(/[Rr]outes\//)
-        relative_to = dir_relative ? File.dirname(source_path) : base
+        before_path = content[Math.max(0, at - 64)...at]
+        dir_relative = before_path.matches?(/__DIR__\s*\.\s*\z/)
+        app_relative = sibling_refs && !base.empty? && before_path.matches?(APP_ROUTE_INCLUDE_RE)
+        next if sibling_refs && !dir_relative && !app_relative && !ref[2].matches?(/[Rr]outes\//)
+        relative_to = if dir_relative
+                        File.dirname(source_path)
+                      elsif app_relative
+                        File.join(base, "app")
+                      else
+                        base
+                      end
         enclosing = groups.select { |(open, close, _, _)| open < at && at < close }
         prefix = enclosing.reduce("") { |acc, group| build_full_path(acc, group[2] || "") }
         names = enclosing.flat_map(&.[3])
