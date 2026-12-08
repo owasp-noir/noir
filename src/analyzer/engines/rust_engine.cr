@@ -61,7 +61,6 @@ module Analyzer::Rust
       dependencies = crate_dependencies
       return [] of String if dependencies.empty?
 
-      patterns = dependencies.map { |name| Noir::CargoDependency.pattern(name) }
       roots = [] of String
       all_files.each do |file|
         next unless File.basename(file) == "Cargo.toml"
@@ -70,7 +69,7 @@ module Analyzer::Rust
         rescue
           next
         end
-        next unless patterns.any? { |pattern| content.matches?(pattern) }
+        next unless dependencies.any? { |name| Noir::CargoDependency.declares?(content, name) }
         root = Noir::PathScope.normalize_root(File.dirname(file))
         roots << root unless roots.includes?(root)
       end
