@@ -43,6 +43,16 @@ describe "Detect Istio VirtualService manifest" do
     instance.detect("dr.yaml", src).should be_false
   end
 
+  it "rejects commented or nested markers in non-VirtualService documents" do
+    commented = <<-YAML
+      # apiVersion: networking.istio.io/v1
+      # kind: VirtualService
+      apiVersion: v1
+      kind: ConfigMap
+      YAML
+    instance.detect("cm.yaml", commented).should be_false
+  end
+
   it "rejects invalid yaml that carries both markers" do
     src = "apiVersion: networking.istio.io/v1\nkind: VirtualService\nspec: [broken"
     instance.detect("broken.yaml", src).should be_false

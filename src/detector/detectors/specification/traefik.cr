@@ -14,22 +14,25 @@ module Detector::Specification
     # `traefik.io/` apiVersion. Any YAML file without them skips the full
     # parse (this detector is non-idempotent and previously parsed every
     # YAML file of the scan twice).
-    YAML_MARKER = /routers|IngressRoute|traefik\.io\//
+    YAML_MARKER = /routers|IngressRoute/
+    TOML_ROUTER = /^[ \t]*\[http\.routers\./m
 
     def detect(filename : String, file_contents : String) : Bool
       check = false
+      ext = File.extname(filename).downcase
 
-      if filename.ends_with?(".toml")
-        check = file_contents.includes?("[http.routers.") && file_contents.includes?("rule")
-      elsif (filename.ends_with?(".yaml") || filename.ends_with?(".yml")) && content_matches?(file_contents, YAML_MARKER)
-        if data = yaml_any?(file_contents)
-          begin
-            check = traefik_dynamic_config?(data) ||
-                    ingress_route?(data) ||
-                    file_contents.includes?("traefik.http.routers.")
-          rescue
-            check = file_contents.includes?("traefik.http.routers.")
+      if ext == ".toml"
+        check = content_matches?(file_contents, TOML_ROUTER) && file_contents.includes?("rule")
+      elsif (ext == ".yaml" || ext == ".yml") && content_matches?(file_contents, YAML_MARKER)
+        begin
+          docs = parse_all_yaml_template(file_contents)
+          check = docs.any? do |data|
+            traefik_dynamic_config?(data) ||
+              ingress_route?(data) ||
+              traefik_router_label?(data)
           end
+        rescue e
+          record_unparsable_document(filename, e)
         end
       end
 
@@ -51,10 +54,31 @@ module Detector::Specification
 
     private def ingress_route?(data : YAML::Any) : Bool
       return false unless root = data.as_h?
-      kind = root[YAML::Any.new("kind")]?.try(&.to_s) || ""
-      return true if kind == "IngressRoute"
-      api_version = root[YAML::Any.new("apiVersion")]?.try(&.to_s) || ""
-      api_version.includes?("traefik.io/")
+      kind = root[YAML::Any.new("kind")]?.try(&.as_s?) || ""
+      if kind == "IngressRoute"
+        api_version = root[YAML::Any.new("apiVersion")]?.try(&.as_s?) || ""
+        return api_version.empty? || api_version.includes?("traefik.io/") || api_version.includes?("traefik.containo.us/")
+      end
+
+      if items = root[YAML::Any.new("items")]?.try(&.as_a?)
+        return items.any? { |item| ingress_route?(item) }
+      end
+
+      false
+    end
+
+    private def traefik_router_label?(node : YAML::Any) : Bool
+      if str = node.as_s?
+        str.includes?("traefik.http.routers.")
+      elsif arr = node.as_a?
+        arr.any? { |item| traefik_router_label?(item) }
+      elsif hash = node.as_h?
+        hash.any? do |k, v|
+          (k.as_s?.try(&.includes?("traefik.http.routers.")) || false) || traefik_router_label?(v)
+        end
+      else
+        false
+      end
     end
   end
 end

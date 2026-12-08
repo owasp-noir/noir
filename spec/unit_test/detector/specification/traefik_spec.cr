@@ -58,6 +58,45 @@ describe "Detect Traefik dynamic config" do
     instance.detect("inventory.yaml", content).should be_false
   end
 
+  it "detects multi-document yaml with IngressRoute in a later document" do
+    content = <<-YAML
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: api
+      ---
+      apiVersion: traefik.io/v1alpha1
+      kind: IngressRoute
+      spec:
+        routes:
+          - match: PathPrefix(`/v1`)
+      YAML
+
+    instance.detect("manifests.yaml", content).should be_true
+  end
+
+  it "rejects commented traefik labels, commented TOML, and non-IngressRoute traefik.io CRDs" do
+    compose = <<-YAML
+      services:
+        app:
+          image: test
+          # labels:
+          #   - "traefik.http.routers.api.rule=PathPrefix(`/v1`)"
+      YAML
+    instance.detect("docker-compose.yml", compose).should be_false
+
+    middleware = <<-YAML
+      apiVersion: traefik.io/v1alpha1
+      kind: Middleware
+      metadata:
+        name: strip
+      YAML
+    instance.detect("middleware.yaml", middleware).should be_false
+
+    toml = "# [http.routers.api]\n# rule = \"Path(`/v1`)\"\n"
+    instance.detect("traefik.toml", toml).should be_false
+  end
+
   it "rejects invalid yaml even when it carries a traefik label" do
     instance.detect("broken.yaml", "labels:\n  - traefik.http.routers.api.rule: [broken").should be_false
   end

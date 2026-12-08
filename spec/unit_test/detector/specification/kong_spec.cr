@@ -58,6 +58,31 @@ describe "Detect Kong declarative config" do
     instance.detect("broken.yml", "_format_version: \"3.0\"\n  services: [broken").should be_false
   end
 
+  it "detects decK yaml with top-level routes and multi-document KIC manifests" do
+    top_level_routes = <<-YAML
+      _format_version: "3.0"
+      routes:
+        - name: health
+          paths:
+            - /health
+      YAML
+    instance.detect("kong.yml", top_level_routes).should be_true
+
+    multi_doc = <<-YAML
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: api
+      ---
+      apiVersion: configuration.konghq.com/v1
+      kind: KongRoute
+      spec:
+        paths:
+          - /v2/items
+      YAML
+    instance.detect("kic.yaml", multi_doc).should be_true
+  end
+
   it "rejects marker-bearing yaml that is not a kong document" do
     content = <<-YAML
       notes: mentions _format_version in a value only

@@ -17,15 +17,15 @@ module Detector::Specification
     def detect(filename : String, file_contents : String) : Bool
       return false unless applicable?(filename)
       return false unless content_matches?(file_contents, KONG_MARKER)
-      return false unless data = yaml_any?(file_contents)
 
       begin
-        if kong_doc?(data)
+        docs = parse_all_yaml_template(file_contents)
+        if docs.any? { |data| kong_doc?(data) }
           CodeLocator.instance.push(Noir::LocatorKeys::KONG_SPEC, filename)
           return true
         end
       rescue e
-        logger.debug "Kong detection failed for #{filename}: #{e}"
+        record_unparsable_document(filename, e)
       end
 
       false
@@ -49,7 +49,8 @@ module Detector::Specification
     private def deck_shape?(data_h : Hash(YAML::Any, YAML::Any)) : Bool
       has_format_version = data_h.has_key?(YAML::Any.new("_format_version"))
       has_services = !data_h[YAML::Any.new("services")]?.try(&.as_a?).nil?
-      has_format_version && has_services
+      has_routes = !data_h[YAML::Any.new("routes")]?.try(&.as_a?).nil?
+      has_format_version && (has_services || has_routes)
     end
 
     private def kic_shape?(data_h : Hash(YAML::Any, YAML::Any)) : Bool
