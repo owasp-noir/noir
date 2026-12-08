@@ -31,6 +31,7 @@ module Noir
     @chars : Array(Char)
     @masked_lines : Array(String)?
     @code_lines : Array(String)?
+    @line_starts : Array(Int32)?
     @code_source : String?
     @masked_source : String?
 
@@ -401,6 +402,14 @@ module Noir
 
     def code_lines : Array(String)
       @code_lines ||= code_source.lines
+    end
+
+    # Character offset in the original source, including each line ending.
+    def line_start(line_index : Int32) : Int32
+      starts = @line_starts ||= [0].tap do |offsets|
+        @chars.each_with_index { |char, index| offsets << index + 1 if char == '\n' }
+      end
+      starts[line_index]
     end
   end
 end

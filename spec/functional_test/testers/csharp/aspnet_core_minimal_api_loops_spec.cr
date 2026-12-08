@@ -1,4 +1,5 @@
 require "../../func_spec.cr"
+require "file_utils"
 
 # Minimal API routes registered in a `foreach` or `List.ForEach` over a
 # string collection (#4198): one route per element, a group declared in the
@@ -45,6 +46,35 @@ tester = FunctionalTester.new("fixtures/csharp/aspnet_core_minimal_api_loops/", 
 tester.perform_tests
 
 describe "aspnet_core_minimal_api_loops route resolution", tags: "functional" do
+  it "expands a foreach route in a CRLF source file" do
+    project = File.tempname("noir-csharp-crlf")
+    begin
+      Dir.mkdir(project)
+      File.write(File.join(project, "App.csproj"), %(<Project Sdk="Microsoft.NET.Sdk.Web" />))
+      source = "var app = WebApplication.CreateBuilder(args).Build();\n" + "\n" * 32 + <<-CS
+        foreach (var name in new[] { "east", "west" })
+        {
+            app.MapGet($"/regions/{name}", () => name);
+        }
+        app.Run();
+        CS
+      File.write(File.join(project, "Program.cs"), source.gsub('\n', "\r\n"))
+
+      options = ConfigInitializer.new.default_options
+      options["base"] = YAML::Any.new([YAML::Any.new(project)])
+      options["nolog"] = YAML::Any.new(true)
+      CodeLocator.instance.clear_all
+      app = NoirRunner.new(options)
+      app.detect
+      app.analyze
+
+      app.endpoints.map(&.url).sort!.should eq(%w[/regions/east /regions/west])
+      app.endpoints.each(&.resolution.should(be_nil))
+    ensure
+      FileUtils.rm_rf(project) if Dir.exists?(project)
+    end
+  end
+
   it "marks only the placeholder routes unresolved" do
     placeholders = ["/idx/{idx}", "/mp/{seg}", "/changed/{ch}", "/dyn/{dn}", "/al/{n}", "/t/{t}", "/f/{n}"]
     tester.endpoints.each do |endpoint|
