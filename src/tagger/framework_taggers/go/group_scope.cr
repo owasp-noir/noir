@@ -1,4 +1,5 @@
 require "../prefix_scope"
+require "../../../utils/c_comments"
 
 # Shared Go route-group scope resolution for the Go framework taggers.
 #
@@ -142,7 +143,8 @@ module GoRouteGroupScope
     scopes.plain_use_prefix = content.matches?(FIBER_PLAIN_USE)
     depth = 0
 
-    content.each_line do |line|
+    code = Noir::CComments.strip(content, quotes: %("), raw_quotes: "`")
+    code.each_line do |line|
       stripped = line.strip
       scopes.row += 1
 
@@ -178,7 +180,8 @@ module GoRouteGroupScope
       yield stripped, scopes
 
       # Update brace depth and retire any closure scopes that just closed.
-      depth += line.count('{') - line.count('}')
+      no_strings = stripped.gsub(/"(?:[^"\\]|\\.)*"|`[^`]*`/, "\"\"")
+      depth += no_strings.count('{') - no_strings.count('}')
       while !scopes.frames.empty? && depth <= scopes.frames.last[:threshold]
         scopes.frames.pop
       end

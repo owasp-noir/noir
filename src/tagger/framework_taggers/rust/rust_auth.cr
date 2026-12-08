@@ -41,10 +41,10 @@ class RustAuthTagger < FrameworkTagger
 
   # Actix-Web auth middleware/extractor patterns
   ACTIX_AUTH_PATTERNS = [
-    /HttpAuthentication/,
-    /BearerAuth/,
-    /BasicAuth/,
-    /Identity/,
+    /\bHttpAuthentication\b/,
+    /\bBearerAuth\b/,
+    /\bBasicAuth\b/,
+    /\bIdentity\b/,
   ]
 
   # Rocket request guard types (in function signatures)
@@ -741,8 +741,9 @@ class RustAuthTagger < FrameworkTagger
 
   private def scan_actix_scope_middleware(files : Array(String))
     files.each do |file|
+      next unless file_role(file, Noir::FileRole::CARGO_HARNESSES).production?
       content = read_file(file) || next
-      lines = content.split("\n")
+      lines = Noir::CComments.strip(content).split("\n")
       # Stack-based scope tracking for nested Actix-Web scopes
       scope_stack = [] of String
 
@@ -1250,12 +1251,12 @@ class RustAuthTagger < FrameworkTagger
     idx = route_line_idx - 1
     while idx >= 0 && idx >= route_line_idx - 5
       current = lines[idx].strip
-      # Skip empty lines; stop at non-attribute code boundaries
-      if current.empty?
+      # Skip empty and comment lines; stop at non-attribute code boundaries
+      if current.empty? || current.starts_with?("//")
         idx -= 1
         next
       end
-      break unless current.starts_with?("#[") || current.starts_with?("//")
+      break unless current.starts_with?("#[")
 
       if description = guard_attribute_description(current)
         return description
@@ -1303,7 +1304,12 @@ class RustAuthTagger < FrameworkTagger
           current = lines[sig_idx]
           sig_idx += 1
         end
-        signature = sig_lines.join(" ")
+        signature = Noir::CComments.strip(sig_lines.join(" "))
+        # Slice to the parameter list before return type `->` or body `{` so
+        # return types like `-> Json<Admin>` do not match as request guards.
+        if cut = signature.index("->") || signature.index('{')
+          signature = signature[0...cut]
+        end
 
         GUARD_TYPE_PATTERNS.each do |pattern|
           signature.scan(pattern) do |match|
@@ -1337,13 +1343,11 @@ class RustAuthTagger < FrameworkTagger
     end_idx = [route_line_idx + 3, lines.size - 1].min
 
     while idx <= end_idx
-      current = lines[idx]
+      current = Noir::CComments.strip(lines[idx])
 
       ACTIX_AUTH_PATTERNS.each do |pattern|
-        if current.matches?(pattern)
-          match = current.match(pattern)
-          auth_type = match ? match[0] : "auth"
-          return "Protected by Actix-Web #{auth_type}"
+        if match = current.match(pattern)
+          return "Protected by Actix-Web #{match[0]}"
         end
       end
 

@@ -32,7 +32,7 @@ module PrefixScope
   # prefix: separators between and inside segments collapse, empty segments
   # drop out, and no segments at all is the root `/`.
   def join_segments(segments : Array(String)) : String
-    parts = segments.join.split('/', remove_empty: true)
+    parts = segments.join('/').split('/', remove_empty: true)
     parts.empty? ? "/" : "/" + parts.join('/')
   end
 end
