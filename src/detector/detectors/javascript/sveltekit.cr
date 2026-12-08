@@ -1,4 +1,5 @@
 require "../../../models/detector"
+require "../../../utils/json"
 
 module Detector::Javascript
   class Sveltekit < Detector
@@ -6,30 +7,40 @@ module Detector::Javascript
       extensions: %w[.js .mjs .cjs .jsx .ts .tsx],
       basenames: %w[package.json]
 
+    CONFIG_BASENAMES     = %w[svelte.config.js svelte.config.ts svelte.config.mjs svelte.config.cjs]
+    CONFIG_KIT_MARKER    = /@sveltejs\/(?:kit|adapter-)|\bkit\s*:/
+    PACKAGE_MARKER       = /"(?:@sveltejs\/kit|svelte-kit)"\s*:/
+    PACKAGE_DEP_SECTIONS = %w[dependencies devDependencies peerDependencies]
+    ROUTE_BASENAME_RE    = /\A\+(?:server|page(?:\.server)?)\.[cm]?[jt]s\z/
+
     def detect(filename : String, file_contents : String) : Bool
       base = File.basename(filename)
 
-      # `svelte.config.{js,ts,mjs,cjs}` is the project marker — every
-      # SvelteKit project has one to register the kit adapter.
-      if base == "svelte.config.js" || base == "svelte.config.ts" ||
-         base == "svelte.config.mjs" || base == "svelte.config.cjs"
-        return true
+      # Plain Vite+Svelte and Astro+Svelte projects also ship `svelte.config.*`
+      # (with `preprocess: vitePreprocess()`), so require a SvelteKit-specific
+      # marker (`kit:` config or a `@sveltejs/kit` / `@sveltejs/adapter-*` import).
+      if CONFIG_BASENAMES.includes?(base)
+        return content_matches?(file_contents, CONFIG_KIT_MARKER)
       end
 
       # `package.json` listing the kit dependency — `@sveltejs/kit`
       # is the canonical name; the legacy `svelte-kit` form is rare
       # but harmless to also accept.
-      if base == "package.json" &&
-         (file_contents.includes?("@sveltejs/kit") ||
-         file_contents.includes?("\"svelte-kit\""))
-        return true
+      if base == "package.json"
+        return false unless content_matches?(file_contents, PACKAGE_MARKER)
+        root = json_any?(file_contents).try(&.as_h?) || return false
+        return PACKAGE_DEP_SECTIONS.any? do |section|
+          deps = root[section]?.try(&.as_h?) || next false
+          deps.has_key?("@sveltejs/kit") || deps.has_key?("svelte-kit")
+        end
       end
 
-      # `+server.{js,ts,mjs}` files anywhere under a `routes`
-      # directory pin the project as SvelteKit. The pages-only case
-      # is covered by the config / package.json checks.
-      if (base.starts_with?("+server.") || base.starts_with?("+page.")) &&
-         filename.includes?("/routes/")
+      # `+server.{js,ts,mjs,cjs}` / `+page.{js,ts,mjs,cjs}` / `+page.server.*`
+      # files under a scan-base-relative `routes/` directory pin the project as
+      # SvelteKit. Excludes colocated tests such as `+server.test.ts`.
+      relative = base_relative_path(filename)
+      if base.matches?(ROUTE_BASENAME_RE) &&
+         (relative.includes?("/routes/") || relative.starts_with?("routes/"))
         return true
       end
 
