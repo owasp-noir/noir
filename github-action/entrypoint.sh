@@ -173,12 +173,12 @@ if [ "$format" = "json" ] || [ "$format" = "jsonl" ]; then
             passive_results=$(jq -c '.passive_results // []' "$output_file")
         fi
 
-        echo "endpoints=$endpoints_output" >> "$github_output"
-        echo "passive_results=$passive_results" >> "$github_output"
+        # Preserve the JSON escapes. Debian's /bin/sh echo expands sequences
+        # such as \n into real newlines, breaking GitHub's name=value format.
+        printf 'endpoints=%s\npassive_results=%s\n' "$endpoints_output" "$passive_results" >> "$github_output"
     else
         endpoints_output=$(tr -d '\n' < "$output_file")
-        echo "endpoints=$endpoints_output" >> "$github_output"
-        echo "passive_results=[]" >> "$github_output"
+        printf 'endpoints=%s\npassive_results=[]\n' "$endpoints_output" >> "$github_output"
     fi
 else
     # Non-JSON formats (plain, yaml, oas3, mermaid, ...) don't fit

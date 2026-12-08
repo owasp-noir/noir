@@ -196,7 +196,9 @@ summary: Test rule for the Action entrypoint
 order: 1000
 tag:
   tagger: Action
-  description: Verifies an Action input can load a custom rule
+  description: |-
+    Verifies an Action input can load a custom rule.
+    The report preserves both lines.
 match:
   path_segment: paren
 YAML
@@ -221,10 +223,12 @@ if docker run --rm \
   else
     note_fail "exclude_path allowed routes from an excluded path"
   fi
-  if jq -e 'any(.endpoints[]; .url == "/paren" and any(.tags[]; .name == "action_rule_check"))' <<<"$ep" >/dev/null; then
-    note_pass "custom rule loaded from a workspace path with spaces"
+  if jq -e 'any(.endpoints[]; .url == "/paren" and any(.tags[];
+      .name == "action_rule_check" and
+      .description == "Verifies an Action input can load a custom rule.\nThe report preserves both lines."))' <<<"$ep" >/dev/null; then
+    note_pass "custom rule preserves its multiline tag description in the output"
   else
-    note_fail "tagger_rules did not apply the custom tag"
+    note_fail "endpoints output did not preserve the custom tag and its description"
   fi
 else
   note_fail "entrypoint exited non-zero"
