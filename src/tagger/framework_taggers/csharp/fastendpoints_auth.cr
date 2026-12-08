@@ -42,20 +42,47 @@ class FastEndpointsAuthTagger < FrameworkTagger
       content = read_file(path_info.path)
       next if content.nil?
 
-      configure_block = extract_configure_block(content)
-      next if configure_block.nil?
+      lexer, unit = parsed_unit(path_info.path, content)
+      type = path_info.line.try { |line| unit.type_at(line - 1) }
 
-      if configure_block.matches?(ALLOW_ANONYMOUS_PATTERN)
-        return
+      if type
+        configure = type.members.find { |member| member.kind == :method && member.name == "Configure" && member.params.empty? }
+        if configure && (open = configure.body_open || configure.arrow)
+          block = lexer.code_source[open..(configure.body_close || configure.finish)]
+          if anonymous_verb?(block, endpoint.method) == true && @configurator.nil?
+            return
+          end
+          guard = describe_guard(block)
+        else
+          # Attribute-configured endpoint without a Configure() method.
+          if type.attributes.any? { |attr| attr.name == "AllowAnonymous" } && @configurator.nil?
+            return
+          end
+          guard = type.attributes.any? { |attr| attr.name == "Authorize" } ? "[Authorize]" : nil
+        end
+      else
+        configure_block = extract_configure_block(Noir::CComments.strip(content))
+        next if configure_block.nil?
+        if anonymous_verb?(configure_block, endpoint.method) == true && @configurator.nil?
+          return
+        end
+        guard = describe_guard(configure_block)
       end
 
       # FastEndpoints endpoints are secure by default: without
       # `AllowAnonymous()` they require an authenticated user.
-      description = "Protected by FastEndpoints #{describe_guard(configure_block) || "default authorization (no AllowAnonymous)"}"
+      description = "Protected by FastEndpoints #{guard || "default authorization (no AllowAnonymous)"}"
       requires = own_requires(path_info, content, endpoint.method)
       requires = [Access::Clause.unresolved(description, description, path_info.path)] if requires.empty?
       endpoint.add_tag(Tag.new("auth", description, "fastendpoints_auth", requires: requires))
       return
+    end
+  end
+
+  private def parsed_unit(path : String, content : String) : Tuple(Noir::CSharpLexer, Noir::CSharpDecl::Unit)
+    @units[path] ||= begin
+      parsed = Noir::CSharpLexer.new(content)
+      {parsed, Noir::CSharpDeclParser.parse(parsed)}
     end
   end
 
