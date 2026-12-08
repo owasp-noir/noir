@@ -66,6 +66,41 @@ describe OutputBuilderOasCommon do
       schemas["preview"]["type"].as_s.should eq("boolean")
       schemas["preview"]["enum"].as_a.map(&.as_bool).should eq([false, true])
     end
+
+    it "keeps only shared required fields when {{ builder_type.id }} merges request bodies" do
+      endpoints = [
+        {"/items", [%w[title], %w[quantity]]},
+        {"/orders", [%w[id title], %w[id quantity]]},
+      ].flat_map do |path, variants|
+        variants.map do |names|
+          endpoint = Endpoint.new(path, "POST")
+          names.each do |name|
+            param = Param.new(name, "", "json")
+            param.required = true
+            endpoint.push_param(param)
+          end
+          endpoint
+        end
+      end
+
+      builder = {{ builder_type }}.new(create_test_options)
+      builder.io = IO::Memory.new
+      builder.print(endpoints)
+
+      paths = JSON.parse(builder.io.to_s)["paths"]
+      schemas = ["/items", "/orders"].map do |path|
+        operation = paths[path]["post"]
+        if request_body = operation["requestBody"]?
+          request_body["content"]["application/json"]["schema"]
+        else
+          operation["parameters"].as_a.find! { |parameter| parameter["in"].as_s == "body" }["schema"]
+        end
+      end
+      schemas[0]["properties"].as_h.keys.sort.should eq(%w[quantity title])
+      schemas[0]["required"]?.should be_nil
+      schemas[1]["properties"].as_h.keys.sort.should eq(%w[id quantity title])
+      schemas[1]["required"].as_a.map(&.as_s).should eq(["id"])
+    end
   {% end %}
 
   describe "#normalize_oas_path" do
