@@ -53,8 +53,6 @@ end
 UNTESTED_DETECTORS = [
   "mobile/android",
   "mobile/well_known",
-  "specification/odata",
-  "specification/typespec",
 ]
 
 describe "detector spec coverage" do
