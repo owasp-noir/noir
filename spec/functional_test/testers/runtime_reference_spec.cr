@@ -18,7 +18,7 @@ private def runtime_route(app : String, method : String, path : String, *, manif
 end
 
 describe "runtime reference", tags: "functional" do
-  %w[express hono fastapi gin].each do |name|
+  %w[express hono fastapi gin django nestjs spring rails laravel aspnet].each do |name|
     root = "spec/runtime_reference/apps/#{name}"
     manifest = "#{root}/routes.json"
 
