@@ -203,9 +203,9 @@ noir reach <FILE[:LINE]> [paths...] [flags]
 callees, guards, sources, sinks, and validators. Names such as `users.go` and
 `api/users.go` match path suffixes. Absolute paths and paths starting with
 `./` or `../` identify one file from the current directory. Use a suffix for
-reports whose paths come from another checkout. Drive-rooted Windows paths
-such as `C:/app/users.go` keep Windows separator and case rules when a report
-is read on another operating system.
+reports whose paths come from another checkout. Windows paths such as
+`C:/app/users.go` and `\\server\share\app\users.go` keep Windows separator and
+case rules when a report is read on another operating system.
 
 It lists the evidence in `via` (`kind:name@line` or
 `kind@line`), and an entry outside the row's own file carries its path (`@path:line`).
