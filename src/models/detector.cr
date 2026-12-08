@@ -268,17 +268,46 @@ class Detector
     filename.ends_with?(".ts") && content_matches?(file_contents, import_re)
   end
 
-  # Whether `filename` is a go.mod naming `marker` on a line not marked
-  # `// indirect`: an indirect requirement is pulled in by another module,
-  # and this one never imports it.
+  GO_MOD_IGNORED_DIRECTIVES = {"module", "go", "toolchain", "replace", "exclude", "retract", "tool", "ignore"}
+
+  @@go_mod_literal_res = {} of String => Regex
+
+  # Whether `filename` is a `go.mod` naming `marker` on a direct requirement
+  # line (not marked `// indirect` and not inside `module`, `replace`,
+  # `exclude`, `retract`, `tool`, or `ignore` directives).
   def go_mod_dependency?(filename : String, file_contents : String, marker : String | Regex) : Bool
-    return false unless filename.includes?("go.mod")
-    file_contents.each_line.any? do |line|
-      code, _, comment = line.partition("//")
+    return false unless File.basename(filename) == "go.mod"
+
+    pattern = case marker
+              when Regex
+                marker
+              else
+                @@dependency_res_mutex.synchronize do
+                  @@go_mod_literal_res[marker] ||= /(?:^|[\s"])#{Regex.escape(marker)}(?=$|[\/\s"])/
+                end
+              end
+
+    in_ignored_block = false
+    file_contents.each_line.any? do |raw_line|
+      code, _, comment = raw_line.partition("//")
+      stripped = code.strip
+      next false if stripped.empty?
+
+      if in_ignored_block
+        in_ignored_block = false if stripped.includes?(')')
+        next false
+      end
+
+      first_word = stripped.split(/\s+|\(/, 2).first
+      if GO_MOD_IGNORED_DIRECTIVES.includes?(first_word)
+        in_ignored_block = stripped.includes?('(') && !stripped.includes?(')')
+        next false
+      end
+
       # cmd/go's own reading: the comment is `indirect` or `indirect; …`.
       comment = comment.strip
       next false if comment == "indirect" || comment.starts_with?("indirect;")
-      marker.is_a?(String) ? code.includes?(marker) : content_matches?(code, marker)
+      content_matches?(stripped, pattern)
     end
   end
 
@@ -305,28 +334,90 @@ class Detector
     in_block = false
     in_comment = false
     file_contents.each_line do |raw|
-      line = raw.strip
-      if in_comment
-        in_comment = !line.includes?("*/")
-        next
-      end
+      code, in_comment = strip_go_line_comments(raw, in_comment)
+      line = code.strip
+      next if line.empty?
+
       unless in_block
-        next if line.empty? || line.starts_with?("//") || line.starts_with?("package ")
-        if line.starts_with?("/*")
-          in_comment = !line.includes?("*/")
-          next
-        end
-        break unless line.starts_with?("import")
+        next if line.starts_with?("package ") || line.starts_with?("package\t")
+        break unless go_import_keyword?(line)
         line = line.lchop("import").lstrip
         in_block = line.starts_with?('(')
       end
-      # Only the code closes the block: `"net/http" // stdlib (HTTP)` and a
-      # `// helpers (internal)` line do not.
-      code = line.partition("//")[0]
-      return true if code.includes?('"') && content_matches?(code, marker)
-      in_block = false if in_block && code.includes?(')')
+
+      return true if (line.includes?('"') || line.includes?('`')) && content_matches?(line, marker)
+      in_block = false if in_block && line.includes?(')')
     end
     false
+  end
+
+  private def go_import_keyword?(line : String) : Bool
+    return false unless line.starts_with?("import")
+    return true if line.size == 6
+    ch = line[6]
+    ch.whitespace? || ch == '(' || ch == '"' || ch == '`'
+  end
+
+  private def strip_go_line_comments(raw : String, in_comment : Bool) : {String, Bool}
+    bytes = raw.to_slice
+    i = 0
+    comment = in_comment
+    in_double = false
+    in_raw = false
+    out = String::Builder.new(bytes.size)
+
+    while i < bytes.size
+      b = bytes[i]
+      if comment
+        if b == '*'.ord && i + 1 < bytes.size && bytes[i + 1] == '/'.ord
+          comment = false
+          out.write_byte(' '.ord.to_u8)
+          i += 2
+        else
+          i += 1
+        end
+        next
+      end
+
+      if in_double
+        out.write_byte(b)
+        if b == '\\'.ord && i + 1 < bytes.size
+          out.write_byte(bytes[i + 1])
+          i += 2
+          next
+        end
+        in_double = false if b == '"'.ord
+        i += 1
+        next
+      end
+
+      if in_raw
+        out.write_byte(b)
+        in_raw = false if b == '`'.ord
+        i += 1
+        next
+      end
+
+      if b == '/'.ord && i + 1 < bytes.size
+        nxt = bytes[i + 1]
+        if nxt == '/'.ord
+          break
+        elsif nxt == '*'.ord
+          comment = true
+          i += 2
+          next
+        end
+      elsif b == '"'.ord
+        in_double = true
+      elsif b == '`'.ord
+        in_raw = true
+      end
+
+      out.write_byte(b)
+      i += 1
+    end
+
+    {out.to_s, comment}
   end
 
   # A document that matched this format's content marker but could not be
