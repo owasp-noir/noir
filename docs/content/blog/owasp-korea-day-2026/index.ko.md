@@ -17,6 +17,10 @@ image = "/blog/owasp-korea-day-2026/cover.webp"
 
 취약점 제보 트랙에서 받은 비공개 제보를 검토해 Noir의 취약점 한 건을 확인했습니다. 수정 사항은 Noir v1.6.0에 담아 릴리스할 예정입니다.
 
+Noir 로고와 Hak 스티커도 각각 300장 정도 준비했습니다. 참가자들이 행사 중에 자유롭게 가져갈 수 있도록 놓아뒀습니다.
+
+![검은 바탕 위에 놓인 Noir 로고 스티커와 Hak 캐릭터 스티커](./stickers.webp)
+
 ## 이슈와 PR 집계
 
 11월 28일부터 12월 8일까지 한국 시간 기준으로 `owasp-noir/noir`에서 `owasp-korea-day` 라벨이 붙은 공개 이슈와 같은 저장소에서 해당 이슈를 참조한 PR·커밋을 집계했습니다. [GitHub 이슈 목록](https://github.com/owasp-noir/noir/issues?q=is%3Aissue+label%3Aowasp-korea-day+created%3A2026-11-28..2026-12-08)

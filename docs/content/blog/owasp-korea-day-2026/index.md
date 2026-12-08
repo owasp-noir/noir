@@ -17,6 +17,10 @@ During the workshop, attendees opened pull requests for both code and documentat
 
 We also confirmed one vulnerability through the workshop's private reporting track. We plan to ship the fix in Noir v1.6.0.
 
+I brought about 300 stickers of each design, one with the Noir logo and one with Hak. Attendees could pick them up throughout the event.
+
+![Noir logo and Hak mascot stickers side by side on a dark surface](./stickers.webp)
+
 ## Issues and pull requests
 
 From November 28 through December 8 (Korea Standard Time), we counted public issues labeled `owasp-korea-day` in `owasp-noir/noir`, along with pull requests and commits in that repository that referenced them. [GitHub issue list](https://github.com/owasp-noir/noir/issues?q=is%3Aissue+label%3Aowasp-korea-day+created%3A2026-11-28..2026-12-08)
