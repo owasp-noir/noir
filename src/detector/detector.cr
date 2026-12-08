@@ -138,6 +138,11 @@ module Noir::Detection
   }
   VENDORING_HINTS = Set{".gitmodules", "DEPS"}
 
+  # How many spellings of one real directory the Windows walk lists when
+  # `--exclude-path` keeps dropping files from it. Bounds the walk at this
+  # many listings per directory however the junctions branch.
+  MAX_JUNCTION_SPELLINGS = 4
+
   # Language-app manifests: `BUILD_MANIFESTS` less the build files that are
   # just as common beside C/C++ trees (a bare `Makefile` says nothing).
   APP_MANIFESTS = BUILD_MANIFESTS - Set{"CMakeLists.txt", "meson.build", "Makefile"}
@@ -314,10 +319,21 @@ module Noir::Detection
   # so is one into a directory the walk may prune (`vendor/`, `deps/`,
   # `node_modules/`): over-reporting a link there beats hiding a lost tree.
   def symlink_target_scanned?(path : String, real_bases : Array(String)) : Bool
-    target = File.realpath(path)
+    target = Noir::PathScope.resolved_directory_key(File.realpath(path))
     real_bases.any? do |base|
-      next false unless Noir::PathScope.under_normalized_root?(target, base)
-      target[base.size..].split('/').none? { |part| IGNORED_DIR_NAMES.includes?(part) || MIX_SCOPED_DIR_NAMES.includes?(part) || VENDORED_DIR_NAMES.includes?(part) }
+      root = Noir::PathScope.resolved_directory_key(base)
+      next false unless Noir::PathScope.under_resolved_root?(target, root)
+      # Slice the canonical keys. The raw strings are not a prefix of each
+      # other once case or slash folding is what made the check succeed.
+      remainder = target.size > root.size ? target[root.size..] : ""
+      # Extended keys stay on backslashes. Splitting those on `/` hides a
+      # link into `node_modules` or `vendor` as if the walk had covered it.
+      separator = {% if flag?(:windows) %}
+                    root.starts_with?("\\\\?\\") ? '\\' : '/'
+                  {% else %}
+                    '/'
+                  {% end %}
+      remainder.split(separator).none? { |part| IGNORED_DIR_NAMES.includes?(part) || MIX_SCOPED_DIR_NAMES.includes?(part) || VENDORED_DIR_NAMES.includes?(part) }
     end
   rescue File::Error
     false
@@ -742,9 +758,27 @@ def detect_techs(base_paths : Array(String), options : Hash(String, YAML::Any), 
     # Check `--exclude-path` per base first, then process each accepted path
     # once so passive findings and the analyzer file registry stay unique.
     seen_file_paths = Set(String).new
-    real_bases = base_paths.map { |base| File.realpath(base) rescue Noir::PathScope.normalize_root(base) }
+    {% if flag?(:windows) %}
+      # A junction alias is a second spelling of a directory, so the lexical
+      # set above does not unite the two paths of one file.
+      seen_real_files = Set(String).new
+    {% end %}
+    real_bases = base_paths.map { |base| Noir::PathScope.normalize_root(File.realpath(base)) rescue Noir::PathScope.normalize_root(base) }
 
-    base_paths.each do |base_path|
+    base_paths.each_with_index do |base_path, base_index|
+      {% if flag?(:windows) %}
+        real_base = real_bases[base_index]
+        resolved_root = File.realpath(base_path) rescue real_base
+        root_real_dir = Noir::PathScope.resolved_directory_key(resolved_root)
+        # The ancestor check below only stops cycles. A directory reached
+        # through several junctions is still listed once per path, and two
+        # junctions per level double the work at every level. Count the
+        # listings of each real directory instead. Another spelling is
+        # listed again only when `--exclude-path` dropped a file the first
+        # time, because the exclude decision depends on the spelling.
+        real_dir_listings = Hash(String, Int32).new(0)
+        real_dirs_with_exclusions = Set(String).new
+      {% end %}
       # Pre-compute base path prefix for fast relative path calculation
       base_prefix = base_path.ends_with?("/") ? base_path : base_path + "/"
 
@@ -756,10 +790,29 @@ def detect_techs(base_paths : Array(String), options : Hash(String, YAML::Any), 
       # Each directory is listed (entries, their `lstat`, the `shard.yml`
       # check) on `Noir::DirListing::Pool` from the moment it is pushed, and
       # consumed here when it is popped; see `Noir::DirListing`.
-      stack = [{base_path, false}]
+      root_ancestors = [] of String
+      {% if flag?(:windows) %}
+        root_ancestors << root_real_dir
+      {% end %}
+      stack = [{base_path, false, root_ancestors}]
       pending_listings = {base_path => dir_pool.submit(base_path)}
       until stack.empty?
-        dir, inherited_native_root = stack.pop
+        dir, inherited_native_root, ancestor_real_dirs = stack.pop
+        {% if flag?(:windows) %}
+          dir_key = ancestor_real_dirs.last? || root_real_dir
+          if (listed_before = real_dir_listings[dir_key]) > 0
+            unless real_dirs_with_exclusions.includes?(dir_key) && listed_before < Noir::Detection::MAX_JUNCTION_SPELLINGS
+              pending_listings.delete(dir)
+              if real_dirs_with_exclusions.includes?(dir_key)
+                Noir::SkippedFiles.record(Noir::SkippedFiles::DETECT_SCOPE, dir,
+                  "directory reached through more than #{Noir::Detection::MAX_JUNCTION_SPELLINGS} junction paths",
+                  noun: "directory", phase: Noir::SkippedFiles::Phase::Scan)
+              end
+              next
+            end
+          end
+          real_dir_listings[dir_key] = listed_before + 1
+        {% end %}
         listing = pending_listings.delete(dir).try(&.receive) || Noir::DirListing.list(dir)
         if (listing_error = listing.error) && !listing_error.is_a?(File::Error)
           raise listing_error
@@ -821,7 +874,29 @@ def detect_techs(base_paths : Array(String), options : Hash(String, YAML::Any), 
                 skipped_ignored_dirs += 1
                 next
               end
-              stack << {full_path, native_root}
+              next_ancestors = ancestor_real_dirs
+              {% if flag?(:windows) %}
+                # Crystal follows NTFS junctions even with follow_symlinks:
+                # false. Resolve before scheduling their listing, and visit
+                # a real directory only once on each path to stop cycles.
+                # The key folds case and slashes: a junction back to an
+                # ancestor in the other spelling is still the same directory.
+                real_dir = begin
+                  Noir::PathScope.resolved_directory_key(File.realpath(full_path))
+                rescue e : File::Error
+                  Noir::SkippedFiles.record(Noir::SkippedFiles::DETECT_SCOPE, full_path,
+                    e.message.presence || e.class.name, noun: "directory", phase: Noir::SkippedFiles::Phase::Scan)
+                  next
+                end
+                unless Noir::PathScope.under_resolved_root?(real_dir, real_base)
+                  Noir::SkippedFiles.record(Noir::SkippedFiles::DETECT_SCOPE, full_path,
+                    "directory resolves outside the scan base", noun: "directory", phase: Noir::SkippedFiles::Phase::Scan)
+                  next
+                end
+                next if ancestor_real_dirs.includes?(real_dir)
+                next_ancestors = ancestor_real_dirs + [real_dir]
+              {% end %}
+              stack << {full_path, native_root, next_ancestors}
               pending_listings[full_path] = dir_pool.submit(full_path)
               next
             end
@@ -863,11 +938,24 @@ def detect_techs(base_paths : Array(String), options : Hash(String, YAML::Any), 
               rel_path = full_path.starts_with?(base_prefix) ? full_path[base_prefix.size..] : full_path
               if exclude_path.excluded?(rel_path)
                 skipped_exclude_path += 1
+                {% if flag?(:windows) %}
+                  real_dirs_with_exclusions << (ancestor_real_dirs.last? || root_real_dir)
+                {% end %}
                 next
               end
             end
 
             next if base_paths.size > 1 && !seen_file_paths.add?(Noir::PathScope.expand(full_path))
+
+            {% if flag?(:windows) %}
+              # After `--exclude-path`, so an excluded spelling does not
+              # consume the slot and hide the other one. The directory key
+              # was recorded when this directory was scheduled.
+              parent_key = ancestor_real_dirs.last? || root_real_dir
+              separator = parent_key.starts_with?("\\\\?\\") ? '\\' : '/'
+              real_file = Noir::PathScope.resolved_directory_key("#{parent_key}#{separator}#{entry}")
+              next unless seen_real_files.add?(real_file)
+            {% end %}
 
             if skip_reason = MediaFilter.skip_check(full_path, info: info, sniff_binary: false)
               logger.debug "Skipping #{full_path}: #{skip_reason}"

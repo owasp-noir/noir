@@ -216,6 +216,112 @@ describe "OpenAPI external $ref resolution" do
     end
   end
 
+  it "refuses a ref through a linked directory outside the scan base" do
+    with_temp_dir("noir_oas_linked_directory") do |dir|
+      project = File.join(dir, "project")
+      outside = File.join(dir, "outside")
+      Dir.mkdir_p(project)
+      Dir.mkdir_p(outside)
+      File.write(File.join(outside, "secret.yaml"), "get: {operationId: leak}\n")
+      File.write(File.join(project, "inside.yaml"), "get: {operationId: inside}\n")
+      entry = File.join(project, "openapi.yaml")
+      File.write(entry, <<-YAML)
+        openapi: 3.0.1
+        info: {title: Linked directory, version: '1'}
+        paths:
+          /inside:
+            $ref: './inside.yaml'
+          /leak:
+            $ref: './linked/secret.yaml'
+        YAML
+
+      linked = File.join(project, "linked")
+      {% if flag?(:windows) %}
+        Process.run("cmd.exe", ["/d", "/c", "mklink", "/J", linked.gsub('/', '\\'), outside.gsub('/', '\\')]).success?.should be_true
+      {% else %}
+        File.symlink(outside, linked)
+      {% end %}
+
+      begin
+        analyze_oas3(project, entry).map(&.url).should eq(["/inside"])
+        skip_messages.join("\n").should contain("outside the scan base")
+      ensure
+        {% if flag?(:windows) %}
+          Process.run("cmd.exe", ["/d", "/c", "rmdir", linked.gsub('/', '\\')])
+        {% end %}
+      end
+    end
+  end
+
+  it "follows a ref through a linked directory that stays inside the scan base" do
+    with_temp_dir("noir_oas_in_base_link") do |dir|
+      project = File.join(dir, "project")
+      real = File.join(project, "real")
+      Dir.mkdir_p(real)
+      File.write(File.join(real, "inside.yaml"), "get: {operationId: inside}\n")
+      entry = File.join(project, "openapi.yaml")
+      File.write(entry, <<-YAML)
+        openapi: 3.0.1
+        info: {title: In-base link, version: '1'}
+        paths:
+          /inside:
+            $ref: './linked/inside.yaml'
+        YAML
+
+      linked = File.join(project, "linked")
+      {% if flag?(:windows) %}
+        Process.run("cmd.exe", ["/d", "/c", "mklink", "/J", linked.gsub('/', '\\'), real.gsub('/', '\\')]).success?.should be_true
+      {% else %}
+        File.symlink(real, linked)
+      {% end %}
+
+      begin
+        analyze_oas3(project, entry).map(&.url).should eq(["/inside"])
+      ensure
+        {% if flag?(:windows) %}
+          Process.run("cmd.exe", ["/d", "/c", "rmdir", linked.gsub('/', '\\')])
+        {% end %}
+      end
+    end
+  end
+
+  it "refuses a link whose target name only extends the scan base" do
+    with_temp_dir("noir_oas_sibling_prefix") do |dir|
+      project = File.join(dir, "project")
+      sibling = File.join(dir, "project-secrets")
+      Dir.mkdir_p(project)
+      Dir.mkdir_p(sibling)
+      File.write(File.join(sibling, "secret.yaml"), "get: {operationId: leak}\n")
+      File.write(File.join(project, "inside.yaml"), "get: {operationId: inside}\n")
+      entry = File.join(project, "openapi.yaml")
+      File.write(entry, <<-YAML)
+        openapi: 3.0.1
+        info: {title: Sibling prefix, version: '1'}
+        paths:
+          /inside:
+            $ref: './inside.yaml'
+          /leak:
+            $ref: './linked/secret.yaml'
+        YAML
+
+      linked = File.join(project, "linked")
+      {% if flag?(:windows) %}
+        Process.run("cmd.exe", ["/d", "/c", "mklink", "/J", linked.gsub('/', '\\'), sibling.gsub('/', '\\')]).success?.should be_true
+      {% else %}
+        File.symlink(sibling, linked)
+      {% end %}
+
+      begin
+        analyze_oas3(project, entry).map(&.url).should eq(["/inside"])
+        skip_messages.join("\n").should contain("outside the scan base")
+      ensure
+        {% if flag?(:windows) %}
+          Process.run("cmd.exe", ["/d", "/c", "rmdir", linked.gsub('/', '\\')])
+        {% end %}
+      end
+    end
+  end
+
   it "does not fetch a remote ref" do
     with_temp_dir("noir_oas_remote") do |dir|
       File.write(File.join(dir, "inside.yaml"), <<-YAML)

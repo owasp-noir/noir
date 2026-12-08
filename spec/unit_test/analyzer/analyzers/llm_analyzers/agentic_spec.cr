@@ -174,6 +174,40 @@ describe Analyzer::AI::Unified do
       end
     end
 
+    # `File.symlink?` is false for an NTFS junction, and `Dir.glob` follows
+    # it, so list and grep both have to reject the resolved path. A directory
+    # symlink on other platforms is already skipped before that check.
+    {% if flag?(:windows) %}
+      it "does not list or grep a directory junction outside the scan base" do
+        root = File.tempname("noir-agent-list-junction")
+        outside = File.tempname("noir-agent-list-outside")
+        begin
+          Dir.mkdir_p(root)
+          Dir.mkdir_p(outside)
+          File.write(File.join(root, "app.py"), "TOKEN = 'inside'\n")
+          File.write(File.join(outside, "secret.py"), "TOKEN = 'OUTSIDE_LEAK'\n")
+          link = File.join(root, "vendor")
+          Process.run("cmd.exe", ["/d", "/c", "mklink", "/J", link.gsub('/', '\\'), outside.gsub('/', '\\')]).success?.should be_true
+
+          analyzer = Analyzer::AI::Unified.new(build_ai_options(root))
+          listing = analyzer.__test_run_agent_tool("list_directory", %({"path":"."}))
+          listing.should contain("app.py")
+          listing.should_not contain("vendor")
+          listing.should_not contain("secret.py")
+          listing.should_not contain("OUTSIDE_LEAK")
+
+          grep = analyzer.__test_run_agent_tool("grep", %({"pattern":"TOKEN","path":".","file_pattern":"*.py"}))
+          grep.should contain("app.py")
+          grep.should_not contain("secret.py")
+          grep.should_not contain("OUTSIDE_LEAK")
+        ensure
+          Process.run("cmd.exe", ["/d", "/c", "rmdir", File.join(root, "vendor").gsub('/', '\\')])
+          FileUtils.rm_rf(root)
+          FileUtils.rm_rf(outside)
+        end
+      end
+    {% end %}
+
     it "withholds credentials files from every path that reaches the provider" do
       temp_dir = File.tempname
       Dir.mkdir(temp_dir)

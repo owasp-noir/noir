@@ -147,6 +147,39 @@ describe Noir::PathScope do
     end
   end
 
+  describe ".under_resolved_root?" do
+    it "matches a resolved path under its root and rejects a sibling prefix" do
+      Noir::PathScope.under_resolved_root?("/proj/src", "/proj").should be_true
+      Noir::PathScope.under_resolved_root?("/proj", "/proj").should be_true
+      Noir::PathScope.under_resolved_root?("/proj/", "/proj").should be_true
+      Noir::PathScope.under_resolved_root?("/proj-extra/src", "/proj").should be_false
+      Noir::PathScope.under_resolved_root?("/pro", "/proj").should be_false
+      Noir::PathScope.under_resolved_root?("/proj/src", "/").should be_true
+      Noir::PathScope.under_resolved_root?("/", "/").should be_true
+      Noir::PathScope.resolved_directory_key("/proj/").should eq("/proj")
+      Noir::PathScope.resolved_directory_key("/").should eq("/")
+    end
+
+    {% if flag?(:windows) %}
+      it "folds case and slashes, and still rejects a sibling prefix, on Windows" do
+        Noir::PathScope.under_resolved_root?("C:/Proj/src", "c:/proj").should be_true
+        Noir::PathScope.under_resolved_root?("C:\\Proj\\src", "c:/proj").should be_true
+        Noir::PathScope.under_resolved_root?("C:/Windows/System32", "C:").should be_true
+        Noir::PathScope.under_resolved_root?("C:/Proj-extra/src", "C:/proj").should be_false
+        Noir::PathScope.under_resolved_root?("D:/Proj/src", "C:/proj").should be_false
+        Noir::PathScope.resolved_directory_key("C:\\Proj\\").should eq("c:/proj")
+        Noir::PathScope.resolved_directory_key("/").should eq("/")
+        Noir::PathScope.under_resolved_root?("/", "/").should be_true
+        Noir::PathScope.under_resolved_root?("/proj/src", "/").should be_true
+        # An extended path stays on backslashes, and does not match the
+        # ordinary spelling of the same directory.
+        Noir::PathScope.under_resolved_root?("\\\\?\\C:\\Proj\\src", "\\\\?\\c:\\proj").should be_true
+        Noir::PathScope.under_resolved_root?("\\\\?\\C:\\Proj-extra\\src", "\\\\?\\C:\\proj").should be_false
+        Noir::PathScope.under_resolved_root?("\\\\?\\C:\\Proj\\src", "C:/proj").should be_false
+      end
+    {% end %}
+  end
+
   describe ".expand" do
     it "agrees with File.expand_path for absolute and relative paths" do
       ["/app/./x/../y", "/", "/app/", "rel/./a/../b", ".", "..", "", "a//b/"].each do |path|

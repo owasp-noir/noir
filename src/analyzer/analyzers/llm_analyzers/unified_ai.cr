@@ -871,6 +871,10 @@ module Analyzer::AI
           next if excluded_path?(full_path)
 
           if File.directory?(full_path)
+            # `File.symlink?` is false for an NTFS junction, and
+            # `File.directory?` follows it. Without this check the listing
+            # sent to the model is the outside tree's names.
+            next unless path_within_base?(full_path)
             lines << "#{indent}[D] #{agent_relative_path(full_path)}/"
             walk_directory_tree(full_path, depth + 1, max_depth, lines) if depth < max_depth
           else
@@ -1055,7 +1059,10 @@ module Analyzer::AI
 
       real = resolved_real_path(expanded)
       return false if real.nil?
-      contained_in?(real, @real_base_paths)
+      # Fold case and slashes the way the detector walk does. A base whose
+      # realpath failed is kept as its lexical spelling, which does not
+      # match `File.realpath` of a file underneath it.
+      @real_base_paths.any? { |base| Noir::PathScope.under_resolved_root?(real, base) }
     end
 
     private def contained_in?(path : String, bases : Array(String)) : Bool

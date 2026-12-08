@@ -179,6 +179,44 @@ module Noir
         expanded_path.byte_at(normalized_root.bytesize) == '/'.ord
     end
 
+    # Identity of a `File.realpath` result, so two spellings of one directory
+    # compare equal. On Windows `GetFinalPathName` and `Path.normalize` do
+    # not promise the same casing or slash direction, and a junction cycle
+    # that comes back in the other spelling would otherwise walk forever.
+    def resolved_directory_key(real_path : String) : String
+      {% if flag?(:windows) %}
+        folded = real_path.downcase
+        extended = folded.starts_with?("\\\\?\\")
+        folded = folded.gsub('\\', '/') unless extended
+        # A String compared with a Char is never equal, so `"/"` used to
+        # fall through to `rstrip` and become `""`.
+        separator = extended ? "\\" : "/"
+        return folded if folded == separator
+        folded.rstrip(separator)
+      {% else %}
+        real_path == "/" ? real_path : real_path.rstrip('/')
+      {% end %}
+    end
+
+    # Containment of one resolved path under another. Both sides are
+    # `File.realpath` results; the root may also have been through
+    # `normalize_root`. A sibling whose name merely extends the root
+    # (`/proj-extra` against `/proj`) is outside.
+    def under_resolved_root?(real_path : String, real_root : String) : Bool
+      path = resolved_directory_key(real_path)
+      root = resolved_directory_key(real_root)
+      return false if root.empty?
+      return path.starts_with?('/') if root == "/"
+      return false unless path.starts_with?(root)
+      # A `{% if %}` block hides assignments from the code after it.
+      separator = {% if flag?(:windows) %}
+                    root.starts_with?("\\\\?\\") ? '\\' : '/'
+                  {% else %}
+                    '/'
+                  {% end %}
+      path.bytesize == root.bytesize || path.byte_at(root.bytesize) == separator.ord
+    end
+
     # The most specific (longest normalized) base in `bases` that contains
     # `path`, or nil if none does. Returns the ORIGINAL base string (not its
     # normalized form) so callers can use it as a stable map key.

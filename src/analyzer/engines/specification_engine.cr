@@ -85,6 +85,7 @@ module Analyzer::Specification
     @external_json_docs = {} of String => SpecDoc(JSON::Any)?
     @external_yaml_docs = {} of String => SpecDoc(YAML::Any)?
     @reported_refs = Set(String).new
+    @real_ref_bases : Array(String)? = nil
 
     # A spec or config document inside a test tree is test input, a golden
     # output or a generated client proxy: it describes something the project
@@ -615,9 +616,8 @@ module Analyzer::Specification
       # blanket "no parent segments" rule would decline the very layout this
       # exists to read.
       #
-      # Expansion is textual, which leaves one way out of the tree that this
-      # check cannot see: a link inside it. `read_ref_file` closes that by
-      # refusing to follow symlinks at all, as the detector walk does.
+      # Expansion is textual. `read_ref_file` also checks the resolved path
+      # before reading, including links in intermediate directories.
       unless within_scan_base?(target)
         return record_ref_gap(from_path, file_ref, "target is outside the scan base")
       end
@@ -631,16 +631,22 @@ module Analyzer::Specification
 
     # Reads a ref target, or records why it could not be read.
     private def read_ref_file(from_path : String, target : String, file_ref : String) : String?
-      # `follow_symlinks: false`, the same stat the detector walk makes: it
-      # skips symlinked and non-regular entries outright, so following one
-      # here would diverge from the rest of the scan *and* hand a document a
-      # way around containment, since a link inside the tree can point
-      # anywhere. A FIFO is the sharper case — reading one never returns.
+      # A symlinked final entry is skipped like the detector walk. On Windows,
+      # follow_symlinks: false still follows an intermediate junction, so the
+      # resolved target needs a separate containment check below.
       info = File.info?(target, follow_symlinks: false)
       return record_ref_gap(from_path, file_ref, "target not found") unless info
       unless info.file?
         reason = info.type.symlink? ? "target is a symbolic link (not followed)" : "target is not a regular file (#{info.type})"
         return record_ref_gap(from_path, file_ref, reason)
+      end
+
+      unless @base_paths.empty?
+        resolved_target = File.realpath(target) rescue nil
+        real_bases = @real_ref_bases ||= @base_paths.compact_map { |base| Noir::PathScope.normalize_root(File.realpath(base)) rescue nil }
+        unless resolved_target && real_bases.any? { |base| Noir::PathScope.under_resolved_root?(resolved_target, base) }
+          return record_ref_gap(from_path, file_ref, "target resolves outside the scan base")
+        end
       end
 
       # The size and binary budget the detector walk applies to a document it
