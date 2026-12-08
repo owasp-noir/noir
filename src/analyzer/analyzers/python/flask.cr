@@ -2461,8 +2461,14 @@ module Analyzer::Python
     # Extracts request parameters from a code block by detecting JSON variable
     # assignments and scanning for request.field access patterns.
     private def extract_request_params(codeblock_lines : Array(::String)) : Array(Param)
-      codeblock_lines = fold_python_continuations(codeblock_lines)
       params = [] of Param
+      if codeblock_lines.any?(&.includes?("get_json"))
+        Noir::TreeSitterPythonRouteExtractor.extract_request_params(codeblock_lines.join("\n"), "request", direct_json_method: "get_json").each do |name, type|
+          params << Param.new(name, "", type) if type == "json"
+        end
+      end
+
+      codeblock_lines = fold_python_continuations(codeblock_lines)
       aliases = json_variable_names(codeblock_lines).map { |name| {name, "json"} } + request_field_aliases(codeblock_lines)
 
       codeblock_lines.each do |codeblock_line|

@@ -16,6 +16,7 @@ expected_endpoints = [
   Endpoint.new("/webhook_text", "POST", [Param.new("type", "", "json")]),
   Endpoint.new("/webhook_spacing", "POST", [Param.new("type", "", "json")]),
   Endpoint.new("/webhook_keyword", "POST", [Param.new("type", "", "json")]),
+  Endpoint.new("/json_direct", "POST", [Param.new("username", "", "json"), Param.new("email", "", "json")]),
   Endpoint.new("/", "GET"),
 ]
 

@@ -91,6 +91,7 @@ describe Noir::TreeSitterPythonRouteExtractor do
       {"/create_record", ["PUT"], "create_record"},
       {"/delete_record", ["DELETE"], "delete_record"},
       {"/get_ip", ["GET"], "json_sample"},
+      {"/json_direct", ["POST"], "json_direct"},
       {"/login", ["POST"], "login_sample"},
       {"/lookup", ["GET", "QUERY"], "lookup_record"},
       {"/search", ["QUERY"], "search_record"},

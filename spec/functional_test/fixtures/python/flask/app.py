@@ -127,6 +127,16 @@ def webhook_keyword():
     event = json.loads(s=request.get_data(as_text=True))
     return jsonify({'type': event['type']})
 
+@app.route('/json_direct', methods=['POST'])
+def json_direct():
+    # request.get_json().get('comment')
+    example = "request.get_json()['example']"
+    username = request.get_json()['username']
+    email = request.get_json(
+        silent=True,
+    ).get('email')
+    return jsonify({'username': username, 'email': email, 'example': example})
+
 @app.route('/')
 def index():
     return render_template('index.html')
