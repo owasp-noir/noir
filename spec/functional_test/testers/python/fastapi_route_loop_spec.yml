@@ -10,8 +10,9 @@
 # `/early/...`) registers only its first row. Two loop-bound calls on one row
 # (`/q1`, `/admin/q1/z`) each keep their own rows. A handler named only in
 # another module's table has no params here.
+# `include_router` also resolves each router and prefix from a literal row.
 fixture: fixtures/python/fastapi_route_loop/
-counts: {techs: 1, endpoints: 36}
+counts: {techs: 1, endpoints: 38}
 endpoints:
   - url: "/orders/list"
     method: "GET"
@@ -83,6 +84,10 @@ endpoints:
   - url: "/reports/daily"
     method: "GET"
   - url: "/reports/monthly"
+    method: "POST"
+  - url: "/archived-reports/daily"
+    method: "GET"
+  - url: "/archived-reports/monthly"
     method: "POST"
   - url: "/q1"
     method: "GET"

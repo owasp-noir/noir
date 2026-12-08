@@ -59,7 +59,10 @@ module Analyzer::Python
       end
     end
 
+    private alias LoopCalls = Hash(Tuple(Int32, Int32), Array(::String))
+
     @fastapi_import_cache = Hash(::String, Hash(::String, Tuple(::String, Int32))).new
+    @fastapi_loop_calls = Hash(Tuple(::String, ::String), LoopCalls).new
     @fastapi_project_roots = [] of ::String
 
     def analyze
@@ -162,6 +165,7 @@ module Analyzer::Python
       fastapi_base_paths = fastapi_project_roots(fastapi_app_instances)
       @fastapi_project_roots = fastapi_base_paths
       @fastapi_import_cache.clear
+      @fastapi_loop_calls.clear
 
       begin
         # Seed prefix configuration from every FastAPI app instance. A
@@ -206,11 +210,9 @@ module Analyzer::Python
           codelines = source.split("\n")
           # A worked `@app.get(...)` example in a docstring is prose.
           in_docstring = Helper.docstring_line_flags(codelines)
-          loop_calls = Hash(Tuple(Int32, Int32), Array(::String)).new
-          if source.includes?("add_api_")
-            loop_calls = Noir::TreeSitterPythonRouteExtractor.loop_bound_calls(source) { |name| imported_table_literal(name, import_modules) }
-          end
+          loop_calls = bound_route_calls(path, import_base_path, source, import_modules)
           instance_mounts.each do |instance_name, router_class|
+            programmatic_guard = instance_regexes(instance_name).programmatic_guard
             codelines.each_with_index do |line, index|
               next if in_docstring[index] || line.lstrip.starts_with?("#")
               next unless router_class.covers?(index)
@@ -314,7 +316,7 @@ module Analyzer::Python
               # without trying to find a handler def — the handler is
               # passed by reference as the 2nd positional argument.
               prog_line = coalesce_programmatic_call(codelines, index, line, instance_name)
-              each_programmatic_route(prog_line, instance_name, source, import_modules, loop_iterations(loop_calls, line, index, instance_name)) do |prog_attr, prog_path, prog_tail|
+              each_programmatic_route(prog_line, instance_name, source, import_modules, loop_iterations(loop_calls, line, index, programmatic_guard)) do |prog_attr, prog_path, prog_tail|
                 prog_websocket_route = prog_attr.includes?("websocket")
                 prog_methods = extract_declared_methods(prog_tail)
                 if prog_methods.empty?
@@ -566,6 +568,7 @@ module Analyzer::Python
       # Parse the source file for router configuration
       source = read_file_content(file)
       import_modules = find_fastapi_imported_modules(app_base_path, file, source)
+      loop_calls = bound_route_calls(file, app_base_path, source, import_modules)
       include_router_map[file].each do |instance_name, router_class|
         next if target_instance_name && instance_name != target_instance_name
 
@@ -609,7 +612,7 @@ module Analyzer::Python
         # with the same top-level splitter used by route decorators
         # instead of a comma split or a regex that stops at the first
         # nested `)`.
-        extract_include_router_calls(source, instance_name, own_lines).each do |args|
+        extract_include_router_calls(source, instance_name, loop_calls, own_lines).each do |args|
           router_instance_name = extract_include_router_target(args)
           next if router_instance_name.empty?
 
@@ -667,9 +670,11 @@ module Analyzer::Python
       include_router_map.each do |file, routers|
         source = read_file_content(file)
         next unless source.includes?("include_router")
-        import_modules = find_fastapi_imported_modules(fastapi_base_path_for(file, project_roots), file, source)
+        base_path = fastapi_base_path_for(file, project_roots)
+        import_modules = find_fastapi_imported_modules(base_path, file, source)
+        loop_calls = bound_route_calls(file, base_path, source, import_modules)
         routers.each_key do |name|
-          extract_include_router_calls(source, name).each do |args|
+          extract_include_router_calls(source, name, loop_calls).each do |args|
             target_name = extract_include_router_target(args)
             next if target_name.empty?
             if target = resolve_router_reference(file, source, import_modules, include_router_map, target_name)
@@ -823,10 +828,10 @@ module Analyzer::Python
     end
 
     # With `scope`, only the calls on those lines (a factory's own router).
-    private def extract_include_router_calls(source : ::String, instance_name : ::String,
+    private def extract_include_router_calls(source : ::String, instance_name : ::String, loop_calls : LoopCalls?,
                                              scope : Router::Scope? = nil) : Array(::String)
       res = instance_regexes(instance_name)
-      extract_instance_calls(source, "include_router", res.include_router_guard, res.include_router_call, scope)
+      extract_instance_calls(source, "include_router", res.include_router_guard, res.include_router_call, scope, loop_calls)
     end
 
     # Argument text of every `<instance>.mount(...)` that mounts an app
@@ -848,7 +853,7 @@ module Analyzer::Python
     end
 
     private def extract_instance_calls(source : ::String, needle : ::String, guard : Regex, call : Regex,
-                                       scope : Router::Scope? = nil) : Array(::String)
+                                       scope : Router::Scope? = nil, loop_calls : LoopCalls? = nil) : Array(::String)
       calls = [] of ::String
       # One scan of the source before splitting it: most instances make
       # no such call, and this runs once per instance per file.
@@ -859,6 +864,14 @@ module Analyzer::Python
         stripped = line.lstrip
         next if stripped.starts_with?("#")
         next unless line.includes?(needle) && line.matches?(guard)
+
+        if iterations = loop_iterations(loop_calls, line, index, guard)
+          args = iterations.compact_map { |text| text.match(call).try(&.[1]) }
+          unless args.empty?
+            calls.concat(args)
+            next
+          end
+        end
 
         logical_line = join_until_python_call_closes(lines, index, line)
         match = logical_line.match(call)
@@ -1475,16 +1488,23 @@ module Analyzer::Python
     end
 
     # The iterations of the loop-bound call this instance's
-    # `add_api_route(` on row `index` belongs to: the last call statement
+    # call on row `index` belongs to: the last call statement
     # starting on that row at or before it. Calls sharing a row each keep
     # their own.
-    private def loop_iterations(loop_calls : Hash(Tuple(Int32, Int32), Array(::String)), line : ::String,
-                                index : Int32, instance_name : ::String) : Array(::String)?
-      return if loop_calls.empty?
-      match = line.match(instance_regexes(instance_name).programmatic_guard) || return
+    private def loop_iterations(loop_calls : LoopCalls?, line : ::String, index : Int32, guard : Regex) : Array(::String)?
+      return if loop_calls.nil? || loop_calls.empty?
+      match = line.match(guard) || return
       column = line.char_index_to_byte_index(match.begin(0)) || return
       key = loop_calls.each_key.select { |(row, col)| row == index && col <= column }.max_by? { |(_, col)| col }
       key.try { |found| loop_calls[found] }
+    end
+
+    private def bound_route_calls(path : ::String, base_path : ::String, source : ::String,
+                                  import_modules : Hash(::String, Tuple(::String, Int32))) : LoopCalls?
+      return unless source.includes?("for ") && (source.includes?("add_api_") || source.includes?("include_router"))
+      @fastapi_loop_calls[{path, base_path}] ||= Noir::TreeSitterPythonRouteExtractor.loop_bound_calls(source) do |name|
+        imported_table_literal(name, import_modules)
+      end
     end
 
     # The literal table an imported `name` is bound to in its module.
