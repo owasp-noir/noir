@@ -2,7 +2,7 @@ require "../../../models/detector"
 
 module Detector::Typescript
   class Wasp < Detector
-    detector_for "ts_wasp", extensions: %w[.wasp .ts], basenames: %w[.wasproot]
+    detector_for "ts_wasp", extensions: %w[.wasp .wasp.ts], basenames: %w[.wasproot]
 
     # Wasp DSL: every app has exactly one `app <name> { wasp: { version } }`.
     DSL_APP     = /^\s*app\s+[A-Za-z_]\w*\s*\{/m
