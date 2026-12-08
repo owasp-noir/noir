@@ -86,17 +86,36 @@ class Tagger
   protected def check_endpoint(endpoint : Endpoint)
   end
 
-  # Split a URL into lowercased, separator-delimited segments. Shared by the
-  # path-keyword taggers. Taggers needing scheme-stripping or other tweaks
-  # (e.g. debug) override this locally.
+  # Split a URL path into lowercased, separator-delimited segments. Drops
+  # `?query` and `#fragment`, strips `http(s)/ws(s)://host` authority so
+  # hostnames cannot masquerade as path segments, and drops custom `scheme://`
+  # prefixes while preserving the path/command tokens that follow.
   private def url_parts(url : String) : Array(String)
-    url.downcase.split(/[\/\-_\.]+/).reject(&.empty?)
+    path = url.split("?", 2)[0].split("#", 2)[0].downcase
+    path = path.sub(/\A(?:https?|wss?):\/\/[^\/]*/, "")
+    path = path.sub(/\A[a-z][a-z0-9+.-]*:\/\//, "")
+    path.split(/[\/\-_\.]+/).reject(&.empty?)
   end
 
-  # Canonical parameter-name normalization (lowercase, hyphen -> underscore).
-  # Taggers with bespoke normalization (admin's strip-all, pii's camelCase
-  # splitter) override this locally.
+  STATIC_ASSET_EXTENSIONS = Set{
+    "css", "js", "mjs", "map", "png", "jpg", "jpeg", "gif", "svg", "ico",
+    "webp", "woff", "woff2", "ttf", "otf", "eot",
+  }
+
+  private def static_asset_url?(url : String) : Bool
+    last = url.split("?", 2)[0].split("#", 2)[0].split("/").last? || ""
+    ext = File.extname(last).lstrip('.').downcase
+    STATIC_ASSET_EXTENSIONS.includes?(ext)
+  end
+
+  # Canonical parameter-name normalization (camelCase/PascalCase + hyphen ->
+  # lowercased snake_case). Taggers with bespoke normalization (e.g. pii's
+  # separator folding) override this locally.
   private def normalize_param_name(name : String) : String
-    name.downcase.tr("-", "_")
+    name
+      .gsub(/([A-Z]+)([A-Z][a-z])/, "\\1_\\2")
+      .gsub(/([a-z0-9])([A-Z])/, "\\1_\\2")
+      .downcase
+      .tr("-", "_")
   end
 end
