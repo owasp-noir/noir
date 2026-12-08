@@ -7,6 +7,10 @@ sort_by = "weight"
 +++
 
 ## 발표
+
+### 하이라이트: OWASP Korea Day 2026 - Noir 핸즈온 워크숍
+참가자들이 Noir에 직접 기여한 오프라인 워크숍입니다. [핸즈온 후기 읽기](@/blog/owasp-korea-day-2026/index.ko.md)
+
 ### 하이라이트: OWASP Seoul (2025년 8월) - Open Source Gardening
 OWASP Seoul 밋업에서 OWASP Noir와 개발 과정을 소개한 발표입니다.
 
@@ -15,7 +19,6 @@ OWASP Seoul 밋업에서 OWASP Noir와 개발 과정을 소개한 발표입니�
 ## 기사와 링크
 커뮤니티가 쓴 OWASP Noir 관련 글입니다. 직접 쓴 글을 올리고 싶다면 이슈나 풀 리퀘스트를 열어 주세요.
 
-* [OWASP Korea Day 2026 Noir 핸즈온 후기](@/blog/owasp-korea-day-2026/index.ko.md)
 * [Hello Noir 👋🏼](https://www.hahwul.com/2023/08/03/hello-noir/) by Hahwul
 * [API Attack Surface Detection using Noir](https://danaepp.com/api-attack-surface-detection-using-noir) by Dana Epp
 * [Exploring OWASP Noir's PassiveScan](https://www.hahwul.com/2024/11/03/passivescan-in-owasp-noir/) by Hahwul
