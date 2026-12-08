@@ -3,6 +3,7 @@ from fastapi import FastAPI, WebSocket
 from shop.catalog import CATALOG_ROUTES
 from shop.views import export_csv, export_pdf
 from shop.routers import reports
+from shop.routers.reports import router as imported_reports
 
 api = FastAPI()
 
@@ -233,4 +234,5 @@ def register_local(application: FastAPI):
 
 register_local(api)
 
-api.include_router(reports.router, prefix="/reports")
+for mounted_router, prefix in ((reports.router, "/reports"), (imported_reports, "/archived-reports")):
+    api.include_router(router=mounted_router, prefix=prefix)
