@@ -22,6 +22,11 @@ private ODATA_V2_METADATA = <<-XML
 describe "Detect OData" do
   options = create_test_options
   instance = Detector::Specification::OData.new options
+  locator = CodeLocator.instance
+  locator_key = Noir::LocatorKeys::ODATA_SPEC
+
+  before_each { locator.clear(locator_key) }
+  after_each { locator.clear(locator_key) }
 
   it "detects the docs.oasis-open.org/odata namespace" do
     instance.detect("metadata.xml", ODATA_V4_METADATA).should be_true
@@ -49,13 +54,11 @@ describe "Detect OData" do
     instance.detect("metadata.json", ODATA_V4_METADATA).should be_false
   end
 
-  it "code_locator" do
-    locator = CodeLocator.instance
-    locator.clear Noir::LocatorKeys::ODATA_SPEC
+  it "registers only matching files in the code locator" do
     instance.detect("metadata.xml", ODATA_V4_METADATA)
     instance.detect("svc.edmx", ODATA_V2_METADATA)
     instance.detect("metadata.json", ODATA_V4_METADATA)
     instance.detect("other.xml", "<edmx:Edmx/>")
-    locator.all(Noir::LocatorKeys::ODATA_SPEC).should eq(["metadata.xml", "svc.edmx"])
+    locator.all(locator_key).should eq(["metadata.xml", "svc.edmx"])
   end
 end
