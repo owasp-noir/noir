@@ -2,19 +2,23 @@ require "../../../models/detector"
 
 module Detector::Php
   class Magento < Detector
-    detector_for "php_magento", extensions: %w[.php .xml], basenames: %w[composer.json]
+    detector_for "php_magento", extensions: %w[.php .xml], basenames: %w[composer.json composer.lock]
+
+    COMPOSER_PACKAGES = %w[
+      magento/product-community-edition
+      magento/product-enterprise-edition
+      magento/magento2-base
+      magento/framework
+      magento/magento-cloud-metapackage
+    ]
+    PHP_NAMESPACE_RE = /(?:^|\n|<\?php\s)[ \t]*(?:use|namespace)\s+\\?Magento\\/
 
     def detect(filename : String, file_contents : String) : Bool
       base = File.basename(filename)
 
-      # composer.json requiring a Magento distribution / framework.
-      if base == "composer.json" &&
-         (file_contents.includes?("magento/product-community-edition") ||
-         file_contents.includes?("magento/product-enterprise-edition") ||
-         file_contents.includes?("magento/magento2-base") ||
-         file_contents.includes?("magento/framework") ||
-         file_contents.includes?("magento/magento-cloud-metapackage"))
-        return true
+      # composer.json / composer.lock requiring a Magento distribution / framework.
+      if base == "composer.json" || base == "composer.lock"
+        return COMPOSER_PACKAGES.any? { |pkg| composer_dependency?(filename, file_contents, pkg) }
       end
 
       # Module registration entrypoint.
@@ -38,13 +42,13 @@ module Detector::Php
 
       # Magento frontController route declaration.
       if base == "routes.xml" &&
-         (file_contents.includes?("frontName") || file_contents.includes?("<router"))
+         (file_contents.includes?("frontName=") || file_contents.includes?("urn:magento:"))
         return true
       end
 
       # PHP source in the Magento namespace.
       if Noir::FileExtension.fold(filename).ends_with?(".php") &&
-         (file_contents.includes?("use Magento\\") || file_contents.includes?("namespace Magento\\"))
+         content_matches?(file_contents, PHP_NAMESPACE_RE)
         return true
       end
 

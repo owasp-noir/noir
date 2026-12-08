@@ -132,5 +132,10 @@ describe "Detect Laravel" do
     instance.detect("index.php", "<?php echo 'Hello World';").should_not be_true
     instance.detect("admin.js", "console.log('not laravel')").should_not be_true
     instance.detect("composer.json", %({"name": "app", "require": {"php": "^8.0"}})).should_not be_true
+    instance.detect("src/Model/User.php", "<?php\nuse Illuminate\\Database\\Eloquent\\Model;\nclass User extends Model {}").should be_false
+    instance.detect("src/Helper.php", "<?php\nuse Illuminate\\Support\\Collection;\nuse Laravel\\SerializableClosure\\SerializableClosure;").should be_false
+    instance.detect("src/Notes.php", "<?php\n// use Illuminate\\Http\\Request;").should be_false
+    instance.detect("config/app.php", "<?php\n// Similar to Laravel's APP_KEY\nreturn ['debug' => true];").should be_false
+    instance.detect("composer.lock", %({"packages": [{"name": "laravel/framework"}]})).should be_true
   end
 end

@@ -3,7 +3,7 @@ require "../../../models/detector"
 module Detector::Php
   class Laravel < Detector
     detector_for "php_laravel",
-      extensions: %w[.php .phtml],
+      extensions: %w[.php],
       basenames: %w[artisan composer.json composer.lock]
 
     # Bootstrap markers every real `artisan` carries: the `LARAVEL_START`
@@ -12,53 +12,63 @@ module Detector::Php
     # enough word to need one.
     ARTISAN_BOOTSTRAP = /\bLARAVEL_START\b|Illuminate\\(?:Foundation\\Application|Contracts\\Console\\Kernel)/
 
+    # Laravel-framework namespaces rather than standalone Illuminate components
+    # (`Illuminate\Database`, `Illuminate\Support\Collection`, etc.) widely used
+    # inside Slim, WordPress, and Symfony apps, or `Laravel\SerializableClosure`.
+    FRAMEWORK_IMPORT_RE = /(?:^|\n|<\?php\s)[ \t]*(?:use|namespace)\s+\\?(?:Illuminate\\(?:Foundation|Http|Routing|Console|Support\\Facades)\\|Laravel\\(?!SerializableClosure\\))/
+
+    BOOTSTRAP_APP_RE = /Illuminate\\Foundation\\Application|Laravel\\Lumen\\Application|Application::configure\s*\(/
+    CONFIG_APP_RE    = /\benv\s*\(\s*['"]APP_NAME['"]|Illuminate\\|ServiceProvider\b/
+
     def detect(filename : String, file_contents : String) : Bool
-      # Check for composer.json with Laravel dependencies
-      if filename.ends_with?("composer.json") && file_contents.includes?("laravel/framework")
-        return true
+      base = File.basename(filename)
+
+      # Check for composer.json / composer.lock with Laravel framework dependency
+      if base == "composer.json" || base == "composer.lock"
+        return composer_dependency?(filename, file_contents, "laravel/framework")
       end
+
+      # Laravel's extension-less console entrypoint. Compared on the
+      # basename: `filename` is a path (`./artisan`, `app/artisan`), so
+      # the old `filename == "artisan"` could never be true.
+      if base == "artisan"
+        return content_matches?(file_contents, ARTISAN_BOOTSTRAP)
+      end
+
+      return false unless Noir::FileExtension.fold(filename).ends_with?(".php")
+      relative = base_relative_path(filename)
 
       # Route files. `routes/web.php` and `routes/api.php` are conventions
       # Slim, hand-rolled routers and plain PHP share, so the filename
       # alone proves nothing — require a Laravel routing symbol too.
       # Matched base-relative so a `routes/` directory *above* the scan
       # base cannot claim the file either.
-      if (base_relative_path(filename).includes?("/routes/web.php") ||
-         base_relative_path(filename).includes?("/routes/api.php")) &&
+      if (relative.includes?("/routes/web.php") || relative.starts_with?("routes/web.php") ||
+         relative.includes?("/routes/api.php") || relative.starts_with?("routes/api.php")) &&
          (file_contents.includes?("Route::") || file_contents.includes?("Illuminate\\"))
         return true
       end
 
-      if filename.includes?("bootstrap/app.php") && file_contents.includes?("Laravel")
+      if (relative.ends_with?("/bootstrap/app.php") || relative == "bootstrap/app.php") &&
+         content_matches?(file_contents, BOOTSTRAP_APP_RE)
         return true
       end
 
-      # Laravel's extension-less console entrypoint. Compared on the
-      # basename: `filename` is a path (`./artisan`, `app/artisan`), so
-      # the old `filename == "artisan"` could never be true.
-      if File.basename(filename) == "artisan" &&
-         content_matches?(file_contents, ARTISAN_BOOTSTRAP)
-        return true
-      end
-
-      # Check for Laravel namespaces in PHP files
-      if Noir::FileExtension.fold(filename).ends_with?(".php") && (file_contents.includes?("use Illuminate\\") ||
-         file_contents.includes?("namespace Illuminate\\") ||
-         file_contents.includes?("use Laravel\\") ||
-         file_contents.includes?("namespace Laravel\\"))
+      # Check for Laravel-framework namespaces in PHP files
+      if content_matches?(file_contents, FRAMEWORK_IMPORT_RE)
         return true
       end
 
       # Check for Laravel controller structure. Base-relative for the same
       # reason as the route files above.
-      if base_relative_path(filename).includes?("/app/Http/Controllers/") && Noir::FileExtension.fold(filename).ends_with?(".php")
-        if file_contents.includes?("use Illuminate\\") || file_contents.includes?("Controller")
-          return true
-        end
+      if relative.includes?("/app/Http/Controllers/") &&
+         (file_contents.includes?("use Illuminate\\") || file_contents.includes?("Controller"))
+        return true
       end
 
-      # Check for Laravel-specific directories and files
-      if filename.includes?("config/app.php") && file_contents.includes?("Laravel")
+      # Check for Laravel config/app.php with Laravel config markers (not bare prose).
+      if (relative.ends_with?("/config/app.php") || relative == "config/app.php") &&
+         content_matches?(file_contents, CONFIG_APP_RE)
         return true
       end
 

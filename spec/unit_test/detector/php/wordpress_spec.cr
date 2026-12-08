@@ -89,4 +89,11 @@ describe "Detect WordPress" do
       PHP
     instance.detect("src/Controller/AdminController.php", symfony_content).should_not be_true
   end
+
+  it "ignores non-docblock Plugin/Theme Name text and OOP method calls" do
+    instance.detect("views/admin/theme.php", "<?php echo '<label>Theme Name:</label>';").should be_false
+    instance.detect("views/admin/plugin.php", "<?php echo 'Plugin Name: ' . $name;").should be_false
+    instance.detect("src/Template.php", "<?php $this->get_template_directory(); $bbcode->add_shortcode('x', $fn);").should be_false
+    instance.detect("composer.json", %({"name":"acme/p","type":"wordpress-plugin"})).should be_true
+  end
 end
