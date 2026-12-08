@@ -238,8 +238,9 @@ module Noir
 
     # Request/dict reads are AST expressions: examples in strings and
     # comments must not become parameters. Cache each handler's result.
-    def extract_request_params(source : String, name : String, *, dictionary : Bool = false) : Array(Tuple(String, String))
-      key = ExtractionResultCache.key(source, "request_params:#{dictionary}:#{name}")
+    def extract_request_params(source : String, name : String, *, dictionary : Bool = false,
+                               direct_json_method : String? = nil) : Array(Tuple(String, String))
+      key = ExtractionResultCache.key(source, "request_params:#{dictionary}:#{name}:#{direct_json_method}")
       ExtractionResultCache.fetch(@@request_param_memo, key, @@memo_mutex) do
         json = [] of Tuple(String, String)
         attributes = [] of Tuple(String, String)
@@ -283,7 +284,7 @@ module Noir
               next
             end
             next unless receiver && argument
-            type = request_param_type(receiver, source, name, dicts, dictionary) || next
+            type = request_param_type(receiver, source, name, dicts, dictionary, direct_json_method) || next
             param = request_param_key(argument, source) || next
             next if type == "json" && method == "getlist"
             (type == "json" ? json : attributes) << {param, type}
@@ -294,11 +295,19 @@ module Noir
     end
 
     private def request_param_type(receiver : LibTreeSitter::TSNode, source : String, name : String,
-                                   dicts : Set(String), dictionary : Bool) : String?
+                                   dicts : Set(String), dictionary : Bool, direct_json_method : String?) : String?
       receiver = Noir::TreeSitter.unwrap_expression(receiver)
       if Noir::TreeSitter.node_type(receiver) == "identifier"
         return "json" if dicts.includes?(Noir::TreeSitter.node_text(receiver, source))
-      elsif !dictionary && Noir::TreeSitter.node_type(receiver) == "attribute"
+      elsif !dictionary
+        if direct_json_method && Noir::TreeSitter.node_type(receiver) == "call"
+          function = Noir::TreeSitter.field(receiver, "function") || return
+          return unless Noir::TreeSitter.node_type(function) == "attribute"
+          object = Noir::TreeSitter.field(function, "object") || return
+          attr = Noir::TreeSitter.field(function, "attribute") || return
+          return "json" if Noir::TreeSitter.node_text(object, source) == name && Noir::TreeSitter.node_text(attr, source) == direct_json_method
+        end
+        return unless Noir::TreeSitter.node_type(receiver) == "attribute"
         object = Noir::TreeSitter.field(receiver, "object") || return
         attr = Noir::TreeSitter.field(receiver, "attribute") || return
         if Noir::TreeSitter.node_text(object, source) == name
