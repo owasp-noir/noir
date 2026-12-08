@@ -953,15 +953,10 @@ module Analyzer::AI
       matches = [] of String
 
       roots.each do |root|
-        glob = if File.directory?(root)
-                 "#{escape_glob_path(root)}/**/#{file_pattern}"
-               else
-                 escape_glob_path(root)
-               end
+        break if matches.size >= AGENT_TOOL_MAX_MATCHES
 
-        Dir.glob(glob).each do |file_path|
+        each_grep_candidate(root, file_pattern) do |file_path|
           break if matches.size >= AGENT_TOOL_MAX_MATCHES
-          next if File.directory?(file_path) || File.symlink?(file_path)
           next if ignore_extensions.includes?(File.extname(file_path)) || sensitive?(file_path)
           next unless path_within_base?(file_path)
           next if excluded_path?(file_path)
@@ -989,6 +984,71 @@ module Analyzer::AI
       summarize_lines(matches, AGENT_TOOL_MAX_MATCHES)
     rescue ex : Regex::Error
       "ERROR: invalid regex pattern (#{ex.message})"
+    end
+
+    # `Dir.glob("root/**/…")` builds the whole match list before the caller
+    # can stop, and Crystal's globber follows an NTFS junction: `File.symlink?`
+    # is false for one, and `follow_symlinks: false` still reports it as a
+    # directory. A junction back to an ancestor, or two junctions per level,
+    # therefore never returns. The detector walk already counts each real
+    # directory; grep has to as well, and it has to refuse a directory whose
+    # real path leaves the scan base before listing it. A symlink entry is
+    # still skipped, which is what `follow_symlinks: false` did. A root that
+    # is itself a file keeps the old literal-path behaviour: `file_pattern`
+    # does not apply.
+    private def each_grep_candidate(root : String, file_pattern : String, &)
+      unless File.directory?(root)
+        yield root unless File.symlink?(root)
+        return
+      end
+
+      # Validate once. A bad pattern used to raise from `Dir.glob` before any
+      # file was read; `File.match?` raises the same `File::BadPatternError`.
+      pattern = "**/#{file_pattern}"
+      File.match?(pattern, "")
+
+      visited = Set(String).new
+      stack = [root]
+      while current = stack.pop?
+        key = directory_visit_key(current)
+        next if key.nil? || !visited.add?(key)
+        next unless current == root || path_within_base?(current)
+
+        begin
+          entries = Dir.children(current)
+        rescue File::Error
+          next
+        end
+
+        entries.sort!.each do |entry|
+          # `Dir.glob` without `MatchOptions::DotFiles` never yields or
+          # descends into a name that starts with `.`.
+          next if entry.starts_with?('.')
+          full_path = File.join(current, entry)
+          begin
+            next if File.symlink?(full_path)
+            if File.directory?(full_path)
+              stack << full_path
+            elsif File.match?(pattern, grep_relative_path(root, full_path))
+              yield full_path
+            end
+          rescue File::Error
+            next
+          end
+        end
+      end
+    end
+
+    private def directory_visit_key(path : String) : String?
+      Noir::PathScope.resolved_directory_key(File.realpath(path))
+    rescue File::Error
+      nil
+    end
+
+    private def grep_relative_path(root : String, path : String) : String
+      prefix = root.ends_with?('/') ? root : "#{root}/"
+      relative = path.starts_with?(prefix) ? path[prefix.size..] : path
+      relative.tr("\\", "/")
     end
 
     private def compose_prompt_payload(prompt_template : String, content : String) : String

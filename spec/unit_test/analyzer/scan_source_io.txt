@@ -2,7 +2,7 @@ src/analyzer/analyzers/llm_analyzers/unified_ai.cr: content = Noir::TextFile.rea
 src/analyzer/analyzers/llm_analyzers/unified_ai.cr: File.open(path, "r", encoding: "utf-8", invalid: :skip) do |file|
 src/analyzer/analyzers/llm_analyzers/unified_ai.cr: entries = Dir.children(current).sort
 src/analyzer/analyzers/llm_analyzers/unified_ai.cr: content = Noir::TextFile.read(resolved)
-src/analyzer/analyzers/llm_analyzers/unified_ai.cr: Dir.glob(glob).each do |file_path|
+src/analyzer/analyzers/llm_analyzers/unified_ai.cr: entries = Dir.children(current)
 src/analyzer/analyzers/llm_analyzers/unified_ai.cr: File.open(file_path, "r", encoding: "utf-8", invalid: :skip) do |file|
 src/analyzer/analyzers/mobile/android.cr: glob_under(buildsrc, "**/*#{extension}").reject { |path| excluded_path?(path) }
 src/analyzer/analyzers/mobile/android.cr: glob_under(dir, "*.xml").reject { |path| excluded_path?(path) }.sort!

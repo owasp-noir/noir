@@ -174,9 +174,47 @@ describe Analyzer::AI::Unified do
       end
     end
 
-    # `File.symlink?` is false for an NTFS junction, and `Dir.glob` follows
-    # it, so list and grep both have to reject the resolved path. A directory
-    # symlink on other platforms is already skipped before that check.
+    # A directory symlink is not a second copy of the tree: glob never
+    # followed one, and a link back to the parent must not make grep walk
+    # until the match cap. The nested file is the `root/**/pattern` case.
+    it "greps nested files and does not follow a directory symlink" do
+      temp_dir = File.tempname("noir-agent-grep-symlink")
+      outside = File.tempname("noir-agent-grep-symlink-outside")
+      Dir.mkdir_p(temp_dir)
+      Dir.mkdir_p(outside)
+      begin
+        File.write(File.join(temp_dir, "routes.cr"), "get \"/health\" do\nend\n")
+        Dir.mkdir_p(File.join(temp_dir, "api"))
+        File.write(File.join(temp_dir, "api", "users.cr"), "get \"/users\" do\nend\n")
+        File.write(File.join(outside, "secret.cr"), "get \"/secret-leak\" do\nend\n")
+        File.symlink(temp_dir, File.join(temp_dir, "cycle"))
+        File.symlink(outside, File.join(temp_dir, "vendor"))
+
+        analyzer = Analyzer::AI::Unified.new(build_ai_options(temp_dir))
+        started = Time.instant
+        result = analyzer.__test_run_agent_tool("grep", %({"pattern":"get","path":".","file_pattern":"*.cr"}))
+        (Time.instant - started).should be < 5.seconds
+        result.should contain("routes.cr:1:")
+        result.should contain("api/users.cr:1:")
+        result.should_not contain("cycle/")
+        result.should_not contain("vendor/")
+        result.should_not contain("secret-leak")
+
+        # A file root used to be a literal glob, so `file_pattern` did not apply.
+        one = analyzer.__test_run_agent_tool("grep", %({"pattern":"health","path":"routes.cr","file_pattern":"*.py"}))
+        one.should contain("routes.cr:1:")
+        one.should_not contain("users.cr")
+      ensure
+        FileUtils.rm_rf(temp_dir)
+        FileUtils.rm_rf(outside)
+      end
+    end
+
+    # `File.symlink?` is false for an NTFS junction, and a directory listing
+    # follows it. List and grep both have to reject the resolved path, and
+    # grep has to stop when the same real directory comes back through
+    # another spelling. A directory symlink on other platforms is skipped
+    # before that check.
     {% if flag?(:windows) %}
       it "does not list or grep a directory junction outside the scan base" do
         root = File.tempname("noir-agent-list-junction")
@@ -204,6 +242,60 @@ describe Analyzer::AI::Unified do
           Process.run("cmd.exe", ["/d", "/c", "rmdir", File.join(root, "vendor").gsub('/', '\\')])
           FileUtils.rm_rf(root)
           FileUtils.rm_rf(outside)
+        end
+      end
+
+      # No matching file is yielded, so a glob that recurses into the junction
+      # never hits the match cap. The walk has to notice the real directory
+      # was already listed.
+      it "returns from grep when a junction points back at the scan base" do
+        project = File.tempname("noir-agent-grep-junction-cycle")
+        Dir.mkdir_p(project)
+        linked = File.join(project, "cycle")
+        begin
+          File.write(File.join(project, "readme.txt"), "hello\n")
+          Process.run("cmd.exe", ["/d", "/c", "mklink", "/J", linked.gsub('/', '\\'), project.gsub('/', '\\')]).success?.should be_true
+
+          analyzer = Analyzer::AI::Unified.new(build_ai_options(project))
+          started = Time.instant
+          result = analyzer.__test_run_agent_tool("grep", %({"pattern":"TOKEN","path":".","file_pattern":"*.py"}))
+          (Time.instant - started).should be < 5.seconds
+          result.should eq("NO_MATCH")
+        ensure
+          Process.run("cmd.exe", ["/d", "/c", "rmdir", linked.gsub('/', '\\')])
+          FileUtils.rm_rf(project)
+        end
+      end
+
+      # Two junctions per level. An ancestor check does not stop this: every
+      # path is acyclic, and walking each spelling lists the leaf 2^(n-1) times.
+      it "greps a directory reached through many junction paths once" do
+        project = File.tempname("noir-agent-grep-junction-fanout")
+        depth = 18
+        links = [] of String
+        Dir.mkdir_p(project)
+        begin
+          (1..depth).each do |level|
+            Dir.mkdir_p(File.join(project, "L#{level}"))
+            File.write(File.join(project, "L#{level}", "mod.py"), "TOKEN #{level}\n")
+          end
+          (1...depth).each do |level|
+            %w[a b].each do |name|
+              link = File.join(project, "L#{level}", name)
+              target = File.join(project, "L#{level + 1}")
+              Process.run("cmd.exe", ["/d", "/c", "mklink", "/J", link.gsub('/', '\\'), target.gsub('/', '\\')]).success?.should be_true
+              links << link
+            end
+          end
+
+          analyzer = Analyzer::AI::Unified.new(build_ai_options(project))
+          started = Time.instant
+          result = analyzer.__test_run_agent_tool("grep", %({"pattern":"TOKEN","path":".","file_pattern":"*.py"}))
+          (Time.instant - started).should be < 30.seconds
+          result.scan(/mod\.py:\d+:/).size.should eq(depth)
+        ensure
+          links.reverse_each { |link| Process.run("cmd.exe", ["/d", "/c", "rmdir", link.gsub('/', '\\')]) }
+          FileUtils.rm_rf(project)
         end
       end
     {% end %}

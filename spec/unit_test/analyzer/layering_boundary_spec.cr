@@ -75,8 +75,8 @@ DIRECTORY_WALK_ALLOWLIST = [
   # `*.xcodeproj`) — a documented fallback for when the scanned-file index
   # has no entry.
   "src/analyzer/analyzers/mobile/ios.cr",
-  # `--ai-provider` analyzer: globs a user-supplied include pattern, which
-  # is by construction not a `file_map` lookup.
+  # `--ai-provider` analyzer: agent file tools walk a user-supplied tree,
+  # which is by construction not a `file_map` lookup.
   "src/analyzer/analyzers/llm_analyzers/unified_ai.cr",
 ]
 
