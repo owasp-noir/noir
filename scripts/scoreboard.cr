@@ -13,7 +13,7 @@ module Scoreboard
 
   RESULTS    = "scripts/scoreboard/results.json"
   ROWS       = "tmp/scoreboard"
-  PIN_FIELDS = %w[name url commit technologies scope specs spec_prefix exclude_paths]
+  PIN_FIELDS = %w[name url commit technologies scope specs support_files spec_prefix exclude_paths]
 
   def contributors(endpoint : JSON::Any) : Array(String)
     details = endpoint["details"]
@@ -111,11 +111,13 @@ module Scoreboard
     Dir.mkdir_p(stage)
     archive = File.join(work, "source.tar")
     specs = repo["specs"].as_a.map(&.as_s).sort!
+    support_files = repo["support_files"]?.try(&.as_a.map(&.as_s)) || [] of String
     # Archive the pinned object, not potentially modified working files.
-    command("git", ["-C", dir, "archive", "--format=tar", "-o", archive, repo["commit"].as_s, "--", repo["scope"].as_s] + specs)
+    command("git", ["-C", dir, "archive", "--format=tar", "-o", archive, repo["commit"].as_s, "--", repo["scope"].as_s] + specs + support_files)
     command("tar", ["-xf", archive, "-C", stage])
     File.delete(archive)
     specs.each { |path| raise "Missing spec #{path}" unless File.file?(File.join(stage, path)) }
+    support_files.each { |path| raise "Missing support file #{path}" unless File.file?(File.join(stage, path)) }
     # Keep source/config intact, but exclude other OpenAPI entry documents.
     # Referenced fragments remain available to Noir's own $ref resolver.
     Dir.glob(File.join(stage, "**", "*.{json,yaml,yml}")).sort.each do |path|

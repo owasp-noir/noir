@@ -39,6 +39,7 @@ elixir_cli:
     websocket: false
 
 elixir_phoenix:
+  tier: core
   framework: "Phoenix"
   language: "Elixir"
   similar: ["phoenix", "elixir-phoenix", "elixir_phoenix"]

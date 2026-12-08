@@ -58,6 +58,19 @@
       "spec_prefix": "/auth/v1"
     },
     {
+      "name": "chatwoot",
+      "url": "https://github.com/chatwoot/chatwoot",
+      "commit": "17b76b7355253480fff81c3fd6eb731d5a09fd1d",
+      "technologies": [
+        "ruby_rails"
+      ],
+      "scope": ".",
+      "specs": [
+        "swagger/swagger.json"
+      ],
+      "note": "The committed combined Chatwoot contract covers platform, public and application APIs. config/routes.rb registers all three along with undocumented UI and integration routes. The separate Swagger tag-group documents duplicate parts of the combined contract and are not selected."
+    },
+    {
       "name": "dvws-node",
       "url": "https://github.com/snoopysecurity/dvws-node",
       "commit": "4221c04f132960a0ccca4bf5aa5f3a9f53172778",
@@ -83,6 +96,22 @@
         "src/Catalog.API/Catalog.API_v2.json"
       ],
       "note": "Catalog.API.csproj exports OpenAPI during build with Microsoft.Extensions.ApiDescription.Server. Both API versions are included; query-parameter version distinctions are outside endpoint scoring. Only Catalog.API source is scanned, not other services or shared default endpoints."
+    },
+    {
+      "name": "firezone",
+      "url": "https://github.com/firezone/firezone",
+      "commit": "6fecaf3646c3a238eb6a02eaa7b0226bcbabd924",
+      "technologies": [
+        "elixir_phoenix"
+      ],
+      "scope": "elixir/lib/portal_api",
+      "specs": [
+        "elixir/priv/static/openapi.json"
+      ],
+      "support_files": [
+        "elixir/mix.exs"
+      ],
+      "note": "The Mix OpenAPISpex task generates this contract from PortalAPI.ApiSpec. The pin covers the Portal API router and controllers. It excludes the separate Portal web UI, and retains mix.exs for Phoenix detection."
     },
     {
       "name": "flowable-engine",
@@ -128,6 +157,19 @@
       "note": "Generated from server controllers by the OpenAPI tooling; .github/workflows/check-openapi.yml checks contract changes. Only server is scanned."
     },
     {
+      "name": "invoiceshelf",
+      "url": "https://github.com/InvoiceShelf/InvoiceShelf",
+      "commit": "59a418750d0869542a9ddc09d04d095de53a8257",
+      "technologies": [
+        "php_laravel"
+      ],
+      "scope": ".",
+      "specs": [
+        "public/openapi.json"
+      ],
+      "note": "The OpenAPI workflow exports this file with Laravel Scramble. bootstrap/app.php loads routes/api.php, which places API groups under /v1 in addition to Laravel's /api prefix. The committed contract declares /api/v1. Both are retained; the Laravel analyzer currently misses those prefixes on many routes."
+    },
+    {
       "name": "langflow",
       "url": "https://github.com/langflow-ai/langflow",
       "commit": "e8bbae8eeb8729abd650f07bfc55957cbdbc1636",
@@ -165,6 +207,19 @@
         "docs/data/openapi.yml"
       ],
       "note": "The Meshery Server contract is bundled from API definitions maintained in meshery/schemas. The contributing-schemas guide describes the OSS bundle. server/router/server.go registers the Gorilla mux routes, including /api/registry and its deprecated /api/meshmodels alias through registerRegistryRoute. The contract includes controller status subscriptions but omits GET /api/system/events/subscribe and the /api/user/prefs routes."
+    },
+    {
+      "name": "novu",
+      "url": "https://github.com/novuhq/novu",
+      "commit": "8d9ccb7135dddc07bb6c57482f6e1f52f55ca896",
+      "technologies": [
+        "ts_nestjs"
+      ],
+      "scope": "apps/api",
+      "specs": [
+        "apps/api/swagger-spec.json"
+      ],
+      "note": "The checked-in Novu API contract covers documented v1 endpoints. The NestJS API service also contains additional controller routes. The pin excludes the web, worker and other monorepo packages."
     },
     {
       "name": "owncast",
@@ -217,6 +272,22 @@
         "doc/api/schema.yml"
       ],
       "note": "justfile:125-128 regenerates this committed schema through Django spectacular; src/pretalx/common/management/commands/spectacular.py:9-16 delegates to drf-spectacular. Covers the complete REST API (src/pretalx/urls.py:42 and api/urls.py); the scoped application also contains organiser, agenda and submission UI routes, which remain visible as code-only rows. No prefix adjustment."
+    },
+    {
+      "name": "qdrant",
+      "url": "https://github.com/qdrant/qdrant",
+      "commit": "9195906acdca6701c8cff9e348e3779ba7be4a9e",
+      "technologies": [
+        "rust_actix_web"
+      ],
+      "scope": "src",
+      "specs": [
+        "docs/redoc/master/openapi.json"
+      ],
+      "support_files": [
+        "Cargo.toml"
+      ],
+      "note": "The committed master Redoc document describes Qdrant HTTP operations. The src/actix/api modules register the service routes. The pin excludes the separate library, test and documentation source trees. Its root Cargo.toml supplies the Actix dependency for automatic detection."
     },
     {
       "name": "vikunja",

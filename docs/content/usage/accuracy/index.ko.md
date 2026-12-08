@@ -4,90 +4,112 @@ description = "고정된 공개 저장소의 API 명세와 코드 분석 결과�
 weight = 2
 +++
 
-실제 저장소에 포함된 OpenAPI 계약과 코드 분석 결과를 소스만 읽어 비교합니다. 테스트 픽스처를 정답으로 사용하지 않습니다. 코퍼스는 기술 10개에 걸쳐 저장소 17개의 커밋을 고정합니다. Echo에는 Vikunja와 listmonk, Gorilla mux에는 podinfo와 Meshery가 포함됩니다. Spring은 Flowable 한 곳에서 측정합니다. ASP.NET Core 최소 API와 NestJS는 각각 저장소 하나로 측정합니다. 아래 표에는 측정일 당시의 저장소가 반영되어 있습니다. 확인 가능한 계약을 기준으로 선택했으므로 이 수치를 그 프레임워크의 모든 프로젝트에 일반화할 수 없습니다. 아래 표의 기술 식별자와 저장소 메타데이터는 원문을 유지합니다.
+실제 저장소에 포함된 OpenAPI 계약과 코드 분석 결과를 소스만 읽어 비교합니다. 코퍼스는 기술 14개에 걸쳐 저장소 22개의 커밋을 고정합니다. Rails, Phoenix, Laravel, Actix Web은 각각 Chatwoot, Firezone, InvoiceShelf, Qdrant에서 처음 측정합니다. NestJS는 Immich에 Novu를 추가했습니다. Spring과 ASP.NET Core 최소 API는 각각 Flowable과 eShop 한 곳에서 측정합니다. 확인 가능한 계약을 기준으로 선정했으므로 이 수치를 그 프레임워크의 모든 프로젝트에 일반화할 수 없습니다. 아래 표의 기술 식별자와 저장소 메타데이터는 원문을 유지합니다.
 
 <!-- SCOREBOARD -->
 
-Measured: 2026-11-22. Analyzer source: `cf17712744df4334c00705d50f8ec7411f7b7820`.
+Measured: 2026-12-08. Analyzer source: `9a213187789b360541d058b405d80b384e01610f`.
 
 저장소 하나에서 측정한 기술은 단일 데이터 포인트입니다.
 
 | Technology | Repositories | Matched | Spec-only | Code-only | Recall | Agreement | Marked |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | cs_aspnet_core_minimal_api | 1 | 16 | 0 | 0 | 100.0% | 100.0% | 0 (0.0%) |
+| elixir_phoenix | 1 | 126 | 0 | 17 | 100.0% | 88.1% | 0 (0.0%) |
 | go_chi | 2 | 264 | 41 | 249 | 86.6% | 51.5% | 21 (4.1%) |
 | go_echo | 2 | 225 | 19 | 233 | 92.2% | 49.1% | 156 (34.1%) |
 | go_gin | 2 | 238 | 3 | 44 | 98.8% | 84.4% | 230 (81.6%) |
-| go_mux | 2 | 91 | 64 | 286 | 58.7% | 24.1% | 108 (28.6%) |
+| go_mux | 2 | 125 | 30 | 320 | 80.6% | 28.1% | 108 (24.3%) |
 | java_spring | 1 | 182 | 2 | 28 | 98.9% | 86.7% | 0 (0.0%) |
-| js_express | 2 | 411 | 20 | 264 | 95.4% | 60.9% | 228 (33.8%) |
+| js_express | 2 | 411 | 20 | 257 | 95.4% | 61.5% | 221 (33.1%) |
+| php_laravel | 1 | 13 | 300 | 365 | 4.2% | 3.4% | 0 (0.0%) |
 | python_django | 2 | 235 | 0 | 300 | 100.0% | 43.9% | 1 (0.2%) |
 | python_fastapi | 2 | 348 | 1 | 114 | 99.7% | 75.3% | 21 (4.5%) |
-| ts_nestjs | 1 | 287 | 0 | 17 | 100.0% | 94.4% | 0 (0.0%) |
+| ruby_rails | 1 | 159 | 7 | 595 | 95.8% | 21.1% | 0 (0.0%) |
+| rust_actix_web | 1 | 69 | 0 | 35 | 100.0% | 66.3% | 0 (0.0%) |
+| ts_nestjs | 2 | 346 | 1 | 481 | 99.7% | 41.8% | 522 (63.1%) |
 
 | Repository | Matched | Spec-only | Code-only | Recall | Agreement | Marked |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | InvokeAI | 264 | 1 | 3 | 99.6% | 98.9% | 0 (0.0%) |
-| NodeBB | 358 | 20 | 253 | 94.7% | 58.6% | 228 (37.3%) |
+| NodeBB | 358 | 20 | 246 | 94.7% | 59.3% | 221 (36.6%) |
 | answer | 196 | 3 | 34 | 98.5% | 85.2% | 228 (99.1%) |
 | auth | 23 | 41 | 60 | 35.9% | 27.7% | 0 (0.0%) |
+| chatwoot | 159 | 7 | 595 | 95.8% | 21.1% | 0 (0.0%) |
 | dvws-node | 53 | 0 | 11 | 100.0% | 82.8% | 0 (0.0%) |
 | eShop | 16 | 0 | 0 | 100.0% | 100.0% | 0 (0.0%) |
+| firezone | 126 | 0 | 17 | 100.0% | 88.1% | 0 (0.0%) |
 | flowable-engine | 182 | 2 | 28 | 98.9% | 86.7% | 0 (0.0%) |
 | gotify | 42 | 0 | 10 | 100.0% | 80.8% | 2 (3.8%) |
 | immich | 287 | 0 | 17 | 100.0% | 94.4% | 0 (0.0%) |
+| invoiceshelf | 13 | 300 | 365 | 4.2% | 3.4% | 0 (0.0%) |
 | langflow | 84 | 0 | 111 | 100.0% | 43.1% | 21 (10.8%) |
 | listmonk | 72 | 0 | 118 | 100.0% | 37.9% | 151 (79.5%) |
-| meshery | 65 | 63 | 198 | 50.8% | 24.7% | 0 (0.0%) |
+| meshery | 99 | 29 | 232 | 77.3% | 29.9% | 0 (0.0%) |
+| novu | 59 | 1 | 464 | 98.3% | 11.3% | 522 (99.8%) |
 | owncast | 241 | 0 | 189 | 100.0% | 56.0% | 21 (4.9%) |
 | podinfo | 26 | 1 | 88 | 96.3% | 22.8% | 108 (94.7%) |
 | pokeapi | 102 | 0 | 0 | 100.0% | 100.0% | 0 (0.0%) |
 | pretalx | 133 | 0 | 300 | 100.0% | 30.7% | 1 (0.2%) |
+| qdrant | 69 | 0 | 35 | 100.0% | 66.3% | 0 (0.0%) |
 | vikunja | 153 | 19 | 115 | 89.0% | 57.1% | 5 (1.9%) |
 
 | Scope | Estimated precision | Estimated recall | Marked matched / code-only |
 | --- | ---: | ---: | ---: |
 | cs_aspnet_core_minimal_api | 100.0% (n=0, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| elixir_phoenix | n/a (n=0, 17 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | go_chi | 100.0% (n=17, 0 unlabelled, 0 undecided) | 100.0% (n=8, 0 unlabelled, 0 undecided) | 0 / 21 |
 | go_echo | 100.0% (n=17, 0 unlabelled, 0 undecided) | 95.0% (n=8, 0 unlabelled, 0 undecided) | 64 / 92 |
 | go_gin | 100.0% (n=22, 0 unlabelled, 0 undecided) | 100.0% (n=3, 0 unlabelled, 0 undecided) | 198 / 32 |
-| go_mux | 100.0% (n=16, 0 unlabelled, 0 undecided) | 74.3% (n=9, 0 unlabelled, 0 undecided) | 26 / 82 |
+| go_mux | 100.0% (n=9, 7 unlabelled, 0 undecided) | 100.0% (n=2, 7 unlabelled, 0 undecided) | 26 / 82 |
 | java_spring | 100.0% (n=23, 0 unlabelled, 0 undecided) | 100.0% (n=2, 0 unlabelled, 0 undecided) | 0 / 0 |
-| js_express | 91.7% (n=17, 0 unlabelled, 0 undecided) | 99.4% (n=8, 0 unlabelled, 0 undecided) | 108 / 120 |
+| js_express | 100.0% (n=11, 6 unlabelled, 0 undecided) | 99.4% (n=8, 0 unlabelled, 0 undecided) | 108 / 113 |
+| php_laravel | n/a (n=0, 13 unlabelled, 0 undecided) | n/a (n=0, 12 unlabelled, 0 undecided) | 0 / 0 |
 | python_django | 100.0% (n=25, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 1 |
 | python_fastapi | 100.0% (n=24, 0 unlabelled, 0 undecided) | 100.0% (n=1, 0 unlabelled, 0 undecided) | 19 / 2 |
-| ts_nestjs | 100.0% (n=17, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| ruby_rails | n/a (n=0, 18 unlabelled, 0 undecided) | n/a (n=0, 7 unlabelled, 0 undecided) | 0 / 0 |
+| rust_actix_web | n/a (n=0, 25 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| ts_nestjs | n/a (n=12, 12 unlabelled, 0 undecided) | n/a (n=0, 1 unlabelled, 0 undecided) | 59 / 463 |
 | InvokeAI | 100.0% (n=3, 0 unlabelled, 0 undecided) | 100.0% (n=1, 0 unlabelled, 0 undecided) | 0 / 0 |
-| NodeBB | 90.8% (n=9, 0 unlabelled, 0 undecided) | 99.3% (n=8, 0 unlabelled, 0 undecided) | 108 / 120 |
+| NodeBB | 100.0% (n=3, 6 unlabelled, 0 undecided) | 99.3% (n=8, 0 unlabelled, 0 undecided) | 108 / 113 |
 | answer | 100.0% (n=12, 0 unlabelled, 0 undecided) | 100.0% (n=3, 0 unlabelled, 0 undecided) | 196 / 32 |
 | auth | 100.0% (n=9, 0 unlabelled, 0 undecided) | 100.0% (n=8, 0 unlabelled, 0 undecided) | 0 / 0 |
+| chatwoot | n/a (n=0, 18 unlabelled, 0 undecided) | n/a (n=0, 7 unlabelled, 0 undecided) | 0 / 0 |
 | dvws-node | 100.0% (n=8, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | eShop | 100.0% (n=0, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| firezone | n/a (n=0, 17 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | flowable-engine | 100.0% (n=23, 0 unlabelled, 0 undecided) | 100.0% (n=2, 0 unlabelled, 0 undecided) | 0 / 0 |
 | gotify | 100.0% (n=10, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 2 / 0 |
-| immich | 100.0% (n=17, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| immich | 100.0% (n=12, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| invoiceshelf | n/a (n=0, 13 unlabelled, 0 undecided) | n/a (n=0, 12 unlabelled, 0 undecided) | 0 / 0 |
 | langflow | 100.0% (n=21, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 19 / 2 |
 | listmonk | 100.0% (n=9, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 64 / 87 |
-| meshery | 100.0% (n=8, 0 unlabelled, 0 undecided) | 67.4% (n=8, 0 unlabelled, 0 undecided) | 0 / 0 |
+| meshery | 100.0% (n=1, 7 unlabelled, 0 undecided) | 100.0% (n=1, 7 unlabelled, 0 undecided) | 0 / 0 |
+| novu | n/a (n=0, 12 unlabelled, 0 undecided) | n/a (n=0, 1 unlabelled, 0 undecided) | 59 / 463 |
 | owncast | 100.0% (n=8, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 21 |
 | podinfo | 100.0% (n=8, 0 unlabelled, 0 undecided) | 100.0% (n=1, 0 unlabelled, 0 undecided) | 26 / 82 |
 | pokeapi | 100.0% (n=0, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | pretalx | 100.0% (n=25, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 1 |
+| qdrant | n/a (n=0, 25 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | vikunja | 100.0% (n=8, 0 unlabelled, 0 undecided) | 92.8% (n=8, 0 unlabelled, 0 undecided) | 0 / 5 |
-| Total | 98.5% (n=178, 0 unlabelled, 0 undecided) | 98.0% (n=39, 0 unlabelled, 0 undecided) | 415 / 350 |
+| Total | n/a (n=160, 98 unlabelled, 0 undecided) | n/a (n=32, 27 unlabelled, 0 undecided) | 474 / 806 |
 
 | Technology | Detected / repositories | Other technologies detected | Forced-only rows | Automatic-only rows |
 | --- | ---: | --- | ---: | ---: |
 | cs_aspnet_core_minimal_api | 1 / 1 | http_file, oas3 | 0 | 0 |
+| elixir_phoenix | 1 / 1 | elixir_bandit, elixir_phoenix_channel, elixir_plug, oas3 | 0 | 0 |
 | go_chi | 2 / 2 | caddy, go_cli, go_http, js_cli, js_http, js_nextjs, oas3 | 0 | 0 |
 | go_echo | 2 / 2 | go_cli, go_http, go_huma, oas2, oas3 | 0 | 0 |
 | go_gin | 2 / 2 | go_cli, go_http, k8s_ingress, oas2 | 0 | 0 |
 | go_mux | 2 / 2 | go_cli, graphql_sdl, grpc, k8s_gateway_api, k8s_ingress, oas2, oas3 | 0 | 0 |
 | java_spring | 1 / 1 | oas2 | 0 | 0 |
 | js_express | 2 / 2 | js_apollo, js_cli, js_socketio, js_sveltekit, oas3, wsdl | 0 | 0 |
+| php_laravel | 1 / 1 | android, apache_httpd, ios, oas3, php_cli, php_pure, php_symfony | 0 | 0 |
 | python_django | 2 / 2 | graphql_operation, hasura, js_cli, k8s_ingress, nginx, oas3, python_cli | 0 | 0 |
-| python_fastapi | 2 / 2 | oas3, python_cli, python_fastmcp, python_starlette | 0 | 0 |
-| ts_nestjs | 1 / 1 | js_express, js_socketio, oas3 | 0 | 0 |
+| python_fastapi | 2 / 2 | oas3, python_cli, python_fastmcp, python_mcp, python_starlette | 0 | 0 |
+| ruby_rails | 1 / 1 | js_nextjs, nginx, oas3, ruby_actioncable, ruby_cli | 0 | 0 |
+| rust_actix_web | 1 / 1 | oas3, rust_cli | 0 | 0 |
+| ts_nestjs | 2 / 2 | js_cli, js_express, js_http, js_socketio, oas3 | 0 | 0 |
 
 | Repository | Technology | Detected | Other technologies detected | Forced-only rows | Automatic-only rows |
 | --- | --- | --- | --- | ---: | ---: |
@@ -95,55 +117,72 @@ Measured: 2026-11-22. Analyzer source: `cf17712744df4334c00705d50f8ec7411f7b7820
 | NodeBB | js_express | true | js_cli, js_socketio, oas3 | 0 | 0 |
 | answer | go_gin | true | go_cli, k8s_ingress, oas2 | 0 | 0 |
 | auth | go_chi | true | go_cli, go_http, oas3 | 0 | 0 |
+| chatwoot | ruby_rails | true | js_nextjs, nginx, oas3, ruby_actioncable, ruby_cli | 0 | 0 |
 | dvws-node | js_express | true | js_apollo, js_sveltekit, oas3, wsdl | 0 | 0 |
 | eShop | cs_aspnet_core_minimal_api | true | http_file, oas3 | 0 | 0 |
+| firezone | elixir_phoenix | true | elixir_bandit, elixir_phoenix_channel, elixir_plug, oas3 | 0 | 0 |
 | flowable-engine | java_spring | true | oas2 | 0 | 0 |
 | gotify | go_gin | true | go_cli, go_http, oas2 | 0 | 0 |
 | immich | ts_nestjs | true | js_express, js_socketio, oas3 | 0 | 0 |
-| langflow | python_fastapi | true | oas3, python_cli, python_fastmcp, python_starlette | 0 | 0 |
+| invoiceshelf | php_laravel | true | android, apache_httpd, ios, oas3, php_cli, php_pure, php_symfony | 0 | 0 |
+| langflow | python_fastapi | true | oas3, python_cli, python_fastmcp, python_mcp, python_starlette | 0 | 0 |
 | listmonk | go_echo | true | go_cli, oas3 | 0 | 0 |
 | meshery | go_mux | true | graphql_sdl, grpc, oas3 | 0 | 0 |
+| novu | ts_nestjs | true | js_cli, js_express, js_http, oas3 | 0 | 0 |
 | owncast | go_chi | true | caddy, go_cli, go_http, js_cli, js_http, js_nextjs, oas3 | 0 | 0 |
 | podinfo | go_mux | true | go_cli, grpc, k8s_gateway_api, k8s_ingress, oas2 | 0 | 0 |
 | pokeapi | python_django | true | graphql_operation, hasura, js_cli, k8s_ingress, nginx, oas3, python_cli | 0 | 0 |
 | pretalx | python_django | true | oas3, python_cli | 0 | 0 |
+| qdrant | rust_actix_web | true | oas3, rust_cli | 0 | 0 |
 | vikunja | go_echo | true | go_cli, go_http, go_huma, oas2 | 0 | 0 |
 
 | Technology | Inputs on matched rows | Both | Document only | Code only | Recall | Agreement |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | cs_aspnet_core_minimal_api | Parameters | 44 | 0 | 0 | 100.0% | 100.0% |
 | cs_aspnet_core_minimal_api | Body fields | 39 | 0 | 0 | 100.0% | 100.0% |
+| elixir_phoenix | Parameters | 112 | 95 | 0 | 54.1% | 100.0% |
+| elixir_phoenix | Body fields | 36 | 2 | 0 | 94.7% | 100.0% |
 | go_chi | Parameters | 57 | 1 | 110 | 98.3% | 34.1% |
 | go_chi | Body fields | 168 | 10 | 37 | 94.4% | 82.0% |
 | go_echo | Parameters | 254 | 16 | 78 | 94.1% | 76.5% |
 | go_echo | Body fields | 428 | 169 | 295 | 71.7% | 59.2% |
 | go_gin | Parameters | 130 | 11 | 122 | 92.2% | 51.6% |
 | go_gin | Body fields | 326 | 16 | 467 | 95.3% | 41.1% |
-| go_mux | Parameters | 51 | 97 | 0 | 34.5% | 100.0% |
-| go_mux | Body fields | 0 | 92 | 0 | 0.0% | n/a |
+| go_mux | Parameters | 79 | 265 | 0 | 23.0% | 100.0% |
+| go_mux | Body fields | 0 | 138 | 0 | 0.0% | n/a |
 | java_spring | Parameters | 544 | 21 | 109 | 96.3% | 83.3% |
 | java_spring | Body fields | 378 | 67 | 90 | 84.9% | 80.8% |
 | js_express | Parameters | 313 | 35 | 80 | 89.9% | 79.6% |
 | js_express | Body fields | 164 | 20 | 79 | 89.1% | 67.5% |
+| php_laravel | Parameters | 8 | 11 | 0 | 42.1% | 100.0% |
+| php_laravel | Body fields | 5 | 0 | 0 | 100.0% | 100.0% |
 | python_django | Parameters | 609 | 19 | 381 | 97.0% | 61.5% |
 | python_django | Body fields | 393 | 60 | 21 | 86.8% | 94.9% |
 | python_fastapi | Parameters | 454 | 20 | 9 | 95.8% | 98.1% |
 | python_fastapi | Body fields | 363 | 30 | 12 | 92.4% | 96.8% |
-| ts_nestjs | Parameters | 312 | 35 | 2 | 89.9% | 99.4% |
-| ts_nestjs | Body fields | 492 | 3 | 1 | 99.4% | 99.8% |
+| ruby_rails | Parameters | 292 | 36 | 22 | 89.0% | 93.0% |
+| ruby_rails | Body fields | 269 | 50 | 97 | 84.3% | 73.5% |
+| rust_actix_web | Parameters | 149 | 11 | 0 | 93.1% | 100.0% |
+| rust_actix_web | Body fields | 3 | 145 | 0 | 2.0% | 100.0% |
+| ts_nestjs | Parameters | 404 | 101 | 12 | 80.0% | 97.1% |
+| ts_nestjs | Body fields | 563 | 10 | 21 | 98.3% | 96.4% |
 
 | Technology | Both guarded | Both open | Document guarded, code open | Document open, code guarded |
 | --- | ---: | ---: | ---: | ---: |
 | cs_aspnet_core_minimal_api | 0 | 16 | 0 | 0 |
+| elixir_phoenix | 126 | 0 | 0 | 0 |
 | go_chi | 120 | 3 | 8 | 133 |
 | go_echo | 135 | 81 | 1 | 8 |
 | go_gin | 162 | 56 | 10 | 10 |
-| go_mux | 0 | 90 | 1 | 0 |
+| go_mux | 0 | 124 | 1 | 0 |
 | java_spring | 0 | 0 | 182 | 0 |
 | js_express | 8 | 170 | 0 | 233 |
+| php_laravel | 13 | 0 | 0 | 0 |
 | python_django | 0 | 230 | 0 | 5 |
 | python_fastapi | 325 | 17 | 6 | 0 |
-| ts_nestjs | 268 | 19 | 0 | 0 |
+| ruby_rails | 145 | 14 | 0 | 0 |
+| rust_actix_web | 0 | 5 | 0 | 64 |
+| ts_nestjs | 325 | 19 | 2 | 0 |
 
 | Technology | Resolution claim | Marked endpoints | Share of code endpoints |
 | --- | --- | ---: | ---: |
@@ -153,28 +192,34 @@ Measured: 2026-11-22. Analyzer source: `cf17712744df4334c00705d50f8ec7411f7b7820
 | go_echo | `prefix:unresolved` | 4 | 0.9% |
 | go_gin | `handler:heuristic` | 8 | 2.8% |
 | go_gin | `prefix:unresolved` | 228 | 80.9% |
-| go_mux | `prefix:heuristic` | 108 | 28.6% |
-| js_express | `prefix:heuristic` | 217 | 32.1% |
-| js_express | `prefix:unresolved` | 11 | 1.6% |
+| go_mux | `prefix:heuristic` | 108 | 24.3% |
+| js_express | `prefix:heuristic` | 217 | 32.5% |
+| js_express | `prefix:unresolved` | 4 | 0.6% |
 | python_django | `prefix:unresolved` | 1 | 0.2% |
 | python_fastapi | `prefix:heuristic` | 21 | 4.5% |
+| ts_nestjs | `prefix:unresolved` | 522 | 63.1% |
 
 - [InvokeAI](https://github.com/invoke-ai/InvokeAI/tree/9264acf9e542d51a21467013029b755686dee375) · `9264acf9e542d51a21467013029b755686dee375` · `python_fastapi` · scope `invokeai/app` · `invokeai/frontend/api/openapi.json`. openapi-checks.yml regenerates the schema from FastAPI and diffs it. Only invokeai/app is scanned; frontend and other packages are excluded.
 - [NodeBB](https://github.com/NodeBB/NodeBB/tree/5456eac373abbc93136fed7b02ce8f58060f14cc) · `5456eac373abbc93136fed7b02ce8f58060f14cc` · `js_express` · scope `.` · `public/openapi/read.yaml`, `public/openapi/write.yaml`. test/api/routes.js:24-86 compares mounted Express routes against both committed contracts, with explicit exclusions at lines 62-81. Together they cover the forum read and write APIs; UI, federation and plugin routes remain in scope as undocumented routes. The real /api/v3 mount is retained. install/web.js:63-68 starts a separate setup server and is excluded. Outside this service: `./install`.
 - [answer](https://github.com/apache/answer/tree/6744295fa888e0621fc9f9a8ace04f1a4daf8554) · `6744295fa888e0621fc9f9a8ace04f1a4daf8554` · `go_gin` · scope `.` · `docs/swagger.json`. Makefile generate runs go generate; swag annotations live on the handlers for this Gin service. Known stale annotations: personal question page lacks its service prefix; activation uses plural users instead of user; notification config documents POST instead of GET.
 - [auth](https://github.com/supabase/auth/tree/3e79d8513b67d7dc3f234153aacc074daf82db5f) · `3e79d8513b67d7dc3f234153aacc074daf82db5f` · `go_chi` · scope `.` · `openapi.yaml`. Maintained beside internal/api; the hosted prefix is declared at openapi.yaml:38 and absent from the root-local router (api.go:219-222,498,520). Reauthenticate has a stale documented verb. Spec rows are compared without the deployment `/auth/v1` prefix.
+- [chatwoot](https://github.com/chatwoot/chatwoot/tree/17b76b7355253480fff81c3fd6eb731d5a09fd1d) · `17b76b7355253480fff81c3fd6eb731d5a09fd1d` · `ruby_rails` · scope `.` · `swagger/swagger.json`. The committed combined Chatwoot contract covers platform, public and application APIs. config/routes.rb registers all three along with undocumented UI and integration routes. The separate Swagger tag-group documents duplicate parts of the combined contract and are not selected.
 - [dvws-node](https://github.com/snoopysecurity/dvws-node/tree/4221c04f132960a0ccca4bf5aa5f3a9f53172778) · `4221c04f132960a0ccca4bf5aa5f3a9f53172778` · `js_express` · scope `.` · `docs/openapi/openapi.json`. scripts/generate-openapi.js generates this contract with swagger-autogen from src/routes; test/openapi.test.js checks the document.
 - [eShop](https://github.com/dotnet/eShop/tree/913acea66708a59595351174cee9b29f37179d29) · `913acea66708a59595351174cee9b29f37179d29` · `cs_aspnet_core_minimal_api` · scope `src/Catalog.API` · `src/Catalog.API/Catalog.API.json`, `src/Catalog.API/Catalog.API_v2.json`. Catalog.API.csproj exports OpenAPI during build with Microsoft.Extensions.ApiDescription.Server. Both API versions are included; query-parameter version distinctions are outside endpoint scoring. Only Catalog.API source is scanned, not other services or shared default endpoints.
+- [firezone](https://github.com/firezone/firezone/tree/6fecaf3646c3a238eb6a02eaa7b0226bcbabd924) · `6fecaf3646c3a238eb6a02eaa7b0226bcbabd924` · `elixir_phoenix` · scope `elixir/lib/portal_api` · `elixir/priv/static/openapi.json`. The Mix OpenAPISpex task generates this contract from PortalAPI.ApiSpec. The pin covers the Portal API router and controllers. It excludes the separate Portal web UI, and retains mix.exs for Phoenix detection.
 - [flowable-engine](https://github.com/flowable/flowable-engine/tree/055f90ad53a581c76ec2a6f4973acd2498c443fd) · `055f90ad53a581c76ec2a6f4973acd2498c443fd` · `java_spring` · scope `modules/flowable-rest/src/main` · `docs/public-api/references/swagger/process/flowable-swagger-process.yaml`. Hand-written process-service controllers. docs/public-api/references/swagger/README.md:7-13 identifies the stable contract as generated from source annotations with manual corrections; docs/public-api/tools/flowable-oas-generator/pom.xml:51-84 selects this package. The application deployment prefix is declared by modules/flowable-app-rest/src/main/resources/flowable-default.properties:2,43; the scoped controller library registers local paths. Spec rows are compared without the deployment `/flowable-rest/service` prefix.
 - [gotify](https://github.com/gotify/server/tree/01086b95a8b69ee87383f6e8bcae601d8c33384b) · `01086b95a8b69ee87383f6e8bcae601d8c33384b` · `go_gin` · scope `.` · `docs/spec.json`. Makefile:41-50 regenerates docs/spec.json from source annotations and fails on a diff. Covers this notification service, including users, clients, applications, messages and plugins; UI and optional transport routes remain in scope. No prefix adjustment. plugin/example/echo/echo.go:74-77 defines an example plugin webhook, not a core service registration, and is excluded. Outside this service: `plugin/example`.
 - [immich](https://github.com/immich-app/immich/tree/e5d6eb7be67834f59d90e4b7a86f5dec7ac9af86) · `e5d6eb7be67834f59d90e4b7a86f5dec7ac9af86` · `ts_nestjs` · scope `server` · `open-api/immich-openapi-specs.json`. Generated from server controllers by the OpenAPI tooling; .github/workflows/check-openapi.yml checks contract changes. Only server is scanned.
+- [invoiceshelf](https://github.com/InvoiceShelf/InvoiceShelf/tree/59a418750d0869542a9ddc09d04d095de53a8257) · `59a418750d0869542a9ddc09d04d095de53a8257` · `php_laravel` · scope `.` · `public/openapi.json`. The OpenAPI workflow exports this file with Laravel Scramble. bootstrap/app.php loads routes/api.php, which places API groups under /v1 in addition to Laravel's /api prefix. The committed contract declares /api/v1. Both are retained; the Laravel analyzer currently misses those prefixes on many routes.
 - [langflow](https://github.com/langflow-ai/langflow/tree/e8bbae8eeb8729abd650f07bfc55957cbdbc1636) · `e8bbae8eeb8729abd650f07bfc55957cbdbc1636` · `python_fastapi` · scope `src/backend/base` · `docs/openapi/openapi.json`. docs/openapi/generate_openapi.py:83-93 writes create_app().openapi(); lines 96-103 select this committed document. Pinned to the schema-generator introduction, before workflow routes moved into the separate lfx package, so src/backend/base contains all service routers (langflow/main.py:532-534). Component examples, frontend and tests are outside scope. No prefix adjustment.
 - [listmonk](https://github.com/knadh/listmonk/tree/878b5313d51942b722c33d33f9d1be955578d7e3) · `878b5313d51942b722c33d33f9d1be955578d7e3` · `go_echo` · scope `cmd` · `docs/swagger/collections.yaml`. .github/workflows/github-pages.yml renders Swagger UI from this hand-maintained collection. cmd/handlers.go registers both the mailing-list API and subscriber-facing pages. Keep its literal /api prefix. The collection omits GET /api/subscribers/:id/activity and the user-management endpoints.
 - [meshery](https://github.com/meshery/meshery/tree/016b42910216f2072b4f6a1527cf3a90f1191c00) · `016b42910216f2072b4f6a1527cf3a90f1191c00` · `go_mux` · scope `server` · `docs/data/openapi.yml`. The Meshery Server contract is bundled from API definitions maintained in meshery/schemas. The contributing-schemas guide describes the OSS bundle. server/router/server.go registers the Gorilla mux routes, including /api/registry and its deprecated /api/meshmodels alias through registerRegistryRoute. The contract includes controller status subscriptions but omits GET /api/system/events/subscribe and the /api/user/prefs routes.
+- [novu](https://github.com/novuhq/novu/tree/8d9ccb7135dddc07bb6c57482f6e1f52f55ca896) · `8d9ccb7135dddc07bb6c57482f6e1f52f55ca896` · `ts_nestjs` · scope `apps/api` · `apps/api/swagger-spec.json`. The checked-in Novu API contract covers documented v1 endpoints. The NestJS API service also contains additional controller routes. The pin excludes the web, worker and other monorepo packages.
 - [owncast](https://github.com/owncast/owncast/tree/c3a9ac1c46c043358fe7382a6d62d5227e4b2efe) · `c3a9ac1c46c043358fe7382a6d62d5227e4b2efe` · `go_chi` · scope `.` · `openapi.yaml`. Makefile api-generate produces the checked-in chi server from this spec; /api is a real mount, not a prefix to strip.
 - [podinfo](https://github.com/stefanprodan/podinfo/tree/fd3a834ed8d14b80ea334cf8a2fddd4597924da6) · `fd3a834ed8d14b80ea334cf8a2fddd4597924da6` · `go_mux` · scope `.` · `pkg/api/http/docs/swagger.json`. Makefile swagger regenerates this document from handler annotations; runtime path helpers remain part of the analyzer task. token/validate is annotated POST although registered GET.
 - [pokeapi](https://github.com/PokeAPI/pokeapi/tree/8a92bfa7dab2f12b84b5d151562f9857c133ff30) · `8a92bfa7dab2f12b84b5d151562f9857c133ff30` · `python_django` · scope `.` · `openapi.yml`. Makefile openapi-generate uses Django spectacular; describes the REST API, not the separate GraphQL service.
 - [pretalx](https://github.com/pretalx/pretalx/tree/1510dea9aafd580d1b2d7b8466736a09cd0298ec) · `1510dea9aafd580d1b2d7b8466736a09cd0298ec` · `python_django` · scope `src/pretalx` · `doc/api/schema.yml`. justfile:125-128 regenerates this committed schema through Django spectacular; src/pretalx/common/management/commands/spectacular.py:9-16 delegates to drf-spectacular. Covers the complete REST API (src/pretalx/urls.py:42 and api/urls.py); the scoped application also contains organiser, agenda and submission UI routes, which remain visible as code-only rows. No prefix adjustment.
+- [qdrant](https://github.com/qdrant/qdrant/tree/9195906acdca6701c8cff9e348e3779ba7be4a9e) · `9195906acdca6701c8cff9e348e3779ba7be4a9e` · `rust_actix_web` · scope `src` · `docs/redoc/master/openapi.json`. The committed master Redoc document describes Qdrant HTTP operations. The src/actix/api modules register the service routes. The pin excludes the separate library, test and documentation source trees. Its root Cargo.toml supplies the Actix dependency for automatic detection.
 - [vikunja](https://github.com/go-vikunja/vikunja/tree/293264397571be437c9bc9a32b4c492bd566dbc2) · `293264397571be437c9bc9a32b4c492bd566dbc2` · `go_echo` · scope `pkg` · `pkg/swagger/swagger.json`. magefile.go Generate.SwaggerDocs runs swag; release automation regenerates and commits pkg/swagger. Only pkg is scanned; standalone example plugins and the frontend are outside this service scope. Known stale annotations: singular image instead of images in the Unsplash proxy; PUT rather than POST for label updates.
 
 <!-- /SCOREBOARD -->
@@ -189,7 +234,7 @@ Express, Hono, FastAPI, Gin, Django, NestJS, Spring, Rails, Laravel, ASP.NET Cor
 
 ## 측정 방법
 
-[`scripts/scoreboard/corpus.json`](https://github.com/owasp-noir/noir/blob/main/scripts/scoreboard/corpus.json)에는 저장소 커밋, 코드 기술, 서비스 범위, 선택한 OpenAPI 파일, 선택적 `spec_prefix`와 `exclude_paths`, 짧은 설명만 저장합니다. 제외 경로는 Noir의 기존 `--exclude-path` 옵션으로 전달하는 명시적인 서비스 경계이며 스냅샷 식별자에도 포함됩니다. NodeBB의 별도 웹 설치 서버(`install/web.js:63-68`)와 Gotify의 예제 플러그인(`plugin/example/echo/echo.go:74-77`)은 평가하는 서비스 밖이므로 제외합니다. 실행기는 고정된 커밋을 얕게 가져와 그 서비스와 선택한 명세 파일을 임시 공간에 내보냅니다. 다른 OpenAPI 진입 문서는 제거합니다. 평가 대상 분석기의 경로 소스가 아닌 WebAssembly(`*.wasm`)와 CSV 데이터셋(`*.csv`)은 제외합니다. 스캔 오류가 있으면 게시용 파일 생성을 중단합니다. 코퍼스 애플리케이션은 빌드하거나 설치하거나 실행하지 않습니다.
+[`scripts/scoreboard/corpus.json`](https://github.com/owasp-noir/noir/blob/main/scripts/scoreboard/corpus.json)에는 저장소 커밋, 코드 기술, 서비스 범위, 선택한 OpenAPI 파일, 선택적 `support_files`, `spec_prefix`, `exclude_paths`, 짧은 설명만 저장합니다. 제외 경로는 Noir의 기존 `--exclude-path` 옵션으로 전달하는 명시적인 서비스 경계이며 스냅샷 식별자에도 포함됩니다. NodeBB의 별도 웹 설치 서버(`install/web.js:63-68`)와 Gotify의 예제 플러그인(`plugin/example/echo/echo.go:74-77`)은 평가하는 서비스 밖이므로 제외합니다. 실행기는 고정된 커밋을 얕게 가져와 그 서비스와 선택한 명세 및 보조 파일을 임시 공간에 내보냅니다. 루트의 의존성 파일 같은 보조 파일은 기술 탐지에 필요한 정보를 제공합니다. 다른 OpenAPI 진입 문서는 제거합니다. 평가 대상 분석기의 경로 소스가 아닌 WebAssembly(`*.wasm`)와 CSV 데이터셋(`*.csv`)은 제외합니다. 스캔 오류가 있으면 게시용 파일 생성을 중단합니다. 코퍼스 애플리케이션은 빌드하거나 설치하거나 실행하지 않습니다.
 
 기존 엔드포인트 지표는 고정된 코드 분석기를 강제 지정하고 OAS2/OAS3 탐지기를 활성화한 통합 스캔으로 계산합니다. 최적화된 HTTP 행의 `details.technologies`에 평가 대상 코드 기술과 `spec` 기여자가 함께 있으면 **matched**, 코드 기여자만 없으면 **spec-only**, 명세 기여자만 없으면 **code-only**입니다. 단일 기여자는 `details.technology`에서 읽습니다. 기술별 비율은 저장소별 개수를 합산한 뒤 계산합니다.
 
@@ -210,7 +255,7 @@ Express, Hono, FastAPI, Gin, Django, NestJS, Spring, Rails, Laravel, ASP.NET Cor
 
 **인증 가드.** OAS 전용 스캔에서는 `oas2_access` 또는 `oas3_access`가 붙인 `auth` 태그를 읽습니다. 동작에 선언한 `security`가 전역 설정보다 우선합니다. 명시적인 빈 목록, 익명을 허용하는 `{}` 대안, 선언이 없는 경우는 공개로 셉니다. 스킴 목록이 있으면 Noir는 목록에 없는 스킴을 포함한 대안을 제외합니다. 코드 전용 스캔은 `--use-all-taggers`를 켜고 이름이 `_auth`로 끝나는 프레임워크 태거가 엔드포인트에 `auth`를 붙였을 때 가드가 있다고 봅니다. 인가 전용 태그와 인증 정보 파라미터는 이 집계에서 제외합니다. 일치한 행 하나당 명세와 코드의 가드 유무 조합 네 가지 중 하나를 셉니다. 코드 쪽의 공개 판정은 Noir가 인증 가드를 찾지 못했다는 뜻입니다. 오래된 명세나 태거의 탐지 한계로도 차이가 날 수 있습니다.
 
-현재 코퍼스의 저장소마다 고정된 코드 기술이 하나이므로 스캔 횟수는 저장소당 1회에서 4회, 17개 저장소 전체에서 68회로 늘어납니다. 스캔 시간은 약 4배로 예상합니다. 자동 탐지와 태깅에 드는 시간은 서비스마다 다르며 체크아웃과 파일 추출은 한 번만 수행합니다.
+현재 코퍼스의 저장소마다 고정된 코드 기술이 하나이므로 스캔 횟수는 저장소당 1회에서 4회, 22개 저장소 전체에서 88회로 늘어납니다. 스캔 시간은 약 4배로 예상합니다. 자동 탐지와 태깅에 드는 시간은 서비스마다 다르며 체크아웃과 파일 추출은 한 번만 수행합니다.
 
 ### 명시적인 배포 접두사 보정
 

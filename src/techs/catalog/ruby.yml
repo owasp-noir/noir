@@ -80,6 +80,7 @@ ruby_padrino:
   context: {callee: true, guards: true}
 
 ruby_rails:
+  tier: core
   framework: "Rails"
   language: "Ruby"
   similar: ["rails", "ruby-rails", "ruby_rails"]
