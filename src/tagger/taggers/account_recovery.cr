@@ -55,34 +55,50 @@ class AccountRecoveryTagger < Tagger
     "account", "recover", "recovery",
   }
 
+  # Morphological pairs that mean the same thing so `/verification/verify` or
+  # `/recovery/recover` counts as one weak token rather than two.
+  WEAK_PATH_CANONICAL = {
+    "verification" => "verify",
+    "confirmation" => "confirm",
+    "recovery"     => "recover",
+  }
+
   ACTION_VERBS   = Set{"change", "update"}
   CHANGED_THINGS = Set{"email", "username", "phone"}
 
   private def check_endpoint(endpoint : Endpoint)
     param_names = endpoint.params.map { |param| normalize_param_name(param.name) }.to_set
-    url_segments = url_parts(endpoint.url)
+    has_param_strong = !(STRONG_PARAM_NAMES & param_names).empty?
 
-    # Split camelCase too, so `/zipDownload/password` is file context.
-    file_context = url_parts(endpoint.url.gsub(/([a-z0-9])([A-Z])/, "\\1_\\2"))
-      .any? { |part| FILE_CONTEXT_PATH_PARTS.includes?(part) }
+    is_static = static_asset_url?(endpoint.url)
+    has_path_match = false
 
-    has_strong = !(STRONG_PARAM_NAMES & param_names).empty? ||
-                 url_segments.any? { |part| STRONG_PATH_PARTS.includes?(part) && !(file_context && FILE_PASSWORD_PARTS.includes?(part)) } ||
-                 mfa_squished_segment?(endpoint.url)
+    unless is_static
+      url_segments = url_parts(endpoint.url)
 
-    weak_tokens = Set(String).new
-    url_segments.each do |part|
-      weak_tokens << part if WEAK_PATH_PARTS.includes?(part)
+      # Split camelCase too, so `/zipDownload/password` is file context.
+      file_context = url_parts(endpoint.url.gsub(/([a-z0-9])([A-Z])/, "\\1_\\2"))
+        .any? { |part| FILE_CONTEXT_PATH_PARTS.includes?(part) }
+
+      has_path_strong = url_segments.any? { |part| STRONG_PATH_PARTS.includes?(part) && !(file_context && FILE_PASSWORD_PARTS.includes?(part)) } ||
+                        mfa_squished_segment?(endpoint.url)
+
+      weak_tokens = Set(String).new
+      url_segments.each do |part|
+        weak_tokens << (WEAK_PATH_CANONICAL[part]? || part) if WEAK_PATH_PARTS.includes?(part)
+      end
+      # Beside `verification`, `change`/`update` are not evidence unless they
+      # name the thing being changed (`/verification/1/update_file`, but still
+      # `/verification/change-email`).
+      if weak_tokens.includes?("verify") &&
+         weak_tokens.none? { |t| CHANGED_THINGS.includes?(t) }
+        weak_tokens.subtract(ACTION_VERBS)
+      end
+
+      has_path_match = has_path_strong || weak_tokens.size >= 2
     end
-    # Beside `verification`, `change`/`update` are not evidence unless they
-    # name the thing being changed (`/verification/1/update_file`, but still
-    # `/verification/change-email`).
-    if (weak_tokens.includes?("verification") || weak_tokens.includes?("verify")) &&
-       weak_tokens.none? { |t| CHANGED_THINGS.includes?(t) }
-      weak_tokens.subtract(ACTION_VERBS)
-    end
 
-    check = has_strong || weak_tokens.size >= 2
+    check = has_param_strong || has_path_match
 
     if check
       tag = Tag.new(

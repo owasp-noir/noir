@@ -18,6 +18,9 @@ class McpTagger < Tagger
   end
 
   private def mcp_endpoint?(endpoint : Endpoint, legacy_prefixes : Set(String)) : Bool
+    return true if endpoint.mcp?
+    return false if static_asset_url?(endpoint.url)
+
     path = normalized_path(endpoint.url)
     segments = path_segments(path)
 

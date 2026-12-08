@@ -19,7 +19,7 @@ class FileUploadTagger < Tagger
   # Metadata about a file part. On its own it is an upload only as a form
   # field beside the part, and not on a download route, where it names the
   # file to send back.
-  FILE_METADATA_WORDS = Set{"filename", "content_type", "content_disposition"}
+  FILE_METADATA_WORDS = Set{"filename", "file_name", "content_type", "content_disposition"}
 
   # Media words that frequently name a *reference* — a profile-image URL,
   # an avatar link — inside a JSON/body payload rather than an uploaded
