@@ -23,7 +23,7 @@ match:
             # MNG is also the country code for Mongolia.
             - all:
                 - path_segment: mng
-                - not: { url_contains: /country/mng }
+                - not: { url_contains: [/country/mng, /countries/mng] }
         - not:
             path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
                              woff, woff2, ttf, otf, eot]
@@ -54,4 +54,5 @@ examples:
     - { url: /js/admin-panel.js?v=2 }
     - { url: /mng/board/notice.js }
     - { url: /country/MNG } # Country code for Mongolia, not management
+    - { url: /api/countries/MNG }
     - { url: /directory, params: [{ name: is_admin, value: "true" }] }

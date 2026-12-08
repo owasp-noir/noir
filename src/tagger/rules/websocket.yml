@@ -9,8 +9,13 @@ tag:
 match:
   any:
     - protocol: [ws, wss, websocket]
-    # Socket.IO / SockJS transports stay on http.
-    - url_contains: [socket.io, sockjs]
+    # Socket.IO / SockJS transports stay on http. The client bundle they
+    # serve (`/socket.io/socket.io.js`) is a static file, not the transport.
+    - all:
+        - url_contains: [socket.io, sockjs]
+        - not:
+            path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                             woff, woff2, ttf, otf, eot]
     # Only the handshake sends these, so one is conclusive.
     - param: { type: header, name: [sec_websocket_key, sec_websocket_accept] }
     - param: { type: header, name: upgrade, value_contains: websocket }
@@ -29,3 +34,5 @@ examples:
   no_match:
     - { url: /topic, protocol: kafka }
     - { url: /chat, params: [{ name: sec-websocket-version, type: header }] }
+    - { url: /socket.io/socket.io.js }
+    - { url: /js/sockjs.min.js }
