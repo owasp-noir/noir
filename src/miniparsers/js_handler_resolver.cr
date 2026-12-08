@@ -83,23 +83,31 @@ module Noir::JSHandlerResolver
     @@lock.synchronize { Noir::ExtractionResultCache.store_capped(@@sources, path, text, 512) }
   end
 
+  private record ParameterModule, path : String, scope : Range(Int32, Int32)?
+
   # file (absolute) -> parameter of its exported function -> the module
   # (absolute) every caller passes there; see `RouteHelperScanner`.
-  @@parameter_modules = Hash(String, Hash(String, String)).new
+  @@parameter_modules = Hash(String, Hash(String, ParameterModule)).new
 
-  def bind_parameter(file : String, name : String, module_path : String) : Nil
-    @@lock.synchronize { (@@parameter_modules[Noir::PathScope.expand(file)] ||= Hash(String, String).new)[name] = module_path }
+  def bind_parameter(file : String, name : String, module_path : String, scope : Range(Int32, Int32)? = nil) : Nil
+    @@lock.synchronize do
+      bindings = @@parameter_modules[Noir::PathScope.expand(file)] ||= Hash(String, ParameterModule).new
+      bindings[name] = ParameterModule.new(module_path, scope)
+    end
   end
 
-  private def parameter_module(file_path : String, name : String) : String?
+  private def parameter_module(file_path : String, name : String, reference_offset : Int32?) : String?
     found = @@lock.synchronize { @@parameter_modules[Noir::PathScope.expand(file_path)]?.try(&.[name]?) } || return
-    return found if Path[file_path].absolute?
-    Path[found].relative_to?(Dir.current).try(&.to_posix.to_s) || found
+    if scope = found.scope
+      return unless reference_offset && scope.includes?(reference_offset)
+    end
+    return found.path if Path[file_path].absolute?
+    Path[found.path].relative_to?(Dir.current).try(&.to_posix.to_s) || found.path
   end
 
   # `handler_text` is the route argument as written. Returns nil unless it
   # is a plain reference that resolves to a definition.
-  def resolve(handler_text : String, content : String, file_path : String, guards : Bool = false) : Handler?
+  def resolve(handler_text : String, content : String, file_path : String, guards : Bool = false, *, reference_offset : Int32? = nil) : Handler?
     text = handler_text.strip
     # `asyncHandler(withAuth(list))`: wrappers nest.
     3.times do
@@ -134,7 +142,7 @@ module Noir::JSHandlerResolver
     end
     # `module.exports = function (app, middleware, controllers)` whose callers
     # all hand it the same module.
-    if members.size > 0 && (target = parameter_module(file_path, base))
+    if members.size > 0 && (target = parameter_module(file_path, base, reference_offset))
       return follow_members(text, target, members[0...-1], members.last)
     end
     # `const controllers = { helpers: require('../controllers/helpers') }`.

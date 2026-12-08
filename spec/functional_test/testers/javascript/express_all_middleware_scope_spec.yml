@@ -1,0 +1,11 @@
+fixture: fixtures/javascript/express_all_middleware_scope/
+counts: {techs: 1, endpoints: 8}
+endpoints:
+  - {url: /kept, method: GET}
+  - {url: /shadowed, method: GET}
+  - {url: /shadowed, method: HEAD}
+  - {url: /shadowed, method: POST}
+  - {url: /shadowed, method: PUT}
+  - {url: /shadowed, method: PATCH}
+  - {url: /shadowed, method: DELETE}
+  - {url: /shadowed, method: OPTIONS}
