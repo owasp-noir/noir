@@ -14,8 +14,23 @@ match:
   any:
     - path_segment: [login, logon, signin, signup, logout, signout, logoff]
     # `/users/sign_in` splits into `sign` + `in`, which path_segment has no
-    # way to express. The leading slash keeps `/design-inspiration` out.
-    - url_contains: [/sign-in, /sign_in, /sign-up, /sign_up, /sign-out, /sign_out]
+    # way to express on its own. Pairing the leading-slash prefix with the
+    # trailing segment keeps `/design-inspiration` and `/sign-info`/`/sign-upload` out.
+    - all:
+        - url_contains: [/sign-in, /sign_in, /log-in, /log_in]
+        - path_segment: in
+    - all:
+        - url_contains: [/sign-up, /sign_up]
+        - path_segment: up
+    - all:
+        - url_contains: [/sign-out, /sign_out, /log-out, /log_out]
+        - path_segment: out
+    - all:
+        - url_contains: [/log-off, /log_off]
+        - path_segment: "off"
+    - all:
+        - url_contains: [/log-on, /log_on]
+        - path_segment: "on"
     - url_contains: [actionlogin, actionlogout, egovloginusr]
     # `register` also names device and webhook registration, so it counts
     # only when the request carries a password.
@@ -27,6 +42,8 @@ examples:
     - { url: /Account/Login }
     - { method: POST, url: /api/v1/auth/signin }
     - { method: POST, url: /users/sign_in }
+    - { method: POST, url: /users/log-in }
+    - { method: POST, url: /auth/log_out }
     - { url: /Documents/Logout }
     - { method: POST, url: /api/register, params: [{ name: password, type: json }] }
     - { url: /uat/uia/egovLoginUsr.do }
@@ -36,6 +53,9 @@ examples:
     - { method: POST, url: /devices/register, params: [{ name: device_token, type: json }] }
     - { method: POST, url: /webhooks/register }
     - { url: /design-inspiration }
+    - { url: /api/sign-info }
+    - { method: POST, url: /api/sign-upload }
+    - { url: /api/sign-output }
     - { url: /static/js/login.js }
     - { url: /blog/posts }
     - { url: /sym/log/clg/SelectLoginLogList.do }

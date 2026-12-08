@@ -15,6 +15,7 @@ match:
       - path_segment: [login, logon, signin, signup, register, registration,
                        logout, logoff, signout, password, passwd, inicis, okname]
       - url_contains: [/sign-in, /sign_in, /sign-up, /sign_up, /sign-out, /sign_out,
+                       /log-in, /log_in, /log-out, /log_out, /log-off, /log_off, /log-on, /log_on,
                        actionlogin, actionlogout, egovloginusr,
                        identity-verification, identity_verification, identityverification,
                        /member_cert_refresh, /member_cert_cleanup,
