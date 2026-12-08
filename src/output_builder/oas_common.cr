@@ -592,9 +592,10 @@ module OutputBuilderOasCommon
     # `Query.users` send `Mutation.createUser`'s fields.
     existing_required = merged["required"]?.try(&.as_a?)
     incoming_required = incoming_hash["required"]?.try(&.as_a?)
-    if existing_required && incoming_required
-      merged["required"] = JSON::Any.new(existing_required.select { |name| incoming_required.includes?(name) })
-    elsif existing_required
+    required = existing_required & incoming_required if existing_required && incoming_required
+    if required && !required.empty?
+      merged["required"] = JSON::Any.new(required)
+    else
       merged.delete("required")
     end
 
