@@ -1,5 +1,6 @@
 require "../../../models/detector"
 require "../../../utils/json"
+require "../../../utils/c_comments"
 require "../../../models/code_locator"
 
 module Detector::Specification
@@ -17,8 +18,9 @@ module Detector::Specification
     def detect(filename : String, file_contents : String) : Bool
       return false unless applicable?(filename)
 
-      found = if filename.ends_with?(".cs")
-                content_matches?(file_contents, CODE_MARKER)
+      found = if File.extname(filename).downcase == ".cs"
+                content_matches?(file_contents, CODE_MARKER) &&
+                  content_matches?(Noir::CComments.strip(file_contents), CODE_MARKER)
               else
                 content_matches?(file_contents, JSON_MARKER) && yarp_routes?(filename, file_contents)
               end

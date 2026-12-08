@@ -25,6 +25,11 @@ describe "Detect YARP reverse proxy config" do
     instance.detect("appsettings.json", %({"ReverseProxy": {"Clusters": {}}})).should be_false
   end
 
+  it "detects RouteMatch initializers in uppercase .CS files and ignores comments" do
+    instance.detect("Program.CS", %(var m = new RouteMatch { Path = "/a" };)).should be_true
+    instance.detect("Program.cs", %(// var m = new RouteMatch { Path = "/a" };\n)).should be_false
+  end
+
   it "rejects ASP.NET MVC RouteConfig" do
     instance.detect("RouteConfig.cs", %(public class RouteConfig { public static void RegisterRoutes(RouteCollection routes) {} })).should be_false
   end
