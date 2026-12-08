@@ -1,17 +1,17 @@
 require "file_utils"
 require "../models/endpoint"
+require "../models/logger"
+require "./git_executable"
 
 module Noir
   # Materializes the files a git revision tracked into a scratch directory,
   # so `--diff-ref REF` can scan the old side of a diff without the user
   # checking it out first.
   #
-  # The checkout goes through a private index (`GIT_INDEX_FILE`) and
-  # `checkout-index --prefix`, which is plumbing: it writes files and nothing
-  # else. The user's HEAD, index and working tree are never touched, no ref
-  # moves, and no hook runs — `git checkout <ref> -- <path>` would have fired
-  # `post-checkout`, `git worktree add` leaves an entry in `.git/worktrees`
-  # that outlives a crashed scan.
+  # List the tree and stream raw blobs into scratch files. The scanned
+  # repository controls its Git config and attributes, so avoid index
+  # operations and checkout conversions that can run its programs.
+  # Git reads local objects only and leaves HEAD, the index and worktree alone.
   module GitSnapshot
     class Error < Exception
     end
@@ -104,17 +104,31 @@ module Noir
     # exports them to the hooks it runs, and a pre-push hook is a natural
     # place for `noir scan --diff-ref origin/main --fail-on ...` — but there
     # `GIT_DIR` is typically the relative `.git`, which stops resolving the
-    # moment `-C` moves into a subdirectory, and an inherited
-    # `GIT_INDEX_FILE` would point `read-tree` at the hook's own index. Each
-    # call names its repository with `-C`, so these are cleared for it.
+    # moment `-C` moves into a subdirectory. Each call names its repository
+    # with `-C`, so these are cleared for it.
     # `GIT_CONFIG_PARAMETERS`/`GIT_CONFIG_COUNT` (the `-c` channel) are kept.
+    # Our explicit overrides take precedence for the settings below.
+    # The `GIT_*_PATHSPECS` switches change how our `:(literal)` pathspecs
+    # parse: `GIT_LITERAL_PATHSPECS` reads the magic as part of the name (an
+    # empty old side, every endpoint "added"), and `ls-tree` rejects
+    # `GIT_ICASE_PATHSPECS` outright.
     REPOSITORY_ENV = %w[
       GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_COMMON_DIR GIT_PREFIX
       GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
       GIT_SHALLOW_FILE GIT_GRAFT_FILE
+      GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
     ]
 
-    def materialize(ref : String, base_paths : Array(String)) : Snapshot
+    private GIT_OPTIONS = [
+      "--no-pager",
+      "-c", "core.fsmonitor=false",
+      "-c", "core.hooksPath=#{File::NULL}",
+      "-c", "protocol.allow=never",
+    ]
+
+    private record TreeBlob, oid : String, path : String, executable : Bool
+
+    def materialize(ref : String, base_paths : Array(String), *, logger : NoirLogger? = nil) : Snapshot
       raise Error.new("--diff-ref needs a git revision, got an empty value") if ref.empty?
       # Every call below passes `ref` as an argument, and git reads a leading
       # dash as an option there, not as a revision name.
@@ -131,9 +145,11 @@ module Noir
       begin
         tree = File.join(root, "tree")
         Dir.mkdir(tree)
-        checkout(toplevel, commit, relatives, File.join(root, "index"), tree)
-        bases = relatives.map do |relative|
-          path = relative.empty? ? tree : File.join(tree, relative)
+        entries = list_blobs(toplevel, commit, relatives, tree, logger)
+        write_blobs(toplevel, commit, entries, logger) unless entries.empty?
+        bases = relatives.map_with_index do |relative, index|
+          path = relative.empty? ? tree : snapshot_path(tree, relative)
+          raise Error.new("--diff-ref base path is outside the repository #{toplevel}: #{base_paths[index]}") unless path
           # A base that did not exist at REF is a real answer — everything
           # under it is new — so it scans as an empty directory rather than
           # failing the run.
@@ -197,42 +213,175 @@ module Noir
       prefix.empty? ? File.basename(base) : "#{prefix}/#{File.basename(base)}"
     end
 
-    # Reads REF's tree into a private index, lists the files under the scan
-    # bases from it, and writes just those under `tree`. Listing first keeps
-    # a scan of one package in a large monorepo from writing the whole
-    # repository to disk.
-    private def checkout(toplevel : String, commit : String, relatives : Array(String),
-                         index : String, tree : String) : Nil
-      env = {"GIT_INDEX_FILE" => index}
+    private def list_blobs(toplevel : String, commit : String, relatives : Array(String),
+                           tree : String, logger : NoirLogger?) : Array(TreeBlob)
+      args = ["-C", toplevel, "ls-tree", "-r", "-z", "--full-tree", commit, "--"]
+      # A root base needs the entire tree. Otherwise use literal pathspecs so
+      # a base named `*` or `[a]` selects only that name.
+      args.concat(relatives.map { |relative| ":(literal)#{relative}" }) unless relatives.any?(&.empty?)
+      listed = git(args)
+      raise Error.new("could not read the tree of #{commit}#{detail(listed[:error])}#{partial_clone_hint(toplevel)}") unless listed[:ok]
 
-      result = git(["-C", toplevel, "read-tree", commit], env: env)
-      raise Error.new("could not read the tree of #{commit}#{detail(result[:error])}") unless result[:ok]
-
-      pathspecs = relatives.any?(&.empty?) ? ["."] : relatives
-      # `:(literal)` so a directory named `*` or `[a]` is a path, not a glob.
-      args = ["-C", toplevel, "ls-files", "-z", "--"] + pathspecs.map { |p| ":(literal)#{p}" }
-      listed = git(args, env: env)
-      raise Error.new("could not list the files of #{commit}#{detail(listed[:error])}") unless listed[:ok]
-      return if listed[:output].empty?
-
-      # `--prefix` is a string prefix, not a directory, so it needs the
-      # trailing separator. `-f` because the scratch tree is ours.
-      written = git(["-C", toplevel, "checkout-index", "-z", "--stdin", "-f", "--prefix=#{tree}/"],
-        env: env, input: listed[:output])
-      raise Error.new("could not write the files of #{commit}#{detail(written[:error])}") unless written[:ok]
+      entries = [] of TreeBlob
+      rejected = 0
+      IO::Memory.new(listed[:output]).each_line('\0', chomp: true) do |record|
+        metadata, separator, relative = record.partition('\t')
+        fields = metadata.split(' ')
+        if separator.empty? || fields.size != 3
+          raise Error.new("could not list the files of #{commit}: invalid git ls-tree record")
+        end
+        mode, _, oid = fields
+        path = snapshot_path(tree, relative)
+        unless path
+          rejected += 1
+          next
+        end
+        # A link could lead the scan outside scratch. Skip it entirely so its
+        # target name also cannot be mistaken for source text. Gitlinks do not
+        # carry the contents of the submodule.
+        next unless mode.in?("100644", "100755")
+        entries << TreeBlob.new(oid, path, mode == "100755")
+      end
+      logger.try &.debug("Skipped #{rejected} invalid Git tree paths while materializing #{commit}.") if rejected > 0
+      entries
     end
 
-    private def git(args : Array(String), env : Hash(String, String)? = nil, input : String? = nil)
+    private def snapshot_path(tree : String, relative : String) : String?
+      return if relative.includes?('\0') || Path.new(relative).absolute?
+      {% if flag?(:win32) %}
+        return unless relative.valid_encoding?
+      {% end %}
+      relative.split('/').each do |component|
+        return if component.in?("", ".", "..") || component.compare(".git", case_insensitive: true).zero?
+        {% if flag?(:win32) %}
+          # Win32 can interpret these components as separators, streams,
+          # aliases for other names, or devices instead of regular files.
+          return if component.matches?(/[\\:\x01-\x1f<>"|?*]|[. ]\z/)
+          device = component.partition('.').first.rstrip
+          return if device.matches?(/\A(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\$|CONOUT\$)\z/i)
+        {% end %}
+      end
+      path = File.join(tree, relative)
+      path if File.expand_path(path).starts_with?(File.join(File.expand_path(tree), ""))
+    end
+
+    private def write_blobs(toplevel : String, commit : String, entries : Array(TreeBlob),
+                            logger : NoirLogger?) : Nil
+      error = IO::Memory.new
+      process = begin
+        Process.new(git_executable, args: GIT_OPTIONS + ["-C", toplevel, "cat-file", "--batch"], env: git_env,
+          input: Process::Redirect::Pipe, output: Process::Redirect::Pipe, error: error)
+      rescue e : File::NotFoundError | IO::Error
+        raise Error.new("--diff-ref needs git on PATH (#{e.message})")
+      end
+
+      # Git can fill stdout while we're still sending requests. The writer
+      # closes stdin before reporting back so Git can reach EOF and exit.
+      sent = Channel(Exception?).new(1)
+      spawn do
+        failure = begin
+          begin
+            entries.each { |entry| process.input.puts(entry.oid) }
+          ensure
+            process.input.close
+          end
+          nil
+        rescue ex
+          ex
+        end
+        sent.send(failure)
+      end
+
+      skipped = 0
+      begin
+        entries.each { |entry| skipped += 1 unless write_blob(process.output, entry) }
+        raise IO::Error.new("unexpected data after the last Git blob") if process.output.read_byte
+      ensure
+        # On a read or write failure, close stdout first so Git cannot stay
+        # blocked writing a response while the request fiber waits on stdin.
+        process.output.close
+        writer_error = sent.receive
+        status = process.wait
+      end
+      raise Error.new("could not write the files of #{commit}#{detail(error.to_s)}") unless status.success?
+      raise Error.new("could not write the files of #{commit}: #{writer_error.message}") if writer_error
+      logger.try &.debug("Skipped #{skipped} Git tree entries that this file system could not hold while materializing #{commit}.") if skipped > 0
+    rescue err : IO::Error
+      raise Error.new("could not write the files of #{commit}: #{err.message}#{detail(error.to_s)}#{partial_clone_hint(toplevel)}")
+    end
+
+    # False when the entry was skipped because the file system cannot hold it.
+    private def write_blob(output : IO, entry : TreeBlob) : Bool
+      header = output.gets(128)
+      if header == "#{entry.oid} missing\n"
+        raise IO::Error.new("Git blob #{entry.oid} is missing from the local repository")
+      end
+      unless header && header.ends_with?('\n')
+        raise IO::Error.new("incomplete git cat-file header for #{entry.oid}")
+      end
+      fields = header.chomp.split(' ', limit: 3)
+      size = fields[2]?.try(&.to_i64?(whitespace: false))
+      unless fields[0]? == entry.oid && fields[1]? == "blob" && size && size >= 0
+        raise IO::Error.new("invalid git cat-file blob header for #{entry.oid}")
+      end
+
+      # The tree starts empty inside our private directory and we create only
+      # directories and regular files, so no intermediate symlink can
+      # redirect a write outside the validated path.
+      file = begin
+        Dir.mkdir_p(File.dirname(entry.path))
+        File.new(entry.path, "w", perm: entry.executable ? 0o755 : 0o644)
+      rescue File::Error
+        # Two tree names that are distinct to git can be one name here: a
+        # case-insensitive or normalizing file system folds `A` and `a/`,
+        # and a crafted tree can hold a file and a directory of the same
+        # name. Skip the entry, as checkout-index did, instead of failing
+        # the whole snapshot. Its payload still has to be consumed.
+        nil
+      end
+      # Only the header is a line. The payload can contain any byte.
+      copied = file ? IO.copy(output, file, size) : (output.skip(size); size)
+      unless copied == size && output.read_byte == 0x0a
+        raise IO::Error.new("incomplete git cat-file payload for #{entry.oid}")
+      end
+      !file.nil?
+    ensure
+      file.try &.close
+    end
+
+    private def git(args : Array(String))
       output = IO::Memory.new
       error = IO::Memory.new
-      full_env = {} of String => String?
-      REPOSITORY_ENV.each { |name| full_env[name] = nil }
-      env.try &.each { |name, value| full_env[name] = value }
-      status = Process.run("git", args: args, env: full_env, output: output, error: error,
-        input: input ? IO::Memory.new(input) : Process::Redirect::Close)
+      status = Process.run(git_executable, args: GIT_OPTIONS + args, env: git_env, output: output, error: error)
       {ok: status.success?, output: output.to_s, error: error.to_s}
     rescue e : File::NotFoundError | IO::Error
       raise Error.new("--diff-ref needs git on PATH (#{e.message})")
+    end
+
+    private def git_executable : String
+      Noir::GitExecutable.path || raise Error.new("--diff-ref needs git on PATH (no git executable in an absolute PATH directory)")
+    end
+
+    # Noir never fetches missing objects (see `git_env`), so a blobless or
+    # treeless clone fails here. Say why; reading config runs nothing.
+    private def partial_clone_hint(toplevel : String) : String
+      # Current git marks a partial clone with `remote.<name>.promisor`;
+      # older ones set `extensions.partialClone`.
+      result = git(["-C", toplevel, "config", "--get-regexp", "^(remote\\..*\\.promisor|extensions\\.partialclone)$"])
+      return "" if !result[:ok] || result[:output].strip.empty?
+      " (this is a partial clone and Noir does not fetch missing objects; fetch them first, e.g. `git backfill`, or use a clone without --filter)"
+    rescue Error
+      ""
+    end
+
+    private def git_env : Hash(String, String?)
+      full_env = {} of String => String?
+      REPOSITORY_ENV.each { |name| full_env[name] = nil }
+      full_env["GIT_NO_LAZY_FETCH"] = "1"
+      # Older Git may attempt a lazy fetch. The empty allowlist also blocks
+      # protocols enabled by the repository's protocol.<name>.allow settings.
+      full_env["GIT_ALLOW_PROTOCOL"] = ""
+      full_env
     end
 
     private def detail(stderr : String) : String

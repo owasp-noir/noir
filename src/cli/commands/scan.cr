@@ -568,7 +568,7 @@ module Noir::CLI::ScanCommand
 
     unless diff_ref.empty?
       snapshot = begin
-        Noir::GitSnapshot.materialize(diff_ref, noir_options["base"].as_a.map(&.to_s))
+        Noir::GitSnapshot.materialize(diff_ref, noir_options["base"].as_a.map(&.to_s), logger: logger)
       rescue e : Noir::GitSnapshot::Error
         Noir::CLI.die(e.message || "--diff-ref could not check out #{diff_ref}")
       end

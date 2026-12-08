@@ -2,6 +2,12 @@ require "../../spec_helper"
 require "file_utils"
 require "../../../src/utils/git_snapshot"
 
+module Noir::GitSnapshot
+  def snapshot_path_for_spec(tree : String, relative : String) : String?
+    snapshot_path(tree, relative)
+  end
+end
+
 private def git!(dir : String, *args : String) : String
   output = IO::Memory.new
   error = IO::Memory.new
@@ -10,6 +16,16 @@ private def git!(dir : String, *args : String) : String
     output: output, error: error)
   raise "git #{args.join(" ")} failed: #{error}" unless status.success?
   output.to_s
+end
+
+private def git_input!(dir : String, input : String, *args : String) : String
+  output = IO::Memory.new
+  error = IO::Memory.new
+  status = Process.run("git", args: ["-C", dir, "-c", "user.email=spec@noir", "-c", "user.name=spec",
+                                     "-c", "commit.gpgsign=false"] + args.to_a,
+    input: IO::Memory.new(input), output: output, error: error)
+  raise "git #{args.join(" ")} failed: #{error}" unless status.success?
+  output.to_s.strip
 end
 
 # A repository with two commits: `app/` and `lib/` at the first, and a new
@@ -52,6 +68,208 @@ describe Noir::GitSnapshot do
         File.exists?(File.join(base, "app", "untracked.rb")).should be_false
         File.exists?(File.join(base, "lib", "helper.rb")).should be_true
         snapshot.commit.should eq(git!(repo, "rev-parse", "HEAD~1").strip)
+      end
+    end
+  end
+
+  it "materializes raw blobs even when attributes require a filter" do
+    with_repo do |repo|
+      File.write(File.join(repo, ".gitattributes"), "*.rb filter=noir-snapshot-spec\n")
+      git!(repo, "add", ".gitattributes")
+      git!(repo, "commit", "-q", "-m", "filter attribute")
+      # Declare a required filter without configuring an executable driver.
+      git!(repo, "config", "filter.noir-snapshot-spec.required", "true")
+      with_snapshot("HEAD", [repo]) do |snapshot|
+        File.read(File.join(snapshot.bases.first, "app", "routes.rb")).should eq("get '/new' do\nend\n")
+      end
+    end
+  end
+
+  {% unless flag?(:win32) %}
+    it "runs no program that the repository configures for fsmonitor or filters" do
+      with_repo do |repo|
+        markers = File.tempname("noir-git-snapshot-markers-")
+        Dir.mkdir(markers)
+        begin
+          File.write(File.join(repo, ".gitattributes"), "*.rb filter=noir-snapshot-spec\n")
+          git!(repo, "add", ".gitattributes")
+          git!(repo, "commit", "-q", "-m", "filter attribute")
+          # Configured after the commits, so only `materialize` could run them.
+          {
+            "core.fsmonitor"                    => "false",
+            "filter.noir-snapshot-spec.smudge"  => "cat",
+            "filter.noir-snapshot-spec.clean"   => "cat",
+            "filter.noir-snapshot-spec.process" => "exit 1",
+          }.each do |key, tail|
+            name = key.split('.').last
+            git!(repo, "config", key, "touch '#{File.join(markers, name)}'; #{tail}")
+          end
+          with_snapshot("HEAD", [repo]) do |snapshot|
+            File.read(File.join(snapshot.bases.first, "app", "routes.rb")).should eq("get '/new' do\nend\n")
+          end
+          Dir.children(markers).should be_empty
+        ensure
+          FileUtils.rm_rf(markers)
+        end
+      end
+    end
+  {% end %}
+
+  it "skips a tree entry the file system cannot hold instead of failing" do
+    with_repo do |repo|
+      blob = git!(repo, "rev-parse", "HEAD:app/routes.rb").strip
+      app = git!(repo, "rev-parse", "HEAD:app").strip
+      # A file and a directory with the same name: distinct to git, one name
+      # on disk (the same thing a case-insensitive file system does to `A`
+      # and `a/`).
+      inner = git_input!(repo, "100644 blob #{blob}\tx.rb\n", "mktree")
+      top = git_input!(repo, "040000 tree #{app}\tapp\n100644 blob #{blob}\tdup\n040000 tree #{inner}\tdup\n", "mktree")
+      commit = git_input!(repo, "", "commit-tree", top, "-m", "colliding names")
+      with_snapshot(commit, [repo]) do |snapshot|
+        File.read(File.join(snapshot.bases.first, "app", "routes.rb")).should eq("get '/new' do\nend\n")
+      end
+    end
+  end
+
+  it "ignores the user's pathspec environment switches" do
+    with_repo do |repo|
+      saved = {"GIT_ICASE_PATHSPECS" => ENV["GIT_ICASE_PATHSPECS"]?, "GIT_LITERAL_PATHSPECS" => ENV["GIT_LITERAL_PATHSPECS"]?}
+      begin
+        {"GIT_ICASE_PATHSPECS", "GIT_LITERAL_PATHSPECS"}.each do |name|
+          saved.each_key { |key| ENV.delete(key) }
+          ENV[name] = "1"
+          with_snapshot("HEAD~1", [File.join(repo, "app")]) do |snapshot|
+            File.read(File.join(snapshot.bases.first, "routes.rb")).should eq("get '/old' do\nend\n")
+          end
+        end
+      ensure
+        saved.each { |key, value| value ? (ENV[key] = value) : ENV.delete(key) }
+      end
+    end
+  end
+
+  it "explains that a partial clone's missing objects are not fetched" do
+    with_repo do |repo|
+      git!(repo, "config", "uploadpack.allowFilter", "true")
+      clone = File.tempname("noir-git-snapshot-partial-")
+      begin
+        Process.run("git", ["clone", "-q", "--filter=blob:none", "file://#{repo}", clone]).success?.should be_true
+        # The old `app/routes.rb` blob is only in the source repository.
+        error = expect_raises(Noir::GitSnapshot::Error) { Noir::GitSnapshot.materialize("HEAD~1", [clone]) }
+        error.message.to_s.should contain("partial clone")
+      ensure
+        FileUtils.rm_rf(clone)
+      end
+    end
+  end
+
+  it "preserves committed line endings regardless of checkout attributes" do
+    with_repo do |repo|
+      File.write(File.join(repo, ".gitattributes"), "raw.txt text eol=crlf\n")
+      File.write(File.join(repo, "raw.txt"), "line one\nline two\n")
+      git!(repo, "add", ".gitattributes", "raw.txt")
+      git!(repo, "commit", "-q", "-m", "line endings")
+      with_snapshot("HEAD", [repo]) do |snapshot|
+        File.read(File.join(snapshot.bases.first, "raw.txt")).should eq("line one\nline two\n")
+      end
+    end
+  end
+
+  {% unless flag?(:win32) %}
+    it "preserves the executable bit on regular files" do
+      with_repo do |repo|
+        git!(repo, "update-index", "--chmod=+x", "app/routes.rb")
+        git!(repo, "commit", "-q", "-m", "executable file")
+        with_snapshot("HEAD", [repo]) do |snapshot|
+          File.info(File.join(snapshot.bases.first, "app", "routes.rb")).permissions.owner_execute?.should be_true
+          File.info(File.join(snapshot.bases.first, "app", "added.rb")).permissions.owner_execute?.should be_false
+        end
+      end
+    end
+
+    it "skips committed symlinks" do
+      with_repo do |repo|
+        File.symlink("routes.rb", File.join(repo, "app", "link.rb"))
+        git!(repo, "add", "app/link.rb")
+        git!(repo, "commit", "-q", "-m", "symlink")
+        with_snapshot("HEAD", [repo]) do |snapshot|
+          link = File.join(snapshot.bases.first, "app", "link.rb")
+          File.symlink?(link).should be_false
+          File.exists?(link).should be_false
+        end
+      end
+    end
+  {% end %}
+
+  it "skips gitlinks" do
+    with_repo do |repo|
+      oid = git!(repo, "rev-parse", "HEAD").strip
+      git!(repo, "update-index", "--add", "--cacheinfo", "160000,#{oid},sub")
+      git!(repo, "commit", "-q", "-m", "gitlink")
+      with_snapshot("HEAD", [repo]) do |snapshot|
+        File.exists?(File.join(snapshot.bases.first, "sub")).should be_false
+      end
+    end
+  end
+
+  it "copies binary and empty blobs byte for byte" do
+    with_repo do |repo|
+      bytes = Bytes.new(512 * 1024) { |index| (index % 256).to_u8 }
+      File.write(File.join(repo, "binary.dat"), bytes)
+      File.write(File.join(repo, "empty.dat"), "")
+      git!(repo, "add", "binary.dat", "empty.dat")
+      git!(repo, "commit", "-q", "-m", "binary and empty blobs")
+      with_snapshot("HEAD", [repo]) do |snapshot|
+        File.read(File.join(snapshot.bases.first, "binary.dat")).to_slice.should eq(bytes)
+        File.size(File.join(snapshot.bases.first, "empty.dat")).should eq(0)
+        File.read(File.join(snapshot.bases.first, "lib", "helper.rb")).should eq("# helper\n")
+      end
+    end
+  end
+
+  it "reports a missing blob in the local object database" do
+    with_repo do |repo|
+      oid = git!(repo, "rev-parse", "HEAD:app/added.rb").strip
+      File.delete(File.join(repo, ".git", "objects", oid[0, 2], oid[2..]))
+      expect_raises(Noir::GitSnapshot::Error, /Git blob #{oid} is missing from the local repository/) do
+        Noir::GitSnapshot.materialize("HEAD", [repo])
+      end
+    end
+  end
+
+  it "rejects invalid paths before opening a scratch file" do
+    tree = File.join(Dir.tempdir, "tree")
+    ["", ".", "..", "lib/../file", "lib/./file", "lib//file", "lib/", "/absolute",
+     ".git", "lib/.GiT/config", "nul\0byte"].each do |relative|
+      Noir::GitSnapshot.snapshot_path_for_spec(tree, relative).should be_nil
+    end
+    Noir::GitSnapshot.snapshot_path_for_spec(tree, "lib/.gitattributes").should eq(File.join(tree, "lib/.gitattributes"))
+
+    {% if flag?(:win32) %}
+      ["lib\\file", "file:stream", "C:\\absolute", "lib/.git./config", "lib/NUL.txt", "AUX"].each do |relative|
+        Noir::GitSnapshot.snapshot_path_for_spec(tree, relative).should be_nil
+      end
+    {% else %}
+      Noir::GitSnapshot.snapshot_path_for_spec(tree, "file:with\\punctuation").should eq(File.join(tree, "file:with\\punctuation"))
+    {% end %}
+  end
+
+  it "lists a base with pathspec punctuation literally" do
+    with_repo do |repo|
+      literal = File.join(repo, "[a]")
+      other = File.join(repo, "a")
+      Dir.mkdir(literal)
+      Dir.mkdir(other)
+      File.write(File.join(literal, "literal.txt"), "literal")
+      File.write(File.join(other, "other.txt"), "other")
+      git!(repo, "add", "-A")
+      git!(repo, "commit", "-q", "-m", "literal base")
+      with_snapshot("HEAD", [literal]) do |snapshot|
+        File.read(File.join(snapshot.bases.first, "literal.txt")).should eq("literal")
+        File.exists?(File.join(snapshot.root, "tree", "a")).should be_false
+      end
+      with_snapshot("HEAD", [literal, repo]) do |snapshot|
+        File.read(File.join(snapshot.bases.last, "a", "other.txt")).should eq("other")
       end
     end
   end

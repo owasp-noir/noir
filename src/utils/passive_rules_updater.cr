@@ -2,6 +2,7 @@ require "file"
 require "process"
 require "./home.cr"
 require "../models/logger.cr"
+require "./git_executable"
 
 module PassiveRulesUpdater
   REPO_URL = "https://github.com/owasp-noir/noir-passive-rules.git"
@@ -23,7 +24,10 @@ module PassiveRulesUpdater
   # cached rules (or fail `noir rules update`) instead of hanging.
   def self.run_git(args : Array(String), logger : NoirLogger, chdir : String? = nil,
                    output : Process::Stdio = Process::Redirect::Close) : Bool
-    process = Process.new("git", args: args, chdir: chdir, env: GIT_ENV,
+    # Absolute path, never a bare name: Windows would look for `git.exe` in
+    # the current directory (usually the tree being scanned) first.
+    git = Noir::GitExecutable.path || raise File::NotFoundError.new("git was not found in an absolute PATH directory", file: "git")
+    process = Process.new(git, args: args, chdir: chdir, env: GIT_ENV,
       output: output, error: Process::Redirect::Close)
     done = Channel(Process::Status).new(1)
     spawn { done.send(process.wait) }
