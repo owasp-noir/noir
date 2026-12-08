@@ -51,8 +51,12 @@ module Detector::Specification
     private def detect_schema(filename : String, file_contents : String) : Bool
       return false unless content_matches?(file_contents, SCHEMA_MARKER)
 
-      data = json_any?(file_contents)
-      return false unless data
+      data = begin
+        parse_json_lenient(file_contents)
+      rescue e
+        record_unparsable_document(filename, e)
+        return false
+      end
       root = data.as_h?
       return false unless root
 
