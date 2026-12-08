@@ -105,6 +105,26 @@
   },
   {
     "method": "GET",
+    "path": "/help"
+  },
+  {
+    "method": "GET",
+    "path": "/inventory/authors"
+  },
+  {
+    "method": "GET",
+    "path": "/inventory/availability"
+  },
+  {
+    "method": "POST",
+    "path": "/inventory/events"
+  },
+  {
+    "method": "GET",
+    "path": "/inventory/summary"
+  },
+  {
+    "method": "GET",
     "path": "/popular"
   },
   {

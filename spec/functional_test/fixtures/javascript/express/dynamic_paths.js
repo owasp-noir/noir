@@ -43,4 +43,10 @@ router.all(prefix + '/admin', (req, res) => {
     res.json({ admin: true });
 });
 
+// A computed suffix must not turn the literal operand into a route by itself.
+function getDownloadSuffix() {
+    return process.env.DOWNLOAD_SUFFIX || '/current';
+}
+router.get('/downloads' + getDownloadSuffix(), (_req, res) => res.sendStatus(204));
+
 module.exports = router;

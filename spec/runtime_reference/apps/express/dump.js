@@ -31,9 +31,12 @@ const rows = [];
 function walk(stack, prefix) {
   for (const layer of stack) {
     if (layer.route) {
-      const path = prefix + String(layer.route.path);
-      for (const key of Object.keys(layer.route.methods)) {
-        rows.push({ method: key === '_all' ? 'ALL' : key.toUpperCase(), path });
+      const paths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
+      for (const routePath of paths) {
+        const path = prefix + String(routePath);
+        for (const key of Object.keys(layer.route.methods)) {
+          rows.push({ method: key === '_all' ? 'ALL' : key.toUpperCase(), path });
+        }
       }
     } else if (mounts.has(layer)) {
       walk(layer.handle.stack, prefix + mounts.get(layer));
