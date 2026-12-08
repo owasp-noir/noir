@@ -37,8 +37,9 @@ describe "Detect ZAP Sites Tree" do
     instance.detect("tree.yml", content).should be_false
   end
 
-  it "rejects marker-bearing yaml with a different shape" do
+  it "rejects marker-bearing yaml with a different shape or non-exact root node" do
     instance.detect("notes.yml", "note: Sites are mentioned here only").should be_false
+    instance.detect("other.yml", "- node: MySites\n  children: []\n").should be_false
   end
 
   it "rejects invalid yaml that carries the marker" do

@@ -11,7 +11,7 @@ module Detector::Specification
     def detect(filename : String, file_contents : String) : Bool
       return false unless applicable?(filename)
       return false unless kamal_markers?(file_contents)
-      return false unless kamal_config?(file_contents)
+      return false unless kamal_config?(filename, file_contents)
 
       CodeLocator.instance.push(Noir::LocatorKeys::KAMAL_SPEC, filename)
       true
@@ -26,8 +26,9 @@ module Detector::Specification
       # path for zero signal.
       base = File.basename(filename).downcase
       return true if base.includes?("deploy") || base.includes?("kamal")
-      path = filename.gsub('\\', '/')
-      path.includes?("/.kamal/") || path.includes?("/config/deploy")
+      rel = base_relative_path(filename).gsub('\\', '/')
+      rel.includes?("/.kamal/") || rel.starts_with?(".kamal/") ||
+        rel.includes?("/config/deploy/") || rel.starts_with?("config/deploy/")
     end
 
     # Cheap substring pre-check ahead of the (relatively costly) YAML
@@ -39,7 +40,7 @@ module Detector::Specification
         (content.includes?("servers:") || content.includes?("proxy:"))
     end
 
-    private def kamal_config?(content : String) : Bool
+    private def kamal_config?(filename : String, content : String) : Bool
       root = YAML.parse(content).as_h?
       return false unless root
 
@@ -53,7 +54,8 @@ module Detector::Specification
       # `proxy` block. Requiring one of these keeps generic YAMLs that
       # merely happen to carry `service`/`image` keys from matching.
       root.has_key?(YAML::Any.new("servers")) || root.has_key?(YAML::Any.new("proxy"))
-    rescue
+    rescue e
+      record_unparsable_document(filename, e)
       false
     end
 

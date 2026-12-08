@@ -1,4 +1,6 @@
 require "../../../models/detector"
+require "../../../utils/c_comments"
+require "../../../utils/json"
 
 module Detector::Javascript
   class Elysia < Detector
@@ -6,8 +8,9 @@ module Detector::Javascript
       extensions: %w[.js .mjs .cjs .jsx .ts .mts .cts .tsx],
       basenames: %w[package.json]
 
-    PACKAGE_MARKER = /"elysia"/
-    SOURCE_MARKERS = Regex.union(
+    PACKAGE_MARKER          = /"elysia"\s*:/
+    RUNTIME_DEPENDENCY_KEYS = %w[dependencies peerDependencies]
+    SOURCE_MARKERS          = Regex.union(
       "from 'elysia'", "from \"elysia\"",
       "require('elysia')", "require(\"elysia\")",
     )
@@ -16,9 +19,13 @@ module Detector::Javascript
     def detect(filename : String, file_contents : String) : Bool
       base = File.basename(filename)
 
-      # `package.json` listing elysia as a dependency.
-      if base == "package.json" && content_matches?(file_contents, PACKAGE_MARKER)
-        return true
+      # `package.json` listing elysia as a runtime dependency.
+      if base == "package.json"
+        return false unless content_matches?(file_contents, PACKAGE_MARKER)
+        root = json_any?(file_contents).try(&.as_h?) || return false
+        return RUNTIME_DEPENDENCY_KEYS.any? do |key|
+          root[key]?.try(&.as_h?).try(&.has_key?("elysia")) || false
+        end
       end
 
       # Source-side markers — Elysia handlers always import from
@@ -29,7 +36,10 @@ module Detector::Javascript
       # Necessary condition for every marker below, which all spell `elysia`
       # literally; a memchr scan is far cheaper than the alternation regex.
       return false unless file_contents.includes?("elysia")
-      content_matches?(file_contents, SOURCE_MARKERS)
+      return false unless content_matches?(file_contents, SOURCE_MARKERS)
+
+      stripped = Noir::CComments.strip(file_contents, quotes: %("'), raw_quotes: "`")
+      content_matches?(stripped, SOURCE_MARKERS)
     end
   end
 end

@@ -14,6 +14,10 @@ match:
                          woff, woff2, ttf, otf, eot]
     - not:
         path_segment: mcp
+    # A native MCP tool or prompt (`protocol: mcp`) has no `/mcp` segment in
+    # its URL but still belongs to the mcp tagger.
+    - not:
+        protocol: mcp
     - any:
         # OpenAI-compatible routes. `completions` alone also counts finished
         # courses or tasks, so it needs the `chat` or version segment.
@@ -51,6 +55,7 @@ examples:
     - { url: "/courses/{id}/completions" }
     - { url: /api/cars, params: [{ name: model }] }
     - { method: POST, url: /mcp, params: [{ name: messages, type: json }, { name: model, type: json }] }
+    - { url: sampling/createMessage, protocol: mcp, params: [{ name: messages, type: json }, { name: max_tokens, type: json }] }
     # for Clova
     - { url: /api/my-chat-completions }
     - { url: /docs/api-tools }

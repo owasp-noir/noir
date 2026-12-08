@@ -22,4 +22,10 @@ describe "Detect JS Elysia" do
     end
     instance.detect("notes.txt", "import { Elysia } from 'elysia'").should be_false
   end
+
+  it "ignores non-dependency package.json mentions and commented imports" do
+    instance.detect("package.json", %({"name": "my-validator", "keywords": ["zod", "hono", "elysia"], "dependencies": {"express": "^4"}})).should be_false
+    instance.detect("package.json", %({"dependencies": {"express": "^4"}, "devDependencies": {"elysia": "^1.0.0"}})).should be_false
+    instance.detect("index.ts", "// import { Elysia } from 'elysia'").should be_false
+  end
 end

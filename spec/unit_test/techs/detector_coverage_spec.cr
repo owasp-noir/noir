@@ -52,7 +52,6 @@ end
 # these specs should delete its line in the same commit.
 UNTESTED_DETECTORS = [
   "mobile/android",
-  "mobile/well_known",
 ]
 
 describe "detector spec coverage" do

@@ -80,4 +80,18 @@ describe "Detect Nginx config" do
       # }
       CONF
   end
+
+  it "rejects INI location assignments and prose without opening brace" do
+    instance.detect("settings.conf", "location = us-east-1\n").should be_false
+    instance.detect("README.tmpl", "location of the backup archive\n").should be_false
+  end
+
+  it "detects location block whose opening brace is on the next line" do
+    instance.detect("vhost.conf", "location /api\n{\n    proxy_pass http://app;\n}\n").should be_true
+  end
+
+  it "detects exact and regex location headers with a brace on the next line" do
+    instance.detect("exact.conf", "location =/health\n{\n    proxy_pass http://app;\n}\n").should be_true
+    instance.detect("regex.conf", "location ~ ^/v\\d{1,2}/items$\n{\n    proxy_pass http://app;\n}\n").should be_true
+  end
 end

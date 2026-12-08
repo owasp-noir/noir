@@ -35,6 +35,8 @@ describe "Detect Caddy config" do
   it "rejects JSON that only mentions apps and http" do
     instance.detect("icons.json", %([{"name":"apps","kind":"http"}])).should be_false
     instance.detect("meta.json", %({"apps":["http"]})).should be_false
+    instance.detect("flags.json", %({"apps":{"http":true}})).should be_false
+    instance.detect("empty.json", %({"apps":{"http":{}}})).should be_false
   end
 
   it "rejects arbitrary filename" do

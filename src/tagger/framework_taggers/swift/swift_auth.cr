@@ -118,13 +118,16 @@ class SwiftAuthTagger < FrameworkTagger
         # is the receiver puts its middleware in front of the route; then the
         # group's own receiver is what the next enclosing closure must bind.
         if (open = masked_stripped.match(/\.group(?:ed)?\s*\(.*\{\s*(?:(\w+)\s+in\b)?/)) && (open[1]? || "$0") == receiver
-          if description = middleware_description(lines[idx])
+          if description = middleware_description(masked_stripped)
             return description
           end
           return unless receiver = masked_stripped.match(ROUTE_RECEIVER).try(&.[1])
         end
-      elsif binds_receiver?(masked_stripped, receiver)
-        return middleware_description(lines[idx])
+      elsif depth == 0 && (parent = assigned_group_parent(masked_stripped, receiver))
+        if description = middleware_description(masked_stripped)
+          return description
+        end
+        receiver = parent
       end
 
       idx -= 1
@@ -154,13 +157,13 @@ class SwiftAuthTagger < FrameworkTagger
       line.matches?(/^(?:(?:public|private|internal|open|fileprivate|final|override)\s+)*(?:class|struct|enum|extension|actor|protocol)\b/)
   end
 
-  private def binds_receiver?(line : String, receiver : String) : Bool
-    if assign = line.match(/(?:let|var)\s+(\w+)\s*=\s*.*\.group(?:ed)?\s*\(/)
-      return true if assign[1] == receiver
+  # When `line` binds `receiver` via `let/var receiver = parent.grouped(...)`,
+  # returns `parent` so nested `.grouped()` chains continue walking upward.
+  private def assigned_group_parent(line : String, receiver : String) : String?
+    if assign = line.match(/(?:let|var)\s+(\w+)\s*=\s*((?:\$0|\w+)(?:\.\w+)*)\.group(?:ed)?\s*\(/)
+      return assign[2] if assign[1] == receiver
     end
-
-    return false unless line.matches?(/\.group(?:ed)?\s*\(/)
-    line.matches?(/\{\s*#{Regex.escape(receiver)}\s+in\b/)
+    nil
   end
 
   private def middleware_description(line : String) : String?

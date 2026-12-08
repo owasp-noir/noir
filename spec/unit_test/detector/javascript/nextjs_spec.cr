@@ -119,4 +119,16 @@ describe "Detect JS Next.js" do
   it "not_detect_non_js_file" do
     instance.detect("index.py", "import next").should be_false
   end
+
+  it "ignores i18next.config.* and package.json non-dependency next keys" do
+    instance.detect("i18next.config.js", "module.exports = {}").should be_false
+    instance.detect("src/i18next.config.ts", "export default {}").should be_false
+    instance.detect("package.json", %({"name": "lib", "scripts": {"next": "changeset pre enter next"}, "dependencies": {"express": "^4"}})).should be_false
+  end
+
+  it "ignores primitive HTTP constant exports and commented imports" do
+    instance.detect("project/app/http/route.ts", %(export const GET = "GET";)).should be_false
+    instance.detect("notes.ts", "// import { NextResponse } from 'next/server'").should be_false
+    instance.detect("server.cjs", "const next = require('next')").should be_true
+  end
 end

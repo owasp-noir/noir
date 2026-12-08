@@ -64,16 +64,18 @@ module NoirTagRules
     name.downcase.gsub(/[-_]/, "")
   end
 
-  # Same split as `Tagger#url_parts`.
+  # Same split as `Tagger#url_parts`: drops `?query` / `#fragment`, strips
+  # `http(s)/ws(s)://host` authority so hostnames do not look like path
+  # segments, and drops custom `scheme://` prefixes while keeping their path.
   def self.url_parts(url : String) : Array(String)
-    url.downcase.split(/[\/\-_\.]+/).reject(&.empty?)
+    Noir::URLPath.tag_path(url).split(/[\/\-_\.]+/, remove_empty: true)
   end
 
   # Extension of the last path segment, lowercased, without the dot and
   # ignoring any query or fragment (`/a/app.JS?v=2` is `js`). Empty when the
   # segment has none.
   def self.path_extension(url : String) : String
-    last = url.split("?", 2)[0].split("#", 2)[0].split("/").last? || ""
+    last = Noir::URLPath.tag_path(url).split("/").last? || ""
     File.extname(last).lstrip('.').downcase
   end
 

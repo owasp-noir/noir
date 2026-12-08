@@ -11,9 +11,6 @@ module Analyzer::Specification
 
     METHOD_ANY = "ANY"
 
-    # nginx also reads a modifier glued to the URI (`location =/x`,
-    # `location ~^/x`).
-    LOCATION_RE     = /^location\s+(?:(=|~\*|~|\^~)\s*)?(\S+)/
     INCLUDE_RE      = /^include\s+["']?([^"';\s]+)["']?\s*;/
     SERVER_NAME_RE  = /^server_name\s+([^;]+);?/
     LISTEN_TLS_RE   = /\bssl\b|\bhttp2\b/
@@ -284,7 +281,7 @@ module Analyzer::Specification
           include_targets(path, m[1]).each { |target| process_file(target, state) }
         elsif balanced.matches?(/^http\s*(?:\{|\z)/)
           stack << Frame.new("block", "http", idx + 1, parent: stack.last?)
-        elsif m = LOCATION_RE.match(balanced)
+        elsif m = Conf::LOCATION_RE.match(balanced)
           modifier = m[1]? || ""
           raw_location = m[2]
           location = normalize_location_path(raw_location)

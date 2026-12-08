@@ -104,6 +104,7 @@ class GoSecurityTagger < FrameworkTagger
     @middleware_scopes.clear
 
     collect_files_by_extension(".go").each do |file|
+      next if file.ends_with?("_test.go")
       content = read_file(file)
       next if content.nil?
       scan_group_middleware(content)

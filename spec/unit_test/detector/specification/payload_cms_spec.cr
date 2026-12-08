@@ -121,10 +121,12 @@ describe "Detect Payload CMS" do
     instance.detect("src/types.ts", content).should be_false
   end
 
-  it "ignores declaration and test files" do
+  it "ignores declaration and test files by basename only" do
     instance.detect("src/collections/Posts.d.ts", collection).should be_false
+    instance.detect("src/collections/Posts.d.mts", collection).should be_false
     instance.detect("src/collections/Posts.test.ts", collection).should be_false
     instance.detect("src/collections/Posts.spec.ts", collection).should be_false
+    instance.detect("/tmp/my.test.app/src/collections/Posts.ts", collection).should be_true
   end
 
   it "ignores non-JS/TS extensions" do

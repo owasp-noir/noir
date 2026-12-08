@@ -29,9 +29,18 @@ module Detector::Java
       true
     end
 
+    WS_RS_NON_CLIENT_RE = /(?:jakarta|javax)\.ws\.rs\.(?!client\b)/
+    WS_RS_CLIENT_RE     = /(?:jakarta|javax)\.ws\.rs\.client\b/
+    WS_RS_SERVER_RE     = /(?:@(?:Path|GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|ApplicationPath)\b|(?:jakarta|javax)\.ws\.rs\.(?:Path|GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|ApplicationPath|core\.Application)\b)/
+
     def detect(filename : String, file_contents : String) : Bool
-      return false unless filename.ends_with?(".java") || filename.ends_with?(".kt")
+      ext = File.extname(filename).downcase
+      return false unless ext == ".java" || ext == ".kt"
       return false unless file_contents.includes?("jakarta.ws.rs") || file_contents.includes?("javax.ws.rs")
+      return false unless content_matches?(file_contents, WS_RS_NON_CLIENT_RE)
+      if content_matches?(file_contents, WS_RS_CLIENT_RE) && !content_matches?(file_contents, WS_RS_SERVER_RE)
+        return false
+      end
       return false if content_matches?(file_contents, DERIVATIVE_MARKERS_RE)
 
       !derivative_project?(filename)

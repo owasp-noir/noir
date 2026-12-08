@@ -1,6 +1,7 @@
 require "../../../models/framework_tagger"
 require "../../../models/endpoint"
 require "../../../ext/tree_sitter/tree_sitter"
+require "../../../utils/c_comments"
 require "./axum_chain"
 
 # Rust-specific security tagger.
@@ -184,7 +185,8 @@ class RustSecurityTagger < FrameworkTagger
 
     # Loco (and similar) configure middleware in YAML, not code.
     (collect_files_by_extension(".yaml") + collect_files_by_extension(".yml")).uniq!.each do |file|
-      next unless file.includes?("/config/")
+      relative = base_relative_path(file)
+      next unless relative.includes?("/config/") || relative.starts_with?("config/")
       content = read_file(file)
       next if content.nil?
       scan_loco_config(content)
@@ -194,7 +196,7 @@ class RustSecurityTagger < FrameworkTagger
   end
 
   private def scan_rust_source(file : String, content : String)
-    lines = content.split("\n")
+    code_lines = Noir::CComments.strip(content).split("\n")
     imports, layers = syntax_spans(file, content)
 
     # `#[cfg(test)]` module skipping via brace depth.
@@ -203,24 +205,25 @@ class RustSecurityTagger < FrameworkTagger
     test_base = 0
     pending_test = false
 
-    lines.each_with_index do |line, idx|
+    code_lines.each_with_index do |line, idx|
       stripped = line.strip
 
       if stripped.matches?(/#\[cfg\([^)]*\btest\b[^)]*\)\]/)
         pending_test = true
       end
 
-      opens = count_char(stripped, '{')
-      closes = count_char(stripped, '}')
+      no_strings = stripped.gsub(/"(?:[^"\\]|\\.)*"/, "\"\"")
+      opens = count_char(no_strings, '{')
+      closes = count_char(no_strings, '}')
 
-      if pending_test && stripped.includes?("{")
+      if pending_test && no_strings.includes?("{")
         in_test = true
         test_base = brace_depth
         pending_test = false
       end
 
-      unless in_test || stripped.starts_with?("//") || imports.includes?(idx)
-        detect_line_protections(lines, idx, stripped, layers)
+      unless in_test || stripped.empty? || imports.includes?(idx)
+        detect_line_protections(code_lines, idx, stripped, layers)
       end
 
       brace_depth += opens - closes
@@ -400,7 +403,7 @@ class RustSecurityTagger < FrameworkTagger
     idx = key_idx + 1
     while idx < lines.size
       line = lines[idx]
-      stripped = line.strip
+      stripped = line.sub(/#.*/, "").strip
       if stripped.empty?
         idx += 1
         next
@@ -415,22 +418,30 @@ class RustSecurityTagger < FrameworkTagger
 
   # Walk upward from a middleware call to the nearest enclosing Actix
   # `web::scope("/x")`, or `/` when the call sits on an app/router head.
-  # A found scope always wins; otherwise we fall back to `/`.
-  # An axum `.layer(..)` never gets here: `layer_scope` reads what it wraps.
+  # Tracks paren balance so a closed sibling `web::scope("/admin")` above an
+  # outer `App::new().wrap(...)` does not steal the outer middleware.
   private def resolve_chain_prefix(lines : Array(String), idx : Int32) : String
     i = idx
     steps = 0
+    paren_balance = 0
     while i >= 0 && steps <= 25
       s = lines[i].strip
+      no_str = s.gsub(/"(?:[^"\\]|\\.)*"/, "\"\"")
 
-      if m = s.match(/web::(?:scope|resource)\s*\(\s*"([^"]*)"/)
-        return normalize_prefix(m[1])
+      if i < idx
+        paren_balance += no_str.count(')') - no_str.count('(')
       end
 
-      if s.includes?("App::new(") || s.includes?("Router::new(") ||
-         s.includes?("HttpServer::new(") || s.matches?(/\bcfg\.service\s*\(/) ||
-         s.includes?("ServiceConfig")
-        return "/"
+      if paren_balance <= 0
+        if m = s.match(/web::(?:scope|resource)\s*\(\s*"([^"]*)"/)
+          return normalize_prefix(m[1])
+        end
+
+        if s.includes?("App::new(") || s.includes?("Router::new(") ||
+           s.includes?("HttpServer::new(") || s.matches?(/\bcfg\.service\s*\(/) ||
+           s.includes?("ServiceConfig")
+          return "/"
+        end
       end
 
       i -= 1

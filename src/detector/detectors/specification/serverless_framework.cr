@@ -13,12 +13,15 @@ module Detector::Specification
       return false unless applicable?(filename)
 
       base = File.basename(filename)
-      if base.ends_with?(".json")
-        return false unless data = json_any?(file_contents)
-        return false unless serverless_doc?(data)
-      else
-        return false unless data = yaml_any?(file_contents)
-        return false unless serverless_doc?(data)
+      begin
+        if base.ends_with?(".json")
+          return false unless serverless_doc?(parse_json_lenient(file_contents))
+        else
+          return false unless serverless_doc?(YAML.parse(file_contents))
+        end
+      rescue e
+        record_unparsable_document(filename, e)
+        return false
       end
 
       CodeLocator.instance.push(Noir::LocatorKeys::SERVERLESS_FRAMEWORK_SPEC, filename)

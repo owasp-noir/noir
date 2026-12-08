@@ -8,10 +8,11 @@ module Detector::Specification
     # in a multi-WSDL repo is captured.
     detector_for "wsdl", extensions: %w[.wsdl .xml], idempotent: false
 
+    ROOT_ELEMENT_RE = /<(?:[\w.-]+:)?(?:definitions|description)\b/
+
     def detect(filename : String, file_contents : String) : Bool
       return false unless applicable?(filename)
-      return false unless file_contents.includes?("wsdl:definitions") ||
-                          file_contents.includes?("<definitions")
+      return false unless content_matches?(file_contents, ROOT_ELEMENT_RE)
       return false unless file_contents.includes?("http://schemas.xmlsoap.org/wsdl/") ||
                           file_contents.includes?("http://www.w3.org/ns/wsdl")
 

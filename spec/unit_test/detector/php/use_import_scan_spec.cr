@@ -24,6 +24,6 @@ describe "PHP detector use-import probes" do
   it "still matches imports after blank lines and indentation" do
     content = "<?php\n\n\n    use Symfony\\Component\\HttpFoundation\\Response;\n"
     detectors[0].detect("src/a.php", content).should be_true
-    detectors[0].detect("src/a.php", "<?php\tuse Symfony\\Foo;").should be_true
+    detectors[0].detect("src/a.php", "<?php\tuse Symfony\\Component\\Routing\\Route;").should be_true
   end
 end

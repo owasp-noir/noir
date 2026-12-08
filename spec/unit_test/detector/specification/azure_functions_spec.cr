@@ -39,6 +39,12 @@ describe "Detect Azure Functions code-first triggers" do
     locator.all(Noir::LocatorKeys::AZURE_FUNCTIONS_SPEC).should eq ["Functions/Api.cs", "function_app.py", "src/functions/a.ts"]
   end
 
+  it "detects uppercase .CS files and ignores commented-out triggers" do
+    instance.detect("Functions/Api.CS", %([Function("A")] public R A([HttpTrigger(AuthorizationLevel.Anonymous, "get")] HttpRequestData r) { })).should be_true
+    instance.detect("Functions/Commented.cs", %(// [HttpTrigger(AuthorizationLevel.Anonymous, "get")]\npublic class C {} )).should be_false
+    instance.detect("src/functions/commented.ts", %(import { app } from "@azure/functions";\n// app.http("a", { handler });\n)).should be_false
+  end
+
   it "rejects look-alike routes without the Azure Functions marker" do
     instance.detect("server.js", %(const app = require("express")();\napp.get("/a", h);)).should be_false
     instance.detect("app.py", "from flask import Flask\n@app.route('/a')\ndef a():\n    pass\n").should be_false

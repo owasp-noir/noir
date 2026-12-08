@@ -106,21 +106,32 @@ class JavaMiscAuthTagger < FrameworkTagger
           endpoint.add_tag(Tag.new("auth", description, "java_misc_auth", requires: JavaAccess.signed_in(found[1], description)))
           return
         end
-      elsif description = check_route_auth(lines, line_idx) || check_handler_body(lines, line_idx)
-        endpoint.add_tag(Tag.new("auth", "Protected by #{description}", "java_misc_auth"))
-        return
+      elsif content = read_file(path_info.path)
+        code = c_code_lines(path_info.path, content)
+        if description = check_route_auth(code, line_idx) || check_handler_body(code, line_idx)
+          endpoint.add_tag(Tag.new("auth", "Protected by #{description}", "java_misc_auth"))
+          return
+        end
       end
     end
   end
 
-  # The lines just above the route.
+  # The lines just above the route, walking backwards and stopping at the
+  # previous member boundary so an adjacent handler's annotations cannot bleed.
   private def check_route_auth(lines : Array(String), line_idx : Int32) : String?
-    ([line_idx - 10, 0].max..line_idx).each do |idx|
-      current = lines[idx]
-      next if import_line?(current)
+    min_idx = [line_idx - 10, 0].max
+    idx = line_idx
+    while idx >= min_idx
+      current = lines[idx].strip
+      if current.empty? || import_line?(current)
+        idx -= 1
+        next
+      end
+      break if idx < line_idx && misc_member_boundary?(current)
       ALL_PATTERNS.each do |pattern, desc|
         return desc if current.matches?(pattern)
       end
+      idx -= 1
     end
     nil
   end
@@ -128,11 +139,20 @@ class JavaMiscAuthTagger < FrameworkTagger
   private def check_handler_body(lines : Array(String), line_idx : Int32) : String?
     ((line_idx + 1)..[line_idx + 15, lines.size - 1].min).each do |idx|
       current = lines[idx].strip
+      next if current.empty?
+      break if idx > line_idx + 1 && current.matches?(/\A@(?:Get|Post|Put|Delete|Patch|Head|Options)\b/)
       ALL_PATTERNS.each do |pattern, desc|
         return desc if current.matches?(pattern)
       end
+      break if current == "}"
     end
     nil
+  end
+
+  private def misc_member_boundary?(line : String) : Bool
+    line.starts_with?('}') || line.ends_with?('}') ||
+      line.matches?(/\A(?:public|private|protected)\s+/) ||
+      line.matches?(/(?:^|\s)class\s+\w/)
   end
 
   # Vert.x runs, before a route's own handlers, the handlers of every route

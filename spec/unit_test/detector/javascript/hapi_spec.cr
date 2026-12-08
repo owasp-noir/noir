@@ -28,5 +28,7 @@ describe "Detect JS Hapi" do
 
   it "ignores code without a hapi marker" do
     instance.detect("index.js", "const joi = require('@hapi/joi')").should be_false
+    instance.detect("index.js", "// compatible with @hapi/hapi").should be_false
+    instance.detect("index.js", "const note = 'works with @hapi/hapi';").should be_false
   end
 end

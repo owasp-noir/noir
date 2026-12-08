@@ -7,6 +7,7 @@ module Detector::Cfml
     # The router DSL and the ColdBox base classes. `coldbox.system` is the
     # framework namespace every ColdBox application references.
     ROUTER_DSL_RE = /(?<![\w.])(?:addRoute|resources)\s*\(|\.\s*to(?:Handler|View|Redirect|Response|ModuleRouting)\s*\(/i
+    ROUTER_CFC_RE = /(?<![\w.])(?:route|addRoute|resources|setFullRewrites|get|post|put|patch|delete|group)\s*\(|\bfunction\s+configure\s*\(/i
     NAMESPACE_RE  = /coldbox\.system\b/i
     MODULE_RE     = /this\s*\.\s*(?:entryPoint|cfmapping)\s*=/i
 
@@ -15,7 +16,7 @@ module Detector::Cfml
 
       base = File.basename(filename).downcase
       if base == "router.cfc"
-        return true
+        return content_matches?(file_contents, ROUTER_CFC_RE) || content_matches?(file_contents, NAMESPACE_RE)
       end
 
       return true if content_matches?(file_contents, NAMESPACE_RE)

@@ -112,7 +112,7 @@ class NestjsAuthTagger < FrameworkTagger
   # One `forRoutes`/`exclude` argument: `path` is rooted (`items` → `/items`),
   # `methods` nil means every verb, `prefix` is a controller or a wildcard.
   record NestSpec, path : String, methods : Array(String)?, prefix : Bool
-  record ForRoutes, names : String, routes : Array(NestSpec), excludes : Array(NestSpec)
+  record ForRoutes, root : String?, names : String, routes : Array(NestSpec), excludes : Array(NestSpec)
 
   # A Passport guard's `handleRequest` override that hands back no user
   # (`return user || null`) where the stock one throws Unauthorized: the
@@ -841,18 +841,19 @@ class NestjsAuthTagger < FrameworkTagger
     @for_routes.clear
     @class_bodies.clear
     @controller_paths.clear
-    sources = [] of String
+    sources = [] of {String?, String}
     {".ts", ".js"}.each do |ext|
       collect_files_by_extension(ext).each do |path|
+        next if base_relative_path(path).matches?(TEST_PATH)
         raw = read_file(path) || next
         next unless raw.includes?("apply") || raw.includes?("class ") || raw.includes?("@Controller")
         text = Noir::CComments.strip(raw, quotes: %("'`))
         index_controllers(path) if raw.includes?("@Controller")
         index_class_bodies(text)
-        sources << text if text.includes?(".apply")
+        sources << {nearest_project_root(path, PACKAGE_JSON), text} if text.includes?(".apply")
       end
     end
-    sources.each { |text| collect_for_routes(text) }
+    sources.each { |root, text| collect_for_routes(text, root) }
   end
 
   # `@Controller()` / `@Controller('items')` classes, by name.
@@ -875,7 +876,7 @@ class NestjsAuthTagger < FrameworkTagger
     end
   end
 
-  private def collect_for_routes(text : String)
+  private def collect_for_routes(text : String, root : String?)
     text.scan(/\.apply\s*\(/) do |m|
       open = m.end(0) - 1
       close = Noir::JSLiteralScanner.find_matching_paren(text, open) || next
@@ -886,7 +887,7 @@ class NestjsAuthTagger < FrameworkTagger
       routes = call_bodies(chain, "forRoutes").flat_map { |body| parse_route_specs(body, text) }
       next if routes.empty?
       excludes = call_bodies(chain, "exclude").flat_map { |body| parse_route_specs(body, text) }
-      @for_routes << ForRoutes.new(refusing.join(", "), routes, excludes)
+      @for_routes << ForRoutes.new(root, refusing.join(", "), routes, excludes)
     end
   end
 
@@ -979,7 +980,11 @@ class NestjsAuthTagger < FrameworkTagger
     url = endpoint.url
     url = url.rstrip('/') unless url == "/"
     method = endpoint.method.upcase
+    endpoint_roots = endpoint.details.code_paths.map { |info| nearest_project_root(info.path, PACKAGE_JSON) }.uniq!
     @for_routes.each do |rule|
+      if (rule_root = rule.root) && !endpoint_roots.empty? && endpoint_roots.none? { |r| r.nil? || r == rule_root }
+        next
+      end
       next unless rule.routes.any? { |spec| nest_hit?(spec, url, method) }
       next if rule.excludes.any? { |spec| nest_hit?(spec, url, method) }
       return rule.names

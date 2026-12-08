@@ -152,10 +152,12 @@ module Noir::DetectorRules
     when "ruby_dependency"
       gem = value.as_s
       ->(d : Detector, p : String, s : String) {
-        if p.includes?("Gemfile")
-          d.gemfile_dependency?(s, gem)
+        if p.ends_with?(".gemspec")
+          d.gemspec_dependency?(s, gem)
         else
-          p.ends_with?(".gemspec") && d.gemspec_dependency?(s, gem)
+          base = File.basename(p)
+          (base == "Gemfile" || (base.starts_with?("Gemfile.") && !base.ends_with?(".lock"))) &&
+            d.gemfile_dependency?(s, gem)
         end
       }
     when "composer_dependency"
@@ -176,12 +178,49 @@ module Noir::DetectorRules
     tokens.each_with_index do |token, i|
       next unless i > 0 && token.type == :string && token.value == package
       previous = tokens[i - 1]
-      return true if previous.type == :keyword && {"from", "import"}.includes?(previous.value)
+      if previous.type == :keyword
+        return true if previous.value == "import"
+        return true if previous.value == "from" && js_from_import_or_export?(tokens, i - 1)
+      end
       next unless i >= 2 && previous.type == :lparen && tokens[i + 1]?.try(&.type) == :rparen
       callee = tokens[i - 2]
       next if i >= 3 && tokens[i - 3].type == :dot
       return true if (callee.type == :identifier && callee.value == "require") || (callee.type == :keyword && callee.value == "import")
     end
+    false
+  end
+
+  private def self.js_from_import_or_export?(tokens : Array(Noir::JSToken), from_idx : Int32) : Bool
+    return false if from_idx < 2
+    idx = from_idx - 1
+    brace_depth = 0
+
+    while idx >= 0
+      tok = tokens[idx]
+      case tok.type
+      when :rbrace
+        brace_depth += 1
+      when :lbrace
+        return false if brace_depth == 0
+        brace_depth -= 1
+      when :keyword
+        if brace_depth == 0
+          return true if tok.value == "import" || tok.value == "export"
+          return false unless tok.value == "as" || tok.value == "default"
+        end
+      when :identifier, :http_method, :comma
+        # Valid import/export specifiers, including contextual `type`
+      when :unknown
+        return false unless tok.value == "*"
+      when :string
+        # ES2022 module export string names inside `{ "foo" as bar }`
+        return false if brace_depth == 0
+      else
+        return false
+      end
+      idx -= 1
+    end
+
     false
   end
 

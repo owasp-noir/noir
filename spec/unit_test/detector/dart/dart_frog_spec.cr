@@ -42,6 +42,31 @@ describe "Detect Dart Frog" do
     instance.detect("project/routes/users.dart", content).should be_true
   end
 
+  it "route_with_future_or_response_handler" do
+    content = "FutureOr<Response> onRequest(RequestContext context) => Response();"
+    instance.detect("project/routes/users.dart", content).should be_true
+  end
+
+  it "pubspec_lock_with_dart_frog" do
+    content = <<-YAML
+      packages:
+        dart_frog:
+          dependency: "direct main"
+          version: "1.1.0"
+      YAML
+    instance.detect("pubspec.lock", content).should be_true
+  end
+
+  it "pubspec_ignores_non_dependency_section_and_comments" do
+    content = <<-YAML
+      name: example
+      # dart_frog: ^1.0.0
+      flutter:
+        dart_frog: true
+      YAML
+    instance.detect("pubspec.yaml", content).should be_false
+  end
+
   it "non_dart_file" do
     instance.detect("project/routes/index.txt", "package:dart_frog/dart_frog.dart").should be_false
   end

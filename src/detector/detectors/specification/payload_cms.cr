@@ -68,13 +68,15 @@ module Detector::Specification
     end
 
     def applicable?(filename : String) : Bool
-      path = filename.gsub('\\', '/')
+      base = File.basename(filename.gsub('\\', '/')).downcase
       # Declaration files carry the type without ever declaring a config,
-      # and test files describe configs they do not serve.
-      return false if path.ends_with?(".d.ts")
-      return false if path.includes?(".test.") || path.includes?(".spec.")
+      # and test files describe configs they do not serve. Check only the
+      # basename so a parent directory containing `.test.` or `.spec.` does
+      # not drop real configs beneath it.
+      return false if base.ends_with?(".d.ts") || base.ends_with?(".d.mts") || base.ends_with?(".d.cts")
+      return false if base.includes?(".test.") || base.includes?(".spec.")
 
-      CONFIG_EXTENSIONS.includes?(File.extname(path).downcase)
+      CONFIG_EXTENSIONS.includes?(File.extname(base))
     end
   end
 end

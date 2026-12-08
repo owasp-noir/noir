@@ -6,15 +6,20 @@ module Detector::Mobile
     # Registers Info.plist / .entitlements paths in `CodeLocator`.
     detector_for "ios", extensions: %w[.plist .entitlements], idempotent: false
 
+    XML_COMMENT_RE = /<!--.*?-->/m
+
     def detect(filename : String, file_contents : String) : Bool
       locator = CodeLocator.instance
+      ext = File.extname(filename).downcase
 
-      if filename.ends_with?(".plist") && file_contents.includes?("CFBundleURLTypes")
+      if ext == ".plist" && file_contents.includes?("CFBundleURLTypes") &&
+         file_contents.gsub(XML_COMMENT_RE, "").includes?("CFBundleURLTypes")
         locator.push(Noir::LocatorKeys::IOS_INFO_PLIST, filename)
         return true
       end
 
-      if filename.ends_with?(".entitlements") && file_contents.includes?("com.apple.developer.associated-domains")
+      if ext == ".entitlements" && file_contents.includes?("com.apple.developer.associated-domains") &&
+         file_contents.gsub(XML_COMMENT_RE, "").includes?("com.apple.developer.associated-domains")
         locator.push(Noir::LocatorKeys::IOS_ENTITLEMENTS, filename)
         return true
       end

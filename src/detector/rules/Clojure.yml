@@ -118,6 +118,11 @@ Ring:
           - files: {extensions: [.clj, .cljs, .cljc]}
           - not:
               files: {basenames: [project.clj]}
+          - not:
+              contains:
+                - 'compojure.core'
+                - 'compojure.api'
+                - 'reitit.'
           - any:
               - contains:
                   - 'ring.adapter'
@@ -133,5 +138,6 @@ Ring:
       - {path: 'src/demo/core.clj', content: "(defn handler [req] (case [(:request-method req) (:uri req)]))"}
     no_match:
       - {path: 'project.clj', content: "(defproject demo \"0.1.0\" :dependencies [[compojure \"1.7.1\"]])"}
+      - {path: 'src/demo/core.clj', content: "(ns demo.core (:require [compojure.core :refer [GET]] [ring.adapter.jetty :as jetty]))"}
       - {path: 'demo.txt', content: "ring.adapter.jetty"}
       - {path: 'project.clj', content: "ring/ring-core compojure ring.middleware"}

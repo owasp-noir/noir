@@ -41,9 +41,39 @@ describe "Detect Kubernetes Gateway API manifests" do
     instance.detect("gateway.yaml", src).should be_false
   end
 
+  it "rejects commented or nested markers in non-HTTPRoute documents" do
+    commented = <<-YAML
+      # apiVersion: gateway.networking.k8s.io/v1
+      # kind: HTTPRoute
+      apiVersion: v1
+      kind: ConfigMap
+      YAML
+    instance.detect("cm.yaml", commented).should be_false
+
+    crd = <<-YAML
+      apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      spec:
+        group: gateway.networking.k8s.io/v1
+        names:
+          kind: HTTPRouteExtra
+      YAML
+    instance.detect("crd.yaml", crd).should be_false
+  end
+
   it "rejects invalid yaml that carries both markers" do
     src = "apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nspec: [broken"
     instance.detect("broken.yaml", src).should be_false
+  end
+
+  it "does not treat nested template values as a top-level HTTPRoute" do
+    values = <<-YAML
+      items:
+        - apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          spec: {rules: []}
+      YAML
+    instance.detect("chart/values.yaml", values).should be_false
   end
 
   # Helm chart `templates/` manifests failed the strict parse and were

@@ -41,6 +41,15 @@ describe "Detect CFML Wheels" do
     instance.detect("config/routes.cfm", content).should be_false
   end
 
+  it "does not detect ColdBox routes.cfm without mapper()" do
+    content = <<-CFML
+      <cfscript>
+        router.resources("users");
+      </cfscript>
+      CFML
+    instance.detect("config/routes.cfm", content).should be_false
+  end
+
   it "does not detect plain CFML components" do
     content = <<-CFML
       <cfcomponent output="false">

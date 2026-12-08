@@ -8,7 +8,13 @@ tag:
   description: Inbound webhook/callback endpoint; verify signature validation, replay protection, and source-IP trust, and review handlers for SSRF on outbound calls.
 match:
   any:
-    - path_segment: [webhook, webhooks, ipn]
+    # A static asset (`/js/webhooks.js`, `/img/webhook.svg`) is a file served
+    # to everyone, not an inbound handler.
+    - all:
+        - path_segment: [webhook, webhooks, ipn]
+        - not:
+            path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                             woff, woff2, ttf, otf, eot]
     # A provider's signature / event header is conclusive on any route.
     - param:
         type: header
@@ -46,5 +52,7 @@ examples:
   no_match:
     - { url: /payments/callback }
     - { method: POST, url: /oauth/callback }
+    - { url: /static/js/webhooks.js }
+    - { url: /img/webhook.svg }
     - { method: POST, url: /events, params: [{ name: x_github_event, type: query }] }
     - { method: PATCH, url: /api/endpoints, params: [{ name: webhook_id, type: json }] }

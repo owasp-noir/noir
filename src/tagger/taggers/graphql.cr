@@ -3,7 +3,7 @@ require "../../models/endpoint"
 
 @[Noir::TaggerFor(key: "graphql", name: "GraphQL Tagger", desc: "Identifies GraphQL endpoints", order: 60)]
 class GraphqlTagger < Tagger
-  WORDS = ["query", "mutation", "subscription", "operationname", "__schema", "__type", "graphql", "variables"]
+  WORDS = ["query", "mutation", "subscription", "operationname", "operation_name", "__schema", "__type", "graphql", "variables"]
 
   # Strong, near-unique introspection signals: tagging on either alone is
   # safe because `__schema`/`__type` are GraphQL meta-fields, not names
@@ -22,11 +22,13 @@ class GraphqlTagger < Tagger
 
     intersection = Set.new(WORDS) & names_set
 
-    url_lower = endpoint.url.downcase
+    path_lower = endpoint.url.split("?", 2)[0].split("#", 2)[0].downcase
+    path_lower = path_lower.sub(/\A(?:https?|wss?):\/\/[^\/]*/, "")
     # `graphql` is distinctive enough as a substring; `gql` is too short
-    # to match loosely (e.g. `/gqlgen`-style strings), so anchor it to a
-    # path segment boundary.
-    is_graphql_url = url_lower.includes?("graphql") || !!url_lower.match(%r{/gql(\b|/|\z)})
+    # to match loosely (e.g. `/gqlgen` or `/gql-docs`), so anchor it to a
+    # full `/gql` path segment. Static assets (`/js/graphql.js`) are exempt.
+    is_graphql_url = !static_asset_url?(endpoint.url) &&
+                     (path_lower.includes?("graphql") || !!path_lower.match(%r{/gql(/|\z)}))
 
     introspection = names_set.any? { |name| INTROSPECTION_NAMES.includes?(name) }
 

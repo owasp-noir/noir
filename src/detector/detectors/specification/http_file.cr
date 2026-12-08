@@ -21,11 +21,14 @@ module Detector::Specification
     # token right after "Query" ("Query /users for the list."), so the
     # lenient match that is safe for GET/POST would fabricate endpoints from
     # documentation. The analyzer applies the same uppercase rule.
-    REQUEST_LINE = /^[ \t]*(?:#{(ALLOWED_HTTP_METHODS - ["QUERY"]).join('|')}|(?-i:QUERY))[ \t]+\S*[.\/:{]/im
+    REQUEST_LINE         = /^[ \t]*(?:#{(ALLOWED_HTTP_METHODS - ["QUERY"]).join('|')}|(?-i:QUERY))[ \t]+\S*[.\/:{]\S*(?:[ \t]+HTTP\/[0-9.]+)?[ \t]*$/im
+    METHODLESS_HTTP_LINE = /^[ \t]*https?:\/\/\S+(?:[ \t]+HTTP\/[0-9.]+)?[ \t]*$/m
 
     def detect(filename : String, file_contents : String) : Bool
       return false unless applicable?(filename)
-      return false unless content_matches?(file_contents, REQUEST_LINE)
+      matched = content_matches?(file_contents, REQUEST_LINE) ||
+                (filename.downcase.ends_with?(".http") && content_matches?(file_contents, METHODLESS_HTTP_LINE))
+      return false unless matched
 
       locator = CodeLocator.instance
       locator.push(Noir::LocatorKeys::HTTP_FILE, filename)

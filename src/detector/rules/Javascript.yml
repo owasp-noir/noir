@@ -109,7 +109,7 @@ Astro:
       - files: {extensions: [.astro], basenames: [astro.config.mjs, astro.config.ts, astro.config.js, astro.config.cjs]}
       - all:
           - files: {basenames: [package.json]}
-          - contains: '"astro"'
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], [astro]]
   examples:
     match:
       - path: 'src/pages/index.astro'
@@ -125,6 +125,7 @@ Astro:
       - {path: 'package.json', content: "{\"dependencies\": {\"astro\": \"^4.0.0\"}}"}
     no_match:
       - {path: 'package.json', content: "{\"dependencies\": {\"express\": \"^4.0.0\"}}"}
+      - {path: 'package.json', content: "{\"keywords\": [\"astro\"], \"dependencies\": {\"express\": \"^4.0.0\"}}"}
       - {path: 'app.js', content: "console.log('hello')"}
     applicable:
       - 'src/pages/index.astro'
@@ -185,15 +186,21 @@ Convex:
   key: js_convex
   gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx], basenames: [package.json]}
   match:
-    all:
-      - contains: 'convex'
-      - regex: '"convex"\s*:|(?:\bfrom\s*|\brequire\s*\(\s*)[''"]convex/server[''"]'
+    any:
+      - all:
+          - files: {basenames: [package.json]}
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], [convex]]
+      - all:
+          - files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx]}
+          - javascript_import: convex/server
   examples:
     match:
       - {path: 'package.json', content: "{\"dependencies\": {\"convex\": \"^1.17.0\"}}"}
       - {path: 'convex/http.ts', content: "import { httpRouter } from \"convex/server\";"}
     no_match:
       - {path: 'package.json', content: "{\"dependencies\": {\"convex-helpers\": \"^0.1.0\"}}"}
+      - {path: 'package.json', content: "{\"scripts\": {\"convex\": \"convex dev\"}}"}
+      - {path: 'geometry.ts', content: "const hull = { \"convex\": true };"}
       - {path: 'index.ts', content: "import { ConvexHttpClient } from \"convex/browser\";"}
 
 Deno:
@@ -321,16 +328,16 @@ Feathers:
     any:
       - all:
           - files: {basenames: [package.json]}
-          - regex: '"@feathersjs/[\w-]+"\s*:'
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['@feathersjs/feathers', '@feathersjs/express', '@feathersjs/koa', '@feathersjs/socketio', '@feathersjs/configuration', '@feathersjs/transport-commons']]
       - all:
           - files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx]}
           - contains:
               - 'feathers'
               - 'app.service'
           - regex:
-              - '(?:require\(|from\s)[''"]@feathersjs/[\w./-]+[''"]'
+              - '(?:require\(|from\s+)[''"]@feathersjs/(?!client\b)[\w./-]+[''"]'
               - '\bfeathers\s*\(\s*\)'
-              - '\bapp\.service\s*\(\s*[''"][^''"]*[''"]\s*\)'
+              - '\bapp\.service\s*\(\s*[''"][^''"]*[''"]\s*\)\s*\.\s*hooks\s*\('
   examples:
     match:
       - {path: 'package.json', content: "{\"dependencies\": {\"@feathersjs/feathers\": \"^5.0.0\"}}"}
@@ -345,6 +352,9 @@ Feathers:
       - {path: 'services.js', content: "app.service('messages').hooks({})"}
     no_match:
       - {path: 'package.json', content: "{\"dependencies\": {\"express\": \"^4.18.0\"}}"}
+      - {path: 'package.json', content: "{\"dependencies\": {\"@feathersjs/client\": \"^5.0.0\"}}"}
+      - {path: 'client.ts', content: "import feathers from '@feathersjs/client'"}
+      - {path: 'index.js', content: "app.service('users').find()"}
       - {path: 'controllers/article.js', content: "const svc = strapi.service('api::article.article')"}
       - {path: 'bootstrap.js', content: "strapi.plugin('upload').service('upload')"}
       - path: 'app.js'
@@ -479,13 +489,22 @@ Honox:
   key: js_honox
   gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx], basenames: [package.json]}
   match:
-    regex: '"honox"|[''"]honox/'
+    any:
+      - all:
+          - files: {basenames: [package.json]}
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], [honox]]
+      - all:
+          - files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx]}
+          - contains: 'honox'
+          - regex: '(?:from\s+|require\(\s*)[''"]honox(?:/[^''"]*)?[''"]'
   examples:
     match:
       - {path: 'package.json', content: "{\"dependencies\": {\"hono\": \"^4.6.0\", \"honox\": \"^0.1.26\"}}"}
       - {path: 'app/routes/index.tsx', content: "import { createRoute } from 'honox/factory'"}
     no_match:
       - {path: 'package.json', content: "{\"dependencies\": {\"hono\": \"^4.6.0\", \"@hono/node-server\": \"^1.13.0\"}}"}
+      - {path: 'package.json', content: "{\"keywords\": [\"honox\"], \"dependencies\": {\"hono\": \"^4.6.0\"}}"}
+      - {path: 'src/index.ts', content: "const name = \"honox\";"}
       - {path: 'src/index.ts', content: "import { Hono } from \"hono\""}
     applicable:
       - 'package.json'
@@ -563,15 +582,15 @@ Koa:
       - contains: [koa, Koa]
       - regex:
           - >-
-            require\(['"]koa['"]\)
+            require\(\s*['"]koa['"]\s*\)
           - >-
-            import Koa from ['"]koa['"]
+            from\s+['"]koa['"]
           - >-
-            import Router from ['"]koa-router['"]
+            from\s+['"](?:koa-router|@koa/router)['"]
           - >-
-            require\(['"]koa-router['"]\)
+            require\(\s*['"](?:koa-router|@koa/router)['"]\s*\)
           - >-
-            require\(['"]koa-[a-zA-Z0-9-]+['"]\)
+            (?:require\(\s*|from\s+)['"]koa-[a-zA-Z0-9-]+['"]
           - >-
             new Koa\(\)
   examples:
@@ -579,7 +598,7 @@ Koa:
       - {path: index.js, content: "require('koa')"}
       - {path: index.js, content: "require(\"koa\")"}
       - {path: index.js, content: "import Koa from 'koa'"}
-      - {path: index.js, content: "import Koa from \"koa\""}
+      - {path: index.js, content: "import Application from \"koa\""}
       - {path: index.js, content: "const Koa = require('koa')"}
       - {path: index.js, content: "const Koa = require(\"koa\")"}
       - {path: index.js, content: "let Koa = require('koa')"}
@@ -590,7 +609,7 @@ Koa:
       - {path: index.js, content: "const Router = require('koa-router')"}
       - {path: index.js, content: "const Router = require(\"koa-router\")"}
       - {path: index.js, content: "import Router from 'koa-router'"}
-      - {path: index.js, content: "import Router from \"koa-router\""}
+      - {path: index.js, content: "import Router from \"@koa/router\""}
       - {path: index.js, content: "const bodyParser = require('koa-bodyparser')"}
       - {path: index.js, content: "const bodyParser = require(\"koa-bodyparser\")"}
     no_match:
@@ -635,9 +654,15 @@ Moleculer:
   key: js_moleculer
   gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx], basenames: [package.json]}
   match:
-    all:
-      - contains: 'moleculer'
-      - regex: '"moleculer(?:-web)?"\s*:|(?:\bfrom\s*|\brequire\s*\(\s*)[''"]moleculer(?:-web)?[''"]'
+    any:
+      - all:
+          - files: {basenames: [package.json]}
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], [moleculer, moleculer-web]]
+      - all:
+          - files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx]}
+          - any:
+              - javascript_import: moleculer
+              - javascript_import: moleculer-web
   examples:
     match:
       - {path: 'package.json', content: "{\"dependencies\": {\"moleculer\": \"^0.14.33\"}}"}
@@ -646,6 +671,8 @@ Moleculer:
       - {path: 'services/users.service.ts', content: "import { ServiceBroker } from \"moleculer\";"}
     no_match:
       - {path: 'package.json', content: "{\"dependencies\": {\"moleculer-db\": \"^0.8.0\"}}"}
+      - {path: 'package.json', content: "{\"scripts\": {\"moleculer\": \"moleculer-runner\"}}"}
+      - {path: 'config.ts', content: "const opts = { \"moleculer\": true };"}
 
 Nestjs:
   key: js_nestjs
@@ -657,13 +684,13 @@ Nestjs:
           - '@Controller'
           - '@Module'
           - 'NestFactory'
+      - not:
+          regex: '@midwayjs/|(?:\bfrom|\brequire\s*\()\s*[''"](?:routing-controllers[''"]|@tsed/(?:common|schema|di|platform-))'
       - regex:
-          - 'require\([''"]@nestjs/core[''"]\)'
-          - 'require\([''"]@nestjs/common[''"]\)'
-          - 'import.*from [''"]@nestjs/core[''"]'
-          - 'import.*from [''"]@nestjs/common[''"]'
-          - '@Controller\s*\('
-          - '@Module\s*\('
+          - 'require\(\s*[''"]@nestjs/(?:core|common)[''"]\s*\)'
+          - '\bfrom\s+[''"]@nestjs/(?:core|common)[''"]'
+          - '(?m)^\s*@Controller\s*\('
+          - '(?m)^\s*@Module\s*\('
           - 'NestFactory\.create\s*\('
   examples:
     match:
@@ -688,6 +715,7 @@ Nestjs:
       - {path: 'component.mts', content: "@Controller('api')"}
       - {path: 'component.cts', content: "@Controller('api')"}
       - {path: 'app.js', content: "import express from 'express'"}
+      - {path: 'app.js', content: "// @Controller('users')"}
       - {path: 'app.py', content: "@Controller('users')"}
     applicable:
       - 'app.mjs'
@@ -701,12 +729,12 @@ Nestjs:
 
 Nitro:
   key: js_nitro
-  gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx], basenames: [package.json]}
+  gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx], basenames: [package.json]}
   match:
     any:
-      - files: {extensions: [nitro.config.js, nitro.config.ts]}
+      - files: {basenames: [nitro.config.js, nitro.config.ts, nitro.config.mjs, nitro.config.mts, nitro.config.cjs]}
       - all:
-          - files: {extensions: [.js, .mjs, .ts, .cjs]}
+          - files: {extensions: [.js, .mjs, .ts, .cjs, .mts, .cts]}
           - contains:
               - 'nitropack'
               - 'defineNitroConfig'
@@ -718,6 +746,7 @@ Nitro:
     match:
       - {path: 'nitro.config.ts', content: "export default defineNitroConfig({})"}
       - {path: 'nitro.config.js', content: "export default defineNitroConfig({})"}
+      - {path: 'nitro.config.mjs', content: "export default defineNitroConfig({})"}
       - {path: 'index.js', content: "require('nitropack')"}
       - {path: 'index.js', content: "require(\"nitropack\")"}
       - {path: 'index.js', content: "import { defineNitroConfig } from 'nitropack'"}
@@ -728,6 +757,7 @@ Nitro:
       - {path: 'index.cjs', content: "require('nitropack')"}
     no_match:
       - {path: 'index.js', content: "require('express')"}
+      - {path: 'foo-nitro.config.ts', content: "export default {}"}
       - {path: 'index.py', content: "import { defineNitroConfig } from 'nitropack'"}
 
 Nuxtjs:
@@ -738,7 +768,7 @@ Nuxtjs:
       - files: {basenames: [nuxt.config.js, nuxt.config.ts, nuxt.config.mjs, nuxt.config.mts, nuxt.config.cjs]}
       - all:
           - files: {basenames: [package.json]}
-          - regex: '"nuxt"\s*:'
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], [nuxt]]
       - all:
           - files: {extensions: [.js, .mjs, .ts]}
           - contains:
@@ -747,10 +777,10 @@ Nuxtjs:
               - '#app'
           - regex:
               - 'require\([''"]nuxt[''"]\)'
-              - 'import.*from [''"]nuxt[''"]'
+              - '\bfrom\s+[''"]nuxt[''"]'
               - 'defineNuxtConfig\s*\('
-              - 'from [''"]#app[''"]'
-              - 'from [''"]@nuxt/'
+              - '\bfrom\s+[''"]#app[''"]'
+              - '\bfrom\s+[''"]@nuxt/'
   examples:
     match:
       - {path: 'nuxt.config.js', content: "export default defineNuxtConfig({})"}
@@ -765,6 +795,7 @@ Nuxtjs:
     no_match:
       - {path: 'package.json', content: "{\"dependencies\":{\"nitropack\":\"2.9.0\"}}"}
       - {path: 'package.json', content: "{\"keywords\":[\"nuxt\"],\"dependencies\":{\"nitropack\":\"2.9.0\"}}"}
+      - {path: 'package.json', content: "{\"scripts\":{\"nuxt\":\"nuxi dev\"}}"}
       - {path: '/server/api/users.ts', content: "export default defineEventHandler((event) => { return []; });"}
       - {path: '/server/routes/test.mjs', content: "export default defineEventHandler((event) => { return []; });"}
       - {path: 'nitro.config.ts', content: "export default defineNitroConfig({})"}
@@ -815,7 +846,13 @@ QwikCity:
   key: js_qwik_city
   gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx], basenames: [package.json]}
   match:
-    regex: '@builder\.io/qwik-city\b|@qwik\.dev/router\b'
+    any:
+      - all:
+          - files: {basenames: [package.json]}
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['@builder.io/qwik-city', '@qwik.dev/router']]
+      - all:
+          - files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx]}
+          - regex: '(?:from\s+|require\(\s*)[''"](?:@builder\.io/qwik-city|@qwik\.dev/router)(?:/[^''"]*)?[''"]'
   examples:
     match:
       - {path: 'package.json', content: "{\"devDependencies\": {\"@builder.io/qwik-city\": \"^1.12.0\"}}"}
@@ -823,6 +860,8 @@ QwikCity:
       - {path: 'vite.config.ts', content: "import { qwikCity } from \"@builder.io/qwik-city/vite\";"}
     no_match:
       - {path: 'package.json', content: "{\"devDependencies\": {\"@builder.io/qwik\": \"^1.12.0\"}}"}
+      - {path: 'package.json', content: "{\"keywords\": [\"@builder.io/qwik-city\"], \"dependencies\": {}}"}
+      - {path: 'notes.ts', content: "const pkg = '@builder.io/qwik-city';"}
     applicable:
       - 'package.json'
 
@@ -832,19 +871,21 @@ Restify:
   match:
     any:
       - all:
-          - files: {extensions: [.js]}
-          - contains:
-              - 'require(''restify'')'
-              - 'require("restify")'
+          - files: {basenames: [package.json]}
+          - json_path: [[dependencies, peerDependencies], [restify]]
       - all:
-          - files: {extensions: [.ts, .mts, .cts]}
-          - regex: 'require\("restify"\)'
+          - files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
+          - javascript_import: restify
   examples:
     match:
       - {path: 'index.js', content: "require('restify')"}
       - {path: 'index.js', content: "require(\"restify\")"}
+      - {path: 'server.ts', content: "import restify from 'restify';"}
+      - {path: 'server.cts', content: "const restify = require('restify');"}
+      - {path: 'package.json', content: "{\"dependencies\": {\"restify\": \"^11.1.0\"}}"}
     no_match:
       - {path: 'index.js', content: "require('restify-errors')"}
+      - {path: 'notes.ts', content: "// import restify from 'restify';"}
 
 Sails:
   key: js_sails
@@ -853,7 +894,7 @@ Sails:
     any:
       - all:
           - files: {basenames: [package.json]}
-          - regex: '"sails"\s*:\s*"'
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], [sails]]
       - all:
           - files: {extensions: [.js, .mjs, .cjs, .ts]}
           - contains: 'sails'
@@ -874,6 +915,7 @@ Sails:
       - {path: 'app.js', content: "sails.lift({}, function (err) {});"}
     no_match:
       - {path: 'package.json', content: "{\"dependencies\": {\"express\": \"^4.19.2\"}}"}
+      - {path: 'package.json', content: "{\"scripts\": {\"sails\": \"echo ok\"}}"}
       - {path: 'app.js', content: "const express = require('express');"}
       - {path: 'README.md', content: "require('sails')"}
 
@@ -884,7 +926,7 @@ SocketIO:
     any:
       - all:
           - files: {basenames: [package.json]}
-          - regex: '"socket\.io"\s*:'
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['socket.io']]
       - all:
           - files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
           - contains:
@@ -896,6 +938,8 @@ SocketIO:
                   - 'require\(\s*[''"]socket\.io[''"]\s*\)'
               - all:
                   - regex: 'new Server\('
+                  - not:
+                      regex: '(?:from\s+|require\(\s*)[''"](?:ws|@grpc/grpc-js)[''"]'
                   - regex:
                       - '\.\s*of\s*\(\s*[''"`]/'
                       - '\.\s*broadcast\s*\.\s*emit\s*\('
@@ -928,12 +972,14 @@ SocketIO:
     no_match:
       - {path: 'client.js', content: "import { io } from 'socket.io-client';"}
       - {path: 'app.js', content: "const express = require('express'); const app = express();"}
+      - {path: 'package.json', content: "{\"scripts\": {\"socket.io\": \"node server.js\"}}"}
       - path: 'server.js'
         content: |-
           const { Server } = require('ws');
 
           const wss = new Server({ port: 8080 });
           wss.on('connection', (socket) => {
+            socket.emit('ready');
             socket.on('message', (data) => socket.send(data));
           });
       - path: 'server.ts'
@@ -947,12 +993,20 @@ Solidstart:
   key: js_solidstart
   gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx], basenames: [package.json]}
   match:
-    regex: '@solidjs/start\b|"solid-start"'
+    any:
+      - all:
+          - files: {basenames: [package.json]}
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['@solidjs/start', 'solid-start']]
+      - all:
+          - files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx]}
+          - regex: '(?:from\s+|require\(\s*)[''"](?:@solidjs/start|solid-start)(?:/[^''"]*)?[''"]'
   examples:
     match:
       - {path: 'package.json', content: "{\"dependencies\": {\"@solidjs/start\": \"^1.1.0\"}}"}
       - {path: 'app.config.ts', content: "import { defineConfig } from \"@solidjs/start/config\";"}
     no_match:
       - {path: 'package.json', content: "{\"dependencies\": {\"solid-js\": \"^1.9.0\", \"@solidjs/router\": \"^0.15.0\"}}"}
+      - {path: 'package.json', content: "{\"keywords\": [\"solid-start\"], \"dependencies\": {\"solid-js\": \"^1.9.0\"}}"}
+      - {path: 'notes.ts', content: "const name = \"solid-start\";"}
     applicable:
       - 'package.json'

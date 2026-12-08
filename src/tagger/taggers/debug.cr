@@ -47,22 +47,41 @@ class DebugTagger < Tagger
     "trace", "traces", "console", "dump", "dumps", "prometheus",
   }
 
+  # Morphological pairs that mean the same thing so `/monitoring/monitor` or
+  # `/diagnostics/diagnostic` counts as one weak token rather than two.
+  WEAK_PATH_CANONICAL = {
+    "monitoring"  => "monitor",
+    "diagnostics" => "diagnostic",
+    "traces"      => "trace",
+    "dumps"       => "dump",
+  }
+
   private def check_endpoint(endpoint : Endpoint)
+    # CLI commands often expose `--debug` / `DEBUG` env flags for local
+    # verbosity; they are not exposed HTTP debug endpoints.
+    return if endpoint.cli?
+
     param_names = endpoint.params.map { |param| normalize_param_name(param.name) }.to_set
-    url_segments = url_parts(endpoint.url)
+    has_param_strong = !(STRONG_PARAM_NAMES & param_names).empty?
 
-    has_strong = !(STRONG_PARAM_NAMES & param_names).empty? ||
-                 url_segments.any? { |part| STRONG_PATH_PARTS.includes?(part) } ||
-                 internal_segment?(endpoint.url)
+    has_path_match = false
+    unless static_asset_url?(endpoint.url)
+      url_segments = url_parts(endpoint.url)
+      has_path_strong = url_segments.any? { |part| STRONG_PATH_PARTS.includes?(part) } ||
+                        internal_segment?(endpoint.url)
 
-    # Distinct weak path tokens only — a repeated segment
-    # (`/monitor/monitor-x`) can't satisfy the threshold by itself.
-    weak_tokens = Set(String).new
-    url_segments.each do |part|
-      weak_tokens << part if WEAK_PATH_PARTS.includes?(part)
+      # Distinct weak path tokens only — a repeated segment
+      # (`/monitor/monitor-x`) or singular/plural pair (`/monitoring/monitor`)
+      # cannot satisfy the threshold by itself.
+      weak_tokens = Set(String).new
+      url_segments.each do |part|
+        weak_tokens << (WEAK_PATH_CANONICAL[part]? || part) if WEAK_PATH_PARTS.includes?(part)
+      end
+
+      has_path_match = has_path_strong || weak_tokens.size >= 2
     end
 
-    check = has_strong || weak_tokens.size >= 2
+    check = has_param_strong || has_path_match
 
     if check
       tag = Tag.new(
@@ -74,29 +93,13 @@ class DebugTagger < Tagger
     end
   end
 
-  private def url_parts(url : String) : Array(String)
-    strip_scheme(url).downcase.split(/[\/\-_\.]+/, remove_empty: true)
-  end
-
   # Slash/dot-delimited segments only (hyphens and underscores kept
   # inside a segment), so `internal` matches as its own path component
-  # but not as part of a compound word.
+  # but not as part of a compound word. Strips `?query`, `#fragment`,
+  # HTTP/WS host authority, and custom URI schemes (such as mobile
+  # reverse-domain bundle IDs).
   private def internal_segment?(url : String) : Bool
-    strip_scheme(url).downcase.split(/[\/.]+/, remove_empty: true).any? { |seg| INTERNAL_SEGMENTS.includes?(seg) }
-  end
-
-  # Drop a leading URI scheme (`scheme://`) before tokenizing. Mobile
-  # deep-link entry points arrive as custom-scheme URLs whose scheme is the
-  # app's reverse-domain bundle id — e.g.
-  # `ShareMedia-app.futo.immich.debug.Widget://`, where `debug` is the build
-  # *flavor*, not a debug endpoint. Tokenizing the scheme produced a false
-  # `debug` match; the authority/path after `://` (the real deep-link
-  # target, e.g. `myapp://debug-console`) is kept and still matched.
-  private def strip_scheme(url : String) : String
-    if idx = url.index("://")
-      url[(idx + 3)..]
-    else
-      url
-    end
+    path = Noir::URLPath.tag_path(url)
+    path.split(/[\/.]+/, remove_empty: true).any? { |seg| INTERNAL_SEGMENTS.includes?(seg) }
   end
 end

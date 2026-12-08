@@ -160,7 +160,7 @@ Cli:
           - '\bnew\s+RootCommand\s*\(|\bnew\s+CommandApp\b|\bCliApplicationBuilder\s*\(|\bParser\.Default\.ParseArguments\b|\[\s*Verb\s*\(|\[\s*CommandOption\s*\(|\[\s*CommandArgument\s*\(|\bCommandLineApplication\.Execute\b|\[\s*Subcommand\s*\(|\bCoconaApp\.(?:Create|Run)\b'
       - all:
           - not:
-              regex: '\bWebApplication\.(?:Create(?:Builder|SlimBuilder|EmptyBuilder)?|CreateDefault)\b|\bnew\s+HttpListener\b|\.MapGet\s*\(|\.MapPost\s*\(|\.MapControllers\s*\(|\[\s*ApiController\s*\]|:\s*ControllerBase\b|\bHost\.CreateDefaultBuilder\b'
+              regex: '\bWebApplication\.(?:Create(?:Builder|SlimBuilder|EmptyBuilder)?|CreateDefault)\b|\bWebHost\.CreateDefaultBuilder\b|\bHost\.Create(?:Default|Application)Builder\b|\bCreateHostBuilder\s*\(|\bnew\s+HttpListener\b|\.MapGet\s*\(|\.MapPost\s*\(|\.MapControllers\s*\(|\[\s*ApiController\s*\]|:\s*ControllerBase\b'
           - regex:
               - '\bstatic\s+(?:async\s+)?(?:int|void|Task(?:<int>)?)\s+Main\s*\(\s*string\s*\[\s*\]\s+\w+\s*\)'
               - '\bEnvironment\.GetCommandLineArgs\s*\('
@@ -169,6 +169,7 @@ Cli:
       - {path: 'app.cs', content: "using System.CommandLine;"}
     no_match:
       - {path: 'app.cs', content: "var app = WebApplication.CreateBuilder(args); var argv = Environment.GetCommandLineArgs();"}
+      - {path: 'Program.cs', content: "public static void Main(string[] args) { CreateHostBuilder(args).Build().Run(); }"}
 
 FastEndpoints:
   key: cs_fastendpoints
@@ -289,19 +290,17 @@ ServiceStack:
     any:
       - all:
           - files: {extensions: [.csproj]}
-          - contains:
-              - 'Include="ServiceStack"'
-              - 'Include=''ServiceStack'''
-              - '"ServiceStack.'
+          - regex: '<PackageReference\b[^>]*\bInclude\s*=\s*[''"]ServiceStack(?:\.(?:Kestrel|Server|Api(?:\.[\w.]+)?|Host(?:\.[\w.]+)?|Mvc|Razor|NetCore|OpenApi))?[''"]'
       - all:
           - files: {extensions: [.cs]}
-          - contains:
-              - 'using ServiceStack'
-              - ': IReturn<'
-              - ', IReturn<'
-              - 'IReturnVoid'
-              - 'Routes.Add<'
-              - 'Routes.AddFromAssembly'
+          - any:
+              - regex: '(?m)^\s*using\s+ServiceStack(?:\.(?:Web|Host|Auth|OpenApi|Api|Mvc|Razor))?\s*;'
+              - contains:
+                  - ': IReturn<'
+                  - ', IReturn<'
+                  - 'IReturnVoid'
+                  - 'Routes.Add<'
+                  - 'Routes.AddFromAssembly'
   examples:
     match:
       - {path: 'ServiceStackDemo.csproj', content: "<PackageReference Include=\"ServiceStack\" Version=\"8.0.0\" />"}
@@ -317,6 +316,8 @@ ServiceStack:
       - {path: 'AppHost.cs', content: "Routes.AddFromAssembly(typeof(MyServices).Assembly);"}
     no_match:
       - {path: 'Other.csproj', content: "<PackageReference Include=\"Serilog\" />"}
+      - {path: 'Cache.csproj', content: "<PackageReference Include=\"ServiceStack.Redis\" Version=\"8.0.0\" />"}
+      - {path: 'Serializer.cs', content: "using ServiceStack.Text;\nvar json = obj.ToJson();"}
       - path: 'Controllers/HomeController.cs'
         content: |-
           [Route("api/[controller]")]

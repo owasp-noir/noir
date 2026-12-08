@@ -38,6 +38,11 @@ describe "Detect Mobile iOS" do
     instance.detect("App/App.entitlements", "<key>com.apple.developer.associated-domains</key>").should be_true
   end
 
+  it "ignores markers inside XML comments" do
+    instance.detect("App/Info.plist", "<!-- <key>CFBundleURLTypes</key> --><plist><dict/></plist>").should be_false
+    instance.detect("App/App.entitlements", "<!-- <key>com.apple.developer.associated-domains</key> --><plist><dict/></plist>").should be_false
+  end
+
   it "is applicable to plist and entitlements paths" do
     instance.applicable?("Brand/iOSClient.plist").should be_true
     instance.applicable?("App/Wikipedia-Info.plist").should be_true

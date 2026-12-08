@@ -64,6 +64,8 @@ describe "Detect Magento" do
   it "does not detect Magento from unrelated files" do
     instance.detect("index.php", "<?php echo 'Hello World';").should_not be_true
     instance.detect("routes.xml", "<routes><get path='/x'/></routes>").should_not be_true
+    instance.detect("config/routes.xml", "<routers><router name=\"api\"/></routers>").should_not be_true
+    instance.detect("src/Notes.php", "<?php\n// use Magento\\Framework\\App\\Action;").should_not be_true
     instance.detect("composer.json", %({"require": {"laravel/framework": "^10.0"}})).should_not be_true
   end
 end

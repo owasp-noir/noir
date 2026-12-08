@@ -6,8 +6,8 @@ Wisp:
       - all:
           - files: {basenames: [gleam.toml, manifest.toml]}
           - regex:
-              - '(?ms)^\s*wisp\s*='
-              - 'name\s*=\s*"wisp"'
+              - '(?m)^[ \t]*wisp[ \t]*=[ \t]*["{]'
+              - '(?m)^[ \t]*name[ \t]*=[ \t]*"wisp"'
       - all:
           - files: {extensions: [.gleam]}
           - any:
@@ -46,4 +46,5 @@ Wisp:
           name = "my_app"
 
           [dependencies]
+          # wisp = ">= 1.4.0"
           gleam_stdlib = ">= 0.49.0 and < 2.0.0"

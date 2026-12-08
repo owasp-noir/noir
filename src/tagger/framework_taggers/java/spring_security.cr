@@ -266,13 +266,15 @@ class SpringSecurityTagger < FrameworkTagger
     statements = [] of String
 
     lines.each_with_index do |line, idx|
-      next unless line.includes?(call_name)
+      lead = line.strip
+      next if lead.starts_with?("//") || lead.starts_with?("/*") || lead.starts_with?("*")
+      next unless Noir::CComments.strip(line).includes?(call_name)
 
-      stmt_lines = [line]
+      stmt_lines = [Noir::CComments.strip(line)]
       next_idx = idx + 1
       while next_idx < lines.size && stmt_lines.size < 8
         stripped = lines[next_idx].strip
-        if stripped.starts_with?("//")
+        if stripped.starts_with?("//") || stripped.starts_with?("/*") || stripped.starts_with?("*")
           next_idx += 1
           next
         end
@@ -282,7 +284,7 @@ class SpringSecurityTagger < FrameworkTagger
         break if stripped.starts_with?("}") || stripped.matches?(/^(override|fun|class|public|private|protected|internal|return)\b/)
         break unless stripped.starts_with?(".") || stripped.includes?("allowedOrigin") || stripped.includes?("allowCredentials")
 
-        stmt_lines << lines[next_idx]
+        stmt_lines << Noir::CComments.strip(lines[next_idx])
         break if stripped.includes?(";")
         next_idx += 1
       end
@@ -397,7 +399,7 @@ class SpringSecurityTagger < FrameworkTagger
       next if line < 1 || line > lines.size
       idx = line - 1
 
-      if desc = check_cross_origin(ctx.path, lines, idx)
+      if desc = check_cross_origin(ctx.path, lines, c_code_lines(ctx.path, ctx.full_content), idx)
         endpoint.add_tag(Tag.new("cors", desc, "spring_security"))
       end
 
@@ -416,13 +418,16 @@ class SpringSecurityTagger < FrameworkTagger
 
   # `@CrossOrigin` on the handler (walk the annotation block above it) or on
   # the controller class (applies to every handler in the file).
-  private def check_cross_origin(path : String, lines : Array(String), method_idx : Int32) : String?
-    # Method-level: the contiguous annotation block directly above the
-    # handler. Mirrors spring_auth's backward walk — stop at the previous
-    # member/class boundary so we don't bleed into another handler.
+  private def check_cross_origin(path : String, lines : Array(String), code_lines : Array(String), method_idx : Int32) : String?
+    # Check the endpoint line itself (e.g. `@CrossOrigin @GetMapping("/x")` or
+    # when the analyzer points directly at `@CrossOrigin`), then walk above and
+    # below within the same member's annotation block.
+    current_self = code_lines[method_idx].strip
+    return describe_cross_origin(current_self) if current_self.matches?(/@CrossOrigin\b/)
+
     idx = method_idx - 1
     while idx >= 0 && idx >= method_idx - 15
-      current = lines[idx].strip
+      current = code_lines[idx].strip
       if current.empty?
         idx -= 1
         next
@@ -430,12 +435,16 @@ class SpringSecurityTagger < FrameworkTagger
       break if current.starts_with?("public ") || current.starts_with?("private ") || current.starts_with?("protected ")
       break if current.starts_with?("class ") || current.starts_with?("}") || current.ends_with?("}")
 
-      return describe_cross_origin(current) if current.includes?("@CrossOrigin")
+      return describe_cross_origin(current) if current.matches?(/@CrossOrigin\b/)
       idx -= 1
     end
 
+    annotation_lines_below(lines, method_idx, "@", code_lines: code_lines).each do |below|
+      return describe_cross_origin(below) if below.matches?(/@CrossOrigin\b/)
+    end
+
     # Class-level: a @CrossOrigin sitting on the controller declaration.
-    if class_line = class_level_annotation(path, lines, "@CrossOrigin")
+    if class_line = class_level_annotation(path, code_lines, "@CrossOrigin")
       return describe_cross_origin(class_line, class_level: true)
     end
 
@@ -491,7 +500,7 @@ class SpringSecurityTagger < FrameworkTagger
           end
         end
       end
-      return "Request payload validated by Bean Validation (@Valid/@Validated)." if code[0, stop].includes?("@Valid")
+      return "Request payload validated by Bean Validation (@Valid/@Validated)." if code[0, stop].matches?(/@Valid(?:ated)?\b/)
       break if stop < code.size
     end
 

@@ -1,72 +1,77 @@
 Beego:
   key: go_beego
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/beego/beego'
+    go_dependency: 'github\.com/beego/beego(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "github.com/beego/beego"}
     no_match:
       - {path: go.mod, content: "github.com/beego/beego // indirect"}
+      - {path: go.mod, content: "require github.com/beego/beego-orm v1.0.0"}
 
 Chi:
   key: go_chi
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/go-chi/chi'
+    go_dependency: 'github\.com/go-chi/chi(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "github.com/go-chi/chi"}
+      - {path: go.mod, content: "require github.com/go-chi/chi/v5 v5.1.0"}
     no_match:
       - {path: go.mod, content: "github.com/go-chi/chi // indirect"}
+      - {path: go.mod, content: "require github.com/go-chi/chi-cors v1.0.0"}
 
 Cli:
   key: go_cli
   gate: {extensions: [.go], basenames: [go.mod]}
   match:
     any:
-      - all:
-          - files: {basenames: [go.mod]}
-          - go_dependency: &cli_modules 'github\.com/(?:spf13/(?:cobra|pflag)|urfave/cli|alexflint/go-arg|jessevdk/go-flags|alecthomas/(?:kong|kingpin)|mitchellh/cli)|gopkg\.in/alecthomas/kingpin\.v2'
+      - go_dependency: '(?:github\.com/(?:spf13/(?:cobra|pflag)|urfave/cli|alexflint/go-arg|jessevdk/go-flags|alecthomas/(?:kong|kingpin)|mitchellh/cli)|gopkg\.in/alecthomas/kingpin\.v2)(?=$|[/\s"`])'
       - all:
           - files: {extensions: [.go]}
+          - not:
+              files: {extensions: [_test.go]}
+          - not:
+              regex: '\b(?:http|fasthttp)\.ListenAndServe(?:TLS)?\s*\(|\.(?:ListenAndServe|RunTLS)\s*\('
+          - not:
+              regex: '(?m)^//go:build\s+ignore\b'
           - any:
-              - regex: *cli_modules
               - all:
-                  - not:
-                      regex: '\b(?:http|fasthttp)\.ListenAndServe(?:TLS)?\s*\(|\.(?:ListenAndServe|RunTLS)\s*\('
-                  - any:
-                      - all:
-                          - regex: '"flag"'
-                          - regex: '\bflag\.(?:Parse|Args?|NArg|String(?:Var)?|Int(?:64)?(?:Var)?|Uint(?:64)?(?:Var)?|Bool(?:Var)?|Float64(?:Var)?|Duration(?:Var)?|Var)\s*\('
-                      - regex: '\bos\.Args\s*\['
+                  - go_dependency: '["`]flag["`]'
+                  - regex: '\bflag\.(?:Parse|Args?|NArg|String(?:Var)?|Int(?:64)?(?:Var)?|Uint(?:64)?(?:Var)?|Bool(?:Var)?|Float64(?:Var)?|Duration(?:Var)?|Var)\s*\('
+              - regex: '\bos\.Args\s*\['
   examples:
     match:
       - {path: 'app.go', content: "if len(os.Args[1:]) > 0 {}"}
       - {path: go.mod, content: "require github.com/spf13/cobra v1.8.0"}
     no_match:
       - {path: 'app.go', content: "func main() { http.ListenAndServe(os.Args[1], nil) }"}
+      - {path: 'app_test.go', content: "if len(os.Args[1:]) > 0 {}"}
+      - {path: 'doc.go', content: "// uses github.com/spf13/cobra\npackage doc"}
       - {path: go.mod, content: "require github.com/spf13/cobra v1.8.0 // indirect"}
 
 ConnectRpc:
   key: go_connect_rpc
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'connectrpc\.com/connect'
+    go_dependency: 'connectrpc\.com/connect(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "require connectrpc.com/connect v1.16.0"}
       - {path: main.go, content: "import \"connectrpc.com/connect\""}
     no_match:
+      - {path: go.mod, content: "require connectrpc.com/connect-openapi v0.1.0"}
       - {path: go.mod, content: "require github.com/gin-gonic/gin v1.9.0"}
       - {path: main.go, content: "import \"github.com/gin-gonic/gin\""}
       - {path: README.md, content: "connectrpc.com/connect"}
 
 Echo:
   key: go_echo
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/labstack/echo'
+    go_dependency: 'github\.com/labstack/echo(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "github.com/labstack/echo"}
@@ -134,6 +139,20 @@ Echo:
       - path: go.mod
         content: |
           require github.com/labstack/echo/v4 v4.13.3 // indirect; used by tools
+      - path: go.mod
+        content: |-
+          module example.com/myapp
+
+          replace github.com/labstack/echo/v4 => ./vendor/echo
+      - path: go.mod
+        content: |-
+          module example.com/myapp
+
+          exclude (
+            github.com/labstack/echo/v4 v4.10.0
+          )
+      - {path: go.mod, content: "require github.com/labstack/echo-jwt/v4 v4.2.0"}
+      - {path: go.mod.bak, content: "require github.com/labstack/echo/v4 v4.13.3"}
       - path: doc.go
         content: |
           // Works with routers such as github.com/labstack/echo.
@@ -155,6 +174,14 @@ Echo:
           import (
           	// "github.com/labstack/echo/v4"
           	"fmt"
+          )
+      - path: gen.go
+        content: |
+          package gen
+
+          import (
+            /* "github.com/labstack/echo/v4" */
+            "fmt"
           )
       - path: gen.go
         content: |
@@ -181,15 +208,18 @@ Echo:
 
 Encore:
   key: go_encore
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
     any:
+      - go_mod_dependency: encore.dev
+      - go_dependency: 'encore\.dev(?=$|[/\s"`])'
       - all:
           - files: {extensions: [.go]}
-          - regex: &encore_signal '\bencore\.dev\s+v\d|"encore\.dev/|(?m:^//encore:api\b)'
-      - all:
-          - files: {path_segments: [go.mod]}
-          - go_dependency: *encore_signal
+          - not:
+              files: {extensions: [_test.go]}
+          - not:
+              regex: '(?m)^//go:build\s+ignore\b'
+          - regex: '(?m)^//encore:api\b'
   examples:
     match:
       - {path: go.mod, content: "module encore.app\n\nrequire encore.dev v1.41.0"}
@@ -197,11 +227,12 @@ Encore:
       - {path: hello/hello.go, content: "package hello\n\n//encore:api public\nfunc Ping() {}"}
     no_match:
       - {path: main.go, content: "// see https://encore.dev for docs\npackage main"}
+      - {path: hello/hello_test.go, content: "package hello\n\n//encore:api public\nfunc Ping() {}"}
       - {path: go.mod, content: "require encore.dev v1.41.0 // indirect"}
 
 Fasthttp:
   key: go_fasthttp
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
     all:
       - go_mod_dependency: 'github.com/valyala/fasthttp'
@@ -220,59 +251,64 @@ Fasthttp:
 
 Fiber:
   key: go_fiber
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/gofiber/fiber'
+    go_dependency: 'github\.com/gofiber/fiber(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "github.com/gofiber/fiber"}
     no_match:
       - {path: go.mod, content: "github.com/gofiber/fiber // indirect"}
+      - {path: go.mod, content: "require github.com/gofiber/fiber-contrib v1.0.0"}
 
 Gf:
   key: go_gf
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/gogf/gf'
+    go_dependency: 'github\.com/gogf/gf(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "require github.com/gogf/gf/v2 v2.7.0"}
       - {path: main.go, content: "import \"github.com/gogf/gf/v2/net/ghttp\""}
     no_match:
+      - {path: go.mod, content: "require github.com/gogf/gf-cli v1.0.0"}
       - {path: go.mod, content: "require github.com/gin-gonic/gin v1.9.0"}
       - {path: main.go, content: "import \"github.com/gin-gonic/gin\""}
       - {path: README.md, content: "github.com/gogf/gf"}
 
 Gin:
   key: go_gin
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/gin-gonic/gin'
+    go_dependency: 'github\.com/gin-gonic/gin(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "github.com/gin-gonic/gin"}
     no_match:
       - {path: go.mod, content: "github.com/gin-gonic/gin // indirect"}
+      - {path: go.mod, content: "require github.com/gin-gonic/gin-contrib v1.0.0"}
+      - {path: go.mod, content: "module github.com/gin-gonic/gin"}
 
 GoRestful:
   key: go_restful
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/emicklei/go-restful'
+    go_dependency: 'github\.com/emicklei/go-restful(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "require github.com/emicklei/go-restful/v3 v3.12.0"}
       - {path: main.go, content: "import \"github.com/emicklei/go-restful/v3\""}
     no_match:
+      - {path: go.mod, content: "require github.com/emicklei/go-restful-openapi v1.0.0"}
       - {path: go.mod, content: "require github.com/gin-gonic/gin v1.9.0"}
       - {path: main.go, content: "import \"github.com/gin-gonic/gin\""}
       - {path: README.md, content: "github.com/emicklei/go-restful"}
 
 GoZero:
   key: go_gozero
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/zeromicro/go-zero'
+    go_dependency: 'github\.com/zeromicro/go-zero(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "github.com/zeromicro/go-zero"}
@@ -287,9 +323,9 @@ GoZero:
 
 Goyave:
   key: go_goyave
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'goyave\.dev/goyave'
+    go_dependency: 'goyave\.dev/goyave(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "require goyave.dev/goyave/v5 v5.0.0"}
@@ -300,9 +336,9 @@ Goyave:
 
 Hertz:
   key: go_hertz
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/cloudwego/hertz'
+    go_dependency: 'github\.com/cloudwego/hertz(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "require github.com/cloudwego/hertz v0.9.0"}
@@ -313,11 +349,10 @@ Hertz:
 
 Http:
   key: go_http
-  gate: {extensions: [.go], path_segments: [go.mod]}
   files: {extensions: [.go]}
   match:
     all:
-      - contains: net/http
+      - go_dependency: '["`]net/http["`]'
       - any:
           - contains: NewServeMux
           - regex: 'http\.HandleFunc\s*\('
@@ -345,13 +380,21 @@ Http:
           package main
           import "net/http"
           func handler(w http.ResponseWriter, r *http.Request) {}
+      - path: client_test.go
+        content: |-
+          package client
+          import "net/http"
+          func TestPing() {
+              m := http.NewServeMux()
+              m.HandleFunc("/ping", handler)
+          }
       - {path: go.mod, content: "module example.com/app"}
 
 Httprouter:
   key: go_httprouter
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/julienschmidt/httprouter'
+    go_dependency: 'github\.com/julienschmidt/httprouter(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "github.com/julienschmidt/httprouter"}
@@ -360,9 +403,9 @@ Httprouter:
 
 Huma:
   key: go_huma
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/danielgtaylor/huma'
+    go_dependency: 'github\.com/danielgtaylor/huma(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "require github.com/danielgtaylor/huma/v2 v2.27.0"}
@@ -374,9 +417,9 @@ Huma:
 
 Iris:
   key: go_iris
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/kataras/iris'
+    go_dependency: 'github\.com/kataras/iris(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "github.com/kataras/iris/v12"}
@@ -390,9 +433,9 @@ Iris:
 
 Kratos:
   key: go_kratos
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'go-kratos/kratos/v\d+'
+    go_dependency: 'go-kratos/kratos/v\d+(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "github.com/go-kratos/kratos/v2 v2.9.2"}
@@ -411,9 +454,9 @@ Kratos:
 
 Mux:
   key: go_mux
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/gorilla/mux|github\.com/minio/mux'
+    go_dependency: '(?:github\.com/gorilla/mux|github\.com/minio/mux)(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "github.com/gorilla/mux"}
@@ -423,13 +466,13 @@ Mux:
 
 Pocketbase:
   key: go_pocketbase
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
     any:
       - go_mod_dependency: github.com/pocketbase/pocketbase
       - all:
           - files: {extensions: [.go]}
-          - contains: pocketbase/tools/router
+          - go_dependency: 'pocketbase/tools/router(?=$|[/\s"`])'
   examples:
     match:
       - {path: go.mod, content: "require github.com/pocketbase/pocketbase v0.22.0"}
@@ -437,14 +480,15 @@ Pocketbase:
     no_match:
       - {path: go.mod, content: "require github.com/gin-gonic/gin v1.9.0"}
       - {path: main.go, content: "import \"github.com/pocketbase/pocketbase\""}
+      - {path: main_test.go, content: "import \"github.com/pocketbase/pocketbase/tools/router\""}
       - {path: main.go, content: "import \"github.com/gin-gonic/gin\""}
       - {path: README.md, content: "github.com/pocketbase/pocketbase"}
 
 Revel:
   key: go_revel
-  gate: {extensions: [.go], path_segments: [go.mod]}
+  gate: {extensions: [.go], basenames: [go.mod]}
   match:
-    go_dependency: 'github\.com/revel/revel'
+    go_dependency: 'github\.com/revel/revel(?=$|[/\s"`])'
   examples:
     match:
       - path: go.mod

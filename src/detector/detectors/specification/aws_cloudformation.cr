@@ -18,16 +18,16 @@ module Detector::Specification
       return false unless applicable?(filename)
 
       detected = if filename.ends_with?(".json")
-                   detect_json(file_contents)
+                   detect_json(filename, file_contents)
                  else
-                   detect_yaml(file_contents)
+                   detect_yaml(filename, file_contents)
                  end
 
       CodeLocator.instance.push(Noir::LocatorKeys::AWS_CLOUDFORMATION_SPEC, filename) if detected
       detected
     end
 
-    private def detect_yaml(content : String) : Bool
+    private def detect_yaml(filename : String, content : String) : Bool
       return false unless cloudformation_candidate?(content)
 
       data = YAML.parse(content)
@@ -37,11 +37,12 @@ module Detector::Specification
       return true if root.has_key?(YAML::Any.new("AWSTemplateFormatVersion"))
       transform = root[YAML::Any.new("Transform")]?
       transform_includes_sam?(transform)
-    rescue
+    rescue e
+      record_unparsable_document(filename, e)
       false
     end
 
-    private def detect_json(content : String) : Bool
+    private def detect_json(filename : String, content : String) : Bool
       return false unless cloudformation_candidate?(content)
 
       data = parse_json_lenient(content)
@@ -51,7 +52,8 @@ module Detector::Specification
       return true if root.has_key?("AWSTemplateFormatVersion")
       transform = root["Transform"]?
       json_transform_includes_sam?(transform)
-    rescue
+    rescue e
+      record_unparsable_document(filename, e)
       false
     end
 

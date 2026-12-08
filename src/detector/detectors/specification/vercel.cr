@@ -14,7 +14,13 @@ module Detector::Specification
 
     def detect(filename : String, file_contents : String) : Bool
       return false unless applicable?(filename)
-      return false unless json_any?(file_contents)
+
+      begin
+        parse_json_lenient(file_contents)
+      rescue e
+        record_unparsable_document(filename, e)
+        return false
+      end
 
       CodeLocator.instance.push(Noir::LocatorKeys::VERCEL_SPEC, filename)
       true

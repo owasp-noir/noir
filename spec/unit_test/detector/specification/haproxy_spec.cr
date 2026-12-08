@@ -26,6 +26,11 @@ describe "Detect HAProxy config" do
     instance.detect("haproxy.cfg", "frontend web\n    bind *:80\n    default_backend app\n").should be_false
   end
 
+  it "ignores commented-out path ACLs" do
+    content = "frontend web\n    # use_backend api if { path_beg /api }\n    default_backend app\n"
+    instance.detect("haproxy.cfg", content).should be_false
+  end
+
   it "rejects nginx and other .cfg files" do
     instance.detect("haproxy.conf", "server {\n  listen 80;\n  location /api { }\n}\n").should be_false
     instance.detect("setup.cfg", "[metadata]\nname = x\n").should be_false

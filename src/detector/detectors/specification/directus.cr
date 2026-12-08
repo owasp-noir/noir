@@ -38,8 +38,12 @@ module Detector::Specification
       return false unless applicable?(filename)
       return false unless content_matches?(file_contents, SNAPSHOT_MARKER)
 
-      data = yaml_any?(file_contents)
-      return false unless data
+      data = begin
+        YAML.parse(file_contents)
+      rescue e
+        record_unparsable_document(filename, e)
+        return false
+      end
       root = data.as_h?
       return false unless root
 

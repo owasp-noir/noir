@@ -113,7 +113,7 @@ class ElixirAuthTagger < FrameworkTagger
       if line.matches?(/(?:^|\s)do$/) || (line.ends_with?("->") && line.includes?("fn"))
         stack << (live_header ? live_auth : nil)
         live_header = false
-      elsif line == "end" || line.starts_with?("end ")
+      elsif line.matches?(/\Aend\b/)
         stack.pop?
       end
     end

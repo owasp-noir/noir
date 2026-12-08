@@ -5,13 +5,19 @@ Aiohttp:
     all:
       - contains: aiohttp
       - any:
-          - regex: '(^|\n)\s*from\s+aiohttp(\.|[\s])'
-          - regex: '(^|\n)\s*import\s+aiohttp(\s|,|$|\.)'
+          - regex: '(?m)^\s*from\s+aiohttp\s+import\s+(?:\([^)]*|[^\n#]*)\bweb\b'
+          - regex: '(?m)^\s*(?:from\s+aiohttp\.web(?:\.[\w.]+)?\s+import\b|import\s+(?:[\w.]+\s*,\s*)*aiohttp\.web\b)'
+          - all:
+              - regex: '(?m)^\s*import\s+(?:[\w.]+\s*,\s*)*aiohttp\b'
+              - regex: '\b(?:aiohttp\.)?web\.(?:Application|RouteTableDef|run_app|TCPSite|AppRunner)\b'
   examples:
     match:
       - {path: app.py, content: "from aiohttp import web"}
-      - {path: app.py, content: "import aiohttp"}
+      - {path: app.py, content: "from aiohttp.web import Application"}
+      - {path: app.py, content: "import aiohttp.web"}
+      - {path: app.py, content: "import aiohttp\napp = aiohttp.web.Application()"}
     no_match:
+      - {path: client.py, content: "import aiohttp\nasync with aiohttp.ClientSession() as s:\n    pass"}
       - {path: app.js, content: "from aiohttp import web"}
       - {path: app.py, content: "from flask import Flask"}
 
@@ -108,12 +114,17 @@ Cli:
   key: python_cli
   files: {extensions: [.py]}
   match:
-    regex: '(?:^|\n)\s*(?:import|from)\s+(?:argparse|click|typer|fire|docopt|getopt|absl|cleo)\b'
+    regex:
+      - '(?m)^\s*(?:import|from)\s+(?:argparse|click|typer|fire|docopt|getopt|cleo)\b'
+      - '(?m)^\s*(?:from\s+absl\s+import\s+(?:\([^)]*|[^\n#]*)\b(?:app|flags)\b|(?:from|import)\s+absl\.(?:app|flags)\b)'
   examples:
     match:
       - {path: 'app.py', content: "from argparse import ArgumentParser"}
+      - {path: 'app.py', content: "from absl import app, flags"}
     no_match:
       - {path: 'app.py', content: "# import argparse"}
+      - {path: 'app.py', content: "from absl import logging"}
+      - {path: 'test_app.py', content: "from absl.testing import absltest"}
 
 Connexion:
   key: python_connexion
@@ -142,13 +153,14 @@ Django:
     all:
       - contains: [django, rest_framework]
       - any:
-          - regex: '(^|\n)\s*from\s+django\.'
-          - regex: '(^|\n)\s*import\s+django(\s|,|$)'
-          - regex: '(^|\n)\s*from\s+rest_framework[\s.]'
-          - regex: '(^|\n)\s*import\s+rest_framework(\s|,|\.|$)'
+          - regex: '(?m)^\s*from\s+django(?:\.[\w.]+)?\s+import\b'
+          - regex: '(?m)^\s*import\s+django(\s|,|$)'
+          - regex: '(?m)^\s*from\s+rest_framework[\s.]'
+          - regex: '(?m)^\s*import\s+rest_framework(\s|,|\.|$)'
   examples:
     match:
       - {path: settings.py, content: "from django.apps import AppConfig"}
+      - {path: views.py, content: "from django import http"}
       - {path: manage.py, content: "import django"}
       - {path: urls.py, content: "from rest_framework.routers import DefaultRouter"}
       - {path: views.py, content: "from rest_framework import viewsets"}
@@ -164,15 +176,19 @@ DjangoNinja:
     all:
       - contains: ninja
       - any:
-          - regex: '(^|\n)\s*from\s+ninja(\.\w|\s+import)'
-          - regex: '(^|\n)\s*import\s+ninja(\s|,|\.|$)'
+          - regex: '(?m)^\s*(?:from\s+ninja\.(?:security|errors|pagination|responses|files|params|router|schema|openapi|testing|types)(?:\.[\w.]+)?\s+import\b|import\s+(?:[\w.]+\s*,\s*)*ninja\.(?:security|errors|pagination|responses|files|params|router|schema|openapi)\b)'
+          - all:
+              - regex: '(?m)^\s*(?:from\s+ninja\s+import\b|import\s+(?:[\w.]+\s*,\s*)*ninja(?:\s|,|$))'
+              - regex: '\b(?:NinjaAPI|Router|Schema|UploadedFile|PatchDict|Form|File|Query|Path|Header|Cookie|Swagger|Redoc)\b'
   examples:
     match:
       - {path: api.py, content: "from ninja import NinjaAPI, Router"}
       - {path: api.py, content: "from ninja.security import HttpBearer"}
-      - {path: api.py, content: "import ninja"}
+      - {path: api.py, content: "import ninja\napi = ninja.NinjaAPI()"}
       - {path: api.py, content: "import ninja.security"}
     no_match:
+      - {path: setup.py, content: "from ninja import BIN_DIR"}
+      - {path: build.py, content: "import ninja\nprint(ninja.BIN_DIR)"}
       - {path: api.py, content: "from ninja_extra import api_controller"}
       - {path: ninja.txt, content: "from ninja import NinjaAPI"}
       - {path: views.py, content: "from django.http import JsonResponse"}
@@ -200,12 +216,16 @@ FastAPI:
   key: python_fastapi
   files: {extensions: [.py]}
   match:
-    contains: ['from fastapi', 'import fastapi']
+    all:
+      - contains: fastapi
+      - regex: '(?m)^\s*(?:from\s+fastapi(?:\.[\w.]+)?\s+import\b|import\s+(?:[\w.]+\s*,\s*)*fastapi(?:\.[\w.]+)?\b)'
   examples:
     match:
-      - {path: settings.py, content: "from fastapi"}
+      - {path: settings.py, content: "from fastapi import FastAPI"}
+      - {path: settings.py, content: "import fastapi"}
     no_match:
-      - {path: settings.py, content: "# unrelated framework"}
+      - {path: settings.py, content: "# migrated from fastapi to flask"}
+      - {path: settings.py, content: "from fastapi_users import FastAPIUsers"}
 
 FastHTML:
   key: python_fasthtml
@@ -305,12 +325,13 @@ Flask:
     all:
       - contains: flask
       - any:
-          - regex: '(^|\n)\s*from\s+flask\s+import\s+'
-          - regex: '(^|\n)\s*import\s+flask(\s|,|$)'
-          - regex: '(^|\n)\s*(?:from|import)\s+flask_appbuilder\b'
+          - regex: '(?m)^\s*from\s+flask(?:\.[\w.]+)?\s+import\b'
+          - regex: '(?m)^\s*import\s+flask(\s|,|$)'
+          - regex: '(?m)^\s*(?:from|import)\s+flask_appbuilder\b'
   examples:
     match:
       - {path: app.py, content: "from flask import Flask"}
+      - {path: views.py, content: "from flask.views import MethodView"}
       - {path: app.py, content: "from flask_appbuilder.api import expose"}
     no_match:
       - {path: app.py, content: "# unrelated framework"}
@@ -411,13 +432,16 @@ Litestar:
   key: python_litestar
   files: {extensions: [.py]}
   match:
-    contains: ['from litestar', 'import litestar']
+    all:
+      - contains: litestar
+      - regex: '(?m)^\s*(?:from\s+litestar(?:\.[\w.]+)?\s+import\b|import\s+(?:[\w.]+\s*,\s*)*litestar(?:\.[\w.]+)?\b)'
   examples:
     match:
       - {path: app.py, content: "from litestar import Litestar, get"}
       - {path: app.py, content: "import litestar"}
     no_match:
       - {path: app.py, content: "from fastapi import FastAPI"}
+      - {path: app.py, content: "# migrated from litestar"}
       - {path: app.txt, content: "from litestar import Litestar"}
 
 Masonite:
@@ -500,37 +524,47 @@ Robyn:
   key: python_robyn
   files: {extensions: [.py]}
   match:
-    contains: ['from robyn', 'import robyn']
+    all:
+      - contains: robyn
+      - regex: '(?m)^\s*(?:from\s+robyn(?:\.[\w.]+)?\s+import\b|import\s+(?:[\w.]+\s*,\s*)*robyn(?:\.[\w.]+)?\b)'
   examples:
     match:
       - {path: app.py, content: "from robyn import Robyn"}
       - {path: app.py, content: "import robyn"}
     no_match:
       - {path: requirements.txt, content: "robyn==0.60.0"}
+      - {path: app.py, content: "# benchmark from robyn"}
       - {path: app.py, content: "from flask import Flask"}
 
 Sanic:
   key: python_sanic
   files: {extensions: [.py]}
   match:
-    contains: 'from sanic'
+    all:
+      - contains: sanic
+      - regex: '(?m)^\s*(?:from\s+sanic(?:\.[\w.]+)?\s+import\b|import\s+(?:[\w.]+\s*,\s*)*sanic(?:\.[\w.]+)?\b)'
   examples:
     match:
       - {path: app.py, content: "from sanic import Sanic"}
+      - {path: app.py, content: "import sanic"}
     no_match:
-      - {path: app.py, content: "# unrelated framework"}
+      - {path: app.py, content: "# from sanic import Sanic"}
+      - {path: app.py, content: "from sanic_ext import Extend"}
 
 Starlette:
   key: python_starlette
   files: {extensions: [.py]}
   match:
-    contains: ['from starlette', 'import starlette']
+    all:
+      - contains: starlette
+      - regex: '(?m)^\s*(?:from\s+starlette(?:\.[\w.]+)?\s+import\b|import\s+(?:[\w.]+\s*,\s*)*starlette(?:\.[\w.]+)?\b)'
   examples:
     match:
       - {path: app.py, content: "from starlette.applications import Starlette"}
       - {path: app.py, content: "import starlette"}
     no_match:
       - {path: app.py, content: "from fastapi import FastAPI"}
+      - {path: app.py, content: "from starlette_exporter import PrometheusMiddleware"}
       - {path: app.txt, content: "from starlette import"}
 
 Strawberry:
@@ -561,7 +595,9 @@ Tornado:
   key: python_tornado
   files: {extensions: [.py]}
   match:
-    contains: ['import tornado', 'from tornado']
+    all:
+      - contains: tornado
+      - regex: '(?m)^\s*(?:from\s+tornado(?:\.[\w.]+)?\s+import\b|import\s+(?:[\w.]+\s*,\s*)*tornado(?:\.[\w.]+)?\b)'
   examples:
     match:
       - {path: app.py, content: "import tornado"}
@@ -569,4 +605,5 @@ Tornado:
       - {path: app.py, content: "from tornado.web import Application"}
     no_match:
       - {path: app.py, content: "from flask import Flask"}
+      - {path: app.py, content: "# benchmark against import tornado"}
       - {path: app.js, content: "import tornado"}

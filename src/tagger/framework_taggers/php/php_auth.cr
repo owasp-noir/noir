@@ -6,6 +6,8 @@ require "./php_access"
 
 @[Noir::TaggerFor(key: "php_auth", name: "PHP Auth Tagger", desc: "Identifies PHP authentication patterns (Laravel, Symfony, CakePHP)", order: 140)]
 class PhpAuthTagger < FrameworkTagger
+  @php_code_lines = Hash(String, NamedTuple(code: Array(String), annotations: Array(String))).new
+
   # Laravel middleware patterns.
   #
   # `(?:->|::)` so the leading form is recognized too: `Route::middleware('auth')
@@ -209,7 +211,16 @@ class PhpAuthTagger < FrameworkTagger
 
       # Check controller constructor middleware (walk back to find class),
       # Symfony attributes/annotations above the method, then the method body.
-      if found = check_controller_middleware(lines, line_idx) || check_annotations_above(lines, line_idx) || check_method_body(lines, line_idx)
+      content = read_file(path_info.path) || next
+      source = @php_code_lines[path_info.path] ||= begin
+        lexer = Noir::PhpLexer.new(content, php_mode: !content.includes?("<?"))
+        code = lexer.without_comments(keep_docblocks: false).split('\n')
+        annotations = content.matches?(/@(?:IsGranted|Security)\b/) ? lexer.without_comments.split('\n') : code
+        {code: code, annotations: annotations}
+      end
+      if found = check_controller_middleware(source[:code], line_idx) ||
+                 check_annotations_above(lines, source[:annotations], line_idx) ||
+                 check_method_body(lines, line_idx)
         return add_guard(endpoint, found[0], found[1])
       end
     end
@@ -582,33 +593,61 @@ class PhpAuthTagger < FrameworkTagger
   end
 
   private def check_controller_middleware(lines : Array(String), action_line : Int32) : Tuple(String, String)?
+    action_name = lines[action_line]?.try(&.match(/\bfunction\s+(\w+)\s*\(/).try(&.[1]))
     # Walk backwards to find __construct or class-level middleware
     idx = action_line
     while idx >= 0
       current = lines[idx].strip
-
-      LARAVEL_CONTROLLER_MIDDLEWARE.each do |pattern, desc|
-        return {desc, current} if current.matches?(pattern)
+      if current.empty?
+        idx -= 1
+        next
       end
 
-      break if current.starts_with?("class ")
+      LARAVEL_CONTROLLER_MIDDLEWARE.each do |pattern, desc|
+        next unless current.matches?(pattern)
+        next unless controller_middleware_applies?(current, action_name)
+        return {desc, current}
+      end
+
+      break if current.matches?(/\A(?:(?:final|abstract|readonly)\s+)*class\s+\w/)
       idx -= 1
     end
 
     nil
   end
 
-  private def check_annotations_above(lines : Array(String), method_line : Int32) : Tuple(String, String)?
+  private def controller_middleware_applies?(line : String, action_name : String?) : Bool
+    return true unless action_name
+    if m = line.match(/->\s*only\s*\(([^)]*)\)/)
+      return m[1].scan(/['"](\w+)['"]/).any? { |s| s[1] == action_name }
+    end
+    if m = line.match(/->\s*except\s*\(([^)]*)\)/)
+      return !m[1].scan(/['"](\w+)['"]/).any? { |s| s[1] == action_name }
+    end
+    true
+  end
+
+  private def check_annotations_above(lines : Array(String), code_lines : Array(String), method_line : Int32) : Tuple(String, String)?
+    if self_line = code_lines[method_line]?
+      clean_self = self_line.strip
+      SYMFONY_PATTERNS.each do |pattern, desc|
+        return {desc, clean_self} if clean_self.matches?(pattern)
+      end
+    end
+
     idx = method_line - 1
     while idx >= 0 && idx >= method_line - 8
-      current = lines[idx].strip
+      current = code_lines[idx].strip
       break if current.empty? && idx < method_line - 1
+      if current.empty?
+        idx -= 1
+        next
+      end
       # The previous member ends here (`}`, `;`, a one-line `function x() {
       # ... }`): its attributes are not this route's.
       break if current.ends_with?('}') || current.ends_with?(';') || current.ends_with?('{') || current.matches?(/\bfunction\b/)
 
-      all_patterns = SYMFONY_PATTERNS
-      all_patterns.each do |pattern, desc|
+      SYMFONY_PATTERNS.each do |pattern, desc|
         return {desc, current} if current.matches?(pattern)
       end
 
@@ -616,7 +655,7 @@ class PhpAuthTagger < FrameworkTagger
     end
 
     # `#[Route]` then `#[IsGranted]` is as protected as the reverse order.
-    annotation_lines_below(lines, method_line, "#[").each do |below|
+    annotation_lines_below(lines, method_line, "#[", code_lines: code_lines).each do |below|
       SYMFONY_PATTERNS.each do |pattern, desc|
         return {desc, below} if below.matches?(pattern)
       end

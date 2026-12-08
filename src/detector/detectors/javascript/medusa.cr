@@ -2,9 +2,7 @@ require "../../../models/detector"
 
 module Detector::Javascript
   class Medusa < Detector
-    detector_for "js_medusa",
-      extensions: %w[.js .mjs .cjs .jsx .ts .tsx],
-      basenames: %w[package.json]
+    detector_for "js_medusa", basenames: %w[package.json]
 
     # Quoted so `@medusajs/medusa-js` and `@medusajs/framework-utils` do not match.
     PACKAGE_MARKER = /"(?:@medusajs\/medusa|@medusajs\/framework)"\s*:/

@@ -13,7 +13,7 @@ class CrystalAuthTagger < FrameworkTagger
   # Kemal file-level filters: they guard every route below them.
   KEMAL_FILTER_PATTERNS = [
     {/before_all.*do.*auth/i, "Kemal before_all auth filter"},
-    {/basic_auth/, "Kemal basic_auth"},
+    {/(?:\A|\s)basic_auth\b/, "Kemal basic_auth"},
   ]
 
   # Kemal checks that guard only the handler making them.
@@ -206,7 +206,12 @@ class CrystalAuthTagger < FrameworkTagger
   private def check_enclosing_auth(lines : Array(String), route_line : Int32) : String?
     idx = route_line
     while idx >= 0
-      current = lines[idx].strip
+      raw = lines[idx].strip
+      if raw.empty? || raw.starts_with?('#')
+        idx -= 1
+        next
+      end
+      current = raw.sub(/\s+#.*/, "").strip
       return if current.matches?(LUCKY_ALLOW_GUESTS)
 
       ENCLOSING_AUTH_PATTERNS.each do |pattern, desc|
@@ -226,10 +231,11 @@ class CrystalAuthTagger < FrameworkTagger
   private def check_handler_auth(lines : Array(String), route_line : Int32) : String?
     indent = lines[route_line].size - lines[route_line].lstrip.size
     (route_line...lines.size).each do |idx|
-      current = lines[idx].strip
-      next if current.empty?
+      raw = lines[idx].strip
+      next if raw.empty? || raw.starts_with?('#')
       break if idx > route_line && lines[idx].size - lines[idx].lstrip.size <= indent
 
+      current = raw.sub(/\s+#.*/, "").strip
       HANDLER_AUTH_PATTERNS.each do |pattern, desc|
         return desc if current.matches?(pattern)
       end

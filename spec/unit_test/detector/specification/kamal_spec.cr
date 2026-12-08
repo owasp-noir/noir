@@ -60,4 +60,20 @@ describe "Detect Kamal deploy config" do
   it "ignores unrelated extensions" do
     instance.detect("deploy.json", deploy).should be_false
   end
+
+  it "scopes .kamal/ path check to scan base" do
+    locator = CodeLocator.instance
+    previous_bases = locator.scan_base_paths
+    begin
+      locator.scan_base_paths = ["/srv/.kamal/other"]
+      scoped_options = create_test_options
+      scoped_options["base"] = YAML::Any.new([YAML::Any.new("/srv/.kamal/other")])
+      scoped = Detector::Specification::Kamal.new scoped_options
+
+      scoped.applicable?("/srv/.kamal/other/values.yml").should be_false
+      scoped.applicable?("/srv/.kamal/other/.kamal/secrets.yml").should be_true
+    ensure
+      locator.scan_base_paths = previous_bases
+    end
+  end
 end

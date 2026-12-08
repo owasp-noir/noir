@@ -1,5 +1,23 @@
 module Noir
   module URLPath
+    # Query keys follow the question mark, whereas route syntax also uses
+    # question marks in optional parameters and regex groups.
+    TAG_QUERY_START = /\?(?=[a-z0-9_.%~-]+(?:\[\])?(?:=|&|\z))/i
+
+    def self.route_pattern(url : String) : String
+      path = url.partition('#')[0]
+      if query = path.index(TAG_QUERY_START)
+        path = path[0...query]
+      end
+      path
+    end
+
+    def self.tag_path(url : String) : String
+      route_pattern(url).downcase
+        .sub(/\A(?:https?|wss?):\/\/[^\/]*/, "")
+        .sub(/\A[a-z][a-z0-9+.-]*:\/\//, "")
+    end
+
     # Join two URL path segments without introducing double slashes.
     #
     # This method is designed for joining route prefixes and paths in web frameworks.

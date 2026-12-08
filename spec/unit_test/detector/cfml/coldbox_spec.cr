@@ -42,6 +42,17 @@ describe "Detect CFML ColdBox" do
     instance.detect("config/routes.cfm", content).should be_true
   end
 
+  it "does not detect an unrelated Router.cfc without ColdBox markers" do
+    content = <<-CFML
+      component {
+        function dispatch( path ) {
+          return path;
+        }
+      }
+      CFML
+    instance.detect("lib/Router.cfc", content).should be_false
+  end
+
   it "does not detect unrelated CFML components" do
     content = <<-CFML
       <cfcomponent output="false">

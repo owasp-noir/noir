@@ -19,24 +19,20 @@ module Detector::Specification
     SITES_MARKER = /Sites/
 
     def detect(filename : String, file_contents : String) : Bool
-      check = false
-      # The accepted shape requires a "node" value containing "Sites", so
+      # The accepted shape requires a root "node" equal to "Sites", so
       # the literal must appear in the raw document — guard before the full
       # parse (this detector is non-idempotent and previously parsed every
       # YAML file of the scan twice).
-      if applicable?(filename) && content_matches?(file_contents, SITES_MARKER) && (data = yaml_any?(file_contents))
-        begin
-          if data[0]["node"].as_s.includes? "Sites"
-            check = true
-            locator = CodeLocator.instance
-            locator.push(Noir::LocatorKeys::ZAP_SITES_TREE, filename)
-          end
-        rescue e
-          logger.debug "ZAP sites-tree detection failed for #{filename}: #{e}"
-        end
+      return false unless applicable?(filename) && content_matches?(file_contents, SITES_MARKER)
+      return false unless data = yaml_any?(file_contents)
+
+      first = data.as_a?.try(&.first?).try(&.as_h?)
+      if first && first[YAML::Any.new("node")]?.try(&.as_s?) == "Sites"
+        CodeLocator.instance.push(Noir::LocatorKeys::ZAP_SITES_TREE, filename)
+        return true
       end
 
-      check
+      false
     end
   end
 end

@@ -13,8 +13,6 @@ match:
         - all:
             - url_contains: [/api-key, /api_key, /api-token, /api_token, /personal-access-token, /personal_access_token]
             - path_segment: [key, keys, token, tokens]
-        # A query attached to the last URL segment can hide it from path_segment.
-        - url_contains: [/api-key?, /api-keys?, /api_key?, /api_keys?, /api-token?, /api-tokens?, /api_token?, /api_tokens?]
     - not:
         path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
                          woff, woff2, ttf, otf, eot]

@@ -23,7 +23,9 @@ module Detector::Mobile
       basename = File.basename(filename)
       locator = CodeLocator.instance
 
-      if basename == "assetlinks.json" && file_contents.includes?("delegate_permission")
+      if basename == "assetlinks.json" &&
+         file_contents.includes?("delegate_permission") &&
+         file_contents.includes?("handle_all_urls")
         locator.push(Noir::LocatorKeys::ANDROID_ASSETLINKS, filename)
         return true
       end

@@ -2,19 +2,25 @@ Cli:
   key: cpp_cli
   files: {extensions: [.cpp, .cc, .cxx, .c++, .hpp, .hh, .hxx]}
   match:
-    regex:
-      - '\bCLI::App\b|include\s*[<"]CLI/CLI\.hpp'
-      - '\bgetopt(?:_long)?\s*\(|\bstruct\s+option\b'
-      - '\bcxxopts::'
-      - '\bprogram_options\b'
-      - '\bDEFINE_(?:string|int32|int64|bool|double|uint32|uint64)\s*\('
-      - '\bABSL_FLAG\s*\('
-      - '\bargparse::ArgumentParser\b'
+    any:
+      - regex:
+          - '\bCLI::App\b|include\s*[<"]CLI/CLI\.hpp'
+          - '\bgetopt(?:_long)?\s*\('
+          - '\bcxxopts::'
+          - '\bprogram_options\b'
+          - '\bDEFINE_(?:string|int32|int64|bool|double|uint32|uint64)\s*\('
+          - '\bABSL_FLAG\s*\('
+          - '\bargparse::ArgumentParser\b'
+      - all:
+          - regex: '\bstruct\s+option\b'
+          - regex: '\b(?:no_argument|required_argument|optional_argument)\b'
   examples:
     match:
       - {path: 'app.cpp', content: "CLI::App app;"}
+      - {path: 'app.cpp', content: "static struct option long_opts[] = {{\"port\", required_argument, 0, 'p'}};"}
     no_match:
       - {path: 'app.cpp', content: "#include <iostream>"}
+      - {path: 'pricing.hpp', content: "struct option { double strike; double expiry; };"}
 
 Crow:
   key: cpp_crow
@@ -47,7 +53,7 @@ Crow:
 Drogon:
   key: cpp_drogon
   gate: {extensions: [.cpp, .cc, .cxx, .c, .h, .hpp, .hxx]}
-  files: {extensions: [.cpp, .cc, .cxx, .h, .hpp], path_segments: [CMakeLists.txt, conanfile, vcpkg.json]}
+  files: {extensions: [.cpp, .cc, .cxx, .h, .hpp, .hxx], path_segments: [CMakeLists.txt, conanfile, vcpkg.json]}
   match:
     contains:
       - 'drogon/drogon.h'

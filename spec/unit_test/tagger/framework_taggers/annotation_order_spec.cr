@@ -88,6 +88,21 @@ describe "auth markers below the route marker" do
     tag_route(PhpAuthTagger, "A.php", source, 3, "php_symfony").should contain("auth")
   end
 
+  it "Symfony: reads Doctrine annotations from docblocks only" do
+    protected_source = <<-PHP
+      <?php
+      class A {
+          /**
+           * @IsGranted("ROLE_ADMIN")
+           */
+          public function x() {}
+      }
+      PHP
+    ordinary_comment = protected_source.sub("/**", "/*")
+    tag_route(PhpAuthTagger, "A.php", protected_source, 6, "php_symfony").should contain("auth")
+    tag_route(PhpAuthTagger, "A.php", ordinary_comment, 6, "php_symfony").should_not contain("auth")
+  end
+
   it "Sanic: @protected() below @app.route" do
     source = <<-PY
       app = Sanic("x")

@@ -7,6 +7,9 @@ tag:
   tagger: Crypto
   description: Cryptographic operation endpoint (encryption/decryption, signing, hashing, or key management); review for weak or obsolete algorithms, padding/signing oracles, static IV/salt/nonce reuse, and key exposure.
 match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
   any:
     - path_segment: [encrypt, decrypt, encryption, decryption, cipher,
                      crypto, cryptography, hmac, jwks, jwk, jwt, jws, jwe,
@@ -23,26 +26,23 @@ match:
                pubkey, privkey, secret_key, signing_key, encryption_key,
                decryption_key, passphrase, pem, hmac]
     # Each word is generic alone (a `hash` route param, a `/signature`
-    # e-sign page), so take two different ones. A word that can be either a
-    # path segment or a param counts once.
+    # e-sign page), so take two different ones. A word (including plural or
+    # abbreviation forms) that can be either a path segment or a param counts once.
     - at_least:
         count: 2
         of:
-          - any: [{ path_segment: signature }, { param: { name: signature } }]
+          - any: [{ path_segment: [signature, signatures] }, { param: { name: [signature, signatures] } }]
           - any: [{ path_segment: hash }, { param: { name: hash } }]
           - any: [{ path_segment: digest }, { param: { name: digest } }]
           - any: [{ path_segment: checksum }, { param: { name: checksum } }]
-          - any: [{ path_segment: certificate }, { param: { name: certificate } }]
-          - any: [{ path_segment: cert }, { param: { name: cert } }]
+          - any: [{ path_segment: [certificate, cert] }, { param: { name: [certificate, cert] } }]
           - any: [{ path_segment: csr }, { param: { name: csr } }]
-          - path_segment: signatures
           - path_segment: signing
           - param: { name: algorithm }
           - param: { name: salt }
           - param: { name: nonce }
           - param: { name: cipher }
-          - param: { name: key_id }
-          - param: { name: kid }
+          - param: { name: [key_id, kid] }
     # SEED, the Korean standard block cipher (RFC 4269). `seed` is also
     # database seeding (`/db/seed`) and a PRNG seed, so it needs a cipher
     # mode or operation next to it.
@@ -95,6 +95,9 @@ examples:
     - { url: /tools/aria-label/encode }
     - { method: POST, url: /api/lsh }
     - { method: POST, url: /api/signature, params: [{ name: signature, type: json }] }
+    - { method: POST, url: /docs/signatures, params: [{ name: signature, type: json }] }
+    - { url: /api/certificate, params: [{ name: cert }] }
+    - { url: /static/js/crypto.js }
     - { url: /docs/signatures, params: [{ name: page }] }
     - { method: POST, url: /api/lea }
     - { url: /api/lea/requests, params: [{ name: case_id }] }

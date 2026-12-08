@@ -76,6 +76,17 @@ describe "Detect Hasura metadata" do
     instance.detect("metadata/databases/default/tables/public_movies.yaml", content).should be_false
   end
 
+  it "ignores a metadata YAML where Hasura vocabulary only appears in comments" do
+    content = <<-YAML
+      # table configuration note
+      table:
+        name: movies
+        schema: public
+      YAML
+
+    instance.detect("metadata/databases/default/tables/public_movies.yaml", content).should be_false
+  end
+
   # The CLI v3 tables.yaml is only an index of include strings; it holds
   # no table of its own and must not be claimed.
   it "ignores an include-only tables.yaml without crashing" do

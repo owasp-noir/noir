@@ -7,7 +7,8 @@ build = ->(url : String, params : Array(Param)) do
 end
 
 # Symfony Console (setName + addArgument/addOption, getenv). The fixture also
-# trips php_pure (any <?php) and php_symfony (Symfony\ namespace), so 3 techs.
+# trips php_pure (any <?php), so 2 techs (standalone Symfony\Component\Console
+# no longer triggers php_symfony).
 endpoints = [
   build.call("cli://cli_symfony", [
     Param.new("API_TOKEN", "", "env"),
@@ -23,7 +24,7 @@ endpoints = [
 ]
 
 FunctionalTester.new("fixtures/php/cli_symfony/", {
-  :techs     => 3,
+  :techs     => 2,
   :endpoints => endpoints.size,
 }, endpoints).perform_tests
 

@@ -14,11 +14,16 @@ module Detector::Specification
     def detect(filename : String, file_contents : String) : Bool
       return false unless applicable?(filename)
 
-      if File.basename(filename) == "function.json"
+      if File.basename(filename).downcase == "function.json"
         # Substring guard before the full JSON parse — both must pass, so the
         # cheaper check goes first.
         return false unless file_contents.includes?("httpTrigger")
-        return false unless json_any?(file_contents)
+        begin
+          parse_json_lenient(file_contents)
+        rescue e
+          record_unparsable_document(filename, e)
+          return false
+        end
       else
         return false unless Noir::AzureFunctionsExtractor.code_first?(filename, file_contents)
       end

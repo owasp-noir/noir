@@ -75,12 +75,13 @@ Cli:
   key: dart_cli
   files: {extensions: [.dart]}
   match:
-    regex: 'package:args/|package:dcli/|\bArgParser\s*\(|\bCommandRunner\b|\bextends\s+Command\b|main\s*\(\s*List<String>'
+    regex: 'package:args/|package:dcli/|\bArgParser\s*\(|\bCommandRunner\b|\bextends\s+Command\b'
   examples:
     match:
       - {path: 'app.dart', content: "import 'package:args/args.dart';"}
     no_match:
       - {path: 'app.dart', content: "void main() { print('ready'); }"}
+      - {path: 'server.dart', content: "void main(List<String> args) { serve(handler, '0.0.0.0', 8080); }"}
 
 GetServer:
   key: dart_get_server
@@ -164,12 +165,15 @@ Serverpod:
     any:
       - all:
           - files: {basenames: [pubspec.yaml]}
-          - regex: '(^|\n)\s*serverpod(?:_[a-z0-9_]+)?\s*:'
+          - regex: '(?m)^[ \t]*serverpod(?:_server|_auth_server|_cloud_storage_\w+)?[ \t]*:'
       - all:
           - files: {extensions: [.dart]}
           - any:
-              - contains: 'package:serverpod/serverpod.dart'
-              - regex: '\bextends\s+(StreamingEndpoint|Endpoint)\b'
+              - contains: 'package:serverpod/'
+              - regex: '\bextends\s+StreamingEndpoint\b'
+              - all:
+                  - regex: '\bextends\s+Endpoint\b'
+                  - regex: '\bSession\s+\w+'
   examples:
     match:
       - path: 'pubspec.yaml'
@@ -187,9 +191,15 @@ Serverpod:
           import 'package:serverpod/serverpod.dart';
 
           class ExampleEndpoint extends Endpoint {}
-      - {path: 'project/lib/src/endpoints/example.dart', content: "class ExampleEndpoint extends Endpoint { }"}
+      - {path: 'project/lib/src/endpoints/example.dart', content: "class ExampleEndpoint extends Endpoint { Future<String> hi(Session session) async => 'hi'; }"}
       - {path: 'project/lib/src/endpoints/chat.dart', content: "class ChatEndpoint extends StreamingEndpoint { }"}
     no_match:
+      - path: 'pubspec.yaml'
+        content: |-
+          name: example
+          dependencies:
+            serverpod_client: ^2.0.0
+      - {path: 'project/lib/api.dart', content: "class UserEndpoint extends Endpoint { }"}
       - path: 'pubspec.yaml'
         content: |-
           name: example

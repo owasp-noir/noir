@@ -19,12 +19,13 @@ Cli:
   key: scala_cli
   files: {extensions: [.scala, .sc]}
   match:
-    regex: '\bscopt\b|\bOParser\b|\bcom\.monovore\.decline\b|\bimport\s+com\.monovore\.decline|\bOpts\.(?:option|flag|argument|arguments)\b|\bmainargs\b|@main\b|\borg\.rogach\.scallop\b|\bScallopConf\b|\bcom\.twitter\.app\b'
+    regex: '\bscopt\b|\bOParser\b|\bcom\.monovore\.decline\b|\bimport\s+com\.monovore\.decline|\bOpts\.(?:option|flag|argument|arguments)\b|\bmainargs\b|\borg\.rogach\.scallop\b|\bScallopConf\b|\bcom\.twitter\.app\b'
   examples:
     match:
       - {path: 'app.scala', content: "import scopt.OParser"}
     no_match:
       - {path: 'app.scala', content: "object Main extends App"}
+      - {path: 'Main.scala', content: "@main def run(): Unit = println(\"server\")"}
 
 Finatra:
   key: scala_finatra
@@ -53,11 +54,28 @@ Http4s:
   key: scala_http4s
   files: {extensions: [.scala, .sbt], basenames: [build.sbt]}
   match:
-    contains: [org.http4s, http4s-dsl]
+    any:
+      - contains:
+          - 'org.http4s.dsl'
+          - 'org.http4s.server'
+          - 'org.http4s.ember.server'
+          - 'org.http4s.blaze.server'
+          - 'org.http4s.HttpRoutes'
+          - 'org.http4s.HttpApp'
+          - 'http4s-dsl'
+          - 'http4s-ember-server'
+          - 'http4s-blaze-server'
+          - 'http4s-jetty-server'
+          - 'http4s-netty-server'
+      - all:
+          - contains: 'org.http4s'
+          - regex: '\b(?:HttpRoutes|HttpApp)\b'
   examples:
     match:
       - {path: Server.scala, content: "import org.http4s.HttpRoutes"}
+      - {path: Routes.scala, content: "import org.http4s.dsl.io._"}
     no_match:
+      - {path: Client.scala, content: "import org.http4s.ember.client.EmberClientBuilder"}
       - {path: Server.scala, content: "# unrelated framework"}
 
 Play:
@@ -67,12 +85,20 @@ Play:
     any:
       - all:
           - files: {extensions: [.scala]}
-          - contains:
-              - 'play.api.mvc'
-              - 'play.api.routing'
-              - 'play.api.libs.json'
-              - 'BaseController'
-              - 'AbstractController'
+          - any:
+              - contains:
+                  - 'play.api.mvc'
+                  - 'play.api.routing'
+                  - 'play.api.libs.json'
+              - all:
+                  - contains:
+                      - 'BaseController'
+                      - 'AbstractController'
+                  - contains:
+                      - 'ControllerComponents'
+                      - 'Action {'
+                      - 'Action('
+                      - 'play.api.'
       - all:
           - files: {extensions: [routes, routes.conf]}
           - regex: '(?ms)^\s*(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+'
@@ -82,10 +108,11 @@ Play:
       - {path: 'routes', content: "GET /users controllers.Users.list(page: Option[Int])"}
       - {path: 'routes.conf', content: "POST /users/:id controllers.Users.update(id: Long, name: Option[String] ?= None)"}
       - {path: 'test.scala', content: "import play.api.mvc._"}
-      - {path: 'test.scala', content: "class Users extends BaseController"}
-      - {path: 'test.scala', content: "class Users extends AbstractController"}
+      - {path: 'test.scala', content: "class Users(val controllerComponents: ControllerComponents) extends BaseController"}
+      - {path: 'test.scala', content: "class Users(cc: ControllerComponents) extends AbstractController(cc)"}
       - {path: 'test.scala', content: "import play.api.routing.Router"}
     no_match:
+      - {path: 'test.scala', content: "trait BaseController"}
       - {path: 'test.scala', content: "import scala.concurrent.Future"}
       - {path: 'test.java', content: "import play.api.mvc._"}
       - {path: 'routes', content: "# Just comments"}

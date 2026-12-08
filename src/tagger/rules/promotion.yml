@@ -8,9 +8,16 @@ tag:
   tagger: Promotion
   description: Coupon, point, reward or gift card endpoint; review for business-logic flaws such as reusing a single-use coupon, race conditions that grant or spend a balance more than once, negative or tampered amounts, and guessable codes.
 match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
   any:
     - path_segment: [coupon, coupons, voucher, vouchers, giftcard, giftcards,
                      reward, rewards, cashback, promotion, promotions, promo, promocode]
+    # Hyphenated/underscored `/gift-card` and `/gift_cards` split into `gift` + `card(s)`.
+    - all:
+        - path_segment: gift
+        - path_segment: [card, cards]
     # A code applied on some other route, e.g. POST /orders with couponCode.
     - param:
         name: [coupon_code, coupon_id, promo_code, promotion_code, voucher_code,
@@ -31,10 +38,13 @@ examples:
     - { method: POST, url: /api/coupons/apply }
     - { method: POST, url: /api/orders, params: [{ name: couponCode, type: json }] }
     - { method: POST, url: /giftcard/redeem }
+    - { method: POST, url: /gift-card/redeem }
+    - { method: POST, url: /api/gift_cards/apply }
     - { url: /member/mileage }
     - { method: POST, url: /api/points/use }
   no_match:
     - { url: /map/points }
     - { url: /api/games/points }
     - { url: "/vehicles/{id}/mileage" }
+    - { url: /static/js/coupon.js }
     - { url: /api/orders }

@@ -50,6 +50,17 @@ describe "Detect OData" do
     instance.detect("metadata.xml", %(<wsdl xmlns:x="http://docs.oasis-open.org/odata/ns/edm"/>)).should be_false
   end
 
+  it "rejects Entity Framework .edmx models without DataServices" do
+    ef_edmx = <<-XML
+      <edmx:Edmx Version="3.0" xmlns:edmx="http://schemas.microsoft.com/ado/2009/11/edmx">
+        <edmx:Runtime>
+          <edmx:ConceptualModels/>
+        </edmx:Runtime>
+      </edmx:Edmx>
+      XML
+    instance.detect("Model.edmx", ef_edmx).should be_false
+  end
+
   it "rejects a file with the wrong extension" do
     instance.detect("metadata.json", ODATA_V4_METADATA).should be_false
   end

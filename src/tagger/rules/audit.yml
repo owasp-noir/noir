@@ -7,8 +7,10 @@ tag:
   description: Audit or log endpoint; review access and protection against log tampering.
 match:
   not:
-    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
-                     woff, woff2, ttf, otf, eot]
+    any:
+      - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                         woff, woff2, ttf, otf, eot]
+      - url_contains: [/log-in, /log_in, /log-out, /log_out, /log-off, /log_off, /log-on, /log_on]
   any:
     - path_segment: [audit, audits, log, logs]
     - all:
@@ -25,6 +27,9 @@ examples:
     - { url: /users/history }
   no_match:
     - { url: /login }
+    - { method: POST, url: /users/log-in }
+    - { method: POST, url: /auth/log_out }
+    - { method: POST, url: /auth/log-off }
     - { url: /blog/posts }
     - { url: /orders/history }
     - { url: /orders/activity }

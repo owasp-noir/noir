@@ -35,47 +35,41 @@ Cli:
     any:
       - all:
           - files: {extensions: [.gemspec], basenames: [Gemfile]}
-          - regex: '\b(?:gem|add(?:_runtime)?_dependency)\s*\(?\s*[''"](?:thor|gli|slop|tty-option|commander|optimist|clamp|dry-cli)[''"]'
+          - regex: '(?m)^[^#\n]*\b(?:gem|add(?:_runtime)?_dependency)\s*\(?\s*[''"](?:thor|gli|slop|tty-option|commander|optimist|clamp|dry-cli)[''"]'
       - all:
           - files: {extensions: [.rb]}
           - any:
               - regex:
-                  - '\brequire\s+["'']optparse["'']'
-                  - '\bOptionParser\.new\b'
-                  - '<\s*Thor\b'
-                  - '\binclude\s+GLI::App\b'
-                  - '\bSlop\.(?:parse|new)\b'
-                  - '\binclude\s+TTY::Option\b'
-                  - '\binclude\s+Commander::Methods\b'
-                  - '\bARGV\s*\[\s*\d+\s*\]'
-                  - '\bOptimist(?:::|\.)options\b'
-                  - '<\s*Clamp::Command\b'
-                  - '<\s*Dry::CLI::Command\b'
-              - contains:
-                  - 'require "thor"'
-                  - 'require ''thor'''
+                  - '(?m)^[^#\n]*\brequire\s+["'']optparse["'']'
+                  - '(?m)^[^#\n]*\bOptionParser\.new\b'
+                  - '(?m)^[^#\n]*<\s*Thor\b'
+                  - '(?m)^[^#\n]*\binclude\s+GLI::App\b'
+                  - '(?m)^[^#\n]*\bSlop\.(?:parse|new)\b'
+                  - '(?m)^[^#\n]*\binclude\s+TTY::Option\b'
+                  - '(?m)^[^#\n]*\binclude\s+Commander::Methods\b'
+                  - '(?m)^[^#\n]*\bARGV\s*\[\s*\d+\s*\]'
+                  - '(?m)^[^#\n]*\bOptimist(?:::|\.)options\b'
+                  - '(?m)^[^#\n]*<\s*Clamp::Command\b'
+                  - '(?m)^[^#\n]*<\s*Dry::CLI::Command\b'
+                  - '(?m)^[^#\n]*\brequire\s+["'']thor["'']'
   examples:
     match:
       - {path: 'Gemfile', content: "s.add_runtime_dependency('thor')"}
     no_match:
       - {path: 'Gemfile', content: "require 'optparse_extra'"}
+      - {path: 'Gemfile', content: "# gem 'thor'"}
 
 Grape:
   key: ruby_grape
   gate: {extensions: [.rb, .ru, .gemspec], basenames: [Gemfile, Gemfile.lock]}
   match:
     any:
-      - all:
-          - files: {path_segments: [Gemfile]}
-          - regex: '\bgem\s*\(?\s*[''"](?:grape)[''"]'
-      - all:
-          - files: {extensions: [.gemspec]}
-          - regex: '\badd(?:_runtime)?_dependency\s*\(?\s*[''"](?:grape)[''"]'
+      - ruby_dependency: grape
       - all:
           - files: {extensions: [.rb]}
-          - any:
-              - contains: 'Grape::API'
-              - regex: 'require\s+[''"]grape[''"]'
+          - regex:
+              - '(?m)^[^#\n]*\bGrape::API\b'
+              - '(?m)^[^#\n]*\brequire\s+[''"]grape[''"]'
   examples:
     match:
       - {path: 'Gemfile', content: "gem 'grape'"}
@@ -88,6 +82,8 @@ Grape:
       - {path: 'Gemfile.d/my.gemspec', content: "s.add_dependency('grape')"}
     no_match:
       - {path: 'app.rb', content: "puts 'hi'"}
+      - {path: 'Gemfile', content: "# gem 'grape'"}
+      - {path: 'app.rb', content: "# require 'grape'"}
 
 Graphql:
   key: ruby_graphql
@@ -129,7 +125,9 @@ Hanami:
           Gem::Specification.new do |s|
             s.add_dependency 'hanami', '~> 2.0'
           end
+      - {path: 'Gemfile.d/my.gemspec', content: "s.add_dependency 'hanami'"}
     no_match:
+      - {path: Gemfile, content: "# gem 'hanami'"}
       - path: hanami.gemspec
         content: |-
           Gem::Specification.new do |spec|
@@ -142,21 +140,15 @@ Padrino:
   gate: {extensions: [.rb, .ru, .gemspec], basenames: [Gemfile, Gemfile.lock]}
   match:
     any:
-      - all:
-          - files: {path_segments: [Gemfile]}
-          - regex: '\bgem\s*\(?\s*[''"](?:padrino|padrino-core)[''"]'
-      - all:
-          - files: {extensions: [.gemspec]}
-          - regex: '\badd(?:_runtime)?_dependency\s*\(?\s*[''"](?:padrino|padrino-core)[''"]'
+      - ruby_dependency: padrino
+      - ruby_dependency: padrino-core
       - all:
           - files: {extensions: [.rb]}
-          - any:
-              - contains:
-                  - 'Padrino::Application'
-                  - 'Padrino.mount'
-              - regex:
-                  - 'require\s+[''"]padrino-core[''"]'
-                  - 'require\s+[''"]padrino[''"]'
+          - regex:
+              - '(?m)^[^#\n]*\bPadrino::Application\b'
+              - '(?m)^[^#\n]*\bPadrino\.mount\b'
+              - '(?m)^[^#\n]*\brequire\s+[''"]padrino-core[''"]'
+              - '(?m)^[^#\n]*\brequire\s+[''"]padrino[''"]'
   examples:
     match:
       - {path: 'Gemfile', content: "gem 'padrino'"}
@@ -186,6 +178,7 @@ Padrino:
       - {path: 'Gemfile.d/my.gemspec', content: "s.add_dependency('padrino-core')"}
     no_match:
       - {path: 'Gemfile', content: "gem 'sinatra'"}
+      - {path: 'Gemfile', content: "# gem 'padrino'"}
       - path: 'foo.gemspec'
         content: |-
           Gem::Specification.new do |s|
@@ -211,10 +204,10 @@ Rails:
           - not:
               files: {path_segments: [Gemfile]}
           - regex:
-              - '(^|\W)[A-Za-z_:][\w:]*\.routes\.draw\b'
-              - '(^|\W)Rails\.application\b'
-              - '(^|\W)Rails::Application\b'
-              - '(^|\s)require\s+["'']rails/all["'']'
+              - '(?m)^[^#\n]*?(?:^|\W)[A-Za-z_:][\w:]*\.routes\.draw\b'
+              - '(?m)^[^#\n]*?(?:^|\W)Rails\.application\b'
+              - '(?m)^[^#\n]*?(?:^|\W)Rails::Application\b'
+              - '(?m)^[^#\n]*?(?:^|\s)require\s+["'']rails/all["'']'
   examples:
     match:
       - {path: 'Gemfile', content: "gem 'rails'"}
@@ -273,6 +266,7 @@ Rails:
         content: |-
           gem 'sinatra'
           gem 'rack'
+      - {path: 'Gemfile', content: "# gem 'rails'"}
       - path: 'sinatra-thing.gemspec'
         content: |-
           Gem::Specification.new do |s|
@@ -298,7 +292,7 @@ Rails:
       - path: 'lib/thing.rb'
         content: |-
           # This gem works with Rails, Sinatra and Hanami applications.
-          # See the rails/all guide for details.
+          # See Rails.application and the rails/all guide for details.
           module Thing
           end
       - {path: 'Gemfile.d/routes.rb', content: "Rails.application.routes.draw do"}
@@ -308,19 +302,13 @@ Roda:
   gate: {extensions: [.rb, .ru, .gemspec], basenames: [Gemfile, Gemfile.lock]}
   match:
     any:
-      - all:
-          - files: {path_segments: [Gemfile]}
-          - regex: '\bgem\s*\(?\s*[''"](?:roda)[''"]'
-      - all:
-          - files: {extensions: [.gemspec]}
-          - regex: '\badd(?:_runtime)?_dependency\s*\(?\s*[''"](?:roda)[''"]'
+      - ruby_dependency: roda
       - all:
           - files: {extensions: [.rb]}
-          - any:
-              - regex:
-                  - '<\s*Roda\b'
-                  - 'require\s+[''"]roda[''"]'
-              - contains: 'Roda.route'
+          - regex:
+              - '(?m)^[^#\n]*<\s*Roda\b'
+              - '(?m)^[^#\n]*\brequire\s+[''"]roda[''"]'
+              - '(?m)^[^#\n]*\bRoda\.route\b'
   examples:
     match:
       - {path: 'Gemfile', content: "gem 'roda'"}
@@ -334,6 +322,7 @@ Roda:
       - {path: 'Gemfile.d/my.gemspec', content: "s.add_dependency('roda')"}
     no_match:
       - {path: 'Gemfile', content: "gem 'sinatra'"}
+      - {path: 'Gemfile', content: "# gem 'roda'"}
 
 Sinatra:
   key: ruby_sinatra
@@ -360,10 +349,13 @@ Sinatra:
             s.add_dependency('sinatra', "~> 4.0")
           end
       - {path: Gemfile, content: "gem('sinatra', '~> 4.0')"}
+      - {path: 'Gemfile.d/my.gemspec', content: "s.add_dependency('sinatra')"}
     no_match:
+      - {path: Gemfile, content: "# gem 'sinatra'"}
       - path: foo.gemspec
         content: |-
           Gem::Specification.new do |s|
+            # s.add_dependency 'sinatra'
             s.add_dependency 'rails'
           end
       - path: foo.gemspec

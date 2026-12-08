@@ -61,21 +61,27 @@ module Noir
     # Whether the file declares at least one HTTP trigger in a code-first
     # programming model. A cheap substring gate runs before each regex.
     def code_first?(path : String, content : String) : Bool
-      if path.ends_with?(".cs")
-        content.includes?("HttpTrigger") && content.scan(CS_TRIGGER).any? { |m| m[1] == "Http" }
-      elsif path.ends_with?(".py")
+      ext = File.extname(path).downcase
+      if ext == ".cs"
+        return false unless content.includes?("HttpTrigger")
+        code = JSRouteExtractor.strip_js_comments(content.gsub(CS_VERBATIM, &.tr("\\", "/")))
+        code.scan(CS_TRIGGER).any? { |m| m[1] == "Http" }
+      elsif ext == ".py"
         content.includes?("azure") && content.matches?(PY_IMPORT) && content.matches?(PY_DECORATOR)
       elsif js_path?(path)
-        js_app?(content) && content.matches?(JS_CALL)
+        return false unless js_app?(content) && content.matches?(JS_CALL)
+        code = JSRouteExtractor.strip_js_comments(content)
+        js_app?(code) && code.matches?(JS_CALL)
       else
         false
       end
     end
 
     def extract(path : String, content : String) : Array(Trigger)
-      if path.ends_with?(".cs")
+      ext = File.extname(path).downcase
+      if ext == ".cs"
         csharp(content)
-      elsif path.ends_with?(".py")
+      elsif ext == ".py"
         python(content)
       elsif js_path?(path)
         javascript(content)

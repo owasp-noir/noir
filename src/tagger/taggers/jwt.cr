@@ -23,6 +23,7 @@ class JwtTagger < Tagger
     csrf xsrf captcha recaptcha turnstile authenticity nonce
     reset unlock confirmation verification invitation activation remember unsubscribe
     page pagination next continuation cursor sync
+    device fcm apns push stripe paypal card payment
   ]
 
   # HTTP auth schemes that are not bearer/JWT; when an Authorization value
@@ -88,7 +89,8 @@ class JwtTagger < Tagger
   end
 
   private def auth_url?(url : String) : Bool
-    parts = url.downcase.tr("-", "_").split(/[\/\.]+/, remove_empty: true)
+    path = Noir::URLPath.tag_path(url)
+    parts = path.tr("-", "_").split(/[\/\.]+/, remove_empty: true)
     parts.any? { |part| AUTH_PATH_PARTS.includes?(part) }
   end
 end

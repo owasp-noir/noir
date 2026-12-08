@@ -27,7 +27,10 @@ module Noir
     JAVA_DSL = "org.apache.camel"
     XML_DSL  = /camel\.apache\.org\/schema|<camel[\s>]/
     # `/m`: in Crystal, `^` matches only at the start of the string without it.
-    YAML_DSL = /^-[ \t]+(?:rest|route|from|restConfiguration|rest-configuration):/m
+    # Require a block mapping header (`- key:` with no inline scalar value)
+    # plus a Camel-specific child key so generic YAML lists (`- from: a@b`,
+    # `- route: /x`) do not false-positive as Camel YAML DSL.
+    YAML_DSL = /^-[ \t]+(?:(?:restConfiguration|rest-configuration):[ \t]*(?:#.*)?$|rest:[ \t]*(?:#.*)?\r?\n(?:[ \t]+[^\r\n]*\r?\n)*?[ \t]+(?:path|uri|get|post|put|patch|delete|head|verb):|route:[ \t]*(?:#.*)?\r?\n(?:[ \t]+[^\r\n]*\r?\n)*?[ \t]+from:[ \t]*(?:#.*)?$|from:[ \t]*(?:#.*)?\r?\n(?:[ \t]+[^\r\n]*\r?\n)*?[ \t]+uri:)/m
 
     # Camel `RestParamType` -> noir param type.
     PARAM_TYPES = {"path" => "path", "query" => "query", "header" => "header", "body" => "json", "formData" => "form"}

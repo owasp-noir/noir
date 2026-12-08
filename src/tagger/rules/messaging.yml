@@ -10,7 +10,12 @@ tag:
   description: SMS or KakaoTalk message sending endpoint; review for missing authentication and rate limits (SMS pumping and spam at the operator's cost), caller-controlled recipients or sender numbers, and message content injection.
 match:
   any:
-    - path_segment: [sms, alimtalk, friendtalk]
+    # A static asset (`/img/sms.svg`, `/js/alimtalk.js`) is not a send route.
+    - all:
+        - path_segment: [sms, alimtalk, friendtalk]
+        - not:
+            path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                             woff, woff2, ttf, otf, eot]
     # `lms` is also a learning management system and `mms` is rarer, so
     # they count only on a route that sends.
     - all:
@@ -35,4 +40,6 @@ examples:
     - { url: /messages }
     - { method: POST, url: /api/chat/messages, params: [{ name: message, type: json }] }
     - { url: /lms/courses }
+    - { url: /static/img/sms.svg }
+    - { url: /js/alimtalk.js }
     - { method: POST, url: /api/send, params: [{ name: to, type: json }, { name: from, type: json }] }

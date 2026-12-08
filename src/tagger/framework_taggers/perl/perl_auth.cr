@@ -97,11 +97,12 @@ class PerlAuthTagger < FrameworkTagger
       j = idx
       limit = [idx + 4, lines.size - 1].min
       while j <= limit
-        io << lines[j] << ' '
+        clean = lines[j].sub(/#.*/, "")
+        io << clean << ' '
         # Stop at the handler body (`sub`) or end of statement. Match `sub`
         # as a keyword, not a substring, so paths like `/subscription`
         # don't end the scan before a wrapper on the following line.
-        break if lines[j].matches?(/\bsub\b/) || lines[j].includes?(';')
+        break if clean.matches?(/\bsub\b/) || clean.includes?(';')
         j += 1
       end
     end
@@ -261,14 +262,21 @@ class PerlAuthTagger < FrameworkTagger
   # (Catalyst) that performs an auth check protects every route in the
   # file.
   private def check_global_guard(lines : Array(String)) : String?
-    lines.each_with_index do |line, idx|
+    lines.each_with_index do |raw, idx|
+      line = raw.sub(/#.*/, "")
       next unless line.matches?(GLOBAL_GUARD_BLOCK_START)
 
       end_idx = [idx + 15, lines.size - 1].min
+      depth = 0
+      opened = false
       (idx..end_idx).each do |i|
-        if lines[i].matches?(GLOBAL_GUARD_KEYWORDS)
+        clean = lines[i].sub(/#.*/, "")
+        if clean.matches?(GLOBAL_GUARD_KEYWORDS)
           return global_guard_description(line)
         end
+        depth += clean.count('{') - clean.count('}')
+        opened ||= clean.includes?('{')
+        break if opened && depth <= 0
       end
     end
     nil

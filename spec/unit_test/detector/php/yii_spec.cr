@@ -86,4 +86,12 @@ describe "Detect Yii2" do
     instance.detect("index.html", "<html></html>").should be_false
     instance.detect("app.js", "console.log('hello')").should be_false
   end
+
+  it "enforces basename and boundary checks and supports composer.lock" do
+    instance.detect("MyYii.php", "<?php class YiiAdapter {}").should be_false
+    instance.detect("Yii.php", "<?php class YiiAdapter {}").should be_false
+    instance.detect("my_vendor/yiisoft/foo.php", "<?php echo 1;").should be_false
+    instance.detect("composer.lock", %({"packages": [{"name": "yiisoft/yii2"}]})).should be_true
+    instance.detect("src/App.php", "<?php\nuse \\Yii\\web\\Controller;").should be_true
+  end
 end

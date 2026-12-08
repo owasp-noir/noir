@@ -34,6 +34,13 @@ module Detector::Specification
     # those is a full scan of the file.
     HASURA_VOCABULARY = /\b(?:select_permissions|insert_permissions|update_permissions|delete_permissions|object_relationships|array_relationships|configuration|is_enum|apollo_federation_config|remote_relationships|computed_fields|event_triggers)\b/
 
+    HASURA_TABLE_KEYS = Set{
+      "select_permissions", "insert_permissions", "update_permissions",
+      "delete_permissions", "object_relationships", "array_relationships",
+      "configuration", "is_enum", "apollo_federation_config",
+      "remote_relationships", "computed_fields", "event_triggers",
+    }
+
     def detect(filename : String, file_contents : String) : Bool
       return false unless applicable?(filename)
 
@@ -47,10 +54,10 @@ module Detector::Specification
     def applicable?(filename : String) : Bool
       return false unless filename.ends_with?(".yaml") || filename.ends_with?(".yml")
 
-      path = filename.gsub('\\', '/')
-      return true if path.includes?(METADATA_SEGMENT) || path.starts_with?("metadata/")
+      rel = base_relative_path(filename).gsub('\\', '/')
+      return true if rel.includes?(METADATA_SEGMENT) || rel.starts_with?("metadata/")
 
-      basename = File.basename(path)
+      basename = File.basename(rel)
       basename == "tables.yaml" || basename == "rest_endpoints.yaml"
     end
 
@@ -89,15 +96,17 @@ module Detector::Specification
       if entries = data.as_a?
         # The flat form. `!include` index files are arrays of strings and
         # carry no table definition of their own.
-        return entries.any? { |entry| entry.as_h?.try(&.has_key?(YAML::Any.new("table"))) || false }
+        return entries.any? { |entry| hasura_table_entry?(entry) }
       end
 
-      if root = data.as_h?
-        # The CLI v3 per-table form.
-        return root.has_key?(YAML::Any.new("table"))
-      end
+      hasura_table_entry?(data)
+    end
 
-      false
+    private def hasura_table_entry?(entry : YAML::Any) : Bool
+      return false unless hash = entry.as_h?
+      return false unless hash.has_key?(YAML::Any.new("table"))
+
+      hash.any? { |k, _| (key = k.as_s?) ? HASURA_TABLE_KEYS.includes?(key) : false }
     end
   end
 end

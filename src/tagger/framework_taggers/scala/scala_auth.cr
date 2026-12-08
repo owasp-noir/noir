@@ -7,33 +7,31 @@ class ScalaAuthTagger < FrameworkTagger
   @lexer_cache = Hash(String, Tuple(Array(String), Array(String))).new
   # Play Framework auth patterns
   PLAY_AUTH_PATTERNS = [
-    {/Authenticated\s*[\{\(]/, "Play Authenticated action"},
-    {/AuthenticatedAction/, "Play AuthenticatedAction"},
-    {/WithAuthentication/, "Play WithAuthentication"},
-    {/Security\.Authenticated/, "Play Security.Authenticated"},
-    {/deadbolt/, "Play Deadbolt authorization"},
-    {/SubjectPresent/, "Play Deadbolt SubjectPresent"},
-    {/Restrict\s*\(/, "Play Deadbolt Restrict"},
-    {/Dynamic\s*\(/, "Play Deadbolt Dynamic"},
-    {/silhouette\.SecuredAction/, "Play Silhouette SecuredAction"},
-    {/silhouette\.UserAwareAction/, "Play Silhouette UserAwareAction"},
+    {/\bAuthenticated\s*[\{\(]/, "Play Authenticated action"},
+    {/\bAuthenticatedAction\b/, "Play AuthenticatedAction"},
+    {/\bWithAuthentication\b/, "Play WithAuthentication"},
+    {/\bSecurity\.Authenticated\b/, "Play Security.Authenticated"},
+    {/\bdeadbolt\b/, "Play Deadbolt authorization"},
+    {/\bSubjectPresent\b/, "Play Deadbolt SubjectPresent"},
+    {/\bRestrict\s*\(/, "Play Deadbolt Restrict"},
+    {/\bDynamic\s*\(/, "Play Deadbolt Dynamic"},
+    {/\bsilhouette\.SecuredAction\b/, "Play Silhouette SecuredAction"},
   ]
 
   # Akka HTTP auth directives
   AKKA_AUTH_PATTERNS = [
-    {/authenticateBasic\s*\(/, "Akka HTTP authenticateBasic"},
-    {/authenticateOAuth2\s*\(/, "Akka HTTP authenticateOAuth2"},
-    {/authorize\s*\(/, "Akka HTTP authorize directive"},
-    {/authenticateOrRejectWithChallenge/, "Akka HTTP authenticateOrRejectWithChallenge"},
-    {/extractCredentials/, "Akka HTTP extractCredentials"},
+    {/\bauthenticateBasic\s*\(/, "Akka HTTP authenticateBasic"},
+    {/\bauthenticateOAuth2\s*\(/, "Akka HTTP authenticateOAuth2"},
+    {/\bauthorize\s*\(/, "Akka HTTP authorize directive"},
+    {/\bauthenticateOrRejectWithChallenge\b/, "Akka HTTP authenticateOrRejectWithChallenge"},
+    {/\bextractCredentials\b/, "Akka HTTP extractCredentials"},
   ]
 
   # Scalatra auth patterns
   SCALATRA_AUTH_PATTERNS = [
-    {/basicAuth\s*\{/, "Scalatra basicAuth"},
-    {/scentry/, "Scalatra Scentry auth"},
-    {/isAuthenticated/, "Scalatra isAuthenticated check"},
-    {/userOption/, "Scalatra userOption check"},
+    {/\bbasicAuth\s*\{/, "Scalatra basicAuth"},
+    {/\bscentry\b/, "Scalatra Scentry auth"},
+    {/\bisAuthenticated\b/, "Scalatra isAuthenticated check"},
   ]
 
   def self.target_techs : Array(String)
@@ -107,11 +105,10 @@ class ScalaAuthTagger < FrameworkTagger
     depth = 0
     opened = false
     (def_idx..end_idx).each do |i|
-      current_code = code_lines[i]
       current_masked = masked_lines[i]
       break if i > def_idx && current_masked.matches?(/^\s*(?:(?:override|private|protected|final|inline)\s+)*def\s/)
       PLAY_AUTH_PATTERNS.each do |pattern, desc|
-        return desc if current_code.matches?(pattern)
+        return desc if current_masked.matches?(pattern)
       end
       depth += current_masked.count('{') - current_masked.count('}')
       opened ||= current_masked.includes?('{')
@@ -126,14 +123,14 @@ class ScalaAuthTagger < FrameworkTagger
   private def check_auth_patterns(code_lines : Array(String), masked_lines : Array(String), line_idx : Int32) : String?
     all_patterns = PLAY_AUTH_PATTERNS + SCALATRA_AUTH_PATTERNS
 
-    # Upward, stopping at the end of the previous block.
+    # Upward, stopping at the end of the previous block or def boundary.
     idx = line_idx - 1
     while idx >= 0 && idx >= line_idx - 5
-      current_code = code_lines[idx]
       current_masked = masked_lines[idx]
       break if current_masked.strip.ends_with?('}')
+      break if current_masked.matches?(/^\s*(?:(?:override|private|protected|final|inline)\s+)*def\s/)
       all_patterns.each do |pattern, desc|
-        return desc if current_code.matches?(pattern)
+        return desc if current_masked.matches?(pattern)
       end
       idx -= 1
     end
@@ -143,10 +140,10 @@ class ScalaAuthTagger < FrameworkTagger
     depth = 0
     opened = false
     (line_idx..end_idx).each do |i|
-      current_code = code_lines[i]
       current_masked = masked_lines[i]
+      break if i > line_idx && current_masked.matches?(/^\s*(?:(?:override|private|protected|final|inline)\s+)*def\s/)
       all_patterns.each do |pattern, desc|
-        return desc if current_code.matches?(pattern)
+        return desc if current_masked.matches?(pattern)
       end
       depth += current_masked.count('{') - current_masked.count('}')
       opened ||= current_masked.includes?('{')

@@ -45,31 +45,64 @@ Cli:
     any:
       - all:
           - files: {basenames: [Cargo.toml]}
-          - contains: 'dependencies'
-          - regex: '(?m)^\s*(?:clap|structopt|argh|bpaf|pico\-args|getopts)\b'
+          - any:
+              - cargo_dependency: clap
+              - cargo_dependency: structopt
+              - cargo_dependency: argh
+              - cargo_dependency: bpaf
+              - cargo_dependency: pico-args
+              - cargo_dependency: getopts
       - all:
           - files: {extensions: [.rs]}
           - any:
               - regex:
-                  - '#\[\s*derive\s*\([^)]*\b(?:Parser|Subcommand|Args)\b'
+                  - '#\[\s*derive\s*\([^)]*\bclap::(?:Parser|Subcommand|Args)\b'
                   - '#\[\s*derive\s*\([^)]*\bStructOpt\b'
                   - '#\[\s*derive\s*\([^)]*\bFromArgs\b'
                   - '\buse\s+(?:clap|structopt|argh|bpaf|pico_args|getopts)\b|\b(?:clap|structopt|argh|bpaf|pico_args|getopts)::'
                   - '\b(?:std::)?env::args(?:_os)?\s*\('
+              - all:
+                  - regex: '#\[\s*derive\s*\([^)]*\b(?:Parser|Subcommand|Args)\b'
+                  - regex: '\bclap\b|#\[\s*(?:arg|command|clap)\s*\('
               - all:
                   - contains: 'clap'
                   - regex: '\bCommand::new\s*\('
   examples:
     match:
       - {path: 'app.rs', content: "use clap::Parser;"}
+      - path: 'app.rs'
+        content: |-
+          #[derive(Parser)]
+          struct Cli {
+              #[arg(long)]
+              verbose: bool,
+          }
+      - path: 'Cargo.toml'
+        content: |-
+          [dependencies]
+          clap = { version = "4", features = ["derive"] }
     no_match:
       - {path: 'app.rs', content: "let cmd = Command::new(\"sh\");"}
+      - path: 'parser.rs'
+        content: |-
+          use pest_derive::Parser;
+
+          #[derive(Parser)]
+          #[grammar = "expr.pest"]
+          struct ExprParser;
+      - path: 'Cargo.toml'
+        content: |-
+          [dependencies]
+          clap-verbosity-flag = "2"
+
+          [features]
+          clap = []
 
 Dioxus:
   key: rust_dioxus
   files: {basenames: [Cargo.toml]}
   match:
-    regex: '(?ms)^\s*(?:dioxus\s*[=.]|\[(?:[\w.-]+\.)?dependencies\.dioxus\])'
+    cargo_dependency: dioxus
   examples:
     match:
       - path: Cargo.toml
@@ -90,6 +123,10 @@ Dioxus:
           [dependencies]
           dioxus_router = "0.8"
           dioxus-cli = "0.8"
+      - path: Cargo.toml
+        content: |-
+          [features]
+          dioxus = []
       - {path: main.rs, content: "use dioxus::prelude::*;"}
 
 Gotham:
@@ -127,7 +164,7 @@ Leptos:
   key: rust_leptos
   files: {basenames: [Cargo.toml]}
   match:
-    regex: '(?ms)^\s*(?:leptos\s*[=.]|\[(?:[\w.-]+\.)?dependencies\.leptos\])'
+    cargo_dependency: leptos
   examples:
     match:
       - path: Cargo.toml
@@ -148,6 +185,10 @@ Leptos:
           [dependencies]
           leptos_router = "0.8"
           leptos-cli = "0.8"
+      - path: Cargo.toml
+        content: |-
+          [features]
+          leptos = []
       - {path: main.rs, content: "use leptos::prelude::*;"}
 
 Loco:
@@ -179,9 +220,7 @@ Ntex:
   key: rust_ntex
   files: {basenames: [Cargo.toml]}
   match:
-    all:
-      - contains: dependencies
-      - regex: '(?ms)^\s*(?:ntex\s*[=.]|\[(?:[\w.-]+\.)?dependencies\.ntex\])'
+    cargo_dependency: ntex
   examples:
     match:
       - path: Cargo.toml
@@ -206,6 +245,10 @@ Ntex:
         content: |-
           [dependencies]
           actix-web = "4"
+      - path: Cargo.toml
+        content: |-
+          [features]
+          ntex = []
       - {path: src/main.rs, content: "use ntex::web;"}
       - path: Cargo.lock
         content: |-
@@ -216,11 +259,11 @@ Ntex:
 Poem:
   key: rust_poem
   gate: {extensions: [.rs], basenames: [Cargo.toml, Cargo.lock]}
-  files: {extensions: [Cargo.toml]}
+  files: {basenames: [Cargo.toml]}
   match:
-    all:
-      - contains: dependencies
-      - regex: '(?ms)^\s*poem(-openapi)?\s*=\s*'
+    any:
+      - cargo_dependency: poem
+      - cargo_dependency: poem-openapi
   examples:
     match:
       - path: Cargo.toml
@@ -231,11 +274,19 @@ Poem:
         content: |-
           [dependencies]
           poem-openapi = { version = "5.0" }
+      - path: Cargo.toml
+        content: |-
+          [dependencies]
+          poem.workspace = true
     no_match:
       - path: Cargo.toml
         content: |-
           [dependencies]
           axum = {}
+      - path: Cargo.toml
+        content: |-
+          [features]
+          poem = []
       - {path: main.rs, content: "use poem::prelude::*;"}
 
 Rocket:

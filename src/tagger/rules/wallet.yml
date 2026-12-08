@@ -7,10 +7,17 @@ tag:
   tagger: Wallet
   description: Wallet endpoint (balance inquiry, deposit, withdrawal); review for concurrent-withdrawal races, IDOR on another user's wallet, and negative-amount abuse.
 match:
+  not:
+    path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
+                     woff, woff2, ttf, otf, eot]
   any:
-    - path_segment: [wallet, wallets, balance, withdraw, withdrawal, deposit]
+    - path_segment: [wallet, wallets]
     - param:
-        name: [wallet_id, walletId, balance, amount, deposit, withdraw, withdrawal]
+        name: [wallet_id, walletId]
+    - all:
+        - path_segment: [balance, withdraw, withdrawal, deposit]
+        - param:
+            name: [amount, currency, currency_code, balance, wallet_id, walletId]
 examples:
   match:
     - { method: GET, url: /wallet/balance }
@@ -22,5 +29,9 @@ examples:
     - { url: /balancer/health }
     - { url: /api/load-balancer }
     - { method: POST, url: /api/payment/refund }
+    - { method: POST, url: /api/survey, params: [{ name: amount, type: json }] }
+    - { method: POST, url: /member/withdrawal }
+    - { method: POST, url: /api/applications/123/withdraw, params: [{ name: reason, type: json }] }
+    - { url: /static/js/wallet.js }
     - { url: /api/cards/verify }
     - { url: /api/user/preferences }

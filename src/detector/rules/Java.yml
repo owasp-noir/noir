@@ -25,7 +25,10 @@ Cli:
           - 'joptsimple.'
       - regex:
           - '\bimport\s+com\.beust\.jcommander\.(?:\*|JCommander|Parameters?)\s*;'
-          - '\bnew\s+Options\s*\(\s*\)|\bOption\.builder\s*\(|\bnew\s+JCommander\s*\(|\bJCommander\.newBuilder\s*\(|\bnew\s+CmdLineParser\s*\(|\bnew\s+CommandLine\s*\('
+          - '\bOption\.builder\s*\(|\bnew\s+JCommander\s*\(|\bJCommander\.newBuilder\s*\(|\bnew\s+CmdLineParser\s*\(|\bnew\s+CommandLine\s*\('
+      - all:
+          - regex: '\bnew\s+Options\s*\(\s*\)'
+          - regex: '(?:\badd(?:Required)?Option\s*\(|\b(?:CommandLineParser|DefaultParser|PosixParser|GnuParser)\b)'
   examples:
     match:
       - {path: 'Tool.java', content: "import com.beust.jcommander.Parameter;"}
@@ -33,6 +36,7 @@ Cli:
       - {path: 'Tool.java', content: "import com.beust.jcommander.Parameters;"}
       - {path: 'Tool.java', content: "import com.beust.jcommander.*;"}
       - {path: 'Tool.java', content: "import picocli.CommandLine;"}
+      - {path: 'Tool.java', content: "Options opts = new Options(); opts.addOption(\"v\", false, \"verbose\");"}
       - path: 'Tool.java'
         content: |-
           import com.beust.jcommander.internal.Maps;
@@ -40,17 +44,19 @@ Cli:
     no_match:
       - {path: 'Tool.java', content: "import com.beust.jcommander.internal.Maps;"}
       - {path: 'Tool.java', content: "import com.beust.jcommander.ParameterException;"}
+      - {path: 'Store.java', content: "import org.rocksdb.Options;\nOptions opts = new Options();"}
 
 Dropwizard:
   key: java_dropwizard
   files: {extensions: [.java]}
   match:
-    contains: io.dropwizard
+    regex: 'io\.dropwizard\.(?!metrics\d*\b)'
   examples:
     match:
       - {path: App.java, content: "import io.dropwizard.core.Application;"}
     no_match:
       - {path: pom.xml, content: "<groupId>io.dropwizard</groupId>"}
+      - {path: App.java, content: "import io.dropwizard.metrics5.Timer;"}
       - {path: App.java, content: "import jakarta.ws.rs.Path;"}
 
 HelidonMp:
@@ -151,14 +157,14 @@ Micronaut:
   key: java_micronaut
   files: {extensions: [.java, .kt]}
   match:
-    contains: [io.micronaut, micronaut.io]
+    contains: io.micronaut
   examples:
     match:
       - {path: Controller.java, content: "import io.micronaut.http.annotation.Controller;"}
-      - {path: Controller.java, content: "// https://micronaut.io"}
       - {path: Controller.kt, content: "import io.micronaut.http.annotation.Controller"}
     no_match:
       - {path: pom.xml, content: "<groupId>io.micronaut</groupId>"}
+      - {path: Controller.java, content: "// see https://micronaut.io/docs"}
       - {path: Controller.java, content: "import jakarta.ws.rs.Path;"}
 
 Play:
@@ -205,9 +211,7 @@ Quarkus:
           - contains: 'io.quarkus'
       - all:
           - files: {extensions: [.java, .kt]}
-          - contains:
-              - 'io.quarkus'
-              - 'quarkus.io'
+          - contains: 'io.quarkus'
   examples:
     match:
       - {path: 'Routes.java', content: "import io.quarkus.vertx.web.Route;"}
@@ -224,6 +228,7 @@ Quarkus:
       - {path: 'build.gradle', content: "implementation 'io.quarkus:quarkus-rest'"}
     no_match:
       - {path: 'pom.xml', content: "<groupId>org.springframework.boot</groupId>"}
+      - {path: 'GreetingResource.java', content: "// https://quarkus.io/guides\nimport jakarta.ws.rs.Path;"}
       - {path: 'GreetingResource.java', content: "import jakarta.ws.rs.Path;"}
 
 Spark:
@@ -375,10 +380,16 @@ Wicket:
     any:
       - all:
           - files: {extensions: [.java]}
-          - contains:
-              - 'org.apache.wicket'
-              - 'extends WebApplication'
-              - '@MountPath'
+          - any:
+              - contains:
+                  - 'org.apache.wicket'
+                  - '@MountPath'
+              - all:
+                  - contains: 'extends WebApplication'
+                  - contains:
+                      - 'mountPage'
+                      - 'getHomePage'
+                      - 'WebPage'
       - all:
           - files: {extensions: [.gradle, .gradle.kts, .xml, .properties, .yml, .yaml]}
           - contains:
@@ -392,5 +403,7 @@ Wicket:
       - {path: 'build.gradle', content: "implementation(\"org.apache.wicket:wicket-core:9.17.0\")"}
       - {path: 'Application.java', content: "import org.apache.wicket.protocol.http.WebApplication;"}
       - {path: 'ProductPage.java', content: "@MountPath(\"/products\")"}
+      - {path: 'App.java', content: "public class App extends WebApplication { public Class<? extends WebPage> getHomePage() { return Home.class; } }"}
     no_match:
       - {path: 'pom.xml', content: "<artifactId>spring-web</artifactId>"}
+      - {path: 'App.java', content: "public class MyApp extends WebApplication { public void start() {} }"}

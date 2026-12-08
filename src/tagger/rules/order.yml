@@ -9,7 +9,7 @@ match:
   path_segment: [order, orders, cart, carts, basket, baskets]
   not:
     any:
-      - url_contains: [/work-order, /work_order]
+      - url_contains: [/work-order, /work_order, sort-order, sort_order, display-order, display_order]
       - path_extension: [css, js, mjs, map, png, jpg, jpeg, gif, svg, ico, webp,
                          woff, woff2, ttf, otf, eot]
 examples:
@@ -24,5 +24,7 @@ examples:
     - { url: /api/products, params: [{ name: order }] }
     - { url: /api/work-orders }
     - { url: /api/work_orders }
+    - { method: PUT, url: /api/menus/sort-order }
+    - { method: PATCH, url: "/api/categories/{id}/display_order" }
     - { url: /api/basketball }
     - { url: /assets/cart.svg }
