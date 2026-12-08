@@ -151,6 +151,22 @@ describe "Endpoint equality" do
   end
 
   describe "#push_param" do
+    it "adds schema evidence without replacing a recorded value" do
+      endpoint = Endpoint.new("/books", "GET")
+      endpoint.push_param(Param.new("limit", "10", "query"))
+      typed = Param.new("limit", "", "query")
+      typed.schema = ParamSchema.new("integer", enum_values: [10_i64, 20_i64] of ParamSchema::Scalar)
+      typed.required = false
+      endpoint.push_param(typed)
+
+      merged = endpoint.params.first
+      endpoint.params.size.should eq(1)
+      merged.value.should eq("10")
+      merged.required.should be_false
+      Param.from_json(merged.to_json).schema.not_nil!.enum_values.should eq(typed.schema.not_nil!.enum_values)
+      Param.from_yaml(merged.to_yaml).schema.not_nil!.data_type.should eq("integer")
+    end
+
     it "dedups by (name, request_type) but keeps distinct params" do
       endpoint = Endpoint.new("/p", "GET")
       endpoint.push_param(Param.new("id", "", "query"))

@@ -710,8 +710,52 @@ module OutputBuilderOasCommon
     methods
   end
 
-  private def schema_string : JSON::Any
-    json_any({"type" => "string"})
+  private def param_schema(shape : ParamSchema?) : JSON::Any
+    return json_any({"type" => "string"}) unless shape
+
+    schema = {"type" => JSON::Any.new(shape.data_type)}
+    if values = shape.enum_values
+      schema["enum"] = json_any(values) unless values.empty?
+    end
+    case shape.data_type
+    when "array"
+      schema["items"] = shape.items ? param_schema(shape.items) : json_any({} of String => String)
+    when "object"
+      if properties = shape.properties
+        return object_schema(properties.to_h { |field| {field.name, param_schema(field.schema)} },
+          properties.select(&.required).map(&.name))
+      end
+    end
+    JSON::Any.new(schema)
+  end
+
+  private def object_schema(properties : Hash(String, JSON::Any), required : Array(String)) : JSON::Any
+    schema = {"type" => JSON::Any.new("object"), "properties" => JSON::Any.new(properties)}
+    schema["required"] = json_any(required) unless required.empty?
+    JSON::Any.new(schema)
+  end
+
+  private def openapi_parameter(param : Param, location : String) : Hash(String, JSON::Any)
+    {"name" => JSON::Any.new(param.name), "in" => JSON::Any.new(location),
+     "required" => JSON::Any.new(location == "path" || param.required == true), "schema" => param_schema(param.schema)}
+  end
+
+  private def swagger_parameter(param : Param, location : String) : Hash(String, JSON::Any)
+    shape = param.schema
+    required = location == "path" || param.required == true
+    # Swagger 2 non-body parameters can only represent primitive types
+    # and arrays of Items Objects, never object properties.
+    return swagger_parameter(param.name, location, required) unless swagger_items_schema?(shape)
+
+    schema = param_schema(shape).as_h
+    {"name" => JSON::Any.new(param.name), "in" => JSON::Any.new(location),
+     "type" => schema["type"], "required" => JSON::Any.new(required)}.merge(schema)
+  end
+
+  private def swagger_items_schema?(shape : ParamSchema?) : Bool
+    return false unless shape
+    return swagger_items_schema?(shape.items) if shape.data_type == "array"
+    shape.data_type.in?("string", "boolean", "integer", "number")
   end
 
   # `values` are the concrete values a route spells out for the parameter,

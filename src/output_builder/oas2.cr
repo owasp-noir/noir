@@ -27,6 +27,8 @@ class OutputBuilderOas2 < OutputBuilder
       cookie_names = [] of String
       json_properties = {} of String => JSON::Any
       xml_properties = {} of String => JSON::Any
+      json_required = [] of String
+      xml_required = [] of String
       has_form = false
       has_file = false
 
@@ -43,12 +45,13 @@ class OutputBuilderOas2 < OutputBuilder
         case param.request_type
         when "json"
           # JSON body parameters should be represented as a body parameter in OAS2
-          json_properties[param.name] = schema_string
+          json_properties[param.name] = param_schema(param.schema)
+          json_required << param.name if param.required
           consumes << "application/json" unless consumes.includes?("application/json")
         when "form"
           # Form data parameters
           has_form = true
-          parameters << swagger_parameter(param.name, "formData", false)
+          parameters << swagger_parameter(param, "formData")
           # Prefer multipart once a file field is present; otherwise urlencoded.
           unless has_file || consumes.includes?("application/x-www-form-urlencoded") || consumes.includes?("multipart/form-data")
             consumes << "application/x-www-form-urlencoded"
@@ -67,20 +70,21 @@ class OutputBuilderOas2 < OutputBuilder
           # used to emit `in: query`, so `/xml` looked like `?body=` while
           # `-f json` kept `param_type: xml`. Mirror the JSON body shape
           # under `application/xml`.
-          xml_properties[param.name] = schema_string
+          xml_properties[param.name] = param_schema(param.schema)
+          xml_required << param.name if param.required
           consumes << "application/xml" unless consumes.includes?("application/xml")
         when "header"
           # Header parameters
-          parameters << swagger_parameter(param.name, "header", false)
+          parameters << swagger_parameter(param, "header")
         when "path"
           # Path parameters
-          parameters << swagger_parameter(param.name, "path", true)
+          parameters << swagger_parameter(param, "path")
         when "cookie"
           # Collect cookie names for later
           cookie_names << param.name
         else
           # Default to query parameter
-          parameters << swagger_parameter(param.name, "query", false)
+          parameters << swagger_parameter(param, "query")
         end
       end
 
@@ -119,7 +123,7 @@ class OutputBuilderOas2 < OutputBuilder
           "name"     => "body",
           "in"       => "body",
           "required" => false,
-          "schema"   => {"type" => "object", "properties" => body_properties},
+          "schema"   => object_schema(body_properties, (json_required + xml_required).uniq!),
         }).as_h
       elsif !body_properties.empty? && has_form
         # OAS2 forbids `body` and `formData` in the same operation, so the
