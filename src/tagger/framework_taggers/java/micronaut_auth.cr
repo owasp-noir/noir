@@ -137,6 +137,10 @@ class MicronautAuthTagger < FrameworkTagger
     found = [] of Decision
     return found unless 0 <= endpoint_idx < lines.size
 
+    if item = secured_annotation(lines, endpoint_idx, path)
+      found << item
+    end
+
     idx = endpoint_idx - 1
     while idx >= 0 && idx >= endpoint_idx - 15
       current = lines[idx].strip
@@ -205,9 +209,22 @@ class MicronautAuthTagger < FrameworkTagger
       next unless stripped.matches?(/(?:^|\s)class\s+\w/)
       collected = [] of Int32
       cursor = idx - 1
+      paren_depth = 0
       while cursor >= 0
         prev = lines[cursor].strip
         if prev.empty?
+          cursor -= 1
+          next
+        end
+        if paren_depth > 0
+          paren_depth += prev.count(')') - prev.count('(')
+          collected << cursor if prev.starts_with?('@')
+          cursor -= 1
+          next
+        end
+        if prev.ends_with?(')') && !prev.starts_with?('@')
+          paren_depth = prev.count(')') - prev.count('(')
+          break if paren_depth <= 0
           cursor -= 1
           next
         end

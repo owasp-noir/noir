@@ -113,26 +113,50 @@ class JavaMiscAuthTagger < FrameworkTagger
     end
   end
 
-  # The lines just above the route.
+  # The lines just above the route, walking backwards and stopping at the
+  # previous member boundary so an adjacent handler's annotations cannot bleed.
   private def check_route_auth(lines : Array(String), line_idx : Int32) : String?
-    ([line_idx - 10, 0].max..line_idx).each do |idx|
-      current = lines[idx]
-      next if import_line?(current)
+    min_idx = [line_idx - 10, 0].max
+    idx = line_idx
+    while idx >= min_idx
+      raw = lines[idx]
+      current = strip_misc_comment(raw)
+      if current.empty? || import_line?(current)
+        idx -= 1
+        next
+      end
+      break if idx < line_idx && misc_member_boundary?(current)
       ALL_PATTERNS.each do |pattern, desc|
         return desc if current.matches?(pattern)
       end
+      idx -= 1
     end
     nil
   end
 
   private def check_handler_body(lines : Array(String), line_idx : Int32) : String?
     ((line_idx + 1)..[line_idx + 15, lines.size - 1].min).each do |idx|
-      current = lines[idx].strip
+      current = strip_misc_comment(lines[idx])
+      next if current.empty?
+      break if idx > line_idx + 1 && current.matches?(/\A@(?:Get|Post|Put|Delete|Patch|Head|Options)\b/)
       ALL_PATTERNS.each do |pattern, desc|
         return desc if current.matches?(pattern)
       end
+      break if current == "}"
     end
     nil
+  end
+
+  private def strip_misc_comment(line : String) : String
+    stripped = line.strip
+    return "" if stripped.starts_with?("//") || stripped.starts_with?("/*") || stripped.starts_with?("*")
+    Noir::CComments.strip(stripped).strip
+  end
+
+  private def misc_member_boundary?(line : String) : Bool
+    line.starts_with?('}') || line.ends_with?('}') ||
+      line.matches?(/\A(?:public|private|protected)\s+/) ||
+      line.matches?(/(?:^|\s)class\s+\w/)
   end
 
   # Vert.x runs, before a route's own handlers, the handlers of every route

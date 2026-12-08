@@ -394,14 +394,25 @@ class FrameworkTagger < Tagger
     lines.each_with_index do |raw, i|
       stripped = raw.strip
       next unless stripped.starts_with?(annotation_name)
+      paren_depth = stripped.count('(') - stripped.count(')')
       j = i + 1
       while j < lines.size
         nxt = lines[j].strip
-        if nxt.empty? || nxt.starts_with?("@")
+        if nxt.empty? || nxt.starts_with?("//") || nxt.starts_with?("/*") || nxt.starts_with?("*")
           j += 1
           next
         end
-        return stripped if nxt.includes?("class ")
+        if paren_depth > 0
+          paren_depth += nxt.count('(') - nxt.count(')')
+          j += 1
+          next
+        end
+        if nxt.starts_with?("@")
+          paren_depth = nxt.count('(') - nxt.count(')')
+          j += 1
+          next
+        end
+        return stripped if nxt.matches?(/(?:^|\s)class\s+\w/)
         break
       end
     end

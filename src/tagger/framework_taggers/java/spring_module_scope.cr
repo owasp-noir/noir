@@ -23,7 +23,7 @@ module SpringModuleScope
   @boot_apps = Set(String).new
 
   private def note_boot_app(file : String, content : String)
-    return if file.includes?("/src/test/") || BOOT_APP_MARKERS.none? { |marker| content.includes?(marker) }
+    return if base_relative_path(file).includes?("/src/test/") || BOOT_APP_MARKERS.none? { |marker| content.includes?(marker) }
     build_module(file).try { |app| @boot_apps << app }
   end
 
@@ -372,7 +372,7 @@ module SpringModuleScope
         path = Noir::PathScope.expand(file)
         base = File.basename(path)
         next if base.matches?(BUILD_FILE) || base.matches?(GRADLE_SETTINGS)
-        build_logic = base.matches?(GRADLE_SCRIPT_EXTENSION) || (path.matches?(GRADLE_BUILD_LOGIC_DIR) && !path.includes?("/src/test/"))
+        build_logic = base.matches?(GRADLE_SCRIPT_EXTENSION) || (path.matches?(GRADLE_BUILD_LOGIC_DIR) && !base_relative_path(path).includes?("/src/test/"))
         next unless build_logic
         gradle_script(path).try { |script| {path, script} }
       end

@@ -124,8 +124,15 @@ class SpringSecurityTagger < FrameworkTagger
         if content.includes?("HttpSecurity") || content.includes?("SecurityFilterChain") || content.includes?("WebSecurityConfigurerAdapter")
           scan_security_config(content, module_dir, file.ends_with?(".java"))
         end
-        scan_cors_mappings(content, module_dir) if content.includes?(".addMapping")
-        scan_websocket_cors_endpoints(content, module_dir) if content.includes?(".addEndpoint") || content.includes?(".addHandler")
+        stripped_cors = nil
+        if content.includes?(".addMapping")
+          stripped_cors ||= Noir::CComments.strip(content)
+          scan_cors_mappings(stripped_cors, module_dir)
+        end
+        if content.includes?(".addEndpoint") || content.includes?(".addHandler")
+          stripped_cors ||= Noir::CComments.strip(content)
+          scan_websocket_cors_endpoints(stripped_cors, module_dir)
+        end
       end
     end
 
@@ -417,12 +424,15 @@ class SpringSecurityTagger < FrameworkTagger
   # `@CrossOrigin` on the handler (walk the annotation block above it) or on
   # the controller class (applies to every handler in the file).
   private def check_cross_origin(path : String, lines : Array(String), method_idx : Int32) : String?
-    # Method-level: the contiguous annotation block directly above the
-    # handler. Mirrors spring_auth's backward walk — stop at the previous
-    # member/class boundary so we don't bleed into another handler.
+    # Check the endpoint line itself (e.g. `@CrossOrigin @GetMapping("/x")` or
+    # when the analyzer points directly at `@CrossOrigin`), then walk above and
+    # below within the same member's annotation block.
+    current_self = strip_inline_comment(lines[method_idx])
+    return describe_cross_origin(current_self) if current_self.matches?(/@CrossOrigin\b/)
+
     idx = method_idx - 1
     while idx >= 0 && idx >= method_idx - 15
-      current = lines[idx].strip
+      current = strip_inline_comment(lines[idx])
       if current.empty?
         idx -= 1
         next
@@ -430,8 +440,13 @@ class SpringSecurityTagger < FrameworkTagger
       break if current.starts_with?("public ") || current.starts_with?("private ") || current.starts_with?("protected ")
       break if current.starts_with?("class ") || current.starts_with?("}") || current.ends_with?("}")
 
-      return describe_cross_origin(current) if current.includes?("@CrossOrigin")
+      return describe_cross_origin(current) if current.matches?(/@CrossOrigin\b/)
       idx -= 1
+    end
+
+    annotation_lines_below(lines, method_idx, "@").each do |below|
+      clean = strip_inline_comment(below)
+      return describe_cross_origin(clean) if clean.matches?(/@CrossOrigin\b/)
     end
 
     # Class-level: a @CrossOrigin sitting on the controller declaration.
@@ -440,6 +455,12 @@ class SpringSecurityTagger < FrameworkTagger
     end
 
     nil
+  end
+
+  private def strip_inline_comment(line : String) : String
+    stripped = line.strip
+    return "" if stripped.starts_with?("//") || stripped.starts_with?("/*") || stripped.starts_with?("*")
+    Noir::CComments.strip(stripped).strip
   end
 
   private def describe_cross_origin(line : String, class_level : Bool = false) : String
@@ -491,7 +512,7 @@ class SpringSecurityTagger < FrameworkTagger
           end
         end
       end
-      return "Request payload validated by Bean Validation (@Valid/@Validated)." if code[0, stop].includes?("@Valid")
+      return "Request payload validated by Bean Validation (@Valid/@Validated)." if code[0, stop].matches?(/@Valid(?:ated)?\b/)
       break if stop < code.size
     end
 
