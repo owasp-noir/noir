@@ -41,6 +41,7 @@ class NoirRunner
   # Routes `--exclude-codes` dropped from this scan's report. They are still
   # in the code, so the diff must not call the old side's copy "removed".
   @status_excluded = Set({String, String}).new
+  @skipped_ai_probe_origins = Set(String).new
 
   getter openapi_coverage : Noir::OpenAPICoverage?
   getter options, techs, endpoints, logger, passive_results
@@ -214,6 +215,7 @@ class NoirRunner
     # after. Same class of leak as the options-hash one
     # `apply_cfml_components_only!` documents.
     @tech_failures.clear
+    @skipped_ai_probe_origins.clear
     excluded = NoirTechs.resolve_tech_list(options["exclude_techs"]?.to_s)
     @techs = @techs - excluded unless excluded.empty?
     @openapi_coverage.try(&.reset_documents)
@@ -229,7 +231,7 @@ class NoirRunner
 
     # Set status code
     if any_to_bool(@options["status_codes"]) || !@options["exclude_codes"].to_s.empty?
-      probed = StatusCodeProbe.new(@options, @logger).apply(@endpoints)
+      probed = StatusCodeProbe.new(@options, @logger, @skipped_ai_probe_origins).apply(@endpoints)
       kept = probed.map { |endpoint| {endpoint.url, endpoint.method} }.to_set
       @endpoints.each do |endpoint|
         route = {endpoint.url, endpoint.method}
@@ -347,13 +349,13 @@ class NoirRunner
   def deliver
     unless @probe_via.empty?
       @logger.info "Probing endpoints through proxy #{Noir::Redact.url(@probe_via)}."
-      deliver = SendWithProxy.new(@options)
+      deliver = SendWithProxy.new(@options, @logger, @skipped_ai_probe_origins)
       deliver.run(@endpoints)
     end
 
     if @probe != false
       @logger.info "Probing endpoints directly."
-      deliver = SendReq.new(@options)
+      deliver = SendReq.new(@options, @logger, @skipped_ai_probe_origins)
       deliver.run(@endpoints)
     end
 

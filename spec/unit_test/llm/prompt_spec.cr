@@ -41,6 +41,15 @@ describe LLM do
     LLM::AGENT_PROMPT.should contain("Do not fabricate")
   end
 
+  it "uses file roles and route registration in every extraction prompt" do
+    {LLM::ANALYZE_PROMPT, LLM::BUNDLE_ANALYZE_PROMPT, LLM::AGENT_PROMPT}.each do |prompt|
+      prompt.should contain("registers or serves a route")
+      prompt.should contain("from its path")
+      prompt.should contain("*_test.*")
+      prompt.should contain("*.spec.*")
+    end
+  end
+
   it "system prompts steer full-path, per-method, no-fabrication" do
     LLM::SYSTEM_ANALYZE.should contain("full request paths")
     LLM::SYSTEM_ANALYZE.should contain("never fabricate")

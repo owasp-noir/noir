@@ -13,8 +13,8 @@ class Analyzer::AI::Unified
     plausible_param_name?(name)
   end
 
-  def __test_create_endpoint(json : String) : Endpoint?
-    create_endpoint_from_json(JSON.parse(json), "/tmp/ai_detected")
+  def __test_create_endpoint(json : String, source : String = "get '/api/items'") : Endpoint?
+    create_endpoint_from_json(JSON.parse(json), "/tmp/ai_detected", source.downcase.delete("-_"))
   end
 end
 
@@ -96,6 +96,14 @@ describe Analyzer::AI::Unified do
     it "returns nil for a hallucinated url" do
       analyzer.__test_create_endpoint(%({"url":"GET /api/x","method":"GET","params":[]})).should be_nil
       analyzer.__test_create_endpoint(%({"url":"endpoint","method":"GET","params":[]})).should be_nil
+    end
+
+    it "keeps an absolute URL on its path alone, whatever the host" do
+      # The host is deliberately not grounded (see `Unified.grounded?`);
+      # keeping the model's hosts off the network is the probe gate's job.
+      reply = %({"url":"http://localhost:3000/items","method":"GET"})
+      analyzer.__test_create_endpoint(reply, "get '/items'; app.listen(3000)").try(&.url).should eq("http://localhost:3000/items")
+      analyzer.__test_create_endpoint(reply, "get '/other'").should be_nil
     end
   end
 

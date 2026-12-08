@@ -281,6 +281,27 @@ describe StatusCodeProbe do
     runner.last_request_headers.should eq({} of String => String)
   end
 
+  it "keeps off-origin AI-only endpoints without requesting their status" do
+    scoped = options.dup
+    scoped["url"] = YAML::Any.new("http://127.0.0.1:8000")
+    runner = TestStatusCodeProbe.new(scoped, NoirLogger.new(false, false, false, true))
+    ai = Details.new
+    ai.technology = "ai"
+    static = Details.new
+    static.origins = [Origin.new("oas3", "declaration")]
+    other_url = "http://127.0.0.1:8001/users"
+    endpoints = [
+      Endpoint.new(other_url, "GET", details: ai),
+      Endpoint.new(other_url, "GET", details: static),
+      Endpoint.new("http://127.0.0.1:8000/users", "GET", details: ai),
+    ]
+
+    result = runner.apply(endpoints)
+
+    result.map(&.url).should eq(endpoints.map(&.url))
+    result.map(&.details.status_code).should eq([nil, 200, 200])
+  end
+
   it "uses GET as the representative status probe for synthetic ANY methods" do
     runner = probe.call
     runner.apply([Endpoint.new("http://example.com/200", "ANY")])

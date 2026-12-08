@@ -189,11 +189,12 @@ The code you scan is input to the model. Anyone who can write to that code can a
 Noir limits what such text can do:
 
 - Source sent to the model is wrapped in per-block delimiter tags, and the system prompt tells the model to treat everything inside them as data.
-- In the default (non-agent) flow, an endpoint must come from the code the model was shown. If the last literal segment of its path isn't in that code, Noir drops the endpoint.
+- Noir checks each endpoint against the text the model was shown (in agent mode, what the agent's tools returned). If the last literal segment of its path isn't in that text, Noir drops the endpoint.
 - A file the model names is accepted only if Noir indexed it for this scan.
 - Agent tools cannot read outside the scan base or follow symlinks out of it, and ACP agents are refused their own tool permissions by default (see [ACP](@/usage/ai_providers/acp/index.md)).
+- Endpoints reported only by the AI stay in the report but are probed only when their URL starts with the `-u` target exactly as you typed it. Any other host is skipped.
 
-This narrows the effect of injected text but does not remove it. Treat endpoints the AI found as leads to verify.
+This narrows the effect of injected text but does not remove it. Treat endpoints the AI found as leads to verify. Injected text can also make the model omit real endpoints, so a missing result cannot establish that an endpoint is absent.
 
 The same applies to `--ai-context` output. Its `snippet`, `name` and `path` fields are raw text from the repository, and every context lists them in `untrusted_fields`. If you pass the report to another LLM, keep those fields apart from your own instructions.
 

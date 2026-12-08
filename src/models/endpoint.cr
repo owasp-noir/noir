@@ -417,6 +417,13 @@ struct Details
     (@origins.map(&.technology) + @technologies + [@technology || ""]).reject(&.empty?).uniq!
   end
 
+  # AI-only means "ai" is the sole recorded analyzer technology, across
+  # origins and both legacy technology fields. An endpoint folded into a
+  # static result has a static contribution even if it also has AI evidence.
+  def ai_only? : Bool
+    contributing_technologies == ["ai"]
+  end
+
   def primary_origin : Origin?
     @origins.find { |origin| origin.technology == @technology } || @origins.first?
   end

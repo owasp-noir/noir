@@ -52,6 +52,30 @@ private def base_deliver_options(proxy_url : String)
 end
 
 describe SendWithProxy do
+  it "forwards only the target-origin and statically discovered probes" do
+    proxy = StubProxy.new
+    begin
+      target = "http://127.0.0.1:8000"
+      options = base_deliver_options(proxy.url)
+      options["url"] = YAML::Any.new(target)
+      ai = Details.new
+      ai.technology = "ai"
+      static = Details.new
+      static.technology = "oas3"
+      other_url = "http://127.0.0.1:8001/users"
+
+      SendWithProxy.new(options).run([
+        Endpoint.new(other_url, "GET", details: ai),
+        Endpoint.new(other_url, "GET", details: static),
+        Endpoint.new("#{target}/users", "GET", details: ai),
+      ])
+
+      proxy.requests.map(&.[:target]).sort!.should eq(["#{target}/users", other_url])
+    ensure
+      proxy.close
+    end
+  end
+
   it "routes a GET request through the configured proxy" do
     proxy = StubProxy.new
     begin

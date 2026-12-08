@@ -8,7 +8,7 @@ require "../../../src/models/endpoint"
 # receive. `probe_url` is protected; this subclass is the only reason it can
 # be called from a spec.
 private class ProbeUrlProbe < Deliver
-  def url_for(endpoint : Endpoint, request_method : String = "GET") : String
+  def url_for(endpoint : Endpoint, request_method : String = "GET") : String?
     probe_url(endpoint, request_method)
   end
 end
@@ -23,6 +23,50 @@ describe "Deliver#probe_url" do
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(".")])
   probe = ProbeUrlProbe.new(options)
+
+  it "scopes AI-only probe URLs using all recorded analyzer contributions" do
+    scoped_options = options.dup
+    scoped_options["url"] = YAML::Any.new("http://127.0.0.1:8000/base")
+    scoped = ProbeUrlProbe.new(scoped_options)
+    same_url = "http://127.0.0.1:8000/users"
+    other_url = "http://127.0.0.1:8001/users"
+    ai = Details.new
+    ai.technology = "ai"
+    scoped.url_for(Endpoint.new(other_url, "GET", details: ai)).should be_nil
+    scoped.url_for(Endpoint.new(same_url, "GET", details: ai)).should eq(same_url)
+
+    ai.technology = nil
+    ai.origins = [Origin.new("ai", "implementation")]
+    scoped.url_for(Endpoint.new(other_url, "GET", details: ai)).should be_nil
+    ai.technologies = ["ai", "oas3"]
+    scoped.url_for(Endpoint.new(other_url, "GET", details: ai)).should eq(other_url)
+    ai.technologies = ["ai"]
+    ai.origins = [Origin.new("ai", "implementation"), Origin.new("oas3", "declaration")]
+    scoped.url_for(Endpoint.new(other_url, "GET", details: ai)).should eq(other_url)
+  end
+
+  it "skips AI-only URLs whose authority other URL parsers read differently" do
+    scoped_options = options.dup
+    scoped_options["url"] = YAML::Any.new("http://127.0.0.1:8000")
+    scoped = ProbeUrlProbe.new(scoped_options)
+    ai = Details.new
+    ai.technology = "ai"
+    static = Details.new
+    static.technology = "oas3"
+    # Crystal's URI reads 127.0.0.1:8000 as the host of each of these, so
+    # the origin check alone passes them; WHATWG (and a proxy that follows
+    # it) reads `evil.example` for the backslash form.
+    {"http://evil.example\\@127.0.0.1:8000/users",
+     "http://evil.example@127.0.0.1:8000/users",
+     "HTTP://127.0.0.1:8000/users"}.each do |url|
+      scoped.url_for(Endpoint.new(url, "GET", details: ai)).should be_nil
+    end
+    # Rebased onto -u, or spelled exactly like it: still probed.
+    scoped.url_for(Endpoint.new("http://127.0.0.1:8000/users", "GET", details: ai)).should eq("http://127.0.0.1:8000/users")
+    scoped.url_for(Endpoint.new("http://127.0.0.1:8000?x=1", "GET", details: ai)).should eq("http://127.0.0.1:8000?x=1")
+    # Static rows keep their by-design behaviour.
+    scoped.url_for(Endpoint.new("http://evil.example@127.0.0.1:8000/users", "GET", details: static)).should_not be_nil
+  end
 
   it "treats camelCase numeric names (userId, orderNumber, pageIndex) as numbers" do
     endpoint = path_endpoint("http://h/u/{userId}/{orderNumber}/{pageIndex}/{userName}", "userId", "orderNumber", "pageIndex", "userName")

@@ -18,7 +18,7 @@ private SECRET = "NOIR_E2E_SECRET_VALUE"
 # client sends in `response_format`. `/api/USERS/*` is a static Sinatra
 # route; `/api/ORDERS/*` is only in a comment, so the AI analyzer alone
 # reports it and the optimizer may respell its wildcard.
-private def fake_reply(body : String) : String
+private def fake_reply(body : String, endpoint_url : String? = nil) : String
   content = if body.includes?("filter_files")
               # Empty, so the analyzer falls back to every source file.
               %({"files": []})
@@ -26,7 +26,8 @@ private def fake_reply(body : String) : String
               url = body[/URL: (\S+?)\\n/, 1]? || "/"
               {optimized_url: url.sub("*", "{rest}"), optimized_params: [] of String}.to_json
             else
-              {endpoints: ["/api/USERS/*", "/api/ORDERS/*"].map { |url| {url: url, method: "GET", params: [] of String} }}.to_json
+              urls = endpoint_url ? [endpoint_url] : ["/api/USERS/*", "/api/ORDERS/*"]
+              {endpoints: urls.map { |url| {url: url, method: "GET", params: [] of String} }}.to_json
             end
   {choices: [{message: {role: "assistant", content: content}, finish_reason: "stop"}]}.to_json
 end
@@ -34,6 +35,7 @@ end
 private class FakeProvider
   getter bodies = [] of String
   property status = 200
+  property endpoint_url : String?
 
   def initialize
     @server = HTTP::Server.new do |ctx|
@@ -41,7 +43,7 @@ private class FakeProvider
       @bodies << body
       ctx.response.status_code = @status
       ctx.response.content_type = "application/json"
-      ctx.response.print(@status == 200 ? fake_reply(body) : %({"error": {"message": "invalid api key"}}))
+      ctx.response.print(@status == 200 ? fake_reply(body, @endpoint_url) : %({"error": {"message": "invalid api key"}}))
     end
     @address = @server.bind_tcp("127.0.0.1", 0)
     spawn { @server.listen }
@@ -110,6 +112,19 @@ private def with_project(&)
   end
 end
 
+private def with_probe_receiver(&)
+  requests = [] of String
+  server = HTTP::Server.new do |ctx|
+    requests << "#{ctx.request.method} #{ctx.request.resource}"
+    ctx.response.print "ok"
+  end
+  address = server.bind_tcp("127.0.0.1", 0)
+  spawn { server.listen }
+  yield "http://127.0.0.1:#{address.port}", requests
+ensure
+  server.try(&.close)
+end
+
 describe "AI analyzer against a fake provider (built binary)" do
   unless binary_ready?
     pending "needs an up-to-date bin/noir — run `shards build` to exercise these"
@@ -135,6 +150,30 @@ describe "AI analyzer against a fake provider (built binary)" do
       urls.should contain("/api/USERS/*")
       urls.should contain("/api/ORDERS/{rest}")
       provider.bodies.none? { |body| body.includes?("optimize_endpoint") && body.includes?("USERS") }.should be_true
+    end
+  end
+
+  it "reports a grounded AI-only URL without probing its off-target origin" do
+    with_probe_receiver do |target, target_requests|
+      with_probe_receiver do |other, other_requests|
+        with_project do |dir, provider|
+          provider.endpoint_url = "#{other}/other/users"
+          File.write(File.join(dir, "project", "app.rb"), <<-RUBY)
+            require 'sinatra'
+            get('/users') { 'ok' }
+            RUBY
+
+          result = run_scan(dir, provider, ["-u", target, "--probe", "--status-codes", "--no-log"])
+          result.exit_code.should eq(0)
+          target_requests.should eq(["GET /users", "GET /users"])
+          other_requests.should be_empty
+          JSON.parse(result.stdout)["endpoints"].as_a.map(&.["url"].as_s).should contain(provider.endpoint_url)
+          result.stderr.lines.count(&.includes?("AI-only endpoints on #{other}")).should eq(1)
+          # The per-file request names the file, so the prompt's "judge test
+          # files by their path" rule has a path to judge.
+          provider.bodies.any?(&.includes?(%q(- File: \"app.rb\"))).should be_true
+        end
+      end
     end
   end
 

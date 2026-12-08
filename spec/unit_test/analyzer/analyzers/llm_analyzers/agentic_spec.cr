@@ -38,6 +38,26 @@ class Analyzer::AI::Unified
   def __test_compact_tool_result(result : String) : String
     compact_tool_result(result)
   end
+
+  def __test_agent_endpoints(adapter : LLM::Adapter) : Array(String)
+    raise "Agent did not finalize" unless analyze_with_agentic_workflow(adapter)
+    @result.map(&.url)
+  end
+end
+
+private class AgentReplySequence
+  include LLM::Adapter
+
+  def initialize(@replies : Array(String))
+  end
+
+  def request_messages(messages : Messages, format : String = "json") : String
+    @replies.shift
+  end
+
+  def request(prompt : String, format : String = "json") : String
+    @replies.shift
+  end
 end
 
 private def build_ai_options(base_dir : String, ai_agent : Bool = true) : Hash(String, YAML::Any)
@@ -52,6 +72,51 @@ end
 
 describe Analyzer::AI::Unified do
   describe "agentic helpers" do
+    it "asks once to read the code when nothing finalized appears in the tool results" do
+      temp_dir = File.tempname
+      Dir.mkdir(temp_dir)
+      begin
+        File.write(File.join(temp_dir, "app.js"), "app.get('/users', h)")
+        finalize = {action: "finalize", args: {endpoints: [{url: "/users"}]}}.to_json
+        adapter = AgentReplySequence.new([finalize, %({"action":"read_file","args":{"path":"app.js"}}), finalize])
+        analyzer = Analyzer::AI::Unified.new(build_ai_options(temp_dir))
+        analyzer.__test_agent_endpoints(adapter).should eq(["/users"])
+      ensure
+        FileUtils.rm_rf(temp_dir)
+      end
+    end
+
+    it "accepts an empty result after that one retry instead of looping" do
+      temp_dir = File.tempname
+      Dir.mkdir(temp_dir)
+      begin
+        finalize = {action: "finalize", args: {endpoints: [{url: "/ghost"}]}}.to_json
+        adapter = AgentReplySequence.new([finalize, finalize])
+        analyzer = Analyzer::AI::Unified.new(build_ai_options(temp_dir))
+        analyzer.__test_agent_endpoints(adapter).should be_empty
+      ensure
+        FileUtils.rm_rf(temp_dir)
+      end
+    end
+
+    it "grounds finalize against the text returned by tools" do
+      temp_dir = File.tempname
+      Dir.mkdir(temp_dir)
+      begin
+        File.write(File.join(temp_dir, "read.js"), "app.get('/User-Profile', h)")
+        File.write(File.join(temp_dir, "search.js"), "app.get('/order_history', h)")
+        adapter = AgentReplySequence.new([
+          %({"action":"read_file","args":{"path":"read.js"}}),
+          %({"action":"grep","args":{"pattern":"order_history","file_pattern":"*.js"}}),
+          {action: "finalize", args: {endpoints: ["/user-profile", "/order-history", "/missing-route"].map { |url| {url: url} }}}.to_json,
+        ])
+        analyzer = Analyzer::AI::Unified.new(build_ai_options(temp_dir))
+        analyzer.__test_agent_endpoints(adapter).should eq(["/user-profile", "/order-history"])
+      ensure
+        FileUtils.rm_rf(temp_dir)
+      end
+    end
+
     it "enables agentic mode from option" do
       options = build_ai_options(".", true)
       analyzer = Analyzer::AI::Unified.new(options)

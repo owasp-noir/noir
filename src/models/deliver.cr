@@ -4,6 +4,7 @@ require "../ext/crest_origin_form"
 require "openssl"
 require "wait_group"
 require "./logger"
+require "./endpoint"
 require "./skipped_files"
 require "../utils/utils"
 require "../utils/http_symbols"
@@ -22,6 +23,7 @@ class Deliver
   # host instead of once per endpoint.
   @target_origin : String? = nil
   @target_origin_resolved = false
+  @target_authority_prefix : String? = nil
   @offhost_origins = Set(String).new
   @offhost_mutex = Mutex.new
 
@@ -74,7 +76,8 @@ class Deliver
     end
   end
 
-  def initialize(options : Hash(String, YAML::Any), @logger : NoirLogger = NoirLogger.from_options(options))
+  def initialize(options : Hash(String, YAML::Any), @logger : NoirLogger = NoirLogger.from_options(options),
+                 @skipped_ai_probe_origins : Set(String) = Set(String).new)
     @options = options
     @proxy = options["probe_via"].to_s
 
@@ -181,19 +184,26 @@ class Deliver
       # fired those paths at the `-u` target, which does not own them. They
       # stay in the catalog (export ships it as data); only the probe skips.
       next if endpoint.internal
+      requests = requestable_http_methods(endpoint.method).compact_map do |method|
+        if url = probe_url(endpoint, method)
+          {method, url}
+        end
+      end
+      next if requests.empty?
+
       # Built once per endpoint, outside the spawn: every fiber for this
       # endpoint sends the same headers and body.
       request_headers = probe_headers(endpoint)
       endpoint_hash = endpoint.params_to_hash
       is_json = !endpoint_hash["json"].empty?
       body = is_json ? endpoint_hash["json"] : endpoint_hash["form"]
-      requestable_http_methods(endpoint.method).each do |request_method|
+      requests.each do |request_method, url|
         wg.add(1)
         sem.send(nil) # acquire a slot (blocks once `concurrency_limit` are in flight)
         spawn do
           Crest::Request.execute(
             method: get_symbol(request_method),
-            url: probe_url(endpoint, request_method),
+            url: url,
             p_addr: p_addr,
             p_port: p_port,
             tls: tls,
@@ -310,6 +320,49 @@ class Deliver
   # get `1`; anything else gets a harmless string.
   NUMERIC_PATH_PARAM_RE = /\A(?:.*_)?(?:id|ids|pk|no|num|number|count|page|size|limit|offset|index|idx|version|seq|year|month|day|port)\z/i
 
+  # The scanned repository can steer the model to name a different origin.
+  # Keep that endpoint in the report and require both the catalog URL and
+  # the concrete request URL to match the user's target before sending.
+  protected def probe_url(endpoint : Endpoint, request_method : String) : String?
+    url = concrete_probe_url(endpoint, request_method)
+    return url unless endpoint.details.ai_only?
+
+    target = target_origin
+    origin = Noir::UrlOrigin.of(endpoint.url)
+    if target && origin == target
+      origin = Noir::UrlOrigin.of(url) unless url == endpoint.url
+      return url if origin == target && on_target_authority?(endpoint.url) && on_target_authority?(url)
+    end
+
+    display_origin = origin || "(unknown origin)"
+    if @skipped_ai_probe_origins.add?(display_origin)
+      @logger.log(NoirLogger::LogLevel::WARNING,
+        "Probe: AI-only endpoints on #{display_origin} are outside the --url target origin. " \
+        "They stay in the report and will not be probed.", force: true)
+    end
+    nil
+  end
+
+  # URL parsers disagree on some authority spellings. `http://a\@b/` is
+  # host `b` to Crystal's URI (and so to the origin check above) but host
+  # `a` to WHATWG, which browsers, Node and many intercepting proxies
+  # follow, and a proxied probe hands the proxy the URL text as is. So an
+  # AI-only URL must also start, character for character, with the
+  # `scheme://authority` the user typed for `-u`, followed by `/`, `?`, `#`
+  # or nothing. Every parser then reads the user's own authority. A URL
+  # rebased onto `-u` always passes; one the model spelled differently is
+  # skipped.
+  private def on_target_authority?(url : String) : Bool
+    prefix = target_authority_prefix
+    return false unless prefix && url.starts_with?(prefix)
+    rest = url[prefix.size..]
+    rest.empty? || rest[0].in?('/', '?', '#')
+  end
+
+  private def target_authority_prefix : String?
+    @target_authority_prefix ||= @options["url"]?.to_s.match(%r{\A[a-zA-Z][a-zA-Z0-9+.\-]*://[^/?#\\@]*(?=[/?#]|\z)}).try(&.[0])
+  end
+
   # The URL to probe for this endpoint and verb. Leaves `endpoint.url`
   # untouched — the reported catalog keeps the template, which is what the
   # user wants to read; only the outbound request is concretized.
@@ -325,7 +378,7 @@ class Deliver
   # against a live record. Read-only verbs get the benefit without that risk;
   # for the rest the literal template still reaches an intercepting proxy,
   # where the user can edit and replay it deliberately.
-  protected def probe_url(endpoint : Endpoint, request_method : String) : String
+  private def concrete_probe_url(endpoint : Endpoint, request_method : String) : String
     url = wire_url(endpoint.url)
     return url unless SAFE_HTTP_METHODS.includes?(request_method.upcase)
 
@@ -506,6 +559,8 @@ class Deliver
   # without any redirect at all. Off-origin endpoints are still probed — that
   # part is intentional — just without the user's headers, and the dropped
   # hosts are named once so the omission is visible rather than silent.
+  # (Endpoints only the AI analyzer reported never get this far when they
+  # are off-origin: `probe_url` skips them.)
   private def user_headers_for(endpoint : Endpoint) : Hash(String, String)
     return @headers if @headers.empty?
 

@@ -46,7 +46,7 @@ class Analyzer::AI::Unified
   end
 
   def __test_agent_paths(reply : String) : Array(Array(String))
-    apply_agent_finalize(JSON.parse(reply))
+    apply_agent_finalize(JSON.parse(reply), "app.get('/x', h)")
     @result.map(&.details.code_paths.map(&.path))
   end
 end

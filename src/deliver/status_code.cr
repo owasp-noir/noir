@@ -40,7 +40,8 @@ class StatusCodeProbe < Deliver
       end
 
       request_method = requestable_http_methods(endpoint.method).first?
-      unless request_method
+      url = probe_url(endpoint, request_method) if request_method
+      unless request_method && url
         slots[index] = endpoint
         next
       end
@@ -52,7 +53,7 @@ class StatusCodeProbe < Deliver
       wg.add(1)
       sem.send(nil) # acquire a slot (blocks once `concurrency_limit` are in flight)
       spawn do
-        response = request_for(endpoint, probe_method)
+        response = request_for(endpoint, probe_method, url)
         endpoint.details.status_code = response.status_code
         slots[index] = endpoint unless excluded.includes?(response.status_code)
       rescue e
@@ -68,12 +69,12 @@ class StatusCodeProbe < Deliver
     slots.compact
   end
 
-  private def request_for(endpoint : Endpoint, request_method : String)
+  private def request_for(endpoint : Endpoint, request_method : String, url : String)
     endpoint_hash = endpoint.params_to_hash
     is_json = !endpoint_hash["json"].empty?
     body = is_json ? endpoint_hash["json"] : endpoint_hash["form"]
 
-    perform_request(get_symbol(request_method), probe_url(endpoint, request_method), endpoint_hash["query"], body, is_json,
+    perform_request(get_symbol(request_method), url, endpoint_hash["query"], body, is_json,
       probe_headers(endpoint))
   end
 

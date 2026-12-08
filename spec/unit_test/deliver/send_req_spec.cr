@@ -101,6 +101,32 @@ private def base_deliver_options
 end
 
 describe SendReq do
+  it "requests only the target-origin and statically discovered probes" do
+    target = CapturingServer.new
+    other = CapturingServer.new
+    begin
+      options = base_deliver_options
+      options["url"] = YAML::Any.new(target.url_for(""))
+      ai = Details.new
+      ai.technology = "ai"
+      static = Details.new
+      static.technology = "oas3"
+      other_url = other.url_for("/users")
+
+      SendReq.new(options).run([
+        Endpoint.new(other_url, "GET", details: ai),
+        Endpoint.new(other_url, "GET", details: static),
+        Endpoint.new(target.url_for("/users"), "GET", details: ai),
+      ])
+
+      target.requests.map(&.[:path]).should eq(["/users"])
+      other.requests.map(&.[:path]).should eq(["/users"])
+    ensure
+      target.close
+      other.close
+    end
+  end
+
   it "sends a GET request when the endpoint has no params" do
     server = CapturingServer.new
     begin

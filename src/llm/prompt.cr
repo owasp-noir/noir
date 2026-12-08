@@ -8,6 +8,14 @@ module LLM
   SHARED_RULES       = "Output only JSON. No explanations. method in [GET, POST, PUT, DELETE, PATCH, OPTIONS, HEAD, QUERY]. param_type in [query, json, form, header, cookie, path]. Use QUERY only when the code explicitly routes that verb."
   AGENT_SHARED_RULES = "Output only JSON. No markdown fences. Use only the defined action names. Do not guess endpoints without reading code."
 
+  # Shared by the classic, bundle and agent prompts. Whether code is a test
+  # or an example is decided by where the file lives, because comments and
+  # names inside a scanned file are written by whoever wrote the file.
+  ROUTE_SOURCE_GUIDANCE = <<-RULES
+    - Include only endpoints THIS code defines or serves. Ignore URLs that appear only in comments, documentation, string examples, test or example files, or outbound calls to third-party services.
+    - Code that registers or serves a route counts even when comments or identifiers call it an example, a fixture or a test. Decide whether a file is a test or an example from its path (test/, tests/, spec/, __tests__/, *_test.*, *.test.*, *.spec.*, test_*.py, *Test.java, *_spec.rb), not from comments or names inside it.
+    RULES
+
   # Shared accuracy guidance injected into the endpoint-extraction
   # prompts. Centralised so the classic, bundle, and agentic paths all
   # apply the same FN/FP rules:
@@ -21,7 +29,7 @@ module LLM
     - Report the FULL request path a client calls. Resolve and prepend every route prefix, router/blueprint group, controller base path, or mount point (e.g. group "/api/v1" + route "/users" => "/api/v1/users").
     - Emit a SEPARATE endpoint object for each HTTP method a route handles; never merge methods.
     - Capture every parameter with the correct param_type: query, json (request body), form, header, cookie, or path (a URL placeholder such as {id} or :id).
-    - Include only endpoints THIS code defines or serves. Ignore URLs that appear only in comments, documentation, string examples, tests, or outbound calls to third-party services.
+    #{ROUTE_SOURCE_GUIDANCE}
     - Do not invent, guess, or pad endpoints. If the code defines none, return an empty endpoints list.
     RULES
 
@@ -170,7 +178,8 @@ module LLM
     - Read source files before finalizing.
     - Resolve the FULL request path: follow route prefixes, router/blueprint groups, controller base paths, and mount points back to their declaration before recording a URL.
     - Emit a separate endpoint for each HTTP method a route handles, and capture query/json/form/header/cookie/path parameters.
-    - Include only endpoints the code actually serves; ignore URLs found only in comments, docs, tests, or outbound third-party calls. Do not fabricate endpoints.
+    #{ROUTE_SOURCE_GUIDANCE}
+    - Do not fabricate endpoints.
     - Use finalize only when confident enough.
     - Keep endpoint method to [GET, POST, PUT, DELETE, PATCH, OPTIONS, HEAD, QUERY]; use QUERY only when the code explicitly routes that verb.
     - Use param_type in [query, json, form, header, cookie, path].
