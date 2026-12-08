@@ -7,6 +7,7 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.http.*
+import com.example.ktor.First.Event
 
 fun main() {
     embeddedServer(Netty, port = 8080, host = "0.0.0.0") {
@@ -95,6 +96,27 @@ fun Application.configureRouting() {
         
         options("/settings") {
             call.respond(HttpStatusCode.OK)
+        }
+
+        post("/webhook") {
+            val body = call.receive<Hook>()
+            call.respondText("Order ${body.orderId}")
+        }
+
+        // A type declared nowhere in the project keeps the single body param.
+        post("/events") {
+            val event = call.receive<ExternalEvent>()
+            call.respond(HttpStatusCode.Accepted)
+        }
+
+        post("/ambiguous-event") {
+            val event = call.receive<Event>()
+            call.respond(HttpStatusCode.Accepted)
+        }
+
+        post("/qualified-event") {
+            val event = call.receive<First.Event>()
+            call.respond(HttpStatusCode.Accepted)
         }
 
         // The OpenAPI description DSL: `query("chunk_size")` names a query

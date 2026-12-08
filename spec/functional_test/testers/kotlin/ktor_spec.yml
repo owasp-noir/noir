@@ -1,5 +1,5 @@
 fixture: fixtures/kotlin/ktor/
-counts: {techs: 1, endpoints: 23}
+counts: {techs: 1, endpoints: 27}
 endpoints:
   - url: "/extension"
     method: "GET"
@@ -16,7 +16,8 @@ endpoints:
   - url: "/users"
     method: "POST"
     params:
-      - {name: "body", type: "json", value: "User"}
+      - {name: "name", type: "json"}
+      - {name: "email", type: "json"}
   - url: "/users/{id}"
     method: "PUT"
     params:
@@ -29,7 +30,7 @@ endpoints:
   - url: "/search"
     method: "QUERY"
     params:
-      - {name: "body", type: "json", value: "SearchRequest"}
+      - {name: "query", type: "json"}
       - {name: "filter", type: "query"}
   - url: "/items"
     method: "QUERY"
@@ -42,7 +43,7 @@ endpoints:
   - url: "/api/v1/submit"
     method: "POST"
     params:
-      - {name: "body", type: "json", value: "SubmitData"}
+      - {name: "content", type: "json"}
   - url: "/api/v1/items/{itemId}"
     method: "GET"
     params:
@@ -59,6 +60,24 @@ endpoints:
       - {name: "id", type: "path"}
   - url: "/settings"
     method: "OPTIONS"
+  # `call.receive<Hook>()`: the JSON keys are Hook's properties.
+  - url: "/webhook"
+    method: "POST"
+    params:
+      - {name: "secret", type: "json"}
+      - {name: "orderId", type: "json"}
+  - url: "/events"
+    method: "POST"
+    params:
+      - {name: "body", type: "json", value: "ExternalEvent"}
+  - url: "/ambiguous-event"
+    method: "POST"
+    params:
+      - {name: "body", type: "json", value: "Event"}
+  - url: "/qualified-event"
+    method: "POST"
+    params:
+      - {name: "name", type: "json"}
   # Documented with the OpenAPI DSL: one GET route, and no QUERY route per
   # documented query parameter.
   - url: "/stream-bytes"
