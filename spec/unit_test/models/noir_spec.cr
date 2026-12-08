@@ -15,6 +15,25 @@ describe "Initialize" do
   end
 end
 
+describe "NoirRunner AI analysis" do
+  it "records the AI analyzer once across repeated analysis passes" do
+    options = create_test_options
+    options["base"] = YAML::Any.new([YAML::Any.new(File.expand_path("../../functional_test/fixtures/javascript/express", __DIR__))])
+    options["ai_provider"] = YAML::Any.new("http://127.0.0.1:1/v1")
+    options["ai_model"] = YAML::Any.new("test-model")
+    options["ai_dry_run"] = YAML::Any.new(true)
+    runner = NoirRunner.new(options)
+    runner.detect
+
+    2.times do
+      runner.analyze
+      runner.techs.count("ai").should eq(1)
+    end
+  ensure
+    CodeLocator.instance.reset_files
+  end
+end
+
 # These used to run through thin `NoirRunner` wrappers that existed only so
 # the specs had something to call. They talk to the optimizer directly now —
 # same code under test, one less test-only method on the runner.
