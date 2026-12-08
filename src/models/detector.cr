@@ -4,6 +4,7 @@ require "./skipped_files"
 require "../utils/file_extension"
 require "../utils/text_file"
 require "../utils/json"
+require "../utils/c_comments"
 require "../utils/utils"
 require "json"
 require "yaml"
@@ -271,14 +272,26 @@ class Detector
     end
   end
 
-  # A `package.json` matching `package_re`, or a `.ts` file matching
-  # `import_re` (the TypeScript decorator-framework detectors).
+  PACKAGE_JSON_DEPENDENCY_SECTIONS = {"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"}
+  TS_SOURCE_EXTENSIONS             = {".ts", ".mts", ".cts", ".tsx"}
+
+  # A `package.json` dependency matching `package_re`, or a non-declaration
+  # TypeScript source file matching `import_re` outside comments (the
+  # TypeScript decorator-framework detectors).
   def package_json_or_ts_import?(filename : String, file_contents : String, package_re : Regex, import_re : Regex) : Bool
     if File.basename(filename) == "package.json"
-      return content_matches?(file_contents, package_re)
+      return false unless content_matches?(file_contents, package_re)
+      root = json_any?(file_contents).try(&.as_h?) || return false
+      return PACKAGE_JSON_DEPENDENCY_SECTIONS.any? do |section|
+        deps = root[section]?.try(&.as_h?) || next false
+        deps.each_key.any? { |dep| content_matches?(%("#{dep}":), package_re) }
+      end
     end
 
-    filename.ends_with?(".ts") && content_matches?(file_contents, import_re)
+    return false if filename.ends_with?(".d.ts") || filename.ends_with?(".d.mts") || filename.ends_with?(".d.cts")
+    return false unless TS_SOURCE_EXTENSIONS.any? { |ext| filename.ends_with?(ext) }
+    return false unless content_matches?(file_contents, import_re)
+    content_matches?(Noir::CComments.strip(file_contents, quotes: %("'), raw_quotes: "`"), import_re)
   end
 
   GO_MOD_IGNORED_DIRECTIVES = {"module", "go", "toolchain", "replace", "exclude", "retract", "tool", "ignore"}
