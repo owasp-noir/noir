@@ -86,7 +86,7 @@ describe "Detect Supabase" do
   # The gate is evaluated relative to the scan base, so a checkout that
   # merely lives under a directory named `supabase` does not turn every
   # .sql beneath it into a migration.
-  it "ignores a supabase/ segment that belongs to the scan base" do
+  it "ignores a supabase/ or migrations/ segment that belongs to the scan base" do
     scoped_options = create_test_options
     scoped_options["base"] = YAML::Any.new([YAML::Any.new("/src/supabase")])
     scoped = Detector::Specification::Supabase.new scoped_options
@@ -94,6 +94,11 @@ describe "Detect Supabase" do
     scoped.detect("/src/supabase/packages/pg-meta/test/db/00-init.sql", schema).should be_false
     # A real migration directory inside that base still matches.
     scoped.detect("/src/supabase/examples/app/supabase/migrations/001.sql", schema).should be_true
+
+    mig_options = create_test_options
+    mig_options["base"] = YAML::Any.new([YAML::Any.new("/src/migrations/myapp")])
+    mig_scoped = Detector::Specification::Supabase.new mig_options
+    mig_scoped.applicable?("/src/migrations/myapp/db/schema.sql").should be_false
   end
 
   it "registers migration paths in the code locator" do

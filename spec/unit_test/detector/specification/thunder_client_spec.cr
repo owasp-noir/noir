@@ -20,8 +20,10 @@ describe "Detect Thunder Client Collection" do
     instance.detect("thunder-tests/collections/tc_col_orders.json", collection).should be_true
   end
 
-  it "ignores files outside thunder-tests/" do
+  it "ignores files outside thunder-tests/ or with non-JSON extensions" do
     instance.detect("config/requests.json", legacy).should be_false
+    instance.detect("my-thunder-tests/thunderclient.json", legacy).should be_false
+    instance.applicable?("thunder-tests/README.md").should be_false
   end
 
   it "ignores metadata files without requests" do

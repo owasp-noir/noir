@@ -7,18 +7,29 @@ module Detector::Specification
   class ThunderClient < Detector
     # Registers Thunder Client request files under `thunder-tests/` in
     # `CodeLocator`.
-    detector_for "thunder_client", path_segments: %w[thunder-tests/], idempotent: false
+    detector_for "thunder_client", idempotent: false, path_sensitive: true
 
     URL_MARKER = /"url"\s*:/
+
+    def applicable?(filename : String) : Bool
+      return false unless filename.downcase.ends_with?(".json")
+      base_relative_path(filename).gsub('\\', '/').includes?("/thunder-tests/")
+    end
 
     # `thunderclient.json` is an array of requests; `collections/*.json` is
     # a collection object (or array) with a `requests` array. Either way at
     # least one `{_id, url, method}` request must be present, so the
     # collection/environment metadata files never report the tech.
     def detect(filename : String, file_contents : String) : Bool
-      return false unless filename.ends_with?(".json") && applicable?(filename)
+      return false unless applicable?(filename)
       return false unless content_matches?(file_contents, URL_MARKER)
-      return false unless doc = json_any?(file_contents)
+
+      doc = begin
+        parse_json_lenient(file_contents)
+      rescue e
+        record_unparsable_document(filename, e)
+        return false
+      end
 
       nodes = doc.as_a? || [doc]
       found = nodes.any? do |node|

@@ -63,18 +63,22 @@ module Detector::Specification
       return true if File.basename(path) == "config.toml" && supabase_directory?(path)
       return false unless path.ends_with?(".sql")
 
-      supabase_directory?(path) || path.includes?("/migrations/") || path.starts_with?("migrations/")
+      scoped = strip_base(path)
+      supabase_directory_scoped?(scoped) || scoped.includes?("/migrations/") || scoped.starts_with?("migrations/")
     end
 
     private def supabase_directory?(path : String) : Bool
-      scoped = strip_base(path)
+      supabase_directory_scoped?(strip_base(path))
+    end
+
+    private def supabase_directory_scoped?(scoped : String) : Bool
       scoped.includes?("/supabase/") || scoped.starts_with?("supabase/")
     end
 
     # The gate is evaluated against the path *relative to the scan base*.
     # Otherwise wherever the project happens to sit on disk leaks into
-    # detection — a checkout at `/src/supabase/myapp` would make every
-    # `.sql` under it look like a Supabase migration.
+    # detection — a checkout at `/src/supabase/myapp` or `/src/migrations/myapp`
+    # would make every `.sql` under it look like a migration.
     private def strip_base(path : String) : String
       @base_paths.each do |base|
         normalized = base.gsub('\\', '/').rstrip('/')
