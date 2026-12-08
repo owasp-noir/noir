@@ -212,18 +212,6 @@ private def analyze_scanned_endpoints(options, techs, logger, failures, openapi_
     end
   end
 
-  # A file an analyzer opened and could not finish is coverage lost just as
-  # surely as an analyzer that never ran, so it joins the same list. Added
-  # after the tech-level failures so a dead analyzer still reads first.
-  #
-  # Analysis-phase gaps only: the detection and delivery ones are collected
-  # by `NoirRunner`, which is the layer that knows when those phases are
-  # over. A library caller driving this function directly reads them off
-  # `Noir::SkippedFiles.failures` itself.
-  if collected = failures
-    Noir::SkippedFiles.failures(Noir::SkippedFiles::Phase::Analysis).each { |failure| collected << failure }
-  end
-
   # `hooks_count` reports only the hooks that can produce something for
   # this scan: without `-u/--url` the url-matching hooks sit out and the
   # url-independent ones (graphql operation documents) still run. This used
@@ -233,6 +221,12 @@ private def analyze_scanned_endpoints(options, techs, logger, failures, openapi_
   if file_analyzer_hooks > 0
     logger.sub "➔ File-based Analyzer: #{file_analyzer_hooks} hook#{'s' unless file_analyzer_hooks == 1} in use"
     result = result + file_analyzer.analyze
+  end
+
+  # Collect per-file gaps after the file hooks have finished as well.
+  # NoirRunner collects detection-phase gaps separately.
+  if collected = failures
+    collected.concat(Noir::SkippedFiles.failures(Noir::SkippedFiles::Phase::Analysis))
   end
 
   # The legacy I/O exceptions may still produce attributed paths. Keep
