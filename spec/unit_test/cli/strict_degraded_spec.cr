@@ -131,6 +131,27 @@ describe "strict-mode degraded detection" do
     end
   end
 
+  it "reports a file that disappeared before the URL hooks ran" do
+    temp_dir = File.tempname("noir_missing_hook_input")
+    Dir.mkdir_p(temp_dir)
+
+    begin
+      path = File.join(temp_dir, "notes.txt")
+      File.write(path, "https://example.com/route\n")
+      app = runner_for(temp_dir, url: YAML::Any.new("https://example.com"), strict: YAML::Any.new(true))
+      CodeLocator.instance.register_path(path)
+      File.delete(path)
+
+      app.analyze
+
+      failure = app.analyzer_failures.find!(&.tech.==("file_analyzer"))
+      failure.message.should contain(path)
+      Noir::CLI::ScanCommand.scan_exit_code(app, nil).should eq(2)
+    ensure
+      FileUtils.rm_rf(temp_dir)
+    end
+  end
+
   it "exits 0 on a clean --strict scan" do
     temp_dir = File.tempname("noir_clean_strict")
     Dir.mkdir_p(temp_dir)
