@@ -29,13 +29,15 @@ Ktor:
   key: kotlin_ktor
   files: {extensions: [.kt]}
   match:
-    contains: io.ktor
+    contains: [io.ktor.server., io.ktor.routing, io.ktor.application]
   examples:
     match:
       - {path: test.kt, content: "import io.ktor.server.application.*"}
       - {path: test.kt, content: "import io.ktor.server.routing.*"}
       - {path: test.kt, content: "import io.ktor.server.response.*"}
+      - {path: legacy.kt, content: "import io.ktor.routing.*"}
     no_match:
+      - {path: ApiClient.kt, content: "import io.ktor.client.HttpClient"}
       - {path: test.kt, content: "import org.springframework.boot.SpringApplication"}
       - {path: test.java, content: "import io.ktor.server.application.*"}
 
