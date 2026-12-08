@@ -1,5 +1,6 @@
 require "../../spec_helper"
-require "../../../src/output_builder/oas_common"
+require "../../../src/output_builder/oas2"
+require "../../../src/output_builder/oas3"
 
 private struct OasCommonTestHelper
   include OutputBuilderOasCommon
@@ -40,6 +41,32 @@ end
 
 describe OutputBuilderOasCommon do
   helper = OasCommonTestHelper.new
+
+  {% for builder_type in [OutputBuilderOas2, OutputBuilderOas3] %}
+    it "preserves numeric and boolean parameter enums when {{ builder_type.id }} merges operations" do
+      endpoints = [1_i64, 2_i64].map do |version|
+        endpoint = Endpoint.new("/versions", "GET")
+        version_param = Param.new("version", "", "query")
+        version_param.schema = ParamSchema.new("integer", enum_values: [version] of ParamSchema::Scalar)
+        endpoint.push_param(version_param)
+        preview_param = Param.new("preview", "", "query")
+        preview_param.schema = ParamSchema.new("boolean", enum_values: [version == 2] of ParamSchema::Scalar)
+        endpoint.push_param(preview_param)
+        endpoint
+      end
+
+      builder = {{ builder_type }}.new(create_test_options)
+      builder.io = IO::Memory.new
+      builder.print(endpoints)
+
+      parameters = JSON.parse(builder.io.to_s)["paths"]["/versions"]["get"]["parameters"].as_a
+      schemas = parameters.to_h { |parameter| {parameter["name"].as_s, parameter["schema"]? || parameter} }
+      schemas["version"]["type"].as_s.should eq("integer")
+      schemas["version"]["enum"].as_a.map(&.as_i64).should eq([1_i64, 2_i64])
+      schemas["preview"]["type"].as_s.should eq("boolean")
+      schemas["preview"]["enum"].as_a.map(&.as_bool).should eq([false, true])
+    end
+  {% end %}
 
   describe "#normalize_oas_path" do
     it "normalizes express style optional segments and param syntax" do

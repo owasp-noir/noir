@@ -422,14 +422,14 @@ module OutputBuilderOasCommon
     parameter["schema"]?.try(&.as_h?)
   end
 
-  private def parameter_enum(parameter : Hash(String, JSON::Any)) : Array(String)?
+  private def parameter_enum(parameter : Hash(String, JSON::Any)) : Array(JSON::Any)?
     container = enum_container(parameter) || parameter
-    container["enum"]?.try(&.as_a?).try(&.map(&.as_s))
+    container["enum"]?.try(&.as_a?)
   end
 
-  private def with_parameter_enum(parameter : Hash(String, JSON::Any), values : Array(String)?) : Hash(String, JSON::Any)
+  private def with_parameter_enum(parameter : Hash(String, JSON::Any), values : Array(JSON::Any)?) : Hash(String, JSON::Any)
     result = parameter.dup
-    encoded = values.try { |list| json_any(list) }
+    encoded = values.try { |list| JSON::Any.new(list) }
 
     if schema = enum_container(result)
       schema = schema.dup
