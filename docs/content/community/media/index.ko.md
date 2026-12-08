@@ -15,6 +15,7 @@ OWASP Seoul 밋업에서 OWASP Noir와 개발 과정을 소개한 발표입니�
 ## 기사와 링크
 커뮤니티가 쓴 OWASP Noir 관련 글입니다. 직접 쓴 글을 올리고 싶다면 이슈나 풀 리퀘스트를 열어 주세요.
 
+* [OWASP Korea Day 2026 Noir 핸즈온 후기](@/blog/owasp-korea-day-2026/index.ko.md)
 * [Hello Noir 👋🏼](https://www.hahwul.com/2023/08/03/hello-noir/) by Hahwul
 * [API Attack Surface Detection using Noir](https://danaepp.com/api-attack-surface-detection-using-noir) by Dana Epp
 * [Exploring OWASP Noir's PassiveScan](https://www.hahwul.com/2024/11/03/passivescan-in-owasp-noir/) by Hahwul
