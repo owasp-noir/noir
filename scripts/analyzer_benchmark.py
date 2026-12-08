@@ -4,6 +4,7 @@
 Run from the repository root with Python 3 and a release build. To use both
 handwritten and YAML expectations, export the cases from the built suite:
     just spec-build
+    ulimit -s 65520  # Linux, matching the just test runner
     NOIR_ANALYZER_BENCHMARK_MANIFEST=cases.jsonl bin/noir_spec --dry-run
     python3 scripts/analyzer_benchmark.py --manifest cases.jsonl --output report.json
 Use a fresh manifest path because the suite appends one record per case.
