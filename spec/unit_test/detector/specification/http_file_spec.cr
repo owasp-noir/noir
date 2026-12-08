@@ -65,14 +65,21 @@ describe "Detect HTTP/REST Client Files" do
     instance.detect("readme.rest", content).should be_false
   end
 
-  it "ignores verb-initial prose without a URL-ish target" do
+  it "ignores verb-initial prose without a URL-ish target or with trailing prose" do
     content = <<-RST
       Get started with the API.
       Delete the old files first.
       Post the form to submit.
+      Get https://example.com for more details.
+      Delete ./build/tmp before running tests.
       RST
 
     instance.detect("guide.rest", content).should be_false
+  end
+
+  it "detects method-less URL request lines in .http files" do
+    instance.detect("simple.http", "https://api.example.com/v1/health\n").should be_true
+    instance.detect("docs.rest", "https://api.example.com/v1/health\n").should be_false
   end
 
   it "registers the path in the code locator" do

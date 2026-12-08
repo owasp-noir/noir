@@ -8,21 +8,22 @@ module Detector::Specification
     detector_for "raml", extensions: %w[.raml .yaml .yml], idempotent: false
 
     # Every `.raml`/`.yaml`/`.yml` in the tree reaches this guard.
-    RAML_MARKER = /\#%RAML/
+    # The RAML specification mandates `#%RAML` on the first line.
+    RAML_MARKER = /\A\x{FEFF}?[ \t]*#%RAML\b/
 
     def detect(filename : String, file_contents : String) : Bool
-      check = false
-      if filename.ends_with?(".raml") || filename.ends_with?(".yaml") || filename.ends_with?(".yml")
-        if content_matches?(file_contents, RAML_MARKER)
-          if yaml_any?(file_contents)
-            check = true
-            locator = CodeLocator.instance
-            locator.push(Noir::LocatorKeys::RAML_SPEC, filename)
-          end
-        end
-      end
+      ext = File.extname(filename).downcase
+      return false unless ext == ".raml" || ext == ".yaml" || ext == ".yml"
+      return false unless content_matches?(file_contents, RAML_MARKER)
 
-      check
+      begin
+        YAML.parse(file_contents)
+        CodeLocator.instance.push(Noir::LocatorKeys::RAML_SPEC, filename)
+        true
+      rescue e
+        record_unparsable_document(filename, e)
+        false
+      end
     end
   end
 end

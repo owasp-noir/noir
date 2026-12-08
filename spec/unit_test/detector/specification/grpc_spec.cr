@@ -54,6 +54,19 @@ describe "Detect gRPC" do
     instance.detect("types.proto", content).should be_false
   end
 
+  it "rejects commented-out service blocks" do
+    content = <<-PROTO
+      syntax = "proto3";
+      // service CommentedService {
+      //   rpc Ping(Req) returns (Resp);
+      // }
+      /* service BlockCommented { } */
+      message Req {}
+      PROTO
+
+    instance.detect("commented.proto", content).should be_false
+  end
+
   it "applies only to .proto files" do
     instance.applicable?("schema.proto").should be_true
     instance.applicable?("schema.json").should be_false

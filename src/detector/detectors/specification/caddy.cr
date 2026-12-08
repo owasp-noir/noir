@@ -24,10 +24,10 @@ module Detector::Specification
       elsif filename.ends_with?(".json")
         return false unless caddy_json?(file_contents)
         # The markers only say both words appear somewhere; an icon list
-        # `[{"name":"apps","kind":"http"}]` was claimed and then failed the
-        # analyzer as a skipped file. Only the real `apps.http` shape counts.
-        apps = parse_json_lenient(file_contents).as_h?.try(&.["apps"]?).try(&.as_h?)
-        return false unless apps && apps.has_key?("http")
+        # `[{"name":"apps","kind":"http"}]` or `{"apps":{"http":true}}` is not
+        # a Caddy server config. Only the real `apps.http.servers` shape counts.
+        http_app = parse_json_lenient(file_contents).as_h?.try(&.["apps"]?).try(&.as_h?).try(&.["http"]?).try(&.as_h?)
+        return false unless http_app && http_app["servers"]?.try(&.as_h?)
         CodeLocator.instance.push(Noir::LocatorKeys::CADDY_SPEC, filename)
         true
       else

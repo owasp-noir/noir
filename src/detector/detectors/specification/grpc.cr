@@ -1,5 +1,6 @@
 require "../../../models/detector"
 require "../../../models/code_locator"
+require "../../../utils/c_comments"
 
 module Detector::Specification
   class Grpc < Detector
@@ -15,12 +16,12 @@ module Detector::Specification
     SERVICE_BLOCK = /\bservice\s+\w+\s*\{/
 
     def detect(filename : String, file_contents : String) : Bool
-      if filename.ends_with?(".proto") && content_matches?(file_contents, SERVICE_BLOCK)
-        CodeLocator.instance.push(Noir::LocatorKeys::GRPC_PROTO, filename)
-        return true
-      end
+      return false unless filename.ends_with?(".proto")
+      return false unless content_matches?(file_contents, SERVICE_BLOCK)
+      return false unless content_matches?(Noir::CComments.strip(file_contents), SERVICE_BLOCK)
 
-      false
+      CodeLocator.instance.push(Noir::LocatorKeys::GRPC_PROTO, filename)
+      true
     end
   end
 end

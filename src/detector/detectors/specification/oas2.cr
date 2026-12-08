@@ -22,7 +22,8 @@ module Detector::Specification
         return false unless content_matches?(file_contents, SWAGGER2_JSON_MARKER)
         begin
           data = parse_json_lenient(file_contents)
-          if data["swagger"].as_s.includes? "2."
+          swagger_version = data.as_h?.try(&.["swagger"]?).try(&.as_s?)
+          if swagger_version && swagger_version.starts_with?("2.")
             CodeLocator.instance.push(Noir::LocatorKeys::SWAGGER_JSON, filename)
             return true
           end

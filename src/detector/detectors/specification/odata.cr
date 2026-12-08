@@ -13,9 +13,12 @@ module Detector::Specification
     detector_for "odata", idempotent: false,
       extensions: %w[.xml .edmx .csdl], basenames: %w[$metadata]
 
+    DATA_SERVICES_RE = /<(?:[\w.-]+:)?DataServices\b/
+
     def detect(filename : String, file_contents : String) : Bool
       return false unless applicable?(filename)
       return false unless file_contents.includes?("edmx:Edmx") || file_contents.includes?("<Edmx")
+      return false unless content_matches?(file_contents, DATA_SERVICES_RE)
       return false unless file_contents.includes?("docs.oasis-open.org/odata") ||
                           file_contents.includes?("schemas.microsoft.com/ado/")
 

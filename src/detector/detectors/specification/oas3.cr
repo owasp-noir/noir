@@ -35,7 +35,8 @@ module Detector::Specification
         return false unless content_matches?(file_contents, OPENAPI3_JSON_MARKER)
         begin
           data = parse_json_lenient(file_contents)
-          if data["openapi"].as_s.includes? "3."
+          openapi_version = data.as_h?.try(&.["openapi"]?).try(&.as_s?)
+          if openapi_version && openapi_version.starts_with?("3.")
             CodeLocator.instance.push(Noir::LocatorKeys::OAS3_JSON, filename)
             return true
           end

@@ -31,8 +31,9 @@ describe "Detect Spring Cloud Gateway config" do
     instance.detect("application.properties", content).should be_true
   end
 
-  it "rejects a plain Spring Boot config" do
+  it "rejects a plain Spring Boot config or custom gateway/predicates without Spring Cloud" do
     instance.detect("application.yml", "server:\n  port: 8080\nspring:\n  application:\n    name: app\n").should be_false
+    instance.detect("application.yml", "custom:\n  gateway:\n    predicates:\n      - foo\n").should be_false
   end
 
   it "ignores files that are not Spring Boot config" do
