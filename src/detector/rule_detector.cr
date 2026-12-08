@@ -152,10 +152,12 @@ module Noir::DetectorRules
     when "ruby_dependency"
       gem = value.as_s
       ->(d : Detector, p : String, s : String) {
-        if p.includes?("Gemfile")
-          d.gemfile_dependency?(s, gem)
+        if p.ends_with?(".gemspec")
+          d.gemspec_dependency?(s, gem)
         else
-          p.ends_with?(".gemspec") && d.gemspec_dependency?(s, gem)
+          base = File.basename(p)
+          (base == "Gemfile" || (base.starts_with?("Gemfile.") && !base.ends_with?(".lock"))) &&
+            d.gemfile_dependency?(s, gem)
         end
       }
     when "composer_dependency"

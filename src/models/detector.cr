@@ -3,6 +3,7 @@ require "./code_locator"
 require "./skipped_files"
 require "../utils/file_extension"
 require "../utils/text_file"
+require "../utils/json"
 require "../utils/utils"
 require "json"
 require "yaml"
@@ -217,16 +218,17 @@ class Detector
   # static set, so cache the compiled patterns process-wide.
   @@gemfile_dependency_res = {} of String => Regex
   @@gemspec_dependency_res = {} of String => Regex
+  @@composer_lock_res = {} of String => Regex
   @@dependency_res_mutex = Mutex.new
 
   # Tolerant matcher for a Gemfile `gem "<name>"` line. Accepts both the
   # bare and parenthesized call forms with arbitrary spacing — `gem 'x'`,
   # `gem "x"`, `gem('x')`, `gem( "x" )` — and a trailing version
-  # constraint, while still requiring the closing quote right after the
-  # name so `gem 'sinatra'` never matches `gem 'sinatra-contrib'`.
+  # constraint, while ignoring `#` comments and requiring the closing quote
+  # right after the name so `gem 'sinatra'` never matches `gem 'sinatra-contrib'`.
   def gemfile_dependency?(file_contents : String, gem_name : String) : Bool
     re = @@dependency_res_mutex.synchronize do
-      @@gemfile_dependency_res[gem_name] ||= /\bgem\s*\(?\s*['"]#{Regex.escape(gem_name)}['"]/
+      @@gemfile_dependency_res[gem_name] ||= /^[^#\n]*\bgem\s*\(?\s*['"]#{Regex.escape(gem_name)}['"]/m
     end
     content_matches?(file_contents, re)
   end
@@ -238,10 +240,12 @@ class Detector
   # `"add_dependency 'sinatra'"` substring markers matched.
   def gemspec_dependency?(file_contents : String, gem_name : String) : Bool
     re = @@dependency_res_mutex.synchronize do
-      @@gemspec_dependency_res[gem_name] ||= /\badd(?:_runtime)?_dependency\s*\(?\s*['"]#{Regex.escape(gem_name)}['"]/
+      @@gemspec_dependency_res[gem_name] ||= /^[^#\n]*\badd(?:_runtime)?_dependency\s*\(?\s*['"]#{Regex.escape(gem_name)}['"]/m
     end
     content_matches?(file_contents, re)
   end
+
+  COMPOSER_DEPENDENCY_SECTIONS = {"require", "require-dev"}
 
   # Whether a `composer.json` / `composer.lock` names `package` (exact,
   # quoted). In a lock file only an installed entry (`"name": "<pkg>"`)
@@ -249,12 +253,21 @@ class Detector
   # `conflict` maps, and `roave/security-advisories` alone lists ~3,000
   # names (`api-platform/core`, `mautic/core-lib`, …) as conflicts, so a
   # bare substring fired API Platform and Mautic on plain Laravel apps.
-  # Composer always writes `"name": "x"` with that exact spacing.
+  # In `composer.json`, only `require` and `require-dev` keys count, not
+  # `conflict`, `suggest`, `replace`, or prose fields.
   def composer_dependency?(filename : String, file_contents : String, package : String) : Bool
+    return false unless file_contents.includes?(package)
+
     if filename.ends_with?("composer.lock")
-      file_contents.includes?(%("name": "#{package}"))
-    else
-      file_contents.includes?(%("#{package}"))
+      re = @@dependency_res_mutex.synchronize do
+        @@composer_lock_res[package] ||= /"name"\s*:\s*"#{Regex.escape(package)}"/
+      end
+      return content_matches?(file_contents, re)
+    end
+
+    root = json_any?(file_contents).try(&.as_h?) || return false
+    COMPOSER_DEPENDENCY_SECTIONS.any? do |section|
+      root[section]?.try(&.as_h?).try(&.has_key?(package)) || false
     end
   end
 
