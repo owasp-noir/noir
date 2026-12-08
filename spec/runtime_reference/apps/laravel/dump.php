@@ -22,8 +22,9 @@ require __DIR__ . '/src/routes/web.php';
 $rows = [];
 foreach ($router->getRoutes() as $route) {
     foreach ($route->methods() as $method) {
-        // The router automatically registers HEAD for every GET.
-        if ($method === 'HEAD' && in_array('GET', $route->methods(), true)) {
+        // A GET registration automatically includes HEAD. Keep HEAD in the
+        // explicit all-methods registration produced by Route::any().
+        if ($method === 'HEAD' && $route->methods() === ['GET', 'HEAD']) {
             continue;
         }
         $rows[] = ['method' => $method, 'path' => '/' . ltrim($route->uri(), '/')];

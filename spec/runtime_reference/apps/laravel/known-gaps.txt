@@ -1,3 +1,0 @@
-# The generic PHP analyzer treats routes/web.php as a standalone script.
-# The Laravel router registers the declarations inside the file instead.
-extra GET /routes/web.php

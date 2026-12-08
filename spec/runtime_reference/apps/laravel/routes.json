@@ -18,5 +18,37 @@
   {
     "method": "POST",
     "path": "/api/catalog/books/{id}/reservations"
+  },
+  {
+    "method": "GET",
+    "path": "/archive/api/catalog/books"
+  },
+  {
+    "method": "DELETE",
+    "path": "/search/api/catalog/books"
+  },
+  {
+    "method": "GET",
+    "path": "/search/api/catalog/books"
+  },
+  {
+    "method": "HEAD",
+    "path": "/search/api/catalog/books"
+  },
+  {
+    "method": "OPTIONS",
+    "path": "/search/api/catalog/books"
+  },
+  {
+    "method": "PATCH",
+    "path": "/search/api/catalog/books"
+  },
+  {
+    "method": "POST",
+    "path": "/search/api/catalog/books"
+  },
+  {
+    "method": "PUT",
+    "path": "/search/api/catalog/books"
   }
 ]
