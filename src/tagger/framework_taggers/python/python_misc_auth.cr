@@ -201,7 +201,7 @@ class PythonMiscAuthTagger < FrameworkTagger
         idx -= 1
         next
       end
-      break if current.matches?(/\A(?:async\s+def|def|class|import|from)\b/)
+      break if idx < func_line - 1 && current.matches?(/\A(?:async\s+def|def|class|import|from)\b/)
 
       matched(all_patterns, current.sub(/#.*/, "").strip).try { |hit| found << hit }
 
