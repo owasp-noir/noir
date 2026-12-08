@@ -301,8 +301,9 @@ class JsMiscAuthTagger < FrameworkTagger
     # function is a different one.
     declared = /\b(?:const|let|var)\s+#{Regex.escape(receiver)}(?![\w$])\s*(?::[^=;]*)?=(?!=)/
     (line_idx - 1).downto(floor) do |idx|
-      return :declared if lines[idx].matches?(declared)
-      next unless lines[idx].matches?(use_call)
+      code_line = Noir::CComments.strip(lines[idx], quotes: %("'`))
+      return :declared if code_line.matches?(declared)
+      next unless code_line.matches?(use_call)
       use = route_call(lines, idx, use_call) || next
       middleware = use[1]
       first = middleware.first?.try(&.strip) || ""
@@ -498,7 +499,7 @@ class JsMiscAuthTagger < FrameworkTagger
   KOA_DYNAMIC_IMPORT = /(?<![\w$.])import\s*\(\s*['"]([^'"]+)['"]/
 
   private def koa_test_file?(file : String) : Bool
-    Noir::JSRouteExtractor.test_named_or_in_test_tree?(File.basename(file), file)
+    Noir::JSRouteExtractor.test_named_or_in_test_tree?(File.basename(file), base_relative_path(file))
   end
 
   # Whether `local` in `file` binds a whole module (`import * as local`,
@@ -657,10 +658,10 @@ class JsMiscAuthTagger < FrameworkTagger
 
   private def check_route_scope(scope : Array(String)) : String?
     # Reading `ctx.state.user` is no check; refusing when it is missing is.
-    text = scope.join('\n')
+    text = Noir::CComments.strip(scope.join('\n'), quotes: %("'`))
     return "Koa ctx.state.user check" if text.matches?(/\bctx\.state\.user\b/) && text.matches?(KOA_REFUSAL)
     all_patterns = FASTIFY_PATTERNS + KOA_PATTERNS + RESTIFY_PATTERNS + GENERIC_NODE_AUTH
-    scope.each do |current|
+    text.each_line do |current|
       all_patterns.each do |pattern, desc|
         return desc if current.matches?(pattern)
       end
