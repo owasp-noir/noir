@@ -1435,6 +1435,7 @@ module Noir
     Noir::ExtractionResultCache.register_clearer do
       @@handler_facts_mutex.synchronize { @@handler_facts.clear }
       @@stripped_sources_mutex.synchronize { @@stripped_sources.clear }
+      @@comment_masks_mutex.synchronize { @@comment_masks.clear }
       @@exported_constants_mutex.synchronize { @@exported_constants.clear }
     end
 
@@ -2484,7 +2485,11 @@ module Noir
       endpoint.push_param(param)
     end
 
-    COMMENT_OPENER_RE = %r{/[/*]}
+    COMMENT_OPENER_RE           = %r{/[/*]}
+    private COMMENT_MASK_CACHE_ENTRIES  = 256
+    private COMMENT_MASK_CACHE_MAX_SIZE = 64 * 1024
+    @@comment_masks = Hash(String, String).new
+    @@comment_masks_mutex = Mutex.new
 
     # Replace JS/TS comments with whitespace of the same shape.
     # Preserves newlines and column offsets so downstream line/column
@@ -2505,6 +2510,20 @@ module Noir
       # Callers that hand already-blanked text on to `extract_routes` then
       # pay one scan instead of a second char-by-char rebuild.
       return content unless content.matches?(COMMENT_OPENER_RE)
+      return mask_js_comments(content) if content.bytesize > COMMENT_MASK_CACHE_MAX_SIZE
+
+      # Route, mount, helper and middleware passes reuse the same source.
+      # Match the complete input because callers also pass transformed text.
+      if masked = @@comment_masks_mutex.synchronize { @@comment_masks[content]? }
+        return masked
+      end
+      masked = mask_js_comments(content)
+      @@comment_masks_mutex.synchronize do
+        ExtractionResultCache.store_capped(@@comment_masks, content, masked, COMMENT_MASK_CACHE_ENTRIES)
+      end
+    end
+
+    private def self.mask_js_comments(content : String) : String
       builder = String::Builder.new(content.bytesize)
       state = :code
       escaped = false
