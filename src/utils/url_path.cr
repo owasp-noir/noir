@@ -161,6 +161,8 @@ module Noir
     WHOLE_SEGMENT_PLACEHOLDER_RE = %r{(?<=/)(?:\{([A-Za-z_]\w*)\??(?::(?:[^{}/]|\{[^{}/]*\})+)?\}|:([A-Za-z_]\w*)|<(?:([A-Za-z_]\w*):)?([A-Za-z_]\w*)>)(?=[/?#]|\z)}
 
     def self.unify_path_placeholders(url : String) : String
+      return url unless url.includes?("/{") || url.includes?("/:") || url.includes?("/<")
+
       url.gsub(WHOLE_SEGMENT_PLACEHOLDER_RE, "{}")
     end
 

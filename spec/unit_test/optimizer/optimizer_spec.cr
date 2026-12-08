@@ -439,6 +439,16 @@ describe "EndpointOptimizer" do
       merged.params.map(&.name).should eq(["itemId", "q"])
     end
 
+    it "matches a literal empty slot with a normalized interpolation across technologies" do
+      optimizer = EndpointOptimizer.new(logger, options)
+      code = tech_endpoint("/items/${record.id}", "GET", "js_express", "/app/app.js")
+      spec = tech_endpoint("/items/{}", "GET", "oas3", "/app/openapi.json")
+
+      result = optimizer.optimize_endpoints([code, spec])
+      result.map(&.url).should eq(["/items/{id}"])
+      result.first.details.technologies.should eq(["js_express", "oas3"])
+    end
+
     it "keeps one analyzer's differently-named placeholders apart" do
       optimizer = EndpointOptimizer.new(logger, options)
       result = optimizer.optimize_endpoints([
@@ -463,6 +473,7 @@ describe "EndpointOptimizer" do
       endpoints = [
         tech_endpoint("/users/:id", "GET", "js_express", "/app/app.js", 3),
         tech_endpoint("/users/:username", "GET", "js_express", "/app/app.js", 7),
+        tech_endpoint("/users/:id", "GET", "js_express", "/app/app.js", 9),
         tech_endpoint("/users/{userId}", "GET", "oas3", "/app/openapi.json"),
       ]
 

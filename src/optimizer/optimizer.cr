@@ -992,25 +992,32 @@ class EndpointOptimizer
 
   private def cross_technology_duplicate_keys(endpoints : Array(Endpoint),
                                               inferred : Hash({String, String}, String)) : Set({String, String, RouteScope})
-    technologies_by_key = Hash({String, String, RouteScope}, Set(String)).new
-    urls_by_key_technology = Hash(Tuple(Tuple(String, String, RouteScope), String), Set(String)).new
+    spellings_by_key = Hash({String, String, RouteScope}, Hash(String, String?)).new
 
     endpoints.each do |endpoint|
+      raw_url = endpoint.url
+      # Literal URLs already deduplicate by the same key across technologies.
+      # Normalization can create a slot from a named capture or interpolation.
+      next unless raw_url.includes?('{') || raw_url.includes?(':') || raw_url.includes?('<')
+
       shaped_url = normalized_dedup_url(endpoint)
       next if shaped_url.empty?
       url = endpoint.non_http? ? shaped_url : unify_path_placeholders(shaped_url)
+      # Keep literal `{}` rows too: that spelling can share a key with a
+      # named slot from another analyzer.
+      next if url == shaped_url && !url.includes?("{}")
+
       key = {endpoint.method, url, route_scope(endpoint, url, inferred)}
       technology = endpoint.details.technology || ""
-      (technologies_by_key[key] ||= Set(String).new) << technology
-      (urls_by_key_technology[{key, technology}] ||= Set(String).new) << shaped_url
+      spellings = spellings_by_key[key] ||= Hash(String, String?).new
+      # Once one analyzer reports multiple spellings, keep that ambiguity.
+      prior = spellings.fetch(technology, shaped_url)
+      spellings[technology] = prior == shaped_url ? shaped_url : nil
     end
 
     keys = Set({String, String, RouteScope}).new
-    technologies_by_key.each do |key, technologies|
-      next unless technologies.size > 1
-      # One analyzer can deliberately register several spellings of a route.
-      next if technologies.any? { |technology| urls_by_key_technology[{key, technology}].size > 1 }
-      keys << key
+    spellings_by_key.each do |key, spellings|
+      keys << key if spellings.size > 1 && !spellings.has_value?(nil)
     end
     keys
   end
