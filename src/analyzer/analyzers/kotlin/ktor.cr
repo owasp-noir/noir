@@ -1,5 +1,6 @@
 require "../../../models/analyzer"
 require "../../../miniparsers/kotlin_ktor_route_extractor_ts"
+require "../../../miniparsers/kotlin_parameter_extractor_ts"
 require "../../engines/kotlin_engine"
 
 module Analyzer::Kotlin
@@ -61,12 +62,13 @@ module Analyzer::Kotlin
           Noir::TreeSitterKotlinKtorRouteExtractor.extract_file_routes(content, string_constants, resource_paths, include_callees: include_callee))
       end
 
-      parsed_by_base.each_value do |files|
+      parsed_by_base.each do |base, files|
         prefixes = MountPrefixes.new(files)
+        body_fields = receive_type_fields(files, kotlin_files.select { |path| configured_base_for(path) == base }, file_contents)
         files.each do |source|
           source.file.routes.each_with_index do |route, index|
             prefixes.for_route(source, index).each do |prefix, guard|
-              endpoint = build_endpoint(mounted(route, prefix), source.path)
+              endpoint = build_endpoint(mounted(route, prefix), source.path, body_fields)
               endpoint.add_tag(Tag.new("auth", "Protected by #{guard}", "ktor_auth")) if guard
               @result << endpoint
             end
@@ -330,6 +332,40 @@ module Analyzer::Kotlin
       end
     end
 
+    alias FieldInfo = Noir::TreeSitterKotlinParameterExtractor::FieldInfo
+
+    # The JSON fields of each class a route in `files` receives
+    # (`call.receive<Hook>()`), read from the Kotlin files of the same
+    # configured base: the properties of `data class Hook(val secret: String)`
+    # and of a class body. Only files that declare one of those names are
+    # parsed. A name declared twice with different fields maps to nil, and
+    # the route keeps its single `body` param.
+    private def receive_type_fields(files : Array(MountPrefixes::Source),
+                                    paths : Array(String),
+                                    contents : Hash(String, String)) : Hash(String, Array(FieldInfo)?)
+      found = Hash(String, Array(FieldInfo)?).new
+      names = files.flat_map(&.file.routes.compact_map(&.receive_type)).uniq!
+      names.reject! { |name| name.empty? || name == "Parameters" }
+      return found if names.empty?
+
+      declares = /\b(?:class|object)\s+(?:#{names.map { |name| Regex.escape(name) }.join('|')})\b/
+      paths.each do |path|
+        content = contents[path]
+        next unless content.matches?(declares)
+
+        Noir::TreeSitterKotlinParameterExtractor.extract_class_fields(content).each do |name, fields|
+          next unless names.includes?(name)
+          fields = fields.reject(&.json_ignored?)
+          if found.has_key?(name)
+            found[name] = nil unless found[name].try(&.map(&.json_name)) == fields.map(&.json_name)
+          else
+            found[name] = fields
+          end
+        end
+      end
+      found
+    end
+
     private def mounted(route : Noir::TreeSitterKotlinKtorRouteExtractor::Route, prefix : String) : Noir::TreeSitterKotlinKtorRouteExtractor::Route
       prefix.empty? ? route : route.with_path(MountPrefixes.join(prefix, route.path))
     end
@@ -352,7 +388,8 @@ module Analyzer::Kotlin
       name.empty? ? nil : name
     end
 
-    private def build_endpoint(route : Noir::TreeSitterKotlinKtorRouteExtractor::Route, path : String) : Endpoint
+    private def build_endpoint(route : Noir::TreeSitterKotlinKtorRouteExtractor::Route, path : String,
+                               body_fields = Hash(String, Array(FieldInfo)?).new) : Endpoint
       details = Details.new(PathInfo.new(path, route.line + 1))
       params = [] of Param
       path_param_names = Set(String).new
@@ -368,7 +405,11 @@ module Analyzer::Kotlin
         params << Param.new(name, "", "path")
       end
 
-      if rt = route.receive_type
+      if (rt = route.receive_type) && (fields = body_fields[rt]?) && !fields.empty?
+        # `call.receive<Hook>()` binds the JSON object's keys to Hook's
+        # properties.
+        fields.each { |field| params << Param.new(field.json_name, "", "json") }
+      elsif rt
         params << Param.new("body", rt, "json")
       elsif route.has_body?
         params << Param.new("body", "", "json")
