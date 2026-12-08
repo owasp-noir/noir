@@ -1,14 +1,18 @@
 #include <drogon/HttpController.h>
+#include <drogon/HttpSimpleController.h>
 
 using namespace drogon;
 
 class UsersController : public drogon::HttpController<UsersController> {
 public:
-    PATH_LIST_BEGIN
-    PATH_ADD("/api/users", Get, Post);
-    PATH_ADD("/api/users/{id}", Get, Put, Delete);
-    PATH_ADD("/api/users/{id}/profile", Get);
-    PATH_LIST_END
+    METHOD_LIST_BEGIN
+    ADD_METHOD_TO(UsersController::listUsers, "/api/users", Get);
+    ADD_METHOD_TO(UsersController::createUser, "/api/users", Post);
+    ADD_METHOD_TO(UsersController::getUser, "/api/users/{id}", Get);
+    ADD_METHOD_TO(UsersController::updateUser, "/api/users/{id}", Put);
+    ADD_METHOD_TO(UsersController::deleteUser, "/api/users/{id}", Delete);
+    ADD_METHOD_TO(UsersController::getProfile, "/api/users/{id}/profile", Get);
+    METHOD_LIST_END
 
     void listUsers(const HttpRequestPtr &req,
                    std::function<void(const HttpResponsePtr &)> &&callback) {
@@ -55,3 +59,20 @@ public:
         callback(resp);
     }
 };
+
+class StatusController : public drogon::HttpSimpleController<StatusController> {
+public:
+    PATH_LIST_BEGIN
+    PATH_ADD("/status", Get);
+    PATH_LIST_END
+
+    void asyncHandleHttpRequest(const HttpRequestPtr &req,
+                                std::function<void(const HttpResponsePtr &)> &&callback) override;
+};
+
+void StatusController::asyncHandleHttpRequest(
+    const HttpRequestPtr &req,
+    std::function<void(const HttpResponsePtr &)> &&callback) {
+    auto view = req->getParameter("view");
+    callback(HttpResponse::newHttpResponse());
+}

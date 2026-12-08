@@ -16,12 +16,19 @@ class ChatCtrl : public drogon::WebSocketController<ChatCtrl>
     {
     }
 
-    void handleNewConnection(const HttpRequestPtr &,
+    void handleNewConnection(const HttpRequestPtr &req,
                              const WebSocketConnectionPtr &) override
     {
+        auto room = req->getParameter("room");
     }
 
     void handleConnectionClosed(const WebSocketConnectionPtr &) override
     {
+    }
+
+  private:
+    void inspectRequest(const HttpRequestPtr &req)
+    {
+        auto mode = req->getHeader("X-Mode");
     }
 };

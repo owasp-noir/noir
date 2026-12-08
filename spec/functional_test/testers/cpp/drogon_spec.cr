@@ -37,7 +37,7 @@ expected_endpoints = [
   Endpoint.new("/named", "GET", [
     Param.new("q", "", "query"),
   ]),
-  # controllers/UsersController.cpp — PATH_LIST_BEGIN with PATH_ADD
+  # controllers/UsersController.cpp — named handlers and an HttpSimpleController.
   Endpoint.new("/api/users", "GET", [
     Param.new("search", "", "query"),
     Param.new("limit", "", "query"),
@@ -46,12 +46,16 @@ expected_endpoints = [
     Param.new("body", "", "json"),
   ]),
   Endpoint.new("/api/users/{id}", "GET", [Param.new("id", "", "path")]),
-  Endpoint.new("/api/users/{id}", "PUT", [Param.new("id", "", "path")]),
+  Endpoint.new("/api/users/{id}", "PUT", [
+    Param.new("id", "", "path"),
+    Param.new("body", "", "json"),
+  ]),
   Endpoint.new("/api/users/{id}", "DELETE", [Param.new("id", "", "path")]),
   Endpoint.new("/api/users/{id}/profile", "GET", [
     Param.new("X-API-Token", "", "header"),
     Param.new("id", "", "path"),
   ]),
+  Endpoint.new("/status", "GET", [Param.new("view", "", "query")]),
 ]
 
 tester = FunctionalTester.new("fixtures/cpp/drogon/", {

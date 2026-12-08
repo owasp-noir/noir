@@ -32,7 +32,7 @@ expected_endpoints = [
   drogon_ctrl_endpoint("/app/v2/ApiCtrl/brace", "POST"),
   drogon_ctrl_endpoint("/app/v2/ApiCtrl/brace", "OPTIONS"),
   # WS_PATH_ADD → websocket endpoint.
-  drogon_ctrl_endpoint("/chat", "GET", "ws"),
+  drogon_ctrl_endpoint("/chat", "GET", "ws", [Param.new("room", "", "query")]),
   # Multi-line registerHandler whose query-string constraint becomes a param.
   drogon_ctrl_endpoint("/search", "GET", "http", [
     Param.new("q", "", "query"),

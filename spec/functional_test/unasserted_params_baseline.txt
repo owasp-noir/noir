@@ -11,12 +11,6 @@
 #
 # To list the addresses that would fail without this file:
 #   NOIR_RECORD_UNASSERTED_PARAMS=/tmp/unasserted.txt ./bin/noir_spec --tag functional
-fixtures/cpp/drogon/	DELETE::/api/users/{id}
-fixtures/cpp/drogon/	GET::/api/users
-fixtures/cpp/drogon/	GET::/api/users/{id}
-fixtures/cpp/drogon/	GET::/api/users/{id}/profile
-fixtures/cpp/drogon/	POST::/api/users
-fixtures/cpp/drogon/	PUT::/api/users/{id}
 fixtures/csharp/aspnet_core_mvc_discovery/	POST::/returns/record-parameter
 fixtures/etc/multi_techs/	GET::/
 fixtures/ruby/rails_advanced/	GET::/{ENV.fetch}/:area
