@@ -23,7 +23,7 @@ Encore:
       - any:
           - all:
               - files: {basenames: [package.json]}
-              - contains: '"encore.dev"'
+              - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['encore.dev']]
           - all:
               - not:
                   files: {basenames: [package.json]}
@@ -35,6 +35,7 @@ Encore:
     no_match:
       - {path: 'notes.ts', content: "// ported from encore.dev examples"}
       - {path: 'package.json', content: "{\"homepage\": \"https://encore.dev\"}"}
+      - {path: 'package.json', content: "{\"keywords\": [\"encore.dev\"]}"}
       - {path: 'package.json', content: "from 'encore.dev/api'"}
 
 Inversify:
@@ -57,9 +58,7 @@ Loopback:
     any:
       - all:
           - files: {basenames: [package.json]}
-          - contains:
-              - '"@loopback/core"'
-              - '"@loopback/rest"'
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['@loopback/core', '@loopback/rest']]
       - all:
           - files: {extensions: [.ts, .tsx, .cts, .mts]}
           - contains: '@loopback'
@@ -92,6 +91,7 @@ Loopback:
       - {path: 'component.tsx', content: "import {get} from '@loopback/rest'"}
     no_match:
       - {path: 'package.json', content: "{\"dependencies\": {\"express\": \"4.18.0\"}}"}
+      - {path: 'package.json', content: "{\"keywords\": [\"@loopback/core\"]}"}
       - {path: 'app.ts', content: "import express from 'express'"}
       - path: 'other.controller.ts'
         content: |-
@@ -107,9 +107,7 @@ Midway:
     any:
       - all:
           - files: {basenames: [package.json]}
-          - contains:
-              - '"@midwayjs/core"'
-              - '"@midwayjs/decorator"'
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['@midwayjs/core', '@midwayjs/decorator']]
       - all:
           - files: {extensions: [.ts]}
           - regex: '(?:from\s*|require\(\s*)[''"]@midwayjs/'
@@ -132,6 +130,7 @@ Midway:
           import { Controller, Get } from '@nestjs/common';
           @Controller('api')
       - {path: 'package.json', content: "{\"dependencies\": {\"@nestjs/core\": \"^10.0.0\"}}"}
+      - {path: 'package.json', content: "{\"keywords\": [\"@midwayjs/core\"]}"}
       - {path: 'app.js', content: "import { Controller } from '@midwayjs/core';"}
 
 N8n:
@@ -165,12 +164,10 @@ Nestjs:
       - not:
           regex: '@midwayjs/|(?:\bfrom|\brequire\s*\()\s*[''"](?:routing-controllers[''"]|@tsed/(?:common|schema|di|platform-))'
       - regex:
-          - 'require\([''"]@nestjs/core[''"]\)'
-          - 'require\([''"]@nestjs/common[''"]\)'
-          - 'import.*from [''"]@nestjs/core[''"]'
-          - 'import.*from [''"]@nestjs/common[''"]'
-          - '@Controller\s*\('
-          - '@Module\s*\('
+          - 'require\(\s*[''"]@nestjs/(?:core|common)[''"]\s*\)'
+          - '\bfrom\s+[''"]@nestjs/(?:core|common)[''"]'
+          - '(?m)^\s*@Controller\s*\('
+          - '(?m)^\s*@Module\s*\('
           - 'NestFactory\.create\s*\('
   examples:
     match:
@@ -195,6 +192,7 @@ Nestjs:
           @Controller('users')
     no_match:
       - {path: 'app.ts', content: "import express from 'express'"}
+      - {path: 'app.ts', content: "// @Controller('users')"}
       - {path: 'app.js', content: "import { NestFactory } from '@nestjs/core'"}
       - {path: 'app.jsx', content: "@Controller('api')"}
       - {path: 'app.mjs', content: "@Controller('api')"}
@@ -232,7 +230,7 @@ Orpc:
       - any:
           - all:
               - files: {basenames: [package.json]}
-              - regex: '"@orpc/(?:server|contract)"'
+              - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['@orpc/server', '@orpc/contract']]
           - all:
               - not:
                   files: {basenames: [package.json]}
@@ -244,6 +242,7 @@ Orpc:
       - {path: 'src/contract.ts', content: "import { oc } from \"@orpc/contract\";"}
     no_match:
       - {path: 'src/client.ts', content: "import { createORPCClient } from '@orpc/client';"}
+      - {path: 'package.json', content: "{\"keywords\": [\"@orpc/server\"]}"}
       - {path: 'package.json', content: "from '@orpc/server'"}
 
 RoutingControllers:
@@ -274,30 +273,28 @@ TRPC:
     any:
       - all:
           - files: {basenames: [package.json]}
-          - contains:
-              - '"@trpc/server"'
-              - '"@trpc/next"'
+          - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['@trpc/server', '@trpc/next']]
       - all:
           - files: {extensions: [.ts, .tsx, .cts, .mts, .js, .jsx, .cjs, .mjs]}
           - contains:
               - 'trpc'
               - 'TRPC'
-              - 'fetchRequestHandler'
-              - 'createNextApiHandler'
           - regex:
-              - 'import[^''"`]+from\s+[''"`]@trpc/server(?:/[^''"`]*)?[''"`]'
+              - '\bfrom\s+[''"`]@trpc/server(?:/[^''"`]*)?[''"`]'
               - 'require\(\s*[''"`]@trpc/server(?:/[^''"`]*)?[''"`]\s*\)'
-              - 'import[^''"`]+from\s+[''"`]@trpc/next[''"`]'
-              - 'initTRPC\b'
-              - 'createTRPCRouter\s*\('
-              - 'fetchRequestHandler\s*\('
-              - 'createNextApiHandler\s*\('
-              - 'trpcExpress\.createExpressMiddleware\s*\('
+              - '\bfrom\s+[''"`]@trpc/next[''"`]'
+              - '\binitTRPC\b'
+              - '\bcreateTRPCRouter\s*\('
+              - '\bfetchRequestHandler\s*\('
+              - '\bcreateNextApiHandler\s*\('
+              - '\btrpcExpress\.createExpressMiddleware\s*\('
   examples:
     match:
       - {path: 'app.ts', content: "import { initTRPC } from '@trpc/server'"}
     no_match:
       - {path: 'app.ts', content: "import { router } from '@trpc/client'"}
+      - {path: 'handler.ts', content: "export function fetchRequestHandler(req: Request) { return new Response('ok'); }"}
+      - {path: 'package.json', content: "{\"keywords\": [\"@trpc/server\"]}"}
 
 TanstackRouter:
   key: ts_tanstack_router
@@ -368,7 +365,7 @@ TsRest:
       - any:
           - all:
               - files: {basenames: [package.json]}
-              - contains: '"@ts-rest/core"'
+              - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['@ts-rest/core']]
           - all:
               - not:
                   files: {basenames: [package.json]}
@@ -380,6 +377,7 @@ TsRest:
     no_match:
       - {path: 'src/main.ts', content: "import { createExpressEndpoints } from '@ts-rest/express';"}
       - {path: 'notes.ts', content: "// see @ts-rest/core docs"}
+      - {path: 'package.json', content: "{\"keywords\": [\"@ts-rest/core\"]}"}
       - {path: 'package.json', content: "from '@ts-rest/core'"}
 
 Tsed:
