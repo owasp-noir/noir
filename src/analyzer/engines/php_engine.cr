@@ -419,6 +419,46 @@ module Analyzer::Php
     ILLUMINATE_DYNAMIC_READ_RE    = /(?:\$request|(?<![>:\w$])request\(\s*\))\s*->\s*([a-z_]\w*)\b(?!\s*(?:\(|->|=(?![=>])))/
     ILLUMINATE_REQUEST_PROPERTIES = Set{"attributes", "request", "query", "server", "files", "cookies", "headers", "content", "json", "session"}
 
+    # The raw body of an `Illuminate\Http\Request`: `$request->getContent()`
+    # or `request()->getContent()`.
+    ILLUMINATE_CONTENT_READ = %q((?:\$request|(?<![>:\w$])request\(\s*\))\s*->\s*getContent\s*\(\s*\))
+    # `$raw = $request->getContent();`: the variable holding the raw body.
+    ILLUMINATE_CONTENT_VAR_RE = /\$(\w+)\s*=\s*#{ILLUMINATE_CONTENT_READ}/
+    # `$data = json_decode(request()->getContent(), true);`
+    ILLUMINATE_CONTENT_JSON_VAR_RE = /\$(\w+)\s*=\s*json_decode\s*\(\s*#{ILLUMINATE_CONTENT_READ}/
+
+    # Keys read off a body the handler decodes itself, as a webhook does:
+    #
+    #   $data = json_decode(request()->getContent(), true);
+    #   $data['orderId']
+    #
+    #   $raw   = $request->getContent();
+    #   $event = json_decode($raw);
+    #   $event->type
+    private def illuminate_decoded_body_params(body : String) : Array(Param)
+      json_vars = body.scan(ILLUMINATE_CONTENT_JSON_VAR_RE).map(&.[1])
+      body.scan(ILLUMINATE_CONTENT_VAR_RE).map(&.[1]).uniq!.each do |raw|
+        body.scan(/\$(\w+)\s*=\s*json_decode\s*\(\s*\$#{Regex.escape(raw)}\b/) { |m| json_vars << m[1] }
+      end
+      php_json_keys(body, json_vars.uniq).map { |name| Param.new(name, "", "json") }
+    end
+
+    # First-level keys read off `json_vars` in `code`, in first-seen order:
+    # `$data['orderId']` (array style) or `$json->orderId` (object style).
+    # `$data['customer']['email']` is the `customer` key, and a method call
+    # (`$json->toArray()`) is not a key.
+    protected def php_json_keys(code : String, json_vars : Array(String)) : Array(String)
+      keys = [] of String
+      json_vars.each do |var|
+        escaped = Regex.escape(var)
+        code.scan(/\$#{escaped}\s*(?:\[\s*['"]([^'"\]]+)['"]\s*\]|->\s*([A-Za-z_]\w*)(?!\w|\s*\())/) do |m|
+          name = m[1]? || m[2]?
+          keys << name if name && !keys.includes?(name)
+        end
+      end
+      keys
+    end
+
     # Where an accessor's input comes from; body inputs as "form".
     protected def illuminate_read_type(accessor : String) : String
       ILLUMINATE_READ_TYPES[accessor]? || "form"
@@ -456,6 +496,7 @@ module Analyzer::Php
           klass.match(/\bconst\s+#{m[2]}\s*=\s*(['"])([^'"\\$]+)\1\s*;/).try { |c| params << Param.new(c[2], "", illuminate_read_type(m[1])) }
         end
       end
+      params.concat(illuminate_decoded_body_params(body)) if body.includes?("getContent")
       params.concat(illuminate_loop_reads(body)) if body.includes?("foreach")
       params.concat(illuminate_paginator_reads(body)) if body.includes?("aginate")
       if body.matches?(ILLUMINATE_VALIDATE_RE)

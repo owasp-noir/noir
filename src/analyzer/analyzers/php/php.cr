@@ -406,19 +406,6 @@ module Analyzer::Php
       json_vars.uniq
     end
 
-    # First-level keys read off `json_vars` in `code`, in first-seen order.
-    private def php_json_keys(code : String, json_vars : Array(String)) : Array(String)
-      keys = [] of String
-      json_vars.each do |var|
-        escaped = Regex.escape(var)
-        code.scan(/\$#{escaped}\s*(?:\[\s*['"]([^'"\]]+)['"]\s*\]|->\s*([A-Za-z_]\w*)(?!\w|\s*\())/) do |m|
-          name = m[1]? || m[2]?
-          keys << name if name && !keys.includes?(name)
-        end
-      end
-      keys
-    end
-
     # Order-preserving dedup of params by (name, param_type).
     # The pure-PHP analyzer accumulates every superglobal reference it sees.
     # For files with repeated references the lists can contain many
