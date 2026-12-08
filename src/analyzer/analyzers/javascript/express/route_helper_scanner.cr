@@ -555,17 +555,24 @@ module Analyzer::Javascript
         close = Noir::JSRouteExtractor.find_matching_paren(content, open) || next
         params = Noir::TopLevelSplit.split(content[open + 1...close], ',', Noir::TopLevelSplit::Rules::JS_POSITIONAL_ARGS).map(&.strip)
         imports = Noir::JSHandlerResolver.imports_of(content, target)
-        # Another function in the file taking a parameter of the same name
-        # (`function mountAdmin(router, controllers)`) rebinds it there, and
-        # a lookup does not know which scope a reference sits in.
         src = Noir::CharOffsets.new(content)
-        others = function_defs(src).reject { |func| func.params_open == open }
+        body_start = src.index('{', close + 1) || next
+        next if body_start - close > FUNCTION_GLUE_MAX
+        next unless src.slice(close + 1, body_start).matches?(FUNCTION_GLUE_RE)
+        body_end = Noir::JSLiteralScanner.find_matching_brace(src, body_start) || next
+        scope = body_start...body_end
+        other_bindings = function_defs(src).reject { |func| func.params_open == open }.map do |func|
+          {func.body_start, parameter_positions(src, func)}
+        end
         positions.each do |idx, passed|
           name = params[idx]?.try(&.match(/\A([A-Za-z_$][\w$]*)\s*(?:=|\z)/).try(&.[1])) || next
           next if imports.has_key?(name)
-          next if others.any? { |func| parameter_positions(src, func).has_key?(name) }
           next if content.matches?(/\b(?:const|let|var)\s+#{Regex.escape(name)}\b/)
-          Noir::JSHandlerResolver.bind_parameter(target, name, passed)
+          # Only look up a reused parameter inside the exported registrar.
+          # A declaration inside that registrar can shadow it there too.
+          shadows = other_bindings.select { |_, bindings| bindings.has_key?(name) }
+          next if shadows.any? { |at, _| scope.includes?(at) }
+          Noir::JSHandlerResolver.bind_parameter(target, name, passed, shadows.empty? ? nil : scope)
           @logger.debug "Bound #{target}:#{name} to #{passed}"
         end
       end

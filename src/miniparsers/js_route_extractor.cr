@@ -442,7 +442,7 @@ module Noir
           context = Endpoint.new("", "")
           extract_params_from_context(offsets, pattern, context, file_path)
           step = handler_step(content, start_byte, file_path, offsets, unwrap_guards, count_last_steps)
-          handler = step ? named_handler(step[0], content, file_path, unwrap_guards) : nil
+          handler = step ? named_handler(step[0], content, file_path, unwrap_guards, reference_offset: pattern.start_pos) : nil
           handler_facts = handler ? handler_definition_facts(handler, include_callees) : nil
           handler = nil unless step.nil? || serves?(handler_facts, before_renderer: step[3])
           handler ||= step ? inline_handler(step[0], step[1], content, file_path, unwrap_guards) : nil
@@ -1255,8 +1255,8 @@ module Noir
     # transparent wrapper (`asyncHandler(login)`); nil for an inline closure.
     # `unwrap_guards`: the caller's auth tagger reports a refusing wrapper
     # (`withAuth(list)`) as the guard, so the handler is what it wraps.
-    def self.named_handler(step : String, content : String, file_path : String, unwrap_guards : Bool = false) : Handler?
-      Noir::JSHandlerResolver.resolve(step, content, file_path, unwrap_guards)
+    def self.named_handler(step : String, content : String, file_path : String, unwrap_guards : Bool = false, *, reference_offset : Int32? = nil) : Handler?
+      Noir::JSHandlerResolver.resolve(step, content, file_path, unwrap_guards, reference_offset: reference_offset)
     rescue
       # Best-effort field: a resolver error must not cost the route — the
       # per-file isolation above this would drop every route in the file.
