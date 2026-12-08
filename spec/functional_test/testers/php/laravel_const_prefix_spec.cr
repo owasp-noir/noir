@@ -15,9 +15,9 @@ served = [
   "/v2/var/a", "/typed/a", "/v2/res/photos", "/v2/two1/a", "/typed/two2/a",
   # A constant prefix on a route nested in a prefixed group, never also
   # reported without the group's prefix, and the last prefix call of a chain.
-  "/g/v2/x", "/second/twoprefix", "/v2/lit/a",
+  "/v2/g/x", "/second/twoprefix", "/v2/lit/a",
   "/base/inherited", "/iv/iface", "/tr/trait",
-  "/lit2/loc/d", "/lit2/loc/e", "/g/pp/y",
+  "/loc/lit2/d", "/lit2/loc/e", "/pp/g/y",
   "/one/twice-one", "/two/twice-two",
 ]
 expected_endpoints = served.map { |url| Endpoint.new(url, "GET") }

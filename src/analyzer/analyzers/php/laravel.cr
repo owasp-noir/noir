@@ -374,7 +374,7 @@ module Analyzer::Php
     # Capture 1 is the whole prelude (a `->`-separated chain of calls; the
     # inner `[^;]*?` keeps each call's argument list inside one statement),
     # capture 2 the verb, capture 3 the path.
-    CHAINED_VERB_REGEX = /Route::((?:\w+\s*\([^;]*?\)\s*->\s*)+)(get|post|put|patch|delete|options|head|query)\s*\(\s*#{PATH_ARG}\s*,/mi
+    CHAINED_VERB_REGEX = /Route::((?:\w+\s*\([^;]*?\)\s*->\s*)+)(get|post|put|patch|delete|options|head|query|any)\s*\(\s*#{PATH_ARG}\s*,/mi
     # `Route::match(['get', 'post'], '/x', …)` or `Route::addRoute('QUERY', '/x', …)`:
     # capture 1 is the verb specification (array literal or string literal), capture 2 the path.
     MATCH_REGEX = /Route::(?:match|addRoute)\s*\(\s*(\[[^\]]+\]|['"][^'"]+['"])\s*,\s*#{PATH_ARG}\s*,/mi
@@ -473,7 +473,9 @@ module Analyzer::Php
       each_laravel_route(ctx, CHAINED_VERB_REGEX) do |route_match|
         chain, verb, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], ctx.values)
         full_path, unread = chained_full_path(prefix, chain, route_path, ctx.values.copy_with(at: ctx.offsets.begin(route_match)))
-        marking_unread_prefix(endpoints, unread) { emit_handler_route(endpoints, ctx, route_match, [verb.upcase], full_path) }
+        method = verb.upcase
+        methods = method == "ANY" ? ANY_ROUTE_HTTP_METHODS : [method]
+        marking_unread_prefix(endpoints, unread) { emit_handler_route(endpoints, ctx, route_match, methods, full_path) }
       end
 
       # Route::match(['get', 'post'], ...) / Route::addRoute('QUERY', ...) — the verbs come from the array or string literal.
@@ -803,7 +805,9 @@ module Analyzer::Php
     # Also whether the chain's prefix is unresolved.
     private def chained_full_path(prefix : String, chain : String, route_path : String, values : ValueScope) : Tuple(String, Bool)
       chain_prefix = extract_group_prefix("Route::#{chain}", values)
-      {build_full_path(build_full_path(prefix, chain_prefix || ""), route_path), chain_prefix.nil?}
+      # Router::createRoute applies the group prefix to the URI before the
+      # Route constructor prepends the registrar's prefix from the action.
+      {build_full_path(chain_prefix || "", build_full_path(prefix, route_path)), chain_prefix.nil?}
     end
 
     # Attach callees for a route handler. Inline `function`/`fn` closures

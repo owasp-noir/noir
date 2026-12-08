@@ -88,6 +88,9 @@ module Analyzer::Php
     # is a real served path.
     HIDDEN_DIR_URL_RE = %r{(?:^|/)\.(?!well-known/)[^/]+/}
 
+    LARAVEL_ROUTE_IMPORT_RE = /\buse\s+\\?Illuminate\\Support\\Facades\\Route\s*;/i
+    LARAVEL_ROUTE_CALL_RE   = /\bRoute\s*::\s*(?:get|post|put|patch|delete|options|any|match|group|prefix|middleware|resource|apiResource|redirect|view)\s*\(/i
+
     # Document roots discovered in this scan.
     #
     # Framework layouts (Laravel, Slim → `public/`; CakePHP → `webroot/`)
@@ -217,7 +220,8 @@ module Analyzer::Php
     # Whichever layout applies, a directory whose `.htaccess` denies it (or
     # disables PHP in it) serves nothing. A deny *above* the document root
     # only protects what lies outside it, so only denies below it count.
-    # Returns {base, path} to hand to `get_relative_path`, or nil.
+    # Returns {base, path, explicit_web_root}, or nil for a file outside the
+    # served tree. The first two values go to `get_relative_path`.
     #
     # Both elements must be in the same shape. Document roots are stored
     # expanded (they are discovered via `File.expand_path`), while `path`
@@ -225,17 +229,17 @@ module Analyzer::Php
     # Mixing the two silently fails to strip the prefix and emits the whole
     # path as the URL, so the doc-root branch pairs the expanded root with
     # the expanded path, and the fallback keeps both as-given.
-    private def php_url_base_for(path : String) : Tuple(String, String)?
+    private def php_url_base_for(path : String) : Tuple(String, String, Bool)?
       expanded = Noir::PathScope.expand(path)
 
       inside = php_web_roots.find { |_, web_root| Noir::PathScope.under_normalized_root?(expanded, web_root) }
       above = inside ? inside[1].size : 0
       return if php_denied_roots.any? { |root| root.size > above && Noir::PathScope.under_normalized_root?(expanded, root) }
-      return {inside[0], expanded} if inside
+      return {inside[0], expanded, true} if inside
 
       return if php_managed_roots.any? { |root| Noir::PathScope.under_normalized_root?(expanded, root) }
 
-      {php_base_path_for(path), path}
+      {php_base_path_for(path), path, false}
     end
 
     def analyze_file(path : String) : Array(Endpoint)
@@ -243,7 +247,7 @@ module Analyzer::Php
 
       resolved = php_url_base_for(path)
       return [] of Endpoint unless resolved
-      url_base, url_path = resolved
+      url_base, url_path, explicit_web_root = resolved
 
       relative_path = get_relative_path(url_base, url_path)
       # Hidden directories hold tooling and caches, not pages.
@@ -258,6 +262,11 @@ module Analyzer::Php
       if routes = switch_route_endpoints(content, path, include_callee)
         return routes
       end
+
+      # A partial Laravel checkout may have the route declarations without
+      # the Composer manifest or front controller. Files inside a known
+      # document root still have their own URLs.
+      return endpoints if !explicit_web_root && laravel_route_declarations?(path, content)
 
       params_query = [] of Param
       params_body = [] of Param
@@ -310,6 +319,14 @@ module Analyzer::Php
       attach_file_callees(endpoints, content, path) if include_callee
 
       endpoints
+    end
+
+    private def laravel_route_declarations?(path : String, content : String) : Bool
+      return false unless File.basename(path).in?("web.php", "api.php") && File.basename(File.dirname(path)) == "routes"
+      return false unless content.matches?(LARAVEL_ROUTE_IMPORT_RE)
+
+      code = Noir::PhpLexer.new(content).masked.join
+      code.matches?(LARAVEL_ROUTE_IMPORT_RE) && code.matches?(LARAVEL_ROUTE_CALL_RE)
     end
 
     # Every superglobal read in `code`, which has its comments blanked
