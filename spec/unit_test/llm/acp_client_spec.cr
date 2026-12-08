@@ -1,8 +1,60 @@
 require "spec"
+require "file_utils"
 require "../../../src/llm/acp/client"
 require "../../../src/llm/adapter"
 
+{% if flag?(:windows) %}
+  private class ACPClientWithAgentDirectory < LLM::ACPClient
+    def initialize(cwd : String)
+      super("acp:codex", "codex")
+      @agent_cwd = cwd
+    end
+  end
+{% end %}
+
+{% unless flag?(:windows) %}
+  private def with_acp_process_workspace(& : String ->)
+    previous = ENV["NOIR_ACP_ALLOW_CUSTOM_COMMAND"]?
+    workspace = File.tempname("noir-acp-spec", nil)
+    Dir.mkdir(workspace, 0o700)
+    ENV["NOIR_ACP_ALLOW_CUSTOM_COMMAND"] = "1"
+    yield File.realpath(workspace)
+  ensure
+    ENV["NOIR_ACP_ALLOW_CUSTOM_COMMAND"] = previous
+    FileUtils.rm_rf(workspace) if workspace
+  end
+{% end %}
+
 describe LLM::ACPClient do
+  {% if flag?(:windows) %}
+    describe "#close" do
+      it "removes an unused isolated directory and its empty npm marker" do
+        cwd = File.tempname("noir-acp-cleanup")
+        Dir.mkdir_p(File.join(cwd, "node_modules"))
+
+        ACPClientWithAgentDirectory.new(cwd).close
+
+        Dir.exists?(cwd).should be_false
+      ensure
+        FileUtils.rm_rf(cwd) if cwd
+      end
+
+      it "leaves files the agent created inside its npm marker" do
+        cwd = File.tempname("noir-acp-cleanup")
+        marker = File.join(cwd, "node_modules")
+        Dir.mkdir_p(marker)
+        file = File.join(marker, "agent-output.txt")
+        File.write(file, "agent output")
+
+        ACPClientWithAgentDirectory.new(cwd).close
+
+        File.read(file).should eq("agent output")
+      ensure
+        FileUtils.rm_rf(cwd) if cwd
+      end
+    end
+  {% end %}
+
   describe ".acp_provider?" do
     it "detects acp providers" do
       LLM::ACPClient.acp_provider?("acp:codex").should be_true
@@ -16,7 +68,7 @@ describe LLM::ACPClient do
     # On Windows the npm shims run through `cmd.exe` (see `npm_shim`).
     shim = ->(command : String, args : Array(String)) do
       {% if flag?(:windows) %}
-        {"cmd.exe", ["/d", "/c", command] + args}
+        {File.join(ENV["SystemRoot"], "System32", "cmd.exe"), ["/d", "/c", command] + args}
       {% else %}
         {command, args}
       {% end %}
@@ -40,9 +92,10 @@ describe LLM::ACPClient do
 
     {% if flag?(:windows) %}
       it "can actually launch an npm .cmd shim through cmd.exe" do
-        found = Process.run("cmd.exe", ["/d", "/c", "where", "npx"]).success?
+        command, _ = LLM::ACPClient.resolve_command("acp:codex")
+        found = Process.run(command, ["/d", "/c", "where", "npx"]).success?
         pending! "npx is not installed" unless found
-        Process.run("cmd.exe", ["/d", "/c", "npx", "--version"]).success?.should be_true
+        Process.run(command, ["/d", "/c", "npx", "--version"], chdir: Dir.tempdir).success?.should be_true
       end
     {% end %}
 
@@ -220,6 +273,119 @@ describe LLM::ACPClient do
         esac
       done
       SH
+
+    {% unless flag?(:windows) %}
+      # A fake `npx` first on PATH, so a built-in target (`acp:codex`) is
+      # launched for real without npm. It records its working directory and
+      # whether the npm marker is there, then runs `body`.
+      with_fake_npx = ->(body : String, block : Proc(String, String, Nil)) do
+        workspace = File.realpath(File.tempname("noir-acp-spec", nil).tap { |dir| Dir.mkdir(dir, 0o700) })
+        saved = {"PATH" => ENV["PATH"]?, "NOIR_HOME" => ENV["NOIR_HOME"]?, "NOIR_ACP_CWD" => ENV["NOIR_ACP_CWD"]?}
+        begin
+          bin = File.join(workspace, "bin")
+          Dir.mkdir(bin)
+          record = File.join(workspace, "record")
+          File.write(File.join(bin, "npx"), %(#!/bin/sh\necho "cwd=$(pwd -P)" >> "#{record}"\n[ -d node_modules ] && echo marker >> "#{record}"\n) + body, perm: 0o700)
+          ENV["PATH"] = "#{bin}:#{saved["PATH"]}"
+          ENV["NOIR_HOME"] = File.join(workspace, "home")
+          ENV.delete("NOIR_ACP_CWD")
+          block.call(workspace, record)
+        ensure
+          saved.each { |key, value| value ? (ENV[key] = value) : ENV.delete(key) }
+          FileUtils.rm_rf(workspace)
+        end
+        nil
+      end
+
+      it "launches a built-in npx target from a private directory under NOIR_HOME, with an npm marker" do
+        with_fake_npx.call("exit 0\n", ->(workspace : String, record : String) do
+          scan_dir = File.join(workspace, "scan")
+          Dir.mkdir_p(File.join(scan_dir, "node_modules", ".bin"))
+          Dir.cd(scan_dir) do
+            client = LLM::ACPClient.new("acp:codex", "codex")
+            client.request("find endpoints").should eq("")
+            lines = File.read_lines(record)
+            agent_dir = lines.first.lchop("cwd=")
+            File.dirname(agent_dir).should eq(File.realpath(File.join(workspace, "home", "acp")))
+            agent_dir.starts_with?(scan_dir).should be_false
+            lines.should contain("marker")
+            (File.info(File.join(workspace, "home", "acp")).permissions.value & 0o777).should eq(0o700)
+            File.exists?(agent_dir).should be_false
+          ensure
+            client.try(&.close)
+          end
+          nil
+        end)
+      end
+
+      it "gives session/new the private directory by default and NOIR_ACP_CWD when set" do
+        sessions = %(cwd_seen=$(printf '%s' "$line" | sed -n 's/.*"cwd":"\\([^"]*\\)".*/\\1/p'); [ -n "$cwd_seen" ] && echo "session=$cwd_seen" >> "$RECORD"\n)
+        agent = fake_agent.sub("while IFS= read -r line; do\n", "while IFS= read -r line; do\n" + sessions)
+        with_fake_npx.call(%(RECORD="$(dirname "$0")/../record"\n) + agent, ->(workspace : String, record : String) do
+          Dir.cd(workspace) do
+            client = LLM::ACPClient.new("acp:codex", "codex")
+            client.request("bundle", "").should eq("s1")
+            agent_dir = File.read_lines(record).first.lchop("cwd=")
+            File.read_lines(record).should contain("session=#{agent_dir}")
+
+            ENV["NOIR_ACP_CWD"] = "scan"
+            client.request("bundle", "").should eq("s2")
+            File.read_lines(record).should contain("session=#{File.join(workspace, "scan")}")
+          ensure
+            client.try(&.close)
+          end
+          nil
+        end)
+      end
+
+      it "removes the process directory on rotation and repeated close" do
+        with_fake_npx.call(%(: > acp-work-file\n) + fake_agent, ->(workspace : String, record : String) do
+          Dir.cd(workspace) do
+            client = LLM::ACPClient.new("acp:codex", "codex")
+            max = LLM::ACPClient::MAX_SESSIONS_PER_AGENT
+            max.times { |i| client.request("bundle", "").should eq("s#{i + 1}") }
+            dirs = -> { File.read_lines(record).select(&.starts_with?("cwd=")).map(&.lchop("cwd=")) }
+            first_dir = dirs.call.first
+            (File.info(first_dir).permissions.value & 0o777).should eq(0o700)
+            File.exists?(File.join(first_dir, "acp-work-file")).should be_true
+
+            client.request("bundle", "").should eq("s1")
+            File.exists?(first_dir).should be_false
+            second_dir = dirs.call.last
+            second_dir.should_not eq(first_dir)
+            Dir.exists?(second_dir).should be_true
+
+            client.close
+            client.close
+            File.exists?(second_dir).should be_false
+          ensure
+            client.try(&.close)
+          end
+          nil
+        end)
+      end
+
+      it "runs a custom command from Noir's working directory with its arguments unchanged" do
+        with_acp_process_workspace do |workspace|
+          record = File.join(workspace, "cwd")
+          File.write(File.join(workspace, "agent.sh"), %(pwd -P > "$1"\n))
+          saved_home = ENV["NOIR_HOME"]?
+          ENV["NOIR_HOME"] = File.join(workspace, "home")
+          Dir.cd(workspace) do
+            client = LLM::ACPClient.new("acp:sh agent.sh cwd", "acp")
+            client.command.should eq("sh")
+            client.args.should eq(["agent.sh", "cwd"])
+            client.request("find endpoints").should eq("")
+            File.read(record).strip.should eq(workspace)
+            Dir.exists?(File.join(workspace, "home", "acp")).should be_false
+          ensure
+            client.try(&.close)
+          end
+        ensure
+          saved_home ? (ENV["NOIR_HOME"] = saved_home) : ENV.delete("NOIR_HOME")
+        end
+      end
+    {% end %}
 
     it "opens a fresh session per request, restarts the agent past the cap and reports a non-end_turn stop" do
       {% if flag?(:windows) %}

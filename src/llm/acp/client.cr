@@ -1,9 +1,11 @@
 require "acp"
+require "file_utils"
 require "json"
 require "log"
 require "../response_cleanup"
 require "../http_transport"
 require "./targets"
+require "../../utils/home"
 
 module LLM
   # ACP-backed client wrapper for communicating with local AI agents.
@@ -15,6 +17,11 @@ module LLM
 
     @client : ACP::Client?
     @agent_stderr : IO?
+    @agent_cwd : String?
+    @isolated : Bool
+    {% if flag?(:windows) %}
+      @agent_process : Process?
+    {% end %}
     @session_lock : Mutex
     @request_lock : Mutex
     @response_lock : Mutex
@@ -125,6 +132,11 @@ module LLM
 
     def initialize(@provider : String, @model : String, @event_sink : Proc(String, Nil)? = nil)
       @command, @args = self.class.resolve_command(provider)
+      # Built-in targets are launched by name through npx or PATH, so they
+      # start in a private directory (see `create_agent_cwd`). A custom
+      # command is the operator's own command line and keeps Noir's cwd, so
+      # `acp:node agent.js` resolves `agent.js` the way it always did.
+      @isolated = ACPTargets::KNOWN.includes?(self.class.extract_target(provider).downcase)
       @session_lock = Mutex.new
       @request_lock = Mutex.new
       @response_lock = Mutex.new
@@ -179,7 +191,10 @@ module LLM
     # the arguments are the fixed constants above, never user input.
     private def self.npm_shim(command : String, args : Array(String)) : Tuple(String, Array(String))
       {% if flag?(:windows) %}
-        {"cmd.exe", ["/d", "/c", command] + args}
+        # CreateProcessW can search the parent's cwd for an executable name
+        # even when the child gets a different cwd. Use the system cmd.exe.
+        system_root = ENV["SystemRoot"]?.presence || ENV["windir"]?.presence || "C:\\Windows"
+        {File.join(system_root, "System32", "cmd.exe"), ["/d", "/c", command] + args}
       {% else %}
         {command, args}
       {% end %}
@@ -206,18 +221,22 @@ module LLM
       # it exits; restart it every MAX_SESSIONS_PER_AGENT requests.
       @request_lock.synchronize do
         close if @sessions_on_client >= MAX_SESSIONS_PER_AGENT
-        session = ACP::Session.create(ensure_client, cwd: (ENV["NOIR_ACP_CWD"]? || Dir.current))
+        client = ensure_client
+        session = ACP::Session.create(client, cwd: session_cwd)
         @sessions_on_client += 1
         @event_sink.try(&.call("ACP: session #{session.id} created"))
         clear_response_buffer
         final_prompt = append_format_instruction(prompt, format)
         report_stop_reason(session.prompt(final_prompt).stop_reason)
         LLM.strip_json_fences(read_response_buffer)
+      rescue e : Exception
+        begin
+          report_request_failure(e)
+        ensure
+          close
+        end
+        ""
       end
-    rescue e : Exception
-      report_request_failure(e)
-      close
-      ""
     end
 
     # `General` and `Ollama` both report their failures on stderr; the rescue
@@ -236,16 +255,80 @@ module LLM
 
     def close : Nil
       @session_lock.synchronize do
-        @event_sink.try(&.call("ACP: closing client"))
-        @client.try(&.close)
-        @agent_stderr.try(&.close)
+        @event_sink.try(&.call("ACP: closing client")) rescue nil
+        @client.try(&.close) rescue nil
+        {% if flag?(:windows) %}
+          # Windows can keep the working directory open until termination.
+          if process = @agent_process
+            process.wait unless process.terminated?
+          end
+        {% end %}
       rescue Exception
       ensure
+        @agent_stderr.try(&.close) rescue nil
+        cwd = @agent_cwd
+        # Reset first, so a removal failure below can't leave a half-closed client.
+        @agent_cwd = nil
         @client = nil
         @sessions_on_client = 0
         @agent_stderr = nil
+        {% if flag?(:windows) %}
+          @agent_process = nil
+        {% end %}
+        remove_agent_cwd(cwd) if cwd
       end
     end
+
+    private def remove_agent_cwd(cwd : String) : Nil
+      return unless Dir.exists?(cwd)
+      # Windows reports the cwd as in use for a moment after the agent exits.
+      20.times do
+        {% if flag?(:windows) %}
+          remove_windows_agent_cwd(cwd)
+        {% else %}
+          FileUtils.rm_r(cwd)
+        {% end %}
+        return
+      rescue ex : File::Error
+        retry_later = {% if flag?(:windows) %}ex.os_error == WinError::ERROR_SHARING_VIOLATION{% else %}false{% end %}
+        unless retry_later
+          STDERR.puts "WARNING: could not remove the ACP agent directory #{cwd} (#{ex.message})"
+          return
+        end
+        sleep 50.milliseconds
+      end
+      STDERR.puts "WARNING: could not remove the ACP agent directory #{cwd}: it is still in use"
+    rescue ex
+      STDERR.puts "WARNING: could not remove the ACP agent directory #{cwd} (#{ex.message})"
+    end
+
+    {% if flag?(:windows) %}
+      private def remove_windows_agent_cwd(cwd : String) : Nil
+        # Pin the directory without following a reparse point or allowing it
+        # to be renamed while we remove the empty npm marker. The agent can
+        # write here, and recursive removal can follow Windows junctions.
+        handle = LibC.CreateFileW(Crystal::System.to_wstr(cwd), LibC::FILE_READ_ATTRIBUTES,
+          LibC::FILE_SHARE_READ | LibC::FILE_SHARE_WRITE, nil, LibC::OPEN_EXISTING,
+          LibC::FILE_FLAG_BACKUP_SEMANTICS | LibC::FILE_FLAG_OPEN_REPARSE_POINT, LibC::HANDLE.null)
+        if handle == LibC::INVALID_HANDLE_VALUE
+          raise File::Error.from_winerror("Could not open ACP agent directory", file: cwd)
+        end
+
+        begin
+          if LibC.GetFileInformationByHandle(handle, out info) == 0
+            raise File::Error.from_winerror("Could not inspect ACP agent directory", file: cwd)
+          end
+          if info.dwFileAttributes.bits_set?(LibC::FILE_ATTRIBUTE_REPARSE_POINT)
+            raise File::Error.new("ACP agent directory is a reparse point", file: cwd)
+          end
+          Dir.delete?(File.join(cwd, "node_modules"))
+        ensure
+          LibC.CloseHandle(handle)
+        end
+
+        Dir.delete?(cwd)
+      end
+    {% end %}
 
     private def ensure_client : ACP::Client
       if client = @client
@@ -254,17 +337,27 @@ module LLM
 
       @session_lock.synchronize do
         if @client.nil?
+          # npm searches the launch directory and its parents for local
+          # packages and project configuration. Keep that search out of the
+          # scanned tree; a custom command (nil) keeps Noir's cwd.
+          cwd = @isolated ? (@agent_cwd = create_agent_cwd) : nil
           agent_stderr = if ENV["NOIR_ACP_RAW_LOG"]? == "1"
                            STDERR
                          else
                            File.open(File::NULL, "w")
                          end
+          @agent_stderr = agent_stderr.same?(STDERR) ? nil : agent_stderr
           transport = ACP::ProcessTransport.new(
             @command,
             args: @args,
+            chdir: cwd,
             stderr: agent_stderr
           )
+          {% if flag?(:windows) %}
+            @agent_process = transport.process
+          {% end %}
           client = ACP::Client.new(transport, client_name: "noir")
+          @client = client
           client.request_timeout = self.class.request_timeout.total_seconds
           client.prompt_timeout = self.class.prompt_timeout.total_seconds
           client.on_update = ->(update : ACP::Protocol::SessionUpdateParams) do
@@ -287,13 +380,47 @@ module LLM
           else
             @event_sink.try(&.call("ACP: connected"))
           end
-
-          @client = client
-          @agent_stderr = agent_stderr.same?(STDERR) ? nil : agent_stderr
         end
       end
 
       @client || raise "ACP client initialization failed"
+    end
+
+    # The workspace the agent is told about in session/new. Agents load
+    # project settings from it (Claude Code reads `.claude/settings.json`,
+    # hooks included), and the scanned tree is untrusted, so a built-in
+    # target defaults to its own private directory. NOIR_ACP_CWD opts a
+    # trusted tree in; a custom command keeps Noir's cwd as before.
+    private def session_cwd : String
+      if dir = ENV["NOIR_ACP_CWD"]?.presence
+        return File.expand_path(dir, home: true)
+      end
+      return Dir.current unless @isolated
+      @agent_cwd || raise "ACP agent directory was not created"
+    end
+
+    # One fresh 0700 directory per spawned agent. npm, and agents that read
+    # project files such as CLAUDE.md, search the launch directory and its
+    # parents. The parent is per user (under NOIR_HOME) rather than a shared
+    # temp root such as Linux /tmp, where another local user could plant a
+    # `node_modules`. The empty `node_modules` inside ends npm's project
+    # search here, whatever the parents contain.
+    private def create_agent_cwd : String
+      cwd = File.tempname("noir-acp", nil, dir: self.class.agent_parent_dir)
+      Dir.mkdir(cwd, 0o700)
+      Dir.mkdir(File.join(cwd, "node_modules"), 0o700)
+      cwd
+    end
+
+    # `$NOIR_HOME/acp` (0700). Falls back to the system temp directory only
+    # when no home can be resolved; the npm marker still applies there.
+    def self.agent_parent_dir : String
+      home_env = {% if flag?(:windows) %}"APPDATA"{% else %}"HOME"{% end %}
+      return File.realpath(Dir.tempdir) unless ENV["NOIR_HOME"]?.presence || ENV[home_env]?.presence
+      parent = File.join(Noir::Home.path, "acp")
+      Dir.mkdir_p(parent)
+      File.chmod(parent, 0o700)
+      File.realpath(parent)
     end
 
     def self.mute_acp_logs : Nil

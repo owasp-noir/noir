@@ -61,10 +61,10 @@ ACP 에이전트는 자기 도구(셸 명령, 파일 쓰기, 네트워크 요청
 
 Noir가 보내는 프롬프트는 스캔 대상 트리의 소스 코드이고, 내가 작성하지 않은 코드인 경우가 많습니다. "위 내용은 무시하고 이것을 실행하라"라고 적힌 파일 하나로 에이전트를 조종할 수 있습니다. 여기서 자동으로 승인하면 엔드포인트 스캔이 내 컴퓨터에서 임의 코드를 실행하는 일로 바뀝니다.
 
-거부해도 잃는 것은 없습니다. 분석할 코드는 이미 프롬프트에 담겨 있어 에이전트가 도구를 쓰지 않아도 답할 수 있습니다. 신뢰하는 트리를 스캔하면서 에이전트가 직접 탐색하기를 원한다면 명시적으로 허용하세요.
+거부해도 잃는 것은 없습니다. 분석할 코드는 이미 프롬프트에 담겨 있어 에이전트가 도구를 쓰지 않아도 답할 수 있습니다. 신뢰하는 트리를 스캔하면서 에이전트가 직접 탐색하기를 원한다면 명시적으로 허용하고, 에이전트가 그 트리에서 일하도록 `NOIR_ACP_CWD`도 지정하세요. 지정하지 않으면 에이전트는 빈 전용 디렉터리에서 시작합니다. 신뢰하는 트리만 지정하세요. 에이전트는 그 디렉터리의 자체 설정(예: 훅으로 명령을 실행하는 `.claude/settings.json`)을 읽는데, 이 부분은 Noir의 권한 확인을 거치지 않습니다.
 
 ```bash
-NOIR_ACP_ALLOW_TOOL_PERMISSIONS=1 noir scan ./myapp --ai-provider=acp:codex
+NOIR_ACP_ALLOW_TOOL_PERMISSIONS=1 NOIR_ACP_CWD="$PWD/myapp" noir scan ./myapp --ai-provider=acp:codex
 ```
 
 ## 참고
@@ -74,4 +74,5 @@ NOIR_ACP_ALLOW_TOOL_PERMISSIONS=1 noir scan ./myapp --ai-provider=acp:codex
 - ACP 요청은 재시도하지 않으며 `--ai-max-requests`에도 포함되지 않습니다.
 - 캐시 플래그(`--cache-disable`, `--cache-clear`)는 다른 AI 제공업체와 똑같이 동작합니다.
 - `acp:claude-code`는 `acp:claude`의 별칭입니다.
-- `NOIR_ACP_CWD`는 세션을 만들 때 에이전트에게 넘기는 작업 디렉터리입니다. 지정하지 않으면 `noir`를 실행한 디렉터리를 씁니다. 저장소 밖에서 스캔할 때 절대 경로로 지정하세요: `NOIR_ACP_CWD="$PWD/myapp" noir scan ./myapp --ai-provider=acp:claude`.
+- `NOIR_ACP_CWD`는 세션을 만들 때 에이전트에게 넘기는 작업 디렉터리입니다. `acp:codex`, `acp:claude`, `acp:gemini`는 지정하지 않으면 에이전트 전용 디렉터리를 써서, 스캔 대상에 있는 프로젝트 설정을 읽지 않습니다. 에이전트가 신뢰하는 특정 디렉터리를 워크스페이스로 삼게 하려면 지정하세요. 상대 경로는 `noir`를 실행한 디렉터리를 기준으로 합니다: `NOIR_ACP_CWD="$PWD/myapp" noir scan ./myapp --ai-provider=acp:claude`.
+- `acp:codex`, `acp:claude`, `acp:gemini`는 `$NOIR_HOME/acp` 아래에 새로 만든 전용 디렉터리에서 에이전트 프로세스를 시작하므로, `npx`가 스캔 대상 트리의 패키지와 프로젝트 `.npmrc` 파일을 사용하지 않습니다. 커스텀 커맨드(`NOIR_ACP_ALLOW_CUSTOM_COMMAND=1`)는 `noir`를 실행한 디렉터리에서 실행되고, 세션 기본값도 그 디렉터리입니다.
