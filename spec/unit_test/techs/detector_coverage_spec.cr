@@ -51,7 +51,6 @@ end
 # Each is a real gap, not an exemption on principle — a PR that adds any of
 # these specs should delete its line in the same commit.
 UNTESTED_DETECTORS = [
-  "javascript/sveltekit",
   "mobile/android",
   "mobile/well_known",
   "specification/odata",
