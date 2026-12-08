@@ -1,6 +1,12 @@
 name: Noir Action Example
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/example-noir-action.yml
+      - action.yml
+      - github-action/**
   push:
     branches: [main]
     # A demo run of the composite action against a checked-in fixture. It can
@@ -11,6 +17,9 @@ on:
       - action.yml
       - github-action/**
       - spec/functional_test/fixtures/crystal/**
+
+permissions:
+  contents: read
 
 jobs:
   noir-analysis:
@@ -26,8 +35,12 @@ jobs:
         with:
           base_path: "spec/functional_test/fixtures/crystal"
           format: "json"
+          output_file: 'noir $report.json'
           passive_scan: "true"
           include_path: "true"
+
+      - name: Check literal output file name
+        run: test -s 'noir $report.json'
 
       # Pass the outputs through env vars, never inline them into the shell
       # script. `endpoints` is JSON derived from the *scanned code*, so on an

@@ -216,62 +216,93 @@ runs:
     - name: Run Noir
       id: noir
       shell: bash
+      # Forward values through the environment so Bash preserves literal input.
       env:
+        NOIR_IMAGE: ${{ steps.pull.outputs.image }}
+        INPUT_BASE_PATH: ${{ inputs.base_path }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT_FILE: ${{ inputs.output_file }}
+        INPUT_TECHS: ${{ inputs.techs }}
         INPUT_ONLY_TECHS: ${{ inputs.only_techs }}
+        INPUT_EXCLUDE_TECHS: ${{ inputs.exclude_techs }}
         INPUT_EXCLUDE_PATH: ${{ inputs.exclude_path }}
+        INPUT_PASSIVE_SCAN: ${{ inputs.passive_scan }}
+        INPUT_PASSIVE_SCAN_SEVERITY: ${{ inputs.passive_scan_severity }}
+        INPUT_USE_ALL_TAGGERS: ${{ inputs.use_all_taggers }}
+        INPUT_USE_TAGGERS: ${{ inputs.use_taggers }}
         INPUT_TAGGER_RULES: ${{ inputs.tagger_rules }}
+        INPUT_INCLUDE_PATH: ${{ inputs.include_path }}
+        INPUT_VERBOSE: ${{ inputs.verbose }}
+        INPUT_DEBUG: ${{ inputs.debug }}
+        INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+        INPUT_EXCLUDE_CODES: ${{ inputs.exclude_codes }}
+        INPUT_STATUS_CODES: ${{ inputs.status_codes }}
+        INPUT_AI_PROVIDER: ${{ inputs.ai_provider }}
+        INPUT_AI_MODEL: ${{ inputs.ai_model }}
+        INPUT_AI_KEY: ${{ inputs.ai_key }}
+        INPUT_AI_AGENT: ${{ inputs.ai_agent }}
+        INPUT_PROBE: ${{ inputs.probe }}
+        INPUT_PROBE_VIA: ${{ inputs.probe_via }}
+        INPUT_EXPORT_ES: ${{ inputs.export_es }}
+        INPUT_EXPORT_WEBHOOK: ${{ inputs.export_webhook }}
+        INPUT_DIFF_PATH: ${{ inputs.diff_path }}
+        INPUT_DIFF_REF: ${{ steps.diffbase.outputs.sha }}
+        INPUT_FAIL_ON: ${{ inputs.fail_on }}
+        INPUT_NO_LOG: ${{ inputs.no_log }}
       run: |
         # Captured rather than left to `bash -e`: a `fail_on` match exits
         # non-zero on purpose, and the outputs below still have to be
         # promoted so a later step can read what failed the job.
         rc=0
         docker run --rm \
-          -v "${{ github.workspace }}":/github/workspace \
+          -v "$GITHUB_WORKSPACE:/github/workspace" \
           -w /github/workspace \
           -e GITHUB_ACTIONS=true \
-          -e GITHUB_REPOSITORY="${{ github.repository }}" \
-          -e GITHUB_ACTOR="${{ github.actor }}" \
+          -e GITHUB_REPOSITORY \
+          -e GITHUB_ACTOR \
           -e GITHUB_OUTPUT=/github/workspace/.noir-output \
-          -e INPUT_BASE_PATH="${{ inputs.base_path }}" \
-          -e INPUT_URL="${{ inputs.url }}" \
-          -e INPUT_FORMAT="${{ inputs.format }}" \
-          -e INPUT_OUTPUT_FILE="${{ inputs.output_file }}" \
-          -e INPUT_TECHS="${{ inputs.techs }}" \
+          -e INPUT_BASE_PATH \
+          -e INPUT_URL \
+          -e INPUT_FORMAT \
+          -e INPUT_OUTPUT_FILE \
+          -e INPUT_TECHS \
           -e INPUT_ONLY_TECHS \
-          -e INPUT_EXCLUDE_TECHS="${{ inputs.exclude_techs }}" \
+          -e INPUT_EXCLUDE_TECHS \
           -e INPUT_EXCLUDE_PATH \
-          -e INPUT_PASSIVE_SCAN="${{ inputs.passive_scan }}" \
-          -e INPUT_PASSIVE_SCAN_SEVERITY="${{ inputs.passive_scan_severity }}" \
-          -e INPUT_USE_ALL_TAGGERS="${{ inputs.use_all_taggers }}" \
-          -e INPUT_USE_TAGGERS="${{ inputs.use_taggers }}" \
+          -e INPUT_PASSIVE_SCAN \
+          -e INPUT_PASSIVE_SCAN_SEVERITY \
+          -e INPUT_USE_ALL_TAGGERS \
+          -e INPUT_USE_TAGGERS \
           -e INPUT_TAGGER_RULES \
-          -e INPUT_INCLUDE_PATH="${{ inputs.include_path }}" \
-          -e INPUT_VERBOSE="${{ inputs.verbose }}" \
-          -e INPUT_DEBUG="${{ inputs.debug }}" \
-          -e INPUT_CONCURRENCY="${{ inputs.concurrency }}" \
-          -e INPUT_EXCLUDE_CODES="${{ inputs.exclude_codes }}" \
-          -e INPUT_STATUS_CODES="${{ inputs.status_codes }}" \
-          -e INPUT_AI_PROVIDER="${{ inputs.ai_provider }}" \
-          -e INPUT_AI_MODEL="${{ inputs.ai_model }}" \
-          -e INPUT_AI_KEY="${{ inputs.ai_key }}" \
-          -e INPUT_AI_AGENT="${{ inputs.ai_agent }}" \
-          -e INPUT_PROBE="${{ inputs.probe }}" \
-          -e INPUT_PROBE_VIA="${{ inputs.probe_via }}" \
-          -e INPUT_EXPORT_ES="${{ inputs.export_es }}" \
-          -e INPUT_EXPORT_WEBHOOK="${{ inputs.export_webhook }}" \
-          -e INPUT_DIFF_PATH="${{ inputs.diff_path }}" \
-          -e INPUT_DIFF_REF="${{ steps.diffbase.outputs.sha }}" \
-          -e INPUT_FAIL_ON="${{ inputs.fail_on }}" \
-          -e INPUT_NO_LOG="${{ inputs.no_log }}" \
+          -e INPUT_INCLUDE_PATH \
+          -e INPUT_VERBOSE \
+          -e INPUT_DEBUG \
+          -e INPUT_CONCURRENCY \
+          -e INPUT_EXCLUDE_CODES \
+          -e INPUT_STATUS_CODES \
+          -e INPUT_AI_PROVIDER \
+          -e INPUT_AI_MODEL \
+          -e INPUT_AI_KEY \
+          -e INPUT_AI_AGENT \
+          -e INPUT_PROBE \
+          -e INPUT_PROBE_VIA \
+          -e INPUT_EXPORT_ES \
+          -e INPUT_EXPORT_WEBHOOK \
+          -e INPUT_DIFF_PATH \
+          -e INPUT_DIFF_REF \
+          -e INPUT_FAIL_ON \
+          -e INPUT_NO_LOG \
           --entrypoint /entrypoint.sh \
-          "${{ steps.pull.outputs.image }}" || rc=$?
+          "$NOIR_IMAGE" || rc=$?
 
         # The container wrote to /github/workspace/.noir-output (its
         # view of $GITHUB_OUTPUT); promote that into the composite
         # step's real $GITHUB_OUTPUT so the `endpoints` /
         # `passive_results` outputs surface.
-        if [ -f "${{ github.workspace }}/.noir-output" ]; then
-          cat "${{ github.workspace }}/.noir-output" >> "$GITHUB_OUTPUT"
-          rm -f "${{ github.workspace }}/.noir-output"
+        output="$GITHUB_WORKSPACE/.noir-output"
+        if [ -f "$output" ]; then
+          cat "$output" >> "$GITHUB_OUTPUT"
+          rm -f "$output"
         fi
         exit "$rc"
