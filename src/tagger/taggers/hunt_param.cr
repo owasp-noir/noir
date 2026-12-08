@@ -105,16 +105,18 @@ class HuntParamTagger < Tagger
   # kebab-case, dotted, and camelCase boundaries (`redirectUrl` ->
   # ["redirect", "url"], `file_path` -> ["file", "path"]).
   private def name_tokens(name : String) : Array(String)
-    name.gsub(/([a-z0-9])([A-Z])/, "\\1_\\2")
+    name
+      .gsub(/([A-Z]+)([A-Z][a-z])/, "\\1_\\2")
+      .gsub(/([a-z0-9])([A-Z])/, "\\1_\\2")
       .split(/[^A-Za-z0-9]+/, remove_empty: true)
       .map(&.downcase)
   end
 
   private def identifier_suffix_like?(name : String) : Bool
     return true if name == "id"
-    return true if name.matches?(/[_-]id$/i)
-    return true if name.matches?(/[a-z0-9]Id$/)
-    return true if name.matches?(/[a-z0-9]ID$/)
+    return true if name.matches?(/[_.-]id\z/i)
+    return true if name.matches?(/[a-z0-9]Id\z/)
+    return true if name.matches?(/[a-z0-9]ID\z/)
 
     false
   end

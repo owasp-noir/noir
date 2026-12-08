@@ -15,7 +15,7 @@ class PiiTagger < Tagger
     "credit_card", "creditcard", "credit_card_number", "creditcardnumber",
     "card_number", "cardnumber", "card_no", "cardno",
     "cc_number", "ccnumber", "cvv", "cvc", "cvv2", "card_cvv",
-    "card_security_code", "cardholder_name", "card_holder",
+    "card_security_code", "cardholder_name", "card_holder", "card_holder_name",
     "card_expiry", "card_expiration",
     "passport", "passport_number", "passport_no", "passportno",
     "national_id", "nationalid", "national_identity",
@@ -54,6 +54,12 @@ class PiiTagger < Tagger
   # tenant, `registrationNumber` a vehicle plate. `rrn` is too short to
   # look for inside other names, so it is in STRONG_NAMES only.
   STRONG_PHRASES = [
+    "social_security_number", "social_security",
+    "credit_card_number", "credit_card",
+    "bank_account_number", "bank_account",
+    "date_of_birth", "birth_date",
+    "drivers_license", "driver_license",
+    "national_insurance_number",
     "jumin_no", "jumin_num", "jumin_number", "jumin_bunho",
     "ihid_num",
     "resident_registration_number", "resident_registration_no", "resident_registration_num",
