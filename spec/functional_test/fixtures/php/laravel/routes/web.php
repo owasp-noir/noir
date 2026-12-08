@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\ProductController;
@@ -79,6 +80,26 @@ Route::middleware('auth')->query('/secure-search', function () {
 
 Route::any('/webhook', function () {
     return response()->json(['status' => 'ok']);
+});
+
+// A webhook that decodes the raw body itself: array keys, and object
+// properties off a variable holding the body.
+Route::post('/payment-webhook', function () {
+    $documentation = '$example = json_decode(request()->getContent(), true);';
+    $example = ['local' => 'value'];
+    $sample = $example['local'];
+    $data = json_decode(request()->getContent(), true);
+    $breadcrumb = '$data["retired"];';
+    $secret = $data['secret'];
+    $orderId = $data['orderId'];
+});
+
+Route::post('/stripe-webhook', function (Request $request) {
+    $raw = $request->getContent();
+    $log = json_decode($raw === '' ? '{"message":"empty"}' : '{"message":"received"}');
+    $result = $log->message;
+    $event = json_decode($raw);
+    return $event->type . $event->created;
 });
 
 Route::middleware('auth:sanctum')->get('/me', [UserController::class, 'me']);

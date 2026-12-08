@@ -1,7 +1,7 @@
 # Laravel functional test - focusing on core functionality
 # The test verifies Laravel detection and basic endpoint analysis
 fixture: fixtures/php/laravel/
-counts: {techs: 2, endpoints: 89}
+counts: {techs: 2, endpoints: 91}
 endpoints:
   # Core Laravel routes that are definitely working
   - url: "/"
@@ -83,6 +83,17 @@ endpoints:
     method: "GET"
   - url: "/webhook"
     method: "POST"
+  # Keys of a body decoded with `json_decode(...->getContent())`.
+  - url: "/payment-webhook"
+    method: "POST"
+    params:
+      - {name: "secret", type: "json"}
+      - {name: "orderId", type: "json"}
+  - url: "/stripe-webhook"
+    method: "POST"
+    params:
+      - {name: "type", type: "json"}
+      - {name: "created", type: "json"}
   - url: "/products"
     method: "GET"
   # Resource action: `$this->validate($request, [...])` keys.
