@@ -634,7 +634,7 @@ module Analyzer::CSharp::MinimalApiSupport
     return [nil] of LoopContext? unless @loop_aware
     scopes = loop_bindings(file)
     call = Noir::CSharpLexer.new(block).masked_source.match(MAP_CALL_RE).try(&.begin) || 0
-    position = scopes.empty? ? 0 : csharp_code(file).code_lines[0, line_index].sum(&.size.+(1)) + column + call
+    position = scopes.empty? ? 0 : csharp_code(file).line_start(line_index) + column + call
     active = scopes.select(&.body.includes?(position)).sort_by!(&.body.begin)
     size = active.reduce(1) { |product, scope| product * (scope.values.try(&.size) || 1) }
     combinations = [[] of Tuple(LoopBinding, String?)]
