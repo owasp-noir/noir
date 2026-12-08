@@ -187,26 +187,26 @@ module Analyzer::Specification
       end
     end
 
-    # Payload filters through `?where[<field>][equals]=`; the bare field
-    # name is not a query key.
+    # Payload equality filters address fields, including dotted child paths
+    # inside structural fields such as groups.
     private def filter_params(fields : Array(Noir::JSObjectConfigExtractor::ConfigValue)?) : Array(Param)
       params = [] of Param
-      field_params(fields).each do |param|
+      field_params(fields, include_containers: false).each do |param|
         break if params.size >= MAX_FILTER_PARAMS
         push_param_once(params, Param.new("where[#{param.name}][equals]", "", "query"))
       end
       params
     end
 
-    private def field_params(fields : Array(Noir::JSObjectConfigExtractor::ConfigValue)?) : Array(Param)
+    private def field_params(fields : Array(Noir::JSObjectConfigExtractor::ConfigValue)?, *, include_containers : Bool = true) : Array(Param)
       params = [] of Param
       return params unless fields
-      collect_fields(fields, "", 0, params)
+      collect_fields(fields, "", 0, params, include_containers)
       params
     end
 
     private def collect_fields(fields : Array(Noir::JSObjectConfigExtractor::ConfigValue), prefix : String,
-                               depth : Int32, sink : Array(Param))
+                               depth : Int32, sink : Array(Param), include_containers : Bool)
       return if depth > MAX_FIELD_DEPTH
 
       fields.each do |entry|
@@ -221,7 +221,7 @@ module Analyzer::Specification
         # level in the stored document.
         if PRESENTATIONAL_TYPES.includes?(type)
           nested = entry["fields"]?
-          collect_fields(nested, prefix, depth, sink) if nested.is_a?(Array(Noir::JSObjectConfigExtractor::ConfigValue))
+          collect_fields(nested, prefix, depth, sink, include_containers) if nested.is_a?(Array(Noir::JSObjectConfigExtractor::ConfigValue))
           next
         end
 
@@ -236,9 +236,9 @@ module Analyzer::Specification
             next unless tab_fields.is_a?(Array(Noir::JSObjectConfigExtractor::ConfigValue))
             tab_name = tab["name"]?
             if tab_name.is_a?(String) && !tab_name.empty?
-              collect_fields(tab_fields, "#{prefix}#{tab_name}.", depth + 1, sink)
+              collect_fields(tab_fields, "#{prefix}#{tab_name}.", depth + 1, sink, include_containers)
             else
-              collect_fields(tab_fields, prefix, depth, sink)
+              collect_fields(tab_fields, prefix, depth, sink, include_containers)
             end
           end
           next
@@ -248,7 +248,9 @@ module Analyzer::Specification
         qualified = "#{prefix}#{name}"
 
         if NESTING_TYPES.includes?(type)
-          push_param_once(sink, Param.new(qualified, type_hint(type, FIELD_TYPE_HINTS), "json"))
+          if include_containers
+            push_param_once(sink, Param.new(qualified, type_hint(type, FIELD_TYPE_HINTS), "json"))
+          end
 
           if type == "blocks"
             blocks = entry["blocks"]?
@@ -256,12 +258,12 @@ module Analyzer::Specification
               blocks.each do |block|
                 next unless block.is_a?(Hash(String, Noir::JSObjectConfigExtractor::ConfigValue))
                 block_fields = block["fields"]?
-                collect_fields(block_fields, "#{qualified}.", depth + 1, sink) if block_fields.is_a?(Array(Noir::JSObjectConfigExtractor::ConfigValue))
+                collect_fields(block_fields, "#{qualified}.", depth + 1, sink, include_containers) if block_fields.is_a?(Array(Noir::JSObjectConfigExtractor::ConfigValue))
               end
             end
           else
             nested = entry["fields"]?
-            collect_fields(nested, "#{qualified}.", depth + 1, sink) if nested.is_a?(Array(Noir::JSObjectConfigExtractor::ConfigValue))
+            collect_fields(nested, "#{qualified}.", depth + 1, sink, include_containers) if nested.is_a?(Array(Noir::JSObjectConfigExtractor::ConfigValue))
           end
           next
         end

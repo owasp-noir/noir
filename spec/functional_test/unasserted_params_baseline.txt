@@ -30,4 +30,3 @@ fixtures/specification/hasura/	POST::/v1/graphql#Mutation.update_directors
 fixtures/specification/hasura/	POST::/v1/graphql#Mutation.update_movies
 fixtures/specification/hasura/	POST::/v1/graphql#Mutation.update_movies_by_pk
 fixtures/specification/hasura/	POST::/v1/graphql#Query.movies_by_pk
-fixtures/specification/payload_cms/	GET::/api/posts
