@@ -18,6 +18,7 @@ module Analyzer::Kotlin
           !KotlinEngine.test_path?(base_relative_path(path))
       end
       file_contents = Hash(String, String).new
+      paths_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
       string_constants_by_base = Hash(String, Hash(String, String)).new do |hash, key|
         hash[key] = Hash(String, String).new
       end
@@ -26,6 +27,7 @@ module Analyzer::Kotlin
       end
       kotlin_files.each do |path|
         base = configured_base_for(path)
+        paths_by_base[base] << path
         string_constants = string_constants_by_base[base]
         content = file_contents[path] = read_file_content(path)
         Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content).each do |name, value|
@@ -64,7 +66,7 @@ module Analyzer::Kotlin
 
       parsed_by_base.each do |base, files|
         prefixes = MountPrefixes.new(files)
-        body_fields = receive_type_fields(files, kotlin_files.select { |path| configured_base_for(path) == base }, file_contents)
+        body_fields = receive_type_fields(files, paths_by_base[base], file_contents)
         files.each do |source|
           source.file.routes.each_with_index do |route, index|
             prefixes.for_route(source, index).each do |prefix, guard|
@@ -332,34 +334,32 @@ module Analyzer::Kotlin
       end
     end
 
-    alias FieldInfo = Noir::TreeSitterKotlinParameterExtractor::FieldInfo
-
-    # The JSON fields of each class a route in `files` receives
-    # (`call.receive<Hook>()`), read from the Kotlin files of the same
-    # configured base: the properties of `data class Hook(val secret: String)`
-    # and of a class body. Only files that declare one of those names are
-    # parsed. A name declared twice with different fields maps to nil, and
-    # the route keeps its single `body` param.
+    # Resolve models within the configured base. A name with conflicting
+    # declarations maps to nil so the route keeps its body fallback.
     private def receive_type_fields(files : Array(MountPrefixes::Source),
                                     paths : Array(String),
-                                    contents : Hash(String, String)) : Hash(String, Array(FieldInfo)?)
-      found = Hash(String, Array(FieldInfo)?).new
-      names = files.flat_map(&.file.routes.compact_map(&.receive_type)).uniq!
-      names.reject! { |name| name.empty? || name == "Parameters" }
+                                    contents : Hash(String, String)) : Hash(String, Array(String)?)
+      found = Hash(String, Array(String)?).new
+      names = files.flat_map do |source|
+        source.file.routes.compact_map { |route| route.body_type.try(&.model_key) }
+      end.to_set
       return found if names.empty?
 
-      declares = /\b(?:class|object)\s+(?:#{names.map { |name| Regex.escape(name) }.join('|')})\b/
+      leaves = names.map { |name| Regex.escape(name.split('.').last) }.uniq!
+      declares = /\b(?:class|object)\s+(?:#{leaves.join('|')})\b/
       paths.each do |path|
         content = contents[path]
         next unless content.matches?(declares)
 
-        Noir::TreeSitterKotlinParameterExtractor.extract_class_fields(content).each do |name, fields|
-          next unless names.includes?(name)
-          fields = fields.reject(&.json_ignored?)
-          if found.has_key?(name)
-            found[name] = nil unless found[name].try(&.map(&.json_name)) == fields.map(&.json_name)
-          else
-            found[name] = fields
+        Noir::TreeSitterKotlinParameterExtractor.each_class_fields(content) do |keys, fields|
+          json_names = fields.reject(&.json_ignored?).map(&.json_name).uniq!
+          keys.each do |key|
+            next unless names.includes?(key)
+            if found.has_key?(key)
+              found[key] = nil unless found[key].try(&.to_set) == json_names.to_set
+            else
+              found[key] = json_names
+            end
           end
         end
       end
@@ -389,7 +389,7 @@ module Analyzer::Kotlin
     end
 
     private def build_endpoint(route : Noir::TreeSitterKotlinKtorRouteExtractor::Route, path : String,
-                               body_fields = Hash(String, Array(FieldInfo)?).new) : Endpoint
+                               body_fields : Hash(String, Array(String)?)) : Endpoint
       details = Details.new(PathInfo.new(path, route.line + 1))
       params = [] of Param
       path_param_names = Set(String).new
@@ -405,11 +405,9 @@ module Analyzer::Kotlin
         params << Param.new(name, "", "path")
       end
 
-      if (rt = route.receive_type) && (fields = body_fields[rt]?) && !fields.empty?
-        # `call.receive<Hook>()` binds the JSON object's keys to Hook's
-        # properties.
-        fields.each { |field| params << Param.new(field.json_name, "", "json") }
-      elsif rt
+      if (key = route.body_type.try(&.model_key)) && (fields = body_fields[key]?) && !fields.empty?
+        fields.each { |name| params << Param.new(name, "", "json") }
+      elsif rt = route.receive_type
         params << Param.new("body", rt, "json")
       elsif route.has_body?
         params << Param.new("body", "", "json")

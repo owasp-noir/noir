@@ -101,11 +101,13 @@ module Noir
       "parameters",
     }
 
+    record BodyType, name : String, model_key : String? = nil
+
     struct Route
       getter verb : String
       getter path : String
       getter line : Int32 # 0-based line of the verb call
-      getter receive_type : String?
+      getter body_type : BodyType?
       getter? has_body : Bool
       getter query_params : Array(String)
       getter header_params : Array(String)
@@ -118,11 +120,15 @@ module Noir
       getter byte : Int32
       getter cookie_params : Array(String)
 
-      def initialize(@verb, @path, @line, @receive_type, @has_body, @query_params, @header_params, @form_params, @callees, @byte = 0, @cookie_params = [] of String)
+      def initialize(@verb, @path, @line, @body_type, @has_body, @query_params, @header_params, @form_params, @callees, @byte = 0, @cookie_params = [] of String)
+      end
+
+      def receive_type : String?
+        @body_type.try(&.name)
       end
 
       def with_path(path : String) : Route
-        Route.new(@verb, path, @line, @receive_type, @has_body, @query_params, @header_params, @form_params, @callees, @byte, @cookie_params)
+        Route.new(@verb, path, @line, @body_type, @has_body, @query_params, @header_params, @form_params, @callees, @byte, @cookie_params)
       end
     end
 
@@ -593,7 +599,7 @@ module Noir
                                     include_callees : Bool,
                                     resource_query_params : Array(String) = [] of String)
       line = Noir::TreeSitter.node_start_row(node)
-      receive_type : String? = nil
+      receive_type : BodyType? = nil
       has_body = false
       query_params = resource_query_params.dup
       header_params = [] of String
@@ -776,7 +782,10 @@ module Noir
       # A `post<Body>("/x")` typed-body verb names the request body in its
       # type argument; seed it so the json body param surfaces even when
       # the handler never calls `call.receive<T>()` explicitly.
-      receive_type : String? = body_type
+      if body_type
+        model_key = body_type if body_type.matches?(/\A\w+\z/)
+        receive_type = BodyType.new(body_type, model_key)
+      end
       has_body = !body_type.nil?
       query_params = (path_arg.nil? ? resource_query_params.dup : [] of String)
       header_params = [] of String
@@ -1218,8 +1227,8 @@ module Noir
                                   query_params : Array(String),
                                   header_params : Array(String),
                                   form_params : Array(String),
-                                  cookie_params : Array(String)) : String?
-      receive_type : String? = nil
+                                  cookie_params : Array(String)) : BodyType?
+      receive_type : BodyType? = nil
       sinks = {:query => query_params, :header => header_params, :form => form_params, :cookie => cookie_params}
       walk_handler(node, source, sinks, Hash(String, Symbol).new, 0) do |type|
         receive_type ||= type
@@ -1258,7 +1267,7 @@ module Noir
                              sinks : Hash(Symbol, Array(String)),
                              aliases : Hash(String, Symbol),
                              depth : Int32,
-                             &block : String ->)
+                             &block : BodyType ->)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
       ty = Noir::TreeSitter.node_type(node)
@@ -1284,7 +1293,7 @@ module Noir
           end
           return
         elsif call_reads_request_body?(node, source)
-          block.call("")
+          block.call(BodyType.new(""))
           return
         elsif name = call_string_parameter(node, source)
           first = Noir::TreeSitter.first_named_child(node)
@@ -1330,7 +1339,7 @@ module Noir
       chain = navigation_chain(first, source)
       return true if chain == ["call", "receiveParameters"]
       return false unless chain == ["call", "receive"] || chain == ["call", "receiveNullable"]
-      call_receive_type_argument(call, source) == "Parameters"
+      call_receive_type_argument(call, source).try(&.name) == "Parameters"
     end
 
     private def call_reads_request_body?(call : LibTreeSitter::TSNode, source : String) : Bool
@@ -1383,19 +1392,16 @@ module Noir
       first_string_argument(call, source)
     end
 
-    # Pull the `<T>` from `call.receive<T>()`. The `call_suffix` of
-    # the call_expression carries a `type_arguments` child whose
-    # `type_projection` wraps a `user_type` (or nullable wrapper).
-    private def call_receive_type_argument(call : LibTreeSitter::TSNode, source : String) : String?
-      Noir::TreeSitter.each_named_child(call) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "call_suffix"
-        Noir::TreeSitter.each_named_child(child) do |sub|
-          next unless Noir::TreeSitter.node_type(sub) == "type_arguments"
-          Noir::TreeSitter.each_named_child(sub) do |proj|
-            next unless Noir::TreeSitter.node_type(proj) == "type_projection"
-            return type_leaf(proj, source)
-          end
-        end
+    # Keep the first identifier for the body fallback. Only a plain or
+    # qualified class name is eligible for field expansion.
+    private def call_receive_type_argument(call : LibTreeSitter::TSNode, source : String) : BodyType?
+      return unless args = direct_type_arguments(call)
+      Noir::TreeSitter.each_named_child(args) do |proj|
+        next unless Noir::TreeSitter.node_type(proj) == "type_projection"
+        return unless name = type_leaf(proj, source)
+        type_text = Noir::TreeSitter.node_text(proj, source).gsub(/\s+/, "").rstrip('?')
+        model_key = type_text if type_text.matches?(/\A\w+(?:\.\w+)*\z/)
+        return BodyType.new(name, model_key)
       end
       nil
     end

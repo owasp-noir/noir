@@ -185,6 +185,25 @@ module Noir
     # lifetime is the caller's responsibility.
     def extract_class_fields_from(root : LibTreeSitter::TSNode, source : String) : Hash(String, Array(FieldInfo))
       results = Hash(String, Array(FieldInfo)).new
+      each_class_fields(root, source) do |keys, fields|
+        keys.each { |key| results[key] = fields } unless fields.empty?
+      end
+      results
+    end
+
+    # Yield each declaration separately so callers can detect ambiguous
+    # names even when both classes are in the same source file.
+    def each_class_fields(source : String, &block : Array(String), Array(FieldInfo) ->)
+      Noir::TreeSitter.parse_kotlin(source) do |root|
+        package = extract_package_name_from(root, source)
+        each_class_fields(root, source) do |keys, fields|
+          keys << "#{package}.#{keys.last}" unless package.empty?
+          block.call(keys, fields)
+        end
+      end
+    end
+
+    private def each_class_fields(root : LibTreeSitter::TSNode, source : String, &block : Array(String), Array(FieldInfo) ->)
       walk_class_containers(root) do |decl|
         name = type_identifier_text(decl, source)
         next if name.empty?
@@ -196,9 +215,8 @@ module Noir
             field
           end
         end
-        type_keys(decl, name, source).each { |key| results[key] = fields } unless fields.empty?
+        block.call(type_keys(decl, name, source), fields)
       end
-      results
     end
 
     # Index keys for a class: its simple name, plus `Outer.Inner` when it is

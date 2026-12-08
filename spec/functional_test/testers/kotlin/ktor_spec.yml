@@ -1,5 +1,5 @@
 fixture: fixtures/kotlin/ktor/
-counts: {techs: 1, endpoints: 25}
+counts: {techs: 1, endpoints: 27}
 endpoints:
   - url: "/extension"
     method: "GET"
@@ -70,6 +70,14 @@ endpoints:
     method: "POST"
     params:
       - {name: "body", type: "json", value: "ExternalEvent"}
+  - url: "/ambiguous-event"
+    method: "POST"
+    params:
+      - {name: "body", type: "json", value: "Event"}
+  - url: "/qualified-event"
+    method: "POST"
+    params:
+      - {name: "name", type: "json"}
   # Documented with the OpenAPI DSL: one GET route, and no QUERY route per
   # documented query parameter.
   - url: "/stream-bytes"
