@@ -46,7 +46,7 @@ module Detector::Specification
     # check; this is just a fast skip for paths that scream nginx.
     private def nginx_only?(filename : String) : Bool
       lower = base_relative_path(filename).downcase
-      lower.includes?("/nginx/") || lower.ends_with?("/nginx.conf")
+      lower.includes?("/nginx/") || lower.starts_with?("nginx/") || File.basename(lower) == "nginx.conf"
     end
 
     private def apache_conf?(filename : String) : Bool

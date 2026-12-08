@@ -55,7 +55,7 @@ module Detector::Specification
       return false unless filename.ends_with?(".yaml") || filename.ends_with?(".yml")
 
       rel = base_relative_path(filename).gsub('\\', '/')
-      return true if rel.includes?(METADATA_SEGMENT)
+      return true if rel.includes?(METADATA_SEGMENT) || rel.starts_with?("metadata/")
 
       basename = File.basename(rel)
       basename == "tables.yaml" || basename == "rest_endpoints.yaml"
