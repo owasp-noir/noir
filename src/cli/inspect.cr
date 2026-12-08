@@ -663,9 +663,15 @@ module Noir::CLI::Inspect
     end
 
     private def read_path(spelling : String) : Path
-      # A drive root supplies the path syntax even on a POSIX host. Keep
+      return Path.windows(spelling) if spelling.matches?(/\A[A-Za-z]:[\\\/]/)
+
+      # A Windows network share also supplies its own path syntax. Keep
       # unmarked paths native, where a backslash can be part of a name.
-      spelling.matches?(/\A[A-Za-z]:[\\\/]/) ? Path.windows(spelling) : Path.new(spelling)
+      if spelling.starts_with?("\\\\")
+        network_path = Path.windows(spelling)
+        return network_path if network_path.drive
+      end
+      Path.new(spelling)
     end
 
     private def normalize(path : Path) : String

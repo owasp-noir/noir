@@ -385,6 +385,18 @@ describe Noir::CLI::Inspect do
       Noir::CLI::Inspect.reach([windows, other_drive, backslash], %q(src\users.go), nil, false).map(&.url).sort!.should eq(["/other-drive", "/windows"])
     end
 
+    it "recognizes Windows network paths and keeps their share when matching exactly" do
+      network_path = %q(\\fileserver\share\src\Users.go)
+      windows = endpoint("GET", "/share", network_path, 5)
+      other_share = endpoint("GET", "/other-share", %q(\\fileserver\other\src\Users.go), 6)
+      recorded = [windows, other_share]
+
+      rows = Noir::CLI::Inspect.reach(recorded, %q(\\FileServer\Share/src/./users.go), nil, false)
+      rows.map(&.url).should eq(["/share"])
+      rows.first.path.should eq(network_path)
+      Noir::CLI::Inspect.reach(recorded, "src/users.go", nil, false).map(&.url).should eq(["/share", "/other-share"])
+    end
+
     {% unless flag?(:win32) %}
       it "keeps case and literal backslashes in POSIX paths" do
         mixed_case = endpoint("GET", "/case", "/work/team/src/Users.go", 5)

@@ -199,8 +199,9 @@ noir reach <FILE[:LINE]> [paths...] [flags]
 검증기에서 `FILE`을 찾습니다. `users.go`나 `api/users.go`는 경로 접미사로
 비교합니다. 절대 경로나 `./`, `../`로 시작하는 경로는 현재 디렉터리를 기준으로
 파일 하나를 지정합니다. 다른 체크아웃에서 생성한 보고서에는 경로 접미사를 사용하세요.
-`C:/app/users.go`처럼 드라이브가 포함된 Windows 경로는 다른 운영체제에서 보고서를
-읽을 때도 Windows의 구분자와 대소문자 규칙을 따릅니다.
+Windows 드라이브 절대 경로(`C:/app/users.go`)와 네트워크 경로
+(`\\server\share\app\users.go`)는 다른 운영체제에서 보고서를 읽을 때도 Windows의
+구분자와 대소문자 규칙을 따릅니다.
 
 근거는 `via`(`kind:name@line` 또는 `kind@line`)에 나열합니다. 그 행의 파일 밖에
 있는 근거에는 경로(`@path:line`)가 붙습니다. Rails에서 액션을 상속한 경우
