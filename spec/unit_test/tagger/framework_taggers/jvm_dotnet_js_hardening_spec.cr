@@ -34,7 +34,6 @@ private def with_temp_fw_project(files : Hash(String, String), &)
   end
 end
 
-
 private def make_details(path : String, line : Int32, tech : String) : Details
   d = Details.new(PathInfo.new(path, line))
   d.technology = tech

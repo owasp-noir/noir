@@ -519,8 +519,10 @@ class AspnetAuthTagger < FrameworkTagger
 
       # Check Minimal API fluent .AllowAnonymous() first — in ASP.NET Core,
       # AllowAnonymous overrides [Authorize] even when chained after an inline
-      # [Authorize] attribute on the route handler.
-      fluent_description = check_minimal_api_fluent(path_info.path, lines, line_idx)
+      # [Authorize] attribute on a Minimal API route handler. Guard to Map*
+      # lines so a controller action never reads a later route's AllowAnonymous.
+      is_minimal_api = lines[line_idx].matches?(/\.\s*Map(?:Get|Post|Put|Delete|Patch|Methods|Fallback)\s*\(/)
+      fluent_description = is_minimal_api ? check_minimal_api_fluent(path_info.path, lines, line_idx) : nil
       return if fluent_description == ""
 
       # Check method-level [Authorize]
@@ -531,6 +533,8 @@ class AspnetAuthTagger < FrameworkTagger
       end
 
       # Check Minimal API fluent .RequireAuthorization() on the route statement
+      fluent_description = check_minimal_api_fluent(path_info.path, lines, line_idx) unless is_minimal_api
+      return if fluent_description == ""
       if fluent_description
         endpoint.add_tag(guard_tag("Protected by #{fluent_description}", layered.call))
         return

@@ -124,15 +124,8 @@ class SpringSecurityTagger < FrameworkTagger
         if content.includes?("HttpSecurity") || content.includes?("SecurityFilterChain") || content.includes?("WebSecurityConfigurerAdapter")
           scan_security_config(content, module_dir, file.ends_with?(".java"))
         end
-        stripped_cors = nil
-        if content.includes?(".addMapping")
-          stripped_cors ||= Noir::CComments.strip(content)
-          scan_cors_mappings(stripped_cors, module_dir)
-        end
-        if content.includes?(".addEndpoint") || content.includes?(".addHandler")
-          stripped_cors ||= Noir::CComments.strip(content)
-          scan_websocket_cors_endpoints(stripped_cors, module_dir)
-        end
+        scan_cors_mappings(content, module_dir) if content.includes?(".addMapping")
+        scan_websocket_cors_endpoints(content, module_dir) if content.includes?(".addEndpoint") || content.includes?(".addHandler")
       end
     end
 
@@ -273,13 +266,15 @@ class SpringSecurityTagger < FrameworkTagger
     statements = [] of String
 
     lines.each_with_index do |line, idx|
-      next unless line.includes?(call_name)
+      lead = line.strip
+      next if lead.starts_with?("//") || lead.starts_with?("/*") || lead.starts_with?("*")
+      next unless Noir::CComments.strip(line).includes?(call_name)
 
-      stmt_lines = [line]
+      stmt_lines = [Noir::CComments.strip(line)]
       next_idx = idx + 1
       while next_idx < lines.size && stmt_lines.size < 8
         stripped = lines[next_idx].strip
-        if stripped.starts_with?("//")
+        if stripped.starts_with?("//") || stripped.starts_with?("/*") || stripped.starts_with?("*")
           next_idx += 1
           next
         end
@@ -289,7 +284,7 @@ class SpringSecurityTagger < FrameworkTagger
         break if stripped.starts_with?("}") || stripped.matches?(/^(override|fun|class|public|private|protected|internal|return)\b/)
         break unless stripped.starts_with?(".") || stripped.includes?("allowedOrigin") || stripped.includes?("allowCredentials")
 
-        stmt_lines << lines[next_idx]
+        stmt_lines << Noir::CComments.strip(lines[next_idx])
         break if stripped.includes?(";")
         next_idx += 1
       end
