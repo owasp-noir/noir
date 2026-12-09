@@ -176,4 +176,34 @@ describe Noir::HaskellCalleeExtractor do
     bodies = Noir::HaskellCalleeExtractor.function_bodies(source, "Handler/Home.hs")
     bodies.map { |body| body[:name] }.should eq(["getHomeR'"])
   end
+
+  it "separates multi-equation functions from primed sibling functions" do
+    source = <<-HASKELL
+      foo 0 = handleZero
+      foo n = handleOther n
+      foo' n = handlePrimed n
+      HASKELL
+
+    bodies = Noir::HaskellCalleeExtractor.function_bodies(source, "Api.hs")
+    bodies.map { |body| body[:name] }.should eq(["foo", "foo'"])
+
+    foo_body = bodies.find! { |b| b[:name] == "foo" }
+    foo_callees = Noir::HaskellCalleeExtractor.callees_for_body(foo_body[:body], foo_body[:path], foo_body[:start_line]).map(&.[0])
+    foo_callees.should contain("handleZero")
+    foo_callees.should contain("handleOther")
+    foo_callees.should_not contain("handlePrimed")
+  end
+
+  it "does not treat --> operator as a line comment" do
+    body = <<-HASKELL
+      do
+        res <- left --> rightCall x -- trailing comment
+        pure res
+      HASKELL
+
+    callees = Noir::HaskellCalleeExtractor.callees_for_body(body, "Handler/Home.hs", 10)
+    names = callees.map(&.[0])
+    names.should contain("left")
+    names.should_not contain("trailing")
+  end
 end
