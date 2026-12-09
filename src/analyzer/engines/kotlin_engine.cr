@@ -14,6 +14,8 @@ module Analyzer::Kotlin
     #   * `/testFixtures/`            — Gradle test-fixture source set
     #   * `/jvmTest/` `/commonTest/`  — Gradle Kotlin Multiplatform test source sets
     #   * `/jsTest/` `/nativeTest/`
+    #   * `/src/<target>Test/`        — target-specific Gradle test source sets
+    #     such as `androidUnitTest` and `iosSimulatorArm64Test`
     #   * `/test/` anywhere under a Gradle `kotlin { }` source dir (KMP
     #     uses `<target>/test/` rather than the `src/test/` Maven layout)
     #   * `/testData/`                — Kotlin compiler-plugin fixture dir
@@ -44,6 +46,7 @@ module Analyzer::Kotlin
       "/nativeTest/",
       "/test/",
       "/testData/",
+      %r{/src/[^/]*Test/},
     )
 
     TEST_SOURCES = Noir::FileRole::Convention.new(:test, path: TEST_PATH_RE, name: /Tests?\.kt\z/)
