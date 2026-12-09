@@ -71,7 +71,12 @@ module Analyzer::Elixir
       files.each do |path|
         content = read_file_content(path)
         if content.includes?("channel")
-          content.scan(CHANNEL_DECL) { |m| topics[m[2]] = m[1] }
+          source = if content.includes?("\"\"\"") || content.includes?("'''")
+                     topic_source(content)
+                   else
+                     content
+                   end
+          source.scan(CHANNEL_DECL) { |m| topics[m[2]] = m[1] }
         end
         if content.matches?(CHANNEL_USE_EVIDENCE)
           collect_modules(content, path, modules)
@@ -90,6 +95,47 @@ module Analyzer::Elixir
       events : Array(Tuple(String, Int32)),
       path : String,
       line : Int32
+
+    # Socket examples in docstrings are not declarations. Keep line breaks so
+    # CHANNEL_DECL can still match formatted multi-line calls. Comment lines
+    # cannot match its line-anchored pattern and need no filtering pass.
+    private def topic_source(content : String) : String
+      source = String::Builder.new(content.bytesize)
+      in_triple_double = false
+      in_triple_single = false
+
+      content.each_line do |line|
+        if in_triple_double
+          line.scan("\"\"\"") { in_triple_double = !in_triple_double }
+          source << '\n'
+          next
+        end
+        if in_triple_single
+          line.scan("'''") { in_triple_single = !in_triple_single }
+          source << '\n'
+          next
+        end
+
+        code = Noir::LineComment.strip(line, '#')
+        if code.includes?("\"\"\"")
+          code.scan("\"\"\"") { in_triple_double = !in_triple_double }
+          source << '\n'
+          next
+        end
+        if code.includes?("'''")
+          code.scan("'''") { in_triple_single = !in_triple_single }
+          source << '\n'
+          next
+        end
+
+        # `code` detects doc delimiters; retain the original line so hashes in
+        # valid topic strings are not mistaken for comments.
+        source << line
+        source << '\n'
+      end
+
+      source.to_s
+    end
 
     private def collect_modules(content : String, path : String, modules : Array(ChannelModule))
       lines = content.lines
