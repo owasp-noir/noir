@@ -108,4 +108,49 @@ describe "OAS 3.2 additionalOperations and discriminators" do
       json_names(pet, "json").should eq(["huntingSkill", "petType"])
     end
   end
+
+  it "preserves nested request-body types through JSON and YAML schema references" do
+    json = <<-JSON
+      {
+        "openapi": "3.2.0",
+        "info": {"title": "t", "version": "1"},
+        "paths": {
+          "/orders": {
+            "post": {
+              "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Order"}}}},
+              "responses": {"200": {"description": "ok"}}
+            }
+          }
+        },
+        "components": {
+          "schemas": {
+            "Order": {
+              "type": "object",
+              "required": ["items"],
+              "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Line"}}}
+            },
+            "Line": {
+              "type": "object",
+              "required": ["quantity"],
+              "properties": {"quantity": {"type": "integer"}}
+            }
+          }
+        }
+      }
+      JSON
+
+    [{"openapi.json", json}, {"openapi.yaml", YAML.parse(json).to_yaml}].each do |entry|
+      filename, content = entry
+      endpoints = analyze_oas3(filename, content)
+      items = endpoints.first.params.find! { |param| param.name == "items" }
+      items.required.should be_true
+      array = items.schema.not_nil!
+      array.data_type.should eq("array")
+      line = array.items.not_nil!
+      line.data_type.should eq("object")
+      quantity = line.properties.not_nil!.find! { |param| param.name == "quantity" }
+      quantity.required.should be_true
+      quantity.schema.not_nil!.data_type.should eq("integer")
+    end
+  end
 end

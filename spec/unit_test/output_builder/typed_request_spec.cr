@@ -1,7 +1,9 @@
 require "../../spec_helper"
 require "../../../src/output_builder/curl"
 require "../../../src/output_builder/httpie"
+require "../../../src/output_builder/powershell"
 require "../../../src/output_builder/postman"
+require "../../../src/output_builder/json"
 
 describe "typed JSON request examples" do
   it "preserves object, array, boolean, numeric, and string values across request formats" do
@@ -26,9 +28,21 @@ describe "typed JSON request examples" do
     httpie.print([endpoint])
     httpie.io.to_s.should contain(%('limit:=12' 'options:={"enabled":false}' 'roles:=["reader"]' 'text=12'))
 
+    powershell = OutputBuilderPowershell.new(create_test_options)
+    powershell.io = IO::Memory.new
+    powershell.print([endpoint])
+    powershell.io.to_s.should contain(%(-Body "{`"limit`":12,`"options`":{`"enabled`":false},`"roles`":[`"reader`"],`"text`":`"12`"}" -ContentType))
+
     postman = OutputBuilderPostman.new(create_test_options)
     postman.io = IO::Memory.new
     postman.print([endpoint])
     JSON.parse(postman.io.to_s)["item"][0]["request"]["body"]["raw"].as_s.should eq(expected)
+
+    report = OutputBuilderJson.new(create_test_options)
+    report.io = IO::Memory.new
+    report.print([endpoint])
+    serialized = JSON.parse(report.io.to_s)["endpoints"][0]["params"]
+    serialized[0]["schema"]["data_type"].as_s.should eq("integer")
+    serialized[1]["schema"]["properties"][0]["schema"]["data_type"].as_s.should eq("boolean")
   end
 end

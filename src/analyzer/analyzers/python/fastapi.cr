@@ -2512,8 +2512,14 @@ module Analyzer::Python
       end
       return if ancestors.size + depth >= 8
       type = fastapi_peeled_type(type_hint) || type_hint.strip
-      if array = type.match(/\A(?:typing\.)?(?:list|List|set|Set|Sequence)\[(.+)\]\z/m)
-        items = fastapi_annotation_schema(array[1], source, path, base_path, ancestors, depth + 1)
+      if array = type.match(/\A(?:typing\.)?(?:list|List|set|Set|frozenset|FrozenSet|Sequence|tuple|Tuple)\[(.+)\]\z/m)
+        arguments = split_python_top_level(array[1], ',').map(&.strip).reject(&.empty?)
+        item_type = arguments.first?
+        tuple_type = type.matches?(/\A(?:typing\.)?(?:tuple|Tuple)\[/)
+        homogeneous = arguments.size <= 1 || (arguments.size == 2 && arguments.last? == "...")
+        items = if item_type && (!tuple_type || homogeneous)
+                  fastapi_annotation_schema(item_type, source, path, base_path, ancestors, depth + 1)
+                end
         return ParamSchema.new("array", items: items)
       end
       if literal = type.match(/\A(?:typing(?:_extensions)?\.)?Literal\[(.+)\]\z/m)

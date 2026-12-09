@@ -13,6 +13,9 @@ class Line(BaseModel):
 
 class Order(BaseModel):
     lines: list[Line]
+    codes: tuple[int, ...]
+    pair: tuple[int, str]
+    roles: frozenset[str]
     mode: Literal["hold", "pickup"]
     notify: bool
 

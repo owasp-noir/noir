@@ -15,10 +15,16 @@ describe "FastAPI typed body", tags: "functional" do
     v3.print(endpoints)
     operation = JSON.parse(v3.io.to_s)["paths"]["/catalog/{catalog_id}/orders"]["post"]
     schema = operation["requestBody"]["content"]["application/json"]["schema"]
-    schema["required"].as_a.map(&.as_s).sort!.should eq(%w[lines mode notify])
+    schema["required"].as_a.map(&.as_s).sort!.should eq(%w[codes lines mode notify pair roles])
     properties = schema["properties"]
     properties["notify"]["type"].as_s.should eq("boolean")
     properties["mode"]["enum"].as_a.map(&.as_s).should eq(%w[hold pickup])
+    properties["codes"]["type"].as_s.should eq("array")
+    properties["codes"]["items"]["type"].as_s.should eq("integer")
+    properties["roles"]["type"].as_s.should eq("array")
+    properties["roles"]["items"]["type"].as_s.should eq("string")
+    properties["pair"]["type"].as_s.should eq("array")
+    properties["pair"]["items"]["type"]?.should be_nil
     lines = properties["lines"]
     lines["type"].as_s.should eq("array")
     lines["items"]["required"].as_a.map(&.as_s).should eq(["bookId"])
