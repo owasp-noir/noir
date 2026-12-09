@@ -313,7 +313,10 @@
       "specs": [
         "docs/static/resources/openapi.json"
       ],
-      "note": "The published Superset REST API contract covers Flask-AppBuilder endpoints under /api/v1. The scan includes API and UI source in the superset package."
+      "note": "The published Superset REST API contract covers Flask-AppBuilder endpoints under /api/v1. The scan includes API and UI source in the superset package. Parquet demo datasets are outside the source measurement.",
+      "exclude_paths": [
+        "*.parquet"
+      ]
     },
     {
       "name": "forem",
@@ -352,7 +355,21 @@
       "specs": [
         "src/Umbraco.Cms.Api.Management/OpenApi.json"
       ],
-      "note": "The committed OpenAPI document covers the Management API. Public delivery and other APIs live in separate projects and are outside this scope."
+      "note": "The committed OpenAPI document covers the Management API. Public delivery and other APIs live in separate projects. The scanned controllers inherit custom versioned route attributes. The MVC analyzer reads the action templates without those prefixes, yielding zero matches in this snapshot."
+    },
+    {
+      "name": "hyperswitch",
+      "url": "https://github.com/juspay/hyperswitch",
+      "commit": "5ad99ffa351aef7737fbc51d1cd8dbaa8c001d1a",
+      "technologies": [
+        "rust_actix_web"
+      ],
+      "scope": "crates/router",
+      "specs": [
+        "api-reference/v1/openapi_spec_v1.json",
+        "api-reference/v2/openapi_spec_v2.json"
+      ],
+      "note": "The router crate declares Actix services for the v1 and v2 payment APIs. The published contracts are checked by the validate-openapi-spec workflow. Cargo feature selection and the sandbox deployment host are outside endpoint matching."
     }
   ]
 }
