@@ -1,5 +1,6 @@
 require "../../../models/analyzer"
 require "../../engines/elixir_engine"
+require "../../../utils/line_comment"
 
 module Analyzer::Elixir
   # Surfaces Phoenix Channels real-time attack surface as `ws://`
@@ -11,10 +12,8 @@ module Analyzer::Elixir
   # no `handle_in` clauses), method "SEND", protocol "ws" — so the existing
   # websocket tagger tags them.
   #
-  # Line-scan analyzer. The topic↔module map lives in the socket module
-  # while `handle_in` clauses live in the channel module, so `channel`
-  # declarations are collected across every `.ex` file first, then joined
-  # onto each channel module.
+  # Line-scan analyzer. Socket topic mappings and channel modules can live in
+  # different source files, so gather both before joining them by module name.
   class PhoenixChannel < Analyzer
     analyzer_for "elixir_phoenix_channel"
 
@@ -29,39 +28,56 @@ module Analyzer::Elixir
     # `defmodule MyAppWeb.RoomChannel do`.
     DEFMODULE = /^\s*defmodule\s+([\w.]+)\s+do\b/
 
-    # `handle_in("new_msg", payload, socket)` / `handle_in "ping", _p, socket`.
-    # A catch-all `handle_in(_event, ...)` has no string literal, so it is
-    # skipped.
-    HANDLE_IN = /\bhandle_in\s*\(?\s*["']([^"']+)["']/
+    # Only a named def handle_in clause contributes an event. Calls, comments,
+    # documentation, and catch-all clauses are not endpoint declarations.
+    HANDLE_IN = /^\s*def\s+handle_in\s*\(?\s*["']([^"']+)["']/
 
     # A channel module opts into the behaviour with one of these.
-    CHANNEL_USE = /\buse\s+Phoenix\.Channel\b|\buse\s+[A-Z][\w.]*\s*,\s*:channel\b/
+    CHANNEL_USE          = /^\s*use\s*\(?\s*Phoenix\.Channel\b|^\s*use\s*\(?\s*[A-Z][\w.]*\s*,\s*:channel\b/
+    CHANNEL_USE_EVIDENCE = /\buse\s*\(?\s*(?:Phoenix\.Channel\b|[A-Z][\w.]*\s*,\s*:channel\b)/
+
+    private class ModuleState
+      getter full_name : String
+      getter depth : Int32
+      getter path : String
+      getter line : Int32
+      getter events : Array(Tuple(String, Int32))
+      getter seen : Set(String)
+      property? channel : Bool
+
+      def initialize(@full_name : String, @depth : Int32, @path : String, @line : Int32)
+        @events = [] of Tuple(String, Int32)
+        @seen = Set(String).new
+        @channel = false
+      end
+
+      def add_event(event : String, line : Int32) : Nil
+        unless @seen.includes?(event)
+          @seen << event
+          @events << {event, line}
+        end
+      end
+    end
 
     def analyze
       topics = {} of String => String # channel module (as declared) => topic pattern
       modules = [] of ChannelModule
 
-      files = get_files_by_extension(".ex").reject do |path|
-        ElixirEngine.test_path?(base_relative_path(path)) || !File.exists?(path)
-      end
+      files = get_files_by_extension(".ex").reject { |path| ElixirEngine.test_path?(base_relative_path(path)) }
 
-      # Pass 1 — topic↔module declarations from socket modules.
+      # Gather socket mappings and channel modules in one pass. The content
+      # cache made the former second read cheap, but iterating and looking up
+      # every source file twice still added work to each Elixir scan.
       files.each do |path|
         content = read_file_content(path)
-        next unless content.includes?("channel")
-        content.scan(CHANNEL_DECL) { |m| topics[m[2]] = m[1] }
+        if content.includes?("channel")
+          content.scan(CHANNEL_DECL) { |m| topics[m[2]] = m[1] }
+        end
+        if content.matches?(CHANNEL_USE_EVIDENCE)
+          collect_modules(content, path, modules)
+        end
       rescue e
-        logger.debug "Error scanning Phoenix channel decls in #{path}: #{e}"
-        next
-      end
-
-      # Pass 2 — channel modules and their handle_in events.
-      files.each do |path|
-        content = read_file_content(path)
-        next unless content.matches?(CHANNEL_USE)
-        collect_module(content, path, modules)
-      rescue e
-        logger.debug "Error analyzing Phoenix channel in #{path}: #{e}"
+        logger.debug "Error analyzing Phoenix channel source #{path}: #{e}"
         next
       end
 
@@ -75,29 +91,59 @@ module Analyzer::Elixir
       path : String,
       line : Int32
 
-    private def collect_module(content : String, path : String, modules : Array(ChannelModule))
+    private def collect_modules(content : String, path : String, modules : Array(ChannelModule))
       lines = content.lines
-      module_name = nil.as(String?)
-      module_line = 1
-      events = [] of Tuple(String, Int32)
-      seen = Set(String).new
-
+      module_stack = [] of ModuleState
+      collected = [] of ChannelModule
+      depth = 0
+      in_triple_double = false
+      in_triple_single = false
       lines.each_with_index do |line, index|
-        if module_name.nil? && (m = line.match(DEFMODULE))
-          module_name = m[1]
-          module_line = index + 1
+        if line.includes?("\"\"\"")
+          line.scan("\"\"\"") { in_triple_double = !in_triple_double }
+          next
         end
-        if m = line.match(HANDLE_IN)
-          event = m[1]
-          unless seen.includes?(event)
-            seen << event
-            events << {event, index + 1}
+        if line.includes?("'''")
+          line.scan("'''") { in_triple_single = !in_triple_single }
+          next
+        end
+        next if in_triple_double || in_triple_single
+
+        code = Noir::LineComment.strip(line, '#').strip
+        next if code.empty?
+
+        if m = code.match(DEFMODULE)
+          depth += ElixirEngine.block_depth_delta(code)
+          module_stack << ModuleState.new(m[1], depth, path, index + 1) if depth > 0
+          next
+        end
+
+        if current = module_stack.last?
+          if code.matches?(CHANNEL_USE)
+            current.channel = true
+          elsif current.channel?
+            if m = code.match(HANDLE_IN)
+              current.add_event(m[1], index + 1)
+            end
+          end
+        end
+
+        depth += ElixirEngine.block_depth_delta(code)
+        while (current = module_stack.last?) && depth < current.depth
+          module_stack.pop
+          if current.channel?
+            collected << ChannelModule.new(current.full_name, current.events, current.path, current.line)
           end
         end
       end
 
-      name = module_name || File.basename(path, ".ex")
-      modules << ChannelModule.new(name, events, path, module_line)
+      module_stack.each do |current|
+        if current.channel?
+          collected << ChannelModule.new(current.full_name, current.events, current.path, current.line)
+        end
+      end
+      collected.sort_by!(&.line)
+      modules.concat(collected)
     end
 
     # The topic a socket mapped to `mod`: the declared name equal to its
