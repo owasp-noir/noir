@@ -77,7 +77,19 @@ module Analyzer::Go
     @middleware_files = {} of String => Noir::TreeSitterGoRouteExtractor::MiddlewareIndex
     @serve_mux_files = {} of String => Noir::TreeSitterGoRouteExtractor::ServeMuxMiddleware
     @builder_middleware = Hash(Tuple(String, String, String), Array(RouteMiddleware)?).new
+    @builder_name_values = Hash(Tuple(String, String, String), Set(String)).new
+    @builder_name_calls = Hash(Tuple(String, String, String), Int32).new(0)
+    @builder_name_resolved_calls = Hash(Tuple(String, String, String), Int32).new(0)
     @middleware_mutex = Mutex.new
+
+    private def record_builder_name_call(dir : String, fn : String, prefix : String, value : String?)
+      key = {dir, fn, prefix}
+      @builder_name_calls[key] = @builder_name_calls.fetch(key, 0) + 1
+      if value
+        (@builder_name_values[key] ||= Set(String).new) << value
+        @builder_name_resolved_calls[key] = @builder_name_resolved_calls.fetch(key, 0) + 1
+      end
+    end
 
     private def go_middleware(path, content)
       @middleware_mutex.synchronize do
@@ -640,6 +652,9 @@ module Analyzer::Go
       builder_types = builder_type.is_a?(Array) ? builder_type : [builder_type]
       type_names = builder_types.map(&.split('.').last)
       result = Hash(String, Hash(String, Set(String))).new
+      @builder_name_values.clear
+      @builder_name_calls.clear
+      @builder_name_resolved_calls.clear
       files_by_dir = Hash(String, Array(String)).new
       file_contents.each_key { |p| (files_by_dir[File.dirname(p)] ||= [] of String) << p }
 
@@ -666,12 +681,29 @@ module Analyzer::Go
       end
       return result if builders_by_dir.empty?
 
+      # Only builders whose route paths call a value's zero-argument Name()
+      # method need receiver-factory tracing. This keeps the extra AST pass
+      # out of ordinary router-builder scans.
+      builder_name_fields = Hash(Tuple(String, String), Set(String)).new
+      file_builders.each do |path, builders|
+        source = file_contents[path]?
+        next unless source && source.includes?(".Name(")
+        dir = File.dirname(path)
+        found = Noir::TreeSitterGoRouteExtractor.router_builder_name_factory_fields(source, builders.keys.to_set)
+        found.each do |fn, fields|
+          next unless builders_by_dir[dir]?.try(&.includes?(fn))
+          (builder_name_fields[{dir, fn}] ||= Set(String).new).concat(fields)
+        end
+      end
+
       # Import path of each builder package, for cross-package call sites.
       builder_imports = Hash(String, String).new
+      import_dirs = Hash(String, String).new
       modules = collect_go_modules
-      builders_by_dir.each_key do |dir|
+      files_by_dir.each_key do |dir|
         if import_path = import_path_for_dir(dir, modules)
-          builder_imports[import_path] = dir
+          import_dirs[import_path] = dir
+          builder_imports[import_path] = dir if builders_by_dir.has_key?(dir)
         end
       end
 
@@ -703,7 +735,10 @@ module Analyzer::Go
       # name. {target dir, fn, caller's dir, caller builder, the by-name
       # prefix used when the caller never resolves, the path below the
       # caller's parameter}.
-      handed = [] of {String, String, String, String, String?, String}
+      handed = [] of {String, String, String, String, String?, String, String?}
+      name_constant_cache = Hash(Tuple(String, String), String?).new
+      factory_field_filter = Set(String).new
+      builder_name_fields.each_value { |fields| factory_field_filter.concat(fields) }
       files_by_dir.each do |dir, paths|
         group_map = package_groups[dir]? || Hash(String, String).new
         paths.each do |p|
@@ -721,7 +756,13 @@ module Analyzer::Go
           own_builders = file_builders[p]?
           slices = slices_by_dir[dir]? || Hash(String, Array(String)).new
           scopes = own_builders.try(&.select { |fn, _| builders_by_dir[dir]?.try(&.includes?(fn)) }) || Hash(String, Noir::TreeSitterGoRouteExtractor::RouterBuilder).new
-          Noir::TreeSitterGoRouteExtractor.collect_router_builder_callsites(content, names, group_map, slices, scopes, ambiguous_methods).each do |fn, arg, qualifier, row, receiver_type|
+          receiver_factories = if !factory_field_filter.empty? && factory_field_filter.any? { |field| content.includes?(field) }
+                                 Noir::GoBinding.receiver_factory_sites(content, factory_field_filter)
+                               else
+                                 Hash(UInt32, Hash(String, String)).new
+                               end
+          call_sites = Noir::TreeSitterGoRouteExtractor.collect_router_builder_callsites(content, names, group_map, slices, scopes, ambiguous_methods)
+          call_sites.each do |fn, arg, qualifier, row, receiver_type, call_offset|
             local = dir if builders_by_dir[dir]?.try(&.includes?(fn))
             target = if qualifier.empty?
                        local
@@ -745,17 +786,33 @@ module Analyzer::Go
                      end
             next unless target
             called << {target, fn} if uncalled
+            call_name_value = nil
+            if fields = builder_name_fields[{target, fn}]?
+              if fields.size == 1 && (factory_type = receiver_factories[call_offset]?.try(&.[fields.first]?))
+                package, _, type = factory_type.rpartition('.')
+                factory_dir = if package.empty?
+                                dir
+                              else
+                                aliases ||= Noir::GoCalleeExtractor.extract_import_aliases(content)
+                                aliases[package]?.try { |resolved_import| import_dirs[resolved_import]? }
+                              end
+                if factory_dir
+                  call_name_value = router_builder_name_constant(factory_dir, type, file_contents, files_by_dir, name_constant_cache)
+                end
+              end
+            end
             if arg.includes?(Noir::TreeSitterGoRouteExtractor::HANDED_PREFIX) &&
                (enclosing = scopes.find { |_, rb| rb.start_row <= row <= rb.end_row })
               tail = arg.delete(Noir::TreeSitterGoRouteExtractor::HANDED_PREFIX)
               by_name = group_map[enclosing[1].param]?
               by_name = by_name ? builder_prefix_join(by_name, tail) : tail unless tail.empty?
-              handed << {target, fn, dir, enclosing[0], by_name, tail}
+              handed << {target, fn, dir, enclosing[0], by_name, tail, call_name_value}
               next
             end
             prefix = group_map[arg]?
             prefix = arg if prefix.nil? && (arg.starts_with?("/") || unread_group_prefix?(arg))
             if prefix
+              record_builder_name_call(target, fn, prefix, call_name_value) if builder_name_fields.has_key?({target, fn})
               placement = {target, fn, prefix}
               scope = go_middleware(p, content).handoffs[{row, arg}]?
               steps = scope.try { |known| Noir::TreeSitterGoRouteExtractor.scoped_steps(known, p, nil) }
@@ -788,17 +845,20 @@ module Analyzer::Go
       # Through chains of builders: a caller settles once every call handing
       # it a group has. One whose call sites never resolve falls back to the
       # argument's name, as a call outside any builder does.
-      settled = Set({String, String, String, String, String?, String}).new
+      settled = Set({String, String, String, String, String?, String, String?}).new
       (handed.size + 1).times do
         progressed = false
         handed.each do |dep|
           next if settled.includes?(dep)
-          target, fn, from_dir, from_fn, _, tail = dep
+          target, fn, from_dir, from_fn, _, tail, name_value = dep
           next if unresolved_by_dir[from_dir]?.try(&.includes?(from_fn))
           next if handed.any? { |other| !settled.includes?(other) && other[0] == from_dir && other[1] == from_fn }
           from = prefixes_by_dir[from_dir]?.try(&.[from_fn]?) || next
-          from = from.map { |p| builder_prefix_join(p, tail) } unless tail.empty?
-          ((prefixes_by_dir[target] ||= Hash(String, Set(String)).new)[fn] ||= Set(String).new).concat(from)
+          expanded = tail.empty? ? from : from.map { |p| builder_prefix_join(p, tail) }.to_set
+          ((prefixes_by_dir[target] ||= Hash(String, Set(String)).new)[fn] ||= Set(String).new).concat(expanded)
+          if builder_name_fields.has_key?({target, fn})
+            expanded.each { |prefix| record_builder_name_call(target, fn, prefix, name_value) }
+          end
           settled << dep
           progressed = true
         end
@@ -806,16 +866,17 @@ module Analyzer::Go
       end
       handed.each do |dep|
         next if settled.includes?(dep)
-        target, fn, _, _, by_name, _ = dep
+        target, fn, _, _, by_name, _, name_value = dep
         if by_name
           ((prefixes_by_dir[target] ||= Hash(String, Set(String)).new)[fn] ||= Set(String).new) << by_name
+          record_builder_name_call(target, fn, by_name, name_value) if builder_name_fields.has_key?({target, fn})
         else
           (unresolved_by_dir[target] ||= Set(String).new) << fn
         end
       end
 
       # A forwarded router may add a second placement at the same prefix.
-      forwarded = handed.map { |target, fn, _, _, _, _| {target, fn} }.to_set
+      forwarded = handed.map { |target, fn, _, _, _, _, _| {target, fn} }.to_set
       @builder_middleware.reject! { |(dir, fn, _), _| forwarded.includes?({dir, fn}) }
 
       if router_fields && field_prefixes
@@ -837,6 +898,26 @@ module Analyzer::Go
         result[dir] = prefixes unless prefixes.empty?
       end
       result
+    end
+
+    private def router_builder_name_constant(dir : String, type : String,
+                                             file_contents : Hash(String, String),
+                                             files_by_dir : Hash(String, Array(String)),
+                                             cache : Hash(Tuple(String, String), String?)) : String?
+      key = {dir, type}
+      return cache[key] if cache.has_key?(key)
+      candidates = Set(String).new
+      (files_by_dir[dir]? || [] of String).each do |path|
+        next if go_test_path?(path)
+        source = file_contents[path]?
+        next unless source && source.includes?(type) && source.includes?("Name")
+        if value = Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(source, type, "Name")
+          candidates << value
+        end
+      end
+      cache[key] = candidates.first? if candidates.size == 1
+      cache[key] = nil unless cache.has_key?(key)
+      cache[key]?
     end
 
     private def builder_prefix_join(prefix : String, tail : String) : String
@@ -1043,32 +1124,47 @@ module Analyzer::Go
                                & : String, Endpoint ->)
       expansions.each do |fn, rb, pset|
         pset.each do |prefix|
-          Noir::TreeSitterGoRouteExtractor.extract_routes_from_function(
-            content, fn, {rb.param => prefix}, handle_method: handle_method, string_seed: string_seed,
-            group_method: group_method, handlefunc_methods: handlefunc_methods, literal_join: literal_join
-          ).each do |route|
-            details = go_route_details(route, path, content)
-            if inherited = @builder_middleware[{File.dirname(path), fn, prefix}]?
-              details.code_paths.map! do |location|
-                if chain = location.route_middleware
-                  applicable = inherited.reject { |step| (only = step.prefix) && !route.path.starts_with?(only.rstrip('/')) }
-                  location.route_middleware = applicable.map { |step| step.copy_with(origin: :mount, scope_proven: false) } + chain
-                end
-                location
-              end
+          key = {File.dirname(path), fn, prefix}
+          values = @builder_name_values[key]?
+          calls = @builder_name_calls.fetch(key, 0)
+          resolved_calls = @builder_name_resolved_calls.fetch(key, 0)
+          route_seeds = [] of Hash(String, String)?
+          if values && calls > 0
+            values.to_a.sort!.each do |value|
+              route_seeds << (string_seed || Hash(String, String).new).merge({"Name()" => value})
             end
-            Noir::TreeSitterGoRouteExtractor.fan_out_verbs(route.verb, any_verbs).each do |verb|
-              ep = Endpoint.new(route.path, verb, details)
-              # mux's `.Queries("type", "{type}")` declares required query params.
-              route.query_params.each { |qp| ep.params << Param.new(qp, "", "query") }
-              ep.handler = named.handler_for(route) if named
-              ep.resolution = named ? named.resolution_for(route) : route.resolution
-              callees_by_route[route.offset]?.try &.each do |name, callee_path, callee_line|
-                ep.push_callee(Callee.new(name, path: callee_path, line: callee_line))
+          end
+          if values.nil? || calls == 0 || resolved_calls < calls
+            route_seeds << string_seed
+          end
+          route_seeds.each do |route_seed|
+            Noir::TreeSitterGoRouteExtractor.extract_routes_from_function(
+              content, fn, {rb.param => prefix}, handle_method: handle_method, string_seed: route_seed,
+              group_method: group_method, handlefunc_methods: handlefunc_methods, literal_join: literal_join
+            ).each do |route|
+              details = go_route_details(route, path, content)
+              if inherited = @builder_middleware[{File.dirname(path), fn, prefix}]?
+                details.code_paths.map! do |location|
+                  if chain = location.route_middleware
+                    applicable = inherited.reject { |step| (only = step.prefix) && !route.path.starts_with?(only.rstrip('/')) }
+                    location.route_middleware = applicable.map { |step| step.copy_with(origin: :mount, scope_proven: false) } + chain
+                  end
+                  location
+                end
               end
-              emitted_to << ep
-              named.try &.bind(route, ep)
-              route.handler_args.each { |arg| GoEngine.strip_comments(arg).each_line { |line| yield line, ep } }
+              Noir::TreeSitterGoRouteExtractor.fan_out_verbs(route.verb, any_verbs).each do |verb|
+                ep = Endpoint.new(route.path, verb, details)
+                # mux's `.Queries("type", "{type}")` declares required query params.
+                route.query_params.each { |qp| ep.params << Param.new(qp, "", "query") }
+                ep.handler = named.handler_for(route) if named
+                ep.resolution = named ? named.resolution_for(route) : route.resolution
+                callees_by_route[route.offset]?.try &.each do |name, callee_path, callee_line|
+                  ep.push_callee(Callee.new(name, path: callee_path, line: callee_line))
+                end
+                emitted_to << ep
+                named.try &.bind(route, ep)
+                route.handler_args.each { |arg| GoEngine.strip_comments(arg).each_line { |line| yield line, ep } }
+              end
             end
           end
         end

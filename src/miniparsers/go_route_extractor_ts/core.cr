@@ -1064,8 +1064,8 @@ module Noir
                                          groups : Hash(String, String) = Hash(String, String).new,
                                          slice_builders : Hash(String, Array(String)) = Hash(String, Array(String)).new,
                                          scopes : Hash(String, RouterBuilder) = Hash(String, RouterBuilder).new,
-                                         ambiguous_methods : Set(String) = Set(String).new) : Array(Tuple(String, String, String, Int32, String?))
-      calls = [] of Tuple(String, String, String, Int32, String?)
+                                         ambiguous_methods : Set(String) = Set(String).new) : Array(Tuple(String, String, String, Int32, String?, UInt32))
+      calls = [] of Tuple(String, String, String, Int32, String?, UInt32)
       return calls if builders.empty?
       Noir::TreeSitter.parse_go(source) do |root|
         values = nil
@@ -1113,7 +1113,7 @@ module Noir
             local = Noir::GoBinding.local(qualifier, node, source)
             receiver_type = local.try(&.type.presence) || local.try(&.expression(source).match(Noir::GoBinding::TYPE_LITERAL).try(&.[1]))
           end
-          targets.each { |target| calls << {target, arg_text || "__unresolved__", qualifier, row, receiver_type} }
+          targets.each { |target| calls << {target, arg_text || "__unresolved__", qualifier, row, receiver_type, LibTreeSitter.ts_node_start_byte(node)} }
         end
       end
       calls
@@ -1565,6 +1565,121 @@ module Noir
       result = Hash(String, String).new
       Noir::TreeSitter.parse_go(source) do |root|
         result = collect_string_values(root, source, top_level_only: top_level_only)
+      end
+      result
+    end
+
+    # A zero-argument string method can supply route segments when a caller
+    # has resolved its concrete receiver type. Read only a method with one
+    # direct return and a string result; ambiguous implementations stay
+    # unresolved.
+    private def collect_package_string_constants(root : LibTreeSitter::TSNode, source : String) : Hash(String, String)
+      values = Hash(String, String).new
+      specs = [] of LibTreeSitter::TSNode
+      Noir::TreeSitter.each_named_child(root) do |declaration|
+        next unless Noir::TreeSitter.node_type(declaration) == "const_declaration"
+        Noir::TreeSitter.each_named_child(declaration) do |spec|
+          specs << spec if Noir::TreeSitter.node_type(spec) == "const_spec"
+        end
+      end
+
+      ambiguous = Set(String).new
+      loop do
+        changed = false
+        specs.each do |spec|
+          assignment = string_assignment(spec, source, values) || next
+          name, value, _ = assignment
+          next if ambiguous.includes?(name)
+          if old_value = values[name]?
+            next if old_value == value
+            values.delete(name)
+            ambiguous << name
+          else
+            values[name] = value
+          end
+          changed = true
+        end
+        break unless changed
+      end
+      values
+    end
+
+    def extract_string_method_constant(source : String, receiver_type : String, method_name : String) : String?
+      return unless source.includes?(receiver_type) && source.includes?(method_name)
+      candidates = Set(String).new
+      Noir::TreeSitter.parse_go(source) do |root|
+        values = collect_package_string_constants(root, source)
+        Noir::TreeSitter.walk(root) do |method|
+          next unless Noir::TreeSitter.node_type(method) == "method_declaration"
+          next unless Noir::TreeSitter.field(method, "name").try { |n| Noir::TreeSitter.node_text(n, source) } == method_name
+          receiver = Noir::TreeSitter.field(method, "receiver") || next
+          receiver_params = [] of LibTreeSitter::TSNode
+          Noir::TreeSitter.each_named_child(receiver) do |param|
+            receiver_params << param if Noir::TreeSitter.node_type(param) == "parameter_declaration"
+          end
+          next unless receiver_params.size == 1
+          type = Noir::TreeSitter.field(receiver_params.first, "type").try { |n| Noir::TreeSitter.node_text(n, source) } || next
+          type = type.strip.lchop("*").strip.split('.').last
+          next unless type == receiver_type.split('.').last
+          next unless Noir::TreeSitter.field(method, "result").try { |n| Noir::TreeSitter.node_text(n, source).strip } == "string"
+          params = Noir::TreeSitter.field(method, "parameters") || next
+          has_params = false
+          Noir::TreeSitter.each_named_child(params) { |_| has_params = true }
+          next if has_params
+          body = Noir::TreeSitter.field(method, "body") || next
+          statements = [] of LibTreeSitter::TSNode
+          Noir::TreeSitter.each_named_child(body) do |statement|
+            statements << statement unless Noir::TreeSitter.node_type(statement) == "comment"
+          end
+          next unless statements.size == 1 && Noir::TreeSitter.node_type(statements.first) == "return_statement"
+          expression = Noir::TreeSitter.first_named_arg(statements.first) || next
+          expression = Noir::TreeSitter.first_named_arg(expression) || next if Noir::TreeSitter.node_type(expression) == "expression_list"
+          if value = string_expr_text(expression, source, values)
+            candidates << value
+          end
+        end
+      end
+      candidates.first? if candidates.size == 1
+    end
+
+    # For `ms.Name()` in a router builder, identify the local factory field
+    # that supplied `ms` (for example `mw.MigrationStruct()`). This keeps a
+    # resolved method value tied to the right factory when several interfaces
+    # are present in the same builder.
+    def router_builder_name_factory_fields(source : String, builders : Set(String)) : Hash(String, Set(String))
+      result = Hash(String, Set(String)).new
+      return result if builders.empty? || !source.includes?(".Name(")
+      Noir::TreeSitter.parse_go(source) do |root|
+        Noir::TreeSitter.walk(root) do |declaration|
+          next unless {"function_declaration", "method_declaration"}.includes?(Noir::TreeSitter.node_type(declaration))
+          name = Noir::TreeSitter.field(declaration, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || next
+          next unless builders.includes?(name)
+          body = Noir::TreeSitter.field(declaration, "body") || next
+          name_calls = 0
+          fields = Set(String).new
+          Noir::TreeSitter.walk(body) do |call|
+            next unless Noir::TreeSitter.node_type(call) == "call_expression"
+            function = Noir::TreeSitter.field(call, "function") || next
+            next unless Noir::TreeSitter.node_type(function) == "selector_expression"
+            next unless Noir::TreeSitter.field(function, "field").try { |f| Noir::TreeSitter.node_text(f, source) } == "Name"
+            arguments = Noir::TreeSitter.field(call, "arguments") || next
+            has_arguments = false
+            Noir::TreeSitter.each_named_arg(arguments) { |_| has_arguments = true }
+            next if has_arguments
+            name_calls += 1
+            receiver = Noir::TreeSitter.field(function, "operand").try { |n| Noir::TreeSitter.node_text(n, source) } || next
+            next unless receiver.matches?(Noir::GoBinding::IDENT)
+            value = Noir::GoBinding.local(receiver, call, source).try(&.value) || next
+            next unless Noir::TreeSitter.node_type(value) == "call_expression"
+            factory = Noir::TreeSitter.field(value, "function") || next
+            next unless Noir::TreeSitter.node_type(factory) == "selector_expression"
+            field = Noir::TreeSitter.field(factory, "field").try { |f| Noir::TreeSitter.node_text(f, source) } || next
+            fields << field
+          end
+          # The current route seed is keyed by method name, so it is only
+          # precise when this builder has one zero-argument Name() call.
+          result[name] = fields if name_calls == 1 && fields.size == 1
+        end
       end
       result
     end
@@ -3246,6 +3361,7 @@ module Noir
           arg = a
           count += 1
         end
+        return template if count == 0 && !template.includes?(WRAPPER_ARG)
         return unless count == 1 && arg
         value = string_expr_text(arg, source, values, depth + 1)
         value ? template.sub(WRAPPER_ARG, value) : nil
