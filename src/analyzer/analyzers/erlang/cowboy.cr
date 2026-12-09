@@ -25,11 +25,14 @@ module Analyzer::Erlang
 
     # Cowboy dispatch entries are `{PathMatch, Handler, InitialState}` or
     # `{PathMatch, Constraints, Handler, InitialState}`, and PathMatch is
-    # always an absolute path — as a string or as a binary. Requiring the
-    # leading `/` right in the gate keeps every other Erlang tuple out.
-    ROUTE_TUPLE_START = /\{\s*(?:"\/|<<\s*"\/)/
-    PATH_LITERAL      = /\A\s*(?:"((?:[^"\\]|\\.)*)"|<<\s*"((?:[^"\\]|\\.)*)"\s*>>)\s*\z/
+    # always an absolute path — as a string, a binary, or an OTP 27 sigil.
+    # Requiring the leading `/` right in the gate keeps every other Erlang
+    # tuple out.
+    ROUTE_TUPLE_START = /\{\s*(?:"\/|<<\s*"\/|~[bBsS]?"\/)/
+    TRAIL_CALL_START  = /\btrails:trail\s*\(/
+    PATH_LITERAL      = /\A\s*(?:"((?:[^"\\]|\\.)*)"|<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bBsS]?"((?:[^"\\]|\\.)*)")\s*\z/
     HANDLER_ATOM      = /\A[a-z][A-Za-z0-9_@]*\z/
+    MODULE_DECL_REGEX = /-\s*module\s*\(\s*'?([a-z][A-Za-z0-9_@]*)'?\s*\)\s*\./
 
     # A dispatch tuple that spans more lines than this is not a shape we
     # can read; bounding the scan also bounds the cost so a pathological
@@ -44,15 +47,22 @@ module Analyzer::Erlang
     STATIC_HANDLER = "cowboy_static"
 
     ALLOWED_METHODS_REGEX = /allowed_methods\s*\([^)]*\)\s*->\s*\{\s*\[([^\]]*)\]/
-    METHOD_BINARY_REGEX   = /<<\s*"([A-Za-z]+)"\s*>>/
+    METHOD_BINARY_REGEX   = /(?:<<\s*"([A-Za-z]+)"\s*>>|~[bB]?"([A-Za-z]+)")/
     REQ_METHOD_REGEX      = /cowboy_req:method\s*\(/
+    COWBOY_REST_REGEX     = /(?:-(?:behaviour|behavior)\s*\(\s*cowboy_rest\s*\)|\{\s*cowboy_rest\s*,)/
+    CONTENT_ACCEPTED_RE   = /\bcontent_types_accepted\s*\(/
 
-    BINDING_REGEX      = /cowboy_req:binding\s*\(\s*([a-z][A-Za-z0-9_@]*)/
-    MATCH_QS_START     = /cowboy_req:match_qs\s*\(\s*\[/
-    MATCH_COOKIE_START = /cowboy_req:match_cookies\s*\(\s*\[/
-    HEADER_REGEX       = /cowboy_req:header\s*\(\s*<<\s*"([^"]+)"\s*>>/
-    URLENCODED_REGEX   = /cowboy_req:read_urlencoded_body\s*\(/
-    READ_BODY_REGEX    = /cowboy_req:read_(?:body|part)\s*\(/
+    BINDING_REGEX        = /cowboy_req:binding\s*\(\s*([a-z][A-Za-z0-9_@]*)/
+    BINDINGS_MAP_MATCH   = /#\{([^}]*)\}\s*=\s*cowboy_req:bindings\s*\(/
+    MAP_ATOM_KEY_REGEX   = /\b([a-z][A-Za-z0-9_@]*)\s*:=/
+    MATCH_QS_START       = /cowboy_req:match_qs\s*\(\s*\[/
+    MATCH_COOKIE_START   = /cowboy_req:match_cookies\s*\(\s*\[/
+    PARSE_QS_ASSIGN      = /([A-Z_][A-Za-z0-9_]*)\s*=\s*cowboy_req:parse_qs\s*\(/
+    PARSE_COOKIES_ASSIGN = /([A-Z_][A-Za-z0-9_]*)\s*=\s*cowboy_req:parse_cookies\s*\(/
+    PROPLIST_LOOKUP_RE   = /(?:proplists:get_value\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")\s*,\s*([A-Z_][A-Za-z0-9_]*)|lists:keyfind\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")\s*,\s*1\s*,\s*([A-Z_][A-Za-z0-9_]*))/
+    HEADER_REGEX         = /cowboy_req:(?:header|parse_header)\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")/
+    URLENCODED_REGEX     = /cowboy_req:read_urlencoded_body\s*\(/
+    READ_BODY_REGEX      = /cowboy_req:read_(?:body|part(?:_body)?)\s*\(/
     # A match_qs field is either a bare atom (`id`) or a constraint tuple
     # whose first element is the field name (`{token, nonempty}`,
     # `{page, int, 1}`). Only that leading atom is the parameter — the
@@ -66,9 +76,11 @@ module Analyzer::Erlang
     BODY_VERBS = Set{"POST", "PUT", "PATCH", "ANY"}
 
     record HandlerInfo, methods : Array(String), params : Array(Param)
-    private record RawRouteTuple, path : String, line : Int32, tuple : String
+    private record RawRouteEntry, line : Int32, span : String, is_trail : Bool
+    private record FileRoutes, path : String, current_module : String?, cleaned : String, entries : Array(RawRouteEntry)
 
     @handler_cache = {} of String => HandlerInfo?
+    @cleaned_cache = {} of String => String
 
     def analyze
       erlang_files = scan_target_files.select { |path| scan_accepts?(path) }
@@ -76,20 +88,26 @@ module Analyzer::Erlang
 
       module_index = build_module_index(erlang_files)
 
-      # Extract raw route tuples in parallel while preserving input order,
+      # Extract raw route entries in parallel while preserving input order,
       # then resolve handler metadata and emit endpoints on this fiber.
-      file_tuples = ordered_scan_files(erlang_files) do |path|
+      file_results = ordered_scan_files(erlang_files) do |path|
         content = read_file_content(path)
-        # Cheap reject before the comment strip: a file with no
-        # `{"/…` / `{<<"/…` tuple can't hold a dispatch table.
-        next unless content.matches?(ROUTE_TUPLE_START)
+        # Cheap reject before the comment strip: a file with neither a
+        # `{"/…` / `{<<"/…` tuple nor a `trails:trail(` call can't hold routes.
+        has_tuple = content.matches?(ROUTE_TUPLE_START)
+        has_trail = content.includes?("trails:trail") && content.matches?(TRAIL_CALL_START)
+        next unless has_tuple || has_trail
 
-        extract_route_tuples(path, content)
+        extract_file_routes(path, content, has_tuple, has_trail)
       end
 
-      file_tuples.each do |tuples|
-        tuples.each do |raw|
-          emit_route(raw.path, raw.line, raw.tuple, module_index)
+      file_results.each do |file_routes|
+        @cleaned_cache[file_routes.path] = file_routes.cleaned
+      end
+
+      file_results.each do |file_routes|
+        file_routes.entries.each do |raw|
+          emit_route(file_routes.path, raw.line, raw.span, raw.is_trail, file_routes.current_module, module_index)
         end
       end
 
@@ -101,39 +119,89 @@ module Analyzer::Erlang
     end
 
     # Erlang requires the module name to match the file name, so the
-    # basename is a reliable index key. Keyed per configured base so a
-    # monorepo doesn't resolve a handler across unrelated projects.
-    private def build_module_index(files : Array(String)) : Hash(Tuple(String, String), String)
-      index = {} of Tuple(String, String) => String
+    # basename is a reliable index key. Stores all candidate paths per
+    # `{base, module}` so umbrella repos and multi-example trees resolve
+    # each handler to its nearest sibling module.
+    private def build_module_index(files : Array(String)) : Hash(Tuple(String, String), Array(String))
+      index = {} of Tuple(String, String) => Array(String)
       files.each do |path|
         next unless path.ends_with?(".erl")
-        index[{configured_base_for(path), File.basename(path, ".erl")}] ||= path
+        key = {configured_base_for(path), File.basename(path, ".erl")}
+        (index[key] ||= [] of String) << path
       end
       index
     end
 
-    private def extract_route_tuples(path : String, content : String) : Array(RawRouteTuple)
+    private def resolve_handler_path(route_path : String,
+                                     handler : String,
+                                     module_index : Hash(Tuple(String, String), Array(String))) : String?
+      candidates = module_index[{configured_base_for(route_path), handler}]?
+      return unless candidates
+      return candidates[0] if candidates.size == 1
+
+      route_dir = File.dirname(route_path)
+      best = candidates[0]
+      best_score = common_dir_prefix_len(route_dir, File.dirname(best))
+      candidates[1..].each do |candidate|
+        score = common_dir_prefix_len(route_dir, File.dirname(candidate))
+        if score > best_score
+          best = candidate
+          best_score = score
+        end
+      end
+      best
+    end
+
+    private def common_dir_prefix_len(a : String, b : String) : Int32
+      a_parts = a.split('/')
+      b_parts = b.split('/')
+      limit = Math.min(a_parts.size, b_parts.size)
+      i = 0
+      while i < limit && a_parts[i] == b_parts[i]
+        i += 1
+      end
+      i
+    end
+
+    private def extract_file_routes(path : String, content : String, has_tuple : Bool, has_trail : Bool) : FileRoutes
       cleaned = Helper.mask_ifdef_test(Helper.strip_erlang_comments(content))
-      tuples = [] of RawRouteTuple
+      current_module = if m = cleaned.match(MODULE_DECL_REGEX)
+                         m[1]
+                       elsif path.ends_with?(".erl")
+                         File.basename(path, ".erl")
+                       end
+      entries = [] of RawRouteEntry
       line_no = 0
       line_byte_offset = 0
 
       cleaned.each_line(chomp: false) do |line|
         line_no += 1
-        if line.includes?('{') && line.matches?(ROUTE_TUPLE_START)
+        if has_tuple && line.includes?('{') && line.matches?(ROUTE_TUPLE_START)
           offset = 0
           while m = ROUTE_TUPLE_START.match(line, offset)
             byte_start = line_byte_offset + m.byte_begin(0)
             if tuple = balanced_span(cleaned, byte_start, '{', '}', MAX_TUPLE_LINES)
-              tuples << RawRouteTuple.new(path, line_no, tuple)
+              entries << RawRouteEntry.new(line_no, tuple, false)
             end
             offset = m.begin(0) + 1
           end
         end
+
+        if has_trail && line.includes?("trails:trail")
+          offset = 0
+          while m = TRAIL_CALL_START.match(line, offset)
+            byte_start = line_byte_offset + m.byte_end(0) - 1
+            if call = balanced_span(cleaned, byte_start, '(', ')', MAX_TUPLE_LINES)
+              entries << RawRouteEntry.new(line_no, call, true)
+            end
+            offset = m.end(0)
+          end
+        end
+
         line_byte_offset += line.bytesize
       end
 
-      tuples
+      FileRoutes.new(path, current_module, cleaned, entries)
     end
 
     # Returns the text of the balanced `open_char`..`close_char` span
@@ -206,31 +274,38 @@ module Analyzer::Erlang
 
     private def emit_route(path : String,
                            line : Int32,
-                           tuple : String,
-                           module_index : Hash(Tuple(String, String), String))
+                           span : String,
+                           is_trail : Bool,
+                           current_module : String?,
+                           module_index : Hash(Tuple(String, String), Array(String)))
       # `{Path, handler, State} || {Path, State} <- Routes` builds the
       # table by list comprehension. The tuple is shaped exactly like a
       # literal route, but its path comes from the generator, so anything
       # read out of the template would be fiction.
-      return if tuple.includes?("||")
+      return if span.includes?("||")
 
-      elements = split_top_level(tuple[1...-1])
-      # Cowboy dispatch entries are exactly 3- or 4-element tuples. A
-      # shorter one is some other tuple that happens to lead with a path.
-      return unless elements.size == 3 || elements.size == 4
+      elements = split_top_level(span[1...-1])
+      if is_trail
+        # `trails:trail(PathMatch, Handler [, Opts [, Metadata]])`
+        return unless elements.size >= 2 && elements.size <= 4
+      else
+        # Cowboy dispatch entries are exactly 3- or 4-element tuples. A
+        # shorter one is some other tuple that happens to lead with a path.
+        return unless elements.size == 3 || elements.size == 4
+      end
 
       path_match = extract_path_literal(elements[0])
       return unless path_match
 
       # `{PathMatch, Constraints, Handler, State}` puts a (possibly
-      # empty) constraints list in slot 1; the 3-tuple puts the handler
-      # there.
-      handler_raw = if elements.size == 4 && elements[1].strip.starts_with?('[')
+      # empty) constraints list in slot 1; the 3-tuple and `trails:trail`
+      # put the handler in slot 1.
+      handler_raw = if !is_trail && elements.size == 4 && elements[1].strip.starts_with?('[')
                       elements[2]
                     else
                       elements[1]
                     end
-      handler = normalize_handler(handler_raw)
+      handler = normalize_handler(handler_raw, current_module)
       return unless handler
 
       url, path_params = Helper.parse_cowboy_path(path_match)
@@ -258,19 +333,20 @@ module Analyzer::Erlang
     private def extract_path_literal(element : String) : String?
       m = element.match(PATH_LITERAL)
       return unless m
-      m[1]? || m[2]?
+      m[1]? || m[2]? || m[3]?
     end
 
     # The handler slot is a module atom (`user_handler`), a quoted atom,
-    # or a `{Module, Function}` pair. Anything else means this tuple was
-    # never a route.
-    private def normalize_handler(raw : String) : String?
+    # `?MODULE`, or a `{Module, Function}` pair. Anything else means this
+    # tuple was never a route.
+    private def normalize_handler(raw : String, current_module : String? = nil) : String?
       candidate = raw.strip
       if candidate.starts_with?('{')
         inner = split_top_level(candidate[1...-1])
         return if inner.empty?
         candidate = inner[0].strip
       end
+      return current_module if candidate == "?MODULE"
       candidate = candidate.strip('\'')
       return unless candidate.matches?(HANDLER_ATOM)
       candidate
@@ -278,20 +354,21 @@ module Analyzer::Erlang
 
     private def handler_info(handler : String,
                              route_path : String,
-                             module_index : Hash(Tuple(String, String), String)) : HandlerInfo?
+                             module_index : Hash(Tuple(String, String), Array(String))) : HandlerInfo?
       return if handler == STATIC_HANDLER
 
-      key = "#{configured_base_for(route_path)}\0#{handler}"
-      return @handler_cache[key] if @handler_cache.has_key?(key)
+      handler_path = resolve_handler_path(route_path, handler, module_index)
+      return unless handler_path
 
-      handler_path = module_index[{configured_base_for(route_path), handler}]?
-      info = handler_path ? parse_handler(handler_path) : nil
-      @handler_cache[key] = info
+      return @handler_cache[handler_path] if @handler_cache.has_key?(handler_path)
+
+      info = parse_handler(handler_path)
+      @handler_cache[handler_path] = info
       info
     end
 
     private def parse_handler(path : String) : HandlerInfo
-      content = Helper.strip_erlang_comments(read_file_content(path))
+      content = @cleaned_cache[path]? || Helper.mask_ifdef_test(Helper.strip_erlang_comments(read_file_content(path)))
 
       HandlerInfo.new(handler_methods(content), handler_params(content))
     end
@@ -300,22 +377,34 @@ module Analyzer::Erlang
       methods = [] of String
       seen = Set(String).new
 
-      # A REST handler declares its verbs outright.
-      if m = content.match(ALLOWED_METHODS_REGEX)
+      # A REST handler declares its verbs outright (possibly across multiple clauses).
+      content.scan(ALLOWED_METHODS_REGEX) do |m|
         m[1].scan(METHOD_BINARY_REGEX) do |binary|
-          verb = binary[1].upcase
+          raw_verb = binary[1]? || binary[2]?
+          next unless raw_verb
+          verb = raw_verb.upcase
           methods << verb if HTTP_VERBS.includes?(verb) && seen.add?(verb)
         end
-        return methods unless methods.empty?
       end
+      return methods unless methods.empty?
 
       # A plain handler branches on `cowboy_req:method/1` instead. Every
       # HTTP-verb binary in such a module is a verb it handles.
       if content.matches?(REQ_METHOD_REGEX)
         content.scan(METHOD_BINARY_REGEX) do |binary|
-          verb = binary[1].upcase
+          raw_verb = binary[1]? || binary[2]?
+          next unless raw_verb
+          verb = raw_verb.upcase
           methods << verb if HTTP_VERBS.includes?(verb) && seen.add?(verb)
         end
+        return methods unless methods.empty?
+      end
+
+      # Cowboy REST defaults `allowed_methods/2` to GET/HEAD/OPTIONS when
+      # omitted (skip if `content_types_accepted` is defined, which suggests
+      # write methods inherited via a mixin).
+      if content.matches?(COWBOY_REST_REGEX) && !content.matches?(CONTENT_ACCEPTED_RE)
+        methods << "GET"
       end
 
       methods
@@ -330,6 +419,13 @@ module Analyzer::Erlang
         params << Param.new(name, "", "path") if seen.add?({name, "path"})
       end
 
+      content.scan(BINDINGS_MAP_MATCH) do |m|
+        m[1].scan(MAP_ATOM_KEY_REGEX) do |k|
+          name = k[1]
+          params << Param.new(name, "", "path") if seen.add?({name, "path"})
+        end
+      end
+
       each_field_list(content, MATCH_QS_START) do |field|
         params << Param.new(field, "", "query") if seen.add?({field, "query"})
       end
@@ -338,9 +434,27 @@ module Analyzer::Erlang
         params << Param.new(field, "", "cookie") if seen.add?({field, "cookie"})
       end
 
+      qs_vars = Set(String).new
+      content.scan(PARSE_QS_ASSIGN) { |m| qs_vars.add(m[1]) }
+      cookie_vars = Set(String).new
+      content.scan(PARSE_COOKIES_ASSIGN) { |m| cookie_vars.add(m[1]) }
+
+      if !qs_vars.empty? || !cookie_vars.empty?
+        content.scan(PROPLIST_LOOKUP_RE) do |m|
+          key = m[1]? || m[2]? || m[4]? || m[5]?
+          var = m[3]? || m[6]?
+          next unless key && var
+          if qs_vars.includes?(var)
+            params << Param.new(key, "", "query") if seen.add?({key, "query"})
+          elsif cookie_vars.includes?(var)
+            params << Param.new(key, "", "cookie") if seen.add?({key, "cookie"})
+          end
+        end
+      end
+
       content.scan(HEADER_REGEX) do |m|
-        name = m[1]
-        params << Param.new(name, "", "header") if seen.add?({name, "header"})
+        name = m[1]? || m[2]?
+        params << Param.new(name, "", "header") if name && seen.add?({name, "header"})
       end
 
       if content.matches?(URLENCODED_REGEX)
