@@ -33,15 +33,15 @@ end
 describe "Analyzer::Erlang::Helper" do
   it "strips % comments while preserving strings, quoted atoms, $ chars, UTF-8 and line count" do
     src = <<-'ERL'
-    %% header comment with 한글
-    A = "100% real", % trailing comment
-    B = 'GET%',
-    C = $%,
-    D = $",
-    E = $',
-    F = $\\n, % after escape
-    ok.
-    ERL
+      %% header comment with 한글
+      A = "100% real", % trailing comment
+      B = 'GET%',
+      C = $%,
+      D = $",
+      E = $',
+      F = $\\n, % after escape
+      ok.
+      ERL
 
     stripped = Analyzer::Erlang::Helper.strip_erlang_comments(src)
     stripped.lines.size.should eq(src.lines.size)
@@ -75,35 +75,35 @@ describe "Analyzer::Erlang::Cowboy" do
   it "resolves ?MODULE, trails:trail, OTP 27 sigils, and handler params" do
     files = {
       "src/item_handler.erl" => <<-'ERL',
-      -module(item_handler).
-      -behaviour(cowboy_rest).
-      -export([routes/0, trails/0, allowed_methods/2, handle/2]).
+        -module(item_handler).
+        -behaviour(cowboy_rest).
+        -export([routes/0, trails/0, allowed_methods/2, handle/2]).
 
-      routes() ->
-          [
-              {"/api/v2/:item_id", ?MODULE, []},
-              {~"/api/v2/sigil", ?MODULE, []}
-          ].
+        routes() ->
+            [
+                {"/api/v2/:item_id", ?MODULE, []},
+                {~"/api/v2/sigil", ?MODULE, []}
+            ].
 
-      trails() ->
-          [trails:trail("/trails/:slug", ?MODULE, [], #{})].
+        trails() ->
+            [trails:trail("/trails/:slug", ?MODULE, [], #{})].
 
-      allowed_methods(Req, #{ro := true} = S) ->
-          {[~"GET"], Req, S};
-      allowed_methods(Req, S) ->
-          {[~"GET", ~"POST"], Req, S}.
+        allowed_methods(Req, #{ro := true} = S) ->
+            {[~"GET"], Req, S};
+        allowed_methods(Req, S) ->
+            {[~"GET", ~"POST"], Req, S}.
 
-      handle(Req, State) ->
-          #{extra := _} = cowboy_req:bindings(Req),
-          Qs = cowboy_req:parse_qs(Req),
-          _Filter = proplists:get_value(<<"filter">>, Qs, all),
-          _Sort = lists:keyfind(<<"sort">>, 1, Qs),
-          Cookies = cowboy_req:parse_cookies(Req),
-          _Sid = proplists:get_value(<<"sid">>, Cookies),
-          _Auth = cowboy_req:parse_header(<<"authorization">>, Req),
-          {ok, _, Req2} = cowboy_req:read_part_body(Req),
-          {ok, Req2, State}.
-      ERL
+        handle(Req, State) ->
+            #{extra := _} = cowboy_req:bindings(Req),
+            Qs = cowboy_req:parse_qs(Req),
+            _Filter = proplists:get_value(<<"filter">>, Qs, all),
+            _Sort = lists:keyfind(<<"sort">>, 1, Qs),
+            Cookies = cowboy_req:parse_cookies(Req),
+            _Sid = proplists:get_value(<<"sid">>, Cookies),
+            _Auth = cowboy_req:parse_header(<<"authorization">>, Req),
+            {ok, _, Req2} = cowboy_req:read_part_body(Req),
+            {ok, Req2, State}.
+        ERL
     }
 
     with_erlang_fixture(files) do |options|
@@ -128,25 +128,25 @@ describe "Analyzer::Erlang::Cowboy" do
 
   it "resolves nearest sibling handler module in multi-app repos and supports catch-all '_'" do
     files = {
-      "apps/a/src/a_app.erl" => <<-'ERL',
-      -module(a_app).
-      start() -> cowboy_router:compile([{'_', [{'_', toppage_h, []}]}]).
-      ERL
-      "apps/a/src/toppage_h.erl" => <<-'ERL',
-      -module(toppage_h).
-      init(Req, S) ->
-          _ = cowboy_req:match_cookies([{session, [], <<>>}], Req),
-          {ok, Req, S}.
-      ERL
-      "apps/b/src/b_app.erl" => <<-'ERL',
-      -module(b_app).
-      start() -> cowboy_router:compile([{'_', [{"/b", toppage_h, []}]}]).
-      ERL
-      "apps/b/src/toppage_h.erl" => <<-'ERL',
-      -module(toppage_h).
-      -behaviour(cowboy_rest).
-      init(Req, S) -> {cowboy_rest, Req, S}.
-      ERL
+      "apps/a/src/a_app.erl" => <<-ERL,
+        -module(a_app).
+        start() -> cowboy_router:compile([{'_', [{'_', toppage_h, []}]}]).
+        ERL
+      "apps/a/src/toppage_h.erl" => <<-ERL,
+        -module(toppage_h).
+        init(Req, S) ->
+            _ = cowboy_req:match_cookies([{session, [], <<>>}], Req),
+            {ok, Req, S}.
+        ERL
+      "apps/b/src/b_app.erl" => <<-ERL,
+        -module(b_app).
+        start() -> cowboy_router:compile([{'_', [{"/b", toppage_h, []}]}]).
+        ERL
+      "apps/b/src/toppage_h.erl" => <<-ERL,
+        -module(toppage_h).
+        -behaviour(cowboy_rest).
+        init(Req, S) -> {cowboy_rest, Req, S}.
+        ERL
     }
 
     with_erlang_fixture(files) do |options|
@@ -162,31 +162,31 @@ describe "Analyzer::Erlang::Cowboy" do
 
   it "avoids false positives from non-handler atoms, lowercase binaries, -ifdef(TEST) in handlers, and $ char literals" do
     files = {
-      "src/app.erl" => <<-'ERL',
-      -module(app).
-      data() ->
-          [
-              {"/etc/hosts", ok, <<"127.0.0.1">>},
-              {<<"/var/log">>, error, enoent},
-              {"/flag", true, false},
-              {'_', unknown_atom, []},
-              {"/real", my_handler, ${}
-          ].
-      ERL
+      "src/app.erl" => <<-ERL,
+        -module(app).
+        data() ->
+            [
+                {"/etc/hosts", ok, <<"127.0.0.1">>},
+                {<<"/var/log">>, error, enoent},
+                {"/flag", true, false},
+                {'_', unknown_atom, []},
+                {"/real", my_handler, ${}
+            ].
+        ERL
       "src/my_handler.erl" => <<-'ERL',
-      -module(my_handler).
-      init(Req, S) ->
-          case cowboy_req:method(Req) of
-              <<"POST">> ->
-                  Payload = #{<<"head">> => <<"options">>, <<"delete">> => true},
-                  {ok, cowboy_req:reply(200, #{}, Payload, Req), S}
-          end.
-      -ifdef(TEST).
-      test_helper(Req) ->
-          _ = cowboy_req:header(<<"x-test-only">>, Req),
-          <<"DELETE">>.
-      -endif.
-      ERL
+        -module(my_handler).
+        init(Req, S) ->
+            case cowboy_req:method(Req) of
+                <<"POST">> ->
+                    Payload = #{<<"head">> => <<"options">>, <<"delete">> => true},
+                    {ok, cowboy_req:reply(200, #{}, Payload, Req), S}
+            end.
+        -ifdef(TEST).
+        test_helper(Req) ->
+            _ = cowboy_req:header(<<"x-test-only">>, Req),
+            <<"DELETE">>.
+        -endif.
+        ERL
     }
 
     with_erlang_fixture(files) do |options|
@@ -202,31 +202,31 @@ end
 describe "Analyzer::Erlang::Elli" do
   it "handles multi-line heads, custom dispatcher names, binary vars, OTP 27 sigils, and stops at clause end" do
     files = {
-      "src/my_elli.erl" => <<-'ERL',
-      -module(my_elli).
-      -behaviour(elli_handler).
-      -export([handle/2, handle_event/3]).
+      "src/my_elli.erl" => <<-ERL,
+        -module(my_elli).
+        -behaviour(elli_handler).
+        -export([handle/2, handle_event/3]).
 
-      handle(Req, Args) ->
-          route(elli_request:method(Req), elli_request:path(Req), Req, Args).
+        handle(Req, Args) ->
+            route(elli_request:method(Req), elli_request:path(Req), Req, Args).
 
-      route('GET', [
-          <<"api">>,
-          <<ItemId/binary>>
-      ], Req, _Args) ->
-          [{<<"q">>, _Q}] = elli_request:get_args_decoded(Req),
-          _R = elli_request:get_range(Req),
-          {ok, [], ItemId};
+        route('GET', [
+            <<"api">>,
+            <<ItemId/binary>>
+        ], Req, _Args) ->
+            [{<<"q">>, _Q}] = elli_request:get_args_decoded(Req),
+            _R = elli_request:get_range(Req),
+            {ok, [], ItemId};
 
-      route(~"POST", [~"submit"], Req, _Args) ->
-          Post = elli_request:post_args_decoded(Req),
-          _Title = proplists:get_value(~"title", Post),
-          {201, [], <<"ok">>}.
+        route(~"POST", [~"submit"], Req, _Args) ->
+            Post = elli_request:post_args_decoded(Req),
+            _Title = proplists:get_value(~"title", Post),
+            {201, [], <<"ok">>}.
 
-      handle_event(_Event, _Data, Req) ->
-          _Leaked = elli_request:get_header(<<"X-Should-Not-Leak">>, Req),
-          ok.
-      ERL
+        handle_event(_Event, _Data, Req) ->
+            _Leaked = elli_request:get_header(<<"X-Should-Not-Leak">>, Req),
+            ok.
+        ERL
     }
 
     with_erlang_fixture(files) do |options|

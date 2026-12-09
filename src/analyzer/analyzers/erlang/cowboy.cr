@@ -259,7 +259,7 @@ module Analyzer::Erlang
             end
             if ch == '\n'.ord
               newlines += 1
-              return nil if newlines > max_newlines
+              return if newlines > max_newlines
               if quote == '\''.ord
                 i += 1
                 break
@@ -273,7 +273,7 @@ module Analyzer::Erlang
 
         if b == '\n'.ord
           newlines += 1
-          return nil if newlines > max_newlines
+          return if newlines > max_newlines
         elsif b == open_byte
           depth += 1
         elsif b == close_byte
