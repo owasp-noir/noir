@@ -1010,3 +1010,14 @@ Solidstart:
       - {path: 'notes.ts', content: "const name = \"solid-start\";"}
     applicable:
       - 'package.json'
+
+Bullmq:
+  key: js_bullmq
+  files: {extensions: [.js, .ts, .mjs, .cjs, .mts, .cts]}
+  match:
+    regex: '(?:\bfrom\s*["'']bullmq["'']|\brequire\(\s*["'']bullmq["''])'
+  examples:
+    match:
+      - {path: worker.ts, content: 'import { Worker } from "bullmq";'}
+    no_match:
+      - {path: worker.ts, content: 'import { Worker } from "worker_threads";'}

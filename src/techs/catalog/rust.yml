@@ -165,3 +165,14 @@ rust_warp:
     static_path: false
     websocket: false
   context: {callee: true, guards: true}
+
+rust_mcp:
+  framework: "Model Context Protocol (Rust SDK)"
+  language: "Rust"
+  similar: ["rust-mcp", "rust_mcp"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: true, path: true, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false

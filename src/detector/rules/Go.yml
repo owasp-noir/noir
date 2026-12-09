@@ -517,3 +517,14 @@ Revel:
           module myapp
 
           require github.com/gin-gonic/gin v1.9.0
+
+Messaging:
+  key: go_messaging
+  files: {extensions: [.go]}
+  match:
+    regex: '"(?:github\.com/nats-io/nats\.go|cloud\.google\.com/go/pubsub(?:/v2)?)"'
+  examples:
+    match:
+      - {path: main.go, content: 'import "github.com/nats-io/nats.go"'}
+    no_match:
+      - {path: main.go, content: 'import "github.com/nats-io/nkeys"'}

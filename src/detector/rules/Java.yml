@@ -420,3 +420,14 @@ Wicket:
     no_match:
       - {path: 'pom.xml', content: "<artifactId>spring-web</artifactId>"}
       - {path: 'App.java', content: "public class MyApp extends WebApplication { public void start() {} }"}
+
+Mcp:
+  key: java_mcp
+  files: {extensions: [.java]}
+  match:
+    regex: '\bimport\s+(?:static\s+)?io\.modelcontextprotocol\.(?!kotlin\.)'
+  examples:
+    match:
+      - {path: Server.java, content: 'import io.modelcontextprotocol.server.McpServer;'}
+    no_match:
+      - {path: Server.java, content: 'import example.sdk.McpServer;'}

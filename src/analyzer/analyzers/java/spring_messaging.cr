@@ -1,9 +1,10 @@
-require "uri"
+require "../../engines/message_consumer_support"
 require "../../engines/java_engine"
 require "../../../miniparsers/spring_message_extractor"
 
 module Analyzer::Java
   class SpringMessaging < Analyzer
+    include MessageConsumerSupport
     analyzer_for "java_spring_messaging"
 
     def analyze
@@ -17,19 +18,10 @@ module Analyzer::Java
         index = dto.build_for(path, source)
         listeners.each do |listener|
           fields = listener.inputs.flat_map do |type|
-            (index[type]? || [] of Noir::TreeSitterJavaParameterExtractor::FieldInfo).reject(&.json_ignored?).map do |field|
-              Param.new(field.json_name, "", "json")
-            end
+            (index[type]? || [] of Noir::TreeSitterJavaParameterExtractor::FieldInfo).reject(&.json_ignored?).map(&.json_name)
           end
-          address = URI.encode_path_segment(listener.destination)
-          details = Details.new(PathInfo.new(path, listener.line))
-          endpoint = Endpoint.new("#{listener.protocol}:///#{address}", "SUBSCRIBE", fields.uniq!(&.name), details)
-          endpoint.protocol = listener.protocol
-          endpoint.kind = "message-consumer"
-          endpoint.handler = Handler.new(listener.handler_name, path, listener.handler_line)
-          endpoint.metadata = {"destination" => listener.destination}
-          endpoint.mark_resolution("destination") unless listener.resolved
-          @result << endpoint
+          @result << message_consumer(listener.protocol, listener.destination, listener.resolved, path, listener.line,
+            fields, handler: listener.handler_name, handler_line: listener.handler_line)
         end
       end
       @result

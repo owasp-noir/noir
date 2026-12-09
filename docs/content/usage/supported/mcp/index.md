@@ -52,6 +52,9 @@ A tool registered under a name Noir could not read to a string, such as a consta
 | JavaScript / TypeScript | `js_mcp` | The official SDK, both `@modelcontextprotocol/sdk` and `@modelcontextprotocol/server`: `registerTool`, `registerResource`, `registerPrompt`, the older `tool`, `resource` and `prompt` overloads, and the low-level `Server`, whose tools are objects with a `name` and an `inputSchema`. |
 | Go | `go_mcp` | The official Go SDK registrations `AddTool`, `AddPrompt`, `AddResource` and `AddResourceTemplate`. Tool inputs come from Go structs or explicit schemas. |
 | C# | `cs_mcp` | The official C# SDK methods marked `McpServerTool`, `McpServerPrompt` and `McpServerResource` and registered through assembly discovery or the generic registration methods. Tool and prompt arguments come from the method signature. |
+| Java | `java_mcp` | Official SDK sync and async capability specifications and Tool, Prompt, Resource, and ResourceTemplate declarations. Tool inputs come from literal JSON Schema or maps. |
+| Kotlin | `kotlin_mcp` | SDK Server registrations through `addTool`, `addPrompt`, `addResource`, and `addResourceTemplate`, including ToolSchema property declarations. |
+| Rust | `rust_mcp` | rmcp methods marked `#[tool]` or `#[prompt]`, fields of `Parameters<T>` structs, and resource listings in a ServerHandler implementation. |
 
 Arguments come from the function signature in Python and from the input schema in TypeScript: a Zod shape, `z.object({...})` or a JSON Schema literal. Parameters the framework injects, such as a FastMCP `Context`, are not arguments.
 
@@ -79,7 +82,6 @@ MCP endpoints stay in the structured inventory (JSON, JSONL, YAML, TOML, SARIF, 
 
 ## Notes and limitations
 
-* Go, Java, Kotlin, C# and Rust SDKs are not read yet.
 * A server that registers tools through its own abstraction (a `defineTool` helper, a class per tool collected at startup) is not followed.
 * Authentication set on the server or its transport is not attached to each tool as a guard.
 * In the low-level API a tool's handler is a branch of one shared call handler, so those tools carry no handler or callees.

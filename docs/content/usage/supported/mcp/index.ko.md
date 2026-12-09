@@ -52,6 +52,9 @@ MCP mcp://weather/resources/station
 | JavaScript / TypeScript | `js_mcp` | 공식 SDK(`@modelcontextprotocol/sdk`, `@modelcontextprotocol/server` 모두): `registerTool`, `registerResource`, `registerPrompt`, 이전 방식인 `tool`, `resource`, `prompt` 오버로드, 그리고 tool이 `name`과 `inputSchema`를 가진 객체로 선언되는 저수준 `Server`. |
 | Go | `go_mcp` | 공식 Go SDK의 `AddTool`, `AddPrompt`, `AddResource`, `AddResourceTemplate` 등록과 Go 구조체 또는 명시적 스키마로 선언한 도구 입력을 읽습니다. |
 | C# | `cs_mcp` | 공식 C# SDK의 assembly 검색 또는 제네릭 등록으로 등록한 `McpServerTool`, `McpServerPrompt`, `McpServerResource` 메서드와 클라이언트 인자를 읽습니다. |
+| Java | `java_mcp` | 공식 SDK의 동기·비동기 기능 선언과 Tool, Prompt, Resource, ResourceTemplate 생성 코드를 읽습니다. JSON Schema 또는 Map으로 선언한 도구 입력을 수집합니다. |
+| Kotlin | `kotlin_mcp` | SDK Server의 `addTool`, `addPrompt`, `addResource`, `addResourceTemplate` 등록과 ToolSchema 속성을 읽습니다. |
+| Rust | `rust_mcp` | rmcp의 `#[tool]`·`#[prompt]` 메서드, `Parameters<T>` 구조체 필드, ServerHandler의 리소스 목록 선언을 읽습니다. |
 
 인자는 Python에서는 함수 시그니처에서, TypeScript에서는 입력 스키마(Zod shape, `z.object({...})`, JSON Schema 리터럴)에서 읽습니다. FastMCP의 `Context`처럼 프레임워크가 주입하는 파라미터는 인자가 아닙니다.
 
@@ -79,7 +82,6 @@ MCP 엔드포인트는 구조화된 인벤토리(JSON, JSONL, YAML, TOML, SARIF,
 
 ## 참고 및 한계
 
-* Go, Java, Kotlin, C#, Rust SDK는 아직 읽지 않습니다.
 * 자체 추상화로 tool을 등록하는 서버(`defineTool` 헬퍼, 시작 시점에 모으는 tool 클래스)는 따라가지 않습니다.
 * 서버나 트랜스포트에 설정한 인증은 tool별 guard로 붙지 않습니다.
 * 저수준 API에서는 tool의 핸들러가 공용 호출 핸들러의 분기 하나이므로, 이런 tool에는 핸들러와 callee가 없습니다.

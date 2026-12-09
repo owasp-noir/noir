@@ -278,3 +278,14 @@ go_revel:
     params: {query: true, path: true, body: true, header: false, cookie: false}
     static_path: false
     websocket: true
+
+go_messaging:
+  framework: "NATS and Google Cloud Pub/Sub (Go)"
+  language: "Go"
+  similar: ["go-messaging", "go_messaging"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: false, path: false, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
