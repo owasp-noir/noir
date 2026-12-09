@@ -45,6 +45,12 @@ describe Noir::RubyInflector do
       Noir::RubyInflector.singularize("queries").should eq("query")
     end
 
+    it "keeps the -ie of movies and zombies, as Rails does" do
+      Noir::RubyInflector.singularize("movies").should eq("movie")
+      Noir::RubyInflector.singularize("favorite_movies").should eq("favorite_movie")
+      Noir::RubyInflector.singularize("zombies").should eq("zombie")
+    end
+
     it "turns -ta and -ia into -um" do
       Noir::RubyInflector.singularize("media").should eq("medium")
       Noir::RubyInflector.singularize("data").should eq("datum")
