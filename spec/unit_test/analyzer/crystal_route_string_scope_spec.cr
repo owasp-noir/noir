@@ -1,11 +1,19 @@
 require "file_utils"
 require "../../spec_helper"
+require "../../../src/analyzer/analyzers/crystal/amber"
 require "../../../src/analyzer/analyzers/crystal/grip"
 require "../../../src/analyzer/analyzers/crystal/http"
 require "../../../src/analyzer/analyzers/crystal/kemal"
 
 describe "Crystal route strings" do
   it "ignores route-shaped documentation in the shared and framework-specific matchers" do
+    amber = Analyzer::Crystal::Amber.new(create_test_options)
+    amber_endpoint = amber.line_to_endpoint(
+      %(message = "Example: get '/amber-ghost', ApplicationController, :show"; get "/real", ApplicationController, :index)
+    )
+    amber_endpoint.method.should eq("GET")
+    amber_endpoint.url.should eq("/real")
+
     kemal = Analyzer::Crystal::Kemal.new(create_test_options)
     kemal.line_to_endpoint(%(message = "Example: get '/kemal-ghost' do")).method.should be_empty
 
