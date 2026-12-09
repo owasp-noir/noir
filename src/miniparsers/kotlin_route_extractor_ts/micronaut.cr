@@ -3,8 +3,7 @@
 # `TreeSitterMicronautExtractor::Route` the Java walker does, with its
 # annotation tables and URI-template handling.
 #
-# ponytail: routes inherited from a non-`@Controller` API interface are
-# Java-only so far.
+# Routes inherited from a non-`@Controller` API interface are handled by the Java extractor only.
 module Noir
   module TreeSitterKotlinRouteExtractor
     # `Flow<Book>` is the coroutine spelling of `Publisher<Book>`.

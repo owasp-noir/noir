@@ -654,19 +654,7 @@ module Analyzer::Javascript
       NEST_PACKAGE_MARKERS
     end
 
-    # Route each discovered `setGlobalPrefix` to the endpoints it actually
-    # governs.
-    #
-    # This used to be `apply_global_prefix(result, holder.first?)` over a
-    # holder that kept only the first prefix found anywhere in the scan. Two
-    # NestJS apps under one scan base — an ordinary monorepo — therefore had
-    # one app's prefix stamped on both: `appB` with `setGlobalPrefix('internal')`
-    # was reported at `/apiv1/appB/ping` because `appA` happened to be read
-    # first. The URL reported did not exist and the real one was missing, so
-    # anything consuming the output (a DAST target list, an OAS export,
-    # `--probe`) was aimed at a 404. Worse, "first" was decided by which
-    # `parallel_file_scan` fiber finished first, so the same input could
-    # report different URLs between runs.
+    # Apply each `setGlobalPrefix` only to the endpoints in its NestJS app.
     private def apply_global_prefixes(result : Array(Endpoint),
                                       entries : Array(Tuple(String, GlobalPrefixConfig)))
       return if entries.empty?

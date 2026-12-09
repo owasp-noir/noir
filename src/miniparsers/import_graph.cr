@@ -650,7 +650,7 @@ module Noir::ImportGraph::Python
     CODE = 1
   end
 
-  # ponytail: stop after six package re-exports; raise if a real project needs a deeper chain.
+  # Stop after six package re-exports.
   MAX_PACKAGE_REEXPORT_HOPS = 6
 
   @@symbol_cache = Hash(Tuple(String, String, UInt64), Hash(String, Tuple(String, String))).new

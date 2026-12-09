@@ -557,8 +557,8 @@ module Analyzer::AI
     # when the code says `listen(3000)`). Keeping the model's hosts off the
     # network is `Deliver#probe_url`'s job. `haystack` must be downcased
     # with `-`/`_` removed.
-    # ponytail: convention-generated segments (Rails `resources` -> `/new`,
-    # `/edit`) are dropped when the static analyzer did not report them.
+    # Convention-generated paths such as Rails `/new` and `/edit` are omitted when absent from the
+    # static results.
     def self.grounded?(url : String, haystack : String) : Bool
       path = url.sub(URL_AUTHORITY_RE, "").split(/[?#]/, 2).first
       literal = path.split('/').reverse_each.find { |seg| !seg.empty? && !seg.matches?(PLACEHOLDER_SEGMENT_RE) }

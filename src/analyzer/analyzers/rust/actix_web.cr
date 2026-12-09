@@ -222,7 +222,7 @@ module Analyzer::Rust
       tables.each do |(_, t)|
         t.entries.each { |e| e.sub.try { |ref| resolve.call(ref).each { |(f, c)| mounted << "#{f}\0#{c.owner}" } } }
       end
-      # ponytail: depth cap instead of cycle detection; a sub-cycle just stops.
+      # The depth cap also bounds cyclic mounts.
       mount = uninitialized Proc(String, Noir::RustRoutesMacro::Table, String, Int32, Nil)
       mount = ->(file : String, table : Noir::RustRoutesMacro::Table, prefix : String, depth : Int32) do
         key = "#{file}\0#{table.owner}"
@@ -628,7 +628,7 @@ module Analyzer::Rust
     end
 
     # `entry`'s prefix under every prefix its enclosing fn is configured at.
-    # ponytail: depth cap instead of cycle detection; a configure cycle stops.
+    # The depth cap also bounds cyclic configure calls.
     private def configure_full_prefixes(entry : ConfigureEntry,
                                         by_target : Hash(String, Array(ConfigureEntry)),
                                         unresolved : Array(ConfigureEntry),

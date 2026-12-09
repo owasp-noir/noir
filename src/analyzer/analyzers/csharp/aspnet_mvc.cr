@@ -95,8 +95,7 @@ module Analyzer::CSharp
     #
     # The whole solution is read here, so instead of lexing every file a
     # match is dropped when its own line puts it inside a comment or string.
-    # ponytail: line-local check; a declaration-shaped line deep inside a
-    # multi-line string or `/* */` body still counts.
+    # A declaration-shaped line inside a multiline string or block comment still matches this check.
     private def local_base_classes : Hash(String, Array(String))
       bases = Hash(String, Array(String)).new
       get_files_by_extension(".cs").each do |file|

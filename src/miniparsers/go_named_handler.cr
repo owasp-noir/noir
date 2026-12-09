@@ -244,8 +244,7 @@ class Noir::GoNamedHandler
     # The selection index below is file-wide: a method's own receiver, or
     # a local in another function, can supply its type by name alone. Only
     # a declaration in scope establishes that link.
-    # ponytail: function-level declarations still ignore nested-block
-    # shadowing; use lexical binding scopes when reading those bindings.
+    # Function-level lookup ignores shadowing inside nested blocks.
     functions.each_value.chain(methods.each_value.flat_map(&.itself)).each do |fb|
       first = route_rows.bsearch_index { |row| row >= fb.start_row }
       next unless first
@@ -504,7 +503,6 @@ class Noir::GoNamedHandler
   # the top-level function that holds `row` (`probe := newProbe(store)`).
   # Nil for a closure (see `local_closure_row`) or a statement that does not
   # end on its line.
-  # ponytail: line-based like `local_closure_row`.
   private def local_binding_expr(name : String, row : Int32) : String?
     lines = @source_lines ||= @content.lines
     binding_rows(name, row) do |idx|
@@ -760,8 +758,7 @@ class Noir::GoNamedHandler
 
   # Read after handler_for: only a handler that was actually emitted is
   # marked. Keep the prefix claim, and keep nil when nothing was marked.
-  # ponytail: absent handler references stay unmarked; add unresolved only
-  # after deciding whether the extra rows help readers (#3567).
+  # Missing handler references stay unmarked.
   def resolution_for(route : Noir::TreeSitterGoRouteExtractor::Route) : Hash(String, String)?
     marks = route.resolution
     if @heuristic_routes.includes?({route.offset, primary_arg(route) || ""})
@@ -774,8 +771,7 @@ class Noir::GoNamedHandler
 
   # The row of the nearest `name := func(` / `name = func(` above `row`,
   # searched back to the head of the top-level function that holds `row`.
-  # ponytail: line-based; a closure rebound in a nested block above the
-  # route still reads as the nearest binding.
+  # The nearest preceding binding is selected by line, including bindings in nested blocks.
   private def local_closure_row(name : String, row : Int32) : Int32?
     lines = @source_lines ||= @content.lines
     binding_rows(name, row) do |idx|
@@ -790,8 +786,8 @@ class Noir::GoNamedHandler
   # top-level function holding it that may bind `name` (`name :=`, `name =`,
   # `var name`): the only rows the two walks above act on. The file is
   # indexed once, so a file of many routes is not rescanned per route.
-  # ponytail: still walks every rebinding of `name` in the function, so one
-  # name reassigned per route stays quadratic; keep the nearest per row if so.
+  # Each lookup scans every rebinding of the name. Reassigning it for each route can make the total
+  # walk quadratic.
   private def binding_rows(name : String, row : Int32, &)
     heads, by_name = @binding_index ||= begin
       starts = [] of Int32

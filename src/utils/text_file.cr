@@ -70,11 +70,7 @@ module Noir::TextFile
   # A lone surrogate and an odd trailing byte are dropped, and so are any
   # further U+FEFF directly after the BOM (a doubled BOM from concatenating
   # tools); an interior U+FEFF is kept, as on the UTF-8 path.
-  #
-  # This used to go through iconv with `invalid: :skip`, which on a lone
-  # surrogate skips one *byte*: every later code unit was then read across
-  # the wrong byte pair, and the rest of the file came out as valid-looking
-  # CJK garbage — one stray surrogate in a comment lost every route below it.
+  # Skip lone surrogates a full code unit at a time to preserve byte alignment.
   def self.transcode_utf16(content : String) : String
     bytes = content.to_slice
     little = bytes[0, 2] == UTF16_LE_BOM

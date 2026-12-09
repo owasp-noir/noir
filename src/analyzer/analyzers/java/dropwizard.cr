@@ -60,9 +60,7 @@ module Analyzer::Java
     # `AuthDynamicFeature` stops at `@Auth`, so a `@RolesAllowed` or
     # `@DenyAll` is enforced only by Jersey's `RolesAllowedDynamicFeature`,
     # if the app registers it.
-    # ponytail: one such annotation anywhere in the resource or principal's
-    # file leaves the endpoint unread; read the method's own annotations if
-    # that proves too coarse.
+    # An annotation anywhere in the resource or principal's file is enough to skip the endpoint.
     private def principal_requires(auth : Noir::TreeSitterJaxRsExtractor::AuthParam, auth_file : String, auth_source : String, route_file : String) : Array(Access::Clause)
       requires = [Access::Clause.new([Access::Atom.new(:authenticated)], "@Auth #{auth.type_name}", auth_file)]
       {auth_file => auth_source, route_file => (route_file == auth_file ? auth_source : read_file_content(route_file))}.each do |file, source|

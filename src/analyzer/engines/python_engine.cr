@@ -829,7 +829,7 @@ module Analyzer::Python
     # file and the 1-based def line. A method is reported as
     # `Class.method` (Flask `MethodView`, aiohttp `View`), found by walking
     # up to the first less-indented statement.
-    # ponytail: a def nested inside a function reports its bare name.
+    # A function nested in another function is reported by its bare name.
     def handler_at(lines : Array(::String), def_index : Int32, path : ::String) : Handler?
       def_match = lines[def_index]?.try(&.match(/\A(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)/)) || return
       indent, name = def_match[1].size, def_match[2]

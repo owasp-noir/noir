@@ -220,8 +220,7 @@ module Analyzer::Specification
 
       # Only the blocks nginx inherits these directives through. An `if` or
       # `limit_except` placeholder does not guard its whole location.
-      # ponytail: `limit_except GET { auth_basic ...; }` (guards the other
-      # verbs only) is not modelled.
+      # Method-specific authentication under `limit_except` is outside this check.
       def access_scope? : Bool
         kind == "location" || kind == "server" || value == "http"
       end
@@ -404,9 +403,8 @@ module Analyzer::Specification
     # `satisfy any` one is enough, so an access list that admits every
     # address (`allow all`) opens the location whatever auth it also has.
     # That is the usual way to open a sub-location of an `auth_basic` server.
-    # ponytail: an included file that holds only directives (`auth_basic` in
-    # a `snippets/auth.conf` with no `location`) is not an nginx file to the
-    # detector, so its guard is not seen.
+    # Directive-only snippets may be excluded by the detector, leaving their included guards
+    # unresolved.
     private def access_tag(location : Frame) : Tag?
       guards = [] of Setting
       {"auth_basic", "auth_request", "auth_jwt"}.each do |name|
@@ -494,9 +492,7 @@ module Analyzer::Specification
       end
     end
 
-    # ponytail: a redirect beside any other directive (`access_log off;`)
-    # is not tagged, though a location-level `return` answers before
-    # content runs; tell the two apart if that shape matters.
+    # A redirect is tagged only when it is the sole directive in the location.
     private def redirect_of(directive : String) : String?
       if m = RETURN_REDIRECT_RE.match(directive)
         "#{m[1]} #{m[2]}"

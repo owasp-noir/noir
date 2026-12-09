@@ -323,12 +323,9 @@ class PhpAuthTagger < FrameworkTagger
   CAKE_EXTENDS         = /\bclass\s+\w+\s+extends\s+\\?(?:\w+\\)*(\w+)/
   CAKE_PREFIX_SCOPE    = /->\s*prefix\s*\(\s*['"]([^'"]+)['"]\s*,\s*(?:\[[^\]]*\]\s*,\s*)?(?:static\s+)?\z/
 
-  # ponytail: the unauthenticated lists of the whole class chain are unioned,
-  # though `allowUnauthenticated` replaces the list; a base class can only
-  # widen what is exempt, never narrow it.
-  # Besides the description, the authorization layer it could not read: the
-  # Authorization component or middleware (its policy checks), or a base
-  # controller outside the scan.
+  # Exemptions are unioned across the controller hierarchy, even though `allowUnauthenticated`
+  # replaces the list at runtime. Additionally report authorization layers that could not be read,
+  # including policy middleware and base controllers outside the scan.
   private def cakephp_guard(path : String, lines : Array(String), line_idx : Int32) : {String, String?}?
     statement = lines[line_idx..statement_end(lines, line_idx, 5)].join(' ')
     if target = statement.match(CAKE_TARGET_STRING)

@@ -439,7 +439,6 @@ module Analyzer::Javascript
         # Extract path parameters from the route_path itself
         Noir::URLPath.add_params(endpoint, route_path, Noir::URLPath::COLON_WORD)
 
-        # Extract parameters from handler body
         extract_koa_params_from_content(file_content, router_var || "app", match[2], route_path, endpoint)
 
         unless route_recorded_for_file?(result, path, full_path, http_method)

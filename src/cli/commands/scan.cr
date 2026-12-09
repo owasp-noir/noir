@@ -574,13 +574,8 @@ module Noir::CLI::ScanCommand
       end
       # `exit` does not unwind `ensure` blocks, and run_scan exits from
       # several places, so the cleanup is tied to the process instead.
-      # ponytail: at_exit does not run when SIGINT/SIGTERM/SIGKILL end the
-      # process, so the checkout leaks then (its `noir-diff-ref-` prefix
-      # keeps it findable). Signal traps are no fix: their fiber starves
-      # behind CPU-bound analysis and Ctrl+C stops working. Upgrade path is
-      # an out-of-process reaper, e.g. a child
-      # `sh -c 'trap "" INT HUP TERM; cat >/dev/null; rm -rf "$0"' <root>`
-      # fed by a pipe only noir holds.
+      # A terminating signal can leave a checkout with the `noir-diff-ref-` prefix. In-process
+      # signal traps may stall behind CPU-bound analysis.
       at_exit { FileUtils.rm_rf(snapshot.root) }
       logger.info "Checked out #{diff_ref} (#{snapshot.commit[0, 12]}) as the old side of the diff."
       return {snapshot.bases, "--diff-ref #{diff_ref}", snapshot}

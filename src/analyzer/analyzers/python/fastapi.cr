@@ -508,8 +508,8 @@ module Analyzer::Python
     # answers for the package it was picked for. A root containing the
     # file wins (deepest first); a package several unrelated roots hold is
     # ambiguous and left alone.
-    # ponytail: a lone vendored copy of a pip dependency still binds; add a
-    # project-marker check if that shows up as FPs.
+    # A vendored copy of a dependency can be treated as the import target even without a project
+    # marker.
     private def package_root_imports(path : ::String, source : ::String,
                                      base_path : ::String) : Hash(::String, Tuple(::String, Int32))
       @package_root_imports.fetch(path) do
@@ -808,7 +808,8 @@ module Analyzer::Python
       end
       return legacy_root if Noir::PathScope.normalize_root(root) == Noir::PathScope.normalize_root(legacy_root)
 
-      # ponytail: custom `sys.path` edits aren't parsed; use the project root only if it resolves an import the legacy root misses.
+      # Custom `sys.path` edits are ignored. Use the project root only when it resolves an import
+      # the legacy root misses.
       source = read_file_content(app_file)
       project_imports = find_imported_modules(root, app_file, source)
       legacy_imports = find_imported_modules(legacy_root, app_file, source)
@@ -1772,8 +1773,8 @@ module Analyzer::Python
     # Whether a model-less annotation that yields no body fields is a value
     # FastAPI reads from the query: an unresolved name (`UUID`, `date`,
     # `PositiveInt`, a stdlib-qualified `datetime.date`) or a project Enum.
-    # ponytail: an Enum is recognised by its own base names only, not through
-    # a project base class.
+    # Enum detection checks direct base names. Indirect inheritance through a project class is
+    # unsupported.
     private def fastapi_query_value_type?(model : ::String, source : ::String, path : ::String, base_path : ::String) : Bool
       @query_value_types.fetch({model, path, base_path}) do
         receiver, _, name = model.rpartition('.')
@@ -1895,7 +1896,7 @@ module Analyzer::Python
 
     # Only retain a final slash-rooted literal when every earlier operand is
     # unread. This leaves a literal followed by a runtime value unchanged.
-    # ponytail: only + and simple f-string tails are read; add syntax when another Python template needs support.
+    # Only `+` concatenation and simple f-string suffixes are resolved.
     private def unread_prefix_tail(expression : ::String,
                                    source : ::String,
                                    import_modules : Hash(::String, Tuple(::String, Int32))) : ::String?
@@ -2205,8 +2206,8 @@ module Analyzer::Python
         end
       end
       # A dependency defined inside an app factory (`def create_app():`).
-      # ponytail: any nested def of that name in the route's file, not
-      # the one in the route's enclosing scope.
+      # A nested function matches by name anywhere in the route's file, regardless of its enclosing
+      # scope.
       return {source, path} if function && depth == 0 && source.matches?(/^\s+(?:async\s+)?def\s+#{escaped}\s*\(/m)
       nil
     end

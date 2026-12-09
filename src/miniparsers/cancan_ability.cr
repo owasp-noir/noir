@@ -6,9 +6,8 @@ module Noir
   # (`Settings.status != "offline"`) is taken as on, and anything else is
   # unknown. `verdict` folds the rules that cover an action the way CanCan
   # does (a later rule wins).
-  # ponytail: only the class's own file is read, with the helper methods it
-  # defines inlined; an ability that includes other modules, merges another
-  # ability or calls a method it does not define is unreadable.
+  # Only methods defined in the ability's own file are inlined. Included modules, merged abilities,
+  # and external helpers remain unresolved.
   class CanCanAbility
     enum Grant
       Yes
@@ -21,7 +20,7 @@ module Noir
     record Rule, actions : Array(String), subjects : Array(String), grant : Grant, allows : Bool,
       conditioned : Bool = false, on_user : Bool = false
 
-    # ponytail: merged abilities past this many rules are not read.
+    # The rule cap also applies to merged abilities.
     MAX_RULES = 5000
 
     getter rules = [] of Rule

@@ -620,8 +620,8 @@ module Analyzer::Mobile
     private def dispatcher_guard_schemes(path : String, func_name : String, declared : Set(String), swift_files : Array(String)) : Array(String)?
       call_re = /\b#{Regex.escape(func_name)}\(/
       def_re = /\bfunc\s+#{Regex.escape(func_name)}\b/
-      # ponytail: any other-file mention gives up, even another type's
-      # same-named method; cross-file call resolution is out of scope.
+      # Any mention in another file blocks resolution, including a same-named method on another
+      # type.
       return if swift_files.any? do |other|
                   next false if other == path
                   content = read_file_content(other)
@@ -664,8 +664,8 @@ module Analyzer::Mobile
     # declaring `Type`, so each `#if` flavor counts), or an enum
     # property read `Enum.someCase.property` (the `case .someCase:` arm's
     # `return` expression in a file declaring `Enum`, resolved again).
-    # ponytail: the property name is not checked; undeclared values are
-    # dropped by the caller's declared-scheme filter.
+    # The caller filters the values against declared schemes, so the property name is immaterial
+    # here.
     private def scheme_constant_values(expr : String, swift_files : Array(String), hop : Int32 = 0) : Array(String)
       return [expr[1..-2]] if expr.starts_with?('"')
       parts = expr.split('.')

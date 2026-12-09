@@ -864,7 +864,6 @@ module Analyzer::Javascript
           endpoint = Endpoint.new(url, "QUERY")
           endpoint.details = Details.new(PathInfo.new(path, qc.line))
 
-          # Extract path parameters from URL
           Noir::URLPath.add_params(endpoint, url, Noir::URLPath::COLON_WORD)
 
           qc.body_params.each do |p|
@@ -1207,7 +1206,6 @@ module Analyzer::Javascript
           last_endpoint = endpoint
         end
 
-        # Get parameters from line
         param = line_to_param(line)
         if !param.name.empty? && !last_endpoint.method.empty?
           last_endpoint.push_param(param)

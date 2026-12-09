@@ -29,8 +29,7 @@ module Analyzer::Typescript
       ["@midwayjs/core", "@midwayjs/decorator"]
     end
 
-    # ponytail: `ignoreGlobalPrefix: true` on a controller or route is not
-    # honoured; those routes get the prefix too.
+    # Controllers and routes still get the prefix when they set `ignoreGlobalPrefix: true`.
     private def extract_global_prefix_config(content : String, path : String) : GlobalPrefixConfig?
       return unless File.basename(path).starts_with?("config.default.")
       if match = content.match(GLOBAL_PREFIX_RE)

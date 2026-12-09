@@ -1752,8 +1752,7 @@ module Noir
       end
 
       pull_superclass_files!(result, supers, origin, File.dirname(path)) unless supers.empty?
-      # ponytail: the passes below still walk every visible class once per
-      # controller; memoise them per layer if a deep DTO hierarchy shows up.
+      # The passes below walk every visible class once per controller.
       flatten_unwrapped!(result, origin)
       resolve_inheritance!(result, supers)
       result

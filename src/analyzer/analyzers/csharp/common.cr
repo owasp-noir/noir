@@ -746,8 +746,7 @@ module Analyzer::CSharp::Common
   # read only as the setting-gated optional prefix: early returns, then an
   # empty fall-through as the method's last statement (`if (seoUrls) return
   # "{lang}"; return string.Empty;` -> "").
-  # ponytail: that fall-through is taken as the default; the setting-gated
-  # value is not reported.
+  # The fall-through supplies the default. The setting-gated value is omitted.
   private def method_string_value(name : String, file : String, depth : Int32) : String?
     definition = /\bstring\??\s+#{Regex.escape(name)}\s*\(\s*\)\s*(=>|\{)/
     MAX_BASE_DEPTH.times do

@@ -1007,29 +1007,8 @@ def detect_techs(base_paths : Array(String), options : Hash(String, YAML::Any), 
             raise listing_error
           end
         rescue e : File::Error
-          # `Dir.each_child` itself failed: the directory vanished between
-          # being pushed on the stack and being popped, or it is not
-          # listable. Treat the subtree as empty and move on.
-          #
-          # `File::Error`, not the `NotFoundError | AccessDeniedError` pair
-          # this used to name: those two cover ENOENT and EACCES, and every
-          # other errno `opendir(3)` can return — ENAMETOOLONG, ENOTDIR,
-          # EMFILE once a big scan runs out of descriptors — escaped as a
-          # bare `File::Error`, killed the reader fiber mid-walk and left
-          # every remaining base path unscanned. `File::BadPatternError` is
-          # not a `File::Error` (it descends straight from `Exception`), so
-          # the `--exclude-path` handler below still sees its own raise.
-          #
-          # Scope note: this is the *directory* handler. Per-file failures
-          # are caught at the read above, so they no longer land here and
-          # take the rest of the listing with them.
-          #
-          # "Move on" used to mean an empty rescue body: no counter, no log
-          # line at any verbosity, no entry in `errors`. One `chmod 000`
-          # directory therefore deleted its entire subtree from the scan
-          # and the run still reported `"errors": []` and exit 0 — the
-          # single largest silent-loss path in the walk, because it costs
-          # a whole tree rather than one file.
+          # Record directory listing failures and continue the walk. `File::Error` covers
+          # every `opendir` failure, and `File::BadPatternError` reaches the exclude handler.
           unlistable_dirs += 1
           Noir::SkippedFiles.record(Noir::SkippedFiles::DETECT_SCOPE, dir,
             e.message.presence || e.class.name,

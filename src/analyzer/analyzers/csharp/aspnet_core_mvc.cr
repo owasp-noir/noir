@@ -233,8 +233,7 @@ module Analyzer::CSharp
 
     # `CombineAttributeRouteModel(prefix, route)`: an absolute route (`/x`,
     # `~/x`) stays as it is; `[Route("")]`, kept as `/`, is the prefix itself.
-    # ponytail: only controllers with their own `[Route]` take the prefix; a
-    # convention that also roots route-less controllers is not modelled.
+    # The prefix applies only to controllers with their own `[Route]`.
     private def prefixed_class_routes(routes : Array(ClassRoute), prefix : String?) : Array(ClassRoute)
       return routes unless prefix
       routes.map do |route, unread|

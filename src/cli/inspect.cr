@@ -528,7 +528,7 @@ module Noir::CLI::Inspect
   # directory, else the first. Scan order is kept otherwise, since analyzers
   # put the declaring file first and its include chain after it (Django's
   # `apps.py` before `urls.py`).
-  # ponytail: a directory-name list; `declarations` says when it mattered.
+  # `declarations` indicates when the directory-name heuristic affected the result.
   def self.primary_declaration(endpoint : Endpoint) : PathInfo?
     paths = endpoint.details.code_paths
     paths.find { |cp| cp.path.split('/').none? { |seg| COPY_DIRS.includes?(seg) } } || paths.first?
@@ -690,8 +690,7 @@ module Noir::CLI::Inspect
 
   # Every endpoint with evidence in `file`, each with its `via` list; with
   # `line`, evidence is ordered by distance and `nearest_line` is set.
-  # ponytail: declaration lines only — no function spans, so `:line` orders
-  # rather than filters. Tree-sitter spans would make it a filter.
+  # The index stores declaration lines, so `:line` affects ordering only.
   def self.reach(endpoints : Array(Endpoint), file : String, line : Int32?, full : Bool) : Array(Row)
     target = ReachPath.new(file)
     rows = endpoints.compact_map do |endpoint|
@@ -927,9 +926,8 @@ module Noir::CLI::Inspect
   GATEWAY_STAR_SEGMENT_TECHS = Set{"apigee", "spring_cloud_gateway"}
 
   # `exact`, `prefix`, or nil when the row is no rule this version reads.
-  # ponytail: regex and implementation-specific rules are not used (they
-  # count only through an exact merge). Envoy rules keep their own method
-  # and are read independently in `envoy_gateway_rules`.
+  # Regex and implementation-specific rules require an exact merge. `envoy_gateway_rules` reads
+  # Envoy rules and their methods separately.
   def self.gateway_rule_type(endpoint : Endpoint) : String?
     return if endpoint.regex_path?
     types = endpoint.tags.compact_map do |tag|
@@ -1038,8 +1036,8 @@ module Noir::CLI::Inspect
       rules.concat(envoy_gateway_rules(endpoint)) if endpoint.tags.any?(&.name.==("envoy-route"))
       rules.concat(haproxy_casefold_rules(endpoint)) if endpoint.tags.any?(&.name.==("haproxy-ignore-case"))
       paths = endpoint.details.code_paths
-      # ponytail: a merged row does not say which file is the gateway's; the
-      # merge appends the folded rule's declaration last.
+      # The merge appends the gateway declaration last. Merged rows do not label the gateway file
+      # separately.
       location = reported.size == 1 ? paths.first? : paths.last?
       if technologies(endpoint).includes?("caddy") && !endpoint.regex_path? && (rule = caddy_gateway_rule(endpoint, location))
         rules << rule
@@ -1060,8 +1058,6 @@ module Noir::CLI::Inspect
   end
 
   # The longest rule covering the route, among the catch-all rules or the others.
-  # ponytail: rules × routes with a string check; index by first segment if
-  # a gateway with thousands of rules ever makes it slow.
   def self.gateway_rule(endpoint : Endpoint, rules : Array(GatewayRule), catch_all : Bool = false) : GatewayRule?
     return if endpoint.internal || endpoint.non_http?
     route = gateway_key(endpoint.url)
