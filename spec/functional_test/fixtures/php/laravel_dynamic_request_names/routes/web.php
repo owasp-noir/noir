@@ -7,6 +7,7 @@ Route::get('/dynamic-input', function () {
     return [
         request()->input("filters.{$key}"),
         request()->input("sort"),
+        request()->query("tax\$code"),
         request()->only(["filters.{$key}", "page"]),
     ];
 });
