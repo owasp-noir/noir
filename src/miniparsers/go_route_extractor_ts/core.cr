@@ -1573,11 +1573,42 @@ module Noir
     # has resolved its concrete receiver type. Read only a method with one
     # direct return and a string result; ambiguous implementations stay
     # unresolved.
+    private def collect_package_string_constants(root : LibTreeSitter::TSNode, source : String) : Hash(String, String)
+      values = Hash(String, String).new
+      specs = [] of LibTreeSitter::TSNode
+      Noir::TreeSitter.each_named_child(root) do |declaration|
+        next unless Noir::TreeSitter.node_type(declaration) == "const_declaration"
+        Noir::TreeSitter.each_named_child(declaration) do |spec|
+          specs << spec if Noir::TreeSitter.node_type(spec) == "const_spec"
+        end
+      end
+
+      ambiguous = Set(String).new
+      loop do
+        changed = false
+        specs.each do |spec|
+          assignment = string_assignment(spec, source, values) || next
+          name, value, _ = assignment
+          next if ambiguous.includes?(name)
+          if old_value = values[name]?
+            next if old_value == value
+            values.delete(name)
+            ambiguous << name
+          else
+            values[name] = value
+          end
+          changed = true
+        end
+        break unless changed
+      end
+      values
+    end
+
     def extract_string_method_constant(source : String, receiver_type : String, method_name : String) : String?
       return unless source.includes?(receiver_type) && source.includes?(method_name)
       candidates = Set(String).new
       Noir::TreeSitter.parse_go(source) do |root|
-        values = collect_string_values(root, source)
+        values = collect_package_string_constants(root, source)
         Noir::TreeSitter.walk(root) do |method|
           next unless Noir::TreeSitter.node_type(method) == "method_declaration"
           next unless Noir::TreeSitter.field(method, "name").try { |n| Noir::TreeSitter.node_text(n, source) } == method_name

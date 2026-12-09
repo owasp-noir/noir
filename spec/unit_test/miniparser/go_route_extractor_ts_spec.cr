@@ -2192,6 +2192,15 @@ describe "Noir::TreeSitterGoRouteExtractor string factories" do
       GO
 
     Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(source, "Migration", "Name").should eq("todoist")
+
+    constant = <<-GO
+      package todoist
+      const migrationName = "todoist"
+      type Migration struct{}
+      func (m *Migration) Name() string { return migrationName }
+      GO
+
+    Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(constant, "Migration", "Name").should eq("todoist")
   end
 
   it "keeps a factory method unresolved when its return is dynamic or ambiguous" do
@@ -2200,6 +2209,13 @@ describe "Noir::TreeSitterGoRouteExtractor string factories" do
       type Migration struct{}
       func (m *Migration) Name() string { return os.Getenv("MIGRATION") }
       GO
+    shadowed = <<-GO
+      package todoist
+      type Migration struct{}
+      var label = os.Getenv("MIGRATION")
+      func unrelated() { label := "todoist"; _ = label }
+      func (m *Migration) Name() string { return label }
+      GO
     ambiguous = <<-GO
       package todoist
       type Migration struct{}
@@ -2207,6 +2223,7 @@ describe "Noir::TreeSitterGoRouteExtractor string factories" do
       GO
 
     Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(dynamic, "Migration", "Name").should be_nil
+    Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(shadowed, "Migration", "Name").should be_nil
     Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(ambiguous, "Migration", "Name").should be_nil
   end
 
