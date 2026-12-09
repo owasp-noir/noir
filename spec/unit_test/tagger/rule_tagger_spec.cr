@@ -127,21 +127,48 @@ describe NoirTagRules do
     tagged?(rule, Endpoint.new("/b", "GET", [Param.new("c", "", "query")])).should be_true
   end
 
+  it "keeps example defaults and scalar parameter values" do
+    yaml = rule_yaml("{ path_segment: x }") + <<-YAML
+      examples:
+        match:
+          - url: /x
+            params:
+              - { name: blank, value: "" }
+              - { name: count, value: 17 }
+              - { name: enabled, value: false }
+        no_match:
+          - { url: /y }
+      YAML
+    rule = NoirTagRules.parse(yaml, "t.yml")
+    example = rule.match_examples.first
+    example.method.should eq("GET")
+    example.protocol.should eq("http")
+    example.params.map(&.param_type).should eq(["query", "query", "query"])
+    example.params.map(&.value).should eq(["", "17", "false"])
+  end
+
   describe "rejects at load time" do
     {
-      "an unknown condition"              => rule_yaml("{ path_segmnt: admin }"),
-      "an unknown param filter"           => rule_yaml("{ param: { nme: x } }"),
-      "a param with no filter"            => rule_yaml("{ param: { min: 2 } }"),
-      "a segment that can never match"    => rule_yaml("{ path_segment: wp-admin }"),
-      "an empty any"                      => rule_yaml("{ any: [] }"),
-      "an unknown top-level key"          => rule_yaml("{ path_segment: x }") + "\nseverity: high",
-      "a missing tag description"         => rule_yaml("{ path_segment: x }").sub("description: sample", "description: ''"),
-      "a key outside [a-z0-9_]"           => rule_yaml("{ path_segment: x }").sub("key: sample", "key: Sample-Tag"),
-      "a non-integer min"                 => rule_yaml("{ param: { name: x, min: two } }"),
-      "an example with an unknown field"  => rule_yaml("{ path_segment: x }") + "\nexamples: { match: [{ uri: /x }] }",
-      "a non-mapping condition in a list" => rule_yaml("{ any: [admin] }"),
-      "an at_least count above its list"  => rule_yaml("{ at_least: { count: 3, of: [{ path_segment: a }, { path_segment: b }] } }"),
-      "an at_least with no count"         => rule_yaml("{ at_least: { of: [{ path_segment: a }] } }"),
+      "an unknown condition"                => rule_yaml("{ path_segmnt: admin }"),
+      "an unknown param filter"             => rule_yaml("{ param: { nme: x } }"),
+      "a param with no filter"              => rule_yaml("{ param: { min: 2 } }"),
+      "a segment that can never match"      => rule_yaml("{ path_segment: wp-admin }"),
+      "an empty any"                        => rule_yaml("{ any: [] }"),
+      "an unknown top-level key"            => rule_yaml("{ path_segment: x }") + "\nseverity: high",
+      "a missing tag description"           => rule_yaml("{ path_segment: x }").sub("description: sample", "description: ''"),
+      "a key outside [a-z0-9_]"             => rule_yaml("{ path_segment: x }").sub("key: sample", "key: Sample-Tag"),
+      "a non-integer min"                   => rule_yaml("{ param: { name: x, min: two } }"),
+      "an example with an unknown field"    => rule_yaml("{ path_segment: x }") + "\nexamples: { match: [{ uri: /x }] }",
+      "a non-mapping condition in a list"   => rule_yaml("{ any: [admin] }"),
+      "a non-string matcher value"          => rule_yaml("{ path_segment: 123 }"),
+      "a non-string item in a matcher list" => rule_yaml("{ path_segment: [admin, true] }"),
+      "a non-string example method"         => rule_yaml("{ method: GET }") + "\nexamples:\n  match: [{ url: /x, method: false }]\n  no_match: [{ url: /y }]",
+      "a non-string example protocol"       => rule_yaml("{ path_segment: x }") + "\nexamples:\n  match: [{ url: /x, protocol: false }]\n  no_match: [{ url: /y }]",
+      "non-list example params"             => rule_yaml("{ path_segment: x }") + "\nexamples:\n  match: [{ url: /x, params: nope }]\n  no_match: [{ url: /y }]",
+      "a non-string example param type"     => rule_yaml("{ path_segment: x }") + "\nexamples:\n  match: [{ url: /x, params: [{ name: x, type: false }] }]\n  no_match: [{ url: /y }]",
+      "structured example param value"      => rule_yaml("{ path_segment: x }") + "\nexamples:\n  match: [{ url: /x, params: [{ name: x, value: [a, b] }] }]\n  no_match: [{ url: /y }]",
+      "an at_least count above its list"    => rule_yaml("{ at_least: { count: 3, of: [{ path_segment: a }, { path_segment: b }] } }"),
+      "an at_least with no count"           => rule_yaml("{ at_least: { of: [{ path_segment: a }] } }"),
     }.each do |what, yaml|
       it what do
         expect_raises(NoirTagRules::RuleError, /t\.yml/) { NoirTagRules.parse(yaml, "t.yml") }
