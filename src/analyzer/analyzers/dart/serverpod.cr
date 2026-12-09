@@ -166,6 +166,7 @@ module Analyzer::Dart
     end
 
     private def process_file(path : String, content : String, cleaned : String, include_callee : Bool)
+      lines = Helper::LineIndex.new(content)
       cleaned.scan(/class\s+([A-Z][A-Za-z0-9_]*)(?:\s*<[^>]*>)?\s+extends\s+(?:StreamingEndpoint|Endpoint)\b/) do |match|
         class_name = match[1]
         match_end = match.end(0)
@@ -176,9 +177,9 @@ module Analyzer::Dart
         next unless body_info
 
         body, body_start = body_info
-        line_number = line_number_for_index(content, match_start)
+        line_number = lines.line_for(match_start)
         endpoint_name = endpoint_name_for(class_name)
-        process_class_body(path, endpoint_name, body, body_start, content, line_number, include_callee)
+        process_class_body(path, endpoint_name, body, body_start, content, lines, line_number, include_callee)
       end
     end
 
@@ -194,16 +195,18 @@ module Analyzer::Dart
                                    body : String,
                                    body_start : Int32,
                                    file_content : String,
+                                   lines : Helper::LineIndex,
                                    fallback_line : Int32,
                                    include_callee : Bool)
       depth = 0
       in_string = false
       string_quote = '\0'
       i = 0
-      # `String#[]` re-walks from byte 0 on every call once the source
-      # contains any multi-byte char, turning this scan O(n^2); index a
-      # materialized Array(Char) instead (O(1) per access).
-      chars = body.chars
+      # Index once: slicing the remaining suffix at every `(` copies work
+      # proportional to the remaining class body, and rebuilding `chars` in
+      # `method_name_before` repeated a full pass for each endpoint method.
+      offsets = Noir::CharOffsets.new(body)
+      chars = offsets.chars
 
       while i < chars.size
         c = chars[i]
@@ -237,15 +240,14 @@ module Analyzer::Dart
         end
 
         if depth == 0 && c == '('
-          rest = body[(i + 1)..]
-          if rest.match(/\A\s*Session\s+[A-Za-z_][A-Za-z0-9_]*/)
-            method_name = method_name_before(body, i)
+          if session_parameter?(chars, i + 1)
+            method_name = method_name_before(chars, i)
             if method_name && !method_name.empty? && !method_name.starts_with?("_")
-              close_paren = Helper.find_matching_paren(body, i)
+              close_paren = Helper.find_matching_paren(body, i, offsets)
               if close_paren
-                params_text = body[(i + 1)...close_paren]
+                params_text = offsets.slice(i + 1, close_paren)
                 params = parse_method_params(params_text)
-                line = line_number_for_index(file_content, body_start + i)
+                line = lines.line_for(body_start + i)
                 line = fallback_line if line <= 0
                 callees = include_callee ? callees_for_method_body(path, body, body_start, close_paren, file_content) : [] of Noir::DartCalleeExtractor::Entry
                 emit_endpoint(path, endpoint_name, method_name, params, line, callees)
@@ -260,11 +262,30 @@ module Analyzer::Dart
       end
     end
 
-    private def method_name_before(body : String, paren_idx : Int32) : String?
-      # `String#[]` re-walks from byte 0 on every call once the source
-      # contains any multi-byte char, turning this backward scan O(n^2);
-      # index a materialized Array(Char) instead (O(1) per access).
-      chars = body.chars
+    private def session_parameter?(chars : Array(Char), start_index : Int32) : Bool
+      index = start_index
+      while index < chars.size && chars[index].whitespace?
+        index += 1
+      end
+
+      session = "Session"
+      offset = 0
+      while offset < session.size
+        return false unless chars[index + offset]? == session[offset]
+        offset += 1
+      end
+      index += session.size
+      return false unless index < chars.size && chars[index].whitespace?
+      while index < chars.size && chars[index].whitespace?
+        index += 1
+      end
+      return false unless index < chars.size
+
+      char = chars[index]
+      char == '_' || ('A' <= char && char <= 'Z') || ('a' <= char && char <= 'z')
+    end
+
+    private def method_name_before(chars : Array(Char), paren_idx : Int32) : String?
       back = paren_idx - 1
       while back >= 0 && chars[back].whitespace?
         back -= 1

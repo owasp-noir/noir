@@ -119,6 +119,53 @@ describe Analyzer::Dart::DartFrog do
     params = ->(verb : String) { endpoints.find! { |e| e.method == verb }.params.map { |p| {p.name, p.param_type} } }
 
     params.call("GET").should eq([{"Authorization", "header"}, {"limit", "query"}])
-    params.call("POST").should eq([{"Authorization", "header"}, {"limit", "query"}, {"name", "json"}])
+    params.call("POST").should eq([{"name", "json"}])
+  end
+
+  it "keeps request inputs on the verb-specific Dart Frog handler" do
+    source = <<-DART
+      import 'package:dart_frog/dart_frog.dart';
+
+      Future<Response> onRequest(RequestContext context, String id) async {
+        print(context.request.uri.queryParameters['locale']);
+        switch (context.request.method) {
+          case HttpMethod.get:
+            if (id.isNotEmpty) {
+              context.toString();
+            }
+            return _get(context);
+          case HttpMethod.put:
+            return _put(context);
+          case HttpMethod.delete:
+            return _delete(context, id);
+          case HttpMethod.head:
+          case HttpMethod.options:
+          case HttpMethod.patch:
+          case HttpMethod.post:
+            return Response(statusCode: 405);
+        }
+      }
+
+      Future<Response> _get(RequestContext context) async {
+        final page = context.request.uri.queryParameters['page'];
+        return Response.json(body: {'page': page});
+      }
+
+      Future<Response> _put(RequestContext context) async {
+        final body = await context.request.json() as Map<String, dynamic>;
+        return Response.json(body: body);
+      }
+
+      Future<Response> _delete(RequestContext context, String id) async {
+        return Response(statusCode: 204);
+      }
+      DART
+    endpoints, _ = scan_dart({"routes/todos/[id].dart" => source}, analyzer: Analyzer::Dart::DartFrog)
+    params = ->(verb : String) { endpoints.find! { |endpoint| endpoint.method == verb }.params.map { |param| {param.name, param.param_type} } }
+
+    endpoints.map(&.method).sort!.should eq(["DELETE", "GET", "PUT"])
+    params.call("GET").should eq([{"id", "path"}, {"page", "query"}, {"locale", "query"}])
+    params.call("PUT").should eq([{"id", "path"}, {"body", "json"}, {"locale", "query"}])
+    params.call("DELETE").should eq([{"id", "path"}, {"locale", "query"}])
   end
 end
