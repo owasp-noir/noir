@@ -41,7 +41,38 @@ module Noir
       endpoint
     end
 
-    ENV_PROPERTY = /\Aprocess\.env(?:\.[\w$]+|\[(['"])[^'"]+\1\])\z/
+    ENV_PROPERTY                 = /\Aprocess\.env(?:\.[\w$]+|\[(['"])[^'"]+\1\])\z/
+    CONFIGURED_PREFIX_KEYS       = Set{"relative_path", "relativePath", "base_path", "basePath", "path_prefix", "pathPrefix", "mount_path", "mountPath"}
+    CONFIGURED_PREFIX_ASSIGNMENT = /\b[A-Za-z_$][\w$]*\s*=\s*[A-Za-z_$][\w$.]*\.get\s*\(\s*(['"])(?:relative_path|relativePath|base_path|basePath|path_prefix|pathPrefix|mount_path|mountPath)\1\s*\)/
+
+    # A configured deployment prefix has an unknown value at analysis time,
+    # but its route tail is still useful. Carry that uncertainty through
+    # interpolation so `/relativePath/ping` does not become a required path
+    # parameter.
+    def configured_prefix_constants(source : String, path : String, constants : Hash(String, String)) : Nil
+      return unless source.matches?(CONFIGURED_PREFIX_ASSIGNMENT)
+
+      TreeSitter.parse_js_family(source, path) do |root|
+        TreeSitter.walk(root) do |node|
+          next unless TreeSitter.node_type(node) == "variable_declarator"
+          name = TreeSitter.field(node, "name") || next
+          next unless TreeSitter.node_type(name) == "identifier"
+          value = TreeSitter.field(node, "value") || next
+          value = TreeSitter.unwrap_expression(value)
+          next unless TreeSitter.node_type(value) == "call_expression"
+          function = TreeSitter.field(value, "function") || next
+          next unless TreeSitter.node_text(function, source).ends_with?(".get")
+          args = arguments_node(value) || next
+          key_node = TreeSitter.first_named_arg(args) || next
+          next unless TreeSitter.node_type(key_node) == "string"
+          config_key = decode_string(key_node, source)
+          next unless CONFIGURED_PREFIX_KEYS.includes?(config_key)
+
+          constant = TreeSitter.node_text(name, source)
+          constants[constant] = UNREAD.to_s unless constants.has_key?(constant)
+        end
+      end
+    end
 
     private def env_default(node, source) : String?
       return unless TreeSitter.node_type(node) == "binary_expression"
