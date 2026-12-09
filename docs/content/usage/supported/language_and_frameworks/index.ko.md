@@ -232,7 +232,7 @@ sort_by = "weight"
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">ASP.NET Core MVC</h3>
+    <h3 class="tech-card-title">ASP.NET Core MVC <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">
@@ -5322,7 +5322,7 @@ sort_by = "weight"
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">Flask</h3>
+    <h3 class="tech-card-title">Flask <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">

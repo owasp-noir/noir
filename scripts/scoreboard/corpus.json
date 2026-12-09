@@ -301,6 +301,58 @@
         "pkg/swagger/swagger.json"
       ],
       "note": "magefile.go Generate.SwaggerDocs runs swag; release automation regenerates and commits pkg/swagger. Only pkg is scanned; standalone example plugins and the frontend are outside this service scope. Known stale annotations: singular image instead of images in the Unsplash proxy; PUT rather than POST for label updates."
+    },
+    {
+      "name": "superset",
+      "url": "https://github.com/apache/superset",
+      "commit": "fdfa08339cbb416483bbe942fce191b0959d4ecc",
+      "technologies": [
+        "python_flask"
+      ],
+      "scope": "superset",
+      "specs": [
+        "docs/static/resources/openapi.json"
+      ],
+      "note": "The published Superset REST API contract covers Flask-AppBuilder endpoints under /api/v1. The scan includes API and UI source in the superset package."
+    },
+    {
+      "name": "forem",
+      "url": "https://github.com/forem/forem",
+      "commit": "c55600f2c57eef6760014ddc914abddb0bea4723",
+      "technologies": [
+        "ruby_rails"
+      ],
+      "scope": ".",
+      "specs": [
+        "swagger/v1/api_v1.json"
+      ],
+      "note": "The API V1 document is backed by the RSpec OpenAPI request specs under spec/requests/api/v1. UI routes and older API versions remain in scope as undocumented routes."
+    },
+    {
+      "name": "coolify",
+      "url": "https://github.com/coollabsio/coolify",
+      "commit": "0cdea003be0c681baa38021f3e5087125c0ef9d9",
+      "technologies": [
+        "php_laravel"
+      ],
+      "scope": ".",
+      "specs": [
+        "openapi.json"
+      ],
+      "note": "The committed REST contract describes the /api/v1 mount. routes/api.php registers the v1 groups under the application API prefix."
+    },
+    {
+      "name": "umbraco-cms",
+      "url": "https://github.com/umbraco/Umbraco-CMS",
+      "commit": "9112ac131fa4734cd66d1b6662b7887564fa906c",
+      "technologies": [
+        "cs_aspnet_core_mvc"
+      ],
+      "scope": "src/Umbraco.Cms.Api.Management",
+      "specs": [
+        "src/Umbraco.Cms.Api.Management/OpenApi.json"
+      ],
+      "note": "The committed OpenAPI document covers the Management API. Public delivery and other APIs live in separate projects and are outside this scope."
     }
   ]
 }

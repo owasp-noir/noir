@@ -11,6 +11,7 @@ cs_abp:
   context: {callee: true}
 
 cs_aspnet_core_mvc:
+  tier: core
   framework: "ASP.NET Core MVC"
   language: "C#"
   similar: ["asp.net core mvc", "asp.net core", "aspnetcore", "cs-aspnet-core-mvc", "cs_aspnet_core_mvc", "c# asp.net core mvc", "c#-asp.net-core-mvc", "c#_aspnet_core_mvc"]
