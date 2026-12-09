@@ -28,11 +28,25 @@ module Analyzer::Erlang
     # always an absolute path — as a string, a binary, or an OTP 27 sigil.
     # Requiring the leading `/` right in the gate keeps every other Erlang
     # tuple out.
-    ROUTE_TUPLE_START = /\{\s*(?:"\/|<<\s*"\/|~[bBsS]?"\/)/
+    ROUTE_TUPLE_START = /\{\s*(?:"\/|<<\s*"\/|~[bBsS]?"\/|'_'\s*,)/
     TRAIL_CALL_START  = /\btrails:trail\s*\(/
     PATH_LITERAL      = /\A\s*(?:"((?:[^"\\]|\\.)*)"|<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bBsS]?"((?:[^"\\]|\\.)*)")\s*\z/
     HANDLER_ATOM      = /\A[a-z][A-Za-z0-9_@]*\z/
     MODULE_DECL_REGEX = /-\s*module\s*\(\s*'?([a-z][A-Za-z0-9_@]*)'?\s*\)\s*\./
+
+    # Common Erlang atoms that frequently occupy slot 2 of non-route 3-tuples
+    # (e.g. `{"/etc/hosts", ok, Data}`, `{<<"/api">>, error, Reason}`) and are
+    # never Cowboy handler module names.
+    NON_HANDLER_ATOMS = Set{
+      "ok", "error", "true", "false", "undefined", "nil", "none", "null",
+      "any", "all", "eof", "timeout", "infinity", "normal", "shutdown",
+      "get", "post", "put", "patch", "delete", "head", "options", "trace", "connect",
+      "http", "https", "ws", "wss", "tcp", "udp", "ssl", "tls",
+      "binary", "list", "string", "integer", "int", "float", "atom", "boolean", "bool",
+      "map", "tuple", "proplist", "iodata", "iolist",
+      "plain", "json", "html", "text", "xml", "file", "dir", "priv_file", "priv_dir",
+      "redirect", "permanent", "temporary",
+    }
 
     # A dispatch tuple that spans more lines than this is not a shape we
     # can read; bounding the scan also bounds the cost so a pathological
@@ -46,11 +60,12 @@ module Analyzer::Erlang
     # only ever serves GET and HEAD.
     STATIC_HANDLER = "cowboy_static"
 
-    ALLOWED_METHODS_REGEX = /allowed_methods\s*\([^)]*\)\s*->\s*\{\s*\[([^\]]*)\]/
-    METHOD_BINARY_REGEX   = /(?:<<\s*"([A-Za-z]+)"\s*>>|~[bB]?"([A-Za-z]+)")/
-    REQ_METHOD_REGEX      = /cowboy_req:method\s*\(/
-    COWBOY_REST_REGEX     = /(?:-(?:behaviour|behavior)\s*\(\s*cowboy_rest\s*\)|\{\s*cowboy_rest\s*,)/
-    CONTENT_ACCEPTED_RE   = /\bcontent_types_accepted\s*\(/
+    ALLOWED_METHODS_REGEX         = /allowed_methods\s*\([^)]*\)\s*->\s*\{\s*\[([^\]]*)\]/
+    METHOD_BINARY_REGEX           = /(?:<<\s*"([A-Za-z]+)"\s*>>|~[bB]?"([A-Za-z]+)")/
+    UPPERCASE_METHOD_BINARY_REGEX = /(?:<<\s*"([A-Z]+)"\s*>>|~[bB]?"([A-Z]+)")/
+    REQ_METHOD_REGEX              = /cowboy_req:method\s*\(/
+    COWBOY_REST_REGEX             = /(?:-(?:behaviour|behavior)\s*\(\s*cowboy_rest\s*\)|\{\s*cowboy_rest\s*,)/
+    CONTENT_ACCEPTED_RE           = /\bcontent_types_accepted\s*\(/
 
     BINDING_REGEX        = /cowboy_req:binding\s*\(\s*([a-z][A-Za-z0-9_@]*)/
     BINDINGS_MAP_MATCH   = /#\{([^}]*)\}\s*=\s*cowboy_req:bindings\s*\(/
@@ -294,7 +309,8 @@ module Analyzer::Erlang
         return unless elements.size == 3 || elements.size == 4
       end
 
-      path_match = extract_path_literal(elements[0])
+      is_catchall = !is_trail && elements[0].strip == "'_'"
+      path_match = is_catchall ? "/[...]" : extract_path_literal(elements[0])
       return unless path_match
 
       # `{PathMatch, Constraints, Handler, State}` puts a (possibly
@@ -308,8 +324,13 @@ module Analyzer::Erlang
       handler = normalize_handler(handler_raw, current_module)
       return unless handler
 
-      url, path_params = Helper.parse_cowboy_path(path_match)
       info = handler_info(handler, path, module_index)
+      # A catch-all `{'_', Handler, State}` tuple is only emitted when the
+      # handler resolves to a real module in the codebase (or `cowboy_static`),
+      # preventing false positives on unrelated wildcard 3-tuples.
+      return if is_catchall && info.nil? && handler != STATIC_HANDLER
+
+      url, path_params = Helper.parse_cowboy_path(path_match)
 
       methods = info ? info.methods : [] of String
       methods = [STATIC_HANDLER == handler ? "GET" : "ANY"] if methods.empty?
@@ -349,6 +370,7 @@ module Analyzer::Erlang
       return current_module if candidate == "?MODULE"
       candidate = candidate.strip('\'')
       return unless candidate.matches?(HANDLER_ATOM)
+      return if NON_HANDLER_ATOMS.includes?(candidate)
       candidate
     end
 
@@ -388,14 +410,14 @@ module Analyzer::Erlang
       end
       return methods unless methods.empty?
 
-      # A plain handler branches on `cowboy_req:method/1` instead. Every
-      # HTTP-verb binary in such a module is a verb it handles.
+      # A plain handler branches on `cowboy_req:method/1` instead. Cowboy
+      # always returns uppercase HTTP verb binaries (`<<"GET">>`), so require
+      # uppercase to avoid matching lowercase strings like `<<"head">>` or
+      # `<<"options">>` in HTML/JSON payloads.
       if content.matches?(REQ_METHOD_REGEX)
-        content.scan(METHOD_BINARY_REGEX) do |binary|
-          raw_verb = binary[1]? || binary[2]?
-          next unless raw_verb
-          verb = raw_verb.upcase
-          methods << verb if HTTP_VERBS.includes?(verb) && seen.add?(verb)
+        content.scan(UPPERCASE_METHOD_BINARY_REGEX) do |binary|
+          verb = binary[1]? || binary[2]?
+          methods << verb if verb && HTTP_VERBS.includes?(verb) && seen.add?(verb)
         end
         return methods unless methods.empty?
       end
