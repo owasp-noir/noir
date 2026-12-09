@@ -223,7 +223,7 @@ module Analyzer::Ruby
     # verb. Most Ruby files contain no such line, so check the whole buffer
     # once before allocating line arrays, folding calls or stripping comments.
     # Sinatra also accepts `route :get, ...`; Padrino's parser does not.
-    RUBY_HTTP_ROUTE_CANDIDATE_RE = /(?:\A|\n)[ \t]*(?:get|post|put|delete|patch|head|options)\b/
+    RUBY_HTTP_ROUTE_CANDIDATE_RE    = /(?:\A|\n)[ \t]*(?:get|post|put|delete|patch|head|options)\b/
     RUBY_SINATRA_ROUTE_CANDIDATE_RE = Regex.union(
       RUBY_HTTP_ROUTE_CANDIDATE_RE,
       /(?:\A|\n)[ \t]*route\b/,
