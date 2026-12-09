@@ -74,7 +74,11 @@ module Analyzer::Javascript
           end
           if first_line
             if index_chain_sites
-              next if chain_sites_by_line.not_nil![first_line]?.try { |sites| sites.any?(&.matches?(endpoint)) }
+              if sites_by_line = chain_sites_by_line
+                next if sites_by_line[first_line]?.try { |sites| sites.any?(&.matches?(endpoint)) }
+              else
+                next if chain_sites.any?(&.matches?(endpoint))
+              end
             else
               next if chain_sites.any?(&.matches?(endpoint))
             end
@@ -90,7 +94,11 @@ module Analyzer::Javascript
 
           template_site = if first_line
                             if index_template_sites
-                              template_sites_by_line.not_nil![first_line]?.try { |sites| sites.find(&.matches?(endpoint)) }
+                              if sites_by_line = template_sites_by_line
+                                sites_by_line[first_line]?.try { |sites| sites.find(&.matches?(endpoint)) }
+                              else
+                                template_sites.find(&.matches?(endpoint))
+                              end
                             else
                               template_sites.find(&.matches?(endpoint))
                             end

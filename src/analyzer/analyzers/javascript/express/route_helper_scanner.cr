@@ -986,7 +986,9 @@ module Analyzer::Javascript
     # or block can rebind the helper's parameters around it.
     private def direct_statement_positions(src : Noir::CharOffsets, matches : Array(ForwardMatch), code : String,
                                            start : Int32) : Set(Int32)
-      positions = matches.compact_map { |match| src.byte(match.pos) if match.verb_pos }.uniq.sort
+      positions = matches.compact_map { |match| src.byte(match.pos) if match.verb_pos }
+      positions.uniq!
+      positions.sort!
       direct = Set(Int32).new
       return direct if positions.empty?
 
