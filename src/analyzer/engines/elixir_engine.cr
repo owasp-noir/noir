@@ -18,7 +18,7 @@ module Analyzer::Elixir
     # `case … do` never balanced and got dropped. Count the opener once:
     # a `do` that isn't the inline `do:` keyword form, plus each `fn`,
     # minus each `end`.
-    protected def elixir_block_depth_delta(line : String) : Int32
+    def self.block_depth_delta(line : String) : Int32
       # Fast reject: most body lines have none of the block keywords, so
       # skip strip_comment + the keyword walk entirely.
       return 0 unless line.includes?("do") || line.includes?("fn") || line.includes?("end")
@@ -39,7 +39,7 @@ module Analyzer::Elixir
     # Count `do`/`fn` openers minus `end` closers on an already
     # string-and-comment-stripped line. Word boundaries match PCRE `\b`
     # over `[A-Za-z0-9_]` (so `end!` still counts as `end`).
-    private def elixir_block_keyword_delta(code : String) : Int32
+    private def self.elixir_block_keyword_delta(code : String) : Int32
       opens = 0
       closes = 0
       i = 0
@@ -86,7 +86,7 @@ module Analyzer::Elixir
       opens - closes
     end
 
-    private def elixir_keyword_at?(code : String, i : Int32, size : Int32, word : String) : Bool
+    private def self.elixir_keyword_at?(code : String, i : Int32, size : Int32, word : String) : Bool
       n = word.size
       return false if i + n > size
       return false unless code[i, n] == word
@@ -96,13 +96,17 @@ module Analyzer::Elixir
       !(c.ascii_alphanumeric? || c == '_')
     end
 
-    private def skip_elixir_word(code : String, i : Int32, size : Int32) : Int32
+    private def self.skip_elixir_word(code : String, i : Int32, size : Int32) : Int32
       while i < size
         c = code[i]
         break unless c.ascii_alphanumeric? || c == '_'
         i += 1
       end
       i
+    end
+
+    protected def elixir_block_depth_delta(line : String) : Int32
+      ElixirEngine.block_depth_delta(line)
     end
 
     # Drop an Elixir line comment while preserving the string literals
