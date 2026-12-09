@@ -8,10 +8,11 @@ module NoirAIContext::OutboundRequest
 
   # Only recognized HTTP APIs, with their URL as the first argument. A
   # variable-only URL, options-object request or computed call stays unresolved.
-  CALL   = /(?<![\w.])(?:[A-Za-z_]\w*\.(?:get|post|put|patch|delete|head|options)\s*\(\s*\)\s*\.\s*uri|(?:globalThis|window|self)\.fetch|fetch|axios|(?:requests|httpx|axios|http|client|[A-Za-z_]\w*Client)\.(?:get|post|put|patch|delete|head|options|Get|Post)|[A-Za-z_]\w*\.(?:getForObject|postForObject|exchange)|(?:reqwest|ureq|surf)::(?:get|post|put|patch|delete))\s*\(/
-  STRING = /\A(?:[rf]?"([^"\n\\]*)"|[rf]?'([^'\n\\]*)'|`([^`\n\\]*)`)/
-  NAME   = /\A[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/
-  METHOD = /\A,\s*\{\s*method\s*:\s*['"]([A-Za-z]+)['"]\s*\}\s*\)/
+  CALL     = /(?<![\w.])(?:[A-Za-z_]\w*\.(?:get|post|put|patch|delete|head|options)\s*\(\s*\)\s*\.\s*uri|(?:globalThis|window|self)\.fetch|fetch|axios|(?:requests|httpx|axios|http|client|[A-Za-z_]\w*Client)\.(?:get|post|put|patch|delete|head|options|Get|Post)|[A-Za-z_]\w*\.(?:getForObject|postForObject|exchange)|(?:reqwest|ureq|surf)::(?:get|post|put|patch|delete))\s*\(/
+  STRING   = /\A(?:[rf]?"([^"\n\\]*)"|[rf]?'([^'\n\\]*)'|`([^`\n\\]*)`)/
+  NAME     = /\A[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/
+  METHOD   = /\A,\s*\{\s*method\s*:\s*['"]([A-Za-z]+)['"]\s*\}\s*\)/
+  HTTP_URL = /\Ahttps?:\/\//i
 
   def targets(sink : AIContextEntry) : Array(Target)
     source = sink.snippet || ""
@@ -150,7 +151,7 @@ module NoirAIContext::OutboundRequest
     end
     url = parts.join
     return if url.starts_with?("//")
-    return unless url.starts_with?('/') || url.starts_with?("http://") || url.starts_with?("https://")
+    return unless url.starts_with?('/') || url.matches?(HTTP_URL)
     # Unknown values embedded in a literal segment or authority do not have
     # the one-segment semantics used by the route matcher.
     path = url.split('?', 2)[0].split('#', 2)[0]

@@ -92,15 +92,17 @@ module NoirAIContext::ServiceGraph
   end
 
   private def absolute?(url : String) : Bool
-    url.starts_with?("http://") || url.starts_with?("https://")
+    url.matches?(NoirAIContext::OutboundRequest::HTTP_URL)
   end
 
   private def compatible_hosts?(url : String, route : String) : Bool
     return true unless absolute?(url) && absolute?(route)
     left = URI.parse(url)
     right = URI.parse(route)
-    left.scheme == right.scheme && left.host.try(&.downcase) == right.host.try(&.downcase) &&
-      (left.port || (left.scheme == "https" ? 443 : 80)) == (right.port || (right.scheme == "https" ? 443 : 80))
+    left_scheme = left.scheme.try(&.downcase)
+    right_scheme = right.scheme.try(&.downcase)
+    left_scheme == right_scheme && left.host.try(&.downcase) == right.host.try(&.downcase) &&
+      (left.port || (left_scheme == "https" ? 443 : 80)) == (right.port || (right_scheme == "https" ? 443 : 80))
   rescue URI::Error
     false
   end

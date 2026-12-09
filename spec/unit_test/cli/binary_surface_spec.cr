@@ -3,6 +3,7 @@ require "file_utils"
 require "json"
 require "http/server"
 require "../../../src/cli/catalog"
+require "../../../src/models/endpoint"
 
 # End-to-end specs for the CLI front door, driven through the *built
 # binary*.
@@ -186,6 +187,44 @@ describe "noir CLI surface (built binary)" do
         result.stderr.should_not contain("Unhandled exception")
       end
     end
+  ensure
+    report.try &.delete
+  end
+
+  it "rejects malformed saved-report endpoint rows and empty access clauses" do
+    report = File.tempfile("noir-report-endpoint-shape", ".json")
+    report.close
+    invalid_rows = [
+      %({"endpoints":[#{Endpoint.new("/ok", "GET").to_json},{"url":"/missing-method"}]}),
+    ]
+    guarded = JSON.parse(Endpoint.new("/guarded", "GET").to_json)
+    guarded.as_h["tags"] = JSON.parse(%([{"name":"auth","description":"guard","tagger":"test","requires":[{"any_of":[],"source":"malformed"}]}]))
+    invalid_rows << {"endpoints" => [guarded]}.to_json
+    invalid_rows.each do |body|
+      File.write(report.path, body)
+      [["query"], ["trace", "GET /x"], ["reach", "a.go"]].each do |command|
+        result = run_noir(command + ["--from", report.path, "--no-color"])
+        result.exit_code.should eq(2)
+        result.stdout.should be_empty
+        result.stderr.should contain("--from #{report.path}:")
+        result.stderr.should contain("at least one atom") if body.includes?("any_of")
+        result.stderr.should_not contain("Unhandled exception")
+      end
+    end
+    File.write(report.path, %({"endpoints":[#{Endpoint.new("/ok", "GET").to_json},{}]}))
+    result = run_noir(["query", "--from", report.path, "--no-color"])
+    result.stderr.should contain("endpoints[1]")
+
+    File.write(report.path, %({"added":[{"url":"/broken"}],"changed":[],"removed":[],"changes":[],"errors":[]}))
+    result = run_noir(["query", "--change", "added", "--from", report.path, "--no-color"])
+    result.exit_code.should eq(2)
+    result.stderr.should contain("added[0]")
+
+    File.write(report.path, %({"added":[{"url":"/broken"}],"changed":[],"removed":[#{Endpoint.new("/gone", "GET").to_json}],"changes":[],"errors":[]}))
+    result = run_noir(["query", "--change", "removed", "--from", report.path, "--no-color"])
+    result.exit_code.should eq(0)
+    result.stdout.should contain("/gone")
+    result.stderr.should be_empty
   ensure
     report.try &.delete
   end

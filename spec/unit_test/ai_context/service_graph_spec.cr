@@ -68,6 +68,18 @@ describe NoirAIContext::ServiceGraph do
     no_project.calls.first.matches.should be_empty
   end
 
+  it "treats absolute HTTP URL schemes as case insensitive when linking services" do
+    caller = service_endpoint("web", "/start", snippet: "axios.post('HTTPS://ORDERS.local:443/orders')")
+    callee = service_endpoint("orders", "https://orders.local/orders", "POST")
+    other_host = service_endpoint("wrong-host", "https://other.local/orders", "POST")
+
+    NoirAIContext::ServiceGraph.apply([caller, callee, other_host])
+
+    caller.calls.first.url.should eq("HTTPS://ORDERS.local:443/orders")
+    caller.calls.first.matches.map(&.endpoint.project).should eq(["orders"])
+    caller.calls.first.matches.first.matched_by.should eq("url_exact")
+  end
+
   it "matches concatenated and interpolated path segments without guessing partial segments or catch-all routes" do
     ["fetch('/orders/' + id)", "fetch(`/orders/${id}`)", "requests.get(f'/orders/{id}')"].each do |snippet|
       caller = service_endpoint("web", "/start", snippet: snippet)
