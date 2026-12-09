@@ -243,6 +243,8 @@ Filters that accept a comma-separated list match with OR:
 - `--validator <kind,...|any>`: carries a validator of this kind
 - `--resolution <value,...>`: at least one claim is marked with one of these values (`heuristic`, `unresolved`; see [resolution](@/usage/output_formats/json/index.md)). Any other value is a usage error
 
+Use `noir query --protocol kafka,amqp,sqs ./myapp` to list Spring Kafka, RabbitMQ and SQS listeners. The rows use the `SUBSCRIBE` method and a URI such as `kafka:///orders`, with the destination encoded as one path segment. A configurable destination is marked `unresolved`. Known message fields appear as JSON parameters. MCP capabilities, including tools from the official Go SDK, are listed by `--protocol mcp`.
+
 Purpose tags such as `login`, `payment`, `pii` and `webhook` can be picked out after a
 scan with `-T`:
 

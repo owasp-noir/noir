@@ -59,6 +59,19 @@ Dropwizard:
       - {path: App.java, content: "import io.dropwizard.metrics5.Timer;"}
       - {path: App.java, content: "import jakarta.ws.rs.Path;"}
 
+SpringMessaging:
+  key: java_spring_messaging
+  files: {extensions: [.java]}
+  match:
+    regex: '\b(?:org\.springframework\.(?:kafka\.annotation\.(?:KafkaListener|\*)|amqp\.rabbit\.annotation\.(?:RabbitListener|\*)|cloud\.aws\.messaging\.listener\.(?:SqsListener|\*))|io\.awspring\.cloud\.sqs\.annotation\.(?:SqsListener|\*))(?=$|[;\s(])'
+  examples:
+    match:
+      - {path: Orders.java, content: "import org.springframework.kafka.annotation.KafkaListener;"}
+      - {path: Orders.java, content: "@io.awspring.cloud.sqs.annotation.SqsListener(\"orders\") void listen() {}"}
+    no_match:
+      - {path: Orders.java, content: "import example.KafkaListener;"}
+      - {path: Orders.java, content: "import org.springframework.scheduling.annotation.Scheduled;"}
+
 HelidonMp:
   key: java_helidon_mp
   gate: {extensions: [.java, pom.xml, build.gradle, build.gradle.kts]}

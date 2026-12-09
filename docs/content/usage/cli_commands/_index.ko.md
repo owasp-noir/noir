@@ -237,6 +237,8 @@ noir query [filters] [paths...] [flags]
 - `--validator <kind,...|any>`: 이 유형의 검증기 포함
 - `--resolution <value,...>`: 이 값 중 하나로 표시된 주장이 하나 이상 있음 (`heuristic`, `unresolved`. [resolution](@/usage/output_formats/json/index.ko.md) 참고). 다른 값은 사용법 오류
 
+`noir query --protocol kafka,amqp,sqs ./myapp`으로 Spring Kafka, RabbitMQ, SQS 리스너를 조회합니다. 메서드는 `SUBSCRIBE`이며, 대상은 `kafka:///orders`처럼 URI 경로 세그먼트 하나로 인코딩됩니다. 설정에 따라 달라지는 대상은 `unresolved`로 표시됩니다. 확인한 메시지 필드는 JSON 파라미터로 표시됩니다. 공식 Go SDK로 등록한 도구를 비롯한 MCP 기능은 `--protocol mcp`로 조회합니다.
+
 `login`, `payment`, `pii`, `webhook` 같은 용도 태그는 `-T`로 스캔한 뒤에 이렇게 골라
 볼 수 있습니다.
 

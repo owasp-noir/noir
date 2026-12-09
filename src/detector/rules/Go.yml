@@ -67,6 +67,19 @@ ConnectRpc:
       - {path: main.go, content: "import \"github.com/gin-gonic/gin\""}
       - {path: README.md, content: "connectrpc.com/connect"}
 
+Mcp:
+  key: go_mcp
+  gate: {extensions: [.go], basenames: [go.mod]}
+  match:
+    go_dependency: 'github\.com/modelcontextprotocol/go-sdk(?:/mcp)?(?=$|[/\s"\x60])'
+  examples:
+    match:
+      - {path: go.mod, content: "require github.com/modelcontextprotocol/go-sdk v1.0.0"}
+      - {path: server.go, content: 'import "github.com/modelcontextprotocol/go-sdk/mcp"'}
+    no_match:
+      - {path: go.mod, content: "require github.com/modelcontextprotocol/go-sdk-examples v1.0.0"}
+      - {path: go.mod, content: "require github.com/modelcontextprotocol/go-sdk v1.0.0 // indirect"}
+
 Echo:
   key: go_echo
   gate: {extensions: [.go], basenames: [go.mod]}
