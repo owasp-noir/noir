@@ -60,12 +60,25 @@ module Analyzer::Javascript
         helper_forward_lines = helper_scanner.forward_lines(path)
         template_sites = helper_scanner.template_sites(path)
         chain_sites = helper_scanner.chain_sites(path)
+        # Parser output and helper sites share a source line. Index only when
+        # the file has enough route/site pairs to repay the allocation; most
+        # files have no helper sites and need no extra per-file maps.
+        index_template_sites = parser_endpoints.size.to_i64 * template_sites.size > 256
+        index_chain_sites = parser_endpoints.size.to_i64 * chain_sites.size > 256
+        template_sites_by_line = template_sites.group_by(&.line) if index_template_sites
+        chain_sites_by_line = chain_sites.group_by(&.line) if index_chain_sites
         parser_endpoints.each do |endpoint|
+          first_line = endpoint.details.code_paths.first?.try(&.line)
           unless helper_forward_lines.empty?
-            first_line = endpoint.details.code_paths.first?.try(&.line)
             next if first_line && helper_forward_lines.includes?(first_line)
           end
-          next if chain_sites.any?(&.matches?(endpoint))
+          if first_line
+            if index_chain_sites
+              next if chain_sites_by_line.not_nil![first_line]?.try { |sites| sites.any?(&.matches?(endpoint)) }
+            else
+              next if chain_sites.any?(&.matches?(endpoint))
+            end
+          end
 
           # Use the line number already set by the extractor; fall back to path-only if missing
           if endpoint.details.code_paths.empty?
@@ -75,7 +88,14 @@ module Analyzer::Javascript
           # Parse path parameters from the URL path itself
           Noir::URLPath.add_params(endpoint, endpoint.url, Noir::URLPath::COLON_WORD)
 
-          if site = template_sites.find(&.matches?(endpoint))
+          template_site = if first_line
+                            if index_template_sites
+                              template_sites_by_line.not_nil![first_line]?.try { |sites| sites.find(&.matches?(endpoint)) }
+                            else
+                              template_sites.find(&.matches?(endpoint))
+                            end
+                          end
+          if site = template_site
             (template_bodies[site] ||= [] of Endpoint) << endpoint
           else
             result << endpoint
