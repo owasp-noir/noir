@@ -1,9 +1,11 @@
 # Every public instance method of a controller is an action, whatever it
 # returns; `[NonAction]`, private, static and framework-hook overrides are not.
 fixture: fixtures/csharp/aspnet_core_mvc_action_returns/
-counts: {endpoints: 13}
+counts: {endpoints: 14}
 endpoints:
   - url: "/Documents/Index"
+    method: "GET"
+  - url: "/Documents"
     method: "GET"
   - url: "/Documents/Download/{id}"
     method: "GET"

@@ -1,0 +1,32 @@
+fixture: fixtures/csharp/aspnet_core_mvc_route_defaults/
+counts: {techs: 1, endpoints: 13}
+endpoints:
+  - {url: "/Home/Index", method: "GET"}
+  - {url: "/Home", method: "GET"}
+  - {url: "/", method: "GET"}
+  - {url: "/Conv/Index", method: "GET"}
+  - {url: "/Conv", method: "GET"}
+  - url: "/Conv/Details/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/Items/Index/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "filter", type: "query"}
+  - url: "/Items"
+    method: "GET"
+    params:
+      - {name: "filter", type: "query"}
+  - {url: "/Reports/List", method: "GET"}
+  - url: "/configured/Index/{id?}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - {url: "/configured", method: "GET"}
+  - url: "/required/Index/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - {url: "/literal/Index/tail", method: "GET"}

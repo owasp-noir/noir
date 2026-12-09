@@ -2,7 +2,11 @@ require "../../func_spec.cr"
 
 expected_endpoints = [
   Endpoint.new("/api/v2/Home/Index", "GET"),
+  Endpoint.new("/api/v2/Home", "GET"),
+  Endpoint.new("/api/v2", "GET"),
   Endpoint.new("/Home/Index", "GET"),
+  Endpoint.new("/Home", "GET"),
+  Endpoint.new("/", "GET"),
   Endpoint.new("/api/v2/Home/About", "GET"),
   Endpoint.new("/Home/About", "GET"),
   Endpoint.new("/api/v2/Home/Save", "POST", [

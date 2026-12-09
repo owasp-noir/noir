@@ -22,6 +22,8 @@ module Analyzer::CSharp
     CONTROLLER_PLACEHOLDER_RE = /\{controller[=:?}]/i
     ACTION_PLACEHOLDER_RE     = /\{action[=:?}]/i
     AREA_PLACEHOLDER_RE       = /\{area[=:?}]/i
+    DEFAULTABLE_SEGMENT_RE    = /\A\{(\w+)(?:=([^{}]+))?\}\z/
+    OPTIONAL_SEGMENT_RE       = /\A\{(\w+)(?::[^{}]+)?\?\}\z/
 
     # A conventional route template plus the `controller`/`action`/`area` its
     # `defaults` pin. A template without a `{controller}`/`{action}`
@@ -62,6 +64,36 @@ module Analyzer::CSharp
           !controller_area.nil?
         else
           controller_area.nil?
+        end
+      end
+
+      # Only declared routes establish which default values the application uses.
+      # Omitted segments form a suffix, and a controller or action can only
+      # be omitted when its default selects the same handler.
+      def each_shortened_pattern(controller_name : String, action_name : String, &)
+        return if file.empty?
+
+        segments = pattern.strip.lchop("~/").rstrip('/').split('/')
+        shortened = false
+        while segment = segments.pop?
+          if slot = segment.match(DEFAULTABLE_SEGMENT_RE)
+            default = slot[2]?
+            name, default = case slot[1].downcase
+                            when "controller" then {controller_name, controller || default}
+                            when "action"     then {action_name, action || default}
+                            when "area"       then {nil, nil}
+                            else                   {nil, default}
+                            end
+            break unless default
+            if name
+              break unless default.compare(name, case_insensitive: true) == 0
+              shortened = true
+            end
+          else
+            optional = segment.match(OPTIONAL_SEGMENT_RE)
+            break if optional.nil? || optional[1].downcase.in?("controller", "action", "area")
+          end
+          yield segments.join('/') if shortened
         end
       end
 
@@ -269,7 +301,7 @@ module Analyzer::CSharp
 
       masked.scan(ROUTE_CALL_RE) do |match|
         if match[0].starts_with?("MapDefault")
-          patterns << ConventionalRoute.new(DEFAULT_ROUTE)
+          patterns << ConventionalRoute.new(DEFAULT_ROUTE, file: file)
           next
         end
         open = match.end(0) - 1
@@ -871,10 +903,10 @@ module Analyzer::CSharp
             end
             overrides = effective_action_route.starts_with?('/') || effective_action_route.starts_with?("~/")
             resolve_routes(controller_route, effective_action_route, controller_name, action_name, parameters, route_patterns, area)
-              .map { |route| {route, unread_class_route && !overrides} }
+              .map { |route, shortened| {route, unread_class_route && !overrides, shortened} }
           end.uniq!(&.[0])
 
-          routes.each do |route, unread_class_route|
+          routes.each do |route, unread_class_route, shortened|
             details = Details.new(PathInfo.new(file, method.line + 1))
             endpoint = Endpoint.new(route, emit_verb, details)
             endpoint.handler = handler
@@ -883,7 +915,7 @@ module Analyzer::CSharp
             # govern it, though the method sits in the base's file.
             owner_path.try { |info| endpoint.details.add_path(info) }
 
-            align_params_with_route(parameters, route).each do |param|
+            align_params_with_route(parameters, route, shortened: shortened).each do |param|
               endpoint.params << param
             end
 
@@ -998,22 +1030,29 @@ module Analyzer::CSharp
       merged
     end
 
-    private def resolve_routes(controller_route : String, action_route : String, controller_name : String, action_name : String, parameters : Array(Param), route_patterns : Array(ConventionalRoute), area : String? = nil) : Array(String)
-      routes = build_attribute_routes(controller_route, action_route, controller_name, action_name, parameters, area)
+    private def resolve_routes(controller_route : String, action_route : String, controller_name : String, action_name : String, parameters : Array(Param), route_patterns : Array(ConventionalRoute), area : String? = nil) : Array(Tuple(String, Bool))
+      routes = build_attribute_routes(controller_route, action_route, controller_name, action_name, parameters, area).map { |route| {route, false} }
+      return routes unless routes.empty?
 
-      if routes.empty?
-        route_patterns.each do |pattern|
-          next unless pattern.applies_to?(controller_name, action_name, area)
-          raw_route = replace_tokens(pattern.pattern, controller_name, action_name, area)
-          # A catch-all's `{id?}` is a generic slot, kept only for an action
-          # that binds it; a template pinned to one action is that action's
-          # own URL, optional segments included.
-          raw_route = pattern.catch_all? ? Noir::URLPath.bind_optional_slots(raw_route, parameters.map(&.name)) : raw_route.gsub(PLACEHOLDER_DEFAULT_RE, "{\\1}")
-          routes << normalize_route(raw_route)
+      aliases = [] of Tuple(String, Bool)
+      route_patterns.each do |pattern|
+        next unless pattern.applies_to?(controller_name, action_name, area)
+        raw_route = replace_tokens(pattern.pattern, controller_name, action_name, area)
+        # A catch-all's `{id?}` is a generic slot, kept only for an action
+        # that binds it; a template pinned to one action is that action's
+        # own URL, optional segments included.
+        raw_route = pattern.catch_all? ? Noir::URLPath.bind_optional_slots(raw_route, parameters.map(&.name)) : raw_route.gsub(PLACEHOLDER_DEFAULT_RE, "{\\1}")
+        routes << {normalize_route(raw_route), false}
+
+        pattern.each_shortened_pattern(controller_name, action_name) do |template|
+          raw_alias = replace_tokens(template, controller_name, action_name, area)
+          # Keep the slots before the omitted suffix in their original positions.
+          alias_path = Noir::URLPath.bind_optional_slots(raw_alias, Noir::URLPath.template_names(raw_alias))
+          aliases << {normalize_route(alias_path), true}
         end
       end
 
-      routes.uniq
+      routes.concat(aliases)
     end
 
     private def build_attribute_routes(controller_route : String, action_route : String, controller_name : String, action_name : String, parameters : Array(Param), area : String? = nil) : Array(String)
@@ -1075,13 +1114,14 @@ module Analyzer::CSharp
     # template's spelling, which is what the client sends. A parameter that
     # spells it exactly takes it alone: a body member `Id` beside `Guid id`
     # stays a form field. A JSON body member is never a route value.
-    private def align_params_with_route(params : Array(Param), route : String) : Array(Param)
+    private def align_params_with_route(params : Array(Param), route : String, *, shortened : Bool = false) : Array(Param)
       path_keys = Noir::URLPath.template_names(route)
 
-      mapped = params.map do |param|
+      mapped = params.compact_map do |param|
         next param if param.param_type == "json"
         key = path_keys.find { |path_key| path_key == param.name } ||
               path_keys.find { |path_key| path_key.compare(param.name, case_insensitive: true) == 0 && params.none? { |other| other.name == path_key } }
+        next if key.nil? && shortened && param.param_type == "path"
         next param unless key
         param.name = key
         param.param_type = "path"
