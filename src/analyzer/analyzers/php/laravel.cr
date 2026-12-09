@@ -208,7 +208,11 @@ module Analyzer::Php
           declared_method(parser, name).presence.try { |body| params.concat(illuminate_request_params(body)) }
         end
       end
-      params = dedup_params(params)
+      # `Authorization` is a security credential, not an ordinary route
+      # input; Laravel's bearer-token auth middleware reads it by design.
+      params = dedup_params(params).reject do |param|
+        param.param_type == "header" && param.name.downcase == "authorization"
+      end
       @source_cache_mutex.synchronize { @middleware_request_params[path] ||= params }
     end
 
