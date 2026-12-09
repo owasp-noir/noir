@@ -1,0 +1,13 @@
+fixture: fixtures/rust/actix_input_extractors/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/snapshots/recover"
+    method: "PUT"
+    params:
+      - {name: "api_key", type: "json"}
+      - {name: "checksum", type: "json"}
+      - {name: "location", type: "json"}
+  - url: "/snapshots/upload"
+    method: "POST"
+    params:
+      - {name: "snapshot", type: "form"}

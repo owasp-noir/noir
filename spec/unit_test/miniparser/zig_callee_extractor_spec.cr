@@ -69,6 +69,22 @@ describe Noir::ZigCalleeExtractor do
     bodies["handler"][:start_line].should eq(3)
   end
 
+  it "maps character offsets to lines using newline indexes" do
+    source = "한글\nbeta\n"
+    starts = Noir::ZigCalleeExtractor.line_starts(source.chars)
+
+    starts.should eq([0, 3, 8])
+    [0, 2, 3, 7, 8, 99].map { |offset| Noir::ZigCalleeExtractor.line_at(starts, offset) }
+      .should eq([1, 1, 2, 2, 3, 3])
+    Noir::ZigCalleeExtractor.line_at(starts, -1).should eq(1)
+    Noir::ZigCalleeExtractor.line_at(source, 3).should eq(2)
+  end
+
+  it "preserves callee line attribution after multi-byte text" do
+    callees = Noir::ZigCalleeExtractor.callees_for_body("const label = \"한글\";\n    doWork();", "main.zig", 12)
+    callees.should eq([{"doWork", "main.zig", 13}])
+  end
+
   it "preserves string contents in strip_comments but blanks comments" do
     source = "const p = \"/api/users\"; // route\n"
     stripped = Noir::ZigCalleeExtractor.strip_comments(source)

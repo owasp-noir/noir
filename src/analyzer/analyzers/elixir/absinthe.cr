@@ -64,8 +64,8 @@ module Analyzer::Elixir
       @mix_dirs = get_files_by_basename("mix.exs").map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }
       per_file = ordered_file_scan { |path| collect(path) }
 
-      # ponytail: one global object namespace; two schemas in one repo that
-      # reuse an object identifier resolve to the later file's object.
+      # All schemas share an object namespace. For duplicate object identifiers, the later file
+      # wins.
       objects = {} of String => Block
       per_file.each do |facts|
         facts.blocks.each { |block| objects[block.key] = block unless block.root }
@@ -141,7 +141,7 @@ module Analyzer::Elixir
             if m = line.match(FIELD)
               name = raw.match(NAME_OPTION).try(&.[1]) || m[2]
               block.fields << if m[1]?
-                # ponytail: always the default `paginate: :both` arguments.
+                # Only the default `paginate: :both` arguments are emitted.
                 Field.new(name, "#{graphql_type(m[3])}Connection", RELAY_PAGINATION_ARGS.dup, path, index + 1)
               else
                 Field.new(name, graphql_type(m[3]), [] of NamedTuple(name: String, type: String), path, index + 1)

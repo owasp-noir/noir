@@ -83,29 +83,31 @@ module Analyzer::Java
           next
         end
 
-        package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name(content)
-        next if package_name.empty?
-
-        dto_index = dto_builder.build_for(path, content)
         imports = java_imports(content)
+        Noir::TreeSitter.parse_java(content) do |root|
+          package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
+          next if package_name.empty?
 
-        project_constants = java_project_constants(path)
-        Noir::TreeSitterMicronautExtractor.extract_routes(content, dto_index, include_callees: include_callee, project_constants: project_constants).each do |route|
-          @result << jvm_route_endpoint(route, Noir::URLPath.join_trimmed(base_path, route.path), path)
-        end
+          dto_index = dto_builder.build_for_with_root(path, content, root)
+          project_constants = java_project_constants(path)
+          Noir::TreeSitterMicronautExtractor.extract_routes_from(root, content, dto_index,
+            include_callees: include_callee, project_constants: project_constants).each do |route|
+            @result << jvm_route_endpoint(route, Noir::URLPath.join_trimmed(base_path, route.path), path)
+          end
 
-        Noir::TreeSitterMicronautExtractor.extract_controller_interface_implementations(content, project_constants).each do |implementation|
-          implementation.interface_names.each do |interface_name|
-            visible_interface_routes(interface_route_index, path, package_name, imports, interface_name).each do |entry|
-              entry_route = entry.route
-              implementation.paths.each do |implementation_path|
-                inherited_path = Noir::URLPath.join_trimmed(implementation_path, entry_route.path)
-                endpoint = jvm_route_endpoint(entry_route, Noir::URLPath.join_trimmed(base_path, inherited_path), entry.path)
-                # The body lives on the `@Override`, not the interface method.
-                endpoint.handler = implementation.method_rows[entry_route.method_name]?.try do |row|
-                  Handler.new("#{implementation.class_name}.#{entry_route.method_name}", path, row + 1)
+          Noir::TreeSitterMicronautExtractor.extract_controller_interface_implementations_from(root, content, project_constants).each do |implementation|
+            implementation.interface_names.each do |interface_name|
+              visible_interface_routes(interface_route_index, path, package_name, imports, interface_name).each do |entry|
+                entry_route = entry.route
+                implementation.paths.each do |implementation_path|
+                  inherited_path = Noir::URLPath.join_trimmed(implementation_path, entry_route.path)
+                  endpoint = jvm_route_endpoint(entry_route, Noir::URLPath.join_trimmed(base_path, inherited_path), entry.path)
+                  # The body lives on the `@Override`, not the interface method.
+                  endpoint.handler = implementation.method_rows[entry_route.method_name]?.try do |row|
+                    Handler.new("#{implementation.class_name}.#{entry_route.method_name}", path, row + 1)
+                  end
+                  @result << endpoint
                 end
-                @result << endpoint
               end
             end
           end
@@ -142,13 +144,17 @@ module Analyzer::Java
         content = read_file_content(path)
         next unless MICRONAUT_MARKERS.any? { |marker| content.includes?(marker) }
 
-        package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name(content)
-        next if package_name.empty?
+        Noir::TreeSitter.parse_java(content) do |root|
+          package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
+          next if package_name.empty?
 
-        dto_index = dto_builder.build_for(path, content)
-        Noir::TreeSitterMicronautExtractor.extract_interface_routes(content, dto_index, include_callees: include_callee, project_constants: java_project_constants(path)).each do |interface_name, routes|
-          routes.each do |route|
-            index.add(JavaEngine.project_root_for(path, configured_base_for(path)), package_name, interface_name, MicronautInterfaceRouteEntry.new(route, path, content, package_name))
+          dto_index = dto_builder.build_for_with_root(path, content, root)
+          project_constants = java_project_constants(path)
+          Noir::TreeSitterMicronautExtractor.extract_interface_routes_from(root, content, dto_index,
+            include_callees: include_callee, project_constants: project_constants).each do |interface_name, routes|
+            routes.each do |route|
+              index.add(JavaEngine.project_root_for(path, configured_base_for(path)), package_name, interface_name, MicronautInterfaceRouteEntry.new(route, path, content, package_name))
+            end
           end
         end
       end

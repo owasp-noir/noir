@@ -113,9 +113,7 @@ module Analyzer::Rust
       fn_appends = {} of ScopedRouteKey => Array(String)
       mounts = [] of MountEntry
 
-      all_files.each do |path|
-        next unless File.exists?(path) && File.extname(path) == ".rs"
-        next if RustEngine.test_path?(base_relative_path(path))
+      accepted_rust_files.each do |path|
         base = crate_scope_for(path)
         src = read_file_content(path)
         next unless src.matches?(MOUNT_INDEX_EVIDENCE_RE)

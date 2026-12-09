@@ -12,8 +12,8 @@
 # Slots live under $TMPDIR, so every worktree of the same user shares them.
 # A slot whose holder died is reclaimed by the next waiter.
 #
-# ponytail: mkdir-based semaphore (macOS ships no flock). Two waiters reaping
-# the same dead slot can race and let one extra compile through; harmless.
+# The gate uses mkdir for macOS compatibility. Two waiters reclaiming the same dead slot can briefly
+# admit an extra compile.
 set -eu
 
 slots="${NOIR_COMPILE_SLOTS:-2}"

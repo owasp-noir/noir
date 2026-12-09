@@ -17,6 +17,7 @@ endpoints:
       - {name: "token", type: "path"}
       - {name: "shareWith", type: "query"}
       - {name: "permissions", type: "query"}
+      - {name: "OCS-APIRequest", type: "header"}
   - url: "/apps/notes/notes/{id}"
     method: "PUT"
     params:
@@ -27,6 +28,7 @@ endpoints:
     params:
       - {name: "shareWith", type: "form"}
       - {name: "permissions", type: "form"}
+      - {name: "OCS-APIRequest", type: "header"}
   - url: "/apps/notes/notes"
     method: "GET"
     params:
@@ -49,6 +51,7 @@ endpoints:
     params:
       - {name: "apiVersion", type: "path"}
       - {name: "id", type: "path"}
+      - {name: "OCS-APIRequest", type: "header"}
   - url: "/apps/notes/settings"
     method: "POST"
     params:

@@ -2,6 +2,7 @@ require "file_utils"
 require "../../spec_helper"
 require "../../../src/models/code_locator"
 require "../../../src/analyzer/analyzers/java/spring"
+require "../../../src/analyzer/analyzers/java/micronaut"
 require "../../../src/analyzer/analyzers/groovy/grails"
 require "../../../src/analyzer/analyzers/kotlin/spring"
 
@@ -69,6 +70,39 @@ describe "JVM large-controller scaling" do
     endpoints.find! { |e| e.url == "/api/m1999" }.params.map(&.name).should eq(["q1999"])
     endpoints.find! { |e| e.url == "/inherited/i499" }.params.map(&.name).should eq(["p499"])
     elapsed.should be < 10.seconds
+  end
+
+  it "scans many Micronaut controllers while preserving route-only helpers as non-endpoints" do
+    files = {} of String => String
+    1000.times do |i|
+      files["src/main/java/com/example/C#{i}.java"] = <<-JAVA
+        package com.example;
+
+        import io.micronaut.http.annotation.Controller;
+        import io.micronaut.http.annotation.Get;
+
+        @Controller("/api/#{i}")
+        public class C#{i} {
+            @Get("/item")
+            public String item() { return "x"; }
+        }
+
+        class Helper#{i} {
+            @Get("/helper")
+            public String helper() { return "x"; }
+        }
+        JAVA
+    end
+
+    endpoints, elapsed = scan_tree(files) do |base|
+      options = create_test_options
+      options["base"] = base
+      Analyzer::Java::Micronaut.new(options).analyze
+    end
+
+    endpoints.size.should eq(1000)
+    endpoints.find! { |endpoint| endpoint.url == "/api/999/item" }
+    elapsed.should be < 5.seconds
   end
 
   it "scans a Grails controller with a huge allowedMethods map in linear time" do

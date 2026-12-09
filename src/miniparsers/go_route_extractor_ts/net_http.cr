@@ -83,8 +83,8 @@ module Noir
     # mock for a test (gitea's `models/unittest/mock_http.go`, outside any
     # `_test.go` file): its registrations are never routes of the program.
     # `httptest.NewRecorder` is not a server; production code may use it.
-    # ponytail: function-scoped; a mux returned to another function that
-    # serves it with httptest is still reported.
+    # The mux lookup stays within its function. A mux returned to a caller that serves it with
+    # httptest still contributes routes.
     HTTPTEST_SERVER = /\bhttptest\s*\.\s*New(?:Unstarted|TLS)?Server\s*\(/
 
     NET_HTTP_HOST_RE = /\A[A-Za-z0-9](?:[A-Za-z0-9.\-]*[A-Za-z0-9])?(?::\d+)?\z/
@@ -507,7 +507,7 @@ module Noir
     # any, is `nil`: `httphandler.GET(httphandler.Func(h), nil)`. With a
     # fallback the other verbs reach that handler, and `cache.GET(key)` or
     # `metrics.POST("x")` is not a handler at all, so those stay ANY.
-    # ponytail: read off the wrapper's name, not its body.
+    # Infer the behavior from the wrapper name alone.
     VERB_WRAPPER_PACKAGE = /http|handler|route|web|server|api|mux/i
     HANDLER_ARG_TYPES    = Set{"identifier", "selector_expression", "func_literal", "call_expression"}
 

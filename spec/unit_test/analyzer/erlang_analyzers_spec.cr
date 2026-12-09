@@ -1,0 +1,262 @@
+require "../../spec_helper"
+require "../../../src/analyzer/analyzers/erlang/cowboy"
+require "../../../src/analyzer/analyzers/erlang/elli"
+require "file_utils"
+
+private def with_erlang_fixture(files : Hash(String, String), &)
+  tmp = File.tempname("noir_erlang_spec")
+  Dir.mkdir_p(tmp)
+  begin
+    locator = CodeLocator.instance
+    locator.clear_all
+    locator.reset_files
+    locator.scan_base_paths = [tmp]
+
+    files.each do |rel, content|
+      full = File.join(tmp, rel)
+      Dir.mkdir_p(File.dirname(full))
+      File.write(full, content)
+      locator.register_file(full, content)
+    end
+
+    options = create_test_options
+    options["base"] = YAML::Any.new([YAML::Any.new(tmp)])
+    options["url"] = YAML::Any.new("")
+    yield options
+  ensure
+    CodeLocator.instance.clear_all
+    CodeLocator.instance.reset_files
+    FileUtils.rm_rf(tmp)
+  end
+end
+
+describe "Analyzer::Erlang::Helper" do
+  it "strips % comments while preserving strings, quoted atoms, $ chars, UTF-8 and line count" do
+    src = <<-'ERL'
+      %% header comment with 한글
+      A = "100% real", % trailing comment
+      B = 'GET%',
+      C = $%,
+      D = $",
+      E = $',
+      F = $\\n, % after escape
+      ok.
+      ERL
+
+    stripped = Analyzer::Erlang::Helper.strip_erlang_comments(src)
+    stripped.lines.size.should eq(src.lines.size)
+    stripped.should contain(%q(A = "100% real", ))
+    stripped.should contain("B = 'GET%',")
+    stripped.should contain("C = $%,")
+    stripped.should contain(%q(D = $",))
+    stripped.should contain("E = $',")
+    stripped.should_not contain("header comment")
+    stripped.should_not contain("trailing comment")
+    stripped.should_not contain("after escape")
+  end
+
+  it "stays linear on large inputs with many comments" do
+    src = ("%% comment line\nX = \"100%\" + $%, % tail\n") * 5_000
+    elapsed = Time.measure { Analyzer::Erlang::Helper.strip_erlang_comments(src) }
+    elapsed.should be < 1.second
+  end
+
+  it "masks -ifdef(TEST) blocks while keeping line numbers intact" do
+    src = "-module(m).\n-ifdef(TEST).\nfoo() -> bar.\n-else.\nbaz() -> ok.\n-endif.\nafter() -> ok.\n"
+    masked = Analyzer::Erlang::Helper.mask_ifdef_test(src)
+    masked.lines.size.should eq(src.lines.size)
+    masked.should_not contain("foo()")
+    masked.should contain("baz() -> ok.")
+    masked.should contain("after() -> ok.")
+  end
+end
+
+describe "Analyzer::Erlang::Cowboy" do
+  it "resolves ?MODULE, trails:trail, OTP 27 sigils, and handler params" do
+    files = {
+      "src/item_handler.erl" => <<-'ERL',
+        -module(item_handler).
+        -behaviour(cowboy_rest).
+        -export([routes/0, trails/0, allowed_methods/2, handle/2]).
+
+        routes() ->
+            [
+                {"/api/v2/:item_id", ?MODULE, []},
+                {~"/api/v2/sigil", ?MODULE, []}
+            ].
+
+        trails() ->
+            [trails:trail("/trails/:slug", ?MODULE, [], #{})].
+
+        allowed_methods(Req, #{ro := true} = S) ->
+            {[~"GET"], Req, S};
+        allowed_methods(Req, S) ->
+            {[~"GET", ~"POST"], Req, S}.
+
+        handle(Req, State) ->
+            #{extra := _} = cowboy_req:bindings(Req),
+            Qs = cowboy_req:parse_qs(Req),
+            _Filter = proplists:get_value(<<"filter">>, Qs, all),
+            _Sort = lists:keyfind(<<"sort">>, 1, Qs),
+            Cookies = cowboy_req:parse_cookies(Req),
+            _Sid = proplists:get_value(<<"sid">>, Cookies),
+            _Auth = cowboy_req:parse_header(<<"authorization">>, Req),
+            {ok, _, Req2} = cowboy_req:read_part_body(Req),
+            {ok, Req2, State}.
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      eps = Analyzer::Erlang::Cowboy.new(options).analyze
+      urls = eps.map { |e| {e.method, e.url} }
+      urls.should contain({"GET", "/api/v2/:item_id"})
+      urls.should contain({"POST", "/api/v2/:item_id"})
+      urls.should contain({"GET", "/api/v2/sigil"})
+      urls.should contain({"GET", "/trails/:slug"})
+
+      post = eps.find! { |e| e.url == "/api/v2/:item_id" && e.method == "POST" }
+      param_pairs = post.params.map { |p| {p.name, p.param_type} }
+      param_pairs.should contain({"item_id", "path"})
+      param_pairs.should contain({"extra", "path"})
+      param_pairs.should contain({"filter", "query"})
+      param_pairs.should contain({"sort", "query"})
+      param_pairs.should contain({"sid", "cookie"})
+      param_pairs.should contain({"authorization", "header"})
+      param_pairs.should contain({"body", "body"})
+    end
+  end
+
+  it "resolves nearest sibling handler module in multi-app repos and supports catch-all '_'" do
+    files = {
+      "apps/a/src/a_app.erl" => <<-ERL,
+        -module(a_app).
+        start() -> cowboy_router:compile([{'_', [{'_', toppage_h, []}]}]).
+        ERL
+      "apps/a/src/toppage_h.erl" => <<-ERL,
+        -module(toppage_h).
+        init(Req, S) ->
+            _ = cowboy_req:match_cookies([{session, [], <<>>}], Req),
+            {ok, Req, S}.
+        ERL
+      "apps/b/src/b_app.erl" => <<-ERL,
+        -module(b_app).
+        start() -> cowboy_router:compile([{'_', [{"/b", toppage_h, []}]}]).
+        ERL
+      "apps/b/src/toppage_h.erl" => <<-ERL,
+        -module(toppage_h).
+        -behaviour(cowboy_rest).
+        init(Req, S) -> {cowboy_rest, Req, S}.
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      eps = Analyzer::Erlang::Cowboy.new(options).analyze
+      a_ep = eps.find! { |e| e.url == "/*" }
+      a_ep.params.map(&.name).should contain("session")
+
+      b_ep = eps.find! { |e| e.url == "/b" }
+      b_ep.method.should eq("GET")
+      b_ep.params.should be_empty
+    end
+  end
+
+  it "avoids false positives from non-handler atoms, lowercase binaries, -ifdef(TEST) in handlers, and $ char literals" do
+    files = {
+      "src/app.erl" => <<-ERL,
+        -module(app).
+        data() ->
+            [
+                {"/etc/hosts", ok, <<"127.0.0.1">>},
+                {<<"/var/log">>, error, enoent},
+                {"/flag", true, false},
+                {'_', unknown_atom, []},
+                {"/real", my_handler, ${}
+            ].
+        ERL
+      "src/my_handler.erl" => <<-'ERL',
+        -module(my_handler).
+        init(Req, S) ->
+            case cowboy_req:method(Req) of
+                <<"POST">> ->
+                    Payload = #{<<"head">> => <<"options">>, <<"delete">> => true},
+                    {ok, cowboy_req:reply(200, #{}, Payload, Req), S}
+            end.
+        -ifdef(TEST).
+        test_helper(Req) ->
+            _ = cowboy_req:header(<<"x-test-only">>, Req),
+            <<"DELETE">>.
+        -endif.
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      eps = Analyzer::Erlang::Cowboy.new(options).analyze
+      eps.size.should eq(1)
+      eps[0].url.should eq("/real")
+      eps[0].method.should eq("POST")
+      eps[0].params.should be_empty
+    end
+  end
+  it "keeps a route whose handler has a common atom as its module name" do
+    files = {
+      "src/router.erl"   => "routes() -> [{\"/go\", redirect, []}].",
+      "src/redirect.erl" => "-module(redirect). allowed_methods(Req, State) -> {[<<\"GET\">>], Req, State}.",
+    }
+
+    with_erlang_fixture(files) do |options|
+      Analyzer::Erlang::Cowboy.new(options).analyze.map { |e| {e.url, e.method} }.should eq([{"/go", "GET"}])
+    end
+  end
+end
+
+describe "Analyzer::Erlang::Elli" do
+  it "handles multi-line heads, custom dispatcher names, binary vars, OTP 27 sigils, and stops at clause end" do
+    files = {
+      "src/my_elli.erl" => <<-ERL,
+        -module(my_elli).
+        -behaviour(elli_handler).
+        -export([handle/2, handle_event/3]).
+
+        handle (Req, Args) ->
+            route(elli_request:method(Req), elli_request:path(Req), Req, Args).
+
+        route('GET', [
+            <<"api">>,
+            <<ItemId/binary>>
+        ], Req, _Args) ->
+            [{<<"q">>, _Q}] = elli_request:get_args_decoded(Req),
+            _R = elli_request:get_range(Req),
+            {ok, [], ItemId};
+
+        route(~"POST", [~"submit,form|view"], Req, _Args) ->
+            Post = elli_request:post_args_decoded(Req),
+            _Title = proplists:get_value(~"title", Post),
+            {201, [], <<"ok">>}.
+
+        handle_event(_Event, _Data, Req) ->
+            _Leaked = elli_request:get_header(<<"X-Should-Not-Leak">>, Req),
+            ok.
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      eps = Analyzer::Erlang::Elli.new(options).analyze
+      eps.size.should eq(2)
+
+      get_ep = eps.find! { |e| e.method == "GET" }
+      get_ep.url.should eq("/api/:item_id")
+      get_ep.params.map { |p| {p.name, p.param_type} }.should eq([
+        {"item_id", "path"},
+        {"q", "query"},
+        {"Range", "header"},
+      ])
+
+      post_ep = eps.find! { |e| e.method == "POST" }
+      post_ep.url.should eq("/submit,form|view")
+      post_ep.params.map { |p| {p.name, p.param_type} }.should eq([
+        {"title", "body"},
+        {"body", "body"},
+      ])
+    end
+  end
+end

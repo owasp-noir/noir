@@ -213,10 +213,7 @@ module Noir
       # carries `UNREAD_PREFIX`, which is taken off `path` here.
       # A router-builder helper's group parameter no call site gave a
       # readable prefix is marked by `GoEngine#unread_builder_routes`.
-      # ponytail: a receiver whose group the group map does not know at all
-      # (an accessor or a group-typed field it lacks) leaves its routes
-      # unmarked; marking those needs group-typed receivers told from
-      # engine-typed ones.
+      # Leave routes unmarked when the group map has no entry for their receiver.
       getter? prefix_unresolved : Bool
       property? prefix_heuristic : Bool = false
 
@@ -937,11 +934,8 @@ module Noir
         function_groups = Hash(String, Hash(String, String)).new
         literals.each do |(qualifier, name, value, function)|
           groups = function_groups.put_if_absent(node_key(function)) { rooted_function_groups(function, source, group_method, string_values) }
-          # ponytail: a group whose prefix was not read in full is a
-          # construction with no prefix, as before such prefixes were
-          # recorded, so its wrapper's routes stay unmarked; expand it with
-          # the unread prefix once the builder expansion is shown to read
-          # every shape the whole-file pass does.
+          # Treat partially resolved group prefixes as missing. Routes registered through their
+          # wrappers stay unmarked.
           found << WrapperConstruction.new(qualifier, name, groups[value]?.try { |p| p unless unread_prefix?(p) })
         end
       end
@@ -1064,8 +1058,8 @@ module Noir
                                          groups : Hash(String, String) = Hash(String, String).new,
                                          slice_builders : Hash(String, Array(String)) = Hash(String, Array(String)).new,
                                          scopes : Hash(String, RouterBuilder) = Hash(String, RouterBuilder).new,
-                                         ambiguous_methods : Set(String) = Set(String).new) : Array(Tuple(String, String, String, Int32, String?))
-      calls = [] of Tuple(String, String, String, Int32, String?)
+                                         ambiguous_methods : Set(String) = Set(String).new) : Array(Tuple(String, String, String, Int32, String?, UInt32))
+      calls = [] of Tuple(String, String, String, Int32, String?, UInt32)
       return calls if builders.empty?
       Noir::TreeSitter.parse_go(source) do |root|
         values = nil
@@ -1113,15 +1107,14 @@ module Noir
             local = Noir::GoBinding.local(qualifier, node, source)
             receiver_type = local.try(&.type.presence) || local.try(&.expression(source).match(Noir::GoBinding::TYPE_LITERAL).try(&.[1]))
           end
-          targets.each { |target| calls << {target, arg_text || "__unresolved__", qualifier, row, receiver_type} }
+          targets.each { |target| calls << {target, arg_text || "__unresolved__", qualifier, row, receiver_type, LibTreeSitter.ts_node_start_byte(node)} }
         end
       end
       calls
     end
 
-    # ponytail: a loop over more appended builders than this is left
-    # unprefixed; each builder's expansion re-walks its package, so a
-    # 2000-builder slice would cost minutes.
+    # Each builder expansion walks the package again, so loops over more builders than this remain
+    # unprefixed.
     MAX_SLICE_BUILDERS = 200
 
     # Stands for the prefix a builder is handed (see
@@ -1440,28 +1433,30 @@ module Noir
     # group pre-pass needs BOTH per file — the root-engine names to
     # exclude from cross-file propagation and the file's own group
     # declarations — so folding them into one tree-sitter parse halves
-    # the pre-pass parse count. Behaviour is identical to calling the two
-    # extractors separately; only the parse is shared.
+    # the pre-pass parse count. Also return syntactic group candidates so
+    # the engine can keep route-only files out of its cross-file fixpoint.
     def extract_engine_names_and_groups(source : String,
                                         group_method : String = "Group",
                                         group_aliases : Array(String) = [] of String,
-                                        string_seed : Hash(String, String)? = nil) : Tuple(Set(String), Hash(String, String))
+                                        string_seed : Hash(String, String)? = nil,
+                                        track_group_candidates : Bool = true) : Tuple(Set(String), Hash(String, String), Set(String)?)
       names = Set(String).new
       group_prefixes = Hash(String, String).new
+      group_candidates = Set(String).new if track_group_candidates
       Noir::TreeSitter.parse_go(source) do |root|
         string_values = collect_string_values(root, source, string_seed)
         Noir::TreeSitter.walk(root) do |node|
           case Noir::TreeSitter.node_type(node)
           when "short_var_declaration", "assignment_statement", "var_spec"
             collect_engine_assignment(node, source, names)
-            collect_group(node, source, group_prefixes, group_method, group_aliases, string_values)
+            collect_group(node, source, group_prefixes, group_method, group_aliases, string_values, group_candidates: group_candidates)
           when "parameter_declaration"
             collect_engine_param(node, source, names)
           end
         end
         unexported_self_regroups(self_regroups(root, source, group_method)).each { |name| group_prefixes.delete(name) }
       end
-      {names, group_prefixes}
+      {names, group_prefixes, group_candidates}
     end
 
     # `<name> := <pkg>.New()` / `.Default()` / `.NewRouter()` → root name.
@@ -1567,6 +1562,121 @@ module Noir
       result
     end
 
+    # A zero-argument string method can supply route segments when a caller
+    # has resolved its concrete receiver type. Read only a method with one
+    # direct return and a string result; ambiguous implementations stay
+    # unresolved.
+    private def collect_package_string_constants(root : LibTreeSitter::TSNode, source : String) : Hash(String, String)
+      values = Hash(String, String).new
+      specs = [] of LibTreeSitter::TSNode
+      Noir::TreeSitter.each_named_child(root) do |declaration|
+        next unless Noir::TreeSitter.node_type(declaration) == "const_declaration"
+        Noir::TreeSitter.each_named_child(declaration) do |spec|
+          specs << spec if Noir::TreeSitter.node_type(spec) == "const_spec"
+        end
+      end
+
+      ambiguous = Set(String).new
+      loop do
+        changed = false
+        specs.each do |spec|
+          assignment = string_assignment(spec, source, values) || next
+          name, value, _ = assignment
+          next if ambiguous.includes?(name)
+          if old_value = values[name]?
+            next if old_value == value
+            values.delete(name)
+            ambiguous << name
+          else
+            values[name] = value
+          end
+          changed = true
+        end
+        break unless changed
+      end
+      values
+    end
+
+    def extract_string_method_constant(source : String, receiver_type : String, method_name : String) : String?
+      return unless source.includes?(receiver_type) && source.includes?(method_name)
+      candidates = Set(String).new
+      Noir::TreeSitter.parse_go(source) do |root|
+        values = collect_package_string_constants(root, source)
+        Noir::TreeSitter.walk(root) do |method|
+          next unless Noir::TreeSitter.node_type(method) == "method_declaration"
+          next unless Noir::TreeSitter.field(method, "name").try { |n| Noir::TreeSitter.node_text(n, source) } == method_name
+          receiver = Noir::TreeSitter.field(method, "receiver") || next
+          receiver_params = [] of LibTreeSitter::TSNode
+          Noir::TreeSitter.each_named_child(receiver) do |param|
+            receiver_params << param if Noir::TreeSitter.node_type(param) == "parameter_declaration"
+          end
+          next unless receiver_params.size == 1
+          type = Noir::TreeSitter.field(receiver_params.first, "type").try { |n| Noir::TreeSitter.node_text(n, source) } || next
+          type = type.strip.lchop("*").strip.split('.').last
+          next unless type == receiver_type.split('.').last
+          next unless Noir::TreeSitter.field(method, "result").try { |n| Noir::TreeSitter.node_text(n, source).strip } == "string"
+          params = Noir::TreeSitter.field(method, "parameters") || next
+          has_params = false
+          Noir::TreeSitter.each_named_child(params) { |_| has_params = true }
+          next if has_params
+          body = Noir::TreeSitter.field(method, "body") || next
+          statements = [] of LibTreeSitter::TSNode
+          Noir::TreeSitter.each_named_child(body) do |statement|
+            statements << statement unless Noir::TreeSitter.node_type(statement) == "comment"
+          end
+          next unless statements.size == 1 && Noir::TreeSitter.node_type(statements.first) == "return_statement"
+          expression = Noir::TreeSitter.first_named_arg(statements.first) || next
+          expression = Noir::TreeSitter.first_named_arg(expression) || next if Noir::TreeSitter.node_type(expression) == "expression_list"
+          if value = string_expr_text(expression, source, values)
+            candidates << value
+          end
+        end
+      end
+      candidates.first? if candidates.size == 1
+    end
+
+    # For `ms.Name()` in a router builder, identify the local factory field
+    # that supplied `ms` (for example `mw.MigrationStruct()`). This keeps a
+    # resolved method value tied to the right factory when several interfaces
+    # are present in the same builder.
+    def router_builder_name_factory_fields(source : String, builders : Set(String)) : Hash(String, Set(String))
+      result = Hash(String, Set(String)).new
+      return result if builders.empty? || !source.includes?(".Name(")
+      Noir::TreeSitter.parse_go(source) do |root|
+        Noir::TreeSitter.walk(root) do |declaration|
+          next unless {"function_declaration", "method_declaration"}.includes?(Noir::TreeSitter.node_type(declaration))
+          name = Noir::TreeSitter.field(declaration, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || next
+          next unless builders.includes?(name)
+          body = Noir::TreeSitter.field(declaration, "body") || next
+          name_calls = 0
+          fields = Set(String).new
+          Noir::TreeSitter.walk(body) do |call|
+            next unless Noir::TreeSitter.node_type(call) == "call_expression"
+            function = Noir::TreeSitter.field(call, "function") || next
+            next unless Noir::TreeSitter.node_type(function) == "selector_expression"
+            next unless Noir::TreeSitter.field(function, "field").try { |f| Noir::TreeSitter.node_text(f, source) } == "Name"
+            arguments = Noir::TreeSitter.field(call, "arguments") || next
+            has_arguments = false
+            Noir::TreeSitter.each_named_arg(arguments) { |_| has_arguments = true }
+            next if has_arguments
+            name_calls += 1
+            receiver = Noir::TreeSitter.field(function, "operand").try { |n| Noir::TreeSitter.node_text(n, source) } || next
+            next unless receiver.matches?(Noir::GoBinding::IDENT)
+            value = Noir::GoBinding.local(receiver, call, source).try(&.value) || next
+            next unless Noir::TreeSitter.node_type(value) == "call_expression"
+            factory = Noir::TreeSitter.field(value, "function") || next
+            next unless Noir::TreeSitter.node_type(factory) == "selector_expression"
+            field = Noir::TreeSitter.field(factory, "field").try { |f| Noir::TreeSitter.node_text(f, source) } || next
+            fields << field
+          end
+          # The current route seed is keyed by method name, so it is only
+          # precise when this builder has one zero-argument Name() call.
+          result[name] = fields if name_calls == 1 && fields.size == 1
+        end
+      end
+      result
+    end
+
     # Gf-style: `.Group("/api", func(){...})` pushes prefix, inline
     # `s.Group("/multi").GET(...)` chain accumulates prefix onto the
     # next verb call, and `.BindHandler("/x", h)` registers a catch-all
@@ -1584,10 +1694,8 @@ module Noir
     # hand-written `[]struct{method, path string; h http.HandlerFunc}{...}`.
     record TableLoop, start_byte : UInt32, end_byte : UInt32, var : String, elements : Array(TableElement)
 
-    # ponytail: a table is read only from a literal in the same file (a
-    # local, a package `var`, or the one `return` of a function the loop
-    # calls), and only up to this many elements; a table assembled across
-    # files, from a map, or by `append` stays unread.
+    # Read bounded same-file list literals from locals, package `var` declarations, or a function's
+    # single `return`. Maps, `append`, and cross-file tables are unsupported.
     MAX_TABLE_ELEMENTS = 500
 
     # Direct calls in a range over []string, keyed by call-site byte offset.
@@ -2061,7 +2169,8 @@ module Noir
                               group_method : String,
                               group_aliases : Array(String) = [] of String,
                               string_values : Hash(String, String) = Hash(String, String).new,
-                              extra_group_methods : Array(String) = [] of String)
+                              extra_group_methods : Array(String) = [] of String,
+                              group_candidates : Set(String)? = nil)
       left = Noir::TreeSitter.field(decl, "left")
       right = Noir::TreeSitter.field(decl, "right")
       if Noir::TreeSitter.node_type(decl) == "var_spec"
@@ -2104,6 +2213,10 @@ module Noir
         parent_node = inner_parent
         field_node = inner_field
         method_name = Noir::TreeSitter.node_text(field_node, source)
+      end
+
+      if group_candidates && (method_name == group_method || group_aliases.includes?(method_name) || extra_group_methods.includes?(method_name))
+        group_candidates << var_name
       end
 
       # Goyave's zero-arg `v1 := api.Group()` is an "alias" declaration —
@@ -2259,15 +2372,8 @@ module Noir
       arg_index = 0
       Noir::TreeSitter.each_named_arg(args) do |arg|
         if arg_index == 0
-          # The route path must be the FIRST positional argument of a verb
-          # call (`r.GET("/path", handler)` across Gin/Echo/Fiber/Beego/
-          # Hertz/Iris). Bailing when arg0 isn't a string rejects
-          # value-returning helpers that merely share a verb name — a
-          # cache's `c.Put(ctx, "key", val)`, a store's `s.Get(ctx, "id")`,
-          # etc. — whose first arg is a context/receiver, not a URL.
-          # Previously the scan walked past the non-string first arg and
-          # latched onto a later string literal, surfacing phantom routes
-          # like `PUT /key` (observed across beego cache examples).
+          # Only the first positional argument is a route path. A later string may belong
+          # to an unrelated call such as `cache.Put(ctx, "key", val)`.
           raw_path = route_path_text(arg, source, string_values)
           raw_path ||= path_with_dynamic_segment(arg, source, string_values) if groups.has_key?(router_name)
           unread = !raw_path.nil? && unread_base?(arg, source, string_values)
@@ -2384,9 +2490,8 @@ module Noir
     alias DeclarerCache = Hash({UInt32, String}, Bool)
 
     # Whether a statement between `function` and `call` declares `name`
-    # before the call. ponytail: scans the statements ahead of the call at
-    # each level, O(n^2) over a handler with n verb calls on its request
-    # value that also redeclares it; memoise per block if one ever does.
+    # before the call. Repeated lookups can be quadratic because each call scans preceding
+    # statements in its enclosing blocks.
     private def shadowed?(call : LibTreeSitter::TSNode, function : LibTreeSitter::TSNode, name : String, source : String) : Bool
       prev = call
       node = Noir::TreeSitter.parent(call)
@@ -2463,9 +2568,7 @@ module Noir
     # `router_fields` key it matched (`router.V1()`, `V1()`, `.V1()`): the
     # key is the route's router name, so its prefix is `groups[key]`. See
     # `GoEngine#file_router_receivers`.
-    # ponytail: a method matches by name (`.V1()`), whatever the receiver's
-    # type; resolve the receiver's type if a same-named method on another
-    # value turns up.
+    # Match the method name without resolving the receiver type.
     private def accessor_call_info(call : LibTreeSitter::TSNode, source : String, router_fields : Set(String)) : Tuple(String, String)?
       return if router_fields.empty?
       args = Noir::TreeSitter.field(call, "arguments") || return
@@ -2535,8 +2638,6 @@ module Noir
 
       # `extra_group_methods` contributes to named group bindings, not this
       # inline-chain reader (Kratos `.Group(...)` remains outside this pass).
-      # ponytail: thread explicit extra group methods through here if a
-      # framework needs inline chains, keeping the same receiver checks.
       return unless method_name == group_method || group_aliases.includes?(method_name)
 
       prefix = ""
@@ -3082,8 +3183,7 @@ module Noir
     # of the `.Methods(...)` matchers it is scoped to.
     record SubrouterDecl, name : String, start : UInt32, scope : Range(UInt32, UInt32), verbs : Array(String)
 
-    # ponytail: assignment-only; a subrouter from a `var` declaration or
-    # another file keeps every verb.
+    # Follow assignments only. Subrouters declared with `var` or in another file keep every verb.
     private def collect_subrouter_decl(node : LibTreeSitter::TSNode, source : String, subrouters : Array(SubrouterDecl))
       type = Noir::TreeSitter.node_type(node)
       return unless type == "short_var_declaration" || type == "assignment_statement"
@@ -3239,6 +3339,7 @@ module Noir
           arg = a
           count += 1
         end
+        return template if count == 0 && !template.includes?(WRAPPER_ARG)
         return unless count == 1 && arg
         value = string_expr_text(arg, source, values, depth + 1)
         value ? template.sub(WRAPPER_ARG, value) : nil

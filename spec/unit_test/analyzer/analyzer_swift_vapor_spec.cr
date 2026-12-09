@@ -2,6 +2,20 @@ require "../../spec_helper"
 require "../../../src/analyzer/analyzers/swift/vapor"
 
 describe "swift vapor analyzer" do
+  it "scans a long identifier before a router token without quadratic retries" do
+    instance = Analyzer::Swift::Vapor.new(create_test_options)
+
+    temp_dir = File.tempname("swift_vapor_long_identifier_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+    File.write(temp_file, "let #{"a" * 600_000} = Router()\n")
+
+    instance.analyze_file(temp_file).should be_empty
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
   it "tracks grouped route prefixes and named handlers" do
     options = create_test_options
     options["include_callee"] = YAML::Any.new(true)
@@ -51,6 +65,37 @@ describe "swift vapor analyzer" do
     if report_endpoint
       report_endpoint.params.map { |p| {p.name, p.param_type} }.should contain({"Authorization", "header"})
       report_endpoint.callees.map(&.name).should contain("ReportService.list")
+    end
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
+  it "resolves Vapor type parameter route segments" do
+    instance = Analyzer::Swift::Vapor.new(create_test_options)
+
+    temp_dir = File.tempname("swift_vapor_parameter_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Vapor
+
+      func routes(_ router: Router) throws {
+          router.delete("todos", Todo.parameter, use: todoController.delete)
+          router.get("todos", todo.parameter, use: todoController.get)
+      }
+      SWIFT
+
+    endpoints = instance.analyze_file(temp_file)
+    dynamic_route = endpoints.find { |e| e.method == "DELETE" && e.url == "/todos/:todo" }
+    unresolved_property = endpoints.find { |e| e.method == "GET" && e.url == "/todos" }
+
+    dynamic_route.should_not be_nil
+    unresolved_property.should_not be_nil
+
+    if dynamic_route
+      dynamic_route.params.map { |p| {p.name, p.param_type} }.should contain({"todo", "path"})
     end
   ensure
     File.delete(temp_file) if temp_file && File.exists?(temp_file)

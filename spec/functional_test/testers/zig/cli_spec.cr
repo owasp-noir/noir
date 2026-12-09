@@ -73,3 +73,12 @@ FunctionalTester.new("fixtures/zig/cli_yazap_fp/", {:techs => 1, :endpoints => y
 # alias anywhere in the file) must not seed a zero-evidence `cli://<binary>`
 # root endpoint.
 FunctionalTester.new("fixtures/zig/cli_args_bare_import_fp/", {:techs => 1, :endpoints => 0}, [] of Endpoint).perform_tests
+
+# Comment and string mentions of imports and argv APIs are not runtime
+# evidence, even when their raw source text resembles a supported CLI.
+FunctionalTester.new("fixtures/zig/cli_marker_fp/", {:techs => 1, :endpoints => 0}, [] of Endpoint).perform_tests
+
+# With a real CLI import, argv-shaped text in an ordinary string still must
+# not become an argument parameter.
+string_fp_endpoints = [build.call("cli://tool", [] of Param)]
+FunctionalTester.new("fixtures/zig/cli_string_fp/", {:techs => 1, :endpoints => 1}, string_fp_endpoints).perform_tests

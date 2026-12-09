@@ -1213,8 +1213,8 @@ module Analyzer::Ruby
         rest = m.post_match
       end
 
-      # ponytail: a block opened by several names nests under the first
-      # one only; Rails runs it once per name.
+      # Only the first name in a multi-name block contributes a prefix. Rails runs the block once
+      # per name.
       frames = names.map do |name|
         existing_controller_path = emit_resource_routes(scan.framework_root, stack, kind_kw, name, options)
 
@@ -2182,7 +2182,7 @@ module Analyzer::Ruby
     # Adjacent groups nest the way Journey matches them: `/a(/:b)(/:c)`
     # fills `:b` before `:c`, so it is `/a`, `/a/:b`, `/a/:b/:c`, never
     # `/a/:c`.
-    # ponytail: capped at 8 variants; a route with more keeps the first 8.
+    # Keep the first eight variants of a route.
     private def optional_route_variants(path : String) : Array(String)
       path = path.gsub("(.:format)", "")
       return [path] unless open = path.index('(')
@@ -2415,6 +2415,7 @@ module Analyzer::Ruby
       params_method = Hash(String, Array(Param)).new
       params_body_by_action = Hash(String, Array(Param)).new
       params_query_by_action = Hash(String, Array(Param)).new
+      json_params_by_action = Hash(String, Array(Param)).new
       defined_actions = Set(String).new
       helper_calls_by_action = Hash(String, Array(String)).new
       callees_by_action = Hash(String, Array(Noir::RubyCalleeExtractor::Entry)).new
@@ -2451,6 +2452,7 @@ module Analyzer::Ruby
       # Subscript reads wrapped over lines (`request.headers[` / `"X-Key"` /
       # `]`) are read off this folded view; see the `'['` scans below.
       folded_lines = Noir::CallFold.fold(controller_lines) { |l| Noir::LineComment.strip(l, '#') }
+      json_body = RubyJsonBody.new
       # Names that stand for `params` (see `spell_out_params`): helpers
       # returning `params.require(key)`, and the current method's locals
       # bound to `params.require(:x)` / `params[:x]`. A binding's own read of
@@ -2468,12 +2470,20 @@ module Analyzer::Ruby
         # `def index = render(...)` has a space before it.
         if line.includes?("def ") && (def_match = line.match(METHOD_DEF))
           this_method = func_name = def_match[1]
+          json_body = RubyJsonBody.new
           # An unclosed `permit(` must not swallow the next action's permits.
           permit_buf = nil
           locals.clear
           defined_actions << func_name
           action_lines[func_name] = index + 1
           method_bodies[this_method] ||= [] of String
+        end
+
+        unless this_method.empty?
+          ruby_json_body_params(folded_lines[index], json_body).each do |param|
+            json_params_by_action[this_method] ||= [] of Param
+            push_unique_param(json_params_by_action[this_method], param)
+          end
         end
 
         unless this_method.empty?
@@ -2619,6 +2629,11 @@ module Analyzer::Ruby
             end
           end
         end
+      end
+
+      json_params_by_action.each do |method, params|
+        body_params = params_body_by_action[method] ||= [] of Param
+        params.each { |param| push_unique_param(body_params, param) }
       end
 
       helper_keys_by_action = Hash(String, Hash(String, Set(String))).new
@@ -2792,8 +2807,8 @@ module Analyzer::Ruby
     # The keys Pundit's `permitted_attributes(record)` permits in `action`:
     # the record's policy's `permitted_attributes_for_<action>`, else its
     # `permitted_attributes` (`app/policies/comment_policy.rb`).
-    # ponytail: the action is the method the call sits in, and the policy is
-    # found by convention; a policy that inherits the list yields nothing.
+    # Use the enclosing method as the action and resolve the policy by convention. Inherited policy
+    # lists are unresolved.
     private def pundit_permitted_names(controller_path : String, record : String, action : String) : Array(String)
       return [] of String unless idx = controller_path.rindex("/app/controllers/")
       policy = "#{controller_path[0, idx]}/app/policies/#{record.lchop('@').camelcase.underscore.gsub("::", "/")}_policy.rb"
@@ -2867,8 +2882,7 @@ module Analyzer::Ruby
     # (with what `<<` / `push` / `concat` / `+=` add to it later, under any
     # condition — a key permitted for some callers), else a constant or a
     # method of the controller file.
-    # ponytail: one file; a list built in a concern or parent class stays
-    # unresolved and yields nothing.
+    # Lists defined in concerns or parent classes are unresolved.
     private def permit_list_names(name : String, scope : PermitScope, depth : Int32) : Array(String)
       return [] of String if depth > 3
       names = [] of String

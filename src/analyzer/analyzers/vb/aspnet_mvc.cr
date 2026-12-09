@@ -45,10 +45,8 @@ module Analyzer::VB
         {file, statements(content)} if content.matches?(CONTROLLER_RE) || content.matches?(MAP_ROUTE_RE)
       end
 
-      # ponytail: one route table for the whole scan, first file by path
-      # wins; Area registrations (`Admin/{controller}/...`) are left out so
-      # they cannot take over the root controllers. Per-project and per-area
-      # tables if VB solutions with differing conventions show up.
+      # The first file by path supplies one route table for the whole scan. Area registrations are
+      # excluded so they cannot take over root controllers.
       api_template = mvc_template = nil
       sources.each do |file, stmts|
         stmts.each do |text, line|

@@ -59,12 +59,13 @@ module Analyzer::Zig
     private def process_file(path : String, content : String, include_callee : Bool)
       prepared = Noir::ZigCalleeExtractor.prepare(content)
       text = prepared[:comments]
+      line_starts = prepared[:line_starts]
       # Routes registered inside `test { … }` blocks are test fixtures (and, in
       # an httpz framework source vendored as a loose file, its own self-tests),
       # not runtime endpoints. Reuse the non-code strip from `prepare`.
       test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(prepared[:non_code])
       bodies = if include_callee
-                 table = Noir::ZigCalleeExtractor.function_table_from(prepared[:non_code_chars], path)
+                 table = Noir::ZigCalleeExtractor.function_table_from(prepared[:non_code_chars], path, line_starts)
                  Noir::ZigCalleeExtractor.function_bodies_from(table, path)
                else
                  {} of String => Noir::ZigCalleeExtractor::FunctionBody
@@ -81,7 +82,7 @@ module Analyzer::Zig
         handler = m[4]
         prefix = group_prefixes[receiver]? || ""
         url = Noir::URLPath.join(prefix, route)
-        emit(path, text, offset, url, VERB_METHOD[verb], handler, bodies, include_callee)
+        emit(path, line_starts, offset, url, VERB_METHOD[verb], handler, bodies, include_callee)
       end
 
       text.scan(METHOD_RE) do |m|
@@ -93,7 +94,7 @@ module Analyzer::Zig
         handler = m[4]
         prefix = group_prefixes[receiver]? || ""
         url = Noir::URLPath.join(prefix, route)
-        emit(path, text, offset, url, method, handler, bodies, include_callee)
+        emit(path, line_starts, offset, url, method, handler, bodies, include_callee)
       end
     end
 
@@ -121,9 +122,9 @@ module Analyzer::Zig
       Noir::URLPath.join(parent_prefix, prefix)
     end
 
-    private def emit(path, text, offset, url, method, handler, bodies, include_callee)
+    private def emit(path, line_starts, offset, url, method, handler, bodies, include_callee)
       params = Noir::URLPath.params(url, Noir::URLPath::COLON_IDENT)
-      line = Noir::ZigCalleeExtractor.line_at(text, offset)
+      line = Noir::ZigCalleeExtractor.line_at(line_starts, offset)
       details = Details.new(PathInfo.new(path, line))
       endpoint = Endpoint.new(url, method, params, details)
 

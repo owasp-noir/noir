@@ -15,6 +15,7 @@ module Analyzer::Ruby
         next unless path.ends_with?(".rb") || path.ends_with?(".ru")
         next if ruby_non_production_path?(path)
         content = ruby_source(path)
+        next unless ruby_sinatra_route_candidate?(content)
         # `get "/books", to: "books.index"` inside a Rails or Hanami route
         # table is the same line as a Sinatra route to a line-based matcher.
         # Sinatra has no `config/routes.rb` convention of its own, so a file
@@ -33,7 +34,7 @@ module Analyzer::Ruby
         prefix_stack = [] of NamedTuple(depth: Int32, path: String)
         mount_prefix = ""
         depth = 0
-        json_body = SinatraJsonBody.new
+        json_body = RubyJsonBody.new
         lines.each_with_index do |line, index|
           next unless line.valid_encoding?
           # Skip Ruby comment lines — `sinatra-contrib/lib/sinatra/
@@ -59,7 +60,7 @@ module Analyzer::Ruby
           route_endpoints = line_to_endpoints(stripped)
           unless route_endpoints.empty?
             # A body parsed in an earlier route is not this route's body.
-            json_body = SinatraJsonBody.new
+            json_body = RubyJsonBody.new
             route_endpoints.each do |endpoint|
               endpoint.url = sinatra_prefixed_path(prefix_stack, endpoint.url, mount_prefix)
               details = Details.new(PathInfo.new(path, index + 1))
@@ -89,7 +90,7 @@ module Analyzer::Ruby
 
           unless target_endpoints.empty?
             params = line_to_params(param_lines[index].lstrip)
-            params.concat json_body_params(param_lines[index], json_body)
+            params.concat ruby_json_body_params(param_lines[index], json_body)
             target_endpoints.each do |endpoint|
               params.each { |param| endpoint.push_param(param) }
             end
@@ -123,9 +124,7 @@ module Analyzer::Ruby
 
     # `map "/api/v1" do run Api end` and `run Rack::URLMap.new("/x" => App)`
     # in every rackup file. Class names compare on their last `::` segment.
-    # ponytail: a mapped class's prefix applies from its `class` line to the
-    # end of the file (or the next mapped class), not to its exact `end`;
-    # good enough for one-app-per-file.
+    # The prefix extends from the class declaration to the next mapped class or the end of the file.
     private def build_rack_mounts : Array(RackMount)
       mounts = [] of RackMount
       get_files_by_extension(".ru").each do |path|
@@ -226,16 +225,22 @@ module Analyzer::Ruby
       return params unless content.includes?('[') || content.includes?("fetch")
 
       content.scan(/param\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
+        next unless ruby_code_position?(content, m.begin(0))
+
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "query") unless name.empty? || SINATRA_RESERVED_PARAMS.includes?(name)
       end
 
       content.scan(/params\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
+        next unless ruby_code_position?(content, m.begin(0))
+
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "query") unless name.empty? || SINATRA_RESERVED_PARAMS.includes?(name)
       end
 
       content.scan(/params\.fetch\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])/) do |m|
+        next unless ruby_code_position?(content, m.begin(0))
+
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "query") unless name.empty?
       end
@@ -245,78 +250,20 @@ module Analyzer::Ruby
       end
 
       content.scan(/headers\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
+        next unless ruby_code_position?(content, m.begin(0))
+
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "header") unless name.empty?
       end
 
       content.scan(/cookies\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
+        next unless ruby_code_position?(content, m.begin(0))
+
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "cookie") unless name.empty?
       end
 
       params
-    end
-
-    # Locals currently bound to the raw request body or its full JSON object.
-    private class SinatraJsonBody
-      getter raw = Set(String).new
-      getter parsed = Set(String).new
-    end
-
-    JSON_BODY_ASSIGN_RE  = /(?<![\w.@$])([a-z_]\w*)\s*(\|\|=|=(?![=~>]))/
-    JSON_BODY_RAW_RE     = /\Arequest\.body\.read\b(?:\(\s*\))?/
-    JSON_BODY_PARSE_RE   = /(?<![\w.:])(?:::)?JSON\.parse!?\s*(\()\s*(request\.body\.read\b(?:\(\s*\))?|[a-z_]\w*)\s*(?=[,)])/
-    JSON_BODY_KEY_RE     = /\A\s*(?:\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]|\.(?:fetch|dig)\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])\s*(?=[,)]))/
-    JSON_BODY_RHS_END_RE = /\A\s*(?:\z|[})]|\b(?:end|if|unless)\b)/
-    JSON_BODY_STATEMENTS = Noir::TopLevelSplit::Rules.new
-
-    private def json_body_params(line : String, body : SinatraJsonBody) : Array(Param)
-      params = [] of Param
-      return params if body.raw.empty? && body.parsed.empty? && !line.includes?("JSON") && !line.includes?("request.body")
-
-      statements = line.includes?(';') ? Noir::TopLevelSplit.split(line, ';', JSON_BODY_STATEMENTS) : [line]
-      statements.each do |statement|
-        masked = Noir::RubyCalleeExtractor.strip_comment(statement)
-        assignment = JSON_BODY_ASSIGN_RE.match(masked)
-        parsed_rhs = false
-
-        # Record reads before updating the local: the right-hand side can
-        # still read the old value, as in data = data['customer'].
-        body.parsed.each do |var|
-          next unless masked.includes?(var)
-          masked.scan(/(?<![\w.@$])#{Regex.escape(var)}\b/) do |match|
-            add_sinatra_json_key(params, statement[match.end(0)..])
-          end
-        end
-        masked.scan(JSON_BODY_PARSE_RE) do |match|
-          source = match[2]
-          next unless source.starts_with?("request.body.read") || body.raw.includes?(source)
-          next unless close = Noir::JvmDelimiter.find_matching_delimiter(masked, match.begin(1), '(', ')')
-          add_sinatra_json_key(params, statement[(close + 1)..])
-          if assignment && match.begin(0) >= assignment.end(0) && masked[assignment.end(0)...match.begin(0)].blank?
-            parsed_rhs = masked[(close + 1)..].matches?(JSON_BODY_RHS_END_RE)
-          end
-        end
-
-        next unless assignment
-        name = assignment[1]
-        next if assignment[2] == "||=" && (body.raw.includes?(name) || body.parsed.includes?(name))
-
-        rhs = masked[assignment.end(0)..].lstrip
-        raw = JSON_BODY_RAW_RE.match(rhs)
-        body.raw.delete(name)
-        body.parsed.delete(name)
-        body.raw << name if raw && rhs[raw.end(0)..].matches?(JSON_BODY_RHS_END_RE)
-        body.parsed << name if parsed_rhs
-      end
-      params
-    end
-
-    private def add_sinatra_json_key(params : Array(Param), suffix : String)
-      if match = JSON_BODY_KEY_RE.match(suffix)
-        name = (match[1]? || match[2]? || match[3]? || match[4]?).to_s
-        params << Param.new(name, "", "json")
-      end
     end
 
     private def sinatra_prefixed_path(prefix_stack : Array(NamedTuple(depth: Int32, path: String)), path : String, mount_prefix : String = "") : String

@@ -64,6 +64,7 @@ module Analyzer::Ruby
         next unless path.ends_with?(".rb") || path.ends_with?(".ru")
         next if ruby_non_production_path?(path)
         content = ruby_source(path)
+        next unless ruby_http_route_candidate?(content)
         # Same rationale as the Sinatra analyzer: a Rails/Hanami route
         # table is never also a Padrino app's route file.
         next if rails_router_source?(content) || hanami_router_source?(content)
@@ -232,11 +233,15 @@ module Analyzer::Ruby
       return params unless content.includes?('[') || content.includes?("fetch")
 
       content.scan(/params\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
+        next unless ruby_code_position?(content, m.begin(0))
+
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "query") unless name.empty? || PADRINO_RESERVED_PARAMS.includes?(name)
       end
 
       content.scan(/params\.fetch\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])/) do |m|
+        next unless ruby_code_position?(content, m.begin(0))
+
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "query") unless name.empty?
       end
@@ -246,11 +251,15 @@ module Analyzer::Ruby
       end
 
       content.scan(/headers\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
+        next unless ruby_code_position?(content, m.begin(0))
+
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "header") unless name.empty?
       end
 
       content.scan(/cookies\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
+        next unless ruby_code_position?(content, m.begin(0))
+
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "cookie") unless name.empty?
       end

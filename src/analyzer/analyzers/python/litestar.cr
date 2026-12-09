@@ -61,9 +61,7 @@ module Analyzer::Python
     # injected, not read from the request. Keys count for handlers in the
     # declaring file, or everywhere when that file builds the `Litestar(...)`
     # app (app-level dependencies).
-    # ponytail: file scope, not Litestar's handler/controller/router scope;
-    # a same-named query param in another controller of that file is
-    # dropped too.
+    # Exclusions apply file-wide, including same-named query parameters in other controllers.
     PROVIDE_KEY_RE       = /['"]([A-Za-z_]\w*)['"]\s*:\s*Provide\s*\(/
     DEPENDENCIES_LINE_RE = /\bdependencies\s*[:=]/
     DEPENDENCY_KEY_RE    = /\bkey\s*=\s*['"]([A-Za-z_]\w*)['"]/

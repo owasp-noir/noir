@@ -1,9 +1,18 @@
 require "../../models/analyzer"
 require "../../miniparsers/ruby_callee_extractor"
 require "../../miniparsers/extraction_result_cache"
+require "../../utils/jvm_delimiter"
+require "../../utils/top_level_split"
 require "../../utils/text_file"
 
 module Analyzer::Ruby
+  # Request body variables tracked while a controller or route block is
+  # scanned. Rails and Sinatra share the same JSON body access idioms.
+  class RubyJsonBody
+    getter raw = Set(String).new
+    getter parsed = Set(String).new
+  end
+
   abstract class RubyEngine < Analyzer
     HTTP_VERBS = ["get", "post", "put", "delete", "patch", "head", "options"]
 
@@ -172,11 +181,69 @@ module Analyzer::Ruby
     RACK_ENV_HEADER_RE = /request\.env\[\s*['"]HTTP_([^'"]+)['"]\s*\]/
 
     protected def each_rack_env_header(line : String, &)
-      line.scan(RACK_ENV_HEADER_RE) do |m|
+      return unless line.includes?("request.env")
+
+      source = Noir::RubyCalleeExtractor.strip_comment(line, preserve_strings: true)
+      return unless source.includes?("request.env")
+
+      source.scan(RACK_ENV_HEADER_RE) do |m|
+        next unless ruby_code_position?(source, m.begin(0))
+
         # `HTTP_VERSION` is the server's protocol variable, not a header.
         next if m[1] == "VERSION"
         yield m[1].split('_').map(&.capitalize).join('-')
       end
+    end
+
+    # Param extractors keep quoted keys intact (`params["id"]`), so matching
+    # them against a string-preserving line also sees examples in messages.
+    # Check only candidate matches and reject positions inside ordinary Ruby
+    # strings. Double-quoted interpolation remains executable:
+    # `"#{params[:id]}"` is still a real request read.
+    protected def ruby_code_position?(source : String, offset : Int32) : Bool
+      return false if offset >= source.bytesize
+
+      quote = 0_u8
+      escaped = false
+      interpolation_depth = -1
+      index = 0
+
+      while index < offset
+        byte = source.byte_at(index)
+        if quote != 0
+          if escaped
+            escaped = false
+          elsif byte == '\\'.ord
+            escaped = true
+          elsif quote == '"'.ord && interpolation_depth < 0 &&
+                byte == '#'.ord && index + 1 < offset &&
+                source.byte_at(index + 1) == '{'.ord
+            quote = 0_u8
+            interpolation_depth = 0
+            index += 1
+          elsif byte == quote
+            quote = 0_u8
+          end
+        elsif interpolation_depth >= 0
+          if byte == '"'.ord || byte == '\''.ord || byte == '`'.ord
+            quote = byte
+          elsif byte == '{'.ord
+            interpolation_depth += 1
+          elsif byte == '}'.ord
+            if interpolation_depth == 0
+              interpolation_depth = -1
+              quote = '"'.ord.to_u8
+            else
+              interpolation_depth -= 1
+            end
+          end
+        elsif byte == '"'.ord || byte == '\''.ord || byte == '`'.ord
+          quote = byte
+        end
+        index += 1
+      end
+
+      quote == 0
     end
 
     # Ruby's `"#{expr}"` interpolation in a route literal — e.g.
@@ -210,6 +277,24 @@ module Analyzer::Ruby
       roots
     end
 
+    # Sinatra and Padrino only emit routes from lines that begin with an HTTP
+    # verb. Most Ruby files contain no such line, so check the whole buffer
+    # once before allocating line arrays, folding calls or stripping comments.
+    # Sinatra also accepts `route :get, ...`; Padrino's parser does not.
+    RUBY_HTTP_ROUTE_CANDIDATE_RE    = /(?:\A|\n)[ \t]*(?:get|post|put|delete|patch|head|options)\b/
+    RUBY_SINATRA_ROUTE_CANDIDATE_RE = Regex.union(
+      RUBY_HTTP_ROUTE_CANDIDATE_RE,
+      /(?:\A|\n)[ \t]*route\b/,
+    )
+
+    protected def ruby_http_route_candidate?(source : String) : Bool
+      content_matches?(source, RUBY_HTTP_ROUTE_CANDIDATE_RE)
+    end
+
+    protected def ruby_sinatra_route_candidate?(source : String) : Bool
+      content_matches?(source, RUBY_SINATRA_ROUTE_CANDIDATE_RE)
+    end
+
     # Walk Ruby sources (`.rb` / `.ru`) in parallel. Used by analyzers
     # that scan the whole tree (Sinatra, Grape, Roda, WEBrick);
     # Rails/Hanami target specific config files directly. Candidates
@@ -223,6 +308,63 @@ module Analyzer::Ruby
 
     protected def parallel_file_scan(&block : String -> Nil) : Nil
       scan_files(get_files_by_extensions(RUBY_SOURCE_EXTENSIONS), &block)
+    end
+
+    JSON_BODY_ASSIGN_RE  = /(?<![\w.@$])([a-z_]\w*)\s*(\|\|=|=(?![=~>]))/
+    JSON_BODY_RAW_RE     = /\Arequest\.body\.read\b(?:\(\s*\))?/
+    JSON_BODY_PARSE_RE   = /(?<![\w.:])(?:::)?JSON\.parse!?\s*(\()\s*(request\.body\.read\b(?:\(\s*\))?|[a-z_]\w*)\s*(?=[,)])/
+    JSON_BODY_KEY_RE     = /\A\s*(?:\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]|\.(?:fetch|dig)\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])\s*(?=[,)]))/
+    JSON_BODY_RHS_END_RE = /\A\s*(?:\z|[})]|\b(?:end|if|unless)\b)/
+    JSON_BODY_STATEMENTS = Noir::TopLevelSplit::Rules.new
+
+    protected def ruby_json_body_params(line : String, body : RubyJsonBody) : Array(Param)
+      params = [] of Param
+      return params if body.raw.empty? && body.parsed.empty? && !line.includes?("JSON") && !line.includes?("request.body")
+
+      statements = line.includes?(';') ? Noir::TopLevelSplit.split(line, ';', JSON_BODY_STATEMENTS) : [line]
+      statements.each do |statement|
+        masked = Noir::RubyCalleeExtractor.strip_comment(statement)
+        assignment = JSON_BODY_ASSIGN_RE.match(masked)
+        parsed_rhs = false
+
+        # Read existing parsed values before updating an assignment so
+        # `data = data["customer"]` still reads the old data object.
+        body.parsed.each do |var|
+          next unless masked.includes?(var)
+          masked.scan(/(?<![\w.@$])#{Regex.escape(var)}\b/) do |match|
+            add_ruby_json_key(params, statement[match.end(0)..])
+          end
+        end
+
+        masked.scan(JSON_BODY_PARSE_RE) do |match|
+          source = match[2]
+          next unless source.starts_with?("request.body.read") || body.raw.includes?(source)
+          next unless close = Noir::JvmDelimiter.find_matching_delimiter(masked, match.begin(1), '(', ')')
+          add_ruby_json_key(params, statement[(close + 1)..])
+          if assignment && match.begin(0) >= assignment.end(0) && masked[assignment.end(0)...match.begin(0)].blank?
+            parsed_rhs = masked[(close + 1)..].matches?(JSON_BODY_RHS_END_RE)
+          end
+        end
+
+        next unless assignment
+        name = assignment[1]
+        next if assignment[2] == "||=" && (body.raw.includes?(name) || body.parsed.includes?(name))
+
+        rhs = masked[assignment.end(0)..].lstrip
+        raw = JSON_BODY_RAW_RE.match(rhs)
+        body.raw.delete(name)
+        body.parsed.delete(name)
+        body.raw << name if raw && rhs[raw.end(0)..].matches?(JSON_BODY_RHS_END_RE)
+        body.parsed << name if parsed_rhs
+      end
+      params
+    end
+
+    private def add_ruby_json_key(params : Array(Param), suffix : String)
+      if match = JSON_BODY_KEY_RE.match(suffix)
+        name = (match[1]? || match[2]? || match[3]? || match[4]?).to_s
+        params << Param.new(name, "", "json")
+      end
     end
 
     # The file's text with the parts Ruby never runs blanked out: `=begin` …

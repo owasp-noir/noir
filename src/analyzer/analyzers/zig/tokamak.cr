@@ -202,8 +202,9 @@ module Analyzer::Zig
       text = prepared[:comments]
       stripped = prepared[:non_code]
       code_chars = prepared[:non_code_chars]
+      line_starts = prepared[:line_starts]
       bodies = if include_callee
-                 table = Noir::ZigCalleeExtractor.function_table_from(code_chars, path)
+                 table = Noir::ZigCalleeExtractor.function_table_from(code_chars, path, line_starts)
                  Noir::ZigCalleeExtractor.function_bodies_from(table, path)
                else
                  {} of String => Noir::ZigCalleeExtractor::FunctionBody
@@ -212,12 +213,12 @@ module Analyzer::Zig
       # tokamak's own client tests register `.get("/ping", …)`), not endpoints.
       test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
 
-      emit_route_array(path, text, code_chars, bodies, test_blocks, include_callee)
-      emit_controller_routes(path, content, text, stripped, code_chars, mounts, test_blocks, include_callee)
+      emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, include_callee)
+      emit_controller_routes(path, content, text, stripped, line_starts, code_chars, mounts, test_blocks, include_callee)
     end
 
     # Inline `tk.Route` array routes (.get/.post/.group/…).
-    private def emit_route_array(path, text, code_chars, bodies, test_blocks, include_callee)
+    private def emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, include_callee)
       events = collect_events(text, code_chars)
       stack = [] of GroupFrame
 
@@ -235,7 +236,7 @@ module Analyzer::Zig
         url = join_route(prefix, ev[:path])
         name = ev[:handler].includes?('.') ? ev[:handler].split('.').last : ev[:handler]
         callees = include_callee ? body_callees(bodies, name, path) : [] of Noir::ZigCalleeExtractor::Entry
-        emit(path, text, ev[:off], url, ev[:method], callees)
+        emit(path, line_starts, ev[:off], url, ev[:method], callees)
       end
     end
 
@@ -246,7 +247,7 @@ module Analyzer::Zig
     # mounted, or its mount chain crosses a route-value reference we don't
     # expand. `const` routes name a handler defined elsewhere, so they carry no
     # inline body and thus no callees.
-    private def emit_controller_routes(path, content, text, stripped, stripped_chars, mounts, test_blocks, include_callee)
+    private def emit_controller_routes(path, content, text, stripped, line_starts, stripped_chars, mounts, test_blocks, include_callee)
       has_fn = content.includes?("pub fn @\"")
       has_const = content.includes?("pub const @\"")
       return unless has_fn || has_const
@@ -260,9 +261,9 @@ module Analyzer::Zig
           rel = m[2]
           offset = m.begin(0) || 0
           next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
-          callees = include_callee ? route_fn_callees(stripped_chars, m.end(0) || 0, path) : [] of Noir::ZigCalleeExtractor::Entry
+          callees = include_callee ? route_fn_callees(stripped_chars, m.end(0) || 0, path, line_starts) : [] of Noir::ZigCalleeExtractor::Entry
           prefixes_for(file_mounts, enclosing_struct(regions, offset)).each do |pre|
-            emit(path, text, offset, join_route(pre, rel), method, callees)
+            emit(path, line_starts, offset, join_route(pre, rel), method, callees)
           end
         end
       end
@@ -274,7 +275,7 @@ module Analyzer::Zig
           offset = m.begin(0) || 0
           next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
           prefixes_for(file_mounts, enclosing_struct(regions, offset)).each do |pre|
-            emit(path, text, offset, join_route(pre, rel), method, [] of Noir::ZigCalleeExtractor::Entry)
+            emit(path, line_starts, offset, join_route(pre, rel), method, [] of Noir::ZigCalleeExtractor::Entry)
           end
         end
       end
@@ -349,7 +350,7 @@ module Analyzer::Zig
     # The 1-hop callees inside a `@"METHOD /path"` function body. `function_table`
     # keys on plain `fn name(`, so the `@"…"`-named handlers are resolved here
     # directly by brace-matching from the function header.
-    private def route_fn_callees(chars : Array(Char), after_name : Int32, path : String) : Array(Noir::ZigCalleeExtractor::Entry)
+    private def route_fn_callees(chars : Array(Char), after_name : Int32, path : String, line_starts : Array(Int32)) : Array(Noir::ZigCalleeExtractor::Entry)
       paren = index_of(chars, after_name, '(')
       return [] of Noir::ZigCalleeExtractor::Entry if paren.nil?
       close_paren = Noir::ZigCalleeExtractor.find_matching(chars, paren, '(', ')')
@@ -366,7 +367,7 @@ module Analyzer::Zig
           i += 1
         end
       end
-      Noir::ZigCalleeExtractor.callees_for_body(body, path, Noir::ZigCalleeExtractor.line_at(chars, brace))
+      Noir::ZigCalleeExtractor.callees_for_body(body, path, Noir::ZigCalleeExtractor.line_at(line_starts, brace))
     end
 
     private def index_of(chars : Array(Char), from : Int32, char : Char) : Int32?
@@ -378,9 +379,9 @@ module Analyzer::Zig
       nil
     end
 
-    private def emit(path, text, offset, url, method, callees : Array(Noir::ZigCalleeExtractor::Entry))
+    private def emit(path, line_starts, offset, url, method, callees : Array(Noir::ZigCalleeExtractor::Entry))
       params = Noir::URLPath.params(url, Noir::URLPath::COLON_IDENT)
-      line = Noir::ZigCalleeExtractor.line_at(text, offset)
+      line = Noir::ZigCalleeExtractor.line_at(line_starts, offset)
       details = Details.new(PathInfo.new(path, line))
       endpoint = Endpoint.new(url, method, params, details)
       Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?

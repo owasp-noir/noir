@@ -337,7 +337,9 @@ module Analyzer::Crystal
       return Endpoint.new("", "") unless content.includes?('"') || content.includes?("'")
 
       # Controller-action form first (Amber's primary DSL).
-      if match = content.match(CONTROLLER_ROUTE_RE)
+      content.scan(CONTROLLER_ROUTE_RE) do |match|
+        next unless crystal_code_position?(content, match.begin(1))
+
         verb = match[1]
         path = normalize_crystal_interpolation(match[2])
         if verb == "ws"

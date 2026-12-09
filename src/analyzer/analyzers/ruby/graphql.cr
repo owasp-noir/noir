@@ -106,7 +106,7 @@ module Analyzer::Ruby
         mount ||= file_mount
       end
       @units.each_key { |name| (@by_last_segment[name.split("::").last] ||= [] of String) << name }
-      # ponytail: one mount per scan; per-schema mounts if a repo serves several.
+      # All schemas in the scan share a single mount path.
       mount = mount ? "/#{mount.lstrip('/')}" : Specification::GraphqlSdlParser::DEFAULT_GRAPHQL_PATH
 
       seen = Set(String).new
@@ -199,8 +199,8 @@ module Analyzer::Ruby
     private def statement(lines : Array(String), start : Int32) : Tuple(String, Int32)
       stmt = Noir::RubyCalleeExtractor.strip_comment(lines[start], preserve_strings: true).rstrip
       i = start
-      # ponytail: paren/bracket counting ignores string contents; the 20-line
-      # cap bounds the damage of a stray `(` inside a description.
+      # The 20-line cap bounds raw delimiter counting when a description contains an unmatched
+      # parenthesis or bracket.
       while i + 1 < lines.size && i - start < 20 && (stmt.ends_with?(',') || stmt.ends_with?('\\') ||
             stmt.count('(') > stmt.count(')') || stmt.count('[') > stmt.count(']'))
         i += 1

@@ -22,6 +22,9 @@ expected_endpoints = [
   Endpoint.new("/items/mixed", "POST", [Param.new("name", "", "body"), Param.new("body", "", "body")]),
   Endpoint.new("/items/union", "POST", [Param.new("body", "", "body")]),
   Endpoint.new("/items/raw", "POST", [Param.new("body", "", "body")]),
+  Endpoint.new("/items/users", "DELETE", [
+    Param.new("personId", "", "body"), Param.new("sharedWithId", "", "body"), Param.new("sharedById", "", "body"),
+  ]),
 ]
 
 FunctionalTester.new("fixtures/typescript/nestjs_dto_params/", {

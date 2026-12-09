@@ -29,7 +29,6 @@ module Analyzer::Scala
 
       # First pass: find all routes files and Scala controller files
       file_list.each do |path|
-        next unless File.exists?(path)
         # Skip test sources: Play's own repo parks ~300 phantom
         # endpoints in `dev-mode/sbt-plugin/src/sbt-test/.../conf/routes`
         # (sbt-plugin test fixtures) and `dev-mode/play-routes-compiler/
@@ -488,7 +487,6 @@ module Analyzer::Scala
 
           endpoint = create_endpoint(route_path, method, path, index + 1)
 
-          # Extract path parameters
           extract_path_params(endpoint, route_path)
 
           # Extract query parameters from action signature

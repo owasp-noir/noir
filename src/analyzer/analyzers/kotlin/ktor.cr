@@ -7,15 +7,10 @@ module Analyzer::Kotlin
   class Ktor < Analyzer
     analyzer_for "kotlin_ktor"
 
-    KOTLIN_EXTENSION = "kt"
-
     def analyze
       include_callee = callees_needed?
-      file_list = all_files()
-      kotlin_files = file_list.select do |path|
-        path.ends_with?(".#{KOTLIN_EXTENSION}") &&
-          File.exists?(path) &&
-          !KotlinEngine.test_path?(base_relative_path(path))
+      kotlin_files = get_files_by_extension(".kt").select do |path|
+        path.ends_with?(".kt") && !KotlinEngine.test_path?(base_relative_path(path))
       end
       file_contents = Hash(String, String).new
       paths_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
@@ -102,7 +97,7 @@ module Analyzer::Kotlin
     # are matched by name; when one name is declared in several Gradle
     # modules, call sites in the function's own module win, so two services
     # that each mount their own `fun Route.api()` keep apart.
-    # ponytail: two same-named functions in one module share call sites.
+    # Functions with the same name in one module share call sites.
     class MountPrefixes
       # Past this many placements for one function, keep its own URL.
       MAX_PREFIXES = 1024

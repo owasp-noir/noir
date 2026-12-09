@@ -1,4 +1,5 @@
 require "../minilexers/csharp_lexer"
+require "./extraction_result_cache"
 
 module Noir
   # The declarations of one C# source file, read off `CSharpLexer`'s masked
@@ -219,8 +220,64 @@ module Noir
   class CSharpDeclParser
     include CSharpDecl
 
+    # C# frameworks often inspect the same source file independently (MVC,
+    # Carter, Minimal APIs, Wolverine, and FastEndpoints all consume this
+    # declaration model). Keep the parsed model for the duration of one scan
+    # so those analyzers share the linear parse instead of rebuilding it.
+    # The cache is bounded by both entry count and source bytes; a few generated
+    # or very large files must not retain an unbounded AST in a long scan.
+    PARSE_CACHE_MAX_ENTRIES      = 2048
+    PARSE_CACHE_MAX_SOURCE_BYTES = 256 * 1024
+    PARSE_CACHE_MAX_BYTES        = 8 * 1024 * 1024
+
+    @@parse_cache = Hash(String, Tuple(CSharpDecl::Unit, Int32)).new
+    @@parse_cache_order = [] of String
+    @@parse_cache_bytes = 0
+    @@parse_cache_mutex = Mutex.new
+
+    def self.clear_parse_cache! : Nil
+      @@parse_cache_mutex.synchronize do
+        @@parse_cache.clear
+        @@parse_cache_order.clear
+        @@parse_cache_bytes = 0
+        nil
+      end
+    end
+
     def self.parse(lexer : CSharpLexer) : CSharpDecl::Unit
-      new(lexer).parse
+      # Comments are blanked by `code_source`, which is also what the parser
+      # reads for declaration text. It preserves line breaks and whitespace,
+      # so this canonical key shares parses across comment-only edits without
+      # conflating source that would produce different locations or literals.
+      key = lexer.code_source
+      return new(lexer).parse if key.bytesize > PARSE_CACHE_MAX_SOURCE_BYTES
+
+      cached = @@parse_cache_mutex.synchronize { @@parse_cache[key]?.try(&.[0]) }
+      return cached if cached
+
+      unit = new(lexer).parse
+      key_bytes = key.bytesize
+      existing = nil.as(CSharpDecl::Unit?)
+      @@parse_cache_mutex.synchronize do
+        if entry = @@parse_cache[key]?
+          # Another analyzer may have parsed this source while this caller
+          # was building its unit. Use the shared instance in that case.
+          existing = entry[0]
+        else
+          while !@@parse_cache_order.empty? &&
+                (@@parse_cache.size >= PARSE_CACHE_MAX_ENTRIES || @@parse_cache_bytes + key_bytes > PARSE_CACHE_MAX_BYTES)
+            oldest = @@parse_cache_order.shift
+            if evicted = @@parse_cache.delete(oldest)
+              @@parse_cache_bytes -= evicted[1]
+            end
+          end
+          @@parse_cache[key] = {unit, key_bytes}
+          @@parse_cache_order << key
+          @@parse_cache_bytes += key_bytes
+        end
+      end
+
+      existing || unit
     end
 
     @m : Array(Char)
@@ -863,4 +920,6 @@ module Noir
       end
     end
   end
+
+  ExtractionResultCache.register_clearer { CSharpDeclParser.clear_parse_cache! }
 end

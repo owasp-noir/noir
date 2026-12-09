@@ -263,8 +263,7 @@ module Noir
       FileResult.new(routes, context_path)
     end
 
-    # 0-based line of an element. ponytail: libxml2 stores it in a UInt16,
-    # so it saturates past line 65535.
+    # The element line is zero-based. libxml2 saturates its UInt16 line number at 65535.
     private def xml_row(node : XML::Node) : Int32
       node.to_unsafe.value.line.to_i - 1
     end

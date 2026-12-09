@@ -106,9 +106,8 @@ module Analyzer::Crystal
       lines.each_with_index do |line, index|
         line_no = index + 1
 
-        # ponytail: arms are scoped by indentation, which `crystal tool
-        # format` makes reliable; unformatted code leaves the case early and
-        # its params land on the parent command.
+        # Indentation scopes each case arm. Unformatted arms can leave parameters on the parent
+        # command.
         unless cases.empty? || line.blank?
           indent = line.size - line.lstrip.size
           while frame = cases.last?
@@ -129,8 +128,8 @@ module Analyzer::Crystal
         end
         targets = cases.last?.try(&.arm) || [root_url]
         offset = cases.last?.try(&.offset) || 0
-        # ponytail: a chain is picked up at the first branch on a known
-        # variable; earlier branches on other conditions stay unscoped.
+        # Branch scoping starts at the first condition on a known variable. Earlier branches remain
+        # unscoped.
         if (m = line.match(GUARD_BRANCH)) && (subs = guards[m[1]]?) && cases.last?.try(&.column) != line.size - line.lstrip.size
           chain = ArgvCase.new(targets, false, line_no)
           chain.column = line.size - line.lstrip.size

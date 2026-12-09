@@ -181,8 +181,7 @@ module Analyzer::Python
       # Tree-sitter pre-pass: one parse yields every
       # `@<router>.route(...)`/`@<router>.<method>(...)` decorator and
       # every `<name> = (flask.)?Blueprint(url_prefix=...)` declaration.
-      # Previously each table re-parsed the file; multi-line decorators
-      # still need the AST (regex can't see them).
+      # The AST also covers multiline decorators.
       ts_decorations, ts_blueprints = Noir::TreeSitterPythonRouteExtractor.extract_decorations_and_blueprints(
         file_content, ["flask"], rule_wrappers: true
       )
@@ -1452,8 +1451,8 @@ module Analyzer::Python
     # the pass will reach, on `Noir::WorkerThreads`; the sequential pass then
     # takes the parse from the memo instead of doing it on the analyzer's
     # own fiber, and its output and order are unchanged.
-    # ponytail: warms at most half the memo's capacity so nothing warmed is
-    # evicted before use; files past that are parsed inline as before.
+    # Warm at most half the cache capacity to limit eviction before use. Parse remaining files on
+    # demand.
     private def prefetch_flask_parses(paths : Array(::String)) : Nil
       sources = [] of ::String
       paths.each do |path|
@@ -2316,8 +2315,7 @@ module Analyzer::Python
 
     # A parser declared at module level in `path` or in the module it is
     # imported from; `self.<parser>` is read off the whole file.
-    # ponytail: two classes of one file binding the same `self.<parser>`
-    # share their arguments.
+    # Classes in the same file share parser arguments for identical `self.<parser>` names.
     private def module_reqparse_arguments(path : ::String, receiver : ::String) : Array(Tuple(::String, Array(::String)))?
       file, name = receiver.starts_with?("self.") ? {path, receiver} : imported_declaration(path, receiver) || {path, receiver}
       key = {file, name}

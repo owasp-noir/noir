@@ -778,7 +778,7 @@ describe Noir::TreeSitterJavaParameterExtractor do
       ])
     end
 
-    it "still lets a method-level consumes form pin a later @RequestBody" do
+    it "does not invent a form field for a raw string body" do
       source = <<-JAVA
         class C {
             @PostMapping(value = "/f", consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE)
@@ -787,7 +787,25 @@ describe Noir::TreeSitterJavaParameterExtractor do
         JAVA
       no_fields = Hash(String, Array(Noir::TreeSitterJavaParameterExtractor::FieldInfo)).new
       params = method_params(source, "C", "f", "POST", "form", no_fields)
-      params.map { |p| {p.name, p.param_type} }.should eq([{"flag", "query"}, {"body", "form"}])
+      params.map { |p| {p.name, p.param_type} }.should eq([{"flag", "query"}])
+    end
+
+    it "infers literal keys read from a Jackson JsonNode parsed from a raw body" do
+      source = <<-JAVA
+        import com.fasterxml.jackson.databind.JsonNode;
+        import com.fasterxml.jackson.databind.ObjectMapper;
+        class C {
+            ObjectMapper mapper = new ObjectMapper();
+            @PostMapping("/f")
+            public void f(@RequestBody String jsonBody) throws Exception {
+                JsonNode data = mapper.readTree(jsonBody);
+                data.get("paymentKey").asText();
+            }
+        }
+        JAVA
+      no_fields = Hash(String, Array(Noir::TreeSitterJavaParameterExtractor::FieldInfo)).new
+      params = method_params(source, "C", "f", "POST", "json", no_fields)
+      params.map { |p| {p.name, p.param_type} }.should eq([{"paymentKey", "json"}])
     end
   end
 

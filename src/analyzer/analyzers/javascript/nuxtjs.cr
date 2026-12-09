@@ -210,7 +210,6 @@ module Analyzer::Javascript
           details = Details.new(PathInfo.new(path, line))
           endpoint.details = details
 
-          # Extract path parameters from URL
           Noir::URLPath.add_params(endpoint, url, Noir::URLPath::COLON_WORD)
 
           h3_params.each { |param| endpoint.push_param(param) }
@@ -224,23 +223,8 @@ module Analyzer::Javascript
       end
     end
 
-    # Fold candidates that resolve to the same (app root, URL, method) into one
-    # endpoint, merging params, callees and code paths.
-    #
-    # This used to run inside the scan: the first file to reach the mutex kept
-    # the endpoint and every later one was discarded outright, params, callees
-    # and code path included. `parallel_file_scan` hands files to N workers, so
-    # "first" meant "whichever fiber won", which had two consequences. Within
-    # one app, `users.ts` and `users/index.ts` both resolve to `ANY /api/users`
-    # and the losing file's params vanished — and since the loser never reached
-    # the optimizer, the deterministic sort there never saw it, so `-f json`
-    # differed between runs of the same scan. Across apps in a monorepo, one
-    # `auth.ts` erased the other's route entirely.
-    #
-    # Folding after the scan over a sorted list makes the merge order — and so
-    # the emitted `code_paths` and `params` order — depend only on the source
-    # tree. Duplicates that survive as separate app roots still carry the same
-    # URL, which the optimizer merges by its own documented rules.
+    # Merge candidates by app root, URL, and method after sorting them. This keeps
+    # parameter and source order independent of worker completion order.
     private def fold_route_candidates(candidates : Array(Tuple(String, Endpoint))) : Array(Endpoint)
       ordered = candidates.sort_by do |candidate|
         app_root, endpoint = candidate

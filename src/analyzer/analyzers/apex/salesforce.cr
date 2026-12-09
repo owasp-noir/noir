@@ -17,8 +17,7 @@ module Analyzer::Apex
   # - `webservice static` methods are SOAP operations on
   #   `/services/Soap/class/<Class>`, disambiguated by `#<method>`.
   #
-  # ponytail: a managed package's namespace prefix (`/services/apexrest/ns/...`,
-  # `apex://ns.Class/...`) is not read from sfdx-project.json.
+  # Managed package namespace prefixes from `sfdx-project.json` are omitted.
   class Salesforce < Analyzer
     analyzer_for "apex_salesforce"
 

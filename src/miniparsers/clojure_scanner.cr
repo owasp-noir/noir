@@ -111,6 +111,12 @@ module Noir
       symbol == "comment" || symbol == "clojure.core/comment"
     end
 
+    # `(quote ...)` is the list form of the reader's `'(...)` prefix. Keep
+    # namespaced user functions named `quote` distinct from the core form.
+    def quote_form?(symbol : String) : Bool
+      symbol == "quote" || symbol == "clojure.core/quote"
+    end
+
     # Offset just past the form that starts at `index` (a non-whitespace byte).
     # Quote/unquote/deref prefixes and the `#{`, `#(`, `#"`, `#?(`, `#?@(`
     # dispatch forms stay attached to the form they introduce. An

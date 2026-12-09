@@ -49,6 +49,23 @@ module Analyzer::Javascript
     # and must not reach this cache.
     @dynamic_regex_cache = Hash(String, Regex).new
 
+    # `route_recorded_for_file?` is used by framework-specific fallbacks
+    # while they append to one scan-wide result. Keep an incremental index
+    # so every route does not rescan all earlier endpoints.
+    @route_recorded_result_id : UInt64? = nil
+    @route_recorded_indexed_count = 0
+    @route_recorded_keys = Set({String, String, String}).new
+
+    def initialize(options : Hash(String, YAML::Any))
+      super(options)
+    end
+
+    protected def reset_route_recording_index : Nil
+      @route_recorded_result_id = nil
+      @route_recorded_indexed_count = 0
+      @route_recorded_keys.clear
+    end
+
     protected def cached_regex(key : String, & : -> Regex) : Regex
       @dynamic_regex_cache.fetch(key) do
         @dynamic_regex_cache[key] = yield
@@ -345,11 +362,25 @@ module Analyzer::Javascript
     # Matching the file as well keeps the intra-file de-duplication the
     # guard exists for and lets a genuine second declaration through, where
     # the optimizer merges the two into one endpoint with both code paths.
+    # Index only endpoints appended since the previous lookup; rescanning
+    # the growing result for every fallback route made large files quadratic.
     protected def route_recorded_for_file?(result : Array(Endpoint), path : String, url : String, method : String) : Bool
-      result.any? do |endpoint|
-        endpoint.url == url && endpoint.method == method &&
-          endpoint.details.code_paths.any? { |code_path| code_path.path == path }
+      result_id = result.object_id
+      if @route_recorded_result_id != result_id || result.size < @route_recorded_indexed_count
+        @route_recorded_result_id = result_id
+        @route_recorded_indexed_count = 0
+        @route_recorded_keys.clear
       end
+
+      while @route_recorded_indexed_count < result.size
+        endpoint = result[@route_recorded_indexed_count]
+        endpoint.details.code_paths.each do |code_path|
+          @route_recorded_keys << {code_path.path, endpoint.url, endpoint.method}
+        end
+        @route_recorded_indexed_count += 1
+      end
+
+      @route_recorded_keys.includes?({path, url, method})
     end
 
     # Request inputs an h3 event handler (Nuxt server routes, Nitro) reads

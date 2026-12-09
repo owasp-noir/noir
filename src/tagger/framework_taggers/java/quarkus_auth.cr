@@ -368,8 +368,8 @@ class QuarkusAuthTagger < FrameworkTagger
       root = config_root(path)
       unless enforcer.empty? && enforcer_paths.empty?
         enabled = enforcer["enable"]?.try(&.downcase) == "true" && enforcer.fetch("enforcement-mode", "ENFORCING").upcase == "ENFORCING"
-        # ponytail: a path with any method DISABLED counts as disabled for
-        # every method; a missed guard is better than an invented one.
+        # A disabled method disables the inferred guard for the whole path to avoid claiming
+        # unverified coverage.
         disabled = enforcer_paths.values.select { |fields| fields.any? { |key, value| key.ends_with?("enforcement-mode") && value.upcase == "DISABLED" } }
         paths = disabled.flat_map { |fields| "#{fields["path"]?},#{fields["paths"]?}".split(',').map(&.strip).reject(&.empty?) }
         @enforcers << PolicyEnforcer.new(root, root != File.dirname(Noir::PathScope.expand(path)), enabled, paths)

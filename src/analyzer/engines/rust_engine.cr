@@ -35,6 +35,17 @@ module Analyzer::Rust
       path_under_crate_roots?(path, crate_roots)
     end
 
+    # Rust analyzers with project-wide route indexes must use the same file
+    # gate as the per-file pass. Walking every registered `.rs` file here
+    # lets unrelated crates contribute routes and parses test/unsupported
+    # crates that the analyzer itself will discard. Cache the accepted set because
+    # several indexes may need it before the main file scan.
+    @accepted_rust_files : Array(String)?
+
+    protected def accepted_rust_files : Array(String)
+      @accepted_rust_files ||= scan_target_files.select { |path| scan_accepts?(path) }
+    end
+
     # The Cargo dependencies that identify this analyzer's framework. An
     # analyzer that declares them is only shown files inside a crate that
     # actually depends on one — without that, every Rust analyzer sees every
@@ -734,7 +745,8 @@ module Analyzer::Rust
     # `AwebJson<T, E>` / `AwebQueryParameter<T, E>`. `Json<Vec<T>>` is a
     # JSON array of `T`, so its params are `T`'s fields.
     EXTRACTOR_TARGET_RES = EXTRACTOR_KINDS.keys.to_h do |kind|
-      {kind, /(?<!\w)(?:Aweb)?#{kind}(?:Parameter)?\s*<\s*(?:(?:(?:std::)?vec::)?Vec\s*<\s*)?((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*[<>,]/}
+      name = kind == "Form" ? "(?:Multipart)?Form" : kind
+      {kind, /(?<!\w)(?:Aweb)?#{name}(?:Parameter)?\s*<\s*(?:(?:(?:std::)?vec::)?Vec\s*<\s*)?((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*[<>,]/}
     end
 
     # Push the params a `kind` extractor parameter (its source `text`)
@@ -917,7 +929,7 @@ module Analyzer::Rust
       nil
     end
 
-    private def rust_imports(file : String) : Noir::RustUseImports::Imports
+    protected def rust_imports(file : String) : Noir::RustUseImports::Imports
       cached = @rust_resolve_mutex.synchronize { @rust_imports_by_file[file]? }
       return cached if cached
       imports = Noir::RustUseImports.parse(read_file_content(file))

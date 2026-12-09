@@ -30,7 +30,7 @@ class NestjsAuthTagger < FrameworkTagger
   # tsoa `@Middlewares(...)` runs Express middleware in front of the handler.
   # Whole names only: `allowApiKeyAuthenticationIfPresent` and
   # `unauthorisedInDemo` sit in the same lists and refuse no anonymous caller.
-  # ponytail: judged by name; reading each middleware's definition is the upgrade.
+  # Middleware is classified by name alone.
   MIDDLEWARES_CALL     = /\A@Middlewares\s*\(/
   AUTH_MIDDLEWARE_NAME = /\A(?:isAuthenticated|ensureAuthenticated|ensureLoggedIn|requireAuth|requireLogin|authMiddleware)\z/
 
@@ -97,9 +97,8 @@ class NestjsAuthTagger < FrameworkTagger
   SET_METADATA   = /SetMetadata\s*\(\s*([\w.$'"]+)\s*,\s*([^)]*?)\s*\)/
   TOP_LEVEL_DECL = /^(?:export\s+)?(?:const|function)\s+(\w+)\s*(?::[^=(]*)?(?:=\s*(?:async\s*)?)?\(\s*(?:\.\.\.)?(\w*)(?:\s*:[^=,)]*)?(?:\s*=\s*([^,)]+))?/m
   FLAG_PAIR      = /(\w+)\s*:\s*([^,}]+)/
-  # ponytail: a name heuristic for what the guard hands on to the auth
-  # service (`admin`, `permission`, `roles` are checked after login);
-  # reading that service is the upgrade.
+  # Infer the authorization level from the delegated method name. Names mentioning admin,
+  # permissions, or roles indicate a check after login.
   AUTHZ_KEY = /admin|role|permission|scope|polic/i
 
   # A decorator that sets one of the guard's metadata keys: the literal it

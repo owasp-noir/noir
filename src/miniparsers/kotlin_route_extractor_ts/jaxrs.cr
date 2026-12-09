@@ -4,8 +4,8 @@
 # the Java extractor's annotation tables, so the analyzers only pick the
 # parser by file extension.
 #
-# ponytail: same-file sub-resource locators only; `@BeanParam`, interface /
-# superclass inheritance and cross-file sub-resources are Java-only so far.
+# Only same-file sub-resource locators are supported. `@BeanParam`, inherited routes, and cross-file
+# sub-resources are handled by the Java extractor only.
 module Noir
   module TreeSitterKotlinRouteExtractor
     alias KotlinDtoIndex = Hash(String, Array(TreeSitterKotlinParameterExtractor::FieldInfo))

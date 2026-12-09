@@ -8,6 +8,7 @@ Route::get('/control', function (Request $request) {
 });
 Route::get('/posts', [PostController::class, 'index']);
 Route::post('/posts', [PostController::class, 'store']);
+Route::get('/report-period', [PostController::class, 'reportPeriod']);
 Route::post('/token', function (Request $request) {
     $a = $request->str('name');
     $b = $request->collect('tags');

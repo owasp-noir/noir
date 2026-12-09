@@ -1,0 +1,276 @@
+require "../ext/tree_sitter/tree_sitter"
+
+module Noir::FastifyContractExtractor
+  alias Node = LibTreeSitter::TSNode
+
+  record Entry, method : String, url : String, line : Int32
+  alias Table = Hash(String, Entry)
+
+  record Helper, offset : Int32, export_name : String?, factory : Bool, key_index : Int32
+  record Lookup, table_name : String, table : Table?, literal_key : String?, helper : Helper?, url_property : String
+  record Call, mount_offset : Int32?, line : Int32, keys : Array(String?)
+
+  # Only AST values are inspected. The caller supplies imported bindings
+  # and keeps the extracted facts after the tree is closed.
+  class Syntax
+    FUNCTIONS = {"function_declaration", "function_expression", "arrow_function"}
+
+    @scopes = Hash(Tuple(Int32, String), Hash(String, Node)).new
+
+    def initialize(@source : String)
+    end
+
+    def lookup(config : Node) : Lookup?
+      method = member(property(config, "method")) || return
+      url = member(property(config, "url") || property(config, "path")) || return
+      return unless method[1] == "method" && {"path", "url"}.includes?(url[1])
+      entry = method[0]
+      return unless node_type(entry) == "identifier" && text(entry) == text(url[0])
+      index = binding(entry) || return
+      return unless node_type(index) == "subscript_expression"
+      table = TreeSitter.field(index, "object") || return
+      key = TreeSitter.field(index, "index") || return
+      return unless node_type(table) == "identifier"
+
+      local = binding(table)
+      return if local && node_type(local) != "object"
+      Lookup.new(text(table), local.try { |obj| entries(obj, url[1]) }, literal(key), helper_for(key), url[1])
+    end
+
+    def entries(table : Node, url_property : String) : Table
+      result = Table.new
+      return result unless node_type(table) == "object"
+      TreeSitter.each_named_child(table) do |pair|
+        next unless node_type(pair) == "pair"
+        key = TreeSitter.field(pair, "key").try { |node| property_name(node) } || next
+        value = TreeSitter.field(pair, "value") || next
+        method = property(value, "method").try { |node| literal(node) } || next
+        url = property(value, url_property).try { |node| literal(node) } || next
+        result[key] = Entry.new(method, url, TreeSitter.node_start_row(pair) + 1)
+      end
+      result
+    end
+
+    # Match a call to its lexical function binding, or to the factory that
+    # initializes it in `const route = router(app)`.
+    def each_call(root : Node, locals : Hash(Int32, Bool), imports : Hash(String, Bool), &block : Int32?, String, Call ->)
+      TreeSitter.walk(root) do |node|
+        next unless node_type(node) == "call_expression"
+        callee = TreeSitter.field(node, "function").try { |fn| unwrap(fn) } || next
+        bound = node_type(callee) == "identifier" ? binding(callee) : nil
+        target = bound || callee
+        factory_call = node_type(target) == "call_expression" ? target : nil
+        if factory_call
+          callee = TreeSitter.field(factory_call, "function").try { |fn| unwrap(fn) } || next
+          bound = node_type(callee) == "identifier" ? binding(callee) : nil
+        end
+        next unless node_type(callee) == "identifier"
+        local_offset = bound.try { |fn| offset(fn) }
+        import_name = text(callee)
+        factory = local_offset ? locals[local_offset]? : imports[import_name]?
+        next if factory.nil? || factory != !factory_call.nil?
+
+        args = [] of String?
+        TreeSitter.field(node, "arguments").try do |arguments|
+          TreeSitter.each_named_arg(arguments) { |arg| args << literal(arg) }
+        end
+        block.call(local_offset, import_name, Call.new(factory_call.try { |call| mount_offset(call) }, TreeSitter.node_start_row(node) + 1, args))
+      end
+    end
+
+    # A factory attaches routes to the instance it was given, even when
+    # the returned helper is invoked inside a different plugin.
+    private def mount_offset(factory_call : Node) : Int32
+      arg = TreeSitter.field(factory_call, "arguments").try { |args| TreeSitter.first_named_arg(args) }
+      receiver = arg.try { |node| unwrap(node) }
+      return offset(factory_call) unless receiver && node_type(receiver) == "identifier"
+      value = binding(receiver) || return offset(factory_call)
+      if node_type(value) == "identifier"
+        owner = TreeSitter.parent(value)
+        while owner && {"required_parameter", "optional_parameter", "formal_parameters", "assignment_pattern"}.includes?(node_type(owner))
+          owner = TreeSitter.parent(owner)
+        end
+        if owner && FUNCTIONS.includes?(node_type(owner))
+          body = TreeSitter.field(owner, "body") || owner
+          return offset(body)
+        end
+      end
+      offset(value)
+    end
+
+    private def helper_for(key : Node) : Helper?
+      key = unwrap(key)
+      return unless node_type(key) == "identifier"
+      parameter = binding(key) || return
+      name = text(key)
+      ancestor = TreeSitter.parent(key)
+      while ancestor
+        if FUNCTIONS.includes?(node_type(ancestor))
+          index = parameters(ancestor).index { |param| offset(param) == offset(parameter) && text(param) == name }
+          return helper(ancestor, index) if index
+        end
+        ancestor = TreeSitter.parent(ancestor)
+      end
+    end
+
+    private def helper(fn : Node, key_index : Int32) : Helper?
+      parent = expression_parent(fn)
+      if parent && node_type(parent) == "return_statement"
+        ancestor = TreeSitter.parent(parent)
+        while ancestor && !FUNCTIONS.includes?(node_type(ancestor))
+          ancestor = TreeSitter.parent(ancestor)
+        end
+        return named_helper(ancestor, key_index, true) if ancestor
+      elsif parent && node_type(parent) == "arrow_function"
+        return named_helper(parent, key_index, true)
+      end
+      named_helper(fn, key_index, false)
+    end
+
+    private def named_helper(fn : Node, key_index : Int32, factory : Bool) : Helper?
+      parent = expression_parent(fn) || return
+      if node_type(parent) == "export_statement" && text(parent).starts_with?("export default")
+        return Helper.new(offset(fn), "default", factory, key_index)
+      end
+      if node_type(fn) == "function_declaration"
+        export = parent
+      elsif node_type(parent) == "variable_declarator"
+        declaration = TreeSitter.parent(parent) || return
+        export = TreeSitter.parent(declaration)
+      else
+        return
+      end
+      name_node = TreeSitter.field(node_type(fn) == "function_declaration" ? fn : parent, "name") || return
+      return unless node_type(name_node) == "identifier"
+      export_name = text(name_node) if export && node_type(export) == "export_statement"
+      Helper.new(offset(fn), export_name, factory, key_index)
+    end
+
+    private def expression_parent(node : Node) : Node?
+      parent = TreeSitter.parent(node)
+      while parent && {"parenthesized_expression", "as_expression", "satisfies_expression"}.includes?(node_type(parent))
+        parent = TreeSitter.parent(parent)
+      end
+      parent
+    end
+
+    private def binding(identifier : Node) : Node?
+      name = text(identifier)
+      scope = TreeSitter.parent(identifier)
+      while scope
+        type = node_type(scope)
+        if type == "statement_block" || type == "program" || FUNCTIONS.includes?(type)
+          bindings = @scopes[{offset(scope), type}] ||= scope_bindings(scope, type)
+          if value = bindings[name]?
+            return value
+          end
+        end
+        scope = TreeSitter.parent(scope)
+      end
+    end
+
+    private def scope_bindings(scope : Node, type : String) : Hash(String, Node)
+      bindings = Hash(String, Node).new
+      if FUNCTIONS.includes?(type)
+        parameters(scope).each { |pattern| record_pattern(bindings, pattern) }
+        return bindings
+      end
+      TreeSitter.each_named_child(scope) do |child|
+        node = child
+        if node_type(node) == "export_statement"
+          node = TreeSitter.field(node, "declaration") || next
+        end
+        case node_type(node)
+        when "function_declaration"
+          TreeSitter.field(node, "name").try { |name| bindings[text(name)] = node }
+        when "lexical_declaration", "variable_declaration"
+          TreeSitter.each_named_child(node) do |decl|
+            name = TreeSitter.field(decl, "name") || next
+            if node_type(name) == "identifier"
+              bindings[text(name)] = TreeSitter.field(decl, "value").try { |value| unwrap(value) } || name
+            else
+              record_pattern(bindings, name)
+            end
+          end
+        end
+      end
+      bindings
+    end
+
+    private def record_pattern(bindings : Hash(String, Node), pattern : Node) : Nil
+      case node_type(pattern)
+      when "identifier", "shorthand_property_identifier_pattern"
+        bindings[text(pattern)] = pattern
+      when "object_pattern", "array_pattern", "rest_pattern"
+        TreeSitter.each_named_child(pattern) { |child| record_pattern(bindings, child) }
+      when "assignment_pattern", "object_assignment_pattern"
+        TreeSitter.field(pattern, "left").try { |left| record_pattern(bindings, left) }
+      when "pair_pattern"
+        TreeSitter.field(pattern, "value").try { |value| record_pattern(bindings, value) }
+      end
+    end
+
+    private def parameters(fn : Node) : Array(Node)
+      params = [] of Node
+      if single = TreeSitter.field(fn, "parameter")
+        params << single
+      elsif list = TreeSitter.field(fn, "parameters")
+        TreeSitter.each_named_arg(list) do |param|
+          params << (TreeSitter.field(param, "pattern") || TreeSitter.field(param, "left") || param)
+        end
+      end
+      params
+    end
+
+    private def property(node : Node, name : String) : Node?
+      object = unwrap(node)
+      return unless node_type(object) == "object"
+      value = nil
+      TreeSitter.each_named_child(object) do |pair|
+        next unless node_type(pair) == "pair"
+        key = TreeSitter.field(pair, "key") || next
+        value = TreeSitter.field(pair, "value") if property_name(key) == name
+      end
+      value
+    end
+
+    private def member(node : Node?) : Tuple(Node, String)?
+      return unless node && node_type(node = unwrap(node)) == "member_expression"
+      object = TreeSitter.field(node, "object") || return
+      property = TreeSitter.field(node, "property") || return
+      {unwrap(object), text(property)}
+    end
+
+    private def property_name(node : Node) : String?
+      node_type(node) == "property_identifier" ? text(node) : literal(node)
+    end
+
+    private def literal(node : Node) : String?
+      node = unwrap(node)
+      case node_type(node)
+      when "string"
+        raw = text(node)
+        raw.size == 2 ? "" : TreeSitter.decode_string_literal(node, @source)
+      when "template_string"
+        raw = text(node)
+        raw[1...-1] unless raw.includes?("${")
+      end
+    end
+
+    private def unwrap(node : Node) : Node
+      TreeSitter.unwrap_expression(node)
+    end
+
+    private def node_type(node : Node) : String
+      TreeSitter.node_type(node)
+    end
+
+    private def text(node : Node) : String
+      TreeSitter.node_text(node, @source)
+    end
+
+    private def offset(node : Node) : Int32
+      LibTreeSitter.ts_node_start_byte(node).to_i
+    end
+  end
+end

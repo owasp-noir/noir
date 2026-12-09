@@ -57,7 +57,8 @@ module Analyzer::Specification
       if props = schema["properties"]?.try(&.as_h?)
         props.each do |name, prop|
           next if read_only_property?(prop)
-          add_param(params, name.to_s, param_type)
+          add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),
+            required: schema["required"]?.try(&.as_a?).try(&.any? { |entry| entry.as_s? == name.to_s }) || false)
         end
       end
 
@@ -95,7 +96,8 @@ module Analyzer::Specification
         if props = props_node.as_h?
           props.each do |name, prop|
             next if read_only_property?(prop)
-            add_param(params, name.to_s, param_type)
+            add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),
+              required: schema["required"]?.try(&.as_a?).try(&.any? { |entry| entry.as_s? == name.to_s }) || false)
           end
         end
       end
@@ -256,11 +258,11 @@ module Analyzer::Specification
       return if name.empty?
       case location
       when "query"
-        add_param(params, name, "query")
+        add_param(params, name, "query", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "query") }, required: param_obj["required"]?.try(&.as_bool?) || false)
       when "header"
-        add_param(params, name, "header")
+        add_param(params, name, "header", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "header") }, required: param_obj["required"]?.try(&.as_bool?) || false)
       when "cookie"
-        add_param(params, name, "cookie")
+        add_param(params, name, "cookie", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "cookie") }, required: param_obj["required"]?.try(&.as_bool?) || false)
       end
     end
 
@@ -282,11 +284,11 @@ module Analyzer::Specification
       return if name.empty?
       case location
       when "query"
-        add_param(params, name, "query")
+        add_param(params, name, "query", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "query") }, required: param_obj["required"]?.try(&.as_bool?) || false)
       when "header"
-        add_param(params, name, "header")
+        add_param(params, name, "header", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "header") }, required: param_obj["required"]?.try(&.as_bool?) || false)
       when "cookie"
-        add_param(params, name, "cookie")
+        add_param(params, name, "cookie", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "cookie") }, required: param_obj["required"]?.try(&.as_bool?) || false)
       end
     end
 

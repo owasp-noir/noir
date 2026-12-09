@@ -36,8 +36,7 @@ module Noir::RustRoutesMacro
     pos = 0
     while m = ATTR_RE.match(source, pos)
       attr_open = m.end(0) - 1
-      # ponytail: an attribute longer than MAX_ATTR chars is skipped (bounds
-      # the non-ASCII O(n) char indexing of `String#[]`).
+      # `MAX_ATTR` bounds the cost of character indexing on non-ASCII attributes.
       tail = source[attr_open, MAX_ATTR]
       close_rel = matching_paren(tail, 0)
       attr_close = attr_open + (close_rel || 1)
@@ -75,8 +74,7 @@ module Noir::RustRoutesMacro
   # which `$var` each record key binds; every matching record fills the
   # template. Not a macro expander: only brace records of the enclosing
   # macro's own invocations; an arm shaped otherwise expands nothing.
-  # ponytail: matcher fragments are not type-checked and delimiters other
-  # than `{}` records are not read.
+  # Matcher fragments are read as text, and only `{}` record delimiters are recognized.
   private def self.expand_repetition(text : String, source : String, attr_open : Int32, line : Int32, entries : Array(Entry))
     template = text[2...-1]? || return
     m = source[0, attr_open].scan(MACRO_RE).last? || return

@@ -1,13 +1,10 @@
-use actix_web::{get, App, HttpResponse, HttpServer};
+mod handlers;
 
-#[get("/real")]
-async fn real() -> HttpResponse {
-    HttpResponse::Ok().finish()
-}
+use actix_web::{App, HttpServer};
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
-    HttpServer::new(|| App::new().service(real))
+    HttpServer::new(|| App::new().service(handlers::real))
         .bind(("127.0.0.1", 8080))?
         .run()
         .await

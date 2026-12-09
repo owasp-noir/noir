@@ -1,7 +1,6 @@
 module NoirAIContext
   class Builder
-    # ponytail: transitive callee sink walk stops at 3 hops below the handler
-    # (handler -> f1 -> f2 -> f3); deeper call chains are not followed.
+    # Follow up to three calls below the handler (`handler -> f1 -> f2 -> f3`).
     MAX_TRANSITIVE_DEPTH  =  3
     MAX_HELPER_BODY_LINES = 80
 

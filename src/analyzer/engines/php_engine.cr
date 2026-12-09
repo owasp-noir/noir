@@ -9,6 +9,36 @@ require "./file_scan_engine"
 
 module Analyzer::Php
   abstract class PhpEngine < FileScanEngine
+    # A sorted scan is cheap for normal applications. Large monorepos use
+    # ancestor membership so each lookup avoids checking every Composer root.
+    COMPOSER_ROOT_ANCESTOR_LOOKUP_THRESHOLD = 8
+
+    # Built only when a PHP analyzer asks for a project root; pure PHP scans
+    # do not need to build the basename index. Calls can come from file
+    # workers, so publish the index under a lock.
+    @composer_project_roots : Array(String)?
+    @composer_root_lookup : Set(String)?
+    @composer_root_index_lock = Mutex.new
+
+    private def composer_root_index : Tuple(Array(String), Set(String))
+      @composer_root_index_lock.synchronize do
+        if roots = @composer_project_roots
+          if lookup = @composer_root_lookup
+            return {roots, lookup}
+          end
+        end
+
+        roots = get_files_by_basename("composer.json")
+          .map { |file| Noir::PathScope.normalize_root(File.dirname(file)) }
+          .uniq!
+          .sort_by! { |root| -root.size }
+        @composer_project_roots = roots
+        lookup = roots.to_set
+        @composer_root_lookup = lookup
+        {roots, lookup}
+      end
+    end
+
     # See AGENTS.md §"Two engine shapes" (and
     # docs/content/development/analyzer_architecture/) for when to override
     # `analyze_file` vs. `analyze` + `parallel_file_scan`.
@@ -141,9 +171,25 @@ module Analyzer::Php
     # Directory (normalized) of the nearest `composer.json` above `path`, or
     # "" — the app a file belongs to in a monorepo.
     protected def composer_project_root(path : String) : String
+      roots, root_lookup = composer_root_index
+      return "" if roots.empty?
       expanded = Noir::PathScope.expand(path)
-      get_files_by_basename("composer.json").map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }
-        .select { |dir| Noir::PathScope.under_normalized_root?(expanded, dir) }.max_by?(&.size) || ""
+
+      if roots.size < COMPOSER_ROOT_ANCESTOR_LOOKUP_THRESHOLD
+        return roots.find do |root|
+          Noir::PathScope.under_normalized_root?(expanded, root)
+        end || ""
+      end
+
+      return expanded if root_lookup.includes?(expanded)
+      ancestor = File.dirname(expanded)
+      loop do
+        return ancestor if root_lookup.includes?(ancestor)
+        parent = File.dirname(ancestor)
+        break if parent == ancestor
+        ancestor = parent
+      end
+      ""
     end
 
     # Short name (or alias) => FQCN for every `use` import in `content`.
@@ -185,14 +231,24 @@ module Analyzer::Php
       namespace ? "#{namespace}\\#{ref}" : ref
     end
 
-    SUPERGLOBAL_READ_RE  = /\$_(GET|POST|REQUEST|SERVER|COOKIE|FILES)\s*\[\s*['"]([^'"]+)['"]\s*\]/
-    FILTER_INPUT_READ_RE = /filter_input\s*\(\s*INPUT_(GET|POST|REQUEST|SERVER|COOKIE)\s*,\s*['"]([^'"]+)['"]/
+    SUPERGLOBAL_READ_RE  = /\$_(GET|POST|REQUEST|SERVER|COOKIE|FILES)\s*\[\s*(['"])([^'"]+)\2\s*\]/
+    FILTER_INPUT_READ_RE = /filter_input\s*\(\s*INPUT_(GET|POST|REQUEST|SERVER|COOKIE)\s*,\s*(['"])([^'"]+)\2/
 
     # Each `$_GET['x']` / `filter_input(INPUT_GET, 'x')` read in `code`, as
     # the superglobal's name without `$_` (`GET`, `SERVER`, ...) and the key.
+    # A double-quoted PHP key that interpolates a variable is dynamic, not a
+    # literal input name.
     protected def each_superglobal_read(code : String, & : String, String ->) : Nil
-      code.scan(SUPERGLOBAL_READ_RE) { |m| yield m[1], m[2] }
-      code.scan(FILTER_INPUT_READ_RE) { |m| yield m[1], m[2] }
+      code.scan(SUPERGLOBAL_READ_RE) do |m|
+        if input_name = php_input_name_value(m[3], m[2])
+          yield m[1], input_name
+        end
+      end
+      code.scan(FILTER_INPUT_READ_RE) do |m|
+        if input_name = php_input_name_value(m[3], m[2])
+          yield m[1], input_name
+        end
+      end
     end
 
     # Route-group bodies nested deeper than this are not followed: each level
@@ -390,18 +446,18 @@ module Analyzer::Php
 
     # `Illuminate\Http\Request` reads (Laravel, Lumen): `$request->input('x')`,
     # `request()->query('x')`, `$request->header('X-Token')`, ... Capture 1 is
-    # the accessor, capture 2 the input name.
-    ILLUMINATE_ACCESSORS       = "input|post|get|query|header|cookie|file|hasFile|has|filled|string|str|integer|boolean|float|date|enum|array|collect|json|missing|whenHas|whenFilled|hasHeader|hasCookie"
-    ILLUMINATE_REQUEST_READ_RE = /(?:\$request|\brequest\(\s*\))\s*->\s*(#{ILLUMINATE_ACCESSORS})\s*\(\s*['"]([^'"]+)['"]/
+    # the accessor, captures 2 and 3 the quote and input name.
+    ILLUMINATE_ACCESSORS       = "input|post|get|query|header|cookie|file|hasFile|has|filled|string|str|integer|boolean|float|date|enum|array|collect|json|missing|whenHas|whenFilled|hasHeader|hasCookie|validated"
+    ILLUMINATE_REQUEST_READ_RE = /(?:\$request|\brequest\(\s*\))\s*->\s*(#{ILLUMINATE_ACCESSORS})\s*\(\s*(['"])([^'"]+)\2/
     # `$request->only('a', 'b')` / `->only(['a', 'b'])`: several literal
     # input names per call, as arguments or one array. Capture 1 the list.
     # (`except` names the inputs the code drops, often `_token`.)
     ILLUMINATE_MULTI_READ_RE = /(?:\$request|\brequest\(\s*\))\s*->\s*(?:only|hasAny)\s*\(\s*(\[?\s*['"][^'"]+['"](?:\s*,\s*['"][^'"]+['"])*\s*,?\s*\]?)\s*\)/
     ILLUMINATE_READ_TYPES    = {"get" => "query", "query" => "query", "header" => "header", "cookie" => "cookie", "hasHeader" => "header", "hasCookie" => "cookie"}
     # The `request()` helper given the input itself: `request('sort', 'asc')`
-    # (capture 1) or `request(['search', 'category'])` (capture 2), not a
-    # method or a static call of that name.
-    ILLUMINATE_HELPER_READ_RE = /(?<![>:\w$])request\(\s*(?:['"]([^'"]+)['"]|\[((?:\s*['"][^'"]+['"]\s*,?)+)\])/
+    # (captures 1 and 2) or `request(['search', 'category'])` (capture 3),
+    # not a method or a static call of that name.
+    ILLUMINATE_HELPER_READ_RE = /(?<![>:\w$])request\(\s*(?:(['"])([^'"]+)\1|\[((?:\s*['"][^'"]+['"]\s*,?)+)\])/
     # `bearerToken()` reads the `Authorization` header.
     ILLUMINATE_BEARER_RE = /(?:\$request|\brequest\(\s*\))\s*->\s*bearerToken\s*\(/
     # `use Illuminate\Support\Facades\Request [as X];`: `Request::input('x')`
@@ -476,6 +532,41 @@ module Analyzer::Php
       ILLUMINATE_READ_TYPES[accessor]? || "form"
     end
 
+    # PHP interpolates `$name` and `{$name}` only in double-quoted strings.
+    # Such a read is not a literal input name; single-quoted names remain
+    # static even when they contain a dollar sign.
+    protected def static_php_input_name?(name : String, quote : String) : Bool
+      return true unless quote == "\""
+
+      bytes = name.to_slice
+      bytes.each_with_index do |byte, index|
+        next unless byte == '$'.ord.to_u8
+        following = bytes[index + 1]?
+        next unless following == '{'.ord.to_u8 || following == '_'.ord.to_u8 ||
+                    (following && ((following >= 65_u8 && following <= 90_u8) ||
+                    (following >= 97_u8 && following <= 122_u8) || following >= 128_u8))
+
+        slashes = 0
+        cursor = index - 1
+        while cursor >= 0 && bytes[cursor] == '\\'.ord.to_u8
+          slashes += 1
+          cursor -= 1
+        end
+        return false if slashes.even?
+      end
+      true
+    end
+
+    # Return the PHP string value of a literal request name. In a double-
+    # quoted key, `\$` is a literal dollar and the escape slash is not part
+    # of the input name; preceding slash pairs still collapse correctly.
+    protected def php_input_name_value(name : String, quote : String) : String?
+      return unless static_php_input_name?(name, quote)
+      return name unless quote == "\"" && name.includes?("\\$")
+
+      name.gsub(/\\+\$/) { |escaped| "\\" * ((escaped.size - 1) // 2) + "$" }
+    end
+
     # Input an `Illuminate\Http\Request` handler body reads: accessor calls,
     # dynamic properties and the keys of its validation rules. Body inputs
     # come back as "form". `klass`, the source of the class the body belongs
@@ -487,18 +578,30 @@ module Analyzer::Php
         body = body.gsub(/(?<![\w\\$])#{facade[1]? || "Request"}::(?=\w+\s*\()/, "request()->")
       end
       body.scan(ILLUMINATE_HELPER_READ_RE) do |m|
-        if name = m[1]?
-          params << Param.new(name, "", "form")
+        if name = m[2]?
+          if input_name = php_input_name_value(name, m[1])
+            params << Param.new(input_name, "", "form")
+          end
         else
-          m[2].scan(/['"]([^'"]+)['"]/) { |entry| params << Param.new(entry[1], "", "form") }
+          m[3].scan(/(['"])([^'"]+)\1/) do |entry|
+            if input_name = php_input_name_value(entry[2], entry[1])
+              params << Param.new(input_name, "", "form")
+            end
+          end
         end
       end
       params << Param.new("Authorization", "", "header") if body.matches?(ILLUMINATE_BEARER_RE)
       body.scan(ILLUMINATE_REQUEST_READ_RE) do |m|
-        params << Param.new(m[2], "", illuminate_read_type(m[1]))
+        if input_name = php_input_name_value(m[3], m[2])
+          params << Param.new(input_name, "", illuminate_read_type(m[1]))
+        end
       end
       body.scan(ILLUMINATE_MULTI_READ_RE) do |m|
-        m[1].scan(/['"]([^'"]+)['"]/) { |name| params << Param.new(name[1], "", "form") }
+        m[1].scan(/(['"])([^'"]+)\1/) do |name|
+          if input_name = php_input_name_value(name[2], name[1])
+            params << Param.new(input_name, "", "form")
+          end
+        end
       end
       body.scan(ILLUMINATE_DYNAMIC_READ_RE) do |m|
         params << Param.new(m[1], "", "form") unless ILLUMINATE_REQUEST_PROPERTIES.includes?(m[1])
@@ -612,7 +715,7 @@ module Analyzer::Php
     # same class, optionally subscripted (`$this->rules()['update']`), or a
     # local `$rules` assigned one of those (plus its `$rules['x'] = ...` keys).
     # nil when the argument is not a rules array.
-    private def resolve_rules(expr : String, body : String, lexer : Noir::PhpLexer, klass : String?, depth : Int32) : Array(Param)?
+    protected def resolve_rules(expr : String, body : String, lexer : Noir::PhpLexer, klass : String?, depth : Int32) : Array(Param)?
       return if depth > 2
       expr = expr.strip
       return rule_key_params(expr) if expr.starts_with?('[')
@@ -655,9 +758,8 @@ module Analyzer::Php
 
     # The array literal a class's `name()` method returns, or its `$name`
     # property is initialized to.
-    # ponytail: a `rules()` the class does not define is read as its `$rules`
-    # property, the shape a base controller's `rules()` usually has; follow
-    # the parent class if that ever misleads.
+    # When the class defines no `rules()` method, use its `$rules` property, the usual backing
+    # property for inherited rules.
     private def class_member_array(klass : String, name : String, method : Bool) : String?
       if method && (sig = klass.match(/(?:public|protected|private)\s+(?:static\s+)?function\s+#{name}\s*\(/))
         return unless method_body = extract_php_method_body_after(klass, sig.begin(0))

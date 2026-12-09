@@ -190,11 +190,8 @@ class FlaskAuthTagger < FrameworkTagger
   # its body refuses a caller who is not logged in the way `body_guard`
   # reads a handler: a hook that returns early for some requests guards
   # nothing.
-  # ponytail: same file and same router name only; a hook on a blueprint
-  # the route file imports, or on the app a blueprint is registered on, is
-  # not followed for the tag (`unread_layers` keeps it unresolved).
-  # Every hook of the router runs, so each one contributes; one the tagger
-  # does not judge a guard still adds what it may refuse as unresolved.
+  # Match hooks by file and router name. Imported blueprints and their parent app hooks remain
+  # unresolved. Each local hook contributes guard evidence or an unresolved refusal.
   private def before_request_guards(endpoint : Endpoint, method : String) : Array(Guard)
     guards = [] of Guard
     endpoint.details.code_paths.each do |path_info|
@@ -652,8 +649,8 @@ class FlaskAuthTagger < FrameworkTagger
   # request_forum)`, `can_post_reply(topic)`) is decided by the requested
   # resource's settings, which can let a guest through; a fixed one
   # (`IsAdmin`, `IsAtLeast(GroupRole.MODERATOR)`) is not.
-  # ponytail: a lowercase call or `ForRequest(` marks the per-request kind;
-  # evaluate the requirement definitions if a project mixes the styles.
+  # Classify a lowercase call or `ForRequest(` as per-request without evaluating the requirement
+  # definition.
   private def flask_allows_desc(line : String) : String
     args = line.partition('(')[2]
     requirements = args.sub(/,?\s*\b(?:on_fail|throws|identity)\s*=[\s\S]*\z/, "")

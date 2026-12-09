@@ -28,7 +28,7 @@ module Analyzer::Rust
       {kind, /(?<![\w:])(?:(?:ntex::)?web::)?(?:types::)?#{kind}\s*</}
     end
 
-    protected def extractor_param?(text : String, kind : String) : Bool
+    protected def extractor_param?(text : String, kind : String, path : String? = nil) : Bool
       text.matches?(EXTRACTOR_RES[kind])
     end
   end

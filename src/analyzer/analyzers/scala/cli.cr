@@ -67,7 +67,6 @@ module Analyzer::Scala
       endpoints = {} of String => Endpoint
       get_files_by_extension(".scala").each do |path|
         next if file_role(path, CLI_TEST_SOURCES).test?
-        next unless File.exists?(path)
         begin
           content = read_file_content(path)
           next unless content.matches?(MARKERS)

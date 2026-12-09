@@ -46,9 +46,9 @@ module Noir
 
     # Uses the caller's tree, once per file. Only verified framework types
     # and constructors seed values; unknown wrappers never inherit semantics.
-    # ponytail: function-local identifiers only; registrars, fields, accessors,
-    # multiply-bound names stay matched until prefix expansion
-    # carries value identity (not just a composed string) across those edges.
+    # Only function-local identifiers are narrowed. Registrars, fields, accessors, and names with
+    # multiple bindings keep their matches because prefix expansion does not track receiver
+    # identity.
     def guard_middleware(root : LibTreeSitter::TSNode, source : String,
                          imports : Hash(String, String), chains : MiddlewareChains? = nil, handoffs : RouterHandoffs? = nil) : Hash(Int32, Array(MiddlewareProof))
       result = Hash(Int32, Array(MiddlewareProof)).new
@@ -351,8 +351,8 @@ module Noir
       end
     end
 
-    # ponytail: an unknown call handed a router can mutate it. Stop using
-    # that value afterwards, including live Echo/mux proofs already recorded.
+    # An unknown call can mutate the router. Discard existing Echo or mux proofs for that value and
+    # stop using it afterward.
     private def guard_escape(call : LibTreeSitter::TSNode, source : String, env : Hash(String, GuardRouter), value_escape : Bool = false)
       args = value_escape ? call : (Noir::TreeSitter.field(call, "arguments") || call)
       shadowed = Set(String).new

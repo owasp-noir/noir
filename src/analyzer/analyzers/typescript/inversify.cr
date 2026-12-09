@@ -44,6 +44,10 @@ module Analyzer::Typescript
       ["\"inversify-express-utils\""]
     end
 
+    protected def global_prefix_source?(content : String, _path : String) : Bool
+      content.matches?(BOOTSTRAP_RE)
+    end
+
     private def extract_global_prefix_config(content : String, _path : String) : GlobalPrefixConfig?
       prefix_from_bootstrap(content, BOOTSTRAP_RE, ROOT_PATH_RE)
     end

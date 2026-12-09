@@ -33,8 +33,7 @@ module Analyzer::Go
     # one mounted where the prefix does not resolve (a variable pattern, a
     # wrapper) is `nil`. With no call in the scan, the routes stand as
     # written.
-    # ponytail: one call level; a mux handed through two helpers before it
-    # is mounted reads as the root.
+    # A mux passed through more than one helper before mounting is treated as a root mux.
     @mux_param_prefixes = Hash(String, Array(String?)).new
 
     private def mux_param_prefixes(function : String, index : Int32, file_contents : Hash(String, String)) : Array(String?)

@@ -897,10 +897,53 @@ module Analyzer::Specification
     # dedupe is load-bearing, not defensive. Equality is full `Param`
     # equality; the value is always `""` here, so it reduces to name +
     # param_type.
-    protected def add_param(params : Array(Param), name : String, param_type : String)
+    protected def add_param(params : Array(Param), name : String, param_type : String, *, schema : ParamSchema? = nil, required : Bool? = nil)
       return if name.empty?
       param = Param.new(name, "", param_type)
-      params << param unless params.includes?(param)
+      param.schema = schema
+      param.required = required
+      if index = params.index(param)
+        existing = params[index]
+        existing.schema ||= schema
+        existing.required = required if existing.required.nil?
+        params[index] = existing
+      else
+        params << param
+      end
+    end
+
+    protected def request_schema(doc : SpecDoc(T), schema : T, location : String, depth : Int32 = 0) : ParamSchema? forall T
+      return if depth > 8 || schema.as_h?.nil?
+      if ref = schema["$ref"]?.try(&.as_s?)
+        return unless resolved = resolve_request_schema(doc, ref)
+        return request_schema(resolved[1], resolved[0], location, depth + 1)
+      end
+      properties = schema["properties"]?.try(&.as_h?)
+      type = schema["type"]?.try(&.as_s?) || ("object" if properties)
+      return unless type && type.in?("object", "array", "boolean", "integer", "number", "string", "null")
+      items = schema["items"]?.try { |item| request_schema(doc, item, location, depth + 1) }
+      values = schema["enum"]?.try(&.as_a?).try &.compact_map do |value|
+        raw = value.raw
+        raw if raw.is_a?(ParamSchema::Scalar)
+      end
+      children = properties.try do |props|
+        required = schema["required"]?.try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String
+        params = [] of Param
+        props.each do |name, property|
+          next if read_only_property?(property)
+          add_param(params, name.to_s, location, schema: request_schema(doc, property, location, depth + 1), required: required.includes?(name.to_s))
+        end
+        params
+      end
+      ParamSchema.new(type, enum_values: values, properties: children, items: items)
+    end
+
+    private def resolve_request_schema(doc : SpecDoc(JSON::Any), ref : String)
+      resolve_ref_json(doc, ref)
+    end
+
+    private def resolve_request_schema(doc : SpecDoc(YAML::Any), ref : String)
+      resolve_ref_yaml(doc, ref)
     end
 
     # True when a schema property is marked `readOnly: true`. OAS 2 and 3

@@ -144,7 +144,6 @@ module Analyzer::Javascript
           details = Details.new(PathInfo.new(path, line))
           endpoint.details = details
 
-          # Extract path parameters from URL
           Noir::URLPath.add_params(endpoint, url, Noir::URLPath::COLON_WORD)
 
           # Same h3 request helpers as Nuxt server routes.

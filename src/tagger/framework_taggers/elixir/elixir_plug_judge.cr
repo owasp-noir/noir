@@ -14,9 +14,8 @@ module Noir
   # (`RequireLoggedOut` sending users to their dashboard, a first-launch
   # redirect to registration) is not one.
   #
-  # ponytail: textual over the reachable function bodies, not path-sensitive;
-  # a refusal that fires only for signed-in users (a ban check returning 403)
-  # still reads as a guard.
+  # The walk checks reachable bodies without tracking execution paths. Refusals limited to signed-in
+  # users still count.
   class ElixirPlugJudge
     record Mod, name : String, path : String, first : Int32, last : Int32
 
