@@ -128,7 +128,7 @@ describe NoirTagRules do
   end
 
   it "keeps example defaults and scalar parameter values" do
-    yaml = rule_yaml("{ path_segment: x }") + <<-YAML
+    yaml = rule_yaml("{ path_segment: x }") + "\n" + <<-YAML
       examples:
         match:
           - url: /x
