@@ -231,14 +231,20 @@ module Analyzer::Php
       namespace ? "#{namespace}\\#{ref}" : ref
     end
 
-    SUPERGLOBAL_READ_RE  = /\$_(GET|POST|REQUEST|SERVER|COOKIE|FILES)\s*\[\s*['"]([^'"]+)['"]\s*\]/
-    FILTER_INPUT_READ_RE = /filter_input\s*\(\s*INPUT_(GET|POST|REQUEST|SERVER|COOKIE)\s*,\s*['"]([^'"]+)['"]/
+    SUPERGLOBAL_READ_RE  = /\$_(GET|POST|REQUEST|SERVER|COOKIE|FILES)\s*\[\s*(['"])([^'"]+)\2\s*\]/
+    FILTER_INPUT_READ_RE = /filter_input\s*\(\s*INPUT_(GET|POST|REQUEST|SERVER|COOKIE)\s*,\s*(['"])([^'"]+)\2/
 
     # Each `$_GET['x']` / `filter_input(INPUT_GET, 'x')` read in `code`, as
     # the superglobal's name without `$_` (`GET`, `SERVER`, ...) and the key.
+    # A double-quoted PHP key that interpolates a variable is dynamic, not a
+    # literal input name.
     protected def each_superglobal_read(code : String, & : String, String ->) : Nil
-      code.scan(SUPERGLOBAL_READ_RE) { |m| yield m[1], m[2] }
-      code.scan(FILTER_INPUT_READ_RE) { |m| yield m[1], m[2] }
+      code.scan(SUPERGLOBAL_READ_RE) do |m|
+        yield m[1], m[3] if static_php_input_name?(m[3], m[2])
+      end
+      code.scan(FILTER_INPUT_READ_RE) do |m|
+        yield m[1], m[3] if static_php_input_name?(m[3], m[2])
+      end
     end
 
     # Route-group bodies nested deeper than this are not followed: each level
