@@ -76,7 +76,9 @@ module Analyzer::Python
         # the detector-built file_map so subtree pruning and
         # --exclude-path apply to this pass too.
         python_files = python_source_files
-        router_classes = router_class_names(python_files).map { |name| Regex.escape(name) }.join("|")
+        router_names = router_class_names(python_files)
+        custom_router_names = router_names.reject(&.ends_with?("Router"))
+        router_classes = router_names.map { |name| Regex.escape(name) }.join("|")
         router_ctor_re = /\b(?:fastapi\.)?(?:#{router_classes})\s*\(/
         router_instance_re = /(#{PYTHON_VAR_NAME_REGEX})(?::#{DOT_NATION})?=(?:fastapi\.)?(#{router_classes})\(/
         base_paths.each do |current_base_path|
@@ -84,13 +86,29 @@ module Analyzer::Python
             next unless path_under_root?(path, current_base_path)
             source = read_file_content(path)
 
+            # This pass only discovers FastAPI app and APIRouter instances.
+            # Resolving imports for every Python module is wasted work when
+            # it cannot declare either one. Keep project-defined router
+            # subclasses in the gate too: their names need not contain
+            # "Router" (for example, `class UserAPI(APIRouter)`).
+            custom_router_name_present = custom_router_names.any? { |name| source.includes?(name) }
+            next unless source.includes?("FastAPI") || source.includes?("Router") || custom_router_name_present
+
             import_modules = find_fastapi_imported_modules(current_base_path, path, source)
             codelines = source.split("\n")
             codelines.each_with_index do |original_line, index|
               next if original_line.lstrip.starts_with?("#")
 
-              effective_line = original_line.includes?("Router") && original_line.matches?(router_ctor_re) ? join_until_python_call_closes(codelines, index, original_line) : original_line
-              line = effective_line.gsub(" ", "")
+              line = original_line.gsub(" ", "")
+              router_constructor = line.includes?("Router(")
+              if !router_constructor && custom_router_name_present && line.includes?("=")
+                router_constructor = custom_router_names.any? { |name| line.includes?("#{name}(") }
+              end
+              effective_line = original_line
+              if original_line.includes?("=") && router_constructor && original_line.matches?(router_ctor_re)
+                effective_line = join_until_python_call_closes(codelines, index, original_line)
+                line = effective_line.gsub(" ", "")
+              end
               match = line.includes?("FastAPI(") ? line.match(FASTAPI_INSTANCE_RE) : nil
               parameter_app = false
               if match.nil? && (line.includes?(":FastAPI") || line.includes?(":fastapi.FastAPI"))
@@ -126,7 +144,7 @@ module Analyzer::Python
               end
 
               # https://fastapi.tiangolo.com/tutorial/bigger-applications/
-              match = line.includes?("Router(") ? line.match(router_instance_re) : nil
+              match = router_constructor && line.includes?("=") ? line.match(router_instance_re) : nil
               unless match.nil?
                 router = Router.new("")
                 router_instance_name = match[1]
