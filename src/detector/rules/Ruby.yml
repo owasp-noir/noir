@@ -403,3 +403,14 @@ Webrick:
         content: |-
           puts 'hello'
           class Foo; end
+
+Sidekiq:
+  key: ruby_sidekiq
+  files: {extensions: [.rb]}
+  match:
+    regex: '\binclude\s*\(?\s*(?:::)?Sidekiq::(?:Job|Worker)\b'
+  examples:
+    match:
+      - {path: worker.rb, content: 'include Sidekiq::Job'}
+    no_match:
+      - {path: worker.rb, content: 'include Sidekiq::Web'}

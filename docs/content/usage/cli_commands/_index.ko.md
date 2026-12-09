@@ -237,6 +237,17 @@ noir query [filters] [paths...] [flags]
 - `--validator <kind,...|any>`: 이 유형의 검증기 포함
 - `--resolution <value,...>`: 이 값 중 하나로 표시된 주장이 하나 이상 있음 (`heuristic`, `unresolved`. [resolution](@/usage/output_formats/json/index.ko.md) 참고). 다른 값은 사용법 오류
 
+`noir query --protocol kafka,amqp,sqs,nats,pubsub,celery,sidekiq,bullmq ./myapp`으로 메시지 소비자를 조회합니다. 메서드는 `SUBSCRIBE`이며, 대상은 `kafka:///orders`처럼 URI 경로 세그먼트 하나로 인코딩됩니다. 정적으로 확인할 수 없는 대상은 `unresolved`로 표시됩니다. 추출한 입력은 JSON 파라미터로 표시됩니다. MCP 기능은 `--protocol mcp`로 조회합니다.
+
+| 프로토콜 | 지원하는 등록 |
+| --- | --- |
+| `kafka`, `amqp`, `sqs` | Spring 메시지 리스너 애너테이션 |
+| `nats` | Go NATS 클라이언트의 주제 구독 |
+| `pubsub` | Go Google Cloud Pub/Sub 클라이언트의 구독 수신 |
+| `celery` | Python 태스크 데코레이터. URI에는 태스크 이름이 들어갑니다. |
+| `sidekiq` | Ruby Sidekiq 작업 클래스의 큐와 `perform` 인자 |
+| `bullmq` | JavaScript·TypeScript Worker 생성과 `job.data` 필드 접근 |
+
 `login`, `payment`, `pii`, `webhook` 같은 용도 태그는 `-T`로 스캔한 뒤에 이렇게 골라
 볼 수 있습니다.
 

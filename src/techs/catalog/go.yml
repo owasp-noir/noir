@@ -232,6 +232,17 @@ go_kratos:
     websocket: false
   context: {callee: true, guards: true}
 
+go_mcp:
+  framework: "Model Context Protocol (Go SDK)"
+  language: "Go"
+  similar: ["go-mcp", "go_mcp", "modelcontextprotocol/go-sdk", "mcp-go-sdk"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: true, path: true, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
+
 go_mux:
   framework: "Gorilla Mux"
   language: "Go"
@@ -267,3 +278,14 @@ go_revel:
     params: {query: true, path: true, body: true, header: false, cookie: false}
     static_path: false
     websocket: true
+
+go_messaging:
+  framework: "NATS and Google Cloud Pub/Sub (Go)"
+  language: "Go"
+  similar: ["go-messaging", "go_messaging"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: false, path: false, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false

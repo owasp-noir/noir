@@ -20,13 +20,17 @@ module Analyzer::C
 
     def analyze_file(path : String) : Array(Endpoint)
       content = read_file_content(path)
-      return [] of Endpoint unless content.includes?("mg_set_") || content.includes?("Civet")
+      return [] of Endpoint unless content.includes?("mg_set_request_handler") ||
+                                   content.includes?("mg_set_websocket_handler") ||
+                                   content.includes?("addHandler") ||
+                                   content.includes?("addWebSocketHandler")
       include_callee = callees_needed?
       unit = Noir::CHttpSupport.unit(content)
       source = unit.source
       endpoints = [] of Endpoint
+      class_bodies : Hash(String, Tuple(String, Int32))? = nil
 
-      source.scan(REGISTER_RE) do |match|
+      Noir::CHttpSupport.each_code_match(source, REGISTER_RE) do |match|
         args, _ = Noir::CHttpSupport.call_args(source, match.byte_end(0) - 1) || next
         call = match[1]
         c_api = call.starts_with?("mg_")
@@ -43,7 +47,8 @@ module Analyzer::C
           body = Noir::CHttpSupport.handler_body(unit, handler)
           endpoints.concat Noir::CHttpSupport.handler_route(unit, path, url, line, body, include_callee)
         else
-          body = handler.try { |h| handler_class_body(source, h.strip.lchop('&').lchop('*').strip) }
+          class_bodies ||= index_class_bodies(unit)
+          body = handler.try { |h| handler_class_body(source, h.strip.lchop('&').lchop('*').strip, class_bodies) }
           methods = [] of String
           body[0].scan(HANDLE_METHOD_RE) { |m| methods << m[1].upcase } if body
           # Only `handleAll` overridden: it serves every verb.
@@ -58,16 +63,65 @@ module Analyzer::C
       endpoints
     end
 
+    CLASS_DECL_RE = /\b(?:class|struct)\s+([A-Za-z_]\w*)\b[^;{]*\{/
+
+    private def index_class_bodies(unit : Noir::CHttpSupport::Unit) : Hash(String, Tuple(String, Int32))
+      bodies = {} of String => Tuple(String, Int32)
+      source = unit.source
+      source.scan(CLASS_DECL_RE) do |m|
+        name = m[1]
+        next if bodies.has_key?(name)
+        open_brace = m.byte_end(0) - 1
+        close_brace = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_brace, '{', '}') || next
+        bodies[name] = {source.byte_slice(open_brace + 1, close_brace - open_brace - 1), Noir::CHttpSupport.line_of(unit, open_brace)}
+      end
+      bodies
+    end
+
+    MAKE_SMART_PTR_RE = /\bmake_(?:unique|shared)\s*<\s*([A-Za-z_]\w*)\s*>/
+
     # Body of the `CivetHandler` subclass behind `addHandler`'s handler
-    # argument: `new FooHandler()` or a variable declared as `FooHandler h;`
-    # in the same file.
-    private def handler_class_body(source : String, handler : String) : Tuple(String, Int32)?
-      class_name = handler.lchop("new").strip[/\A\w+/]? if handler.starts_with?("new ")
-      class_name ||= source.scan(/\b([A-Za-z_]\w*)\s*[*&]?\s*\b#{Regex.escape(handler)}\s*[;=({]/)
-        .map(&.[1]).find { |name| !Noir::CppCalleeExtractor::RESERVED.includes?(name) }
-      return unless class_name
-      decl = source.match(/\b(?:class|struct)\s+#{Regex.escape(class_name)}\b[^;{]*\{/) || return
-      Noir::CppCalleeExtractor.extract_block_after(source, decl.byte_begin(0))
+    # argument: `new FooHandler()`, `std::make_unique<FooHandler>()`,
+    # `handler_ptr.get()`, or a variable declared as `FooHandler h;` /
+    # `std::unique_ptr<FooHandler> h;` in the same file.
+    private def handler_class_body(source : String, handler : String,
+                                   class_bodies : Hash(String, Tuple(String, Int32))) : Tuple(String, Int32)?
+      clean = handler.ends_with?(".get()") ? handler.rchop(".get()").strip : handler
+      class_name = clean.lchop("new").strip[/\A\w+/]? if clean.starts_with?("new ")
+      if !class_name && (m = clean.match(MAKE_SMART_PTR_RE))
+        class_name = m[1]
+      end
+      if !class_name && !clean.empty? && !class_bodies.empty?
+        # Match `<ClassName> [*&>] <handler>` against known classes without compiling a regex per call.
+        class_bodies.each_key do |candidate|
+          offset = 0
+          while pos = source.byte_index(candidate, offset)
+            offset = pos + candidate.bytesize
+            next if pos > 0 && (source.byte_at(pos - 1).unsafe_chr.ascii_alphanumeric? || source.byte_at(pos - 1) == '_'.ord.to_u8)
+            next if offset < source.bytesize && (source.byte_at(offset).unsafe_chr.ascii_alphanumeric? || source.byte_at(offset) == '_'.ord.to_u8)
+            j = offset
+            while j < source.bytesize && source.byte_at(j).unsafe_chr.in?(' ', '\t', '\n', '\r', '*', '&', '>')
+              j += 1
+            end
+            if j + clean.bytesize <= source.bytesize && source.byte_slice(j, clean.bytesize) == clean
+              after = j + clean.bytesize
+              if after < source.bytesize
+                ch = source.byte_at(after).unsafe_chr
+                while after < source.bytesize && ch.in?(' ', '\t')
+                  after += 1
+                  ch = after < source.bytesize ? source.byte_at(after).unsafe_chr : '\0'
+                end
+                if ch.in?(';', '=', '(', '{')
+                  class_name = candidate
+                  break
+                end
+              end
+            end
+          end
+          break if class_name
+        end
+      end
+      class_name ? class_bodies[class_name]? : nil
     end
   end
 end

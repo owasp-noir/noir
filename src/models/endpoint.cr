@@ -9,6 +9,19 @@ struct Endpoint
   property url, method, params, protocol, kind, details, tags, callees, internal
   property ai_context : AIContext?
 
+  protected def on_to_json(json : JSON::Builder)
+    requires = Access.of(self)
+    json.field("requires", requires) unless requires.empty?
+  end
+
+  protected def on_to_yaml(yaml : YAML::Nodes::Builder)
+    requires = Access.of(self)
+    unless requires.empty?
+      "requires".to_yaml(yaml)
+      requires.to_yaml(yaml)
+    end
+  end
+
   # Distinguishes request-condition variants in serialized service references.
   @[JSON::Field(ignore_serialize: service_variant.nil?)]
   @[YAML::Field(ignore_serialize: service_variant.nil?)]
@@ -85,13 +98,19 @@ struct Endpoint
     MCP_PROTOCOLS.includes?(@protocol)
   end
 
+  # Source-declared consumers address a broker destination. Imported
+  # AsyncAPI operations retain their existing address and rendering.
+  def message_consumer? : Bool
+    @kind == "message-consumer" && @method == "SUBSCRIBE"
+  end
+
   # True for endpoints whose URL is not an HTTP path and must be preserved
   # verbatim — mobile deep-link schemes, CLI command surfaces, MCP tools and
   # realtime `ws://` event surfaces. The optimizer skips URL normalization
   # for these, and the HTTP output builders / active deliverers skip them
   # entirely.
   def non_http? : Bool
-    mobile? || cli? || mcp? || realtime?
+    mobile? || cli? || mcp? || realtime? || message_consumer?
   end
 
   # True when the URL is a regular expression rather than a path: a regex

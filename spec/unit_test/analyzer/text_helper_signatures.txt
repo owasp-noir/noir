@@ -230,10 +230,9 @@ src/analyzer/analyzers/specification/grpc.cr: private def extract_brace_block(co
 src/analyzer/analyzers/specification/grpc.cr: private def find_matching_delimiter(content : String, open_pos : Int32, open_char : Char, close_char : Char) : Int32?
 src/analyzer/analyzers/specification/grpc.cr: private def find_matching_delimiter(chars : Array(Char), open_pos : Int32, open_char : Char, close_char : Char) : Int32?
 
-# haskell (4 / 0 / 3)
-# The shared comment pass handles --, nested {- -} and double quotes. CLI handles line comments alone. Servant splits type operators, and Yesod's route tokenizer counts braces while splitting whitespace.
+# haskell (3 / 0 / 3)
+# The shared comment pass handles --, nested {- -} and double quotes. Servant splits type operators, and Yesod's route tokenizer counts braces while splitting whitespace.
 # Mask
-src/analyzer/analyzers/haskell/cli.cr: private def strip_line_comment(line : String) : String
 src/analyzer/analyzers/haskell/haskell_helper.cr: def strip_haskell_comments(text : String) : String
 src/analyzer/analyzers/haskell/yesod.cr: private def strip_route_comment(line : String) : String
 src/miniparsers/haskell_callee_extractor.cr: private def strip_non_code(source : String) : String

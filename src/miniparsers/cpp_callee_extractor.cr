@@ -371,7 +371,7 @@ module Noir::CppCalleeExtractor
     nil
   end
 
-  private def skip_string(source : String, index : Int32, limit : Int32) : Int32
+  def skip_string(source : String, index : Int32, limit : Int32) : Int32
     if delimiter = raw_string_delimiter(source, index, limit)
       return skip_raw_string(source, index, limit, delimiter)
     end
@@ -485,7 +485,7 @@ module Noir::CppCalleeExtractor
     source.byte_at(start).unsafe_chr.ascii_number?
   end
 
-  private def skip_char_literal(source : String, index : Int32, limit : Int32) : Int32
+  def skip_char_literal(source : String, index : Int32, limit : Int32) : Int32
     return index if digit_separator?(source, index)
 
     i = index + 1

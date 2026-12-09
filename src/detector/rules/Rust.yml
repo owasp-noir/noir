@@ -389,3 +389,14 @@ Warp:
         content: |-
           [dependencies]
           serde = "1"
+
+Mcp:
+  key: rust_mcp
+  files: {extensions: [.rs]}
+  match:
+    regex: '\b(?:use\s+rmcp\b|rmcp::(?:tool|prompt|ServerHandler)\b)'
+  examples:
+    match:
+      - {path: main.rs, content: 'use rmcp::{tool, ServerHandler};'}
+    no_match:
+      - {path: main.rs, content: 'use serde::Serialize;'}

@@ -243,6 +243,17 @@ Filters that accept a comma-separated list match with OR:
 - `--validator <kind,...|any>`: carries a validator of this kind
 - `--resolution <value,...>`: at least one claim is marked with one of these values (`heuristic`, `unresolved`; see [resolution](@/usage/output_formats/json/index.md)). Any other value is a usage error
 
+Use `noir query --protocol kafka,amqp,sqs,nats,pubsub,celery,sidekiq,bullmq ./myapp` to list message consumers. The rows use the `SUBSCRIBE` method and a URI such as `kafka:///orders`, with the destination encoded as one path segment. A destination that cannot be resolved statically is marked `unresolved`. Extracted inputs appear as JSON parameters. Use `--protocol mcp` to list MCP capabilities.
+
+| Protocol | Supported registration |
+| --- | --- |
+| `kafka`, `amqp`, `sqs` | Spring message listener annotations |
+| `nats` | Subject subscriptions on the Go NATS client |
+| `pubsub` | Subscription receivers on the Go Google Cloud Pub/Sub client |
+| `celery` | Python task decorators. The URI carries the task name. |
+| `sidekiq` | Ruby Sidekiq job classes with queue options and `perform` arguments |
+| `bullmq` | JavaScript and TypeScript Worker construction and `job.data` field reads |
+
 Purpose tags such as `login`, `payment`, `pii` and `webhook` can be picked out after a
 scan with `-T`:
 

@@ -607,3 +607,14 @@ Tornado:
       - {path: app.py, content: "from flask import Flask"}
       - {path: app.py, content: "# benchmark against import tornado"}
       - {path: app.js, content: "import tornado"}
+
+Celery:
+  key: python_celery
+  files: {extensions: [.py]}
+  match:
+    regex: '(?m)^\s*(?:from\s+celery(?:\.[\w.]+)?\s+import\b|import\s+celery\b)'
+  examples:
+    match:
+      - {path: tasks.py, content: 'from celery import Celery, shared_task'}
+    no_match:
+      - {path: tasks.py, content: 'import celery_like'}

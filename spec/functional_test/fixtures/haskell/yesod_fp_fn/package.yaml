@@ -1,0 +1,3 @@
+dependencies:
+  - base
+  - yesod-core

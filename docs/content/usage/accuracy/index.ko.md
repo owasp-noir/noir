@@ -8,7 +8,7 @@ weight = 2
 
 <!-- SCOREBOARD -->
 
-Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b`.
+Measured: 2026-12-09. Analyzer source: `40f25afed8bd82695f9634c2548bf5613e627846`.
 
 저장소 하나에서 측정한 기술은 단일 데이터 포인트입니다.
 
@@ -22,11 +22,12 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | go_gin | 2 | 238 | 3 | 44 | 98.8% | 84.4% | 230 (81.6%) |
 | go_mux | 2 | 125 | 30 | 320 | 80.6% | 28.1% | 108 (24.3%) |
 | java_spring | 2 | 341 | 257 | 96 | 57.0% | 78.0% | 0 (0.0%) |
-| js_express | 2 | 411 | 20 | 257 | 95.4% | 61.5% | 221 (33.1%) |
+| js_express | 2 | 413 | 18 | 255 | 95.8% | 61.8% | 244 (36.5%) |
 | js_fastify | 2 | 33 | 14 | 26 | 70.2% | 55.9% | 0 (0.0%) |
 | kotlin_ktor | 2 | 2 | 97 | 8 | 2.0% | 20.0% | 0 (0.0%) |
 | kotlin_spring | 2 | 14 | 2 | 6 | 87.5% | 70.0% | 0 (0.0%) |
 | php_laravel | 2 | 643 | 1 | 477 | 99.8% | 57.4% | 0 (0.0%) |
+| php_nextcloud | 1 | 12 | 0 | 13 | 100.0% | 48.0% | 0 (0.0%) |
 | python_django | 2 | 235 | 0 | 300 | 100.0% | 43.9% | 1 (0.2%) |
 | python_fastapi | 2 | 348 | 1 | 114 | 99.7% | 75.3% | 21 (4.5%) |
 | python_flask | 2 | 475 | 36 | 129 | 93.0% | 78.6% | 0 (0.0%) |
@@ -38,7 +39,7 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | Repository | Matched | Spec-only | Code-only | Recall | Agreement | Marked |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | InvokeAI | 264 | 1 | 3 | 99.6% | 98.9% | 0 (0.0%) |
-| NodeBB | 358 | 20 | 246 | 94.7% | 59.3% | 221 (36.6%) |
+| NodeBB | 360 | 18 | 244 | 95.2% | 59.6% | 244 (40.4%) |
 | answer | 196 | 3 | 34 | 98.5% | 85.2% | 228 (99.1%) |
 | auth | 23 | 41 | 60 | 35.9% | 27.7% | 0 (0.0%) |
 | chatwoot | 159 | 7 | 595 | 95.8% | 21.1% | 0 (0.0%) |
@@ -66,6 +67,7 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | meridian | 17 | 14 | 23 | 54.8% | 42.5% | 0 (0.0%) |
 | meshery | 99 | 29 | 232 | 77.3% | 29.9% | 0 (0.0%) |
 | miroshark | 139 | 0 | 17 | 100.0% | 89.1% | 0 (0.0%) |
+| nextcloud-dav | 12 | 0 | 13 | 100.0% | 48.0% | 0 (0.0%) |
 | novu | 59 | 1 | 464 | 98.3% | 11.3% | 522 (99.8%) |
 | owncast | 241 | 0 | 189 | 100.0% | 56.0% | 21 (4.9%) |
 | podinfo | 26 | 1 | 88 | 96.3% | 22.8% | 108 (94.7%) |
@@ -88,11 +90,12 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | go_gin | 100.0% (n=22, 0 unlabelled, 0 undecided) | 100.0% (n=3, 0 unlabelled, 0 undecided) | 198 / 32 |
 | go_mux | 100.0% (n=9, 7 unlabelled, 0 undecided) | 100.0% (n=2, 7 unlabelled, 0 undecided) | 26 / 82 |
 | java_spring | n/a (n=8, 8 unlabelled, 0 undecided) | n/a (n=2, 7 unlabelled, 0 undecided) | 0 / 0 |
-| js_express | 100.0% (n=11, 6 unlabelled, 0 undecided) | 99.4% (n=8, 0 unlabelled, 0 undecided) | 108 / 113 |
+| js_express | 100.0% (n=10, 7 unlabelled, 0 undecided) | 100.0% (n=3, 5 unlabelled, 0 undecided) | 110 / 134 |
 | js_fastify | n/a (n=0, 14 unlabelled, 0 undecided) | n/a (n=0, 11 unlabelled, 0 undecided) | 0 / 0 |
 | kotlin_ktor | n/a (n=0, 8 unlabelled, 0 undecided) | n/a (n=0, 17 unlabelled, 0 undecided) | 0 / 0 |
 | kotlin_spring | n/a (n=0, 6 unlabelled, 0 undecided) | n/a (n=0, 2 unlabelled, 0 undecided) | 0 / 0 |
 | php_laravel | n/a (n=0, 24 unlabelled, 0 undecided) | n/a (n=0, 1 unlabelled, 0 undecided) | 0 / 0 |
+| php_nextcloud | n/a (n=0, 13 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | python_django | 100.0% (n=25, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 1 |
 | python_fastapi | 100.0% (n=24, 0 unlabelled, 0 undecided) | 100.0% (n=1, 0 unlabelled, 0 undecided) | 19 / 2 |
 | python_flask | n/a (n=0, 17 unlabelled, 0 undecided) | n/a (n=0, 8 unlabelled, 0 undecided) | 0 / 0 |
@@ -101,7 +104,7 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | rust_axum | n/a (n=0, 2 unlabelled, 0 undecided) | n/a (n=0, 2 unlabelled, 0 undecided) | 0 / 0 |
 | ts_nestjs | n/a (n=12, 12 unlabelled, 0 undecided) | n/a (n=0, 1 unlabelled, 0 undecided) | 59 / 463 |
 | InvokeAI | 100.0% (n=3, 0 unlabelled, 0 undecided) | 100.0% (n=1, 0 unlabelled, 0 undecided) | 0 / 0 |
-| NodeBB | 100.0% (n=3, 6 unlabelled, 0 undecided) | 99.3% (n=8, 0 unlabelled, 0 undecided) | 108 / 113 |
+| NodeBB | 100.0% (n=2, 7 unlabelled, 0 undecided) | 100.0% (n=3, 5 unlabelled, 0 undecided) | 110 / 134 |
 | answer | 100.0% (n=12, 0 unlabelled, 0 undecided) | 100.0% (n=3, 0 unlabelled, 0 undecided) | 196 / 32 |
 | auth | 100.0% (n=9, 0 unlabelled, 0 undecided) | 100.0% (n=8, 0 unlabelled, 0 undecided) | 0 / 0 |
 | chatwoot | n/a (n=0, 7 unlabelled, 0 undecided) | n/a (n=0, 6 unlabelled, 0 undecided) | 0 / 0 |
@@ -129,6 +132,7 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | meridian | n/a (n=0, 11 unlabelled, 0 undecided) | n/a (n=0, 11 unlabelled, 0 undecided) | 0 / 0 |
 | meshery | 100.0% (n=1, 7 unlabelled, 0 undecided) | 100.0% (n=1, 7 unlabelled, 0 undecided) | 0 / 0 |
 | miroshark | n/a (n=0, 9 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| nextcloud-dav | n/a (n=0, 13 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | novu | n/a (n=0, 12 unlabelled, 0 undecided) | n/a (n=0, 1 unlabelled, 0 undecided) | 59 / 463 |
 | owncast | 100.0% (n=8, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 21 |
 | podinfo | 100.0% (n=8, 0 unlabelled, 0 undecided) | 100.0% (n=1, 0 unlabelled, 0 undecided) | 26 / 82 |
@@ -140,7 +144,7 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | umbraco-cms | n/a (n=0, 8 unlabelled, 0 undecided) | n/a (n=0, 8 unlabelled, 0 undecided) | 0 / 0 |
 | velesdb | 100.0% (n=0, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | vikunja | 100.0% (n=8, 0 unlabelled, 0 undecided) | 92.8% (n=8, 0 unlabelled, 0 undecided) | 0 / 5 |
-| Total | n/a (n=145, 186 unlabelled, 0 undecided) | n/a (n=32, 84 unlabelled, 0 undecided) | 474 / 806 |
+| Total | n/a (n=144, 200 unlabelled, 0 undecided) | n/a (n=27, 89 unlabelled, 0 undecided) | 476 / 827 |
 
 | Technology | Detected / repositories | Other technologies detected | Forced-only rows | Automatic-only rows |
 | --- | ---: | --- | ---: | ---: |
@@ -157,6 +161,7 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | kotlin_ktor | 2 / 2 | oas3 | 0 | 0 |
 | kotlin_spring | 2 / 2 | http_file, oas3 | 0 | 0 |
 | php_laravel | 2 / 2 | android, apache_httpd, ios, js_cli, js_http, nginx, oas3, php_cli, php_livewire, php_pure, php_symfony, traefik | 0 | 0 |
+| php_nextcloud | 1 / 1 | oas3, php_cli, php_pure, php_symfony | 0 | 0 |
 | python_django | 2 / 2 | graphql_operation, hasura, js_cli, k8s_ingress, nginx, oas3, python_cli | 0 | 0 |
 | python_fastapi | 2 / 2 | oas3, python_cli, python_fastmcp, python_mcp, python_starlette | 0 | 0 |
 | python_flask | 2 / 2 | js_cli, oas3, python_cli, python_fastmcp, python_mcp, python_starlette | 0 | 0 |
@@ -196,6 +201,7 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | meridian | js_fastify | true | oas3 | 0 | 0 |
 | meshery | go_mux | true | graphql_sdl, grpc, oas3 | 0 | 0 |
 | miroshark | python_flask | true | oas3, python_cli, python_mcp | 0 | 0 |
+| nextcloud-dav | php_nextcloud | true | oas3, php_cli, php_pure, php_symfony | 0 | 0 |
 | novu | ts_nestjs | true | js_cli, js_express, js_http, oas3 | 0 | 0 |
 | owncast | go_chi | true | caddy, go_cli, go_http, js_cli, js_http, js_nextjs, oas3 | 0 | 0 |
 | podinfo | go_mux | true | go_cli, grpc, k8s_gateway_api, k8s_ingress, oas2 | 0 | 0 |
@@ -212,44 +218,67 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | cs_aspnet_core_minimal_api | Parameters | 52 | 0 | 0 | 100.0% | 100.0% |
 | cs_aspnet_core_minimal_api | Body fields | 46 | 0 | 0 | 100.0% | 100.0% |
+| cs_aspnet_core_minimal_api | Typed inputs | 7 | 23 | 32 | 23.3% | 17.9% |
 | cs_aspnet_core_mvc | Parameters | 5 | 0 | 0 | 100.0% | 100.0% |
 | cs_aspnet_core_mvc | Body fields | 3 | 123 | 91 | 2.4% | 3.2% |
+| cs_aspnet_core_mvc | Typed inputs | 0 | 285 | 75 | 0.0% | 0.0% |
 | elixir_phoenix | Parameters | 130 | 95 | 0 | 57.8% | 100.0% |
 | elixir_phoenix | Body fields | 36 | 4 | 0 | 90.0% | 100.0% |
+| elixir_phoenix | Typed inputs | 0 | 294 | 0 | 0.0% | n/a |
 | go_chi | Parameters | 57 | 1 | 110 | 98.3% | 34.1% |
 | go_chi | Body fields | 168 | 10 | 37 | 94.4% | 82.0% |
+| go_chi | Typed inputs | 161 | 76 | 48 | 67.9% | 77.0% |
 | go_echo | Parameters | 254 | 16 | 78 | 94.1% | 76.5% |
 | go_echo | Body fields | 428 | 169 | 295 | 71.7% | 59.2% |
+| go_echo | Typed inputs | 1309 | 389 | 3428 | 77.1% | 27.6% |
 | go_gin | Parameters | 130 | 11 | 122 | 92.2% | 51.6% |
 | go_gin | Body fields | 326 | 16 | 467 | 95.3% | 41.1% |
+| go_gin | Typed inputs | 460 | 55 | 655 | 89.3% | 41.3% |
 | go_mux | Parameters | 79 | 265 | 0 | 23.0% | 100.0% |
 | go_mux | Body fields | 0 | 138 | 0 | 0.0% | n/a |
+| go_mux | Typed inputs | 0 | 580 | 0 | 0.0% | n/a |
 | java_spring | Parameters | 647 | 129 | 111 | 83.4% | 85.4% |
 | java_spring | Body fields | 438 | 101 | 144 | 81.3% | 75.3% |
+| java_spring | Typed inputs | 432 | 1042 | 110 | 29.3% | 79.7% |
 | js_express | Parameters | 313 | 35 | 80 | 89.9% | 79.6% |
 | js_express | Body fields | 164 | 20 | 79 | 89.1% | 67.5% |
+| js_express | Typed inputs | 0 | 256 | 0 | 0.0% | n/a |
 | js_fastify | Parameters | 15 | 0 | 5 | 100.0% | 75.0% |
 | js_fastify | Body fields | 4 | 42 | 0 | 8.7% | 100.0% |
+| js_fastify | Typed inputs | 0 | 126 | 0 | 0.0% | n/a |
 | kotlin_ktor | Parameters | 0 | 1 | 0 | 0.0% | n/a |
 | kotlin_ktor | Body fields | 0 | 2 | 0 | 0.0% | n/a |
+| kotlin_ktor | Typed inputs | 0 | 3 | 0 | 0.0% | n/a |
 | kotlin_spring | Parameters | 10 | 0 | 0 | 100.0% | 100.0% |
 | kotlin_spring | Body fields | 9 | 0 | 0 | 100.0% | 100.0% |
-| php_laravel | Parameters | 675 | 221 | 102 | 75.3% | 86.9% |
-| php_laravel | Body fields | 1108 | 1055 | 305 | 51.2% | 78.4% |
+| kotlin_spring | Typed inputs | 0 | 21 | 0 | 0.0% | n/a |
+| php_laravel | Parameters | 841 | 55 | 100 | 93.9% | 89.4% |
+| php_laravel | Body fields | 1250 | 913 | 627 | 57.8% | 66.6% |
+| php_laravel | Typed inputs | 0 | 2637 | 0 | 0.0% | n/a |
+| php_nextcloud | Parameters | 19 | 0 | 0 | 100.0% | 100.0% |
+| php_nextcloud | Body fields | 21 | 0 | 0 | 100.0% | 100.0% |
+| php_nextcloud | Typed inputs | 0 | 48 | 0 | 0.0% | n/a |
 | python_django | Parameters | 609 | 19 | 381 | 97.0% | 61.5% |
 | python_django | Body fields | 393 | 60 | 21 | 86.8% | 94.9% |
+| python_django | Typed inputs | 0 | 869 | 8 | 0.0% | 0.0% |
 | python_fastapi | Parameters | 454 | 20 | 9 | 95.8% | 98.1% |
 | python_fastapi | Body fields | 363 | 30 | 12 | 92.4% | 96.8% |
+| python_fastapi | Typed inputs | 262 | 94 | 455 | 73.6% | 36.5% |
 | python_flask | Parameters | 383 | 153 | 359 | 71.5% | 51.6% |
 | python_flask | Body fields | 94 | 608 | 54 | 13.4% | 63.5% |
+| python_flask | Typed inputs | 0 | 1049 | 0 | 0.0% | n/a |
 | ruby_rails | Parameters | 479 | 63 | 288 | 88.4% | 62.5% |
 | ruby_rails | Body fields | 354 | 158 | 335 | 69.1% | 51.4% |
-| rust_actix_web | Parameters | 217 | 128 | 17 | 62.9% | 92.7% |
-| rust_actix_web | Body fields | 4 | 601 | 0 | 0.7% | 100.0% |
+| ruby_rails | Typed inputs | 0 | 1075 | 0 | 0.0% | n/a |
+| rust_actix_web | Parameters | 228 | 117 | 17 | 66.1% | 93.1% |
+| rust_actix_web | Body fields | 6 | 599 | 1 | 1.0% | 85.7% |
+| rust_actix_web | Typed inputs | 0 | 661 | 0 | 0.0% | n/a |
 | rust_axum | Parameters | 71 | 0 | 0 | 100.0% | 100.0% |
 | rust_axum | Body fields | 24 | 98 | 0 | 19.7% | 100.0% |
-| ts_nestjs | Parameters | 404 | 101 | 12 | 80.0% | 97.1% |
-| ts_nestjs | Body fields | 563 | 10 | 21 | 98.3% | 96.4% |
+| rust_axum | Typed inputs | 0 | 95 | 0 | 0.0% | n/a |
+| ts_nestjs | Parameters | 439 | 66 | 10 | 86.9% | 97.8% |
+| ts_nestjs | Body fields | 566 | 7 | 20 | 98.8% | 96.6% |
+| ts_nestjs | Typed inputs | 57 | 2755 | 27 | 2.0% | 67.9% |
 
 | Technology | Both guarded | Both open | Document guarded, code open | Document open, code guarded |
 | --- | ---: | ---: | ---: | ---: |
@@ -261,11 +290,12 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | go_gin | 162 | 56 | 10 | 10 |
 | go_mux | 0 | 124 | 1 | 0 |
 | java_spring | 157 | 0 | 184 | 0 |
-| js_express | 8 | 170 | 0 | 233 |
+| js_express | 8 | 172 | 0 | 233 |
 | js_fastify | 0 | 15 | 3 | 15 |
 | kotlin_ktor | 0 | 0 | 2 | 0 |
 | kotlin_spring | 12 | 0 | 0 | 2 |
 | php_laravel | 642 | 1 | 0 | 0 |
+| php_nextcloud | 0 | 0 | 12 | 0 |
 | python_django | 0 | 230 | 0 | 5 |
 | python_fastapi | 325 | 17 | 6 | 0 |
 | python_flask | 332 | 132 | 11 | 0 |
@@ -284,7 +314,7 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 | go_gin | `prefix:unresolved` | 228 | 80.9% |
 | go_mux | `prefix:heuristic` | 108 | 24.3% |
 | js_express | `prefix:heuristic` | 217 | 32.5% |
-| js_express | `prefix:unresolved` | 4 | 0.6% |
+| js_express | `prefix:unresolved` | 27 | 4.0% |
 | python_django | `prefix:unresolved` | 1 | 0.2% |
 | python_fastapi | `prefix:heuristic` | 21 | 4.5% |
 | ts_nestjs | `prefix:unresolved` | 522 | 63.1% |
@@ -318,6 +348,7 @@ Measured: 2026-12-09. Analyzer source: `34a124fab12bf80fe2af3d761ed718de763f8c5b
 - [meridian](https://github.com/drydocs/meridian/tree/2162d0204822bedb1e64895d50baa512ed994de6) · `2162d0204822bedb1e64895d50baa512ed994de6` · `js_fastify` · scope `apps/api-local` · `docs/openapi.yaml`. The local Fastify service in apps/api-local registers the versioned API routes covered by the committed Meridian API contract.
 - [meshery](https://github.com/meshery/meshery/tree/016b42910216f2072b4f6a1527cf3a90f1191c00) · `016b42910216f2072b4f6a1527cf3a90f1191c00` · `go_mux` · scope `server` · `docs/data/openapi.yml`. The Meshery Server contract is bundled from API definitions maintained in meshery/schemas. The contributing-schemas guide describes the OSS bundle. server/router/server.go registers the Gorilla mux routes, including /api/registry and its deprecated /api/meshmodels alias through registerRegistryRoute. The contract includes controller status subscriptions but omits GET /api/system/events/subscribe and the /api/user/prefs routes.
 - [miroshark](https://github.com/aeonfun/MiroShark/tree/a75650594184f25d4475056d8244c42ec774cfc6) · `a75650594184f25d4475056d8244c42ec774cfc6` · `python_flask` · scope `backend` · `backend/openapi.yaml`. The committed OpenAPI document covers the HTTP endpoints of the Flask backend. The same backend also exposes MCP capabilities outside this HTTP measurement.
+- [nextcloud-dav](https://github.com/nextcloud/server/tree/32cb16c1c7b951fea9ac59d6103044daf528d288) · `32cb16c1c7b951fea9ac59d6103044daf528d288` · `php_nextcloud` · scope `apps/dav` · `apps/dav/openapi.json`. build/openapi-checker.sh regenerates committed app OpenAPI documents and fails when they drift. apps/dav/openapi.json covers the app's OCS operations; appinfo/routes.php also registers undocumented UI routes, which remain code-only rows. Only apps/dav is scanned.
 - [novu](https://github.com/novuhq/novu/tree/8d9ccb7135dddc07bb6c57482f6e1f52f55ca896) · `8d9ccb7135dddc07bb6c57482f6e1f52f55ca896` · `ts_nestjs` · scope `apps/api` · `apps/api/swagger-spec.json`. The checked-in Novu API contract covers documented v1 endpoints. The NestJS API service also contains additional controller routes. The pin excludes the web, worker and other monorepo packages.
 - [owncast](https://github.com/owncast/owncast/tree/c3a9ac1c46c043358fe7382a6d62d5227e4b2efe) · `c3a9ac1c46c043358fe7382a6d62d5227e4b2efe` · `go_chi` · scope `.` · `openapi.yaml`. Makefile api-generate produces the checked-in chi server from this spec; /api is a real mount, not a prefix to strip.
 - [podinfo](https://github.com/stefanprodan/podinfo/tree/fd3a834ed8d14b80ea334cf8a2fddd4597924da6) · `fd3a834ed8d14b80ea334cf8a2fddd4597924da6` · `go_mux` · scope `.` · `pkg/api/http/docs/swagger.json`. Makefile swagger regenerates this document from handler annotations; runtime path helpers remain part of the analyzer task. token/validate is annotated POST although registered GET.

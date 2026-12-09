@@ -344,3 +344,14 @@ python_tornado:
     static_path: false
     websocket: true
   context: {callee: true, guards: true}
+
+python_celery:
+  framework: "Celery"
+  language: "Python"
+  similar: ["celery", "python_celery"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: false, path: false, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false

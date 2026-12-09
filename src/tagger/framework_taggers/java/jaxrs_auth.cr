@@ -5,6 +5,8 @@ require "../../../utils/js_literal_scanner"
 require "../../../utils/top_level_split"
 require "./spring_module_scope"
 require "./spring_auth"
+require "./java_access"
+require "../../../miniparsers/java_parameter_extractor_ts"
 
 # A JAX-RS `ContainerRequestFilter` that answers 401 to a caller without a
 # credential guards every resource method it runs for. Only this shape of
@@ -36,6 +38,10 @@ require "./spring_auth"
 @[Noir::TaggerFor(key: "jaxrs_auth", name: "JAX-RS Auth Tagger", desc: "Identifies JAX-RS ContainerRequestFilter authentication", order: 310)]
 class JaxrsAuthTagger < FrameworkTagger
   include SpringModuleScope
+  alias TS = Noir::TreeSitter
+  alias Java = Noir::TreeSitterJavaParameterExtractor
+
+  record AccessDeclaration, rows : Range(Int32, Int32), clauses : Array(Access::Clause), name : String, line : Int32
 
   record RequestFilter,
     name : String,
@@ -73,6 +79,8 @@ class JaxrsAuthTagger < FrameworkTagger
   @unjudged = [] of String?
   @masked_lines = Hash(String, Array(String)).new
   @class_lines = Hash(String, Array(Int32)).new
+  @access_declarations = {} of String => Array(AccessDeclaration)
+  @roles_feature_modules = Set(String?).new
 
   def self.target_techs : Array(String)
     ["java_jaxrs"]
@@ -80,7 +88,7 @@ class JaxrsAuthTagger < FrameworkTagger
 
   def perform(endpoints : Array(Endpoint)) : Array(Endpoint)
     pre_scan
-    return endpoints if @filters.empty?
+    @access_declarations.clear
     super
   end
 
@@ -90,6 +98,7 @@ class JaxrsAuthTagger < FrameworkTagger
     @features.clear
     @applications.clear
     @unjudged.clear
+    @roles_feature_modules.clear
     # A Jersey servlet declared in web.xml is an application of its own.
     CodeLocator.instance.files_by_basename("web.xml").each do |file|
       next if test_source?(file)
@@ -105,7 +114,12 @@ class JaxrsAuthTagger < FrameworkTagger
       module_dir = build_module(file)
       mask.scan(APPLICATION) { @applications << module_dir } if content.includes?("ws.rs") || content.includes?("ResourceConfig")
       scan_filters(code, mask, file, module_dir) if content.includes?("ContainerRequestFilter")
+      before = @registrations.size
       scan_registrations(mask, module_dir) if content.includes?("register")
+      if code.matches?(/org\.glassfish\.jersey\.server\.filter\.(?:RolesAllowedDynamicFeature\b|\*\s*;)/) &&
+         @registrations[before..].any? { |reg| reg.name == "RolesAllowedDynamicFeature" && reg.feature.nil? }
+        @roles_feature_modules << module_dir
+      end
     end
     # A DynamicFeature's registrations count once the feature itself is registered.
     @registrations.select! do |reg|
@@ -548,6 +562,8 @@ class JaxrsAuthTagger < FrameworkTagger
 
   private def check_endpoint(endpoint : Endpoint)
     return if endpoint.internal
+    tag_access_declaration(endpoint)
+    return if @filters.empty?
     annotations = nil
     filter = per_serving_classpath(endpoint, true) do |classpath, _|
       applies = ->(owner : String?) { owner.nil? || classpath.nil? || classpath.includes?(owner) }
@@ -566,6 +582,65 @@ class JaxrsAuthTagger < FrameworkTagger
     end
     return unless filter
     endpoint.add_tag(Tag.new("auth", "Protected by JAX-RS request filter #{filter.name} (401)", "jaxrs_auth", filter.file_path, filter.line))
+  end
+
+  private def tag_access_declaration(endpoint : Endpoint)
+    site = endpoint.details.code_paths.first?
+    handler = endpoint.handler
+    path = handler.try(&.path) || site.try(&.path)
+    line = handler.try(&.line) || site.try(&.line)
+    return unless path && line && path.ends_with?(".java")
+    declarations = @access_declarations[path] ||= access_declarations(path)
+    declaration = declarations.select(&.rows.includes?(line - 1)).min_by? { |item| item.rows.end - item.rows.begin }
+    return unless declaration
+    active = @applications.size <= 1 && per_serving_classpath(endpoint, true) do |classpath, _|
+      applies = ->(owner : String?) { owner.nil? || classpath.nil? || classpath.includes?(owner) }
+      next if @applications.count { |owner| applies.call(owner) } > 1 || @unjudged.any? { |owner| applies.call(owner) }
+      @roles_feature_modules.any? { |owner| applies.call(owner) } ? true : nil
+    end
+    description = "JAX-RS @#{declaration.name}"
+    clauses = declaration.clauses
+    if !active && declaration.name != "PermitAll"
+      clauses = clauses.map do |clause|
+        unknown = Access::Atom.new(:unresolved, "JSR-250 enforcement was not resolved")
+        Access::Clause.new(clause.any_of + [unknown], clause.source, clause.path, clause.line)
+      end
+    end
+    tag = case declaration.name
+          when "PermitAll" then "anonymous"
+          when "DenyAll"   then active ? "denied" : "authz"
+          else                  "authz"
+          end
+    endpoint.add_tag(Tag.new(tag, description, "jaxrs_auth", path, declaration.line, requires: clauses))
+  end
+
+  private def access_declarations(path : String) : Array(AccessDeclaration)
+    declarations = [] of AccessDeclaration
+    return declarations unless (source = read_file(path)) && source.matches?(/\b(?:RolesAllowed|PermitAll|DenyAll)\b/)
+    TS.parse_java(source) do |root|
+      imports = Java.extract_imports_from(root, source)
+      TS.walk(root) do |node|
+        next unless TS.node_type(node).in?("class_declaration", "method_declaration")
+        next unless (modifiers = TS.first_named_child(node)) && TS.node_type(modifiers) == "modifiers"
+        TS.each_named_child(modifiers) do |decorator|
+          next unless key = TS.field(decorator, "name")
+          qualified = TS.node_text(key, source)
+          name = qualified.split('.').last
+          next unless name.in?("RolesAllowed", "PermitAll", "DenyAll")
+          packages = {"jakarta.annotation.security", "javax.annotation.security"}
+          next unless packages.any? do |package|
+                        qualified == "#{package}.#{name}" || (qualified == name && imports.any? { |item| item.wildcard? ? item.path == package : item.path == "#{package}.#{name}" })
+                      end
+          row = TS.node_start_row(decorator)
+          args = TS.field(decorator, "arguments").try { |arguments| TS.node_text(arguments, source)[1...-1] }
+          text = TS.node_text(decorator, source)
+          ann = JavaAccess::Annotation.new(name, args, text)
+          clauses = Access.clauses(JavaAccess.jaxrs(ann), text, path, row + 1)
+          declarations << AccessDeclaration.new(TS.node_start_row(node)..TS.node_end_row(node), clauses, name, row + 1)
+        end
+      end
+    end
+    declarations
   end
 
   # Annotation names on the endpoint's resource method and its class.

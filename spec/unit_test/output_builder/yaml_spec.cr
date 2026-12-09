@@ -32,6 +32,20 @@ describe "OutputBuilderYaml" do
     first_endpoint["url"].as_s.should eq("/test")
     first_endpoint["method"].as_s.should eq("GET")
     first_endpoint["params"].as_a.size.should eq(1)
+    first_endpoint["requires"]?.should be_nil
+  end
+
+  it "rolls up the access requirements and retains declaration locations" do
+    builder = OutputBuilderYaml.new(create_test_options)
+    builder.io = IO::Memory.new
+    endpoint = Endpoint.new("/admin", "GET")
+    endpoint.add_tag(Tag.new("denied", "policy", "app_auth", "routes.rb", 8))
+
+    builder.print([endpoint])
+    row = YAML.parse(builder.io.to_s)["endpoints"][0]
+    row["requires"][0]["any_of"][0]["kind"].as_s.should eq("deny")
+    row["requires"][0]["line"].as_i.should eq(8)
+    Access.of(Endpoint.from_yaml(row.to_yaml)).should eq(Access.of(endpoint))
   end
 
   it "print with endpoints and passive results" do

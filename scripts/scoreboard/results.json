@@ -1,6 +1,6 @@
 {
   "measured_on": "2026-12-09",
-  "analyzer_revision": "34a124fab12bf80fe2af3d761ed718de763f8c5b",
+  "analyzer_revision": "40f25afed8bd82695f9634c2548bf5613e627846",
   "technologies": [
     {
       "matched": 23,
@@ -44,6 +44,13 @@
         "code_only": 0,
         "recall": 1.0,
         "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 7,
+        "spec_only": 23,
+        "code_only": 32,
+        "recall": 0.23333333333333334,
+        "agreement": 0.1794871794871795
       },
       "repositories": 2,
       "audit": {
@@ -139,6 +146,13 @@
         "recall": 0.023809523809523808,
         "agreement": 0.031914893617021274
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 285,
+        "code_only": 75,
+        "recall": 0.0,
+        "agreement": 0.0
+      },
       "repositories": 2,
       "audit": {
         "matched": 32,
@@ -233,6 +247,13 @@
         "code_only": 0,
         "recall": 0.9,
         "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 294,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "repositories": 2,
       "audit": {
@@ -336,6 +357,13 @@
         "code_only": 37,
         "recall": 0.9438202247191011,
         "agreement": 0.8195121951219512
+      },
+      "typed_parameters": {
+        "both": 161,
+        "spec_only": 76,
+        "code_only": 48,
+        "recall": 0.679324894514768,
+        "agreement": 0.7703349282296651
       },
       "repositories": 2,
       "audit": {
@@ -445,6 +473,13 @@
         "recall": 0.7169179229480737,
         "agreement": 0.5919778699861687
       },
+      "typed_parameters": {
+        "both": 1309,
+        "spec_only": 389,
+        "code_only": 3428,
+        "recall": 0.7709069493521791,
+        "agreement": 0.2763352332700021
+      },
       "repositories": 2,
       "audit": {
         "matched": 225,
@@ -547,6 +582,13 @@
         "code_only": 467,
         "recall": 0.9532163742690059,
         "agreement": 0.4110970996216898
+      },
+      "typed_parameters": {
+        "both": 460,
+        "spec_only": 55,
+        "code_only": 655,
+        "recall": 0.8932038834951457,
+        "agreement": 0.4125560538116592
       },
       "repositories": 2,
       "audit": {
@@ -651,6 +693,13 @@
         "recall": 0.0,
         "agreement": null
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 580,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "repositories": 2,
       "audit": {
         "matched": 125,
@@ -744,6 +793,13 @@
         "recall": 0.8126159554730983,
         "agreement": 0.7525773195876289
       },
+      "typed_parameters": {
+        "both": 432,
+        "spec_only": 1042,
+        "code_only": 110,
+        "recall": 0.2930800542740841,
+        "agreement": 0.7970479704797048
+      },
       "repositories": 2,
       "audit": {
         "matched": 341,
@@ -797,23 +853,23 @@
       }
     },
     {
-      "matched": 411,
-      "spec_only": 20,
-      "code_only": 257,
-      "recall": 0.9535962877030162,
-      "agreement": 0.6152694610778443,
-      "marked": 221,
-      "marked_matched": 108,
-      "marked_code_only": 113,
-      "marked_share": 0.33083832335329344,
+      "matched": 413,
+      "spec_only": 18,
+      "code_only": 255,
+      "recall": 0.9582366589327146,
+      "agreement": 0.6182634730538922,
+      "marked": 244,
+      "marked_matched": 110,
+      "marked_code_only": 134,
+      "marked_share": 0.3652694610778443,
       "claims": {
         "prefix:heuristic": {
           "count": 217,
           "share": 0.3248502994011976
         },
         "prefix:unresolved": {
-          "count": 4,
-          "share": 0.005988023952095809
+          "count": 27,
+          "share": 0.040419161676646706
         }
       },
       "name": "js_express",
@@ -832,7 +888,7 @@
       },
       "guards": {
         "both_guarded": 8,
-        "both_open": 170,
+        "both_open": 172,
         "spec_guarded_code_open": 0,
         "spec_open_code_guarded": 233
       },
@@ -850,20 +906,27 @@
         "recall": 0.8913043478260869,
         "agreement": 0.6748971193415638
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 256,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "repositories": 2,
       "audit": {
-        "matched": 411,
-        "spec_only": 20,
-        "code_only": 257,
-        "marked_matched": 108,
-        "marked_code_only": 113,
+        "matched": 413,
+        "spec_only": 18,
+        "code_only": 255,
+        "marked_matched": 110,
+        "marked_code_only": 134,
         "code_sample": {
           "sampled": 17,
-          "labelled": 11,
-          "unlabelled": 6,
-          "stale": 6,
+          "labelled": 10,
+          "unlabelled": 7,
+          "stale": 7,
           "verdicts": {
-            "real": 11,
+            "real": 10,
             "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
@@ -877,27 +940,27 @@
         },
         "spec_sample": {
           "sampled": 8,
-          "labelled": 8,
-          "unlabelled": 0,
-          "stale": 0,
+          "labelled": 3,
+          "unlabelled": 5,
+          "stale": 5,
           "verdicts": {
             "miss": 0,
             "not_served": 1,
-            "wrong_address": 1,
-            "covered": 6,
+            "wrong_address": 0,
+            "covered": 2,
             "cannot_tell": 0
           }
         },
         "estimated_precision": {
           "value": 1.0,
-          "sample_size": 11,
-          "unlabelled": 6,
+          "sample_size": 10,
+          "unlabelled": 7,
           "cannot_tell": 0
         },
         "estimated_recall": {
-          "value": 0.9939540507859734,
-          "sample_size": 8,
-          "unlabelled": 0,
+          "value": 1.0,
+          "sample_size": 3,
+          "unlabelled": 5,
           "cannot_tell": 0
         }
       }
@@ -941,6 +1004,13 @@
         "code_only": 0,
         "recall": 0.08695652173913043,
         "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 126,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "repositories": 2,
       "audit": {
@@ -1030,6 +1100,13 @@
       "body_fields": {
         "both": 0,
         "spec_only": 2,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 3,
         "code_only": 0,
         "recall": 0.0,
         "agreement": null
@@ -1127,6 +1204,13 @@
         "recall": 1.0,
         "agreement": 1.0
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 21,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "repositories": 2,
       "audit": {
         "matched": 14,
@@ -1217,18 +1301,25 @@
         "spec_open_code_guarded": 0
       },
       "params": {
-        "both": 675,
-        "spec_only": 221,
-        "code_only": 102,
-        "recall": 0.7533482142857143,
-        "agreement": 0.8687258687258688
+        "both": 841,
+        "spec_only": 55,
+        "code_only": 100,
+        "recall": 0.9386160714285714,
+        "agreement": 0.8937300743889479
       },
       "body_fields": {
-        "both": 1108,
-        "spec_only": 1055,
-        "code_only": 305,
-        "recall": 0.5122515025427646,
-        "agreement": 0.7841472045293701
+        "both": 1250,
+        "spec_only": 913,
+        "code_only": 627,
+        "recall": 0.5779010633379565,
+        "agreement": 0.6659563132658498
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 2637,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "repositories": 2,
       "audit": {
@@ -1283,6 +1374,108 @@
       }
     },
     {
+      "matched": 12,
+      "spec_only": 0,
+      "code_only": 13,
+      "recall": 1.0,
+      "agreement": 0.48,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "php_nextcloud",
+      "detection": {
+        "detected_repositories": 1,
+        "other_technologies": [
+          "oas3",
+          "php_cli",
+          "php_pure",
+          "php_symfony"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 0,
+        "spec_guarded_code_open": 12,
+        "spec_open_code_guarded": 0
+      },
+      "params": {
+        "both": 19,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 21,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 48,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "repositories": 1,
+      "audit": {
+        "matched": 12,
+        "spec_only": 0,
+        "code_only": 13,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 13,
+          "labelled": 0,
+          "unlabelled": 13,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 13,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
       "matched": 235,
       "spec_only": 0,
       "code_only": 300,
@@ -1332,6 +1525,13 @@
         "code_only": 21,
         "recall": 0.8675496688741722,
         "agreement": 0.9492753623188406
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 869,
+        "code_only": 8,
+        "recall": 0.0,
+        "agreement": 0.0
       },
       "repositories": 2,
       "audit": {
@@ -1434,6 +1634,13 @@
         "recall": 0.9236641221374046,
         "agreement": 0.968
       },
+      "typed_parameters": {
+        "both": 262,
+        "spec_only": 94,
+        "code_only": 455,
+        "recall": 0.7359550561797753,
+        "agreement": 0.36541143654114366
+      },
       "repositories": 2,
       "audit": {
         "matched": 348,
@@ -1530,6 +1737,13 @@
         "code_only": 54,
         "recall": 0.1339031339031339,
         "agreement": 0.6351351351351351
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 1049,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "repositories": 2,
       "audit": {
@@ -1629,6 +1843,13 @@
         "recall": 0.69140625,
         "agreement": 0.5137880986937591
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 1075,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "repositories": 2,
       "audit": {
         "matched": 308,
@@ -1709,18 +1930,25 @@
         "spec_open_code_guarded": 64
       },
       "params": {
-        "both": 217,
-        "spec_only": 128,
+        "both": 228,
+        "spec_only": 117,
         "code_only": 17,
-        "recall": 0.6289855072463768,
-        "agreement": 0.9273504273504274
+        "recall": 0.6608695652173913,
+        "agreement": 0.9306122448979591
       },
       "body_fields": {
-        "both": 4,
-        "spec_only": 601,
+        "both": 6,
+        "spec_only": 599,
+        "code_only": 1,
+        "recall": 0.009917355371900827,
+        "agreement": 0.8571428571428571
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 661,
         "code_only": 0,
-        "recall": 0.006611570247933884,
-        "agreement": 1.0
+        "recall": 0.0,
+        "agreement": null
       },
       "repositories": 2,
       "audit": {
@@ -1815,6 +2043,13 @@
         "recall": 0.19672131147540983,
         "agreement": 1.0
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 95,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "repositories": 2,
       "audit": {
         "matched": 63,
@@ -1903,18 +2138,25 @@
         "spec_open_code_guarded": 0
       },
       "params": {
-        "both": 404,
-        "spec_only": 101,
-        "code_only": 12,
-        "recall": 0.8,
-        "agreement": 0.9711538461538461
+        "both": 439,
+        "spec_only": 66,
+        "code_only": 10,
+        "recall": 0.8693069306930693,
+        "agreement": 0.977728285077951
       },
       "body_fields": {
-        "both": 563,
-        "spec_only": 10,
-        "code_only": 21,
-        "recall": 0.9825479930191972,
-        "agreement": 0.964041095890411
+        "both": 566,
+        "spec_only": 7,
+        "code_only": 20,
+        "recall": 0.987783595113438,
+        "agreement": 0.9658703071672355
+      },
+      "typed_parameters": {
+        "both": 57,
+        "spec_only": 2755,
+        "code_only": 27,
+        "recall": 0.02027027027027027,
+        "agreement": 0.6785714285714286
       },
       "repositories": 2,
       "audit": {
@@ -2005,6 +2247,13 @@
         "recall": 0.9397163120567376,
         "agreement": 0.9814814814814815
       },
+      "typed_parameters": {
+        "both": 225,
+        "spec_only": 68,
+        "code_only": 300,
+        "recall": 0.7679180887372014,
+        "agreement": 0.42857142857142855
+      },
       "guards": {
         "both_guarded": 258,
         "both_open": 6,
@@ -2075,23 +2324,23 @@
       }
     },
     {
-      "matched": 358,
-      "spec_only": 20,
-      "code_only": 246,
-      "recall": 0.9470899470899471,
-      "agreement": 0.5927152317880795,
-      "marked": 221,
-      "marked_matched": 108,
-      "marked_code_only": 113,
-      "marked_share": 0.3658940397350993,
+      "matched": 360,
+      "spec_only": 18,
+      "code_only": 244,
+      "recall": 0.9523809523809523,
+      "agreement": 0.5960264900662252,
+      "marked": 244,
+      "marked_matched": 110,
+      "marked_code_only": 134,
+      "marked_share": 0.40397350993377484,
       "claims": {
         "prefix:heuristic": {
           "count": 217,
           "share": 0.35927152317880795
         },
         "prefix:unresolved": {
-          "count": 4,
-          "share": 0.006622516556291391
+          "count": 27,
+          "share": 0.04470198675496689
         }
       },
       "name": "NodeBB",
@@ -2122,9 +2371,16 @@
         "recall": 0.8775510204081632,
         "agreement": 0.6262135922330098
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 232,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 0,
-        "both_open": 155,
+        "both_open": 157,
         "spec_guarded_code_open": 0,
         "spec_open_code_guarded": 203
       },
@@ -2141,18 +2397,18 @@
       },
       "technology": "js_express",
       "audit": {
-        "matched": 358,
-        "spec_only": 20,
-        "code_only": 246,
-        "marked_matched": 108,
-        "marked_code_only": 113,
+        "matched": 360,
+        "spec_only": 18,
+        "code_only": 244,
+        "marked_matched": 110,
+        "marked_code_only": 134,
         "code_sample": {
           "sampled": 9,
-          "labelled": 3,
-          "unlabelled": 6,
-          "stale": 6,
+          "labelled": 2,
+          "unlabelled": 7,
+          "stale": 7,
           "verdicts": {
-            "real": 3,
+            "real": 2,
             "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
@@ -2166,27 +2422,27 @@
         },
         "spec_sample": {
           "sampled": 8,
-          "labelled": 8,
-          "unlabelled": 0,
-          "stale": 0,
+          "labelled": 3,
+          "unlabelled": 5,
+          "stale": 5,
           "verdicts": {
             "miss": 0,
             "not_served": 1,
-            "wrong_address": 1,
-            "covered": 6,
+            "wrong_address": 0,
+            "covered": 2,
             "cannot_tell": 0
           }
         },
         "estimated_precision": {
           "value": 1.0,
-          "sample_size": 3,
-          "unlabelled": 6,
+          "sample_size": 2,
+          "unlabelled": 7,
           "cannot_tell": 0
         },
         "estimated_recall": {
-          "value": 0.9930651872399445,
-          "sample_size": 8,
-          "unlabelled": 0,
+          "value": 1.0,
+          "sample_size": 3,
+          "unlabelled": 5,
           "cannot_tell": 0
         }
       }
@@ -2234,6 +2490,13 @@
         "code_only": 454,
         "recall": 0.948051948051948,
         "agreement": 0.3914209115281501
+      },
+      "typed_parameters": {
+        "both": 421,
+        "spec_only": 52,
+        "code_only": 603,
+        "recall": 0.8900634249471459,
+        "agreement": 0.4111328125
       },
       "guards": {
         "both_guarded": 130,
@@ -2340,6 +2603,13 @@
         "recall": 0.9692307692307692,
         "agreement": 0.7325581395348837
       },
+      "typed_parameters": {
+        "both": 62,
+        "spec_only": 31,
+        "code_only": 25,
+        "recall": 0.6666666666666666,
+        "agreement": 0.7126436781609196
+      },
       "guards": {
         "both_guarded": 12,
         "both_open": 3,
@@ -2444,6 +2714,13 @@
         "recall": 0.8432601880877743,
         "agreement": 0.7349726775956285
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 541,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 145,
         "both_open": 14,
@@ -2546,9 +2823,16 @@
       "body_fields": {
         "both": 684,
         "spec_only": 913,
-        "code_only": 271,
+        "code_only": 597,
         "recall": 0.4283030682529743,
-        "agreement": 0.7162303664921466
+        "agreement": 0.5339578454332553
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 1727,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "guards": {
         "both_guarded": 329,
@@ -2660,6 +2944,13 @@
         "recall": null,
         "agreement": null
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 0,
@@ -2759,6 +3050,13 @@
       "body_fields": {
         "both": 0,
         "spec_only": 2,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 6,
         "code_only": 0,
         "recall": 0.0,
         "agreement": null
@@ -2871,6 +3169,13 @@
         "recall": 1.0,
         "agreement": 1.0
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 21,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 12,
         "both_open": 0,
@@ -2972,6 +3277,13 @@
         "code_only": 2,
         "recall": 0.9459459459459459,
         "agreement": 0.9459459459459459
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 24,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "guards": {
         "both_guarded": 8,
@@ -3079,6 +3391,13 @@
         "recall": 1.0,
         "agreement": 1.0
       },
+      "typed_parameters": {
+        "both": 6,
+        "spec_only": 23,
+        "code_only": 27,
+        "recall": 0.20689655172413793,
+        "agreement": 0.18181818181818182
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 16,
@@ -3178,6 +3497,13 @@
       "body_fields": {
         "both": 0,
         "spec_only": 2,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 3,
         "code_only": 0,
         "recall": 0.0,
         "agreement": null
@@ -3287,6 +3613,13 @@
         "recall": 0.9473684210526315,
         "agreement": 1.0
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 288,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 126,
         "both_open": 0,
@@ -3389,6 +3722,13 @@
         "agreement": null
       },
       "body_fields": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "typed_parameters": {
         "both": 0,
         "spec_only": 0,
         "code_only": 0,
@@ -3498,6 +3838,13 @@
         "recall": 0.849438202247191,
         "agreement": 0.8129032258064516
       },
+      "typed_parameters": {
+        "both": 432,
+        "spec_only": 522,
+        "code_only": 110,
+        "recall": 0.4528301886792453,
+        "agreement": 0.7970479704797048
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 0,
@@ -3599,6 +3946,13 @@
         "code_only": 238,
         "recall": 0.44041450777202074,
         "agreement": 0.2631578947368421
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 534,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "guards": {
         "both_guarded": 119,
@@ -3704,6 +4058,13 @@
         "code_only": 91,
         "recall": 0.023809523809523808,
         "agreement": 0.031914893617021274
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 285,
+        "code_only": 75,
+        "recall": 0.0,
+        "agreement": 0.0
       },
       "guards": {
         "both_guarded": 0,
@@ -3816,6 +4177,13 @@
         "recall": 1.0,
         "agreement": 0.723404255319149
       },
+      "typed_parameters": {
+        "both": 39,
+        "spec_only": 3,
+        "code_only": 52,
+        "recall": 0.9285714285714286,
+        "agreement": 0.42857142857142855
+      },
       "guards": {
         "both_guarded": 32,
         "both_open": 8,
@@ -3918,6 +4286,13 @@
       "body_fields": {
         "both": 0,
         "spec_only": 23,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 95,
         "code_only": 0,
         "recall": 0.0,
         "agreement": null
@@ -4027,6 +4402,13 @@
         "recall": 0.6382978723404256,
         "agreement": 0.5128205128205128
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 520,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 157,
         "both_open": 0,
@@ -4126,9 +4508,16 @@
       "body_fields": {
         "both": 1,
         "spec_only": 456,
-        "code_only": 0,
+        "code_only": 1,
         "recall": 0.002188183807439825,
-        "agreement": 1.0
+        "agreement": 0.5
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 469,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "guards": {
         "both_guarded": 0,
@@ -4236,6 +4625,13 @@
         "recall": null,
         "agreement": null
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 2,
@@ -4325,18 +4721,25 @@
         "open-api/immich-openapi-specs.json"
       ],
       "params": {
-        "both": 312,
-        "spec_only": 35,
-        "code_only": 2,
-        "recall": 0.899135446685879,
-        "agreement": 0.9936305732484076
+        "both": 347,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
       },
       "body_fields": {
-        "both": 492,
-        "spec_only": 3,
-        "code_only": 1,
-        "recall": 0.9939393939393939,
-        "agreement": 0.9979716024340771
+        "both": 495,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 2543,
+        "code_only": 2,
+        "recall": 0.0,
+        "agreement": 0.0
       },
       "guards": {
         "both_guarded": 268,
@@ -4429,18 +4832,25 @@
         "public/openapi.json"
       ],
       "params": {
-        "both": 310,
-        "spec_only": 166,
-        "code_only": 62,
-        "recall": 0.6512605042016807,
-        "agreement": 0.8333333333333334
+        "both": 476,
+        "spec_only": 0,
+        "code_only": 60,
+        "recall": 1.0,
+        "agreement": 0.8880597014925373
       },
       "body_fields": {
-        "both": 424,
-        "spec_only": 142,
-        "code_only": 34,
-        "recall": 0.7491166077738516,
-        "agreement": 0.925764192139738
+        "both": 566,
+        "spec_only": 0,
+        "code_only": 30,
+        "recall": 1.0,
+        "agreement": 0.9496644295302014
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 910,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "guards": {
         "both_guarded": 313,
@@ -4555,6 +4965,13 @@
         "recall": 0.8828828828828829,
         "agreement": 0.9333333333333333
       },
+      "typed_parameters": {
+        "both": 37,
+        "spec_only": 26,
+        "code_only": 155,
+        "recall": 0.5873015873015873,
+        "agreement": 0.19270833333333334
+      },
       "guards": {
         "both_guarded": 67,
         "both_open": 11,
@@ -4666,6 +5083,13 @@
         "recall": 0.2631578947368421,
         "agreement": 0.5504587155963303
       },
+      "typed_parameters": {
+        "both": 57,
+        "spec_only": 302,
+        "code_only": 63,
+        "recall": 0.15877437325905291,
+        "agreement": 0.475
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 72,
@@ -4769,6 +5193,13 @@
         "recall": 0.17391304347826086,
         "agreement": 1.0
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 31,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 14,
@@ -4867,6 +5298,13 @@
       "body_fields": {
         "both": 0,
         "spec_only": 138,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 580,
         "code_only": 0,
         "recall": 0.0,
         "agreement": null
@@ -4975,6 +5413,13 @@
         "recall": 0.6176470588235294,
         "agreement": 0.4421052631578947
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 139,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 129,
@@ -5045,6 +5490,118 @@
       }
     },
     {
+      "matched": 12,
+      "spec_only": 0,
+      "code_only": 13,
+      "recall": 1.0,
+      "agreement": 0.48,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "nextcloud-dav",
+      "url": "https://github.com/nextcloud/server",
+      "commit": "32cb16c1c7b951fea9ac59d6103044daf528d288",
+      "technologies": [
+        "php_nextcloud"
+      ],
+      "scope": "apps/dav",
+      "specs": [
+        "apps/dav/openapi.json"
+      ],
+      "params": {
+        "both": 19,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 21,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 48,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 0,
+        "spec_guarded_code_open": 12,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3",
+          "php_cli",
+          "php_pure",
+          "php_symfony"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "php_nextcloud",
+      "audit": {
+        "matched": 12,
+        "spec_only": 0,
+        "code_only": 13,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 13,
+          "labelled": 0,
+          "unlabelled": 13,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 13,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
       "matched": 59,
       "spec_only": 1,
       "code_only": 464,
@@ -5083,6 +5640,13 @@
         "code_only": 20,
         "recall": 0.9102564102564102,
         "agreement": 0.7802197802197802
+      },
+      "typed_parameters": {
+        "both": 57,
+        "spec_only": 212,
+        "code_only": 25,
+        "recall": 0.21189591078066913,
+        "agreement": 0.6951219512195121
       },
       "guards": {
         "both_guarded": 57,
@@ -5193,6 +5757,13 @@
         "code_only": 14,
         "recall": 0.9292035398230089,
         "agreement": 0.8823529411764706
+      },
+      "typed_parameters": {
+        "both": 99,
+        "spec_only": 45,
+        "code_only": 23,
+        "recall": 0.6875,
+        "agreement": 0.8114754098360656
       },
       "guards": {
         "both_guarded": 108,
@@ -5307,6 +5878,13 @@
         "recall": null,
         "agreement": null
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 26,
@@ -5411,6 +5989,13 @@
         "spec_only": 0,
         "code_only": 0,
         "recall": null,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 144,
+        "code_only": 0,
+        "recall": 0.0,
         "agreement": null
       },
       "guards": {
@@ -5526,6 +6111,13 @@
         "recall": 0.8675496688741722,
         "agreement": 0.9492753623188406
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 725,
+        "code_only": 8,
+        "recall": 0.0,
+        "agreement": 0.0
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 128,
@@ -5619,18 +6211,25 @@
         "Cargo.toml"
       ],
       "params": {
-        "both": 149,
-        "spec_only": 11,
+        "both": 160,
+        "spec_only": 0,
         "code_only": 0,
-        "recall": 0.93125,
+        "recall": 1.0,
         "agreement": 1.0
       },
       "body_fields": {
-        "both": 3,
-        "spec_only": 145,
+        "both": 5,
+        "spec_only": 143,
         "code_only": 0,
-        "recall": 0.02027027027027027,
+        "recall": 0.033783783783783786,
         "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 192,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "guards": {
         "both_guarded": 0,
@@ -5734,6 +6333,13 @@
         "code_only": 0,
         "recall": 1.0,
         "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 1,
+        "spec_only": 0,
+        "code_only": 5,
+        "recall": 1.0,
+        "agreement": 0.16666666666666666
       },
       "guards": {
         "both_guarded": 5,
@@ -5842,6 +6448,13 @@
         "recall": 0.08201892744479496,
         "agreement": 0.9811320754716981
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 910,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 332,
         "both_open": 3,
@@ -5943,6 +6556,13 @@
         "agreement": null
       },
       "body_fields": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "typed_parameters": {
         "both": 0,
         "spec_only": 0,
         "code_only": 0,
@@ -6052,6 +6672,13 @@
         "code_only": 0,
         "recall": 0.19672131147540983,
         "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 95,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "guards": {
         "both_guarded": 0,
@@ -6165,6 +6792,13 @@
         "recall": 0.997289972899729,
         "agreement": 0.5993485342019544
       },
+      "typed_parameters": {
+        "both": 1252,
+        "spec_only": 87,
+        "code_only": 3365,
+        "recall": 0.935026138909634,
+        "agreement": 0.27117175655187353
+      },
       "guards": {
         "both_guarded": 135,
         "both_open": 9,
@@ -6236,18 +6870,18 @@
     }
   ],
   "total": {
-    "matched": 4445,
-    "spec_only": 1206,
-    "code_only": 5102,
-    "marked_matched": 474,
-    "marked_code_only": 806,
+    "matched": 4459,
+    "spec_only": 1204,
+    "code_only": 5113,
+    "marked_matched": 476,
+    "marked_code_only": 827,
     "code_sample": {
-      "sampled": 331,
-      "labelled": 145,
-      "unlabelled": 186,
-      "stale": 61,
+      "sampled": 344,
+      "labelled": 144,
+      "unlabelled": 200,
+      "stale": 62,
       "verdicts": {
-        "real": 145,
+        "real": 144,
         "false_positive": 0,
         "wrong_address": 0,
         "cannot_tell": 0
@@ -6261,27 +6895,27 @@
     },
     "spec_sample": {
       "sampled": 116,
-      "labelled": 32,
-      "unlabelled": 84,
-      "stale": 13,
+      "labelled": 27,
+      "unlabelled": 89,
+      "stale": 18,
       "verdicts": {
         "miss": 0,
         "not_served": 11,
-        "wrong_address": 6,
-        "covered": 15,
+        "wrong_address": 5,
+        "covered": 11,
         "cannot_tell": 0
       }
     },
     "estimated_precision": {
       "value": null,
-      "sample_size": 145,
-      "unlabelled": 186,
+      "sample_size": 144,
+      "unlabelled": 200,
       "cannot_tell": 0
     },
     "estimated_recall": {
       "value": null,
-      "sample_size": 32,
-      "unlabelled": 84,
+      "sample_size": 27,
+      "unlabelled": 89,
       "cannot_tell": 0
     }
   }

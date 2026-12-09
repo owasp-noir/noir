@@ -12,10 +12,6 @@ module Analyzer::Erlang
     # rules still catch a scan whose base is the test directory itself.
     REBAR_TEST = Noir::FileRole::Convention.new(:test, path: %r{/test/}, name: /_(?:SUITE|tests)\.erl\z/)
 
-    def test_path?(relative_path : String) : Bool
-      Noir::FileRole.classify(relative_path, REBAR_TEST).test?
-    end
-
     # A preprocessor directive that opens a form: at the start of a line or
     # right after the `.` ending the previous form, so several directives on
     # one line (`-ifdef(TEST). -include_lib("x"). -endif.`) are all seen.
@@ -37,21 +33,23 @@ module Analyzer::Erlang
       result = String::Builder.new(text.bytesize)
       text.each_line(chomp: false) do |line|
         masked = frames.any?(&.[1])
-        line.scan(DIRECTIVE) do |m|
-          if m[1]?
-            frames << {true, true}
-          elsif m[2]?
-            frames << {true, false}
-          elsif m[3]?
-            frames << {false, false}
-          elsif m[4]?
-            if (top = frames.last?) && top[0]
-              frames[-1] = {true, !top[1]}
+        if line.includes?('-')
+          line.scan(DIRECTIVE) do |m|
+            if m[1]?
+              frames << {true, true}
+            elsif m[2]?
+              frames << {true, false}
+            elsif m[3]?
+              frames << {false, false}
+            elsif m[4]?
+              if (top = frames.last?) && top[0]
+                frames[-1] = {true, !top[1]}
+              end
+            else
+              frames.pop?
             end
-          else
-            frames.pop?
+            masked ||= frames.any?(&.[1])
           end
-          masked ||= frames.any?(&.[1])
         end
         if masked
           result << '\n' if line.ends_with?('\n')
@@ -72,64 +70,62 @@ module Analyzer::Erlang
     #   * `'...'` quoted atoms — `'GET%'`, and more commonly `'_'`.
     #   * `$c` character literals — `$%` IS the percent character, and
     #     `$'`/`$"` are quote characters that must not open a string.
+    #
+    # Scans UTF-8 bytes directly (all delimiters are ASCII < 0x80 and cannot
+    # appear as UTF-8 continuation bytes) and copies untouched spans in bulk.
     def strip_erlang_comments(text : String) : String
       return text unless text.includes?('%')
 
-      result = String::Builder.new(text.bytesize)
-      chars = text.chars
+      bytes = text.to_slice
+      size = bytes.size
+      result = String::Builder.new(size)
+      chunk_start = 0
       i = 0
-      size = chars.size
 
       while i < size
-        c = chars[i]
+        b = bytes[i]
 
-        # `$c` character literal. Consumes the following char verbatim so
+        # `$c` character literal. Consumes the following byte verbatim so
         # `$%` / `$"` / `$'` cannot be mistaken for a comment or quote.
-        # `$\n` (escape sequence) takes one more char after the backslash.
-        if c == '$' && i + 1 < size
-          result << c
-          nxt = chars[i + 1]
-          result << nxt
+        # `$\n` (escape sequence) takes one more byte after the backslash.
+        if b == '$'.ord && i + 1 < size
+          nxt = bytes[i + 1]
           i += 2
-          if nxt == '\\' && i < size
-            result << chars[i]
-            i += 1
-          end
+          i += 1 if nxt == '\\'.ord && i < size
           next
         end
 
-        if c == '"' || c == '\''
-          quote = c
-          result << c
+        if b == '"'.ord || b == '\''.ord
+          quote = b
           i += 1
           while i < size
-            ch = chars[i]
-            if ch == '\\' && i + 1 < size
-              result << ch
-              result << chars[i + 1]
+            ch = bytes[i]
+            if ch == '\\'.ord && i + 1 < size
               i += 2
               next
             end
-            result << ch
             i += 1
             break if ch == quote
             # An unterminated quote must not swallow the rest of the file.
-            break if ch == '\n' && quote == '\''
+            break if ch == '\n'.ord && quote == '\''.ord
           end
           next
         end
 
-        if c == '%'
-          while i < size && chars[i] != '\n'
+        if b == '%'.ord
+          result.write(bytes[chunk_start, i - chunk_start]) if i > chunk_start
+          i += 1
+          while i < size && bytes[i] != '\n'.ord
             i += 1
           end
+          chunk_start = i
           next
         end
 
-        result << c
         i += 1
       end
 
+      result.write(bytes[chunk_start, size - chunk_start]) if size > chunk_start
       result.to_s
     end
 

@@ -127,3 +127,14 @@ ruby_webrick:
     static_path: false
     websocket: false
   context: {callee: true, guards: true}
+
+ruby_sidekiq:
+  framework: "Sidekiq"
+  language: "Ruby"
+  similar: ["sidekiq", "ruby_sidekiq"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: false, path: false, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false

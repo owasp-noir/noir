@@ -12,58 +12,298 @@ require "../utils/top_level_split"
 module Noir::CHttpSupport
   extend self
 
-  # `#define NAME "/p"` (or `PREFIX "/p"`), `static const char NAME[] = "/p";`,
-  # `const char *NAME = "/p";`
-  DEFINE_RE = /#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+([^\n]*"[^\n]*)|\bconst\s+char\s*(?:\*\s*(?:const\s+)?)?([A-Za-z_]\w*)\s*(?:\[\s*\])?\s*=\s*("[^"\n]*")\s*;/
+  # `#define NAME "/p"` (or `PREFIX "/p"` or `ALIAS`), `static const char NAME[] = "/p";`,
+  # `const char *NAME = "/p";`, `char const *NAME = "/p";`
+  DEFINE_RE = /#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+([^\n]*"[^\n]*|[A-Za-z_]\w*[ \t]*)(?=\r?\n|\z)|\b(?:const\s+char|char\s+const)\s*(?:\*\s*(?:const\s+)?)?([A-Za-z_]\w*)\s*(?:\[\s*\d*\s*\])?\s*=\s*((?:[ \t]*+(?:"(?:[^"\\\r\n]|\\.)*+"|[A-Za-z_]\w*+))++)\s*;/
   # Possessive throughout: a long identifier must not be re-split into
   # shorter adjacent "identifiers" when the match fails.
   STRING_EXPR = /\A(?:\s*+(?:"(?:[^"\\]|\\.)*+"|[A-Za-z_]\w*+))++\s*+\z/
   STRING_PART = /"((?:[^"\\]|\\.)*)"|([A-Za-z_]\w*)/
   # `strcmp(ri->request_method, "POST")`, `mg_match(hm->method, mg_str("POST"), NULL)`,
-  # `strcmp("GET", method)`, `strcmp(method, MHD_HTTP_METHOD_POST)`. Negated
-  # compares count too: `if (0 != strcmp(method, "GET")) return MHD_NO;` is
+  # `strcmp("GET", method)`, `strcmp(method, MHD_HTTP_METHOD_POST)`, `method == "POST"`.
+  # Negated compares count too: `if (0 != strcmp(method, "GET")) return MHD_NO;` is
   # how a handler says it only serves GET.
-  METHOD_RE = /method\s*,\s*(?:mg_str\s*\(\s*)?"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"|"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"\s*,\s*[&\w>.\-]*method\b|MHD_HTTP_METHOD_(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b/
+  METHOD_RE = /method\s*(?:,|[!=]=)\s*(?:(?:mg_str(?:_s|_n)?|mg_mk_str|MG_STR|std::string)\s*\(\s*)?"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"|"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"\s*(?:,|[!=]=)\s*[&\w>.\-]*method\b|MHD_HTTP_METHOD_(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b/
   # Mongoose `mg_http_get_var(&hm->query, "q", ...)` and CivetWeb
   # `mg_get_var(qs, len, "q", ...)`: the source buffer says query vs form.
-  VAR_RE   = /\bmg_(?:http_get_var|get_http_var|http_var|get_var2?)\s*\(\s*([^,]*),(?:[^,"]*,)?\s*(?:mg_str\s*\(\s*)?"([^"]+)"/
+  VAR_RE   = /\bmg_(?:http_get_var|get_http_var|http_var|get_var2?)\s*\(\s*([^,]*),(?:[^,"]*,)?\s*(?:(?:mg_str(?:_s)?|mg_mk_str|MG_STR)\s*\(\s*)?"([^"]+)"/
   NAMED_RE = [
-    {/\bgetParam\s*\(\s*[^,"]*,\s*"([^"]+)"/, "query"},
-    {/\b(?:mg_http_get_header|mg_get_http_header|mg_get_header|getHeader)\s*\(\s*[^,]*,\s*"([^"]+)"/, "header"},
+    {/\bgetParam\s*\(\s*(?:[^,"]*,){1,2}\s*"([^"]+)"/, "query"},
+    {/\b(?:mg_http_get_header(?:_var)?|mg_get_http_header|mg_get_header|getHeader)\s*\(\s*[^,]*,\s*(?:(?:mg_str(?:_s)?|mg_mk_str|MG_STR)\s*\(\s*)?"([^"]+)"/, "header"},
     {/\b(?:mg_get_cookie|getCookie)\s*\(\s*[^,]*,\s*"([^"]+)"/, "cookie"},
-    {/\bmg_json_get\w*\s*\(\s*[^,]*,\s*"\$\.(\w+)/, "json"},
+    {/\bmg_json_get\w*\s*\(\s*[^,]*,\s*"\$\.([A-Za-z_][\w-]*)/, "json"},
+    {/\bcJSON_GetObjectItem(?:CaseSensitive)?\s*\(\s*[^,]*,\s*"([^"]+)"/, "json"},
   ]
-  MHD_VALUE_RE = /\bMHD_lookup_connection_value(?:_n)?\s*\(\s*[^,]*,\s*MHD_(GET_ARGUMENT|HEADER|COOKIE|POSTDATA)_KIND\s*,\s*"([^"]+)"/
-  MHD_KINDS    = {"GET_ARGUMENT" => "query", "HEADER" => "header", "COOKIE" => "cookie", "POSTDATA" => "form"}
-  CALL_RE      = /(?<![\w.>])([A-Za-z_]\w*)\s*\(/
+  MHD_VALUE_RE     = /\bMHD_lookup_connection_value(?:_n)?\s*\(\s*[^,]*,\s*MHD_(GET_ARGUMENT|HEADER|COOKIE|POSTDATA)_KIND\s*,\s*((?:"(?:[^"\\]|\\.)*"|[^",)])+)/
+  MHD_POST_PROC_RE = /\bMHD_create_post_processor\s*\(\s*[^,]*,\s*[^,]*,\s*&?\s*([A-Za-z_]\w*)/
+  MHD_POST_KEY_RE  = /\bstrn?(?:case)?cmp\s*\(\s*(?:key\s*,\s*"([^"]+)"|"([^"]+)"\s*,\s*key\b)/
+  MHD_KINDS        = {"GET_ARGUMENT" => "query", "HEADER" => "header", "COOKIE" => "cookie", "POSTDATA" => "form"}
+  CALL_RE          = /(?<![\w.>])([A-Za-z_]\w*)\s*\(/
   # The function in a handler argument: `fn`, `&fn`, `(Cast) &fn`, and
   # Mongoose 6's `fn MG_UD_ARG(NULL)`.
   HANDLER_NAME = /\A(?:\([^()]*\)\s*)?&?\s*([A-Za-z_]\w*)/
 
-  # Comment-stripped source, its string constants (name => expression), its
-  # newline offsets and the function bodies looked up so far.
-  record Unit, source : String, defines : Hash(String, String), newlines : Array(Int32),
-    bodies : Hash(String, Tuple(String, Int32)?) = {} of String => Tuple(String, Int32)?
+  # Comment-stripped source with lazily populated constants, newline offsets,
+  # and single-pass free-function definition index.
+  class Unit
+    getter source : String
+
+    @defines : Hash(String, String)? = nil
+    @newlines : Array(Int32)? = nil
+    @function_index : Hash(String, Tuple(Int32, Int32, Int32))? = nil
+    @bodies : Hash(String, Tuple(String, Int32)?)? = nil
+
+    def initialize(@source : String)
+    end
+
+    def defines : Hash(String, String)
+      @defines ||= begin
+        defs = {} of String => String
+        @source.scan(DEFINE_RE) { |m| m[1]? ? (defs[m[1]] = m[2]) : (defs[m[3]] = m[4]) }
+        defs
+      end
+    end
+
+    def newlines : Array(Int32)
+      @newlines ||= begin
+        lines = [] of Int32
+        ptr = @source.to_unsafe
+        size = @source.bytesize
+        i = 0
+        while i < size
+          lines << i if ptr[i] == '\n'.ord.to_u8
+          i += 1
+        end
+        lines
+      end
+    end
+
+    def function_index : Hash(String, Tuple(Int32, Int32, Int32))
+      @function_index ||= CHttpSupport.index_functions(@source)
+    end
+
+    def bodies : Hash(String, Tuple(String, Int32)?)
+      @bodies ||= {} of String => Tuple(String, Int32)?
+    end
+  end
 
   def unit(content : String) : Unit
-    source = CppCalleeExtractor.strip_comments(content)
-    defines = {} of String => String
-    source.scan(DEFINE_RE) { |m| m[1]? ? (defines[m[1]] = m[2]) : (defines[m[3]] = m[4]) }
-    newlines = [] of Int32
-    source.each_byte.with_index { |byte, i| newlines << i if byte === '\n' }
-    Unit.new(source, defines, newlines)
+    stripped = CppCalleeExtractor.strip_comments(content)
+    Unit.new(strip_disabled_blocks(stripped))
+  end
+
+  FALSE_DIRECTIVE_RE = /^[ \t]*#[ \t]*(?:if|elif)\b[ \t]*+(?:0|false|\([ \t]*(?:0|false)[ \t]*\))[ \t]*\r?$/m
+  CONDITIONAL_RE     = /^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)\b([^\r\n]*)/m
+  FALSE_CONDITION_RE = /\A(?:0|false|\([ \t]*(?:0|false)[ \t]*\))\z/
+  TRUE_CONDITION_RE  = /\A(?:1|\([ \t]*1[ \t]*\))\z/
+
+  # Mask branches known to be inactive, retaining all possible branches of
+  # conditions we cannot evaluate. Keep byte offsets and line endings intact.
+  def strip_disabled_blocks(source : String) : String
+    return source unless source.includes?('#') && source.matches?(FALSE_DIRECTIVE_RE)
+
+    directives = {} of Int32 => Regex::MatchData
+    each_code_match(source, CONDITIONAL_RE) { |match| directives[match.byte_begin(0)] = match }
+
+    bytes = nil.as(Bytes?)
+    frames = [] of Tuple(Bool, Bool) # Parent active, a preceding branch is guaranteed.
+    active = true
+    offset = 0
+    continued = false
+
+    source.each_line(chomp: false) do |line|
+      match = continued ? nil : directives[offset]?
+      continued = line.chomp.ends_with?('\\')
+      if match
+        directive, condition = match[1], match[2].strip
+        case directive
+        when "if", "ifdef", "ifndef"
+          known = directive == "if"
+          frames << {active, known && condition.matches?(TRUE_CONDITION_RE)}
+          active &&= !known || !condition.matches?(FALSE_CONDITION_RE)
+        when "endif"
+          if frame = frames.pop?
+            active = frame[0]
+          end
+        else
+          if frame = frames.last?
+            known = directive == "elif"
+            active = frame[0] && !frame[1] && (!known || !condition.matches?(FALSE_CONDITION_RE))
+            if directive == "else" || (known && condition.matches?(TRUE_CONDITION_RE))
+              frames[-1] = {frame[0], true}
+            end
+          end
+        end
+      elsif !active
+        buf = (bytes ||= source.to_slice.dup)
+        line.each_byte.with_index do |byte, i|
+          buf[offset + i] = ' '.ord.to_u8 unless byte.in?('\r'.ord, '\n'.ord)
+        end
+      end
+      offset += line.bytesize
+    end
+
+    bytes ? String.new(bytes) : source
+  end
+
+  # Yields each match of `regex` in `source` whose start offset is outside
+  # string and char literals, in a single forward cursor pass (O(N) total).
+  def each_code_match(source : String, regex : Regex, & : Regex::MatchData ->) : Nil
+    size = source.bytesize
+    cursor = 0
+
+    source.scan(regex) do |match|
+      target = match.byte_begin(0)
+      while cursor < target
+        case source.byte_at(cursor).unsafe_chr
+        when '"'
+          cursor = CppCalleeExtractor.skip_string(source, cursor, size)
+        when '\''
+          cursor = CppCalleeExtractor.skip_char_literal(source, cursor, size)
+        end
+        cursor += 1
+      end
+      next if cursor > target
+      yield match
+    end
   end
 
   # 1-based line of a byte offset; `line_number_for` recounts from the start
   # of the file, which a dispatcher with hundreds of routes pays per route.
   def line_of(unit : Unit, byte : Int32) : Int32
-    (unit.newlines.bsearch_index { |offset| offset >= byte } || unit.newlines.size) + 1
+    lines = unit.newlines
+    (lines.bsearch_index { |offset| offset >= byte } || lines.size) + 1
   end
 
-  # Memoized `CppCalleeExtractor.function_body`: every route of a big
-  # dispatcher calls the same helpers.
+  # Single-pass O(N) index of free/namespace function definitions in comment-
+  # stripped `source`: maps `name => {body_start, body_end, open_brace}`.
+  # Skips string/char literals, preprocessor directives, and `= { ... }`
+  # initializer blocks (e.g. embedded packed_fs byte arrays).
+  def index_functions(source : String) : Hash(String, Tuple(Int32, Int32, Int32))
+    index = {} of String => Tuple(Int32, Int32, Int32)
+    size = source.bytesize
+    ptr = source.to_unsafe
+    i = 0
+    line_start = true
+    last_keyword = ""
+
+    while i < size
+      byte = ptr[i]
+      char = byte.unsafe_chr
+
+      if char == '\n'
+        line_start = true
+        i += 1
+        next
+      elsif char == ' ' || char == '\t' || char == '\r'
+        i += 1
+        next
+      end
+
+      if line_start && char == '#'
+        # Skip preprocessor directive (handling backslash line continuations).
+        while i < size
+          if ptr[i] == '\\'.ord.to_u8 && i + 1 < size
+            if ptr[i + 1] == '\n'.ord.to_u8
+              i += 2
+              next
+            elsif ptr[i + 1] == '\r'.ord.to_u8 && i + 2 < size && ptr[i + 2] == '\n'.ord.to_u8
+              i += 3
+              next
+            end
+          elsif ptr[i] == '\n'.ord.to_u8
+            break
+          end
+          i += 1
+        end
+        line_start = true
+        i += 1
+        next
+      end
+
+      line_start = false
+
+      if char == '"'
+        i = CppCalleeExtractor.skip_string(source, i, size) + 1
+        next
+      elsif char == '\''
+        i = CppCalleeExtractor.skip_char_literal(source, i, size) + 1
+        next
+      elsif char == '{'
+        # Enter `namespace` / `extern` blocks so functions inside them are
+        # indexed; skip class/struct/enum/union/initializer `{ ... }` blocks.
+        if last_keyword == "namespace" || last_keyword == "extern"
+          last_keyword = ""
+          i += 1
+        else
+          close = CppCalleeExtractor.find_matching_delimiter(source, i, '{', '}', size)
+          i = close ? close + 1 : size
+        end
+        next
+      elsif char.ascii_letter? || char == '_'
+        ident_start = i
+        i += 1
+        while i < size && identifier_byte?(ptr[i].unsafe_chr)
+          i += 1
+        end
+        name = source.byte_slice(ident_start, i - ident_start)
+
+        if name == "namespace" || name == "extern"
+          last_keyword = name
+          next
+        elsif name == "class" || name == "struct" || name == "union" || name == "enum"
+          last_keyword = name
+          next
+        end
+
+        next if CppCalleeExtractor::RESERVED.includes?(name)
+
+        # Skip member/scoped names (`a.foo`, `a->foo`, `ns::foo`).
+        prev = ident_start - 1
+        while prev >= 0 && ptr[prev].unsafe_chr.ascii_whitespace?
+          prev -= 1
+        end
+        next if prev >= 0 && ptr[prev].unsafe_chr.in?('.', '>', ':')
+
+        # Check for `name(...)`
+        open_paren = i
+        while open_paren < size && ptr[open_paren].unsafe_chr.ascii_whitespace?
+          open_paren += 1
+        end
+        next unless open_paren < size && ptr[open_paren] == '('.ord.to_u8
+
+        close_paren = CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')', size)
+        next unless close_paren
+
+        next_delim, delim_char = find_next_code_char_any(source, '{', ';', close_paren + 1, size)
+        if next_delim && delim_char == '{' &&
+           definition_tail?(source.byte_slice(close_paren + 1, next_delim - close_paren - 1))
+          body_close = CppCalleeExtractor.find_matching_delimiter(source, next_delim, '{', '}', size)
+          if body_close
+            index[name] ||= {next_delim + 1, body_close, next_delim}
+            last_keyword = ""
+            i = body_close + 1
+            next
+          end
+        end
+
+        i = close_paren + 1
+      else
+        last_keyword = "" if char == ';' || char == '='
+        i += 1
+      end
+    end
+
+    index
+  end
+
+  # Memoized function body lookup backed by the single-pass `function_index`.
   def body_of(unit : Unit, name : String) : Tuple(String, Int32)?
-    unit.bodies.fetch(name) { unit.bodies[name] = CppCalleeExtractor.function_body(unit.source, name) }
+    unit.bodies.fetch(name) do
+      unit.bodies[name] = if span = unit.function_index[name]?
+                            {unit.source.byte_slice(span[0], span[1] - span[0]), line_of(unit, span[2])}
+                          end
+    end
   end
 
   # Top-level arguments of the call whose `(` is at `open_paren`, plus the
@@ -74,63 +314,140 @@ module Noir::CHttpSupport
     {TopLevelSplit.split(source.byte_slice(open_paren + 1, close - open_paren - 1), ',', TopLevelSplit::Rules::CPP), close}
   end
 
-  # A string argument: literals, `mg_str("...")`, `#define`d names and
-  # adjacent concatenations of those (`AREA_URL "page"`). Nil for anything
-  # computed at runtime.
+  STR_WRAPPER_RE = /\A(?:mg_str|mg_str_s|mg_mk_str|MG_STR|std::string)\s*\((.*)\)\z/m
+  STR_N_RE       = /\Amg_str_n\s*\((.+),\s*(\d+)\s*\)\z/m
+  CAST_PREFIX_RE = /\A\(\s*(?:const\s+)?char\s*\*\s*\)\s*/
+
+  # A string argument: literals, `mg_str("...")`, `mg_str_s(...)`, `mg_str_n(...)`,
+  # `std::string("...")`, `(const char *)"..."`, `#define`d names and adjacent
+  # concatenations of those (`AREA_URL "page"`). Nil for anything computed at runtime.
   def string_value(arg : String?, unit : Unit, depth = 0) : String?
     return unless arg && depth < 8
     s = arg.strip
-    s = s[7..-2].strip if s.starts_with?("mg_str(") && s.ends_with?(')')
+    if s.starts_with?('(') && (cast = s.match(CAST_PREFIX_RE))
+      s = s.byte_slice(cast.byte_end(0)).strip
+    end
+    if s.ends_with?(')')
+      if m = s.match(STR_WRAPPER_RE)
+        s = m[1].strip
+      elsif s.starts_with?("mg_str_n")
+        m = s.match(STR_N_RE) || return
+        length = m[2].to_i? || return
+        value = string_value(m[1], unit, depth + 1) || return
+        # The length counts C bytes. An escaped source literal can represent
+        # a different number of bytes than the text available here.
+        return if length > value.bytesize || value.includes?('\\')
+        prefix = value.byte_slice(0, length)
+        return prefix if prefix.valid_encoding?
+        return
+      end
+    end
     return unless s.matches?(STRING_EXPR)
+    # Fast path for a single quoted string literal: avoids regex scan + builder.
+    if s.bytesize >= 2 && s.byte_at(0) == '"'.ord.to_u8 && s.byte_at(s.bytesize - 1) == '"'.ord.to_u8 &&
+       !s.byte_slice(1, s.bytesize - 2).includes?('"')
+      return s.byte_slice(1, s.bytesize - 2)
+    end
     String.build do |io|
-      s.scan(STRING_PART) do |m|
-        if literal = m[1]?
+      s.scan(STRING_PART) do |part|
+        if literal = part[1]?
           io << literal
         else
-          io << (string_value(unit.defines[m[2]]?, unit, depth + 1) || return)
+          io << (string_value(unit.defines[part[2]]?, unit, depth + 1) || return)
         end
       end
     end
   end
 
+  NON_ROUTE_PATH_RE = /\A\/\.\.?\/?\z|\A\/\/|[\x00-\x20\x7f]|%(?![0-9A-Fa-f]{2})[+\-#0]*+(?:\d++|\*)?(?:\.(?:\d++|\*))?[diuoxXfFeEgGaAcspn]/
+
   # The URI pattern as a Noir URL: Mongoose `#` and CivetWeb `**` (match
   # anything) become `*`, CivetWeb's `$` end anchor is dropped. Nil for
-  # non-path patterns (`**.php$`, `""`).
+  # non-path patterns (`**.php$`, `""`), traversal guards (`"/.."`, `"/."`),
+  # whitespace/control strings, and printf format strings (`"/%s"`).
   def route_path(raw : String?) : String?
     return unless raw && raw.starts_with?('/')
+    return if raw.matches?(NON_ROUTE_PATH_RE)
     raw.rchop('$').gsub("**", "*").gsub('#', '*')
   end
 
   def methods_in(text : String) : Array(String)
+    return [] of String unless text.includes?("method") || text.includes?("MHD_HTTP_METHOD_")
     methods = [] of String
     text.scan(METHOD_RE) { |m| methods << (m[1]? || m[2]? || m[3]).upcase }
     methods.uniq
   end
 
-  def params_in(text : String) : Array(Param)
+  def params_in(text : String, unit : Unit? = nil) : Array(Param)
     params = [] of Param
-    text.scan(VAR_RE) { |m| params << Param.new(m[2], "", m[1].matches?(/body|post/i) ? "form" : "query") }
-    NAMED_RE.each { |re, type| text.scan(re) { |m| params << Param.new(m[1], "", type) } }
-    text.scan(MHD_VALUE_RE) { |m| params << Param.new(m[2], "", MHD_KINDS[m[1]]) }
+    if text.includes?("mg_")
+      text.scan(VAR_RE) { |m| params << Param.new(m[2], "", m[1].matches?(/body|post/i) ? "form" : "query") }
+      if text.includes?("mg_json_get")
+        text.scan(NAMED_RE[3][0]) { |m| params << Param.new(m[1], "", "json") }
+      end
+    end
+    if text.includes?("getParam")
+      text.scan(NAMED_RE[0][0]) { |m| params << Param.new(m[1], "", "query") }
+    end
+    if text.includes?("Header") || text.includes?("header")
+      text.scan(NAMED_RE[1][0]) { |m| params << Param.new(m[1], "", "header") }
+    end
+    if text.includes?("Cookie") || text.includes?("cookie")
+      text.scan(NAMED_RE[2][0]) { |m| params << Param.new(m[1], "", "cookie") }
+    end
+    if text.includes?("cJSON_GetObjectItem")
+      text.scan(NAMED_RE[4][0]) { |m| params << Param.new(m[1], "", "json") }
+    end
+    if text.includes?("MHD_lookup_connection_value")
+      text.scan(MHD_VALUE_RE) do |m|
+        param_name = resolve_mhd_param_name(m[2], unit)
+        params << Param.new(param_name, "", MHD_KINDS[m[1]]) if param_name && !param_name.empty?
+      end
+    end
+    if unit && text.includes?("MHD_create_post_processor")
+      text.scan(MHD_POST_PROC_RE) do |m|
+        if cb = body_of(unit, m[1])
+          cb[0].scan(MHD_POST_KEY_RE) do |km|
+            key_name = km[1]? || km[2]?
+            params << Param.new(key_name, "", "form") if key_name && !key_name.empty?
+          end
+        end
+      end
+    end
+    return params if params.size <= 1
     seen = Set(Tuple(String, String)).new
     params.select { |p| seen.add?({p.name, p.param_type}) }
   end
 
+  private def resolve_mhd_param_name(raw : String, unit : Unit?) : String?
+    arg = raw.strip
+    if arg.starts_with?("MHD_HTTP_HEADER_")
+      return arg.lchop("MHD_HTTP_HEADER_").split('_').map(&.capitalize).join('-')
+    end
+    if unit
+      string_value(arg, unit)
+    elsif arg.bytesize >= 2 && arg.starts_with?('"') && arg.ends_with?('"')
+      arg.byte_slice(1, arg.bytesize - 2)
+    end
+  end
+
   # `body` plus the bodies of the same-file functions it calls: handlers
-  # routinely hand the request to a `handle_login(c, hm)` helper. Functions
-  # `body` defines itself (a C++ handler class's methods) are already in it.
+  # routinely hand the request to a `handle_login(c, hm)` helper.
   def with_callees(unit : Unit, body : String) : String
+    return body unless body.includes?('(')
     names = Set(String).new
     body.scan(CALL_RE) { |m| names << m[1] }
+    extra = nil.as(Array(String)?)
+    names.each do |name|
+      next if name.starts_with?("mg_") || name.starts_with?("MHD_") || CppCalleeExtractor::RESERVED.includes?(name)
+      if callee = body_of(unit, name)
+        (extra ||= [] of String) << callee[0]
+      end
+    end
+    return body unless extra
     String.build do |io|
       io << body
-      names.each do |name|
-        next if name.starts_with?("mg_") || name.starts_with?("MHD_") || CppCalleeExtractor::RESERVED.includes?(name)
-        next if CppCalleeExtractor.function_body(body, name)
-        if callee = body_of(unit, name)
-          io << '\n' << callee[0]
-        end
-      end
+      extra.each { |callee_body| io << '\n' << callee_body }
     end
   end
 
@@ -141,7 +458,7 @@ module Noir::CHttpSupport
                     include_callee : Bool, methods : Array(String)? = nil) : Array(Endpoint)
     methods ||= body ? methods_in(body[0]) : [] of String
     scope = body ? with_callees(unit, body[0]) : ""
-    endpoints(path, url, line, methods, scope, body, include_callee)
+    endpoints(path, url, line, methods, scope, body, include_callee, unit: unit)
   end
 
   # The function named by a handler argument.
@@ -149,59 +466,125 @@ module Noir::CHttpSupport
     arg.try(&.strip.match(HANDLER_NAME)).try { |m| body_of(unit, m[1]) }
   end
 
+  ASSIGN_OP_RE = /(?<![=!<>])=(?!=)/
+
   # A route found as a URI comparison inside a handler. The method comes
   # from the `if` condition, else from the branch it guards, else GET;
   # params come from the branch and the helpers it calls.
   def compared_route(unit : Unit, path : String, url : String, call_start : Int32, close : Int32,
                      include_callee : Bool) : Array(Endpoint)
     source = unit.source
-    branch = branch_after(unit, close)
-    methods = methods_in(condition_around(source, call_start, close))
+    delim_pos, delim_char = find_next_code_char_any(source, '{', ';', close)
+    cond_stop = delim_pos || source.bytesize
+    cond_start = statement_start_before(source, call_start)
+    prefix = source.byte_slice(cond_start, call_start - cond_start)
+    # Skip non-branch value assignments and ternary expressions such as
+    # `flags = mg_strcmp(hm->uri, mg_str("/")) == 0 ? MG_FS_DIR : ...;`.
+    if !prefix.matches?(/\bif\b/) && (prefix.matches?(ASSIGN_OP_RE) ||
+       (delim_char == ';' && source.byte_slice(close + 1, cond_stop - close - 1).includes?('?')))
+      return [] of Endpoint
+    end
+    branch = branch_from_delim(unit, close, delim_pos, delim_char)
+    methods = methods_in(source.byte_slice(cond_start, cond_stop - cond_start))
     methods = methods_in(branch[0]) if methods.empty? && branch
     scope = branch ? with_callees(unit, branch[0]) : ""
     protocol = scope.includes?("mg_ws_upgrade") ? "ws" : "http"
-    endpoints(path, url, line_of(unit, call_start), methods, scope, branch, include_callee, protocol)
+    endpoints(path, url, line_of(unit, call_start), methods, scope, branch, include_callee, protocol, unit: unit)
   end
 
-  # The whole `if (...)` condition the URI test sits in: from the previous
-  # statement boundary (outside string literals) to the branch opener.
-  private def condition_around(source : String, call_start : Int32, close : Int32) : String
+  # Finds the first code occurrence (outside strings/chars/comments) of either
+  # `c1` or `c2` in `[start_index, limit)`, in a single forward pass.
+  def find_next_code_char_any(source : String, c1 : Char, c2 : Char, start_index : Int32,
+                              limit : Int32 = source.bytesize) : Tuple(Int32?, Char)
+    i = start_index
+    ptr = source.to_unsafe
+    b1 = c1.ord.to_u8
+    b2 = c2.ord.to_u8
+
+    while i < limit
+      byte = ptr[i]
+      if byte == '"'.ord.to_u8
+        i = CppCalleeExtractor.skip_string(source, i, limit)
+      elsif byte == '\''.ord.to_u8
+        i = CppCalleeExtractor.skip_char_literal(source, i, limit)
+      elsif byte == b1
+        return {i, c1}
+      elsif byte == b2
+        return {i, c2}
+      end
+      i += 1
+    end
+
+    {nil, '\0'}
+  end
+
+  # Byte offset right after the previous statement boundary (`{`, `}`, `;`)
+  # outside string literals before `call_start`.
+  private def statement_start_before(source : String, call_start : Int32) : Int32
     start = call_start - 1
     in_string = false
+    ptr = source.to_unsafe
     while start >= 0
-      char = source.byte_at(start).unsafe_chr
-      if char == '"' && (start == 0 || source.byte_at(start - 1).unsafe_chr != '\\')
+      char = ptr[start].unsafe_chr
+      if char == '"' && !escaped_quote?(source, start)
         in_string = !in_string
       elsif !in_string && char.in?('{', '}', ';')
         break
       end
       start -= 1
     end
-    stop = CppCalleeExtractor.find_next_code_char(source, '{', close) || source.bytesize
-    semicolon = CppCalleeExtractor.find_next_code_char(source, ';', close, stop)
-    stop = semicolon if semicolon
-    source.byte_slice(start + 1, stop - start - 1)
+    start + 1
+  end
+
+  private def escaped_quote?(source : String, quote_idx : Int32) : Bool
+    backslashes = 0
+    j = quote_idx - 1
+    ptr = source.to_unsafe
+    while j >= 0 && ptr[j] == '\\'.ord.to_u8
+      backslashes += 1
+      j -= 1
+    end
+    backslashes.odd?
   end
 
   # The `{ ... }` branch guarded by the URI test, or the single statement
-  # of a brace-less branch.
-  private def branch_after(unit : Unit, close : Int32) : Tuple(String, Int32)?
+  # of a brace-less branch, using the already-found delimiter from `close`.
+  private def branch_from_delim(unit : Unit, close : Int32, delim_pos : Int32?,
+                                delim_char : Char) : Tuple(String, Int32)?
+    return unless delim_pos
     source = unit.source
-    semicolon = CppCalleeExtractor.find_next_code_char(source, ';', close)
-    brace = CppCalleeExtractor.find_next_code_char(source, '{', close, semicolon || source.bytesize)
-    if brace
-      brace_close = CppCalleeExtractor.find_matching_delimiter(source, brace, '{', '}') || return
-      {source.byte_slice(brace + 1, brace_close - brace - 1), line_of(unit, brace)}
-    elsif semicolon
-      {source.byte_slice(close + 1, semicolon - close), line_of(unit, close)}
+    if delim_char == '{'
+      brace_close = CppCalleeExtractor.find_matching_delimiter(source, delim_pos, '{', '}') || return
+      {source.byte_slice(delim_pos + 1, brace_close - delim_pos - 1), line_of(unit, delim_pos)}
+    else
+      {source.byte_slice(close + 1, delim_pos - close), line_of(unit, close)}
     end
+  end
+
+  private def identifier_byte?(char : Char) : Bool
+    char.ascii_alphanumeric? || char == '_'
+  end
+
+  private def definition_tail?(tail : String) : Bool
+    depth = 0
+    tail.each_byte do |byte|
+      case byte
+      when ';'.ord.to_u8 then return false
+      when '('.ord.to_u8 then depth += 1
+      when ')'.ord.to_u8
+        depth -= 1
+        return false if depth < 0
+      end
+    end
+    depth == 0
   end
 
   # One endpoint per method (GET when the handler never looks), carrying the
   # params read in `scope` and, when asked, the callees of `body`.
   def endpoints(path : String, url : String, line : Int32, methods : Array(String), scope : String,
-                body : Tuple(String, Int32)?, include_callee : Bool, protocol = "http") : Array(Endpoint)
-    params = params_in(scope)
+                body : Tuple(String, Int32)?, include_callee : Bool, protocol = "http",
+                unit : Unit? = nil) : Array(Endpoint)
+    params = params_in(scope, unit)
     callees = include_callee && body ? CppCalleeExtractor.callees_for_body(body[0], path, body[1]) : nil
     (methods.empty? ? ["GET"] : methods).map do |method|
       endpoint = Endpoint.new(url, method, params.dup, Details.new(PathInfo.new(path, line)))

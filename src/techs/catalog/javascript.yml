@@ -471,3 +471,14 @@ js_vercel_functions:
     static_path: false
     websocket: false
   context: {callee: true}
+
+js_bullmq:
+  framework: "BullMQ"
+  language: "JavaScript"
+  similar: ["bullmq", "js_bullmq"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: false, path: false, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false

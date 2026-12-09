@@ -1,0 +1,9 @@
+[package]
+name = "inventory"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+rmcp = { version = "1", features = ["server", "macros"] }
+serde = { version = "1", features = ["derive"] }
+schemars = "1"

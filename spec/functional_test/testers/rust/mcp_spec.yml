@@ -1,0 +1,23 @@
+fixture: fixtures/rust/mcp/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "mcp://Inventory/tools/lookup"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: query, type: json}
+      - {name: limit, type: json}
+  - url: "mcp://Inventory/prompts/summarize"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: style, type: json}
+  - url: "mcp://Inventory/resources/catalog"
+    method: MCP
+    protocol: mcp
+  - url: "mcp://Inventory/resources/item"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: id, type: path}
+      - {name: locale, type: query}

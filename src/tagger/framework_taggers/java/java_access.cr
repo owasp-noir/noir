@@ -54,6 +54,17 @@ module JavaAccess
     end
   end
 
+  def jaxrs(ann : Annotation) : Access::CNF
+    case ann.name
+    when "RolesAllowed"
+      list(ann) { |value| value == "**" ? Access::Atom.new(:unresolved, value) : Access::Atom.new(:role, value) }
+    when "DenyAll"
+      [[Access::Atom.new(:deny)]]
+    else
+      [[Access::Atom.new(:anonymous)]]
+    end
+  end
+
   # Any one permission admits the caller unless `inclusive = true`, which
   # needs all. A custom `permission` class or `params` decides in app code.
   private def permissions(ann : Annotation, checkers : Set(String)?) : Access::CNF

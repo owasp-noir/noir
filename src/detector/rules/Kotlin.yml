@@ -51,3 +51,14 @@ Spring:
       - {path: test.kt, content: "import org.springframework.boot.SpringApplication"}
     no_match:
       - {path: test.kt, content: "# unrelated framework"}
+
+Mcp:
+  key: kotlin_mcp
+  files: {extensions: [.kt]}
+  match:
+    regex: '\bimport\s+io\.modelcontextprotocol\.kotlin\.sdk\.'
+  examples:
+    match:
+      - {path: Server.kt, content: 'import io.modelcontextprotocol.kotlin.sdk.server.Server'}
+    no_match:
+      - {path: Server.kt, content: 'import io.ktor.server.engine.EmbeddedServer'}

@@ -1,0 +1,18 @@
+fixture: fixtures/csharp/mcp/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "mcp://Weather/tools/get_http_status"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: station, type: json}
+  - url: "mcp://Weather/prompts/daily"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: days, type: json}
+  - url: "mcp://Weather/resources/station"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: station, type: path}

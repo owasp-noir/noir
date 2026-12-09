@@ -38,12 +38,12 @@ describe "PhpAuthTagger requires" do
   end
 
   it "reads the verified middleware as unread, with the conservative signed-in floor" do
-    atoms(php_auth_tag("<?php\nRoute::get('/x', fn () => 1)->middleware('verified');\n", 2)).should eq([["unresolved"], ["authenticated"]])
+    atoms(php_auth_tag("<?php\nRoute::get('/x', fn () => 1)->middleware('verified');\n", 2)).should eq([["authenticated"], ["unresolved"]])
   end
 
   it "reads every entry of the matched list, keeping what it cannot read" do
     source = "<?php\nRoute::get('/x', fn () => 1)->middleware(['auth', 'can:edit,post', 'role:admin', 'throttle:6,1']);\n"
-    atoms(php_auth_tag(source, 2)).should eq([["authenticated"], ["permission:edit"], ["unresolved"]])
+    atoms(php_auth_tag(source, 2)).should eq([["authenticated"], ["unresolved"], ["unresolved"]])
   end
 
   it "adds only what it read when the analyzer already tagged the route" do
@@ -64,11 +64,11 @@ describe "PhpAuthTagger requires" do
     ].join("\n")
     tag = php_auth_tag(source, 3).should_not be_nil
     tag.description.should eq("Protected by Laravel auth middleware (group)")
-    atoms(tag).should eq([["unresolved"], ["authenticated"]])
-    tag.requires.try(&.first.any_of.first.value).should eq("verified")
+    atoms(tag).should eq([["authenticated"], ["unresolved"]])
+    tag.requires.try(&.last.any_of.first.value).should eq("verified")
   end
 
-  it "reads a literal policy call as the ability" do
+  it "keeps a policy call on a specific model unresolved" do
     source = [
       "<?php",
       "Route::put('/x/{post}', function (Post $post) {",
@@ -76,7 +76,7 @@ describe "PhpAuthTagger requires" do
       "    return $post;",
       "});",
     ].join("\n")
-    atoms(php_auth_tag(source, 2)).should eq([["permission:update"]])
+    atoms(php_auth_tag(source, 2)).should eq([["unresolved"]])
   end
 
   it "keeps the conservative reading for a check that does not refuse a guest" do
