@@ -419,6 +419,7 @@ module Analyzer::Crystal
       content = Noir::CrystalCalleeExtractor.strip_comment(content)
       if content.includes?('.')
         content.scan(ROUTER_ROUTE_PATTERN) do |match|
+          next unless crystal_code_position?(content, match.begin(1))
           next unless routers.includes?(match[1])
           verb = match[2]
           endpoint = Endpoint.new(normalize_crystal_interpolation(match[3]), verb.in?("ws", "sse") ? "GET" : verb.upcase)
@@ -441,8 +442,12 @@ module Analyzer::Crystal
 
     def line_to_endpoint(content : String) : Endpoint
       content = Noir::CrystalCalleeExtractor.strip_comment(content)
-      if content.includes?("add_route") && (match = content.match(ADD_ROUTE_RE))
-        return Endpoint.new(normalize_crystal_interpolation(match[2]), match[1].upcase)
+      if content.includes?("add_route")
+        content.scan(ADD_ROUTE_RE) do |match|
+          next unless crystal_code_position?(content, match.begin(0))
+
+          return Endpoint.new(normalize_crystal_interpolation(match[2]), match[1].upcase)
+        end
       end
       return Endpoint.new("", "") unless content.matches?(ROUTE_HANDLER_RE)
       # Shared engine helper: precompiled per-verb patterns + includes?

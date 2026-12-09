@@ -144,9 +144,7 @@ module Analyzer::Crystal
     PERCENT_WORDS_RE   = /\A%w[(\[{<](.*)[)\]}>]\z/
     STRING_LITERAL_RE  = /\A"((?:[^"\\#]|\\.|#(?!\{))*)"\z/
     HASH_ENTRY_RE      = /\A("(?:[^"\\]|\\.)*")\s*=>\s*(.+)\z/
-    # What follows a bare identifier that is not a plain read of it.
-    LOOP_VAR_NOT_ARGUMENT_RE = /[?!:(.\[]|=[^=~>]/
-    LOOP_SPLIT_RULES         = Noir::TopLevelSplit::Rules.new(quotes: "\"", empties: Noir::TopLevelSplit::Empties::DropAll)
+    LOOP_SPLIT_RULES   = Noir::TopLevelSplit::Rules.new(quotes: "\"", empties: Noir::TopLevelSplit::Empties::DropAll)
     # ponytail: bindings per body line (nested loops multiply); a loop past
     # the cap keeps the as-written scan.
     LOOP_MAX_BINDINGS = 64
@@ -305,7 +303,7 @@ module Analyzer::Crystal
             end
             word = chars[i...j].join
             if (value = binding[word]?) && !(i > 0 && chars[i - 1].in?('.', '@', ':', '$')) &&
-               !chars[j..].join.lstrip.starts_with?(LOOP_VAR_NOT_ARGUMENT_RE)
+               !loop_var_not_argument?(chars, j)
               io << '"' << value << '"'
             else
               io << word
@@ -317,6 +315,25 @@ module Analyzer::Crystal
           end
         end
       end
+    end
+
+    # A variable isn't a plain argument when its next non-space character
+    # marks a receiver, index, keyword, or assignment. Inspect it in place so
+    # a long route loop line stays linear instead of rebuilding every suffix.
+    private def loop_var_not_argument?(chars : Array(Char), index : Int32) : Bool
+      while (char = chars[index]?) && char.whitespace?
+        index += 1
+      end
+
+      char = chars[index]?
+      return false unless char
+      return true if char.in?('?', '!', ':', '(', '.', '[')
+      return false unless char == '='
+
+      following = chars[index + 1]?
+      return false unless following
+
+      !following.in?('=', '~', '>')
     end
 
     # Comment-cut `lines` for the per-line param scan, with an accessor read
@@ -688,6 +705,46 @@ module Analyzer::Crystal
     # GET + protocol=ws.
     SIMPLE_ROUTE_RE = /(?:^|[^.\w])(get|post|put|delete|patch|head|options|ws)\s*(?:\(\s*)?['"](.+?)['"]/
 
+    # Route-looking text inside a quoted string is documentation or data, not
+    # executable DSL. Callers pass a regex match's byte offset; scan only to
+    # that point and track escaped quotes and Crystal's triple-quoted strings.
+    protected def crystal_code_position?(content : String, byte_offset : Int32) : Bool
+      quote = nil.as(UInt8?)
+      triple_quoted = false
+      escaped = false
+      offset = 0
+
+      while offset < byte_offset
+        byte = content.byte_at(offset)
+
+        if quote
+          if escaped
+            escaped = false
+          elsif byte == '\\'.ord
+            escaped = true
+          elsif triple_quoted && byte == '"'.ord && content.byte_slice(offset, 3) == "\"\"\""
+            quote = nil
+            triple_quoted = false
+            offset += 3
+            next
+          elsif !triple_quoted && byte == quote
+            quote = nil
+          end
+        elsif byte == '"'.ord && content.byte_slice(offset, 3) == "\"\"\""
+          quote = byte
+          triple_quoted = true
+          offset += 3
+          next
+        elsif byte == '"'.ord || byte == '\''.ord
+          quote = byte
+        end
+
+        offset += 1
+      end
+
+      quote.nil?
+    end
+
     # Match the first `verb "/path"` / `verb("/path")` on a comment-stripped
     # line. Quote gate skips the PCRE2 scan on lines with no string
     # literal. Returns an empty endpoint when nothing matches.
@@ -697,7 +754,9 @@ module Analyzer::Crystal
                                              extra : Array(Tuple(String, Regex)) = [] of Tuple(String, Regex)) : Endpoint
       return Endpoint.new("", "") unless content.includes?('"') || content.includes?("'")
 
-      if match = content.match(SIMPLE_ROUTE_RE)
+      content.scan(SIMPLE_ROUTE_RE) do |match|
+        next unless crystal_code_position?(content, match.begin(1))
+
         verb = match[1]
         path = normalize_crystal_interpolation(match[2])
         if verb == "ws"
@@ -713,7 +772,9 @@ module Analyzer::Crystal
 
       extra.each do |method, pattern|
         next unless content.includes?(method.downcase)
-        if match = content.match(pattern)
+        content.scan(pattern) do |match|
+          next unless crystal_code_position?(content, match.begin(0))
+
           return Endpoint.new(normalize_crystal_interpolation(match[1]), method)
         end
       end

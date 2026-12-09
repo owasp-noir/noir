@@ -10,6 +10,14 @@ class CrystalEngineSpecHarness < Analyzer::Crystal::CrystalEngine
     normalize_crystal_interpolation(path)
   end
 
+  def test_substitute_loop_vars(line : String, binding : LoopBinding) : String
+    substitute_loop_vars(line, binding)
+  end
+
+  def test_match_crystal_simple_route(line : String) : Endpoint
+    match_crystal_simple_route(line)
+  end
+
   def test_crystal_do_block_open_delta(line : String) : Int32
     crystal_do_block_open_delta(line)
   end
@@ -52,6 +60,33 @@ describe Analyzer::Crystal::CrystalEngine do
 
     it "handles no interpolation gracefully" do
       harness.test_normalize_crystal_interpolation("/api/v1/items").should eq("/api/v1/items")
+    end
+  end
+
+  describe "#substitute_loop_vars" do
+    it "substitutes route arguments and interpolation values" do
+      binding = {"path" => "/users/:id"}
+      line = "get(path); url = \"\#{path}\""
+      harness.test_substitute_loop_vars(line, binding).should eq("get(\"/users/:id\"); url = \"/users/:id\"")
+    end
+
+    it "leaves loop variables used as receivers, indexes, symbols, or assignments" do
+      binding = {"path" => "/users"}
+      line = "path.call; path[0]; :path; @path; path = other"
+      harness.test_substitute_loop_vars(line, binding).should eq(line)
+    end
+  end
+
+  describe "#match_crystal_simple_route" do
+    it "skips route-shaped text inside a quoted string and keeps a real route after it" do
+      endpoint = harness.test_match_crystal_simple_route(%(message = "Example: get '/quoted-ghost'"; get "/real"))
+      endpoint.method.should eq("GET")
+      endpoint.url.should eq("/real")
+    end
+
+    it "skips route-shaped text inside triple-quoted strings with embedded quotes" do
+      line = "message = \"\"\"Example: \" quote get '/quoted-triple-ghost'\"\"\""
+      harness.test_match_crystal_simple_route(line).method.should be_empty
     end
   end
 

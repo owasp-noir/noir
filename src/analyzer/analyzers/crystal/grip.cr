@@ -257,7 +257,9 @@ module Analyzer::Crystal
       scope_prefix = scopes.join("")
 
       # Match HTTP method calls: get "/path", Controller
-      if match = content.match(GRIP_ROUTE_RE)
+      content.scan(GRIP_ROUTE_RE) do |match|
+        next unless crystal_code_position?(content, match.begin(1))
+
         path = normalize_crystal_interpolation(match[2])
         full_path = scope_prefix + path
         return Endpoint.new(full_path, match[1].upcase)
@@ -271,7 +273,9 @@ module Analyzer::Crystal
 
       scope_prefix = scopes.join("")
 
-      if match = content.match(WS_ROUTE_RE)
+      content.scan(WS_ROUTE_RE) do |match|
+        next unless crystal_code_position?(content, match.begin(0))
+
         path = normalize_crystal_interpolation(match[1])
         full_path = scope_prefix + path
         endpoint = Endpoint.new(full_path, "GET")

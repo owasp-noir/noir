@@ -57,3 +57,6 @@ end
 
 address = server.bind_tcp(8080)
 server.listen
+
+# A quoted path comparison is example text, not a request handler.
+ROUTE_DOC = "context.request.path == '/quoted-http-ghost'"
