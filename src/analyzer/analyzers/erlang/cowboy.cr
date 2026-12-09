@@ -36,7 +36,7 @@ module Analyzer::Erlang
 
     # Common Erlang atoms that frequently occupy slot 2 of non-route 3-tuples
     # (e.g. `{"/etc/hosts", ok, Data}`, `{<<"/api">>, error, Reason}`) and are
-    # never Cowboy handler module names.
+    # unlikely to be handlers unless they resolve to a module.
     NON_HANDLER_ATOMS = Set{
       "ok", "error", "true", "false", "undefined", "nil", "none", "null",
       "any", "all", "eof", "timeout", "infinity", "normal", "shutdown",
@@ -325,6 +325,7 @@ module Analyzer::Erlang
       return unless handler
 
       info = handler_info(handler, path, module_index)
+      return if info.nil? && NON_HANDLER_ATOMS.includes?(handler)
       # A catch-all `{'_', Handler, State}` tuple is only emitted when the
       # handler resolves to a real module in the codebase (or `cowboy_static`),
       # preventing false positives on unrelated wildcard 3-tuples.
@@ -370,7 +371,6 @@ module Analyzer::Erlang
       return current_module if candidate == "?MODULE"
       candidate = candidate.strip('\'')
       return unless candidate.matches?(HANDLER_ATOM)
-      return if NON_HANDLER_ATOMS.includes?(candidate)
       candidate
     end
 

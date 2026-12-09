@@ -1,4 +1,5 @@
 require "../../engines/erlang_engine"
+require "../../../utils/top_level_split"
 require "set"
 
 module Analyzer::Erlang
@@ -27,9 +28,15 @@ module Analyzer::Erlang
     NEXT_HANDLE_LINE  = /\A\s*handle\s*\(/
     MAX_HEAD_LINES    = 10
 
-    BINARY_SEGMENT     = /\A(?:<<\s*"([^"]*)"\s*>>|~[bB]?"([^"]*)")\z/
+    BINARY_SEGMENT     = /\A(?:<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bB]?"((?:[^"\\]|\\.)*)")\z/
     BINARY_VAR_SEGMENT = /\A<<\s*([A-Z][A-Za-z0-9_]*)\s*(?::[^\/,>]+)?\/binary\s*>>\z/
     VARIABLE           = /\A[A-Z][A-Za-z0-9_]*\z/
+
+    PATH_SPLIT_RULES = Noir::TopLevelSplit::Rules.new(
+      nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Bracket |
+            Noir::TopLevelSplit::Nest::Brace | Noir::TopLevelSplit::Nest::Angle,
+      quotes: "\"",
+    )
 
     HTTP_VERBS = Set{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
 
@@ -53,7 +60,7 @@ module Analyzer::Erlang
       endpoints = [] of Endpoint
       content = read_file_content(path)
       # Every Elli handler implements `handle/2` and references `elli`.
-      return endpoints unless content.includes?("handle(")
+      return endpoints unless content.matches?(/\bhandle\s*\(/)
       return endpoints unless content.includes?("elli")
 
       process_file(path, Helper.mask_ifdef_test(Helper.strip_erlang_comments(content)), endpoints)
@@ -149,11 +156,11 @@ module Analyzer::Erlang
       seen = Set(String).new
       rendered = [] of String
 
-      head, _, tail = body.partition('|')
-      has_tail = !tail.strip.empty?
+      parts = Noir::TopLevelSplit.split(body, '|', PATH_SPLIT_RULES)
+      head = parts.first? || ""
+      has_tail = parts.size > 1
 
-      head.split(',').each do |raw|
-        segment = raw.strip
+      Noir::TopLevelSplit.split(head, ',', PATH_SPLIT_RULES).each do |segment|
         next if segment.empty?
 
         if m = segment.match(BINARY_SEGMENT)

@@ -197,6 +197,16 @@ describe "Analyzer::Erlang::Cowboy" do
       eps[0].params.should be_empty
     end
   end
+  it "keeps a route whose handler has a common atom as its module name" do
+    files = {
+      "src/router.erl"   => "routes() -> [{\"/go\", redirect, []}].",
+      "src/redirect.erl" => "-module(redirect). allowed_methods(Req, State) -> {[<<\"GET\">>], Req, State}.",
+    }
+
+    with_erlang_fixture(files) do |options|
+      Analyzer::Erlang::Cowboy.new(options).analyze.map { |e| {e.url, e.method} }.should eq([{"/go", "GET"}])
+    end
+  end
 end
 
 describe "Analyzer::Erlang::Elli" do
@@ -207,7 +217,7 @@ describe "Analyzer::Erlang::Elli" do
         -behaviour(elli_handler).
         -export([handle/2, handle_event/3]).
 
-        handle(Req, Args) ->
+        handle (Req, Args) ->
             route(elli_request:method(Req), elli_request:path(Req), Req, Args).
 
         route('GET', [
@@ -218,7 +228,7 @@ describe "Analyzer::Erlang::Elli" do
             _R = elli_request:get_range(Req),
             {ok, [], ItemId};
 
-        route(~"POST", [~"submit"], Req, _Args) ->
+        route(~"POST", [~"submit,form|view"], Req, _Args) ->
             Post = elli_request:post_args_decoded(Req),
             _Title = proplists:get_value(~"title", Post),
             {201, [], <<"ok">>}.
@@ -242,7 +252,7 @@ describe "Analyzer::Erlang::Elli" do
       ])
 
       post_ep = eps.find! { |e| e.method == "POST" }
-      post_ep.url.should eq("/submit")
+      post_ep.url.should eq("/submit,form|view")
       post_ep.params.map { |p| {p.name, p.param_type} }.should eq([
         {"title", "body"},
         {"body", "body"},
