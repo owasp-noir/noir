@@ -127,6 +127,7 @@ describe Analyzer::Dart::DartFrog do
       import 'package:dart_frog/dart_frog.dart';
 
       Future<Response> onRequest(RequestContext context, String id) async {
+        print(context.request.uri.queryParameters['locale']);
         switch (context.request.method) {
           case HttpMethod.get:
             if (id.isNotEmpty) {
@@ -163,8 +164,8 @@ describe Analyzer::Dart::DartFrog do
     params = ->(verb : String) { endpoints.find! { |endpoint| endpoint.method == verb }.params.map { |param| {param.name, param.param_type} } }
 
     endpoints.map(&.method).sort!.should eq(["DELETE", "GET", "PUT"])
-    params.call("GET").should eq([{"id", "path"}, {"page", "query"}])
-    params.call("PUT").should eq([{"id", "path"}, {"body", "json"}])
-    params.call("DELETE").should eq([{"id", "path"}])
+    params.call("GET").should eq([{"id", "path"}, {"page", "query"}, {"locale", "query"}])
+    params.call("PUT").should eq([{"id", "path"}, {"body", "json"}, {"locale", "query"}])
+    params.call("DELETE").should eq([{"id", "path"}, {"locale", "query"}])
   end
 end

@@ -36,6 +36,7 @@ module Analyzer::Dart
 
     FALLBACK_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH"]
     alias MethodBranch = NamedTuple(body: String, start_index: Int32, end_index: Int32)
+    alias MethodSwitch = NamedTuple(body: String, start_index: Int32, end_index: Int32)
 
     # Every Dart Frog route file exports an `onRequest` handler — either a
     # function (`Response onRequest(...)`, `Future<Response> onRequest(...)`)
@@ -197,6 +198,7 @@ module Analyzer::Dart
     CASE_METHOD_REGEX       = /\bcase\s+HttpMethod\.([a-z]+)\s*:/
     EXPRESSION_METHOD_REGEX = /HttpMethod\.([a-z]+)\s*=>/
     DEFAULT_METHOD_REGEX    = /\bdefault\s*:/
+    METHOD_SWITCH_REGEX     = /\bswitch\s*\(/
     # A clause body that rejects the verb: `methodNotAllowed`,
     # `MethodNotAllowedResponse()`, or a literal `405` status code passed
     # positionally (`Response(405)`) or by name (`statusCode: 405`). We
@@ -230,11 +232,13 @@ module Analyzer::Dart
       return unless body
       return if body.matches?(Helper::QUERY_ALIAS_REGEX) || body.matches?(Helper::JSON_ALIAS_REGEX)
 
-      branches = request_method_branches(body)
+      method_switch = method_switch_body(body)
+      return unless method_switch
+      branches = request_method_branches(method_switch)
       return if branches.empty?
       return unless methods.all? { |verb| branches.has_key?(verb) }
 
-      common_params = Helper.request_params(mask_method_branches(body, branches))
+      common_params = Helper.request_params(mask_method_switch(body, method_switch))
       handler_calls = branches.values.flat_map { |branch| local_handler_calls(branch[:body]) }.uniq
       function_bodies = local_function_bodies(cleaned, handler_calls)
       methods.each_with_object({} of String => Array(Param)) do |verb, result|
@@ -259,12 +263,35 @@ module Analyzer::Dart
       Noir::DartCalleeExtractor.extract_body_after(cleaned, start_byte).try(&.[0])
     end
 
-    private def request_method_branches(body : String) : Hash(String, MethodBranch)
-      statements = statement_method_branches(body)
-      statements.empty? ? expression_method_branches(body) : statements
+    private def method_switch_body(body : String) : MethodSwitch?
+      body.scan(METHOD_SWITCH_REGEX) do |match|
+        open_paren = (match.end(0) || 0) - 1
+        close_paren = Helper.find_matching_paren(body, open_paren)
+        next unless close_paren
+        start_byte = body.char_index_to_byte_index(close_paren + 1)
+        next unless start_byte
+        open_brace = Noir::DartCalleeExtractor.find_next_code_char(body, '{', start_byte)
+        next unless open_brace
+        close_brace = Noir::DartCalleeExtractor.find_matching_delimiter(body, open_brace, '{', '}')
+        next unless close_brace
+        start_index = body.byte_index_to_char_index(open_brace + 1)
+        end_index = body.byte_index_to_char_index(close_brace)
+        next unless start_index && end_index
+
+        switch_body = body[start_index...end_index]
+        next unless switch_body.matches?(CASE_METHOD_REGEX) || switch_body.matches?(EXPRESSION_METHOD_REGEX)
+        return {body: switch_body, start_index: start_index, end_index: end_index}
+      end
+
+      nil
     end
 
-    private def statement_method_branches(body : String) : Hash(String, MethodBranch)
+    private def request_method_branches(method_switch : MethodSwitch) : Hash(String, MethodBranch)
+      statements = statement_method_branches(method_switch[:body], method_switch[:start_index])
+      statements.empty? ? expression_method_branches(method_switch[:body], method_switch[:start_index]) : statements
+    end
+
+    private def statement_method_branches(body : String, base_index : Int32 = 0) : Hash(String, MethodBranch)
       clauses = [] of {String, Int32, Int32}
       body.scan(CASE_METHOD_REGEX) do |match|
         verb = HTTP_METHOD_MAP[match[1]]?
@@ -279,7 +306,7 @@ module Analyzer::Dart
       clauses.each_with_index do |clause, index|
         pending << clause
         limit = index + 1 < clauses.size ? clauses[index + 1][1] : body.size
-        branch = method_clause_body(body, clause[2], limit)
+        branch = method_clause_body(body, clause[2], limit, base_index)
         next unless branch
         next if branch[:body].strip.empty?
 
@@ -289,7 +316,7 @@ module Analyzer::Dart
       branches
     end
 
-    private def expression_method_branches(body : String) : Hash(String, MethodBranch)
+    private def expression_method_branches(body : String, base_index : Int32 = 0) : Hash(String, MethodBranch)
       arms = [] of {String, Int32, Int32}
       body.scan(EXPRESSION_METHOD_REGEX) do |match|
         verb = HTTP_METHOD_MAP[match[1]]?
@@ -305,14 +332,14 @@ module Analyzer::Dart
         arm_end = Helper.first_top_level_comma(body, arm[2], limit) || limit
         branches[arm[0]] = {
           body:        body[arm[2]...arm_end],
-          start_index: arm[2],
-          end_index:   arm_end,
+          start_index: base_index + arm[2],
+          end_index:   base_index + arm_end,
         }
       end
       branches
     end
 
-    private def method_clause_body(body : String, start_index : Int32, limit : Int32) : MethodBranch?
+    private def method_clause_body(body : String, start_index : Int32, limit : Int32, base_index : Int32 = 0) : MethodBranch?
       slice = body[start_index...limit]
       # `limit` is already the next method case. Don't stop at every `}`:
       # a handler branch may have nested `if`/closure blocks before its
@@ -322,21 +349,18 @@ module Analyzer::Dart
         return unless cut
         return {
           body:        slice[0...cut],
-          start_index: start_index,
-          end_index:   start_index + cut,
+          start_index: base_index + start_index,
+          end_index:   base_index + start_index + cut,
         }
       end
 
-      {body: slice, start_index: start_index, end_index: limit}
+      {body: slice, start_index: base_index + start_index, end_index: base_index + limit}
     end
 
-    private def mask_method_branches(body : String, branches : Hash(String, MethodBranch)) : String
+    private def mask_method_switch(body : String, method_switch : MethodSwitch) : String
       chars = body.chars
-      ranges = branches.values.map { |branch| {branch[:start_index], branch[:end_index]} }.uniq
-      ranges.each do |start_index, end_index|
-        (start_index...end_index).each do |index|
-          chars[index] = ' ' unless chars[index] == '\n'
-        end
+      (method_switch[:start_index]...method_switch[:end_index]).each do |index|
+        chars[index] = ' ' unless chars[index] == '\n'
       end
       chars.join
     end
