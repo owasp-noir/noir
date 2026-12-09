@@ -54,15 +54,33 @@ module Noir
     # Analyzer keeps its cached multi-base lookup. Pass the original filename
     # too, for consumers whose name and directory gates use separate inputs.
     module Scoped
-      protected def file_role(path : String, *conventions : Convention) : Role
-        FileRole.classify(base_relative_path(path), *conventions, filename: path)
+      protected def file_role(path : String, *conventions : Convention, content : String? = nil) : Role
+        FileRole.classify(base_relative_path(path), *conventions, filename: path, content: content)
       end
     end
 
     # Shared only by callers with identical conventions, including case rules.
-    CARGO_HARNESSES        = Convention.new(:test, path: Regex.union("/tests/", "/benches/"))
-    CLI_TEST               = Convention.new(:test, path: Regex.union("/test/", "_test."), lowercase_path: true)
-    CLI_SPEC               = Convention.new(:test, path: Regex.union("/test/", "_spec."), lowercase_path: true)
+    CARGO_HARNESSES = Convention.new(:test, path: Regex.union("/tests/", "/benches/"))
+    CLI_TEST        = Convention.new(:test, path: Regex.union("/test/", "_test."), lowercase_path: true)
+    CLI_SPEC        = Convention.new(:test, path: Regex.union("/test/", "_spec."), lowercase_path: true)
+
+    # Case-sensitive directory gate so production `src/Test/...` namespaces stay in.
+    HASKELL_TEST_DIR = Convention.new(:test, path: /\/(?:tests?|spec)\//)
+    # hspec-discover / tasty `FooSpec.hs` / `FooTest.hs` files require a Haskell
+    # test library import so production `OpenApiSpec.hs` / `SpeedTest.hs` stay in.
+    HASKELL_TEST_FILE = Convention.new(
+      :test,
+      name: /(?:Spec|Tests?)\.l?hs$|_(?:spec|test)\./,
+      content: /^[ \t]*import\s+(?:qualified\s+)?Test\.(?:Hspec|Tasty|HUnit|QuickCheck)\b/m,
+    )
+    # hspec-wai test clients call `get "/x" \`shouldRespondWith\` ...`, which
+    # reads like a Scotty route even outside a test directory.
+    HASKELL_HSPEC_WAI = Convention.new(
+      :test,
+      path: /\A/,
+      content: /^[ \t]*import\s+(?:qualified\s+)?Test\.Hspec\.Wai\b/m,
+    )
+
     TYPESCRIPT_ROUTER_TEST = Convention.new(:test, path: Regex.union(
       "/test/", "/tests/", "/__tests__/", "/e2e/", "/snapshots/", "/test-files/", ".test.", ".spec."
     ))

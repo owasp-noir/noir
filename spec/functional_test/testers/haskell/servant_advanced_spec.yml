@@ -1,0 +1,21 @@
+# Advanced Servant patterns: Named/WithNamedContext wrappers, MultiVerb via
+# parameterized alias, Capture'/QueryParam'/Header' with promoted Description
+# lists, list ReqBody type, ToServantApi with kind-annotated record, root
+# single-endpoint API, same-name aliases across modules, and test-file gating.
+fixture: fixtures/haskell/servant_advanced/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "/"
+    method: "GET"
+  - url: "/items/:ItemId"
+    method: "GET"
+    params:
+      - {name: "ItemId", type: "path", value: "Id"}
+      - {name: "q", type: "query", value: "Text"}
+      - {name: "X-Auth", type: "header", value: "Text"}
+  - url: "/admin/items"
+    method: "POST"
+    params:
+      - {name: "body", type: "body", value: "[Item]"}
+  - url: "/ping"
+    method: "GET"
