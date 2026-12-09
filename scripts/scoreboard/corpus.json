@@ -303,6 +303,259 @@
       "note": "magefile.go Generate.SwaggerDocs runs swag; release automation regenerates and commits pkg/swagger. Only pkg is scanned; standalone example plugins and the frontend are outside this service scope. Known stale annotations: singular image instead of images in the Unsplash proxy; PUT rather than POST for label updates."
     },
     {
+      "name": "superset",
+      "url": "https://github.com/apache/superset",
+      "commit": "fdfa08339cbb416483bbe942fce191b0959d4ecc",
+      "technologies": [
+        "python_flask"
+      ],
+      "scope": "superset",
+      "specs": [
+        "docs/static/resources/openapi.json"
+      ],
+      "note": "The published Superset REST API contract covers Flask-AppBuilder endpoints under /api/v1. The scan includes API and UI source in the superset package. Parquet demo datasets are outside the source measurement.",
+      "exclude_paths": [
+        "*.parquet"
+      ]
+    },
+    {
+      "name": "forem",
+      "url": "https://github.com/forem/forem",
+      "commit": "c55600f2c57eef6760014ddc914abddb0bea4723",
+      "technologies": [
+        "ruby_rails"
+      ],
+      "scope": ".",
+      "specs": [
+        "swagger/v1/api_v1.json"
+      ],
+      "note": "The API V1 document is backed by the RSpec OpenAPI request specs under spec/requests/api/v1. UI routes and older API versions remain in scope as undocumented routes."
+    },
+    {
+      "name": "coolify",
+      "url": "https://github.com/coollabsio/coolify",
+      "commit": "0cdea003be0c681baa38021f3e5087125c0ef9d9",
+      "technologies": [
+        "php_laravel"
+      ],
+      "scope": ".",
+      "specs": [
+        "openapi.json"
+      ],
+      "note": "The committed REST contract describes the /api/v1 mount. routes/api.php registers the v1 groups under the application API prefix."
+    },
+    {
+      "name": "umbraco-cms",
+      "url": "https://github.com/umbraco/Umbraco-CMS",
+      "commit": "9112ac131fa4734cd66d1b6662b7887564fa906c",
+      "technologies": [
+        "cs_aspnet_core_mvc"
+      ],
+      "scope": "src/Umbraco.Cms.Api.Management",
+      "specs": [
+        "src/Umbraco.Cms.Api.Management/OpenApi.json"
+      ],
+      "note": "The committed OpenAPI document covers the Management API. Public delivery and other APIs live in separate projects. The scanned controllers inherit custom versioned route attributes. The MVC analyzer reads the action templates without those prefixes, yielding zero matches in this snapshot."
+    },
+    {
+      "name": "hyperswitch",
+      "url": "https://github.com/juspay/hyperswitch",
+      "commit": "5ad99ffa351aef7737fbc51d1cd8dbaa8c001d1a",
+      "technologies": [
+        "rust_actix_web"
+      ],
+      "scope": "crates/router",
+      "specs": [
+        "api-reference/v1/openapi_spec_v1.json",
+        "api-reference/v2/openapi_spec_v2.json"
+      ],
+      "note": "The router crate declares Actix services for the v1 and v2 payment APIs. The published contracts are checked by the validate-openapi-spec workflow. Cargo feature selection and the sandbox deployment host are outside endpoint matching."
+    },
+    {
+      "name": "fanpoll-ops",
+      "url": "https://github.com/csieflyman/multi-projects-architecture-with-Ktor",
+      "commit": "0c42ba5cccd74eec66e7429e9b984e7fc8ff1268",
+      "technologies": [
+        "kotlin_ktor"
+      ],
+      "scope": "projects/ops",
+      "specs": [
+        "docs/openapi/ops-openapi.json"
+      ],
+      "note": "The Fanpoll operations service within projects/ops has its own Ktor routes and exported contract. The separate club service is outside this pin. Project-specific routing helpers leave some documented operations absent from the code report."
+    },
+    {
+      "name": "halo",
+      "url": "https://github.com/halo-dev/halo",
+      "commit": "1f074391d06f6a0e379925b98a9220756c8510e7",
+      "technologies": [
+        "java_spring"
+      ],
+      "scope": "application/src/main",
+      "support_files": [
+        "application/build.gradle"
+      ],
+      "specs": [
+        "api-docs/openapi/v3_0/aggregated.json"
+      ],
+      "note": "The committed aggregate Springdoc contract covers the Halo application API. The application module supplies the WebFlux routes and its Gradle manifest supplies detector context."
+    },
+    {
+      "name": "deployex",
+      "url": "https://github.com/deployex/deployex",
+      "commit": "a7d2c576c9122cba96e80b43b3bc71f4e9f20639",
+      "technologies": [
+        "elixir_phoenix"
+      ],
+      "scope": "apps/deployex_web",
+      "specs": [
+        "guides/docs/agent-api/openapi.yaml"
+      ],
+      "note": "The checked-in agent API contract is served by the Phoenix web application. Its user interface routes remain in the measured web application scope."
+    },
+    {
+      "name": "meridian",
+      "url": "https://github.com/drydocs/meridian",
+      "commit": "2162d0204822bedb1e64895d50baa512ed994de6",
+      "technologies": [
+        "js_fastify"
+      ],
+      "scope": "apps/api-local",
+      "specs": [
+        "docs/openapi.yaml"
+      ],
+      "note": "The local Fastify service in apps/api-local registers the versioned API routes covered by the committed Meridian API contract."
+    },
+    {
+      "name": "gptrouter",
+      "url": "https://github.com/Writesonic/GPTRouter",
+      "commit": "00601732f62a271e063a1341aa1237b37907c5a4",
+      "technologies": [
+        "js_fastify"
+      ],
+      "scope": "src",
+      "support_files": [
+        "package.json"
+      ],
+      "specs": [
+        "docs/openapi.json"
+      ],
+      "note": "The published GPTRouter API document covers the Fastify service in src. The root package manifest supplies detector context."
+    },
+    {
+      "name": "imgforge",
+      "url": "https://github.com/ImgForger/imgforge",
+      "commit": "e7a2abf3fdecff578f6da7776a9b483ebbcebb19",
+      "technologies": [
+        "rust_axum"
+      ],
+      "scope": "src",
+      "support_files": [
+        "Cargo.toml"
+      ],
+      "specs": [
+        "openapi.yaml"
+      ],
+      "note": "The committed contract documents the status, metrics and image endpoints. Image routes use Axum wildcard captures for the full image path."
+    },
+    {
+      "name": "velesdb",
+      "url": "https://github.com/cyberlife-coder/VelesDB",
+      "commit": "3823d27c003389821d86ebbd0aefcc1d6c61823b",
+      "technologies": [
+        "rust_axum"
+      ],
+      "scope": "crates/velesdb-server",
+      "specs": [
+        "docs/openapi.yaml"
+      ],
+      "note": "The REST server crate owns the Axum registrations covered by the checked-in contract. Its crate scope provides the manifests and route source for that service."
+    },
+    {
+      "name": "flexo-mms-layer1-service",
+      "url": "https://github.com/Open-MBEE/flexo-mms-layer1-service",
+      "commit": "872e2da7fdd0250dd52c8ba44e2e3a52f6df8b0b",
+      "technologies": [
+        "kotlin_ktor"
+      ],
+      "scope": "src/main",
+      "support_files": [
+        "build.gradle.kts"
+      ],
+      "specs": [
+        "openapi/openapi.yaml"
+      ],
+      "note": "The service publishes a checked-in OpenAPI contract. Its Ktor route helpers construct service paths from arguments, which the analyzer does not resolve in this snapshot."
+    },
+    {
+      "name": "dobby-core",
+      "url": "https://github.com/ALaa13/dobby-core",
+      "commit": "54911451098372abdfbc28c3c1d49b9a7a4b4ac2",
+      "technologies": [
+        "kotlin_spring"
+      ],
+      "scope": "src/main",
+      "support_files": [
+        "build.gradle.kts"
+      ],
+      "specs": [
+        "src/main/resources/static/openapi.yaml"
+      ],
+      "note": "The Kotlin Spring controllers implement the published Dobby backend API. The committed server URLs include the versioned API prefix."
+    },
+    {
+      "name": "daily-rover-api",
+      "url": "https://github.com/leeturner/daily-rover-api",
+      "commit": "906ee8122b80f688003b4c6b1c91dd5e1bf6c248",
+      "technologies": [
+        "kotlin_spring"
+      ],
+      "scope": ".",
+      "specs": [
+        "openapi.yaml"
+      ],
+      "note": "The Spring controllers expose the rover and photo endpoints. The checked-in contract targets a mock host without the /daily-rover servlet context configured by the application. That mount difference accounts for the zero matches."
+    },
+    {
+      "name": "miroshark",
+      "url": "https://github.com/aeonfun/MiroShark",
+      "commit": "a75650594184f25d4475056d8244c42ec774cfc6",
+      "technologies": [
+        "python_flask"
+      ],
+      "scope": "backend",
+      "specs": [
+        "backend/openapi.yaml"
+      ],
+      "note": "The committed OpenAPI document covers the HTTP endpoints of the Flask backend. The same backend also exposes MCP capabilities outside this HTTP measurement."
+    },
+    {
+      "name": "glimmr",
+      "url": "https://github.com/d8ahazard/glimmr",
+      "commit": "73bf12d5f97d710832b617224b987da67432337c",
+      "technologies": [
+        "cs_aspnet_core_mvc"
+      ],
+      "scope": "src/Glimmr",
+      "specs": [
+        "src/Glimmr/swagger.json"
+      ],
+      "note": "The checked-in Swagger document describes the ASP.NET Core application, including its controller APIs. The application project defines the scan scope."
+    },
+    {
+      "name": "reviewcenter",
+      "url": "https://github.com/demaconsulting/ReviewCenter",
+      "commit": "e6f55d92ad7c256ac79366df26b94ac7196085e5",
+      "technologies": [
+        "cs_aspnet_core_minimal_api"
+      ],
+      "scope": "src/DemaConsulting.ReviewCenter",
+      "specs": [
+        "docs/api/openapi.json"
+      ],
+      "note": "The checked-in ReviewCenter API document covers the ASP.NET Core minimal API endpoints. Other application and infrastructure endpoints remain in code scope."
+    },
+    {
       "name": "nextcloud-dav",
       "url": "https://github.com/nextcloud/server",
       "commit": "32cb16c1c7b951fea9ac59d6103044daf528d288",

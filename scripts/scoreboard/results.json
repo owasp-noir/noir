@@ -1,13 +1,13 @@
 {
-  "measured_on": "2026-12-08",
-  "analyzer_revision": "9a213187789b360541d058b405d80b384e01610f",
+  "measured_on": "2026-12-09",
+  "analyzer_revision": "40f25afed8bd82695f9634c2548bf5613e627846",
   "technologies": [
     {
-      "matched": 16,
+      "matched": 23,
       "spec_only": 0,
-      "code_only": 0,
+      "code_only": 10,
       "recall": 1.0,
-      "agreement": 1.0,
+      "agreement": 0.696969696969697,
       "marked": 0,
       "marked_matched": 0,
       "marked_code_only": 0,
@@ -15,8 +15,10 @@
       "claims": {},
       "name": "cs_aspnet_core_minimal_api",
       "detection": {
-        "detected_repositories": 1,
+        "detected_repositories": 2,
         "other_technologies": [
+          "cs_cli",
+          "cs_razor",
           "http_file",
           "oas3"
         ],
@@ -24,131 +26,43 @@
         "automatic_only": 0
       },
       "guards": {
-        "both_guarded": 0,
+        "both_guarded": 5,
         "both_open": 16,
         "spec_guarded_code_open": 0,
-        "spec_open_code_guarded": 0
+        "spec_open_code_guarded": 2
       },
       "params": {
-        "both": 44,
+        "both": 52,
         "spec_only": 0,
         "code_only": 0,
         "recall": 1.0,
         "agreement": 1.0
       },
       "body_fields": {
-        "both": 39,
+        "both": 46,
         "spec_only": 0,
         "code_only": 0,
         "recall": 1.0,
         "agreement": 1.0
       },
-      "repositories": 1,
+      "typed_parameters": {
+        "both": 7,
+        "spec_only": 23,
+        "code_only": 32,
+        "recall": 0.23333333333333334,
+        "agreement": 0.1794871794871795
+      },
+      "repositories": 2,
       "audit": {
-        "matched": 16,
+        "matched": 23,
         "spec_only": 0,
-        "code_only": 0,
+        "code_only": 10,
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 0,
+          "sampled": 10,
           "labelled": 0,
-          "unlabelled": 0,
-          "stale": 0,
-          "verdicts": {
-            "real": 0,
-            "false_positive": 0,
-            "wrong_address": 0,
-            "cannot_tell": 0
-          },
-          "marked_by_verdict": {
-            "real": 0,
-            "false_positive": 0,
-            "wrong_address": 0,
-            "cannot_tell": 0
-          }
-        },
-        "spec_sample": {
-          "sampled": 0,
-          "labelled": 0,
-          "unlabelled": 0,
-          "stale": 0,
-          "verdicts": {
-            "miss": 0,
-            "not_served": 0,
-            "wrong_address": 0,
-            "covered": 0,
-            "cannot_tell": 0
-          }
-        },
-        "estimated_precision": {
-          "value": 1.0,
-          "sample_size": 0,
-          "unlabelled": 0,
-          "cannot_tell": 0
-        },
-        "estimated_recall": {
-          "value": 1.0,
-          "sample_size": 0,
-          "unlabelled": 0,
-          "cannot_tell": 0
-        }
-      }
-    },
-    {
-      "matched": 126,
-      "spec_only": 0,
-      "code_only": 17,
-      "recall": 1.0,
-      "agreement": 0.8811188811188811,
-      "marked": 0,
-      "marked_matched": 0,
-      "marked_code_only": 0,
-      "marked_share": 0.0,
-      "claims": {},
-      "name": "elixir_phoenix",
-      "detection": {
-        "detected_repositories": 1,
-        "other_technologies": [
-          "elixir_bandit",
-          "elixir_phoenix_channel",
-          "elixir_plug",
-          "oas3"
-        ],
-        "forced_only": 0,
-        "automatic_only": 0
-      },
-      "guards": {
-        "both_guarded": 126,
-        "both_open": 0,
-        "spec_guarded_code_open": 0,
-        "spec_open_code_guarded": 0
-      },
-      "params": {
-        "both": 112,
-        "spec_only": 95,
-        "code_only": 0,
-        "recall": 0.5410628019323671,
-        "agreement": 1.0
-      },
-      "body_fields": {
-        "both": 36,
-        "spec_only": 2,
-        "code_only": 0,
-        "recall": 0.9473684210526315,
-        "agreement": 1.0
-      },
-      "repositories": 1,
-      "audit": {
-        "matched": 126,
-        "spec_only": 0,
-        "code_only": 17,
-        "marked_matched": 0,
-        "marked_code_only": 0,
-        "code_sample": {
-          "sampled": 17,
-          "labelled": 0,
-          "unlabelled": 17,
+          "unlabelled": 10,
           "stale": 0,
           "verdicts": {
             "real": 0,
@@ -179,7 +93,210 @@
         "estimated_precision": {
           "value": null,
           "sample_size": 0,
+          "unlabelled": 10,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 32,
+      "spec_only": 528,
+      "code_only": 338,
+      "recall": 0.05714285714285714,
+      "agreement": 0.08648648648648649,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "cs_aspnet_core_mvc",
+      "detection": {
+        "detected_repositories": 2,
+        "other_technologies": [
+          "cs_aspnet_core_minimal_api",
+          "cs_signalr",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 32,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "params": {
+        "both": 5,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 3,
+        "spec_only": 123,
+        "code_only": 91,
+        "recall": 0.023809523809523808,
+        "agreement": 0.031914893617021274
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 285,
+        "code_only": 75,
+        "recall": 0.0,
+        "agreement": 0.0
+      },
+      "repositories": 2,
+      "audit": {
+        "matched": 32,
+        "spec_only": 528,
+        "code_only": 338,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 17,
+          "labelled": 0,
           "unlabelled": 17,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 8,
+          "labelled": 0,
+          "unlabelled": 8,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 17,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 8,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 139,
+      "spec_only": 0,
+      "code_only": 49,
+      "recall": 1.0,
+      "agreement": 0.7393617021276596,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "elixir_phoenix",
+      "detection": {
+        "detected_repositories": 2,
+        "other_technologies": [
+          "elixir_bandit",
+          "elixir_phoenix_channel",
+          "elixir_plug",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 139,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "params": {
+        "both": 130,
+        "spec_only": 95,
+        "code_only": 0,
+        "recall": 0.5777777777777777,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 36,
+        "spec_only": 4,
+        "code_only": 0,
+        "recall": 0.9,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 294,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "repositories": 2,
+      "audit": {
+        "matched": 139,
+        "spec_only": 0,
+        "code_only": 49,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 25,
+          "labelled": 0,
+          "unlabelled": 25,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 25,
           "cannot_tell": 0
         },
         "estimated_recall": {
@@ -240,6 +357,13 @@
         "code_only": 37,
         "recall": 0.9438202247191011,
         "agreement": 0.8195121951219512
+      },
+      "typed_parameters": {
+        "both": 161,
+        "spec_only": 76,
+        "code_only": 48,
+        "recall": 0.679324894514768,
+        "agreement": 0.7703349282296651
       },
       "repositories": 2,
       "audit": {
@@ -322,7 +446,6 @@
         "detected_repositories": 2,
         "other_technologies": [
           "go_cli",
-          "go_http",
           "go_huma",
           "oas2",
           "oas3"
@@ -349,6 +472,13 @@
         "code_only": 295,
         "recall": 0.7169179229480737,
         "agreement": 0.5919778699861687
+      },
+      "typed_parameters": {
+        "both": 1309,
+        "spec_only": 389,
+        "code_only": 3428,
+        "recall": 0.7709069493521791,
+        "agreement": 0.2763352332700021
       },
       "repositories": 2,
       "audit": {
@@ -427,7 +557,6 @@
         "detected_repositories": 2,
         "other_technologies": [
           "go_cli",
-          "go_http",
           "k8s_ingress",
           "oas2"
         ],
@@ -453,6 +582,13 @@
         "code_only": 467,
         "recall": 0.9532163742690059,
         "agreement": 0.4110970996216898
+      },
+      "typed_parameters": {
+        "both": 460,
+        "spec_only": 55,
+        "code_only": 655,
+        "recall": 0.8932038834951457,
+        "agreement": 0.4125560538116592
       },
       "repositories": 2,
       "audit": {
@@ -557,6 +693,13 @@
         "recall": 0.0,
         "agreement": null
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 580,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "repositories": 2,
       "audit": {
         "matched": 125,
@@ -610,11 +753,11 @@
       }
     },
     {
-      "matched": 182,
-      "spec_only": 2,
-      "code_only": 28,
-      "recall": 0.9891304347826086,
-      "agreement": 0.8666666666666667,
+      "matched": 341,
+      "spec_only": 257,
+      "code_only": 96,
+      "recall": 0.5702341137123745,
+      "agreement": 0.7803203661327232,
       "marked": 0,
       "marked_matched": 0,
       "marked_code_only": 0,
@@ -622,47 +765,55 @@
       "claims": {},
       "name": "java_spring",
       "detection": {
-        "detected_repositories": 1,
+        "detected_repositories": 2,
         "other_technologies": [
-          "oas2"
+          "oas2",
+          "oas3"
         ],
         "forced_only": 0,
         "automatic_only": 0
       },
       "guards": {
-        "both_guarded": 0,
+        "both_guarded": 157,
         "both_open": 0,
-        "spec_guarded_code_open": 182,
+        "spec_guarded_code_open": 184,
         "spec_open_code_guarded": 0
       },
       "params": {
-        "both": 544,
-        "spec_only": 21,
-        "code_only": 109,
-        "recall": 0.9628318584070796,
-        "agreement": 0.8330781010719756
+        "both": 647,
+        "spec_only": 129,
+        "code_only": 111,
+        "recall": 0.8337628865979382,
+        "agreement": 0.8535620052770448
       },
       "body_fields": {
-        "both": 378,
-        "spec_only": 67,
-        "code_only": 90,
-        "recall": 0.849438202247191,
-        "agreement": 0.8076923076923077
+        "both": 438,
+        "spec_only": 101,
+        "code_only": 144,
+        "recall": 0.8126159554730983,
+        "agreement": 0.7525773195876289
       },
-      "repositories": 1,
+      "typed_parameters": {
+        "both": 432,
+        "spec_only": 1042,
+        "code_only": 110,
+        "recall": 0.2930800542740841,
+        "agreement": 0.7970479704797048
+      },
+      "repositories": 2,
       "audit": {
-        "matched": 182,
-        "spec_only": 2,
-        "code_only": 28,
+        "matched": 341,
+        "spec_only": 257,
+        "code_only": 96,
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 23,
-          "labelled": 23,
-          "unlabelled": 0,
-          "stale": 0,
+          "sampled": 16,
+          "labelled": 8,
+          "unlabelled": 8,
+          "stale": 15,
           "verdicts": {
-            "real": 23,
+            "real": 8,
             "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
@@ -675,9 +826,9 @@
           }
         },
         "spec_sample": {
-          "sampled": 2,
+          "sampled": 9,
           "labelled": 2,
-          "unlabelled": 0,
+          "unlabelled": 7,
           "stale": 0,
           "verdicts": {
             "miss": 0,
@@ -688,37 +839,37 @@
           }
         },
         "estimated_precision": {
-          "value": 1.0,
-          "sample_size": 23,
-          "unlabelled": 0,
+          "value": null,
+          "sample_size": 8,
+          "unlabelled": 8,
           "cannot_tell": 0
         },
         "estimated_recall": {
-          "value": 1.0,
+          "value": null,
           "sample_size": 2,
-          "unlabelled": 0,
+          "unlabelled": 7,
           "cannot_tell": 0
         }
       }
     },
     {
-      "matched": 411,
-      "spec_only": 20,
-      "code_only": 257,
-      "recall": 0.9535962877030162,
-      "agreement": 0.6152694610778443,
-      "marked": 221,
-      "marked_matched": 108,
-      "marked_code_only": 113,
-      "marked_share": 0.33083832335329344,
+      "matched": 413,
+      "spec_only": 18,
+      "code_only": 255,
+      "recall": 0.9582366589327146,
+      "agreement": 0.6182634730538922,
+      "marked": 244,
+      "marked_matched": 110,
+      "marked_code_only": 134,
+      "marked_share": 0.3652694610778443,
       "claims": {
         "prefix:heuristic": {
           "count": 217,
           "share": 0.3248502994011976
         },
         "prefix:unresolved": {
-          "count": 4,
-          "share": 0.005988023952095809
+          "count": 27,
+          "share": 0.040419161676646706
         }
       },
       "name": "js_express",
@@ -737,7 +888,7 @@
       },
       "guards": {
         "both_guarded": 8,
-        "both_open": 170,
+        "both_open": 172,
         "spec_guarded_code_open": 0,
         "spec_open_code_guarded": 233
       },
@@ -755,20 +906,27 @@
         "recall": 0.8913043478260869,
         "agreement": 0.6748971193415638
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 256,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "repositories": 2,
       "audit": {
-        "matched": 411,
-        "spec_only": 20,
-        "code_only": 257,
-        "marked_matched": 108,
-        "marked_code_only": 113,
+        "matched": 413,
+        "spec_only": 18,
+        "code_only": 255,
+        "marked_matched": 110,
+        "marked_code_only": 134,
         "code_sample": {
           "sampled": 17,
-          "labelled": 11,
-          "unlabelled": 6,
-          "stale": 6,
+          "labelled": 10,
+          "unlabelled": 7,
+          "stale": 7,
           "verdicts": {
-            "real": 11,
+            "real": 10,
             "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
@@ -782,37 +940,335 @@
         },
         "spec_sample": {
           "sampled": 8,
-          "labelled": 8,
-          "unlabelled": 0,
-          "stale": 0,
+          "labelled": 3,
+          "unlabelled": 5,
+          "stale": 5,
           "verdicts": {
             "miss": 0,
             "not_served": 1,
-            "wrong_address": 1,
-            "covered": 6,
+            "wrong_address": 0,
+            "covered": 2,
             "cannot_tell": 0
           }
         },
         "estimated_precision": {
           "value": 1.0,
-          "sample_size": 11,
-          "unlabelled": 6,
+          "sample_size": 10,
+          "unlabelled": 7,
           "cannot_tell": 0
         },
         "estimated_recall": {
-          "value": 0.9939540507859734,
-          "sample_size": 8,
-          "unlabelled": 0,
+          "value": 1.0,
+          "sample_size": 3,
+          "unlabelled": 5,
           "cannot_tell": 0
         }
       }
     },
     {
-      "matched": 13,
-      "spec_only": 300,
-      "code_only": 365,
-      "recall": 0.04153354632587859,
-      "agreement": 0.03439153439153439,
+      "matched": 33,
+      "spec_only": 14,
+      "code_only": 26,
+      "recall": 0.7021276595744681,
+      "agreement": 0.559322033898305,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "js_fastify",
+      "detection": {
+        "detected_repositories": 2,
+        "other_technologies": [
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 15,
+        "spec_guarded_code_open": 3,
+        "spec_open_code_guarded": 15
+      },
+      "params": {
+        "both": 15,
+        "spec_only": 0,
+        "code_only": 5,
+        "recall": 1.0,
+        "agreement": 0.75
+      },
+      "body_fields": {
+        "both": 4,
+        "spec_only": 42,
+        "code_only": 0,
+        "recall": 0.08695652173913043,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 126,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "repositories": 2,
+      "audit": {
+        "matched": 33,
+        "spec_only": 14,
+        "code_only": 26,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 14,
+          "labelled": 0,
+          "unlabelled": 14,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 11,
+          "labelled": 0,
+          "unlabelled": 11,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 14,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 11,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 2,
+      "spec_only": 97,
+      "code_only": 8,
+      "recall": 0.020202020202020204,
+      "agreement": 0.2,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "kotlin_ktor",
+      "detection": {
+        "detected_repositories": 2,
+        "other_technologies": [
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 0,
+        "spec_guarded_code_open": 2,
+        "spec_open_code_guarded": 0
+      },
+      "params": {
+        "both": 0,
+        "spec_only": 1,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "body_fields": {
+        "both": 0,
+        "spec_only": 2,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 3,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "repositories": 2,
+      "audit": {
+        "matched": 2,
+        "spec_only": 97,
+        "code_only": 8,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 8,
+          "labelled": 0,
+          "unlabelled": 8,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 17,
+          "labelled": 0,
+          "unlabelled": 17,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 8,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 17,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 14,
+      "spec_only": 2,
+      "code_only": 6,
+      "recall": 0.875,
+      "agreement": 0.7,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "kotlin_spring",
+      "detection": {
+        "detected_repositories": 2,
+        "other_technologies": [
+          "http_file",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 12,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 2
+      },
+      "params": {
+        "both": 10,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 9,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 21,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "repositories": 2,
+      "audit": {
+        "matched": 14,
+        "spec_only": 2,
+        "code_only": 6,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 6,
+          "labelled": 0,
+          "unlabelled": 6,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 2,
+          "labelled": 0,
+          "unlabelled": 2,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 6,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 2,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 643,
+      "spec_only": 1,
+      "code_only": 477,
+      "recall": 0.9984472049689441,
+      "agreement": 0.5741071428571428,
       "marked": 0,
       "marked_matched": 0,
       "marked_code_only": 0,
@@ -820,11 +1276,118 @@
       "claims": {},
       "name": "php_laravel",
       "detection": {
-        "detected_repositories": 1,
+        "detected_repositories": 2,
         "other_technologies": [
           "android",
           "apache_httpd",
           "ios",
+          "js_cli",
+          "js_http",
+          "nginx",
+          "oas3",
+          "php_cli",
+          "php_livewire",
+          "php_pure",
+          "php_symfony",
+          "traefik"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 642,
+        "both_open": 1,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "params": {
+        "both": 841,
+        "spec_only": 55,
+        "code_only": 100,
+        "recall": 0.9386160714285714,
+        "agreement": 0.8937300743889479
+      },
+      "body_fields": {
+        "both": 1250,
+        "spec_only": 913,
+        "code_only": 627,
+        "recall": 0.5779010633379565,
+        "agreement": 0.6659563132658498
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 2637,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "repositories": 2,
+      "audit": {
+        "matched": 643,
+        "spec_only": 1,
+        "code_only": 477,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 24,
+          "labelled": 0,
+          "unlabelled": 24,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 1,
+          "labelled": 0,
+          "unlabelled": 1,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 24,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 1,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 12,
+      "spec_only": 0,
+      "code_only": 13,
+      "recall": 1.0,
+      "agreement": 0.48,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "php_nextcloud",
+      "detection": {
+        "detected_repositories": 1,
+        "other_technologies": [
           "oas3",
           "php_cli",
           "php_pure",
@@ -834,30 +1397,37 @@
         "automatic_only": 0
       },
       "guards": {
-        "both_guarded": 13,
+        "both_guarded": 0,
         "both_open": 0,
-        "spec_guarded_code_open": 0,
+        "spec_guarded_code_open": 12,
         "spec_open_code_guarded": 0
       },
       "params": {
-        "both": 8,
-        "spec_only": 11,
-        "code_only": 0,
-        "recall": 0.42105263157894735,
-        "agreement": 1.0
-      },
-      "body_fields": {
-        "both": 5,
+        "both": 19,
         "spec_only": 0,
         "code_only": 0,
         "recall": 1.0,
         "agreement": 1.0
       },
+      "body_fields": {
+        "both": 21,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 48,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "repositories": 1,
       "audit": {
-        "matched": 13,
-        "spec_only": 300,
-        "code_only": 365,
+        "matched": 12,
+        "spec_only": 0,
+        "code_only": 13,
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
@@ -879,9 +1449,9 @@
           }
         },
         "spec_sample": {
-          "sampled": 12,
+          "sampled": 0,
           "labelled": 0,
-          "unlabelled": 12,
+          "unlabelled": 0,
           "stale": 0,
           "verdicts": {
             "miss": 0,
@@ -898,9 +1468,9 @@
           "cannot_tell": 0
         },
         "estimated_recall": {
-          "value": null,
+          "value": 1.0,
           "sample_size": 0,
-          "unlabelled": 12,
+          "unlabelled": 0,
           "cannot_tell": 0
         }
       }
@@ -955,6 +1525,13 @@
         "code_only": 21,
         "recall": 0.8675496688741722,
         "agreement": 0.9492753623188406
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 869,
+        "code_only": 8,
+        "recall": 0.0,
+        "agreement": 0.0
       },
       "repositories": 2,
       "audit": {
@@ -1057,6 +1634,13 @@
         "recall": 0.9236641221374046,
         "agreement": 0.968
       },
+      "typed_parameters": {
+        "both": 262,
+        "spec_only": 94,
+        "code_only": 455,
+        "recall": 0.7359550561797753,
+        "agreement": 0.36541143654114366
+      },
       "repositories": 2,
       "audit": {
         "matched": 348,
@@ -1110,60 +1694,68 @@
       }
     },
     {
-      "matched": 159,
-      "spec_only": 7,
-      "code_only": 595,
-      "recall": 0.9578313253012049,
-      "agreement": 0.21087533156498675,
+      "matched": 475,
+      "spec_only": 36,
+      "code_only": 129,
+      "recall": 0.9295499021526419,
+      "agreement": 0.7864238410596026,
       "marked": 0,
       "marked_matched": 0,
       "marked_code_only": 0,
       "marked_share": 0.0,
       "claims": {},
-      "name": "ruby_rails",
+      "name": "python_flask",
       "detection": {
-        "detected_repositories": 1,
+        "detected_repositories": 2,
         "other_technologies": [
-          "js_nextjs",
-          "nginx",
+          "js_cli",
           "oas3",
-          "ruby_actioncable",
-          "ruby_cli"
+          "python_cli",
+          "python_fastmcp",
+          "python_mcp",
+          "python_starlette"
         ],
         "forced_only": 0,
         "automatic_only": 0
       },
       "guards": {
-        "both_guarded": 145,
-        "both_open": 14,
-        "spec_guarded_code_open": 0,
+        "both_guarded": 332,
+        "both_open": 132,
+        "spec_guarded_code_open": 11,
         "spec_open_code_guarded": 0
       },
       "params": {
-        "both": 292,
-        "spec_only": 36,
-        "code_only": 22,
-        "recall": 0.8902439024390244,
-        "agreement": 0.9299363057324841
+        "both": 383,
+        "spec_only": 153,
+        "code_only": 359,
+        "recall": 0.7145522388059702,
+        "agreement": 0.5161725067385444
       },
       "body_fields": {
-        "both": 269,
-        "spec_only": 50,
-        "code_only": 97,
-        "recall": 0.8432601880877743,
-        "agreement": 0.7349726775956285
+        "both": 94,
+        "spec_only": 608,
+        "code_only": 54,
+        "recall": 0.1339031339031339,
+        "agreement": 0.6351351351351351
       },
-      "repositories": 1,
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 1049,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "repositories": 2,
       "audit": {
-        "matched": 159,
-        "spec_only": 7,
-        "code_only": 595,
+        "matched": 475,
+        "spec_only": 36,
+        "code_only": 129,
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 18,
+          "sampled": 17,
           "labelled": 0,
-          "unlabelled": 18,
+          "unlabelled": 17,
           "stale": 0,
           "verdicts": {
             "real": 0,
@@ -1179,9 +1771,9 @@
           }
         },
         "spec_sample": {
-          "sampled": 7,
+          "sampled": 8,
           "labelled": 0,
-          "unlabelled": 7,
+          "unlabelled": 8,
           "stale": 0,
           "verdicts": {
             "miss": 0,
@@ -1194,23 +1786,128 @@
         "estimated_precision": {
           "value": null,
           "sample_size": 0,
-          "unlabelled": 18,
+          "unlabelled": 17,
           "cannot_tell": 0
         },
         "estimated_recall": {
           "value": null,
           "sample_size": 0,
-          "unlabelled": 7,
+          "unlabelled": 8,
           "cannot_tell": 0
         }
       }
     },
     {
-      "matched": 69,
-      "spec_only": 0,
-      "code_only": 35,
-      "recall": 1.0,
-      "agreement": 0.6634615384615384,
+      "matched": 308,
+      "spec_only": 22,
+      "code_only": 1428,
+      "recall": 0.9333333333333333,
+      "agreement": 0.1774193548387097,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "ruby_rails",
+      "detection": {
+        "detected_repositories": 2,
+        "other_technologies": [
+          "js_nextjs",
+          "netlify",
+          "nginx",
+          "oas3",
+          "ruby_actioncable",
+          "ruby_cli",
+          "well_known_applinks"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 264,
+        "both_open": 15,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 29
+      },
+      "params": {
+        "both": 479,
+        "spec_only": 63,
+        "code_only": 288,
+        "recall": 0.8837638376383764,
+        "agreement": 0.6245110821382008
+      },
+      "body_fields": {
+        "both": 354,
+        "spec_only": 158,
+        "code_only": 335,
+        "recall": 0.69140625,
+        "agreement": 0.5137880986937591
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 1075,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "repositories": 2,
+      "audit": {
+        "matched": 308,
+        "spec_only": 22,
+        "code_only": 1428,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 13,
+          "labelled": 0,
+          "unlabelled": 13,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 12,
+          "labelled": 0,
+          "unlabelled": 12,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 13,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 12,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 180,
+      "spec_only": 132,
+      "code_only": 535,
+      "recall": 0.5769230769230769,
+      "agreement": 0.2517482517482518,
       "marked": 0,
       "marked_matched": 0,
       "marked_code_only": 0,
@@ -1218,7 +1915,7 @@
       "claims": {},
       "name": "rust_actix_web",
       "detection": {
-        "detected_repositories": 1,
+        "detected_repositories": 2,
         "other_technologies": [
           "oas3",
           "rust_cli"
@@ -1229,34 +1926,41 @@
       "guards": {
         "both_guarded": 0,
         "both_open": 5,
-        "spec_guarded_code_open": 0,
+        "spec_guarded_code_open": 111,
         "spec_open_code_guarded": 64
       },
       "params": {
-        "both": 149,
-        "spec_only": 11,
-        "code_only": 0,
-        "recall": 0.93125,
-        "agreement": 1.0
+        "both": 228,
+        "spec_only": 117,
+        "code_only": 17,
+        "recall": 0.6608695652173913,
+        "agreement": 0.9306122448979591
       },
       "body_fields": {
-        "both": 3,
-        "spec_only": 145,
-        "code_only": 0,
-        "recall": 0.02027027027027027,
-        "agreement": 1.0
+        "both": 6,
+        "spec_only": 599,
+        "code_only": 1,
+        "recall": 0.009917355371900827,
+        "agreement": 0.8571428571428571
       },
-      "repositories": 1,
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 661,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "repositories": 2,
       "audit": {
-        "matched": 69,
-        "spec_only": 0,
-        "code_only": 35,
+        "matched": 180,
+        "spec_only": 132,
+        "code_only": 535,
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 25,
+          "sampled": 17,
           "labelled": 0,
-          "unlabelled": 25,
+          "unlabelled": 17,
           "stale": 0,
           "verdicts": {
             "real": 0,
@@ -1272,9 +1976,9 @@
           }
         },
         "spec_sample": {
-          "sampled": 0,
+          "sampled": 8,
           "labelled": 0,
-          "unlabelled": 0,
+          "unlabelled": 8,
           "stale": 0,
           "verdicts": {
             "miss": 0,
@@ -1287,13 +1991,113 @@
         "estimated_precision": {
           "value": null,
           "sample_size": 0,
-          "unlabelled": 25,
+          "unlabelled": 17,
           "cannot_tell": 0
         },
         "estimated_recall": {
-          "value": 1.0,
+          "value": null,
           "sample_size": 0,
-          "unlabelled": 0,
+          "unlabelled": 8,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 63,
+      "spec_only": 2,
+      "code_only": 2,
+      "recall": 0.9692307692307692,
+      "agreement": 0.9692307692307692,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "rust_axum",
+      "detection": {
+        "detected_repositories": 2,
+        "other_technologies": [
+          "oas3",
+          "rust_cli"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 2,
+        "spec_guarded_code_open": 61,
+        "spec_open_code_guarded": 0
+      },
+      "params": {
+        "both": 71,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 24,
+        "spec_only": 98,
+        "code_only": 0,
+        "recall": 0.19672131147540983,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 95,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "repositories": 2,
+      "audit": {
+        "matched": 63,
+        "spec_only": 2,
+        "code_only": 2,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 2,
+          "labelled": 0,
+          "unlabelled": 2,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 2,
+          "labelled": 0,
+          "unlabelled": 2,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 2,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 2,
           "cannot_tell": 0
         }
       }
@@ -1334,18 +2138,25 @@
         "spec_open_code_guarded": 0
       },
       "params": {
-        "both": 404,
-        "spec_only": 101,
-        "code_only": 12,
-        "recall": 0.8,
-        "agreement": 0.9711538461538461
+        "both": 439,
+        "spec_only": 66,
+        "code_only": 10,
+        "recall": 0.8693069306930693,
+        "agreement": 0.977728285077951
       },
       "body_fields": {
-        "both": 563,
-        "spec_only": 10,
-        "code_only": 21,
-        "recall": 0.9825479930191972,
-        "agreement": 0.964041095890411
+        "both": 566,
+        "spec_only": 7,
+        "code_only": 20,
+        "recall": 0.987783595113438,
+        "agreement": 0.9658703071672355
+      },
+      "typed_parameters": {
+        "both": 57,
+        "spec_only": 2755,
+        "code_only": 27,
+        "recall": 0.02027027027027027,
+        "agreement": 0.6785714285714286
       },
       "repositories": 2,
       "audit": {
@@ -1436,6 +2247,13 @@
         "recall": 0.9397163120567376,
         "agreement": 0.9814814814814815
       },
+      "typed_parameters": {
+        "both": 225,
+        "spec_only": 68,
+        "code_only": 300,
+        "recall": 0.7679180887372014,
+        "agreement": 0.42857142857142855
+      },
       "guards": {
         "both_guarded": 258,
         "both_open": 6,
@@ -1506,23 +2324,23 @@
       }
     },
     {
-      "matched": 358,
-      "spec_only": 20,
-      "code_only": 246,
-      "recall": 0.9470899470899471,
-      "agreement": 0.5927152317880795,
-      "marked": 221,
-      "marked_matched": 108,
-      "marked_code_only": 113,
-      "marked_share": 0.3658940397350993,
+      "matched": 360,
+      "spec_only": 18,
+      "code_only": 244,
+      "recall": 0.9523809523809523,
+      "agreement": 0.5960264900662252,
+      "marked": 244,
+      "marked_matched": 110,
+      "marked_code_only": 134,
+      "marked_share": 0.40397350993377484,
       "claims": {
         "prefix:heuristic": {
           "count": 217,
           "share": 0.35927152317880795
         },
         "prefix:unresolved": {
-          "count": 4,
-          "share": 0.006622516556291391
+          "count": 27,
+          "share": 0.04470198675496689
         }
       },
       "name": "NodeBB",
@@ -1553,9 +2371,16 @@
         "recall": 0.8775510204081632,
         "agreement": 0.6262135922330098
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 232,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 0,
-        "both_open": 155,
+        "both_open": 157,
         "spec_guarded_code_open": 0,
         "spec_open_code_guarded": 203
       },
@@ -1572,18 +2397,18 @@
       },
       "technology": "js_express",
       "audit": {
-        "matched": 358,
-        "spec_only": 20,
-        "code_only": 246,
-        "marked_matched": 108,
-        "marked_code_only": 113,
+        "matched": 360,
+        "spec_only": 18,
+        "code_only": 244,
+        "marked_matched": 110,
+        "marked_code_only": 134,
         "code_sample": {
           "sampled": 9,
-          "labelled": 3,
-          "unlabelled": 6,
-          "stale": 6,
+          "labelled": 2,
+          "unlabelled": 7,
+          "stale": 7,
           "verdicts": {
-            "real": 3,
+            "real": 2,
             "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
@@ -1597,27 +2422,27 @@
         },
         "spec_sample": {
           "sampled": 8,
-          "labelled": 8,
-          "unlabelled": 0,
-          "stale": 0,
+          "labelled": 3,
+          "unlabelled": 5,
+          "stale": 5,
           "verdicts": {
             "miss": 0,
             "not_served": 1,
-            "wrong_address": 1,
-            "covered": 6,
+            "wrong_address": 0,
+            "covered": 2,
             "cannot_tell": 0
           }
         },
         "estimated_precision": {
           "value": 1.0,
-          "sample_size": 3,
-          "unlabelled": 6,
+          "sample_size": 2,
+          "unlabelled": 7,
           "cannot_tell": 0
         },
         "estimated_recall": {
-          "value": 0.9930651872399445,
-          "sample_size": 8,
-          "unlabelled": 0,
+          "value": 1.0,
+          "sample_size": 3,
+          "unlabelled": 5,
           "cannot_tell": 0
         }
       }
@@ -1665,6 +2490,13 @@
         "code_only": 454,
         "recall": 0.948051948051948,
         "agreement": 0.3914209115281501
+      },
+      "typed_parameters": {
+        "both": 421,
+        "spec_only": 52,
+        "code_only": 603,
+        "recall": 0.8900634249471459,
+        "agreement": 0.4111328125
       },
       "guards": {
         "both_guarded": 130,
@@ -1771,6 +2603,13 @@
         "recall": 0.9692307692307692,
         "agreement": 0.7325581395348837
       },
+      "typed_parameters": {
+        "both": 62,
+        "spec_only": 31,
+        "code_only": 25,
+        "recall": 0.6666666666666666,
+        "agreement": 0.7126436781609196
+      },
       "guards": {
         "both_guarded": 12,
         "both_open": 3,
@@ -1875,6 +2714,13 @@
         "recall": 0.8432601880877743,
         "agreement": 0.7349726775956285
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 541,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 145,
         "both_open": 14,
@@ -1902,9 +2748,9 @@
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 18,
+          "sampled": 7,
           "labelled": 0,
-          "unlabelled": 18,
+          "unlabelled": 7,
           "stale": 0,
           "verdicts": {
             "real": 0,
@@ -1920,9 +2766,9 @@
           }
         },
         "spec_sample": {
-          "sampled": 7,
+          "sampled": 6,
           "labelled": 0,
-          "unlabelled": 7,
+          "unlabelled": 6,
           "stale": 0,
           "verdicts": {
             "miss": 0,
@@ -1935,13 +2781,464 @@
         "estimated_precision": {
           "value": null,
           "sample_size": 0,
-          "unlabelled": 18,
+          "unlabelled": 7,
           "cannot_tell": 0
         },
         "estimated_recall": {
           "value": null,
           "sample_size": 0,
-          "unlabelled": 7,
+          "unlabelled": 6,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 330,
+      "spec_only": 1,
+      "code_only": 395,
+      "recall": 0.9969788519637462,
+      "agreement": 0.45517241379310347,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "coolify",
+      "url": "https://github.com/coollabsio/coolify",
+      "commit": "0cdea003be0c681baa38021f3e5087125c0ef9d9",
+      "technologies": [
+        "php_laravel"
+      ],
+      "scope": ".",
+      "specs": [
+        "openapi.json"
+      ],
+      "params": {
+        "both": 365,
+        "spec_only": 55,
+        "code_only": 40,
+        "recall": 0.8690476190476191,
+        "agreement": 0.9012345679012346
+      },
+      "body_fields": {
+        "both": 684,
+        "spec_only": 913,
+        "code_only": 597,
+        "recall": 0.4283030682529743,
+        "agreement": 0.5339578454332553
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 1727,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 329,
+        "both_open": 1,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "js_cli",
+          "js_http",
+          "nginx",
+          "oas3",
+          "php_cli",
+          "php_livewire",
+          "php_pure",
+          "php_symfony",
+          "traefik"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "php_laravel",
+      "audit": {
+        "matched": 330,
+        "spec_only": 1,
+        "code_only": 395,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 12,
+          "labelled": 0,
+          "unlabelled": 12,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 1,
+          "labelled": 0,
+          "unlabelled": 1,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 12,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 1,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 0,
+      "spec_only": 2,
+      "code_only": 3,
+      "recall": 0.0,
+      "agreement": 0.0,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "daily-rover-api",
+      "url": "https://github.com/leeturner/daily-rover-api",
+      "commit": "906ee8122b80f688003b4c6b1c91dd5e1bf6c248",
+      "technologies": [
+        "kotlin_spring"
+      ],
+      "scope": ".",
+      "specs": [
+        "openapi.yaml"
+      ],
+      "params": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "body_fields": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "http_file",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "kotlin_spring",
+      "audit": {
+        "matched": 0,
+        "spec_only": 2,
+        "code_only": 3,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 3,
+          "labelled": 0,
+          "unlabelled": 3,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 2,
+          "labelled": 0,
+          "unlabelled": 2,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 3,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 2,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 13,
+      "spec_only": 0,
+      "code_only": 32,
+      "recall": 1.0,
+      "agreement": 0.28888888888888886,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "deployex",
+      "url": "https://github.com/deployex/deployex",
+      "commit": "a7d2c576c9122cba96e80b43b3bc71f4e9f20639",
+      "technologies": [
+        "elixir_phoenix"
+      ],
+      "scope": "apps/deployex_web",
+      "specs": [
+        "guides/docs/agent-api/openapi.yaml"
+      ],
+      "params": {
+        "both": 18,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 0,
+        "spec_only": 2,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 6,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 13,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "elixir_bandit",
+          "elixir_phoenix_channel",
+          "elixir_plug",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "elixir_phoenix",
+      "audit": {
+        "matched": 13,
+        "spec_only": 0,
+        "code_only": 32,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 13,
+          "labelled": 0,
+          "unlabelled": 13,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 13,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 14,
+      "spec_only": 0,
+      "code_only": 3,
+      "recall": 1.0,
+      "agreement": 0.8235294117647058,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "dobby-core",
+      "url": "https://github.com/ALaa13/dobby-core",
+      "commit": "54911451098372abdfbc28c3c1d49b9a7a4b4ac2",
+      "technologies": [
+        "kotlin_spring"
+      ],
+      "scope": "src/main",
+      "support_files": [
+        "build.gradle.kts"
+      ],
+      "specs": [
+        "src/main/resources/static/openapi.yaml"
+      ],
+      "params": {
+        "both": 10,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 9,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 21,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 12,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 2
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "kotlin_spring",
+      "audit": {
+        "matched": 14,
+        "spec_only": 0,
+        "code_only": 3,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 3,
+          "labelled": 0,
+          "unlabelled": 3,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 3,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
           "cannot_tell": 0
         }
       }
@@ -1980,6 +3277,13 @@
         "code_only": 2,
         "recall": 0.9459459459459459,
         "agreement": 0.9459459459459459
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 24,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "guards": {
         "both_guarded": 8,
@@ -2087,6 +3391,13 @@
         "recall": 1.0,
         "agreement": 1.0
       },
+      "typed_parameters": {
+        "both": 6,
+        "spec_only": 23,
+        "code_only": 27,
+        "recall": 0.20689655172413793,
+        "agreement": 0.18181818181818182
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 16,
@@ -2156,6 +3467,115 @@
       }
     },
     {
+      "matched": 2,
+      "spec_only": 11,
+      "code_only": 2,
+      "recall": 0.15384615384615385,
+      "agreement": 0.5,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "fanpoll-ops",
+      "url": "https://github.com/csieflyman/multi-projects-architecture-with-Ktor",
+      "commit": "0c42ba5cccd74eec66e7429e9b984e7fc8ff1268",
+      "technologies": [
+        "kotlin_ktor"
+      ],
+      "scope": "projects/ops",
+      "specs": [
+        "docs/openapi/ops-openapi.json"
+      ],
+      "params": {
+        "both": 0,
+        "spec_only": 1,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "body_fields": {
+        "both": 0,
+        "spec_only": 2,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 3,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 0,
+        "spec_guarded_code_open": 2,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "kotlin_ktor",
+      "audit": {
+        "matched": 2,
+        "spec_only": 11,
+        "code_only": 2,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 2,
+          "labelled": 0,
+          "unlabelled": 2,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 9,
+          "labelled": 0,
+          "unlabelled": 9,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 2,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 9,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
       "matched": 126,
       "spec_only": 0,
       "code_only": 17,
@@ -2193,6 +3613,13 @@
         "recall": 0.9473684210526315,
         "agreement": 1.0
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 288,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 126,
         "both_open": 0,
@@ -2219,9 +3646,9 @@
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 17,
+          "sampled": 12,
           "labelled": 0,
-          "unlabelled": 17,
+          "unlabelled": 12,
           "stale": 0,
           "verdicts": {
             "real": 0,
@@ -2252,13 +3679,125 @@
         "estimated_precision": {
           "value": null,
           "sample_size": 0,
-          "unlabelled": 17,
+          "unlabelled": 12,
           "cannot_tell": 0
         },
         "estimated_recall": {
           "value": 1.0,
           "sample_size": 0,
           "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 0,
+      "spec_only": 86,
+      "code_only": 6,
+      "recall": 0.0,
+      "agreement": 0.0,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "flexo-mms-layer1-service",
+      "url": "https://github.com/Open-MBEE/flexo-mms-layer1-service",
+      "commit": "872e2da7fdd0250dd52c8ba44e2e3a52f6df8b0b",
+      "technologies": [
+        "kotlin_ktor"
+      ],
+      "scope": "src/main",
+      "support_files": [
+        "build.gradle.kts"
+      ],
+      "specs": [
+        "openapi/openapi.yaml"
+      ],
+      "params": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "body_fields": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "kotlin_ktor",
+      "audit": {
+        "matched": 0,
+        "spec_only": 86,
+        "code_only": 6,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 6,
+          "labelled": 0,
+          "unlabelled": 6,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 8,
+          "labelled": 0,
+          "unlabelled": 8,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 6,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 8,
           "cannot_tell": 0
         }
       }
@@ -2295,9 +3834,16 @@
       "body_fields": {
         "both": 378,
         "spec_only": 67,
-        "code_only": 90,
+        "code_only": 87,
         "recall": 0.849438202247191,
-        "agreement": 0.8076923076923077
+        "agreement": 0.8129032258064516
+      },
+      "typed_parameters": {
+        "both": 432,
+        "spec_only": 522,
+        "code_only": 110,
+        "recall": 0.4528301886792453,
+        "agreement": 0.7970479704797048
       },
       "guards": {
         "both_guarded": 0,
@@ -2322,12 +3868,12 @@
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 23,
-          "labelled": 23,
+          "sampled": 8,
+          "labelled": 8,
           "unlabelled": 0,
-          "stale": 0,
+          "stale": 15,
           "verdicts": {
-            "real": 23,
+            "real": 8,
             "false_positive": 0,
             "wrong_address": 0,
             "cannot_tell": 0
@@ -2354,13 +3900,235 @@
         },
         "estimated_precision": {
           "value": 1.0,
-          "sample_size": 23,
+          "sample_size": 8,
           "unlabelled": 0,
           "cannot_tell": 0
         },
         "estimated_recall": {
           "value": 1.0,
           "sample_size": 2,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 149,
+      "spec_only": 15,
+      "code_only": 833,
+      "recall": 0.9085365853658537,
+      "agreement": 0.15173116089613034,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "forem",
+      "url": "https://github.com/forem/forem",
+      "commit": "c55600f2c57eef6760014ddc914abddb0bea4723",
+      "technologies": [
+        "ruby_rails"
+      ],
+      "scope": ".",
+      "specs": [
+        "swagger/v1/api_v1.json"
+      ],
+      "params": {
+        "both": 187,
+        "spec_only": 27,
+        "code_only": 266,
+        "recall": 0.8738317757009346,
+        "agreement": 0.41280353200883
+      },
+      "body_fields": {
+        "both": 85,
+        "spec_only": 108,
+        "code_only": 238,
+        "recall": 0.44041450777202074,
+        "agreement": 0.2631578947368421
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 534,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 119,
+        "both_open": 1,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 29
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "netlify",
+          "oas3",
+          "ruby_cli",
+          "well_known_applinks"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 1
+      },
+      "technology": "ruby_rails",
+      "audit": {
+        "matched": 149,
+        "spec_only": 15,
+        "code_only": 833,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 6,
+          "labelled": 0,
+          "unlabelled": 6,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 6,
+          "labelled": 0,
+          "unlabelled": 6,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 6,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 6,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 32,
+      "spec_only": 0,
+      "code_only": 69,
+      "recall": 1.0,
+      "agreement": 0.31683168316831684,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "glimmr",
+      "url": "https://github.com/d8ahazard/glimmr",
+      "commit": "73bf12d5f97d710832b617224b987da67432337c",
+      "technologies": [
+        "cs_aspnet_core_mvc"
+      ],
+      "scope": "src/Glimmr",
+      "specs": [
+        "src/Glimmr/swagger.json"
+      ],
+      "params": {
+        "both": 5,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 3,
+        "spec_only": 123,
+        "code_only": 91,
+        "recall": 0.023809523809523808,
+        "agreement": 0.031914893617021274
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 285,
+        "code_only": 75,
+        "recall": 0.0,
+        "agreement": 0.0
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 32,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "cs_signalr",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "cs_aspnet_core_mvc",
+      "audit": {
+        "matched": 32,
+        "spec_only": 0,
+        "code_only": 69,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 9,
+          "labelled": 0,
+          "unlabelled": 9,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 9,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
           "unlabelled": 0,
           "cannot_tell": 0
         }
@@ -2409,6 +4177,13 @@
         "recall": 1.0,
         "agreement": 0.723404255319149
       },
+      "typed_parameters": {
+        "both": 39,
+        "spec_only": 3,
+        "code_only": 52,
+        "recall": 0.9285714285714286,
+        "agreement": 0.42857142857142855
+      },
       "guards": {
         "both_guarded": 32,
         "both_open": 8,
@@ -2419,7 +4194,6 @@
         "detected": true,
         "other_technologies": [
           "go_cli",
-          "go_http",
           "oas2"
         ],
         "forced_only": 0,
@@ -2479,6 +4253,453 @@
       }
     },
     {
+      "matched": 16,
+      "spec_only": 0,
+      "code_only": 3,
+      "recall": 1.0,
+      "agreement": 0.8421052631578947,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "gptrouter",
+      "url": "https://github.com/Writesonic/GPTRouter",
+      "commit": "00601732f62a271e063a1341aa1237b37907c5a4",
+      "technologies": [
+        "js_fastify"
+      ],
+      "scope": "src",
+      "support_files": [
+        "package.json"
+      ],
+      "specs": [
+        "docs/openapi.json"
+      ],
+      "params": {
+        "both": 4,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 0,
+        "spec_only": 23,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 95,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 1,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 15
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "js_fastify",
+      "audit": {
+        "matched": 16,
+        "spec_only": 0,
+        "code_only": 3,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 3,
+          "labelled": 0,
+          "unlabelled": 3,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 3,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 159,
+      "spec_only": 255,
+      "code_only": 68,
+      "recall": 0.38405797101449274,
+      "agreement": 0.7004405286343612,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "halo",
+      "url": "https://github.com/halo-dev/halo",
+      "commit": "1f074391d06f6a0e379925b98a9220756c8510e7",
+      "technologies": [
+        "java_spring"
+      ],
+      "scope": "application/src/main",
+      "support_files": [
+        "application/build.gradle"
+      ],
+      "specs": [
+        "api-docs/openapi/v3_0/aggregated.json"
+      ],
+      "params": {
+        "both": 103,
+        "spec_only": 108,
+        "code_only": 2,
+        "recall": 0.4881516587677725,
+        "agreement": 0.9809523809523809
+      },
+      "body_fields": {
+        "both": 60,
+        "spec_only": 34,
+        "code_only": 57,
+        "recall": 0.6382978723404256,
+        "agreement": 0.5128205128205128
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 520,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 157,
+        "both_open": 0,
+        "spec_guarded_code_open": 2,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "java_spring",
+      "audit": {
+        "matched": 159,
+        "spec_only": 255,
+        "code_only": 68,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 8,
+          "labelled": 0,
+          "unlabelled": 8,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 7,
+          "labelled": 0,
+          "unlabelled": 7,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 8,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 7,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 111,
+      "spec_only": 132,
+      "code_only": 500,
+      "recall": 0.4567901234567901,
+      "agreement": 0.18166939443535188,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "hyperswitch",
+      "url": "https://github.com/juspay/hyperswitch",
+      "commit": "5ad99ffa351aef7737fbc51d1cd8dbaa8c001d1a",
+      "technologies": [
+        "rust_actix_web"
+      ],
+      "scope": "crates/router",
+      "specs": [
+        "api-reference/v1/openapi_spec_v1.json",
+        "api-reference/v2/openapi_spec_v2.json"
+      ],
+      "params": {
+        "both": 68,
+        "spec_only": 117,
+        "code_only": 17,
+        "recall": 0.3675675675675676,
+        "agreement": 0.8
+      },
+      "body_fields": {
+        "both": 1,
+        "spec_only": 456,
+        "code_only": 1,
+        "recall": 0.002188183807439825,
+        "agreement": 0.5
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 469,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 0,
+        "spec_guarded_code_open": 111,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3",
+          "rust_cli"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "rust_actix_web",
+      "audit": {
+        "matched": 111,
+        "spec_only": 132,
+        "code_only": 500,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 9,
+          "labelled": 0,
+          "unlabelled": 9,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 8,
+          "labelled": 0,
+          "unlabelled": 8,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 9,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 8,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 2,
+      "spec_only": 2,
+      "code_only": 2,
+      "recall": 0.5,
+      "agreement": 0.5,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "imgforge",
+      "url": "https://github.com/ImgForger/imgforge",
+      "commit": "e7a2abf3fdecff578f6da7776a9b483ebbcebb19",
+      "technologies": [
+        "rust_axum"
+      ],
+      "scope": "src",
+      "support_files": [
+        "Cargo.toml"
+      ],
+      "specs": [
+        "openapi.yaml"
+      ],
+      "params": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "body_fields": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 2,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "rust_axum",
+      "audit": {
+        "matched": 2,
+        "spec_only": 2,
+        "code_only": 2,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 2,
+          "labelled": 0,
+          "unlabelled": 2,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 2,
+          "labelled": 0,
+          "unlabelled": 2,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 2,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 2,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
       "matched": 287,
       "spec_only": 0,
       "code_only": 17,
@@ -2500,18 +4721,25 @@
         "open-api/immich-openapi-specs.json"
       ],
       "params": {
-        "both": 312,
-        "spec_only": 35,
-        "code_only": 2,
-        "recall": 0.899135446685879,
-        "agreement": 0.9936305732484076
+        "both": 347,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
       },
       "body_fields": {
-        "both": 492,
-        "spec_only": 3,
-        "code_only": 1,
-        "recall": 0.9939393939393939,
-        "agreement": 0.9979716024340771
+        "both": 495,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 2543,
+        "code_only": 2,
+        "recall": 0.0,
+        "agreement": 0.0
       },
       "guards": {
         "both_guarded": 268,
@@ -2583,11 +4811,11 @@
       }
     },
     {
-      "matched": 13,
-      "spec_only": 300,
-      "code_only": 365,
-      "recall": 0.04153354632587859,
-      "agreement": 0.03439153439153439,
+      "matched": 313,
+      "spec_only": 0,
+      "code_only": 82,
+      "recall": 1.0,
+      "agreement": 0.7924050632911392,
       "marked": 0,
       "marked_matched": 0,
       "marked_code_only": 0,
@@ -2604,21 +4832,28 @@
         "public/openapi.json"
       ],
       "params": {
-        "both": 8,
-        "spec_only": 11,
-        "code_only": 0,
-        "recall": 0.42105263157894735,
-        "agreement": 1.0
+        "both": 476,
+        "spec_only": 0,
+        "code_only": 60,
+        "recall": 1.0,
+        "agreement": 0.8880597014925373
       },
       "body_fields": {
-        "both": 5,
+        "both": 566,
         "spec_only": 0,
-        "code_only": 0,
+        "code_only": 30,
         "recall": 1.0,
-        "agreement": 1.0
+        "agreement": 0.9496644295302014
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 910,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "guards": {
-        "both_guarded": 13,
+        "both_guarded": 313,
         "both_open": 0,
         "spec_guarded_code_open": 0,
         "spec_open_code_guarded": 0
@@ -2640,15 +4875,15 @@
       },
       "technology": "php_laravel",
       "audit": {
-        "matched": 13,
-        "spec_only": 300,
-        "code_only": 365,
+        "matched": 313,
+        "spec_only": 0,
+        "code_only": 82,
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 13,
+          "sampled": 12,
           "labelled": 0,
-          "unlabelled": 13,
+          "unlabelled": 12,
           "stale": 0,
           "verdicts": {
             "real": 0,
@@ -2664,9 +4899,9 @@
           }
         },
         "spec_sample": {
-          "sampled": 12,
+          "sampled": 0,
           "labelled": 0,
-          "unlabelled": 12,
+          "unlabelled": 0,
           "stale": 0,
           "verdicts": {
             "miss": 0,
@@ -2679,13 +4914,13 @@
         "estimated_precision": {
           "value": null,
           "sample_size": 0,
-          "unlabelled": 13,
+          "unlabelled": 12,
           "cannot_tell": 0
         },
         "estimated_recall": {
-          "value": null,
+          "value": 1.0,
           "sample_size": 0,
-          "unlabelled": 12,
+          "unlabelled": 0,
           "cannot_tell": 0
         }
       }
@@ -2729,6 +4964,13 @@
         "code_only": 7,
         "recall": 0.8828828828828829,
         "agreement": 0.9333333333333333
+      },
+      "typed_parameters": {
+        "both": 37,
+        "spec_only": 26,
+        "code_only": 155,
+        "recall": 0.5873015873015873,
+        "agreement": 0.19270833333333334
       },
       "guards": {
         "both_guarded": 67,
@@ -2841,6 +5083,13 @@
         "recall": 0.2631578947368421,
         "agreement": 0.5504587155963303
       },
+      "typed_parameters": {
+        "both": 57,
+        "spec_only": 302,
+        "code_only": 63,
+        "recall": 0.15877437325905291,
+        "agreement": 0.475
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 72,
@@ -2910,6 +5159,115 @@
       }
     },
     {
+      "matched": 17,
+      "spec_only": 14,
+      "code_only": 23,
+      "recall": 0.5483870967741935,
+      "agreement": 0.425,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "meridian",
+      "url": "https://github.com/drydocs/meridian",
+      "commit": "2162d0204822bedb1e64895d50baa512ed994de6",
+      "technologies": [
+        "js_fastify"
+      ],
+      "scope": "apps/api-local",
+      "specs": [
+        "docs/openapi.yaml"
+      ],
+      "params": {
+        "both": 11,
+        "spec_only": 0,
+        "code_only": 5,
+        "recall": 1.0,
+        "agreement": 0.6875
+      },
+      "body_fields": {
+        "both": 4,
+        "spec_only": 19,
+        "code_only": 0,
+        "recall": 0.17391304347826086,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 31,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 14,
+        "spec_guarded_code_open": 3,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "js_fastify",
+      "audit": {
+        "matched": 17,
+        "spec_only": 14,
+        "code_only": 23,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 11,
+          "labelled": 0,
+          "unlabelled": 11,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 11,
+          "labelled": 0,
+          "unlabelled": 11,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 11,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 11,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
       "matched": 99,
       "spec_only": 29,
       "code_only": 232,
@@ -2940,6 +5298,13 @@
       "body_fields": {
         "both": 0,
         "spec_only": 138,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 580,
         "code_only": 0,
         "recall": 0.0,
         "agreement": null
@@ -3014,6 +5379,229 @@
       }
     },
     {
+      "matched": 139,
+      "spec_only": 0,
+      "code_only": 17,
+      "recall": 1.0,
+      "agreement": 0.8910256410256411,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "miroshark",
+      "url": "https://github.com/aeonfun/MiroShark",
+      "commit": "a75650594184f25d4475056d8244c42ec774cfc6",
+      "technologies": [
+        "python_flask"
+      ],
+      "scope": "backend",
+      "specs": [
+        "backend/openapi.yaml"
+      ],
+      "params": {
+        "both": 128,
+        "spec_only": 5,
+        "code_only": 358,
+        "recall": 0.9624060150375939,
+        "agreement": 0.26337448559670784
+      },
+      "body_fields": {
+        "both": 42,
+        "spec_only": 26,
+        "code_only": 53,
+        "recall": 0.6176470588235294,
+        "agreement": 0.4421052631578947
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 139,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 129,
+        "spec_guarded_code_open": 10,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3",
+          "python_cli",
+          "python_mcp"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "python_flask",
+      "audit": {
+        "matched": 139,
+        "spec_only": 0,
+        "code_only": 17,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 9,
+          "labelled": 0,
+          "unlabelled": 9,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 9,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 12,
+      "spec_only": 0,
+      "code_only": 13,
+      "recall": 1.0,
+      "agreement": 0.48,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "nextcloud-dav",
+      "url": "https://github.com/nextcloud/server",
+      "commit": "32cb16c1c7b951fea9ac59d6103044daf528d288",
+      "technologies": [
+        "php_nextcloud"
+      ],
+      "scope": "apps/dav",
+      "specs": [
+        "apps/dav/openapi.json"
+      ],
+      "params": {
+        "both": 19,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 21,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 48,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 0,
+        "spec_guarded_code_open": 12,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3",
+          "php_cli",
+          "php_pure",
+          "php_symfony"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "php_nextcloud",
+      "audit": {
+        "matched": 12,
+        "spec_only": 0,
+        "code_only": 13,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 13,
+          "labelled": 0,
+          "unlabelled": 13,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 13,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
       "matched": 59,
       "spec_only": 1,
       "code_only": 464,
@@ -3052,6 +5640,13 @@
         "code_only": 20,
         "recall": 0.9102564102564102,
         "agreement": 0.7802197802197802
+      },
+      "typed_parameters": {
+        "both": 57,
+        "spec_only": 212,
+        "code_only": 25,
+        "recall": 0.21189591078066913,
+        "agreement": 0.6951219512195121
       },
       "guards": {
         "both_guarded": 57,
@@ -3162,6 +5757,13 @@
         "code_only": 14,
         "recall": 0.9292035398230089,
         "agreement": 0.8823529411764706
+      },
+      "typed_parameters": {
+        "both": 99,
+        "spec_only": 45,
+        "code_only": 23,
+        "recall": 0.6875,
+        "agreement": 0.8114754098360656
       },
       "guards": {
         "both_guarded": 108,
@@ -3276,6 +5878,13 @@
         "recall": null,
         "agreement": null
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 26,
@@ -3380,6 +5989,13 @@
         "spec_only": 0,
         "code_only": 0,
         "recall": null,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 144,
+        "code_only": 0,
+        "recall": 0.0,
         "agreement": null
       },
       "guards": {
@@ -3495,6 +6111,13 @@
         "recall": 0.8675496688741722,
         "agreement": 0.9492753623188406
       },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 725,
+        "code_only": 8,
+        "recall": 0.0,
+        "agreement": 0.0
+      },
       "guards": {
         "both_guarded": 0,
         "both_open": 128,
@@ -3588,18 +6211,25 @@
         "Cargo.toml"
       ],
       "params": {
-        "both": 149,
-        "spec_only": 11,
+        "both": 160,
+        "spec_only": 0,
         "code_only": 0,
-        "recall": 0.93125,
+        "recall": 1.0,
         "agreement": 1.0
       },
       "body_fields": {
-        "both": 3,
-        "spec_only": 145,
+        "both": 5,
+        "spec_only": 143,
         "code_only": 0,
-        "recall": 0.02027027027027027,
+        "recall": 0.033783783783783786,
         "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 192,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
       },
       "guards": {
         "both_guarded": 0,
@@ -3625,9 +6255,9 @@
         "marked_matched": 0,
         "marked_code_only": 0,
         "code_sample": {
-          "sampled": 25,
+          "sampled": 8,
           "labelled": 0,
-          "unlabelled": 25,
+          "unlabelled": 8,
           "stale": 0,
           "verdicts": {
             "real": 0,
@@ -3658,7 +6288,456 @@
         "estimated_precision": {
           "value": null,
           "sample_size": 0,
-          "unlabelled": 25,
+          "unlabelled": 8,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 7,
+      "spec_only": 0,
+      "code_only": 10,
+      "recall": 1.0,
+      "agreement": 0.4117647058823529,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "reviewcenter",
+      "url": "https://github.com/demaconsulting/ReviewCenter",
+      "commit": "e6f55d92ad7c256ac79366df26b94ac7196085e5",
+      "technologies": [
+        "cs_aspnet_core_minimal_api"
+      ],
+      "scope": "src/DemaConsulting.ReviewCenter",
+      "specs": [
+        "docs/api/openapi.json"
+      ],
+      "params": {
+        "both": 8,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 7,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 1,
+        "spec_only": 0,
+        "code_only": 5,
+        "recall": 1.0,
+        "agreement": 0.16666666666666666
+      },
+      "guards": {
+        "both_guarded": 5,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 2
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "cs_cli",
+          "cs_razor",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "cs_aspnet_core_minimal_api",
+      "audit": {
+        "matched": 7,
+        "spec_only": 0,
+        "code_only": 10,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 10,
+          "labelled": 0,
+          "unlabelled": 10,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 10,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 336,
+      "spec_only": 36,
+      "code_only": 112,
+      "recall": 0.9032258064516129,
+      "agreement": 0.75,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "superset",
+      "url": "https://github.com/apache/superset",
+      "commit": "fdfa08339cbb416483bbe942fce191b0959d4ecc",
+      "technologies": [
+        "python_flask"
+      ],
+      "scope": "superset",
+      "specs": [
+        "docs/static/resources/openapi.json"
+      ],
+      "exclude_paths": [
+        "*.parquet"
+      ],
+      "params": {
+        "both": 255,
+        "spec_only": 148,
+        "code_only": 1,
+        "recall": 0.6327543424317618,
+        "agreement": 0.99609375
+      },
+      "body_fields": {
+        "both": 52,
+        "spec_only": 582,
+        "code_only": 1,
+        "recall": 0.08201892744479496,
+        "agreement": 0.9811320754716981
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 910,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 332,
+        "both_open": 3,
+        "spec_guarded_code_open": 1,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "js_cli",
+          "oas3",
+          "python_cli",
+          "python_fastmcp",
+          "python_mcp",
+          "python_starlette"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "python_flask",
+      "audit": {
+        "matched": 336,
+        "spec_only": 36,
+        "code_only": 112,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 8,
+          "labelled": 0,
+          "unlabelled": 8,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 8,
+          "labelled": 0,
+          "unlabelled": 8,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 8,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 8,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 0,
+      "spec_only": 528,
+      "code_only": 269,
+      "recall": 0.0,
+      "agreement": 0.0,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "umbraco-cms",
+      "url": "https://github.com/umbraco/Umbraco-CMS",
+      "commit": "9112ac131fa4734cd66d1b6662b7887564fa906c",
+      "technologies": [
+        "cs_aspnet_core_mvc"
+      ],
+      "scope": "src/Umbraco.Cms.Api.Management",
+      "specs": [
+        "src/Umbraco.Cms.Api.Management/OpenApi.json"
+      ],
+      "params": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "body_fields": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": null,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 0,
+        "spec_guarded_code_open": 0,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "cs_aspnet_core_minimal_api",
+          "cs_signalr",
+          "oas3"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "cs_aspnet_core_mvc",
+      "audit": {
+        "matched": 0,
+        "spec_only": 528,
+        "code_only": 269,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 8,
+          "labelled": 0,
+          "unlabelled": 8,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 8,
+          "labelled": 0,
+          "unlabelled": 8,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 8,
+          "cannot_tell": 0
+        },
+        "estimated_recall": {
+          "value": null,
+          "sample_size": 0,
+          "unlabelled": 8,
+          "cannot_tell": 0
+        }
+      }
+    },
+    {
+      "matched": 61,
+      "spec_only": 0,
+      "code_only": 0,
+      "recall": 1.0,
+      "agreement": 1.0,
+      "marked": 0,
+      "marked_matched": 0,
+      "marked_code_only": 0,
+      "marked_share": 0.0,
+      "claims": {},
+      "name": "velesdb",
+      "url": "https://github.com/cyberlife-coder/VelesDB",
+      "commit": "3823d27c003389821d86ebbd0aefcc1d6c61823b",
+      "technologies": [
+        "rust_axum"
+      ],
+      "scope": "crates/velesdb-server",
+      "specs": [
+        "docs/openapi.yaml"
+      ],
+      "params": {
+        "both": 71,
+        "spec_only": 0,
+        "code_only": 0,
+        "recall": 1.0,
+        "agreement": 1.0
+      },
+      "body_fields": {
+        "both": 24,
+        "spec_only": 98,
+        "code_only": 0,
+        "recall": 0.19672131147540983,
+        "agreement": 1.0
+      },
+      "typed_parameters": {
+        "both": 0,
+        "spec_only": 95,
+        "code_only": 0,
+        "recall": 0.0,
+        "agreement": null
+      },
+      "guards": {
+        "both_guarded": 0,
+        "both_open": 0,
+        "spec_guarded_code_open": 61,
+        "spec_open_code_guarded": 0
+      },
+      "detection": {
+        "detected": true,
+        "other_technologies": [
+          "oas3",
+          "rust_cli"
+        ],
+        "forced_only": 0,
+        "automatic_only": 0,
+        "skipped": 0
+      },
+      "technology": "rust_axum",
+      "audit": {
+        "matched": 61,
+        "spec_only": 0,
+        "code_only": 0,
+        "marked_matched": 0,
+        "marked_code_only": 0,
+        "code_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          },
+          "marked_by_verdict": {
+            "real": 0,
+            "false_positive": 0,
+            "wrong_address": 0,
+            "cannot_tell": 0
+          }
+        },
+        "spec_sample": {
+          "sampled": 0,
+          "labelled": 0,
+          "unlabelled": 0,
+          "stale": 0,
+          "verdicts": {
+            "miss": 0,
+            "not_served": 0,
+            "wrong_address": 0,
+            "covered": 0,
+            "cannot_tell": 0
+          }
+        },
+        "estimated_precision": {
+          "value": 1.0,
+          "sample_size": 0,
+          "unlabelled": 0,
           "cannot_tell": 0
         },
         "estimated_recall": {
@@ -3713,6 +6792,13 @@
         "recall": 0.997289972899729,
         "agreement": 0.5993485342019544
       },
+      "typed_parameters": {
+        "both": 1252,
+        "spec_only": 87,
+        "code_only": 3365,
+        "recall": 0.935026138909634,
+        "agreement": 0.27117175655187353
+      },
       "guards": {
         "both_guarded": 135,
         "both_open": 9,
@@ -3723,7 +6809,6 @@
         "detected": true,
         "other_technologies": [
           "go_cli",
-          "go_http",
           "go_huma",
           "oas2"
         ],
@@ -3785,18 +6870,18 @@
     }
   ],
   "total": {
-    "matched": 2757,
-    "spec_only": 424,
-    "code_only": 3038,
-    "marked_matched": 474,
-    "marked_code_only": 806,
+    "matched": 4459,
+    "spec_only": 1204,
+    "code_only": 5113,
+    "marked_matched": 476,
+    "marked_code_only": 827,
     "code_sample": {
-      "sampled": 258,
-      "labelled": 160,
-      "unlabelled": 98,
-      "stale": 46,
+      "sampled": 344,
+      "labelled": 144,
+      "unlabelled": 200,
+      "stale": 62,
       "verdicts": {
-        "real": 160,
+        "real": 144,
         "false_positive": 0,
         "wrong_address": 0,
         "cannot_tell": 0
@@ -3809,28 +6894,28 @@
       }
     },
     "spec_sample": {
-      "sampled": 59,
-      "labelled": 32,
-      "unlabelled": 27,
-      "stale": 13,
+      "sampled": 116,
+      "labelled": 27,
+      "unlabelled": 89,
+      "stale": 18,
       "verdicts": {
         "miss": 0,
         "not_served": 11,
-        "wrong_address": 6,
-        "covered": 15,
+        "wrong_address": 5,
+        "covered": 11,
         "cannot_tell": 0
       }
     },
     "estimated_precision": {
       "value": null,
-      "sample_size": 160,
-      "unlabelled": 98,
+      "sample_size": 144,
+      "unlabelled": 200,
       "cannot_tell": 0
     },
     "estimated_recall": {
       "value": null,
-      "sample_size": 32,
-      "unlabelled": 27,
+      "sample_size": 27,
+      "unlabelled": 89,
       "cannot_tell": 0
     }
   }

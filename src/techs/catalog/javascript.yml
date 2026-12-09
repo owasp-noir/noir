@@ -142,6 +142,7 @@ js_express:
 js_fastify:
   framework: "Fastify"
   language: "JavaScript"
+  tier: core
   similar: ["fastify", "js-fastify"]
   supported:
     endpoint: true

@@ -179,6 +179,7 @@ python_mcp:
   context: {callee: true}
 
 python_flask:
+  tier: core
   framework: "Flask"
   language: "Python"
   similar: ["flask", "python-flask", "python_flask"]

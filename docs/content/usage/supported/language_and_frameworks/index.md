@@ -232,7 +232,7 @@ This is the map: every framework Noir can read, and how much of each one it unde
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">ASP.NET Core MVC</h3>
+    <h3 class="tech-card-title">ASP.NET Core MVC <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">
@@ -3515,7 +3515,7 @@ This is the map: every framework Noir can read, and how much of each one it unde
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">Fastify</h3>
+    <h3 class="tech-card-title">Fastify <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">
@@ -4303,7 +4303,7 @@ This is the map: every framework Noir can read, and how much of each one it unde
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">Ktor</h3>
+    <h3 class="tech-card-title">Ktor <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">
@@ -4357,7 +4357,7 @@ This is the map: every framework Noir can read, and how much of each one it unde
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">Spring</h3>
+    <h3 class="tech-card-title">Spring <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">
@@ -5538,7 +5538,7 @@ This is the map: every framework Noir can read, and how much of each one it unde
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">Flask</h3>
+    <h3 class="tech-card-title">Flask <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">
@@ -6336,7 +6336,7 @@ This is the map: every framework Noir can read, and how much of each one it unde
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">Axum</h3>
+    <h3 class="tech-card-title">Axum <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">

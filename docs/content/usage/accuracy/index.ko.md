@@ -4,111 +4,170 @@ description = "고정된 공개 저장소의 API 명세와 코드 분석 결과�
 weight = 2
 +++
 
-실제 저장소에 포함된 OpenAPI 계약과 코드 분석 결과를 소스만 읽어 비교합니다. 코퍼스는 기술 14개에 걸쳐 저장소 22개의 커밋을 고정합니다. Rails, Phoenix, Laravel, Actix Web은 각각 Chatwoot, Firezone, InvoiceShelf, Qdrant에서 처음 측정합니다. NestJS는 Immich에 Novu를 추가했습니다. Spring과 ASP.NET Core 최소 API는 각각 Flowable과 eShop 한 곳에서 측정합니다. 확인 가능한 계약을 기준으로 선정했으므로 이 수치를 그 프레임워크의 모든 프로젝트에 일반화할 수 없습니다. 아래 표의 기술 식별자와 저장소 메타데이터는 원문을 유지합니다.
+실제 저장소에 포함된 OpenAPI 계약과 코드 분석 결과를 소스만 읽어 비교합니다. 코퍼스는 20개 기술에서 각각 두 저장소를, Nextcloud에서 한 저장소를 선정해 총 41개 커밋을 고정합니다. Flask, ASP.NET Core MVC, Ktor, Kotlin Spring, Fastify, Axum을 처음 측정했고, 나머지 단일 저장소 기술에도 두 번째 사례를 추가했습니다. 확인 가능한 계약을 기준으로 선정했으므로 이 수치를 각 프레임워크의 모든 프로젝트에 일반화할 수 없습니다. 아래 표의 기술 식별자와 저장소 메타데이터는 원문을 유지합니다.
 
 <!-- SCOREBOARD -->
 
-Measured: 2026-12-08. Analyzer source: `9a213187789b360541d058b405d80b384e01610f`.
+Measured: 2026-12-09. Analyzer source: `40f25afed8bd82695f9634c2548bf5613e627846`.
 
 저장소 하나에서 측정한 기술은 단일 데이터 포인트입니다.
 
 | Technology | Repositories | Matched | Spec-only | Code-only | Recall | Agreement | Marked |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| cs_aspnet_core_minimal_api | 1 | 16 | 0 | 0 | 100.0% | 100.0% | 0 (0.0%) |
-| elixir_phoenix | 1 | 126 | 0 | 17 | 100.0% | 88.1% | 0 (0.0%) |
+| cs_aspnet_core_minimal_api | 2 | 23 | 0 | 10 | 100.0% | 69.7% | 0 (0.0%) |
+| cs_aspnet_core_mvc | 2 | 32 | 528 | 338 | 5.7% | 8.6% | 0 (0.0%) |
+| elixir_phoenix | 2 | 139 | 0 | 49 | 100.0% | 73.9% | 0 (0.0%) |
 | go_chi | 2 | 264 | 41 | 249 | 86.6% | 51.5% | 21 (4.1%) |
 | go_echo | 2 | 225 | 19 | 233 | 92.2% | 49.1% | 156 (34.1%) |
 | go_gin | 2 | 238 | 3 | 44 | 98.8% | 84.4% | 230 (81.6%) |
 | go_mux | 2 | 125 | 30 | 320 | 80.6% | 28.1% | 108 (24.3%) |
-| java_spring | 1 | 182 | 2 | 28 | 98.9% | 86.7% | 0 (0.0%) |
-| js_express | 2 | 411 | 20 | 257 | 95.4% | 61.5% | 221 (33.1%) |
-| php_laravel | 1 | 13 | 300 | 365 | 4.2% | 3.4% | 0 (0.0%) |
+| java_spring | 2 | 341 | 257 | 96 | 57.0% | 78.0% | 0 (0.0%) |
+| js_express | 2 | 413 | 18 | 255 | 95.8% | 61.8% | 244 (36.5%) |
+| js_fastify | 2 | 33 | 14 | 26 | 70.2% | 55.9% | 0 (0.0%) |
+| kotlin_ktor | 2 | 2 | 97 | 8 | 2.0% | 20.0% | 0 (0.0%) |
+| kotlin_spring | 2 | 14 | 2 | 6 | 87.5% | 70.0% | 0 (0.0%) |
+| php_laravel | 2 | 643 | 1 | 477 | 99.8% | 57.4% | 0 (0.0%) |
+| php_nextcloud | 1 | 12 | 0 | 13 | 100.0% | 48.0% | 0 (0.0%) |
 | python_django | 2 | 235 | 0 | 300 | 100.0% | 43.9% | 1 (0.2%) |
 | python_fastapi | 2 | 348 | 1 | 114 | 99.7% | 75.3% | 21 (4.5%) |
-| ruby_rails | 1 | 159 | 7 | 595 | 95.8% | 21.1% | 0 (0.0%) |
-| rust_actix_web | 1 | 69 | 0 | 35 | 100.0% | 66.3% | 0 (0.0%) |
+| python_flask | 2 | 475 | 36 | 129 | 93.0% | 78.6% | 0 (0.0%) |
+| ruby_rails | 2 | 308 | 22 | 1428 | 93.3% | 17.7% | 0 (0.0%) |
+| rust_actix_web | 2 | 180 | 132 | 535 | 57.7% | 25.2% | 0 (0.0%) |
+| rust_axum | 2 | 63 | 2 | 2 | 96.9% | 96.9% | 0 (0.0%) |
 | ts_nestjs | 2 | 346 | 1 | 481 | 99.7% | 41.8% | 522 (63.1%) |
 
 | Repository | Matched | Spec-only | Code-only | Recall | Agreement | Marked |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | InvokeAI | 264 | 1 | 3 | 99.6% | 98.9% | 0 (0.0%) |
-| NodeBB | 358 | 20 | 246 | 94.7% | 59.3% | 221 (36.6%) |
+| NodeBB | 360 | 18 | 244 | 95.2% | 59.6% | 244 (40.4%) |
 | answer | 196 | 3 | 34 | 98.5% | 85.2% | 228 (99.1%) |
 | auth | 23 | 41 | 60 | 35.9% | 27.7% | 0 (0.0%) |
 | chatwoot | 159 | 7 | 595 | 95.8% | 21.1% | 0 (0.0%) |
+| coolify | 330 | 1 | 395 | 99.7% | 45.5% | 0 (0.0%) |
+| daily-rover-api | 0 | 2 | 3 | 0.0% | 0.0% | 0 (0.0%) |
+| deployex | 13 | 0 | 32 | 100.0% | 28.9% | 0 (0.0%) |
+| dobby-core | 14 | 0 | 3 | 100.0% | 82.4% | 0 (0.0%) |
 | dvws-node | 53 | 0 | 11 | 100.0% | 82.8% | 0 (0.0%) |
 | eShop | 16 | 0 | 0 | 100.0% | 100.0% | 0 (0.0%) |
+| fanpoll-ops | 2 | 11 | 2 | 15.4% | 50.0% | 0 (0.0%) |
 | firezone | 126 | 0 | 17 | 100.0% | 88.1% | 0 (0.0%) |
+| flexo-mms-layer1-service | 0 | 86 | 6 | 0.0% | 0.0% | 0 (0.0%) |
 | flowable-engine | 182 | 2 | 28 | 98.9% | 86.7% | 0 (0.0%) |
+| forem | 149 | 15 | 833 | 90.9% | 15.2% | 0 (0.0%) |
+| glimmr | 32 | 0 | 69 | 100.0% | 31.7% | 0 (0.0%) |
 | gotify | 42 | 0 | 10 | 100.0% | 80.8% | 2 (3.8%) |
+| gptrouter | 16 | 0 | 3 | 100.0% | 84.2% | 0 (0.0%) |
+| halo | 159 | 255 | 68 | 38.4% | 70.0% | 0 (0.0%) |
+| hyperswitch | 111 | 132 | 500 | 45.7% | 18.2% | 0 (0.0%) |
+| imgforge | 2 | 2 | 2 | 50.0% | 50.0% | 0 (0.0%) |
 | immich | 287 | 0 | 17 | 100.0% | 94.4% | 0 (0.0%) |
-| invoiceshelf | 13 | 300 | 365 | 4.2% | 3.4% | 0 (0.0%) |
+| invoiceshelf | 313 | 0 | 82 | 100.0% | 79.2% | 0 (0.0%) |
 | langflow | 84 | 0 | 111 | 100.0% | 43.1% | 21 (10.8%) |
 | listmonk | 72 | 0 | 118 | 100.0% | 37.9% | 151 (79.5%) |
+| meridian | 17 | 14 | 23 | 54.8% | 42.5% | 0 (0.0%) |
 | meshery | 99 | 29 | 232 | 77.3% | 29.9% | 0 (0.0%) |
+| miroshark | 139 | 0 | 17 | 100.0% | 89.1% | 0 (0.0%) |
+| nextcloud-dav | 12 | 0 | 13 | 100.0% | 48.0% | 0 (0.0%) |
 | novu | 59 | 1 | 464 | 98.3% | 11.3% | 522 (99.8%) |
 | owncast | 241 | 0 | 189 | 100.0% | 56.0% | 21 (4.9%) |
 | podinfo | 26 | 1 | 88 | 96.3% | 22.8% | 108 (94.7%) |
 | pokeapi | 102 | 0 | 0 | 100.0% | 100.0% | 0 (0.0%) |
 | pretalx | 133 | 0 | 300 | 100.0% | 30.7% | 1 (0.2%) |
 | qdrant | 69 | 0 | 35 | 100.0% | 66.3% | 0 (0.0%) |
+| reviewcenter | 7 | 0 | 10 | 100.0% | 41.2% | 0 (0.0%) |
+| superset | 336 | 36 | 112 | 90.3% | 75.0% | 0 (0.0%) |
+| umbraco-cms | 0 | 528 | 269 | 0.0% | 0.0% | 0 (0.0%) |
+| velesdb | 61 | 0 | 0 | 100.0% | 100.0% | 0 (0.0%) |
 | vikunja | 153 | 19 | 115 | 89.0% | 57.1% | 5 (1.9%) |
 
 | Scope | Estimated precision | Estimated recall | Marked matched / code-only |
 | --- | ---: | ---: | ---: |
-| cs_aspnet_core_minimal_api | 100.0% (n=0, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
-| elixir_phoenix | n/a (n=0, 17 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| cs_aspnet_core_minimal_api | n/a (n=0, 10 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| cs_aspnet_core_mvc | n/a (n=0, 17 unlabelled, 0 undecided) | n/a (n=0, 8 unlabelled, 0 undecided) | 0 / 0 |
+| elixir_phoenix | n/a (n=0, 25 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | go_chi | 100.0% (n=17, 0 unlabelled, 0 undecided) | 100.0% (n=8, 0 unlabelled, 0 undecided) | 0 / 21 |
 | go_echo | 100.0% (n=17, 0 unlabelled, 0 undecided) | 95.0% (n=8, 0 unlabelled, 0 undecided) | 64 / 92 |
 | go_gin | 100.0% (n=22, 0 unlabelled, 0 undecided) | 100.0% (n=3, 0 unlabelled, 0 undecided) | 198 / 32 |
 | go_mux | 100.0% (n=9, 7 unlabelled, 0 undecided) | 100.0% (n=2, 7 unlabelled, 0 undecided) | 26 / 82 |
-| java_spring | 100.0% (n=23, 0 unlabelled, 0 undecided) | 100.0% (n=2, 0 unlabelled, 0 undecided) | 0 / 0 |
-| js_express | 100.0% (n=11, 6 unlabelled, 0 undecided) | 99.4% (n=8, 0 unlabelled, 0 undecided) | 108 / 113 |
-| php_laravel | n/a (n=0, 13 unlabelled, 0 undecided) | n/a (n=0, 12 unlabelled, 0 undecided) | 0 / 0 |
+| java_spring | n/a (n=8, 8 unlabelled, 0 undecided) | n/a (n=2, 7 unlabelled, 0 undecided) | 0 / 0 |
+| js_express | 100.0% (n=10, 7 unlabelled, 0 undecided) | 100.0% (n=3, 5 unlabelled, 0 undecided) | 110 / 134 |
+| js_fastify | n/a (n=0, 14 unlabelled, 0 undecided) | n/a (n=0, 11 unlabelled, 0 undecided) | 0 / 0 |
+| kotlin_ktor | n/a (n=0, 8 unlabelled, 0 undecided) | n/a (n=0, 17 unlabelled, 0 undecided) | 0 / 0 |
+| kotlin_spring | n/a (n=0, 6 unlabelled, 0 undecided) | n/a (n=0, 2 unlabelled, 0 undecided) | 0 / 0 |
+| php_laravel | n/a (n=0, 24 unlabelled, 0 undecided) | n/a (n=0, 1 unlabelled, 0 undecided) | 0 / 0 |
+| php_nextcloud | n/a (n=0, 13 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | python_django | 100.0% (n=25, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 1 |
 | python_fastapi | 100.0% (n=24, 0 unlabelled, 0 undecided) | 100.0% (n=1, 0 unlabelled, 0 undecided) | 19 / 2 |
-| ruby_rails | n/a (n=0, 18 unlabelled, 0 undecided) | n/a (n=0, 7 unlabelled, 0 undecided) | 0 / 0 |
-| rust_actix_web | n/a (n=0, 25 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| python_flask | n/a (n=0, 17 unlabelled, 0 undecided) | n/a (n=0, 8 unlabelled, 0 undecided) | 0 / 0 |
+| ruby_rails | n/a (n=0, 13 unlabelled, 0 undecided) | n/a (n=0, 12 unlabelled, 0 undecided) | 0 / 0 |
+| rust_actix_web | n/a (n=0, 17 unlabelled, 0 undecided) | n/a (n=0, 8 unlabelled, 0 undecided) | 0 / 0 |
+| rust_axum | n/a (n=0, 2 unlabelled, 0 undecided) | n/a (n=0, 2 unlabelled, 0 undecided) | 0 / 0 |
 | ts_nestjs | n/a (n=12, 12 unlabelled, 0 undecided) | n/a (n=0, 1 unlabelled, 0 undecided) | 59 / 463 |
 | InvokeAI | 100.0% (n=3, 0 unlabelled, 0 undecided) | 100.0% (n=1, 0 unlabelled, 0 undecided) | 0 / 0 |
-| NodeBB | 100.0% (n=3, 6 unlabelled, 0 undecided) | 99.3% (n=8, 0 unlabelled, 0 undecided) | 108 / 113 |
+| NodeBB | 100.0% (n=2, 7 unlabelled, 0 undecided) | 100.0% (n=3, 5 unlabelled, 0 undecided) | 110 / 134 |
 | answer | 100.0% (n=12, 0 unlabelled, 0 undecided) | 100.0% (n=3, 0 unlabelled, 0 undecided) | 196 / 32 |
 | auth | 100.0% (n=9, 0 unlabelled, 0 undecided) | 100.0% (n=8, 0 unlabelled, 0 undecided) | 0 / 0 |
-| chatwoot | n/a (n=0, 18 unlabelled, 0 undecided) | n/a (n=0, 7 unlabelled, 0 undecided) | 0 / 0 |
+| chatwoot | n/a (n=0, 7 unlabelled, 0 undecided) | n/a (n=0, 6 unlabelled, 0 undecided) | 0 / 0 |
+| coolify | n/a (n=0, 12 unlabelled, 0 undecided) | n/a (n=0, 1 unlabelled, 0 undecided) | 0 / 0 |
+| daily-rover-api | n/a (n=0, 3 unlabelled, 0 undecided) | n/a (n=0, 2 unlabelled, 0 undecided) | 0 / 0 |
+| deployex | n/a (n=0, 13 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| dobby-core | n/a (n=0, 3 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | dvws-node | 100.0% (n=8, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | eShop | 100.0% (n=0, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
-| firezone | n/a (n=0, 17 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
-| flowable-engine | 100.0% (n=23, 0 unlabelled, 0 undecided) | 100.0% (n=2, 0 unlabelled, 0 undecided) | 0 / 0 |
+| fanpoll-ops | n/a (n=0, 2 unlabelled, 0 undecided) | n/a (n=0, 9 unlabelled, 0 undecided) | 0 / 0 |
+| firezone | n/a (n=0, 12 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| flexo-mms-layer1-service | n/a (n=0, 6 unlabelled, 0 undecided) | n/a (n=0, 8 unlabelled, 0 undecided) | 0 / 0 |
+| flowable-engine | 100.0% (n=8, 0 unlabelled, 0 undecided) | 100.0% (n=2, 0 unlabelled, 0 undecided) | 0 / 0 |
+| forem | n/a (n=0, 6 unlabelled, 0 undecided) | n/a (n=0, 6 unlabelled, 0 undecided) | 0 / 0 |
+| glimmr | n/a (n=0, 9 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | gotify | 100.0% (n=10, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 2 / 0 |
+| gptrouter | n/a (n=0, 3 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| halo | n/a (n=0, 8 unlabelled, 0 undecided) | n/a (n=0, 7 unlabelled, 0 undecided) | 0 / 0 |
+| hyperswitch | n/a (n=0, 9 unlabelled, 0 undecided) | n/a (n=0, 8 unlabelled, 0 undecided) | 0 / 0 |
+| imgforge | n/a (n=0, 2 unlabelled, 0 undecided) | n/a (n=0, 2 unlabelled, 0 undecided) | 0 / 0 |
 | immich | 100.0% (n=12, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
-| invoiceshelf | n/a (n=0, 13 unlabelled, 0 undecided) | n/a (n=0, 12 unlabelled, 0 undecided) | 0 / 0 |
+| invoiceshelf | n/a (n=0, 12 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | langflow | 100.0% (n=21, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 19 / 2 |
 | listmonk | 100.0% (n=9, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 64 / 87 |
+| meridian | n/a (n=0, 11 unlabelled, 0 undecided) | n/a (n=0, 11 unlabelled, 0 undecided) | 0 / 0 |
 | meshery | 100.0% (n=1, 7 unlabelled, 0 undecided) | 100.0% (n=1, 7 unlabelled, 0 undecided) | 0 / 0 |
+| miroshark | n/a (n=0, 9 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| nextcloud-dav | n/a (n=0, 13 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | novu | n/a (n=0, 12 unlabelled, 0 undecided) | n/a (n=0, 1 unlabelled, 0 undecided) | 59 / 463 |
 | owncast | 100.0% (n=8, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 21 |
 | podinfo | 100.0% (n=8, 0 unlabelled, 0 undecided) | 100.0% (n=1, 0 unlabelled, 0 undecided) | 26 / 82 |
 | pokeapi | 100.0% (n=0, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | pretalx | 100.0% (n=25, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 1 |
-| qdrant | n/a (n=0, 25 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| qdrant | n/a (n=0, 8 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| reviewcenter | n/a (n=0, 10 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
+| superset | n/a (n=0, 8 unlabelled, 0 undecided) | n/a (n=0, 8 unlabelled, 0 undecided) | 0 / 0 |
+| umbraco-cms | n/a (n=0, 8 unlabelled, 0 undecided) | n/a (n=0, 8 unlabelled, 0 undecided) | 0 / 0 |
+| velesdb | 100.0% (n=0, 0 unlabelled, 0 undecided) | 100.0% (n=0, 0 unlabelled, 0 undecided) | 0 / 0 |
 | vikunja | 100.0% (n=8, 0 unlabelled, 0 undecided) | 92.8% (n=8, 0 unlabelled, 0 undecided) | 0 / 5 |
-| Total | n/a (n=160, 98 unlabelled, 0 undecided) | n/a (n=32, 27 unlabelled, 0 undecided) | 474 / 806 |
+| Total | n/a (n=144, 200 unlabelled, 0 undecided) | n/a (n=27, 89 unlabelled, 0 undecided) | 476 / 827 |
 
 | Technology | Detected / repositories | Other technologies detected | Forced-only rows | Automatic-only rows |
 | --- | ---: | --- | ---: | ---: |
-| cs_aspnet_core_minimal_api | 1 / 1 | http_file, oas3 | 0 | 0 |
-| elixir_phoenix | 1 / 1 | elixir_bandit, elixir_phoenix_channel, elixir_plug, oas3 | 0 | 0 |
+| cs_aspnet_core_minimal_api | 2 / 2 | cs_cli, cs_razor, http_file, oas3 | 0 | 0 |
+| cs_aspnet_core_mvc | 2 / 2 | cs_aspnet_core_minimal_api, cs_signalr, oas3 | 0 | 0 |
+| elixir_phoenix | 2 / 2 | elixir_bandit, elixir_phoenix_channel, elixir_plug, oas3 | 0 | 0 |
 | go_chi | 2 / 2 | caddy, go_cli, go_http, js_cli, js_http, js_nextjs, oas3 | 0 | 0 |
-| go_echo | 2 / 2 | go_cli, go_http, go_huma, oas2, oas3 | 0 | 0 |
-| go_gin | 2 / 2 | go_cli, go_http, k8s_ingress, oas2 | 0 | 0 |
+| go_echo | 2 / 2 | go_cli, go_huma, oas2, oas3 | 0 | 0 |
+| go_gin | 2 / 2 | go_cli, k8s_ingress, oas2 | 0 | 0 |
 | go_mux | 2 / 2 | go_cli, graphql_sdl, grpc, k8s_gateway_api, k8s_ingress, oas2, oas3 | 0 | 0 |
-| java_spring | 1 / 1 | oas2 | 0 | 0 |
+| java_spring | 2 / 2 | oas2, oas3 | 0 | 0 |
 | js_express | 2 / 2 | js_apollo, js_cli, js_socketio, js_sveltekit, oas3, wsdl | 0 | 0 |
-| php_laravel | 1 / 1 | android, apache_httpd, ios, oas3, php_cli, php_pure, php_symfony | 0 | 0 |
+| js_fastify | 2 / 2 | oas3 | 0 | 0 |
+| kotlin_ktor | 2 / 2 | oas3 | 0 | 0 |
+| kotlin_spring | 2 / 2 | http_file, oas3 | 0 | 0 |
+| php_laravel | 2 / 2 | android, apache_httpd, ios, js_cli, js_http, nginx, oas3, php_cli, php_livewire, php_pure, php_symfony, traefik | 0 | 0 |
+| php_nextcloud | 1 / 1 | oas3, php_cli, php_pure, php_symfony | 0 | 0 |
 | python_django | 2 / 2 | graphql_operation, hasura, js_cli, k8s_ingress, nginx, oas3, python_cli | 0 | 0 |
 | python_fastapi | 2 / 2 | oas3, python_cli, python_fastmcp, python_mcp, python_starlette | 0 | 0 |
-| ruby_rails | 1 / 1 | js_nextjs, nginx, oas3, ruby_actioncable, ruby_cli | 0 | 0 |
-| rust_actix_web | 1 / 1 | oas3, rust_cli | 0 | 0 |
+| python_flask | 2 / 2 | js_cli, oas3, python_cli, python_fastmcp, python_mcp, python_starlette | 0 | 0 |
+| ruby_rails | 2 / 2 | js_nextjs, netlify, nginx, oas3, ruby_actioncable, ruby_cli, well_known_applinks | 0 | 0 |
+| rust_actix_web | 2 / 2 | oas3, rust_cli | 0 | 0 |
+| rust_axum | 2 / 2 | oas3, rust_cli | 0 | 0 |
 | ts_nestjs | 2 / 2 | js_cli, js_express, js_http, js_socketio, oas3 | 0 | 0 |
 
 | Repository | Technology | Detected | Other technologies detected | Forced-only rows | Automatic-only rows |
@@ -118,70 +177,131 @@ Measured: 2026-12-08. Analyzer source: `9a213187789b360541d058b405d80b384e01610f
 | answer | go_gin | true | go_cli, k8s_ingress, oas2 | 0 | 0 |
 | auth | go_chi | true | go_cli, go_http, oas3 | 0 | 0 |
 | chatwoot | ruby_rails | true | js_nextjs, nginx, oas3, ruby_actioncable, ruby_cli | 0 | 0 |
+| coolify | php_laravel | true | js_cli, js_http, nginx, oas3, php_cli, php_livewire, php_pure, php_symfony, traefik | 0 | 0 |
+| daily-rover-api | kotlin_spring | true | http_file, oas3 | 0 | 0 |
+| deployex | elixir_phoenix | true | elixir_bandit, elixir_phoenix_channel, elixir_plug, oas3 | 0 | 0 |
+| dobby-core | kotlin_spring | true | oas3 | 0 | 0 |
 | dvws-node | js_express | true | js_apollo, js_sveltekit, oas3, wsdl | 0 | 0 |
 | eShop | cs_aspnet_core_minimal_api | true | http_file, oas3 | 0 | 0 |
+| fanpoll-ops | kotlin_ktor | true | oas3 | 0 | 0 |
 | firezone | elixir_phoenix | true | elixir_bandit, elixir_phoenix_channel, elixir_plug, oas3 | 0 | 0 |
+| flexo-mms-layer1-service | kotlin_ktor | true | oas3 | 0 | 0 |
 | flowable-engine | java_spring | true | oas2 | 0 | 0 |
-| gotify | go_gin | true | go_cli, go_http, oas2 | 0 | 0 |
+| forem | ruby_rails | true | netlify, oas3, ruby_cli, well_known_applinks | 0 | 0 |
+| glimmr | cs_aspnet_core_mvc | true | cs_signalr, oas3 | 0 | 0 |
+| gotify | go_gin | true | go_cli, oas2 | 0 | 0 |
+| gptrouter | js_fastify | true | oas3 | 0 | 0 |
+| halo | java_spring | true | oas3 | 0 | 0 |
+| hyperswitch | rust_actix_web | true | oas3, rust_cli | 0 | 0 |
+| imgforge | rust_axum | true | oas3 | 0 | 0 |
 | immich | ts_nestjs | true | js_express, js_socketio, oas3 | 0 | 0 |
 | invoiceshelf | php_laravel | true | android, apache_httpd, ios, oas3, php_cli, php_pure, php_symfony | 0 | 0 |
 | langflow | python_fastapi | true | oas3, python_cli, python_fastmcp, python_mcp, python_starlette | 0 | 0 |
 | listmonk | go_echo | true | go_cli, oas3 | 0 | 0 |
+| meridian | js_fastify | true | oas3 | 0 | 0 |
 | meshery | go_mux | true | graphql_sdl, grpc, oas3 | 0 | 0 |
+| miroshark | python_flask | true | oas3, python_cli, python_mcp | 0 | 0 |
+| nextcloud-dav | php_nextcloud | true | oas3, php_cli, php_pure, php_symfony | 0 | 0 |
 | novu | ts_nestjs | true | js_cli, js_express, js_http, oas3 | 0 | 0 |
 | owncast | go_chi | true | caddy, go_cli, go_http, js_cli, js_http, js_nextjs, oas3 | 0 | 0 |
 | podinfo | go_mux | true | go_cli, grpc, k8s_gateway_api, k8s_ingress, oas2 | 0 | 0 |
 | pokeapi | python_django | true | graphql_operation, hasura, js_cli, k8s_ingress, nginx, oas3, python_cli | 0 | 0 |
 | pretalx | python_django | true | oas3, python_cli | 0 | 0 |
 | qdrant | rust_actix_web | true | oas3, rust_cli | 0 | 0 |
-| vikunja | go_echo | true | go_cli, go_http, go_huma, oas2 | 0 | 0 |
+| reviewcenter | cs_aspnet_core_minimal_api | true | cs_cli, cs_razor, oas3 | 0 | 0 |
+| superset | python_flask | true | js_cli, oas3, python_cli, python_fastmcp, python_mcp, python_starlette | 0 | 0 |
+| umbraco-cms | cs_aspnet_core_mvc | true | cs_aspnet_core_minimal_api, cs_signalr, oas3 | 0 | 0 |
+| velesdb | rust_axum | true | oas3, rust_cli | 0 | 0 |
+| vikunja | go_echo | true | go_cli, go_huma, oas2 | 0 | 0 |
 
 | Technology | Inputs on matched rows | Both | Document only | Code only | Recall | Agreement |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| cs_aspnet_core_minimal_api | Parameters | 44 | 0 | 0 | 100.0% | 100.0% |
-| cs_aspnet_core_minimal_api | Body fields | 39 | 0 | 0 | 100.0% | 100.0% |
-| elixir_phoenix | Parameters | 112 | 95 | 0 | 54.1% | 100.0% |
-| elixir_phoenix | Body fields | 36 | 2 | 0 | 94.7% | 100.0% |
+| cs_aspnet_core_minimal_api | Parameters | 52 | 0 | 0 | 100.0% | 100.0% |
+| cs_aspnet_core_minimal_api | Body fields | 46 | 0 | 0 | 100.0% | 100.0% |
+| cs_aspnet_core_minimal_api | Typed inputs | 7 | 23 | 32 | 23.3% | 17.9% |
+| cs_aspnet_core_mvc | Parameters | 5 | 0 | 0 | 100.0% | 100.0% |
+| cs_aspnet_core_mvc | Body fields | 3 | 123 | 91 | 2.4% | 3.2% |
+| cs_aspnet_core_mvc | Typed inputs | 0 | 285 | 75 | 0.0% | 0.0% |
+| elixir_phoenix | Parameters | 130 | 95 | 0 | 57.8% | 100.0% |
+| elixir_phoenix | Body fields | 36 | 4 | 0 | 90.0% | 100.0% |
+| elixir_phoenix | Typed inputs | 0 | 294 | 0 | 0.0% | n/a |
 | go_chi | Parameters | 57 | 1 | 110 | 98.3% | 34.1% |
 | go_chi | Body fields | 168 | 10 | 37 | 94.4% | 82.0% |
+| go_chi | Typed inputs | 161 | 76 | 48 | 67.9% | 77.0% |
 | go_echo | Parameters | 254 | 16 | 78 | 94.1% | 76.5% |
 | go_echo | Body fields | 428 | 169 | 295 | 71.7% | 59.2% |
+| go_echo | Typed inputs | 1309 | 389 | 3428 | 77.1% | 27.6% |
 | go_gin | Parameters | 130 | 11 | 122 | 92.2% | 51.6% |
 | go_gin | Body fields | 326 | 16 | 467 | 95.3% | 41.1% |
+| go_gin | Typed inputs | 460 | 55 | 655 | 89.3% | 41.3% |
 | go_mux | Parameters | 79 | 265 | 0 | 23.0% | 100.0% |
 | go_mux | Body fields | 0 | 138 | 0 | 0.0% | n/a |
-| java_spring | Parameters | 544 | 21 | 109 | 96.3% | 83.3% |
-| java_spring | Body fields | 378 | 67 | 90 | 84.9% | 80.8% |
+| go_mux | Typed inputs | 0 | 580 | 0 | 0.0% | n/a |
+| java_spring | Parameters | 647 | 129 | 111 | 83.4% | 85.4% |
+| java_spring | Body fields | 438 | 101 | 144 | 81.3% | 75.3% |
+| java_spring | Typed inputs | 432 | 1042 | 110 | 29.3% | 79.7% |
 | js_express | Parameters | 313 | 35 | 80 | 89.9% | 79.6% |
 | js_express | Body fields | 164 | 20 | 79 | 89.1% | 67.5% |
-| php_laravel | Parameters | 8 | 11 | 0 | 42.1% | 100.0% |
-| php_laravel | Body fields | 5 | 0 | 0 | 100.0% | 100.0% |
+| js_express | Typed inputs | 0 | 256 | 0 | 0.0% | n/a |
+| js_fastify | Parameters | 15 | 0 | 5 | 100.0% | 75.0% |
+| js_fastify | Body fields | 4 | 42 | 0 | 8.7% | 100.0% |
+| js_fastify | Typed inputs | 0 | 126 | 0 | 0.0% | n/a |
+| kotlin_ktor | Parameters | 0 | 1 | 0 | 0.0% | n/a |
+| kotlin_ktor | Body fields | 0 | 2 | 0 | 0.0% | n/a |
+| kotlin_ktor | Typed inputs | 0 | 3 | 0 | 0.0% | n/a |
+| kotlin_spring | Parameters | 10 | 0 | 0 | 100.0% | 100.0% |
+| kotlin_spring | Body fields | 9 | 0 | 0 | 100.0% | 100.0% |
+| kotlin_spring | Typed inputs | 0 | 21 | 0 | 0.0% | n/a |
+| php_laravel | Parameters | 841 | 55 | 100 | 93.9% | 89.4% |
+| php_laravel | Body fields | 1250 | 913 | 627 | 57.8% | 66.6% |
+| php_laravel | Typed inputs | 0 | 2637 | 0 | 0.0% | n/a |
+| php_nextcloud | Parameters | 19 | 0 | 0 | 100.0% | 100.0% |
+| php_nextcloud | Body fields | 21 | 0 | 0 | 100.0% | 100.0% |
+| php_nextcloud | Typed inputs | 0 | 48 | 0 | 0.0% | n/a |
 | python_django | Parameters | 609 | 19 | 381 | 97.0% | 61.5% |
 | python_django | Body fields | 393 | 60 | 21 | 86.8% | 94.9% |
+| python_django | Typed inputs | 0 | 869 | 8 | 0.0% | 0.0% |
 | python_fastapi | Parameters | 454 | 20 | 9 | 95.8% | 98.1% |
 | python_fastapi | Body fields | 363 | 30 | 12 | 92.4% | 96.8% |
-| ruby_rails | Parameters | 292 | 36 | 22 | 89.0% | 93.0% |
-| ruby_rails | Body fields | 269 | 50 | 97 | 84.3% | 73.5% |
-| rust_actix_web | Parameters | 149 | 11 | 0 | 93.1% | 100.0% |
-| rust_actix_web | Body fields | 3 | 145 | 0 | 2.0% | 100.0% |
-| ts_nestjs | Parameters | 404 | 101 | 12 | 80.0% | 97.1% |
-| ts_nestjs | Body fields | 563 | 10 | 21 | 98.3% | 96.4% |
+| python_fastapi | Typed inputs | 262 | 94 | 455 | 73.6% | 36.5% |
+| python_flask | Parameters | 383 | 153 | 359 | 71.5% | 51.6% |
+| python_flask | Body fields | 94 | 608 | 54 | 13.4% | 63.5% |
+| python_flask | Typed inputs | 0 | 1049 | 0 | 0.0% | n/a |
+| ruby_rails | Parameters | 479 | 63 | 288 | 88.4% | 62.5% |
+| ruby_rails | Body fields | 354 | 158 | 335 | 69.1% | 51.4% |
+| ruby_rails | Typed inputs | 0 | 1075 | 0 | 0.0% | n/a |
+| rust_actix_web | Parameters | 228 | 117 | 17 | 66.1% | 93.1% |
+| rust_actix_web | Body fields | 6 | 599 | 1 | 1.0% | 85.7% |
+| rust_actix_web | Typed inputs | 0 | 661 | 0 | 0.0% | n/a |
+| rust_axum | Parameters | 71 | 0 | 0 | 100.0% | 100.0% |
+| rust_axum | Body fields | 24 | 98 | 0 | 19.7% | 100.0% |
+| rust_axum | Typed inputs | 0 | 95 | 0 | 0.0% | n/a |
+| ts_nestjs | Parameters | 439 | 66 | 10 | 86.9% | 97.8% |
+| ts_nestjs | Body fields | 566 | 7 | 20 | 98.8% | 96.6% |
+| ts_nestjs | Typed inputs | 57 | 2755 | 27 | 2.0% | 67.9% |
 
 | Technology | Both guarded | Both open | Document guarded, code open | Document open, code guarded |
 | --- | ---: | ---: | ---: | ---: |
-| cs_aspnet_core_minimal_api | 0 | 16 | 0 | 0 |
-| elixir_phoenix | 126 | 0 | 0 | 0 |
+| cs_aspnet_core_minimal_api | 5 | 16 | 0 | 2 |
+| cs_aspnet_core_mvc | 0 | 32 | 0 | 0 |
+| elixir_phoenix | 139 | 0 | 0 | 0 |
 | go_chi | 120 | 3 | 8 | 133 |
 | go_echo | 135 | 81 | 1 | 8 |
 | go_gin | 162 | 56 | 10 | 10 |
 | go_mux | 0 | 124 | 1 | 0 |
-| java_spring | 0 | 0 | 182 | 0 |
-| js_express | 8 | 170 | 0 | 233 |
-| php_laravel | 13 | 0 | 0 | 0 |
+| java_spring | 157 | 0 | 184 | 0 |
+| js_express | 8 | 172 | 0 | 233 |
+| js_fastify | 0 | 15 | 3 | 15 |
+| kotlin_ktor | 0 | 0 | 2 | 0 |
+| kotlin_spring | 12 | 0 | 0 | 2 |
+| php_laravel | 642 | 1 | 0 | 0 |
+| php_nextcloud | 0 | 0 | 12 | 0 |
 | python_django | 0 | 230 | 0 | 5 |
 | python_fastapi | 325 | 17 | 6 | 0 |
-| ruby_rails | 145 | 14 | 0 | 0 |
-| rust_actix_web | 0 | 5 | 0 | 64 |
+| python_flask | 332 | 132 | 11 | 0 |
+| ruby_rails | 264 | 15 | 0 | 29 |
+| rust_actix_web | 0 | 5 | 111 | 64 |
+| rust_axum | 0 | 2 | 61 | 0 |
 | ts_nestjs | 325 | 19 | 2 | 0 |
 
 | Technology | Resolution claim | Marked endpoints | Share of code endpoints |
@@ -194,7 +314,7 @@ Measured: 2026-12-08. Analyzer source: `9a213187789b360541d058b405d80b384e01610f
 | go_gin | `prefix:unresolved` | 228 | 80.9% |
 | go_mux | `prefix:heuristic` | 108 | 24.3% |
 | js_express | `prefix:heuristic` | 217 | 32.5% |
-| js_express | `prefix:unresolved` | 4 | 0.6% |
+| js_express | `prefix:unresolved` | 27 | 4.0% |
 | python_django | `prefix:unresolved` | 1 | 0.2% |
 | python_fastapi | `prefix:heuristic` | 21 | 4.5% |
 | ts_nestjs | `prefix:unresolved` | 522 | 63.1% |
@@ -204,22 +324,41 @@ Measured: 2026-12-08. Analyzer source: `9a213187789b360541d058b405d80b384e01610f
 - [answer](https://github.com/apache/answer/tree/6744295fa888e0621fc9f9a8ace04f1a4daf8554) · `6744295fa888e0621fc9f9a8ace04f1a4daf8554` · `go_gin` · scope `.` · `docs/swagger.json`. Makefile generate runs go generate; swag annotations live on the handlers for this Gin service. Known stale annotations: personal question page lacks its service prefix; activation uses plural users instead of user; notification config documents POST instead of GET.
 - [auth](https://github.com/supabase/auth/tree/3e79d8513b67d7dc3f234153aacc074daf82db5f) · `3e79d8513b67d7dc3f234153aacc074daf82db5f` · `go_chi` · scope `.` · `openapi.yaml`. Maintained beside internal/api; the hosted prefix is declared at openapi.yaml:38 and absent from the root-local router (api.go:219-222,498,520). Reauthenticate has a stale documented verb. Spec rows are compared without the deployment `/auth/v1` prefix.
 - [chatwoot](https://github.com/chatwoot/chatwoot/tree/17b76b7355253480fff81c3fd6eb731d5a09fd1d) · `17b76b7355253480fff81c3fd6eb731d5a09fd1d` · `ruby_rails` · scope `.` · `swagger/swagger.json`. The committed combined Chatwoot contract covers platform, public and application APIs. config/routes.rb registers all three along with undocumented UI and integration routes. The separate Swagger tag-group documents duplicate parts of the combined contract and are not selected.
+- [coolify](https://github.com/coollabsio/coolify/tree/0cdea003be0c681baa38021f3e5087125c0ef9d9) · `0cdea003be0c681baa38021f3e5087125c0ef9d9` · `php_laravel` · scope `.` · `openapi.json`. The committed REST contract describes the /api/v1 mount. routes/api.php registers the v1 groups under the application API prefix.
+- [daily-rover-api](https://github.com/leeturner/daily-rover-api/tree/906ee8122b80f688003b4c6b1c91dd5e1bf6c248) · `906ee8122b80f688003b4c6b1c91dd5e1bf6c248` · `kotlin_spring` · scope `.` · `openapi.yaml`. The Spring controllers expose the rover and photo endpoints. The checked-in contract targets a mock host without the /daily-rover servlet context configured by the application. That mount difference accounts for the zero matches.
+- [deployex](https://github.com/deployex/deployex/tree/a7d2c576c9122cba96e80b43b3bc71f4e9f20639) · `a7d2c576c9122cba96e80b43b3bc71f4e9f20639` · `elixir_phoenix` · scope `apps/deployex_web` · `guides/docs/agent-api/openapi.yaml`. The checked-in agent API contract is served by the Phoenix web application. Its user interface routes remain in the measured web application scope.
+- [dobby-core](https://github.com/ALaa13/dobby-core/tree/54911451098372abdfbc28c3c1d49b9a7a4b4ac2) · `54911451098372abdfbc28c3c1d49b9a7a4b4ac2` · `kotlin_spring` · scope `src/main` · `src/main/resources/static/openapi.yaml`. The Kotlin Spring controllers implement the published Dobby backend API. The committed server URLs include the versioned API prefix.
 - [dvws-node](https://github.com/snoopysecurity/dvws-node/tree/4221c04f132960a0ccca4bf5aa5f3a9f53172778) · `4221c04f132960a0ccca4bf5aa5f3a9f53172778` · `js_express` · scope `.` · `docs/openapi/openapi.json`. scripts/generate-openapi.js generates this contract with swagger-autogen from src/routes; test/openapi.test.js checks the document.
 - [eShop](https://github.com/dotnet/eShop/tree/913acea66708a59595351174cee9b29f37179d29) · `913acea66708a59595351174cee9b29f37179d29` · `cs_aspnet_core_minimal_api` · scope `src/Catalog.API` · `src/Catalog.API/Catalog.API.json`, `src/Catalog.API/Catalog.API_v2.json`. Catalog.API.csproj exports OpenAPI during build with Microsoft.Extensions.ApiDescription.Server. Both API versions are included; query-parameter version distinctions are outside endpoint scoring. Only Catalog.API source is scanned, not other services or shared default endpoints.
+- [fanpoll-ops](https://github.com/csieflyman/multi-projects-architecture-with-Ktor/tree/0c42ba5cccd74eec66e7429e9b984e7fc8ff1268) · `0c42ba5cccd74eec66e7429e9b984e7fc8ff1268` · `kotlin_ktor` · scope `projects/ops` · `docs/openapi/ops-openapi.json`. The Fanpoll operations service within projects/ops has its own Ktor routes and exported contract. The separate club service is outside this pin. Project-specific routing helpers leave some documented operations absent from the code report.
 - [firezone](https://github.com/firezone/firezone/tree/6fecaf3646c3a238eb6a02eaa7b0226bcbabd924) · `6fecaf3646c3a238eb6a02eaa7b0226bcbabd924` · `elixir_phoenix` · scope `elixir/lib/portal_api` · `elixir/priv/static/openapi.json`. The Mix OpenAPISpex task generates this contract from PortalAPI.ApiSpec. The pin covers the Portal API router and controllers. It excludes the separate Portal web UI, and retains mix.exs for Phoenix detection.
+- [flexo-mms-layer1-service](https://github.com/Open-MBEE/flexo-mms-layer1-service/tree/872e2da7fdd0250dd52c8ba44e2e3a52f6df8b0b) · `872e2da7fdd0250dd52c8ba44e2e3a52f6df8b0b` · `kotlin_ktor` · scope `src/main` · `openapi/openapi.yaml`. The service publishes a checked-in OpenAPI contract. Its Ktor route helpers construct service paths from arguments, which the analyzer does not resolve in this snapshot.
 - [flowable-engine](https://github.com/flowable/flowable-engine/tree/055f90ad53a581c76ec2a6f4973acd2498c443fd) · `055f90ad53a581c76ec2a6f4973acd2498c443fd` · `java_spring` · scope `modules/flowable-rest/src/main` · `docs/public-api/references/swagger/process/flowable-swagger-process.yaml`. Hand-written process-service controllers. docs/public-api/references/swagger/README.md:7-13 identifies the stable contract as generated from source annotations with manual corrections; docs/public-api/tools/flowable-oas-generator/pom.xml:51-84 selects this package. The application deployment prefix is declared by modules/flowable-app-rest/src/main/resources/flowable-default.properties:2,43; the scoped controller library registers local paths. Spec rows are compared without the deployment `/flowable-rest/service` prefix.
+- [forem](https://github.com/forem/forem/tree/c55600f2c57eef6760014ddc914abddb0bea4723) · `c55600f2c57eef6760014ddc914abddb0bea4723` · `ruby_rails` · scope `.` · `swagger/v1/api_v1.json`. The API V1 document is backed by the RSpec OpenAPI request specs under spec/requests/api/v1. UI routes and older API versions remain in scope as undocumented routes.
+- [glimmr](https://github.com/d8ahazard/glimmr/tree/73bf12d5f97d710832b617224b987da67432337c) · `73bf12d5f97d710832b617224b987da67432337c` · `cs_aspnet_core_mvc` · scope `src/Glimmr` · `src/Glimmr/swagger.json`. The checked-in Swagger document describes the ASP.NET Core application, including its controller APIs. The application project defines the scan scope.
 - [gotify](https://github.com/gotify/server/tree/01086b95a8b69ee87383f6e8bcae601d8c33384b) · `01086b95a8b69ee87383f6e8bcae601d8c33384b` · `go_gin` · scope `.` · `docs/spec.json`. Makefile:41-50 regenerates docs/spec.json from source annotations and fails on a diff. Covers this notification service, including users, clients, applications, messages and plugins; UI and optional transport routes remain in scope. No prefix adjustment. plugin/example/echo/echo.go:74-77 defines an example plugin webhook, not a core service registration, and is excluded. Outside this service: `plugin/example`.
+- [gptrouter](https://github.com/Writesonic/GPTRouter/tree/00601732f62a271e063a1341aa1237b37907c5a4) · `00601732f62a271e063a1341aa1237b37907c5a4` · `js_fastify` · scope `src` · `docs/openapi.json`. The published GPTRouter API document covers the Fastify service in src. The root package manifest supplies detector context.
+- [halo](https://github.com/halo-dev/halo/tree/1f074391d06f6a0e379925b98a9220756c8510e7) · `1f074391d06f6a0e379925b98a9220756c8510e7` · `java_spring` · scope `application/src/main` · `api-docs/openapi/v3_0/aggregated.json`. The committed aggregate Springdoc contract covers the Halo application API. The application module supplies the WebFlux routes and its Gradle manifest supplies detector context.
+- [hyperswitch](https://github.com/juspay/hyperswitch/tree/5ad99ffa351aef7737fbc51d1cd8dbaa8c001d1a) · `5ad99ffa351aef7737fbc51d1cd8dbaa8c001d1a` · `rust_actix_web` · scope `crates/router` · `api-reference/v1/openapi_spec_v1.json`, `api-reference/v2/openapi_spec_v2.json`. The router crate declares Actix services for the v1 and v2 payment APIs. The published contracts are checked by the validate-openapi-spec workflow. Cargo feature selection and the sandbox deployment host are outside endpoint matching.
+- [imgforge](https://github.com/ImgForger/imgforge/tree/e7a2abf3fdecff578f6da7776a9b483ebbcebb19) · `e7a2abf3fdecff578f6da7776a9b483ebbcebb19` · `rust_axum` · scope `src` · `openapi.yaml`. The committed contract documents the status, metrics and image endpoints. Image routes use Axum wildcard captures for the full image path.
 - [immich](https://github.com/immich-app/immich/tree/e5d6eb7be67834f59d90e4b7a86f5dec7ac9af86) · `e5d6eb7be67834f59d90e4b7a86f5dec7ac9af86` · `ts_nestjs` · scope `server` · `open-api/immich-openapi-specs.json`. Generated from server controllers by the OpenAPI tooling; .github/workflows/check-openapi.yml checks contract changes. Only server is scanned.
 - [invoiceshelf](https://github.com/InvoiceShelf/InvoiceShelf/tree/59a418750d0869542a9ddc09d04d095de53a8257) · `59a418750d0869542a9ddc09d04d095de53a8257` · `php_laravel` · scope `.` · `public/openapi.json`. The OpenAPI workflow exports this file with Laravel Scramble. bootstrap/app.php loads routes/api.php, which places API groups under /v1 in addition to Laravel's /api prefix. The committed contract declares /api/v1. Both are retained; the Laravel analyzer currently misses those prefixes on many routes.
 - [langflow](https://github.com/langflow-ai/langflow/tree/e8bbae8eeb8729abd650f07bfc55957cbdbc1636) · `e8bbae8eeb8729abd650f07bfc55957cbdbc1636` · `python_fastapi` · scope `src/backend/base` · `docs/openapi/openapi.json`. docs/openapi/generate_openapi.py:83-93 writes create_app().openapi(); lines 96-103 select this committed document. Pinned to the schema-generator introduction, before workflow routes moved into the separate lfx package, so src/backend/base contains all service routers (langflow/main.py:532-534). Component examples, frontend and tests are outside scope. No prefix adjustment.
 - [listmonk](https://github.com/knadh/listmonk/tree/878b5313d51942b722c33d33f9d1be955578d7e3) · `878b5313d51942b722c33d33f9d1be955578d7e3` · `go_echo` · scope `cmd` · `docs/swagger/collections.yaml`. .github/workflows/github-pages.yml renders Swagger UI from this hand-maintained collection. cmd/handlers.go registers both the mailing-list API and subscriber-facing pages. Keep its literal /api prefix. The collection omits GET /api/subscribers/:id/activity and the user-management endpoints.
+- [meridian](https://github.com/drydocs/meridian/tree/2162d0204822bedb1e64895d50baa512ed994de6) · `2162d0204822bedb1e64895d50baa512ed994de6` · `js_fastify` · scope `apps/api-local` · `docs/openapi.yaml`. The local Fastify service in apps/api-local registers the versioned API routes covered by the committed Meridian API contract.
 - [meshery](https://github.com/meshery/meshery/tree/016b42910216f2072b4f6a1527cf3a90f1191c00) · `016b42910216f2072b4f6a1527cf3a90f1191c00` · `go_mux` · scope `server` · `docs/data/openapi.yml`. The Meshery Server contract is bundled from API definitions maintained in meshery/schemas. The contributing-schemas guide describes the OSS bundle. server/router/server.go registers the Gorilla mux routes, including /api/registry and its deprecated /api/meshmodels alias through registerRegistryRoute. The contract includes controller status subscriptions but omits GET /api/system/events/subscribe and the /api/user/prefs routes.
+- [miroshark](https://github.com/aeonfun/MiroShark/tree/a75650594184f25d4475056d8244c42ec774cfc6) · `a75650594184f25d4475056d8244c42ec774cfc6` · `python_flask` · scope `backend` · `backend/openapi.yaml`. The committed OpenAPI document covers the HTTP endpoints of the Flask backend. The same backend also exposes MCP capabilities outside this HTTP measurement.
+- [nextcloud-dav](https://github.com/nextcloud/server/tree/32cb16c1c7b951fea9ac59d6103044daf528d288) · `32cb16c1c7b951fea9ac59d6103044daf528d288` · `php_nextcloud` · scope `apps/dav` · `apps/dav/openapi.json`. build/openapi-checker.sh regenerates committed app OpenAPI documents and fails when they drift. apps/dav/openapi.json covers the app's OCS operations; appinfo/routes.php also registers undocumented UI routes, which remain code-only rows. Only apps/dav is scanned.
 - [novu](https://github.com/novuhq/novu/tree/8d9ccb7135dddc07bb6c57482f6e1f52f55ca896) · `8d9ccb7135dddc07bb6c57482f6e1f52f55ca896` · `ts_nestjs` · scope `apps/api` · `apps/api/swagger-spec.json`. The checked-in Novu API contract covers documented v1 endpoints. The NestJS API service also contains additional controller routes. The pin excludes the web, worker and other monorepo packages.
 - [owncast](https://github.com/owncast/owncast/tree/c3a9ac1c46c043358fe7382a6d62d5227e4b2efe) · `c3a9ac1c46c043358fe7382a6d62d5227e4b2efe` · `go_chi` · scope `.` · `openapi.yaml`. Makefile api-generate produces the checked-in chi server from this spec; /api is a real mount, not a prefix to strip.
 - [podinfo](https://github.com/stefanprodan/podinfo/tree/fd3a834ed8d14b80ea334cf8a2fddd4597924da6) · `fd3a834ed8d14b80ea334cf8a2fddd4597924da6` · `go_mux` · scope `.` · `pkg/api/http/docs/swagger.json`. Makefile swagger regenerates this document from handler annotations; runtime path helpers remain part of the analyzer task. token/validate is annotated POST although registered GET.
 - [pokeapi](https://github.com/PokeAPI/pokeapi/tree/8a92bfa7dab2f12b84b5d151562f9857c133ff30) · `8a92bfa7dab2f12b84b5d151562f9857c133ff30` · `python_django` · scope `.` · `openapi.yml`. Makefile openapi-generate uses Django spectacular; describes the REST API, not the separate GraphQL service.
 - [pretalx](https://github.com/pretalx/pretalx/tree/1510dea9aafd580d1b2d7b8466736a09cd0298ec) · `1510dea9aafd580d1b2d7b8466736a09cd0298ec` · `python_django` · scope `src/pretalx` · `doc/api/schema.yml`. justfile:125-128 regenerates this committed schema through Django spectacular; src/pretalx/common/management/commands/spectacular.py:9-16 delegates to drf-spectacular. Covers the complete REST API (src/pretalx/urls.py:42 and api/urls.py); the scoped application also contains organiser, agenda and submission UI routes, which remain visible as code-only rows. No prefix adjustment.
 - [qdrant](https://github.com/qdrant/qdrant/tree/9195906acdca6701c8cff9e348e3779ba7be4a9e) · `9195906acdca6701c8cff9e348e3779ba7be4a9e` · `rust_actix_web` · scope `src` · `docs/redoc/master/openapi.json`. The committed master Redoc document describes Qdrant HTTP operations. The src/actix/api modules register the service routes. The pin excludes the separate library, test and documentation source trees. Its root Cargo.toml supplies the Actix dependency for automatic detection.
+- [reviewcenter](https://github.com/demaconsulting/ReviewCenter/tree/e6f55d92ad7c256ac79366df26b94ac7196085e5) · `e6f55d92ad7c256ac79366df26b94ac7196085e5` · `cs_aspnet_core_minimal_api` · scope `src/DemaConsulting.ReviewCenter` · `docs/api/openapi.json`. The checked-in ReviewCenter API document covers the ASP.NET Core minimal API endpoints. Other application and infrastructure endpoints remain in code scope.
+- [superset](https://github.com/apache/superset/tree/fdfa08339cbb416483bbe942fce191b0959d4ecc) · `fdfa08339cbb416483bbe942fce191b0959d4ecc` · `python_flask` · scope `superset` · `docs/static/resources/openapi.json`. The published Superset REST API contract covers Flask-AppBuilder endpoints under /api/v1. The scan includes API and UI source in the superset package. Parquet demo datasets are outside the source measurement. Outside this service: `*.parquet`.
+- [umbraco-cms](https://github.com/umbraco/Umbraco-CMS/tree/9112ac131fa4734cd66d1b6662b7887564fa906c) · `9112ac131fa4734cd66d1b6662b7887564fa906c` · `cs_aspnet_core_mvc` · scope `src/Umbraco.Cms.Api.Management` · `src/Umbraco.Cms.Api.Management/OpenApi.json`. The committed OpenAPI document covers the Management API. Public delivery and other APIs live in separate projects. The scanned controllers inherit custom versioned route attributes. The MVC analyzer reads the action templates without those prefixes, yielding zero matches in this snapshot.
+- [velesdb](https://github.com/cyberlife-coder/VelesDB/tree/3823d27c003389821d86ebbd0aefcc1d6c61823b) · `3823d27c003389821d86ebbd0aefcc1d6c61823b` · `rust_axum` · scope `crates/velesdb-server` · `docs/openapi.yaml`. The REST server crate owns the Axum registrations covered by the checked-in contract. Its crate scope provides the manifests and route source for that service.
 - [vikunja](https://github.com/go-vikunja/vikunja/tree/293264397571be437c9bc9a32b4c492bd566dbc2) · `293264397571be437c9bc9a32b4c492bd566dbc2` · `go_echo` · scope `pkg` · `pkg/swagger/swagger.json`. magefile.go Generate.SwaggerDocs runs swag; release automation regenerates and commits pkg/swagger. Only pkg is scanned; standalone example plugins and the frontend are outside this service scope. Known stale annotations: singular image instead of images in the Unsplash proxy; PUT rather than POST for label updates.
 
 <!-- /SCOREBOARD -->
@@ -257,7 +396,7 @@ Express, Hono, FastAPI, Gin, Django, NestJS, Spring, Rails, Laravel, ASP.NET Cor
 
 **인증 가드.** OAS 전용 스캔에서는 `oas2_access` 또는 `oas3_access`가 붙인 `auth` 태그를 읽습니다. 동작에 선언한 `security`가 전역 설정보다 우선합니다. 명시적인 빈 목록, 익명을 허용하는 `{}` 대안, 선언이 없는 경우는 공개로 셉니다. 스킴 목록이 있으면 Noir는 목록에 없는 스킴을 포함한 대안을 제외합니다. 코드 전용 스캔은 `--use-all-taggers`를 켜고 이름이 `_auth`로 끝나는 프레임워크 태거가 엔드포인트에 `auth`를 붙였을 때 가드가 있다고 봅니다. 인가 전용 태그와 인증 정보 파라미터는 이 집계에서 제외합니다. 일치한 행 하나당 명세와 코드의 가드 유무 조합 네 가지 중 하나를 셉니다. 코드 쪽의 공개 판정은 Noir가 인증 가드를 찾지 못했다는 뜻입니다. 오래된 명세나 태거의 탐지 한계로도 차이가 날 수 있습니다.
 
-현재 코퍼스의 저장소마다 고정된 코드 기술이 하나이므로 스캔 횟수는 저장소당 1회에서 4회, 22개 저장소 전체에서 88회로 늘어납니다. 스캔 시간은 약 4배로 예상합니다. 자동 탐지와 태깅에 드는 시간은 서비스마다 다르며 체크아웃과 파일 추출은 한 번만 수행합니다.
+현재 코퍼스의 저장소마다 고정된 코드 기술이 하나이므로 스캔 횟수는 저장소당 1회에서 4회, 41개 저장소 전체에서 164회로 늘어납니다. 스캔 시간은 약 4배로 예상합니다. 자동 탐지와 태깅에 드는 시간은 서비스마다 다르며 체크아웃과 파일 추출은 한 번만 수행합니다.
 
 ### 명시적인 배포 접두사 보정
 
