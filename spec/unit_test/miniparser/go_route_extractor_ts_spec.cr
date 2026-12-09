@@ -818,6 +818,22 @@ describe Noir::TreeSitterGoRouteExtractor do
     routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/api/v1/x"}])
   end
 
+  it "reports group-binding candidates before cross-file prefixes resolve" do
+    source = <<-GO
+      package main
+
+      func register(r *gin.Engine) {
+          api := r.Group(configuredPrefix)
+          v1 := api.Group("/v1")
+          _ = v1
+      }
+      GO
+
+    facts = Noir::TreeSitterGoRouteExtractor.extract_engine_names_and_groups(source)
+    facts[2].should eq(Set{"api", "v1"})
+    Noir::TreeSitterGoRouteExtractor.extract_engine_names_and_groups(source, track_group_candidates: false)[2].should be_nil
+  end
+
   it "does not loop on reassigned string identifiers" do
     source = <<-GO
       package main
