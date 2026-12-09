@@ -1,0 +1,13 @@
+# Request headers read by application middleware apply to every route in its
+# group and to routes with a route-local middleware chain.
+fixture: fixtures/php/laravel_middleware_params/
+counts: {techs: 2, endpoints: 2}
+endpoints:
+  - url: "/api/widgets"
+    method: "GET"
+    params:
+      - {name: "X-Tenant", type: "header"}
+  - url: "/api/direct"
+    method: "GET"
+    params:
+      - {name: "X-Tenant", type: "header"}

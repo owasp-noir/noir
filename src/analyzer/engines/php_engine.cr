@@ -437,7 +437,7 @@ module Analyzer::Php
     # `Illuminate\Http\Request` reads (Laravel, Lumen): `$request->input('x')`,
     # `request()->query('x')`, `$request->header('X-Token')`, ... Capture 1 is
     # the accessor, capture 2 the input name.
-    ILLUMINATE_ACCESSORS       = "input|post|get|query|header|cookie|file|hasFile|has|filled|string|str|integer|boolean|float|date|enum|array|collect|json|missing|whenHas|whenFilled|hasHeader|hasCookie"
+    ILLUMINATE_ACCESSORS       = "input|post|get|query|header|cookie|file|hasFile|has|filled|string|str|integer|boolean|float|date|enum|array|collect|json|missing|whenHas|whenFilled|hasHeader|hasCookie|validated"
     ILLUMINATE_REQUEST_READ_RE = /(?:\$request|\brequest\(\s*\))\s*->\s*(#{ILLUMINATE_ACCESSORS})\s*\(\s*['"]([^'"]+)['"]/
     # `$request->only('a', 'b')` / `->only(['a', 'b'])`: several literal
     # input names per call, as arguments or one array. Capture 1 the list.

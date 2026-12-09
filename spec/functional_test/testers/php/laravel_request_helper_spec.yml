@@ -1,9 +1,10 @@
 # Input read through the `request()` helper (`request('x')`, `request([...])`,
 # `request()->x`), the `Request` facade imported under an alias, and the
-# accessors `str`, `collect`, `hasAny`, `whenHas`, `hasHeader`, `json` and
-# `bearerToken` (the `Authorization` header).
+# accessors `str`, `collect`, `hasAny`, `whenHas`, `hasHeader`, `json`,
+# `validated` and `bearerToken` (the `Authorization` header). FormRequest
+# rules returned by a trait helper contribute their declared query parameters.
 fixture: fixtures/php/laravel_request_helper/
-counts: {techs: 2, endpoints: 4}
+counts: {techs: 2, endpoints: 5}
 endpoints:
   - url: "/control"
     method: "GET"
@@ -34,3 +35,9 @@ endpoints:
       - {name: "meta.id", type: "form"}
       - {name: "X-Tenant", type: "header"}
       - {name: "Authorization", type: "header"}
+  - url: "/report-period"
+    method: "GET"
+    params:
+      - {name: "from_date", type: "query"}
+      - {name: "to_date", type: "query"}
+      - {name: "previous_year", type: "query"}

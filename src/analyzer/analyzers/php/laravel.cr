@@ -25,6 +25,8 @@ module Analyzer::Php
     # Filled by the parallel file workers, hence the mutex.
     @controller_sources = {} of String => ControllerSource
     @form_request_params = {} of String => Array(Param)
+    @middleware_request_params = {} of String => Array(Param)
+    @route_middleware_request_params = {} of String => Array(Param)
     @source_cache_mutex = Mutex.new
 
     # `controller` is the class a `Route::controller(X::class)->group(...)`
@@ -164,6 +166,50 @@ module Analyzer::Php
       return [] of Endpoint unless health
       details = Details.new(PathInfo.new(path, line_number_for_index(content, health.begin(0))))
       [Endpoint.new("/#{health[1].lstrip('/')}", "GET", [] of Param, details)]
+    end
+
+    # A custom middleware can read request inputs before the controller does
+    # (for example, a tenant header on every route in a middleware group).
+    # Resolve only app aliases/classes present on this route and cache the
+    # result per class; framework middleware is outside the app PSR-4 map.
+    private def route_middleware_request_params(path : String, names : Array(String)) : Array(Param)
+      return [] of Param if names.empty?
+      cache_key = "#{path}\0#{names.join("\0")}"
+      if cached = @source_cache_mutex.synchronize { @route_middleware_request_params[cache_key]? }
+        return cached
+      end
+
+      root = composer_project_root(path)
+      aliases = @middleware_aliases[root]? || NO_ALIASES
+      params = [] of Param
+      names.each do |name|
+        middleware_name = name.split(':', 2).first
+        fqcn = aliases[middleware_name]? || (middleware_name.includes?('\\') ? middleware_name : nil)
+        next unless fqcn
+        next unless middleware_path = app_class_path(fqcn, root)
+        params.concat(cached_middleware_request_params(middleware_path))
+      end
+      params = dedup_params(params)
+      @source_cache_mutex.synchronize { @route_middleware_request_params[cache_key] ||= params }
+    end
+
+    private def cached_middleware_request_params(path : String) : Array(Param)
+      return [] of Param unless File.file?(path)
+      if cached = @source_cache_mutex.synchronize { @middleware_request_params[path]? }
+        return cached
+      end
+
+      content = php_code(read_file_content(path))
+      parser = Noir::PhpBlockParser.new(content)
+      params = [] of Param
+      if handle = declared_method(parser, "handle").presence
+        params.concat(illuminate_request_params(handle))
+        handle.scan(THIS_CALL_RE).map(&.[1]).uniq!.each do |name|
+          declared_method(parser, name).presence.try { |body| params.concat(illuminate_request_params(body)) }
+        end
+      end
+      params = dedup_params(params)
+      @source_cache_mutex.synchronize { @middleware_request_params[path] ||= params }
     end
 
     # A route file's URL prefix comes from where the app loads it, not from
@@ -685,13 +731,14 @@ module Analyzer::Php
       # are what the route itself adds to its group's middleware.
       prelude = ctx.offsets.slice(offsets.begin(route_match), action_pos)
       tail = ctx.offsets.slice(next_pos, ctx.lexer.statement_end(next_pos))
+      middleware_params = route_middleware_request_params(ctx.file_path, ctx.middleware + middleware_names(prelude + tail, ctx.imports))
       url = constrain_placeholders(full_path, route_where_constraints(ctx, next_pos, tail))
       controller_names = action.try(&.[5]) || NO_CTOR_NAMES
       check = (handler_body || action.try(&.[0])).try { |body| handler_user_check(body) }
 
       methods.each do |http_method|
         details = Details.new(PathInfo.new(ctx.file_path, route_line))
-        params = extract_brace_path_params(full_path) + params_for_method(input_params, http_method)
+        params = extract_brace_path_params(full_path) + params_for_method(input_params, http_method) + middleware_params
         endpoint = Endpoint.new(url, http_method, dedup_params(params), details.dup)
         endpoint.handler = handler
         tag_route_guard(endpoint, ctx.file_path, ctx.middleware, prelude + tail, ctx.imports, scoped_arrays(ctx.arrays, ctx.scopes, offsets.begin(route_match)), offsets.begin(route_match), check, controller_names)
@@ -766,8 +813,10 @@ module Analyzer::Php
       route_line = ctx.base_line + ctx.offsets.line(ctx.offsets.begin(route_match)) - 1
       match_end = ctx.offsets.end(route_match)
       statement = ctx.offsets.slice(ctx.offsets.begin(route_match), ctx.lexer.statement_end(match_end))
+      middleware_params = route_middleware_request_params(ctx.file_path, ctx.middleware + middleware_names(statement, ctx.imports))
       methods.each do |http_method|
-        endpoint = Endpoint.new(full_path, http_method, extract_brace_path_params(full_path), Details.new(PathInfo.new(ctx.file_path, route_line)))
+        params = extract_brace_path_params(full_path) + middleware_params
+        endpoint = Endpoint.new(full_path, http_method, dedup_params(params), Details.new(PathInfo.new(ctx.file_path, route_line)))
         tag_route_guard(endpoint, ctx.file_path, ctx.middleware, statement, ctx.imports, scoped_arrays(ctx.arrays, ctx.scopes, ctx.offsets.begin(route_match)), ctx.offsets.begin(route_match))
         endpoints << endpoint
       end
@@ -984,9 +1033,10 @@ module Analyzer::Php
     # `rules()` composed from a helper's array, `...$this->folderRules()` or
     # `array_merge([...], $this->folderRules())`: the helper's keys, from the
     # class or a trait it uses.
-    SPREAD_RULES_RE    = /\.\.\.\s*\$this\s*->\s*(\w+)\s*\(\s*\)\s*(?=[,\]])/
-    ARRAY_MERGE_RE     = /\barray_merge\s*\(/
-    WHOLE_THIS_CALL_RE = /\A\$this\s*->\s*(\w+)\s*\(\s*\)\z/
+    SPREAD_RULES_RE           = /\.\.\.\s*\$this\s*->\s*(\w+)\s*\(\s*\)\s*(?=[,\]])/
+    ARRAY_MERGE_RE            = /\barray_merge\s*\(/
+    WHOLE_THIS_CALL_RE        = /\A\$this\s*->\s*(\w+)\s*\(\s*\)\z/
+    WHOLE_RETURN_THIS_CALL_RE = /\A\s*return\s+\$this\s*->\s*(\w+)\s*\(\s*\)\s*;?\s*\z/m
 
     private def composed_rule_params(content : String, rules : String, routes_file_path : String) : Array(Param)
       names = composed_rule_helpers(rules)
@@ -1009,6 +1059,7 @@ module Analyzer::Php
       return [] of String unless rules.includes?("$this")
       lexer = Noir::PhpLexer.new(rules, php_mode: true)
       names = [] of String
+      rules.match(WHOLE_RETURN_THIS_CALL_RE).try { |call| names << call[1] }
       rules.scan(SPREAD_RULES_RE) do |m|
         names << m[1] if lexer.in_code?(m.begin(0)) && open_brackets(lexer, m.begin(0)) == ['[']
       end
@@ -1519,6 +1570,7 @@ module Analyzer::Php
         resolved = resource_action_body(statement, action, file_path, imports, controller_cache, namespace)
         params = extract_brace_path_params(path)
         params.concat(params_for_method(resolved[3], method)) if resolved
+        params.concat(route_middleware_request_params(file_path, middleware + middleware_names(statement, imports)))
         endpoint = Endpoint.new(path, method, dedup_params(params), details)
         endpoint.handler = resolved[4] if resolved
         tag_route_guard(endpoint, file_path, middleware, statement, imports, arrays, at, resolved.try { |hit| handler_user_check(hit[0]) }, resolved.try(&.[5]) || NO_CTOR_NAMES)
