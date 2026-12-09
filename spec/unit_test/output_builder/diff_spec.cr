@@ -405,7 +405,8 @@ describe "OutputBuilderDiff" do
       builder.print_markdown(fixture.call)
       output = builder.io.to_s
 
-      output.should contain("| 1 | 1 | 2 | 1 |")
+      output.should contain("| Added | Removed | Changed | Auth removed | Access widened |")
+      output.should contain("| 1 | 1 | 2 | 1 | 1 |")
       output.index!("Auth removed").should be < output.index!("### Added")
       output.should contain("| `GET /profile` | app.py:14 |")
       # A pipe in a route must not split the table row.
@@ -422,6 +423,7 @@ describe "OutputBuilderDiff" do
 
       builder.io.to_s.should contain("No endpoint was added, removed or changed.")
       builder.io.to_s.should_not contain("| Added |")
+      builder.io.to_s.should_not contain("Access widened")
     end
 
     it "annotates only the new surface in sarif" do

@@ -293,9 +293,9 @@ class OutputBuilderDiff < OutputBuilder
       return
     end
 
-    ob_puts "| Added | Removed | Changed | Auth removed |"
-    ob_puts "| ----- | ------- | ------- | ------------ |"
-    ob_puts "| #{result[:added].size} | #{result[:removed].size} | #{result[:changed].size} | #{auth_removed.size} |"
+    ob_puts "| Added | Removed | Changed | Auth removed | Access widened |"
+    ob_puts "| ----- | ------- | ------- | ------------ | -------------- |"
+    ob_puts "| #{result[:added].size} | #{result[:removed].size} | #{result[:changed].size} | #{auth_removed.size} | #{widened.size} |"
 
     unless auth_removed.empty?
       ob_puts ""
