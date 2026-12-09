@@ -342,8 +342,12 @@ module Noir
           return unless text(receiver) == "z" && arg
           object_keys(arg).try { |keys| Shape.new(keys) }
         when "array"
-          return unless text(receiver) == "z" && arg
-          expression(arg, depth + 1)
+          # A DTO array still has the object fields carried by each item.
+          if text(receiver) == "z" && arg
+            expression(arg, depth + 1)
+          elsif arg.nil?
+            expression(receiver, depth + 1)
+          end
         when "class"
           # zod-class declares class members in the object passed to Z.class.
           return unless text(receiver) == "Z" && arg

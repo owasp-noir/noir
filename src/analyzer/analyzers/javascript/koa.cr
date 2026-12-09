@@ -13,6 +13,7 @@ module Analyzer::Javascript
     analyzer_for "js_koa"
 
     def analyze
+      reset_route_recording_index
       result = [] of Endpoint
       static_dirs = [] of Hash(String, String)
       include_callee = callees_needed?
