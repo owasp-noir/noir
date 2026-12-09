@@ -50,9 +50,7 @@ end
 #
 # Each is a real gap, not an exemption on principle — a PR that adds any of
 # these specs should delete its line in the same commit.
-UNTESTED_DETECTORS = [
-  "mobile/android",
-]
+UNTESTED_DETECTORS = [] of String
 
 describe "detector spec coverage" do
   it "gives every class detector a unit spec" do
