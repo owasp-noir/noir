@@ -14,7 +14,7 @@ module Analyzer::C
   class Libmicrohttpd < CEngine
     analyzer_for "c_libmicrohttpd"
 
-    COMPARE_RE = /\bstrn?(?:case)?cmp\s*\(/
+    COMPARE_RE = /\b(?:strn?(?:case)?cmp|memcmp)\s*\(/
     DAEMON_RE  = /\bMHD_start_daemon\s*\(/
     URI_ARG_RE = /(?:\b|_)ur[il](?:\b|_)/i
 
@@ -43,8 +43,8 @@ module Analyzer::C
           url ||= Noir::CHttpSupport.string_value(arg, unit) if !other.includes?('"') && other.matches?(URI_ARG_RE)
         end
         url = Noir::CHttpSupport.route_path(url) || next
-        # `strncmp(url, "/api/", 5)` matches the whole subtree.
-        url += "*" if match[0].starts_with?("strn") && !url.ends_with?('*')
+        # `strncmp(url, "/api/", 5)` / `memcmp(url, "/api/", 5)` matches the whole subtree.
+        url += "*" if (match[0].starts_with?("strn") || match[0].starts_with?("mem")) && !url.ends_with?('*')
         endpoints.concat Noir::CHttpSupport.compared_route(unit, path, url, call_start, close, include_callee)
       end
       return endpoints unless endpoints.empty?

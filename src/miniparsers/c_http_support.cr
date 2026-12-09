@@ -12,30 +12,33 @@ require "../utils/top_level_split"
 module Noir::CHttpSupport
   extend self
 
-  # `#define NAME "/p"` (or `PREFIX "/p"`), `static const char NAME[] = "/p";`,
-  # `const char *NAME = "/p";`
-  DEFINE_RE = /#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+([^\n]*"[^\n]*)|\bconst\s+char\s*(?:\*\s*(?:const\s+)?)?([A-Za-z_]\w*)\s*(?:\[\s*\])?\s*=\s*("[^"\n]*")\s*;/
+  # `#define NAME "/p"` (or `PREFIX "/p"` or `ALIAS`), `static const char NAME[] = "/p";`,
+  # `const char *NAME = "/p";`, `char const *NAME = "/p";`
+  DEFINE_RE = /#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+([^\n]*"[^\n]*|[A-Za-z_]\w*[ \t]*)(?=\r?\n|\z)|\b(?:const\s+char|char\s+const)\s*(?:\*\s*(?:const\s+)?)?([A-Za-z_]\w*)\s*(?:\[\s*\d*\s*\])?\s*=\s*([^;\n]*"[^;\n]*)\s*;/
   # Possessive throughout: a long identifier must not be re-split into
   # shorter adjacent "identifiers" when the match fails.
   STRING_EXPR = /\A(?:\s*+(?:"(?:[^"\\]|\\.)*+"|[A-Za-z_]\w*+))++\s*+\z/
   STRING_PART = /"((?:[^"\\]|\\.)*)"|([A-Za-z_]\w*)/
   # `strcmp(ri->request_method, "POST")`, `mg_match(hm->method, mg_str("POST"), NULL)`,
-  # `strcmp("GET", method)`, `strcmp(method, MHD_HTTP_METHOD_POST)`. Negated
-  # compares count too: `if (0 != strcmp(method, "GET")) return MHD_NO;` is
+  # `strcmp("GET", method)`, `strcmp(method, MHD_HTTP_METHOD_POST)`, `method == "POST"`.
+  # Negated compares count too: `if (0 != strcmp(method, "GET")) return MHD_NO;` is
   # how a handler says it only serves GET.
-  METHOD_RE = /method\s*,\s*(?:mg_str\s*\(\s*)?"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"|"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"\s*,\s*[&\w>.\-]*method\b|MHD_HTTP_METHOD_(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b/
+  METHOD_RE = /method\s*(?:,|[!=]=)\s*(?:(?:mg_str(?:_s|_n)?|mg_mk_str|MG_STR|std::string)\s*\(\s*)?"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"|"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"\s*(?:,|[!=]=)\s*[&\w>.\-]*method\b|MHD_HTTP_METHOD_(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b/
   # Mongoose `mg_http_get_var(&hm->query, "q", ...)` and CivetWeb
   # `mg_get_var(qs, len, "q", ...)`: the source buffer says query vs form.
-  VAR_RE   = /\bmg_(?:http_get_var|get_http_var|http_var|get_var2?)\s*\(\s*([^,]*),(?:[^,"]*,)?\s*(?:mg_str\s*\(\s*)?"([^"]+)"/
+  VAR_RE   = /\bmg_(?:http_get_var|get_http_var|http_var|get_var2?)\s*\(\s*([^,]*),(?:[^,"]*,)?\s*(?:(?:mg_str(?:_s)?|mg_mk_str|MG_STR)\s*\(\s*)?"([^"]+)"/
   NAMED_RE = [
-    {/\bgetParam\s*\(\s*[^,"]*,\s*"([^"]+)"/, "query"},
-    {/\b(?:mg_http_get_header|mg_get_http_header|mg_get_header|getHeader)\s*\(\s*[^,]*,\s*"([^"]+)"/, "header"},
+    {/\bgetParam\s*\(\s*(?:[^,"]*,){1,2}\s*"([^"]+)"/, "query"},
+    {/\b(?:mg_http_get_header(?:_var)?|mg_get_http_header|mg_get_header|getHeader)\s*\(\s*[^,]*,\s*(?:(?:mg_str(?:_s)?|mg_mk_str|MG_STR)\s*\(\s*)?"([^"]+)"/, "header"},
     {/\b(?:mg_get_cookie|getCookie)\s*\(\s*[^,]*,\s*"([^"]+)"/, "cookie"},
-    {/\bmg_json_get\w*\s*\(\s*[^,]*,\s*"\$\.(\w+)/, "json"},
+    {/\bmg_json_get\w*\s*\(\s*[^,]*,\s*"\$\.([A-Za-z_][\w-]*)/, "json"},
+    {/\bcJSON_GetObjectItem(?:CaseSensitive)?\s*\(\s*[^,]*,\s*"([^"]+)"/, "json"},
   ]
-  MHD_VALUE_RE = /\bMHD_lookup_connection_value(?:_n)?\s*\(\s*[^,]*,\s*MHD_(GET_ARGUMENT|HEADER|COOKIE|POSTDATA)_KIND\s*,\s*"([^"]+)"/
-  MHD_KINDS    = {"GET_ARGUMENT" => "query", "HEADER" => "header", "COOKIE" => "cookie", "POSTDATA" => "form"}
-  CALL_RE      = /(?<![\w.>])([A-Za-z_]\w*)\s*\(/
+  MHD_VALUE_RE     = /\bMHD_lookup_connection_value(?:_n)?\s*\(\s*[^,]*,\s*MHD_(GET_ARGUMENT|HEADER|COOKIE|POSTDATA)_KIND\s*,\s*([^,)]+)/
+  MHD_POST_PROC_RE = /\bMHD_create_post_processor\s*\(\s*[^,]*,\s*[^,]*,\s*&?\s*([A-Za-z_]\w*)/
+  MHD_POST_KEY_RE  = /\bstrn?(?:case)?cmp\s*\(\s*(?:key\s*,\s*"([^"]+)"|"([^"]+)"\s*,\s*key\b)/
+  MHD_KINDS        = {"GET_ARGUMENT" => "query", "HEADER" => "header", "COOKIE" => "cookie", "POSTDATA" => "form"}
+  CALL_RE          = /(?<![\w.>])([A-Za-z_]\w*)\s*\(/
   # The function in a handler argument: `fn`, `&fn`, `(Cast) &fn`, and
   # Mongoose 6's `fn MG_UD_ARG(NULL)`.
   HANDLER_NAME = /\A(?:\([^()]*\)\s*)?&?\s*([A-Za-z_]\w*)/
@@ -84,12 +87,37 @@ module Noir::CHttpSupport
     end
   end
 
-  DISABLED_IF_RE = /^[ \t]*#[ \t]*if[ \t]+\(?[ \t]*(?:0|false)\b/m
-
   def unit(content : String) : Unit
     stripped = CppCalleeExtractor.strip_comments(content)
-    stripped = strip_disabled_blocks(stripped) if stripped.includes?("if") && stripped.matches?(DISABLED_IF_RE)
+    stripped = strip_disabled_blocks(stripped) if has_disabled_if?(stripped)
     Unit.new(stripped)
+  end
+
+  private def has_disabled_if?(source : String) : Bool
+    size = source.bytesize
+    ptr = source.to_unsafe
+    offset = 0
+    while pos = source.byte_index('#', offset)
+      offset = pos + 1
+      # Must be first non-whitespace on its line.
+      j = pos - 1
+      while j >= 0 && (ptr[j] == ' '.ord.to_u8 || ptr[j] == '\t'.ord.to_u8)
+        j -= 1
+      end
+      next unless j < 0 || ptr[j] == '\n'.ord.to_u8
+
+      k = pos + 1
+      while k < size && (ptr[k] == ' '.ord.to_u8 || ptr[k] == '\t'.ord.to_u8)
+        k += 1
+      end
+      next unless k + 2 < size && ptr[k] == 'i'.ord.to_u8 && ptr[k + 1] == 'f'.ord.to_u8 &&
+                  (ptr[k + 2] == ' '.ord.to_u8 || ptr[k + 2] == '\t'.ord.to_u8 || ptr[k + 2] == '('.ord.to_u8)
+
+      line_end = source.byte_index('\n', k + 2) || size
+      cond = source.byte_slice(k + 2, line_end - k - 2).strip
+      return true if cond == "0" || cond == "(0)" || cond == "false" || cond == "(false)"
+    end
+    false
   end
 
   # Blanks `#if 0 ... #endif` (and `#if (0)`, `#if false`) preprocessor blocks
@@ -351,13 +379,26 @@ module Noir::CHttpSupport
     {TopLevelSplit.split(source.byte_slice(open_paren + 1, close - open_paren - 1), ',', TopLevelSplit::Rules::CPP), close}
   end
 
-  # A string argument: literals, `mg_str("...")`, `#define`d names and
-  # adjacent concatenations of those (`AREA_URL "page"`). Nil for anything
-  # computed at runtime.
+  STR_WRAPPER_RE = /\A(?:mg_str|mg_str_s|mg_mk_str|MG_STR|std::string)\s*\((.*)\)\z/m
+  STR_N_RE       = /\Amg_str_n\s*\(([^,]+),[^)]+\)\z/m
+  CAST_PREFIX_RE = /\A\(\s*(?:const\s+)?char\s*\*\s*\)\s*/
+
+  # A string argument: literals, `mg_str("...")`, `mg_str_s(...)`, `mg_str_n(...)`,
+  # `std::string("...")`, `(const char *)"..."`, `#define`d names and adjacent
+  # concatenations of those (`AREA_URL "page"`). Nil for anything computed at runtime.
   def string_value(arg : String?, unit : Unit, depth = 0) : String?
     return unless arg && depth < 8
     s = arg.strip
-    s = s[7..-2].strip if s.starts_with?("mg_str(") && s.ends_with?(')')
+    if s.starts_with?('(') && (cast = s.match(CAST_PREFIX_RE))
+      s = s.byte_slice(cast.byte_end(0)).strip
+    end
+    if s.ends_with?(')')
+      if m = s.match(STR_WRAPPER_RE)
+        s = m[1].strip
+      elsif m = s.match(STR_N_RE)
+        s = m[1].strip
+      end
+    end
     return unless s.matches?(STRING_EXPR)
     # Fast path for a single quoted string literal: avoids regex scan + builder.
     if s.bytesize >= 2 && s.byte_at(0) == '"'.ord.to_u8 && s.byte_at(s.bytesize - 1) == '"'.ord.to_u8 &&
@@ -394,7 +435,7 @@ module Noir::CHttpSupport
     methods.uniq
   end
 
-  def params_in(text : String) : Array(Param)
+  def params_in(text : String, unit : Unit? = nil) : Array(Param)
     params = [] of Param
     if text.includes?("mg_")
       text.scan(VAR_RE) { |m| params << Param.new(m[2], "", m[1].matches?(/body|post/i) ? "form" : "query") }
@@ -411,12 +452,40 @@ module Noir::CHttpSupport
     if text.includes?("Cookie") || text.includes?("cookie")
       text.scan(NAMED_RE[2][0]) { |m| params << Param.new(m[1], "", "cookie") }
     end
+    if text.includes?("cJSON_GetObjectItem")
+      text.scan(NAMED_RE[4][0]) { |m| params << Param.new(m[1], "", "json") }
+    end
     if text.includes?("MHD_lookup_connection_value")
-      text.scan(MHD_VALUE_RE) { |m| params << Param.new(m[2], "", MHD_KINDS[m[1]]) }
+      text.scan(MHD_VALUE_RE) do |m|
+        param_name = resolve_mhd_param_name(m[2], unit)
+        params << Param.new(param_name, "", MHD_KINDS[m[1]]) if param_name && !param_name.empty?
+      end
+    end
+    if unit && text.includes?("MHD_create_post_processor")
+      text.scan(MHD_POST_PROC_RE) do |m|
+        if cb = body_of(unit, m[1])
+          cb[0].scan(MHD_POST_KEY_RE) do |km|
+            key_name = km[1]? || km[2]?
+            params << Param.new(key_name, "", "form") if key_name && !key_name.empty?
+          end
+        end
+      end
     end
     return params if params.size <= 1
     seen = Set(Tuple(String, String)).new
     params.select { |p| seen.add?({p.name, p.param_type}) }
+  end
+
+  private def resolve_mhd_param_name(raw : String, unit : Unit?) : String?
+    arg = raw.strip
+    if arg.starts_with?("MHD_HTTP_HEADER_")
+      return arg.lchop("MHD_HTTP_HEADER_").split('_').map(&.capitalize).join('-')
+    end
+    if unit
+      string_value(arg, unit)
+    elsif arg.bytesize >= 2 && arg.starts_with?('"') && arg.ends_with?('"')
+      arg.byte_slice(1, arg.bytesize - 2)
+    end
   end
 
   # `body` plus the bodies of the same-file functions it calls: handlers
@@ -446,7 +515,7 @@ module Noir::CHttpSupport
                     include_callee : Bool, methods : Array(String)? = nil) : Array(Endpoint)
     methods ||= body ? methods_in(body[0]) : [] of String
     scope = body ? with_callees(unit, body[0]) : ""
-    endpoints(path, url, line, methods, scope, body, include_callee)
+    endpoints(path, url, line, methods, scope, body, include_callee, unit: unit)
   end
 
   # The function named by a handler argument.
@@ -477,7 +546,7 @@ module Noir::CHttpSupport
     methods = methods_in(branch[0]) if methods.empty? && branch
     scope = branch ? with_callees(unit, branch[0]) : ""
     protocol = scope.includes?("mg_ws_upgrade") ? "ws" : "http"
-    endpoints(path, url, line_of(unit, call_start), methods, scope, branch, include_callee, protocol)
+    endpoints(path, url, line_of(unit, call_start), methods, scope, branch, include_callee, protocol, unit: unit)
   end
 
   # Finds the first code occurrence (outside strings/chars/comments) of either
@@ -618,8 +687,9 @@ module Noir::CHttpSupport
   # One endpoint per method (GET when the handler never looks), carrying the
   # params read in `scope` and, when asked, the callees of `body`.
   def endpoints(path : String, url : String, line : Int32, methods : Array(String), scope : String,
-                body : Tuple(String, Int32)?, include_callee : Bool, protocol = "http") : Array(Endpoint)
-    params = params_in(scope)
+                body : Tuple(String, Int32)?, include_callee : Bool, protocol = "http",
+                unit : Unit? = nil) : Array(Endpoint)
+    params = params_in(scope, unit)
     callees = include_callee && body ? CppCalleeExtractor.callees_for_body(body[0], path, body[1]) : nil
     (methods.empty? ? ["GET"] : methods).map do |method|
       endpoint = Endpoint.new(url, method, params.dup, Details.new(PathInfo.new(path, line)))

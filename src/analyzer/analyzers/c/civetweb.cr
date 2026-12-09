@@ -78,14 +78,21 @@ module Analyzer::C
       bodies
     end
 
+    MAKE_SMART_PTR_RE = /\bmake_(?:unique|shared)\s*<\s*([A-Za-z_]\w*)\s*>/
+
     # Body of the `CivetHandler` subclass behind `addHandler`'s handler
-    # argument: `new FooHandler()` or a variable declared as `FooHandler h;`
-    # in the same file.
+    # argument: `new FooHandler()`, `std::make_unique<FooHandler>()`,
+    # `handler_ptr.get()`, or a variable declared as `FooHandler h;` /
+    # `std::unique_ptr<FooHandler> h;` in the same file.
     private def handler_class_body(source : String, handler : String,
                                    class_bodies : Hash(String, Tuple(String, Int32))) : Tuple(String, Int32)?
-      class_name = handler.lchop("new").strip[/\A\w+/]? if handler.starts_with?("new ")
-      if !class_name && !handler.empty? && !class_bodies.empty?
-        # Match `<ClassName> [*&] <handler>` against known classes without compiling a regex per call.
+      clean = handler.ends_with?(".get()") ? handler.rchop(".get()").strip : handler
+      class_name = clean.lchop("new").strip[/\A\w+/]? if clean.starts_with?("new ")
+      if !class_name && (m = clean.match(MAKE_SMART_PTR_RE))
+        class_name = m[1]
+      end
+      if !class_name && !clean.empty? && !class_bodies.empty?
+        # Match `<ClassName> [*&>] <handler>` against known classes without compiling a regex per call.
         class_bodies.each_key do |candidate|
           offset = 0
           while pos = source.byte_index(candidate, offset)
@@ -93,11 +100,11 @@ module Analyzer::C
             next if pos > 0 && (source.byte_at(pos - 1).unsafe_chr.ascii_alphanumeric? || source.byte_at(pos - 1) == '_'.ord.to_u8)
             next if offset < source.bytesize && (source.byte_at(offset).unsafe_chr.ascii_alphanumeric? || source.byte_at(offset) == '_'.ord.to_u8)
             j = offset
-            while j < source.bytesize && source.byte_at(j).unsafe_chr.in?(' ', '\t', '\n', '\r', '*', '&')
+            while j < source.bytesize && source.byte_at(j).unsafe_chr.in?(' ', '\t', '\n', '\r', '*', '&', '>')
               j += 1
             end
-            if j + handler.bytesize <= source.bytesize && source.byte_slice(j, handler.bytesize) == handler
-              after = j + handler.bytesize
+            if j + clean.bytesize <= source.bytesize && source.byte_slice(j, clean.bytesize) == clean
+              after = j + clean.bytesize
               if after < source.bytesize
                 ch = source.byte_at(after).unsafe_chr
                 while after < source.bytesize && ch.in?(' ', '\t')
