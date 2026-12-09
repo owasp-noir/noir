@@ -36,7 +36,6 @@ module Analyzer::Clojure
         next unless ring_source?(content)
 
         seen = Set(String).new
-        extract_vector_dispatches(content, path, seen)
         walk_forms(content, 0, content.bytesize, path, seen, nil)
       end
 
@@ -52,15 +51,25 @@ module Analyzer::Clojure
     end
 
     # `case`/`condp` clauses use literal vector keys like `[:get "/users"]`.
-    private def extract_vector_dispatches(content : String, path : String, seen : Set(String))
-      content.scan(/\[\s*:(get|post|put|delete|patch|head|options|any)\s+"((?:[^"\\]|\\.)*)"\s*\]/i) do |match|
-        method = METHOD_KEYWORDS[match[1].downcase]
-        route = decode_string(match[2])
-        next unless route.starts_with?('/')
-        # byte offset (Noir::ClojureScanner.line_number_for uses byte_slice; begin(0) is a char index)
-        offset = match.byte_begin(0)
-        emit_endpoint(content, path, offset, method, route, seen)
-      end
+    private def vector_dispatch(source : String, start_index : Int32, end_index : Int32) : Tuple(String, String)?
+      method_start = Noir::ClojureScanner.skip_ws_and_comments(source, start_index + 1, end_index)
+      method_token, after_method = Noir::ClojureScanner.read_symbol(source, method_start, end_index)
+      return unless method_token.starts_with?(':')
+
+      method = METHOD_KEYWORDS[method_token[1..].downcase]?
+      return unless method
+
+      route_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_method, end_index)
+      return if route_start >= end_index || source.byte_at(route_start).unsafe_chr != '"'
+
+      route_end = Noir::ClojureScanner.skip_string(source, route_start, end_index)
+      return if source.byte_at(route_end).unsafe_chr != '"'
+
+      trailing = Noir::ClojureScanner.skip_ws_and_comments(source, route_end + 1, end_index)
+      return unless trailing == end_index
+
+      route = decode_string(source.byte_slice(route_start + 1, route_end - route_start - 1))
+      {method, route}
     end
 
     # Walks Clojure forms looking for `(= "/path" (:uri ...))` comparisons.
@@ -76,6 +85,10 @@ module Analyzer::Clojure
           i = Noir::ClojureScanner.skip_comment(source, i, end_index)
         when '"'
           i = Noir::ClojureScanner.skip_string(source, i, end_index) + 1
+        when '\\'
+          i = Noir::ClojureScanner.skip_char_literal(source, i, end_index) + 1
+        when '\'', '`'
+          i = Noir::ClojureScanner.end_of_form(source, i, end_index)
         when '#'
           i = Noir::ClojureScanner.skip_hash(source, i, end_index)
         when '('
@@ -88,8 +101,10 @@ module Analyzer::Clojure
           base = Noir::ClojureScanner.base_symbol(symbol)
 
           case base
-          when "comment"
-            walk_forms(source, after_symbol, form_end, path, seen, and_method) unless Noir::ClojureScanner.comment_form?(symbol)
+          when "comment", "quote"
+            unless Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
+              walk_forms(source, after_symbol, form_end, path, seen, and_method)
+            end
           when "and"
             inner_method = scan_method_in(source, after_symbol, form_end)
             walk_forms(source, after_symbol, form_end, path, seen, inner_method)
@@ -108,6 +123,19 @@ module Analyzer::Clojure
           end
 
           i = form_end + 1
+        when '['
+          form_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '[', ']', end_index)
+          if form_end > i
+            if dispatch = vector_dispatch(source, i, form_end)
+              method, route = dispatch
+              emit_endpoint(source, path, i, method, route, seen)
+              i = form_end + 1
+            else
+              i += 1
+            end
+          else
+            i += 1
+          end
         else
           i += 1
         end
