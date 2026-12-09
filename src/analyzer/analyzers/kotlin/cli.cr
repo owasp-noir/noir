@@ -60,7 +60,6 @@ module Analyzer::Kotlin
 
       get_files_by_extension(".kt").each do |path|
         next if KotlinEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         begin
           content = read_file_content(path)

@@ -7,15 +7,10 @@ module Analyzer::Kotlin
   class Ktor < Analyzer
     analyzer_for "kotlin_ktor"
 
-    KOTLIN_EXTENSION = "kt"
-
     def analyze
       include_callee = callees_needed?
-      file_list = all_files()
-      kotlin_files = file_list.select do |path|
-        path.ends_with?(".#{KOTLIN_EXTENSION}") &&
-          File.exists?(path) &&
-          !KotlinEngine.test_path?(base_relative_path(path))
+      kotlin_files = get_files_by_extension(".kt").select do |path|
+        path.ends_with?(".kt") && !KotlinEngine.test_path?(base_relative_path(path))
       end
       file_contents = Hash(String, String).new
       paths_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
