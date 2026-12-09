@@ -1,5 +1,5 @@
-require "../../../models/analyzer"
-require "./erlang_helper"
+require "../../engines/erlang_engine"
+require "../../../utils/top_level_split"
 require "set"
 
 module Analyzer::Erlang
@@ -17,48 +17,72 @@ module Analyzer::Erlang
   #
   # Unlike Cowboy the verb is right there in the clause head, so no
   # cross-module lookup is needed.
-  class Elli < Analyzer
+  class Elli < ErlangEngine
     analyzer_for "erlang_elli"
 
     # The 2-arity `handle(Req, _Args)` dispatcher carries no path, so the
     # head must bind a list in slot 2 to count as a route.
-    CLAUSE_REGEX = /^\s*handle\s*\(\s*(?:'([A-Za-z]+)'|<<\s*"([A-Za-z]+)"\s*>>|([A-Z_][A-Za-z0-9_]*))\s*,\s*\[([^\]]*)\]/
-    NEXT_CLAUSE  = /^\s*handle\s*\(/
+    CLAUSE_HEAD_REGEX = /\A\s*([a-z][A-Za-z0-9_@]*)\s*\(\s*(?:'([A-Za-z]+)'|<<\s*"([A-Za-z]+)"\s*>>|~[bB]?"([A-Za-z]+)"|([A-Z_][A-Za-z0-9_]*))\s*,\s*\[/
+    DELEGATE_REGEX    = /handle\s*\([^)]*\)\s*->\s*([a-z][A-Za-z0-9_@]*)\s*\([^)]*(?:#req\.method|elli_request:method)/m
+    NEXT_FUNC_HEAD    = /\A[a-z][A-Za-z0-9_@]*\s*\(/
+    NEXT_HANDLE_LINE  = /\A\s*handle\s*\(/
+    MAX_HEAD_LINES    = 10
 
-    BINARY_SEGMENT = /\A<<\s*"([^"]*)"\s*>>\z/
-    VARIABLE       = /\A[A-Z][A-Za-z0-9_]*\z/
+    BINARY_SEGMENT     = /\A(?:<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bB]?"((?:[^"\\]|\\.)*)")\z/
+    BINARY_VAR_SEGMENT = /\A<<\s*([A-Z][A-Za-z0-9_]*)\s*(?::[^\/,>]+)?\/binary\s*>>\z/
+    VARIABLE           = /\A[A-Z][A-Za-z0-9_]*\z/
 
-    HTTP_VERBS = Set{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+    PATH_SPLIT_RULES = Noir::TopLevelSplit::Rules.new(
+      nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Bracket |
+            Noir::TopLevelSplit::Nest::Brace | Noir::TopLevelSplit::Nest::Angle,
+      quotes: "\"",
+    )
 
-    GET_ARG_REGEX  = /elli_request:get_arg(?:_decoded)?\s*\(\s*<<\s*"([^"]+)"\s*>>/
-    POST_ARG_REGEX = /elli_request:post_arg(?:_decoded)?\s*\(\s*<<\s*"([^"]+)"\s*>>/
-    HEADER_REGEX   = /elli_request:get_header\s*\(\s*<<\s*"([^"]+)"\s*>>/
-    BODY_REGEX     = /elli_request:(?:body|post_args)\s*\(/
+    HTTP_VERBS = Set{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
 
-    def analyze
-      get_files_by_extension(".erl").each do |path|
-        next if Helper.test_path?(base_relative_path(path))
+    GET_ARG_REGEX       = /elli_request:get_arg(?:_decoded)?\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")/
+    POST_ARG_REGEX      = /elli_request:post_arg(?:_decoded)?\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")/
+    HEADER_REGEX        = /elli_request:get_header\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")/
+    RANGE_REGEX         = /elli_request:get_range\s*\(/
+    BODY_REGEX          = /elli_request:(?:body|post_args(?:_decoded)?)\s*\(/
+    GET_ARGS_LIST_MATCH = /\[([^\]]+)\]\s*=\s*elli_request:get_args(?:_decoded)?\s*\(/
+    POST_ARGS_LIST_RE   = /\[([^\]]+)\]\s*=\s*elli_request:post_args(?:_decoded)?\s*\(/
+    TUPLE_KEY_REGEX     = /\{\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")\s*,/
+    GET_ARGS_ASSIGN     = /([A-Z_][A-Za-z0-9_]*)\s*=\s*elli_request:get_args(?:_decoded)?\s*\(/
+    POST_ARGS_ASSIGN    = /([A-Z_][A-Za-z0-9_]*)\s*=\s*elli_request:post_args(?:_decoded)?\s*\(/
+    PROPLIST_LOOKUP_RE  = /(?:proplists:get_value\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")\s*,\s*([A-Z_][A-Za-z0-9_]*)|lists:keyfind\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")\s*,\s*1\s*,\s*([A-Z_][A-Za-z0-9_]*))/
 
-        content = read_file_content(path)
-        # Every Elli route clause is a `handle(` head; skip files without
-        # one before paying for the comment strip.
-        next unless content.includes?("handle(")
-        next unless content.includes?("elli")
-
-        process_file(path, Helper.mask_ifdef_test(Helper.strip_erlang_comments(content)))
-      end
-
-      @result
+    protected def scan_target_files : Array(String)
+      get_files_by_extension(".erl")
     end
 
-    private def process_file(path : String, content : String)
+    def analyze_file(path : String) : Array(Endpoint)
+      endpoints = [] of Endpoint
+      content = read_file_content(path)
+      # Every Elli handler implements `handle/2` and references `elli`.
+      return endpoints unless content.matches?(/\bhandle\s*\(/)
+      return endpoints unless content.includes?("elli")
+
+      process_file(path, Helper.mask_ifdef_test(Helper.strip_erlang_comments(content)), endpoints)
+      endpoints
+    end
+
+    private def process_file(path : String, content : String, endpoints : Array(Endpoint))
+      route_fn = if dm = content.match(DELEGATE_REGEX)
+                   dm[1]
+                 else
+                   "handle"
+                 end
       lines = content.lines
 
       lines.each_with_index do |line, idx|
-        m = line.match(CLAUSE_REGEX)
+        m = line.match(CLAUSE_HEAD_REGEX)
         next unless m
 
-        verb = m[1]? || m[2]? || m[3]?
+        fn_name = m[1]
+        next unless fn_name == "handle" || fn_name == route_fn
+
+        verb = m[2]? || m[3]? || m[4]? || m[5]?
         next unless verb
 
         # `handle(Method, Path, Req)` — the dispatcher clause, or a
@@ -66,13 +90,63 @@ module Analyzer::Erlang
         method = verb.upcase
         next unless HTTP_VERBS.includes?(method)
 
-        url, params = parse_pattern(m[4])
-        body = clause_body(lines, idx)
+        pattern_body, head_end_idx = extract_path_list(lines, idx, m.end(0) - 1)
+        next unless pattern_body
+
+        url, params = parse_pattern(pattern_body)
+        body = clause_body(lines, idx, head_end_idx, route_fn)
         params.concat(extract_params(body, params))
 
         details = Details.new(PathInfo.new(path, idx + 1))
-        @result << Endpoint.new(url, method, params, details)
+        endpoints << Endpoint.new(url, method, params, details)
       end
+    end
+
+    # Reads the `[...]` path list starting at `open_col` on `lines[start_idx]`,
+    # spanning up to `MAX_HEAD_LINES` lines if the pattern wraps.
+    private def extract_path_list(lines : Array(String), start_idx : Int32, open_col : Int32) : Tuple(String?, Int32)
+      depth = 0
+      in_quote = false
+      buf = String::Builder.new
+      end_limit = Math.min(start_idx + MAX_HEAD_LINES, lines.size - 1)
+
+      (start_idx..end_limit).each do |li|
+        line = lines[li]
+        start_c = li == start_idx ? open_col : 0
+        i = start_c
+        while i < line.size
+          ch = line[i]
+          if in_quote
+            if ch == '\\' && i + 1 < line.size
+              buf << ch << line[i + 1]
+              i += 2
+              next
+            end
+            in_quote = false if ch == '"'
+            buf << ch if depth > 0
+            i += 1
+            next
+          end
+
+          if ch == '"'
+            in_quote = true
+            buf << ch if depth > 0
+          elsif ch == '['
+            buf << ch if depth > 0
+            depth += 1
+          elsif ch == ']'
+            depth -= 1
+            return {buf.to_s, li} if depth == 0
+            buf << ch
+          else
+            buf << ch if depth > 0
+          end
+          i += 1
+        end
+        buf << ' ' if depth > 0
+      end
+
+      {nil, start_idx}
     end
 
     # Elli path patterns are lists of binary segments, optionally with a
@@ -82,16 +156,23 @@ module Analyzer::Erlang
       seen = Set(String).new
       rendered = [] of String
 
-      head, _, tail = body.partition('|')
-      has_tail = !tail.strip.empty?
+      parts = Noir::TopLevelSplit.split(body, '|', PATH_SPLIT_RULES)
+      head = parts.first? || ""
+      has_tail = parts.size > 1
 
-      head.split(',').each do |raw|
-        segment = raw.strip
+      Noir::TopLevelSplit.split(head, ',', PATH_SPLIT_RULES).each do |segment|
         next if segment.empty?
 
         if m = segment.match(BINARY_SEGMENT)
-          literal = m[1]
-          rendered << literal unless literal.empty?
+          literal = m[1]? || m[2]?
+          rendered << literal if literal && !literal.empty?
+          next
+        end
+
+        if m = segment.match(BINARY_VAR_SEGMENT)
+          name = m[1].underscore
+          rendered << ":#{name}"
+          params << Param.new(name, "", "path") if seen.add?(name)
           next
         end
 
@@ -109,6 +190,16 @@ module Analyzer::Erlang
           next
         end
 
+        # `Var = <<"literal">>` or `<<"literal">> = Var`
+        if segment.includes?('=')
+          left, _, right = segment.partition('=')
+          if (lm = left.strip.match(BINARY_SEGMENT)) || (rm = right.strip.match(BINARY_SEGMENT))
+            literal = (lm && (lm[1]? || lm[2]?)) || (rm && (rm[1]? || rm[2]?))
+            rendered << literal if literal && !literal.empty?
+            next
+          end
+        end
+
         rendered << segment
       end
 
@@ -120,18 +211,31 @@ module Analyzer::Erlang
       {url, params}
     end
 
-    private def clause_body(lines : Array(String), start_idx : Int32) : String
-      parts = [] of String
-      parts << lines[start_idx]
+    private def clause_body(lines : Array(String), start_idx : Int32, head_end_idx : Int32, route_fn : String) : String
+      String.build do |io|
+        (start_idx..head_end_idx).each do |li|
+          io << lines[li] << '\n'
+        end
 
-      i = start_idx + 1
-      while i < lines.size
-        break if lines[i].matches?(NEXT_CLAUSE)
-        parts << lines[i]
-        i += 1
+        # Single-line clause ending with `.` or `;`
+        last_head = lines[head_end_idx].rstrip
+        return io.to_s if last_head.ends_with?('.') || last_head.ends_with?(';')
+
+        i = head_end_idx + 1
+        while i < lines.size
+          line = lines[i]
+          break if line.matches?(NEXT_HANDLE_LINE)
+          if m = line.match(NEXT_FUNC_HEAD)
+            break if m[0] != "" # New top-level function or next clause
+          end
+          break if route_fn != "handle" && line.lstrip.starts_with?("#{route_fn}(")
+          io << line << '\n'
+          # A top-level `.` terminates the function in Erlang, preventing the
+          # last route clause from bleeding into subsequent helper functions.
+          break if line.rstrip.ends_with?('.')
+          i += 1
+        end
       end
-
-      parts.join("\n")
     end
 
     private def extract_params(body : String, existing : Array(Param)) : Array(Param)
@@ -140,18 +244,54 @@ module Analyzer::Erlang
       existing.each { |param| seen.add({param.name, param.param_type}) }
 
       body.scan(GET_ARG_REGEX) do |m|
-        name = m[1]
-        params << Param.new(name, "", "query") if seen.add?({name, "query"})
+        name = m[1]? || m[2]?
+        params << Param.new(name, "", "query") if name && seen.add?({name, "query"})
+      end
+
+      body.scan(GET_ARGS_LIST_MATCH) do |m|
+        m[1].scan(TUPLE_KEY_REGEX) do |k|
+          name = k[1]? || k[2]?
+          params << Param.new(name, "", "query") if name && seen.add?({name, "query"})
+        end
       end
 
       body.scan(POST_ARG_REGEX) do |m|
-        name = m[1]
-        params << Param.new(name, "", "body") if seen.add?({name, "body"})
+        name = m[1]? || m[2]?
+        params << Param.new(name, "", "body") if name && seen.add?({name, "body"})
+      end
+
+      body.scan(POST_ARGS_LIST_RE) do |m|
+        m[1].scan(TUPLE_KEY_REGEX) do |k|
+          name = k[1]? || k[2]?
+          params << Param.new(name, "", "body") if name && seen.add?({name, "body"})
+        end
+      end
+
+      get_vars = Set(String).new
+      body.scan(GET_ARGS_ASSIGN) { |m| get_vars.add(m[1]) }
+      post_vars = Set(String).new
+      body.scan(POST_ARGS_ASSIGN) { |m| post_vars.add(m[1]) }
+
+      if !get_vars.empty? || !post_vars.empty?
+        body.scan(PROPLIST_LOOKUP_RE) do |m|
+          key = m[1]? || m[2]? || m[4]? || m[5]?
+          var = m[3]? || m[6]?
+          next unless key && var
+          if get_vars.includes?(var)
+            params << Param.new(key, "", "query") if seen.add?({key, "query"})
+          elsif post_vars.includes?(var)
+            params << Param.new(key, "", "body") if seen.add?({key, "body"})
+          end
+        end
       end
 
       body.scan(HEADER_REGEX) do |m|
-        name = m[1]
-        params << Param.new(name, "", "header") if seen.add?({name, "header"})
+        name = m[1]? || m[2]?
+        params << Param.new(name, "", "header") if name && seen.add?({name, "header"})
+      end
+
+      if body.matches?(RANGE_REGEX) && seen.add?({"Range", "header"})
+        params << Param.new("Range", "", "header")
       end
 
       if body.matches?(BODY_REGEX) && seen.add?({"body", "body"})
