@@ -2,7 +2,7 @@
 # endpoint. A page is also POST when it reads the form collection or a
 # bare `Request(...)` that could resolve to it.
 fixture: fixtures/asp/classic/
-counts: {techs: 1, endpoints: 6}
+counts: {techs: 1, endpoints: 11}
 endpoints:
   # `<%@ %>` directive skipped; commented-out reads and client-side
   # <script> are not server code, so `legacy_id` / `clientside` must not
@@ -32,7 +32,8 @@ endpoints:
       - {name: "password", type: "form"}
       - {name: "session", type: "cookie"}
       - {name: "x-forwarded-for", type: "header"}
-  # Bare `Request("q")` is ambiguous, so it lands on both methods.
+  # Bare `Request("q")` is ambiguous, and the query string remains available
+  # on POST requests alongside form params.
   # `Request("prefix-" & userId)` is runtime-built and must be skipped,
   # and the `_` line continuation must not hide `page`.
   - url: "/admin/search.asp"
@@ -44,3 +45,26 @@ endpoints:
     method: "POST"
     params:
       - {name: "q", type: "form"}
+      - {name: "page", type: "query"}
+      - {name: "q", type: "query"}
+  # `Request.<collection>.Item(...)` is a valid Classic ASP collection read.
+  - url: "/item.asp"
+    method: "GET"
+    params:
+      - {name: "item", type: "query"}
+      - {name: "session", type: "cookie"}
+  - url: "/item.asp"
+    method: "POST"
+    params:
+      - {name: "csrf", type: "form"}
+      - {name: "item", type: "query"}
+      - {name: "session", type: "cookie"}
+  # The `.Item` form of ServerVariables also identifies POST-only pages.
+  - url: "/method.asp"
+    method: "GET"
+  - url: "/method.asp"
+    method: "POST"
+  # A JavaScript template literal is client code, even when it contains
+  # a string that resembles a VBScript request read.
+  - url: "/static-help.asp"
+    method: "GET"
