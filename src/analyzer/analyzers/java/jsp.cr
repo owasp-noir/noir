@@ -247,10 +247,13 @@ module Analyzer::Java
       # so the opening-tag scan must honor quoted attribute values.
       content.scan(/<form\b((?:"[^"]*"|'[^']*'|[^>'"])*)>(.*?)<\/form>/im) do |match|
         attrs = html_attrs(match[1])
+        method = (attrs["method"]? || "GET").upcase
+        # A dialog form only closes its dialog; it never sends a request.
+        next if method == "DIALOG"
+
         action = normalized_form_action(attrs["action"]?, current_path)
         next unless action
 
-        method = (attrs["method"]? || "GET").upcase
         method = "GET" unless %w[GET POST PUT DELETE PATCH].includes?(method)
         params = extract_form_params(match[2], method)
 
@@ -638,6 +641,11 @@ module Analyzer::Java
         next if match.size < 5
 
         key = match[1].downcase
+        # HTML parsing ignores duplicate attributes after the first. JSPs with
+        # malformed tags such as method="POST"method="dialog" still submit
+        # as POST in browsers, so keep the same first-value behavior here.
+        next if attrs.has_key?(key)
+
         value = match[2]? || match[3]? || match[4]? || ""
         attrs[key] = html_attr_decode(value)
       end

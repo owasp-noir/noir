@@ -1,5 +1,5 @@
 fixture: fixtures/java/jsp/
-counts: {techs: 1, endpoints: 29}
+counts: {techs: 1, endpoints: 30}
 endpoints:
   - url: "/get_param.jsp"
     method: "GET"
@@ -112,6 +112,10 @@ endpoints:
       - {name: "name", type: "query"}
   - url: "/forms/actions.jsp"
     method: "GET"
+  - url: "/forms/duplicate-method"
+    method: "POST"
+    params:
+      - {name: "firstWins", type: "form"}
   - url: "/forms/actions.jsp"
     method: "POST"
     params:
