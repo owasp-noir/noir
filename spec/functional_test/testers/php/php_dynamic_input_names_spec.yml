@@ -7,6 +7,8 @@ endpoints:
     params:
       - {name: "page", type: "query"}
       - {name: "price$code", type: "query"}
+      - {name: "price$escaped", type: "query"}
+      - {name: "sort$mode", type: "query"}
       - {name: "X-TOKEN", type: "header"}
   - url: "/index.php"
     method: "POST"

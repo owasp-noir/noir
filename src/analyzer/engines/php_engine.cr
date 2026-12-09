@@ -240,10 +240,14 @@ module Analyzer::Php
     # literal input name.
     protected def each_superglobal_read(code : String, & : String, String ->) : Nil
       code.scan(SUPERGLOBAL_READ_RE) do |m|
-        yield m[1], m[3] if static_php_input_name?(m[3], m[2])
+        if input_name = php_input_name_value(m[3], m[2])
+          yield m[1], input_name
+        end
       end
       code.scan(FILTER_INPUT_READ_RE) do |m|
-        yield m[1], m[3] if static_php_input_name?(m[3], m[2])
+        if input_name = php_input_name_value(m[3], m[2])
+          yield m[1], input_name
+        end
       end
     end
 
@@ -553,6 +557,16 @@ module Analyzer::Php
       true
     end
 
+    # Return the PHP string value of a literal request name. In a double-
+    # quoted key, `\$` is a literal dollar and the escape slash is not part
+    # of the input name; preceding slash pairs still collapse correctly.
+    protected def php_input_name_value(name : String, quote : String) : String?
+      return unless static_php_input_name?(name, quote)
+      return name unless quote == "\"" && name.includes?("\\$")
+
+      name.gsub(/\\+\$/) { |escaped| "\\" * ((escaped.size - 1) // 2) + "$" }
+    end
+
     # Input an `Illuminate\Http\Request` handler body reads: accessor calls,
     # dynamic properties and the keys of its validation rules. Body inputs
     # come back as "form". `klass`, the source of the class the body belongs
@@ -565,20 +579,28 @@ module Analyzer::Php
       end
       body.scan(ILLUMINATE_HELPER_READ_RE) do |m|
         if name = m[2]?
-          params << Param.new(name, "", "form") if static_php_input_name?(name, m[1])
+          if input_name = php_input_name_value(name, m[1])
+            params << Param.new(input_name, "", "form")
+          end
         else
           m[3].scan(/(['"])([^'"]+)\1/) do |entry|
-            params << Param.new(entry[2], "", "form") if static_php_input_name?(entry[2], entry[1])
+            if input_name = php_input_name_value(entry[2], entry[1])
+              params << Param.new(input_name, "", "form")
+            end
           end
         end
       end
       params << Param.new("Authorization", "", "header") if body.matches?(ILLUMINATE_BEARER_RE)
       body.scan(ILLUMINATE_REQUEST_READ_RE) do |m|
-        params << Param.new(m[3], "", illuminate_read_type(m[1])) if static_php_input_name?(m[3], m[2])
+        if input_name = php_input_name_value(m[3], m[2])
+          params << Param.new(input_name, "", illuminate_read_type(m[1]))
+        end
       end
       body.scan(ILLUMINATE_MULTI_READ_RE) do |m|
         m[1].scan(/(['"])([^'"]+)\1/) do |name|
-          params << Param.new(name[2], "", "form") if static_php_input_name?(name[2], name[1])
+          if input_name = php_input_name_value(name[2], name[1])
+            params << Param.new(input_name, "", "form")
+          end
         end
       end
       body.scan(ILLUMINATE_DYNAMIC_READ_RE) do |m|
