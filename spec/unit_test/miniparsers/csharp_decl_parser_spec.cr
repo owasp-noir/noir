@@ -10,6 +10,19 @@ private def method(unit : Noir::CSharpDecl::Unit, name : String) : Noir::CSharpD
 end
 
 describe Noir::CSharpDeclParser do
+  it "reuses declarations when only comment text changes" do
+    padding = "x" * 1024
+    first_source = "class Widget {}\n// #{padding}\n"
+    second_source = "class Widget {}\n// #{padding.gsub("x", "y")}\n"
+
+    first = parse(first_source)
+    second = parse(second_source)
+
+    first.object_id.should eq second.object_id
+    second.types.map(&.name).should eq ["Widget"]
+    second.types.first.line.should eq 0
+  end
+
   it "reads namespaces, generic and partial types and their base lists" do
     unit = parse(<<-CS)
       namespace Outer
@@ -169,9 +182,11 @@ describe Noir::CSharpDeclParser do
     source = ->(n : Int32) { "namespace N;\npublic class C : ControllerBase\n{\n" + (0...n).join { |i| member.call(i) } + "}\n" }
     small = source.call(1000)
     large = source.call(8000)
-    parse(small)
+    Noir::CSharpDeclParser.clear_parse_cache!
     small_time = Time.measure { parse(small) }
+    Noir::CSharpDeclParser.clear_parse_cache!
     large_time = Time.measure { parse(large) }
+    Noir::CSharpDeclParser.clear_parse_cache!
     parse(large).types.first.methods.size.should eq 8000
     (large_time / small_time).should be < 24
   end
