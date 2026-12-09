@@ -20,6 +20,8 @@ module Analyzer::Haskell
       handler_bodies = include_callee ? build_handler_bodies : HandlerBodies.new
 
       all_files.each do |path|
+        next if file_role(path, Noir::FileRole::HASKELL_TEST_DIR).test?
+
         if route_file?(path)
           # The expanded path canonicalizes the dedup key only. Reporting it
           # as well recorded an absolute machine path in `code_paths`, while
@@ -36,24 +38,45 @@ module Analyzer::Haskell
         next unless haskell_source?(path)
 
         content = read_file_content(path)
-        extract_inline_route_blocks(content).each do |block|
+        next unless content.includes?("parseRoutes")
+        next if file_role(path, Noir::FileRole::HASKELL_TEST_FILE, content: content).test?
+
+        cleaned = Helper.strip_haskell_comments(content)
+        extract_inline_route_blocks(cleaned).each do |block|
           process_route_content(path, block[:text], include_callee, handler_bodies, block[:line_offset])
         end
 
-        extract_external_route_paths(content).each do |relative_path|
-          referenced_path = File.expand_path(relative_path, File.dirname(path))
-          next unless File.exists?(referenced_path)
-          next if File.directory?(referenced_path)
+        extract_external_route_paths(cleaned).each do |relative_path|
+          referenced_path = resolve_external_route_path(relative_path, path)
+          next unless referenced_path
           next if processed_route_files.includes?(referenced_path)
 
-          # Resolved against the referencing file's directory, so report it
-          # the way the walker saw it rather than as an absolute path.
+          # Resolved against the referencing file's directory or scan base, so
+          # report it the way the walker saw it rather than as an absolute path.
           process_route_content(walked_path(referenced_path), read_file_content(referenced_path), include_callee, handler_bodies)
           processed_route_files << referenced_path
         end
       end
 
       @result
+    end
+
+    private def resolve_external_route_path(relative_path : String, source_path : String) : String?
+      candidates = [
+        File.expand_path(relative_path, File.dirname(source_path)),
+        File.expand_path(relative_path, configured_base_for(source_path)),
+      ]
+      candidates.each do |candidate|
+        return candidate if File.exists?(candidate) && !File.directory?(candidate)
+      end
+      nil
+    end
+
+    private def haskell_files : Array(String)
+      files = get_files_by_extension(".hs")
+      lhs = get_files_by_extension(".lhs")
+      return files if lhs.empty?
+      files + lhs
     end
 
     private def haskell_source?(path : String) : Bool
@@ -69,11 +92,15 @@ module Analyzer::Haskell
     private def build_handler_bodies : HandlerBodies
       handlers = HandlerBodies.new
 
-      all_files.each do |path|
-        next unless haskell_source?(path)
+      haskell_files.each do |path|
+        next if file_role(path, Noir::FileRole::HASKELL_TEST_DIR).test?
 
-        Noir::HaskellCalleeExtractor.function_bodies(read_file_content(path), path).each do |body|
-          key = handler_key(configured_base_for(path), body[:name])
+        content = read_file_content(path)
+        next if file_role(path, Noir::FileRole::HASKELL_TEST_FILE, content: content).test?
+
+        base_path = configured_base_for(path)
+        Noir::HaskellCalleeExtractor.function_bodies(content, path).each do |body|
+          key = handler_key(base_path, body[:name])
           (handlers[key] ||= [] of HandlerBody) << body
         end
       end
@@ -197,7 +224,7 @@ module Analyzer::Haskell
       buffer_line = 1
 
       content.each_line.with_index(1) do |raw_line, line_number|
-        line = raw_line.sub(/\n\z/, "").sub(/\r\z/, "")
+        line = raw_line.chomp
 
         if buffer.empty?
           buffer = line
@@ -234,14 +261,16 @@ module Analyzer::Haskell
 
     private def leading_spaces(line : String) : Int32
       count = 0
-      line.each_char do |char|
-        break unless char == ' '
+      line.each_byte do |b|
+        break unless b == ' '.ord
         count += 1
       end
       count
     end
 
     private def strip_route_comment(line : String) : String
+      return line unless line.includes?("--")
+
       chars = line.chars
       brace_depth = 0
       index = 0
