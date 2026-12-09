@@ -406,11 +406,11 @@ module Noir::CHttpSupport
       return s.byte_slice(1, s.bytesize - 2)
     end
     String.build do |io|
-      s.scan(STRING_PART) do |m|
-        if literal = m[1]?
+      s.scan(STRING_PART) do |part|
+        if literal = part[1]?
           io << literal
         else
-          io << (string_value(unit.defines[m[2]]?, unit, depth + 1) || return)
+          io << (string_value(unit.defines[part[2]]?, unit, depth + 1) || return)
         end
       end
     end
