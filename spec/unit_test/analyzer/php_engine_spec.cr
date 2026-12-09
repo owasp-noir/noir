@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../../src/models/code_locator"
 require "../../../src/analyzer/engines/php_engine"
 
 class PhpEngineSpecHarness < Analyzer::Php::PhpEngine
@@ -15,6 +16,10 @@ class PhpEngineSpecHarness < Analyzer::Php::PhpEngine
   # through a full Laravel route scan.
   def interpolate(path : String) : String
     normalize_php_interpolation(path)
+  end
+
+  def project_root_for(path : String) : String
+    composer_project_root(path)
   end
 
   def request_params(body : String) : Array(Param)
@@ -77,5 +82,41 @@ describe Analyzer::Php::PhpEngine do
     names = PhpEngineSpecHarness.new(create_test_options).request_params(body).map(&.name)
     # `ignored` is read by `$request->only(...)`, not taken for a rule key.
     names.should eq(["ignored", "title", "author", "tags", "slug"])
+  end
+
+  it "finds the nearest Composer root and respects path boundaries" do
+    base = File.tempname("php_composer_roots")
+    app = File.join(base, "app")
+    nested = File.join(app, "packages", "api")
+    sibling = File.join(base, "app2")
+
+    CodeLocator.instance.clear_all
+    [app, nested, sibling].each do |root|
+      CodeLocator.instance.register_file(File.join(root, "composer.json"), "{}")
+    end
+
+    analyzer = PhpEngineSpecHarness.new(create_test_options)
+    analyzer.project_root_for(File.join(nested, "src", "Controller.php")).should eq(nested)
+    analyzer.project_root_for(File.join(app, "routes", "api.php")).should eq(app)
+    analyzer.project_root_for(File.join(sibling, "routes", "api.php")).should eq(sibling)
+    analyzer.project_root_for(File.join(base, "app3", "routes", "api.php")).should eq("")
+  ensure
+    CodeLocator.instance.clear_all
+  end
+
+  it "resolves Composer roots in a large monorepo by walking path ancestors" do
+    base = File.tempname("php_composer_monorepo")
+    roots = (0...12).map { |index| File.join(base, "apps", "app#{index}") }
+
+    CodeLocator.instance.clear_all
+    roots.each do |root|
+      CodeLocator.instance.register_file(File.join(root, "composer.json"), "{}")
+    end
+
+    analyzer = PhpEngineSpecHarness.new(create_test_options)
+    analyzer.project_root_for(File.join(roots.last, "routes", "api.php")).should eq(roots.last)
+    analyzer.project_root_for(File.join(base, "apps", "app12", "routes", "api.php")).should eq("")
+  ensure
+    CodeLocator.instance.clear_all
   end
 end
