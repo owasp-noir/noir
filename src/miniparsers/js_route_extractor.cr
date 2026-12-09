@@ -1996,7 +1996,10 @@ module Noir
       end
       source = stripped_source(path)
       constants = string_constants(source)
-      JSMountPrefix.environment_constants(source, path, constants) if mark_defaults
+      if mark_defaults
+        JSMountPrefix.configured_prefix_constants(source, path, constants)
+        JSMountPrefix.environment_constants(source, path, constants)
+      end
       @@exported_constants_mutex.synchronize { ExtractionResultCache.store_capped(@@exported_constants, {path, mark_defaults}, constants, 512) }
     end
 
