@@ -235,7 +235,8 @@ module Analyzer::Dart
       return unless methods.all? { |verb| branches.has_key?(verb) }
 
       common_params = Helper.request_params(mask_method_branches(body, branches))
-      function_bodies = local_function_bodies(cleaned)
+      handler_calls = branches.values.flat_map { |branch| local_handler_calls(branch[:body]) }.uniq
+      function_bodies = local_function_bodies(cleaned, handler_calls)
       methods.each_with_object({} of String => Array(Param)) do |verb, result|
         branch = branches[verb]?
         next unless branch
@@ -340,16 +341,34 @@ module Analyzer::Dart
       chars.join
     end
 
-    private def local_function_bodies(cleaned : String) : Hash(String, String)
+    private def local_function_bodies(cleaned : String, requested_names : Array(String)) : Hash(String, String)
       bodies = {} of String => String
-      offsets = Noir::CharOffsets.new(cleaned)
+      return bodies if requested_names.empty?
+
+      declarations = {} of String => Int32
       cleaned.scan(LOCAL_FUNCTION_DEF_REGEX) do |match|
-        name = match[1]
         open_paren = (match.end(0) || 0) - 1
+        declarations[match[1]] = open_paren
+      end
+      return bodies unless requested_names.any? { |name| declarations.has_key?(name) }
+
+      offsets = Noir::CharOffsets.new(cleaned)
+      pending = requested_names.dup
+      visited = Set(String).new
+      index = 0
+      while index < pending.size
+        name = pending[index]
+        index += 1
+        next unless visited.add?(name)
+        open_paren = declarations[name]?
+        next unless open_paren
         close_paren = Helper.find_matching_paren(cleaned, open_paren, offsets)
         next unless close_paren
         body_info = Noir::DartCalleeExtractor.extract_body_after(cleaned, offsets.byte(close_paren + 1))
-        bodies[name] = body_info[0] if body_info
+        if body_info
+          bodies[name] = body_info[0]
+          pending.concat(local_handler_calls(body_info[0]))
+        end
       end
       bodies
     end
