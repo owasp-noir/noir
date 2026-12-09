@@ -33,6 +33,22 @@ describe "OutputBuilderJson" do
     first_endpoint["url"].as_s.should eq("/test")
     first_endpoint["method"].as_s.should eq("GET")
     first_endpoint["params"].as_a.size.should eq(1)
+    first_endpoint["requires"]?.should be_nil
+  end
+
+  it "rolls up the access requirements from every guard" do
+    builder = OutputBuilderJson.new(create_test_options)
+    builder.io = IO::Memory.new
+    endpoint = Endpoint.new("/admin", "GET")
+    requirement = Access::Clause.new([Access::Atom.new(:role, "ADMIN")], "@RolesAllowed", "Admin.java", 5)
+    endpoint.add_tag(Tag.new("auth", "roles", "jaxrs_auth", requires: [requirement]))
+    endpoint.add_tag(Tag.new("authz", "custom guard", "custom_auth"))
+
+    builder.print([endpoint])
+    row = JSON.parse(builder.io.to_s)["endpoints"][0]
+    row["requires"][0].should eq(row["tags"][0]["requires"][0])
+    row["requires"][1]["any_of"][0]["kind"].as_s.should eq("unresolved")
+    Access.of(Endpoint.from_json(row.to_json)).should eq(Access.of(endpoint))
   end
 
   it "print with endpoints and passive results" do

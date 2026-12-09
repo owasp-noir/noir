@@ -187,7 +187,9 @@ module Analyzer::Php
                                 controller : Array(CtorName) = NO_CTOR_NAMES) : Nil
       firm = controller.compact_map { |(name, note)| name unless note }
       statement = expand_middleware_vars(statement, arrays, at)
-      candidates = [statement_guard(path, names + firm, statement, imports), check]
+      local_middleware = middleware_names(statement, imports)
+      middleware = names + firm + local_middleware
+      candidates = [statement_guard(path, middleware, statement), check]
       controller.each do |(name, note)|
         next unless note && (desc = route_guard(path, [name]))
         candidates << "#{desc} (controller constructor: #{note})"
@@ -197,11 +199,10 @@ module Analyzer::Php
       # `can:` is the `Authorize` middleware: `Gate::authorize` answers 403
       # when the ability is denied.
       # ponytail: a `->withoutMiddleware('can:...')` on the route is not subtracted.
-      ability = (names + firm).find(&.starts_with?("can:"))
-      ability ||= middleware_names(statement, imports).find(&.starts_with?("can:")) if statement.includes?("can:")
-      return unless guard || ability
+      ability = middleware.find(&.starts_with?("can:"))
+      return unless guard || ability || middleware.present? || controller.present?
 
-      requires = route_requires(path, names + firm + middleware_names(statement, imports), check, controller)
+      requires = route_requires(path, middleware, check, controller)
       # The authz tag carries the `can:` entries; the auth tag, when there is
       # one, everything else.
       can, other = guard && ability ? requires.partition(&.[0].starts_with?("can:")) : {requires, requires}
@@ -212,6 +213,9 @@ module Analyzer::Php
       if ability
         description = "Protected by Laravel #{ability} middleware"
         endpoint.add_tag(Tag.new("authz", description, "php_auth", requires: guard_requires(can, description)))
+      elsif !guard && (entry = requires.find { |_, clauses| clauses.any? { |clause| LaravelAccess.declares_access?(clause.source) || clause.any_of.any? { |atom| Access::VALUED_KINDS.includes?(atom.kind) } } })
+        description = "Protected by Laravel #{entry[1].first.source} middleware"
+        endpoint.add_tag(Tag.new("authz", description, "php_auth", requires: guard_requires(requires, description)))
       end
     end
 
@@ -352,8 +356,7 @@ module Analyzer::Php
 
     # As in Laravel, the statement adds its `->middleware(...)` /
     # `'middleware' =>` names and `->withoutMiddleware(...)` takes names away.
-    private def statement_guard(path : String, names : Array(String), statement : String, imports : Hash(String, String)) : String?
-      names += middleware_names(statement, imports) if statement.includes?("iddleware")
+    private def statement_guard(path : String, names : Array(String), statement : String) : String?
       if statement.includes?("withoutMiddleware")
         statement.scan(WITHOUT_MIDDLEWARE_RE) do |m|
           # ponytail: a class, an unreadable list, or a guarding name the route

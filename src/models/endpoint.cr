@@ -9,6 +9,19 @@ struct Endpoint
   property url, method, params, protocol, kind, details, tags, callees, internal
   property ai_context : AIContext?
 
+  protected def on_to_json(json : JSON::Builder)
+    requires = Access.of(self)
+    json.field("requires", requires) unless requires.empty?
+  end
+
+  protected def on_to_yaml(yaml : YAML::Nodes::Builder)
+    requires = Access.of(self)
+    unless requires.empty?
+      "requires".to_yaml(yaml)
+      requires.to_yaml(yaml)
+    end
+  end
+
   # Distinguishes request-condition variants in serialized service references.
   @[JSON::Field(ignore_serialize: service_variant.nil?)]
   @[YAML::Field(ignore_serialize: service_variant.nil?)]

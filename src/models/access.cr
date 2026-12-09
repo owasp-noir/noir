@@ -129,6 +129,8 @@ module Access
       [Clause.unresolved(tag.description, tag.description, tag.path, tag.line)]
     when "anonymous"
       [Clause.new([Atom.new(Kind::Anonymous)], tag.description, tag.path, tag.line)]
+    when "denied"
+      [Clause.new([Atom.new(Kind::Deny)], tag.description, tag.path, tag.line)]
     else
       [] of Clause
     end
@@ -153,6 +155,19 @@ module Access
   def self.principals(clauses : Enumerable(Clause)) : Array(Atom)
     held = clauses.flat_map(&.any_of).select { |atom| atom.kind.role? || atom.kind.permission? || atom.kind.scope? }
     [Atom.new(Kind::Anonymous), Atom.new(Kind::Authenticated)] + held.uniq.sort!
+  end
+
+  # The principal satisfies a value requirement, and adding other recorded
+  # values can satisfy the remaining clauses. Used by the matrix when the
+  # single-value principal fails on its own.
+  def self.partial?(clauses : Array(Clause), principal : Atom) : Bool
+    return false unless VALUED_KINDS.includes?(principal.kind)
+    contributes = clauses.any? do |clause|
+      clause.any_of.includes?(principal) && clause.any_of.none? { |atom| atom.kind.anonymous? || atom.kind.authenticated? }
+    end
+    contributes && clauses.all? do |clause|
+      clause.any_of.any? { |atom| VALUED_KINDS.includes?(atom.kind) || atom.kind.anonymous? || atom.kind.authenticated? }
+    end
   end
 
   # Clauses are matched on their atoms alone: source and location are kept
