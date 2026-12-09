@@ -2415,6 +2415,7 @@ module Analyzer::Ruby
       params_method = Hash(String, Array(Param)).new
       params_body_by_action = Hash(String, Array(Param)).new
       params_query_by_action = Hash(String, Array(Param)).new
+      json_params_by_action = Hash(String, Array(Param)).new
       defined_actions = Set(String).new
       helper_calls_by_action = Hash(String, Array(String)).new
       callees_by_action = Hash(String, Array(Noir::RubyCalleeExtractor::Entry)).new
@@ -2451,6 +2452,7 @@ module Analyzer::Ruby
       # Subscript reads wrapped over lines (`request.headers[` / `"X-Key"` /
       # `]`) are read off this folded view; see the `'['` scans below.
       folded_lines = Noir::CallFold.fold(controller_lines) { |l| Noir::LineComment.strip(l, '#') }
+      json_body = RubyJsonBody.new
       # Names that stand for `params` (see `spell_out_params`): helpers
       # returning `params.require(key)`, and the current method's locals
       # bound to `params.require(:x)` / `params[:x]`. A binding's own read of
@@ -2468,12 +2470,20 @@ module Analyzer::Ruby
         # `def index = render(...)` has a space before it.
         if line.includes?("def ") && (def_match = line.match(METHOD_DEF))
           this_method = func_name = def_match[1]
+          json_body = RubyJsonBody.new
           # An unclosed `permit(` must not swallow the next action's permits.
           permit_buf = nil
           locals.clear
           defined_actions << func_name
           action_lines[func_name] = index + 1
           method_bodies[this_method] ||= [] of String
+        end
+
+        unless this_method.empty?
+          ruby_json_body_params(folded_lines[index], json_body).each do |param|
+            json_params_by_action[this_method] ||= [] of Param
+            push_unique_param(json_params_by_action[this_method], param)
+          end
         end
 
         unless this_method.empty?
@@ -2619,6 +2629,11 @@ module Analyzer::Ruby
             end
           end
         end
+      end
+
+      json_params_by_action.each do |method, params|
+        body_params = params_body_by_action[method] ||= [] of Param
+        params.each { |param| push_unique_param(body_params, param) }
       end
 
       helper_keys_by_action = Hash(String, Hash(String, Set(String))).new

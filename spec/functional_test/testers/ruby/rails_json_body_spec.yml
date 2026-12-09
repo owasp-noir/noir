@@ -1,0 +1,8 @@
+fixture: fixtures/ruby/rails_json_body/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/webhook"
+    method: "POST"
+    params:
+      - {name: "secret", type: "json"}
+      - {name: "orderId", type: "json"}

@@ -1,9 +1,18 @@
 require "../../models/analyzer"
 require "../../miniparsers/ruby_callee_extractor"
 require "../../miniparsers/extraction_result_cache"
+require "../../utils/jvm_delimiter"
+require "../../utils/top_level_split"
 require "../../utils/text_file"
 
 module Analyzer::Ruby
+  # Request body variables tracked while a controller or route block is
+  # scanned. Rails and Sinatra share the same JSON body access idioms.
+  class RubyJsonBody
+    getter raw = Set(String).new
+    getter parsed = Set(String).new
+  end
+
   abstract class RubyEngine < Analyzer
     HTTP_VERBS = ["get", "post", "put", "delete", "patch", "head", "options"]
 
@@ -223,6 +232,63 @@ module Analyzer::Ruby
 
     protected def parallel_file_scan(&block : String -> Nil) : Nil
       scan_files(get_files_by_extensions(RUBY_SOURCE_EXTENSIONS), &block)
+    end
+
+    JSON_BODY_ASSIGN_RE  = /(?<![\w.@$])([a-z_]\w*)\s*(\|\|=|=(?![=~>]))/
+    JSON_BODY_RAW_RE     = /\Arequest\.body\.read\b(?:\(\s*\))?/
+    JSON_BODY_PARSE_RE   = /(?<![\w.:])(?:::)?JSON\.parse!?\s*(\()\s*(request\.body\.read\b(?:\(\s*\))?|[a-z_]\w*)\s*(?=[,)])/
+    JSON_BODY_KEY_RE     = /\A\s*(?:\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]|\.(?:fetch|dig)\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])\s*(?=[,)]))/
+    JSON_BODY_RHS_END_RE = /\A\s*(?:\z|[})]|\b(?:end|if|unless)\b)/
+    JSON_BODY_STATEMENTS = Noir::TopLevelSplit::Rules.new
+
+    protected def ruby_json_body_params(line : String, body : RubyJsonBody) : Array(Param)
+      params = [] of Param
+      return params if body.raw.empty? && body.parsed.empty? && !line.includes?("JSON") && !line.includes?("request.body")
+
+      statements = line.includes?(';') ? Noir::TopLevelSplit.split(line, ';', JSON_BODY_STATEMENTS) : [line]
+      statements.each do |statement|
+        masked = Noir::RubyCalleeExtractor.strip_comment(statement)
+        assignment = JSON_BODY_ASSIGN_RE.match(masked)
+        parsed_rhs = false
+
+        # Read existing parsed values before updating an assignment so
+        # `data = data["customer"]` still reads the old data object.
+        body.parsed.each do |var|
+          next unless masked.includes?(var)
+          masked.scan(/(?<![\w.@$])#{Regex.escape(var)}\b/) do |match|
+            add_ruby_json_key(params, statement[match.end(0)..])
+          end
+        end
+
+        masked.scan(JSON_BODY_PARSE_RE) do |match|
+          source = match[2]
+          next unless source.starts_with?("request.body.read") || body.raw.includes?(source)
+          next unless close = Noir::JvmDelimiter.find_matching_delimiter(masked, match.begin(1), '(', ')')
+          add_ruby_json_key(params, statement[(close + 1)..])
+          if assignment && match.begin(0) >= assignment.end(0) && masked[assignment.end(0)...match.begin(0)].blank?
+            parsed_rhs = masked[(close + 1)..].matches?(JSON_BODY_RHS_END_RE)
+          end
+        end
+
+        next unless assignment
+        name = assignment[1]
+        next if assignment[2] == "||=" && (body.raw.includes?(name) || body.parsed.includes?(name))
+
+        rhs = masked[assignment.end(0)..].lstrip
+        raw = JSON_BODY_RAW_RE.match(rhs)
+        body.raw.delete(name)
+        body.parsed.delete(name)
+        body.raw << name if raw && rhs[raw.end(0)..].matches?(JSON_BODY_RHS_END_RE)
+        body.parsed << name if parsed_rhs
+      end
+      params
+    end
+
+    private def add_ruby_json_key(params : Array(Param), suffix : String)
+      if match = JSON_BODY_KEY_RE.match(suffix)
+        name = (match[1]? || match[2]? || match[3]? || match[4]?).to_s
+        params << Param.new(name, "", "json")
+      end
     end
 
     # The file's text with the parts Ruby never runs blanked out: `=begin` …
