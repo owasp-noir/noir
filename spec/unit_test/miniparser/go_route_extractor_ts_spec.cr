@@ -2222,4 +2222,19 @@ describe "Noir::TreeSitterGoRouteExtractor string factories" do
 
     Noir::TreeSitterGoRouteExtractor.router_builder_name_factory_fields(source, Set{"Register"}).should eq({"Register" => Set{"MigrationStruct"}})
   end
+
+  it "leaves multiple Name calls unresolved when the seed would be ambiguous" do
+    source = <<-GO
+      package handler
+      type Web struct { MigrationStruct func() Migrator }
+      func (mw *Web) Register(g *echo.Group) {
+          ms := mw.MigrationStruct()
+          other := lookup()
+          g.GET("/"+ms.Name()+"/auth", handler)
+          g.GET("/"+other.Name()+"/other", handler)
+      }
+      GO
+
+    Noir::TreeSitterGoRouteExtractor.router_builder_name_factory_fields(source, Set{"Register"}).should eq(Hash(String, Set(String)).new)
+  end
 end

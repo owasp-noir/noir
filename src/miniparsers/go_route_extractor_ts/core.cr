@@ -1624,11 +1624,18 @@ module Noir
           name = Noir::TreeSitter.field(declaration, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || next
           next unless builders.includes?(name)
           body = Noir::TreeSitter.field(declaration, "body") || next
+          name_calls = 0
+          fields = Set(String).new
           Noir::TreeSitter.walk(body) do |call|
             next unless Noir::TreeSitter.node_type(call) == "call_expression"
             function = Noir::TreeSitter.field(call, "function") || next
             next unless Noir::TreeSitter.node_type(function) == "selector_expression"
             next unless Noir::TreeSitter.field(function, "field").try { |f| Noir::TreeSitter.node_text(f, source) } == "Name"
+            arguments = Noir::TreeSitter.field(call, "arguments") || next
+            has_arguments = false
+            Noir::TreeSitter.each_named_arg(arguments) { |_| has_arguments = true }
+            next if has_arguments
+            name_calls += 1
             receiver = Noir::TreeSitter.field(function, "operand").try { |n| Noir::TreeSitter.node_text(n, source) } || next
             next unless receiver.matches?(Noir::GoBinding::IDENT)
             value = Noir::GoBinding.local(receiver, call, source).try(&.value) || next
@@ -1636,8 +1643,11 @@ module Noir
             factory = Noir::TreeSitter.field(value, "function") || next
             next unless Noir::TreeSitter.node_type(factory) == "selector_expression"
             field = Noir::TreeSitter.field(factory, "field").try { |f| Noir::TreeSitter.node_text(f, source) } || next
-            (result[name] ||= Set(String).new) << field
+            fields << field
           end
+          # The current route seed is keyed by method name, so it is only
+          # precise when this builder has one zero-argument Name() call.
+          result[name] = fields if name_calls == 1 && fields.size == 1
         end
       end
       result
