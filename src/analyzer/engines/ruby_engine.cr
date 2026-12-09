@@ -181,11 +181,69 @@ module Analyzer::Ruby
     RACK_ENV_HEADER_RE = /request\.env\[\s*['"]HTTP_([^'"]+)['"]\s*\]/
 
     protected def each_rack_env_header(line : String, &)
-      line.scan(RACK_ENV_HEADER_RE) do |m|
+      return unless line.includes?("request.env")
+
+      source = Noir::RubyCalleeExtractor.strip_comment(line, preserve_strings: true)
+      return unless source.includes?("request.env")
+
+      source.scan(RACK_ENV_HEADER_RE) do |m|
+        next unless ruby_code_position?(source, m.begin(0))
+
         # `HTTP_VERSION` is the server's protocol variable, not a header.
         next if m[1] == "VERSION"
         yield m[1].split('_').map(&.capitalize).join('-')
       end
+    end
+
+    # Param extractors keep quoted keys intact (`params["id"]`), so matching
+    # them against a string-preserving line also sees examples in messages.
+    # Check only candidate matches and reject positions inside ordinary Ruby
+    # strings. Double-quoted interpolation remains executable:
+    # `"#{params[:id]}"` is still a real request read.
+    protected def ruby_code_position?(source : String, offset : Int32) : Bool
+      return false if offset >= source.bytesize
+
+      quote = 0_u8
+      escaped = false
+      interpolation_depth = -1
+      index = 0
+
+      while index < offset
+        byte = source.byte_at(index)
+        if quote != 0
+          if escaped
+            escaped = false
+          elsif byte == '\\'.ord
+            escaped = true
+          elsif quote == '"'.ord && interpolation_depth < 0 &&
+                byte == '#'.ord && index + 1 < offset &&
+                source.byte_at(index + 1) == '{'.ord
+            quote = 0_u8
+            interpolation_depth = 0
+            index += 1
+          elsif byte == quote
+            quote = 0_u8
+          end
+        elsif interpolation_depth >= 0
+          if byte == '"'.ord || byte == '\''.ord || byte == '`'.ord
+            quote = byte
+          elsif byte == '{'.ord
+            interpolation_depth += 1
+          elsif byte == '}'.ord
+            if interpolation_depth == 0
+              interpolation_depth = -1
+              quote = '"'.ord.to_u8
+            else
+              interpolation_depth -= 1
+            end
+          end
+        elsif byte == '"'.ord || byte == '\''.ord || byte == '`'.ord
+          quote = byte
+        end
+        index += 1
+      end
+
+      quote == 0
     end
 
     # Ruby's `"#{expr}"` interpolation in a route literal — e.g.
