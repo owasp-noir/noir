@@ -12,7 +12,7 @@ module Noir
     @modules = {} of String => TsDtoModule
     @mutex = Mutex.new
 
-    def initialize(&@read : String -> String)
+    def initialize(@literal_keys : Hash(String, String) = {} of String => String, &@read : String -> String)
     end
 
     def fields(type : String, path : String) : Array(String)?
@@ -33,7 +33,7 @@ module Noir
       cached = @mutex.synchronize { @modules[path]? }
       return cached if cached
       parsed = begin
-        TsDtoModule.parse(@read.call(path), path)
+        TsDtoModule.parse(@read.call(path), path, @literal_keys)
       rescue
         TsDtoModule.new
       end

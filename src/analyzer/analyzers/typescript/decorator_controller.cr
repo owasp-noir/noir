@@ -34,6 +34,12 @@ module Analyzer::Typescript
       content.matches?({{ "#{@type}::IMPORT_RE".id }})
     end
 
+    # Most decorator analyzers do not have a source-level global prefix.
+    # Frameworks that read one from a bootstrap file opt in explicitly.
+    protected def global_prefix_source?(_content : String, _path : String) : Bool
+      false
+    end
+
     # Nest's DTO fields are not read here: each framework names its own
     # whole-object decorators (`@QueryParams`, `@BodyParams`).
     protected def reads_dto? : Bool
@@ -41,11 +47,12 @@ module Analyzer::Typescript
     end
 
     private def extract_decorator_parameters(params : Array(Noir::TsDecoratorExtractor::Parameter), endpoint : Endpoint,
-                                             dto_fields : DtoFields)
+                                             dto_fields : DtoFields, uploaded_fields : Set(String))
       params.each_with_index do |param, index|
         param.decorators.each do |decorator|
           next unless param_decorator?(decorator)
           type, fallback = {{ "#{@type}::PARAMS".id }}[decorator.name]? || next
+          next if {"UploadedFile", "UploadedFiles"}.includes?(decorator.name) && !uploaded_fields.empty?
           if fields = dto_fields[{index, decorator.name}]?
             fields.each { |field| endpoint.push_param(Param.new(field, "", type)) }
             next

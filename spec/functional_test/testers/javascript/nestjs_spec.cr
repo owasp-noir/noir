@@ -39,10 +39,10 @@ expected_endpoints = [
     Param.new("include", "", "query"),
     Param.new("x-token", "", "header"),
   ]),
-  # FileInterceptor field names are the actual upload body surface.
+  # FileInterceptor field names are the actual upload body surface; the
+  # handler's local UploadedFile parameter name is not another form field.
   Endpoint.new("/admin/upload", "POST", [
     Param.new("avatar", "", "body"),
-    Param.new("file", "", "body"),
   ]),
   # Method-level URI versioning.
   Endpoint.new("/v2/admin/versioned", "GET"),

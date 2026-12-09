@@ -1,0 +1,53 @@
+fixture: fixtures/typescript/nestjs_accuracy/
+counts: {techs: 1, endpoints: 12}
+endpoints:
+  - url: "/accuracy/typed-query"
+    method: "GET"
+    params:
+      - {name: "searchBy", type: "query"}
+  - url: "/accuracy/documented-query"
+    method: "GET"
+    params:
+      - {name: "searchBy", type: "query"}
+  - url: "/accuracy/conditional-query"
+    method: "GET"
+    params:
+      - {name: "searchBy", type: "query"}
+  - url: "/accuracy/expression-query"
+    method: "GET"
+    params:
+      - {name: "searchBy", type: "query"}
+  - url: "/accuracy/disabled-query"
+    method: "GET"
+    params:
+      - {name: "x-revision", type: "header"}
+  - url: "/accuracy/documented-header"
+    method: "GET"
+    params:
+      - {name: "x-revision", type: "header"}
+  - url: "/accuracy/default-header"
+    method: "GET"
+    params:
+      - {name: "x-default-revision", type: "header"}
+  - url: "/accuracy/default-arrow-header"
+    method: "GET"
+    params:
+      - {name: "x-arrow-revision", type: "header"}
+  - url: "/accuracy/batch"
+    method: "POST"
+    params:
+      - {name: "displayName", type: "body"}
+      - {name: "itemId", type: "body"}
+  - url: "/accuracy/files"
+    method: "POST"
+    params:
+      - {name: "assetData", type: "body"}
+      - {name: "sidecarData", type: "body"}
+  - url: "/accuracy/single-file"
+    method: "POST"
+    params:
+      - {name: "proof", type: "body"}
+  - url: "/accuracy/raw-files"
+    method: "POST"
+    params:
+      - {name: "files", type: "body"}
