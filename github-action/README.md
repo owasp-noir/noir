@@ -71,6 +71,7 @@ jobs:
           use_all_taggers: 'true'
           include_path: 'true'
           verbose: 'true'
+          output_file: 'noir-results.json'
 
       - name: Process Results
         env:
@@ -118,10 +119,12 @@ jobs:
 | `endpoints` | The full Noir result document (`{"endpoints": [...], "passive_results": [...], "errors": [...]}`) when `format` is `json` or `jsonl` (JSONL lines are folded into one document). Empty for plain / yaml / oas / mermaid / etc. |
 | `passive_results` | JSON array of passive-scan findings when `format` is `json` / `jsonl`; otherwise `[]`. |
 
-For non-JSON formats the raw scan output is still written to the file
-under `output_file` (default `/tmp/noir_output.json`). Upload it with
+For non-JSON formats, set `output_file` to a path in the workspace (it is
+relative to the workspace) and upload that file with
 `actions/upload-artifact` instead of reading from
-`steps.<id>.outputs.endpoints`.
+`steps.<id>.outputs.endpoints`. Without `output_file` the report goes to
+`/tmp/noir_output.json` inside the action's container, which is gone once
+the step ends.
 
 ## Supported Technologies
 

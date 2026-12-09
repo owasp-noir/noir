@@ -29,7 +29,9 @@ jobs:
           base_path: '.'
 
       - name: Display results
-        run: echo '${{ steps.noir.outputs.endpoints }}' | jq .
+        env:
+          NOIR_ENDPOINTS: ${{ steps.noir.outputs.endpoints }}
+        run: echo "$NOIR_ENDPOINTS" | jq .
 ~~~
 
 - `base_path`: 분석 대상 디렉터리 (`-b/--base-path`)
@@ -84,14 +86,18 @@ jobs:
 | `endpoints` | `format`이 `json`이나 `jsonl`일 때 Noir 결과 문서 전체(`{"endpoints":[...],"passive_results":[...],"errors":[...]}`). 다른 출력 형식이면 빈 값 |
 | `passive_results` | `format`이 `json`이나 `jsonl`일 때 패시브 스캔 결과 JSON 배열. 패시브 스캔을 껐거나, 결과가 없거나, 다른 출력 형식이면 `[]` |
 
-출력값 활용:
+출력값 활용. 출력값 표현식을 `run:`에 직접 쓰지 말고 `env:`로 넘긴 뒤 변수로 읽으세요. 출력값에는 스캔한 코드와 태그 설명의 텍스트가 들어 있어서, 작은따옴표가 하나만 있어도(기본 태그 설명에 "another user's" 같은 문구가 있습니다) `echo '...'`의 따옴표가 일찍 닫혀 스텝이 실패하고, 신뢰할 수 없는 풀 리퀘스트에서는 조작된 값으로 러너에서 명령을 실행할 수 있습니다:
 
 ~~~yaml
 - name: Count endpoints
-  run: echo '${{ steps.noir.outputs.endpoints }}' | jq '.endpoints | length'
+  env:
+    NOIR_ENDPOINTS: ${{ steps.noir.outputs.endpoints }}
+  run: echo "$NOIR_ENDPOINTS" | jq '.endpoints | length'
 
 - name: Show passive issues (if enabled)
-  run: echo '${{ steps.noir.outputs.passive_results }}' | jq '. | length'
+  env:
+    NOIR_PASSIVE: ${{ steps.noir.outputs.passive_results }}
+  run: echo "$NOIR_PASSIVE" | jq '. | length'
 ~~~
 
 ## 예시
@@ -121,12 +127,15 @@ jobs:
           output_file: 'noir-results.json'
 
       - name: Process Results
+        env:
+          NOIR_ENDPOINTS: ${{ steps.noir.outputs.endpoints }}
+          NOIR_PASSIVE: ${{ steps.noir.outputs.passive_results }}
         run: |
           echo "Endpoints discovered:"
-          echo '${{ steps.noir.outputs.endpoints }}' | jq '.endpoints | length'
+          echo "$NOIR_ENDPOINTS" | jq '.endpoints | length'
 
           echo "Passive scan findings:"
-          echo '${{ steps.noir.outputs.passive_results }}' | jq '. | length'
+          echo "$NOIR_PASSIVE" | jq '. | length'
 
       - name: Save detailed results
         uses: actions/upload-artifact@v4

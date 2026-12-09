@@ -29,7 +29,9 @@ jobs:
           base_path: '.'
 
       - name: Display results
-        run: echo '${{ steps.noir.outputs.endpoints }}' | jq .
+        env:
+          NOIR_ENDPOINTS: ${{ steps.noir.outputs.endpoints }}
+        run: echo "$NOIR_ENDPOINTS" | jq .
 ~~~
 
 - `base_path`: Directory to analyze (`-b/--base-path`)
@@ -84,14 +86,18 @@ jobs:
 | `endpoints` | The full Noir result document (`{"endpoints":[...],"passive_results":[...],"errors":[...]}`) when `format` is `json` or `jsonl`. Empty for other formats |
 | `passive_results` | A JSON array of passive-scan findings when `format` is `json` or `jsonl`. `[]` when passive scan is off, found nothing, or the format is anything else |
 
-Consuming outputs:
+Consuming outputs. Hand them to a script through `env:` and read the variable, rather than writing the output expression into `run:`. The outputs carry text from the scanned code and from tag descriptions, so one single quote (built-in tag descriptions say "another user's") closes an `echo '...'` early and fails the step, and on an untrusted pull request a crafted value can run commands on the runner:
 
 ~~~yaml
 - name: Count endpoints
-  run: echo '${{ steps.noir.outputs.endpoints }}' | jq '.endpoints | length'
+  env:
+    NOIR_ENDPOINTS: ${{ steps.noir.outputs.endpoints }}
+  run: echo "$NOIR_ENDPOINTS" | jq '.endpoints | length'
 
 - name: Show passive issues (if enabled)
-  run: echo '${{ steps.noir.outputs.passive_results }}' | jq '. | length'
+  env:
+    NOIR_PASSIVE: ${{ steps.noir.outputs.passive_results }}
+  run: echo "$NOIR_PASSIVE" | jq '. | length'
 ~~~
 
 ## Examples
@@ -121,12 +127,15 @@ jobs:
           output_file: 'noir-results.json'
 
       - name: Process Results
+        env:
+          NOIR_ENDPOINTS: ${{ steps.noir.outputs.endpoints }}
+          NOIR_PASSIVE: ${{ steps.noir.outputs.passive_results }}
         run: |
           echo "Endpoints discovered:"
-          echo '${{ steps.noir.outputs.endpoints }}' | jq '.endpoints | length'
+          echo "$NOIR_ENDPOINTS" | jq '.endpoints | length'
 
           echo "Passive scan findings:"
-          echo '${{ steps.noir.outputs.passive_results }}' | jq '. | length'
+          echo "$NOIR_PASSIVE" | jq '. | length'
 
       - name: Save detailed results
         uses: actions/upload-artifact@v4
