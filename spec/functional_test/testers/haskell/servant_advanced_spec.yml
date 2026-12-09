@@ -3,7 +3,7 @@
 # lists, list ReqBody type, ToServantApi with kind-annotated record, root
 # single-endpoint API, same-name aliases across modules, and test-file gating.
 fixture: fixtures/haskell/servant_advanced/
-counts: {techs: 1, endpoints: 4}
+counts: {techs: 1, endpoints: 5}
 endpoints:
   - url: "/"
     method: "GET"
@@ -18,4 +18,6 @@ endpoints:
     params:
       - {name: "body", type: "body", value: "[Item]"}
   - url: "/ping"
+    method: "GET"
+  - url: "/ToServantApi"
     method: "GET"

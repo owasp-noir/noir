@@ -309,7 +309,9 @@ module Analyzer::Haskell
     # removing the bare word leaves `... :> (<expanded body>)`, a plain nested route.
     private def strip_named_routes(body : String) : String
       return body unless body.includes?("NamedRoutes") || body.includes?("ToServantApi")
-      body.gsub(/\b(?:NamedRoutes|ToServantApi)\b/, " ")
+      body.gsub(/"(?:[^"\\]|\\.)*"|\b(NamedRoutes|ToServantApi)\b/) do |token, match|
+        match[1]? ? " " : token
+      end
     end
 
     private def starts_with_whitespace?(line : String) : Bool
@@ -392,7 +394,7 @@ module Analyzer::Haskell
     private def contains_servant_signature?(body : String) : Bool
       return true if body.includes?(":<|>")
       return true if body.includes?(":>") && body.matches?(SERVANT_VERB_RE)
-      body.matches?(ROOT_VERB_RE)
+      unwrap_route_wrappers(body).matches?(ROOT_VERB_RE)
     end
 
     private def process_api_body(source : String, line_number : Int32, body : String) : Array(Endpoint)
@@ -611,14 +613,9 @@ module Analyzer::Haskell
 
       segments.each_with_index do |segment, idx|
         stripped = segment.strip
-        inner = unwrap_parens(stripped)
-        if inner == stripped
-          if wrapped = unwrap_wrapper_combinator(stripped)
-            inner = wrapped
-          else
-            next
-          end
-        end
+        inner = unwrap_route_wrappers(stripped)
+        next if inner == stripped
+
         sub_routes = split_top_level(inner, ":<|>")
         next if sub_routes.size <= 1
 
@@ -632,6 +629,14 @@ module Analyzer::Haskell
       end
 
       [route]
+    end
+
+    private def unwrap_route_wrappers(text : String) : String
+      route = unwrap_parens(text)
+      while inner = unwrap_wrapper_combinator(route)
+        route = unwrap_parens(inner)
+      end
+      route
     end
 
     # Unwrap Servant wrapper combinators like `Named "name" (A :> B)` or
@@ -692,12 +697,8 @@ module Analyzer::Haskell
     private def flatten_route_segments(raw : String) : Array(String)
       result = [] of String
       split_top_level(raw, ":>").each do |segment|
-        seg = unwrap_parens(segment.strip)
+        seg = unwrap_route_wrappers(segment)
         next if seg.empty?
-
-        if wrapped = unwrap_wrapper_combinator(seg)
-          seg = wrapped
-        end
 
         if split_top_level(seg, ":>").size > 1
           result.concat(flatten_route_segments(seg))

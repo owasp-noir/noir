@@ -51,7 +51,7 @@ module Analyzer::Haskell
           next unless referenced_path
           next if processed_route_files.includes?(referenced_path)
 
-          # Resolved against the referencing file's directory or scan base, so
+          # Resolved against the scan base or referencing file's directory, so
           # report it the way the walker saw it rather than as an absolute path.
           process_route_content(walked_path(referenced_path), read_file_content(referenced_path), include_callee, handler_bodies)
           processed_route_files << referenced_path
@@ -63,11 +63,11 @@ module Analyzer::Haskell
 
     private def resolve_external_route_path(relative_path : String, source_path : String) : String?
       candidates = [
-        File.expand_path(relative_path, File.dirname(source_path)),
         File.expand_path(relative_path, configured_base_for(source_path)),
+        File.expand_path(relative_path, File.dirname(source_path)),
       ]
       candidates.each do |candidate|
-        return candidate if File.exists?(candidate) && !File.directory?(candidate)
+        return candidate if CodeLocator.instance.source_file?(candidate)
       end
       nil
     end
