@@ -9,6 +9,36 @@ require "./file_scan_engine"
 
 module Analyzer::Php
   abstract class PhpEngine < FileScanEngine
+    # A sorted scan is cheap for normal applications. Large monorepos use
+    # ancestor membership so each lookup avoids checking every Composer root.
+    COMPOSER_ROOT_ANCESTOR_LOOKUP_THRESHOLD = 8
+
+    # Built only when a PHP analyzer asks for a project root; pure PHP scans
+    # do not need to build the basename index. Calls can come from file
+    # workers, so publish the index under a lock.
+    @composer_project_roots : Array(String)?
+    @composer_root_lookup : Set(String)?
+    @composer_root_index_lock = Mutex.new
+
+    private def composer_root_index : Tuple(Array(String), Set(String))
+      @composer_root_index_lock.synchronize do
+        if roots = @composer_project_roots
+          if lookup = @composer_root_lookup
+            return {roots, lookup}
+          end
+        end
+
+        roots = get_files_by_basename("composer.json")
+          .map { |file| Noir::PathScope.normalize_root(File.dirname(file)) }
+          .uniq!
+          .sort_by! { |root| -root.size }
+        @composer_project_roots = roots
+        lookup = roots.to_set
+        @composer_root_lookup = lookup
+        {roots, lookup}
+      end
+    end
+
     # See AGENTS.md §"Two engine shapes" (and
     # docs/content/development/analyzer_architecture/) for when to override
     # `analyze_file` vs. `analyze` + `parallel_file_scan`.
@@ -141,9 +171,25 @@ module Analyzer::Php
     # Directory (normalized) of the nearest `composer.json` above `path`, or
     # "" — the app a file belongs to in a monorepo.
     protected def composer_project_root(path : String) : String
+      roots, root_lookup = composer_root_index
+      return "" if roots.empty?
       expanded = Noir::PathScope.expand(path)
-      get_files_by_basename("composer.json").map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }
-        .select { |dir| Noir::PathScope.under_normalized_root?(expanded, dir) }.max_by?(&.size) || ""
+
+      if roots.size < COMPOSER_ROOT_ANCESTOR_LOOKUP_THRESHOLD
+        return roots.find do |root|
+          Noir::PathScope.under_normalized_root?(expanded, root)
+        end || ""
+      end
+
+      return expanded if root_lookup.includes?(expanded)
+      ancestor = File.dirname(expanded)
+      loop do
+        return ancestor if root_lookup.includes?(ancestor)
+        parent = File.dirname(ancestor)
+        break if parent == ancestor
+        ancestor = parent
+      end
+      ""
     end
 
     # Short name (or alias) => FQCN for every `use` import in `content`.
