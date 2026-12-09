@@ -74,7 +74,7 @@ jobs:
 **참고:**
 - 불리언 옵션은 문자열(`'true'`/`'false'`)로 넘기세요.
 - `output_file`은 워크스페이스 기준 경로입니다. 뒤 스텝에서 리포트 파일이 필요하면 지정하세요. 스텝 출력값은 지정 여부와 관계없이 채워집니다.
-- `ai_key`와 자격 증명이 들어 있는 URL(`url`, `ai_provider`, `probe_via`, `export_es`, `export_webhook`)은 GitHub Secrets로 넘기세요. 예: `export_es: ${{ secrets.NOIR_ES_URL }}`. 러너는 액션을 실행하기 전에 스텝의 `env:` 블록에 입력값을 출력하는데, 이때 `secrets.*`에서 온 값만 가립니다. 액션은 자체 명령줄과 에러 메시지에서 자격 증명을 가리지만 이 블록은 가릴 수 없습니다.
+- `ai_key`와 자격 증명이 들어 있는 URL(`url`, `ai_provider`, `probe_via`, `export_es`, `export_webhook`)은 GitHub Secrets로 넘기세요. 예: `export_es: ${{ secrets.NOIR_ES_URL }}`. 러너는 액션을 실행하기 전에 스텝의 `env:` 블록에 입력값을 출력하는데, 이때 `secrets.*`에서 온 값만 가립니다. 액션은 자체 명령줄과 에러 메시지에서 자격 증명을 가리지만(`url`은 그대로 출력합니다) 이 블록은 가릴 수 없습니다.
 - `status_codes`, `exclude_codes`, `probe`, `probe_via`는 `url`이 있어야 합니다. 없으면 스캔이 에러로 멈춥니다.
 - `jsonl`이면 아래 출력값은 각 줄을 모아 `json`과 같은 문서 하나로 만듭니다.
 
