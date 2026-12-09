@@ -50,7 +50,8 @@ module Analyzer::Crystal
         # indent, so the scope keeps both columns. A case that also ends on
         # this line closes once the line is scanned.
         one_line_case = false
-        if stripped.includes?("case") && (case_match = stripped.match(PATH_CASE_RE))
+        if stripped.includes?("case") && (case_match = stripped.match(PATH_CASE_RE)) &&
+           crystal_code_position?(stripped, case_match.begin(1))
           case_column = case_match.begin(1)
           path_case_stack << {indent: indent, column: case_column, branch_indent: nil}
           one_line_case = stripped[case_column..].matches?(END_WORD_RE)
@@ -160,29 +161,41 @@ module Analyzer::Crystal
 
       if content.includes?("request.method") && content.includes?("request.path")
         # method + path combined on same line (supports the common "if method && path" pattern)
-        if match = content.match(METHOD_THEN_PATH_RE)
+        content.scan(METHOD_THEN_PATH_RE) do |match|
+          next unless crystal_code_position?(content, match.begin(0))
+
           return [Endpoint.new(normalize_crystal_interpolation(match[2]), match[1])]
         end
-        if match = content.match(PATH_THEN_METHOD_RE)
+        content.scan(PATH_THEN_METHOD_RE) do |match|
+          next unless crystal_code_position?(content, match.begin(0))
+
           return [Endpoint.new(normalize_crystal_interpolation(match[1]), match[2])]
         end
       end
 
       # if/elsif explicit path match (common in handlers)
-      if content.includes?("request.path") && (match = content.match(PATH_COMPARE_RE))
-        p = match[1]
-        if valid_crystal_route_path?(p)
-          return [Endpoint.new(normalize_crystal_interpolation(p), "GET")]
+      if content.includes?("request.path")
+        content.scan(PATH_COMPARE_RE) do |match|
+          next unless crystal_code_position?(content, match.begin(0))
+
+          p = match[1]
+          if valid_crystal_route_path?(p)
+            return [Endpoint.new(normalize_crystal_interpolation(p), "GET")]
+          end
         end
       end
 
       # `when "/path", "/alias"` — only in a `case ...request.path` block.
       # This avoids matching unrelated `case` / `when` statements that contain path-like strings
       # (e.g. `case status; when "/foo" ...` or documentation strings that leak past heredoc mask).
-      if in_path_case && content.includes?("when") && (match = content.match(WHEN_RE))
-        return match[1].scan(WHEN_LITERAL_RE).compact_map do |literal|
-          p = literal[1]? || literal[2]
-          Endpoint.new(normalize_crystal_interpolation(p), "GET") if valid_crystal_route_path?(p)
+      if in_path_case && content.includes?("when")
+        content.scan(WHEN_RE) do |match|
+          next unless crystal_code_position?(content, match.begin(0))
+
+          return match[1].scan(WHEN_LITERAL_RE).compact_map do |literal|
+            p = literal[1]? || literal[2]
+            Endpoint.new(normalize_crystal_interpolation(p), "GET") if valid_crystal_route_path?(p)
+          end
         end
       end
 

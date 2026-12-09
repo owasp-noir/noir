@@ -77,3 +77,7 @@ get "/after-heredoc" do
 end
 
 Kemal.run
+
+# Route-shaped documentation after real routes must stay inert.
+ROUTE_DOC  = "Example: use get '/quoted-ghost' do to serve a page"
+ROUTER_DOC = "Example: api.get '/router-quoted-ghost' do"
