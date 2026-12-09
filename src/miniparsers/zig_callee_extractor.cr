@@ -105,17 +105,19 @@ module Noir::ZigCalleeExtractor
   # chars (for brace matching + test-block ranges). Builds `source.chars`
   # once and reuses it for both walks — previously every analyzer paid for
   # two independent `source.chars` + two strip passes.
-  alias Prepared = NamedTuple(comments: String, non_code: String, non_code_chars: Array(Char))
+  alias Prepared = NamedTuple(comments: String, non_code: String, non_code_chars: Array(Char), line_starts: Array(Int32))
 
   def prepare(source : String) : Prepared
     need_comments = strip_comments_needed?(source)
     need_non_code = strip_non_code_needed?(source)
 
     if !need_comments && !need_non_code
+      chars = source.chars
       return {
         comments:       source,
         non_code:       source,
-        non_code_chars: source.chars,
+        non_code_chars: chars,
+        line_starts:    line_starts(chars),
       }
     end
 
@@ -127,6 +129,7 @@ module Noir::ZigCalleeExtractor
       comments:       comments,
       non_code:       non_code,
       non_code_chars: non_code_chars,
+      line_starts:    line_starts(non_code_chars),
     }
   end
 
@@ -152,13 +155,19 @@ module Noir::ZigCalleeExtractor
   def function_table(source : String, file_path : String) : Array(FunctionInfo)
     chars = source.chars
     stripped = strip_non_code(chars)
-    function_table_from(stripped, file_path)
+    function_table_from(stripped, file_path, line_starts(stripped))
   end
 
   # Same as `function_table` but reuses an already-stripped char array from
   # `prepare` / `strip_non_code`, so callers that already paid for a strip
   # don't re-walk the file.
   def function_table_from(stripped : Array(Char), file_path : String) : Array(FunctionInfo)
+    function_table_from(stripped, file_path, line_starts(stripped))
+  end
+
+  # Same as `function_table_from`, using the line index already prepared by
+  # `prepare` so route and function attribution share one source pass.
+  def function_table_from(stripped : Array(Char), file_path : String, starts : Array(Int32)) : Array(FunctionInfo)
     stripped_str = stripped.join
     table = [] of FunctionInfo
 
@@ -179,7 +188,7 @@ module Noir::ZigCalleeExtractor
       table << {
         name:       name,
         body:       body,
-        start_line: line_at(stripped, brace),
+        start_line: line_at(starts, brace),
         open:       brace,
         close:      close_brace,
       }
@@ -214,6 +223,7 @@ module Noir::ZigCalleeExtractor
     # in (spaces stay spaces, newlines and length are preserved so line
     # math is unaffected). Fast-path skip when the body has no markers.
     body = strip_non_code(body)
+    starts = line_starts(body.chars)
 
     body.scan(CALL_REGEX) do |match|
       raw = match[1]
@@ -223,7 +233,7 @@ module Noir::ZigCalleeExtractor
       next if seen.includes?(name)
 
       seen << name
-      entries << {name, file_path, start_line + line_at(body, offset) - 1}
+      entries << {name, file_path, start_line + line_at(starts, offset) - 1}
     end
 
     entries
@@ -457,6 +467,32 @@ module Noir::ZigCalleeExtractor
     word == "struct" || word == "enum" || word == "union" || word == "opaque" || word == "error"
   end
 
+  # Character offsets in Zig analyzer matches are resolved against this
+  # newline index rather than rescanning every character before each match.
+  # Entries are zero-based offsets of the first character on each line.
+  def line_starts(chars : Array(Char)) : Array(Int32)
+    starts = [0] of Int32
+    chars.each_with_index do |char, index|
+      starts << index + 1 if char == '\n'
+    end
+    starts
+  end
+
+  def line_at(starts : Array(Int32), offset : Int32) : Int32
+    target = offset < 0 ? 0 : offset
+    low = 0
+    high = starts.size
+    while low < high
+      middle = (low + high) // 2
+      if starts[middle] <= target
+        low = middle + 1
+      else
+        high = middle
+      end
+    end
+    low
+  end
+
   def line_at(chars : Array(Char), offset : Int32) : Int32
     count = 1
     i = 0
@@ -468,14 +504,10 @@ module Noir::ZigCalleeExtractor
     count
   end
 
-  # Line counter for `Regex::MatchData#begin` positions. Avoids the
-  # `text.chars` allocation every endpoint emission used to pay for. `#begin`
-  # is a CHAR index, so convert it to a byte offset before the byte walk —
-  # otherwise a multi-byte char before the match (e.g. inside a preserved
-  # string literal) makes the char index under-shoot the true byte position
-  # and the reported line number comes out too small (regression class of #2297).
-  # `\n` is single-byte ASCII, so the byte walk itself stays correct and
-  # allocation-free relative to `Array(Char)`.
+  # Line counter for an isolated `Regex::MatchData#begin` lookup. Hot scanner
+  # paths use the prepared newline index; this allocation-free overload stays
+  # useful to occasional callers. `#begin` is a CHAR index, so convert it to a
+  # byte offset before walking to handle multi-byte text correctly.
   def line_at(text : String, offset : Int32) : Int32
     limit = text.char_index_to_byte_index(offset) || text.bytesize
     count = 1

@@ -33,10 +33,14 @@ module Analyzer::Zig
     # Cheap path-binding gate: one precompiled `Regex.union` scan (PCRE2 JIT)
     # in place of two naive `String#includes?` char scans. Equivalent to
     # `includes?(".path") || includes?(".init(")`.
-    PATH_OR_INIT_RE = Regex.union(".path", ".init(")
-    LITERAL_PATH_RE = /\.path\s*=\s*"([^"]*)"/
-    HANDLE_FUNC_RE  = /\.\s*handle_func(_unbound)?\s*\(/
-    IMPORT_RE       = /(?:pub\s+)?(?:const|var)\s+([A-Za-z_]\w*)\s*=\s*@import\(\s*"([^"]+\.zig)"\s*\)/
+    PATH_OR_INIT_RE  = Regex.union(".path", ".init(")
+    LITERAL_PATH_RE  = /\.path\s*=\s*"([^"]*)"/
+    HANDLE_FUNC_RE   = /\.\s*handle_func(_unbound)?\s*\(/
+    IMPORT_RE        = /(?:pub\s+)?(?:const|var)\s+([A-Za-z_]\w*)\s*=\s*@import\(\s*"([^"]+\.zig)"\s*\)/
+    ZIG_TEST_SOURCES = Noir::FileRole::Convention.new(:test,
+      path: Regex.union("/test/", "/tests/", "/__tests__/", "/spec/", "/specs/"),
+      lowercase_path: true,
+      name: /^(?:test|spec).*\.zig\z|.*(?:_test|\.test|_spec|\.spec)\.zig\z/i)
     # Modern `zap.Endpoint.init(.{ .path = …, .get = handler, … })` API: the
     # supported HTTP methods are declared as option *fields* bound to handler
     # functions, instead of as `pub fn get`/… verb methods on the struct. The
@@ -61,7 +65,9 @@ module Analyzer::Zig
     def analyze
       include_callee = callees_needed?
       zig_files = all_files.select do |f|
-        f.ends_with?(".zig") && !Noir::ZigCalleeExtractor.vendored_framework_path?(base_relative_path(f))
+        f.ends_with?(".zig") &&
+          !Noir::ZigCalleeExtractor.vendored_framework_path?(base_relative_path(f)) &&
+          !file_role(f, ZIG_TEST_SOURCES).test?
       end
 
       bindings = build_path_bindings(zig_files)
@@ -154,11 +160,12 @@ module Analyzer::Zig
       # matching and the `@This()` file-struct scan.
       stripped = prepared[:non_code]
       code_chars = prepared[:non_code_chars]
-      all_fns = Noir::ZigCalleeExtractor.function_table_from(code_chars, path)
+      line_starts = prepared[:line_starts]
+      all_fns = Noir::ZigCalleeExtractor.function_table_from(code_chars, path, line_starts)
 
       explicit = explicit_struct_regions(stripped, code_chars)
-      emit_endpoint_structs(path, content, stripped, code_chars, comment_stripped, bindings, explicit, all_fns, include_callee)
-      emit_router_routes(path, comment_stripped, code_chars, all_fns, include_callee)
+      emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, include_callee)
+      emit_router_routes(path, comment_stripped, code_chars, line_starts, all_fns, include_callee)
     end
 
     private def explicit_struct_regions(stripped : String, chars : Array(Char)) : Array(StructRegion)
@@ -173,7 +180,7 @@ module Analyzer::Zig
       regions
     end
 
-    private def emit_endpoint_structs(path, content, stripped, code_chars, comment_stripped, bindings, explicit, all_fns, include_callee)
+    private def emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, include_callee)
       # Explicit `const X = struct { … }` endpoints.
       explicit.each do |region|
         verbs = verb_methods_in(all_fns, region.start, region.stop) do |off|
@@ -185,7 +192,7 @@ module Analyzer::Zig
         next if verbs.empty? && api_verbs.empty?
         paths = resolve_paths(region.name, path, comment_stripped, region.start, region.stop, bindings)
         emit_struct_endpoints(path, region.name, paths, verbs, include_callee) unless verbs.empty?
-        emit_endpoint_api(path, paths, api_verbs, all_fns, code_chars, include_callee) unless api_verbs.empty?
+        emit_endpoint_api(path, paths, api_verbs, all_fns, line_starts, include_callee) unless api_verbs.empty?
       end
 
       # File-as-struct (`pub const X = @This();`) endpoints: every verb method
@@ -202,7 +209,7 @@ module Analyzer::Zig
         unless verbs.empty? && api_verbs.empty?
           paths = resolve_paths(name, path, comment_stripped, 0, content.size, bindings)
           emit_struct_endpoints(path, name, paths, verbs, include_callee) unless verbs.empty?
-          emit_endpoint_api(path, paths, api_verbs, all_fns, code_chars, include_callee) unless api_verbs.empty?
+          emit_endpoint_api(path, paths, api_verbs, all_fns, line_starts, include_callee) unless api_verbs.empty?
         end
       end
     end
@@ -229,14 +236,14 @@ module Analyzer::Zig
       result
     end
 
-    private def emit_endpoint_api(path, paths, api_verbs : Array(ApiVerb), all_fns, code_chars : Array(Char), include_callee)
+    private def emit_endpoint_api(path, paths, api_verbs : Array(ApiVerb), all_fns, line_starts : Array(Int32), include_callee)
       return if paths.empty?
       paths.each do |url|
         api_verbs.each do |entry|
           method = VERB_METHOD[entry.verb]
           name = entry.handler.includes?('.') ? entry.handler.split('.').last : entry.handler
           fn = all_fns.find { |f| f[:name] == name }
-          line = fn ? fn[:start_line] : Noir::ZigCalleeExtractor.line_at(code_chars, entry.off)
+          line = fn ? fn[:start_line] : Noir::ZigCalleeExtractor.line_at(line_starts, entry.off)
           endpoint = Endpoint.new(url, method, [] of Param, Details.new(PathInfo.new(path, line)))
           if include_callee && fn
             callees = Noir::ZigCalleeExtractor.callees_for_body(fn[:body], path, fn[:start_line])
@@ -312,7 +319,7 @@ module Analyzer::Zig
     end
 
     # `router.handle_func("/p", …)` / `handle_func_unbound("/p", handler)`.
-    private def emit_router_routes(path, comment_stripped, code_chars, all_fns, include_callee)
+    private def emit_router_routes(path, comment_stripped, code_chars, line_starts, all_fns, include_callee)
       # Paths are read from `comment_stripped` (string contents kept), but the
       # `(`/`)` matching must run on the string-blanked char array — a paren
       # inside a string argument would otherwise corrupt the argument span.
@@ -328,7 +335,7 @@ module Analyzer::Zig
         url = url_match[1]
         next if url.empty?
 
-        line = Noir::ZigCalleeExtractor.line_at(code_chars, m.begin(0) || 0)
+        line = Noir::ZigCalleeExtractor.line_at(line_starts, m.begin(0) || 0)
         details = Details.new(PathInfo.new(path, line))
         endpoint = Endpoint.new(url, "GET", [] of Param, details)
 

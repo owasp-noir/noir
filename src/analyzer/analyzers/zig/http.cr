@@ -65,6 +65,7 @@ module Analyzer::Zig
       text = prepared[:comments]
       stripped = prepared[:non_code]
       chars = prepared[:non_code_chars]
+      line_starts = prepared[:line_starts]
       text_chars = text.chars
       test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
       target_vars = aliases_for(text, ".head.target")
@@ -85,7 +86,7 @@ module Analyzer::Zig
         next if seen.includes?(key)
         seen << key
 
-        emit_range(path, text, text_chars, chars, hit[:offset], hit[:url], method, branch[:body_open] + 1, branch[:body_close], include_callee)
+        emit_range(path, text, text_chars, chars, line_starts, hit[:offset], hit[:url], method, branch[:body_open] + 1, branch[:body_close], include_callee)
       end
 
       collect_target_switch_routes(text, text_chars, stripped, chars, target_vars).each do |route|
@@ -101,7 +102,7 @@ module Analyzer::Zig
           next if seen.includes?(key)
           seen << key
 
-          emit_range(path, text, text_chars, chars, offset, route[:url], method, route[:body_start], route[:body_end], include_callee)
+          emit_range(path, text, text_chars, chars, line_starts, offset, route[:url], method, route[:body_start], route[:body_end], include_callee)
         else
           route_method_contexts.each do |context|
             method = context[:method]
@@ -109,7 +110,7 @@ module Analyzer::Zig
             next if seen.includes?(key)
             seen << key
 
-            emit_range(path, text, text_chars, chars, offset, route[:url], method, context[:body_open] + 1, context[:body_close], include_callee)
+            emit_range(path, text, text_chars, chars, line_starts, offset, route[:url], method, context[:body_open] + 1, context[:body_close], include_callee)
           end
         end
       end
@@ -282,13 +283,13 @@ module Analyzer::Zig
       end
     end
 
-    private def emit_range(path : String, text : String, text_chars : Array(Char), chars : Array(Char), offset : Int32, url : String, method : String, body_start : Int32, body_end : Int32, include_callee : Bool)
-      line = Noir::ZigCalleeExtractor.line_at(text, offset)
+    private def emit_range(path : String, text : String, text_chars : Array(Char), chars : Array(Char), line_starts : Array(Int32), offset : Int32, url : String, method : String, body_start : Int32, body_end : Int32, include_callee : Bool)
+      line = Noir::ZigCalleeExtractor.line_at(line_starts, offset)
       endpoint = Endpoint.new(url, method, Noir::URLPath.params(url, Noir::URLPath::COLON_IDENT), Details.new(PathInfo.new(path, line)))
 
       if include_callee
         body = slice(chars, body_start, body_end)
-        body_line = Noir::ZigCalleeExtractor.line_at(chars, body_start)
+        body_line = Noir::ZigCalleeExtractor.line_at(line_starts, body_start)
         callees = Noir::ZigCalleeExtractor.callees_for_body(body, path, body_line)
         Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
       end

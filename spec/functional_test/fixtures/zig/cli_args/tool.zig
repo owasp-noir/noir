@@ -4,6 +4,7 @@ const argsParser = @import("args");
 const Options = struct {
     help: bool = false,
     verbose: bool = false,
+    // } std.process.getEnvVarOwned(allocator, "COMMENT_ONLY");
     output: ?[]const u8 = null,
 
     pub const shorthands = .{
