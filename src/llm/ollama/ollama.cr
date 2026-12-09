@@ -113,9 +113,6 @@ module LLM
       LLM.unfinished_reply(response_json["done_reason"]?.try(&.as_s?), text).try { |warning| STDERR.puts "WARNING: #{warning}" }
       text
     rescue e : Exception
-      # Previously a bare `rescue Exception` returning "" — an unreachable
-      # server, a wrong model name and a malformed reply were all reported
-      # to the user as "this project has no endpoints".
       STDERR.puts "WARNING: Ollama response could not be processed (#{e.message})"
       ""
     end

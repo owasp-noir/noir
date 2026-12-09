@@ -25,6 +25,7 @@ module Analyzer::Javascript
     end
 
     def analyze
+      reset_route_recording_index
       result = [] of Endpoint
       static_dirs = [] of Hash(String, String)
       include_callee = callees_needed?
@@ -60,12 +61,29 @@ module Analyzer::Javascript
         helper_forward_lines = helper_scanner.forward_lines(path)
         template_sites = helper_scanner.template_sites(path)
         chain_sites = helper_scanner.chain_sites(path)
+        # Parser output and helper sites share a source line. Index only when
+        # the file has enough route/site pairs to repay the allocation; most
+        # files have no helper sites and need no extra per-file maps.
+        index_template_sites = parser_endpoints.size.to_i64 * template_sites.size > 256
+        index_chain_sites = parser_endpoints.size.to_i64 * chain_sites.size > 256
+        template_sites_by_line = template_sites.group_by(&.line) if index_template_sites
+        chain_sites_by_line = chain_sites.group_by(&.line) if index_chain_sites
         parser_endpoints.each do |endpoint|
+          first_line = endpoint.details.code_paths.first?.try(&.line)
           unless helper_forward_lines.empty?
-            first_line = endpoint.details.code_paths.first?.try(&.line)
             next if first_line && helper_forward_lines.includes?(first_line)
           end
-          next if chain_sites.any?(&.matches?(endpoint))
+          if first_line
+            if index_chain_sites
+              if sites_by_line = chain_sites_by_line
+                next if sites_by_line[first_line]?.try { |sites| sites.any?(&.matches?(endpoint)) }
+              else
+                next if chain_sites.any?(&.matches?(endpoint))
+              end
+            else
+              next if chain_sites.any?(&.matches?(endpoint))
+            end
+          end
 
           # Use the line number already set by the extractor; fall back to path-only if missing
           if endpoint.details.code_paths.empty?
@@ -75,7 +93,18 @@ module Analyzer::Javascript
           # Parse path parameters from the URL path itself
           Noir::URLPath.add_params(endpoint, endpoint.url, Noir::URLPath::COLON_WORD)
 
-          if site = template_sites.find(&.matches?(endpoint))
+          template_site = if first_line
+                            if index_template_sites
+                              if sites_by_line = template_sites_by_line
+                                sites_by_line[first_line]?.try { |sites| sites.find(&.matches?(endpoint)) }
+                              else
+                                template_sites.find(&.matches?(endpoint))
+                              end
+                            else
+                              template_sites.find(&.matches?(endpoint))
+                            end
+                          end
+          if site = template_site
             (template_bodies[site] ||= [] of Endpoint) << endpoint
           else
             result << endpoint
@@ -481,7 +510,6 @@ module Analyzer::Javascript
           end
         end
 
-        # Get parameters from line
         param = line_to_param(line)
         unless param.name.empty?
           unless last_endpoint.method.empty?
@@ -521,7 +549,6 @@ module Analyzer::Javascript
                 handler_body = em[2]
                 method_upper = http_method.upcase
 
-                # Combine the prefix with the path
                 full_path = Noir::URLPath.join(prefix, route_path)
 
                 # Create the endpoint with prefixed path
@@ -647,14 +674,11 @@ module Analyzer::Javascript
             route_path = m[1]
             method_upper = method.upcase
 
-            # Combine the prefix with the path
             full_path = Noir::URLPath.join(router_prefix, route_path)
 
-            # Create endpoint and add to results
             endpoint = Endpoint.new(full_path, method_upper)
             endpoint.details = fallback_details(path, content, m.byte_begin(0), router_prefix_router_name, router_prefix, full_path)
 
-            # Extract path parameters
             Noir::URLPath.add_params(endpoint, full_path, Noir::URLPath::COLON_WORD)
 
             # Extract params from handler body
@@ -684,14 +708,11 @@ module Analyzer::Javascript
             handler_body = m[2]
             method_upper = method.upcase
 
-            # Combine the prefix with the path
             full_path = Noir::URLPath.join(prefix, route_path)
 
-            # Create endpoint and add to results
             endpoint = Endpoint.new(full_path, method_upper)
             endpoint.details = fallback_details(path, content, m.byte_begin(0), router_name, prefix, full_path)
 
-            # Extract path parameters
             Noir::URLPath.add_params(endpoint, full_path, Noir::URLPath::COLON_WORD)
 
             # Extract parameters from handler body
@@ -1048,7 +1069,6 @@ module Analyzer::Javascript
             if func_end
               handler_body = content[func_start..func_end]
 
-              # Extract parameters from handler body
               extract_params_from_handler(handler_body, endpoint)
             end
           end

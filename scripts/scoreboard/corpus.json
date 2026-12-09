@@ -301,6 +301,19 @@
         "pkg/swagger/swagger.json"
       ],
       "note": "magefile.go Generate.SwaggerDocs runs swag; release automation regenerates and commits pkg/swagger. Only pkg is scanned; standalone example plugins and the frontend are outside this service scope. Known stale annotations: singular image instead of images in the Unsplash proxy; PUT rather than POST for label updates."
+    },
+    {
+      "name": "nextcloud-dav",
+      "url": "https://github.com/nextcloud/server",
+      "commit": "32cb16c1c7b951fea9ac59d6103044daf528d288",
+      "technologies": [
+        "php_nextcloud"
+      ],
+      "scope": "apps/dav",
+      "specs": [
+        "apps/dav/openapi.json"
+      ],
+      "note": "build/openapi-checker.sh regenerates committed app OpenAPI documents and fails when they drift. apps/dav/openapi.json covers the app's OCS operations; appinfo/routes.php also registers undocumented UI routes, which remain code-only rows. Only apps/dav is scanned."
     }
   ]
 }

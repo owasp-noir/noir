@@ -11,10 +11,8 @@
 # wrapping the inner `get("/x")` call, which `lambda_dsl_call` folds back
 # into one call.
 #
-# ponytail: handlers passed as a `Handler` variable or property or an
-# `object :` expression are not resolved for params (the route itself is
-# still emitted when the call has a receiver-less, lambda/reference or
-# `/`-path-plus-handler-value shape).
+# Handler variables, properties, and `object :` expressions leave parameters unresolved. Calls with
+# a recognized route shape still emit the route.
 module Noir
   module TreeSitterKotlinRouteExtractor
     private record LambdaDslCall,

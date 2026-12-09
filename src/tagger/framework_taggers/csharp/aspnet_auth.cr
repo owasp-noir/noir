@@ -1099,9 +1099,7 @@ class AspnetAuthTagger < FrameworkTagger
   # when the definition skips its check on that flag
   # (`[CheckAccess(ignore: true)]`). `[AllowAnonymous]` (`anonymous`) lifts
   # only a filter whose definition looks for it.
-  # ponytail: "nearest instance wins" is the common filter override
-  # convention; a filter that combines its instances some other way is
-  # read the same.
+  # The nearest instance wins, following the common filter override convention.
   private def filter_attribute_guard(lists : Array(Array(Attr)), anonymous : Bool) : Tag?
     each_filter_guard(lists, anonymous) do |attr, description, configurable|
       return Tag.new(configurable ? "authz" : "auth", "Protected by [#{attr.name}] (#{description})", "aspnet_auth")
@@ -1147,8 +1145,8 @@ class AspnetAuthTagger < FrameworkTagger
   # callers in, but the attribute is also a filter whose definition (or a
   # base's) refuses with 401/403 when the caller lacks the named permission,
   # and which permissions an anonymous caller holds is configuration.
-  # ponytail: the refusal's condition is only gated on the body speaking of
-  # permissions, not parsed; a header-conditioned 403 in such a body would pass.
+  # The refusal condition is not parsed. Permission references elsewhere in the body can satisfy the
+  # heuristic.
   private def permission_filter_guard(lists : Array(Array(Attr))) : Tag?
     lists.each do |list|
       list.each do |attr|

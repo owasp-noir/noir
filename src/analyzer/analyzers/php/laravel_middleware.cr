@@ -198,7 +198,7 @@ module Analyzer::Php
       guard = found.find { |desc| !lifted?(desc) } || found.first?
       # `can:` is the `Authorize` middleware: `Gate::authorize` answers 403
       # when the ability is denied.
-      # ponytail: a `->withoutMiddleware('can:...')` on the route is not subtracted.
+      # Keep the ability evidence here. The requirement clauses below account for exclusions.
       ability = middleware.find(&.starts_with?("can:"))
       return unless guard || ability || middleware.present? || controller.present?
 
@@ -359,9 +359,8 @@ module Analyzer::Php
     private def statement_guard(path : String, names : Array(String), statement : String) : String?
       if statement.includes?("withoutMiddleware")
         statement.scan(WITHOUT_MIDDLEWARE_RE) do |m|
-          # ponytail: a class, an unreadable list, or a guarding name the route
-          # was not given by name may be a member of one of its groups; drop
-          # every guard rather than guess which.
+          # Clear all guards when an exclusion could refer to a group member and its identity is
+          # unresolved.
           return unless list = m[1]?
           return if list.includes?("::class")
           withdrawn = middleware_entries(list, EMPTY_IMPORTS, nil)
@@ -563,8 +562,7 @@ module Analyzer::Php
       # A zero-argument `getFoo()` on the class itself (`parent::getMap()[$t]::
       # withTrashed()->find($id)`) is a getter, but only in front of a read
       # that ends the chain; `getOrCreate()` / `getAndMark()` are not.
-      # ponytail: a getter that writes and then chains into a read still counts
-      # as a lookup; only the name and arity are checked, not the getter body.
+      # Lookup recognition checks getter name and arity. Getter bodies may contain writes.
       getter = false
       stmt = stmt.gsub(GETTER_CALL_RE) do
         getter = true

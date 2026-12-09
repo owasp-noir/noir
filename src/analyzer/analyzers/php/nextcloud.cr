@@ -91,7 +91,7 @@ module Analyzer::Php
           controller, _, action = (fields["name"]? || "").partition('#')
           method = find_method(controllers, root, controller, action)
           details = Details.new(PathInfo.new(path, line_number_for_index(content, entry_open)))
-          endpoints << endpoint(route_url(id, ocs, fields["root"]?, url), (fields["verb"]? || "GET").upcase, details, method)
+          endpoints << endpoint(route_url(id, ocs, fields["root"]?, url), (fields["verb"]? || "GET").upcase, details, method, ocs)
         end
       end
 
@@ -105,7 +105,7 @@ module Analyzer::Php
           RESOURCE_ACTIONS.each do |action, verb, member|
             method = find_method(controllers, root, resource, action)
             details = Details.new(PathInfo.new(path, line))
-            endpoints << endpoint(member ? "#{base.rstrip('/')}/{id}" : base, verb, details, method)
+            endpoints << endpoint(member ? "#{base.rstrip('/')}/{id}" : base, verb, details, method, ocs)
           end
         end
       end
@@ -119,8 +119,9 @@ module Analyzer::Php
           verb = named["verb"]? || positional[0]?
           url = named["url"]? || positional[1]?
           next unless verb && url
-          url = route_url(id, attr[1] == "ApiRoute", named["root"]?, url)
-          endpoints << endpoint(url, verb.upcase, Details.new(PathInfo.new(path, method.line)), {path, method})
+          ocs = attr[1] == "ApiRoute"
+          url = route_url(id, ocs, named["root"]?, url)
+          endpoints << endpoint(url, verb.upcase, Details.new(PathInfo.new(path, method.line)), {path, method}, ocs)
         end
       end
     end
@@ -128,8 +129,11 @@ module Analyzer::Php
     # `route_url` with `{id}`-style params, plus the handler's other
     # arguments (Nextcloud fills them from the query string / body) and its
     # security attributes.
-    private def endpoint(route_url : String, verb : String, details : Details, method : Resolved) : Endpoint
+    private def endpoint(route_url : String, verb : String, details : Details, method : Resolved, ocs : Bool) : Endpoint
       params = extract_brace_path_params(route_url)
+      # Every Nextcloud OCS API operation requires this framework-level
+      # header, even when the handler does not declare it as an argument.
+      params << Param.new("OCS-APIRequest", "", "header") if ocs
       if method.is_a?(Tuple)
         controller_path, member = method
         details.add_path(PathInfo.new(controller_path, member.line)) unless details.code_paths.first?.try(&.path) == controller_path

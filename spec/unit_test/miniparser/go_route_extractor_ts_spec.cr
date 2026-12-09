@@ -2182,3 +2182,76 @@ describe "Noir::TreeSitterGoRouteExtractor builder slices" do
     Noir::TreeSitterGoRouteExtractor.collect_router_builder_callsites(source, capped.to_set, {"v" => "/v1"}, {"list" => capped}).size.should eq(count - 1)
   end
 end
+
+describe "Noir::TreeSitterGoRouteExtractor string factories" do
+  it "resolves a zero-argument string method only from a concrete return" do
+    source = <<-GO
+      package todoist
+      type Migration struct{}
+      func (m *Migration) Name() string { return "todoist" }
+      GO
+
+    Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(source, "Migration", "Name").should eq("todoist")
+
+    constant = <<-GO
+      package todoist
+      const migrationName = "todoist"
+      type Migration struct{}
+      func (m *Migration) Name() string { return migrationName }
+      GO
+
+    Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(constant, "Migration", "Name").should eq("todoist")
+  end
+
+  it "keeps a factory method unresolved when its return is dynamic or ambiguous" do
+    dynamic = <<-GO
+      package todoist
+      type Migration struct{}
+      func (m *Migration) Name() string { return os.Getenv("MIGRATION") }
+      GO
+    shadowed = <<-GO
+      package todoist
+      type Migration struct{}
+      var label = os.Getenv("MIGRATION")
+      func unrelated() { label := "todoist"; _ = label }
+      func (m *Migration) Name() string { return label }
+      GO
+    ambiguous = <<-GO
+      package todoist
+      type Migration struct{}
+      func (m *Migration) Name() string { if m == nil { return "todoist" }; return "other" }
+      GO
+
+    Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(dynamic, "Migration", "Name").should be_nil
+    Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(shadowed, "Migration", "Name").should be_nil
+    Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(ambiguous, "Migration", "Name").should be_nil
+  end
+
+  it "ties a Name call to its receiver's factory field" do
+    source = <<-GO
+      package handler
+      type Web struct { MigrationStruct func() Migrator }
+      func (mw *Web) Register(g *echo.Group) {
+          ms := mw.MigrationStruct()
+          g.GET("/"+ms.Name()+"/auth", handler)
+      }
+      GO
+
+    Noir::TreeSitterGoRouteExtractor.router_builder_name_factory_fields(source, Set{"Register"}).should eq({"Register" => Set{"MigrationStruct"}})
+  end
+
+  it "leaves multiple Name calls unresolved when the seed would be ambiguous" do
+    source = <<-GO
+      package handler
+      type Web struct { MigrationStruct func() Migrator }
+      func (mw *Web) Register(g *echo.Group) {
+          ms := mw.MigrationStruct()
+          other := lookup()
+          g.GET("/"+ms.Name()+"/auth", handler)
+          g.GET("/"+other.Name()+"/other", handler)
+      }
+      GO
+
+    Noir::TreeSitterGoRouteExtractor.router_builder_name_factory_fields(source, Set{"Register"}).should eq(Hash(String, Set(String)).new)
+  end
+end

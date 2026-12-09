@@ -147,8 +147,8 @@ module Noir
                 candidates.find { |c| module_stem(c.path).includes?("#{mod}/") }
         return found if found
       end
-      # ponytail: a star import or an unresolvable module falls back to a
-      # project-unique name; ambiguous names stay unresolved.
+      # Star imports and unresolved modules fall back to a project-unique name. Ambiguous names stay
+      # unresolved.
       candidates.first if candidates.size == 1
     end
 

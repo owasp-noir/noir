@@ -109,7 +109,7 @@ module Noir
     # `before_action :x, # note` with its `only: [...]` on the next line,
     # or `only: [` closed lines later, applies to those actions only.
     # Trailing comments are dropped.
-    # ponytail: a `#` inside a string on a callback line reads as a comment.
+    # A `#` inside a string on the callback line can be read as a comment.
     def self.statement(lines : Array(String), idx : Int32) : String
       text = uncomment(lines[idx])
       j = idx + 1
@@ -293,8 +293,7 @@ module Noir
     end
 
     # The controller class `path` declares.
-    # ponytail: the first `*Controller` class in the file; a file holding
-    # two controllers resolves both to the first.
+    # The first `*Controller` class in a file is used for every controller in that file.
     def controller_in(path : String) : Klass?
       @by_path[path]?.try &.find(&.name.ends_with?("Controller"))
     end
@@ -370,7 +369,7 @@ module Noir
           end
         elsif line.matches?(CANCAN_LINE)
           next unless RailsCallbackChain.applies_to_action?(line, action)
-          # ponytail: a skip drops every macro, not only the named resource's.
+          # A skip clears the accumulated CanCan macros regardless of resource name.
           if line.starts_with?("skip_")
             resolution.cancan.clear
           elsif !RailsCallbackChain.conditional?(line) && !line.matches?(/(?:\bunless:|:unless\s*=>)/)
@@ -398,9 +397,8 @@ module Noir
           # A macro the class or one of its ancestors defines, its lines with
           # the parameter bound to the call's arguments: `requires_login
           # only: [:x]` registers `before_action :ensure_logged_in, only: [:x]`.
-          # ponytail: a class instance variable is the routed class's own, so
-          # only its body (depth 0) sets one; a `class_attribute` a parent
-          # sets reads as unset.
+          # Read class instance variables only from the routed class body. A parent's
+          # `class_attribute` assignment reads as unset.
           if depth == 0 && RailsCallbackChain.applies_to_action?(line, action)
             resolution.settings << macro_name
             resolution.lifted["macro:#{macro_name}"] = MAYBE_EXCEPTED if RailsCallbackChain.maybe_excepted?(line, action)

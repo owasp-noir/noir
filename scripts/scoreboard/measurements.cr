@@ -129,6 +129,39 @@ module Scoreboard
     end
   end
 
+  # Treat an observed type as evidence only when the scan supplied it.
+  # Names remain separate path segments so "a.b" and a nested b under a
+  # never collide. Array item types use an empty path segment.
+  private def typed_parameters(row, credentials)
+    types = Set({String, Array(String), String}).new
+    row["params"].as_a.each do |param|
+      location = param["param_type"].as_s
+      location = "json" if location == "body"
+      name = param["name"].as_s
+      name = name.downcase if location == "header"
+      next if location == "path" || credentials.includes?({location, name})
+      if schema = param["schema"]?
+        collect_input_types(types, location, [name], schema)
+      end
+    end
+    types
+  end
+
+  private def collect_input_types(types, location, name, schema)
+    return unless schema.as_h?
+    if type = schema["data_type"]?.try(&.as_s?)
+      types << {location, name, type}
+    end
+    if items = schema["items"]?
+      collect_input_types(types, location, name + [""], items)
+    end
+    schema["properties"]?.try(&.as_a?).try &.each do |param|
+      if property = param["schema"]?
+        collect_input_types(types, location, name + [param["name"].as_s], property)
+      end
+    end
+  end
+
   def overlap_report(both, spec_only, code_only)
     {both: both, spec_only: spec_only, code_only: code_only,
      recall: ratio(both, both + spec_only), agreement: ratio(both, both + code_only)}
@@ -178,6 +211,7 @@ module Scoreboard
     spec_index = http_rows(spec_report).select { |row| contributors(row).any? { |tech| OAS_TECHS.includes?(tech) } }.group_by { |row| address(row) }
     params = Overlap.new
     bodies = Overlap.new
+    types = Overlap.new
     guards = GUARDS.to_h { |key| {key, 0} }
     code_rows(forced, technology).each do |merged|
       next unless contributors(merged).any? { |tech| OAS_TECHS.includes?(tech) }
@@ -187,9 +221,10 @@ module Scoreboard
       code_params, code_body = parameter_sets(code)
       params.add(spec_params - credentials, code_params - credentials)
       bodies.add(spec_body, code_body)
+      types.add(typed_parameters(document, credentials), typed_parameters(code, credentials))
       guards[guard_bucket(document, code)] += 1
     end
-    JSON.parse({params: params.report, body_fields: bodies.report, guards: guards}.to_json)
+    JSON.parse({params: params.report, body_fields: bodies.report, typed_parameters: types.report, guards: guards}.to_json)
   end
 
   def measurement_totals(repositories)
@@ -203,7 +238,7 @@ module Scoreboard
       },
       guards: GUARDS.to_h { |key| {key, repositories.sum(&.["guards"][key].as_i)} },
     }.to_json)
-    %w[params body_fields].each do |field|
+    %w[params body_fields typed_parameters].each do |field|
       counts = repositories.map(&.[field])
       totals.as_h[field] = JSON.parse(overlap_report(counts.sum(&.["both"].as_i), counts.sum(&.["spec_only"].as_i), counts.sum(&.["code_only"].as_i)).to_json)
     end

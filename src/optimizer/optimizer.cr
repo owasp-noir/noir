@@ -756,8 +756,7 @@ class EndpointOptimizer
     # workloads, and nothing says which of them is the code: none folds. Only
     # client-facing rules vote: a defaultBackend never serves a path a rule
     # claims, and a rewrite row is the upstream path, not a competing route.
-    # ponytail: no Service-to-code tie (a Service manifest beside the code
-    # is not in the Ingress file set); add one to fold the matching rule.
+    # Ingress analysis cannot link a Service manifest to the code it serves.
     backends = Hash({String, RouteScope}, Set(String)).new
     entries.each do |_, proxy, path, scope|
       backend = proxy_backend(proxy)
@@ -1038,11 +1037,8 @@ class EndpointOptimizer
   # (`/users/{userId}`) is one endpoint. A literal segment (`/users/new`)
   # stays distinct. Only the key changes. Applied only across technologies
   # (see `cross_technology_duplicate_keys`).
-  # ponytail: placeholders differing only by constraint (`{id:[0-9]+}` vs
-  # `{name:[a-z]+}`) also unify, since the key ignores the constraint.
-  # The reported spelling is chosen at the merge: a code registration
-  # with no constraint wins over `{id:[0-9]+}`
-  # (`drop_foreign_placeholder_constraint`).
+  # The key ignores placeholder constraints, so differently constrained placeholders can merge. An
+  # unconstrained code registration takes precedence in the reported path.
   private def unify_path_placeholders(url : String) : String
     Noir::URLPath.unify_path_placeholders(url)
   end

@@ -50,22 +50,8 @@ def glob_under(dir : String, pattern : String) : Array(String)
   Dir.glob("#{escape_glob_path(dir.chomp('/'))}/#{pattern}")
 end
 
-# Matches `regex` against `input`, treating a backtracking blow-up as "no
-# match" rather than an exception.
-#
-# The bound is PCRE2's own match limit, which is the only mechanism that can
-# actually interrupt a running match. When a pattern backtracks past it,
-# `Regex#matches?` raises `Regex::Error`; that is the ReDoS ceiling, and it
-# applies whether or not anything here wraps the call.
-#
-# This used to spawn a fiber and race it against `select ... when timeout`.
-# That could not work: `Regex#matches?` is a single `pcre2_match` FFI call
-# with no yield point, and the spawned fiber shared the caller's default
-# execution context (parallelism 1, one fiber at a time), so the timeout
-# branch could never be reached while the match was running. Measured
-# directly — with `timeout` set to 10ms, the wrapper returned after 17ms,
-# having run the match to completion. It bounded nothing, and cost a fiber
-# spawn plus a channel per line scanned on the one hot path that used it.
+# A match that hits the PCRE2 limit counts as a miss. The native match never yields,
+# so a Crystal fiber timer cannot interrupt it.
 def regex_matches_bounded?(regex : Regex, input : String) : Bool
   regex.matches?(input)
 rescue Regex::Error

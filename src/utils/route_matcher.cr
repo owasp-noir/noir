@@ -62,7 +62,7 @@ module Noir::RouteMatcher
   # ASP.NET (MVC, Web API, Razor Pages, minimal APIs, ...) and Express/Koa
   # (`caseSensitive` / `sensitive` default false). Rails, Django, Flask,
   # Spring, Laravel, Go routers and Fastify are case-sensitive.
-  # ponytail: tech-name list; a router configured the other way round is not modelled.
+  # Matching uses framework defaults. Custom router case sensitivity is outside this lookup.
   CASE_INSENSITIVE_ROUTER_TECHS = Set{"js_express", "js_koa", "vb_aspnet_mvc"}
 
   def case_insensitive_router?(endpoint : Endpoint) : Bool
@@ -227,8 +227,7 @@ module Noir::RouteMatcher
   # A `{name:regex}` constraint as one segment's pattern, anchored the way
   # chi anchors it (a leading `^` / trailing `$` is optional there). A regex
   # that does not compile takes any one segment.
-  # ponytail: a `.` or negated class in the constraint can still match a `/`;
-  # confine it to the segment if a real route ever relies on that.
+  # A constraint containing `.` or a negated character class can match a slash.
   private def constraint_segment(constraint : String) : String
     body = constraint.lchop('^')
     body = body.rchop('$') unless body.ends_with?("\\$")

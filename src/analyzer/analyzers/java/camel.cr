@@ -51,8 +51,8 @@ module Analyzer::Java
         result.routes.each do |route|
           # The servlet component serves REST routes under its mapping and
           # does not prepend `contextPath`, which only describes it.
-          # ponytail: assumes the REST component is servlet whenever the
-          # mapping is set; reading `component(...)` would settle it.
+          # A servlet mapping is treated as evidence that the REST component uses the servlet
+          # transport.
           url = if route.rest?
                   Noir::URLPath.absolute_join(servlet.empty? ? context : servlet, route.path)
                 elsif route.servlet?
@@ -70,8 +70,7 @@ module Analyzer::Java
     end
 
     # Maven/Gradle module (everything before `/src/main/`), else the file's
-    # directory. ponytail: one context path per module; several CamelContexts
-    # in one module would need per-context scoping.
+    # directory. One context path applies to every CamelContext in the module.
     private def module_key(path : String) : String
       relative = base_relative_path(path)
       index = relative.index("/src/main/")

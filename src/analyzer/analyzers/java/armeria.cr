@@ -1192,9 +1192,8 @@ module Analyzer::Java
     # literals blanked), so neither a commented-out decorator nor a string
     # that spells one counts; path patterns are read from `code`.
     #
-    # ponytail: a decorator held in a variable (`.decorator(authDecorator)`)
-    # is not resolved; neither are separate `sb.decorator(...)` statements
-    # nor `regex:` path patterns.
+    # Decorator variables, separate `sb.decorator(...)` statements, and `regex:` path patterns are
+    # unresolved.
     class ArmeriaChainGuards
       AUTH_DECORATOR    = /\b(?:Http)?AuthService\s*\.\s*(?:newDecorator\w*|builder)\s*\(/
       SUB_CHAIN_CLOSERS = {"route" => "build", "annotatedService" => "build",

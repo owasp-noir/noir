@@ -98,17 +98,12 @@ class OutputBuilderPostman < OutputBuilder
       end
 
       body = if has_json_body
-               json_body = {} of String => String
-               endpoint.params.each do |param|
-                 json_body[param.name] = param.value if param.request_type == "json"
-               end
-
                # Add Content-Type header if not already present
                unless headers.any? { |h| h["key"].downcase == "content-type" }
                  headers << {"key" => "Content-Type", "value" => "application/json"}
                end
 
-               raw_body = {"mode" => "raw", "raw" => json_body.to_json, "options" => {"raw" => {"language" => "json"}}}
+               raw_body = {"mode" => "raw", "raw" => Noir::RequestBodyExample.json(endpoint.params), "options" => {"raw" => {"language" => "json"}}}
                if has_file_body
                  raw_body.merge({"formdata" => form_fields})
                elsif has_form_body

@@ -87,13 +87,17 @@ module Analyzer::Clojure
           i = Noir::ClojureScanner.skip_comment(source, i, limit)
         when '"'
           i = Noir::ClojureScanner.skip_string(source, i, limit) + 1
+        when '\'', '`'
+          i = Noir::ClojureScanner.end_of_form(source, i, limit)
         when '#'
           i = Noir::ClojureScanner.skip_hash(source, i, limit)
         when '('
           form_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '(', ')', limit)
           break if form_end <= i
           symbol, _ = Noir::ClojureScanner.read_symbol(source, Noir::ClojureScanner.skip_ws_and_comments(source, i + 1, form_end), form_end)
-          walk_forms(source, i + 1, form_end, prefix, path, include_callee, function_callees) unless Noir::ClojureScanner.comment_form?(symbol)
+          unless Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
+            walk_forms(source, i + 1, form_end, prefix, path, include_callee, function_callees)
+          end
           i = form_end + 1
         when '['
           vec_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '[', ']', limit)

@@ -115,11 +115,13 @@ module Analyzer::Javascript
       params_open : Int32,
       variadic : Bool,
       router_arg : Int32,
-      forwards : Array(Forward) do
+      forwards : Array(Forward),
+      has_plain_chain : Bool,
+      has_plain_verb : Bool do
       # Route-chain forwards are judged apart from verb-call forwards, so
       # adding them never changes how a verb-call forward is held.
       def template_only?(forward : Forward) : Bool
-        forwards.none? { |f| f.chain == forward.chain && f.path_before.empty? && f.path_after.empty? }
+        !(forward.chain ? has_plain_chain : has_plain_verb)
       end
     end
 
@@ -861,28 +863,40 @@ module Analyzer::Javascript
         param_index = parameter_positions(src, func)
         next if param_index.empty?
 
+        body = if func_matches.any?(&.verb_pos)
+                 Noir::JSLiteralScanner.blank_literals(src.slice(func.body_start + 1, func.body_end))
+               else
+                 ""
+               end
+        direct_positions = direct_statement_positions(src, func_matches, body, func.body_start + 1)
+        rebind_cache = Hash(Tuple(String, String?), Bool).new
+
         forwards = [] of Forward
+        seen_forwards = Set(Tuple(String?, Int32?, Int32, String, String)).new
         func_matches.each do |match|
-          next if match.verb_pos && (!direct_statement?(src, func, match.pos) || rebinds?(src, func, match))
+          if match.verb_pos
+            next unless direct_positions.includes?(src.byte(match.pos))
+            path_parameter = parse_path_expression(match.path_expr).try(&.[0])
+            key = {match.receiver, path_parameter}
+            next if rebind_cache.fetch(key) { |binding| rebind_cache[binding] = rebinds?(body, binding[0], binding[1]) }
+          end
           forward = build_forward(file, src, match, param_index)
           next unless forward
-          next if forwards.any? { |f| same_forward?(f, forward) }
+          key = {forward.verb, forward.verb_arg, forward.path_arg, forward.path_before, forward.path_after}
+          next unless seen_forwards.add?(key)
           forwards << forward
         end
         next if forwards.empty?
         router_arg = param_index[forwards.first.receiver]?
         next unless router_arg && router_arg >= 0
 
-        specs[func.name] = HelperSpec.new(func.name, file, func.local_name, func.params_open, src.slice(func.params_open + 1, func.params_close).includes?("..."), router_arg, forwards)
+        has_plain_chain = forwards.any? { |forward| forward.chain && forward.path_before.empty? && forward.path_after.empty? }
+        has_plain_verb = forwards.any? { |forward| !forward.chain && forward.path_before.empty? && forward.path_after.empty? }
+        specs[func.name] = HelperSpec.new(func.name, file, func.local_name, func.params_open, src.slice(func.params_open + 1, func.params_close).includes?("..."), router_arg, forwards, has_plain_chain, has_plain_verb)
         @logger.debug "Indexed Express route helper #{file}:#{func.name} (#{forwards.size} forward(s))"
       end
 
       specs
-    end
-
-    private def same_forward?(a : Forward, b : Forward) : Bool
-      a.verb == b.verb && a.verb_arg == b.verb_arg && a.path_arg == b.path_arg &&
-        a.path_before == b.path_before && a.path_after == b.path_after
     end
 
     private def forward_matches(src : Noir::CharOffsets) : Array(ForwardMatch)
@@ -970,25 +984,48 @@ module Analyzer::Javascript
     # A route chain written directly in `func`'s body: at the top nesting
     # level and at the start of a statement, so no nested callback, arrow
     # or block can rebind the helper's parameters around it.
-    private def direct_statement?(src : Noir::CharOffsets, func : FunctionDef, pos : Int32) : Bool
-      code = Noir::JSLiteralScanner.blank_literals(src.slice(func.body_start + 1, pos))
+    private def direct_statement_positions(src : Noir::CharOffsets, matches : Array(ForwardMatch), code : String,
+                                           start : Int32) : Set(Int32)
+      positions = matches.compact_map { |match| src.byte(match.pos) if match.verb_pos }
+      positions.uniq!
+      positions.sort!
+      direct = Set(Int32).new
+      return direct if positions.empty?
+
       depth = 0
-      code.each_char do |char|
+      balanced = true
+      last_significant = nil.as(Char?)
+      position_idx = 0
+      start_byte = src.byte(start)
+      reader = Char::Reader.new(code)
+      while reader.has_next?
+        while position_idx < positions.size && positions[position_idx] == start_byte + reader.pos
+          if balanced && depth == 0 && (last_significant.nil? || last_significant.in?(';', '{', '}', ')'))
+            direct << positions[position_idx]
+          end
+          position_idx += 1
+        end
+
+        char = reader.current_char
         case char
         when '(', '[', '{' then depth += 1
-        when ')', ']', '}' then return false if (depth -= 1) < 0
+        when ')', ']', '}'
+          depth -= 1
+          balanced = false if depth < 0
         end
+        last_significant = char unless char.whitespace?
+        reader.next_char
       end
-      depth == 0 && (code.rstrip.empty? || code.rstrip[-1].in?(';', '{', '}', ')'))
+
+      direct
     end
 
     # The chain's router or path parameter assigned or redeclared anywhere in
     # the helper body (`app = express.Router()`, `base += '/x'`,
     # `[base] = …`, `let base`), so the call-site argument may not be what
     # the chain sees.
-    private def rebinds?(src : Noir::CharOffsets, func : FunctionDef, match : ForwardMatch) : Bool
-      body = Noir::JSLiteralScanner.blank_literals(src.slice(func.body_start + 1, func.body_end))
-      names = [match.receiver, parse_path_expression(match.path_expr).try(&.[0])].compact
+    private def rebinds?(body : String, receiver : String, path_parameter : String?) : Bool
+      names = [receiver, path_parameter].compact
       names.any? do |name|
         n = Regex.escape(name)
         body.matches?(/(?<![\w$.])#{n}\s*(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*\/%&|^])?=(?![=>])|(?:\+\+|--)\s*#{n}(?![\w$])|(?<![\w$.])#{n}\s*(?:\+\+|--)|\b(?:let|var|const|function|class)\s+#{n}(?![\w$])|[\[{][^\[\]{}=;]*(?<![\w$.])#{n}(?![\w$])[^\[\]{}=;]*[\]}]\s*=(?![=>])|\b(?:let|var|const)\s*[\[{][^=;]*(?<![\w$.])#{n}(?![\w$])/)

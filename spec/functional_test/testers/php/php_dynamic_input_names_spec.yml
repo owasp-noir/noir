@@ -1,0 +1,19 @@
+# Interpolated PHP superglobal and filter_input keys are dynamic, not literal fields.
+fixture: fixtures/php/php_dynamic_input_names/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/index.php"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "price$code", type: "query"}
+      - {name: "price$escaped", type: "query"}
+      - {name: "sort$mode", type: "query"}
+      - {name: "X-TOKEN", type: "header"}
+  - url: "/index.php"
+    method: "POST"
+    params:
+      - {name: "item_id", type: "form"}
+      - {name: "validation.$literal", type: "form"}
+      - {name: "avatar", type: "file"}
+      - {name: "X-TOKEN", type: "header"}

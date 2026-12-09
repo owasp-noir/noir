@@ -58,6 +58,18 @@ tester = FunctionalTester.new("fixtures/python/django_drf_viewsets/", {
 }, extracted_endpoints)
 tester.perform_tests
 
+describe "Django REST Framework input types", tags: "functional" do
+  it "carries declared field types and explicit required flags" do
+    params = tester.endpoints.find! { |endpoint| endpoint.url == "/api/docs/bulk_delete/" }.params
+    reason = params.find! { |param| param.name == "reason" }
+    reason.schema.not_nil!.data_type.should eq("string")
+    reason.required.should be_false
+    ids = params.find! { |param| param.name == "ids" }.schema.not_nil!
+    ids.data_type.should eq("array")
+    ids.items.not_nil!.data_type.should eq("integer")
+  end
+end
+
 describe "Django REST Framework handlers", tags: "functional" do
   handlers = tester.endpoints.to_h { |ep| {"#{ep.method} #{ep.url}", ep.handler} }
   at = ->(key : String) { handlers[key].try { |h| {h.name, h.path.try { |p| File.basename(p) }, h.line} } }

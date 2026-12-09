@@ -4,8 +4,8 @@ module Analyzer::Scala
   # Finatra HTTP controllers: `get("/users/:id") { request: Request => ... }`
   # inside a class extending `Controller`, with `prefix("/x") { ... }` blocks
   # composing a path prefix.
-  # ponytail: `router.add("/v1", ...)` registration prefixes and typed request
-  # case classes (`@RouteParam`/`@QueryParam`) are not followed yet.
+  # `router.add` prefixes and typed request case classes (`@RouteParam` and `@QueryParam`) are
+  # unsupported.
   class Finatra < ScalaEngine
     analyzer_for "scala_finatra"
 

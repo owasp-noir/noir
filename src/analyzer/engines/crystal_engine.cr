@@ -145,8 +145,8 @@ module Analyzer::Crystal
     STRING_LITERAL_RE  = /\A"((?:[^"\\#]|\\.|#(?!\{))*)"\z/
     HASH_ENTRY_RE      = /\A("(?:[^"\\]|\\.)*")\s*=>\s*(.+)\z/
     LOOP_SPLIT_RULES   = Noir::TopLevelSplit::Rules.new(quotes: "\"", empties: Noir::TopLevelSplit::Empties::DropAll)
-    # ponytail: bindings per body line (nested loops multiply); a loop past
-    # the cap keeps the as-written scan.
+    # Nested loops multiply the number of bindings per body line. A loop past the cap is scanned as
+    # written.
     LOOP_MAX_BINDINGS = 64
 
     alias LoopBinding = Hash(String, String)
@@ -195,7 +195,6 @@ module Analyzer::Crystal
 
     # A constant's value, joined onto one line when its literal opens on the
     # assignment line and closes on a later one (`NAMES = {` … `}`).
-    # ponytail: gives up past LOOP_MAX_BINDINGS * 4 lines.
     private def crystal_constant_value(lines : Array(String), index : Int32, value : String) : String
       depth = crystal_bracket_depth(value)
       return value unless depth > 0

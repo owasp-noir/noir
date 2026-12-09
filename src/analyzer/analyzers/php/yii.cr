@@ -277,8 +277,8 @@ module Analyzer::Php
       methods.map { |method| Endpoint.new(normalized_path, method, params, details.dup) }
     end
 
-    # ponytail: regular English plurals only, unlike yii\helpers\Inflector's
-    # irregular table (person → people).
+    # Only regular English plurals are recognized. Yii irregulars such as `person` → `people` are
+    # unsupported.
     private def pluralize(name : String) : String
       case name
       when /[^aeiou]y\z/       then name[0...-1] + "ies"

@@ -14,7 +14,6 @@ module LLM
 
     # `max_tokens` is required here. Adaptive thinking spends from the same
     # budget, and a reply cut at it is reported like any other truncation.
-    # ponytail: fixed; make it a flag if 16k proves short for big bundles.
     MAX_OUTPUT_TOKENS = 16_000
 
     # Claude 3 and 3.5 reject a `max_tokens` over their smaller output cap

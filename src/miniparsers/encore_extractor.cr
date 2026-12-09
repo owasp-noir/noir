@@ -109,8 +109,6 @@ module Noir
       GoApi.new(TreeSitter.node_text(name_node, source), options, fields, params, TreeSitter.node_start_row(node) + 1)
     end
 
-    # ponytail: Huma and go_route_extractor_ts/gf each carry their own
-    # struct-field walk; fold the three into one Go helper when a fourth appears.
     private def collect_structs(decl : LibTreeSitter::TSNode, source : String, structs : Hash(String, Array(GoField)))
       TreeSitter.each_named_child(decl) do |spec|
         next unless TreeSitter.node_type(spec) == "type_spec"

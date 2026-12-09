@@ -8,6 +8,7 @@ module Analyzer::Python
     @drf_modules = {} of String => PyScope
     @drf_settings = {} of String => Hash(String, String)
     @serializer_inputs = {} of DrfBinding => Array(String)
+    @serializer_input_types = {} of DrfBinding => Hash(String, {ParamSchema, Bool?})
     @settings_file : String?
     @drf_urlconf : String?
 
@@ -327,6 +328,48 @@ module Analyzer::Python
         end
       end
       names.uniq
+    end
+
+    private def serializer_input_types(target : DrfBinding, names : Array(String)) : Hash(String, {ParamSchema, Bool?})
+      @serializer_input_types[target] ||= begin
+        typed = {} of String => {ParamSchema, Bool?}
+        seen = Set(String).new
+        drf_class_chain(*target).each do |klass|
+          scope(klass).attributes.each do |name, value|
+            next unless names.includes?(name)
+            next unless found = value.match(/\A([\w.]+Field)\s*\(/)
+            next unless seen.add?(name)
+            next if resolve_python_class(klass.filepath, found[1])
+            options = call_options(value)
+            schema = serializer_field_schema(found[1].rpartition('.')[2], options)
+            next unless schema
+            required = case options["required"]?
+                       when "True"  then true
+                       when "False" then false
+                       end
+            typed[name] = {schema, required}
+          end
+        end
+        typed
+      end
+    end
+
+    private def serializer_field_schema(name : String, options : Hash(String, String), depth : Int32 = 0) : ParamSchema?
+      return if depth > 4
+      case name
+      when "BooleanField" then ParamSchema.new("boolean")
+      when "IntegerField" then ParamSchema.new("integer")
+      when "FloatField"   then ParamSchema.new("number")
+      when "DictField"    then ParamSchema.new("object")
+      when "ListField"
+        child = options["child"]?
+        items = if child && (field = child.match(/\A([\w.]+Field)\s*\(/))
+                  serializer_field_schema(field[1].rpartition('.')[2], call_options(child), depth + 1)
+                end
+        ParamSchema.new("array", items: items)
+      when "CharField", "EmailField", "SlugField", "URLField", "UUIDField", "DateField", "DateTimeField", "TimeField"
+        ParamSchema.new("string")
+      end
     end
 
     # A versioned serializer factory sometimes takes the name of a serializer

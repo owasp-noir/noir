@@ -56,6 +56,16 @@ module Analyzer::Clojure
         seen = Set(String).new
         function_callees = include_callee ? Noir::ClojureCalleeExtractor.function_callees(content, path) : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)).new
         walk_forms(content, 0, content.bytesize, "", path, seen, include_callee, function_callees)
+
+        # Pedestal examples commonly syntax-quote route data so route names
+        # are auto-qualified, then register that binding as `::http/routes`.
+        # The general walker skips syntax quotes as data; revisit only those
+        # route bindings that the service actually registers.
+        active_route_vars(content).each do |name|
+          syntaxquoted_route_ranges(content, name).each do |start_index, end_index|
+            walk_forms(content, start_index, end_index, "", path, seen, include_callee, function_callees)
+          end
+        end
       end
 
       Fiber.yield
@@ -64,6 +74,71 @@ module Analyzer::Clojure
 
     private def pedestal_source?(content : String) : Bool
       content.matches?(PEDESTAL_SOURCE_RE)
+    end
+
+    private def active_route_vars(source : String) : Set(String)
+      names = Set(String).new
+      i = 0
+      limit = source.bytesize
+      while i < limit
+        char = source.byte_at(i).unsafe_chr
+        case char
+        when ';'
+          i = Noir::ClojureScanner.skip_comment(source, i, limit)
+        when '"'
+          i = Noir::ClojureScanner.skip_string(source, i, limit) + 1
+        when '\\'
+          i = Noir::ClojureScanner.skip_char_literal(source, i, limit) + 1
+        when '\'', '`'
+          i = Noir::ClojureScanner.end_of_form(source, i, limit)
+        when '#'
+          i = Noir::ClojureScanner.skip_hash(source, i, limit)
+        else
+          symbol, after_symbol = Noir::ClojureScanner.read_symbol(source, i, limit)
+          if symbol == "::http/routes"
+            value_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_symbol, limit)
+            route_var, after_value = Noir::ClojureScanner.read_symbol(source, value_start, limit)
+            names << Noir::ClojureScanner.base_symbol(route_var) unless route_var.empty?
+            i = after_value > value_start ? after_value : value_start + 1
+          else
+            i = after_symbol > i ? after_symbol : i + 1
+          end
+        end
+      end
+      names
+    end
+
+    private def syntaxquoted_route_ranges(source : String, route_name : String) : Array(Tuple(Int32, Int32))
+      ranges = [] of Tuple(Int32, Int32)
+      i = 0
+      limit = source.bytesize
+      while i < limit
+        i = Noir::ClojureScanner.skip_ws_and_comments(source, i, limit)
+        break if i >= limit
+
+        if source.byte_at(i).unsafe_chr == '('
+          form_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '(', ')', limit)
+          break if form_end <= i
+
+          symbol_start = Noir::ClojureScanner.skip_ws_and_comments(source, i + 1, form_end)
+          symbol, after_symbol = Noir::ClojureScanner.read_symbol(source, symbol_start, form_end)
+          if {"def", "defonce"}.includes?(Noir::ClojureScanner.base_symbol(symbol))
+            name_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_symbol, form_end)
+            name, after_name = Noir::ClojureScanner.read_symbol(source, name_start, form_end)
+            if Noir::ClojureScanner.base_symbol(name) == route_name
+              value_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_name, form_end)
+              if value_start < form_end && source.byte_at(value_start).unsafe_chr == '`'
+                value_end = Noir::ClojureScanner.end_of_form(source, value_start, form_end)
+                ranges << {value_start + 1, value_end} if value_end > value_start + 1
+              end
+            end
+          end
+          i = form_end + 1
+        else
+          i = Noir::ClojureScanner.end_of_form(source, i, limit)
+        end
+      end
+      ranges
     end
 
     private def walk_forms(source : String,
@@ -81,6 +156,8 @@ module Analyzer::Clojure
           i = Noir::ClojureScanner.skip_comment(source, i, limit)
         when '"'
           i = Noir::ClojureScanner.skip_string(source, i, limit) + 1
+        when '\'', '`'
+          i = Noir::ClojureScanner.end_of_form(source, i, limit)
         when '#'
           i = Noir::ClojureScanner.skip_hash(source, i, limit)
         when '('
@@ -116,7 +193,7 @@ module Analyzer::Clojure
       sym_start = Noir::ClojureScanner.skip_ws_and_comments(source, list_start + 1, list_end)
       symbol, after_symbol = Noir::ClojureScanner.read_symbol(source, sym_start, list_end)
       return false if symbol.empty?
-      return true if Noir::ClojureScanner.comment_form?(symbol)
+      return true if Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
 
       base = Noir::ClojureScanner.base_symbol(symbol)
       if method = helper_method(symbol, base)

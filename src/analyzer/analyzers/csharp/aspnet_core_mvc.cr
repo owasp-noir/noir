@@ -233,8 +233,7 @@ module Analyzer::CSharp
 
     # `CombineAttributeRouteModel(prefix, route)`: an absolute route (`/x`,
     # `~/x`) stays as it is; `[Route("")]`, kept as `/`, is the prefix itself.
-    # ponytail: only controllers with their own `[Route]` take the prefix; a
-    # convention that also roots route-less controllers is not modelled.
+    # The prefix applies only to controllers with their own `[Route]`.
     private def prefixed_class_routes(routes : Array(ClassRoute), prefix : String?) : Array(ClassRoute)
       return routes unless prefix
       routes.map do |route, unread|
@@ -982,7 +981,7 @@ module Analyzer::CSharp
     end
 
     private def merge_params(signature_params : Array(Param), body_params : Array(Param), http_method : String) : Array(Param)
-      merged = signature_params.map { |p| Param.new(p.name, p.value, p.param_type) }
+      merged = signature_params.dup
       default_type = default_param_type(http_method)
 
       body_params.each do |extra|
@@ -1080,14 +1079,13 @@ module Analyzer::CSharp
       path_keys = Noir::URLPath.template_names(route)
 
       mapped = params.map do |param|
-        next Param.new(param.name, param.value, param.param_type) if param.param_type == "json"
+        next param if param.param_type == "json"
         key = path_keys.find { |path_key| path_key == param.name } ||
               path_keys.find { |path_key| path_key.compare(param.name, case_insensitive: true) == 0 && params.none? { |other| other.name == path_key } }
-        if key
-          Param.new(key, param.value, "path")
-        else
-          Param.new(param.name, param.value, param.param_type)
-        end
+        next param unless key
+        param.name = key
+        param.param_type = "path"
+        param
       end
 
       path_keys.each do |key|

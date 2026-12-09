@@ -197,8 +197,7 @@ module Noir
     # above it and, for a group, the group's own middleware plus what its
     # parent carried where the group was cut. Same file and block scope
     # only.
-    # ponytail: a router handed to another function (`setup(r)`) is not
-    # followed into it; add when a corpus shows `Use` across that call.
+    # Middleware registered by a function that takes the router is outside this walk.
     def route_middleware(source : String, routes : Array(Route), index : MiddlewareIndex? = nil) : Hash(Tuple(Int32, String), Array(String))
       result = Hash(Tuple(Int32, String), Array(String)).new
       return result if routes.empty? || !source.matches?(MIDDLEWARE_GATE_RE)

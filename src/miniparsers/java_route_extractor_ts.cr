@@ -616,8 +616,7 @@ module Noir
     # when every annotation on it is in `inert` (nil when the build is not
     # known to be Spring 6, which keeps the Spring 5 rule above).
     #
-    # ponytail: any `extends` / `implements` counts as a possible controller
-    # supertype; resolve the hierarchy across files if phantoms remain.
+    # Every declared superclass or interface is treated as a possible controller supertype.
     private def spring6_non_controller?(decl : LibTreeSitter::TSNode, source : String, inert : Set(String)?) : Bool
       return false unless inert
       return false if Noir::TreeSitter.field(decl, "superclass") || Noir::TreeSitter.field(decl, "interfaces")
