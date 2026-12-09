@@ -175,7 +175,7 @@ module Analyzer::Kotlin
       include_callee = callees_needed?
       functional_router_seen = false
 
-      file_list = spring_kotlin_files(all_files())
+      file_list = spring_kotlin_files(get_files_by_extension(".kt"))
       path_configs = path_configs_for(file_list)
       file_list.each do |path|
         content = read_file_content(path)
@@ -223,8 +223,9 @@ module Analyzer::Kotlin
       # view of every base; in a single-base scan this is just the one map.
       string_constants = merge_string_constants(string_constants_by_base)
       collect_meta_mappings(file_list, string_constants, local_string_constants)
-      interface_route_index = collect_interface_route_index(file_list, string_constants, local_string_constants)
-      method_index = (include_callee || functional_router_seen) ? collect_method_index(file_list) : SpringMethodIndex.new
+      interface_route_index, method_index = collect_spring_indexes(
+        file_list, string_constants, local_string_constants, include_callee || functional_router_seen
+      )
       stomp_prefixes = stomp_application_prefixes_for(file_list, string_constants, local_string_constants)
       graphql_paths = graphql_paths_for(file_list, path_configs)
 
@@ -363,77 +364,64 @@ module Analyzer::Kotlin
     private def spring_kotlin_files(files : Array(String)) : Array(String)
       files.select do |path|
         path.ends_with?(".#{KOTLIN_EXTENSION}") &&
-          File.exists?(path) &&
           !KotlinEngine.test_path?(base_relative_path(path))
       end
     end
 
-    private def collect_interface_route_index(file_list : Array(String),
-                                              string_constants : Hash(String, String),
-                                              local_string_constants : Hash(String, Hash(String, String))) : SpringInterfaceRouteIndex
-      index = SpringInterfaceRouteIndex.new
+    # The interface and method indexes often inspect the same Kotlin source.
+    # Collect both from one tree-sitter parse instead of walking the file list
+    # twice and parsing overlapping files twice.
+    private def collect_spring_indexes(file_list : Array(String),
+                                       string_constants : Hash(String, String),
+                                       local_string_constants : Hash(String, Hash(String, String)),
+                                       collect_methods : Bool) : Tuple(SpringInterfaceRouteIndex, SpringMethodIndex)
+      interface_index = SpringInterfaceRouteIndex.new
+      method_index = SpringMethodIndex.new
 
       file_list.each do |path|
-        next unless path.ends_with?(".#{KOTLIN_EXTENSION}") && File.exists?(path)
-        next if KotlinEngine.test_path?(base_relative_path(path))
-
         content = read_file_content(path)
-        next unless content.includes?("interface") || content.includes?("abstract")
-        next unless kotlin_spring_mapping_route_file?(content)
+        interface_candidate = (content.includes?("interface") || content.includes?("abstract")) && kotlin_spring_mapping_route_file?(content)
+        method_candidate = collect_methods && content.includes?("fun") && content.matches?(CLASS_OR_OBJECT_RE)
+        next unless interface_candidate || method_candidate
 
         Noir::TreeSitter.parse_kotlin(content) do |root|
           package_name = Noir::TreeSitterKotlinParameterExtractor.extract_package_name_from(root, content)
           next if package_name.empty?
 
-          Noir::TreeSitterKotlinRouteExtractor.extract_interface_routes_from(
-            root, content, string_constants, local_string_constants[path]?, meta_mappings_for(content)
-          ).each do |interface_name, routes|
-            routes.each do |route|
-              index.add(package_name, interface_name, SpringInterfaceRouteEntry.new(route, path, content, package_name))
+          if interface_candidate
+            Noir::TreeSitterKotlinRouteExtractor.extract_interface_routes_from(
+              root, content, string_constants, local_string_constants[path]?, meta_mappings_for(content)
+            ).each do |interface_name, routes|
+              routes.each do |route|
+                interface_index.add(package_name, interface_name, SpringInterfaceRouteEntry.new(route, path, content, package_name))
+              end
+            end
+          end
+
+          if method_candidate
+            imports = Noir::TreeSitterKotlinParameterExtractor.extract_imports_from(root, content)
+            supertypes_by_class = class_supertypes_by_name(root, content, package_name, imports)
+            Noir::TreeSitterKotlinParameterExtractor.index_functions_from(root, content).each do |key, node|
+              parts = key.split("#", 2)
+              next unless parts.size == 2
+              class_name = parts[0]
+              method_name = parts[1]
+              next if class_name.empty? || method_name.empty? || method_name.includes?('@')
+
+              supertype_fqcns = supertypes_by_class[class_name]? || [] of String
+              supertype_names = supertype_fqcns.map(&.split('.').last)
+              supertype_names.uniq!
+              entry = SpringMethodEntry.new(
+                path, content, package_name, class_name, method_name,
+                Noir::TreeSitter.node_start_row(node) + 1
+              )
+              method_index.add(package_name, class_name, method_name, entry, supertype_names, supertype_fqcns)
             end
           end
         end
       end
 
-      index
-    end
-
-    private def collect_method_index(file_list : Array(String)) : SpringMethodIndex
-      index = SpringMethodIndex.new
-
-      file_list.each do |path|
-        next unless path.ends_with?(".#{KOTLIN_EXTENSION}") && File.exists?(path)
-        next if KotlinEngine.test_path?(base_relative_path(path))
-
-        content = read_file_content(path)
-        next unless content.includes?("fun") && content.matches?(CLASS_OR_OBJECT_RE)
-
-        Noir::TreeSitter.parse_kotlin(content) do |root|
-          package_name = Noir::TreeSitterKotlinParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
-
-          imports = Noir::TreeSitterKotlinParameterExtractor.extract_imports_from(root, content)
-          supertypes_by_class = class_supertypes_by_name(root, content, package_name, imports)
-          Noir::TreeSitterKotlinParameterExtractor.index_functions_from(root, content).each do |key, node|
-            parts = key.split("#", 2)
-            next unless parts.size == 2
-            class_name = parts[0]
-            method_name = parts[1]
-            next if class_name.empty? || method_name.empty? || method_name.includes?('@')
-
-            supertype_fqcns = supertypes_by_class[class_name]? || [] of String
-            supertype_names = supertype_fqcns.map(&.split('.').last)
-            supertype_names.uniq!
-            entry = SpringMethodEntry.new(
-              path, content, package_name, class_name, method_name,
-              Noir::TreeSitter.node_start_row(node) + 1
-            )
-            index.add(package_name, class_name, method_name, entry, supertype_names, supertype_fqcns)
-          end
-        end
-      end
-
-      index
+      {interface_index, method_index}
     end
 
     private def class_supertypes_by_name(root : LibTreeSitter::TSNode,
@@ -564,7 +552,9 @@ module Analyzer::Kotlin
     # Whether `name` appears in any Kotlin or Java source but `path`, where it
     # may mount a route-builder helper under a prefix this file cannot see.
     private def name_used_in_other_source?(name : String, path : String) : Bool
-      sources = @jvm_source_files ||= all_files().select { |file| file.ends_with?(".kt") || file.ends_with?(".kts") || file.ends_with?(".java") }
+      sources = @jvm_source_files ||= get_files_by_extensions([".kt", ".kts", ".java"]).select do |file|
+        file.ends_with?(".kt") || file.ends_with?(".kts") || file.ends_with?(".java")
+      end
       @name_uses.put_if_absent({name, path}) do
         word = /\b#{Regex.escape(name)}\b/
         sources.any? { |file| file != path && read_file_content(file).matches?(word) }
@@ -652,9 +642,6 @@ module Analyzer::Kotlin
       prefixes = Hash(String, Array(String)).new
 
       file_list.each do |path|
-        next unless path.ends_with?(".#{KOTLIN_EXTENSION}") && File.exists?(path)
-        next if KotlinEngine.test_path?(base_relative_path(path))
-
         content = read_file_content(path)
         next unless content.includes?("setApplicationDestinationPrefixes")
 
@@ -677,8 +664,6 @@ module Analyzer::Kotlin
       project_roots = Set(String).new
 
       file_list.each do |path|
-        next unless path.ends_with?(".#{KOTLIN_EXTENSION}") && File.exists?(path)
-        next if KotlinEngine.test_path?(base_relative_path(path))
         project_roots << project_root_for(path)
       end
 
@@ -693,8 +678,6 @@ module Analyzer::Kotlin
       paths = Hash(String, String).new
       roots = Set(String).new
       file_list.each do |path|
-        next unless path.ends_with?(".#{KOTLIN_EXTENSION}") && File.exists?(path)
-        next if KotlinEngine.test_path?(base_relative_path(path))
         roots << project_root_for(path)
       end
 
