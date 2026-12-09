@@ -1,0 +1,9 @@
+fixture: fixtures/go/pubsub/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "pubsub:///inventory-subscription"
+    method: SUBSCRIBE
+    protocol: pubsub
+    params:
+      - {name: item_id, type: json}
+      - {name: force, type: json}

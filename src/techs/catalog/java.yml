@@ -202,6 +202,17 @@ java_spring_data_rest:
     static_path: false
     websocket: false
 
+java_spring_messaging:
+  framework: "Spring Message Listeners (Kafka, RabbitMQ, SQS)"
+  language: "Java"
+  similar: ["java-spring-messaging", "java_spring_messaging", "spring-messaging", "spring-kafka", "spring-rabbit", "spring-sqs"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: false, path: false, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
+
 java_struts2:
   framework: "Apache Struts 2"
   language: "Java"
@@ -248,3 +259,14 @@ java_wicket:
     static_path: true
     websocket: false
   context: {callee: true}
+
+java_mcp:
+  framework: "Model Context Protocol (Java SDK)"
+  language: "Java"
+  similar: ["java-mcp", "java_mcp"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: true, path: true, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false

@@ -1,0 +1,29 @@
+fixture: fixtures/java/spring_messaging/
+counts: {techs: 2, endpoints: 6}
+endpoints:
+  - url: "kafka:///created"
+    method: SUBSCRIBE
+    protocol: kafka
+    params: &order
+      - {name: orderId, type: json}
+      - {name: count, type: json}
+  - url: "kafka:///updated"
+    method: SUBSCRIBE
+    protocol: kafka
+    params: *order
+  - url: "amqp:///confirmed"
+    method: SUBSCRIBE
+    protocol: amqp
+    params: *order
+  - url: "sqs:///orders.fifo"
+    method: SUBSCRIBE
+    protocol: sqs
+    params: *order
+  - url: "sqs:///orders-retry"
+    method: SUBSCRIBE
+    protocol: sqs
+    params: *order
+  - url: "kafka:///archived-.%2A"
+    method: SUBSCRIBE
+    protocol: kafka
+    params: *order

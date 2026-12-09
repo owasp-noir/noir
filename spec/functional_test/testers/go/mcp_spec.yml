@@ -1,0 +1,26 @@
+fixture: fixtures/go/mcp/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "mcp://inventory/tools/search"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: query, type: json}
+      - {name: limit, type: json}
+  - url: "mcp://inventory/prompts/summarize"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: style, type: json}
+  - url: "mcp://inventory/resources/item"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: id, type: path}
+      - {name: locale, type: query}
+  - url: "mcp://secondary/tools/search"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: query, type: json}
+      - {name: limit, type: json}

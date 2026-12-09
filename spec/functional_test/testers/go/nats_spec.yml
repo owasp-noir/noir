@@ -1,0 +1,9 @@
+fixture: fixtures/go/nats/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "nats:///inventory.updated"
+    method: SUBSCRIBE
+    protocol: nats
+    params:
+      - {name: item_id, type: json}
+      - {name: force, type: json}

@@ -44,3 +44,14 @@ kotlin_spring:
     static_path: false
     websocket: false
   context: {callee: true, guards: true}
+
+kotlin_mcp:
+  framework: "Model Context Protocol (Kotlin SDK)"
+  language: "Kotlin"
+  similar: ["kotlin-mcp", "kotlin_mcp"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: true, path: true, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false

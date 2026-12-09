@@ -403,3 +403,23 @@ Wolverine:
           using Wolverine;
           builder.Host.UseWolverine();
       - {path: 'App.csproj', content: "using Wolverine.Http;"}
+
+Mcp:
+  key: cs_mcp
+  files: {extensions: [.cs, .csproj]}
+  match:
+    any:
+      - all:
+          - files: {extensions: [.csproj]}
+          - regex: 'Include="ModelContextProtocol(?:\.AspNetCore|\.Core)?"'
+      - all:
+          - files: {extensions: [.cs]}
+          - contains: ModelContextProtocol.Server
+          - regex: '\bMcpServer(?:Tool|Prompt|Resource)(?:Type|Attribute)?\b'
+  examples:
+    match:
+      - {path: 'Weather.csproj', content: '<PackageReference Include="ModelContextProtocol" Version="1.0.0" />'}
+      - {path: 'Tools.cs', content: 'using ModelContextProtocol.Server; [McpServerToolType] public class Tools {}'}
+    no_match:
+      - {path: 'Worker.csproj', content: '<PackageReference Include="ModelContextProtocol.ClientSupport" />'}
+      - {path: 'Tools.cs', content: 'using Demo; [McpServerToolType] public class Tools {}'}

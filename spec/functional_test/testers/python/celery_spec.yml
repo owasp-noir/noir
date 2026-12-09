@@ -1,0 +1,15 @@
+fixture: fixtures/python/celery/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "celery:///inventory.index"
+    method: SUBSCRIBE
+    protocol: celery
+    params:
+      - {name: item_id, type: json}
+      - {name: force, type: json}
+  - url: "celery:///inventory.refresh"
+    method: SUBSCRIBE
+    protocol: celery
+    params:
+      - {name: item_id, type: json}
+      - {name: priority, type: json}

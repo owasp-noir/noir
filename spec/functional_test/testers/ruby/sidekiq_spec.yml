@@ -1,0 +1,14 @@
+fixture: fixtures/ruby/sidekiq/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "sidekiq:///inventory"
+    method: SUBSCRIBE
+    protocol: sidekiq
+    params:
+      - {name: item_id, type: json}
+      - {name: force, type: json}
+  - url: "sidekiq:///default"
+    method: SUBSCRIBE
+    protocol: sidekiq
+    params:
+      - {name: older_than, type: json}

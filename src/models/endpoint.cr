@@ -85,13 +85,19 @@ struct Endpoint
     MCP_PROTOCOLS.includes?(@protocol)
   end
 
+  # Source-declared consumers address a broker destination. Imported
+  # AsyncAPI operations retain their existing address and rendering.
+  def message_consumer? : Bool
+    @kind == "message-consumer" && @method == "SUBSCRIBE"
+  end
+
   # True for endpoints whose URL is not an HTTP path and must be preserved
   # verbatim — mobile deep-link schemes, CLI command surfaces, MCP tools and
   # realtime `ws://` event surfaces. The optimizer skips URL normalization
   # for these, and the HTTP output builders / active deliverers skip them
   # entirely.
   def non_http? : Bool
-    mobile? || cli? || mcp? || realtime?
+    mobile? || cli? || mcp? || realtime? || message_consumer?
   end
 
   # True when the URL is a regular expression rather than a path: a regex
