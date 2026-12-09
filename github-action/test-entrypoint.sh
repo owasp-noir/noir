@@ -174,9 +174,10 @@ diff_scenario "[4] diff_ref with the repository in a subdirectory" "app" "app/sr
 json_contract_scenario "[5] format=jsonl, passive_scan=true" jsonl
 
 # A key passed as a literal or through `vars.*` is not masked by GitHub, so
-# the entrypoint's own command echo must not print it. URL inputs keep their
-# host but lose embedded credentials (userinfo and query values). probe_via
-# without url makes noir stop at option validation, before any delivery.
+# neither the entrypoint's command echo nor noir's own output may print it.
+# URL inputs keep their host but lose embedded credentials (userinfo and
+# query values). probe_via without url makes noir stop at option validation,
+# before any delivery, with an error that names the proxy URL on stderr.
 echo "[6] ai_key / export_webhook and URL credentials are redacted from the log"
 ws="$(run_action redact -e INPUT_AI_KEY=sk-noir-leak-check -e INPUT_EXPORT_WEBHOOK=http://127.0.0.1:9/hook-leak-check \
   -e INPUT_EXPORT_ES='http://elastic:es-leak-check@127.0.0.1:9' \
@@ -194,6 +195,16 @@ if grep -qF -- '--export-es http://***@127.0.0.1:9' "$ws/stdout" &&
   note_pass "command echo hides credentials inside URL values"
 else
   note_fail "command echo printed a credential from a URL value"
+fi
+# stdout minus the ::add-mask:: line, which has to carry the key itself.
+leaks='sk-noir-leak-check|hook-leak-check|es-leak-check|proxy-leak-check|provider-leak-check'
+if grep -qF -- '--probe-via needs a target URL' "$ws/stderr" &&
+  grep -qF 'http://***@127.0.0.1:9' "$ws/stderr" &&
+  ! grep -qE "$leaks" "$ws/stderr" &&
+  ! grep -vxF '::add-mask::sk-noir-leak-check' "$ws/stdout" | grep -qE "$leaks"; then
+  note_pass "noir's stderr hides the proxy credentials"
+else
+  note_fail "noir's stderr printed a credential (or the probe_via error was missing)"
 fi
 
 echo "[7] only_techs, exclude_path and workspace-relative tagger_rules"

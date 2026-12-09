@@ -521,6 +521,22 @@ describe "noir CLI surface (built binary)" do
       result.exit_code.should eq(1)
     end
 
+    it "hides proxy credentials in --probe-via errors" do
+      # CI logs keep stderr, and the GitHub Action passes probe_via straight
+      # through, so the proxy's `user:pass@` must not be echoed back.
+      {
+        {"http://proxy:proxy-leak-check@127.0.0.1:8080", "--probe-via needs a target URL", "http://***@127.0.0.1:8080"},
+        {"http://proxy:proxy-leak-check@burp.local", "--probe-via needs an explicit proxy port", "http://***@burp.local"},
+      }.each do |(proxy, message, shown)|
+        result = run_noir(["scan", FIXTURE, "--probe-via", proxy, "-f", "json", "--no-log"])
+        result.stdout.should be_empty
+        result.stderr.should contain(message)
+        result.stderr.should contain(shown)
+        result.stderr.should_not contain("proxy-leak-check")
+        result.exit_code.should eq(1)
+      end
+    end
+
     it "warns and carries on when the URL-dependent value came from a config file" do
       # `status_codes:` is a documented config key, so enforcing the URL
       # dependency after the merge made a plain `noir scan ./app` die,

@@ -174,6 +174,7 @@ For a complete list, run: `noir list techs`
 3. **Use All Taggers**: Enable `use_all_taggers: 'true'` for comprehensive analysis
 4. **Include Paths**: Enable `include_path: 'true'` for easier issue tracking
 5. **Save Results**: Use `actions/upload-artifact` to preserve analysis results
+6. **Keep Credentials in Secrets**: Pass `ai_key` and any URL that embeds credentials (`url`, `ai_provider`, `probe_via`, `export_es`, `export_webhook`) from GitHub Secrets, e.g. `export_es: ${{ secrets.NOIR_ES_URL }}`. The runner prints the inputs in the step's `env:` block before the action starts and masks only `secrets.*` values there; the action's own redaction cannot reach that block
 
 ## Troubleshooting
 
