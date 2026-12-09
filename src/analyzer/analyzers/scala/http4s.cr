@@ -4,7 +4,7 @@ module Analyzer::Scala
   class Http4s < ScalaEngine
     analyzer_for "scala_http4s"
 
-    HTTP_METHODS = %w[GET POST PUT DELETE PATCH HEAD OPTIONS]
+    HTTP_METHODS = %w[CONNECT DELETE GET HEAD OPTIONS PATCH POST PUT TRACE]
 
     # Crystal recompiles an interpolated regex literal on every evaluation
     # (a full PCRE2 JIT compile); the body-type matcher interpolates a
@@ -67,6 +67,10 @@ module Analyzer::Scala
     end
 
     private def extract_routes_from_content(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+      # The parser only accepts same-line `case ... -> Root` headers. Avoid
+      # building masked line views when the raw source has no route shape.
+      return [] of Endpoint unless content.includes?("case ") && content.includes?("->") && content.includes?("Root")
+
       endpoints = [] of Endpoint
       lexer = scala_lexer(content)
       lines = content.split('\n')
@@ -192,9 +196,13 @@ module Analyzer::Scala
         body = body[at_match[0].size..]
       end
 
-      method_match = body.match(/^(?:\(\s*)?([A-Z]+(?:\s*\|\s*[A-Z]+)*)(?:\s*\))?\s*->\s*Root\b/)
+      method_match = body.match(/^(?:\(\s*)?([A-Z]+(?:\s*\|\s*[A-Z]+)*|_)(?:\s*\))?\s*->\s*Root\b/)
       return unless method_match
-      methods = method_match[1].split('|').map(&.strip).select { |m| HTTP_METHODS.includes?(m) }
+      methods = if method_match[1] == "_"
+                  ["ANY"]
+                else
+                  method_match[1].split('|').map(&.strip).select { |m| HTTP_METHODS.includes?(m) }
+                end
       return if methods.empty?
 
       remainder = body[method_match[0].size..].strip

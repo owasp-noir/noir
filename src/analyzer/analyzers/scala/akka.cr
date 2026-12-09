@@ -37,6 +37,11 @@ module Analyzer::Scala
 
     # Extract routes from Akka HTTP DSL
     private def extract_routes_from_content(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+      # Every route emitted below is scoped by a `path*` directive. Check raw
+      # text first so files without route DSL don't pay for a full Scala lex.
+      # Comments and strings can pass this gate; the lexer still filters them.
+      return [] of Endpoint unless content.matches?(PATH_DIRECTIVE_RE)
+
       endpoints = [] of Endpoint
       lexer = scala_lexer(content)
       lines = scala_code_text(lexer).split('\n')

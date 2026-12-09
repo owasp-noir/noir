@@ -16,6 +16,10 @@ module Analyzer::Scala
     # Extract routes from ZIO HTTP DSL:
     #   Method.GET / "users" / int("id") -> handler { (id: Int, req: Request) => ... }
     private def extract_routes_from_content(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+      # Same broad marker as the masked-line scan below. Comments/literals may
+      # pass this check but are still removed before route extraction.
+      return [] of Endpoint unless content.matches?(ROUTE_METHOD_RE)
+
       endpoints = [] of Endpoint
       lexer = scala_lexer(content)
       code_lines = lexer.code_lines

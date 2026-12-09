@@ -1,5 +1,5 @@
 fixture: fixtures/scala/http4s/
-counts: {techs: 1, endpoints: 13}
+counts: {techs: 1, endpoints: 16}
 endpoints:
   - url: "/api/users"
     method: "GET"
@@ -35,6 +35,12 @@ endpoints:
       - {name: "body", type: "json", value: "CreateUser"}
   - url: "/v1/health"
     method: "GET"
+  - url: "/v1/connect"
+    method: "CONNECT"
+  - url: "/v1/trace"
+    method: "TRACE"
+  - url: "/v1/wildcard"
+    method: "ANY"
   # AuthedRoutes mounted at /auth; the trailing `as user` must not become a path.
   - url: "/auth/profile"
     method: "GET"

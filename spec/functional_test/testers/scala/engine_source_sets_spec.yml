@@ -1,6 +1,6 @@
-# Specs/Suites under `src/test/` and sbt scripted projects under
-# `src/sbt-test/` build route tables nothing serves; only the `src/main`
-# routes of each ScalaEngine adapter count.
+# Specs/Suites under `src/test/`, sbt integration/scripted projects under
+# `src/it/` and `src/sbt-test/`, and Tapir-style test modules under `tests/src/`
+# or `testserver/src/` build routes nothing serves.
 fixture: fixtures/scala/engine_source_sets/
 counts: {techs: 4, endpoints: 4}
 endpoints:

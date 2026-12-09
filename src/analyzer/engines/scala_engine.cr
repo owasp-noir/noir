@@ -6,16 +6,18 @@ require "./file_scan_engine"
 
 module Analyzer::Scala
   abstract class ScalaEngine < FileScanEngine
-    # `.scala` sources from the extension index, minus sbt test source sets
+    # `.scala` sources from the extension index, minus common test source sets
     # (Specs/Suites build throwaway route tables nothing serves). Subclasses
     # that need a custom scan shape can override `analyze` and call this
     # helper directly. Paths are detector-registered regular files — no
     # per-path `File.exists?` / `File.directory?`.
     protected def scan_target_files : Array(String)
-      get_files_by_extension(".scala").reject { |path| file_role(path, SBT_TEST).test? }
+      get_files_by_extension(".scala").reject { |path| file_role(path, SCALA_TEST_SOURCES).test? }
     end
 
-    SBT_TEST = Noir::FileRole::Convention.new(:test, path: Regex.union("/src/test/", "/src/sbt-test/"))
+    SCALA_TEST_SOURCES = Noir::FileRole::Convention.new(:test, path: Regex.union(
+      "/src/test/", "/src/sbt-test/", "/src/it/", "/tests/src/", "/testserver/src/"
+    ))
 
     protected def attach_scala_callees(endpoint : Endpoint, callees : Array(Noir::ScalaCalleeExtractor::Entry))
       Noir::ScalaCalleeExtractor.attach_to(endpoint, callees)

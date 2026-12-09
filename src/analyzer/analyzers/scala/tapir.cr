@@ -63,6 +63,10 @@ module Analyzer::Scala
     private record Chain, name : String?, text : String, line : Int32
 
     private def extract_routes_from_content(path : String, content : String) : Array(Endpoint)
+      # This is also the candidate matcher used after lexing. Skip allocating
+      # the structural views when a file cannot contain a Tapir endpoint chain.
+      return [] of Endpoint unless content.matches?(BASE_ENDPOINT_RE)
+
       lexer = scala_lexer(content)
       code_lines = lexer.code_lines
       struct_lines = lexer.masked_lines
