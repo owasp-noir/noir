@@ -31,12 +31,12 @@ module Analyzer::Asp
     # script block; `<%@ %>` is a page directive, not code.
     SERVER_SCRIPT_RE = /(<script\b[^>]*\brunat\s*=\s*["']?server["']?[^>]*>)([\s\S]*?)(<\/script>)/i
 
-    # Intrinsic collection reads. The name must be a double-quoted
-    # literal closed immediately by `)` — `Request("prefix" & id)` is a
-    # runtime-built key, and capturing `prefix` from it would be wrong.
-    # Whitespace before `(` is not optional decoration: it appears in
-    # over half of real form reads (`Request.Form ("x")`).
-    REQUEST_RE = /\brequest\s*(?:\.\s*(form|querystring|cookies|servervariables)\s*)?\(\s*"([^"]*)"\s*\)/i
+    # Intrinsic collection reads. The key must be a double-quoted literal;
+    # `Request("prefix" & id)` is runtime-built, so capturing `prefix`
+    # would be wrong. Classic ASP collections also expose the same indexed
+    # read through `.Item("x")`. Whitespace before `(` is common in real
+    # form reads (`Request.Form ("x")`).
+    REQUEST_RE = /\brequest\s*(?:\.\s*(form|querystring|cookies|servervariables)\s*)?(?:\.\s*item\s*)?\(\s*"([^"]*)"\s*\)/i
 
     # Framework wrappers that merge the collections. Without these a real
     # CMS loses most of its surface: QuickerSite routes nearly every
@@ -54,7 +54,7 @@ module Analyzer::Asp
 
     # Only an equality test is evidence the page handles POST; `<>` is the
     # opposite guard.
-    POST_METHOD_RE  = /request\s*\.\s*servervariables\s*\(\s*"request_method"\s*\)\s*=\s*"post"/i
+    POST_METHOD_RE  = /request\s*\.\s*servervariables\s*(?:\.\s*item\s*)?\(\s*"request_method"\s*\)\s*=\s*"post"/i
     CONTINUATION_RE = /_[ \t]*\r?\n/
 
     # Fragments that are included rather than requested. The include
@@ -191,7 +191,9 @@ module Analyzer::Asp
       posts = saw_form_read || ambiguous.present? || code.matches?(POST_METHOD_RE) || self_posting_form?(raw, path)
       return unless posts
 
-      post_params = unique_params(body + cookies + headers)
+      # QueryString remains available on POST requests too. Keep query
+      # params on both methods when this page handles form submissions.
+      post_params = unique_params(body + query + cookies + headers)
       urls.each { |url| @result << Endpoint.new(url, "POST", post_params, details) }
     end
 
@@ -233,11 +235,13 @@ module Analyzer::Asp
     # includes — so this cannot be line-oriented, and scanning the raw
     # file would let client-side JavaScript register as request reads.
     private def server_code(content : String) : String
-      return content unless content.includes?("<%") || content.matches?(SERVER_SCRIPT_RE)
+      # A plain `.asp` page without server blocks is markup. Scanning that
+      # markup as VBScript mistakes client-side examples for request reads.
+      return "" unless content.includes?("<%") || content.matches?(SERVER_SCRIPT_RE)
 
       chars = content.chars
       size = chars.size
-      keep = Array(Bool).new(size, false)
+      code_ranges = [] of Tuple(Int32, Int32)
 
       index = 0
       while index < size - 1
@@ -259,19 +263,43 @@ module Analyzer::Asp
         terminated = close < size - 1
         stop = terminated ? close : size
 
-        (body_start...stop).each { |position| keep[position] = true } unless directive
+        code_ranges << {body_start, stop} unless directive
         index = terminated ? close + 2 : size
       end
 
       content.scan(SERVER_SCRIPT_RE) do |match|
         start = match.begin(2)
         stop = match.end(2)
-        (start...stop).each { |position| keep[position] = true } if start && stop
+        code_ranges << {start, stop} if start && stop
+      end
+
+      # Store only the small set of code spans instead of a Bool per source
+      # character. Percent blocks and server script blocks can overlap.
+      code_ranges.sort_by! { |range| range[0] }
+      merged_ranges = [] of Tuple(Int32, Int32)
+      code_ranges.each do |range|
+        if previous = merged_ranges.last?
+          if range[0] <= previous[1]
+            merged_ranges[-1] = {previous[0], Math.max(previous[1], range[1])}
+          else
+            merged_ranges << range
+          end
+        else
+          merged_ranges << range
+        end
       end
 
       String.build do |io|
+        range_index = 0
         chars.each_with_index do |char, position|
-          io << (char == '\n' || keep[position] ? char : ' ')
+          while range_index < merged_ranges.size && position >= merged_ranges[range_index][1]
+            range_index += 1
+          end
+
+          in_server_code =
+            range_index < merged_ranges.size && position >= merged_ranges[range_index][0]
+
+          io << (char == '\n' || in_server_code ? char : ' ')
         end
       end
     end
