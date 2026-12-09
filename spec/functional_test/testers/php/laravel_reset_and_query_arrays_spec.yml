@@ -1,0 +1,15 @@
+# Framework-owned password-reset rules and wildcard FormRequest query arrays.
+fixture: fixtures/php/laravel_reset_and_query_arrays/
+counts: {techs: 2, endpoints: 2}
+endpoints:
+  - url: "/password/reset"
+    method: "POST"
+    params:
+      - {name: "token", type: "form"}
+      - {name: "email", type: "form"}
+      - {name: "password", type: "form"}
+      - {name: "password_confirmation", type: "form"}
+  - url: "/settings"
+    method: "GET"
+    params:
+      - {name: "settings[]", type: "query"}
