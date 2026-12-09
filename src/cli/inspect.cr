@@ -293,9 +293,9 @@ module Noir::CLI::Inspect
         Noir::CLI.die("--from #{path} is a diff report, which `noir query` reads", EXIT_USAGE) unless changes
         categories = change_categories(changes)
         current = categories.any? { |category| category != "removed" }
-        added = current ? report_endpoints(doc["added"].as_a) : [] of Endpoint
-        changed = current ? report_endpoints(doc["changed"].as_a) : [] of Endpoint
-        removed = categories.includes?("removed") ? report_endpoints(doc["removed"].as_a) : [] of Endpoint
+        added = current ? report_endpoints(doc["added"].as_a, path, "added") : [] of Endpoint
+        changed = current ? report_endpoints(doc["changed"].as_a, path, "changed") : [] of Endpoint
+        removed = categories.includes?("removed") ? report_endpoints(doc["removed"].as_a, path, "removed") : [] of Endpoint
         return diff_batches(categories, added, changed, removed)
       else
         [doc]
@@ -303,7 +303,7 @@ module Noir::CLI::Inspect
     rescue JSON::ParseException
       text.each_line.compact_map { |line| line.blank? ? nil : JSON.parse(line) }.to_a
     end
-    endpoints = report_endpoints(objects)
+    endpoints = report_endpoints(objects, path, report ? "endpoints" : nil)
     if !report && endpoints.empty?
       Noir::CLI.die("--from #{path}: not a noir report (expected `noir scan -f json` or `-f jsonl` output)", EXIT_USAGE)
     end
@@ -311,15 +311,23 @@ module Noir::CLI::Inspect
       Noir::CLI.die("--change needs a diff, and --from #{path} is not a diff report (`noir scan --diff-ref <rev> -f json`)", EXIT_USAGE)
     end
     [EndpointBatch.new(endpoints, endpoints)]
-  rescue ex : IO::Error | JSON::ParseException | JSON::SerializableError
+  rescue ex : IO::Error | JSON::ParseException | JSON::SerializableError | ArgumentError
     Noir::CLI.die("--from #{path}: #{ex.message}", EXIT_USAGE)
   end
 
-  private def self.report_endpoints(objects : Array(JSON::Any)) : Array(Endpoint)
-    objects.compact_map do |obj|
-      next unless obj.as_h? && obj["url"]? && obj["method"]?
+  private def self.report_endpoints(objects : Array(JSON::Any), path : String, category : String? = nil) : Array(Endpoint)
+    objects.each_with_index.compact_map do |obj, index|
+      fields = obj.as_h?
+      has_url = fields.try(&.has_key?("url")) || false
+      has_method = fields.try(&.has_key?("method")) || false
+      unless has_url && has_method
+        if name = category
+          Noir::CLI.die("--from #{path}: expected `#{name}[#{index}]` to contain an endpoint with `url` and `method`", EXIT_USAGE)
+        end
+        next
+      end
       Endpoint.from_json(obj.to_json)
-    end
+    end.to_a
   end
 
   # Guards that gate *who* may call the route. Rate limiting and CSRF checks
