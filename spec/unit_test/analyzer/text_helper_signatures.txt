@@ -35,9 +35,9 @@ src/miniparsers/apex_extractor.cr: private def close_of(bytes : Bytes, open : In
 src/analyzer/analyzers/specification/apigee.cr: private def disjuncts(condition : String) : Array(String)
 
 # asp (1 / 0 / 0)
-# VBScript apostrophe comments are blanked outside double quotes. The scan resets at LF and does not recognize REM.
+# VBScript apostrophe comments are blanked outside double quotes. The same walk can blank the literals themselves. The scan resets at LF and does not recognize REM.
 # Mask
-src/analyzer/analyzers/asp/classic.cr: private def strip_vbscript_comments(content : String) : String
+src/analyzer/analyzers/asp/classic.cr: private def strip_vbscript_comments(content : String, blank_strings : Bool = false) : String
 
 # aspnet (2 / 0 / 0)
 # WebForms selects apostrophe or // by extension and processes one line at a time. Block comments cross this boundary.

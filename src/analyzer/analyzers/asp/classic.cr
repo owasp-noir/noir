@@ -236,7 +236,7 @@ module Analyzer::Asp
     private def json_body_params(code : String) : Array(Param)
       return [] of Param unless code.matches?(BINARY_READ_CALL)
 
-      blanked = blank_vbscript_strings(code)
+      blanked = strip_vbscript_comments(code, blank_strings: true)
       raw = Set(String).new
       parsed = [] of String
       parsed_seen = Set(String).new
@@ -343,34 +343,6 @@ module Analyzer::Asp
 
         keys << name
       end
-    end
-
-    # Replace VBScript string literals with spaces, keeping every index in
-    # place. `""` inside a string is one escaped quote, not a closer. The
-    # comment stripper has already blanked `'...'` comments, so a `"` is a
-    # string and never an apostrophe.
-    private def blank_vbscript_strings(code : String) : String
-      return code unless code.includes?('"')
-
-      chars = code.chars
-      in_string = false
-      index = 0
-      while index < chars.size
-        if chars[index] == '"'
-          if in_string && chars[index + 1]? == '"'
-            chars[index] = ' '
-            chars[index + 1] = ' '
-            index += 2
-            next
-          end
-          in_string = !in_string
-          chars[index] = ' '
-        elsif in_string && chars[index] != '\n'
-          chars[index] = ' '
-        end
-        index += 1
-      end
-      chars.join
     end
 
     # `default.asp` / `index.asp` answer the bare directory URL too.
@@ -484,8 +456,13 @@ module Analyzer::Asp
     # no backslash escape, so an apostrophe inside a string literal (very
     # common in emitted JavaScript) is not a comment — the scan has to be
     # string-aware or it truncates live code.
-    private def strip_vbscript_comments(content : String) : String
-      return content unless content.includes?('\'')
+    #
+    # `blank_strings` replaces those literals with spaces too, keeping every
+    # index in place, so a JSON key mentioned only inside a string is not a
+    # body field. A newline ends both a comment and a string: VBScript
+    # literals do not span lines.
+    private def strip_vbscript_comments(content : String, blank_strings : Bool = false) : String
+      return content unless content.includes?('\'') || (blank_strings && content.includes?('"'))
 
       chars = content.chars
       in_string = false
@@ -507,14 +484,14 @@ module Analyzer::Asp
 
           if in_string
             in_string = false if char == '"'
-            io << char
+            io << (blank_strings ? ' ' : char)
             next
           end
 
           case char
           when '"'
             in_string = true
-            io << char
+            io << (blank_strings ? ' ' : char)
           when '\''
             in_comment = true
             io << ' '
