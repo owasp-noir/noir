@@ -1,3 +1,5 @@
+require "../../../models/analyzer"
+
 module Analyzer::Haskell
   # Shared helpers for the Haskell framework analyzers (Scotty, Servant).
   module Helper
