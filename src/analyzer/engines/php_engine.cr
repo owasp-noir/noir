@@ -23,16 +23,19 @@ module Analyzer::Php
     private def composer_root_index : Tuple(Array(String), Set(String))
       @composer_root_index_lock.synchronize do
         if roots = @composer_project_roots
-          return {roots, @composer_root_lookup.not_nil!}
+          if lookup = @composer_root_lookup
+            return {roots, lookup}
+          end
         end
 
         roots = get_files_by_basename("composer.json")
           .map { |file| Noir::PathScope.normalize_root(File.dirname(file)) }
-          .uniq
-          .sort_by { |root| -root.size }
+          .uniq!
+          .sort_by! { |root| -root.size }
         @composer_project_roots = roots
-        @composer_root_lookup = roots.to_set
-        {roots, @composer_root_lookup.not_nil!}
+        lookup = roots.to_set
+        @composer_root_lookup = lookup
+        {roots, lookup}
       end
     end
 
