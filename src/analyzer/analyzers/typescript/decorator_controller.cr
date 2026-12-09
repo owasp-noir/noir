@@ -54,7 +54,10 @@ module Analyzer::Typescript
           type, fallback = {{ "#{@type}::PARAMS".id }}[decorator.name]? || next
           next if {"UploadedFile", "UploadedFiles"}.includes?(decorator.name) && !uploaded_fields.empty?
           if fields = dto_fields[{index, decorator.name}]?
-            fields.each { |field| endpoint.push_param(Param.new(field, "", type)) }
+            fields.each do |field|
+              field.param_type = type
+              endpoint.push_param(field)
+            end
             next
           end
           name = string_arg(decorator.args.first?) || fallback || param.name

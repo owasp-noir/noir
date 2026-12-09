@@ -1486,8 +1486,7 @@ module Analyzer::Go
         # handlers in a single-file app) would otherwise stack four
         # `body` params onto one endpoint; the same guard keeps every Go
         # adapter's line-loop from emitting duplicates.
-        return if endpoint.params.any? { |p| p.name == param.name && p.param_type == param.param_type }
-        endpoint.params << param
+        endpoint.push_param(param)
       end
     end
 

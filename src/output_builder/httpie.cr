@@ -9,7 +9,7 @@ class OutputBuilderHttpie < OutputBuilder
   def print(endpoints : Array(Endpoint))
     endpoints.each do |endpoint|
       next if endpoint.non_http? || endpoint.regex_path? # deep links, CLI commands and regex routes aren't requests
-      baked = bake_endpoint(endpoint.url, endpoint.params)
+      baked = bake_endpoint(endpoint.url, endpoint.params, typed_body: true)
 
       option_parts = [] of String
       request_items = [] of String

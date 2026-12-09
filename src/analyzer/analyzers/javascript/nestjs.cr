@@ -1466,7 +1466,7 @@ module Analyzer::Javascript
     # Each argument can have its own fallback even when two arguments read
     # the same part of the request. Key by decorator too, since decorators
     # can be stacked on one argument.
-    alias DtoFields = Hash(Tuple(Int32, String), Array(String))
+    alias DtoFields = Hash(Tuple(Int32, String), Array(Param))
 
     private def extract_decorator_parameters(params : Array(Noir::TsDecoratorExtractor::Parameter), endpoint : Endpoint,
                                              dto_fields : DtoFields, uploaded_fields : Set(String))
@@ -1479,7 +1479,11 @@ module Analyzer::Javascript
             elsif {"UploadedFile", "UploadedFiles"}.includes?(decorator_name) && !uploaded_fields.empty?
               next
             elsif fields = dto_fields[{index, decorator_name}]?
-              fields.each { |field| endpoint.push_param(Param.new(field, "", param_type)) }
+              fields.each do |field|
+                typed = field
+                typed.param_type = param_type
+                endpoint.push_param(typed)
+              end
             elsif whole_name
               type = param.type_text
               # Preserve the whole-query placeholder for unstructured query
@@ -1733,7 +1737,14 @@ module Analyzer::Javascript
           # string key selects an individual field.
           next if string_arg(decorator.args.first?)
           if fields = resolver.fields(type, file_path)
-            result[{index, decorator.name}] = fields
+            metadata = resolver.field_metadata(type, file_path)
+            result[{index, decorator.name}] = fields.map do |name|
+              field = Param.new(name, "", "body")
+              if entry = metadata[name]?
+                field.schema, field.required = entry
+              end
+              field
+            end
           end
         end
       end

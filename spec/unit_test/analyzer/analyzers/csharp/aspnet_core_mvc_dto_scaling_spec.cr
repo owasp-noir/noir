@@ -38,6 +38,7 @@ describe "ASP.NET Core MVC body DTO lookup scaling" do
         endpoints.size.should eq(count)
         last = endpoints.find! { |e| e.url == "/api/items/a#{count - 1}" }
         last.params.map(&.name).should eq(["name#{count - 1}"])
+        last.params[0].schema.not_nil!.data_type.should eq("string")
         elapsed
       ensure
         CodeLocator.instance.clear_all
@@ -48,5 +49,46 @@ describe "ASP.NET Core MVC body DTO lookup scaling" do
     small = scan.call(250)
     large = scan.call(1000)
     large.should be < (small * 8 + 500.milliseconds)
+  end
+end
+
+describe "ASP.NET Core MVC parameter schema" do
+  it "preserves serializer-defined names, scalar arrays and required properties" do
+    dir = File.tempname("noir_aspnet_typed")
+    Dir.mkdir_p(dir)
+    path = File.join(dir, "ItemsController.cs")
+    source = <<-CS
+      using Microsoft.AspNetCore.Mvc;
+      using System.Text.Json.Serialization;
+
+      [Route("items")]
+      public class ItemsController : ControllerBase
+      {
+          [HttpPost]
+          public IActionResult Add([FromBody] Item request) => Ok();
+      }
+
+      public class Item
+      {
+          [JsonPropertyName("is_enabled")]
+          public required bool Enabled { get; set; }
+          public long[] Accounts { get; set; }
+      }
+      CS
+    File.write(path, source)
+    CodeLocator.instance.clear_all
+    CodeLocator.instance.register_file(path, source)
+    options = create_test_options
+    options["base"] = YAML::Any.new([YAML::Any.new(dir)])
+    params = Analyzer::CSharp::AspNetCoreMvc.new(options).analyze.first.params
+    enabled = params.find! { |param| param.name == "is_enabled" }
+    enabled.required.should be_true
+    enabled.schema.not_nil!.data_type.should eq("boolean")
+    accounts = params.find! { |param| param.name == "accounts" }.schema.not_nil!
+    accounts.data_type.should eq("array")
+    accounts.items.not_nil!.data_type.should eq("integer")
+  ensure
+    CodeLocator.instance.clear_all
+    FileUtils.rm_rf(dir) if dir
   end
 end

@@ -284,7 +284,7 @@ class OutputBuilder
   # runs once per endpoint for most builders, and the String overload would
   # build all seven of these messages on every call only for the logger to
   # drop them with debug off.
-  def bake_endpoint(url : String, params : Array(Param))
+  def bake_endpoint(url : String, params : Array(Param), *, typed_body : Bool = false)
     @logger.debug { "Baking endpoint #{url} with #{params.size} params." }
 
     final_url = url
@@ -403,15 +403,11 @@ class OutputBuilder
     end
 
     if is_json
-      json_tmp = Hash(String, String).new
-
-      params.each do |param|
-        if param.request_type == "json"
-          json_tmp[param.name] = param.value
-        end
-      end
-
-      final_body = json_tmp.to_json
+      final_body = if typed_body
+                     Noir::RequestBodyExample.json(params)
+                   else
+                     params.select { |param| param.request_type == "json" }.to_h { |param| {param.name, param.value} }.to_json
+                   end
     end
 
     @logger.debug { "Baked endpoints" }
