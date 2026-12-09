@@ -32,7 +32,7 @@ private def param_names(endpoint : Endpoint, type : String) : Array(String)
   endpoint.params.select(&.param_type.==(type)).map(&.name).sort!
 end
 
-RAILS_GEMFILE = %(source "https://rubygems.org"\ngem "rails"\n)
+RAILS_GEMFILE   = %(source "https://rubygems.org"\ngem "rails"\n)
 SINATRA_GEMFILE = %(source "https://rubygems.org"\ngem "sinatra"\n)
 PADRINO_GEMFILE = %(source "https://rubygems.org"\ngem "padrino"\ngem "sinatra"\n)
 
@@ -40,7 +40,7 @@ describe "Ruby route gaps" do
   it "does not treat accessor-shaped strings as Sinatra request params" do
     endpoints = scan_ruby_tree({
       "Gemfile" => SINATRA_GEMFILE,
-      "app.rb" => <<-'RUBY',
+      "app.rb"  => <<-'RUBY',
         require 'sinatra'
         get '/search' do
           hint = "params[:debug] params.fetch(:secret) request.env['HTTP_ROLE'] headers['X-Role'] cookies[:session]"
@@ -58,7 +58,7 @@ describe "Ruby route gaps" do
 
   it "does not treat accessor-shaped strings as Padrino request params" do
     endpoints = scan_ruby_tree({
-      "Gemfile"     => PADRINO_GEMFILE,
+      "Gemfile"    => PADRINO_GEMFILE,
       "app/app.rb" => <<-'RUBY',
         require 'padrino-core'
         class SearchApp < Padrino::Application
