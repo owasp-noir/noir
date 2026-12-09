@@ -1489,7 +1489,7 @@ module Noir
         next unless local = Noir::TreeSitter.field(node, "name")
         name = Noir::TreeSitter.node_text(local, source)
         # A name reused in another block cannot identify one parsed object.
-        parsed_locals[name] = !parsed_locals.has_key?(name) && json_simple_body_parse?(node, source, body_name)
+        parsed_locals[name] = !parsed_locals.has_key?(name) && json_body_parse?(node, source, body_name)
       end
 
       accessors = MAP_ACCESSORS.to_h { |accessor| {accessor, "json"} }
@@ -1499,8 +1499,10 @@ module Noir
       end
     end
 
-    # Recognize a local initialized directly from new JSONParser().parse(body).
-    private def json_simple_body_parse?(declaration : LibTreeSitter::TSNode, source : String, body_name : String) : Bool
+    # Recognize locals created by a supported JSON parser from the raw body.
+    # JSON-simple yields a JSONObject from `new JSONParser().parse(body)`;
+    # Jackson yields a JsonNode from `ObjectMapper.readTree(body)`.
+    private def json_body_parse?(declaration : LibTreeSitter::TSNode, source : String, body_name : String) : Bool
       return false unless value = Noir::TreeSitter.field(declaration, "value")
       if Noir::TreeSitter.node_type(value) == "cast_expression"
         return false unless value = Noir::TreeSitter.field(value, "value")
@@ -1509,12 +1511,24 @@ module Noir
       name = Noir::TreeSitter.field(value, "name")
       receiver = Noir::TreeSitter.field(value, "object")
       args = Noir::TreeSitter.field(value, "arguments")
-      return false unless name && receiver && args && Noir::TreeSitter.node_text(name, source) == "parse"
-      return false unless Noir::TreeSitter.node_type(receiver) == "object_creation_expression"
-      return false unless parser_type = Noir::TreeSitter.field(receiver, "type")
-      return false unless {"JSONParser", "org.json.simple.parser.JSONParser"}.includes?(Noir::TreeSitter.node_text(parser_type, source))
+      return false unless name && receiver && args
       return false unless arg = Noir::TreeSitter.first_named_arg(args)
-      Noir::TreeSitter.node_type(arg) == "identifier" && Noir::TreeSitter.node_text(arg, source) == body_name
+      return false unless Noir::TreeSitter.node_type(arg) == "identifier" && Noir::TreeSitter.node_text(arg, source) == body_name
+
+      case Noir::TreeSitter.node_text(name, source)
+      when "parse"
+        return false unless Noir::TreeSitter.node_type(receiver) == "object_creation_expression"
+        return false unless parser_type = Noir::TreeSitter.field(receiver, "type")
+        {"JSONParser", "org.json.simple.parser.JSONParser"}.includes?(Noir::TreeSitter.node_text(parser_type, source))
+      when "readTree"
+        return false unless Noir::TreeSitter.node_type(receiver) == "identifier"
+        return false unless parent = Noir::TreeSitter.parent(declaration)
+        return false unless Noir::TreeSitter.node_type(parent) == "local_variable_declaration"
+        type = Noir::TreeSitter.field(parent, "type")
+        type.try { |node| {"JsonNode", "com.fasterxml.jackson.databind.JsonNode"}.includes?(Noir::TreeSitter.node_text(node, source)) } || false
+      else
+        false
+      end
     end
 
     # Walk a method body for `<arg>.<accessor>("x")` calls
