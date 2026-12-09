@@ -17,7 +17,8 @@ module Analyzer::Zig
     # zig-cli struct literals. (Only flags are extracted: a `.name` literal is
     # ambiguous between the app name, a subcommand, and a positional-arg name,
     # so subcommand extraction from zig-cli is a follow-up.)
-    CLI_LONG = /\.long_name\s*=\s*"(-{0,2}[A-Za-z0-9][\w-]*)"/
+    CLI_LONG         = /\.long_name\s*=\s*"(-{0,2}[A-Za-z0-9][\w-]*)"/
+    CLI_LONG_CODE_RE = /\.long_name\s*=/
     # builtin.
     ARGS_IDX = /\bargs\s*\[\s*(\d+)\s*\]/
     GET_ENV  = /\b(?:std\.process\.getEnvVarOwned\s*\(\s*[\w.]+\s*,\s*"([^"]+)"|(?:std\.)?posix\.getenv\s*\(\s*"([^"]+)")/
@@ -42,29 +43,22 @@ module Analyzer::Zig
     # whichever command was assigned to it as of that line, never a
     # whole-file map where a later reassignment retroactively overwrites an
     # earlier addArg's receiver.
-    YAZAP_ROOT_RE    = /(\w+)\s*=\s*\w+\.rootCommand\s*\(\s*\)/
-    YAZAP_SUBCMD_RE  = /(\w+)\s*=\s*\w+\.createCommand\s*\(\s*"([^"]+)"/
-    YAZAP_ADD_ARG_RE = /(\w+)\.addArg\s*\(\s*Arg\.(positional|booleanOption|singleValueOption)\s*\(\s*"([^"]+)"/
+    YAZAP_ROOT_RE         = /(\w+)\s*=\s*\w+\.rootCommand\s*\(\s*\)/
+    YAZAP_SUBCMD_RE       = /(\w+)\s*=\s*\w+\.createCommand\s*\(\s*"([^"]+)"/
+    YAZAP_ADD_ARG_RE      = /(\w+)\.addArg\s*\(\s*Arg\.(positional|booleanOption|singleValueOption)\s*\(\s*"([^"]+)"/
+    YAZAP_SUBCMD_CODE_RE  = /(\w+)\s*=\s*\w+\.createCommand\s*\(/
+    YAZAP_ADD_ARG_CODE_RE = /(\w+)\.addArg\s*\(\s*Arg\.(positional|booleanOption|singleValueOption)\s*\(/
 
     MARKERS = /@import\s*\(\s*"cli"\s*\)|@import\s*\(\s*"clap"\s*\)|@import\s*\(\s*"args"\s*\)|@import\s*\(\s*"yazap"\s*\)|\b(?:std\.)?process\.argsAlloc\s*\(|\bclap\.(?:parseParamsComptime|parse)\b|\bcli\.(?:Command|App|Runner)\b/
-    # The subset of MARKERS that is either library-specific API usage or a
-    # bare import that pre-dates this file's zig-args/yazap support (kept
-    # as-is: an established, non-regressed convention elsewhere in this
-    # analyzer). A file matching only via a bare `@import("args")` or
-    # `@import("yazap")` -- with no corresponding API call anywhere in the
-    # file -- is NOT proof of a CLI surface (a project can vendor an
-    # unrelated module that happens to be named "args"), so it must not
-    # seed a zero-evidence `cli://<binary>` root endpoint.
-    # yazap doesn't need a separate evidence constant here: its bare
-    # `@import("yazap")` alone never seeds an endpoint either, because
-    # YAZAP_ROOT_RE / YAZAP_SUBCMD_RE / YAZAP_ADD_ARG_RE (used later, in the
-    # same forward pass) only call fetch_endpoint when they find a genuine
-    # rootCommand/createCommand/addArg call -- so an import with no real
-    # yazap usage naturally yields zero endpoints once the root pre-seed
-    # below is gated on STRONG_MARKERS.
-    STRONG_MARKERS = /@import\s*\(\s*"cli"\s*\)|@import\s*\(\s*"clap"\s*\)|\b(?:std\.)?process\.argsAlloc\s*\(|\bclap\.(?:parseParamsComptime|parse)\b|\bcli\.(?:Command|App|Runner)\b/
-    ARGS_IMPORT_RE = /@import\s*\(\s*"args"\s*\)/
-    WEB_RE         = /@import\s*\(\s*"(?:zap|jetzig|httpz|tokamak)"\s*\)/
+    # Run evidence checks against comment/string-masked code. Imports are
+    # resolved separately from the comment-stripped view because their module
+    # names live inside string literals.
+    IMPORT_CALL_RE      = /@import\s*\(/
+    IMPORT_RE           = /\A@import\s*\(\s*"([^"]+)"\s*\)/
+    STRONG_API_MARKERS  = /\b(?:std\.)?process\.argsAlloc\s*\(|\bclap\.(?:parseParamsComptime|parse)\b|\bcli\.(?:Command|App|Runner)\b/
+    WEB_MODULES         = Set{"zap", "jetzig", "httpz", "tokamak"}
+    GET_ENV_CODE_RE     = /\b(?:std\.process\.getEnvVarOwned\s*\(|(?:std\.)?posix\.getenv\s*\()/
+    ARGS_IMPORT_CODE_RE = /\b(?:pub\s+)?const\s+(\w+)\s*=\s*@import\s*\(/
 
     # Only the directory prefix is matched against a lowercased path.
     CLI_DIRECTORY   = Noir::FileRole::Convention.new(:test, path: /\/test/, lowercase_path: true)
@@ -78,61 +72,94 @@ module Analyzer::Zig
         begin
           content = read_file_content(path)
           next unless content.matches?(MARKERS)
+          prepared = Noir::ZigCalleeExtractor.prepare(content)
+          code = prepared[:non_code]
+          comment_stripped = prepared[:comments]
+          imports = Set(String).new
+          code.scan(IMPORT_CALL_RE) do |m|
+            offset = m.begin(0) || 0
+            if imported = (comment_stripped[offset..]? || "").match(IMPORT_RE)
+              imports << imported[1]
+            end
+          end
+
+          has_strong_marker = imports.includes?("cli") || imports.includes?("clap") || code.matches?(STRONG_API_MARKERS)
+          has_args_import = imports.includes?("args")
+          has_yazap_import = imports.includes?("yazap")
+          next unless has_strong_marker || has_args_import || has_yazap_import
+
           binary = cli_binary_name(path)
           root_url = "cli://#{binary}"
-          emit_env = !content.matches?(WEB_RE)
-          lines = content.each_line.to_a
+          emit_env = imports.none? { |name| WEB_MODULES.includes?(name) }
+          raw_lines = content.each_line.to_a
+          code_lines = code.each_line.to_a
+          comment_lines = comment_stripped.each_line.to_a
 
-          # Only pre-seed the root endpoint unconditionally for the
-          # established markers; a bare args/yazap import needs the
-          # alias/API-usage evidence resolved below first (see
-          # STRONG_MARKERS comment above).
-          has_strong_marker = content.matches?(STRONG_MARKERS)
+          # Only pre-seed the root endpoint for strong CLI indicators; a bare
+          # args/yazap import needs alias/API-usage evidence below first.
           fetch_endpoint(endpoints, root_url, path, 1) if has_strong_marker
 
-          args_alias = content.matches?(ARGS_IMPORT_RE) ? zig_args_alias(lines) : nil
-          scan_zig_args(lines, path, root_url, endpoints, args_alias) if args_alias
+          args_alias = has_args_import ? zig_args_alias(code_lines, comment_lines) : nil
+          scan_zig_args(code_lines, path, root_url, endpoints, args_alias) if args_alias
           yazap_cmd_urls = {} of String => String
 
-          lines.each_with_index do |line, index|
+          raw_lines.each_with_index do |line, index|
             line_no = index + 1
+            code_line = code_lines[index]? || ""
+            comment_line = comment_lines[index]? || ""
             # Cheap substring gates before the per-line PCRE2 scans — most
             # source lines never touch clap param strings, yazap builders, or
             # argv/env accessors.
-            if line.includes?("\\\\")
+            if line.lstrip.starts_with?("\\\\")
               if m = line.match(CLAP_FLAG)
                 fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
               elsif m = line.match(CLAP_ARG)
                 fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].downcase, "", "argument"))
               end
             end
-            if line.includes?("long_name") && (m = line.match(CLI_LONG))
-              fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+            if code_match = code_line.match(CLI_LONG_CODE_RE)
+              source_fragment = comment_line[(code_match.begin(0) || 0)..]? || ""
+              if m = source_fragment.match(CLI_LONG)
+                fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+              end
             end
-            if line.includes?("args") && (m = line.match(ARGS_IDX))
+            if code_line.includes?("args") && (m = code_line.match(ARGS_IDX))
               fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument")) unless m[1] == "0"
             end
             # Update the receiver->URL map for this line BEFORE resolving
             # addArg below, so the map always reflects the state as of the
             # current line (not a whole-file precompute that a later
             # reassignment could retroactively overwrite).
-            if line.includes?("rootCommand") && (m = line.match(YAZAP_ROOT_RE))
+            if m = code_line.match(YAZAP_ROOT_RE)
               yazap_cmd_urls[m[1]] = root_url
-            elsif line.includes?("createCommand") && (m = line.match(YAZAP_SUBCMD_RE))
-              cmd_url = "#{root_url}/#{m[2]}"
-              yazap_cmd_urls[m[1]] = cmd_url
-              fetch_endpoint(endpoints, cmd_url, path, line_no)
+            elsif code_match = code_line.match(YAZAP_SUBCMD_CODE_RE)
+              source_fragment = comment_line[(code_match.begin(0) || 0)..]? || ""
+              if m = source_fragment.match(YAZAP_SUBCMD_RE)
+                if m[1] == code_match[1]
+                  cmd_url = "#{root_url}/#{m[2]}"
+                  yazap_cmd_urls[m[1]] = cmd_url
+                  fetch_endpoint(endpoints, cmd_url, path, line_no)
+                end
+              end
             end
-            if line.includes?("addArg") && (m = line.match(YAZAP_ADD_ARG_RE))
-              url = yazap_cmd_urls[m[1]]? || root_url
-              ep = fetch_endpoint(endpoints, url, path, line_no)
-              param_type = m[2] == "positional" ? "argument" : "flag"
-              ep.push_param(Param.new(m[3], "", param_type))
+            if code_match = code_line.match(YAZAP_ADD_ARG_CODE_RE)
+              source_fragment = comment_line[(code_match.begin(0) || 0)..]? || ""
+              if m = source_fragment.match(YAZAP_ADD_ARG_RE)
+                if m[1] == code_match[1] && m[2] == code_match[2]
+                  url = yazap_cmd_urls[m[1]]? || root_url
+                  ep = fetch_endpoint(endpoints, url, path, line_no)
+                  param_type = m[2] == "positional" ? "argument" : "flag"
+                  ep.push_param(Param.new(m[3], "", param_type))
+                end
+              end
             end
-            if emit_env && (line.includes?("getEnvVarOwned") || line.includes?("getenv"))
-              line.scan(GET_ENV) do |em|
-                name = em[1]? || em[2]?
-                fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(name, "", "env")) if name
+            if emit_env
+              code_line.scan(GET_ENV_CODE_RE) do |env_call|
+                source_fragment = comment_line[(env_call.begin(0) || 0)..]? || ""
+                if em = source_fragment.match(GET_ENV)
+                  name = em[1]? || em[2]?
+                  fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(name, "", "env")) if name
+                end
               end
             end
           end
@@ -148,10 +175,14 @@ module Analyzer::Zig
     # Finds the local identifier bound to `@import("args")`, e.g. `argsParser`
     # in `const argsParser = @import("args");`. Returns nil if the file
     # doesn't declare one (no `@import("args")` evidence to extract from).
-    private def zig_args_alias(lines : Array(String)) : String?
-      lines.each do |line|
-        if m = line.match(ARGS_IMPORT_ALIAS_RE)
-          return m[1]
+    private def zig_args_alias(code_lines : Array(String), comment_lines : Array(String)) : String?
+      code_lines.each_with_index do |line, index|
+        if m = line.match(ARGS_IMPORT_CODE_RE)
+          comment_line = comment_lines[index]? || ""
+          source_fragment = comment_line[(m.begin(0) || 0)..]? || ""
+          if imported = source_fragment.match(ARGS_IMPORT_ALIAS_RE)
+            return m[1] if imported[1] == m[1]
+          end
         end
       end
       nil

@@ -1,6 +1,8 @@
 const std = @import("std");
 const clap = @import("clap");
 
+// \\--comment-only must not become a CLI flag.
+
 pub fn main() !void {
     const params = comptime clap.parseParamsComptime(
         \\-h, --help          Display help.
