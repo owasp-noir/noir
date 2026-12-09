@@ -95,7 +95,7 @@ module Noir::CHttpSupport
   FALSE_DIRECTIVE_RE = /^[ \t]*#[ \t]*(?:if|elif)\b[ \t]*+(?:0|false|\([ \t]*(?:0|false)[ \t]*\))[ \t]*\r?$/m
   CONDITIONAL_RE     = /^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)\b([^\r\n]*)/m
   FALSE_CONDITION_RE = /\A(?:0|false|\([ \t]*(?:0|false)[ \t]*\))\z/
-  TRUE_CONDITION_RE  = /\A(?:1|true|\([ \t]*(?:1|true)[ \t]*\))\z/
+  TRUE_CONDITION_RE  = /\A(?:1|\([ \t]*1[ \t]*\))\z/
 
   # Mask branches known to be inactive, retaining all possible branches of
   # conditions we cannot evaluate. Keep byte offsets and line endings intact.
@@ -315,7 +315,7 @@ module Noir::CHttpSupport
   end
 
   STR_WRAPPER_RE = /\A(?:mg_str|mg_str_s|mg_mk_str|MG_STR|std::string)\s*\((.*)\)\z/m
-  STR_N_RE       = /\Amg_str_n\s*\(([^,]+),[^)]+\)\z/m
+  STR_N_RE       = /\Amg_str_n\s*\((.+),\s*(\d+)\s*\)\z/m
   CAST_PREFIX_RE = /\A\(\s*(?:const\s+)?char\s*\*\s*\)\s*/
 
   # A string argument: literals, `mg_str("...")`, `mg_str_s(...)`, `mg_str_n(...)`,
@@ -330,8 +330,16 @@ module Noir::CHttpSupport
     if s.ends_with?(')')
       if m = s.match(STR_WRAPPER_RE)
         s = m[1].strip
-      elsif m = s.match(STR_N_RE)
-        s = m[1].strip
+      elsif s.starts_with?("mg_str_n")
+        m = s.match(STR_N_RE) || return
+        length = m[2].to_i? || return
+        value = string_value(m[1], unit, depth + 1) || return
+        # The length counts C bytes. An escaped source literal can represent
+        # a different number of bytes than the text available here.
+        return if length > value.bytesize || value.includes?('\\')
+        prefix = value.byte_slice(0, length)
+        return prefix if prefix.valid_encoding?
+        return
       end
     end
     return unless s.matches?(STRING_EXPR)

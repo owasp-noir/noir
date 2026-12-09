@@ -128,6 +128,8 @@ describe Noir::CHttpSupport do
       Noir::CHttpSupport.string_value(%(mg_str("/a")), unit).should eq("/a")
       Noir::CHttpSupport.string_value(%(mg_str_s("/b")), unit).should eq("/b")
       Noir::CHttpSupport.string_value(%(mg_str_n("/c", 2)), unit).should eq("/c")
+      Noir::CHttpSupport.string_value(%(mg_str_n("/c,extra", 2)), unit).should eq("/c")
+      Noir::CHttpSupport.string_value(%(mg_str_n("/c", length)), unit).should be_nil
       Noir::CHttpSupport.string_value(%(mg_mk_str("/d")), unit).should eq("/d")
       Noir::CHttpSupport.string_value(%(MG_STR("/e")), unit).should eq("/e")
       Noir::CHttpSupport.string_value(%(std::string("/f")), unit).should eq("/f")
