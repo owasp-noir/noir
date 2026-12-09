@@ -1,0 +1,21 @@
+# PHP interpolation in request-input names is dynamic, not a literal field.
+fixture: fixtures/php/laravel_dynamic_request_names/
+counts: {techs: 2, endpoints: 3}
+endpoints:
+  - url: "/dynamic-input"
+    method: "GET"
+    params:
+      - {name: "sort", type: "query"}
+      - {name: "page", type: "query"}
+  - url: "/dynamic-helper"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+      - {name: "size", type: "query"}
+      - {name: "price$code", type: "query"}
+  - url: "/dynamic-form"
+    method: "POST"
+    params:
+      - {name: "validation", type: "form"}
+      - {name: "validation.pattern", type: "form"}
+      - {name: "validation.$literal", type: "form"}
