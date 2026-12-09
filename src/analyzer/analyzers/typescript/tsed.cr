@@ -29,7 +29,13 @@ module Analyzer::Typescript
       ["\"@tsed/"]
     end
 
-    # The first `mount` key provides the prefix for all controller sets.
+    protected def global_prefix_source?(content : String, _path : String) : Bool
+      content.matches?(BOOTSTRAP_RE)
+    end
+
+    # ponytail: only the first `mount` key is read; a server mounting
+    # different controller sets under several prefixes puts them all under
+    # the first. Map each key's controller list if that shape shows up.
     private def extract_global_prefix_config(content : String, _path : String) : GlobalPrefixConfig?
       prefix_from_bootstrap(content, BOOTSTRAP_RE, MOUNT_RE)
     end

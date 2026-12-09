@@ -338,8 +338,8 @@ module Analyzer::Javascript
       # table can fall back to them (immich mounts every asset/user/...
       # controller via `@Controller(RouteKey.User)` where `RouteKey` lives
       # in `src/enum.ts`). Built once, single-fiber, then read-only.
-      @nest_dtos = Noir::TsDtoResolver.new { |path| read_file_content(path) } if reads_dto?
       @nest_global_literals = collect_global_literal_values
+      @nest_dtos = Noir::TsDtoResolver.new(dto_literal_keys) { |path| read_file_content(path) } if reads_dto?
       @nest_versioning = collect_versioning_configs
 
       parallel_file_scan(extensions) do |path|
@@ -800,6 +800,13 @@ module Analyzer::Javascript
       true
     end
 
+    # Source marker for the framework-specific global prefix reader. Most
+    # Nest apps use setGlobalPrefix; sibling decorator analyzers and Midway
+    # override this when their prefix lives in another config shape.
+    protected def global_prefix_source?(content : String, _path : String) : Bool
+      content.includes?("setGlobalPrefix")
+    end
+
     # Class decorators that open a controller and carry its path prefix.
     # The other decorator-controller frameworks
     # (`Analyzer::Typescript::DecoratorController`) name their own.
@@ -833,17 +840,18 @@ module Analyzer::Javascript
     private def analyze_nestjs_file(path : String, result : Array(Endpoint), static_dirs : Array(Hash(String, String)), include_callee : Bool, global_prefix_holder : Array(Tuple(String, GlobalPrefixConfig)), global_prefix_mutex : Mutex)
       content = read_file_content(path)
       owned = owns_source?(content)
-      return unless owned || prefix_outside_owned_sources?
+      has_prefix_source = global_prefix_source?(content, path)
+      return unless owned || (prefix_outside_owned_sources? && has_prefix_source)
 
-      # Strip JS/TS comments so commented-out decorators
-      # (e.g. `// @Get('/old')`) don't generate phantom routes.
-      sanitized = Noir::JSRouteExtractor.strip_js_comments(content)
+      # Comment stripping is needed for prefix parsing, but most source files
+      # never mention a global prefix. Defer the full scan for those files.
+      sanitized = has_prefix_source ? Noir::JSRouteExtractor.strip_js_comments(content) : content
 
       # `app.setGlobalPrefix('api')` in a bootstrap file scopes
       # every controller below it. Record it now; apply once after
       # all files have been parsed. Read before the ownership gate: a
       # Midway config file need not import `@midwayjs/*`.
-      if prefix = extract_global_prefix_config(sanitized, path)
+      if has_prefix_source && (prefix = extract_global_prefix_config(sanitized, path))
         global_prefix_mutex.synchronize do
           global_prefix_holder << {path, prefix}
           nil # Crystal 1.20 can't infer the `<<` result type here
@@ -852,10 +860,19 @@ module Analyzer::Javascript
 
       return unless owned
 
-      collect_static_paths(path, content, static_dirs, :nestjs)
-      collect_static_paths(path, content, static_dirs, :express) if nestjs_bootstrap_source?(content)
+      # Providers and DTOs make up most Nest workspaces. Avoid comment
+      # stripping and AST extraction when a file has no route, static mount,
+      # or bootstrap marker.
+      has_bootstrap = nestjs_bootstrap_source?(content)
+      has_static_mount = content.matches?(NESTJS_STATIC_SOURCE_RE)
+      has_controller = controller_source?(content)
+      return unless has_bootstrap || has_static_mount || has_controller
+      sanitized = Noir::JSRouteExtractor.strip_js_comments(content) unless has_prefix_source
 
-      analyze_nestjs_controllers(sanitized, path, result, include_callee)
+      collect_static_paths(path, content, static_dirs, :nestjs) if has_static_mount
+      collect_static_paths(path, content, static_dirs, :express) if has_bootstrap
+
+      analyze_nestjs_controllers(sanitized, path, result, include_callee) if has_controller
     rescue e : Exception
       logger.debug "Error analyzing NestJS file #{path}: #{e.message}"
     end
@@ -870,8 +887,23 @@ module Analyzer::Javascript
       "require('@nestjs/core')", "require(\"@nestjs/core\")"
     )
 
+    NESTJS_STATIC_SOURCE_RE = Regex.union(
+      ".use(", ".use (", ".register(", ".register (",
+      "ServeStaticModule.forRoot", "serveStatic",
+    )
+
     private def nestjs_bootstrap_source?(content : String) : Bool
       content.matches?(NESTJS_BOOTSTRAP_RE)
+    end
+
+    private def dto_literal_keys : Hash(String, String)
+      result = {} of String => String
+      literals = @nest_global_literals || return result
+      literals.each do |key, values|
+        next if literals.unread.includes?(key)
+        result[key] = values.first unless values.empty?
+      end
+      result
     end
 
     # Detect `app.setGlobalPrefix('api', { exclude: [...] })`.
@@ -1345,8 +1377,9 @@ module Analyzer::Javascript
                 endpoint.route_conditions = [Param.new(VERSION_CONDITION, versions.join(","), "header")] unless uri_versioning || versions.empty?
 
                 Noir::URLPath.add_params(endpoint, full_path, route_placeholder_pattern)
-                extract_decorator_parameters(method.params, endpoint, dto_fields)
-                extract_interceptor_parameters(decorator_block, endpoint)
+                uploaded_fields = extract_interceptor_parameters(decorator_block, endpoint, literal_values, content, file_path)
+                extract_decorator_parameters(method.params, endpoint, dto_fields, uploaded_fields)
+                extract_api_parameters(method.decorators, content, file_path, endpoint, literal_values)
                 route_decorated(endpoint, method, route, controller_decorator)
                 extract_request_object_params(body, method.params, endpoint)
                 callees.try &.each do |name, callee_path, line|
@@ -1435,13 +1468,15 @@ module Analyzer::Javascript
     alias DtoFields = Hash(Tuple(Int32, String), Array(String))
 
     private def extract_decorator_parameters(params : Array(Noir::TsDecoratorExtractor::Parameter), endpoint : Endpoint,
-                                             dto_fields : DtoFields)
+                                             dto_fields : DtoFields, uploaded_fields : Set(String))
       NEST_PARAM_DECORATORS.each do |decorator_name, param_type, whole_name|
         params.each_with_index do |param, index|
           param.decorators.each do |decorator|
             next unless decorator.called && decorator.name == decorator_name
             if name = string_arg(decorator.args.first?)
               endpoint.push_param(Param.new(name, "", param_type))
+            elsif {"UploadedFile", "UploadedFiles"}.includes?(decorator_name) && !uploaded_fields.empty?
+              next
             elsif fields = dto_fields[{index, decorator_name}]?
               fields.each { |field| endpoint.push_param(Param.new(field, "", param_type)) }
             elsif whole_name
@@ -1460,6 +1495,212 @@ module Analyzer::Javascript
       end
     end
 
+    private def extract_api_parameters(decorators : Array(Noir::TsDecoratorExtractor::Decorator), content : String,
+                                       file_path : String, endpoint : Endpoint, literal_values : LiteralValues)
+      decorators.each do |decorator|
+        case decorator.name
+        when "ApiQuery", "ApiHeader"
+          add_api_parameter(decorator.name, decorator.args.first?, endpoint, literal_values)
+        else
+          definition = custom_decorator_definition(decorator, content, file_path) || next
+          api_calls = definition.body
+          api_calls.scan(/\bApi(Query|Header)\s*\(/) do |match|
+            open_paren = match.end(0) - 1
+            close_paren = Noir::JSRouteExtractor.find_matching_paren(api_calls, open_paren) || next
+            args = split_top_level(api_calls[(open_paren + 1)...close_paren], ',')
+            next if args.empty?
+            call_offset = match.begin(0)
+            next unless custom_decorator_api_call_applied?(api_calls, call_offset, close_paren)
+            next unless custom_decorator_guards_allow?(api_calls, call_offset, definition.parameter, decorator.args.first?)
+            add_api_parameter("Api#{match[1]}", args.first?, endpoint, literal_values)
+          end
+        end
+      end
+    end
+
+    private record CustomDecoratorDefinition, parameter : String, body : String
+
+    private def custom_decorator_definition(decorator : Noir::TsDecoratorExtractor::Decorator, content : String,
+                                            file_path : String) : CustomDecoratorDefinition?
+      name = decorator.name
+      source = content
+      symbol = name
+      if imported = Noir::JSHandlerResolver.imports_of(content, file_path)[name]?
+        target = Noir::JSHandlerResolver.resolve_specifier(file_path, imported[0]) || return
+        source = read_file_content(target)
+        symbol = imported[1] || "default"
+      end
+      definition = Noir::JSRouteExtractor.strip_js_comments(source)
+      escaped = Regex.escape(symbol)
+      declaration = if symbol == "default"
+                      definition.match(/\bexport\s+default\s+(?:async\s+)?function(?:\s+[\w$]+)?\s*\(/) || return
+                    else
+                      definition.match(/\b(?:const|let|var)\s+#{escaped}\b/) ||
+                        definition.match(/\bfunction\s+#{escaped}\s*\(/) || return
+                    end
+      open_paren = definition.index('(', declaration.begin(0)) || return
+      close_paren = Noir::JSRouteExtractor.find_matching_paren(definition, open_paren) || return
+      params = definition[(open_paren + 1)...close_paren]
+      parameter = params.match(/\A\s*([A-Za-z_$][\w$]*)/).try(&.[1]) || ""
+      arrow = definition.index("=>", close_paren + 1)
+      body_open = if arrow
+                    definition.index('{', arrow + 2)
+                  else
+                    definition.index('{', close_paren + 1)
+                  end
+      return unless body_open
+      body_close = Noir::JSRouteExtractor.find_matching_brace(definition, body_open) || return
+      CustomDecoratorDefinition.new(parameter, definition[(body_open + 1)...body_close])
+    rescue
+      nil
+    end
+
+    private def custom_decorator_api_call_applied?(body : String, call_offset : Int32, call_end : Int32) : Bool
+      body.scan(/\bapplyDecorators\s*\(/) do |match|
+        open_paren = match.end(0) - 1
+        close_paren = Noir::JSRouteExtractor.find_matching_paren(body, open_paren) || next
+        return true if call_offset > open_paren && call_end < close_paren
+      end
+
+      # A helper may build multiple decorator arrays. Only a push into an
+      # array spread into applyDecorators contributes metadata to this route.
+      body.scan(/\b([A-Za-z_$][\w$]*)\.push\s*\(/) do |match|
+        open_paren = match.end(0) - 1
+        close_paren = Noir::JSRouteExtractor.find_matching_paren(body, open_paren) || next
+        next unless call_offset > open_paren && call_end < close_paren
+        receiver = Regex.escape(match[1])
+        body.scan(/\bapplyDecorators\s*\(/) do |apply|
+          apply_open = apply.end(0) - 1
+          apply_close = Noir::JSRouteExtractor.find_matching_paren(body, apply_open) || next
+          args = split_top_level(body[(apply_open + 1)...apply_close], ',')
+          return true if args.any? { |arg| arg.strip.matches?(/\A\.\.\.\s*#{receiver}\s*\z/) }
+        end
+      end
+
+      start = statement_start(body, call_offset)
+      body[(start + 1)...call_offset].strip.ends_with?("return")
+    end
+
+    private def custom_decorator_guards_allow?(body : String, call_offset : Int32, parameter : String, options : String?) : Bool
+      prefix = body[(statement_start(body, call_offset) + 1)...call_offset].gsub(/\?\./, "")
+      return false if prefix.includes?("&&") || prefix.includes?("||") || prefix.includes?("??") || prefix.includes?('?')
+
+      body.scan(/\bif\s*\(/) do |match|
+        open_paren = match.end(0) - 1
+        close_paren = Noir::JSRouteExtractor.find_matching_paren(body, open_paren) || next
+        cursor = close_paren + 1
+        while cursor < body.size && body.byte_at(cursor).unsafe_chr.whitespace?
+          cursor += 1
+        end
+        unless cursor < body.size && body.byte_at(cursor).unsafe_chr == '{'
+          return false if call_offset >= cursor && statement_before(body, cursor, call_offset)
+          next
+        end
+        close_brace = Noir::JSRouteExtractor.find_matching_brace(body, cursor) || next
+        next unless call_offset > cursor && call_offset < close_brace
+        condition = body[(open_paren + 1)...close_paren].gsub(/\s+as\s+[\w.$<>|]+/, "").strip
+        return false unless options && decorator_option_matches?(condition, parameter, options, true)
+      end
+
+      body.scan(/\belse\s*\{/) do |match|
+        open_brace = match.end(0) - 1
+        close_brace = Noir::JSRouteExtractor.find_matching_brace(body, open_brace) || next
+        next unless call_offset > open_brace && call_offset < close_brace
+        condition = preceding_if_condition(body, match.begin(0)) || return false
+        return false unless options && decorator_option_matches?(condition, parameter, options, false)
+      end
+
+      body.scan(/\belse\b(?!\s*if)\s*/) do |match|
+        cursor = match.end(0)
+        while cursor < body.size && body.byte_at(cursor).unsafe_chr.whitespace?
+          cursor += 1
+        end
+        next if cursor < body.size && body.byte_at(cursor).unsafe_chr == '{'
+        return false if call_offset >= cursor && statement_before(body, cursor, call_offset)
+      end
+
+      # An else-if adds another condition whose truth cannot be established
+      # from the outer decorator option alone.
+      body.scan(/\belse\s+if\s*\(/) do |match|
+        open_paren = match.end(0) - 1
+        close_paren = Noir::JSRouteExtractor.find_matching_paren(body, open_paren) || next
+        cursor = close_paren + 1
+        while cursor < body.size && body.byte_at(cursor).unsafe_chr.whitespace?
+          cursor += 1
+        end
+        next unless cursor < body.size && body.byte_at(cursor).unsafe_chr == '{'
+        close_brace = Noir::JSRouteExtractor.find_matching_brace(body, cursor) || next
+        return false if call_offset > cursor && call_offset < close_brace
+      end
+      true
+    end
+
+    private def preceding_if_condition(body : String, else_start : Int32) : String?
+      found = nil.as(String?)
+      body.scan(/\bif\s*\(/) do |match|
+        open_paren = match.end(0) - 1
+        close_paren = Noir::JSRouteExtractor.find_matching_paren(body, open_paren) || next
+        cursor = close_paren + 1
+        while cursor < body.size && body.byte_at(cursor).unsafe_chr.whitespace?
+          cursor += 1
+        end
+        next unless cursor < body.size && body.byte_at(cursor).unsafe_chr == '{'
+        close_brace = Noir::JSRouteExtractor.find_matching_brace(body, cursor) || next
+        cursor = close_brace + 1
+        while cursor < body.size && body.byte_at(cursor).unsafe_chr.whitespace?
+          cursor += 1
+        end
+        found = body[(open_paren + 1)...close_paren].gsub(/\s+as\s+[\w.$<>|]+/, "").strip if cursor == else_start
+      end
+      found
+    end
+
+    private def statement_start(body : String, offset : Int32) : Int32
+      start = -1
+      [';', '{', '}', '\n'].each do |delimiter|
+        if index = body.rindex(delimiter, offset)
+          start = index if index > start
+        end
+      end
+      start
+    end
+
+    private def statement_before(body : String, start : Int32, offset : Int32) : Bool
+      semicolon = body.index(';', start)
+      newline = body.index('\n', start)
+      ending = [semicolon, newline].compact.min? || body.size
+      offset < ending
+    end
+
+    private def decorator_option_matches?(condition : String, parameter : String, options : String, branch_true : Bool) : Bool
+      return false if condition.includes?('!') || condition.includes?("&&") || condition.includes?("||")
+      escaped = Regex.escape(parameter)
+      match = condition.match(/\A\(*\s*#{escaped}\s*\)?\s*\??\.\s*([A-Za-z_$][\w$]*)\s*(?:===?\s*(true|false))?\s*\)*\z/) || return false
+      property = match[1]
+      condition_value = match[2]? != "false"
+      expected_option = branch_true ? condition_value : !condition_value
+      option = Regex.new("(?:\\A|[,{])\\s*#{Regex.escape(property)}\\s*:\\s*(true|false)\\s*(?:[,}]|\\z)").match(options) || return false
+      option[1] == expected_option.to_s
+    end
+
+    private def add_api_parameter(decorator_name : String, options : String?, endpoint : Endpoint, literal_values : LiteralValues)
+      return unless options
+      object = options.strip
+      return unless object.starts_with?('{') && object.ends_with?('}')
+      name_expr = split_top_level(object[1...-1], ',').compact_map do |property|
+        key, delimiter, value = property.partition(':')
+        value.strip if !delimiter.empty? && key.strip == "name"
+      end.first? || return
+      param_type = decorator_name == "ApiQuery" ? "query" : "header"
+      literal_paths_from_expression(name_expr, literal_values).try do |names|
+        names.each do |name|
+          unless endpoint.params.any? { |param| param.name == name && param.param_type == param_type }
+            endpoint.push_param(Param.new(name, "", param_type))
+          end
+        end
+      end
+    end
+
     protected def reads_dto? : Bool
       true
     end
@@ -1470,7 +1711,7 @@ module Analyzer::Javascript
       params.each_with_index do |param, index|
         type = param.type_text || next
         param.decorators.each do |decorator|
-          next unless {"Body", "Query", "Param", "Headers"}.includes?(decorator.name) && param_decorator?(decorator)
+          next unless {"Body", "Query", "Param", "Headers", "UploadedFiles"}.includes?(decorator.name) && param_decorator?(decorator)
           # Nest also accepts pipes on whole-object decorators. Only a
           # string key selects an individual field.
           next if string_arg(decorator.args.first?)
@@ -1503,16 +1744,46 @@ module Analyzer::Javascript
                                   route : Noir::TsDecoratorExtractor::Decorator, controller_decorator : String) : Nil
     end
 
-    private def extract_interceptor_parameters(decorator_block : String, endpoint : Endpoint)
-      decorator_block.scan(/(?:FileInterceptor|FilesInterceptor)\s*\(\s*['"`]([^'"`]+)['"`]/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "body"))
+    private def extract_interceptor_parameters(decorator_block : String, endpoint : Endpoint, literal_values : LiteralValues,
+                                               content : String, file_path : String) : Set(String)
+      fields = Set(String).new
+      decorator_block.scan(/\b(?:FileInterceptor|FilesInterceptor)\s*\(/) do |match|
+        open_paren = match.end(0) - 1
+        close_paren = Noir::JSRouteExtractor.find_matching_paren(decorator_block, open_paren) || next
+        expression = split_top_level(decorator_block[(open_paren + 1)...close_paren], ',').first? || next
+        interceptor_literal_paths(expression, literal_values, content, file_path).try do |names|
+          names.each { |name| fields << name }
+        end
       end
 
       decorator_block.scan(/FileFieldsInterceptor\s*\(\s*\[([\s\S]*?)\]/m) do |match|
-        match[1].scan(/\bname\s*:\s*['"`]([^'"`]+)['"`]/) do |field|
-          endpoint.push_param(Param.new(field[1], "", "body"))
+        match[1].scan(/\bname\s*:\s*(['"`])([^'"`]+)\1/) do |field|
+          fields << field[2]
         end
       end
+
+      fields.each do |name|
+        unless endpoint.params.any? { |param| param.name == name && param.param_type == "body" }
+          endpoint.push_param(Param.new(name, "", "body"))
+        end
+      end
+      fields
+    end
+
+    private def interceptor_literal_paths(expression : String, literal_values : LiteralValues, content : String,
+                                          file_path : String) : Array(String)?
+      partial = Set(String).new
+      names = literal_paths_from_expression(expression, literal_values, partial)
+      return names if names && partial.empty?
+
+      local = expression.strip.match(/\A([A-Za-z_$][\w$]*)\z/).try(&.[1]) || return
+      imported = Noir::JSHandlerResolver.imports_of(content, file_path)[local]? || return
+      source_path = Noir::JSHandlerResolver.resolve_specifier(file_path, imported[0]) || return
+      source = Noir::JSRouteExtractor.strip_js_comments(read_file_content(source_path))
+      symbol = imported[1] || "default"
+      extract_literal_values(source)[symbol]?
+    rescue
+      nil
     end
 
     REQUEST_DECORATORS = {"Req", "Request"}

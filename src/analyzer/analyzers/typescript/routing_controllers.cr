@@ -35,6 +35,10 @@ module Analyzer::Typescript
       ["\"routing-controllers\""]
     end
 
+    protected def global_prefix_source?(content : String, _path : String) : Bool
+      content.matches?(BOOTSTRAP_RE)
+    end
+
     private def extract_global_prefix_config(content : String, _path : String) : GlobalPrefixConfig?
       prefix_from_bootstrap(content, BOOTSTRAP_RE, ROUTE_PREFIX_RE)
     end

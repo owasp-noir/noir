@@ -29,6 +29,10 @@ module Analyzer::Typescript
       ["@midwayjs/core", "@midwayjs/decorator"]
     end
 
+    protected def global_prefix_source?(content : String, path : String) : Bool
+      File.basename(path).starts_with?("config.default.") && content.includes?("globalPrefix")
+    end
+
     # Controllers and routes still get the prefix when they set `ignoreGlobalPrefix: true`.
     private def extract_global_prefix_config(content : String, path : String) : GlobalPrefixConfig?
       return unless File.basename(path).starts_with?("config.default.")

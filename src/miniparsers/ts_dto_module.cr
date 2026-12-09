@@ -34,11 +34,11 @@ module Noir
     getter wrappers = {} of String => Bool
     getter stars = [] of String
 
-    def self.parse(source : String, path : String) : self
+    def self.parse(source : String, path : String, literal_keys : Hash(String, String) = {} of String => String) : self
       table = new
       typescript = path.ends_with?(".ts") || path.ends_with?(".cts") || path.ends_with?(".mts")
       TreeSitter.parse(source, typescript ? LibTreeSitter.tree_sitter_typescript : LibTreeSitter.tree_sitter_tsx) do |root|
-        Reader.new(source, table).read(root)
+        Reader.new(source, table, literal_keys).read(root)
       end
       table
     end
@@ -48,8 +48,8 @@ module Noir
       # pipe, whose right-hand schema describes the *output* of the first.
       INPUT_KEYS = %w[meta describe refine superRefine pipe transform default optional nullable partial required strict passthrough strip readonly]
 
-      def initialize(@source : String, @table : TsDtoModule)
-        @literal_keys = {} of String => String
+      def initialize(@source : String, @table : TsDtoModule, literal_keys : Hash(String, String))
+        @literal_keys = literal_keys.dup
       end
 
       private def text(node : Node) : String
@@ -341,6 +341,9 @@ module Noir
         when "object", "strictObject", "looseObject"
           return unless text(receiver) == "z" && arg
           object_keys(arg).try { |keys| Shape.new(keys) }
+        when "array"
+          return unless text(receiver) == "z" && arg
+          expression(arg, depth + 1)
         when "class"
           # zod-class declares class members in the object passed to Z.class.
           return unless text(receiver) == "Z" && arg
