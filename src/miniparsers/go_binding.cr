@@ -249,6 +249,49 @@ module Noir::GoBinding
   # registration. Read the literal on that receiver's reaching assignment.
   alias FactorySites = Hash(Tuple(Int32, String), Arguments)
 
+  # Concrete types returned by simple function-literal fields on a local
+  # receiver, such as `MigrationStruct: func() Migrator { return &todoist.Migration{} }`.
+  def receiver_factory_types(receiver : String, at : LibTreeSitter::TSNode, source : String) : Hash(String, String)
+    factories = Hash(String, String).new
+    return factories unless receiver.matches?(IDENT)
+    value = local(receiver, at, source).try(&.value) || return factories
+    value = TS.field(value, "operand") if TS.node_type(value) == "unary_expression"
+    return factories unless value && TS.node_type(value) == "composite_literal" && (body = TS.field(value, "body"))
+
+    TS.each_named_child(body) do |entry|
+      next unless TS.node_type(entry) == "keyed_element"
+      key = node_field(entry, "key", source)
+      field = TS.field(entry, "value").try { |v| TS.first_named_arg(v) }
+      next unless field && TS.node_type(field) == "func_literal"
+      block = TS.field(field, "body") || next
+      # Only a factory with a single unconditional composite-literal return.
+      if match = TS.node_text(block, source).match(/\A\{\s*return\s+&?((?:\w+\.)?\w+)\s*\{[^{}]*\}\s*;?\s*\}\z/m)
+        factories[key] = match[1]
+      end
+    end
+    factories
+  end
+
+  # Factory fields on call receivers, keyed by the call's start byte. The Go
+  # router-builder pass uses this for calls such as `web.RegisterRoutes(g)`;
+  # parsing is only requested when a builder reads one of these fields.
+  def receiver_factory_sites(source : String, fields : Set(String)) : Hash(UInt32, Hash(String, String))
+    sites = Hash(UInt32, Hash(String, String)).new
+    return sites if fields.empty?
+    TS.parse_go(source) do |root|
+      TS.walk(root) do |call|
+        next unless TS.node_type(call) == "call_expression"
+        function = TS.field(call, "function") || next
+        next unless TS.node_type(function) == "selector_expression"
+        receiver = node_field(function, "operand", source)
+        factories = receiver_factory_types(receiver, call, source)
+        factories.select! { |field, _| fields.includes?(field) }
+        sites[LibTreeSitter.ts_node_start_byte(call)] = factories unless factories.empty?
+      end
+    end
+    sites
+  end
+
   def factory_sites(source : String, file : String) : FactorySites
     sites = FactorySites.new
     TS.parse_go(source) do |root|
@@ -258,20 +301,9 @@ module Noir::GoBinding
           next unless TS.node_type(arg) == "selector_expression"
           receiver = node_field(arg, "operand", source)
           next unless receiver.matches?(IDENT)
-          value = local(receiver, call, source).try(&.value) || next
-          value = TS.field(value, "operand") if TS.node_type(value) == "unary_expression"
-          next unless value && TS.node_type(value) == "composite_literal" && (body = TS.field(value, "body"))
           factories = Arguments.new
-          TS.each_named_child(body) do |entry|
-            next unless TS.node_type(entry) == "keyed_element"
-            key = node_field(entry, "key", source)
-            field = TS.field(entry, "value").try { |v| TS.first_named_arg(v) }
-            next unless field && TS.node_type(field) == "func_literal"
-            block = TS.field(field, "body") || next
-            # Only a factory with a single unconditional composite-literal return.
-            if match = TS.node_text(block, source).match(/\A\{\s*return\s+&?((?:\w+\.)?\w+)\s*\{[^{}]*\}\s*;?\s*\}\z/m)
-              factories[key] = Destination.new(match[1], file)
-            end
+          receiver_factory_types(receiver, call, source).each do |key, type|
+            factories[key] = Destination.new(type, file)
           end
           unless factories.empty?
             sites[{LibTreeSitter.ts_node_end_byte(call).to_i, TS.node_text(arg, source)}] = factories

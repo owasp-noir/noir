@@ -1,0 +1,7 @@
+fixture: fixtures/go/echo_migration_factory/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/api/v1/migration/todoist/auth"
+    method: "GET"
+  - url: "/api/v1/migration/trello/auth"
+    method: "GET"

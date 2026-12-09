@@ -1,0 +1,18 @@
+package handler
+
+import "github.com/labstack/echo/v4"
+
+type Migrator interface {
+	Name() string
+}
+
+type MigrationWeb struct {
+	MigrationStruct func() Migrator
+}
+
+func (mw *MigrationWeb) RegisterMigrator(g *echo.Group) {
+	ms := mw.MigrationStruct()
+	g.GET("/"+ms.Name()+"/auth", mw.Auth)
+}
+
+func (mw *MigrationWeb) Auth(c echo.Context) error { return nil }
