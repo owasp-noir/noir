@@ -37,13 +37,14 @@ module Analyzer::Haskell
     def analyze
       include_callee = callees_needed?
       prod_files = collect_production_files
+      content_by_path = prod_files.to_h
       handler_bodies : HandlerBodies? = include_callee ? build_handler_bodies(prod_files) : nil
 
       prod_files.each do |path, content|
         next unless content.matches?(SCOTTY_CONTEXT_RE)
 
         qualifiers = scotty_import_qualifiers(content)
-        handler_bodies = process_content(path, content, qualifiers, include_callee, handler_bodies, prod_files)
+        handler_bodies = process_content(path, content, qualifiers, include_callee, handler_bodies, prod_files, content_by_path)
       end
 
       @result
@@ -99,7 +100,8 @@ module Analyzer::Haskell
                                 qualifiers : Set(String),
                                 include_callee : Bool,
                                 handler_bodies : HandlerBodies?,
-                                prod_files : Array(Tuple(String, String))) : HandlerBodies?
+                                prod_files : Array(Tuple(String, String)),
+                                content_by_path : Hash(String, String)) : HandlerBodies?
       cleaned = Helper.strip_haskell_comments(content)
       lines = cleaned.lines
       idx = 0
@@ -125,7 +127,11 @@ module Analyzer::Haskell
           end
 
           url, path_params = build_url_and_params(path_template)
-          param_source = named_handler ? "#{body_text}\n#{named_handler[:body]}" : body_text
+          param_source = if named_handler
+                           "#{body_text}\n#{raw_handler_body(named_handler, content_by_path)}"
+                         else
+                           body_text
+                         end
           handler_params = extract_handler_params(param_source, path_params, method)
 
           all_params = path_params + handler_params
@@ -146,6 +152,20 @@ module Analyzer::Haskell
       end
 
       handler_bodies
+    end
+
+    private def raw_handler_body(handler : HandlerBody, content_by_path : Hash(String, String)) : String
+      raw = content_by_path[handler[:path]]?
+      return "" unless raw
+
+      cleaned_lines = Helper.strip_haskell_comments(raw).lines
+      start_idx = handler[:start_line] - 1
+      return "" if start_idx < 0 || start_idx >= cleaned_lines.size
+
+      line_count = handler[:body].lines.size
+      line_count = 1 if line_count < 1
+      end_idx = Math.min(cleaned_lines.size - 1, start_idx + line_count - 1)
+      cleaned_lines[start_idx..end_idx].join("\n")
     end
 
     private def match_route(line : String, qualifiers : Set(String)) : NamedTuple(indent: Int32, method: String, path: String, rest: String)?
