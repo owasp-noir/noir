@@ -39,7 +39,7 @@ The inventory has three readers:
 
 ## What Noir does
 
-- **Endpoint extraction.** Static analysis across [269 frameworks](https://owasp-noir.github.io/noir/usage/supported/language_and_frameworks/).
+- **Endpoint extraction.** Static analysis across [270 frameworks](https://owasp-noir.github.io/noir/usage/supported/language_and_frameworks/).
 - **LLM fallback.** OpenAI, Ollama, and other providers cover frameworks the static rules don't.
 - **Output formats.** JSON, YAML, OpenAPI, SARIF, cURL, Postman, HTML, and more.
 - **DAST integration.** Send endpoints to ZAP, Burp Suite, Caido, or Gori through a proxy, or export OpenAPI.

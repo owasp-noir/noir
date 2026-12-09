@@ -1,6 +1,6 @@
 +++
 title = "OWASP Noir"
-description = "Hunt every endpoint in your code. Noir statically analyses source across 32 languages and 269 frameworks, exposing shadow APIs and mapping the attack surface."
+description = "Hunt every endpoint in your code. Noir statically analyses source across 32 languages and 270 frameworks, exposing shadow APIs and mapping the attack surface."
 template = "landing"
 +++
 
@@ -98,7 +98,7 @@ template = "landing"
         <p>One binary, no plugins and no per-language setup. Frameworks the static rules miss can be handed to an LLM.</p>
         <div class="stat-row">
           <span><span class="stat-val">32</span><span class="stat-key">Languages</span></span>
-          <span><span class="stat-val">269</span><span class="stat-key">Frameworks</span></span>
+          <span><span class="stat-val">270</span><span class="stat-key">Frameworks</span></span>
         </div>
       </div>
     </article>

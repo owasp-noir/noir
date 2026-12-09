@@ -50,6 +50,8 @@ A tool registered under a name Noir could not read to a string, such as a consta
 | Python | `python_fastmcp` | [FastMCP](https://gofastmcp.com) and the official SDK's `mcp.server.fastmcp`: `@mcp.tool`, `@mcp.resource`, `@mcp.prompt`, the call forms `mcp.tool(name="x")(fn)` and `mcp.tool(fn)`, and `mcp.add_tool(fn)`. HTTP routes added with `@mcp.custom_route` are reported as ordinary HTTP endpoints. |
 | Python | `python_mcp` | The official `mcp` package: `MCPServer` with the same decorators, and the low-level `Server`, whose tools are declared as `Tool(name=..., inputSchema={...})`. |
 | JavaScript / TypeScript | `js_mcp` | The official SDK, both `@modelcontextprotocol/sdk` and `@modelcontextprotocol/server`: `registerTool`, `registerResource`, `registerPrompt`, the older `tool`, `resource` and `prompt` overloads, and the low-level `Server`, whose tools are objects with a `name` and an `inputSchema`. |
+| Go | `go_mcp` | The official Go SDK registrations `AddTool`, `AddPrompt`, `AddResource` and `AddResourceTemplate`. Tool inputs come from Go structs or explicit schemas. |
+| C# | `cs_mcp` | The official C# SDK methods marked `McpServerTool`, `McpServerPrompt` and `McpServerResource` and registered through assembly discovery or the generic registration methods. Tool and prompt arguments come from the method signature. |
 
 Arguments come from the function signature in Python and from the input schema in TypeScript: a Zod shape, `z.object({...})` or a JSON Schema literal. Parameters the framework injects, such as a FastMCP `Context`, are not arguments.
 

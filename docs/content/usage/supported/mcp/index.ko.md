@@ -50,6 +50,8 @@ MCP mcp://weather/resources/station
 | Python | `python_fastmcp` | [FastMCP](https://gofastmcp.com)와 공식 SDK의 `mcp.server.fastmcp`: `@mcp.tool`, `@mcp.resource`, `@mcp.prompt`, 호출형 `mcp.tool(name="x")(fn)`과 `mcp.tool(fn)`, `mcp.add_tool(fn)`. `@mcp.custom_route`로 추가한 HTTP 라우트는 일반 HTTP 엔드포인트로 보고합니다. |
 | Python | `python_mcp` | 공식 `mcp` 패키지: 같은 데코레이터를 쓰는 `MCPServer`, 그리고 tool을 `Tool(name=..., inputSchema={...})`로 선언하는 저수준 `Server`. |
 | JavaScript / TypeScript | `js_mcp` | 공식 SDK(`@modelcontextprotocol/sdk`, `@modelcontextprotocol/server` 모두): `registerTool`, `registerResource`, `registerPrompt`, 이전 방식인 `tool`, `resource`, `prompt` 오버로드, 그리고 tool이 `name`과 `inputSchema`를 가진 객체로 선언되는 저수준 `Server`. |
+| Go | `go_mcp` | 공식 Go SDK의 `AddTool`, `AddPrompt`, `AddResource`, `AddResourceTemplate` 등록과 Go 구조체 또는 명시적 스키마로 선언한 도구 입력을 읽습니다. |
+| C# | `cs_mcp` | 공식 C# SDK의 assembly 검색 또는 제네릭 등록으로 등록한 `McpServerTool`, `McpServerPrompt`, `McpServerResource` 메서드와 클라이언트 인자를 읽습니다. |
 
 인자는 Python에서는 함수 시그니처에서, TypeScript에서는 입력 스키마(Zod shape, `z.object({...})`, JSON Schema 리터럴)에서 읽습니다. FastMCP의 `Context`처럼 프레임워크가 주입하는 파라미터는 인자가 아닙니다.
 

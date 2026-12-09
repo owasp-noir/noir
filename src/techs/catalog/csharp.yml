@@ -163,3 +163,14 @@ cs_wolverine:
     static_path: false
     websocket: false
   context: {callee: true, guards: true}
+
+cs_mcp:
+  framework: "Model Context Protocol (C# SDK)"
+  language: "C#"
+  similar: ["c#-mcp", "csharp-mcp", "cs_mcp"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: true, path: true, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
