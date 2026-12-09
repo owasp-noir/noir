@@ -101,7 +101,7 @@ module Analyzer::CSharp::MinimalApiSupport
     decls = [] of Tuple(String, String, Range(Int32, Int32))
     sources.each do |file, content|
       next unless content.matches?(ROUTE_BUILDER_EXTENSION_RE)
-      lexer = Noir::CSharpLexer.new(content)
+      lexer = csharp_code(file)
       code = lexer.code_source
       lines = lexer.code_lines
       masked_lines = lexer.masked_lines
@@ -121,7 +121,7 @@ module Analyzer::CSharp::MinimalApiSupport
     calls = [] of Tuple(String, String, Int32, RoutePart)
     sources.each do |file, content|
       next unless content.matches?(call_re)
-      lexer = Noir::CSharpLexer.new(content)
+      lexer = csharp_code(file)
       masked = lexer.masked_source
       code = lexer.code_source
       group_scopes = group_prefix_scopes(file, lexer)
@@ -183,7 +183,7 @@ module Analyzer::CSharp::MinimalApiSupport
 
   private def analyze_minimal_api_content(file : String, content : String, include_callee : Bool,
                                           extension_scopes : Array(ExtensionScope) = [] of ExtensionScope)
-    lexer = Noir::CSharpLexer.new(content)
+    lexer = csharp_code(file)
     # Scan comment-blanked source: ASP.NET Core's own libraries carry
     # `/// app.MapGet("/from-route/{id}", …)` inside `<example>` XML docs and
     # `// app.MapGet("/form-todo", …)` in explanatory comments, each of which

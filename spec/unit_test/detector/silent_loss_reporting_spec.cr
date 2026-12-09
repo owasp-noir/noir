@@ -64,7 +64,10 @@ private def build_deep_tree(root : String, levels : Int32, leaf : String, conten
       Dir.cd(DEEP_SEGMENT)
     end
     File.write(leaf, contents)
-    File.join(Dir.current, leaf)
+    # `getcwd` itself fails once the working directory exceeds PATH_MAX on
+    # Linux. Build the lexical path from the known root instead of asking the
+    # OS to resolve the deliberately overlong directory.
+    File.join(root, Array.new(levels, DEEP_SEGMENT).join('/'), leaf)
   ensure
     Dir.cd(previous)
   end
