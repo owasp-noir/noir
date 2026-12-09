@@ -1501,6 +1501,10 @@ module Analyzer::Rust
       {kind, /(?<![\w:])(?:(?:actix_web::)?web::)?(?:Aweb)?#{kind}(?:Parameter)?\s*</}
     end
     ACTIX_ALIAS_EXTRACTOR_HINT_RE = /(?<![\w:])(?:[A-Za-z_]\w*::)*(?:Json|Query|Form|MultipartForm)\s*</
+    ACTIX_IMPORTED_EXTRACTOR_RES  = {"Json", "Query", "Form"}.to_h do |kind|
+      {kind, /(?<![\w:])((?:[A-Za-z_]\w*::)*)#{kind}\s*</}
+    end
+    ACTIX_MULTIPART_FORM_ALIAS_RE = /(?<![\w:])((?:[A-Za-z_]\w*::)*)MultipartForm\s*</
     ACTIX_MULTIPART_FORM_RE       = /(?<![\w:])actix_multipart::form::MultipartForm\s*</
 
     # Whether a handler parameter's text uses the `kind` extractor
@@ -1518,17 +1522,11 @@ module Analyzer::Rust
     # `use actix_web_validator as valid; valid::Json<T>` is recognized without
     # treating every qualified `other_crate::Json<T>` as an Actix extractor.
     private def imported_actix_extractor?(text : String, kind : String, path : String) : Bool
-      rust_imports(path).names.any? do |local, full|
-        escaped = Regex.escape(local)
-        if full == "actix_web" || full == "actix_web_validator"
-          text.matches?(Regex.new("(?<![\\w:])#{escaped}::(?:web::)?#{kind}\\s*<"))
-        elsif full == "actix_web::web"
-          text.matches?(Regex.new("(?<![\\w:])#{escaped}::#{kind}\\s*<"))
-        else
-          full_extractor = full == "actix_web::web::#{kind}" || full == "actix_web_validator::#{kind}"
-          full_extractor && text.matches?(Regex.new("(?<![\\w:])#{escaped}\\s*<"))
-        end
-      end
+      regex = ACTIX_IMPORTED_EXTRACTOR_RES[kind]? || return false
+      match = text.match(regex) || return false
+
+      full_type = imported_full_type_path(match[1], kind, path) || return false
+      full_type == "actix_web::web::#{kind}" || full_type == "actix_web_validator::#{kind}"
     end
 
     # actix-multipart's `MultipartForm<T>` exposes the named fields of `T` as
@@ -1536,18 +1534,19 @@ module Analyzer::Rust
     private def imported_actix_multipart_form?(text : String, path : String) : Bool
       return true if text.matches?(ACTIX_MULTIPART_FORM_RE)
 
-      rust_imports(path).names.any? do |local, full|
-        escaped = Regex.escape(local)
-        if full == "actix_multipart::form::MultipartForm"
-          text.matches?(Regex.new("(?<![\\w:])#{escaped}\\s*<"))
-        elsif full == "actix_multipart::form"
-          text.matches?(Regex.new("(?<![\\w:])#{escaped}::MultipartForm\\s*<"))
-        elsif full == "actix_multipart"
-          text.matches?(Regex.new("(?<![\\w:])#{escaped}::form::MultipartForm\\s*<"))
-        else
-          false
-        end
-      end
+      match = text.match(ACTIX_MULTIPART_FORM_ALIAS_RE) || return false
+
+      imported_full_type_path(match[1], "MultipartForm", path) == "actix_multipart::form::MultipartForm"
+    end
+
+    private def imported_full_type_path(prefix : String, type_name : String, path : String) : String?
+      imports = rust_imports(path).names
+      return imports[type_name]? if prefix.empty?
+
+      segments = prefix.rchop("::").split("::")
+      local = segments.shift? || return
+      imported = imports[local]? || return
+      (imported.split("::") + segments + [type_name]).join("::")
     end
 
     # Scan the body for `req.headers().get("X")` / `req.cookie("X")`
