@@ -50,7 +50,7 @@ Kitura:
   match:
     all:
       - contains: 'dependencies'
-      - regex: '(?m)^(?![ \t]*//)[^\n]*(?:Kitura/Kitura|package:\s*"Kitura"|name:\s*"Kitura")'
+      - regex: '(?m)^(?![ \t]*//)[^\n]*(?:Kitura/Kitura|IBM-Swift/Kitura|package:\s*"Kitura"|name:\s*"Kitura")'
   examples:
     match:
       - path: 'Package.swift'
@@ -58,8 +58,14 @@ Kitura:
           dependencies: [
               .package(url: "https://github.com/Kitura/Kitura.git", from: "2.9.0"),
           ]
+      - path: 'Package.swift'
+        content: |-
+          dependencies: [
+              .package(url: "https://github.com/IBM-Swift/Kitura.git", .upToNextMinor(from: "2.3.0")),
+          ]
     no_match:
       - {path: 'Package.swift', content: "dependencies: [.package(url: \"https://example.org/server.git\")]"}
+      - {path: 'Package.swift', content: "dependencies: [.package(url: \"https://github.com/example/Kitura.git\")]"}
       - path: 'Package.swift'
         content: |-
           dependencies: [
