@@ -1,9 +1,17 @@
 fixture: fixtures/csharp/aspnet_core_mvc_multi_base/
-counts: {techs: 1, endpoints: 2}
+counts: {techs: 1, endpoints: 6}
 options:
   base: ["./spec/functional_test/fixtures/csharp/aspnet_core_mvc_multi_base/service_a", "./spec/functional_test/fixtures/csharp/aspnet_core_mvc_multi_base/service_b"]
 endpoints:
   - url: "/a/Home/Index"
     method: "GET"
+  - url: "/a/Home"
+    method: "GET"
+  - url: "/a"
+    method: "GET"
   - url: "/b/Home/Index"
+    method: "GET"
+  - url: "/b/Home"
+    method: "GET"
+  - url: "/b"
     method: "GET"

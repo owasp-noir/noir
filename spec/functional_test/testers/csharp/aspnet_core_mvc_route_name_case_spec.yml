@@ -3,7 +3,7 @@
 # and reads `[Controller]`/`[Action]`/`[Area]` tokens and
 # `{Controller=Home}`/`{Action=Index}` placeholders in any case.
 fixture: fixtures/csharp/aspnet_core_mvc_route_name_case/
-counts: {endpoints: 14}
+counts: {endpoints: 17}
 endpoints:
   # async_suffix
   - url: "/api/Users/GetUsers"
@@ -24,6 +24,8 @@ endpoints:
       - {name: "id", type: "path"}
   - url: "/Orders/Index"
     method: "GET"
+  - url: "/Orders"
+    method: "GET"
   # token_case
   - url: "/api/Customers"
     method: "GET"
@@ -39,6 +41,10 @@ endpoints:
     method: "GET"
   # placeholder_case
   - url: "/Home/Index"
+    method: "GET"
+  - url: "/Home"
+    method: "GET"
+  - url: "/"
     method: "GET"
   - url: "/Home/Privacy"
     method: "GET"

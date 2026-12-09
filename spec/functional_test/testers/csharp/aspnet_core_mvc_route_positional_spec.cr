@@ -7,10 +7,13 @@ require "../../func_spec.cr"
 # returns) are skipped. A concatenation of readable parts is read.
 expected_endpoints = [
   Endpoint.new("/Home/Index", "GET"),
+  Endpoint.new("/Home", "GET"),
+  Endpoint.new("/", "GET"),
   Endpoint.new("/blog/Index", "GET"),
   Endpoint.new("/Home/Details/{id}", "GET", [Param.new("id", "", "path")]),
   Endpoint.new("/blog/Details", "GET", [Param.new("id", "", "query")]),
   Endpoint.new("/Admin/Dashboard/Index", "GET"),
+  Endpoint.new("/Admin/Dashboard", "GET"),
   # The library's unreadable templates are skipped; it keeps the default route.
   Endpoint.new("/Tools/Details/{id}", "GET", [Param.new("id", "", "path")]),
   Endpoint.new("/pre/zone/post", "GET", [Param.new("id", "", "query")]),
