@@ -208,6 +208,28 @@ if docker run --rm \
     -e GITHUB_OUTPUT=/github/workspace/.noir-output \
     -e INPUT_BASE_PATH=src \
     -e INPUT_ONLY_TECHS=crystal_kemal,crystal_amber \
+    -e INPUT_TAGGER_RULES='team rules/action.yml' \
+    --entrypoint /entrypoint.sh \
+    "$IMAGE" >"$ws/baseline-stdout" 2>"$ws/baseline-stderr"; then
+  baseline="$(gh_output "$ws" | sed -n 's/^endpoints=//p')"
+  if jq -e 'any(.endpoints[].details.code_paths[]?; .path | contains("kemal_callees/")) and
+      any(.endpoints[].details.code_paths[]?; .path | contains("amber_callees/"))' <<<"$baseline" >/dev/null; then
+    note_pass "baseline scan includes source paths from both excluded fixture directories"
+  else
+    note_fail "baseline scan did not include both fixture directories needed to test exclude_path"
+  fi
+else
+  note_fail "baseline entrypoint scan exited non-zero"
+  cat "$ws/baseline-stderr" >&2 || true
+fi
+
+rm -f "$ws/.noir-output"
+if docker run --rm \
+    -v "$ws":/github/workspace \
+    -w /github/workspace \
+    -e GITHUB_OUTPUT=/github/workspace/.noir-output \
+    -e INPUT_BASE_PATH=src \
+    -e INPUT_ONLY_TECHS=crystal_kemal,crystal_amber \
     -e INPUT_EXCLUDE_PATH='kemal_callees/**,amber_callees/**' \
     -e INPUT_TAGGER_RULES='team rules/action.yml' \
     --entrypoint /entrypoint.sh \

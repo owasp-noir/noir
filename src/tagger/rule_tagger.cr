@@ -156,7 +156,7 @@ module NoirTagRules
       name: required_string(h, "name", source),
       summary: required_string(h, "summary", source),
       order: order,
-      tag_name: tag["name"]?.try(&.as_s?) || key,
+      tag_name: tag["name"]?.try { |value| nonblank_string(value, "name", "#{source} tag") } || key,
       tag_tagger: required_string(tag, "tagger", "#{source} tag"),
       tag_description: required_string(tag, "description", "#{source} tag"),
       matcher: compile(match, source),
@@ -242,12 +242,22 @@ module NoirTagRules
     list = node.as_a? || raise RuleError.new("#{source}: examples must be lists")
     list.map do |ex|
       h = string_keys(ex.as_h? || raise(RuleError.new("#{source}: an example must be a mapping")), EXAMPLE_KEYS, "#{source} example")
-      params = (h["params"]?.try(&.as_a?) || [] of YAML::Any).map do |p|
+      raw_params = h["params"]?
+      params_list = raw_params ? raw_params.as_a? || raise(RuleError.new("#{source}: example 'params' must be a list")) : [] of YAML::Any
+      params = params_list.map do |p|
         ph = string_keys(p.as_h? || raise(RuleError.new("#{source}: an example param must be a mapping")), %w[name value type], "#{source} example param")
-        Param.new(required_string(ph, "name", "#{source} example param"), ph["value"]?.to_s, ph["type"]?.try(&.as_s?) || "query")
+        Param.new(
+          required_string(ph, "name", "#{source} example param"),
+          example_value(ph, "value", "#{source} example param"),
+          optional_string(ph, "type", "query", "#{source} example param"),
+        )
       end
-      endpoint = Endpoint.new(required_string(h, "url", "#{source} example"), h["method"]?.try(&.as_s?) || "GET", params)
-      h["protocol"]?.try(&.as_s?).try { |proto| endpoint.protocol = proto }
+      endpoint = Endpoint.new(
+        required_string(h, "url", "#{source} example"),
+        optional_string(h, "method", "GET", "#{source} example"),
+        params,
+      )
+      endpoint.protocol = optional_string(h, "protocol", "http", "#{source} example")
       endpoint
     end
   end
@@ -268,9 +278,37 @@ module NoirTagRules
     value
   end
 
+  private def self.optional_string(h : Hash(String, YAML::Any), key : String, default : String, where : String) : String
+    value = h[key]?
+    return default unless value
+    nonblank_string(value, key, where)
+  end
+
+  private def self.nonblank_string(value : YAML::Any, key : String, where : String) : String
+    string = value.as_s?
+    raise RuleError.new("#{where}: '#{key}' must be a non-empty string") if string.nil? || string.blank?
+    string
+  end
+
+  private def self.example_value(h : Hash(String, YAML::Any), key : String, where : String) : String
+    value = h[key]?
+    return "" unless value
+    raw = value.raw
+    raise RuleError.new("#{where}: '#{key}' must be a scalar") if raw.is_a?(Array) || raw.is_a?(Hash)
+    value.to_s
+  end
+
   private def self.strings(value : YAML::Any, key : String, where : String) : Array(String)
-    list = value.as_a?.try(&.map { |v| v.as_s? || v.raw.to_s }) || value.as_s?.try { |s| [s] }
-    raise RuleError.new("#{where}: '#{key}' takes a string or a list of strings") if list.nil? || list.empty?
+    list = if values = value.as_a?
+             values.map do |item|
+               item.as_s? || raise(RuleError.new("#{where}: '#{key}' takes only strings"))
+             end
+           elsif string = value.as_s?
+             [string]
+           else
+             raise RuleError.new("#{where}: '#{key}' takes a string or a list of strings")
+           end
+    raise RuleError.new("#{where}: '#{key}' takes a non-empty list of strings") if list.empty?
     list
   end
 end
