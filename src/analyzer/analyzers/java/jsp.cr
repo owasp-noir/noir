@@ -31,44 +31,54 @@ module Analyzer::Java
     @servlet_param_regexes = Hash(String, Tuple(Regex, Regex, Regex)).new
 
     def analyze
-      servlet_methods = collect_servlet_methods
+      jsp_files = get_files_by_extension(".jsp")
+      java_files = get_files_by_extension(".java")
+      web_xml_files = get_files_by_basename("web.xml")
+      analysis_paths = (jsp_files + java_files + web_xml_files).reject do |path|
+        JavaEngine.test_path?(base_relative_path(path))
+      end
+      jsp_files = analysis_paths.select { |path| File.extname(path) == ".jsp" }
+      java_files = analysis_paths.select { |path| File.extname(path) == ".java" }
+      servlet_methods = collect_servlet_methods(java_files)
 
       # Source Analysis — driven by the shared pool on `Analyzer`. See the
       # note in `java/armeria.cr`: the inlined pool this replaces closed the
       # channel outside an `ensure` and caught only `IO::Error`, so a
       # non-IO failure in a worker killed the worker and left the producer
       # parked on a full channel for the rest of the process's life.
-      scan_files(all_files) do |path|
-        next if JavaEngine.test_path?(base_relative_path(path))
-
-        relative_path = get_relative_path(configured_base_for(path), path)
-
-        if File.exists?(path) && File.extname(path) == ".jsp"
+      # These indexed sets cover every input this analyzer consumes;
+      # walking all scanned files and statting each one was pure overhead in
+      # mixed-language repositories.
+      scan_files(analysis_paths) do |path|
+        if File.extname(path) == ".jsp"
+          relative_path = get_relative_path(configured_base_for(path), path)
           next if web_inf_jsp?(relative_path)
 
           content = read_file_content(path)
           params_query = extract_params(content)
           details = Details.new(PathInfo.new(path))
-          result << Endpoint.new(jsp_request_path(relative_path), "GET", params_query, details)
+          page_path = jsp_request_path(relative_path)
+          page_endpoints = [Endpoint.new(page_path, "GET", params_query, details)]
           if body_params = extract_json_body_params(content)
             # A page that reads the request body is called with one. Headers
             # and cookies it reads (a webhook signature) come along.
             carried = params_query.select { |param| param.param_type == "header" || param.param_type == "cookie" }
-            result << Endpoint.new(jsp_request_path(relative_path), "POST", carried + body_params, details)
+            append_or_merge_endpoint(page_endpoints, Endpoint.new(page_path, "POST", carried + body_params, details))
           end
-          extract_form_endpoints(content, details).each do |endpoint|
-            result << endpoint
+          extract_form_endpoints(content, details, page_path).each do |endpoint|
+            append_or_merge_endpoint(page_endpoints, endpoint)
           end
-        elsif File.exists?(path) && File.extname(path) == ".java"
+          result.concat(page_endpoints)
+        elsif File.extname(path) == ".java"
           content = read_file_content(path)
           details = Details.new(PathInfo.new(path))
           extract_web_servlet_endpoints(content, details).each do |endpoint|
             result << endpoint
           end
-        elsif File.exists?(path) && File.basename(path) == "web.xml"
+        elsif File.basename(path) == "web.xml"
           content = read_file_content(path)
           details = Details.new(PathInfo.new(path))
-          extract_web_xml_endpoints(content, servlet_methods, details, configured_base_for(path)).each do |endpoint|
+          extract_web_xml_endpoints(content, servlet_methods, details, configured_base_for(path), jsp_files).each do |endpoint|
             result << endpoint
           end
         end
@@ -78,12 +88,10 @@ module Analyzer::Java
       result
     end
 
-    private def collect_servlet_methods : Hash(ServletClassKey, Hash(String, Array(Param)))
+    private def collect_servlet_methods(java_files : Array(String)) : Hash(ServletClassKey, Hash(String, Array(Param)))
       servlet_methods = Hash(ServletClassKey, Hash(String, Array(Param))).new
 
-      all_files.each do |path|
-        next unless File.extname(path) == ".java"
-
+      java_files.each do |path|
         content = read_file_content(path)
         next unless servlet_source?(content)
 
@@ -232,24 +240,38 @@ module Analyzer::Java
       params
     end
 
-    private def extract_form_endpoints(content : String, details : Details) : Array(Endpoint)
+    private def extract_form_endpoints(content : String, details : Details, current_path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
 
-      content.scan(/<form\b([^>]*)>(.*?)<\/form>/im) do |match|
+      # A quoted JSP expression in an action can contain `>` (`<%= ... %>`),
+      # so the opening-tag scan must honor quoted attribute values.
+      content.scan(/<form\b((?:"[^"]*"|'[^']*'|[^>'"])*)>(.*?)<\/form>/im) do |match|
         attrs = html_attrs(match[1])
-        action = normalized_form_action(attrs["action"]?)
+        action = normalized_form_action(attrs["action"]?, current_path)
         next unless action
 
         method = (attrs["method"]? || "GET").upcase
         method = "GET" unless %w[GET POST PUT DELETE PATCH].includes?(method)
         params = extract_form_params(match[2], method)
 
-        next if endpoints.any? { |endpoint| endpoint.url == action && endpoint.method == method }
-
-        endpoints << Endpoint.new(action, method, params, details)
+        append_or_merge_endpoint(endpoints, Endpoint.new(action, method, params, details))
       end
 
       endpoints
+    end
+
+    private def append_or_merge_endpoint(endpoints : Array(Endpoint), endpoint : Endpoint)
+      existing = endpoints.find { |candidate| candidate.url == endpoint.url && candidate.method == endpoint.method }
+      unless existing
+        endpoints << endpoint
+        return
+      end
+
+      endpoint.params.each do |param|
+        next if existing.params.any? { |seen| seen.name == param.name && seen.param_type == param.param_type }
+
+        existing.params << param
+      end
     end
 
     private def extract_web_servlet_endpoints(content : String, details : Details) : Array(Endpoint)
@@ -283,7 +305,8 @@ module Analyzer::Java
     private def extract_web_xml_endpoints(content : String,
                                           servlet_methods : Hash(ServletClassKey, Hash(String, Array(Param))),
                                           details : Details,
-                                          base_path : String) : Array(Endpoint)
+                                          base_path : String,
+                                          jsp_files : Array(String)) : Array(Endpoint)
       endpoints = [] of Endpoint
       doc = Noir::XmlComments.parse(content)
       servlet_classes = Hash(String, String).new
@@ -344,7 +367,7 @@ module Analyzer::Java
         expected_path = "/#{welcome_file}"
         matched = false
 
-        all_files.each do |jsp_path|
+        jsp_files.each do |jsp_path|
           next unless File.extname(jsp_path) == ".jsp"
           next unless configured_base_for(jsp_path) == base_path
 
@@ -376,7 +399,7 @@ module Analyzer::Java
       methods = servlet_methods[{base_path, servlet_class}]? || servlet_methods[{base_path, simple_name}]?
       return methods if methods
 
-      all_files.each do |path|
+      get_files_by_basename("#{simple_name}.java").each do |path|
         # Cheap basename gate first; only resolve the configured base (which
         # expands paths) for the rare files whose name actually matches.
         next unless File.basename(path, ".java") == simple_name
@@ -487,21 +510,38 @@ module Analyzer::Java
       params
     end
 
-    private def normalized_form_action(raw_action : String?) : String?
-      return unless raw_action
+    private def normalized_form_action(raw_action : String?, current_path : String) : String?
+      return current_path unless raw_action
 
       action = html_attr_decode(raw_action.strip)
-      return if action.empty? || action.starts_with?("#")
-      return if action.match(/\A(?:https?:|mailto:|javascript:)/i)
+      return current_path if action.empty? || action.starts_with?("?") || action.starts_with?("#")
+
+      if encoded_url = action.match(/\A<%=\s*response\s*\.\s*encode(?:Redirect)?URL\s*\(\s*["']([^"']+)["']\s*\)\s*%>\z/i)
+        action = encoded_url[1]
+      end
 
       if c_url = action.match(/<c:url\s+[^>]*value=["']([^"']+)["'][^>]*\/?>/i)
         action = c_url[1]
       end
 
-      action = action.gsub(/\$\{\s*(?:pageContext\.request\.contextPath|request\.contextPath|contextPath)\s*\}/, "")
-      return unless action.starts_with?("/")
+      # Unknown JSP expressions are not stable paths. Known wrappers above
+      # are reduced to their literal target before this check.
+      return if action.includes?("<%")
+      return if action.starts_with?("//") || action.matches?(/\A[A-Za-z][A-Za-z0-9+.-]*:/)
 
-      action
+      context_path = /\$\{\s*(?:pageContext\.request\.contextPath|request\.contextPath|contextPath)\s*\}/
+      has_context_path = action.matches?(context_path)
+      action = action.gsub(context_path, "")
+      return "/" if action.empty? && has_context_path
+
+      if separator = action.index(/[?#]/)
+        action = action[0...separator]
+      end
+      if action.empty?
+        return has_context_path ? "/" : current_path
+      end
+
+      Noir::URLPath.resolve_reference(current_path, action)
     end
 
     # Neither branch can hold without one of these two literals, so the

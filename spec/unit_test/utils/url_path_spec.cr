@@ -185,6 +185,27 @@ describe "Noir::URLPath.join_rooted" do
   end
 end
 
+describe "Noir::URLPath.resolve_reference" do
+  it "resolves relative and rooted references against the current route" do
+    Noir::URLPath.resolve_reference("/jsp/forms/actions.jsp", "submit?source=form").should eq("/jsp/forms/submit")
+    Noir::URLPath.resolve_reference("/jsp/forms/actions.jsp", "./submit#result").should eq("/jsp/forms/submit")
+    Noir::URLPath.resolve_reference("/jsp/forms/actions.jsp", "../search?mode=compact").should eq("/jsp/search")
+    Noir::URLPath.resolve_reference("/jsp/forms/actions.jsp", "/api/absolute?view=compact").should eq("/api/absolute")
+  end
+
+  it "retains the current route for empty, query-only, and fragment-only references" do
+    Noir::URLPath.resolve_reference("/jsp/forms/actions.jsp", "").should eq("/jsp/forms/actions.jsp")
+    Noir::URLPath.resolve_reference("/jsp/forms/actions.jsp", "?page=2").should eq("/jsp/forms/actions.jsp")
+    Noir::URLPath.resolve_reference("/jsp/forms/actions.jsp", "#result").should eq("/jsp/forms/actions.jsp")
+  end
+
+  it "normalizes dot segments without escaping the web root" do
+    Noir::URLPath.resolve_reference("/jsp/forms/actions.jsp", "../../../../login").should eq("/login")
+    Noir::URLPath.resolve_reference("/jsp/forms/actions.jsp", "./").should eq("/jsp/forms/")
+    Noir::URLPath.resolve_reference("/jsp/forms/actions.jsp", "../").should eq("/jsp/")
+  end
+end
+
 # Relocated verbatim from `spec/unit_test/utils/utils_spec.cr`, where they
 # covered the top-level `join_path`. Only the receiver changed — the
 # assertions standing unaltered is the evidence the move preserved
