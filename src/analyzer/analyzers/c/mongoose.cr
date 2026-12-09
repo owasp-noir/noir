@@ -19,7 +19,7 @@ module Analyzer::C
 
     def analyze_file(path : String) : Array(Endpoint)
       content = read_file_content(path)
-      return [] of Endpoint unless content.includes?("mg_")
+      return [] of Endpoint unless content.includes?("mg_") && content.matches?(ROUTE_CALL_RE)
       include_callee = callees_needed?
       unit = Noir::CHttpSupport.unit(content)
       source = unit.source
@@ -28,10 +28,12 @@ module Analyzer::C
       source.scan(ROUTE_CALL_RE) do |match|
         call_start = match.byte_begin(0)
         open_paren = match.byte_end(0) - 1
-        args, close = Noir::CHttpSupport.call_args(source, open_paren) || next
+        close = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')') || next
+        raw_args = source.byte_slice(open_paren + 1, close - open_paren - 1)
         kind = match[1]
 
         if kind == "register_http_endpoint"
+          args = Noir::TopLevelSplit.split(raw_args, ',', Noir::TopLevelSplit::Rules::CPP)
           url = Noir::CHttpSupport.route_path(Noir::CHttpSupport.string_value(args[1]?, unit)) || next
           line = Noir::CHttpSupport.line_of(unit, call_start)
           handler = Noir::CHttpSupport.handler_body(unit, args[2]?)
@@ -41,6 +43,8 @@ module Analyzer::C
 
         # Only comparisons against the request URI (`hm->uri`) are routes;
         # `mg_match` also matches MQTT topics and URLs.
+        next unless kind == "http_match_uri" || raw_args.includes?("uri")
+        args = Noir::TopLevelSplit.split(raw_args, ',', Noir::TopLevelSplit::Rules::CPP)
         next unless kind == "http_match_uri" || args.any? { |arg| !arg.includes?('"') && arg.matches?(/\buri\b/) }
         literal = args.compact_map { |arg| Noir::CHttpSupport.string_value(arg, unit) }.first?
         url = Noir::CHttpSupport.route_path(literal) || next

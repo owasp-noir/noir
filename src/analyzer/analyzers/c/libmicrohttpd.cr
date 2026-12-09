@@ -21,6 +21,9 @@ module Analyzer::C
     def analyze_file(path : String) : Array(Endpoint)
       content = read_file_content(path)
       return [] of Endpoint unless content.includes?("MHD_")
+      has_compare = content.includes?("cmp") && content.matches?(COMPARE_RE) && content.matches?(URI_ARG_RE)
+      has_daemon = content.includes?("MHD_start_daemon")
+      return [] of Endpoint unless has_compare || has_daemon
       include_callee = callees_needed?
       unit = Noir::CHttpSupport.unit(content)
       source = unit.source
@@ -28,7 +31,11 @@ module Analyzer::C
 
       source.scan(COMPARE_RE) do |match|
         call_start = match.byte_begin(0)
-        args, close = Noir::CHttpSupport.call_args(source, match.byte_end(0) - 1) || next
+        open_paren = match.byte_end(0) - 1
+        close = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')') || next
+        raw_args = source.byte_slice(open_paren + 1, close - open_paren - 1)
+        next unless raw_args.matches?(URI_ARG_RE)
+        args = Noir::TopLevelSplit.split(raw_args, ',', Noir::TopLevelSplit::Rules::CPP)
         next unless args.size >= 2
         url = nil
         args.first(2).each_with_index do |arg, i|
