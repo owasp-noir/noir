@@ -33,7 +33,10 @@ module Analyzer::Swift
     # `.get`/`.delete`/... calls — `Environment.get("DATABASE_URL")`,
     # `model.delete(on: req.db)`, `req.client.get(url)` — stop surfacing as
     # phantom endpoints.
-    ROUTER_PARAM_PATTERN   = /(?:_\s+)?([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:RoutesBuilder|Router|Application)\b/
+    # The identifier must start at a word boundary. Without this guard, a
+    # failed match can retry from every character in a long generated name;
+    # a 600 KB identifier before `Router()` made PCRE2's scan take ~80 s.
+    ROUTER_PARAM_PATTERN   = /(?<!\w)(?:_\s+)?([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:RoutesBuilder|Router|Application)\b/
     ROUTER_BINDING_PATTERN = /\b(?:let|var)\s+([A-Za-z_]\w*)\s*=\s*(?:try\s+|await\s+)*Application\b/
     # `extension RoutesBuilder { ... self.get(...) ... }` — inside such an
     # extension `self` (and bare `grouped(...)`, handled by GROUP_ASSIGN_PATTERN)
