@@ -2,6 +2,20 @@ require "../../spec_helper"
 require "../../../src/analyzer/analyzers/swift/vapor"
 
 describe "swift vapor analyzer" do
+  it "scans a long identifier before a router token without quadratic retries" do
+    instance = Analyzer::Swift::Vapor.new(create_test_options)
+
+    temp_dir = File.tempname("swift_vapor_long_identifier_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+    File.write(temp_file, "let #{"a" * 600_000} = Router()\n")
+
+    instance.analyze_file(temp_file).should be_empty
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
   it "tracks grouped route prefixes and named handlers" do
     options = create_test_options
     options["include_callee"] = YAML::Any.new(true)
