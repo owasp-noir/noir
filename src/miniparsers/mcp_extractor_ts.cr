@@ -85,7 +85,7 @@ module Noir
     MAX_HOPS       = 16
 
     SDK_TYPE_MODULES   = %w[@modelcontextprotocol/sdk @modelcontextprotocol/server @modelcontextprotocol/core @modelcontextprotocol/client]
-    SDK_SERVER_MODULES = %w[@modelcontextprotocol/sdk @modelcontextprotocol/server]
+    SDK_SERVER_MODULES = %w[@modelcontextprotocol/sdk/server @modelcontextprotocol/server]
     SERVER_TYPES       = {"McpServer", "Server"}
     GLOBAL_RECEIVERS   = {"window", "globalThis", "document", "console", "process", "navigator"}
 
@@ -120,15 +120,10 @@ module Noir
                     end
                   end
       if package = literal(specifier)
-        return true if package.starts_with?("@modelcontextprotocol/") && !client_import?(package)
+        return true if sdk_server_module?(package)
       end
       TS.each_named_child(node) { |child| return true if sdk_import?(child) }
       false
-    end
-
-    private def client_import?(package : String) : Bool
-      package.in?("@modelcontextprotocol/client", "@modelcontextprotocol/sdk/client") ||
-        package.starts_with?("@modelcontextprotocol/client/") || package.starts_with?("@modelcontextprotocol/sdk/client/")
     end
 
     protected def extract(*, workspace_only : Bool) : FileResult
@@ -207,7 +202,8 @@ module Noir
     end
 
     private def server_name(node : Node) : String?
-      return unless constructor_name(node).in?("McpServer", "Server")
+      constructor = TS.field(node, "constructor") || return
+      return unless sdk_server_reference?(constructor, allow_ambient: true)
       config = arguments(node).first? || return
       with_value(config, allow_import: false) { |owner, value| owner.literal(owner.property_value(value, "name")) }
     end
@@ -430,7 +426,8 @@ module Noir
     end
 
     private def sdk_server_module?(specifier : String) : Bool
-      !client_import?(specifier) && SDK_SERVER_MODULES.any? { |sdk| specifier == sdk || specifier.starts_with?("#{sdk}/") }
+      specifier == "@modelcontextprotocol/sdk" ||
+        SDK_SERVER_MODULES.any? { |sdk| specifier == sdk || specifier.starts_with?("#{sdk}/") }
     end
 
     private def class_receiver(body : Node, property : String, depth : Int32) : Receiver
