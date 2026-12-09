@@ -173,6 +173,44 @@ module Noir::URLPath
     normalize(before_query_or_fragment(path), collapse: true, trim: true)
   end
 
+  # Resolve a same-origin URL reference against the route of the current
+  # document. Query strings and fragments are not part of the endpoint path;
+  # `.` and `..` segments follow browser URL resolution before slash
+  # normalization.
+  def self.resolve_reference(base_path : String, reference : String) : String
+    reference_path = before_query_or_fragment(reference)
+    return request_path(base_path) if reference_path.empty?
+
+    target = if reference_path.starts_with?('/')
+               reference_path
+             else
+               base = before_query_or_fragment(base_path)
+               parent_end = base.rindex('/') || 0
+               join_rooted(base[0...parent_end], reference_path)
+             end
+
+    segments = [] of String
+    trailing_slash = target.ends_with?("/") || target.ends_with?("/.") || target.ends_with?("/..")
+    target.split('/', remove_empty: false).each_with_index do |segment, index|
+      next if index == 0 && segment.empty?
+
+      case segment
+      when "."
+        next
+      when ".."
+        segments.pop unless segments.empty?
+      else
+        segments << segment
+      end
+    end
+
+    resolved = "/#{segments.join("/")}"
+    if trailing_slash && resolved != "/" && !resolved.ends_with?("/")
+      resolved += "/"
+    end
+    normalize(resolved, collapse: true)
+  end
+
   def self.unescape_braces(path : String) : String
     path.gsub("{{", "{").gsub("}}", "}")
   end
