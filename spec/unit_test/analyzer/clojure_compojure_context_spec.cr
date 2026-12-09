@@ -50,4 +50,29 @@ describe "Compojure context mounts" do
       "DELETE /users/:id", "GET /", "GET /admin/stats", "GET /stats", "GET /users",
     ])
   end
+
+  it "ignores quoted, commented and string route references when deciding context-only mounts" do
+    compojure_routes({
+      "src/app/routes.clj" => <<-CLJ,
+        (ns app.routes
+          (:require [compojure.core :refer [context defroutes GET]]))
+
+        (defroutes app-routes
+          (context "/api" [] user-routes))
+
+        (defroutes user-routes
+          (GET "/users" [] "live"))
+
+        (def route-examples
+          '(do
+             (defroutes quoted-routes
+               (GET "/quoted-definition" [] "not live"))
+             (context "/quoted-mount" [] user-routes)
+             user-routes))
+
+        (def route-example-text "user-routes")
+        ; user-routes
+        CLJ
+    }).should eq(["GET /api/users"])
+  end
 end
