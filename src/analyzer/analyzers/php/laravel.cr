@@ -1026,12 +1026,213 @@ module Analyzer::Php
       content = php_code(read_file_content(path))
       rules = [] of Param
       if (m = content.match(RULES_METHOD_RE)) && (rules_body = extract_php_method_body_after(content, m.begin(0)))
-        rules = rule_key_params(rules_body[0]) + composed_rule_params(content, rules_body[0], routes_file_path)
+        rules = form_request_rule_params(path, content, rules_body[0], routes_file_path)
       end
       reads = form_request_reads(content, routes_file_path)
       located = reads.reject { |r| r.param_type == "form" }.map(&.name).to_set
       params = dedup_params(reads + rules.reject { |r| located.includes?(r.name) })
       @source_cache_mutex.synchronize { @form_request_params[path] ||= params }
+    end
+
+    private def form_request_rule_params(path : String, content : String, rules : String,
+                                         routes_file_path : String) : Array(Param)
+      params = rule_key_params(rules) + composed_rule_params(content, rules, routes_file_path)
+      params.concat(returned_rule_expression_params(content, rules))
+      params.concat(rule_provider_params(path, content, rules, routes_file_path))
+      params.concat(form_request_loop_rule_params(content, rules))
+      dedup_params(params)
+    end
+
+    # Resolve literal rules returned directly or through a local variable / a
+    # `$this->rulesArray()` method. `resolve_rules` deliberately reads source;
+    # it never evaluates application code or guesses a runtime branch.
+    private def returned_rule_expression_params(content : String, body : String) : Array(Param)
+      lexer = Noir::PhpLexer.new(body, php_mode: true)
+      params = [] of Param
+      body.scan(/\breturn\b/) do |ret|
+        next unless lexer.in_code?(ret.begin(0))
+        expression = body[ret.end(0)...lexer.expression_end(ret.end(0))].strip
+        resolve_rules(expression, body, lexer, content, 0).try { |found| params.concat(found) }
+      end
+      params
+    end
+
+    RULE_PROVIDER_CALL_RE     = /(?<![\w\\$>])(?:(self|static|parent)|(\\?[A-Za-z_][\w\\]*))::(rules|rulesFor|answerRules)\s*\(/
+    APP_RULE_PROVIDER_CALL_RE = /\bapp\s*\(\s*(\\?[A-Za-z_][\w\\]*)::class\s*\)\s*->\s*(validationRules)\s*\(/
+
+    # Follow only methods whose names identify validation rules. The
+    # `validationRules()` service case keeps only its common local array when
+    # a runtime branch chooses extra rules.
+    private def rule_provider_params(path : String, content : String, body : String, routes_file_path : String,
+                                     seen : Set(String) = Set(String).new, depth : Int32 = 0) : Array(Param)
+      return [] of Param if depth >= 5
+      params = [] of Param
+      lexer = Noir::PhpLexer.new(body, php_mode: true)
+      imports = parse_use_imports(content)
+      namespace = content.match(NAMESPACE_DECL_RE).try(&.[1])
+      root = composer_project_root(routes_file_path)
+
+      body.scan(RULE_PROVIDER_CALL_RE) do |call|
+        next unless lexer.in_code?(call.begin(0))
+        class_name = call[1]?.presence || call[2]
+        method_name = call[3]
+        helper_path = case class_name
+                      when "self", "static" then path
+                      when "parent"         then parent_class_file(path, routes_file_path)
+                      else
+                        app_class_path(qualify_class(class_name, imports, namespace), root)
+                      end
+        next unless helper_path && File.file?(helper_path)
+        key = "#{helper_path}\0#{method_name}"
+        next if seen.includes?(key)
+        seen << key
+        found = rule_provider_method_params(
+          helper_path, method_name, routes_file_path, seen, depth + 1, call, body, lexer
+        )
+        removed = unconditionally_removed_rule_keys(body, lexer, call.end(0))
+        params.concat(found.reject { |param| removed.includes?(param.name) })
+      end
+
+      body.scan(APP_RULE_PROVIDER_CALL_RE) do |call|
+        next unless lexer.in_code?(call.begin(0))
+        fqcn = qualify_class(call[1], imports, namespace)
+        next unless helper_path = app_class_path(fqcn, root)
+        next unless File.file?(helper_path)
+        key = "#{helper_path}\0#{call[2]}"
+        next if seen.includes?(key)
+        seen << key
+        found = rule_provider_method_params(
+          helper_path, call[2], routes_file_path, seen, depth + 1, call, body, lexer
+        )
+        removed = unconditionally_removed_rule_keys(body, lexer, call.end(0))
+        params.concat(found.reject { |param| removed.includes?(param.name) })
+      end
+
+      dedup_params(params)
+    end
+
+    private def rule_provider_method_params(path : String, method_name : String, routes_file_path : String,
+                                            seen : Set(String), depth : Int32,
+                                            call : Regex::MatchData? = nil, caller_body : String? = nil,
+                                            caller_lexer : Noir::PhpLexer? = nil) : Array(Param)
+      content = php_code(controller_source(path).offsets.content)
+      parser = Noir::PhpBlockParser.new(content)
+      return [] of Param unless body = declared_method(parser, method_name).presence
+      params = [] of Param
+      if method_name == "validationRules"
+        params.concat(validation_rule_provider_params(content, body))
+      else
+        params.concat(returned_rule_expression_params(content, body))
+        params.concat(composed_rule_params(content, body, routes_file_path))
+        params.concat(rule_key_params(body))
+        if call && caller_body && caller_lexer
+          open = call.end(0) - 1
+          caller_lexer.matching_delimiter(open).try do |close|
+            args = top_level_args(caller_lexer, caller_body, open + 1, close)
+            params.concat(default_rule_key_params(content, body, method_name, args.size))
+          end
+        else
+          params.concat(default_rule_key_params(content, body, method_name, 0))
+        end
+      end
+      params.concat(rule_provider_params(path, content, body, routes_file_path, seen, depth))
+      dedup_params(params)
+    end
+
+    private def unconditionally_removed_rule_keys(body : String, lexer : Noir::PhpLexer,
+                                                  from : Int32 = 0) : Set(String)
+      parser = Noir::PhpBlockParser.new(lexer)
+      removed = Set(String).new
+      body.scan(/\bunset\s*\(/) do |unset|
+        next if unset.begin(0) < from
+        next unless lexer.in_code?(unset.begin(0)) && parser.path(unset.begin(0)).empty?
+        next unless close = lexer.matching_delimiter(unset.end(0) - 1)
+        top_level_args(lexer, body, unset.end(0), close).each do |arg|
+          arg.scan(/\$rules\s*\[\s*['"]([\w.-]+)['"]\s*\]/) { |key| removed << key[1] }
+        end
+      end
+      removed
+    end
+
+    private def validation_rule_provider_params(content : String, body : String) : Array(Param)
+      lexer = Noir::PhpLexer.new(body, php_mode: true)
+      has_runtime_branch = body.scan(/\b(?:if|switch|match)\b/).any? { |branch| lexer.in_code?(branch.begin(0)) }
+      return returned_rule_expression_params(content, body) unless has_runtime_branch
+
+      params = [] of Param
+      body.scan(/\breturn\s+array_merge\s*\(/) do |ret|
+        next unless lexer.in_code?(ret.begin(0)) && (close = lexer.matching_delimiter(ret.end(0) - 1))
+        args = top_level_args(lexer, body, ret.end(0), close)
+        next unless local = args.first?.try(&.match(/\A\$(\w+)\z/))
+        variable = local[1]
+        body.scan(/\$#{Regex.escape(variable)}\s*=(?![=>])\s*\[/) do |assignment|
+          next unless lexer.in_code?(assignment.begin(0)) && open_brackets(lexer, assignment.begin(0)).empty?
+          open = assignment.end(0) - 1
+          next unless array_close = lexer.matching_delimiter(open)
+          params.concat(rule_key_params(body[open..array_close]))
+        end
+      end
+      dedup_params(params)
+    end
+
+    # Some reusable rule providers build a key from a default string
+    # argument (`$key => ...`, `"{$key}.*" => ...`). Include its root only
+    # when the caller did not pass that argument explicitly.
+    private def default_rule_key_params(content : String, body : String, method_name : String,
+                                        supplied_args : Int32) : Array(Param)
+      sig = content.match(/function\s+#{Regex.escape(method_name)}\s*\(/) || return [] of Param
+      lexer = Noir::PhpLexer.new(content, php_mode: true)
+      open = sig.end(0) - 1
+      close = lexer.matching_delimiter(open) || return [] of Param
+      args = top_level_args(lexer, content, open + 1, close)
+      body_lexer = Noir::PhpLexer.new(body, php_mode: true)
+      args.each_with_index do |arg, index|
+        next if index < supplied_args
+        next unless default = arg.match(/\$(\w+)\s*=\s*['"]([\w.-]+)['"]\s*\z/)
+        variable = default[1]
+        key_pattern = /(?:"[^"]*(?:\{\$#{variable}\}|\$#{variable})[^"]*"\s*=>|\$#{variable}\s*=>)/
+        key_used = false
+        body.scan(key_pattern) do |use|
+          key_used = true if body_lexer.in_code?(use.begin(0)) || body_lexer.literal?(use.begin(0))
+        end
+        return [Param.new(default[2].split('.').first, "", "form")] if key_used
+      end
+      [] of Param
+    end
+
+    RULES_FOREACH_RE    = /\bforeach\s*\(\s*(\[[^\]]*\]|(?:self|static)::[A-Z_][A-Z0-9_]*)\s+as\s+\$(\w+)\s*\)\s*\{/
+    RULE_STRING_LIST_RE = /\A\s*(?:(['"])[\w.-]+\1\s*(?:,\s*|\z))+\z/
+
+    # A literal or constant string list assigned into `$rules[$field]` names
+    # a finite set of body fields. A dotted use such as `$rules[$block.'.name']`
+    # contributes the block root (`billing`), not each nested property.
+    private def form_request_loop_rule_params(content : String, body : String) : Array(Param)
+      lexer = Noir::PhpLexer.new(body, php_mode: true)
+      params = [] of Param
+      body.scan(RULES_FOREACH_RE) do |loop|
+        next unless lexer.in_code?(loop.begin(0)) && (close = lexer.matching_delimiter(loop.end(0) - 1))
+        variable = loop[2]
+        loop_body = body[loop.end(0)...close]
+        next unless loop_body.matches?(/\$rules\s*\[\s*\$#{variable}\s*(?:\]|\.)/)
+        rule_list_values(content, loop[1]).each { |name| params << Param.new(name, "", "form") }
+      end
+      dedup_params(params)
+    end
+
+    private def rule_list_values(content : String, list : String) : Array(String)
+      values = if constant = list.match(/\A(?:self|static)::([A-Z_][A-Z0-9_]*)\z/)
+                 declaration = content.match(/\bconst\s+#{Regex.escape(constant[1])}\s*=\s*\[/) || return [] of String
+                 lexer = Noir::PhpLexer.new(content, php_mode: true)
+                 open = declaration.end(0) - 1
+                 close = lexer.matching_delimiter(open) || return [] of String
+                 content[open + 1...close]
+               elsif bracketed = list.match(/\A\[(.*)\]\z/m)
+                 bracketed[1]
+               else
+                 return [] of String
+               end
+      return [] of String unless values.matches?(RULE_STRING_LIST_RE)
+      values.scan(/['"]([\w.-]+)['"]/).map(&.[1])
     end
 
     # `rules()` composed from a helper's array, `...$this->folderRules()` or
@@ -1041,6 +1242,7 @@ module Analyzer::Php
     ARRAY_MERGE_RE            = /\barray_merge\s*\(/
     WHOLE_THIS_CALL_RE        = /\A\$this\s*->\s*(\w+)\s*\(\s*\)\z/
     WHOLE_RETURN_THIS_CALL_RE = /\A\s*return\s+\$this\s*->\s*(\w+)\s*\(\s*\)\s*;?\s*\z/m
+    RETURN_THIS_CALL_RE       = /\breturn\s+\$this\s*->\s*(\w+)\s*\(\s*\)\s*;?/
 
     private def composed_rule_params(content : String, rules : String, routes_file_path : String) : Array(Param)
       names = composed_rule_helpers(rules)
@@ -1064,6 +1266,13 @@ module Analyzer::Php
       lexer = Noir::PhpLexer.new(rules, php_mode: true)
       names = [] of String
       rules.match(WHOLE_RETURN_THIS_CALL_RE).try { |call| names << call[1] }
+      rules.scan(RETURN_THIS_CALL_RE) do |call|
+        name = call[1]
+        next unless name.ends_with?("Rules") || name == "rules"
+        next unless lexer.in_code?(call.begin(0))
+        next if open_brackets(lexer, call.begin(0)).includes?('[')
+        names << name
+      end
       rules.scan(SPREAD_RULES_RE) do |m|
         names << m[1] if lexer.in_code?(m.begin(0)) && open_brackets(lexer, m.begin(0)) == ['[']
       end

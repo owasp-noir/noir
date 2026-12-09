@@ -1,0 +1,27 @@
+# FormRequest rules composed from local arrays, static and parent providers,
+# conditional helpers, finite field lists, and a service with driver branches.
+# The driver-specific fields are intentionally omitted because the source
+# cannot establish which runtime driver is selected.
+fixture: fixtures/php/laravel_form_request_rules/
+counts: {techs: 2, endpoints: 2}
+endpoints:
+  - url: "/forms"
+    method: "POST"
+    params:
+      - {name: "title", type: "form"}
+      - {name: "derived_code", type: "form"}
+      - {name: "cursor", type: "form"}
+      - {name: "profile", type: "form"}
+      - {name: "nickname", type: "form"}
+      - {name: "locale", type: "form"}
+      - {name: "billing", type: "form"}
+      - {name: "shipping", type: "form"}
+      - {name: "mail_driver", type: "form"}
+      - {name: "from_name", type: "form"}
+      - {name: "from_mail", type: "form"}
+  - url: "/conditional-forms"
+    method: "POST"
+    params:
+      - {name: "advanced", type: "form"}
+      - {name: "advanced_note", type: "form"}
+      - {name: "basic_note", type: "form"}

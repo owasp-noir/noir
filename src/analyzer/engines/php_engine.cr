@@ -658,7 +658,7 @@ module Analyzer::Php
     # same class, optionally subscripted (`$this->rules()['update']`), or a
     # local `$rules` assigned one of those (plus its `$rules['x'] = ...` keys).
     # nil when the argument is not a rules array.
-    private def resolve_rules(expr : String, body : String, lexer : Noir::PhpLexer, klass : String?, depth : Int32) : Array(Param)?
+    protected def resolve_rules(expr : String, body : String, lexer : Noir::PhpLexer, klass : String?, depth : Int32) : Array(Param)?
       return if depth > 2
       expr = expr.strip
       return rule_key_params(expr) if expr.starts_with?('[')
