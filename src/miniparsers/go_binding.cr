@@ -345,7 +345,7 @@ module Noir::GoBinding
           next if gin_default && tags.has_key?("form") && !tags.has_key?("json")
           wire = field.name.split('.').last
         end
-        next unless wire && wire.present?
+        next if wire.nil? || wire.blank?
         param = Param.new(wire, "", location)
         param.schema = field_schema(index, Destination.new(field.type, file, local_types), key, location, gin_validation, visiting, 0)
         param.required = true if gin_validation && tags["binding"]? == "required"

@@ -78,7 +78,7 @@ module Analyzer::Java
                  end
         java_dto_index : Noir::TreeSitterJavaDtoIndex::Index? = nil
         kotlin_dto_index : Noir::TreeSitterKotlinDtoIndex::Index? = nil
-        if routes.any? { |route| route.body_type.try(&.present?) }
+        if routes.any? { |route| route.body_type.try { |body_type| !body_type.blank? } }
           if kotlin
             kotlin_dto_index = kotlin_dto_builder.build_for(path, content)
           else
