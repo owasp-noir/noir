@@ -37,15 +37,15 @@ jobs:
         uses: owasp-noir/noir@v1.5.0
         with:
           base_path: '.'
+          output_file: 'noir-results.json'
 
-      # Pass outputs via env vars, never inline `'${{ ... }}'` into the
-      # shell. `endpoints` is JSON derived from the scanned code, so on an
-      # untrusted PR a crafted value could break out of the quotes and inject
-      # commands into the runner.
+      # Read the report file, never inline `'${{ ... }}'` into the shell.
+      # `endpoints` is JSON derived from the scanned code, so on an untrusted
+      # PR a crafted value could break out of the quotes and inject commands
+      # into the runner. Passing it through `env:` is safe but can exceed
+      # Linux's per-variable limit (about 128 KiB) on a large report.
       - name: Display results
-        env:
-          NOIR_ENDPOINTS: ${{ steps.noir.outputs.endpoints }}
-        run: echo "$NOIR_ENDPOINTS" | jq .
+        run: jq . noir-results.json
 ```
 
 ### Advanced Example
@@ -74,15 +74,12 @@ jobs:
           output_file: 'noir-results.json'
 
       - name: Process Results
-        env:
-          NOIR_ENDPOINTS: ${{ steps.noir.outputs.endpoints }}
-          NOIR_PASSIVE: ${{ steps.noir.outputs.passive_results }}
         run: |
           echo "🔍 Endpoints discovered:"
-          echo "$NOIR_ENDPOINTS" | jq '.endpoints | length'
+          jq '.endpoints | length' noir-results.json
 
           echo "🚨 Security issues found:"
-          echo "$NOIR_PASSIVE" | jq '. | length'
+          jq '.passive_results | length' noir-results.json
 
       - name: Save detailed results
         uses: actions/upload-artifact@v4
