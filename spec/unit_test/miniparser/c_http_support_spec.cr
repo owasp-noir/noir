@@ -44,12 +44,41 @@ describe Noir::CHttpSupport do
       unit.source.includes?("/false_block").should be_false
       unit.source.includes?("/elif_enabled").should be_true
     end
+    it "masks inactive macro definitions and branches after a guaranteed elif" do
+      src = <<-C
+        #define PATH "/original"
+        #if ( 0 )
+        #define PATH "/inactive"
+        #elif 1
+        const char *active = "/active";
+        #if 0
+        const char *nested = "/nested";
+        #endif
+        #else
+        #define PATH "/also-inactive"
+        #endif
+        #ifdef UNKNOWN
+        const char *possible = "/possible";
+        #elif 0
+        const char *impossible = "/impossible";
+        #endif
+        C
+
+      unit = Noir::CHttpSupport.unit(src)
+      Noir::CHttpSupport.string_value("PATH", unit).should eq("/original")
+      unit.source.should contain("/active")
+      unit.source.should contain("/possible")
+      unit.source.should_not contain("/nested")
+      unit.source.should_not contain("/impossible")
+      unit.source.bytesize.should eq(src.bytesize)
+    end
   end
 
   describe ".each_code_match" do
     it "skips matches inside string and char literals but keeps real code matches" do
       src = <<-C
         const char *doc = "mg_match(hm->uri, mg_str(\\"/in_string\\"), NULL)";
+        const char *raw = R"help("mg_match(hm->uri, mg_str("/in_raw_string"), NULL)")help";
         char c = '"';
         int n = 1'000'000;
         if (mg_match(hm->uri, mg_str("/real"), NULL)) {}
@@ -70,7 +99,7 @@ describe Noir::CHttpSupport do
       Noir::CHttpSupport.route_path("/api/items").should eq("/api/items")
       Noir::CHttpSupport.route_path("/files/#").should eq("/files/*")
       Noir::CHttpSupport.route_path("/res/**$").should eq("/res/*")
-      Noir::CHttpSupport.route_path("/a%20b").should eq("/a%20b")
+      Noir::CHttpSupport.route_path("/a%20foo/%2F").should eq("/a%20foo/%2F")
     end
 
     it "rejects non-route paths, traversal guards, whitespace, and printf formats" do
@@ -92,10 +121,10 @@ describe Noir::CHttpSupport do
         #define BASE "/api"
         #define ALIAS BASE
         char const *USERS = ALIAS "/users";
-        const char ITEM[32] = "/item";
+        const char ITEM[32] = "/item;active";
         C
 
-      unit = Noir::CHttpSupport.unit(src)
+      unit = Noir::CHttpSupport.unit(src.gsub("\n", "\r\n"))
       Noir::CHttpSupport.string_value(%(mg_str("/a")), unit).should eq("/a")
       Noir::CHttpSupport.string_value(%(mg_str_s("/b")), unit).should eq("/b")
       Noir::CHttpSupport.string_value(%(mg_str_n("/c", 2)), unit).should eq("/c")
@@ -104,7 +133,7 @@ describe Noir::CHttpSupport do
       Noir::CHttpSupport.string_value(%(std::string("/f")), unit).should eq("/f")
       Noir::CHttpSupport.string_value(%((const char *)"/g"), unit).should eq("/g")
       Noir::CHttpSupport.string_value("USERS", unit).should eq("/api/users")
-      Noir::CHttpSupport.string_value("ITEM", unit).should eq("/item")
+      Noir::CHttpSupport.string_value("ITEM", unit).should eq("/item;active")
     end
   end
 
@@ -134,6 +163,7 @@ describe Noir::CHttpSupport do
         static enum MHD_Result handler(struct MHD_Connection *conn) {
           const char *c = MHD_lookup_connection_value(conn, MHD_COOKIE_KIND, COOKIE_NAME);
           const char *h = MHD_lookup_connection_value(conn, MHD_HEADER_KIND, MHD_HTTP_HEADER_AUTHORIZATION);
+          MHD_lookup_connection_value(conn, MHD_GET_ARGUMENT_KIND, "filter(x,y)");
           MHD_create_post_processor(conn, 512, iterate_post, NULL);
           return MHD_YES;
         }
@@ -146,6 +176,7 @@ describe Noir::CHttpSupport do
 
       pairs.should contain({"session_id", "cookie"})
       pairs.should contain({"Authorization", "header"})
+      pairs.should contain({"filter(x,y)", "query"})
       pairs.should contain({"username", "form"})
       pairs.should contain({"email", "form"})
     end

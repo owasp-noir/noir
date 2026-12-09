@@ -14,7 +14,7 @@ module Noir::CHttpSupport
 
   # `#define NAME "/p"` (or `PREFIX "/p"` or `ALIAS`), `static const char NAME[] = "/p";`,
   # `const char *NAME = "/p";`, `char const *NAME = "/p";`
-  DEFINE_RE = /#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+([^\n]*"[^\n]*|[A-Za-z_]\w*[ \t]*)(?=\r?\n|\z)|\b(?:const\s+char|char\s+const)\s*(?:\*\s*(?:const\s+)?)?([A-Za-z_]\w*)\s*(?:\[\s*\d*\s*\])?\s*=\s*([^;\n]*"[^;\n]*)\s*;/
+  DEFINE_RE = /#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+([^\n]*"[^\n]*|[A-Za-z_]\w*[ \t]*)(?=\r?\n|\z)|\b(?:const\s+char|char\s+const)\s*(?:\*\s*(?:const\s+)?)?([A-Za-z_]\w*)\s*(?:\[\s*\d*\s*\])?\s*=\s*((?:[ \t]*+(?:"(?:[^"\\\r\n]|\\.)*+"|[A-Za-z_]\w*+))++)\s*;/
   # Possessive throughout: a long identifier must not be re-split into
   # shorter adjacent "identifiers" when the match fails.
   STRING_EXPR = /\A(?:\s*+(?:"(?:[^"\\]|\\.)*+"|[A-Za-z_]\w*+))++\s*+\z/
@@ -34,7 +34,7 @@ module Noir::CHttpSupport
     {/\bmg_json_get\w*\s*\(\s*[^,]*,\s*"\$\.([A-Za-z_][\w-]*)/, "json"},
     {/\bcJSON_GetObjectItem(?:CaseSensitive)?\s*\(\s*[^,]*,\s*"([^"]+)"/, "json"},
   ]
-  MHD_VALUE_RE     = /\bMHD_lookup_connection_value(?:_n)?\s*\(\s*[^,]*,\s*MHD_(GET_ARGUMENT|HEADER|COOKIE|POSTDATA)_KIND\s*,\s*([^,)]+)/
+  MHD_VALUE_RE     = /\bMHD_lookup_connection_value(?:_n)?\s*\(\s*[^,]*,\s*MHD_(GET_ARGUMENT|HEADER|COOKIE|POSTDATA)_KIND\s*,\s*((?:"(?:[^"\\]|\\.)*"|[^",)])+)/
   MHD_POST_PROC_RE = /\bMHD_create_post_processor\s*\(\s*[^,]*,\s*[^,]*,\s*&?\s*([A-Za-z_]\w*)/
   MHD_POST_KEY_RE  = /\bstrn?(?:case)?cmp\s*\(\s*(?:key\s*,\s*"([^"]+)"|"([^"]+)"\s*,\s*key\b)/
   MHD_KINDS        = {"GET_ARGUMENT" => "query", "HEADER" => "header", "COOKIE" => "cookie", "POSTDATA" => "form"}
@@ -89,104 +89,58 @@ module Noir::CHttpSupport
 
   def unit(content : String) : Unit
     stripped = CppCalleeExtractor.strip_comments(content)
-    stripped = strip_disabled_blocks(stripped) if has_disabled_if?(stripped)
-    Unit.new(stripped)
+    Unit.new(strip_disabled_blocks(stripped))
   end
 
-  private def has_disabled_if?(source : String) : Bool
-    size = source.bytesize
-    ptr = source.to_unsafe
-    offset = 0
-    while pos = source.byte_index('#', offset)
-      offset = pos + 1
-      # Must be first non-whitespace on its line.
-      j = pos - 1
-      while j >= 0 && (ptr[j] == ' '.ord.to_u8 || ptr[j] == '\t'.ord.to_u8)
-        j -= 1
-      end
-      next unless j < 0 || ptr[j] == '\n'.ord.to_u8
+  FALSE_DIRECTIVE_RE = /^[ \t]*#[ \t]*(?:if|elif)\b[ \t]*+(?:0|false|\([ \t]*(?:0|false)[ \t]*\))[ \t]*\r?$/m
+  CONDITIONAL_RE     = /^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)\b([^\r\n]*)/m
+  FALSE_CONDITION_RE = /\A(?:0|false|\([ \t]*(?:0|false)[ \t]*\))\z/
+  TRUE_CONDITION_RE  = /\A(?:1|true|\([ \t]*(?:1|true)[ \t]*\))\z/
 
-      k = pos + 1
-      while k < size && (ptr[k] == ' '.ord.to_u8 || ptr[k] == '\t'.ord.to_u8)
-        k += 1
-      end
-      next unless k + 2 < size && ptr[k] == 'i'.ord.to_u8 && ptr[k + 1] == 'f'.ord.to_u8 &&
-                  (ptr[k + 2] == ' '.ord.to_u8 || ptr[k + 2] == '\t'.ord.to_u8 || ptr[k + 2] == '('.ord.to_u8)
-
-      line_end = source.byte_index('\n', k + 2) || size
-      cond = source.byte_slice(k + 2, line_end - k - 2).strip
-      return true if cond == "0" || cond == "(0)" || cond == "false" || cond == "(false)"
-    end
-    false
-  end
-
-  # Blanks `#if 0 ... #endif` (and `#if (0)`, `#if false`) preprocessor blocks
-  # with spaces while preserving every newline so byte offsets and line numbers
-  # stay identical. Handles nested `#if`/`#ifdef`/`#ifndef` and re-enables on
-  # matching `#else` / non-zero `#elif`.
+  # Mask branches known to be inactive, retaining all possible branches of
+  # conditions we cannot evaluate. Keep byte offsets and line endings intact.
   def strip_disabled_blocks(source : String) : String
+    return source unless source.includes?('#') && source.matches?(FALSE_DIRECTIVE_RE)
+
+    directives = {} of Int32 => Regex::MatchData
+    each_code_match(source, CONDITIONAL_RE) { |match| directives[match.byte_begin(0)] = match }
+
     bytes = nil.as(Bytes?)
-    size = source.bytesize
-    ptr = source.to_unsafe
-    i = 0
-    disabled_depth = 0
+    frames = [] of Tuple(Bool, Bool) # Parent active, a preceding branch is guaranteed.
+    active = true
+    offset = 0
+    continued = false
 
-    while i < size
-      line_start = i
-      line_end = i
-      while line_end < size && ptr[line_end] != '\n'.ord.to_u8
-        line_end += 1
-      end
-
-      # Check if this line starts with a preprocessor directive (`#...`).
-      j = line_start
-      while j < line_end && (ptr[j] == ' '.ord.to_u8 || ptr[j] == '\t'.ord.to_u8)
-        j += 1
-      end
-
-      if j < line_end && ptr[j] == '#'.ord.to_u8
-        k = j + 1
-        while k < line_end && (ptr[k] == ' '.ord.to_u8 || ptr[k] == '\t'.ord.to_u8)
-          k += 1
-        end
-        dir_start = k
-        while k < line_end && ptr[k].unsafe_chr.ascii_letter?
-          k += 1
-        end
-        directive = source.byte_slice(dir_start, k - dir_start)
-
-        if disabled_depth == 0
-          if directive == "if"
-            cond = source.byte_slice(k, line_end - k).strip
-            if cond == "0" || cond == "(0)" || cond == "false" || cond == "(false)"
-              disabled_depth = 1
-            end
+    source.each_line(chomp: false) do |line|
+      match = continued ? nil : directives[offset]?
+      continued = line.chomp.ends_with?('\\')
+      if match
+        directive, condition = match[1], match[2].strip
+        case directive
+        when "if", "ifdef", "ifndef"
+          known = directive == "if"
+          frames << {active, known && condition.matches?(TRUE_CONDITION_RE)}
+          active &&= !known || !condition.matches?(FALSE_CONDITION_RE)
+        when "endif"
+          if frame = frames.pop?
+            active = frame[0]
           end
         else
-          case directive
-          when "if", "ifdef", "ifndef"
-            disabled_depth += 1
-          when "endif"
-            disabled_depth -= 1
-          when "else"
-            disabled_depth = 0 if disabled_depth == 1
-          when "elif"
-            if disabled_depth == 1
-              cond = source.byte_slice(k, line_end - k).strip
-              disabled_depth = 0 unless cond == "0" || cond == "(0)" || cond == "false" || cond == "(false)"
+          if frame = frames.last?
+            known = directive == "elif"
+            active = frame[0] && !frame[1] && (!known || !condition.matches?(FALSE_CONDITION_RE))
+            if directive == "else" || (known && condition.matches?(TRUE_CONDITION_RE))
+              frames[-1] = {frame[0], true}
             end
           end
         end
-      elsif disabled_depth > 0
+      elsif !active
         buf = (bytes ||= source.to_slice.dup)
-        p = line_start
-        while p < line_end
-          buf[p] = ' '.ord.to_u8 unless buf[p] == '\r'.ord.to_u8
-          p += 1
+        line.each_byte.with_index do |byte, i|
+          buf[offset + i] = ' '.ord.to_u8 unless byte.in?('\r'.ord, '\n'.ord)
         end
       end
-
-      i = line_end + 1
+      offset += line.bytesize
     end
 
     bytes ? String.new(bytes) : source
@@ -196,39 +150,20 @@ module Noir::CHttpSupport
   # string and char literals, in a single forward cursor pass (O(N) total).
   def each_code_match(source : String, regex : Regex, & : Regex::MatchData ->) : Nil
     size = source.bytesize
-    ptr = source.to_unsafe
     cursor = 0
-    in_string = false
-    in_char = false
 
     source.scan(regex) do |match|
       target = match.byte_begin(0)
       while cursor < target
-        byte = ptr[cursor]
-        if in_string
-          if byte == '\\'.ord.to_u8
-            cursor += 2
-            next
-          elsif byte == '"'.ord.to_u8
-            in_string = false
-          end
-        elsif in_char
-          if byte == '\\'.ord.to_u8
-            cursor += 2
-            next
-          elsif byte == '\''.ord.to_u8
-            in_char = false
-          end
-        else
-          if byte == '"'.ord.to_u8
-            in_string = true
-          elsif byte == '\''.ord.to_u8 && !digit_separator_at?(source, cursor, size)
-            in_char = true
-          end
+        case source.byte_at(cursor).unsafe_chr
+        when '"'
+          cursor = CppCalleeExtractor.skip_string(source, cursor, size)
+        when '\''
+          cursor = CppCalleeExtractor.skip_char_literal(source, cursor, size)
         end
         cursor += 1
       end
-      next if in_string || in_char
+      next if cursor > target
       yield match
     end
   end
@@ -289,10 +224,10 @@ module Noir::CHttpSupport
       line_start = false
 
       if char == '"'
-        i = skip_string_literal(source, i, size) + 1
+        i = CppCalleeExtractor.skip_string(source, i, size) + 1
         next
       elsif char == '\''
-        i = skip_char_literal(source, i, size) + 1
+        i = CppCalleeExtractor.skip_char_literal(source, i, size) + 1
         next
       elsif char == '{'
         # Enter `namespace` / `extern` blocks so functions inside them are
@@ -416,7 +351,7 @@ module Noir::CHttpSupport
     end
   end
 
-  NON_ROUTE_PATH_RE = /\A\/(?:\.\.?\/?|\.)\z|\A\/\/|[\x00-\x20\x7f]|%(?:[+\-#0 *]|\d+|\.\d+|\.\*)*[diuoxXfFeEgGaAcspn]/
+  NON_ROUTE_PATH_RE = /\A\/\.\.?\/?\z|\A\/\/|[\x00-\x20\x7f]|%(?![0-9A-Fa-f]{2})[+\-#0]*+(?:\d++|\*)?(?:\.(?:\d++|\*))?[diuoxXfFeEgGaAcspn]/
 
   # The URI pattern as a Noir URL: Mongoose `#` and CivetWeb `**` (match
   # anything) become `*`, CivetWeb's `$` end anchor is dropped. Nil for
@@ -561,9 +496,9 @@ module Noir::CHttpSupport
     while i < limit
       byte = ptr[i]
       if byte == '"'.ord.to_u8
-        i = skip_string_literal(source, i, limit)
+        i = CppCalleeExtractor.skip_string(source, i, limit)
       elsif byte == '\''.ord.to_u8
-        i = skip_char_literal(source, i, limit)
+        i = CppCalleeExtractor.skip_char_literal(source, i, limit)
       elsif byte == b1
         return {i, c1}
       elsif byte == b2
@@ -634,54 +569,6 @@ module Noir::CHttpSupport
       end
     end
     depth == 0
-  end
-
-  private def skip_string_literal(source : String, index : Int32, limit : Int32) : Int32
-    ptr = source.to_unsafe
-    i = index + 1
-    while i < limit
-      byte = ptr[i]
-      if byte == '\\'.ord.to_u8
-        i += 2
-        next
-      elsif byte == '"'.ord.to_u8
-        return i
-      end
-      i += 1
-    end
-    limit - 1
-  end
-
-  private def digit_separator_at?(source : String, index : Int32, limit : Int32) : Bool
-    ptr = source.to_unsafe
-    return false unless index > 0 && index + 1 < limit &&
-                        ptr[index - 1].unsafe_chr.ascii_alphanumeric? &&
-                        ptr[index + 1].unsafe_chr.ascii_alphanumeric?
-    s = index - 1
-    while s > 0
-      c = ptr[s - 1].unsafe_chr
-      break unless c.ascii_alphanumeric? || c == '_' || c == '\'' || c == '.'
-      s -= 1
-    end
-    ptr[s].unsafe_chr.ascii_number?
-  end
-
-  private def skip_char_literal(source : String, index : Int32, limit : Int32) : Int32
-    return index if digit_separator_at?(source, index, limit)
-
-    ptr = source.to_unsafe
-    i = index + 1
-    while i < limit
-      byte = ptr[i]
-      if byte == '\\'.ord.to_u8
-        i += 2
-        next
-      elsif byte == '\''.ord.to_u8
-        return i
-      end
-      i += 1
-    end
-    limit - 1
   end
 
   # One endpoint per method (GET when the handler never looks), carrying the
