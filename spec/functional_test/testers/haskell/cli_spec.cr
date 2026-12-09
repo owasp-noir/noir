@@ -53,3 +53,13 @@ it "does not leak bogus params from adjacent non-Turtle code into the Turtle CLI
   endpoint = turtle_fp_tester.app.endpoints.find! { |e| e.method == "CLI" && e.url == "cli://tool" }
   endpoint.params.map(&.name).sort!.should eq ["GREETING_TOKEN", "count", "name", "retries", "target", "verbose"]
 end
+
+getopt_endpoints = [
+  build.call("cli://cli_getopt", [
+    Param.new("format", "", "flag"),
+    Param.new("verbose", "", "flag"),
+    Param.new("debug", "", "flag"),
+    Param.new("TOOL_MODE", "", "env"),
+  ]),
+]
+FunctionalTester.new("fixtures/haskell/cli_getopt/", {:techs => 1, :endpoints => getopt_endpoints.size}, getopt_endpoints).perform_tests
