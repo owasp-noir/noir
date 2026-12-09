@@ -1064,7 +1064,7 @@ module Analyzer::Php
     # A FormRequest is the request: `$this->input('x')` in its own methods
     # reads input, and so does `$this->helper('x')` when the helper (on the
     # class or a trait it uses) hands its first parameter to such a read.
-    THIS_READ_RE         = /\$this\s*->\s*(#{ILLUMINATE_ACCESSORS})\s*\(\s*['"]([^'"]+)['"]/
+    THIS_READ_RE         = /\$this\s*->\s*(#{ILLUMINATE_ACCESSORS})\s*\(\s*(['"])([^'"]+)\2/
     THIS_LITERAL_CALL_RE = /\$this\s*->\s*(\w+)\s*\(\s*['"]([\w-]+)['"]/
     ACCESSOR_NAME_RE     = /\A(?:#{ILLUMINATE_ACCESSORS})\z/
     CLASS_DECL_RE        = /\b(?:abstract\s+|final\s+)*class\s+\w+[^{]*\{/
@@ -1355,7 +1355,10 @@ module Analyzer::Php
     end
 
     private def form_request_reads(content : String, routes_file_path : String) : Array(Param)
-      params = content.scan(THIS_READ_RE).map { |m| Param.new(m[2], "", illuminate_read_type(m[1])) }
+      params = [] of Param
+      content.scan(THIS_READ_RE) do |m|
+        params << Param.new(m[3], "", illuminate_read_type(m[1])) if static_php_input_name?(m[3], m[2])
+      end
       calls = content.scan(THIS_LITERAL_CALL_RE).reject(&.[1].matches?(ACCESSOR_NAME_RE))
       return params if calls.empty?
 

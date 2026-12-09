@@ -436,18 +436,18 @@ module Analyzer::Php
 
     # `Illuminate\Http\Request` reads (Laravel, Lumen): `$request->input('x')`,
     # `request()->query('x')`, `$request->header('X-Token')`, ... Capture 1 is
-    # the accessor, capture 2 the input name.
+    # the accessor, captures 2 and 3 the quote and input name.
     ILLUMINATE_ACCESSORS       = "input|post|get|query|header|cookie|file|hasFile|has|filled|string|str|integer|boolean|float|date|enum|array|collect|json|missing|whenHas|whenFilled|hasHeader|hasCookie|validated"
-    ILLUMINATE_REQUEST_READ_RE = /(?:\$request|\brequest\(\s*\))\s*->\s*(#{ILLUMINATE_ACCESSORS})\s*\(\s*['"]([^'"]+)['"]/
+    ILLUMINATE_REQUEST_READ_RE = /(?:\$request|\brequest\(\s*\))\s*->\s*(#{ILLUMINATE_ACCESSORS})\s*\(\s*(['"])([^'"]+)\2/
     # `$request->only('a', 'b')` / `->only(['a', 'b'])`: several literal
     # input names per call, as arguments or one array. Capture 1 the list.
     # (`except` names the inputs the code drops, often `_token`.)
     ILLUMINATE_MULTI_READ_RE = /(?:\$request|\brequest\(\s*\))\s*->\s*(?:only|hasAny)\s*\(\s*(\[?\s*['"][^'"]+['"](?:\s*,\s*['"][^'"]+['"])*\s*,?\s*\]?)\s*\)/
     ILLUMINATE_READ_TYPES    = {"get" => "query", "query" => "query", "header" => "header", "cookie" => "cookie", "hasHeader" => "header", "hasCookie" => "cookie"}
     # The `request()` helper given the input itself: `request('sort', 'asc')`
-    # (capture 1) or `request(['search', 'category'])` (capture 2), not a
-    # method or a static call of that name.
-    ILLUMINATE_HELPER_READ_RE = /(?<![>:\w$])request\(\s*(?:['"]([^'"]+)['"]|\[((?:\s*['"][^'"]+['"]\s*,?)+)\])/
+    # (captures 1 and 2) or `request(['search', 'category'])` (capture 3),
+    # not a method or a static call of that name.
+    ILLUMINATE_HELPER_READ_RE = /(?<![>:\w$])request\(\s*(?:(['"])([^'"]+)\1|\[((?:\s*['"][^'"]+['"]\s*,?)+)\])/
     # `bearerToken()` reads the `Authorization` header.
     ILLUMINATE_BEARER_RE = /(?:\$request|\brequest\(\s*\))\s*->\s*bearerToken\s*\(/
     # `use Illuminate\Support\Facades\Request [as X];`: `Request::input('x')`
@@ -522,6 +522,31 @@ module Analyzer::Php
       ILLUMINATE_READ_TYPES[accessor]? || "form"
     end
 
+    # PHP interpolates `$name` and `{$name}` only in double-quoted strings.
+    # Such a read is not a literal input name; single-quoted names remain
+    # static even when they contain a dollar sign.
+    protected def static_php_input_name?(name : String, quote : String) : Bool
+      return true unless quote == "\""
+
+      bytes = name.to_slice
+      bytes.each_with_index do |byte, index|
+        next unless byte == '$'.ord.to_u8
+        following = bytes[index + 1]?
+        next unless following == '{'.ord.to_u8 || following == '_'.ord.to_u8 ||
+                    (following && ((following >= 65_u8 && following <= 90_u8) ||
+                    (following >= 97_u8 && following <= 122_u8) || following >= 128_u8))
+
+        slashes = 0
+        cursor = index - 1
+        while cursor >= 0 && bytes[cursor] == '\\'.ord.to_u8
+          slashes += 1
+          cursor -= 1
+        end
+        return false if slashes.even?
+      end
+      true
+    end
+
     # Input an `Illuminate\Http\Request` handler body reads: accessor calls,
     # dynamic properties and the keys of its validation rules. Body inputs
     # come back as "form". `klass`, the source of the class the body belongs
@@ -533,18 +558,22 @@ module Analyzer::Php
         body = body.gsub(/(?<![\w\\$])#{facade[1]? || "Request"}::(?=\w+\s*\()/, "request()->")
       end
       body.scan(ILLUMINATE_HELPER_READ_RE) do |m|
-        if name = m[1]?
-          params << Param.new(name, "", "form")
+        if name = m[2]?
+          params << Param.new(name, "", "form") if static_php_input_name?(name, m[1])
         else
-          m[2].scan(/['"]([^'"]+)['"]/) { |entry| params << Param.new(entry[1], "", "form") }
+          m[3].scan(/(['"])([^'"]+)\1/) do |entry|
+            params << Param.new(entry[2], "", "form") if static_php_input_name?(entry[2], entry[1])
+          end
         end
       end
       params << Param.new("Authorization", "", "header") if body.matches?(ILLUMINATE_BEARER_RE)
       body.scan(ILLUMINATE_REQUEST_READ_RE) do |m|
-        params << Param.new(m[2], "", illuminate_read_type(m[1]))
+        params << Param.new(m[3], "", illuminate_read_type(m[1])) if static_php_input_name?(m[3], m[2])
       end
       body.scan(ILLUMINATE_MULTI_READ_RE) do |m|
-        m[1].scan(/['"]([^'"]+)['"]/) { |name| params << Param.new(name[1], "", "form") }
+        m[1].scan(/(['"])([^'"]+)\1/) do |name|
+          params << Param.new(name[2], "", "form") if static_php_input_name?(name[2], name[1])
+        end
       end
       body.scan(ILLUMINATE_DYNAMIC_READ_RE) do |m|
         params << Param.new(m[1], "", "form") unless ILLUMINATE_REQUEST_PROPERTIES.includes?(m[1])
