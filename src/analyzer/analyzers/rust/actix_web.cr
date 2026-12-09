@@ -410,9 +410,7 @@ module Analyzer::Rust
     private def build_cross_file_scope_registrations : Array(NamedTuple(base: String, ref: String, prefix: String))
       regs = [] of NamedTuple(base: String, ref: String, prefix: String)
       @cross_file_scope_targets = {} of String => Array(String)
-      all_files.each do |path|
-        next unless File.exists?(path) && File.extname(path) == ".rs"
-        next if RustEngine.test_path?(base_relative_path(path))
+      accepted_rust_files.each do |path|
         base = crate_scope_for(path)
         src = read_file_content(path)
         next unless src.includes?(".service(") && (src.includes?("scope(") || configure_active?)
@@ -566,9 +564,7 @@ module Analyzer::Rust
     private def build_configure_fn_prefix : Array(ConfigureEntry)
       raw = [] of ConfigureEntry
       seen = Set(ConfigureEntry).new
-      all_files.each do |fpath|
-        next unless File.exists?(fpath) && File.extname(fpath) == ".rs"
-        next if RustEngine.test_path?(base_relative_path(fpath))
+      accepted_rust_files.each do |fpath|
         base = crate_scope_for(fpath)
         src = read_file_content(fpath)
         next unless src.includes?(".configure(")
@@ -1235,9 +1231,7 @@ module Analyzer::Rust
       end
 
       entries = [] of GlobalFunctionEntry
-      all_files.each do |fpath|
-        next unless File.exists?(fpath) && File.extname(fpath) == ".rs"
-        next if RustEngine.test_path?(base_relative_path(fpath))
+      accepted_rust_files.each do |fpath|
         src = read_file_content(fpath)
         begin
           Noir::TreeSitter.parse_rust(src) do |root|

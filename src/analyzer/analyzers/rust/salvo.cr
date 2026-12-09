@@ -85,9 +85,7 @@ module Analyzer::Rust
     # files that actually carry a `#[handler]` so plain modules cost nothing.
     private def build_global_handler_info : Hash(ScopedNameKey, HandlerInfo)
       info = {} of ScopedNameKey => HandlerInfo
-      all_files.each do |fpath|
-        next unless File.exists?(fpath) && File.extname(fpath) == ".rs"
-        next if RustEngine.test_path?(base_relative_path(fpath))
+      accepted_rust_files.each do |fpath|
         base = crate_scope_for(fpath)
         src = read_file_content(fpath)
         next unless src.includes?("#[handler]")
@@ -613,9 +611,7 @@ module Analyzer::Rust
     private def build_fn_external_prefixes : Hash(ScopedNameKey, Array(String))
       edges = Hash(ScopedNameKey, Array(PrefixEdge)).new
       pushed = Set(ScopedNameKey).new
-      all_files.each do |fpath|
-        next unless File.exists?(fpath) && File.extname(fpath) == ".rs"
-        next if RustEngine.test_path?(base_relative_path(fpath))
+      accepted_rust_files.each do |fpath|
         base = crate_scope_for(fpath)
         src = read_file_content(fpath)
         next unless src.matches?(FN_EDGE_EVIDENCE_RE)

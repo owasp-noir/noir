@@ -1342,9 +1342,7 @@ module Analyzer::Rust
     private def build_cross_nest_index : Hash(NestScopedKey, Array(String))
       edges = Hash(NestScopedKey, Array(NestEdge)).new
 
-      all_files.each do |fpath|
-        next unless File.exists?(fpath) && File.extname(fpath) == ".rs"
-        next if RustEngine.test_path?(base_relative_path(fpath))
+      accepted_rust_files.each do |fpath|
         src = read_file_content(fpath)
         next unless src.matches?(CROSS_NEST_EVIDENCE_RE)
         base = crate_scope_for(fpath)
@@ -1676,9 +1674,7 @@ module Analyzer::Rust
       nested_set = Set(UtoipaScopedKey).new
       fn_routes = Hash(UtoipaScopedKey, Array(Tuple(String, String?))).new
 
-      all_files.each do |fpath|
-        next unless File.exists?(fpath) && File.extname(fpath) == ".rs"
-        next if RustEngine.test_path?(base_relative_path(fpath))
+      accepted_rust_files.each do |fpath|
         base = crate_scope_for(fpath)
         src = read_file_content(fpath)
         next unless src.matches?(UTOIPA_INDEX_EVIDENCE_RE)
