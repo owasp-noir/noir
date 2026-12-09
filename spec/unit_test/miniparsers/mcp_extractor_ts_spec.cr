@@ -461,4 +461,28 @@ describe Noir::TreeSitterMcpExtractor do
     Noir::TreeSitterMcpExtractor.extract(source + "\n" + %(import type { McpServer } from "@modelcontextprotocol/server";))
       .not_nil!.registrations.map(&.name).should eq(["read"])
   end
+
+  it "does not use an unrelated Server constructor to name MCP endpoints" do
+    source = <<-TS
+      import { McpServer } from "@modelcontextprotocol/server";
+      import { Server } from "some-other-library";
+      const telemetry = new Server({ name: "telemetry" });
+      const server = new McpServer();
+      server.registerTool("ping", {}, () => {});
+      TS
+
+    result = Noir::TreeSitterMcpExtractor.extract(source).not_nil!
+    result.server_names.should be_empty
+    result.registrations.map(&.name).should eq(["ping"])
+  end
+
+  it "does not treat SDK type imports as evidence of a server implementation" do
+    source = <<-TS
+      import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+      const server = { tool(name: string, callback: () => void) {} };
+      server.tool("not-mcp", () => {});
+      TS
+
+    Noir::TreeSitterMcpExtractor.extract(source).should be_nil
+  end
 end
