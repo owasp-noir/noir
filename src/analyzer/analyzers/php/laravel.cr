@@ -25,6 +25,7 @@ module Analyzer::Php
     # Filled by the parallel file workers, hence the mutex.
     @controller_sources = {} of String => ControllerSource
     @form_request_params = {} of String => Array(Param)
+    @form_request_array_roots = {} of String => Array(String)
     @middleware_request_params = {} of String => Array(Param)
     @route_middleware_request_params = {} of String => Array(Param)
     @source_cache_mutex = Mutex.new
@@ -67,8 +68,9 @@ module Analyzer::Php
       values : ValueScope
 
     # {body, controller file, body start line, request params, handler,
-    # middleware the routed controller's constructor applies to the action}
-    alias ControllerActionBody = Tuple(String, String, Int32, Array(Param), Handler, Array(CtorName))
+    # middleware the routed controller's constructor applies to the action,
+    # array-valued FormRequest roots for query-string serialization}
+    alias ControllerActionBody = Tuple(String, String, Int32, Array(Param), Handler, Array(CtorName), Array(String))
     alias ControllerActionMap = Hash(String, ControllerActionBody)
     EMPTY_RESOURCE_PARAMS = {} of String => String
 
@@ -742,7 +744,8 @@ module Analyzer::Php
 
       methods.each do |http_method|
         details = Details.new(PathInfo.new(ctx.file_path, route_line))
-        params = extract_brace_path_params(full_path) + params_for_method(input_params, http_method) + middleware_params
+        array_roots = action.try(&.[6]) || [] of String
+        params = extract_brace_path_params(full_path) + params_for_method(input_params, http_method, array_roots) + middleware_params
         endpoint = Endpoint.new(url, http_method, dedup_params(params), details.dup)
         endpoint.handler = handler
         tag_route_guard(endpoint, ctx.file_path, ctx.middleware, prelude + tail, ctx.imports, scoped_arrays(ctx.arrays, ctx.scopes, offsets.begin(route_match)), offsets.begin(route_match), check, controller_names)
@@ -905,9 +908,13 @@ module Analyzer::Php
     end
 
     # A GET (or HEAD) request carries its input in the query string.
-    private def params_for_method(params : Array(Param), http_method : String) : Array(Param)
+    private def params_for_method(params : Array(Param), http_method : String, array_roots : Array(String) = [] of String) : Array(Param)
       return params unless http_method.in?("GET", "HEAD")
-      params.map { |param| param.param_type == "form" ? Param.new(param.name, param.value, "query") : param }
+      params.map do |param|
+        next param unless param.param_type == "form"
+        name = array_roots.includes?(param.name) ? "#{param.name}[]" : param.name
+        Param.new(name, param.value, "query")
+      end
     end
 
     # `get()` reads the query string or the body, whichever has the key, so
@@ -959,6 +966,55 @@ module Analyzer::Php
         params.concat(form_request_params(request_path, routes_file_path))
       end
       dedup_params(params)
+    end
+
+    FORM_REQUEST_ARRAY_ROOT_RE = /(['"])([\w-]+)\.\*[^'"]*\1\s*=>/
+
+    private def controller_action_array_roots(source : ControllerSource,
+                                              signature_match : Regex::MatchData,
+                                              routes_file_path : String) : Array(String)
+      signature = source.offsets.match(SIGNATURE_RE, source.offsets.char(signature_match.byte_end(0))).try(&.[0]) || ""
+      roots = [] of String
+      signature.scan(FORM_REQUEST_HINT_RE) do |m|
+        short = m[1].split('\\').last
+        next unless short[0].uppercase?
+        aliased = short == "Request"
+        if aliased
+          imported = source.imports["Request"]?
+          next if imported.nil? || imported.lstrip('\\').starts_with?("Illuminate\\") || imported.lstrip('\\').starts_with?("Symfony\\")
+        end
+        request_path = resolve_controller_path(m[1], routes_file_path, source.imports)
+        next unless request_path && File.exists?(request_path)
+        next if (aliased || !short.ends_with?("Request")) && !form_request_class?(request_path, routes_file_path)
+        roots.concat(form_request_array_roots(request_path, routes_file_path))
+      end
+      roots.uniq!
+    end
+
+    # A wildcard FormRequest rule such as `settings.*` means the top-level
+    # input is an array. Preserve Laravel's bracketed query notation when a
+    # GET action reads that array (`settings[]`), while POST bodies retain the
+    # field name `settings`.
+    private def form_request_array_roots(path : String, routes_file_path : String, depth : Int32 = 0) : Array(String)
+      return [] of String if depth >= 4
+      if cached = @source_cache_mutex.synchronize { @form_request_array_roots[path]? }
+        return cached
+      end
+
+      content = php_code(read_file_content(path))
+      roots = [] of String
+      if (method = content.match(RULES_METHOD_RE)) && (rules_body = extract_php_method_body_after(content, method.begin(0)))
+        body = rules_body[0]
+        lexer = Noir::PhpLexer.new(body, php_mode: true)
+        body.scan(FORM_REQUEST_ARRAY_ROOT_RE) do |m|
+          roots << m[2] if lexer.literal?(m.begin(0))
+        end
+      end
+      if parent = parent_class_file(path, routes_file_path)
+        roots.concat(form_request_array_roots(parent, routes_file_path, depth + 1))
+      end
+      roots.uniq!
+      @source_cache_mutex.synchronize { @form_request_array_roots[path] ||= roots }
     end
 
     @form_request_class = {} of String => Bool
@@ -1435,7 +1491,8 @@ module Analyzer::Php
       start_line = source.offsets.line(source.offsets.char(brace))
       signature_line = source.offsets.line(source.offsets.char(signature_match.byte_begin(1)))
       handler = Handler.new("#{File.basename(controller_path, ".php")}@#{signature_match[1]}", controller_path, signature_line)
-      {body, controller_path, start_line, controller_action_params(source, signature_match, body, routes_file_path), handler, middleware}
+      {body, controller_path, start_line, controller_action_params(source, signature_match, body, routes_file_path), handler, middleware,
+       controller_action_array_roots(source, signature_match, routes_file_path)}
     end
 
     # {body, byte offset of its `{`} of the method whose signature is
@@ -1512,11 +1569,39 @@ module Analyzer::Php
       return unless controller_path && File.exists?(controller_path)
 
       found = find_action(controller_path, method_name, routes_file_path)
-      return unless found
+      return framework_reset_trait_action(controller_path, method_name, routes_file_path) unless found
       controller_action(found[0], found[1], found[2], routes_file_path, constructor_middleware(controller_path, method_name, routes_file_path))
     rescue e
       logger.debug "Error resolving Laravel handler #{class_ref}::#{method_name}: #{e}"
       nil
+    end
+
+    # Laravel's framework ResetsPasswords trait owns the reset() action and
+    # validates these four fixed fields. The framework source is outside the
+    # app's PSR-4 tree, so synthesize its known inputs when a controller uses
+    # the trait and the routed method has no app-defined body.
+    private def framework_reset_trait_action(controller_path : String, method_name : String,
+                                             routes_file_path : String) : ControllerActionBody?
+      return unless method_name == "reset"
+      source = controller_source(controller_path)
+      content = php_code(source.offsets.content)
+      declaration = content.match(CLASS_DECL_RE) || return
+      header = content[0...declaration.begin(0)]
+      imports = parse_use_imports(header)
+      namespace = header.match(NAMESPACE_DECL_RE).try(&.[1])
+      body = content[declaration.end(0)..]
+      uses_reset_trait = body.scan(TRAIT_USE_RE).any? do |usage|
+        usage[1].split(',').any? do |reference|
+          qualified = qualify_class(reference.strip, imports, namespace).lstrip('\\')
+          qualified == "Illuminate\\Foundation\\Auth\\ResetsPasswords"
+        end
+      end
+      return unless uses_reset_trait
+
+      line = source.offsets.line(source.offsets.char(declaration.begin(0)))
+      params = %w[token email password password_confirmation].map { |name| Param.new(name, "", "form") }
+      handler = Handler.new("#{File.basename(controller_path, ".php")}@#{method_name}", controller_path, line)
+      {"", controller_path, line, params, handler, constructor_middleware(controller_path, method_name, routes_file_path), [] of String}
     end
 
     # Map a (possibly short or aliased) class reference to a controller file
@@ -1783,7 +1868,7 @@ module Analyzer::Php
 
         resolved = resource_action_body(statement, action, file_path, imports, controller_cache, namespace)
         params = extract_brace_path_params(path)
-        params.concat(params_for_method(resolved[3], method)) if resolved
+        params.concat(params_for_method(resolved[3], method, resolved[6])) if resolved
         params.concat(route_middleware_request_params(file_path, middleware + middleware_names(statement, imports)))
         endpoint = Endpoint.new(path, method, dedup_params(params), details)
         endpoint.handler = resolved[4] if resolved
