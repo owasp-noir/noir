@@ -12,6 +12,7 @@ module Analyzer::Scala
     ROUTE_PATTERNS = HTTP_METHODS.map do |method|
       {method, /(?<![.\w])#{method}\s*\(\s*"([^"]+)"/}
     end
+    ROUTE_CANDIDATE_RE = /(?<![.\w])(?:get|post|put|delete|patch|head|options)\s*\(\s*"/
 
     # One precompiled `Regex.union` scan replaces the three `includes?`
     # calls gating the `class`/`object`/`trait` declaration scan in
@@ -43,9 +44,7 @@ module Analyzer::Scala
     # its servlet (`/:id`) instead of the served path (`/hackers-api/:id`).
     private def build_mount_prefixes : Hash(String, String)
       map = {} of String => String
-      all_files.each do |path|
-        next unless File.exists?(path) && File.extname(path) == ".scala"
-        next if file_role(path, SBT_TEST).test?
+      scan_target_files.each do |path|
         begin
           content = read_file_content(path)
         rescue
@@ -66,6 +65,8 @@ module Analyzer::Scala
 
     # Extract routes from Scalatra DSL
     private def extract_routes_from_content(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+      return [] of Endpoint unless content.matches?(ROUTE_CANDIDATE_RE)
+
       endpoints = [] of Endpoint
       lexer = scala_lexer(content)
       lines = scala_code_text(lexer).split('\n')

@@ -46,6 +46,15 @@ object Routes {
   val healthRoutes: HttpRoutes[IO] = HttpRoutes.of[IO] {
     case GET -> Root / "health" =>
       Ok("ok")
+
+    case CONNECT -> Root / "connect" =>
+      NoContent()
+
+    case TRACE -> Root / "trace" =>
+      NoContent()
+
+    case _ -> Root / "wildcard" =>
+      NoContent()
   }
 
   // AuthedRoutes wrapped in a middleware; the user is bound with `as`.
