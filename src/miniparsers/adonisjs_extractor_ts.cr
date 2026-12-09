@@ -399,8 +399,7 @@ module Noir
       parents.map { |parent| "#{parent}/:#{singular(parent).underscore.tr("-", "_")}_id" }.push(main).join('/')
     end
 
-    # ponytail: English plural rules for the common cases; an irregular
-    # plural only misnames the placeholder, never the route structure.
+    # Irregular plurals can misname a placeholder. They leave the route structure intact.
     private def singular(word : String) : String
       return "#{word[0...-3]}y" if word.ends_with?("ies") && word.size > 3
       return word[0...-1] if word.ends_with?('s') && !word.ends_with?("ss")

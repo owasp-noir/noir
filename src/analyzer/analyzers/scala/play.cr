@@ -487,7 +487,6 @@ module Analyzer::Scala
 
           endpoint = create_endpoint(route_path, method, path, index + 1)
 
-          # Extract path parameters
           extract_path_params(endpoint, route_path)
 
           # Extract query parameters from action signature

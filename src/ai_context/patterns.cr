@@ -67,8 +67,8 @@ module NoirAIContext
   # call that reads like one stays a request: `client.get_secret`,
   # `client.get_id`, `client.scopes.request`, hvac's
   # `client.is_authenticated`.
-  # ponytail: an accessor denylist, not a binding check; a binding check
-  # would need the client's origin, which is usually injected.
+  # The denylist checks accessor names. The client's binding is usually injected and unavailable
+  # here.
   CLIENT_RECORD_MEMBER = /(?i:(?:get_?)?client_?id|(?:get_?)?(?:identifier|name)|id|secret|scopes?|created_?at|updated_?at|(?:allowed_?|get_?(?:default_?)?|check_?)?(?:redirect_?ur[il]s?|client_?secrets?|scopes))\b/
   CLIENT_RECORD_CALL   = /\bClient(?:\.|::)(?:find\w*|where)\b|(?<!\w)(?:client|Client)(?:\.|->)(?:#{CLIENT_RECORD_MEMBER.source}(?:\.(?:clone|to_string|as_str|contains|includes|Contains|Any|getTime|equals|length|size|count))?\z|into_\w*response\z|(?:to|as)_(?:dict|json|s|h|string)\z|to(?:String|JSON|Json|Dict|Map)\z)|(?i:(?:\A|\.)(?:client|databaseClient)\.(?:query|insert|select|execute|sql|bind)\b)/
   # The `client.get…` reads of a registration, for the line-level pattern.
@@ -182,8 +182,6 @@ module NoirAIContext
         /\b(?:hyper|hyper_util|awc)::[A-Za-z0-9_:]*Client\b/,
       ]
     ),
-    # ----- New in v1.1 (--ai-context coverage expansion) -----
-    #
     # XSS / unsafe-HTML output. Catches assignments and helpers that
     # bypass the framework's auto-escaping (innerHTML, React's
     # dangerouslySetInnerHTML, Rails' html_safe / raw, Django /

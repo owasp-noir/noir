@@ -1,8 +1,8 @@
 import type * as Models from './dtos';
 import type { Update as ImportedUpdate } from './dtos';
 import type { CreateItemDto as Missing } from './not-present';
-import { Body, Controller, Get, Headers, Param, Patch, Post, Query } from '@nestjs/common';
-import { CreateItemDto, ListItemsQueryDto, RenameItemDto } from './dtos';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query } from '@nestjs/common';
+import { CreateItemDto, DeleteUsersDto, ListItemsQueryDto, RenameItemDto } from './dtos';
 import { SharedFilterDto } from '@acme/shared';
 
 @Controller('items')
@@ -55,6 +55,11 @@ export class ItemsController {
 
   @Post('raw')
   raw(@Body() body: Record<string, unknown>) {
+    return body;
+  }
+
+  @Delete('users')
+  removeUsers(@Body() body: DeleteUsersDto) {
     return body;
   }
 }

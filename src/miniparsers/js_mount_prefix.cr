@@ -41,7 +41,38 @@ module Noir
       endpoint
     end
 
-    ENV_PROPERTY = /\Aprocess\.env(?:\.[\w$]+|\[(['"])[^'"]+\1\])\z/
+    ENV_PROPERTY                 = /\Aprocess\.env(?:\.[\w$]+|\[(['"])[^'"]+\1\])\z/
+    CONFIGURED_PREFIX_KEYS       = Set{"relative_path", "relativePath", "base_path", "basePath", "path_prefix", "pathPrefix", "mount_path", "mountPath"}
+    CONFIGURED_PREFIX_ASSIGNMENT = /\b[A-Za-z_$][\w$]*\s*=\s*[A-Za-z_$][\w$.]*\.get\s*\(\s*(['"])(?:relative_path|relativePath|base_path|basePath|path_prefix|pathPrefix|mount_path|mountPath)\1\s*\)/
+
+    # A configured deployment prefix has an unknown value at analysis time,
+    # but its route tail is still useful. Carry that uncertainty through
+    # interpolation so `/relativePath/ping` does not become a required path
+    # parameter.
+    def configured_prefix_constants(source : String, path : String, constants : Hash(String, String)) : Nil
+      return unless source.matches?(CONFIGURED_PREFIX_ASSIGNMENT)
+
+      TreeSitter.parse_js_family(source, path) do |root|
+        TreeSitter.walk(root) do |node|
+          next unless TreeSitter.node_type(node) == "variable_declarator"
+          name = TreeSitter.field(node, "name") || next
+          next unless TreeSitter.node_type(name) == "identifier"
+          value = TreeSitter.field(node, "value") || next
+          value = TreeSitter.unwrap_expression(value)
+          next unless TreeSitter.node_type(value) == "call_expression"
+          function = TreeSitter.field(value, "function") || next
+          next unless TreeSitter.node_text(function, source).ends_with?(".get")
+          args = arguments_node(value) || next
+          key_node = TreeSitter.first_named_arg(args) || next
+          next unless TreeSitter.node_type(key_node) == "string"
+          config_key = decode_string(key_node, source)
+          next unless CONFIGURED_PREFIX_KEYS.includes?(config_key)
+
+          constant = TreeSitter.node_text(name, source)
+          constants[constant] = UNREAD.to_s unless constants.has_key?(constant)
+        end
+      end
+    end
 
     private def env_default(node, source) : String?
       return unless TreeSitter.node_type(node) == "binary_expression"
@@ -107,7 +138,7 @@ module Noir
       context.matches?(/\bfunction\s+#{name}\s*\(|\b#{name}\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)/)
     end
 
-    # ponytail: helper mount keys are file-wide; omit shadowed names until bindings are keyed by declaration scope.
+    # Helper mount keys are file-wide, so names shadowed in another scope are skipped.
     def unique_bindings(content : String, path : String, names : Array(String)) : Set(String)
       counts = names.to_h { |name| {name, 0} }
       patterns = names.map { |name| {name, /(?<![\w$])#{Regex.escape(name)}(?![\w$])/} }
@@ -161,7 +192,8 @@ module Noir
         next if blocked
         result = value(node, source, constants, context, true, 0) || UNREAD.to_s
       end
-      # ponytail: preserve previously emitted partial prefixes; replace them with tails when URL replacement is allowed.
+      # Keep partial prefixes on existing URLs. Use the resolved tail where URL replacement is
+      # allowed.
       return "#{UNREAD}#{legacy_prefix}" if legacy_prefix && result.includes?(UNREAD)
       result
     end
@@ -226,7 +258,7 @@ module Noir
       case TreeSitter.node_type(node)
       when "identifier"
         name = TreeSitter.node_text(node, source)
-        # ponytail: reject locally built names conservatively; follow their definitions before keeping a tail.
+        # Reject locally built names whose definitions are unresolved.
         !constants.has_key?(name) && !context.matches?(/\b#{Regex.escape(name)}\s*=\s*[^;\n]*['"`]/)
       when "member_expression", "subscript_expression", "call_expression"
         value(node, source, constants, context, false, depth + 1).nil?

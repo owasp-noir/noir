@@ -68,9 +68,7 @@ class SpringSecurityTagger < FrameworkTagger
   # the usual reason to turn the built-in writer off. ALLOWALL and
   # ALLOW-FROM leave the page framable.
   #
-  # ponytail: a writer wrapped in a request matcher
-  # (`DelegatingRequestMatcherHeaderWriter`) is read as covering every path;
-  # read its matcher if one turns up covering only some.
+  # A writer wrapped in `DelegatingRequestMatcherHeaderWriter` is treated as applying to every path.
   FRAME_OPTIONS_WRITER = /\bXFrameOptionsHeaderWriter\s*\(\s*(?:\)|(?:[\w.]*\.)?(?:DENY|SAMEORIGIN)\s*\))|\bStaticHeadersWriter\s*\(\s*"X-Frame-Options"\s*,\s*"(?:DENY|SAMEORIGIN)"/i
 
   # Whole default header writer off. Restricted to the unambiguous forms —

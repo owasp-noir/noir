@@ -636,8 +636,7 @@ module Noir
     # known to be Spring 6). Classes read off the grammar's error-recovery
     # shapes are left alone.
     #
-    # ponytail: any supertype counts as a possible controller supertype;
-    # resolve the hierarchy across files if phantoms remain.
+    # Every declared supertype is treated as a possible controller supertype.
     private def spring6_non_controller?(decl : LibTreeSitter::TSNode,
                                         source : String,
                                         pending : Array(LibTreeSitter::TSNode),
@@ -865,8 +864,7 @@ module Noir
       composed_prefixes(composed_paths, unresolved, unread_paths)
     end
 
-    # ponytail: nested multi-path mappings multiply, so the product is cut
-    # at MAX_CLASS_PREFIXES; raise it if a real app ever needs more.
+    # `MAX_CLASS_PREFIXES` bounds the product of nested multi-path mappings.
     MAX_CLASS_PREFIXES = 64
 
     # Every outer prefix joined with every class path, deduplicated.

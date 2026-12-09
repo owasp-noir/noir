@@ -222,7 +222,7 @@ module Analyzer::Rust
       tables.each do |(_, t)|
         t.entries.each { |e| e.sub.try { |ref| resolve.call(ref).each { |(f, c)| mounted << "#{f}\0#{c.owner}" } } }
       end
-      # ponytail: depth cap instead of cycle detection; a sub-cycle just stops.
+      # The depth cap also bounds cyclic mounts.
       mount = uninitialized Proc(String, Noir::RustRoutesMacro::Table, String, Int32, Nil)
       mount = ->(file : String, table : Noir::RustRoutesMacro::Table, prefix : String, depth : Int32) do
         key = "#{file}\0#{table.owner}"
@@ -628,7 +628,7 @@ module Analyzer::Rust
     end
 
     # `entry`'s prefix under every prefix its enclosing fn is configured at.
-    # ponytail: depth cap instead of cycle detection; a configure cycle stops.
+    # The depth cap also bounds cyclic configure calls.
     private def configure_full_prefixes(entry : ConfigureEntry,
                                         by_target : Hash(String, Array(ConfigureEntry)),
                                         unresolved : Array(ConfigureEntry),
@@ -1493,20 +1493,60 @@ module Analyzer::Rust
     private def extract_function_param_text(text : String, endpoint : Endpoint, path : String? = nil,
                                             generics : Array(String) = [] of String)
       EXTRACTOR_KINDS.each_key do |kind|
-        push_extractor_params(text, kind, endpoint, path, generics) if extractor_param?(text, kind)
+        push_extractor_params(text, kind, endpoint, path, generics) if extractor_param?(text, kind, path)
       end
     end
 
     ACTIX_EXTRACTOR_RES = EXTRACTOR_KINDS.keys.to_h do |kind|
       {kind, /(?<![\w:])(?:(?:actix_web::)?web::)?(?:Aweb)?#{kind}(?:Parameter)?\s*</}
     end
+    ACTIX_ALIAS_EXTRACTOR_HINT_RE = /(?<![\w:])(?:[A-Za-z_]\w*::)*(?:Json|Query|Form|MultipartForm)\s*</
+    ACTIX_IMPORTED_EXTRACTOR_RES  = {"Json", "Query", "Form"}.to_h do |kind|
+      {kind, /(?<![\w:])((?:[A-Za-z_]\w*::)*)#{kind}\s*</}
+    end
+    ACTIX_MULTIPART_FORM_ALIAS_RE = /(?<![\w:])((?:[A-Za-z_]\w*::)*)MultipartForm\s*</
+    ACTIX_MULTIPART_FORM_RE       = /(?<![\w:])actix_multipart::form::MultipartForm\s*</
 
     # Whether a handler parameter's text uses the `kind` extractor
     # (`Query` / `Json` / `Form`): `web::Json<T>`, or `Json<T>` imported
     # bare. Forks that keep them elsewhere (ntex's `web::types::Query`)
     # override.
-    protected def extractor_param?(text : String, kind : String) : Bool
-      text.matches?(ACTIX_EXTRACTOR_RES[kind])
+    protected def extractor_param?(text : String, kind : String, path : String? = nil) : Bool
+      return true if text.matches?(ACTIX_EXTRACTOR_RES[kind])
+      return false unless path && text.matches?(ACTIX_ALIAS_EXTRACTOR_HINT_RE)
+      return true if imported_actix_extractor?(text, kind, path)
+      kind == "Form" && imported_actix_multipart_form?(text, path)
+    end
+
+    # Resolve module and type aliases from the handler's imports, so
+    # `use actix_web_validator as valid; valid::Json<T>` is recognized without
+    # treating every qualified `other_crate::Json<T>` as an Actix extractor.
+    private def imported_actix_extractor?(text : String, kind : String, path : String) : Bool
+      regex = ACTIX_IMPORTED_EXTRACTOR_RES[kind]? || return false
+      match = text.match(regex) || return false
+
+      full_type = imported_full_type_path(match[1], kind, path) || return false
+      full_type == "actix_web::web::#{kind}" || full_type == "actix_web_validator::#{kind}"
+    end
+
+    # actix-multipart's `MultipartForm<T>` exposes the named fields of `T` as
+    # form inputs. Require the Actix type import before treating it as Form.
+    private def imported_actix_multipart_form?(text : String, path : String) : Bool
+      return true if text.matches?(ACTIX_MULTIPART_FORM_RE)
+
+      match = text.match(ACTIX_MULTIPART_FORM_ALIAS_RE) || return false
+
+      imported_full_type_path(match[1], "MultipartForm", path) == "actix_multipart::form::MultipartForm"
+    end
+
+    private def imported_full_type_path(prefix : String, type_name : String, path : String) : String?
+      imports = rust_imports(path).names
+      return imports[type_name]? if prefix.empty?
+
+      segments = prefix.rchop("::").split("::")
+      local = segments.shift? || return
+      imported = imports[local]? || return
+      (imported.split("::") + segments + [type_name]).join("::")
     end
 
     # Scan the body for `req.headers().get("X")` / `req.cookie("X")`

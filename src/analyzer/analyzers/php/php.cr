@@ -78,7 +78,7 @@ module Analyzer::Php
     # `.htaccess` files are a few KB; past this size the file is read as not
     # denying anything, as if the check did not exist, which holds the worst
     # case to a few tens of milliseconds.
-    # ponytail: oversized = not denying; a line-oriented scan if a real one needs more
+    # Treat oversized files as having no denial evidence.
     HTACCESS_MAX_BYTES = 16_384
 
     # `<?php`, `?>` and whitespace: what is left of an `index.php` once

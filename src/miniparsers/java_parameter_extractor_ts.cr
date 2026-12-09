@@ -1224,6 +1224,7 @@ module Noir
       effective_format = "form" if multipart_type?(type_name)
 
       default_value : String? = nil
+      required : Bool? = nil
       parameter_name = arg_name
 
       # Walk `@RequestParam(value = "x", defaultValue = "y")` / single-arg shorthand.
@@ -1247,6 +1248,11 @@ module Noir
                 parameter_name = resolve_annotation_string_value(val, source, constants, current_class) || parameter_name
               when "defaultValue"
                 default_value = resolve_annotation_string_value(val, source, constants, current_class)
+              when "required"
+                case Noir::TreeSitter.node_text(val, source)
+                when "true"  then required = true
+                when "false" then required = false
+                end
               end
             end
           end
@@ -1258,7 +1264,10 @@ module Noir
       single_value = (ann_kind == :query || ann_kind == :header || ann_kind == :cookie || ann_kind == :part) &&
                      !MAP_LIKE_TYPES.includes?(simple_type_name(type_name))
       if simple_param || single_value
-        sink << Param.new(parameter_name, default_value || "", effective_format)
+        param = Param.new(parameter_name, default_value || "", effective_format)
+        param.schema = json_schema(type_name, class_fields)
+        param.required = default_value ? false : required
+        sink << param
       elsif SERVLET_REQUEST_TYPES.includes?(type_name)
         scan_accessor_calls(method, source, arg_name, {"getParameter" => effective_format, "getHeader" => "header"}, sink)
       elsif (ann_kind == :query || ann_kind == :header || ann_kind == :body) && MAP_LIKE_TYPES.includes?(simple_type_name(type_name))
@@ -1312,12 +1321,41 @@ module Noir
             # `WebDataBinder#setDisallowedFields` drops the property from binding.
             next if !json_body && disallowed_field?(field.name_for(effective_format), disallowed_fields)
             field_format = !json_body && multipart_type?(field.type_name) ? "form" : effective_format
-            sink << Param.new(field.name_for(effective_format), expanded_default, field_format)
+            param = Param.new(field.name_for(effective_format), expanded_default, field_format)
+            param.schema = json_schema(field.type_name, class_fields, [key]) if json_body
+            sink << param
           end
         end
       end
 
       carry_format
+    end
+
+    private def json_schema(type_name : String, class_fields : Hash(String, Array(FieldInfo)), ancestors = [] of String, depth : Int32 = 0) : ParamSchema?
+      return if depth > 8
+      type_name = type_name.strip
+      return ParamSchema.new("string") if type_name == "byte[]"
+      element = type_name.rchop?("[]") || type_name.match(/\A(?:java\.util\.)?(?:List|Set|Collection|ArrayList|HashSet)<\s*(.+)\s*>\z/).try(&.[1])
+      if element
+        return ParamSchema.new("array", items: json_schema(element, class_fields, ancestors, depth + 1))
+      end
+      case type_name.sub(/\Ajava\.(?:lang|math)\./, "")
+      when "String", "char", "Character" then ParamSchema.new("string")
+      when "boolean", "Boolean"          then ParamSchema.new("boolean")
+      when "byte", "short", "int", "long", "Byte", "Short", "Integer", "Long", "BigInteger"
+        ParamSchema.new("integer")
+      when "float", "double", "Float", "Double", "BigDecimal"
+        ParamSchema.new("number")
+      else
+        return unless key = dto_key(class_fields, type_name, qualified_only: true)
+        return if ancestors.includes?(key)
+        properties = class_fields[key].reject(&.json_ignored?).map do |field|
+          param = Param.new(field.json_name, Noir::JvmLiteral.value_of(field.init_value), "json")
+          param.schema = json_schema(field.type_name, class_fields, ancestors + [key], depth + 1)
+          param
+        end
+        ParamSchema.new("object", properties: properties)
+      end
     end
 
     # Spring `PatternMatchUtils.simpleMatch`: `*` matches any run of characters.
@@ -1752,8 +1790,7 @@ module Noir
       end
 
       pull_superclass_files!(result, supers, origin, File.dirname(path)) unless supers.empty?
-      # ponytail: the passes below still walk every visible class once per
-      # controller; memoise them per layer if a deep DTO hierarchy shows up.
+      # The passes below walk every visible class once per controller.
       flatten_unwrapped!(result, origin)
       resolve_inheritance!(result, supers)
       result

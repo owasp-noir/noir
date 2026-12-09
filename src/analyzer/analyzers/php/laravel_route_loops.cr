@@ -23,7 +23,7 @@ module Analyzer::Php
 
     # Body scans one route file may spend on loop expansion, nested loops
     # included: an entry of an inner loop costs one per outer entry.
-    # ponytail: a fixed budget per file; past it, loops keep the as-written scan.
+    # Loops beyond the per-file expansion budget are scanned as written.
     class LoopBudget
       MAX = 512
 

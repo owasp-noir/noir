@@ -157,7 +157,6 @@ module Analyzer::Javascript
           Noir::URLPath.add_params(last_endpoint, last_endpoint.url, Noir::URLPath::COLON_WORD)
         end
 
-        # Get parameters from line
         param = line_to_param(line)
         unless param.name.empty? || last_endpoint.method.empty?
           last_endpoint.push_param(param)
@@ -247,7 +246,6 @@ module Analyzer::Javascript
                 if handler_match && handler_match.size > 1
                   handler_body = handler_match[1]
 
-                  # Extract parameters from handler body
                   extract_params_from_handler(handler_body, route)
                 end
               end
@@ -303,15 +301,12 @@ module Analyzer::Javascript
                             end
                           end
 
-              # Create endpoint and add to results
               endpoint = Endpoint.new(full_path, method_normalized)
               details = Details.new(PathInfo.new(path, 1)) # Line number is approximate
               endpoint.details = details
 
-              # Extract path parameters
               Noir::URLPath.add_params(endpoint, full_path, Noir::URLPath::COLON_WORD)
 
-              # Extract parameters from handler body
               extract_params_from_handler(handler_body, endpoint)
 
               result << endpoint
@@ -351,15 +346,12 @@ module Analyzer::Javascript
                             end
                           end
 
-              # Create endpoint and add to results
               endpoint = Endpoint.new(full_path, method_normalized)
               details = Details.new(PathInfo.new(path, 1)) # Line number is approximate
               endpoint.details = details
 
-              # Extract path parameters
               Noir::URLPath.add_params(endpoint, full_path, Noir::URLPath::COLON_WORD)
 
-              # Extract parameters from handler body
               extract_params_from_handler(handler_body, endpoint)
 
               result << endpoint

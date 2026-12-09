@@ -717,22 +717,8 @@ module Analyzer::Python
       end
     end
 
-    # Per-analyzer memo over `Analyzer#read_file_content`.
-    #
-    # This used to be named `read_file_content`, which *shadowed* the base
-    # method of that name — a private override with a different signature,
-    # an added memo and an added `IO::Error` rescue. Nothing failed, because
-    # the base never calls it internally; the cost was a silent fork of the
-    # read semantics that only grep could find. It also hand-rolled the base
-    # method's body (`content_for(path) || TextFile.read(path)`), so a change
-    # to the cache-miss path would have missed this copy.
-    #
-    # The memo is still worth keeping: this analyzer resolves imported
-    # modules and re-reads the same handler files across several passes,
-    # and the locator's content cache can miss (budget exhausted), which
-    # would otherwise be a repeated disk read.
-    #
-    # Guarded by `spec/unit_test/analyzer/layering_boundary_spec.cr`.
+    # Cache repeated handler reads across analysis passes, including when the locator cache
+    # has exhausted its budget. Delegate file access to `Analyzer#read_file_content`.
     private def memoized_file_content(file_path : ::String) : ::String
       return @file_content_cache[file_path] if @file_content_cache.has_key?(file_path)
       content = begin

@@ -75,8 +75,7 @@ module Noir::JSOptionGate
   # otherwise. `lookup` gives a `const`'s initializer in the caller.
   # An option in an `||` cannot turn the refusal off by itself
   # (`!options?.skipAuth || !isPublicSchema(schema)`): that is `:unknown`.
-  # ponytail: an `||` is not evaluated, so `!skipAuth || forceAuth` called
-  # with both literal is still `:unknown`; evaluate it if a route needs that.
+  # Disjunctions remain `:unknown`, including when both operands are literals.
   def outcome(gates : Array(Gate), args : Array(String), lookup : Proc(String, String?)) : Symbol
     unknown = false
     gates.each do |gate|

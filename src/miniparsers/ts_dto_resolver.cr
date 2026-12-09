@@ -12,7 +12,7 @@ module Noir
     @modules = {} of String => TsDtoModule
     @mutex = Mutex.new
 
-    def initialize(&@read : String -> String)
+    def initialize(@literal_keys : Hash(String, String) = {} of String => String, &@read : String -> String)
     end
 
     def fields(type : String, path : String) : Array(String)?
@@ -29,11 +29,41 @@ module Noir
       nil
     end
 
+    # Metadata from an explicit field declaration. Mapped and inherited
+    # shapes can still contribute names through #fields.
+    def field_metadata(type : String, path : String) : Hash(String, {ParamSchema?, Bool?})
+      result = {} of String => {ParamSchema?, Bool?}
+      return result unless type.matches?(TYPE_NAME)
+      file, symbol = local_symbol(path, type, Set(Symbol).new) || return result
+      shape = read_module(file).declarations[symbol]? || return result
+      shape.members.each do |name, member|
+        result[name] = {member_schema(member.enum_name || member.type, file), member.required}
+      end
+      result
+    end
+
+    private def member_schema(type : String?, path : String, depth : Int32 = 0) : ParamSchema?
+      return if !type || depth > 8
+      type = type.strip
+      item = type.rchop?("[]") || type.match(/\A(?:Readonly)?Array<(.+)>\z/).try(&.[1])
+      return ParamSchema.new("array", items: member_schema(item, path, depth + 1)) if item
+      return ParamSchema.new(type) if type.in?("number", "string", "boolean")
+      return unless type.matches?(TYPE_NAME)
+      file, name = local_symbol(path, type, Set(Symbol).new) || return
+      values = read_module(file).enums[name]? || return
+      kind = if values.all?(String)
+               "string"
+             elsif values.all?(Int64)
+               "integer"
+             end
+      ParamSchema.new(kind, enum_values: values) if kind
+    end
+
     private def read_module(path : String) : TsDtoModule
       cached = @mutex.synchronize { @modules[path]? }
       return cached if cached
       parsed = begin
-        TsDtoModule.parse(@read.call(path), path)
+        TsDtoModule.parse(@read.call(path), path, @literal_keys)
       rescue
         TsDtoModule.new
       end
@@ -74,7 +104,7 @@ module Noir
 
     private def local_symbol(path : String, name : String, visited : Set(Symbol)) : Symbol?
       table = read_module(path)
-      return {path, name} if table.declarations.has_key?(name) || table.wrappers.has_key?(name)
+      return {path, name} if table.declarations.has_key?(name) || table.wrappers.has_key?(name) || table.enums.has_key?(name)
       root, _, member = name.partition('.')
       binding = table.imports[root]? || return
       target = binding.source.try { |src| JSHandlerResolver.resolve_specifier(path, src) } || return

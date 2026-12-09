@@ -74,7 +74,6 @@ class ExpressAuthTagger < FrameworkTagger
       @guard_followed = false
       endpoint = check_endpoint(endpoint)
       if !@guard_followed && endpoint.tags.any? { |tag| tag.tagger == "express_auth" && tag.name.in?("auth", "authz") }
-        # ponytail: per endpoint, not per guard; add a field on ai_context.guards if readers need to distinguish individual guards.
         endpoint.resolution = (endpoint.resolution || {} of String => String).merge({"guard" => Endpoint::RESOLUTION_HEURISTIC})
       end
       endpoint

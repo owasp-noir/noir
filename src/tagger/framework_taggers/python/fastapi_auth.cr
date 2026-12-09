@@ -61,8 +61,7 @@ class FastAPIAuthTagger < FrameworkTagger
   # being read, or the handler answering 403. A dependency counts only on
   # the field — `get_current_user` raises 403 for a bad token, which is
   # authentication — while a route body counts on either.
-  # ponytail: `.permissions` / `.roles` may be a data read rather than a
-  # check; a per-statement `if` parse would separate them.
+  # Property reads of `.permissions` or `.roles` can be counted as checks.
   AUTHZ_FIELD                = /\.(?:is_superuser|is_admin|is_staff|owner_id|roles?|permissions?|scopes)\b/
   FORBIDDEN                  = /status_code\s*=\s*#{PythonGuardDefinitions::STATUS_403.source}|\bHTTP_403_FORBIDDEN\b|HTTPException\s*\(\s*#{PythonGuardDefinitions::STATUS_403.source}/
   PYTHON_DEF                 = /^(?:async\s+)?def\s+(\w+)\s*\(/
@@ -756,8 +755,7 @@ class FastAPIAuthTagger < FrameworkTagger
            end
     start = /^(?:async\s+)?def\s+#{Regex.escape(site[1])}\b/ if site
     # A dependency defined inside an app factory (`def create_app():`).
-    # ponytail: any nested def of that name in the route's file, not the
-    # one in the route's enclosing scope.
+    # Nested functions match by name anywhere in the route's file, regardless of enclosing scope.
     if site.nil? && module_name.empty? && read_file(path).try(&.matches?(/^\s+(?:async\s+)?def\s+#{Regex.escape(name)}\b/m))
       site = {path, name}
       start = /^\s+(?:async\s+)?def\s+#{Regex.escape(name)}\b/
@@ -1971,8 +1969,8 @@ class FastAPIAuthTagger < FrameworkTagger
 
   # The names `for name in (a, b, ...):` around line `idx` walks, when
   # `name` is its loop variable.
-  # ponytail: the nearest such header above at a smaller indent; a loop
-  # variable reused by a later sibling block is not told apart.
+  # Use the nearest preceding loop header at a smaller indent. A reused variable in a sibling block
+  # is ambiguous.
   private def loop_items(lines : Array(String), idx : Int32, name : String) : Array(String)?
     indent = lines[idx].size - lines[idx].lstrip.size
     header = /\A(\s*)for\s+#{Regex.escape(name)}\s+in\s*[(\[]/
@@ -2152,9 +2150,8 @@ class FastAPIAuthTagger < FrameworkTagger
   # verb, it refuses and never hands the request on (`call_next`). Exempt
   # paths (`path.startswith("/public")`, `path in {...}`) are read the way
   # DjangoMiddlewareGuard reads them.
-  # ponytail: `app.add_middleware(BaseHTTPMiddleware subclass)` is not
-  # followed; a class middleware's `dispatch` would read the same way.
-  # Starlette runs an http middleware for HTTP requests, never websockets.
+  # Class-based middleware registered with `app.add_middleware` is unresolved. HTTP middleware does
+  # not apply to WebSocket requests.
   private def http_middleware_guard(endpoint : Endpoint) : Tag?
     return if endpoint.protocol == "ws"
     # `{*name}` (a `:path` param) reaches every path below it, as `<path:name>` does.

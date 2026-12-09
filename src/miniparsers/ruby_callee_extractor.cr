@@ -50,7 +50,8 @@ module Noir::RubyCalleeExtractor
   # blanked out, terminator included, which leaves `<<~SQL` opening a
   # heredoc that swallows the rest of the body. Such an opener reads as an
   # empty string of the same width.
-  # ponytail: a `x<<y` shift with no `y` line below reads as a string too.
+  # A shift expression such as `x<<y` can also be interpreted as a string when no closing marker
+  # follows.
   private def close_masked_heredocs(body : String) : String
     return body unless body.includes?("<<")
     body.gsub(HEREDOC_OPENER) do |opener, match|

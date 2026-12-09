@@ -76,7 +76,9 @@ module Analyzer::Python
         # the detector-built file_map so subtree pruning and
         # --exclude-path apply to this pass too.
         python_files = python_source_files
-        router_classes = router_class_names(python_files).map { |name| Regex.escape(name) }.join("|")
+        router_names = router_class_names(python_files)
+        custom_router_names = router_names.reject(&.ends_with?("Router"))
+        router_classes = router_names.map { |name| Regex.escape(name) }.join("|")
         router_ctor_re = /\b(?:fastapi\.)?(?:#{router_classes})\s*\(/
         router_instance_re = /(#{PYTHON_VAR_NAME_REGEX})(?::#{DOT_NATION})?=(?:fastapi\.)?(#{router_classes})\(/
         base_paths.each do |current_base_path|
@@ -84,13 +86,29 @@ module Analyzer::Python
             next unless path_under_root?(path, current_base_path)
             source = read_file_content(path)
 
+            # This pass only discovers FastAPI app and APIRouter instances.
+            # Resolving imports for every Python module is wasted work when
+            # it cannot declare either one. Keep project-defined router
+            # subclasses in the gate too: their names need not contain
+            # "Router" (for example, `class UserAPI(APIRouter)`).
+            custom_router_name_present = custom_router_names.any? { |name| source.includes?(name) }
+            next unless source.includes?("FastAPI") || source.includes?("Router") || custom_router_name_present
+
             import_modules = find_fastapi_imported_modules(current_base_path, path, source)
             codelines = source.split("\n")
             codelines.each_with_index do |original_line, index|
               next if original_line.lstrip.starts_with?("#")
 
-              effective_line = original_line.includes?("Router") && original_line.matches?(router_ctor_re) ? join_until_python_call_closes(codelines, index, original_line) : original_line
-              line = effective_line.gsub(" ", "")
+              line = original_line.gsub(" ", "")
+              router_constructor = line.includes?("Router(")
+              if !router_constructor && custom_router_name_present && line.includes?("=")
+                router_constructor = custom_router_names.any? { |name| line.includes?("#{name}(") }
+              end
+              effective_line = original_line
+              if original_line.includes?("=") && router_constructor && original_line.matches?(router_ctor_re)
+                effective_line = join_until_python_call_closes(codelines, index, original_line)
+                line = effective_line.gsub(" ", "")
+              end
               match = line.includes?("FastAPI(") ? line.match(FASTAPI_INSTANCE_RE) : nil
               parameter_app = false
               if match.nil? && (line.includes?(":FastAPI") || line.includes?(":fastapi.FastAPI"))
@@ -126,7 +144,7 @@ module Analyzer::Python
               end
 
               # https://fastapi.tiangolo.com/tutorial/bigger-applications/
-              match = line.includes?("Router(") ? line.match(router_instance_re) : nil
+              match = router_constructor && line.includes?("=") ? line.match(router_instance_re) : nil
               unless match.nil?
                 router = Router.new("")
                 router_instance_name = match[1]
@@ -508,8 +526,8 @@ module Analyzer::Python
     # answers for the package it was picked for. A root containing the
     # file wins (deepest first); a package several unrelated roots hold is
     # ambiguous and left alone.
-    # ponytail: a lone vendored copy of a pip dependency still binds; add a
-    # project-marker check if that shows up as FPs.
+    # A vendored copy of a dependency can be treated as the import target even without a project
+    # marker.
     private def package_root_imports(path : ::String, source : ::String,
                                      base_path : ::String) : Hash(::String, Tuple(::String, Int32))
       @package_root_imports.fetch(path) do
@@ -808,7 +826,8 @@ module Analyzer::Python
       end
       return legacy_root if Noir::PathScope.normalize_root(root) == Noir::PathScope.normalize_root(legacy_root)
 
-      # ponytail: custom `sys.path` edits aren't parsed; use the project root only if it resolves an import the legacy root misses.
+      # Custom `sys.path` edits are ignored. Use the project root only when it resolves an import
+      # the legacy root misses.
       source = read_file_content(app_file)
       project_imports = find_imported_modules(root, app_file, source)
       legacy_imports = find_imported_modules(legacy_root, app_file, source)
@@ -1772,8 +1791,8 @@ module Analyzer::Python
     # Whether a model-less annotation that yields no body fields is a value
     # FastAPI reads from the query: an unresolved name (`UUID`, `date`,
     # `PositiveInt`, a stdlib-qualified `datetime.date`) or a project Enum.
-    # ponytail: an Enum is recognised by its own base names only, not through
-    # a project base class.
+    # Enum detection checks direct base names. Indirect inheritance through a project class is
+    # unsupported.
     private def fastapi_query_value_type?(model : ::String, source : ::String, path : ::String, base_path : ::String) : Bool
       @query_value_types.fetch({model, path, base_path}) do
         receiver, _, name = model.rpartition('.')
@@ -1895,7 +1914,7 @@ module Analyzer::Python
 
     # Only retain a final slash-rooted literal when every earlier operand is
     # unread. This leaves a literal followed by a runtime value unchanged.
-    # ponytail: only + and simple f-string tails are read; add syntax when another Python template needs support.
+    # Only `+` concatenation and simple f-string suffixes are resolved.
     private def unread_prefix_tail(expression : ::String,
                                    source : ::String,
                                    import_modules : Hash(::String, Tuple(::String, Int32))) : ::String?
@@ -2205,8 +2224,8 @@ module Analyzer::Python
         end
       end
       # A dependency defined inside an app factory (`def create_app():`).
-      # ponytail: any nested def of that name in the route's file, not
-      # the one in the route's enclosing scope.
+      # A nested function matches by name anywhere in the route's file, regardless of its enclosing
+      # scope.
       return {source, path} if function && depth == 0 && source.matches?(/^\s+(?:async\s+)?def\s+#{escaped}\s*\(/m)
       nil
     end

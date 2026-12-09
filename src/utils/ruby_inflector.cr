@@ -4,8 +4,7 @@ module Noir
   # Shared by the Rails analyzer (nested route keys such as `:status_id`)
   # and the auth tagger (the model CanCanCan derives from a controller
   # name), so both have to agree with Rails.
-  # ponytail: no `-ves`/`-oes`/`-ices` rules and a short irregular list;
-  # add one when a name comes out wrong.
+  # The irregular plural table is limited. `-ves`, `-oes`, and `-ices` are not inferred.
   module RubyInflector
     SINGULAR_IRREGULARS = {"people" => "person", "men" => "man", "children" => "child"}
 
@@ -23,7 +22,6 @@ module Noir
 
     # The regular-English subset of ActiveSupport's `pluralize`
     # (`project` -> `projects`, `policy` -> `policies`, `box` -> `boxes`).
-    # ponytail: no irregulars; add one when a name comes out wrong.
     def self.pluralize(name : String) : String
       return "#{name.rchop('y')}ies" if name.matches?(/(?:[^aeiouy]|qu)y\z/)
       return "#{name}zes" if name.ends_with?("quiz")

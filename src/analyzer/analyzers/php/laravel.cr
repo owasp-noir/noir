@@ -25,6 +25,9 @@ module Analyzer::Php
     # Filled by the parallel file workers, hence the mutex.
     @controller_sources = {} of String => ControllerSource
     @form_request_params = {} of String => Array(Param)
+    @form_request_array_roots = {} of String => Array(String)
+    @middleware_request_params = {} of String => Array(Param)
+    @route_middleware_request_params = {} of String => Array(Param)
     @source_cache_mutex = Mutex.new
 
     # `controller` is the class a `Route::controller(X::class)->group(...)`
@@ -65,8 +68,9 @@ module Analyzer::Php
       values : ValueScope
 
     # {body, controller file, body start line, request params, handler,
-    # middleware the routed controller's constructor applies to the action}
-    alias ControllerActionBody = Tuple(String, String, Int32, Array(Param), Handler, Array(CtorName))
+    # middleware the routed controller's constructor applies to the action,
+    # array-valued FormRequest roots for query-string serialization}
+    alias ControllerActionBody = Tuple(String, String, Int32, Array(Param), Handler, Array(CtorName), Array(String))
     alias ControllerActionMap = Hash(String, ControllerActionBody)
     EMPTY_RESOURCE_PARAMS = {} of String => String
 
@@ -164,6 +168,54 @@ module Analyzer::Php
       return [] of Endpoint unless health
       details = Details.new(PathInfo.new(path, line_number_for_index(content, health.begin(0))))
       [Endpoint.new("/#{health[1].lstrip('/')}", "GET", [] of Param, details)]
+    end
+
+    # A custom middleware can read request inputs before the controller does
+    # (for example, a tenant header on every route in a middleware group).
+    # Resolve only app aliases/classes present on this route and cache the
+    # result per class; framework middleware is outside the app PSR-4 map.
+    private def route_middleware_request_params(path : String, names : Array(String)) : Array(Param)
+      return [] of Param if names.empty?
+      cache_key = "#{path}\0#{names.join("\0")}"
+      if cached = @source_cache_mutex.synchronize { @route_middleware_request_params[cache_key]? }
+        return cached
+      end
+
+      root = composer_project_root(path)
+      aliases = @middleware_aliases[root]? || NO_ALIASES
+      params = [] of Param
+      names.each do |name|
+        middleware_name = name.split(':', 2).first
+        fqcn = aliases[middleware_name]? || (middleware_name.includes?('\\') ? middleware_name : nil)
+        next unless fqcn
+        next unless middleware_path = app_class_path(fqcn, root)
+        params.concat(cached_middleware_request_params(middleware_path))
+      end
+      params = dedup_params(params)
+      @source_cache_mutex.synchronize { @route_middleware_request_params[cache_key] ||= params }
+    end
+
+    private def cached_middleware_request_params(path : String) : Array(Param)
+      return [] of Param unless File.file?(path)
+      if cached = @source_cache_mutex.synchronize { @middleware_request_params[path]? }
+        return cached
+      end
+
+      content = php_code(read_file_content(path))
+      parser = Noir::PhpBlockParser.new(content)
+      params = [] of Param
+      if handle = declared_method(parser, "handle").presence
+        params.concat(illuminate_request_params(handle))
+        handle.scan(THIS_CALL_RE).map(&.[1]).uniq!.each do |name|
+          declared_method(parser, name).presence.try { |body| params.concat(illuminate_request_params(body)) }
+        end
+      end
+      # `Authorization` is a security credential, not an ordinary route
+      # input; Laravel's bearer-token auth middleware reads it by design.
+      params = dedup_params(params).reject do |param|
+        param.param_type == "header" && param.name.downcase == "authorization"
+      end
+      @source_cache_mutex.synchronize { @middleware_request_params[path] ||= params }
     end
 
     # A route file's URL prefix comes from where the app loads it, not from
@@ -685,13 +737,15 @@ module Analyzer::Php
       # are what the route itself adds to its group's middleware.
       prelude = ctx.offsets.slice(offsets.begin(route_match), action_pos)
       tail = ctx.offsets.slice(next_pos, ctx.lexer.statement_end(next_pos))
+      middleware_params = route_middleware_request_params(ctx.file_path, ctx.middleware + middleware_names(prelude + tail, ctx.imports))
       url = constrain_placeholders(full_path, route_where_constraints(ctx, next_pos, tail))
       controller_names = action.try(&.[5]) || NO_CTOR_NAMES
       check = (handler_body || action.try(&.[0])).try { |body| handler_user_check(body) }
 
       methods.each do |http_method|
         details = Details.new(PathInfo.new(ctx.file_path, route_line))
-        params = extract_brace_path_params(full_path) + params_for_method(input_params, http_method)
+        array_roots = action.try(&.[6]) || [] of String
+        params = extract_brace_path_params(full_path) + params_for_method(input_params, http_method, array_roots) + middleware_params
         endpoint = Endpoint.new(url, http_method, dedup_params(params), details.dup)
         endpoint.handler = handler
         tag_route_guard(endpoint, ctx.file_path, ctx.middleware, prelude + tail, ctx.imports, scoped_arrays(ctx.arrays, ctx.scopes, offsets.begin(route_match)), offsets.begin(route_match), check, controller_names)
@@ -766,8 +820,10 @@ module Analyzer::Php
       route_line = ctx.base_line + ctx.offsets.line(ctx.offsets.begin(route_match)) - 1
       match_end = ctx.offsets.end(route_match)
       statement = ctx.offsets.slice(ctx.offsets.begin(route_match), ctx.lexer.statement_end(match_end))
+      middleware_params = route_middleware_request_params(ctx.file_path, ctx.middleware + middleware_names(statement, ctx.imports))
       methods.each do |http_method|
-        endpoint = Endpoint.new(full_path, http_method, extract_brace_path_params(full_path), Details.new(PathInfo.new(ctx.file_path, route_line)))
+        params = extract_brace_path_params(full_path) + middleware_params
+        endpoint = Endpoint.new(full_path, http_method, dedup_params(params), Details.new(PathInfo.new(ctx.file_path, route_line)))
         tag_route_guard(endpoint, ctx.file_path, ctx.middleware, statement, ctx.imports, scoped_arrays(ctx.arrays, ctx.scopes, ctx.offsets.begin(route_match)), ctx.offsets.begin(route_match))
         endpoints << endpoint
       end
@@ -852,9 +908,13 @@ module Analyzer::Php
     end
 
     # A GET (or HEAD) request carries its input in the query string.
-    private def params_for_method(params : Array(Param), http_method : String) : Array(Param)
+    private def params_for_method(params : Array(Param), http_method : String, array_roots : Array(String) = [] of String) : Array(Param)
       return params unless http_method.in?("GET", "HEAD")
-      params.map { |param| param.param_type == "form" ? Param.new(param.name, param.value, "query") : param }
+      params.map do |param|
+        next param unless param.param_type == "form"
+        name = array_roots.includes?(param.name) ? "#{param.name}[]" : param.name
+        Param.new(name, param.value, "query")
+      end
     end
 
     # `get()` reads the query string or the body, whichever has the key, so
@@ -908,6 +968,55 @@ module Analyzer::Php
       dedup_params(params)
     end
 
+    FORM_REQUEST_ARRAY_ROOT_RE = /(['"])([\w-]+)\.\*[^'"]*\1\s*=>/
+
+    private def controller_action_array_roots(source : ControllerSource,
+                                              signature_match : Regex::MatchData,
+                                              routes_file_path : String) : Array(String)
+      signature = source.offsets.match(SIGNATURE_RE, source.offsets.char(signature_match.byte_end(0))).try(&.[0]) || ""
+      roots = [] of String
+      signature.scan(FORM_REQUEST_HINT_RE) do |m|
+        short = m[1].split('\\').last
+        next unless short[0].uppercase?
+        aliased = short == "Request"
+        if aliased
+          imported = source.imports["Request"]?
+          next if imported.nil? || imported.lstrip('\\').starts_with?("Illuminate\\") || imported.lstrip('\\').starts_with?("Symfony\\")
+        end
+        request_path = resolve_controller_path(m[1], routes_file_path, source.imports)
+        next unless request_path && File.exists?(request_path)
+        next if (aliased || !short.ends_with?("Request")) && !form_request_class?(request_path, routes_file_path)
+        roots.concat(form_request_array_roots(request_path, routes_file_path))
+      end
+      roots.uniq!
+    end
+
+    # A wildcard FormRequest rule such as `settings.*` means the top-level
+    # input is an array. Preserve Laravel's bracketed query notation when a
+    # GET action reads that array (`settings[]`), while POST bodies retain the
+    # field name `settings`.
+    private def form_request_array_roots(path : String, routes_file_path : String, depth : Int32 = 0) : Array(String)
+      return [] of String if depth >= 4
+      if cached = @source_cache_mutex.synchronize { @form_request_array_roots[path]? }
+        return cached
+      end
+
+      content = php_code(read_file_content(path))
+      roots = [] of String
+      if (method = content.match(RULES_METHOD_RE)) && (rules_body = extract_php_method_body_after(content, method.begin(0)))
+        body = rules_body[0]
+        lexer = Noir::PhpLexer.new(body, php_mode: true)
+        body.scan(FORM_REQUEST_ARRAY_ROOT_RE) do |m|
+          roots << m[2] if lexer.literal?(m.begin(0))
+        end
+      end
+      if parent = parent_class_file(path, routes_file_path)
+        roots.concat(form_request_array_roots(parent, routes_file_path, depth + 1))
+      end
+      roots.uniq!
+      @source_cache_mutex.synchronize { @form_request_array_roots[path] ||= roots }
+    end
+
     @form_request_class = {} of String => Bool
 
     # Whether the class in `path` extends `FormRequest`, directly or through
@@ -955,7 +1064,7 @@ module Analyzer::Php
     # A FormRequest is the request: `$this->input('x')` in its own methods
     # reads input, and so does `$this->helper('x')` when the helper (on the
     # class or a trait it uses) hands its first parameter to such a read.
-    THIS_READ_RE         = /\$this\s*->\s*(#{ILLUMINATE_ACCESSORS})\s*\(\s*['"]([^'"]+)['"]/
+    THIS_READ_RE         = /\$this\s*->\s*(#{ILLUMINATE_ACCESSORS})\s*\(\s*(['"])([^'"]+)\2/
     THIS_LITERAL_CALL_RE = /\$this\s*->\s*(\w+)\s*\(\s*['"]([\w-]+)['"]/
     ACCESSOR_NAME_RE     = /\A(?:#{ILLUMINATE_ACCESSORS})\z/
     CLASS_DECL_RE        = /\b(?:abstract\s+|final\s+)*class\s+\w+[^{]*\{/
@@ -973,7 +1082,7 @@ module Analyzer::Php
       content = php_code(read_file_content(path))
       rules = [] of Param
       if (m = content.match(RULES_METHOD_RE)) && (rules_body = extract_php_method_body_after(content, m.begin(0)))
-        rules = rule_key_params(rules_body[0]) + composed_rule_params(content, rules_body[0], routes_file_path)
+        rules = form_request_rule_params(path, content, rules_body[0], routes_file_path)
       end
       reads = form_request_reads(content, routes_file_path)
       located = reads.reject { |r| r.param_type == "form" }.map(&.name).to_set
@@ -981,12 +1090,215 @@ module Analyzer::Php
       @source_cache_mutex.synchronize { @form_request_params[path] ||= params }
     end
 
+    private def form_request_rule_params(path : String, content : String, rules : String,
+                                         routes_file_path : String) : Array(Param)
+      params = rule_key_params(rules) + composed_rule_params(content, rules, routes_file_path)
+      params.concat(returned_rule_expression_params(content, rules))
+      params.concat(rule_provider_params(path, content, rules, routes_file_path))
+      params.concat(form_request_loop_rule_params(content, rules))
+      dedup_params(params)
+    end
+
+    # Resolve literal rules returned directly or through a local variable / a
+    # `$this->rulesArray()` method. `resolve_rules` deliberately reads source;
+    # it never evaluates application code or guesses a runtime branch.
+    private def returned_rule_expression_params(content : String, body : String) : Array(Param)
+      lexer = Noir::PhpLexer.new(body, php_mode: true)
+      params = [] of Param
+      body.scan(/\breturn\b/) do |ret|
+        next unless lexer.in_code?(ret.begin(0))
+        expression = body[ret.end(0)...lexer.expression_end(ret.end(0))].strip
+        resolve_rules(expression, body, lexer, content, 0).try { |found| params.concat(found) }
+      end
+      params
+    end
+
+    RULE_PROVIDER_CALL_RE     = /(?<![\w\\$>])(?:(self|static|parent)|(\\?[A-Za-z_][\w\\]*))::(rules|rulesFor|answerRules)\s*\(/
+    APP_RULE_PROVIDER_CALL_RE = /\bapp\s*\(\s*(\\?[A-Za-z_][\w\\]*)::class\s*\)\s*->\s*(validationRules)\s*\(/
+
+    # Follow only methods whose names identify validation rules. The
+    # `validationRules()` service case keeps only its common local array when
+    # a runtime branch chooses extra rules.
+    private def rule_provider_params(path : String, content : String, body : String, routes_file_path : String,
+                                     seen : Set(String) = Set(String).new, depth : Int32 = 0) : Array(Param)
+      return [] of Param if depth >= 5
+      params = [] of Param
+      lexer = Noir::PhpLexer.new(body, php_mode: true)
+      imports = parse_use_imports(content)
+      namespace = content.match(NAMESPACE_DECL_RE).try(&.[1])
+      root = composer_project_root(routes_file_path)
+
+      body.scan(RULE_PROVIDER_CALL_RE) do |call|
+        next unless lexer.in_code?(call.begin(0))
+        class_name = call[1]?.presence || call[2]
+        method_name = call[3]
+        helper_path = case class_name
+                      when "self", "static" then path
+                      when "parent"         then parent_class_file(path, routes_file_path)
+                      else
+                        app_class_path(qualify_class(class_name, imports, namespace), root)
+                      end
+        next unless helper_path && File.file?(helper_path)
+        key = "#{helper_path}\0#{method_name}"
+        next if seen.includes?(key)
+        seen << key
+        found = rule_provider_method_params(
+          helper_path, method_name, routes_file_path, seen, depth + 1, call, body, lexer
+        )
+        removed = unconditionally_removed_rule_keys(body, lexer, call.end(0))
+        params.concat(found.reject { |param| removed.includes?(param.name) })
+      end
+
+      body.scan(APP_RULE_PROVIDER_CALL_RE) do |call|
+        next unless lexer.in_code?(call.begin(0))
+        fqcn = qualify_class(call[1], imports, namespace)
+        next unless helper_path = app_class_path(fqcn, root)
+        next unless File.file?(helper_path)
+        key = "#{helper_path}\0#{call[2]}"
+        next if seen.includes?(key)
+        seen << key
+        found = rule_provider_method_params(
+          helper_path, call[2], routes_file_path, seen, depth + 1, call, body, lexer
+        )
+        removed = unconditionally_removed_rule_keys(body, lexer, call.end(0))
+        params.concat(found.reject { |param| removed.includes?(param.name) })
+      end
+
+      dedup_params(params)
+    end
+
+    private def rule_provider_method_params(path : String, method_name : String, routes_file_path : String,
+                                            seen : Set(String), depth : Int32,
+                                            call : Regex::MatchData? = nil, caller_body : String? = nil,
+                                            caller_lexer : Noir::PhpLexer? = nil) : Array(Param)
+      content = php_code(controller_source(path).offsets.content)
+      parser = Noir::PhpBlockParser.new(content)
+      return [] of Param unless body = declared_method(parser, method_name).presence
+      params = [] of Param
+      if method_name == "validationRules"
+        params.concat(validation_rule_provider_params(content, body))
+      else
+        params.concat(returned_rule_expression_params(content, body))
+        params.concat(composed_rule_params(content, body, routes_file_path))
+        params.concat(rule_key_params(body))
+        if call && caller_body && caller_lexer
+          open = call.end(0) - 1
+          caller_lexer.matching_delimiter(open).try do |close|
+            args = top_level_args(caller_lexer, caller_body, open + 1, close)
+            params.concat(default_rule_key_params(content, body, method_name, args.size))
+          end
+        else
+          params.concat(default_rule_key_params(content, body, method_name, 0))
+        end
+      end
+      params.concat(rule_provider_params(path, content, body, routes_file_path, seen, depth))
+      dedup_params(params)
+    end
+
+    private def unconditionally_removed_rule_keys(body : String, lexer : Noir::PhpLexer,
+                                                  from : Int32 = 0) : Set(String)
+      parser = Noir::PhpBlockParser.new(lexer)
+      removed = Set(String).new
+      body.scan(/\bunset\s*\(/) do |unset|
+        next if unset.begin(0) < from
+        next unless lexer.in_code?(unset.begin(0)) && parser.path(unset.begin(0)).empty?
+        next unless close = lexer.matching_delimiter(unset.end(0) - 1)
+        top_level_args(lexer, body, unset.end(0), close).each do |arg|
+          arg.scan(/\$rules\s*\[\s*['"]([\w.-]+)['"]\s*\]/) { |key| removed << key[1] }
+        end
+      end
+      removed
+    end
+
+    private def validation_rule_provider_params(content : String, body : String) : Array(Param)
+      lexer = Noir::PhpLexer.new(body, php_mode: true)
+      has_runtime_branch = body.scan(/\b(?:if|switch|match)\b/).any? { |branch| lexer.in_code?(branch.begin(0)) }
+      return returned_rule_expression_params(content, body) unless has_runtime_branch
+
+      params = [] of Param
+      body.scan(/\breturn\s+array_merge\s*\(/) do |ret|
+        next unless lexer.in_code?(ret.begin(0)) && (close = lexer.matching_delimiter(ret.end(0) - 1))
+        args = top_level_args(lexer, body, ret.end(0), close)
+        next unless local = args.first?.try(&.match(/\A\$(\w+)\z/))
+        variable = local[1]
+        body.scan(/\$#{Regex.escape(variable)}\s*=(?![=>])\s*\[/) do |assignment|
+          next unless lexer.in_code?(assignment.begin(0)) && open_brackets(lexer, assignment.begin(0)).empty?
+          open = assignment.end(0) - 1
+          next unless array_close = lexer.matching_delimiter(open)
+          params.concat(rule_key_params(body[open..array_close]))
+        end
+      end
+      dedup_params(params)
+    end
+
+    # Some reusable rule providers build a key from a default string
+    # argument (`$key => ...`, `"{$key}.*" => ...`). Include its root only
+    # when the caller did not pass that argument explicitly.
+    private def default_rule_key_params(content : String, body : String, method_name : String,
+                                        supplied_args : Int32) : Array(Param)
+      sig = content.match(/function\s+#{Regex.escape(method_name)}\s*\(/) || return [] of Param
+      lexer = Noir::PhpLexer.new(content, php_mode: true)
+      open = sig.end(0) - 1
+      close = lexer.matching_delimiter(open) || return [] of Param
+      args = top_level_args(lexer, content, open + 1, close)
+      body_lexer = Noir::PhpLexer.new(body, php_mode: true)
+      args.each_with_index do |arg, index|
+        next if index < supplied_args
+        next unless default = arg.match(/\$(\w+)\s*=\s*['"]([\w.-]+)['"]\s*\z/)
+        variable = default[1]
+        key_pattern = /(?:"[^"]*(?:\{\$#{variable}\}|\$#{variable})[^"]*"\s*=>|\$#{variable}\s*=>)/
+        key_used = false
+        body.scan(key_pattern) do |use|
+          key_used = true if body_lexer.in_code?(use.begin(0)) || body_lexer.literal?(use.begin(0))
+        end
+        return [Param.new(default[2].split('.').first, "", "form")] if key_used
+      end
+      [] of Param
+    end
+
+    RULES_FOREACH_RE    = /\bforeach\s*\(\s*(\[[^\]]*\]|(?:self|static)::[A-Z_][A-Z0-9_]*)\s+as\s+\$(\w+)\s*\)\s*\{/
+    RULE_STRING_LIST_RE = /\A\s*(?:(['"])[\w.-]+\1\s*(?:,\s*|\z))+\z/
+
+    # A literal or constant string list assigned into `$rules[$field]` names
+    # a finite set of body fields. A dotted use such as `$rules[$block.'.name']`
+    # contributes the block root (`billing`), not each nested property.
+    private def form_request_loop_rule_params(content : String, body : String) : Array(Param)
+      lexer = Noir::PhpLexer.new(body, php_mode: true)
+      params = [] of Param
+      body.scan(RULES_FOREACH_RE) do |loop|
+        next unless lexer.in_code?(loop.begin(0)) && (close = lexer.matching_delimiter(loop.end(0) - 1))
+        variable = loop[2]
+        loop_body = body[loop.end(0)...close]
+        next unless loop_body.matches?(/\$rules\s*\[\s*\$#{variable}\s*(?:\]|\.)/)
+        rule_list_values(content, loop[1]).each { |name| params << Param.new(name, "", "form") }
+      end
+      dedup_params(params)
+    end
+
+    private def rule_list_values(content : String, list : String) : Array(String)
+      values = if constant = list.match(/\A(?:self|static)::([A-Z_][A-Z0-9_]*)\z/)
+                 declaration = content.match(/\bconst\s+#{Regex.escape(constant[1])}\s*=\s*\[/) || return [] of String
+                 lexer = Noir::PhpLexer.new(content, php_mode: true)
+                 open = declaration.end(0) - 1
+                 close = lexer.matching_delimiter(open) || return [] of String
+                 content[open + 1...close]
+               elsif bracketed = list.match(/\A\[(.*)\]\z/m)
+                 bracketed[1]
+               else
+                 return [] of String
+               end
+      return [] of String unless values.matches?(RULE_STRING_LIST_RE)
+      values.scan(/['"]([\w.-]+)['"]/).map(&.[1])
+    end
+
     # `rules()` composed from a helper's array, `...$this->folderRules()` or
     # `array_merge([...], $this->folderRules())`: the helper's keys, from the
     # class or a trait it uses.
-    SPREAD_RULES_RE    = /\.\.\.\s*\$this\s*->\s*(\w+)\s*\(\s*\)\s*(?=[,\]])/
-    ARRAY_MERGE_RE     = /\barray_merge\s*\(/
-    WHOLE_THIS_CALL_RE = /\A\$this\s*->\s*(\w+)\s*\(\s*\)\z/
+    SPREAD_RULES_RE           = /\.\.\.\s*\$this\s*->\s*(\w+)\s*\(\s*\)\s*(?=[,\]])/
+    ARRAY_MERGE_RE            = /\barray_merge\s*\(/
+    WHOLE_THIS_CALL_RE        = /\A\$this\s*->\s*(\w+)\s*\(\s*\)\z/
+    WHOLE_RETURN_THIS_CALL_RE = /\A\s*return\s+\$this\s*->\s*(\w+)\s*\(\s*\)\s*;?\s*\z/m
+    RETURN_THIS_CALL_RE       = /\breturn\s+\$this\s*->\s*(\w+)\s*\(\s*\)\s*;?/
 
     private def composed_rule_params(content : String, rules : String, routes_file_path : String) : Array(Param)
       names = composed_rule_helpers(rules)
@@ -1009,6 +1321,14 @@ module Analyzer::Php
       return [] of String unless rules.includes?("$this")
       lexer = Noir::PhpLexer.new(rules, php_mode: true)
       names = [] of String
+      rules.match(WHOLE_RETURN_THIS_CALL_RE).try { |call| names << call[1] }
+      rules.scan(RETURN_THIS_CALL_RE) do |call|
+        name = call[1]
+        next unless name.ends_with?("Rules") || name == "rules"
+        next unless lexer.in_code?(call.begin(0))
+        next if open_brackets(lexer, call.begin(0)).includes?('[')
+        names << name
+      end
       rules.scan(SPREAD_RULES_RE) do |m|
         names << m[1] if lexer.in_code?(m.begin(0)) && open_brackets(lexer, m.begin(0)) == ['[']
       end
@@ -1035,7 +1355,10 @@ module Analyzer::Php
     end
 
     private def form_request_reads(content : String, routes_file_path : String) : Array(Param)
-      params = content.scan(THIS_READ_RE).map { |m| Param.new(m[2], "", illuminate_read_type(m[1])) }
+      params = [] of Param
+      content.scan(THIS_READ_RE) do |m|
+        params << Param.new(m[3], "", illuminate_read_type(m[1])) if static_php_input_name?(m[3], m[2])
+      end
       calls = content.scan(THIS_LITERAL_CALL_RE).reject(&.[1].matches?(ACCESSOR_NAME_RE))
       return params if calls.empty?
 
@@ -1171,7 +1494,8 @@ module Analyzer::Php
       start_line = source.offsets.line(source.offsets.char(brace))
       signature_line = source.offsets.line(source.offsets.char(signature_match.byte_begin(1)))
       handler = Handler.new("#{File.basename(controller_path, ".php")}@#{signature_match[1]}", controller_path, signature_line)
-      {body, controller_path, start_line, controller_action_params(source, signature_match, body, routes_file_path), handler, middleware}
+      {body, controller_path, start_line, controller_action_params(source, signature_match, body, routes_file_path), handler, middleware,
+       controller_action_array_roots(source, signature_match, routes_file_path)}
     end
 
     # {body, byte offset of its `{`} of the method whose signature is
@@ -1248,11 +1572,39 @@ module Analyzer::Php
       return unless controller_path && File.exists?(controller_path)
 
       found = find_action(controller_path, method_name, routes_file_path)
-      return unless found
+      return framework_reset_trait_action(controller_path, method_name, routes_file_path) unless found
       controller_action(found[0], found[1], found[2], routes_file_path, constructor_middleware(controller_path, method_name, routes_file_path))
     rescue e
       logger.debug "Error resolving Laravel handler #{class_ref}::#{method_name}: #{e}"
       nil
+    end
+
+    # Laravel's framework ResetsPasswords trait owns the reset() action and
+    # validates these four fixed fields. The framework source is outside the
+    # app's PSR-4 tree, so synthesize its known inputs when a controller uses
+    # the trait and the routed method has no app-defined body.
+    private def framework_reset_trait_action(controller_path : String, method_name : String,
+                                             routes_file_path : String) : ControllerActionBody?
+      return unless method_name == "reset"
+      source = controller_source(controller_path)
+      content = php_code(source.offsets.content)
+      declaration = content.match(CLASS_DECL_RE) || return
+      header = content[0...declaration.begin(0)]
+      imports = parse_use_imports(header)
+      namespace = header.match(NAMESPACE_DECL_RE).try(&.[1])
+      body = content[declaration.end(0)..]
+      uses_reset_trait = body.scan(TRAIT_USE_RE).any? do |usage|
+        usage[1].split(',').any? do |reference|
+          qualified = qualify_class(reference.strip, imports, namespace).lstrip('\\')
+          qualified == "Illuminate\\Foundation\\Auth\\ResetsPasswords"
+        end
+      end
+      return unless uses_reset_trait
+
+      line = source.offsets.line(source.offsets.char(declaration.begin(0)))
+      params = %w[token email password password_confirmation].map { |name| Param.new(name, "", "form") }
+      handler = Handler.new("#{File.basename(controller_path, ".php")}@#{method_name}", controller_path, line)
+      {"", controller_path, line, params, handler, constructor_middleware(controller_path, method_name, routes_file_path), [] of String}
     end
 
     # Map a (possibly short or aliased) class reference to a controller file
@@ -1444,7 +1796,8 @@ module Analyzer::Php
     # A config value the scan can read: a literal, or `env('X', 'literal')`
     # (what the app serves when the variable is unset).
     # `explode(',', env('X', 'api'))` (a one-name list's default) reads as that name.
-    # ponytail: a comma-separated default stays unread (middleware names such as `throttle:60,1` hold commas).
+    # A default containing commas stays unresolved because middleware names such as `throttle:60,1`
+    # can contain them.
     CONFIG_VALUE_RE = /\G\s*(?:(['"])([^'"\\$]*)\1|env\s*\(\s*['"][\w.-]+['"]\s*,\s*(['"])([^'"\\$]*)\3\s*\)|explode\s*\(\s*['"],['"]\s*,\s*env\s*\(\s*['"][\w.-]+['"]\s*,\s*(['"])([^'"\\$,]*)\5\s*\)\s*\))\s*[,\]]/
 
     # `text` with each `config('file.key')` call replaced by the string the
@@ -1518,7 +1871,8 @@ module Analyzer::Php
 
         resolved = resource_action_body(statement, action, file_path, imports, controller_cache, namespace)
         params = extract_brace_path_params(path)
-        params.concat(params_for_method(resolved[3], method)) if resolved
+        params.concat(params_for_method(resolved[3], method, resolved[6])) if resolved
+        params.concat(route_middleware_request_params(file_path, middleware + middleware_names(statement, imports)))
         endpoint = Endpoint.new(path, method, dedup_params(params), details)
         endpoint.handler = resolved[4] if resolved
         tag_route_guard(endpoint, file_path, middleware, statement, imports, arrays, at, resolved.try { |hit| handler_user_check(hit[0]) }, resolved.try(&.[5]) || NO_CTOR_NAMES)

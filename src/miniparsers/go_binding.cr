@@ -249,6 +249,49 @@ module Noir::GoBinding
   # registration. Read the literal on that receiver's reaching assignment.
   alias FactorySites = Hash(Tuple(Int32, String), Arguments)
 
+  # Concrete types returned by simple function-literal fields on a local
+  # receiver, such as `MigrationStruct: func() Migrator { return &todoist.Migration{} }`.
+  def receiver_factory_types(receiver : String, at : LibTreeSitter::TSNode, source : String) : Hash(String, String)
+    factories = Hash(String, String).new
+    return factories unless receiver.matches?(IDENT)
+    value = local(receiver, at, source).try(&.value) || return factories
+    value = TS.field(value, "operand") if TS.node_type(value) == "unary_expression"
+    return factories unless value && TS.node_type(value) == "composite_literal" && (body = TS.field(value, "body"))
+
+    TS.each_named_child(body) do |entry|
+      next unless TS.node_type(entry) == "keyed_element"
+      key = node_field(entry, "key", source)
+      field = TS.field(entry, "value").try { |v| TS.first_named_arg(v) }
+      next unless field && TS.node_type(field) == "func_literal"
+      block = TS.field(field, "body") || next
+      # Only a factory with a single unconditional composite-literal return.
+      if match = TS.node_text(block, source).match(/\A\{\s*return\s+&?((?:\w+\.)?\w+)\s*\{[^{}]*\}\s*;?\s*\}\z/m)
+        factories[key] = match[1]
+      end
+    end
+    factories
+  end
+
+  # Factory fields on call receivers, keyed by the call's start byte. The Go
+  # router-builder pass uses this for calls such as `web.RegisterRoutes(g)`;
+  # parsing is only requested when a builder reads one of these fields.
+  def receiver_factory_sites(source : String, fields : Set(String)) : Hash(UInt32, Hash(String, String))
+    sites = Hash(UInt32, Hash(String, String)).new
+    return sites if fields.empty?
+    TS.parse_go(source) do |root|
+      TS.walk(root) do |call|
+        next unless TS.node_type(call) == "call_expression"
+        function = TS.field(call, "function") || next
+        next unless TS.node_type(function) == "selector_expression"
+        receiver = node_field(function, "operand", source)
+        factories = receiver_factory_types(receiver, call, source)
+        factories.select! { |field, _| fields.includes?(field) }
+        sites[LibTreeSitter.ts_node_start_byte(call)] = factories unless factories.empty?
+      end
+    end
+    sites
+  end
+
   def factory_sites(source : String, file : String) : FactorySites
     sites = FactorySites.new
     TS.parse_go(source) do |root|
@@ -258,20 +301,9 @@ module Noir::GoBinding
           next unless TS.node_type(arg) == "selector_expression"
           receiver = node_field(arg, "operand", source)
           next unless receiver.matches?(IDENT)
-          value = local(receiver, call, source).try(&.value) || next
-          value = TS.field(value, "operand") if TS.node_type(value) == "unary_expression"
-          next unless value && TS.node_type(value) == "composite_literal" && (body = TS.field(value, "body"))
           factories = Arguments.new
-          TS.each_named_child(body) do |entry|
-            next unless TS.node_type(entry) == "keyed_element"
-            key = node_field(entry, "key", source)
-            field = TS.field(entry, "value").try { |v| TS.first_named_arg(v) }
-            next unless field && TS.node_type(field) == "func_literal"
-            block = TS.field(field, "body") || next
-            # Only a factory with a single unconditional composite-literal return.
-            if match = TS.node_text(block, source).match(/\A\{\s*return\s+&?((?:\w+\.)?\w+)\s*\{[^{}]*\}\s*;?\s*\}\z/m)
-              factories[key] = Destination.new(match[1], file)
-            end
+          receiver_factory_types(receiver, call, source).each do |key, type|
+            factories[key] = Destination.new(type, file)
           end
           unless factories.empty?
             sites[{LibTreeSitter.ts_node_end_byte(call).to_i, TS.node_text(arg, source)}] = factories
@@ -282,43 +314,67 @@ module Noir::GoBinding
     sites
   end
 
-  # JSON keeps a named nested object as one key, like the JVM DTO reader.
   # An anonymous field is promoted only when this binder gives it no name.
-  def names(index, dest : Destination, key : String, fallback : Bool, gin_default = false,
-            visiting = Set(Destination).new) : Array(String)?
+  private def fields_for(index, dest : Destination, key : String, location : String, fallback : Bool, gin_default : Bool, gin_validation : Bool,
+                         visiting = Set(Destination).new) : Array(Param)?
     return if visiting.includes?(dest)
     visiting << dest
-    if local_type = dest.local_types.try(&.[dest.type.lchop('*')]?)
-      result = names(index, Destination.new(local_type, dest.file, dest.local_types), key, fallback, gin_default, visiting)
-      visiting.delete(dest)
-      return result
-    end
-    file, fields = index.declaration(dest.type, dest.file) || return
-    local_types = dest.local_types if dest.type.matches?(/\Astruct\s*\{/)
-    result = [] of String
-    fields.each do |field|
-      exported = field.name.split('.').last[0]?.try(&.uppercase?)
-      next unless field.embedded || exported
-      tags = field.tag.scan(/(?:\A|\s)(\w+):"([^"]*)"/).to_h { |m| {m[1], m[2].split(',').first} }
-      wire = tags[key]?
-      next if wire == "-"
-      if field.embedded && wire.to_s.empty?
-        nested = names(index, Destination.new(field.type, file, local_types), key, fallback, gin_default, visiting)
-        if nested
-          result.concat(nested)
-          next
+    begin
+      if local_type = dest.local_types.try(&.[dest.type.lchop('*')]?)
+        return fields_for(index, Destination.new(local_type, dest.file, dest.local_types), key, location, fallback, gin_default, gin_validation, visiting)
+      end
+      file, fields = index.declaration(dest.type, dest.file) || return
+      local_types = dest.local_types if dest.type.matches?(/\Astruct\s*\{/)
+      result = [] of Param
+      fields.each do |field|
+        exported = field.name.split('.').last[0]?.try(&.uppercase?)
+        next unless field.embedded || exported
+        tags = field.tag.scan(/(?:\A|\s)(\w+):"([^"]*)"/).to_h { |m| {m[1], m[2].split(',').first} }
+        wire = tags[key]?
+        next if wire == "-"
+        if field.embedded && wire.to_s.empty?
+          nested = fields_for(index, Destination.new(field.type, file, local_types), key, location, fallback, gin_default, gin_validation, visiting)
+          if nested
+            result.concat(nested)
+            next
+          end
         end
+        next unless exported
+        if wire.to_s.empty?
+          next unless fallback
+          next if gin_default && tags.has_key?("form") && !tags.has_key?("json")
+          wire = field.name.split('.').last
+        end
+        next unless wire && wire.present?
+        param = Param.new(wire, "", location)
+        param.schema = field_schema(index, Destination.new(field.type, file, local_types), key, location, gin_validation, visiting, 0)
+        param.required = true if gin_validation && tags["binding"]? == "required"
+        result << param
       end
-      next unless exported
-      if wire.to_s.empty?
-        next unless fallback
-        next if gin_default && tags.has_key?("form") && !tags.has_key?("json")
-        wire = field.name.split('.').last
-      end
-      result << wire if wire && !wire.empty?
+      result
+    ensure
+      visiting.delete(dest)
     end
-    visiting.delete(dest)
-    result
+  end
+
+  private def field_schema(index, dest : Destination, key : String, location : String, gin_validation : Bool,
+                           visiting : Set(Destination), depth : Int32) : ParamSchema?
+    return if depth > 8 || visiting.size > 8
+    type = dest.type.strip.lchop('*')
+    case type
+    when "string", "[]byte", "[]uint8", "time.Time"       then ParamSchema.new("string")
+    when "bool"                                           then ParamSchema.new("boolean")
+    when "float32", "float64"                             then ParamSchema.new("number")
+    when /\A(?:u?int(?:8|16|32|64)?|uintptr|byte|rune)\z/ then ParamSchema.new("integer")
+    when /\Amap\[/                                        then ParamSchema.new("object") if location == "json"
+    when /\A\[\s*\d*\s*\]\s*(.+)\z/m
+      item = Destination.new($1, dest.file, dest.local_types)
+      ParamSchema.new("array", items: field_schema(index, item, key, location, gin_validation, visiting, depth + 1))
+    else
+      return unless location == "json"
+      properties = fields_for(index, dest, key, location, true, false, gin_validation, visiting)
+      ParamSchema.new("object", properties: properties) if properties
+    end
   end
 
   def opaque(type : String) : Param
@@ -338,23 +394,24 @@ module Noir::GoBinding
               tags
             when "gin"
               method == "GET" ? [{"form", "query", true}] : [{"json", "json", true}, {"form", "form", true}]
-            when "query"       then [{"form", "query", true}]
-            when "echo_query"  then [{"query", "query", false}]
-            when "uri"         then [{"uri", "path", true}]
-            when "param"       then [{"param", "path", false}]
-            when "header"      then [{"header", "header", true}]
-            when "echo_header" then [{"header", "header", false}]
-            when "form"        then [{"form", "form", true}]
-            when "json"        then [{"json", "json", true}]
-            else                    return [opaque("json")]
+            when "query"            then [{"form", "query", true}]
+            when "echo_query"       then [{"query", "query", false}]
+            when "uri"              then [{"uri", "path", true}]
+            when "param"            then [{"param", "path", false}]
+            when "header"           then [{"header", "header", true}]
+            when "echo_header"      then [{"header", "header", false}]
+            when "form"             then [{"form", "form", true}]
+            when "json", "gin_json" then [{"json", "json", true}]
+            else                         return [opaque("json")]
             end
     result = [] of Param
     resolved = false
     if dest && index
       rules.each do |key, location, fallback|
-        if fields = names(index, dest, key, fallback, gin_default: kind == "gin" && key == "json")
+        gin_validation = {"gin", "gin_json", "query", "uri", "header", "form"}.includes?(kind)
+        if fields = fields_for(index, dest, key, location, fallback, kind == "gin" && key == "json", gin_validation)
           resolved = true
-          fields.each { |name| result << Param.new(name, "", location) }
+          result.concat(fields)
         end
       end
     end

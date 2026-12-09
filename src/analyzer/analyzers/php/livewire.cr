@@ -50,7 +50,7 @@ module Analyzer::Php
     # Project classes extending `Component` by fully qualified name, with
     # their writable props and actions, so `class UsersTable extends
     # BaseTable` is a component that inherits them.
-    # ponytail: one level deep; a base of a base is not followed.
+    # Only direct base classes are followed.
     alias Members = Tuple(Array(Param), Array(Noir::PhpClassMembers::Member))
     @bases = {} of String => Members
     @subclass_re : Regex? = nil

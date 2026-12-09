@@ -47,8 +47,6 @@ module Analyzer::Clojure
     # A `(defroutes name ...)` body, mountable by `(context "/p" [] name)`.
     record RoutesDef, path : String, source : String, body_start : Int32, form_end : Int32
 
-    NS_FORM_RE = /\(\s*ns\s/
-
     @defroutes = {} of String => RoutesDef
     # Defroutes reached only through a `context`: not served at the root.
     @context_only = Set(String).new
@@ -85,9 +83,16 @@ module Analyzer::Clojure
         index_forms(content, 0, content.bytesize, path, context_refs)
       end
 
+      route_names = context_refs.keys.select { |name| @defroutes.has_key?(name) }.to_set
+      return if route_names.empty?
+
+      # Count every route symbol in one lexical pass. The previous implementation
+      # compiled and ran a whole-file regex once per mounted route, and counted
+      # names in comments, strings and quoted data as live references.
+      occurrences = symbol_occurrences(sources, route_names)
       context_refs.each do |name, count|
         next unless @defroutes.has_key?(name)
-        @context_only << name if symbol_occurrences(name, sources) == count + 1
+        @context_only << name if occurrences[name] == count + 1
       end
     end
 
@@ -99,6 +104,8 @@ module Analyzer::Clojure
           i = Noir::ClojureScanner.skip_comment(source, i, end_index)
         when '"'
           i = Noir::ClojureScanner.skip_string(source, i, end_index) + 1
+        when '\'', '`'
+          i = Noir::ClojureScanner.end_of_form(source, i, end_index)
         when '#'
           i = Noir::ClojureScanner.skip_hash(source, i, end_index)
         when '('
@@ -115,7 +122,9 @@ module Analyzer::Clojure
           when "context"
             each_context_symbol(source, after_symbol, form_end) { |name| context_refs[name] += 1 }
           end
-          index_forms(source, after_symbol, form_end, path, context_refs)
+          unless Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
+            index_forms(source, after_symbol, form_end, path, context_refs)
+          end
           i = form_end + 1
         else
           i += 1
@@ -139,20 +148,69 @@ module Analyzer::Clojure
       end
     end
 
-    # Bare-symbol occurrences of `name` across the sources, `ns` forms
-    # excluded (a `:refer [name]` is not a mount).
-    private def symbol_occurrences(name : String, sources : Array(Tuple(String, String))) : Int32
-      symbol_re = /(?:^|[\s(\[{'@~^#\/])#{Regex.escape(name)}(?=[\s)\]},]|$)/
-      sources.sum do |_, content|
-        next 0 unless content.includes?(name)
-        if (ns = content.match(NS_FORM_RE)) && (ns_start = ns.byte_begin(0))
-          ns_end = Noir::ClojureScanner.find_matching_delimiter(content, ns_start, '(', ')', content.bytesize)
-          if ns_end > ns_start
-            content = content.byte_slice(0, ns_start) + content.byte_slice(ns_end + 1)
+    # Count references to the known route names in one pass per source file.
+    # Comments, strings, `#_`, quote forms and ns declarations do not refer to
+    # a live route. Var quotes (`#'routes`) still do.
+    private def symbol_occurrences(sources : Array(Tuple(String, String)), names : Set(String)) : Hash(String, Int32)
+      counts = Hash(String, Int32).new(0)
+      sources.each do |_, content|
+        i = 0
+        limit = content.bytesize
+        while i < limit
+          char = content.byte_at(i).unsafe_chr
+          case char
+          when ';'
+            i = Noir::ClojureScanner.skip_comment(content, i, limit)
+          when '"'
+            i = Noir::ClojureScanner.skip_string(content, i, limit) + 1
+          when '\\'
+            i = Noir::ClojureScanner.skip_char_literal(content, i, limit) + 1
+          when '\'', '`'
+            i = Noir::ClojureScanner.end_of_form(content, i, limit)
+          when '#'
+            next_char = i + 1 < limit ? content.byte_at(i + 1).unsafe_chr : '\0'
+            if next_char == '_'
+              i = Noir::ClojureScanner.skip_hash(content, i, limit)
+            elsif next_char == '\''
+              symbol, after_symbol = Noir::ClojureScanner.read_symbol(content, i + 2, limit)
+              count_symbol_occurrence(symbol, names, counts)
+              i = after_symbol > i + 2 ? after_symbol : i + 2
+            else
+              i += 1
+            end
+          when '('
+            symbol_start = Noir::ClojureScanner.skip_ws_and_comments(content, i + 1, limit)
+            symbol, _ = Noir::ClojureScanner.read_symbol(content, symbol_start, limit)
+            if {"ns", "clojure.core/ns"}.includes?(symbol) || Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
+              form_end = Noir::ClojureScanner.find_matching_delimiter(content, i, '(', ')', limit)
+              i = form_end > i ? form_end + 1 : limit
+            else
+              i += 1
+            end
+          else
+            if char.whitespace? || char == ',' || {')', '[', ']', '{', '}', '"'}.includes?(char)
+              i += 1
+            else
+              symbol, after_symbol = Noir::ClojureScanner.read_symbol(content, i, limit)
+              count_symbol_occurrence(symbol, names, counts)
+              i = after_symbol > i ? after_symbol : i + 1
+            end
           end
         end
-        content.scan(symbol_re).size
       end
+      counts
+    end
+
+    private def count_symbol_occurrence(symbol : String, names : Set(String), counts : Hash(String, Int32))
+      return if symbol.empty? || symbol.starts_with?(':')
+
+      # A deref is still a live reference (`@routes`).
+      name = symbol
+      while name.starts_with?('@')
+        name = name[1..]
+      end
+      name = Noir::ClojureScanner.base_symbol(name)
+      counts[name] += 1 if names.includes?(name)
     end
 
     private def compojure_source?(content : String) : Bool
@@ -167,6 +225,8 @@ module Analyzer::Clojure
           i = Noir::ClojureScanner.skip_comment(source, i, end_index)
         when '"'
           i = Noir::ClojureScanner.skip_string(source, i, end_index) + 1
+        when '\'', '`'
+          i = Noir::ClojureScanner.end_of_form(source, i, end_index)
         when '#'
           i = Noir::ClojureScanner.skip_hash(source, i, end_index)
         when '('
@@ -179,8 +239,10 @@ module Analyzer::Clojure
           base = Noir::ClojureScanner.base_symbol(symbol)
 
           case base
-          when "comment"
-            scan_forms(source, after_symbol, form_end, prefix, path, include_callee) unless Noir::ClojureScanner.comment_form?(symbol)
+          when "comment", "quote"
+            unless Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
+              scan_forms(source, after_symbol, form_end, prefix, path, include_callee)
+            end
           when "context"
             context_path, _ = route_path_literal(source, after_symbol, form_end)
             context_path = normalize_route_path(context_path) if context_path

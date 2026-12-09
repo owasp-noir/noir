@@ -4,7 +4,7 @@ description = "Code analyzer recall and agreement against pinned repositories' o
 weight = 2
 +++
 
-This source-only measurement compares code analyzers with the OpenAPI contracts kept in real repositories. It pins two repositories for each of 20 technologies, for 40 pins total. The expansion introduces Flask, ASP.NET Core MVC, Ktor, Kotlin Spring, Fastify and Axum, and adds a second repository wherever the corpus previously had one. The corpus prioritizes inspectable contracts, so its numbers cannot be generalized to all projects using a framework.
+This source-only measurement compares code analyzers with the OpenAPI contracts kept in real repositories. It pins two repositories for each of 20 technologies and one for Nextcloud, for 41 pins total. The expansion introduces Flask, ASP.NET Core MVC, Ktor, Kotlin Spring, Fastify and Axum, and adds a second repository wherever the corpus previously had one. The corpus prioritizes inspectable contracts, so its numbers cannot be generalized to all projects using a framework.
 
 <!-- SCOREBOARD -->
 
@@ -349,7 +349,7 @@ The original endpoint series uses a combined scan with the pinned code analyzers
 - **Recall** = matched / (matched + spec-only), the share of documented HTTP operations found by the code analyzer.
 - **Agreement** = matched / (matched + code-only), the share of code output also documented. It is a lower bound on precision if matched spec operations are valid, not measured precision. Real undocumented health, admin and UI routes lower it.
 - **Marked** counts code endpoints carrying any nonempty `resolution` map once. Each `claim:status` is also counted separately against the same code denominator; claims can overlap. Unmarked does not mean verified correct. This scan runs with taggers and AI context disabled.
-- Empty denominators are `null` in results and `n/a` in tables. Only HTTP rows that Noir imports can enter the denominators. Schema types, values, WebSocket operations and runtime reachability are outside these measurements.
+- Empty denominators are `null` in results and `n/a` in tables. Only HTTP rows that Noir imports can enter the denominators. Values, WebSocket operations and runtime reachability are outside these measurements.
 
 ### Reproduce a repository row with another tool
 
@@ -361,9 +361,11 @@ Check out the commit listed for the row and scan its `scope` with the same `excl
 
 **Parameters.** Credentials a document declares through its security schemes (an `Authorization` header, an API-key header or cookie) are left out of this comparison on both sides; the guard counts below cover them. For each HTTP row matched by the original combined scan, the runner looks up its independent rows in a code-only scan for that technology and an OAS-only scan. It uses the same method and Noir’s placeholder normalization, then the merged row’s source locations and exact URL to distinguish same-shaped candidates. A missing or ambiguous join stops publication. Each side contributes a set of (location, name) pairs per row. Header names are case-insensitive. Whole-segment path parameters compare by slot in their respective URLs. Other path names, query names and cookie names compare literally, including case. A separate set compares JSON, body and form fields by exact name across encodings. A JSON/body input named `body` supplies no identifiable field and is omitted on either side, including a literal JSON property of that name. Named fields on the other side still count. Noir can infer path parameters from URLs and credentials from security schemes, so these counts describe its imported reports. For each set, recall divides the shared count by the document count, and agreement divides it by the code count, after summing across rows.
 
+**Typed inputs.** The scoreboard compares declared JSON Schema types from independent code and OpenAPI scans. It matches each type by input location and name, including nested properties and array items. Missing or differing types appear on the side that reported each type. It excludes path parameters and credentials.
+
 **Guards.** The OAS-only scan retains the importer’s `auth` tag from `oas2_access` or `oas3_access`. Operation-level `security` overrides the root declaration. An explicit empty list, an anonymous `{}` alternative or no declaration counts as open. The importer filters unknown schemes when a scheme registry exists. The code-only scan enables `--use-all-taggers` and counts an endpoint as guarded when a framework tagger ending in `_auth` emits the endpoint tag `auth`. Authorization-only and credential parameter tags supply no authentication signal. Each matched row contributes to one of four counts according to those two signals. Open on the code side means Noir found no authentication guard. A stale document or a guard beyond the tagger’s coverage can produce a disagreement.
 
-The current corpus has one code technology per repository. It therefore takes four scans per repository instead of one (160 scans across the 40 pins). Allow roughly four times the scanning time as a planning estimate. Automatic detection and tagging costs depend on the service, and each checkout and export is shared.
+The current corpus has one code technology per repository. It therefore takes four scans per repository instead of one (164 scans across the 41 pins). Allow roughly four times the scanning time as a planning estimate. Automatic detection and tagging costs depend on the service, and each checkout and export is shared.
 
 ### Explicit deployment-prefix adjustment
 

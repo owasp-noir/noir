@@ -80,8 +80,8 @@ module NestjsAccess
       targets << targets(call[1], args)
     end
     return if targets.empty?
-    # ponytail: `.some(` / `.every(` anywhere in the class decides; reading
-    # which list each one walks is the upgrade.
+    # The classification uses `.some(` or `.every(` anywhere in the class without resolving the
+    # receiver.
     some = body.matches?(/\.some\s*\(/)
     every = body.matches?(/\.every\s*\(/)
     any_of = if some != every

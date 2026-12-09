@@ -554,6 +554,19 @@
         "docs/api/openapi.json"
       ],
       "note": "The checked-in ReviewCenter API document covers the ASP.NET Core minimal API endpoints. Other application and infrastructure endpoints remain in code scope."
+    },
+    {
+      "name": "nextcloud-dav",
+      "url": "https://github.com/nextcloud/server",
+      "commit": "32cb16c1c7b951fea9ac59d6103044daf528d288",
+      "technologies": [
+        "php_nextcloud"
+      ],
+      "scope": "apps/dav",
+      "specs": [
+        "apps/dav/openapi.json"
+      ],
+      "note": "build/openapi-checker.sh regenerates committed app OpenAPI documents and fails when they drift. apps/dav/openapi.json covers the app's OCS operations; appinfo/routes.php also registers undocumented UI routes, which remain code-only rows. Only apps/dav is scanned."
     }
   ]
 }

@@ -146,9 +146,7 @@ module Analyzer::CSharp::MinimalApiSupport
     scopes
   end
 
-  # ponytail: extensions are keyed by method name, so two same-named
-  # extensions share their callers' prefixes; key by declaring type if that
-  # ever surfaces.
+  # Extensions with the same method name share the prefixes of their callers.
   private def extension_caller_prefixes(name : String, decls : Array(Tuple(String, String, Range(Int32, Int32))),
                                         calls : Array(Tuple(String, String, Int32, RoutePart)),
                                         memo : Hash(String, Array(RoutePart)), seen : Set(String)) : Array(RoutePart)

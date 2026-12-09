@@ -301,4 +301,14 @@ describe "Express middleware evidence" do
     rows.find! { |row| row.url == "/health" }.details.code_paths.first.route_middleware.not_nil!.map(&.source.strip).should eq(["handle"])
     rows.find! { |row| row.url == "/secret" }.details.code_paths.first.route_middleware.not_nil!.map(&.source.strip).should eq(%w[requireAuth handle])
   end
+
+  it "treats a configured relative path as an unresolved route prefix" do
+    rows = express_prefix_files({
+      "app.js" => "const nconf = require('nconf'); const app = express(); const relativePath = nconf.get('relative_path'); app.get(`${relativePath}/ping`, handle);",
+    })
+    row = rows.find! { |candidate| candidate.method == "GET" }
+    row.url.should eq("/ping")
+    row.params.should be_empty
+    row.resolution.should eq({"prefix" => "unresolved"})
+  end
 end

@@ -34,13 +34,12 @@ module Noir::RustRequestGuards
   GUARD_CALL_RE  = /(\w+)(?:\s*::\s*<[^<>]*>)?\s*::\s*from_request(?:_parts)?\s*\(|\bguard\s*::\s*<\s*(?:\w+::)*(\w+)/
   TRAIT_RE       = /\A(?:\w+::)*FromRequest(?:Parts)?\b/
   SUCCESS_ARM_RE = /\A(?:(?:\w+::)*Outcome::)?(?:Success|Ok)\s*\(/
-  # ponytail: a file with none of these words is not parsed, so a helper whose
-  # only refusal is a call into another file's helper is missed.
+  # The file prefilter can miss a helper whose only refusal delegates to another file.
   FN_DEF_RE        = /\bfn\s+(\w+)/
   REQUEST_PARAM_RE = /\b(?:Parts|HttpRequest|ServiceRequest|RequestHead|HeaderMap)\b/
   EVIDENCE_RE      = /\bFromRequest|macro_rules!|(?i:unauthori[sz]ed|forbidden)|permission_denied/
-  # ponytail: a status mapping is read off its signature, not its callers;
-  # a `&self -> StatusCode` helper nothing calls still maps its variants.
+  # Read status mappings from signatures. Uncalled helpers returning `StatusCode` still contribute
+  # their mappings.
   STATUS_FN_RE   = /\bfn\s+(?:(status_code)|into_response)\b|\bfn\s+\w+\s*\(\s*&?\s*(?:mut\s+)?self\b[^)]*\)\s*->\s*[^{;]*\bStatusCode\b/
   AUTH_STATUS_RE = /\bStatusCode::(?:UNAUTHORIZED|FORBIDDEN)\b/
   # A status or a redirect (any 3xx).
@@ -51,9 +50,7 @@ module Noir::RustRequestGuards
   LOGIN_REDIRECT_RE = /(?:\bRedirect::\w+\s*\(\s*|(?:\bLOCATION|"(?i:location)")\s*,\s*)"(?![^"]*\berror=)[^"]*?(?<![A-Za-z])(?i:log_?in|sign_?in)/
   # `Self::auth_token(...)`: a call to an inherent method of the guard type.
   SELF_CALL_RE = /\bSelf\s*::\s*(\w+)\s*(?:::\s*<[^<>]*>\s*)?\(/
-  # ponytail: fallback when no status mapping in reach decides a variant
-  # (e.g. a `Code` table behind a macro): the variant's own name says it
-  # refuses the credential. Add real mapping reads when a repo needs more.
+  # If no reachable status mapping decides a variant, infer refusal from its name.
   AUTH_VARIANT_RE = /\A(?:Missing|Invalid|Expired|Bad|No)\w*(?:Authori[sz]ation|Credential|ApiKey|AuthToken|BearerToken)\w*\z|\A(?:Unauthori[sz]ed|Unauthenticated|Forbidden)\w*\z/
   ENUM_DEF_RE     = /\benum\s+([A-Z]\w*)/
   IMPL_KEYWORD_RE = /\bimpl\b/
@@ -164,9 +161,7 @@ module Noir::RustRequestGuards
   # its arguments match (count and literal tokens, as rustc tries arms in
   # order), and when that arm implements `FromRequest for $name`, the type
   # it passes as `$name` is that guard.
-  # ponytail: invocations in the defining file only, so a `#[macro_export]`
-  # macro invoked from another file is missed; an arm with a repetition is
-  # not matched, so invocations reaching it are skipped.
+  # Only invocations in the defining file are read. Repeated macro matchers are skipped.
   private def self.collect_macro_guards(root : LibTreeSitter::TSNode, source : String, globs : Array(String),
                                         facts : Facts, file : String, crate : String) : Nil
     macros = {} of String => Array(MacroArm)
@@ -363,9 +358,7 @@ module Noir::RustRequestGuards
     verdicts
   end
 
-  # ponytail: a unit refuses when any one of its sites can, so a method that
-  # only refuses a privileged subset still counts, and same-named types share
-  # a key. Judge by the paths to the refusal if a repo needs it.
+  # A unit counts as refusing when any site can refuse. Units with the same type name share a key.
   private def self.resolve_units(facts : Facts, known : Set(String)) : Nil
     none = Set(String).new
     loop do
@@ -540,8 +533,8 @@ module Noir::RustRequestGuards
   # The type of the innermost (latest-opened) impl whose braces hold
   # `at`, so `impl Error` is not overridden by an earlier
   # `impl Trait for Other`.
-  # ponytail: walks back over earlier impls until one encloses; linear per
-  # fn only for a status fn outside every impl (a trait default).
+  # An enclosing impl is found by walking backward. A trait default outside all impls can scan the
+  # entire list.
   private def self.enclosing_impl(spans : Array(ImplSpan), at : Int32) : String?
     idx = (spans.bsearch_index { |span| span.open >= at } || spans.size) - 1
     while idx >= 0
@@ -804,9 +797,7 @@ module Noir::RustRequestGuards
   # file's own when that file defines the enum, else its crate's when only
   # one file there defines it. A variant that mapping does not decide falls
   # back to the scan-wide `fn status_code` arms.
-  # ponytail: scan-wide variants are keyed `Enum::Variant`, not by the
-  # enum's resolved path; a key any `status_code` maps to another status is
-  # dropped, so only same-named enums that disagree silently collide.
+  # The fallback keys on `Enum::Variant`. Any non-refusal mapping vetoes a refusal for that key.
   private def self.refusing_variant?(name : String?, impl : Impl, facts : Facts) : Bool
     return false unless name
     enum_name = name.rpartition("::")[0]

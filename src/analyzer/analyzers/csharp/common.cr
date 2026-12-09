@@ -746,8 +746,7 @@ module Analyzer::CSharp::Common
   # read only as the setting-gated optional prefix: early returns, then an
   # empty fall-through as the method's last statement (`if (seoUrls) return
   # "{lang}"; return string.Empty;` -> "").
-  # ponytail: that fall-through is taken as the default; the setting-gated
-  # value is not reported.
+  # The fall-through supplies the default. The setting-gated value is omitted.
   private def method_string_value(name : String, file : String, depth : Int32) : String?
     definition = /\bstring\??\s+#{Regex.escape(name)}\s*\(\s*\)\s*(=>|\{)/
     MAX_BASE_DEPTH.times do
@@ -870,7 +869,9 @@ module Analyzer::CSharp::Common
         ctors ||= constructors(type_name, masked)
         next unless ctors.any? { |params| params.any? { |param| Common.member_name(param).compare(m[3], case_insensitive: true) == 0 } }
       end
-      defs << "#{attrs} #{m[2].strip} #{m[3]}".strip
+      modifiers = block[m.end(1)...m.begin(2)]
+      required = modifiers.matches?(/\brequired\b/) ? "required " : ""
+      defs << "#{attrs} #{required}#{m[2].strip} #{m[3]}".strip
     end
     # A `[JsonConstructor]` binds its parameters by name: each is a key.
     (ctors || constructors(type_name, masked)).each do |params|
@@ -1019,7 +1020,9 @@ module Analyzer::CSharp::Common
   private def body_member_param(member_def : String, param_type : String) : Param?
     return if member_def.matches?(JSON_IGNORE_RE)
     cleaned = member_def.gsub(ATTRIBUTE_LIST_RE, "").sub(/=.*/m, "").strip
-    name = cleaned.match(/([A-Za-z_]\w*)\s*\z/).try(&.[1]) || return
+    ending = cleaned.match(/([A-Za-z_]\w*)\s*\z/) || return
+    name = ending[1]
+    type = cleaned[0...ending.begin(1)].strip.sub(/\A(?:(?:public|private|internal|protected|override|virtual|new|sealed|readonly|required)\s+)+/, "")
     # A model-bound member's `[FromQuery(Name = "x")]`/`[FromForm(…)]` wins;
     # a query string never reads a serializer name.
     if param_type != "json" && (bound = Common.explicit_binding_name(member_def))
@@ -1029,7 +1032,30 @@ module Analyzer::CSharp::Common
     elsif param_type == "json"
       name = Common.json_camel_case(name)
     end
-    Param.new(name, "", param_type)
+    param = Param.new(name, "", param_type)
+    if param_type == "json"
+      param.schema = json_member_schema(type)
+      param.required = true if member_def.matches?(/(?:\brequired\s+|\[\s*(?:[\w.]+\.)?JsonRequired(?:Attribute)?\b)/)
+    end
+    param
+  end
+
+  private def json_member_schema(type : String) : ParamSchema?
+    type = type.strip.rchop('?')
+    return ParamSchema.new("string") if type.in?("byte[]", "Byte[]", "System.Byte[]")
+    if element = type.match(JSON_COLLECTION_BODY_RE)
+      return ParamSchema.new("array", items: json_member_schema(element[1]? || element[2]))
+    end
+    case type.lchop("System.")
+    when "bool", "Boolean"
+      ParamSchema.new("boolean")
+    when "byte", "Byte", "sbyte", "SByte", "short", "Int16", "ushort", "UInt16", "int", "Int32", "uint", "UInt32", "long", "Int64", "ulong", "UInt64"
+      ParamSchema.new("integer")
+    when "float", "Single", "double", "Double", "decimal", "Decimal"
+      ParamSchema.new("number")
+    when "string", "String", "char", "Char", "Guid", "DateTime", "DateTimeOffset", "DateOnly", "TimeOnly"
+      ParamSchema.new("string")
+    end
   end
 
   # The JSON camelCase naming policy (System.Text.Json and Json.NET agree):

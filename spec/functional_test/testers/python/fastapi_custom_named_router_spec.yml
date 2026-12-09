@@ -1,0 +1,9 @@
+# A project-defined APIRouter subclass can have a name with no `Router`
+# substring. Its constructor must still pass the FastAPI discovery gate.
+fixture: fixtures/python/fastapi_custom_named_router/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/v1/users/{user_id}"
+    method: "GET"
+    params:
+      - {name: "user_id", type: "path"}

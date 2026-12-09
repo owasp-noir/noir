@@ -34,8 +34,8 @@ module Analyzer::Python
 
         mod ||= module_name(path)
         url = "/api/method/#{mod}.#{deco.def_name}"
-        # ponytail: no literal `methods=` means GET, POST, PUT, DELETE and
-        # QUERY are all accepted; only the two clients use are emitted.
+        # Without literal `methods=`, Frappe accepts GET, POST, PUT, DELETE, and QUERY. Emit the two
+        # verbs used by its clients.
         declared = deco.keywords["methods"]?.try(&.upcase)
         methods = declared && deco.methods.all? { |m| declared.includes?(m) } ? deco.methods : ["GET", "POST"]
         guest = TRUTHY.includes?(deco.keywords["allow_guest"]?)

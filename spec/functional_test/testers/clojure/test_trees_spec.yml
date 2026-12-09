@@ -1,8 +1,10 @@
 # `test/` and `perf-test/` trees and `foo_test.clj` files hold test handlers
 # and router micro-benchmarks nothing serves; `contest/` is not a test tree.
 fixture: fixtures/clojure/test_trees/
-counts: {techs: 4, endpoints: 5}
+counts: {techs: 4, endpoints: 6}
 endpoints:
+  - url: "/api/compojure-mounted-live"
+    method: "GET"
   - url: "/compojure-live"
     method: "GET"
   - url: "/reitit-live"

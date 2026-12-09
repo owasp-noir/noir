@@ -259,7 +259,6 @@ class SpringAuthTagger < FrameworkTagger
       @guard_followed = false
       endpoint = check_endpoint(endpoint)
       if @guard_tagged && !@guard_followed
-        # ponytail: per endpoint, not per guard; add a field on ai_context.guards if readers need to distinguish individual guards.
         endpoint.resolution = (endpoint.resolution || {} of String => String).merge({"guard" => Endpoint::RESOLUTION_HEURISTIC})
       end
       endpoint
@@ -1061,7 +1060,7 @@ class SpringAuthTagger < FrameworkTagger
   # A statement that is one call (`sendUnauthorized(res)`, `throw ForbiddenException()`), and its name.
   STATEMENT_CALL = /\A(?:return\s+|throw\s+(?:new\s+)?)?(?:[\w$]+\s*(?:\(\s*\))?\s*\.\s*)*([\w$]+)\s*\(/
   # Filters that refuse for another reason than a missing credential.
-  # ponytail: a name list; a filter named for its credential check is not read further.
+  # Credential-related filter names are matched without reading the filter body.
   NON_AUTH_FILTER_NAME = /Csrf|Xsrf|Origin|Refer|RateLimit|Throttl|Cors|Xss/i
   # Reading what the caller presents as a credential. Without one, a filter
   # that refuses with 403 checks something else (a Referer allowlist, an IP).
@@ -1322,7 +1321,7 @@ class SpringAuthTagger < FrameworkTagger
       break unless paren_close = Noir::JSLiteralScanner.find_matching_paren(masked, paren)
       break unless (catch_open = masked.index('{', paren_close)) && (catch_close = Noir::JSLiteralScanner.find_matching_brace(masked, catch_open))
       caught = walk_block(text[(catch_open + 1)...catch_close], reading)
-      # ponytail: assumes the call throws for a missing credential, as a validator does.
+      # Assume the validator throws for missing credentials.
       return caught if hands_credential && (caught[0].guard? || caught[0].refused?)
       offset = catch_close + 1
       rest = masked[offset..]
@@ -1917,9 +1916,8 @@ class SpringAuthTagger < FrameworkTagger
         reg.patterns.try &.each { |pattern| mappings << {pattern, reg.file_path, reg.line, reg.settings} }
       end
       # Spring Boot maps a filter bean it finds no registration for to `/*`.
-      # ponytail: a `@Component @WebFilter` class is read as its `@WebFilter`
-      # patterns, and a `@Component` that is also registered as its
-      # registration's, though Boot registers that bean for `/*` as well.
+      # Use `@WebFilter` or explicit registration patterns even for components that Boot also
+      # registers on `/*`.
       bean = (filter.component && scanned_by?(filter, app)) || @bean_types.any? { |owner, type| type == filter.name && applies.call(owner) }
       if registrations.empty? && filter.web_filter_patterns.nil? && bean
         mappings << {"/*", filter.file_path, filter.line, [] of String}
@@ -1974,9 +1972,7 @@ class SpringAuthTagger < FrameworkTagger
   # matchers and interceptor patterns are written relative to the
   # DispatcherServlet.
   #
-  # ponytail: an ant matcher spelled with the servlet path
-  # (`antMatchers("/app/admin/**")`) no longer meets the stripped URL; record
-  # each rule's matcher kind if that shape turns up.
+  # Ant matchers that include the servlet path may miss because matching uses the stripped URL.
   private def path_within_app(url : String, app : String?) : String
     return url unless app
     CONTEXT_PATH_KEYS.each do |key|

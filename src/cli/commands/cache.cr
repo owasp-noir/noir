@@ -38,9 +38,6 @@ module Noir::CLI::CacheCommand
         # future router change both behave.
       else
         if flag?(a)
-          # Previously an unknown flag was taken as a positional and then
-          # ignored, so `noir cache clear --dry-run` cleared the cache for
-          # real while reading like a no-op rehearsal.
           error ||= "Unknown option: #{a}. Run `noir cache --help`."
         elsif action.nil?
           action = a

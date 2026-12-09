@@ -205,15 +205,8 @@ class KtorAuthTagger < FrameworkTagger
     nil
   end
 
-  # Scan the route's own handler body — and only it — for principal/session
-  # access.
-  #
-  # This used to start one line *below* the route with `brace_depth = 1`,
-  # assuming the handler's `{` was still open. For `get("/public") { … }`,
-  # closed on its own line, that assumption is false and the walk marched
-  # straight into the next route's body: a public route inherited its
-  # neighbour's `call.principal<…>()`. Seed the depth from the route line
-  # instead, and scan that line too so a one-line handler is read at all.
+  # Include the declaration line so one-line handlers are read and their closed braces
+  # keep the scan from reaching the next handler.
   private def check_route_auth(lines : Array(String), code_lines : Array(String), route_line : Int32, file : String) : String?
     idx = route_line
     end_idx = [route_line + 15, lines.size - 1].min
@@ -271,9 +264,7 @@ class KtorAuthTagger < FrameworkTagger
   # a string or a comment, a refusal that does not test the principal (a
   # feature flag, a rate limit), and a guest-only `!= null` check guard
   # nothing.
-  # ponytail: a helper in a sibling Gradle module the handler's module
-  # depends on (`project(":auth")`) is not read; that misses a guard, never
-  # invents one.
+  # Helpers in sibling Gradle project dependencies are outside the lookup.
   HELPER_DEFINITION = /\bfun\s+(?:<[^>\n]*>\s*)?(?:ApplicationCall|RoutingCall)\.(\w+)\s*\(/
   PRINCIPAL_READ    = /(?:call\.)?(?:authentication\.)?(?:principal|sessions\.get)\s*<[^<>\n]*>\s*\([^()\n]*\)/
   READ_ONLY         = /\A#{PRINCIPAL_READ.source}\z/

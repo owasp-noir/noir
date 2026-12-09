@@ -670,8 +670,7 @@ module DjangoMiddlewareGuard
     sample.open_ended && value.starts_with?(sample.static) ? MwTri::Choice : MwTri::F
   end
 
-  # ponytail: a `<path:...>` endpoint counts as possibly matching any
-  # pattern; matching the pattern against its fixed prefix would sharpen it.
+  # A `<path:...>` endpoint can match any pattern for this check.
   private def mw_regex(sample : MwSample, value : String, kind : String) : MwTri
     source = case kind
              when "match"     then "\\A(?:#{value})"

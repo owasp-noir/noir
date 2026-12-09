@@ -239,7 +239,6 @@ class GoAuthTagger < FrameworkTagger
       check_endpoint(endpoint)
       guarded = endpoint.tags.any? { |tag| tag.tagger == "go_auth" && tag.name.in?("auth", "authz") }
       if guarded && !@guard_followed && !structural_guard?(endpoint)
-        # ponytail: per endpoint, not per guard; add a field on ai_context.guards if readers need to distinguish individual guards.
         endpoint.resolution = (endpoint.resolution || {} of String => String).merge({"guard" => Endpoint::RESOLUTION_HEURISTIC})
       end
       endpoint
@@ -393,8 +392,7 @@ class GoAuthTagger < FrameworkTagger
   # builds (`srv := http.NewServer(http.Middleware(jwt.Server(...)))`,
   # `opts = append(opts, http.Middleware(...))`) runs for every route of
   # that server (see `served_by?`).
-  # ponytail: `selector.Server(jwt.Server(...)).Match(whitelist)` is not a
-  # guard: the whitelist is not modelled.
+  # Selector whitelists are unresolved, so the wrapped middleware does not count as a guard.
   private def register_server_scopes(file : String, lines : Array(String), index : Int32)
     statement = statement_text(lines, index)
     start = statement.match(SERVER_MIDDLEWARE) || return
@@ -572,8 +570,7 @@ class GoAuthTagger < FrameworkTagger
   # one) -> the struct, and `func (c *Ctrl) Profile(ctx context.Context,
   # req *v1.ProfileReq)` -> `ProfileReq`. A method value (`auth.Protected`)
   # mounts that method alone.
-  # ponytail: by type name; two packages declaring the same request type
-  # name share a verdict.
+  # Same-named request types in different packages share a verdict.
   private def bound_request_types(arg : String, file : String) : Array(String)
     arg = arg.strip
     method = nil
@@ -646,8 +643,7 @@ class GoAuthTagger < FrameworkTagger
     # parent's own `apiV1.GET("users")`. Its middleware is credited only to
     # routes registered on that variable in this file, inside the block that
     # declares it: a sibling block's `g := e.Group("")` is another variable.
-    # ponytail: routes such a group hands to a helper in another file
-    # (`registerAuth(authV1)`) resolve by name only.
+    # Group routes handed to a helper in another file are resolved by name alone.
     receiver = stripped.match(REGISTRATION_RECEIVER).try &.[1]
     # The guard also stays on the group variable, for the registrars it is
     # handed to (see `registrar_guards`).
@@ -816,8 +812,7 @@ class GoAuthTagger < FrameworkTagger
   end
 
   # The expression first bound to `name` in `file`.
-  # ponytail: file-wide, not per function; a name rebound in another
-  # function of the same file reads the first binding.
+  # The first binding in the file wins, including when another function rebinds the name.
   private def local_binding(file : String, name : String) : String?
     bindings = @bindings.put_if_absent(file) do
       map = Hash(String, String).new
@@ -847,9 +842,8 @@ class GoAuthTagger < FrameworkTagger
   # field's `a.V.Verify(c)`), it is nil, so the name decides as for a
   # middleware whose definition is not in the scan; the second value says
   # it was found (its own name decides, not the value's).
-  # ponytail: same package plus a sibling package directory named like the
-  # qualifier (or the local's type package), one hop deep; a guard reached
-  # through such a delegated call still resolves by name only.
+  # Follow one call into the same package or a sibling directory named for the qualifier or receiver
+  # type. The delegated guard still resolves by name.
   private def definition_verdict(qualifier : String, name : String, file : String, fields : Hash(String, String)?, route_path : String? = nil, route_method : String? = nil) : {Guard?, Bool, Bool}
     dir = File.dirname(file)
     bodies = [] of Noir::GoCalleeExtractor::FunctionBody
@@ -883,8 +877,7 @@ class GoAuthTagger < FrameworkTagger
 
   @scope_body_safe = Hash({String, Int32, Int32, String}, Bool).new
 
-  # ponytail: unread bypass predicates and path/method-aware middleware stay
-  # matched; promote them only after every exemption is read for the route.
+  # Middleware with unresolved bypass predicates or path and method exemptions stays matched.
   private def scope_body_safe?(body : Noir::GoCalleeExtractor::FunctionBody, fields : Hash(String, String)? = nil, hops : Int32 = 3) : Bool
     @scope_body_safe.put_if_absent({body.file_path, body.start_row, hops, fields.to_s}) do
       source = Noir::CComments.strip(body.source, quotes: %("'`))
@@ -991,8 +984,8 @@ class GoAuthTagger < FrameworkTagger
   # a function of the package that stops or answers. Anything else (another
   # framework's shape, a bare call handed the context, which may abort it) is
   # not one. A name that reads as a guard does not make such a body one.
-  # ponytail: a delegate on another value (`am.svc.Get(ctx, t)`) is not
-  # followed; one that aborts the context and returns a value is misread.
+  # Delegates on another receiver are unresolved, including ones that can abort the context and
+  # return a value.
   private def pass_through?(body : Noir::GoCalleeExtractor::FunctionBody) : Bool
     lines = Noir::CComments.strip(body.source, quotes: %("'`)).gsub(STRING_LITERAL, %("")).lines.map(&.strip).reject(&.empty?)
     open = lines.index(&.matches?(GIN_MIDDLEWARE_CLOSURE)) || return false
@@ -1304,8 +1297,9 @@ class GoAuthTagger < FrameworkTagger
     m[2].match(RECEIVER_STATEMENT)
   end
 
-  # ponytail: credential predicates retain semantic name evidence (including stubs); use typed call/result dataflow to prove their reads.
-  # ponytail: bounded lexical provenance, not Go dataflow; use typed AST values for aliases, shadowing and multi-line expressions.
+  # Credential predicates can match by name, including stubs.
+  # The bounded lexical walk does not track value flow through aliases, shadowing, or multiline
+  # expressions.
   IDENTITY_LOOKUP   = /\b(?:(?:Get|Current|Lookup|Find|Parse|Read|Extract|Load|Fetch)?(?:User|Session|Token|Credential|Identity|Principal)\w*\s*\(|(?:token|session|jwt)\s*\.|\w*Cookie\w*\s*\(|\w+\.\s*(?:GetHeader|BasicAuth|Header\s*\.\s*Get)\s*\(|\.\s*(?:Get|GetString|Value)\s*\(\s*"(?:user|session|identity|principal)")/i
   CALLER_ASSIGNMENT = /\A(\w+(?:\s*,\s*\w+)*)\s*:?=(?!=)\s*(.+)/
   CALLER_IDENTITY   = /\A(?:user|usr|doer|sess|session|identity|principal|claims|credential|token|api_?key|admin|perm|permission|role|isAdmin|isMember|isSigned|authenticated|loggedIn)\z/i
@@ -1413,8 +1407,7 @@ class GoAuthTagger < FrameworkTagger
   # block down to it is a function, a closure or a loop, so a hand-on in a
   # closure inside a skip arm (`if public { run(func() { next(w, r) }) }`)
   # stays conditional.
-  # ponytail: a closure is assumed to run when reached; one stored or
-  # started (`go func() { next(...) }()`) reads as a hand-on too.
+  # Closure bodies count as reachable even when stored for later or launched asynchronously.
   private def unconditional?(blocks : Array(Char)) : Bool
     blocks.all? { |kind| kind == 'f' || kind == 'l' }
   end
@@ -1493,8 +1486,8 @@ class GoAuthTagger < FrameworkTagger
   # true }` and a final `return <test>`, the tests being `strings.HasPrefix`
   # / `HasSuffix`, `==` / `!=` on the path and calls to other such
   # predicates, joined by `||`, `&&` and `!`. Nil for anything else.
-  # ponytail: the route path as declared; a predicate behind
-  # `http.StripPrefix` sees the stripped path.
+  # Match the declared route path. A predicate behind `http.StripPrefix` receives a trimmed path at
+  # runtime.
   private def path_predicate(body : Noir::GoCalleeExtractor::FunctionBody, path : String, depth : Int32 = 0) : Bool?
     return if depth > 3
     source = Noir::CComments.strip(body.source, quotes: %("'`))
@@ -2067,8 +2060,7 @@ class GoAuthTagger < FrameworkTagger
   # (see `body_verdict`). A mux is guarded by its wrappers only when every
   # use that serves it is wrapped (`root.Handle("/api/", auth(api))` next to
   # `root.Handle("/legacy/", api)` leaves it open).
-  # ponytail: within that function; a mux handed in as a parameter, or
-  # returned to a caller that wraps it, is not followed.
+  # Follow muxes within the declaring function. Parameters and returns are outside this lookup.
   @serve_mux_files = Hash(String, Noir::TreeSitterGoRouteExtractor::ServeMuxMiddleware).new
 
   private def net_http_guards(endpoint : Endpoint)
@@ -2747,8 +2739,7 @@ class GoAuthTagger < FrameworkTagger
   #
   # A router handed in as a parameter, or built some other way, may be the
   # owner's, so it is left to the prefix.
-  # ponytail: one hop; a router mounted through a helper of a helper is
-  # judged by the call the owner's function makes.
+  # The lookup follows one mount call from the owning function.
   private def other_router?(endpoint : Endpoint, owner : Gate, ordered : Bool) : Bool
     use_row = owner[:rows].begin
     owner_lines = read_file_lines(owner[:file]) || return false
@@ -2874,9 +2865,8 @@ class GoAuthTagger < FrameworkTagger
   # derived from) above the call in the caller's function. A call handing it
   # anything else (an expression, its own parameter, the helper as a value)
   # leaves the route unguarded.
-  # ponytail: three registrars deep (see `registrar_call_tags`).
-  # An endpoint merged from several Go routes (the same method and path in
-  # two registrars) needs the guard on each of them.
+  # Follow up to three registrar calls. When several registrars contribute the same endpoint, each
+  # must supply a guard.
   private def registrar_guards(endpoint : Endpoint) : Array(Tag)
     return [] of Tag if @group_uses.empty? || PREFIX_MATCHED_MIDDLEWARE.includes?(endpoint.details.technology)
     per_route = endpoint.details.code_paths.compact_map do |path_info|

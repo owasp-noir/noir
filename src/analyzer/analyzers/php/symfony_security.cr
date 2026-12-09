@@ -68,8 +68,8 @@ module Analyzer::Php::SymfonySecurity
     # Roles an anonymous caller of `method url` lacks, or nil when it gets
     # through (or the config cannot tell).
     def required_roles(method : String, url : String) : Array(String)?
-      # ponytail: placeholders become one sample segment, so a rule only some
-      # values of `{slug}` would match is decided by that one sample.
+      # Each placeholder is represented by one sample segment. A selective rule is evaluated against
+      # that sample.
       path = url.gsub(/\{[^}]*\}/, "1")
       # An undecidable entry only blocks the answer for paths it covers; it
       # is tried against a second sample too, so `^/page/[a-z]` covers `{slug}`.

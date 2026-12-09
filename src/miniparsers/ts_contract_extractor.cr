@@ -21,9 +21,7 @@ module Noir
   # the file so the outer prefix applies, and are then not reported on
   # their own a second time.
   #
-  # ponytail: same-file resolution only; a router assembled from imported
-  # sub-routers reports each one under its own prefix. Follow imports via
-  # `ImportGraph` if that turns out common.
+  # Imported sub-routers keep their own prefixes because resolution stays within one file.
   module TSContractExtractor
     extend self
 

@@ -414,9 +414,8 @@ module Analyzer::Python
     # app imported from another module into `@cross_list_prefixes` and
     # `@cross_app_prefixes`. Nodes are `"file\0list"` and `"file\0@app"`;
     # an app node mounts its own route lists with no prefix of its own.
-    # ponytail: a mount nested in an inline `Mount('/a', routes=[...])`
-    # does not take `/a`, and a module list mounted only through another
-    # local list of a mounted module is seeded at the root.
+    # Nested inline mounts miss the outer prefix. A module list reached only through another local
+    # list starts at the root.
     private def collect_cross_module_mounts : Nil
       edges = [] of Tuple(::String, ::String, ::String)
       seeds = Hash(::String, Array(::String)).new { |hash, key| hash[key] = [] of ::String }

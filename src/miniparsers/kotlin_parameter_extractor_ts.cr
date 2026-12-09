@@ -1729,8 +1729,7 @@ module Noir
         end
       end
 
-      # ponytail: this still walks every visible class once per controller;
-      # memoise it per layer if a deep DTO hierarchy shows up.
+      # The lookup walks every visible class once per controller.
       resolve_inheritance!(result, supers, origin, File.dirname(path))
       result
     end

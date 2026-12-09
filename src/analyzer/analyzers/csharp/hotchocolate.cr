@@ -282,8 +282,8 @@ module Analyzer::CSharp
     # `descriptor.Field("name")` literal fields (with `.Argument("x", …)`),
     # plus the explicit-binding and `Ignore(f => f.X)` filters on the runtime
     # type's members.
-    # ponytail: `.Name("x")` renames and argument types are not read; a
-    # lambda-bound field keeps its member-derived name, literal arguments are typed String.
+    # Lambda-bound fields keep their member-derived names, and literal arguments are typed as
+    # String. `.Name(...)` overrides are ignored.
     private def read_descriptor(info : ClassInfo, body : String)
       body.scan(/\.Field\s*\(\s*@?"(\w+)"/) do |lm|
         start = lm.end(0)
@@ -416,9 +416,8 @@ module Analyzer::CSharp
 
     private def emit(classes : Hash(String, Array(ClassInfo)), registered : Hash(String, String),
                      mount : String, conventions : Bool)
-      # ponytail: one schema per scan — roots, mount path and conventions are
-      # pooled across every project and named schemas (`AddGraphQLServer("x")`);
-      # scope them by `.csproj` root (Common.project_roots) if multi-schema repos matter.
+      # All projects and named schemas in the scan share one set of roots, mount path, and
+      # conventions.
       seen = Set(Tuple(String, String)).new
       classes.each_value do |infos|
         infos.each do |info|

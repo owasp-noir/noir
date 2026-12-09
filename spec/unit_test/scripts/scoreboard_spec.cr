@@ -17,6 +17,32 @@ private def scoreboard_report(*rows, detected = [] of String)
 end
 
 describe Scoreboard do
+  it "compares declared scalar and nested types without inventing missing shapes" do
+    merged = scoreboard_row("/orders", %w[go_gin oas3], method: "POST")
+    document = scoreboard_row("/orders", %w[oas3], method: "POST")
+    code = scoreboard_row("/orders", %w[go_gin], method: "POST")
+    document.as_h["params"] = JSON.parse(<<-JSON)
+      [
+        {"name":"items","param_type":"json","schema":{"data_type":"array","items":{"data_type":"object","properties":[
+          {"name":"quantity","schema":{"data_type":"integer"}},
+          {"name":"gift","schema":{"data_type":"boolean"}}
+        ]}}}
+      ]
+      JSON
+    code.as_h["params"] = JSON.parse(<<-JSON)
+      [
+        {"name":"items","param_type":"body","schema":{"data_type":"array","items":{"data_type":"object","properties":[
+          {"name":"quantity","schema":{"data_type":"string"}},
+          {"name":"gift"}
+        ]}}}
+      ]
+      JSON
+    types = Scoreboard.matched_measurements(scoreboard_report(merged), scoreboard_report(code), scoreboard_report(document), "go_gin")["typed_parameters"]
+    types["both"].as_i.should eq(2)
+    types["spec_only"].as_i.should eq(2)
+    types["code_only"].as_i.should eq(1)
+  end
+
   it "scores merged HTTP contributors and marks only code endpoints" do
     report = JSON.parse(<<-JSON)
       {"endpoints":[
