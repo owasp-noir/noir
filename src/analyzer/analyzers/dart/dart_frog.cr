@@ -239,7 +239,7 @@ module Analyzer::Dart
       return unless methods.all? { |verb| branches.has_key?(verb) }
 
       common_params = Helper.request_params(mask_method_switch(body, method_switch))
-      handler_calls = branches.values.flat_map { |branch| local_handler_calls(branch[:body]) }.uniq
+      handler_calls = branches.values.flat_map { |branch| local_handler_calls(branch[:body]) }.uniq!
       function_bodies = local_function_bodies(cleaned, handler_calls)
       methods.each_with_object({} of String => Array(Param)) do |verb, result|
         branch = branches[verb]?
@@ -421,7 +421,7 @@ module Analyzer::Dart
         name = entry[0]
         next if name.includes?('.') || name.empty?
         name if name[0] == '_' || name[0].lowercase?
-      end.uniq
+      end.uniq!
     end
 
     private def unique_params(params : Array(Param)) : Array(Param)
