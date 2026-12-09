@@ -31,6 +31,19 @@
   <input type="password" name="j_password">
 </form>
 
+<!-- Dialog forms close locally and do not submit their named controls. -->
+<dialog id="food-edit">
+  <form method="dialog" action="#">
+    <input type="hidden" name="dialogOnly">
+    <button type="submit">Close</button>
+  </form>
+</dialog>
+
+<!-- Browsers ignore later duplicate attributes; preserve the first method. -->
+<form action="duplicate-method" method="POST"method="dialog">
+  <input type="text" name="firstWins">
+</form>
+
 <form method="POST" action="//external.example/submit">
   <input type="text" name="ignored">
 </form>
