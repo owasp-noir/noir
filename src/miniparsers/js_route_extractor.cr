@@ -1978,7 +1978,10 @@ module Noir
         end
       end
       constants.merge!(string_constants(content))
-      JSMountPrefix.environment_constants(content, file_path, constants) if mark_defaults
+      if mark_defaults
+        JSMountPrefix.configured_prefix_constants(content, file_path, constants)
+        JSMountPrefix.environment_constants(content, file_path, constants)
+      end
       constants
     end
 
