@@ -29,6 +29,14 @@ describe Noir::JacksonNaming do
     Noir::JacksonNaming.translate("userId", "lowercamelcase").should eq("userId")
   end
 
+  it "drops one leading underscore in snake case, like Jackson" do
+    Noir::JacksonNaming.translate("_userName", "snakecase").should eq("user_name")
+    Noir::JacksonNaming.translate("_User", "snakecase").should eq("user")
+    Noir::JacksonNaming.translate("__user", "snakecase").should eq("_user")
+    Noir::JacksonNaming.translate("_id", "uppersnakecase").should eq("ID")
+    Noir::JacksonNaming.translate("_", "snakecase").should eq("_")
+  end
+
   it "reads @JsonRootName and UNWRAP_ROOT_VALUE (#3271)" do
     Noir::JacksonNaming.annotation_root_name(%(@JsonRootName("user"))).should eq("user")
     Noir::JacksonNaming.annotation_root_name(%(@com.fasterxml.jackson.annotation.JsonRootName(value = "user"))).should eq("user")

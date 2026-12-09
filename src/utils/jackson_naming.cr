@@ -56,12 +56,16 @@ module Noir
     end
 
     # Jackson's `SnakeCaseStrategy`: `_` before each run of capitals, then
-    # lower case (`userURLValue` -> `user_urlvalue`).
+    # lower case (`userURLValue` -> `user_urlvalue`). One leading `_` is
+    # dropped (`_userName` -> `user_name`), unless it is the whole name.
     private def snake(name : String) : String
+      return name if name == "_"
+
       String.build do |io|
         last = '\0'
         prev_translated = false
-        name.each_char do |char|
+        name.each_char_with_index do |char, index|
+          next if index == 0 && char == '_'
           if char.uppercase?
             io << '_' if !prev_translated && last != '\0' && last != '_'
             char = char.downcase
