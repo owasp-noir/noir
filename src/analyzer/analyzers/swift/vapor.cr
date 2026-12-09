@@ -128,6 +128,7 @@ module Analyzer::Swift
     # "hello" -> /hello
     # "users", ":id" -> /users/:id
     # "api", "users", ":userID" -> /api/users/:userID
+    # "todos", Todo.parameter -> /todos/:todo
     # SiteURL.faq.pathComponents -> /SiteURL.faq
     # ":owner", .fragment(.faviconIco) -> /:owner/.fragment(.faviconIco)
     def parse_route_path(route_args : String) : String
@@ -156,6 +157,11 @@ module Analyzer::Swift
     # middleware, not a path, and stays dropped so
     # `grouped(AuthMiddleware()).grouped("secure")` keeps `/secure`.
     private def unresolved_path_segment(seg : String) : String?
+      # Vapor's `Type.parameter` uses the lowercase type name as its route slug.
+      if match = seg.match(/^([A-Z][A-Za-z0-9_]*)\.parameter$/)
+        return ":#{match[1].downcase}"
+      end
+
       if seg.matches?(/\.pathComponents(?:\(\))?$/)
         name = seg.sub(/\.pathComponents(?:\(\))?$/, "").strip
         return name unless name.empty?
