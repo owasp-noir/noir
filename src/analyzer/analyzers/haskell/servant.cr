@@ -885,7 +885,7 @@ module Analyzer::Haskell
             depth -= 1
             if depth == 0
               return text.byte_slice(1, i - 1).strip if i < bytes.size - 1
-              return nil
+              return
             end
           end
         end

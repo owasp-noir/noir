@@ -78,27 +78,27 @@ module Analyzer::Haskell
               # options on the SAME line (the common inline shape); otherwise
               # attribute to the root.
               target = root_url
-              if m = line.match(COMMAND)
-                target = "#{root_url}/#{m[1]}"
+              if cmd = line.match(COMMAND)
+                target = "#{root_url}/#{cmd[1]}"
                 fetch_endpoint(endpoints, target, path, line_no)
               end
-              line.scan(LONG) do |m|
-                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(m[1], "", "flag"))
+              line.scan(LONG) do |match|
+                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(match[1], "", "flag"))
               end
-              line.scan(ARGUMENT) do |m|
-                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(m[1].downcase, "", "argument"))
+              line.scan(ARGUMENT) do |match|
+                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(match[1].downcase, "", "argument"))
               end
-              line.scan(TURTLE_OPT) do |m|
-                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(m[1], "", "flag"))
+              line.scan(TURTLE_OPT) do |match|
+                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(match[1], "", "flag"))
               end
-              line.scan(TURTLE_SWITCH) do |m|
-                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(m[1], "", "flag"))
+              line.scan(TURTLE_SWITCH) do |match|
+                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(match[1], "", "flag"))
               end
-              line.scan(TURTLE_ARG) do |m|
-                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(m[1], "", "argument"))
+              line.scan(TURTLE_ARG) do |match|
+                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(match[1], "", "argument"))
               end
-              line.scan(TURTLE_ARG_FN) do |m|
-                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(m[1], "", "argument"))
+              line.scan(TURTLE_ARG_FN) do |match|
+                fetch_endpoint(endpoints, target, path, line_no).push_param(Param.new(match[1], "", "argument"))
               end
               if has_getopt && line.includes?("Option")
                 line.scan(GETOPT_OPTION) do |gm|
