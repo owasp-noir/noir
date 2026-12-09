@@ -29,7 +29,7 @@ module Analyzer::C
       source = unit.source
       endpoints = [] of Endpoint
 
-      source.scan(COMPARE_RE) do |match|
+      Noir::CHttpSupport.each_code_match(source, COMPARE_RE) do |match|
         call_start = match.byte_begin(0)
         open_paren = match.byte_end(0) - 1
         close = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')') || next
@@ -44,12 +44,12 @@ module Analyzer::C
         end
         url = Noir::CHttpSupport.route_path(url) || next
         # `strncmp(url, "/api/", 5)` matches the whole subtree.
-        url += "*" if match[0].starts_with?("strn")
+        url += "*" if match[0].starts_with?("strn") && !url.ends_with?('*')
         endpoints.concat Noir::CHttpSupport.compared_route(unit, path, url, call_start, close, include_callee)
       end
       return endpoints unless endpoints.empty?
 
-      source.scan(DAEMON_RE) do |match|
+      Noir::CHttpSupport.each_code_match(source, DAEMON_RE) do |match|
         args, _ = Noir::CHttpSupport.call_args(source, match.byte_end(0) - 1) || next
         body = Noir::CHttpSupport.handler_body(unit, args[4]?) || next
         line = Noir::CHttpSupport.line_of(unit, match.byte_begin(0))

@@ -25,7 +25,7 @@ module Analyzer::C
       source = unit.source
       endpoints = [] of Endpoint
 
-      source.scan(ROUTE_CALL_RE) do |match|
+      Noir::CHttpSupport.each_code_match(source, ROUTE_CALL_RE) do |match|
         call_start = match.byte_begin(0)
         open_paren = match.byte_end(0) - 1
         close = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')') || next

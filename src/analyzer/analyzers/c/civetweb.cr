@@ -30,7 +30,7 @@ module Analyzer::C
       endpoints = [] of Endpoint
       class_bodies : Hash(String, Tuple(String, Int32))? = nil
 
-      source.scan(REGISTER_RE) do |match|
+      Noir::CHttpSupport.each_code_match(source, REGISTER_RE) do |match|
         args, _ = Noir::CHttpSupport.call_args(source, match.byte_end(0) - 1) || next
         call = match[1]
         c_api = call.starts_with?("mg_")

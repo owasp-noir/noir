@@ -84,8 +84,125 @@ module Noir::CHttpSupport
     end
   end
 
+  DISABLED_IF_RE = /^[ \t]*#[ \t]*if[ \t]+\(?[ \t]*(?:0|false)\b/m
+
   def unit(content : String) : Unit
-    Unit.new(CppCalleeExtractor.strip_comments(content))
+    stripped = CppCalleeExtractor.strip_comments(content)
+    stripped = strip_disabled_blocks(stripped) if stripped.includes?("if") && stripped.matches?(DISABLED_IF_RE)
+    Unit.new(stripped)
+  end
+
+  # Blanks `#if 0 ... #endif` (and `#if (0)`, `#if false`) preprocessor blocks
+  # with spaces while preserving every newline so byte offsets and line numbers
+  # stay identical. Handles nested `#if`/`#ifdef`/`#ifndef` and re-enables on
+  # matching `#else` / non-zero `#elif`.
+  def strip_disabled_blocks(source : String) : String
+    bytes = nil.as(Bytes?)
+    size = source.bytesize
+    ptr = source.to_unsafe
+    i = 0
+    disabled_depth = 0
+
+    while i < size
+      line_start = i
+      line_end = i
+      while line_end < size && ptr[line_end] != '\n'.ord.to_u8
+        line_end += 1
+      end
+
+      # Check if this line starts with a preprocessor directive (`#...`).
+      j = line_start
+      while j < line_end && (ptr[j] == ' '.ord.to_u8 || ptr[j] == '\t'.ord.to_u8)
+        j += 1
+      end
+
+      if j < line_end && ptr[j] == '#'.ord.to_u8
+        k = j + 1
+        while k < line_end && (ptr[k] == ' '.ord.to_u8 || ptr[k] == '\t'.ord.to_u8)
+          k += 1
+        end
+        dir_start = k
+        while k < line_end && ptr[k].unsafe_chr.ascii_letter?
+          k += 1
+        end
+        directive = source.byte_slice(dir_start, k - dir_start)
+
+        if disabled_depth == 0
+          if directive == "if"
+            cond = source.byte_slice(k, line_end - k).strip
+            if cond == "0" || cond == "(0)" || cond == "false" || cond == "(false)"
+              disabled_depth = 1
+            end
+          end
+        else
+          case directive
+          when "if", "ifdef", "ifndef"
+            disabled_depth += 1
+          when "endif"
+            disabled_depth -= 1
+          when "else"
+            disabled_depth = 0 if disabled_depth == 1
+          when "elif"
+            if disabled_depth == 1
+              cond = source.byte_slice(k, line_end - k).strip
+              disabled_depth = 0 unless cond == "0" || cond == "(0)" || cond == "false" || cond == "(false)"
+            end
+          end
+        end
+      elsif disabled_depth > 0
+        buf = (bytes ||= source.to_slice.dup)
+        p = line_start
+        while p < line_end
+          buf[p] = ' '.ord.to_u8 unless buf[p] == '\r'.ord.to_u8
+          p += 1
+        end
+      end
+
+      i = line_end + 1
+    end
+
+    bytes ? String.new(bytes) : source
+  end
+
+  # Yields each match of `regex` in `source` whose start offset is outside
+  # string and char literals, in a single forward cursor pass (O(N) total).
+  def each_code_match(source : String, regex : Regex, & : Regex::MatchData ->) : Nil
+    size = source.bytesize
+    ptr = source.to_unsafe
+    cursor = 0
+    in_string = false
+    in_char = false
+
+    source.scan(regex) do |match|
+      target = match.byte_begin(0)
+      while cursor < target
+        byte = ptr[cursor]
+        if in_string
+          if byte == '\\'.ord.to_u8
+            cursor += 2
+            next
+          elsif byte == '"'.ord.to_u8
+            in_string = false
+          end
+        elsif in_char
+          if byte == '\\'.ord.to_u8
+            cursor += 2
+            next
+          elsif byte == '\''.ord.to_u8
+            in_char = false
+          end
+        else
+          if byte == '"'.ord.to_u8
+            in_string = true
+          elsif byte == '\''.ord.to_u8 && !digit_separator_at?(source, cursor, size)
+            in_char = true
+          end
+        end
+        cursor += 1
+      end
+      next if in_string || in_char
+      yield match
+    end
   end
 
   # 1-based line of a byte offset; `line_number_for` recounts from the start
@@ -258,11 +375,15 @@ module Noir::CHttpSupport
     end
   end
 
+  NON_ROUTE_PATH_RE = /\A\/(?:\.\.?\/?|\.)\z|\A\/\/|[\x00-\x20\x7f]|%(?:[+\-#0 *]|\d+|\.\d+|\.\*)*[diuoxXfFeEgGaAcspn]/
+
   # The URI pattern as a Noir URL: Mongoose `#` and CivetWeb `**` (match
   # anything) become `*`, CivetWeb's `$` end anchor is dropped. Nil for
-  # non-path patterns (`**.php$`, `""`).
+  # non-path patterns (`**.php$`, `""`), traversal guards (`"/.."`, `"/."`),
+  # whitespace/control strings, and printf format strings (`"/%s"`).
   def route_path(raw : String?) : String?
     return unless raw && raw.starts_with?('/')
+    return if raw.matches?(NON_ROUTE_PATH_RE)
     raw.rchop('$').gsub("**", "*").gsub('#', '*')
   end
 
@@ -333,6 +454,8 @@ module Noir::CHttpSupport
     arg.try(&.strip.match(HANDLER_NAME)).try { |m| body_of(unit, m[1]) }
   end
 
+  ASSIGN_OP_RE = /(?<![=!<>])=(?!=)/
+
   # A route found as a URI comparison inside a handler. The method comes
   # from the `if` condition, else from the branch it guards, else GET;
   # params come from the branch and the helpers it calls.
@@ -341,8 +464,16 @@ module Noir::CHttpSupport
     source = unit.source
     delim_pos, delim_char = find_next_code_char_any(source, '{', ';', close)
     cond_stop = delim_pos || source.bytesize
+    cond_start = statement_start_before(source, call_start)
+    prefix = source.byte_slice(cond_start, call_start - cond_start)
+    # Skip non-branch value assignments and ternary expressions such as
+    # `flags = mg_strcmp(hm->uri, mg_str("/")) == 0 ? MG_FS_DIR : ...;`.
+    if !prefix.matches?(/\bif\b/) && (prefix.matches?(ASSIGN_OP_RE) ||
+       (delim_char == ';' && source.byte_slice(close + 1, cond_stop - close - 1).includes?('?')))
+      return [] of Endpoint
+    end
     branch = branch_from_delim(unit, close, delim_pos, delim_char)
-    methods = methods_in(condition_around(source, call_start, cond_stop))
+    methods = methods_in(source.byte_slice(cond_start, cond_stop - cond_start))
     methods = methods_in(branch[0]) if methods.empty? && branch
     scope = branch ? with_callees(unit, branch[0]) : ""
     protocol = scope.includes?("mg_ws_upgrade") ? "ws" : "http"
@@ -375,9 +506,9 @@ module Noir::CHttpSupport
     {nil, '\0'}
   end
 
-  # The whole `if (...)` condition the URI test sits in: from the previous
-  # statement boundary (outside string literals) to the branch opener.
-  private def condition_around(source : String, call_start : Int32, stop : Int32) : String
+  # Byte offset right after the previous statement boundary (`{`, `}`, `;`)
+  # outside string literals before `call_start`.
+  private def statement_start_before(source : String, call_start : Int32) : Int32
     start = call_start - 1
     in_string = false
     ptr = source.to_unsafe
@@ -390,7 +521,7 @@ module Noir::CHttpSupport
       end
       start -= 1
     end
-    source.byte_slice(start + 1, stop - start - 1)
+    start + 1
   end
 
   private def escaped_quote?(source : String, quote_idx : Int32) : Bool
@@ -452,21 +583,24 @@ module Noir::CHttpSupport
     limit - 1
   end
 
-  private def skip_char_literal(source : String, index : Int32, limit : Int32) : Int32
+  private def digit_separator_at?(source : String, index : Int32, limit : Int32) : Bool
     ptr = source.to_unsafe
-    # C++14 digit separator (`1'000`) is not a char literal.
-    if index > 0 && index + 1 < limit &&
-       ptr[index - 1].unsafe_chr.ascii_alphanumeric? &&
-       ptr[index + 1].unsafe_chr.ascii_alphanumeric?
-      s = index - 1
-      while s > 0
-        c = ptr[s - 1].unsafe_chr
-        break unless c.ascii_alphanumeric? || c == '_' || c == '\'' || c == '.'
-        s -= 1
-      end
-      return index if ptr[s].unsafe_chr.ascii_number?
+    return false unless index > 0 && index + 1 < limit &&
+                        ptr[index - 1].unsafe_chr.ascii_alphanumeric? &&
+                        ptr[index + 1].unsafe_chr.ascii_alphanumeric?
+    s = index - 1
+    while s > 0
+      c = ptr[s - 1].unsafe_chr
+      break unless c.ascii_alphanumeric? || c == '_' || c == '\'' || c == '.'
+      s -= 1
     end
+    ptr[s].unsafe_chr.ascii_number?
+  end
 
+  private def skip_char_literal(source : String, index : Int32, limit : Int32) : Int32
+    return index if digit_separator_at?(source, index, limit)
+
+    ptr = source.to_unsafe
     i = index + 1
     while i < limit
       byte = ptr[i]
