@@ -60,7 +60,7 @@ module Analyzer::Php
       parser = Noir::PhpBlockParser.new(content)
       content = parser.lexer.without_comments
       route_attributes(content, parser).each do |attr|
-        # ponytail: a class-level `#[Route]` (a prefix) is skipped, not applied.
+        # Only method-level `#[Route]` attributes are read. Class-level prefixes are skipped.
         next unless attr.on_class == false
         next unless route_path = extract_symfony_route_path(attr.args).presence
         methods = route_methods(attr)

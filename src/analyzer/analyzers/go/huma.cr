@@ -181,8 +181,7 @@ module Analyzer::Go
       # are relative to it; vikunja mounts its Huma API on the Echo group at
       # that same `GroupPrefix`. Only a relative path counts: an absolute
       # URL usually names a proxy in front of the app.
-      # ponytail: per package, not per API object: a package building two
-      # APIs with different servers gets the first one's.
+      # All APIs in a package use the first server configuration found for that package.
       def resolve_base_path(contents : Array(String)) : Nil
         literal, name = @server || return
         if name
@@ -307,8 +306,7 @@ module Analyzer::Go
     # own. vikunja calls it after registering its whole v2 API. It skips an
     # operation whose metadata sets `"autopatch": false`, and a PUT without
     # a JSON object body (`unpatchable`).
-    # ponytail: the operations of the package that calls it, not of every
-    # package registering on that API.
+    # Only the calling package's operations are included.
     private def auto_patches(endpoints : Array(Endpoint), packages : Hash(String, PackageInfo),
                              unpatchable : Set({String, String, String})) : Array(Endpoint)
       patches = [] of Endpoint

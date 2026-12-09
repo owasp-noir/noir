@@ -650,7 +650,7 @@ module Analyzer::Java
     # `project(':x') {}` that scopes it to one module. Last come the library
     # modules the module depends on (`spring_library_dependency`).
     #
-    # ponytail: Gradle convention plugins (`buildSrc`) are not followed.
+    # Gradle convention plugins in `buildSrc` are ignored.
     private def spring_build_dependency(project_root : String, pattern : Regex) : PathInfo?
       excluded = Set(String).new
       each_spring_build_file(project_root) do |file|
@@ -688,9 +688,8 @@ module Analyzer::Java
     # (`spring_library_module?`) that the module's own Gradle build depends
     # on outside test configurations: a library's dependencies reach the app.
     #
-    # ponytail: one level of project dependencies, mapped below the nearest
-    # `settings.gradle(.kts)` (`:a:b` is `a/b`); a `projectDir` override or a
-    # library's own project dependencies are not followed.
+    # Resolve direct project dependencies relative to the nearest `settings.gradle(.kts)`, mapping
+    # `:a:b` to `a/b`. Custom `projectDir` mappings and transitive dependencies are ignored.
     private def spring_library_dependency(project_root : String, pattern : Regex, excluded : Set(String)) : PathInfo?
       return unless settings_dir = gradle_settings_dir(project_root)
       {"build.gradle", "build.gradle.kts"}.each do |name|
@@ -761,8 +760,7 @@ module Analyzer::Java
     # The modules a Gradle build (comment-masked) excludes from every
     # configuration.
     #
-    # ponytail: group-only excludes (`exclude group: 'org.springdoc'`) name no
-    # module, so they keep the dependency.
+    # Group-only exclusions leave the dependency in place because they identify no module.
     def self.gradle_excluded_modules(code : String) : Set(String)
       statements = code.scan(GRADLE_SPREAD_EXCLUDE_RE).map(&.[1])
       code.scan(GRADLE_CONFIGURATIONS_RE) do |found|
@@ -1052,9 +1050,7 @@ module Analyzer::Java
     # or — for the legacy `formLogin()` chain — the calls after it up to
     # `.and()` or the statement end.
     #
-    # ponytail: a legacy chain that hops sub-configurers with `.and()`
-    # (`oauth2Login().authorizationEndpoint()...and().redirectionEndpoint()`)
-    # is cut at the first `.and()`; that style is deprecated.
+    # Deprecated chains that switch sub-configurers with `.and()` stop at the first `.and()`.
     private def self.spring_security_scope(code : String, open_idx : Int32) : {Int32, Int32}
       open_char = code[open_idx]
       close_char = open_char == '(' ? ')' : '}'
@@ -1205,8 +1201,8 @@ module Analyzer::Java
     # location written any other way (a template, an injected property, an
     # array constant) is dropped: where it points is unknown.
     #
-    # ponytail: only locations chained onto the `addResourceHandler` call.
-    # A registration kept in a variable and configured later has none.
+    # Only resource locations chained to `addResourceHandler` are read. Registrations configured
+    # later through a variable have no locations here.
     def self.spring_resource_handlers(code : String, constants = {} of String => String) : Array(SpringResourceHandler)
       code = code.gsub(JVM_TEXT_BLOCK_RE, %(""))
       handlers = [] of SpringResourceHandler
@@ -1256,9 +1252,8 @@ module Analyzer::Java
 
     @spring_web_setups : Hash(String, SpringWebSetup)? = nil
 
-    # ponytail: scoped to one module root. A configuration class in a
-    # library module does not reach the applications that depend on it;
-    # resolve the build's module graph if that matters.
+    # Configuration is scoped to one module root. A library's configuration does not reach its
+    # dependent applications.
     private def spring_web_setup(project_root : String) : SpringWebSetup?
       setups = @spring_web_setups ||= begin
         found = Hash(String, SpringWebSetup).new
@@ -1332,7 +1327,7 @@ module Analyzer::Java
     # under `path`'s scan base a Spring controller (Java and Kotlin
     # sources). A class carrying any other annotation may be one.
     #
-    # ponytail: simple names per scan base, not import-resolved.
+    # Use simple names within the scan base. Imports are ignored.
     private def spring_inert_annotations(path : String) : Set(String)
       tables = @spring_inert_annotations ||= begin
         declared_by_base = Hash(String, Hash(String, Set(String))).new
@@ -1446,7 +1441,7 @@ module Analyzer::Java
 
     # True when a source under `path`'s scan base uses
     # `GsonHttpMessageConverter`; converters usually live in a shared module.
-    # ponytail: any reference counts, even an outbound RestTemplate's.
+    # References on outbound `RestTemplate` instances count too.
     private def gson_converter?(path : String) : Bool
       bases = @gson_bases ||= begin
         found = Set(String).new
@@ -1505,7 +1500,7 @@ module Analyzer::Java
     # type alone. A body that also tests an annotation, joins tests with
     # `&&` or negates one accepts only some arguments of the type, so it
     # contributes nothing.
-    # ponytail: textual body slice, not a parse; misses a type read into a local first.
+    # The textual body scan misses a type referenced through a local variable.
     def self.resolver_supplied_types(content : String) : Array(String)
       types = [] of String
       content.scan(/\bsupportsParameter\s*\(/) do |match|
@@ -1525,7 +1520,7 @@ module Analyzer::Java
     # from every `.java`/`.kt` source under `path`'s configured base. The
     # server fills such a parameter, so it is not request input. Keyed by
     # scan base, not module: the resolver usually lives in a shared module.
-    # ponytail: simple names, not import-resolved.
+    # Use simple names. Imports are ignored.
     private def resolver_injected_annotations(path : String) : Set(String)
       resolver_supplied(path)[0]
     end
@@ -1562,8 +1557,7 @@ module Analyzer::Java
     # sharing a scan parse each file once. Bare names stay file-local —
     # merging them project-wide would let unrelated classes collide.
     #
-    # ponytail: same-simple-name classes in different packages share the
-    # `Class.NAME` key (first one wins); key on imports if that bites.
+    # `Class.NAME` uses the first match when classes in different packages share a simple name.
     private def java_project_constants(path : String) : Hash(String, String)
       tables = @java_project_constants ||= begin
         by_base = Hash(String, Hash(String, String)).new

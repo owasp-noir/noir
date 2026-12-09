@@ -124,9 +124,7 @@ module Analyzer::Ruby
 
     # `map "/api/v1" do run Api end` and `run Rack::URLMap.new("/x" => App)`
     # in every rackup file. Class names compare on their last `::` segment.
-    # ponytail: a mapped class's prefix applies from its `class` line to the
-    # end of the file (or the next mapped class), not to its exact `end`;
-    # good enough for one-app-per-file.
+    # The prefix extends from the class declaration to the next mapped class or the end of the file.
     private def build_rack_mounts : Array(RackMount)
       mounts = [] of RackMount
       get_files_by_extension(".ru").each do |path|

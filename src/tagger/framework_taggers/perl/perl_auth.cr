@@ -148,8 +148,7 @@ class PerlAuthTagger < FrameworkTagger
   # Mojolicious::Lite `under sub { ... }`: every route declared after it
   # (up to the next `under`) runs behind its callback, so the nearest
   # `under` above the route decides.
-  # ponytail: file-order only; an `under` scoped inside a `group { }` block
-  # leaks to the routes after the group.
+  # The `under` scope follows file order, so it can extend past its containing group.
   private def check_lite_under(lines : Array(String), idx : Int32) : String?
     (idx - 1).downto(0) do |i|
       return check_handler_body(lines, i) if lines[i].matches?(/^\s*under\b/)

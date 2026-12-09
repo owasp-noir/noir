@@ -229,8 +229,8 @@ module Analyzer::Go
                     else
                       [] of Noir::TreeSitterGoRouteExtractor::Route
                     end
-        # ponytail: names, not scopes — a wrapper-bound `r` admits every
-        # `r.Get` in the file; track bindings per scope if that ever bites.
+        # A wrapper-bound router name matches calls to that name throughout the file, including
+        # other scopes.
         ts_routes.select! { |r| wrapper_names.includes?(r.router_name.split('.').last) } unless chi_file
         # Routes a route helper declared in another file registered at a call
         # site here, with this call site's prefix: emitted in their own file.
@@ -817,9 +817,8 @@ module Analyzer::Go
         endpoints.concat(nested)
 
         if collected.empty? && nested.empty?
-          # ponytail: the first returned delegate that yields routes, and a
-          # constructor's declared result type, within MAX_MOUNT_DEPTH. An
-          # interface result would need type inference.
+          # Resolution uses the declared return type and the first delegate that yields routes
+          # within `MAX_MOUNT_DEPTH`.
           delegated = [] of Endpoint
           delegates.each do |delegate|
             delegated = expand_delegate(delegate, search_path, dir, package_files, file_contents_cache,

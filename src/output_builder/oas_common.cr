@@ -47,11 +47,7 @@ module OutputBuilderOasCommon
   # `param_type == "path"`. They disambiguate `<a:b>` placeholders, whose two
   # halves are spelled in either order depending on the framework.
   #
-  # Takes the route's path (see `OutputBuilder#route_path`), not the raw URL:
-  # this used to run `URI.parse(raw_url).path`, which truncated a route at the
-  # first `?` even when the `?` was regex or optional-segment syntax rather
-  # than a query separator — Drogon's `/grp/(?:a|b)/(.*)?` emitted the path
-  # `/grp/(` and Giraffe's `/legacy(/?)` emitted `/legacy(/`.
+  # Use `OutputBuilder#route_path` to preserve `?` in regex and optional-segment syntax.
   private def normalize_oas_path(raw_path : String, declared_path_params : Array(String) = [] of String,
                                  technologies : Array(String) = [] of String) : String
     path = raw_path

@@ -213,10 +213,7 @@ module Noir
       # carries `UNREAD_PREFIX`, which is taken off `path` here.
       # A router-builder helper's group parameter no call site gave a
       # readable prefix is marked by `GoEngine#unread_builder_routes`.
-      # ponytail: a receiver whose group the group map does not know at all
-      # (an accessor or a group-typed field it lacks) leaves its routes
-      # unmarked; marking those needs group-typed receivers told from
-      # engine-typed ones.
+      # Leave routes unmarked when the group map has no entry for their receiver.
       getter? prefix_unresolved : Bool
       property? prefix_heuristic : Bool = false
 
@@ -937,11 +934,8 @@ module Noir
         function_groups = Hash(String, Hash(String, String)).new
         literals.each do |(qualifier, name, value, function)|
           groups = function_groups.put_if_absent(node_key(function)) { rooted_function_groups(function, source, group_method, string_values) }
-          # ponytail: a group whose prefix was not read in full is a
-          # construction with no prefix, as before such prefixes were
-          # recorded, so its wrapper's routes stay unmarked; expand it with
-          # the unread prefix once the builder expansion is shown to read
-          # every shape the whole-file pass does.
+          # Treat partially resolved group prefixes as missing. Routes registered through their
+          # wrappers stay unmarked.
           found << WrapperConstruction.new(qualifier, name, groups[value]?.try { |p| p unless unread_prefix?(p) })
         end
       end
@@ -1119,9 +1113,8 @@ module Noir
       calls
     end
 
-    # ponytail: a loop over more appended builders than this is left
-    # unprefixed; each builder's expansion re-walks its package, so a
-    # 2000-builder slice would cost minutes.
+    # Each builder expansion walks the package again, so loops over more builders than this remain
+    # unprefixed.
     MAX_SLICE_BUILDERS = 200
 
     # Stands for the prefix a builder is handed (see
@@ -1701,10 +1694,8 @@ module Noir
     # hand-written `[]struct{method, path string; h http.HandlerFunc}{...}`.
     record TableLoop, start_byte : UInt32, end_byte : UInt32, var : String, elements : Array(TableElement)
 
-    # ponytail: a table is read only from a literal in the same file (a
-    # local, a package `var`, or the one `return` of a function the loop
-    # calls), and only up to this many elements; a table assembled across
-    # files, from a map, or by `append` stays unread.
+    # Read bounded same-file list literals from locals, package `var` declarations, or a function's
+    # single `return`. Maps, `append`, and cross-file tables are unsupported.
     MAX_TABLE_ELEMENTS = 500
 
     # Direct calls in a range over []string, keyed by call-site byte offset.
@@ -2381,15 +2372,8 @@ module Noir
       arg_index = 0
       Noir::TreeSitter.each_named_arg(args) do |arg|
         if arg_index == 0
-          # The route path must be the FIRST positional argument of a verb
-          # call (`r.GET("/path", handler)` across Gin/Echo/Fiber/Beego/
-          # Hertz/Iris). Bailing when arg0 isn't a string rejects
-          # value-returning helpers that merely share a verb name — a
-          # cache's `c.Put(ctx, "key", val)`, a store's `s.Get(ctx, "id")`,
-          # etc. — whose first arg is a context/receiver, not a URL.
-          # Previously the scan walked past the non-string first arg and
-          # latched onto a later string literal, surfacing phantom routes
-          # like `PUT /key` (observed across beego cache examples).
+          # Only the first positional argument is a route path. A later string may belong
+          # to an unrelated call such as `cache.Put(ctx, "key", val)`.
           raw_path = route_path_text(arg, source, string_values)
           raw_path ||= path_with_dynamic_segment(arg, source, string_values) if groups.has_key?(router_name)
           unread = !raw_path.nil? && unread_base?(arg, source, string_values)
@@ -2506,9 +2490,8 @@ module Noir
     alias DeclarerCache = Hash({UInt32, String}, Bool)
 
     # Whether a statement between `function` and `call` declares `name`
-    # before the call. ponytail: scans the statements ahead of the call at
-    # each level, O(n^2) over a handler with n verb calls on its request
-    # value that also redeclares it; memoise per block if one ever does.
+    # before the call. Repeated lookups can be quadratic because each call scans preceding
+    # statements in its enclosing blocks.
     private def shadowed?(call : LibTreeSitter::TSNode, function : LibTreeSitter::TSNode, name : String, source : String) : Bool
       prev = call
       node = Noir::TreeSitter.parent(call)
@@ -2585,9 +2568,7 @@ module Noir
     # `router_fields` key it matched (`router.V1()`, `V1()`, `.V1()`): the
     # key is the route's router name, so its prefix is `groups[key]`. See
     # `GoEngine#file_router_receivers`.
-    # ponytail: a method matches by name (`.V1()`), whatever the receiver's
-    # type; resolve the receiver's type if a same-named method on another
-    # value turns up.
+    # Match the method name without resolving the receiver type.
     private def accessor_call_info(call : LibTreeSitter::TSNode, source : String, router_fields : Set(String)) : Tuple(String, String)?
       return if router_fields.empty?
       args = Noir::TreeSitter.field(call, "arguments") || return
@@ -2657,8 +2638,6 @@ module Noir
 
       # `extra_group_methods` contributes to named group bindings, not this
       # inline-chain reader (Kratos `.Group(...)` remains outside this pass).
-      # ponytail: thread explicit extra group methods through here if a
-      # framework needs inline chains, keeping the same receiver checks.
       return unless method_name == group_method || group_aliases.includes?(method_name)
 
       prefix = ""
@@ -3204,8 +3183,7 @@ module Noir
     # of the `.Methods(...)` matchers it is scoped to.
     record SubrouterDecl, name : String, start : UInt32, scope : Range(UInt32, UInt32), verbs : Array(String)
 
-    # ponytail: assignment-only; a subrouter from a `var` declaration or
-    # another file keeps every verb.
+    # Follow assignments only. Subrouters declared with `var` or in another file keep every verb.
     private def collect_subrouter_decl(node : LibTreeSitter::TSNode, source : String, subrouters : Array(SubrouterDecl))
       type = Noir::TreeSitter.node_type(node)
       return unless type == "short_var_declaration" || type == "assignment_statement"

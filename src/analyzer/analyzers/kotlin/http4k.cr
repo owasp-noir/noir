@@ -83,8 +83,7 @@ module Analyzer::Kotlin
     # Every prefix the router declared as `name` is served under: one per
     # `"/p" bind name` site, under the prefixes of the router holding that
     # site. Unmounted, on a cycle or past the caps, it keeps its own URLs.
-    # ponytail: mounts match declarations by name across the base; scope by
-    # file or import if same-named routers collide.
+    # Mounts match router names across the scan base, so same-named declarations can collide.
     private def mount_prefixes(name : String,
                                sites : Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Mount)),
                                memo : Hash(String, Array(String)),

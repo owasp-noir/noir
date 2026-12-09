@@ -171,14 +171,8 @@ module Analyzer::Specification
       find_matching_delimiter(content.chars, open_pos, open_char, close_char)
     end
 
-    # `chars` overload: the caller owns the materialised character array.
-    #
-    # This used to take the `String` and call `content.chars` itself, which
-    # meant one `Array(Char)` the size of the whole file per message and per
-    # service — O(messages x file size). `kubernetes`' 339 KB
-    # `core/v1/generated.proto` alone paid for ~500 of them. Callers that
-    # scan a buffer repeatedly now build the array once and hand it in.
-    # Positions in and out are CHAR indices, as before.
+    # Reuse the caller's character array across scans of the same file. Input and output
+    # positions are character indices.
     private def find_matching_delimiter(chars : Array(Char), open_pos : Int32, open_char : Char, close_char : Char) : Int32?
       size = chars.size
       depth = 0

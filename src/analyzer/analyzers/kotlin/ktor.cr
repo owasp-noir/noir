@@ -97,7 +97,7 @@ module Analyzer::Kotlin
     # are matched by name; when one name is declared in several Gradle
     # modules, call sites in the function's own module win, so two services
     # that each mount their own `fun Route.api()` keep apart.
-    # ponytail: two same-named functions in one module share call sites.
+    # Functions with the same name in one module share call sites.
     class MountPrefixes
       # Past this many placements for one function, keep its own URL.
       MAX_PREFIXES = 1024

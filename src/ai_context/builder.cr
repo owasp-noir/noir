@@ -314,9 +314,8 @@ module NoirAIContext
     PURE_CALLEE_RECEIVER  = /\A(?:crypto|hashlib|hmac|hash|hasher|digest|\w*SearchParams|searchParams|params|urlParams|queryParams|headers|url|URI|ModelState|map|set)\z/
     CRYPTO_FACTORY_CALLEE = /\A(?:create(?:Hash|Hmac|Cipheriv|Decipheriv|Sign|Verify)|md5|sha\d*)\z/
     MUTATING_VERB_SEGMENT = /\A(?:create|destroy|delete|update|save|insert|remove|drop|truncate|persist|flush|commit|rollback|set_)/i
-    # ponytail: name-only guess for receiverless text helpers
-    # (`remove_links`, `remove_playground_links`); resolve the callee's
-    # definition if more of these turn up.
+    # Receiverless text helpers are identified by name alone because their definitions may be
+    # unavailable.
     PURE_TEXT_HELPER_CALLEE = /\Aremove_?\w*?(?:links|html|markup|whitespace|spaces|newlines|accents|diacritics|emojis?|punctuation|chars|characters|ansi|prefix|suffix|quotes|markdown|formatting|trailing_?slash(?:es)?|slashes|extension|indent(?:ation)?)\z/i
 
     # A state the name reports, not an action it takes: `SearchCondition.Deleted`,
@@ -1724,10 +1723,8 @@ module NoirAIContext
     # helper it calls. A framework `render` / PHP `unserialize` has no
     # definition in the project and keeps the name match, and so does any
     # case the judge is unsure of. Returns the helper's name when it is inert.
-    # ponytail: the definition is the callee's own line (analyzers that
-    # resolve callees) or a same-named one in the call-site file, scoped by
-    # indentation; a helper defined in another file and reported at its call
-    # site is not found.
+    # Use the reported definition line or an indentation-scoped definition in the call-site file.
+    # Call-site-only evidence cannot locate a definition in another file.
     private def inert_project_helper(sink : AIContextEntry, callee : Callee, endpoint : Endpoint, patterns : Array(PatternDefinition)) : String?
       return unless BODY_JUDGED_SINK_KINDS.includes?(sink.kind)
       return unless pattern = patterns.find { |entry| entry.kind == sink.kind }
@@ -1833,10 +1830,8 @@ module NoirAIContext
       def_class.nil? || (OWN_CLASS_CALL_EXTS.includes?(File.extname(path)) && def_class == caller_class)
     end
 
-    # The class / module declaration enclosing line `idx`, by indentation.
-    # ponytail: indentation, not a parse; a class body indented no deeper
-    # than its header (C# file-scoped namespaces are fine, a flush-left
-    # class body is not) is read as top level.
+    # Find the enclosing class or module by indentation. A body aligned with its header is read
+    # as top-level code.
     private def enclosing_class_line(lines : Array(String), idx : Int32) : Int32?
       return unless text = lines[idx]?
       indent = text.size - text.lstrip.size
@@ -1956,9 +1951,8 @@ module NoirAIContext
     # from `value`: `name = value`, `name, err := value`, `with value as name`,
     # `value do |name|`, Go's `name *os.File`. Any other binding of the name
     # (an assignment, a typed parameter, a loop variable) ends the walk.
-    # ponytail: a textual walk up the file, not scope-aware; an untyped
-    # parameter (`def h(f)`) is not seen as a binding, so the walk can run
-    # on into an earlier function's `f = open(...)`.
+    # The backward scan can cross function boundaries when an untyped parameter hides an earlier
+    # binding.
     private def bound_to?(path : String, line : Int32, name : String, value : Regex) : Bool
       from = /\b#{name}(?:\s*(?:,\s*\w+\s*)?:?=\s*(?:await\s+)?|\s+)#{value}|#{value}.*(?:\bas\s+|\|\s*)#{name}\b/
       other = /\b#{name}\s*(?:,\s*\w+\s*)?:=|\b#{name}\s*=(?!=)|\bas\s+#{name}\b|\|\s*#{name}\s*[|,]|\b#{name}\s*:\s*[A-Za-z_]|\bfor\b.*\b#{name}\b.*\b(?:in|of|range)\b/
@@ -1983,9 +1977,8 @@ module NoirAIContext
 
     # `private final OwnerRepository owners;`, `(OwnerRepository owners)`,
     # Kotlin `owners: OwnerRepository`.
-    # ponytail: the first declaration of the name in the file wins (fields
-    # sit above the methods); a same-named local of another type in some
-    # other method is not told apart.
+    # The first declaration of a name in the file wins, even when another method defines a local
+    # with the same name.
     private def declared_type(path : String, variable : String) : String?
       key = {path, variable}
       return @declared_types[key] if @declared_types.has_key?(key)
@@ -2173,13 +2166,8 @@ module NoirAIContext
     ROUTE_DECL_HEAD     = /(?:[@#]\[?|\[)?(?:[\w$]+(?:\.|::))*(?:get|post|put|patch|delete|path|\w*mapping|http(?:get|post|put|patch|delete)|route(?:\s*\(?\s*:\w+\s*,)?)/
     ROUTE_DECL_ARG_TAIL = /(?=\s*(?:[,)\]}+]|=>|do\b|\z))/
 
-    # The first argument of the route's own verb or mapping call: its path,
-    # written as a constant (`@GetMapping(AUTHORIZE_PATH)`) or as a segment
-    # without a leading `/` (Grape `post 'authorize' do`). Only the first
-    # argument: a middleware passed after it (`router.get('/x', authenticate,
-    # h)`) is a guard.
-    # ponytail: first positional (or `value =`/`path =`) argument only;
-    # `@RequestMapping(method = GET, value = X)` is not masked.
+    # Mask the route path in the first argument, including constants, `value =`, `path =`, and
+    # segments with no leading slash. Later arguments can still contain middleware evidence.
     ROUTE_DECL_FIRST_ARG = /\A(\d+: #{ROUTE_DECL_HEAD.source}(?:\s*\(\s*|\s+)(?:(?:value|path)\s*=\s*)?)(?:\[\s*#{ROUTE_ARG_LIST.source}\s*\]|\{\s*#{ROUTE_ARG_LIST.source}\s*\}|arrayOf\s*\(\s*#{ROUTE_ARG_LIST.source}\s*\)|#{ROUTE_ARG.source}(?:\s*(?:=>|,)\s*#{ROUTE_HANDLER_STR.source})?)#{ROUTE_DECL_ARG_TAIL.source}/i
 
     HASH_COMMENT_EXTENSIONS = {".rb", ".rake", ".ru", ".cr", ".ex", ".exs", ".py", ".pl", ".pm"}
@@ -2252,11 +2240,8 @@ module NoirAIContext
       end
     end
 
-    # What a `#` comment says checks nothing (`# authenticate later`). It
-    # used to stay out of a Ruby/Elixir/Crystal route's scope only because
-    # the scope stopped at its `do` line.
-    # ponytail: the quote tracking is per line, so a `#` inside a heredoc or
-    # a multi-line string is read as a comment start.
+    # Strip `#` comments before collecting evidence. Quote tracking resets on each line, so a `#`
+    # inside a multiline string or heredoc can be read as a comment.
     private def without_hash_comments(segments : Array(String)) : Array(String)
       in_comment = false
       segments.map do |seg|

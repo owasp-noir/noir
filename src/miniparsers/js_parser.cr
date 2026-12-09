@@ -1151,7 +1151,7 @@ module Noir
       nil
     end
 
-    # ponytail: bounded backward walk; an unbalanced `)` costs at most this many tokens.
+    # The backward scan bounds the work on an unmatched `)`.
     MAX_PAREN_WALK = 50_000
 
     private def matching_lparen(rparen_idx : Int32) : Int32?

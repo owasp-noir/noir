@@ -191,8 +191,7 @@ class RubyAuthTagger < FrameworkTagger
   # at its `def` in the controller) first, then the code paths. A route
   # declared only in `routes.rb` (`get :feed, on: :collection`) has the
   # routes file as its one code path, where no `before_action` lives.
-  # ponytail: a handler without a line (inherited/implicit action) is not
-  # walked; its controller's callbacks still apply.
+  # With no handler line, only the controller callbacks are checked.
   private def guard_locations(endpoint : Endpoint) : Array({String, Int32})
     locations = [] of {String, Int32}
     if (handler = endpoint.handler) && (path = handler.path)
@@ -825,11 +824,8 @@ class RubyAuthTagger < FrameworkTagger
   # The role check a deny in `name`'s own body refuses on (`raise
   # InvalidAccess unless current_user && current_user.admin?`), under no
   # condition that lets an anonymous caller past it; nil when there is none.
-  # ponytail: the callback's own body only, not the helpers it calls.
-  # A deny on a role check: the label its tag shows, the check, whether the
-  # deny fires when the check is true, and the other conditions it waits
-  # on, each of which, when it does not hold, lets the caller past.
-  # `sole` when it is the body's only refusal, so the check is all it asks.
+  # Inspect the callback body only. A role denial records its tag label, the check and its polarity,
+  # and any additional conditions. `sole` marks the only refusal in the body.
   private record RoleDeny, label : String, condition : String, when_true : Bool, others : Array(String), sole : Bool
 
   private def role_denied(name : String, paths : Array(String)) : RoleDeny?
@@ -873,10 +869,8 @@ class RubyAuthTagger < FrameworkTagger
   # `CALLBACK_REJECTS` line, a `super` in the callback's own body (the
   # library guard it overrides), or a call to another app method that can,
   # that is not nested under a credential-presence `if` without an `else`.
-  # ponytail: nesting is read from indentation, and a condition is judged
-  # by its text; a guard spelled `if token_valid?(header) ... else head 401`
-  # is still read right, one hidden behind a positive credential check
-  # that rejects on its own branch is not.
+  # Infer nesting from indentation and read conditions as text. A refusal inside a separate positive
+  # credential branch is not resolved.
   private def body_rejects?(name : String, visited : Set(String)) : Bool
     return @rejecting_defs[name] if @rejecting_defs.has_key?(name)
     top = visited.empty?
@@ -935,9 +929,8 @@ class RubyAuthTagger < FrameworkTagger
   # anonymous callers is one, on whatever conditions it sits under.
   # A deny under a condition that needs the credential present (`if
   # current_user && !current_user.admin?`) lets an anonymous caller pass.
-  # ponytail: one assignment hop links a condition to a credential (or the
-  # instance variable an earlier callback sets from one, `ivars`); a longer
-  # chain reads as no guard.
+  # Follow one assignment between the condition and its credential or an instance variable set by an
+  # earlier callback.
   private def denies_anonymous?(name : String, ivars : Array(String), paths : Array(String), settings : Set(String), visited : Set(String) = Set(String).new) : Bool
     top = visited.empty?
     key = deny_key(name, ivars, paths, settings)
@@ -1293,8 +1286,7 @@ class RubyAuthTagger < FrameworkTagger
   # `@account = Account.find(params[:account_id])` leaves a target, not
   # the caller. A record looked up through the caller
   # (`current_user.accounts.find(...)`) is not the caller either.
-  # ponytail: each callback's defs are read wherever the app defines that
-  # name, preferring the files of the controller's own ancestry.
+  # Resolve callbacks by name throughout the app, preferring files in the controller's ancestry.
   private def caller_ivars_before(callback : String, chain : Noir::RailsCallbackChain::Resolution?) : Array(String)
     return [] of String unless chain
     callbacks = chain.callbacks
@@ -1496,9 +1488,8 @@ class RubyAuthTagger < FrameworkTagger
   # false (or an error), `:admits` when one passes (`true`, `return true
   # unless user`, `user.nil? || ...`),
   # `:unknown` when the policy or query cannot be found.
-  # ponytail: the policy is the call's `policy_class:`, else found by
-  # convention (`@status` / `Status` / `:status` →
-  # `policies/status_policy.rb`); a record held in a method is unknown.
+  # Resolve the policy from `policy_class:` or infer its file from the record name. Records returned
+  # by methods stay unresolved.
   PUNDIT_ARGS = /(?<![.\w])authorize\s*\(?\s*([:@]?\w+|[A-Z][\w:]*)(?:\s*,\s*:(\w+[?!]?))?/
   # The namespaced form, `authorize [:admin, @status], :review?`.
   PUNDIT_ARRAY = /(?<![.\w])authorize\s*\(?\s*\[([^\[\]]*)\](?:\s*,\s*:(\w+[?!]?))?/
@@ -1709,8 +1700,7 @@ class RubyAuthTagger < FrameworkTagger
   # `helpers do def protected! ... end` that *defines* a guard — and are not
   # read. A fixed-size look-back read exactly those, and never the route's
   # own `protected!` call.
-  # ponytail: filters declared below the route are not seen; Sinatra applies
-  # them anyway — scan forward too if that shape turns up.
+  # Only filters declared before the route are read. Sinatra also runs filters declared afterward.
   #
   # A bare call that runs unconditionally in a `before do` block, or at the
   # top of the route body (`own_body`, Grape's documented `get do;
@@ -1764,7 +1754,7 @@ class RubyAuthTagger < FrameworkTagger
   # Grape: a mounted API inherits the `before` filters of the API that
   # mounts it, wherever they sit around the `mount` (Grape README). A class
   # mounted from several APIs is guarded only when each of them guards it.
-  # ponytail: filters above the `mount` line only.
+  # Only filters above the `mount` line are read.
   private def mounted_guard(path : String, lines : Array(String), line_idx : Int32, url : String, depth : Int32) : String?
     return if depth > 3
     return unless name = grape_class_name(path, lines, line_idx)

@@ -701,9 +701,8 @@ module Analyzer::Php
 
     # The array literal a class's `name()` method returns, or its `$name`
     # property is initialized to.
-    # ponytail: a `rules()` the class does not define is read as its `$rules`
-    # property, the shape a base controller's `rules()` usually has; follow
-    # the parent class if that ever misleads.
+    # When the class defines no `rules()` method, use its `$rules` property, the usual backing
+    # property for inherited rules.
     private def class_member_array(klass : String, name : String, method : Bool) : String?
       if method && (sig = klass.match(/(?:public|protected|private)\s+(?:static\s+)?function\s+#{name}\s*\(/))
         return unless method_body = extract_php_method_body_after(klass, sig.begin(0))

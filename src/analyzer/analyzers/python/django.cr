@@ -1003,8 +1003,8 @@ module Analyzer::Python
     # `x = [path(.., include(x))]` includes the *previous* binding of x, not
     # itself: inline it so the include resolves instead of recursing forever.
     private def inline_previous_binding(text : ::String, name : ::String, previous : ::String?) : ::String
-      # ponytail: size cap, since a rebind that includes itself twice doubles
-      # per binding (2^n); past the cap the `seen` guard just cuts the cycle.
+      # The cap bounds exponential growth from self-inclusion. The `seen` guard cuts cycles after
+      # the cap.
       return text if previous.nil? || previous.bytesize > 65_536
       text.gsub(/\binclude\s*\(\s*#{Regex.escape(name)}\s*\)/) { "include(#{previous})" }
     end
@@ -1091,8 +1091,7 @@ module Analyzer::Python
     # "BasketAddView")` names a module by its app-relative dotted path, so
     # it resolves to the `basket/views.py` nearest the apps.py; any other
     # expression (`views.BasketAddView`) goes through the file's imports.
-    # ponytail: an Oscar fork overriding the module elsewhere in the
-    # tree is not preferred over the original.
+    # A module override in an Oscar fork does not take precedence over the original.
     private def resolve_app_config_view_target(view : ::String, app_config_refs : Hash(::String, ::String),
                                                app_config_path : ::String, package_map) : Tuple(::String, ::String)?
       expression = app_config_refs[view.lchop?("self.") || return]? || return
@@ -1173,8 +1172,7 @@ module Analyzer::Python
     # views (`auth_views.PasswordResetView`, `generic.RedirectView`) get
     # the verbs they accept and the reference as a location-less handler;
     # anything else stays a bare GET.
-    # ponytail: the import is read one line at a time, so a parenthesised
-    # multi-line `from django... import (...)` does not count.
+    # Only single-line imports are recognized.
     private def unresolved_view_endpoints(url : ::String, view : ::String, content : ::String,
                                           entry_path : PathInfo) : Array(Endpoint)
       root = view.partition('.')[0]
@@ -1458,8 +1456,8 @@ module Analyzer::Python
       skip_through = -1
       # `i18n_patterns(path(...), ...)` serves everything it holds under a
       # language-code segment (`/en/basket/`); `{lang}` stands for it.
-      # ponytail: `prefix_default_language=False` also serves the bare path
-      # for the default language; that twin is not emitted.
+      # With `prefix_default_language=False`, Django also serves a bare default-language path. Only
+      # the prefixed path is emitted.
       i18n = content.lstrip.starts_with?("i18n_patterns")
 
       lines.each_with_index do |line, index|
@@ -2158,7 +2156,7 @@ module Analyzer::Python
       end
       # `login_required(views.drafts)` / `cache_page(60)(views.drafts)`: the
       # function view is the last call's sole argument.
-      # ponytail: any `f(x)` unwraps to `x`, so a factory taking a view would too.
+      # Any single-argument call is treated as a wrapper, including factories that take a view.
       if wrapped_match = view.match(/\(\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\)\s*\z/)
         return wrapped_match[1]
       end
@@ -2547,9 +2545,7 @@ module Analyzer::Python
     # verb gets a 405, so the declaration replaces whatever the class name
     # and `def` scan implied. `BasketAddView(FormView)` with `["post"]`
     # has no GET. Nil when nothing in reach declares it.
-    # ponytail: one level of same-file bases; a mixin from another module
-    # that sets it is not read. HEAD/OPTIONS/TRACE are no surface of their
-    # own and are dropped.
+    # Only direct same-file bases are read. HEAD, OPTIONS, and TRACE are omitted.
     private def declared_http_method_names(view_file : ViewFileIndex, class_codeblock : ::String,
                                            class_define_line : ::String, depth = 0) : Array(::String)?
       if allowed = class_codeblock.match(DRF_HTTP_METHOD_NAMES_RE)
@@ -2799,10 +2795,8 @@ module Analyzer::Python
     # `WebhookForm(request.POST)` / `SearchForm(data=request.GET)`: a form
     # bound to the request reads every field its class declares, from the
     # body or the query string. Only a class the scan holds counts.
-    # ponytail: declared fields only; a ModelForm's `Meta.fields` columns
-    # are not resolved.
-    # Earlier arguments may come first: `AuthenticationForm(request,
-    # data=request.POST)`, `PasswordChangeForm(user=request.user, data=...)`.
+    # Only declared fields are read. `ModelForm.Meta.fields` is unresolved. Earlier arguments may
+    # come first, as in `AuthenticationForm(request, data=request.POST)`.
     FORM_BINDING_RE = /(?<![\w.])([A-Za-z_][\w.]*)\s*\(\s*(?:[^()]*?,\s*)?(?:data\s*=\s*)?request\.(POST|GET)\b(?!\s*\.|\s*\[)/
 
     # The input fields of the forms `django.contrib.auth.forms` ships, which
@@ -3101,8 +3095,7 @@ module Analyzer::Python
     # `Spec.model_validate(request.json)` / `Model.model_validate_json(
     # request.body)`: a Pydantic model the view validates the request body
     # with names the JSON fields it reads, its annotated attributes.
-    # ponytail: field names as declared; `Field(alias=...)` and alias
-    # generators are not applied.
+    # Fields retain their declared names. Pydantic field aliases and alias generators are ignored.
     MODEL_VALIDATE_RE = /(?<![\w.])([A-Za-z_][\w.]*)\.model_validate(?:_json)?\s*\(\s*(?:json\.loads\s*\(\s*)?request\.\w+/
     MODEL_FIELD_RE    = /^(\s+)([a-z_]\w*)\s*:\s*(?!ClassVar\b)\S/
 

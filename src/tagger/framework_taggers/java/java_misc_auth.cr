@@ -298,7 +298,7 @@ class JavaMiscAuthTagger < FrameworkTagger
   # The nearest declaration of `name` at or above line `at` whose block is
   # still open there: a parameter or local of the enclosing method, else a
   # field or constructor property. Another method's local is out of scope.
-  # ponytail: a field declared below its use is not found.
+  # The field declaration must precede its use.
   private def declaration_in_scope(source : VertxSource, name : String, at : Int32) : Int32?
     lines = source.declarations[name]? || return
     lines.reverse_each do |declared|

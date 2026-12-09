@@ -1268,7 +1268,7 @@ module Noir
       return true if JSMountPrefix.middleware?(expression, content)
       handler = named_handler(expression, content, file_path)
       facts = handler.try { |h| handler_definition_facts(h, false) }
-      # ponytail: opaque external middleware remains ambiguous with a runtime path; follow its definition to tell them apart.
+      # An unresolved external middleware argument can also represent a runtime path.
       !!(facts && (facts.responds || facts.guard || facts.passes_on || facts.writes_locals))
     end
 
@@ -1609,8 +1609,8 @@ module Noir
       # a `function` signature's closing `)`), so destructured parameters
       # `({ query })` and `Request<{ id: string }>` annotations are not
       # mistaken for the function body.
-      # ponytail: a brace on a later line (a signature that wraps) and a
-      # concise arrow (`= () => expressJwt(...)`) yield the definition line only.
+      # Wrapped signatures with a later opening brace, and concise arrow functions, contribute only
+      # their definition line.
       brace_from = line_start
       while (arrow = content.byte_index("=>", brace_from)) && arrow < line_end
         brace_from = arrow + 2
@@ -2459,9 +2459,8 @@ module Noir
       routes.uniq
     end
 
-    # ponytail: one placeholder, bound by a destructuring for-of over a
-    # same-file array literal, values read as `key: 'literal'`; a general
-    # constant evaluator would cover `.map`/`forEach` and imported lists.
+    # Resolve one placeholder from destructuring `for...of` over a same-file array literal. Read
+    # values from `key: 'literal'` entries.
     private def self.finale_expand(content : String, call_start : Int32, template : String) : Array(String)
       return [template] unless template.includes?("${")
       vars = template.scan(/\$\{([^}]*)\}/).map(&.[1].strip).uniq!

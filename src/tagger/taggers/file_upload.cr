@@ -9,11 +9,8 @@ class FileUploadTagger < Tagger
   # Names that denote an uploaded file except as a JSON field. In a JSON
   # body `files`/`attachment` are references to stored files (a URL list, a
   # message attachment object), since JSON cannot carry a multipart file.
-  # ponytail: Rails reports permitted params as json whenever the controller
-  # renders json, though they may arrive as multipart form data, so a Rails
-  # endpoint keeps these (and a bare json `file`) on json too. Drop that once
-  # the Rails analyzer types has_one_attached/has_many_attached-backed
-  # permits as `file`.
+  # Rails can report permitted parameters as JSON when a controller renders JSON, even when uploads
+  # arrive as multipart form data. Keep those parameters eligible for the upload tag.
   FORM_FILE_WORDS = Set{"files", "attachment", "attachments", "document", "documents"}
 
   # Metadata about a file part. On its own it is an upload only as a form

@@ -1315,7 +1315,7 @@ class JsMiscAuthTagger < FrameworkTagger
   end
 
   # The nearest directory holding a package.json.
-  # ponytail: a gate is scoped to its package, not to the register tree.
+  # Gates apply across their package, independent of the registration tree.
   private def package_root(file : String) : String?
     dir = File.dirname(Noir::PathScope.expand(file))
     @package_roots.fetch(dir) do

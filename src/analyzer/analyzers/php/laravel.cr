@@ -1708,7 +1708,8 @@ module Analyzer::Php
     # A config value the scan can read: a literal, or `env('X', 'literal')`
     # (what the app serves when the variable is unset).
     # `explode(',', env('X', 'api'))` (a one-name list's default) reads as that name.
-    # ponytail: a comma-separated default stays unread (middleware names such as `throttle:60,1` hold commas).
+    # A default containing commas stays unresolved because middleware names such as `throttle:60,1`
+    # can contain them.
     CONFIG_VALUE_RE = /\G\s*(?:(['"])([^'"\\$]*)\1|env\s*\(\s*['"][\w.-]+['"]\s*,\s*(['"])([^'"\\$]*)\3\s*\)|explode\s*\(\s*['"],['"]\s*,\s*env\s*\(\s*['"][\w.-]+['"]\s*,\s*(['"])([^'"\\$,]*)\5\s*\)\s*\))\s*[,\]]/
 
     # `text` with each `config('file.key')` call replaced by the string the

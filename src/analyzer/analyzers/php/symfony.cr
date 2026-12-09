@@ -635,8 +635,7 @@ module Analyzer::Php
 
     # The CSRF token field a type's options turn on (`'csrf_protection' =>
     # true`, named by `csrf_field_name`, `_token` by default).
-    # ponytail: only an explicit `true` counts; the app-wide default and form
-    # type extensions that switch it off are not read.
+    # Only an explicit `true` counts. Application defaults and form type extensions are ignored.
     private def csrf_field(type : String) : String?
       return unless (options = resolve_method(type, "configureOptions")) &&
                     options[1].matches?(/['"]csrf_protection['"]\s*=>\s*true\b/)

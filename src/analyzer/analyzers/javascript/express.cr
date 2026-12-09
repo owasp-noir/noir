@@ -509,7 +509,6 @@ module Analyzer::Javascript
           end
         end
 
-        # Get parameters from line
         param = line_to_param(line)
         unless param.name.empty?
           unless last_endpoint.method.empty?
@@ -549,7 +548,6 @@ module Analyzer::Javascript
                 handler_body = em[2]
                 method_upper = http_method.upcase
 
-                # Combine the prefix with the path
                 full_path = Noir::URLPath.join(prefix, route_path)
 
                 # Create the endpoint with prefixed path
@@ -675,14 +673,11 @@ module Analyzer::Javascript
             route_path = m[1]
             method_upper = method.upcase
 
-            # Combine the prefix with the path
             full_path = Noir::URLPath.join(router_prefix, route_path)
 
-            # Create endpoint and add to results
             endpoint = Endpoint.new(full_path, method_upper)
             endpoint.details = fallback_details(path, content, m.byte_begin(0), router_prefix_router_name, router_prefix, full_path)
 
-            # Extract path parameters
             Noir::URLPath.add_params(endpoint, full_path, Noir::URLPath::COLON_WORD)
 
             # Extract params from handler body
@@ -712,14 +707,11 @@ module Analyzer::Javascript
             handler_body = m[2]
             method_upper = method.upcase
 
-            # Combine the prefix with the path
             full_path = Noir::URLPath.join(prefix, route_path)
 
-            # Create endpoint and add to results
             endpoint = Endpoint.new(full_path, method_upper)
             endpoint.details = fallback_details(path, content, m.byte_begin(0), router_name, prefix, full_path)
 
-            # Extract path parameters
             Noir::URLPath.add_params(endpoint, full_path, Noir::URLPath::COLON_WORD)
 
             # Extract parameters from handler body
@@ -1076,7 +1068,6 @@ module Analyzer::Javascript
             if func_end
               handler_body = content[func_start..func_end]
 
-              # Extract parameters from handler body
               extract_params_from_handler(handler_body, endpoint)
             end
           end

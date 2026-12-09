@@ -556,7 +556,7 @@ class RustAuthTagger < FrameworkTagger
     # then `if res.status() == 401 { redirect }`) refuses no caller. Only a
     # binding at the body's own top level hands on every request; one in a
     # branch or a closure does not.
-    # ponytail: braces are counted raw, so a lone `{` in a string skews it.
+    # Brace counting includes strings, so an unmatched brace in a string can shift the boundary.
     offset = 0
     while handed = code.match(HANDED_ON, offset)
       head = code[0, handed.begin]

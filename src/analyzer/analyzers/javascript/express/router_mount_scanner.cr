@@ -311,7 +311,7 @@ module Analyzer::Javascript
                      # Glue resolves against `relativeTo`, conventionally the
                      # composing file's `__dirname`; a standalone manifest kept
                      # one level down (`config/manifest.js`) names paths from there.
-                     # ponytail: two directories tried, not `relativeTo` read.
+                     # Resolve from these two directories. The `relativeTo` option is ignored.
                      (resolve_require_path(file, spec[1]) ||
                        (content.includes?(".compose(") ? nil : resolve_require_path(File.join(File.dirname(File.dirname(file)), "index.js"), spec[1])))
                        .try { |t| {ExpressConstants.file_key(t), t} }
@@ -569,8 +569,7 @@ module Analyzer::Javascript
     # function the factory hands that router to, and which routes on it,
     # is served under the same prefixes. Followed transitively; a target
     # is re-queued only when it gains a prefix, so a require cycle ends.
-    # ponytail: default exports only (`module.exports =` / `export default`);
-    # a named factory (`const { users } = require(...)`) is not followed.
+    # Only default exports are resolved. Named factory exports are skipped.
     DEFAULT_EXPORT_ARROW_RE    = /(?:\bmodule\s*\.\s*exports\s*=|\bexport\s+default)\s*(?:async\s+)?(\()\s*([A-Za-z_$][\w$]*)/
     DEFAULT_EXPORT_FUNCTION_RE = /(?:\bmodule\s*\.\s*exports\s*=|\bexport\s+default)\s*(?:async\s+)?function\b[^(]*(\()\s*([A-Za-z_$][\w$]*)/
     HANDED_REQUIRE_CALL        = ->(param : String) { /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)\s*\(\s*#{Regex.escape(param)}\s*[,)]/ }
@@ -641,8 +640,7 @@ module Analyzer::Javascript
           next unless trigger.kind == "onRequest"
           trigger.args.match(FIREBASE_APP_HANDLER).try { |m| {trigger.name, m[1]} }
         end
-        # ponytail: one app per file; a prefix is file-wide, so two apps in one
-        # file would each pick up the other's prefix. Needs per-variable scoping.
+        # A prefix applies to all apps in the file.
         next unless apps.size == 1
 
         name, app = apps.first

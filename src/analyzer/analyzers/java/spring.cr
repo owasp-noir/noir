@@ -181,7 +181,7 @@ module Analyzer::Java
         injected_types = resolver_injected_types(path)
         converted_types = converted_type_index[project_root]?
         content = read_file_content(path)
-        # ponytail: file-scoped, ignores `@InitBinder("name")` targets and advice selectors.
+        # Binders apply file-wide. `@InitBinder` targets and advice selectors are ignored.
         disallowed_fields = disallowed_binder_fields(content) + (advice_disallowed_index[project_root]? || [] of String)
         @result.concat(spring_security_endpoints(path, path_config.filter_base_path))
 
@@ -529,7 +529,7 @@ module Analyzer::Java
       meta_index = SpringMetaAnnotationIndex.new
       # Per project root: `@interface` names meta-annotated with an injected
       # argument annotation (`@CurrentMember` carrying `@AuthenticationPrincipal`).
-      # ponytail: keyed by simple name project-wide, not by import visibility.
+      # The index uses project-wide simple names, independent of imports.
       injected_annotations = Hash(String, Set(String)).new
       # Per project root: types a registered `Formatter`/`Converter` builds
       # from one request value, so a nested field of that type stays scalar.
@@ -800,7 +800,7 @@ module Analyzer::Java
     # `addResourceHandler(String...)` arguments: a path, a `new String[]{...}`
     # / `{...}` array, or a `String[]` constant declared in this file.
     #
-    # ponytail: array constants from other classes are not resolved.
+    # Only same-class array constants are resolved.
     private def resource_handler_patterns(arg : String, content : String, constants : Hash(String, String)) : Array(String)
       if path = resolve_router_path(arg, constants)
         return [path]

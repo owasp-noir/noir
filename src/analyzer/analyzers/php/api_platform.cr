@@ -367,8 +367,8 @@ module Analyzer::Php
 
     # API Platform's default UnderscorePathSegmentNameGenerator: Doctrine's
     # tableize (`BookReview` -> `book_review`), then pluralize.
-    # ponytail: regular English plurals only; Doctrine's irregular table
-    # (person → people, index → indices) and uncountables are not mirrored.
+    # Only regular English plurals are recognized. Doctrine irregulars and uncountable nouns are
+    # unsupported.
     private def segment(short_name : String) : String
       name = short_name.gsub(/(?<=\w)([A-Z])/, "_\\1").downcase
       case name

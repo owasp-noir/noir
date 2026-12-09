@@ -178,8 +178,8 @@ module Analyzer::Java
     # `config.packages("demo.resources")`, or
     # `new ServletContainer(new demo.api.ApiConfig())`, keyed by that
     # class's package. A container with neither mounts the whole root (`""`).
-    # ponytail: textual and single-file; a config built in another method's
-    # local or another file is not followed.
+    # The textual lookup cannot resolve config stored in another method's local or defined in
+    # another file.
     private def programmatic_servlet_mounts(content : String) : Array(Tuple(String, String))
       mounts = [] of Tuple(String, String)
       code = JavaEngine.strip_comments(content)

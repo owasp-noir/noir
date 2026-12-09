@@ -429,7 +429,7 @@ module Noir::JSHandlerResolver
   # The absolute path `specifier` names through `compilerOptions.paths` of
   # the nearest tsconfig.json at or above `from_file` that declares any
   # (`"@server/*": ["./server/*"]`), without leaving the scan base.
-  # ponytail: first target only, `extends` not followed.
+  # Use the first target and ignore inherited `extends` settings.
   def tsconfig_alias_target(from_file : String, specifier : String, boundary : String?) : String?
     dir = File.dirname(Noir::PathScope.expand(from_file))
     # A scan base given as `./app/` keeps its slash; its own directory is
@@ -491,10 +491,8 @@ module Noir::JSHandlerResolver
 
   # pattern -> target relative to the package.json; an exact key before any
   # pattern, then the longest stem first, as Node matches them.
-  # ponytail: a conditional target takes its first `import`, `require`,
-  # `node` or `default` key (in the object's order, as Node walks it) whose
-  # value is a string, never `types` (a declaration file); nested
-  # conditions are not followed.
+  # A conditional target uses the first string-valued `import`, `require`, `node`, or `default`
+  # entry in object order. Type declarations and nested conditions are skipped.
   private def package_imports(manifest : String) : Array(Tuple(String, String))
     cached = @@lock.synchronize { @@package_imports[manifest]? }
     return cached if cached

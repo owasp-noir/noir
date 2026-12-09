@@ -134,8 +134,7 @@ module Analyzer::Specification
     # `auth-secret` is `auth_basic`/digest, and `auth-tls-secret` verifies
     # client certificates unless `auth-tls-verify-client` relaxes it
     # (`optional`, `optional_no_ca` and `off` admit callers without one).
-    # ponytail: the default `nginx.ingress.kubernetes.io` prefix only; a
-    # controller run with `--annotations-prefix` is not recognised.
+    # Only the default `nginx.ingress.kubernetes.io` annotation prefix is recognized.
     #
     # A value with a Helm action in it (`{{ .Values.authUrl }}`, `{{ if }}`)
     # is whatever the chart's values make it, possibly empty, so a guard that

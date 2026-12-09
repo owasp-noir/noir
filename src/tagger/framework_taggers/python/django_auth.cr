@@ -1209,7 +1209,7 @@ class DjangoAuthTagger < FrameworkTagger
 
   # `{line index, indent}` of each base in `header` that is declared in
   # this same file.
-  # ponytail: same file only; a base imported from another module is not read.
+  # Only base classes in the same file are read.
   private def same_file_bases(lines : Array(String), header : String) : Array({Int32, Int32})
     open = header.index('(') || return [] of {Int32, Int32}
     names = header[(open + 1)..].sub(/\)\s*:[\s\S]*\z/, "").split(',').compact_map do |base|
@@ -1753,9 +1753,8 @@ class DjangoAuthTagger < FrameworkTagger
     end
   end
 
-  # ponytail: DRF's APIView / GenericAPIView / ViewSetMixin and Django's
-  # View attributes and handler methods, since the library source is not
-  # scanned; extend it when a project tests another one.
+  # These library view types supply built-in attributes and handlers because their implementation is
+  # outside the scan.
   LIBRARY_VIEW_ATTRIBUTE = /\A(?:get_\w+|perform_\w+|check_\w+|initial\w*|(?:renderer|parser|authentication|throttle|permission)_classes|content_negotiation_class|metadata_class|versioning_class|settings|schema|allowed_methods|default_response_headers|headers|request|response|args|kwargs|format_kwarg|queryset|serializer_class|lookup_field|lookup_url_kwarg|filter_backends|pagination_class|paginator|action|action_map|basename|detail|suffix|name|description|http_method_names|dispatch|setup|options|list|create|retrieve|update|partial_update|destroy|get|post|put|patch|delete|head)\z/
 
   # `NAME = value` statements directly in the class body at `class_idx`;

@@ -424,10 +424,8 @@ module Analyzer::Go
     # imports, so an aliased import counts and an unrelated `gin` package
     # does not. A name the package also declares with another type is
     # dropped.
-    # ponytail: keyed by field name per package, not per struct, and a
-    # same-named field of another type is only seen in files that also
-    # declare a router field; resolve the receiver's struct type if that
-    # admits a look-alike call.
+    # Router fields are keyed by name per package. Same-named fields of another type can match in
+    # files that declare a router field.
     #
     # A struct embedding a struct of another scanned package (`type
     # Controller struct{ *core.Controller }`, the qualifier resolved through
@@ -437,8 +435,7 @@ module Analyzer::Go
     # in the using package); one set in another package's constructor
     # (`Group: e.Group("/api/v2")`) is not, and its routes stay unprefixed,
     # as an unread group's do.
-    # ponytail: one level of cross-package embedding; walk the embedded
-    # struct's own embeddings if a deeper chain turns up.
+    # Follow one level of cross-package embedding.
     #
     # Accessors are the parameterless functions and methods declared to
     # return one of the types (`func V1() *gin.RouterGroup`), per declaring
@@ -889,8 +886,8 @@ module Analyzer::Go
         prefixes.reject! { |fn, _| unresolved.includes?(fn) } if unresolved
         # A call site handing an inline group whose prefix was not read in
         # full carries its marker and any safe tail into the expansion.
-        # ponytail: a helper handed both read and unread groups stays out of
-        # expansion; expand it per prefix once the routes can be isolated.
+        # A helper called with both resolved and unresolved group prefixes is skipped during
+        # expansion.
         prefixes.reject! { |_, pset| pset.any? { |p| unread_group_prefix?(p) } && !pset.all? { |p| unread_group_prefix?(p) } }
         # A helper left out with a call site whose prefix was read stays,
         # with no prefix to expand: see `unread_builder_routes`.
@@ -957,12 +954,9 @@ module Analyzer::Go
     # `*echo.Group`), and not for a helper whose parameter name the package
     # group map binds (the whole-file pass reads it by that name). A route
     # is marked only where the whole-file pass read the same path.
-    # ponytail: the type is matched as written (`echo.Group`), so an aliased
-    # import is not read; one parse per such helper, as an expansion costs.
-    # ponytail: an interface parameter that is handed the root as often as a
-    # group (`fiber.Router`, `gin.IRouter`, `gin.IRoutes`, `chi.Router`) is
-    # not marked; owncast's `addStaticFileEndpoints(r chi.Router)` is handed
-    # `chi.NewRouter()`. Mark one once its call sites are told apart.
+    # Group types are matched as written, so aliased imports are skipped. Each expanded helper needs
+    # its own parse.
+    # Leave group-capable interface parameters unmarked when they can also receive root routers.
     def unread_builder_routes(content : String, builder_type : String, dir_prefixes : Hash(String, Set(String))?,
                               cross_file_groups : Hash(String, String), handle_method : String? = nil,
                               string_seed : Hash(String, String)? = nil, literal_join : Bool = false,
