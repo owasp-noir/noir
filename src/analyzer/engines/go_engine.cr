@@ -273,9 +273,11 @@ module Analyzer::Go
       # before.
       parse_paths = relevant_by_dir.values.flatten.select { |p| file_contents.has_key?(p) }
       parsed = Noir::WorkerThreads.map(parse_paths) do |p|
-        Noir::TreeSitterGoRouteExtractor.extract_engine_names_and_groups(file_contents[p], group_method, string_seed: string_seed)
+        Noir::TreeSitterGoRouteExtractor.extract_engine_names_and_groups(
+          file_contents[p], group_method, string_seed: string_seed,
+          track_group_candidates: relevant_by_dir[File.dirname(p)].size > 1)
       end
-      engine_names_and_groups = Hash(String, Tuple(Set(String), Hash(String, String))).new
+      engine_names_and_groups = Hash(String, Tuple(Set(String), Hash(String, String), Set(String)?)).new
       parse_paths.each_with_index do |p, i|
         if result = parsed[i]
           engine_names_and_groups[p] = result
@@ -313,8 +315,10 @@ module Analyzer::Go
         relevant.each do |path|
           content = file_contents[path]?
           next if content.nil?
-          names, own = engine_names_and_groups[path]? ||
-                       Noir::TreeSitterGoRouteExtractor.extract_engine_names_and_groups(content, group_method, string_seed: string_seed)
+          names, own, _ = engine_names_and_groups[path]? ||
+                          Noir::TreeSitterGoRouteExtractor.extract_engine_names_and_groups(
+                            content, group_method, string_seed: string_seed,
+                            track_group_candidates: relevant.size > 1)
           names.each { |n| ambiguous << n }
           own_groups_by_file[path] = own
           own.each do |k, v|
@@ -344,9 +348,22 @@ module Analyzer::Go
             groups[k] = v
           end
         else
+          # A source file without a recognized group binding cannot add a
+          # package prefix. Keep route-only files out of each fixpoint pass;
+          # on large projects, the import-matched set is much larger than the
+          # handful of files that declare groups. A failed worker parse stays
+          # in the set so its existing inline retry is preserved.
+          group_paths = relevant.select do |path|
+            if facts = engine_names_and_groups[path]?
+              facts[2].try { |candidates| !candidates.empty? } || false
+            else
+              true
+            end
+          end
+
           loop do
             prev_size = groups.size
-            relevant.each do |path|
+            group_paths.each do |path|
               content = file_contents[path]?
               next if content.nil?
               found = Noir::TreeSitterGoRouteExtractor.extract_groups(content, groups, group_method, string_seed: string_seed)

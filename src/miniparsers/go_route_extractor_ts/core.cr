@@ -1440,28 +1440,30 @@ module Noir
     # group pre-pass needs BOTH per file — the root-engine names to
     # exclude from cross-file propagation and the file's own group
     # declarations — so folding them into one tree-sitter parse halves
-    # the pre-pass parse count. Behaviour is identical to calling the two
-    # extractors separately; only the parse is shared.
+    # the pre-pass parse count. Also return syntactic group candidates so
+    # the engine can keep route-only files out of its cross-file fixpoint.
     def extract_engine_names_and_groups(source : String,
                                         group_method : String = "Group",
                                         group_aliases : Array(String) = [] of String,
-                                        string_seed : Hash(String, String)? = nil) : Tuple(Set(String), Hash(String, String))
+                                        string_seed : Hash(String, String)? = nil,
+                                        track_group_candidates : Bool = true) : Tuple(Set(String), Hash(String, String), Set(String)?)
       names = Set(String).new
       group_prefixes = Hash(String, String).new
+      group_candidates = Set(String).new if track_group_candidates
       Noir::TreeSitter.parse_go(source) do |root|
         string_values = collect_string_values(root, source, string_seed)
         Noir::TreeSitter.walk(root) do |node|
           case Noir::TreeSitter.node_type(node)
           when "short_var_declaration", "assignment_statement", "var_spec"
             collect_engine_assignment(node, source, names)
-            collect_group(node, source, group_prefixes, group_method, group_aliases, string_values)
+            collect_group(node, source, group_prefixes, group_method, group_aliases, string_values, group_candidates: group_candidates)
           when "parameter_declaration"
             collect_engine_param(node, source, names)
           end
         end
         unexported_self_regroups(self_regroups(root, source, group_method)).each { |name| group_prefixes.delete(name) }
       end
-      {names, group_prefixes}
+      {names, group_prefixes, group_candidates}
     end
 
     # `<name> := <pkg>.New()` / `.Default()` / `.NewRouter()` → root name.
@@ -2061,7 +2063,8 @@ module Noir
                               group_method : String,
                               group_aliases : Array(String) = [] of String,
                               string_values : Hash(String, String) = Hash(String, String).new,
-                              extra_group_methods : Array(String) = [] of String)
+                              extra_group_methods : Array(String) = [] of String,
+                              group_candidates : Set(String)? = nil)
       left = Noir::TreeSitter.field(decl, "left")
       right = Noir::TreeSitter.field(decl, "right")
       if Noir::TreeSitter.node_type(decl) == "var_spec"
@@ -2104,6 +2107,10 @@ module Noir
         parent_node = inner_parent
         field_node = inner_field
         method_name = Noir::TreeSitter.node_text(field_node, source)
+      end
+
+      if group_candidates && (method_name == group_method || group_aliases.includes?(method_name) || extra_group_methods.includes?(method_name))
+        group_candidates << var_name
       end
 
       # Goyave's zero-arg `v1 := api.Group()` is an "alias" declaration —
