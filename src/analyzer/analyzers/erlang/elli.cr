@@ -1,5 +1,4 @@
-require "../../../models/analyzer"
-require "./erlang_helper"
+require "../../engines/erlang_engine"
 require "set"
 
 module Analyzer::Erlang
@@ -17,7 +16,7 @@ module Analyzer::Erlang
   #
   # Unlike Cowboy the verb is right there in the clause head, so no
   # cross-module lookup is needed.
-  class Elli < Analyzer
+  class Elli < ErlangEngine
     analyzer_for "erlang_elli"
 
     # The 2-arity `handle(Req, _Args)` dispatcher carries no path, so the
@@ -35,23 +34,23 @@ module Analyzer::Erlang
     HEADER_REGEX   = /elli_request:get_header\s*\(\s*<<\s*"([^"]+)"\s*>>/
     BODY_REGEX     = /elli_request:(?:body|post_args)\s*\(/
 
-    def analyze
-      get_files_by_extension(".erl").each do |path|
-        next if Helper.test_path?(base_relative_path(path))
-
-        content = read_file_content(path)
-        # Every Elli route clause is a `handle(` head; skip files without
-        # one before paying for the comment strip.
-        next unless content.includes?("handle(")
-        next unless content.includes?("elli")
-
-        process_file(path, Helper.mask_ifdef_test(Helper.strip_erlang_comments(content)))
-      end
-
-      @result
+    protected def scan_target_files : Array(String)
+      get_files_by_extension(".erl")
     end
 
-    private def process_file(path : String, content : String)
+    def analyze_file(path : String) : Array(Endpoint)
+      endpoints = [] of Endpoint
+      content = read_file_content(path)
+      # Every Elli route clause is a `handle(` head; skip files without
+      # one before paying for the comment strip.
+      return endpoints unless content.includes?("handle(")
+      return endpoints unless content.includes?("elli")
+
+      process_file(path, Helper.mask_ifdef_test(Helper.strip_erlang_comments(content)), endpoints)
+      endpoints
+    end
+
+    private def process_file(path : String, content : String, endpoints : Array(Endpoint))
       lines = content.lines
 
       lines.each_with_index do |line, idx|
@@ -71,7 +70,7 @@ module Analyzer::Erlang
         params.concat(extract_params(body, params))
 
         details = Details.new(PathInfo.new(path, idx + 1))
-        @result << Endpoint.new(url, method, params, details)
+        endpoints << Endpoint.new(url, method, params, details)
       end
     end
 

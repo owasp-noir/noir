@@ -1,5 +1,4 @@
-require "../../../models/analyzer"
-require "./erlang_helper"
+require "../../engines/erlang_engine"
 require "../../../utils/top_level_split"
 require "set"
 
@@ -21,7 +20,7 @@ module Analyzer::Erlang
   # following the handler atom to its module, which is what
   # `handler_info` does; routes whose handler can't be resolved fall back
   # to "ANY".
-  class Cowboy < Analyzer
+  class Cowboy < ErlangEngine
     analyzer_for "erlang_cowboy"
 
     # Cowboy dispatch entries are `{PathMatch, Handler, InitialState}` or
@@ -33,8 +32,8 @@ module Analyzer::Erlang
     HANDLER_ATOM      = /\A[a-z][A-Za-z0-9_@]*\z/
 
     # A dispatch tuple that spans more lines than this is not a shape we
-    # can read; bounding the window also bounds the joined-text cost so a
-    # pathological file can't turn the scan quadratic.
+    # can read; bounding the scan also bounds the cost so a pathological
+    # unclosed `{` can't scan to EOF.
     MAX_TUPLE_LINES = 20
 
     HTTP_VERBS = Set{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
@@ -67,31 +66,38 @@ module Analyzer::Erlang
     BODY_VERBS = Set{"POST", "PUT", "PATCH", "ANY"}
 
     record HandlerInfo, methods : Array(String), params : Array(Param)
+    private record RawRouteTuple, path : String, line : Int32, tuple : String
 
     @handler_cache = {} of String => HandlerInfo?
 
     def analyze
-      erlang_files = erlang_sources
+      erlang_files = scan_target_files.select { |path| scan_accepts?(path) }
       return @result if erlang_files.empty?
 
       module_index = build_module_index(erlang_files)
 
-      erlang_files.each do |path|
+      # Extract raw route tuples in parallel while preserving input order,
+      # then resolve handler metadata and emit endpoints on this fiber.
+      file_tuples = ordered_scan_files(erlang_files) do |path|
         content = read_file_content(path)
         # Cheap reject before the comment strip: a file with no
         # `{"/…` / `{<<"/…` tuple can't hold a dispatch table.
         next unless content.matches?(ROUTE_TUPLE_START)
 
-        process_file(path, content, module_index)
+        extract_route_tuples(path, content)
+      end
+
+      file_tuples.each do |tuples|
+        tuples.each do |raw|
+          emit_route(raw.path, raw.line, raw.tuple, module_index)
+        end
       end
 
       @result
     end
 
-    private def erlang_sources : Array(String)
-      (get_files_by_extension(".erl") + get_files_by_extension(".hrl")).reject do |path|
-        Helper.test_path?(base_relative_path(path))
-      end
+    def analyze_file(path : String) : Array(Endpoint)
+      [] of Endpoint
     end
 
     # Erlang requires the module name to match the file name, so the
@@ -106,53 +112,75 @@ module Analyzer::Erlang
       index
     end
 
-    private def process_file(path : String,
-                             content : String,
-                             module_index : Hash(Tuple(String, String), String))
+    private def extract_route_tuples(path : String, content : String) : Array(RawRouteTuple)
       cleaned = Helper.mask_ifdef_test(Helper.strip_erlang_comments(content))
-      lines = cleaned.lines
+      tuples = [] of RawRouteTuple
+      line_no = 0
+      line_byte_offset = 0
 
-      lines.each_with_index do |line, idx|
-        next unless line.matches?(ROUTE_TUPLE_START)
-
-        window_end = Math.min(idx + MAX_TUPLE_LINES, lines.size - 1)
-        window = lines[idx..window_end].join("\n")
-
-        offset = 0
-        while m = ROUTE_TUPLE_START.match(line, offset)
-          start = m.begin(0)
-          if tuple = balanced_span(window, start, '{', '}')
-            emit_route(path, idx + 1, tuple, module_index)
+      cleaned.each_line(chomp: false) do |line|
+        line_no += 1
+        if line.includes?('{') && line.matches?(ROUTE_TUPLE_START)
+          offset = 0
+          while m = ROUTE_TUPLE_START.match(line, offset)
+            byte_start = line_byte_offset + m.byte_begin(0)
+            if tuple = balanced_span(cleaned, byte_start, '{', '}', MAX_TUPLE_LINES)
+              tuples << RawRouteTuple.new(path, line_no, tuple)
+            end
+            offset = m.begin(0) + 1
           end
-          offset = start + 1
         end
+        line_byte_offset += line.bytesize
       end
+
+      tuples
     end
 
     # Returns the text of the balanced `open_char`..`close_char` span
-    # beginning at `open_idx`, delimiters included, or nil if it never
-    # closes. Quoted strings and atoms are skipped so a delimiter inside
-    # `"{"` doesn't unbalance the count.
+    # beginning at byte offset `open_idx`, delimiters included, or nil if
+    # it never closes within `max_newlines` lines. Quoted strings, atoms,
+    # and Erlang `$c` character literals are skipped so a delimiter inside
+    # `"{"` or `${` doesn't unbalance the count.
     private def balanced_span(text : String,
                               open_idx : Int32,
                               open_char : Char,
-                              close_char : Char) : String?
-      chars = text.chars
-      return unless chars[open_idx]? == open_char
+                              close_char : Char,
+                              max_newlines : Int32 = Int32::MAX) : String?
+      bytes = text.to_slice
+      size = bytes.size
+      open_byte = open_char.ord.to_u8
+      close_byte = close_char.ord.to_u8
+      return if open_idx < 0 || open_idx >= size || bytes[open_idx] != open_byte
 
       depth = 0
+      newlines = 0
       i = open_idx
-      while i < chars.size
-        c = chars[i]
+      while i < size
+        b = bytes[i]
 
-        if c == '"' || c == '\''
-          quote = c
+        if b == '$'.ord && i + 1 < size
+          nxt = bytes[i + 1]
+          i += 2
+          i += 1 if nxt == '\\'.ord && i < size
+          next
+        end
+
+        if b == '"'.ord || b == '\''.ord
+          quote = b
           i += 1
-          while i < chars.size
-            ch = chars[i]
-            if ch == '\\' && i + 1 < chars.size
+          while i < size
+            ch = bytes[i]
+            if ch == '\\'.ord && i + 1 < size
               i += 2
               next
+            end
+            if ch == '\n'.ord
+              newlines += 1
+              return nil if newlines > max_newlines
+              if quote == '\''.ord
+                i += 1
+                break
+              end
             end
             i += 1
             break if ch == quote
@@ -160,11 +188,14 @@ module Analyzer::Erlang
           next
         end
 
-        if c == open_char
+        if b == '\n'.ord
+          newlines += 1
+          return nil if newlines > max_newlines
+        elsif b == open_byte
           depth += 1
-        elsif c == close_char
+        elsif b == close_byte
           depth -= 1
-          return text[open_idx..i] if depth == 0
+          return text.byte_slice(open_idx, i - open_idx + 1) if depth == 0
         end
 
         i += 1
@@ -328,7 +359,7 @@ module Analyzer::Erlang
     private def each_field_list(content : String, start_regex : Regex, &)
       offset = 0
       while m = start_regex.match(content, offset)
-        bracket = m.end(0) - 1
+        bracket = m.byte_end(0) - 1
         if list = balanced_span(content, bracket, '[', ']')
           split_top_level(list[1...-1]).each do |entry|
             if field = entry.match(QS_FIELD_REGEX)
