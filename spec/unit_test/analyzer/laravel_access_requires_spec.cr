@@ -39,6 +39,10 @@ private ROUTES = <<-'PHP'
   Route::get('/either', fn () => 1)->middleware(['auth', 'role_or_permission:admin|edit']);
   Route::get('/constant', fn () => 1)->middleware(['auth', 'role:' . Role::ADMIN]);
   Route::get('/only-role', fn () => 1)->middleware('role:admin');
+  Route::get('/only-abilities', fn () => 1)->middleware('abilities:read,write');
+  Route::get('/only-verified', fn () => 1)->middleware('verified');
+  Route::get('/signed', fn () => 1)->middleware('signed');
+  Route::get('/public', fn () => 1)->middleware('throttle:api');
   Route::get('/guest-too', fn () => 1)->middleware(['auth', 'guest']);
   Route::middleware('admin')->group(function () {
       Route::get('/group', fn () => 1);
@@ -169,8 +173,12 @@ describe "Laravel route requires" do
     requires_of("/guest-too").should eq({"auth" => [["authenticated"], ["unresolved"]]})
   end
 
-  it "adds no tag where main adds none" do
-    requires_of("/only-role").should be_empty
+  it "reports access middleware without a separate auth layer" do
+    requires_of("/only-role").should eq({"authz" => [["role:admin"]]})
+    requires_of("/only-abilities").should eq({"authz" => [["scope:read"], ["scope:write"]]})
+    requires_of("/only-verified").should eq({"authz" => [["authenticated"], ["unresolved"]]})
+    requires_of("/signed").should eq({"authz" => [["unresolved"]]})
+    requires_of("/public").should be_empty
   end
 
   it "reads a group's members and lifts the member a route withdraws" do
@@ -182,12 +190,12 @@ describe "Laravel route requires" do
     requires_of("/can-out").should eq({"auth" => [["authenticated"]], "authz" => [["permission:edit", "unresolved"]]})
   end
 
-  it "reads a handler's literal policy call as the ability" do
-    requires_of("/posts/{post}").should eq({"auth" => [["permission:update"]]})
+  it "keeps object-level policy calls unresolved" do
+    requires_of("/posts/{post}").should eq({"auth" => [["unresolved"]]})
   end
 
   it "reads ->can() as the Authorize middleware it adds" do
-    requires_of("/route-can").should eq({"auth" => [["authenticated"], ["permission:delete"]]})
+    requires_of("/route-can").should eq({"auth" => [["authenticated"], ["unresolved"]]})
   end
 
   it "reads Foo::using(...) as one entry, never its argument as a middleware name" do

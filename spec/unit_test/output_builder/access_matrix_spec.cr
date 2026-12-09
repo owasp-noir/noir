@@ -34,6 +34,7 @@ describe OutputBuilderAccessMatrix do
       guarded("POST", "/login", Tag.new("anonymous", "permitAll()", "spring_auth")),
       client_call,
       guarded("GET", "/x", requiring([hostile])),
+      guarded("POST", "/both", requiring([admin], [write])),
     ])
 
     output.should eq(<<-MD)
@@ -45,12 +46,13 @@ describe OutputBuilderAccessMatrix do
       | `GET /api/public/health` | Y | Y | Y | Y | Y | no guard found |
       | `POST /login` | Y | Y | Y | Y | Y | `anonymous` |
       | `GET /x` | - | - | - | Y | - | ``role:a\\|b`c`` |
+      | `POST /both` | - | - | P | - | P | `role:ADMIN & permission:posts:write` |
 
-      Y allowed, - denied, ? unknown (a guard noir could not read)
+      Y allowed, P needs additional values, - denied, ? unknown (a guard noir could not read)
 
       MD
 
-    output.lines.first(8).each { |line| line.scan(/(?<!\\)\|/).size.should eq(8), line }
+    output.lines.first(9).each { |line| line.scan(/(?<!\\)\|/).size.should eq(8), line }
   end
 
   it "adds a Project column when rows come from more than one project" do
@@ -72,7 +74,7 @@ describe OutputBuilderAccessMatrix do
       | Endpoint | `anonymous` | `authenticated` | Requires |
       | --- | --- | --- | --- |
 
-      Y allowed, - denied, ? unknown (a guard noir could not read)
+      Y allowed, P needs additional values, - denied, ? unknown (a guard noir could not read)
 
       MD
   end

@@ -21,7 +21,7 @@ describe LaravelAccess do
       {"auth:sanctum,web", nil}                                                                          => [["authenticated"]],
       {"auth.basic", nil}                                                                                => [["authenticated"]],
       {"guest", nil}                                                                                     => [["unresolved"]],
-      {"can:update,post", nil}                                                                           => [["permission:update"]],
+      {"can:update,post", nil}                                                                           => [["unresolved"]],
       {"can:viewAny", nil}                                                                               => [["permission:viewAny"]],
       {"can:a|b", nil}                                                                                   => [["unresolved"]],
       {"can:", nil}                                                                                      => [["unresolved"]],
@@ -37,9 +37,12 @@ describe LaravelAccess do
       {"scope:a,b", PASSPORT_ANY}                                                                        => [["scope:a", "scope:b"]],
       {"role:admin", nil}                                                                                => [["unresolved"]],
       {"abilities:read", nil}                                                                            => [["unresolved"]],
-      {"Illuminate\\Auth\\Middleware\\Authorize:update,post", "Illuminate\\Auth\\Middleware\\Authorize"} => [["permission:update"]],
+      {"Illuminate\\Auth\\Middleware\\Authorize:update,post", "Illuminate\\Auth\\Middleware\\Authorize"} => [["unresolved"]],
       {"Illuminate\\Auth\\Middleware\\Authenticate:api", "\\Illuminate\\Auth\\Middleware\\Authenticate"} => [["authenticated"]],
       {"role:|||", SPATIE_ROLE}                                                                          => [["unresolved"]],
+      {"verified", nil}                                                                                  => [["authenticated"], ["unresolved"]],
+      {"signed", nil}                                                                                    => [["unresolved"]],
+      {"password.confirm", nil}                                                                          => [["unresolved"]],
     }.each do |(entry, klass), expected|
       it "reads #{entry} (#{klass || "no alias class"})" do
         read(LaravelAccess.middleware(entry, klass)).should eq(expected)
@@ -47,10 +50,7 @@ describe LaravelAccess do
     end
 
     {
-      {"verified", nil},
       {"throttle:60,1", nil},
-      {"signed", nil},
-      {"password.confirm", nil},
       {"web", nil},
       {"role:admin", "App\\Http\\Middleware\\CheckRole"},
     }.each do |(entry, klass)|
@@ -113,9 +113,9 @@ describe LaravelAccess do
 
   describe ".gate_call" do
     {
-      "$this->authorize('update', $post)"      => [["permission:update"]],
-      "$this->authorize( \"view\", $post )"    => [["permission:view"]],
-      "Gate::authorize('create', Post::class)" => [["permission:create"]],
+      "$this->authorize('update', $post)"      => [["unresolved"]],
+      "$this->authorize( \"view\", $post )"    => [["unresolved"]],
+      "Gate::authorize('create', Post::class)" => [["unresolved"]],
       "$this->authorize('update')"             => [["permission:update"]],
       "$this->authorize($ability, $post)"      => [["unresolved"]],
       "$this->authorize(\"edit-$kind\")"       => [["unresolved"]],

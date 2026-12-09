@@ -5,7 +5,7 @@ require "../../../../src/tagger/tagger"
 # Write `files` (relative path => source) under a temp root and run
 # JaxrsAuthTagger over `routes` ("METHOD /url" => {file, text on the route
 # line, or the line number}). Returns each route's auth descriptions.
-def run_jaxrs_auth(files : Hash(String, String), routes : Hash(String, {String, String | Int32})) : Hash(String, Array(String))
+def run_jaxrs_auth(files : Hash(String, String), routes : Hash(String, {String, String | Int32}), *, access : Bool = false) : Hash(String, Array(String))
   CodeLocator.instance.clear_all
   root = File.tempname("jaxrs_auth")
   files.each do |relative, source|
@@ -27,7 +27,10 @@ def run_jaxrs_auth(files : Hash(String, String), routes : Hash(String, {String, 
   end
   JaxrsAuthTagger.new(options).perform(endpoints)
   FileUtils.rm_rf(root)
-  routes.keys.zip(endpoints).to_h { |route, endpoint| {route, endpoint.tags.select(&.name.==("auth")).map(&.description)} }
+  routes.keys.zip(endpoints).to_h do |route, endpoint|
+    values = access ? Access.of(endpoint).map(&.to_s) : endpoint.tags.select(&.name.==("auth")).map(&.description)
+    {route, values}
+  end
 end
 
 JAXRS_DIR = "src/main/java/com/example/"
@@ -107,6 +110,57 @@ SESSION_RESOURCE = jaxrs_resource(<<-JAVA, "session")
   JAVA
 
 describe "JaxrsAuthTagger" do
+  it "reads Jersey JSR-250 roles and method overrides for the registered feature" do
+    files = {
+      "#{JAXRS_DIR}ApiResource.java" => <<-JAVA,
+        import jakarta.annotation.security.RolesAllowed;
+        import jakarta.annotation.security.PermitAll;
+        import jakarta.ws.rs.GET;
+        import jakarta.ws.rs.Path;
+
+        @Path("/api")
+        @RolesAllowed({"admin", "auditor"})
+        public class ApiResource {
+          @GET // class role
+          public String list() { return ""; }
+
+          @GET // method role
+          @Path("edit")
+          @RolesAllowed("editor")
+          public String edit() { return ""; }
+
+          @GET // method permit
+          @Path("public")
+          @PermitAll
+          public String status() { return ""; }
+        }
+        JAVA
+      "#{JAXRS_DIR}Config.java" => <<-JAVA,
+        import org.glassfish.jersey.server.ResourceConfig;
+        import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature;
+        class Config extends ResourceConfig {
+          Config() {
+            register(RolesAllowedDynamicFeature.class);
+          }
+        }
+        JAVA
+    }
+    resource = "#{JAXRS_DIR}ApiResource.java"
+    routes = {
+      "GET /api"        => {resource, "// class role"},
+      "GET /api/edit"   => {resource, "// method role"},
+      "GET /api/public" => {resource, "// method permit"},
+    } of String => {String, String | Int32}
+    access = run_jaxrs_auth(files, routes, access: true)
+    access["GET /api"].should eq(["(role:admin | role:auditor)"])
+    access["GET /api/edit"].should eq(["role:editor"])
+    access["GET /api/public"].should eq(["anonymous"])
+
+    files.delete("#{JAXRS_DIR}Config.java")
+    access = run_jaxrs_auth(files, routes, access: true)
+    access["GET /api/edit"].should eq(["(role:editor | unresolved)"])
+  end
+
   it "guards the methods a registered filter refuses, not @PermitAll ones" do
     files = {
       "#{JAXRS_DIR}SecurityRequestFilter.java" => jaxrs_filter("SecurityRequestFilter", SECURITY_FILTER_BODY, ""),

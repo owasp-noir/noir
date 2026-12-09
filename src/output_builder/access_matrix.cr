@@ -26,13 +26,16 @@ class OutputBuilderAccessMatrix < OutputBuilder
     rows.each do |endpoint, clauses|
       cells = [markdown_code_span(sanitize_code_span_cell("#{endpoint.method} #{endpoint.url}"))]
       cells << sanitize_text_cell(report_projects(endpoint)) if show_project
-      principals.each { |principal| cells << MARKS[Access.cell(clauses, principal)] }
+      principals.each do |principal|
+        allowed = Access.cell(clauses, principal)
+        cells << (allowed == false && Access.partial?(clauses, principal) ? "P" : MARKS[allowed])
+      end
       cells << requires_cell(clauses)
       ob_puts "| #{cells.join(" | ")} |"
     end
 
     ob_puts ""
-    ob_puts "Y allowed, - denied, ? unknown (a guard noir could not read)"
+    ob_puts "Y allowed, P needs additional values, - denied, ? unknown (a guard noir could not read)"
   end
 
   private def requires_cell(clauses : Array(Access::Clause)) : String

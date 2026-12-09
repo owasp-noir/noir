@@ -78,6 +78,12 @@ module LaravelAccess
 
   GATE_CALL = /\A(?:\$this\s*->\s*authorize|Gate::authorize)\s*\(\s*(?:'([^'\\$]*)'|"([^"\\$]*)")\s*[,)]/
 
+  def declares_access?(entry : String) : Bool
+    name = entry.lchop('\'').lchop('"').partition(':')[0]
+    PACKAGE_ALIASES.includes?(name) || PACKAGE_PARAMS.has_key?(package_key(name)) ||
+      name.in?("can", "guest", "password.confirm", "signed", "verified") || ACCESS_CLASSES.includes?(name)
+  end
+
   # What the middleware `entry` requires, or nil when it does not concern
   # who the caller is. `klass` is the class its alias names in the app, nil
   # when the app's alias table does not name one.
@@ -93,6 +99,12 @@ module LaravelAccess
     when "Illuminate\\Auth\\Middleware\\Authorize"
       return can(args, entry)
     when "Illuminate\\Auth\\Middleware\\RedirectIfAuthenticated"
+      return unresolved(entry)
+    end
+    case (klass || BUILTIN_CLASSES[name]?).try(&.lchop('\\'))
+    when "Illuminate\\Auth\\Middleware\\EnsureEmailIsVerified"
+      return [[Access::Atom.new(:authenticated)], [Access::Atom.new(:unresolved, entry)]]
+    when "Illuminate\\Auth\\Middleware\\RequirePassword", "Illuminate\\Routing\\Middleware\\ValidateSignature"
       return unresolved(entry)
     end
     params = klass ? PACKAGE_PARAMS[package_key(klass)]? : (Params::Unread if PACKAGE_ALIASES.includes?(name))
@@ -127,10 +139,16 @@ module LaravelAccess
   # than that unless every entry was read. `guest` is read: signed-out only.
   def floor(clauses : Array(Access::Clause), source : String) : Array(Access::Clause)
     unread = clauses.any? do |clause|
-      clause.any_of.all?(&.kind.unresolved?) && !(clause.any_of.size == 1 && clause.any_of[0].value.to_s.matches?(/\Aguest(?::|\z)/))
+      clause.any_of.all?(&.kind.unresolved?) && clause.any_of.none? { |atom| may_admit_guest?(atom.value.to_s) }
     end
     return clauses unless unread && clauses.none?(&.any_of.==([Access::Atom.new(:authenticated)]))
     clauses + [Access::Clause.new([Access::Atom.new(:authenticated)], source)]
+  end
+
+  private def may_admit_guest?(entry : String) : Bool
+    name, _, args = entry.partition(':')
+    name.in?("guest", "signed", "password.confirm") ||
+      (name == "can" && args.includes?(',')) || entry.match(GATE_CALL).try(&.[0].ends_with?(',')) == true
   end
 
   # The elements of a middleware value: an array literal's entries, or the
@@ -189,6 +207,7 @@ module LaravelAccess
   # `$this->authorize('update', $post)` / `Gate::authorize('update', ...)`.
   def gate_call(call : String) : Access::CNF
     return unresolved(call) unless found = call.match(GATE_CALL)
+    return unresolved(call) if found[0].ends_with?(',')
     ability = (found[1]? || found[2]?).to_s
     ability.empty? ? unresolved(call) : [[Access::Atom.new(:permission, ability)]]
   end
@@ -203,8 +222,9 @@ module LaravelAccess
   # `Authorize::handle($request, $next, $ability, ...$models)`: one ability,
   # then the route parameters or classes the policy is resolved from.
   private def can(args : String, entry : String) : Access::CNF
-    ability = args.partition(',')[0].strip
-    return unresolved(entry) if ability.empty? || ability.includes?('|')
+    ability, separator, _ = args.partition(',')
+    ability = ability.strip
+    return unresolved(entry) if ability.empty? || ability.includes?('|') || !separator.empty?
     [[Access::Atom.new(:permission, ability)]]
   end
 

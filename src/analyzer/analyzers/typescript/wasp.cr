@@ -169,9 +169,11 @@ module Analyzer::Typescript
         end
         endpoint.add_tag(Tag.new("wasp-crud", "#{crud.name}.#{operation.name}", TAGGER))
         if auth_enabled && !operation.public && !operation.overridden
-          endpoint.add_tag(Tag.new("auth", "Protected by Wasp CRUD authentication", TAGGER))
+          endpoint.add_tag(Tag.new("auth", "Protected by Wasp CRUD authentication", TAGGER,
+            requires: [Access::Clause.new([Access::Atom.new(:authenticated)], "Wasp CRUD authentication", file.path, crud.line)]))
         elsif operation.public
-          endpoint.add_tag(Tag.new("wasp-auth", "isPublic: true", TAGGER))
+          endpoint.add_tag(Tag.new("wasp-auth", "isPublic: true", TAGGER,
+            requires: [Access::Clause.new([Access::Atom.new(:anonymous)], "isPublic: true", file.path, crud.line)]))
         end
         @result << endpoint
       end
@@ -224,11 +226,15 @@ module Analyzer::Typescript
     end
 
     private def add_auth_tag(endpoint : Endpoint, declared : Bool?, auth_enabled : Bool)
-      if declared == false
-        endpoint.add_tag(Tag.new("wasp-auth", "auth: false; no session is resolved", TAGGER))
-      elsif auth_enabled
-        endpoint.add_tag(Tag.new("wasp-auth", "auth: true; session resolved when sent, anonymous calls reach the handler", TAGGER))
-      end
+      return unless declared == false || auth_enabled
+      source, description = if declared == false
+                              {"auth: false", "auth: false; no session is resolved"}
+                            else
+                              {declared ? "auth: true" : "Wasp default session middleware", "auth: true; session resolved when sent, anonymous calls reach the handler"}
+                            end
+      path = endpoint.details.code_paths.first?
+      endpoint.add_tag(Tag.new("wasp-auth", description, TAGGER,
+        requires: [Access::Clause.new([Access::Atom.new(:anonymous)], source, path.try(&.path), path.try(&.line))]))
     end
 
     private def details_for(file : SpecFile, line : Int32, handler : Found?) : Details

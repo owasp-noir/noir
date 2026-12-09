@@ -24,10 +24,11 @@ noir scan . -f access-matrix --no-log
 | `DELETE /api/admin/users/{id}` | - | - | Y | - | - | `role:ADMIN` |
 | `POST /api/posts` | - | - | - | - | Y | `role:USER & authenticated` |
 | `DELETE /api/posts/{id}` | - | - | Y | Y | - | `(role:ADMIN \| role:MANAGER) & authenticated` |
+| `POST /api/reports` | - | - | P | P | - | `role:ADMIN & role:MANAGER` |
 | `GET /posts/:id` | - | ? | ? | ? | ? | `authenticated & unresolved` |
 | `GET /api/public/health` | Y | Y | Y | Y | Y | no guard found |
 
-Y allowed, - denied, ? unknown (a guard noir could not read)
+Y allowed, P needs additional values, - denied, ? unknown (a guard noir could not read)
 ```
 
 ## 열
@@ -44,6 +45,7 @@ Y allowed, - denied, ? unknown (a guard noir could not read)
 | 표시 | 의미 |
 |---|---|
 | `Y` | 호출자가 Noir가 찾은 모든 가드를 통과합니다. |
+| `P` | 이 값은 조건 하나를 충족합니다. 모든 가드를 통과하려면 다른 값도 필요합니다. |
 | `-` | 가드 하나 이상이 호출자를 거부합니다. |
 | `?` | 호출자를 거부하는 가드는 없지만 `unresolved` 가드가 있어 Noir가 판단할 수 없습니다. |
 
@@ -74,6 +76,7 @@ Noir는 엔드포인트의 태그에서 요구 조건을 읽습니다.
 | Django, Django REST framework | `login_required`, `permission_required`, 인증 믹스인, `permission_classes`, `LoginRequiredMiddleware` |
 | Laravel | 라우트·그룹·컨트롤러 미들웨어, `can:`, Spatie 역할과 권한, Sanctum과 Passport 스코프, `authorize()` |
 | FastAPI | `fastapi.security` 스킴, `Security(..., scopes=[...])`, 의존성의 역할 검사 |
+| Jakarta REST / Jersey | JSR-250 역할. 적용 여부를 확인할 수 없으면 미해결 조건을 함께 표시합니다. |
 | Quarkus, Micronaut | `@RolesAllowed`, `@Authenticated`, `@PermissionsAllowed`, `quarkus.http.auth.permission.*` 정책, `@Secured` |
 | Vert.x, Vaadin, Dropwizard | vertx-web 인증·인가 핸들러, `@RolesAllowed` / `@PermitAll` / `@AnonymousAllowed`, 필수 `@Auth` 주체 |
 | Express, Hono | Passport, `express-jwt`, `express-oauth2-jwt-bearer`, `express-jwt-authz`, `express-basic-auth`, Hono의 `jwt`, `bearerAuth`, `basicAuth`를 미들웨어 체인 전체에서 읽음 |
@@ -83,6 +86,7 @@ Noir는 엔드포인트의 태그에서 요구 조건을 읽습니다.
 | Symfony | `#[IsGranted]`, `@Security`, `security.yaml`의 `access_control` |
 | Drupal, WordPress, Nextcloud, Yii, CakePHP | 라우트의 `_permission`과 `_role`, `permission_callback`, 컨트롤러 어트리뷰트, `AccessControl` 규칙, Authentication 컴포넌트 |
 | Encore, Huma | `//encore:api`와 `api({ auth, expose })`의 접근 수준, `Operation.Security` |
+| Wasp | 자동 생성된 CRUD의 인증 조건과 익명 호출을 허용하는 선언 |
 | OpenAPI 2와 3 | `security`의 스킴과 스코프 |
 | Azure Functions, Serverless Framework | 인증 수준, authorizer, `private` |
 

@@ -24,10 +24,11 @@ The matrix is built from tags, so this format runs every tagger unless you pick 
 | `DELETE /api/admin/users/{id}` | - | - | Y | - | - | `role:ADMIN` |
 | `POST /api/posts` | - | - | - | - | Y | `role:USER & authenticated` |
 | `DELETE /api/posts/{id}` | - | - | Y | Y | - | `(role:ADMIN \| role:MANAGER) & authenticated` |
+| `POST /api/reports` | - | - | P | P | - | `role:ADMIN & role:MANAGER` |
 | `GET /posts/:id` | - | ? | ? | ? | ? | `authenticated & unresolved` |
 | `GET /api/public/health` | Y | Y | Y | Y | Y | no guard found |
 
-Y allowed, - denied, ? unknown (a guard noir could not read)
+Y allowed, P needs additional values, - denied, ? unknown (a guard noir could not read)
 ```
 
 ## Columns
@@ -44,6 +45,7 @@ Y allowed, - denied, ? unknown (a guard noir could not read)
 | Mark | Meaning |
 |---|---|
 | `Y` | The caller passes every guard Noir found. |
+| `P` | This value satisfies one condition. The caller needs additional recorded values to pass every guard. |
 | `-` | At least one guard rejects the caller. |
 | `?` | No guard rejects the caller, but one guard is `unresolved`, so Noir cannot say. |
 
@@ -74,6 +76,7 @@ Noir reads the requirement from the endpoint's tags:
 | Django, Django REST framework | `login_required`, `permission_required`, the auth mixins, `permission_classes`, `LoginRequiredMiddleware` |
 | Laravel | route, group and controller middleware, `can:`, Spatie roles and permissions, Sanctum and Passport scopes, `authorize()` |
 | FastAPI | `fastapi.security` schemes, `Security(..., scopes=[...])`, role checks in dependencies |
+| Jakarta REST / Jersey | JSR-250 roles, with an unresolved alternative when enforcement cannot be established |
 | Quarkus, Micronaut | `@RolesAllowed`, `@Authenticated`, `@PermissionsAllowed`, `quarkus.http.auth.permission.*` policies, `@Secured` |
 | Vert.x, Vaadin, Dropwizard | vertx-web authentication and authorization handlers, `@RolesAllowed` / `@PermitAll` / `@AnonymousAllowed`, a required `@Auth` principal |
 | Express, Hono | Passport, `express-jwt`, `express-oauth2-jwt-bearer`, `express-jwt-authz`, `express-basic-auth`, and Hono's `jwt`, `bearerAuth` and `basicAuth`, across the whole middleware chain |
@@ -83,6 +86,7 @@ Noir reads the requirement from the endpoint's tags:
 | Symfony | `#[IsGranted]`, `@Security`, `access_control` in `security.yaml` |
 | Drupal, WordPress, Nextcloud, Yii, CakePHP | route `_permission` and `_role`, `permission_callback`, controller attributes, `AccessControl` rules, the Authentication component |
 | Encore, Huma | `//encore:api` and `api({ auth, expose })` access, `Operation.Security` |
+| Wasp | Generated CRUD authentication and declarations that admit anonymous callers |
 | OpenAPI 2 and 3 | `security` schemes and scopes |
 | Azure Functions, Serverless Framework | the auth level, the authorizer, `private` |
 
