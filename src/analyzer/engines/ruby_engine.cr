@@ -219,6 +219,24 @@ module Analyzer::Ruby
       roots
     end
 
+    # Sinatra and Padrino only emit routes from lines that begin with an HTTP
+    # verb. Most Ruby files contain no such line, so check the whole buffer
+    # once before allocating line arrays, folding calls or stripping comments.
+    # Sinatra also accepts `route :get, ...`; Padrino's parser does not.
+    RUBY_HTTP_ROUTE_CANDIDATE_RE    = /(?:\A|\n)[ \t]*(?:get|post|put|delete|patch|head|options)\b/
+    RUBY_SINATRA_ROUTE_CANDIDATE_RE = Regex.union(
+      RUBY_HTTP_ROUTE_CANDIDATE_RE,
+      /(?:\A|\n)[ \t]*route\b/,
+    )
+
+    protected def ruby_http_route_candidate?(source : String) : Bool
+      content_matches?(source, RUBY_HTTP_ROUTE_CANDIDATE_RE)
+    end
+
+    protected def ruby_sinatra_route_candidate?(source : String) : Bool
+      content_matches?(source, RUBY_SINATRA_ROUTE_CANDIDATE_RE)
+    end
+
     # Walk Ruby sources (`.rb` / `.ru`) in parallel. Used by analyzers
     # that scan the whole tree (Sinatra, Grape, Roda, WEBrick);
     # Rails/Hanami target specific config files directly. Candidates

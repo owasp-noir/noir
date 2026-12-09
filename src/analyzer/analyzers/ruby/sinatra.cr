@@ -15,6 +15,7 @@ module Analyzer::Ruby
         next unless path.ends_with?(".rb") || path.ends_with?(".ru")
         next if ruby_non_production_path?(path)
         content = ruby_source(path)
+        next unless ruby_sinatra_route_candidate?(content)
         # `get "/books", to: "books.index"` inside a Rails or Hanami route
         # table is the same line as a Sinatra route to a line-based matcher.
         # Sinatra has no `config/routes.rb` convention of its own, so a file
