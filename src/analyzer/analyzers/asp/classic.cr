@@ -43,7 +43,23 @@ module Analyzer::Asp
     # dynamic param through aspLite's `getRequest`.
     WRAPPER_RE = /\b(?:getRequest|Easp\s*\.\s*[GPR])\s*\(\s*"([^"]*)"\s*\)/i
 
-    BINARY_READ_RE = /\brequest\s*\.\s*(?:binaryread|totalbytes)\b/i
+    # `Request.TotalBytes` is only the length, but it is enough to know the
+    # page handles a body. `Request.BinaryRead` is the body itself.
+    BINARY_READ_RE   = /\brequest\s*\.\s*(?:binaryread|totalbytes)\b/i
+    BINARY_READ_CALL = /\brequest\s*\.\s*binaryread\b/i
+
+    # `Set data = JSON.parse(jsonText)`. The argument is read separately so
+    # a chained `.customer` is not mistaken for the parsed object.
+    JSON_PARSE_RE = /\bjson\s*\.\s*parse\s*\(/i
+    # `Set data = ...` or `jsonText = ...`. `==` is not an assignment.
+    ASSIGN_RE = /(?:\bset\s+)?([A-Za-z_]\w*)\s*=(?!=)\s*(.*)\z/i
+
+    # json2.asp (the parser the Classic ASP webhook samples ship) writes a
+    # property with `.set`. That call is not a key the page reads back.
+    JSON_WRITE_MEMBER = "set"
+
+    # `bytes -> BytesToStr(bytes) -> JSON.parse`. Real pages need two hops.
+    JSON_BODY_TAINT_ROUNDS = 4
 
     # A form only makes *this* page a POST target when it submits back to
     # itself. Treating any `<form>` as a self-post gave every page hosting
@@ -173,6 +189,14 @@ module Analyzer::Asp
 
       saw_form_read ||= code.matches?(BINARY_READ_RE)
 
+      # `Request.BinaryRead` + `JSON.parse` (json2.asp). The form collection
+      # stays `form`; these keys are the JSON body. A page can read both,
+      # which is how a webhook also accepts a form field.
+      json_body_params(code).each do |param|
+        body << param
+        saw_form_read = true
+      end
+
       ambiguous.each do |name|
         query << Param.new(name, "", "query")
         body << Param.new(name, "", "form")
@@ -195,6 +219,158 @@ module Analyzer::Asp
       # params on both methods when this page handles form submissions.
       post_params = unique_params(body + query + cookies + headers)
       urls.each { |url| @result << Endpoint.new(url, "POST", post_params, details) }
+    end
+
+    # First-level keys read off a JSON body, in first-seen order.
+    #
+    #   jsonText = BytesToStr(Request.BinaryRead(Request.TotalBytes))
+    #   Set data = JSON.parse(jsonText)
+    #   orderId = data.orderId
+    #   email = data.customer.email   ' only `customer`
+    #
+    # The body is followed through assignments to the variable `JSON.parse`
+    # receives. Keys are the properties of *that* variable: a nested member,
+    # `.set` (json2's writer) and `.keys()` are not body fields. `JSON.parse`
+    # of anything else — an outbound `responseText`, a `"{}"` literal — is
+    # not the request.
+    private def json_body_params(code : String) : Array(Param)
+      return [] of Param unless code.matches?(BINARY_READ_CALL)
+
+      blanked = blank_vbscript_strings(code)
+      raw = Set(String).new
+      parsed = [] of String
+      parsed_seen = Set(String).new
+
+      JSON_BODY_TAINT_ROUNDS.times do
+        changed = false
+        each_vbscript_statement(blanked) do |statement|
+          changed = true if note_json_assignment(statement, raw, parsed, parsed_seen)
+        end
+        break unless changed
+      end
+
+      keys = [] of String
+      seen = Set(String).new
+      parsed.each { |var| collect_json_keys(code, blanked, var, keys, seen) }
+      keys.map { |name| Param.new(name, "", "json") }
+    end
+
+    # One assignment. `raw` holds downcased names of variables that carry
+    # the body bytes or the decoded text. `parsed` is the variable that
+    # received `JSON.parse` of that text, in source order.
+    private def note_json_assignment(statement : String, raw : Set(String), parsed : Array(String), parsed_seen : Set(String)) : Bool
+      match = statement.match(ASSIGN_RE)
+      return false unless match
+
+      lhs = match[1]
+      rhs = match[2]
+      if argument = json_parse_argument(rhs)
+        return false unless body_expression?(argument, raw)
+        return false unless parsed_seen.add?(lhs.downcase)
+
+        parsed << lhs
+        true
+      elsif body_expression?(rhs, raw)
+        raw.add?(lhs.downcase) != nil
+      else
+        false
+      end
+    end
+
+    # The argument of a `JSON.parse(...)` that is the whole right-hand
+    # side, or nil when the call is chained (`.customer`) or unclosed.
+    private def json_parse_argument(rhs : String) : String?
+      match = rhs.match(JSON_PARSE_RE)
+      return unless match
+
+      depth = 1
+      index = match.end(0)
+      while index < rhs.size
+        case rhs[index]
+        when '('
+          depth += 1
+        when ')'
+          depth -= 1
+          if depth == 0
+            return unless rhs[index + 1..].strip.empty?
+
+            return rhs[match.end(0)...index]
+          end
+        end
+        index += 1
+      end
+    end
+
+    # True when `expr` reads the request body: the `BinaryRead` call itself,
+    # or a variable that holds it, and not a member of that variable
+    # (`bytes.Read`).
+    private def body_expression?(expr : String, raw : Set(String)) : Bool
+      return true if expr.matches?(BINARY_READ_CALL)
+      return false if raw.empty?
+
+      names = raw.join('|') { |name| Regex.escape(name) }
+      expr.matches?(Regex.new("\\b(?:#{names})\\b(?!\\s*\\.)", Regex::Options::IGNORE_CASE))
+    end
+
+    # `:` separates statements (`dim user : user = ...`). Strings are already
+    # blanked, so a colon inside `"https://..."` is gone and does not split.
+    private def each_vbscript_statement(code : String, &)
+      code.each_line do |line|
+        line.split(':').each do |statement|
+          text = statement.strip
+          yield text unless text.empty?
+        end
+      end
+    end
+
+    # `data.orderId`, `data.get("orderId")`, `data("orderId")`, `data["orderId"]`.
+    # A call (`data.keys()`) is not a key. Scanning the original text keeps
+    # the key's spelling; `blanked` is the same text with string literals
+    # replaced by spaces, so a key mentioned only inside a string is skipped.
+    private def collect_json_keys(code : String, blanked : String, var : String, keys : Array(String), seen : Set(String))
+      pattern = Regex.new(
+        "\\b#{Regex.escape(var)}\\s*(?:\\.\\s*get\\s*\\(\\s*[\"']([^\"']+)[\"']|\\.\\s*([A-Za-z_]\\w*)\\b(?!\\s*\\()|(?:\\(\\s*|\\[\\s*)[\"']([^\"']+)[\"']\\s*[\\)\\]])",
+        Regex::Options::IGNORE_CASE,
+      )
+      code.scan(pattern) do |match|
+        start = match.begin(0)
+        next if code[start] != blanked[start]
+
+        name = match[1]? || match[2]? || match[3]?
+        next if name.nil? || name.empty?
+        next if match[2]? && name.downcase == JSON_WRITE_MEMBER
+        next unless seen.add?(name)
+
+        keys << name
+      end
+    end
+
+    # Replace VBScript string literals with spaces, keeping every index in
+    # place. `""` inside a string is one escaped quote, not a closer. The
+    # comment stripper has already blanked `'...'` comments, so a `"` is a
+    # string and never an apostrophe.
+    private def blank_vbscript_strings(code : String) : String
+      return code unless code.includes?('"')
+
+      chars = code.chars
+      in_string = false
+      index = 0
+      while index < chars.size
+        if chars[index] == '"'
+          if in_string && chars[index + 1]? == '"'
+            chars[index] = ' '
+            chars[index + 1] = ' '
+            index += 2
+            next
+          end
+          in_string = !in_string
+          chars[index] = ' '
+        elsif in_string && chars[index] != '\n'
+          chars[index] = ' '
+        end
+        index += 1
+      end
+      chars.join
     end
 
     # `default.asp` / `index.asp` answer the bare directory URL too.
