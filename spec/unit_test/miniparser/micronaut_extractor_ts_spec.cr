@@ -31,6 +31,11 @@ describe Noir::TreeSitterMicronautExtractor do
       JAVA
 
     routes = Noir::TreeSitterMicronautExtractor.extract_routes(source)
+    routes_from_root = [] of Noir::TreeSitterMicronautExtractor::Route
+    Noir::TreeSitter.parse_java(source) do |root|
+      routes_from_root = Noir::TreeSitterMicronautExtractor.extract_routes_from(root, source)
+    end
+    routes_from_root.should eq(routes)
     routes.map { |r| {r.verb, r.path, r.method_name} }.should eq([
       {"GET", "/api/books/stats", "stats"},
       {"GET", "/api/books/export", "export"},

@@ -1,6 +1,8 @@
 package com.acme;
 
 import java.util.List;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
 import org.springframework.http.HttpEntity;
@@ -12,6 +14,8 @@ import reactor.core.publisher.Mono;
 @RestController
 @RequestMapping("/java/orders")
 public class OrderController {
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
     @PostMapping("/control")
     public String control(@RequestBody OrderLine line) { return "x"; }
 
@@ -36,6 +40,12 @@ public class OrderController {
     public String rawJson(@RequestBody String jsonBody) throws Exception {
         JSONObject data = (JSONObject) new JSONParser().parse(jsonBody);
         return (String) data.get("paymentKey");
+    }
+
+    @PostMapping("/raw-jackson")
+    public String rawJackson(@RequestBody String jsonBody) throws Exception {
+        JsonNode data = objectMapper.readTree(jsonBody);
+        return data.get("paymentKey").asText();
     }
 
     @PostMapping(value = "/raw-text", consumes = "text/plain")

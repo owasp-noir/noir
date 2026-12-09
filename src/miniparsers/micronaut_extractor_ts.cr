@@ -128,10 +128,24 @@ module Noir
                        project_constants : Hash(String, String)? = nil) : Array(Route)
       routes = [] of Route
       Noir::TreeSitter.parse_java(source) do |root|
-        constants = TreeSitterJavaRouteExtractor.extract_string_constants_from(root, source, project_constants)
-        walk_classes(root) do |decl|
-          collect_class_routes(decl, source, dto_index, routes, include_callees, constants)
-        end
+        routes = extract_routes_from(root, source, dto_index, include_callees: include_callees, project_constants: project_constants)
+      end
+      routes
+    end
+
+    # Extract routes from a Java syntax tree already owned by the caller.
+    # Analyzer passes that need several kinds of facts from one file can
+    # share this root instead of parsing the same source for each extractor.
+    def extract_routes_from(root : LibTreeSitter::TSNode,
+                            source : String,
+                            dto_index : Hash(String, Array(TreeSitterJavaParameterExtractor::FieldInfo)) = {} of String => Array(TreeSitterJavaParameterExtractor::FieldInfo),
+                            *,
+                            include_callees : Bool = false,
+                            project_constants : Hash(String, String)? = nil) : Array(Route)
+      routes = [] of Route
+      constants = TreeSitterJavaRouteExtractor.extract_string_constants_from(root, source, project_constants)
+      walk_classes(root) do |decl|
+        collect_class_routes(decl, source, dto_index, routes, include_callees, constants)
       end
       routes
     end
