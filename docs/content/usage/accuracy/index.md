@@ -4,7 +4,7 @@ description = "Code analyzer recall and agreement against pinned repositories' o
 weight = 2
 +++
 
-This source-only measurement compares code analyzers with the OpenAPI contracts kept in real repositories. It pins 27 repositories across 16 technologies. Superset and Umbraco CMS provide the first Flask and ASP.NET Core MVC rows. Forem, Coolify and Hyperswitch add a second repository for Rails, Laravel and Actix Web, respectively. The corpus prioritizes inspectable contracts, so its numbers cannot be generalized to all projects using a framework.
+This source-only measurement compares code analyzers with the OpenAPI contracts kept in real repositories. It pins two repositories for each of 20 technologies, for 40 pins total. The expansion introduces Flask, ASP.NET Core MVC, Ktor, Kotlin Spring, Fastify and Axum, and adds a second repository wherever the corpus previously had one. The corpus prioritizes inspectable contracts, so its numbers cannot be generalized to all projects using a framework.
 
 <!-- SCOREBOARD -->
 
@@ -287,7 +287,7 @@ Check out the commit listed for the row and scan its `scope` with the same `excl
 
 **Guards.** The OAS-only scan retains the importer’s `auth` tag from `oas2_access` or `oas3_access`. Operation-level `security` overrides the root declaration. An explicit empty list, an anonymous `{}` alternative or no declaration counts as open. The importer filters unknown schemes when a scheme registry exists. The code-only scan enables `--use-all-taggers` and counts an endpoint as guarded when a framework tagger ending in `_auth` emits the endpoint tag `auth`. Authorization-only and credential parameter tags supply no authentication signal. Each matched row contributes to one of four counts according to those two signals. Open on the code side means Noir found no authentication guard. A stale document or a guard beyond the tagger’s coverage can produce a disagreement.
 
-The current corpus has one code technology per repository. It therefore takes four scans per repository instead of one (108 scans across the 27 pins). Allow roughly four times the scanning time as a planning estimate. Automatic detection and tagging costs depend on the service, and each checkout and export is shared.
+The current corpus has one code technology per repository. It therefore takes four scans per repository instead of one (160 scans across the 40 pins). Allow roughly four times the scanning time as a planning estimate. Automatic detection and tagging costs depend on the service, and each checkout and export is shared.
 
 ### Explicit deployment-prefix adjustment
 

@@ -24,6 +24,7 @@ kotlin_http4k:
 kotlin_ktor:
   framework: "Ktor"
   language: "Kotlin"
+  tier: core
   similar: ["ktor", "kotlin-ktor", "kotlin_ktor"]
   supported:
     endpoint: true
@@ -36,6 +37,7 @@ kotlin_ktor:
 kotlin_spring:
   framework: "Spring"
   language: "Kotlin"
+  tier: core
   similar: ["spring", "kotlin-spring", "kotlin_spring"]
   supported:
     endpoint: true

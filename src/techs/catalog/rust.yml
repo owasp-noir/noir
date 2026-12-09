@@ -14,6 +14,7 @@ rust_actix_web:
 rust_axum:
   framework: "Axum"
   language: "Rust"
+  tier: core
   similar: ["axum", "rust-axum", "rust_axum"]
   supported:
     endpoint: true
