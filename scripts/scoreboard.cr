@@ -213,7 +213,7 @@ module Scoreboard
       end
       io << "\n| Technology | Inputs on matched rows | Both | Document only | Code only | Recall | Agreement |\n| --- | --- | ---: | ---: | ---: | ---: | ---: |\n"
       totals.each do |row|
-        {"params" => "Parameters", "body_fields" => "Body fields"}.each do |field, label|
+        {"params" => "Parameters", "body_fields" => "Body fields", "typed_parameters" => "Typed inputs"}.each do |field, label|
           p = row[field]
           io << "| #{row["name"]} | #{label} | #{p["both"]} | #{p["spec_only"]} | #{p["code_only"]} | #{percent(p["recall"])} | #{percent(p["agreement"])} |\n"
         end

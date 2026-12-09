@@ -92,11 +92,15 @@ describe "OAS 3.2 additionalOperations and discriminators" do
     subscribe.should_not be_nil
     if subscribe
       json_names(subscribe, "query").should eq(["verbose"])
+      verbose = subscribe.params.find! { |param| param.name == "verbose" }
+      verbose.schema.not_nil!.data_type.should eq("boolean")
+      verbose.required.should be_false
     end
     document = endpoints.find { |endpoint| endpoint.url == "/document" }
     document.should_not be_nil
     if document
       json_names(document, "json").should eq(["docType", "headline"])
+      document.params.find! { |param| param.name == "headline" }.schema.not_nil!.data_type.should eq("string")
     end
     pet = endpoints.find { |endpoint| endpoint.url == "/pet" }
     pet.should_not be_nil

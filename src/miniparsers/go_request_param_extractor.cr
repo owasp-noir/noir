@@ -806,7 +806,7 @@ module Noir::GoRequestParamExtractor
   end
 
   GIN_BIND  = /\A(?:Should|Must)?Bind(JSON|Query|Header|Uri|With|BodyWith|BodyWithJSON|XML|YAML|TOML)?\z/
-  GIN_KINDS = {"JSON" => "json", "BodyWithJSON" => "json", "Query" => "query", "Uri" => "uri",
+  GIN_KINDS = {"JSON" => "gin_json", "BodyWithJSON" => "gin_json", "Query" => "query", "Uri" => "uri",
                "Header" => "header", "Form" => "form", "FormPost" => "form", "FormMultipart" => "form"}
   ECHO_KINDS = {"Bind" => "echo", "BindBody" => "json", "BindJSON" => "json", "BindQuery" => "echo_query",
                 "BindQueryParams" => "echo_query", "BindPath" => "param", "BindPathParams" => "param",

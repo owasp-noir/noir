@@ -2724,9 +2724,15 @@ module Analyzer::Python
         candidates.each do |file, ref|
           target = resolve_python_class(file, ref) || next
           fields = @serializer_inputs[target] ||= serializer_inputs(target)
+          types = if !uncertain && candidates.size == 1
+                    serializer_input_types(target, fields)
+                  end
           fields.each do |field|
             next if params.any? { |param| param.name == field }
             param = Param.new(field, "", "form")
+            if shape = types.try(&.[field]?)
+              param.schema, param.required = shape
+            end
             param.tags << Tag.new("conditional", "The serializer class depends on runtime dispatch.", TAGGER) if uncertain
             params << param
           end

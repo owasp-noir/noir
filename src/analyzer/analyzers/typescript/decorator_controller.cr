@@ -47,7 +47,10 @@ module Analyzer::Typescript
           next unless param_decorator?(decorator)
           type, fallback = {{ "#{@type}::PARAMS".id }}[decorator.name]? || next
           if fields = dto_fields[{index, decorator.name}]?
-            fields.each { |field| endpoint.push_param(Param.new(field, "", type)) }
+            fields.each do |field|
+              field.param_type = type
+              endpoint.push_param(field)
+            end
             next
           end
           name = string_arg(decorator.args.first?) || fallback || param.name

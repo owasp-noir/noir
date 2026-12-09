@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "../models/endpoint"
 
 module Noir
   # A source-only description of request types and the modules they depend on.
@@ -10,9 +11,10 @@ module Noir
     # A wrapper must return its first argument's schema, or z.object of
     # that argument when the caller passed a raw shape.
     record Wrapper, name : String, raw_shape : Bool
-    record Shape, fields = [] of String, bases = [] of Base, wrappers = [] of Wrapper do
+    record Member, type : String?, required : Bool?, enum_name : String?
+    record Shape, fields = [] of String, bases = [] of Base, wrappers = [] of Wrapper, members = {} of String => Member do
       def +(other : Shape) : Shape
-        Shape.new(fields | other.fields, bases | other.bases, wrappers | other.wrappers)
+        Shape.new(fields | other.fields, bases | other.bases, wrappers | other.wrappers, members.merge(other.members))
       end
 
       def select_keys(keys : Array(String), pick : Bool) : Shape
@@ -23,7 +25,8 @@ module Noir
             Base.new(base.name, base.pick, base.omit | keys)
           end
         end
-        Shape.new(pick ? fields & keys : fields - keys, filtered, wrappers)
+        selected = pick ? fields & keys : fields - keys
+        Shape.new(selected, filtered, wrappers, members.select { |name, _| selected.includes?(name) })
       end
     end
 
@@ -32,6 +35,7 @@ module Noir
     getter imports = {} of String => Binding
     getter exports = {} of String => Binding
     getter wrappers = {} of String => Bool
+    getter enums = {} of String => Array(ParamSchema::Scalar)
     getter stars = [] of String
 
     def self.parse(source : String, path : String) : self
@@ -144,11 +148,22 @@ module Noir
 
       private def enum_keys(node : Node, name : String)
         body = TreeSitter.field(node, "body") || return
+        values = [] of ParamSchema::Scalar
+        complete = true
         TreeSitter.each_named_arg(body) do |member|
-          key = field_text(member, "name") || next
-          value = TreeSitter.field(member, "value") || next
-          @literal_keys["#{name}.#{key}"] = TreeSitter.decode_string_literal(value, @source) if TreeSitter.node_type(value) == "string"
+          key = field_text(member, "name")
+          value = TreeSitter.field(member, "value")
+          if key && value && TreeSitter.node_type(value) == "string"
+            literal = TreeSitter.decode_string_literal(value, @source)
+            @literal_keys["#{name}.#{key}"] = literal
+            values << literal
+          elsif value && (number = text(value).to_i64?)
+            values << number
+          else
+            complete = false
+          end
         end
+        @table.enums[name] = values if complete && values.present?
       end
 
       private def class_shape(node : Node) : Shape?
@@ -199,7 +214,19 @@ module Noir
           next if value && {"arrow_function", "function_expression"}.includes?(TreeSitter.node_type(value))
           key = TreeSitter.field(member, "name") || next
           next if TreeSitter.node_type(key) == "private_property_identifier"
-          shape.fields << (property_name(key) || return)
+          name = property_name(key) || return
+          shape.fields << name
+          decorators = [] of String
+          TreeSitter.each_named_arg(member) do |child|
+            decorators << text(child) if TreeSitter.node_type(child) == "decorator"
+          end
+          required = if child_token?(member, "?") || decorators.any?(&.matches?(/\A@IsOptional\s*\(/))
+                       false
+                     elsif decorators.any?(&.matches?(/\A@IsDefined\s*\(/))
+                       true
+                     end
+          enum_name = decorators.compact_map { |decorator| decorator.match(/\A@IsEnum\s*\(\s*([\w$.]+)\s*[,)]/).try(&.[1]) }.first?
+          shape.members[name] = Member.new(type.try { |item| text(item) }, required, enum_name)
         end
         shape
       end
