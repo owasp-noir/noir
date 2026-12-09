@@ -35,6 +35,17 @@ module Analyzer::Rust
       path_under_crate_roots?(path, crate_roots)
     end
 
+    # Rust analyzers with project-wide route indexes must use the same file
+    # gate as the per-file pass. Walking every registered `.rs` file here
+    # lets unrelated crates contribute routes and parses test/unsupported
+    # crates that the analyzer itself will discard. Cache the accepted set because
+    # several indexes may need it before the main file scan.
+    @accepted_rust_files : Array(String)?
+
+    protected def accepted_rust_files : Array(String)
+      @accepted_rust_files ||= scan_target_files.select { |path| scan_accepts?(path) }
+    end
+
     # The Cargo dependencies that identify this analyzer's framework. An
     # analyzer that declares them is only shown files inside a crate that
     # actually depends on one — without that, every Rust analyzer sees every
