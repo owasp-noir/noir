@@ -64,6 +64,7 @@ module Analyzer::Ruby
         next unless path.ends_with?(".rb") || path.ends_with?(".ru")
         next if ruby_non_production_path?(path)
         content = ruby_source(path)
+        next unless ruby_http_route_candidate?(content)
         # Same rationale as the Sinatra analyzer: a Rails/Hanami route
         # table is never also a Padrino app's route file.
         next if rails_router_source?(content) || hanami_router_source?(content)
