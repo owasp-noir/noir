@@ -25,6 +25,10 @@ describe Analyzer::Javascript::RouteHelperScanner do
     forwards.first.path_arg.should eq 1
   end
 
+  it "keeps direct chains after non-ASCII literals and whitespace" do
+    chain_forwards("function resource(app, base, handler) {\n  const label = '🙂';\n\u00A0  app.route(base).get(handler);\n}\n").size.should eq 1
+  end
+
   it "skips a chain with a non-verb link and does not forward all" do
     chain_forwards("function r(app, base, h) {\n  app.route(base).get(h).foo(h).post(h);\n}\n").should be_empty
     summary(chain_forwards("function r(app, base, h) {\n  app.route(base).all(h).get(h);\n}\n")).should eq [{"get", "${base}", 2, true}]
