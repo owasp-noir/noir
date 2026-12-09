@@ -40,11 +40,11 @@ describe "Ruby route gaps" do
   it "does not treat accessor-shaped strings as Sinatra request params" do
     endpoints = scan_ruby_tree({
       "Gemfile" => SINATRA_GEMFILE,
-      "app.rb"  => <<-RUBY,
+      "app.rb" => <<-'RUBY',
         require 'sinatra'
         get '/search' do
           hint = "params[:debug] params.fetch(:secret) request.env['HTTP_ROLE'] headers['X-Role'] cookies[:session]"
-          label = "\#{params[:filter]}"
+          label = "#{params[:filter]}"
           params['q']
         end
         RUBY
@@ -58,13 +58,13 @@ describe "Ruby route gaps" do
 
   it "does not treat accessor-shaped strings as Padrino request params" do
     endpoints = scan_ruby_tree({
-      "Gemfile"       => PADRINO_GEMFILE,
-      "app/app.rb"    => <<-RUBY,
+      "Gemfile"     => PADRINO_GEMFILE,
+      "app/app.rb" => <<-'RUBY',
         require 'padrino-core'
         class SearchApp < Padrino::Application
           get '/search' do
             hint = "params[:debug] params.fetch(:secret) request.env['HTTP_ROLE'] headers['X-Role'] cookies[:session]"
-            label = "\#{params[:filter]}"
+            label = "#{params[:filter]}"
             params['q']
           end
         end
