@@ -1,5 +1,5 @@
 fixture: fixtures/typescript/nestjs_accuracy/
-counts: {techs: 1, endpoints: 10}
+counts: {techs: 1, endpoints: 12}
 endpoints:
   - url: "/accuracy/typed-query"
     method: "GET"
@@ -10,6 +10,10 @@ endpoints:
     params:
       - {name: "searchBy", type: "query"}
   - url: "/accuracy/conditional-query"
+    method: "GET"
+    params:
+      - {name: "searchBy", type: "query"}
+  - url: "/accuracy/expression-query"
     method: "GET"
     params:
       - {name: "searchBy", type: "query"}
@@ -25,6 +29,10 @@ endpoints:
     method: "GET"
     params:
       - {name: "x-default-revision", type: "header"}
+  - url: "/accuracy/default-arrow-header"
+    method: "GET"
+    params:
+      - {name: "x-arrow-revision", type: "header"}
   - url: "/accuracy/batch"
     method: "POST"
     params:

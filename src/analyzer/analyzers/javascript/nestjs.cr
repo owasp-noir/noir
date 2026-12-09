@@ -1317,6 +1317,7 @@ module Analyzer::Javascript
     # `klass` serves under; its routes are reported there.
     private def process_http_methods(content : String, klass : Noir::TsDecoratorExtractor::ClassDecl, base_paths : Array(Tuple(String, Bool)), controller_versions : Array(String), uri_versioning : Bool, versioning : VersioningConfig?, file_path : String, result : Array(Endpoint), include_callee : Bool, literal_values : LiteralValues, controller_decorator : String, controller_known_versions : Set(String)?, owner : Tuple(String, String, Int32)? = nil)
       method_map = route_decorator_methods
+      custom_decorator_cache = {} of String => CustomDecoratorDefinition?
 
       klass.methods.each do |method|
         routes = method.decorators.select { |decorator| decorator.called && method_map.has_key?(decorator.name) }
@@ -1379,7 +1380,7 @@ module Analyzer::Javascript
                 Noir::URLPath.add_params(endpoint, full_path, route_placeholder_pattern)
                 uploaded_fields = extract_interceptor_parameters(decorator_block, endpoint, literal_values, content, file_path)
                 extract_decorator_parameters(method.params, endpoint, dto_fields, uploaded_fields)
-                extract_api_parameters(method.decorators, content, file_path, endpoint, literal_values)
+                extract_api_parameters(method.decorators, content, file_path, endpoint, literal_values, custom_decorator_cache)
                 route_decorated(endpoint, method, route, controller_decorator)
                 extract_request_object_params(body, method.params, endpoint)
                 callees.try &.each do |name, callee_path, line|
@@ -1496,13 +1497,18 @@ module Analyzer::Javascript
     end
 
     private def extract_api_parameters(decorators : Array(Noir::TsDecoratorExtractor::Decorator), content : String,
-                                       file_path : String, endpoint : Endpoint, literal_values : LiteralValues)
+                                       file_path : String, endpoint : Endpoint, literal_values : LiteralValues,
+                                       custom_decorator_cache : Hash(String, CustomDecoratorDefinition?))
       decorators.each do |decorator|
         case decorator.name
         when "ApiQuery", "ApiHeader"
           add_api_parameter(decorator.name, decorator.args.first?, endpoint, literal_values)
         else
-          definition = custom_decorator_definition(decorator, content, file_path) || next
+          definition = if custom_decorator_cache.has_key?(decorator.name)
+                         custom_decorator_cache[decorator.name]?
+                       else
+                         custom_decorator_cache[decorator.name] = custom_decorator_definition(decorator, content, file_path)
+                       end || next
           api_calls = definition.body
           api_calls.scan(/\bApi(Query|Header)\s*\(/) do |match|
             open_paren = match.end(0) - 1
@@ -1533,7 +1539,7 @@ module Analyzer::Javascript
       definition = Noir::JSRouteExtractor.strip_js_comments(source)
       escaped = Regex.escape(symbol)
       declaration = if symbol == "default"
-                      definition.match(/\bexport\s+default\s+(?:async\s+)?function(?:\s+[\w$]+)?\s*\(/) || return
+                      definition.match(/\bexport\s+default\s+(?:(?:async\s+)?function(?:\s+[\w$]+)?\s*\(|(?:async\s*)?\()/) || return
                     else
                       definition.match(/\b(?:const|let|var)\s+#{escaped}\b/) ||
                         definition.match(/\bfunction\s+#{escaped}\s*\(/) || return
@@ -1542,15 +1548,26 @@ module Analyzer::Javascript
       close_paren = Noir::JSRouteExtractor.find_matching_paren(definition, open_paren) || return
       params = definition[(open_paren + 1)...close_paren]
       parameter = params.match(/\A\s*([A-Za-z_$][\w$]*)/).try(&.[1]) || ""
-      arrow = definition.index("=>", close_paren + 1)
-      body_open = if arrow
-                    definition.index('{', arrow + 2)
-                  else
-                    definition.index('{', close_paren + 1)
-                  end
-      return unless body_open
-      body_close = Noir::JSRouteExtractor.find_matching_brace(definition, body_open) || return
-      CustomDecoratorDefinition.new(parameter, definition[(body_open + 1)...body_close])
+      function_expression = declaration[0].includes?("function") ||
+                            definition[declaration.end(0)...open_paren].includes?("function")
+      arrow = definition.index("=>", close_paren + 1) unless function_expression
+      body = if arrow
+               rest = definition[(arrow + 2)..].lstrip
+               body_start = definition.size - rest.size
+               if rest.starts_with?('{')
+                 body_open = body_start
+                 body_close = Noir::JSRouteExtractor.find_matching_brace(definition, body_open) || return
+                 definition[(body_open + 1)...body_close]
+               else
+                 expression = Noir::TopLevelSplit.split(rest, ';', Noir::TopLevelSplit::Rules::JS).first? || return
+                 Noir::TopLevelSplit.split(expression, '\n', Noir::TopLevelSplit::Rules::JS).first? || return
+               end
+             else
+               body_open = definition.index('{', close_paren + 1) || return
+               body_close = Noir::JSRouteExtractor.find_matching_brace(definition, body_open) || return
+               definition[(body_open + 1)...body_close]
+             end
+      CustomDecoratorDefinition.new(parameter, body)
     rescue
       nil
     end

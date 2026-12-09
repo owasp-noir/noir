@@ -16,3 +16,5 @@ export const ConditionalQuery = (options: { enabled?: boolean } = {}) => {
   void ignoredDecorators;
   return applyDecorators(...decorators);
 };
+
+export const ExpressionQuery = () => applyDecorators(ApiQuery({ name: 'searchBy' }));
