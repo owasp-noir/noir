@@ -4664,7 +4664,7 @@ sort_by = "weight"
     </div>
   </article>
   <article class="tech-card">
-    <h3 class="tech-card-title">Nextcloud</h3>
+    <h3 class="tech-card-title">Nextcloud <span class="tech-chip">core</span></h3>
     <div class="tech-card-row">
       <span class="tech-card-label">Route</span>
       <div class="tech-card-chips">
@@ -4673,7 +4673,7 @@ sort_by = "weight"
         <span class="tech-chip on">query</span>
         <span class="tech-chip on">path</span>
         <span class="tech-chip on">body</span>
-        <span class="tech-chip off">header</span>
+        <span class="tech-chip on">header</span>
         <span class="tech-chip off">cookie</span>
         <span class="tech-chip off">static</span>
         <span class="tech-chip off">websocket</span>
