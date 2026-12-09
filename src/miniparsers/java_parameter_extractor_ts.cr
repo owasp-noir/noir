@@ -1214,6 +1214,12 @@ module Noir
       end
       # Format handed to the next argument; see the carry-over note above.
       carry_format = ann_kind == :body || ann_kind == :part || (ann_kind.nil? && !simple_param) ? parameter_format : effective_format
+      # Spring gives a String the whole body. The argument name is never a wire key.
+      if ann_kind == :body && {"String", "java.lang.String"}.includes?(type_name) && !Noir::TreeSitter.field(fp, "dimensions")
+        scan_string_body_keys(method, source, arg_name, sink) if effective_format == "json"
+        return carry_format
+      end
+
       # A multipart file is a body part even when `@RequestParam` names it.
       effective_format = "form" if multipart_type?(type_name)
 
@@ -1468,6 +1474,47 @@ module Noir
       header_key = raw["HttpHeaders.".size..]
       normalised = header_key.split('_').map(&.capitalize).join('-')
       HTTP_HEADER_SPECIAL_CASES[normalised]? || normalised
+    end
+
+    private def scan_string_body_keys(method : LibTreeSitter::TSNode,
+                                      source : String,
+                                      body_name : String,
+                                      sink : Array(Param))
+      return unless body = Noir::TreeSitter.field(method, "body")
+      return if reassigned?(method, source, body_name)
+
+      parsed_locals = {} of String => Bool
+      Noir::TreeSitter.walk(body) do |node|
+        next unless Noir::TreeSitter.node_type(node) == "variable_declarator"
+        next unless local = Noir::TreeSitter.field(node, "name")
+        name = Noir::TreeSitter.node_text(local, source)
+        # A name reused in another block cannot identify one parsed object.
+        parsed_locals[name] = !parsed_locals.has_key?(name) && json_simple_body_parse?(node, source, body_name)
+      end
+
+      accessors = MAP_ACCESSORS.to_h { |accessor| {accessor, "json"} }
+      parsed_locals.each do |name, parsed|
+        next if !parsed || reassigned?(method, source, name)
+        scan_accessor_calls(method, source, name, accessors, sink)
+      end
+    end
+
+    # Recognize a local initialized directly from new JSONParser().parse(body).
+    private def json_simple_body_parse?(declaration : LibTreeSitter::TSNode, source : String, body_name : String) : Bool
+      return false unless value = Noir::TreeSitter.field(declaration, "value")
+      if Noir::TreeSitter.node_type(value) == "cast_expression"
+        return false unless value = Noir::TreeSitter.field(value, "value")
+      end
+      return false unless Noir::TreeSitter.node_type(value) == "method_invocation"
+      name = Noir::TreeSitter.field(value, "name")
+      receiver = Noir::TreeSitter.field(value, "object")
+      args = Noir::TreeSitter.field(value, "arguments")
+      return false unless name && receiver && args && Noir::TreeSitter.node_text(name, source) == "parse"
+      return false unless Noir::TreeSitter.node_type(receiver) == "object_creation_expression"
+      return false unless parser_type = Noir::TreeSitter.field(receiver, "type")
+      return false unless {"JSONParser", "org.json.simple.parser.JSONParser"}.includes?(Noir::TreeSitter.node_text(parser_type, source))
+      return false unless arg = Noir::TreeSitter.first_named_arg(args)
+      Noir::TreeSitter.node_type(arg) == "identifier" && Noir::TreeSitter.node_text(arg, source) == body_name
     end
 
     # Walk a method body for `<arg>.<accessor>("x")` calls

@@ -1,6 +1,8 @@
 package com.acme;
 
 import java.util.List;
+import org.json.simple.JSONObject;
+import org.json.simple.parser.JSONParser;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.RequestEntity;
 import org.springframework.web.bind.annotation.*;
@@ -29,4 +31,28 @@ public class OrderController {
 
     @PostMapping("/request-entity")
     public String requestEntity(RequestEntity<OrderLine> entity) { return "x"; }
+
+    @PostMapping("/raw-json")
+    public String rawJson(@RequestBody String jsonBody) throws Exception {
+        JSONObject data = (JSONObject) new JSONParser().parse(jsonBody);
+        return (String) data.get("paymentKey");
+    }
+
+    @PostMapping(value = "/raw-text", consumes = "text/plain")
+    public String rawText(@RequestBody java.lang.String payload, @RequestParam String mode) {
+        return mode + payload;
+    }
+
+    @PostMapping("/raw-opaque")
+    public String rawOpaque(@RequestBody String payload) throws Exception {
+        {
+            JSONObject data = (JSONObject) new JSONParser().parse(payload);
+        }
+        {
+            JSONObject data = new JSONObject();
+            JSONObject replaced = (JSONObject) new JSONParser().parse(payload);
+            replaced = new JSONObject();
+            return data.get("source") + ":" + replaced.get("other");
+        }
+    }
 }

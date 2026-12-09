@@ -1,5 +1,5 @@
 fixture: fixtures/java/spring_body_wrappers/
-counts: {techs: 1, endpoints: 6}
+counts: {techs: 1, endpoints: 9}
 endpoints:
   # A body read through `Mono`/`Flux` or handed over as `HttpEntity`/`RequestEntity`
   # binds the element type's fields, like a plain or `List<T>` body.
@@ -33,3 +33,14 @@ endpoints:
     params:
       - {name: "sku", type: "json"}
       - {name: "quantity", type: "json"}
+  - url: "/java/orders/raw-json"
+    method: "POST"
+    params:
+      - {name: "paymentKey", type: "json"}
+  - url: "/java/orders/raw-text"
+    method: "POST"
+    params:
+      - {name: "mode", type: "query"}
+  - url: "/java/orders/raw-opaque"
+    method: "POST"
+    params: []
