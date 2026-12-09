@@ -2,7 +2,6 @@ src/analyzer/analyzers/csharp/common.cr: def self.csharp_test_path?(relative_pat
 src/analyzer/analyzers/dart/dart_helper.cr: def test_path?(path : String, base_path : String? = nil) : Bool
 src/analyzer/analyzers/dart/dart_helper.cr: def test_path?(path : String, base_paths : Array(String)) : Bool
 src/analyzer/analyzers/erlang/erlang_helper.cr: def test_path?(relative_path : String) : Bool
-src/analyzer/analyzers/haskell/scotty.cr: private def scotty_test_source?(path : String, content : String) : Bool
 src/analyzer/analyzers/javascript/express/route_helper_scanner.cr: private def test_tree?(file : String) : Bool
 src/analyzer/analyzers/lua/lapis.cr: private def lapis_test_path?(path : String) : Bool
 src/analyzer/analyzers/lua/lor.cr: private def lor_test_path?(path : String) : Bool

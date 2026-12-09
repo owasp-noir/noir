@@ -16,29 +16,19 @@ module Analyzer::Haskell
       "head"    => "HEAD",
     }
 
-    ROUTE_LINE_REGEX    = /^([ \t]*)(?:[A-Z][A-Za-z0-9_']*\.)?(get|post|put|patch|delete|options|head)\s+"((?:[^"\\]|\\.)*)"(.*)$/
-    ADDROUTE_LINE_REGEX = /^([ \t]*)(?:[A-Z][A-Za-z0-9_']*\.)?addroute\s+([A-Z]+)\s+"((?:[^"\\]|\\.)*)"(.*)$/
+    ROUTE_LINE_REGEX    = /^([ \t]*)(?:([A-Z][A-Za-z0-9_']*)\.)?(get|post|put|patch|delete|options|head)\s+(?:\(\s*(?:[A-Z][A-Za-z0-9_']*\.)?(?:capture|literal|regex)\s+)?"((?:[^"\\]|\\.)*)"\s*\)?(.*)$/
+    ADDROUTE_LINE_REGEX = /^([ \t]*)(?:([A-Z][A-Za-z0-9_']*)\.)?addroute\s+([A-Z]+)\s+(?:\(\s*(?:[A-Z][A-Za-z0-9_']*\.)?(?:capture|literal|regex)\s+)?"((?:[^"\\]|\\.)*)"\s*\)?(.*)$/
 
-    QUERY_PARAM_REGEX = /(?<![A-Za-z0-9_'])(?:queryParam|queryParamMaybe|param|captureParam)\s+"((?:[^"\\]|\\.)*)"/
+    SCOTTY_CONTEXT_RE          = /^[ \t]*import\s+(?:qualified\s+)?Web\.Scotty(?:\.|\s|$)|\b(?:scotty|scottyApp|scottyOpts|scottyT|scottyAppT|scottyOptsT|ScottyM|ScottyT)\b/m
+    SCOTTY_QUALIFIED_IMPORT_RE = /^[ \t]*import\s+qualified\s+Web\.Scotty(?:\.[A-Za-z0-9_']+)*\s+as\s+([A-Z][A-Za-z0-9_']*)\b/m
+    SCOTTY_POST_QUAL_IMPORT_RE = /^[ \t]*import\s+Web\.Scotty(?:\.[A-Za-z0-9_']+)*\s+qualified\s+as\s+([A-Z][A-Za-z0-9_']*)\b/m
+
+    QUERY_PARAM_REGEX = /(?<![A-Za-z0-9_'])(?:queryParam|queryParamMaybe|param)\s+"((?:[^"\\]|\\.)*)"/
     FORM_PARAM_REGEX  = /(?<![A-Za-z0-9_'])(?:formParam|formParamMaybe|formParams)\s+"((?:[^"\\]|\\.)*)"/
-    PATH_PARAM_REGEX  = /(?<![A-Za-z0-9_'])(?:pathParam|pathParamMaybe)\s+"((?:[^"\\]|\\.)*)"/
+    PATH_PARAM_REGEX  = /(?<![A-Za-z0-9_'])(?:pathParam|pathParamMaybe|captureParam|captureParamMaybe)\s+"((?:[^"\\]|\\.)*)"/
     HEADER_REGEX      = /(?<![A-Za-z0-9_'])header\s+"((?:[^"\\]|\\.)*)"/
 
-    # `test/`, `tests/` and `spec/` trees. Case-sensitive on purpose: a
-    # production `src/Test/...` module namespace must stay in.
-    TEST_DIR_RE = /\/(?:tests?|spec)\//
-
-    # hspec-discover/tasty `FooSpec.hs` / `FooTest.hs` files and `foo_spec.` /
-    # `foo_test.` files. The name alone is not enough: `OpenApiSpec.hs`,
-    # `SpeedTest.hs` and `Handlers/Tests.hs` are production modules, so the
-    # file must also import a Haskell test library.
-    TEST_SUFFIX_RE     = /(?:Spec|Tests?)\.l?hs$|_(?:spec|test)\./
-    TEST_LIB_IMPORT_RE = /^[ \t]*import\s+(?:qualified\s+)?Test\.(?:Hspec|Tasty|HUnit|QuickCheck)\b/m
-
-    # hspec-wai test clients call `get "/x" `shouldRespondWith` ...`, which
-    # reads exactly like a Scotty route; a file that imports it is a test
-    # even when it lives outside a test directory.
-    HSPEC_WAI_IMPORT_RE = /^[ \t]*import\s+(?:qualified\s+)?Test\.Hspec\.Wai\b/m
+    FILES_ACTION_RE = /(?:<-|=<<)\s*(?:[A-Z][A-Za-z0-9_']*\.)?files(?![A-Za-z0-9_'])|(?<![A-Za-z0-9_'])(?:files\s*>>=|filesOpts(?![A-Za-z0-9_']))/
 
     alias HandlerBody = Noir::HaskellCalleeExtractor::FunctionBody
     alias HandlerKey = Tuple(String, String)
@@ -46,47 +36,54 @@ module Analyzer::Haskell
 
     def analyze
       include_callee = callees_needed?
-      handler_bodies = include_callee ? build_handler_bodies : HandlerBodies.new
+      prod_files = collect_production_files
+      handler_bodies : HandlerBodies? = include_callee ? build_handler_bodies(prod_files) : nil
 
-      all_files.each do |path|
-        next unless haskell_source?(path)
+      prod_files.each do |path, content|
+        next unless content.matches?(SCOTTY_CONTEXT_RE)
 
-        content = read_file_content(path)
-        next if scotty_test_source?(path, content)
-
-        process_content(path, content, include_callee, handler_bodies)
+        qualifiers = scotty_import_qualifiers(content)
+        handler_bodies = process_content(path, content, qualifiers, include_callee, handler_bodies, prod_files)
       end
 
       @result
     end
 
-    private def haskell_source?(path : String) : Bool
-      path.ends_with?(".hs") || path.ends_with?(".lhs")
+    private def haskell_files : Array(String)
+      files = get_files_by_extension(".hs")
+      lhs = get_files_by_extension(".lhs")
+      return files if lhs.empty?
+      files + lhs
     end
 
-    # Test files hold hspec-wai client requests and throwaway test apps, not
-    # routes the application serves. Scan-base-relative, never absolute: a
-    # `test/` directory ABOVE the scan base is not this project's test tree.
-    private def scotty_test_source?(path : String, content : String) : Bool
-      relative = base_relative_path(path)
-      return true if relative.matches?(TEST_DIR_RE) || content.matches?(HSPEC_WAI_IMPORT_RE)
-
-      relative.matches?(TEST_SUFFIX_RE) && content.matches?(TEST_LIB_IMPORT_RE)
-    end
-
-    private def build_handler_bodies : HandlerBodies
-      handlers = HandlerBodies.new
-
-      all_files.each do |path|
-        next unless haskell_source?(path)
+    private def collect_production_files : Array(Tuple(String, String))
+      files = [] of Tuple(String, String)
+      haskell_files.each do |path|
+        next if file_role(path, Noir::FileRole::HASKELL_TEST_DIR).test?
 
         content = read_file_content(path)
-        next if scotty_test_source?(path, content)
+        next if file_role(path, Noir::FileRole::HASKELL_TEST_FILE, Noir::FileRole::HASKELL_HSPEC_WAI, content: content).test?
 
+        files << {path, content}
+      end
+      files
+    end
+
+    private def scotty_import_qualifiers(content : String) : Set(String)
+      qualifiers = Set(String).new
+      content.scan(SCOTTY_QUALIFIED_IMPORT_RE) { |m| qualifiers << m[1] }
+      content.scan(SCOTTY_POST_QUAL_IMPORT_RE) { |m| qualifiers << m[1] }
+      qualifiers
+    end
+
+    private def build_handler_bodies(prod_files : Array(Tuple(String, String))) : HandlerBodies
+      handlers = HandlerBodies.new
+
+      prod_files.each do |path, content|
+        base_path = configured_base_for(path)
         Noir::HaskellCalleeExtractor.function_bodies(content, path).each do |body|
-          key = handler_key(configured_base_for(path), body[:name])
-          handlers[key] ||= [] of HandlerBody
-          handlers[key] << body
+          key = handler_key(base_path, body[:name])
+          (handlers[key] ||= [] of HandlerBody) << body
         end
       end
 
@@ -99,15 +96,17 @@ module Analyzer::Haskell
 
     private def process_content(source : String,
                                 content : String,
+                                qualifiers : Set(String),
                                 include_callee : Bool,
-                                handler_bodies : HandlerBodies)
+                                handler_bodies : HandlerBodies?,
+                                prod_files : Array(Tuple(String, String))) : HandlerBodies?
       cleaned = Helper.strip_haskell_comments(content)
       lines = cleaned.lines
       idx = 0
 
       while idx < lines.size
         line = lines[idx]
-        route = match_route(line)
+        route = match_route(line, qualifiers)
         if route
           method = route[:method]
           path_template = route[:path]
@@ -118,8 +117,16 @@ module Analyzer::Haskell
           body_end_idx = find_block_end(lines, idx, indent)
           body_text = collect_body(body_first_line_rest, lines, idx + 1, body_end_idx)
 
+          named_handler : HandlerBody? = nil
+          if named = inline_handler_name(body_first_line_rest)
+            handler_bodies ||= build_handler_bodies(prod_files)
+            bodies = handler_bodies[handler_key(configured_base_for(source), named)]?
+            named_handler = bodies.first if bodies && bodies.size == 1
+          end
+
           url, path_params = build_url_and_params(path_template)
-          handler_params = extract_handler_params(body_text, path_params)
+          param_source = named_handler ? "#{body_text}\n#{named_handler[:body]}" : body_text
+          handler_params = extract_handler_params(param_source, path_params, method)
 
           all_params = path_params + handler_params
 
@@ -127,7 +134,7 @@ module Analyzer::Haskell
           endpoint = Endpoint.new(url, method, all_params, details)
 
           if include_callee
-            attach_callees(endpoint, body_text, body_first_line_rest, source, body_start_line, handler_bodies)
+            attach_callees(endpoint, body_text, source, body_start_line, named_handler)
           end
 
           @result << endpoint
@@ -137,28 +144,36 @@ module Analyzer::Haskell
           idx += 1
         end
       end
+
+      handler_bodies
     end
 
-    private def match_route(line : String) : NamedTuple(indent: Int32, method: String, path: String, rest: String)?
+    private def match_route(line : String, qualifiers : Set(String)) : NamedTuple(indent: Int32, method: String, path: String, rest: String)?
       if m = line.match(ROUTE_LINE_REGEX)
-        verb = m[2].downcase
+        qualifier = m[2]?
+        return if qualifier && !qualifiers.includes?(qualifier)
+
+        verb = m[3].downcase
         method = HTTP_VERBS[verb]?
         return unless method
         return {
           indent: m[1].size,
           method: method,
-          path:   m[3],
-          rest:   m[4],
+          path:   m[4],
+          rest:   m[5],
         }
       end
 
       if m = line.match(ADDROUTE_LINE_REGEX)
-        method = m[2].upcase
+        qualifier = m[2]?
+        return if qualifier && !qualifiers.includes?(qualifier)
+
+        method = m[3].upcase
         return {
           indent: m[1].size,
           method: method,
-          path:   m[3],
-          rest:   m[4],
+          path:   m[4],
+          rest:   m[5],
         }
       end
 
@@ -192,8 +207,8 @@ module Analyzer::Haskell
 
     private def leading_indent(line : String) : Int32
       count = 0
-      line.each_char do |c|
-        break unless c == ' ' || c == '\t'
+      line.each_byte do |b|
+        break unless b == ' '.ord || b == '\t'.ord
         count += 1
       end
       count
@@ -222,7 +237,7 @@ module Analyzer::Haskell
       {url, params}
     end
 
-    private def extract_handler_params(body : String, path_params : Array(Param)) : Array(Param)
+    private def extract_handler_params(body : String, path_params : Array(Param), method : String) : Array(Param)
       params = [] of Param
       seen = Set(Tuple(String, String)).new
       path_names = path_params.map(&.name).to_set
@@ -261,7 +276,7 @@ module Analyzer::Haskell
         params << Param.new("body", "JSON", "body") if seen.add?({"body", "body"})
       end
 
-      if mentions_token?(body, "files")
+      if !{"GET", "HEAD", "OPTIONS", "DELETE"}.includes?(method) && body.matches?(FILES_ACTION_RE)
         params << Param.new("files", "Multipart", "body") if seen.add?({"files", "body"})
       end
 
@@ -273,7 +288,6 @@ module Analyzer::Haskell
     # precompile the matchers once at load time.
     TOKEN_PATTERNS = {
       "jsonData" => /(?<![A-Za-z0-9_'])jsonData(?![A-Za-z0-9_'])/,
-      "files"    => /(?<![A-Za-z0-9_'])files(?![A-Za-z0-9_'])/,
     }
 
     private def mentions_token?(body : String, token : String) : Bool
@@ -283,18 +297,13 @@ module Analyzer::Haskell
 
     private def attach_callees(endpoint : Endpoint,
                                body_text : String,
-                               first_rest : String,
                                source : String,
                                body_start_line : Int32,
-                               handler_bodies : HandlerBodies)
+                               named_handler : HandlerBody?)
       callees = Noir::HaskellCalleeExtractor.callees_for_body(body_text, source, body_start_line)
 
-      if named = inline_handler_name(first_rest)
-        bodies = handler_bodies[handler_key(configured_base_for(source), named)]?
-        if bodies && bodies.size == 1
-          handler = bodies.first
-          callees.concat(Noir::HaskellCalleeExtractor.callees_for_body(handler[:body], handler[:path], handler[:start_line]))
-        end
+      if named_handler
+        callees.concat(Noir::HaskellCalleeExtractor.callees_for_body(named_handler[:body], named_handler[:path], named_handler[:start_line]))
       end
 
       Noir::HaskellCalleeExtractor.attach_to(endpoint, callees)
