@@ -1,0 +1,10 @@
+# Regression fixture for Yesod FP/FN fixes:
+# - Commented-out [parseRoutes|...|] inside {- ... -} is ignored
+# - Routes under test/ are ignored
+# - parseRoutesFile "routes/app.routes" from src/Foundation.hs resolves relative
+#   to the project root (not src/)
+fixture: fixtures/haskell/yesod_fp_fn/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/root-resolved"
+    method: "GET"

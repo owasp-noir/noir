@@ -9,108 +9,145 @@ module Analyzer::Haskell
 
     HTTP_METHOD_VERBS = %w[GET POST PUT DELETE PATCH OPTIONS HEAD]
 
-    alias TypeAlias = NamedTuple(body: String, source: String, line: Int32)
-    alias TypeAliasKey = Tuple(String, String)
-    alias TypeAliasIndex = Hash(TypeAliasKey, TypeAlias)
+    alias AliasEntry = NamedTuple(base_path: String, source: String, name: String, body: String, line: Int32)
+    alias LocalAliasIndex = Hash(Tuple(String, String), AliasEntry)
+    alias BaseAliasIndex = Hash(Tuple(String, String), Array(AliasEntry))
     alias HandlerBody = Noir::HaskellCalleeExtractor::FunctionBody
     alias HandlerKey = Tuple(String, String)
     alias HandlerBodies = Hash(HandlerKey, Array(HandlerBody))
     alias ServerBindings = Hash(Tuple(String, String), String)
 
-    def analyze
-      type_aliases = TypeAliasIndex.new
-      include_callee = callees_needed?
-      handler_bodies = include_callee ? build_handler_bodies : HandlerBodies.new
-      server_bindings = include_callee ? build_server_bindings : ServerBindings.new
+    WRAPPER_COMBINATORS = Set{"Named", "WithNamedContext", "Sublayout"}
+    MAX_ROUTES          = 2000
 
-      all_files.each do |path|
-        next unless haskell_source?(path)
+    SERVANT_VERB_RE = /\b(?:(?:Get|Post|Put|Delete|Patch|Head|Options)(?:NoContent|Created|Accepted|NonAuthoritative|ResetContent|PartialContent)?|Stream(?:Get|Post|Put|Delete|Patch)?|Verb|UVerb|MultiVerb)\b/
+    ROOT_VERB_RE    = /\A\s*\(?\s*(?:(?:Get|Post|Put|Delete|Patch|Head|Options)(?:NoContent|Created|Accepted|NonAuthoritative|ResetContent|PartialContent)?\s+'\[|(?:Verb|UVerb|MultiVerb|Stream)\s+'?[A-Z]+|Stream(?:Get|Post|Put|Delete|Patch)\b)/
+
+    def analyze
+      all_aliases = [] of AliasEntry
+      local_aliases = LocalAliasIndex.new
+      base_alias_lists = BaseAliasIndex.new
+      alias_names_by_base = Hash(String, Set(String)).new
+      include_callee = callees_needed?
+      handler_bodies = HandlerBodies.new
+      server_bindings = ServerBindings.new
+
+      haskell_files.each do |path|
+        next if file_role(path, Noir::FileRole::HASKELL_TEST_DIR).test?
 
         content = read_file_content(path)
+        next if file_role(path, Noir::FileRole::HASKELL_TEST_FILE, content: content).test?
+
         base_path = configured_base_for(path)
-        extract_type_aliases(content).each do |entry|
-          type_aliases[{base_path, entry[:name]}] = {
-            body:   entry[:body],
-            source: path,
-            line:   entry[:line],
-          }
+        has_type_decl = content.includes?("type ")
+        has_record_route = content.includes?(":-")
+
+        if include_callee
+          Noir::HaskellCalleeExtractor.function_bodies(content, path).each do |body|
+            key = handler_key(base_path, body[:name])
+            (handler_bodies[key] ||= [] of HandlerBody) << body
+          end
+        end
+
+        next unless has_type_decl || has_record_route || (include_callee && content.includes?("Server"))
+
+        cleaned = Helper.strip_haskell_comments(content)
+
+        if include_callee && cleaned.includes?("Server")
+          extract_server_binding_targets_from_cleaned(cleaned).each do |entry|
+            server_bindings[{path, entry[:name]}] = entry[:target]
+          end
+        end
+
+        next unless has_type_decl || has_record_route
+
+        lines = cleaned.lines
+        names_set = (alias_names_by_base[base_path] ||= Set(String).new)
+
+        if has_type_decl
+          extract_type_aliases(lines).each do |entry|
+            record_alias(
+              {base_path: base_path, source: path, name: entry[:name], body: entry[:body], line: entry[:line]},
+              all_aliases, local_aliases, base_alias_lists, names_set
+            )
+          end
         end
 
         # Record-based (`NamedRoutes`) APIs declare each route as a record field
         # `field :: mode :- <route>`. Treat the record as a pseudo type alias
         # whose body is the fields joined with `:<|>`, so the existing
         # expansion/processing pipeline handles it like any other API.
-        extract_record_routes(content).each do |entry|
-          type_aliases[{base_path, entry[:name]}] = {
-            body:   entry[:body],
-            source: path,
-            line:   entry[:line],
-          }
+        if has_record_route && cleaned.includes?(":-")
+          extract_record_routes(lines).each do |entry|
+            record_alias(
+              {base_path: base_path, source: path, name: entry[:name], body: entry[:body], line: entry[:line]},
+              all_aliases, local_aliases, base_alias_lists, names_set
+            )
+          end
         end
       end
 
-      reference_counts = Hash(TypeAliasKey, Int32).new(0)
-      type_aliases.each do |key, entry|
-        base_path = key[0]
-        referenced_aliases(entry[:body], alias_names_for_base(type_aliases, base_path)).each do |name|
-          reference_counts[{base_path, name}] += 1
+      referenced_local = Set(Tuple(String, String)).new
+      referenced_base = Set(Tuple(String, String)).new
+      all_aliases.each do |entry|
+        known = alias_names_by_base[entry[:base_path]]?
+        next unless known
+
+        referenced_aliases(entry[:body], known).each do |ref_name|
+          next if ref_name == entry[:name]
+
+          if local_aliases.has_key?({entry[:source], ref_name})
+            referenced_local << {entry[:source], ref_name}
+          elsif (list = base_alias_lists[{entry[:base_path], ref_name}]?) && list.size == 1
+            referenced_base << {entry[:base_path], ref_name}
+          end
         end
       end
 
-      type_aliases.each do |key, entry|
-        base_path, name = key
-        next if reference_counts[key] > 0
+      all_aliases.each do |entry|
+        base_path = entry[:base_path]
+        source = entry[:source]
+        name = entry[:name]
+        next if referenced_local.includes?({source, name}) || referenced_base.includes?({base_path, name})
 
-        expanded = strip_named_routes(expand_references(entry[:body], type_aliases, base_path))
+        expanded = strip_named_routes(expand_references(entry[:body], local_aliases, base_alias_lists, base_path, source))
         next unless contains_servant_signature?(expanded)
 
-        endpoints = process_api_body(entry[:source], entry[:line], expanded)
-        attach_servant_callees(name, entry[:source], endpoints, handler_bodies, server_bindings) if include_callee
+        endpoints = process_api_body(source, entry[:line], expanded)
+        attach_servant_callees(name, source, endpoints, handler_bodies, server_bindings) if include_callee
         @result.concat(endpoints)
       end
 
       @result
     end
 
-    private def build_handler_bodies : HandlerBodies
-      handlers = HandlerBodies.new
+    private def haskell_files : Array(String)
+      files = get_files_by_extension(".hs")
+      lhs = get_files_by_extension(".lhs")
+      return files if lhs.empty?
+      files + lhs
+    end
 
-      all_files.each do |path|
-        next unless haskell_source?(path)
-
-        Noir::HaskellCalleeExtractor.function_bodies(read_file_content(path), path).each do |body|
-          key = handler_key(configured_base_for(path), body[:name])
-          handlers[key] ||= [] of HandlerBody
-          handlers[key] << body
-        end
-      end
-
-      handlers
+    private def record_alias(entry : AliasEntry,
+                             all_aliases : Array(AliasEntry),
+                             local_aliases : LocalAliasIndex,
+                             base_alias_lists : BaseAliasIndex,
+                             names_set : Set(String))
+      all_aliases << entry
+      local_aliases[{entry[:source], entry[:name]}] = entry
+      (base_alias_lists[{entry[:base_path], entry[:name]}] ||= [] of AliasEntry) << entry
+      names_set << entry[:name]
     end
 
     private def handler_key(base_path : String, name : String) : HandlerKey
       {base_path, name}
     end
 
-    private def build_server_bindings : ServerBindings
-      bindings = ServerBindings.new
-
-      all_files.each do |path|
-        next unless haskell_source?(path)
-
-        extract_server_binding_targets(read_file_content(path)).each do |entry|
-          bindings[{path, entry[:name]}] = entry[:target]
-        end
-      end
-
-      bindings
-    end
-
-    private def extract_server_binding_targets(content : String) : Array(NamedTuple(name: String, target: String))
+    private def extract_server_binding_targets_from_cleaned(cleaned : String) : Array(NamedTuple(name: String, target: String))
       targets = [] of NamedTuple(name: String, target: String)
-      cleaned = Helper.strip_haskell_comments(content)
 
       cleaned.each_line do |line|
+        next unless line.includes?("Server")
         match = line.match(/^\s*([a-z_][A-Za-z0-9_']*)\s*::.*\bServer(?:T)?\b\s*(.*)$/)
         next unless match
 
@@ -124,20 +161,13 @@ module Analyzer::Haskell
       targets.uniq
     end
 
-    private def haskell_source?(path : String) : Bool
-      path.ends_with?(".hs") || path.ends_with?(".lhs")
-    end
-
-    private def extract_type_aliases(content : String) : Array(NamedTuple(name: String, body: String, line: Int32))
+    private def extract_type_aliases(lines : Array(String)) : Array(NamedTuple(name: String, body: String, line: Int32))
       results = [] of NamedTuple(name: String, body: String, line: Int32)
-      cleaned = Helper.strip_haskell_comments(content)
-      lines = cleaned.lines
 
       i = 0
       while i < lines.size
         line = lines[i]
-        match = line.match(/^type\s+([A-Z][A-Za-z0-9_']*)(?:\s+[a-z][A-Za-z0-9_']*)*\s*=\s*(.*)$/)
-        if match
+        if line.starts_with?("type ") && (match = line.match(/^type\s+([A-Z][A-Za-z0-9_']*)(?:\s+[a-z][A-Za-z0-9_']*)*\s*=\s*(.*)$/))
           name = match[1]
           first_body = match[2]
           start_line = i + 1
@@ -185,15 +215,14 @@ module Analyzer::Haskell
     # as a pseudo type alias whose body is the routes joined with `:<|>`, so the
     # downstream alias machinery (reference counting, expansion, processing)
     # treats it exactly like a `type X = ...` API.
-    private def extract_record_routes(content : String) : Array(NamedTuple(name: String, body: String, line: Int32))
+    private def extract_record_routes(lines : Array(String)) : Array(NamedTuple(name: String, body: String, line: Int32))
       results = [] of NamedTuple(name: String, body: String, line: Int32)
-      cleaned = Helper.strip_haskell_comments(content)
-      lines = cleaned.lines
 
       i = 0
       while i < lines.size
-        match = lines[i].match(/^(?:data|newtype)\s+([A-Z][A-Za-z0-9_']*)\s+[a-z][A-Za-z0-9_']*\b/)
-        unless match
+        line = lines[i]
+        unless (line.starts_with?("data ") || line.starts_with?("newtype ")) &&
+               (match = line.match(/^(?:data|newtype)\s+([A-Z][A-Za-z0-9_']*)\s+(?:[a-z][A-Za-z0-9_']*\b|\([a-z][A-Za-z0-9_']*\s*::)/))
           i += 1
           next
         end
@@ -275,17 +304,20 @@ module Analyzer::Haskell
       routes
     end
 
-    # Drop the `NamedRoutes` combinator keyword. After expansion a nested record
-    # reference reads `... :> NamedRoutes (<expanded body>)`; removing the bare
-    # word leaves `... :> (<expanded body>)`, a plain nested route.
+    # Drop the `NamedRoutes` / `ToServantApi` combinator keyword. After
+    # expansion a nested record reference reads `... :> NamedRoutes (<expanded body>)`;
+    # removing the bare word leaves `... :> (<expanded body>)`, a plain nested route.
     private def strip_named_routes(body : String) : String
-      body.gsub(/\bNamedRoutes\b/, " ")
+      return body unless body.includes?("NamedRoutes") || body.includes?("ToServantApi")
+      body.gsub(/"(?:[^"\\]|\\.)*"|\b(NamedRoutes|ToServantApi)\b/) do |token, match|
+        match[1]? ? " " : token
+      end
     end
 
     private def starts_with_whitespace?(line : String) : Bool
-      first = line[0]?
+      first = line.byte_at?(0)
       return false unless first
-      first == ' ' || first == '\t'
+      first == ' '.ord || first == '\t'.ord
     end
 
     private def continuation_line?(line : String) : Bool
@@ -294,18 +326,14 @@ module Analyzer::Haskell
       stripped.starts_with?(":<|>") || stripped.starts_with?(":>")
     end
 
-    private def referenced_aliases(body : String, known_names : Array(String)) : Array(String)
+    private def referenced_aliases(body : String, known_names : Set(String)) : Array(String)
       found = Set(String).new
-      body.scan(/\b([A-Z][A-Za-z0-9_']*)\b/) do |match|
-        next if match.size < 2
-        name = match[1]
+      body.scan(/"(?:[^"\\]|\\.)*"|\b([A-Z][A-Za-z0-9_']*)\b/) do |match|
+        name = match[1]?
+        next unless name
         found << name if known_names.includes?(name)
       end
       found.to_a
-    end
-
-    private def alias_names_for_base(type_aliases : TypeAliasIndex, base_path : String) : Array(String)
-      type_aliases.keys.compact_map { |key| key[1] if key[0] == base_path }
     end
 
     # `visited` only blocks cycles along one path, not repeated sibling
@@ -314,22 +342,49 @@ module Analyzer::Haskell
     # real Servant bodies expand to far under this, so output is unchanged.
     MAX_EXPANSION_BYTES = 1_000_000
 
-    private def expand_references(body : String, type_aliases : TypeAliasIndex, base_path : String) : String
-      do_expand(body, type_aliases, base_path, Set(String).new, [MAX_EXPANSION_BYTES])
+    private def expand_references(body : String,
+                                  local_aliases : LocalAliasIndex,
+                                  base_alias_lists : BaseAliasIndex,
+                                  base_path : String,
+                                  source : String) : String
+      do_expand(body, local_aliases, base_alias_lists, base_path, source, Set(String).new, [MAX_EXPANSION_BYTES])
     end
 
-    private def do_expand(body : String, type_aliases : TypeAliasIndex, base_path : String, visited : Set(String), budget : Array(Int32)) : String
-      body.gsub(/\b([A-Z][A-Za-z0-9_']*)\b/) do |raw, m|
-        name = m[1]
-        key = {base_path, name}
+    private def resolve_alias(name : String,
+                              local_aliases : LocalAliasIndex,
+                              base_alias_lists : BaseAliasIndex,
+                              base_path : String,
+                              source : String) : AliasEntry?
+      if local = local_aliases[{source, name}]?
+        return local
+      end
+      if list = base_alias_lists[{base_path, name}]?
+        return list.first if list.size == 1
+      end
+      nil
+    end
+
+    private def do_expand(body : String,
+                          local_aliases : LocalAliasIndex,
+                          base_alias_lists : BaseAliasIndex,
+                          base_path : String,
+                          source : String,
+                          visited : Set(String),
+                          budget : Array(Int32)) : String
+      # Match string literals first so path/param names like `"OAuthClientId"`
+      # are never rewritten by a type alias of the same name.
+      body.gsub(/"(?:[^"\\]|\\.)*"|\b([A-Z][A-Za-z0-9_']*)\b/) do |raw, m|
+        name = m[1]?
+        next raw unless name
         if budget[0] <= 0
           raw # budget exhausted: leave the reference unexpanded
-        elsif type_aliases.has_key?(key) && !visited.includes?(name)
-          new_visited = visited.dup
-          new_visited << name
-          sub = type_aliases[key][:body]
+        elsif !visited.includes?(name) && (target = resolve_alias(name, local_aliases, base_alias_lists, base_path, source))
+          visited << name
+          sub = target[:body]
           budget[0] -= sub.bytesize
-          "(#{do_expand(sub, type_aliases, base_path, new_visited, budget)})"
+          expanded_sub = do_expand(sub, local_aliases, base_alias_lists, base_path, target[:source], visited, budget)
+          visited.delete(name)
+          "(#{expanded_sub})"
         else
           raw
         end
@@ -338,15 +393,13 @@ module Analyzer::Haskell
 
     private def contains_servant_signature?(body : String) : Bool
       return true if body.includes?(":<|>")
-      return true if body.includes?(":>") && body.match(/\b(Get|Post|Put|Delete|Patch|Options|Head|Verb)\b/)
-      false
+      return true if body.includes?(":>") && body.matches?(SERVANT_VERB_RE)
+      unwrap_route_wrappers(body).matches?(ROOT_VERB_RE)
     end
 
     private def process_api_body(source : String, line_number : Int32, body : String) : Array(Endpoint)
       endpoints = [] of Endpoint
-      flat = flatten_alternatives(body)
-      routes = split_top_level(flat, ":<|>")
-      routes.each do |route|
+      flatten_alternatives(body).each do |route|
         if endpoint = process_route(source, line_number, route)
           endpoints << endpoint
         end
@@ -537,31 +590,32 @@ module Analyzer::Haskell
       !!name.match(/\A[a-z_][A-Za-z0-9_']*\z/)
     end
 
-    private def flatten_alternatives(body : String) : String
-      current = body
-      loop do
-        routes = split_top_level(current, ":<|>")
-        expanded = [] of String
-        changed = false
+    private def flatten_alternatives(body : String) : Array(String)
+      result = [] of String
+      stack = [] of String
+      split_top_level(body, ":<|>").reverse_each { |route| stack << route }
 
-        routes.each do |route|
-          distributed = distribute_route(route)
-          changed = true if distributed.size > 1
-          expanded.concat(distributed)
+      while !stack.empty? && result.size < MAX_ROUTES
+        route = stack.pop
+        distributed = distribute_route(route)
+        if distributed.size > 1 || (distributed.size == 1 && distributed[0] != route)
+          distributed.reverse_each { |sub| stack << sub }
+        else
+          result << route
         end
-
-        next_body = expanded.join(" :<|> ")
-        break next_body unless changed
-        current = next_body
       end
+
+      result
     end
 
     private def distribute_route(route : String) : Array(String)
       segments = split_top_level(route, ":>")
 
       segments.each_with_index do |segment, idx|
-        inner = unwrap_parens(segment.strip)
-        next if inner == segment.strip
+        stripped = segment.strip
+        inner = unwrap_route_wrappers(stripped)
+        next if inner == stripped
+
         sub_routes = split_top_level(inner, ":<|>")
         next if sub_routes.size <= 1
 
@@ -577,6 +631,64 @@ module Analyzer::Haskell
       [route]
     end
 
+    private def unwrap_route_wrappers(text : String) : String
+      route = unwrap_parens(text)
+      while inner = unwrap_wrapper_combinator(route)
+        route = unwrap_parens(inner)
+      end
+      route
+    end
+
+    # Unwrap Servant wrapper combinators like `Named "name" (A :> B)` or
+    # `WithNamedContext "ctx" '[...] (A :<|> B)` to their parenthesized route body.
+    private def unwrap_wrapper_combinator(text : String) : String?
+      return unless text.ends_with?(")")
+      head, _ = split_head_args(text)
+      return unless WRAPPER_COMBINATORS.includes?(head)
+
+      bytes = text.to_slice
+      close_idx = bytes.size - 1
+      depth = 0
+      in_string = false
+      open_idx = -1
+
+      # Scan forward to locate the matching `(` for the trailing `)` while
+      # respecting string literals.
+      i = 0
+      while i <= close_idx
+        b = bytes[i]
+        if in_string
+          if b == '\\'.ord && i + 1 <= close_idx
+            i += 2
+            next
+          elsif b == '"'.ord
+            in_string = false
+          end
+        else
+          if b == '"'.ord
+            in_string = true
+          elsif b == '('.ord
+            open_idx = i if depth == 0
+            depth += 1
+          elsif b == ')'.ord
+            depth -= 1 if depth > 0
+            if depth == 0 && i == close_idx
+              break
+            elsif depth == 0
+              open_idx = -1
+            end
+          end
+        end
+        i += 1
+      end
+
+      return if open_idx < 0 || depth != 0
+      inner = text.byte_slice(open_idx + 1, close_idx - open_idx - 1).strip
+      return if inner.empty?
+      return inner if inner.includes?(":>") || inner.includes?(":<|>") || inner.matches?(SERVANT_VERB_RE)
+      nil
+    end
+
     # Split a route into its `:>` segments, recursing into parenthesised
     # sub-chains. `:>` is right-associative, so `A :> (B :> C)` is the same route
     # as `A :> B :> C`; a nested `NamedRoutes` record expands to a parenthesised
@@ -585,7 +697,7 @@ module Analyzer::Haskell
     private def flatten_route_segments(raw : String) : Array(String)
       result = [] of String
       split_top_level(raw, ":>").each do |segment|
-        seg = unwrap_parens(segment.strip)
+        seg = unwrap_route_wrappers(segment)
         next if seg.empty?
 
         if split_top_level(seg, ":>").size > 1
@@ -658,7 +770,7 @@ module Analyzer::Haskell
           mapped = http_method_for(head)
           if mapped
             method = mapped
-          elsif head == "Verb" || head == "UVerb"
+          elsif head == "Verb" || head == "UVerb" || head == "MultiVerb"
             verb = extract_verb_method(args)
             method = verb if verb
           elsif head == "Stream"
@@ -681,20 +793,20 @@ module Analyzer::Haskell
 
     private def http_method_for(token : String) : String?
       case token
-      when "Get", "GetNoContent", "StreamGet"
+      when "Get", "GetNoContent", "GetAccepted", "GetPartialContent", "GetResetContent", "StreamGet"
         "GET"
       when "Post", "PostNoContent", "PostCreated", "PostAccepted",
-           "PostNonAuthoritative", "PostResetContent", "StreamPost"
+           "PostNonAuthoritative", "PostResetContent", "PostPartialContent", "StreamPost"
         "POST"
-      when "Put", "PutNoContent", "PutCreated", "PutAccepted", "StreamPut"
+      when "Put", "PutNoContent", "PutCreated", "PutAccepted", "PutResetContent", "StreamPut"
         "PUT"
-      when "Delete", "DeleteNoContent", "DeleteAccepted", "StreamDelete"
+      when "Delete", "DeleteNoContent", "DeleteAccepted", "DeleteCreated", "StreamDelete"
         "DELETE"
-      when "Patch", "PatchNoContent", "StreamPatch"
+      when "Patch", "PatchNoContent", "PatchAccepted", "PatchCreated", "StreamPatch"
         "PATCH"
-      when "Head"
+      when "Head", "HeadNoContent"
         "HEAD"
-      when "Options"
+      when "Options", "OptionsNoContent"
         "OPTIONS"
       end
     end
@@ -725,32 +837,83 @@ module Analyzer::Haskell
     end
 
     private def split_head_args(segment : String) : Tuple(String, String)
-      # `String#[](Int)` re-walks from byte 0 to locate a character index
-      # whenever the string isn't single-byte-optimizable (any non-ASCII
-      # content), so indexing it inside a `while idx < size` loop is O(n^2)
-      # on such input. Materialize the chars once (O(n)) and index the
-      # Array(Char) instead, which is O(1) per lookup.
-      chars = segment.chars
+      # Handle an expanded parameterized verb alias like
+      # `(MultiVerb 'GET '[JSON] ...) (Until 'V19)` by peeking inside the
+      # leading parenthesized group when it begins with a Servant verb.
+      if segment.starts_with?("(")
+        if inner = leading_paren_group(segment)
+          inner_head, inner_args = split_head_args(inner)
+          if http_method_for(inner_head) || inner_head == "Verb" || inner_head == "UVerb" || inner_head == "MultiVerb" || inner_head == "Stream"
+            return {inner_head, inner_args}
+          end
+        end
+      end
+
+      bytes = segment.to_slice
       idx = 0
-      while idx < chars.size && !chars[idx].whitespace?
+      while idx < bytes.size
+        b = bytes[idx]
+        break if b == ' '.ord || b == '\t'.ord || b == '\n'.ord || b == '\r'.ord
         idx += 1
       end
-      head = chars[0...idx].join
-      args = idx < chars.size ? chars[idx..].join.strip : ""
+      head = segment.byte_slice(0, idx)
+      args = idx < bytes.size ? segment.byte_slice(idx).strip : ""
       {head, args}
     end
 
+    private def leading_paren_group(text : String) : String?
+      bytes = text.to_slice
+      return unless bytes.size > 2 && bytes[0] == '('.ord
+
+      depth = 0
+      in_string = false
+      i = 0
+      while i < bytes.size
+        b = bytes[i]
+        if in_string
+          if b == '\\'.ord && i + 1 < bytes.size
+            i += 2
+            next
+          elsif b == '"'.ord
+            in_string = false
+          end
+        else
+          if b == '"'.ord
+            in_string = true
+          elsif b == '('.ord
+            depth += 1
+          elsif b == ')'.ord
+            depth -= 1
+            if depth == 0
+              return text.byte_slice(1, i - 1).strip if i < bytes.size - 1
+              return
+            end
+          end
+        end
+        i += 1
+      end
+      nil
+    end
+
     private def extract_string_arg(args : String) : String?
-      m = args.match(/"((?:[^"\\]|\\.)*)"/)
+      remaining = skip_promoted_lists(args.strip)
+      m = remaining.match(/"((?:[^"\\]|\\.)*)"/)
       m ? m[1] : nil
     end
 
     private def extract_type_arg(args : String) : String
-      remaining = args
-      m = args.match(/"(?:[^"\\]|\\.)*"\s*(.*)$/m)
-      remaining = m[1] if m
-      remaining = remaining.strip
+      remaining = skip_promoted_lists(args.strip)
+      if m = remaining.match(/\A"(?:[^"\\]|\\.)*"\s*(.*)$/m)
+        remaining = m[1].strip
+      end
       remaining = skip_promoted_lists(remaining)
+      if remaining.starts_with?("[")
+        if lm = remaining.match(/\A\[([A-Za-z][A-Za-z0-9_']*)\]/)
+          return "[#{lm[1]}]"
+        end
+      elsif remaining.starts_with?("(")
+        remaining = unwrap_parens(remaining)
+      end
       m = remaining.match(/\A([A-Za-z][A-Za-z0-9_']*)/)
       m ? m[1] : ""
     end
@@ -758,23 +921,35 @@ module Analyzer::Haskell
     private def skip_promoted_lists(input : String) : String
       remaining = input
       while remaining.starts_with?("'[")
+        bytes = remaining.to_slice
         depth = 0
-        idx = 0
-        chars = remaining.chars
-        while idx < chars.size
-          c = chars[idx]
-          if c == '['
-            depth += 1
-          elsif c == ']'
-            depth -= 1
-            if depth == 0
-              idx += 1
-              break
+        in_string = false
+        idx = 1 # start at '['
+        while idx < bytes.size
+          b = bytes[idx]
+          if in_string
+            if b == '\\'.ord && idx + 1 < bytes.size
+              idx += 2
+              next
+            elsif b == '"'.ord
+              in_string = false
+            end
+          else
+            if b == '"'.ord
+              in_string = true
+            elsif b == '['.ord
+              depth += 1
+            elsif b == ']'.ord
+              depth -= 1
+              if depth == 0
+                idx += 1
+                break
+              end
             end
           end
           idx += 1
         end
-        remaining = idx < remaining.size ? remaining[idx..].strip : ""
+        remaining = idx < bytes.size ? remaining.byte_slice(idx).strip : ""
       end
       remaining
     end

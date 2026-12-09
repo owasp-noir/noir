@@ -63,12 +63,12 @@ module Noir::HaskellCalleeExtractor
       # A `::` before the `=` marks a type signature (`foo :: (C a) => a`), not a
       # definition. Only inspect the head; an inline annotation in the body
       # (e.g. `apiSwagger = toSwagger (Proxy :: Proxy API)`) is a real binding.
-      if line[0...equals_index].includes?("::")
+      if line.byte_slice(0, equals_index).includes?("::")
         index += 1
         next
       end
 
-      body_lines = [line[(equals_index + 1)..]? || ""]
+      body_lines = [equals_index + 1 < line.bytesize ? line.byte_slice(equals_index + 1) : ""]
       start_line = index + 1
       cursor = index + 1
 
@@ -146,28 +146,50 @@ module Noir::HaskellCalleeExtractor
   end
 
   private def same_function_equation?(line : String, name : String) : Bool
-    # `(?![A-Za-z0-9_'])` rather than `\b`: `\b` treats the prime as a
-    # boundary, so `foo` would claim `foo' x = …` — a different function.
-    !!line.match(/^#{Regex.escape(name)}(?![A-Za-z0-9_']).*=/)
+    # Avoid recompiling a regex per top-level line; check exact prefix,
+    # identifier boundary (primes included), and a real binding `=`.
+    return false unless line.starts_with?(name)
+    if next_byte = line.byte_at?(name.bytesize)
+      return false if identifier_byte?(next_byte)
+    end
+    !definition_equals_index(line).nil?
   end
 
-  # Index of the binding `=`, skipping operators that merely contain `=`
+  # Byte index of the binding `=`, skipping operators that merely contain `=`
   # (`==`, `>=`, `<=`, `/=`, `!=`, `=>`, `=<<`). Returns nil when the line has no
   # standalone definition `=` (e.g. it is only a comparison expression).
   private def definition_equals_index(line : String) : Int32?
-    chars = line.chars
-    size = chars.size
+    bytes = line.to_slice
+    size = bytes.size
     index = 0
     while index < size
-      if chars[index] == '='
-        prev = index > 0 ? chars[index - 1] : ' '
-        nxt = index + 1 < size ? chars[index + 1] : ' '
-        adjacent = {'=', '<', '>', '/', '!'}
-        return index unless adjacent.includes?(prev) || nxt == '=' || nxt == '>' || nxt == '<'
+      if bytes[index] == '='.ord
+        prev = index > 0 ? bytes[index - 1] : ' '.ord.to_u8
+        nxt = index + 1 < size ? bytes[index + 1] : ' '.ord.to_u8
+        unless prev == '='.ord || prev == '<'.ord || prev == '>'.ord || prev == '/'.ord || prev == '!'.ord ||
+               nxt == '='.ord || nxt == '>'.ord || nxt == '<'.ord
+          return index
+        end
       end
       index += 1
     end
     nil
+  end
+
+  private def identifier_byte?(b : UInt8) : Bool
+    (b >= 'a'.ord && b <= 'z'.ord) ||
+      (b >= 'A'.ord && b <= 'Z'.ord) ||
+      (b >= '0'.ord && b <= '9'.ord) ||
+      b == '_'.ord || b == '\''.ord
+  end
+
+  private def haskell_symbol_char?(char : Char) : Bool
+    case char
+    when '!', '#', '$', '%', '&', '*', '+', '.', '/', '<', '=', '>', '?', '@', '\\', '^', '|', '~', ':'
+      true
+    else
+      false
+    end
   end
 
   private def skip_callee?(name : String) : Bool
@@ -182,14 +204,32 @@ module Noir::HaskellCalleeExtractor
   # character — e.g. an em-dash in a comment), which made this per-character
   # loop O(n²) and able to hang the scan on a large file.
   private def strip_non_code(source : String) : String
+    unless source.includes?("--") || source.includes?("{-") ||
+           source.includes?('"') || source.includes?('\'') || source.includes?('|')
+      return source
+    end
+
     chars = source.chars
     index = 0
-    stripped = String::Builder.new
+    stripped = String::Builder.new(source.bytesize)
 
     while index < chars.size
       char = chars[index]
 
       if index + 1 < chars.size && char == '-' && chars[index + 1] == '-'
+        prev_is_sym = index > 0 && haskell_symbol_char?(chars[index - 1])
+        k = index + 2
+        while k < chars.size && chars[k] == '-'
+          k += 1
+        end
+        next_is_sym = k < chars.size && haskell_symbol_char?(chars[k])
+        if prev_is_sym || next_is_sym
+          while index < k
+            stripped << chars[index]
+            index += 1
+          end
+          next
+        end
         index = append_blanks_until_line_end(stripped, chars, index)
         next
       end

@@ -1,0 +1,21 @@
+# Regression fixture for Scotty FP/FN fixes:
+# - Non-Scotty modules (Store.hs) calling Map.delete / head emit nothing
+# - Qualified non-Scotty calls inside a Scotty module (Map.delete) emit nothing
+# - literal/capture route patterns are extracted
+# - `let files = ...` on GET does not emit a Multipart body param
+# - `filesOpts` on POST emits the Multipart `files` body param
+fixture: fixtures/haskell/scotty_fp_fn/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "/ping"
+    method: "GET"
+  - url: "/items/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/list"
+    method: "GET"
+  - url: "/upload"
+    method: "POST"
+    params:
+      - {name: "files", type: "body", value: "Multipart"}
