@@ -21,6 +21,7 @@ module Analyzer::Specification
     # The `.bru` format is `name { body }` blocks with no nesting beyond
     # body content. We walk char-by-char and brace-count so that
     # `body:json { { "a": 1 } }` (where the body itself is JSON) works.
+    # A brace inside a JSON string has no effect on the block's depth.
     private def parse_blocks(content : String) : Array(Block)
       blocks = [] of Block
       chars = content.chars
@@ -50,11 +51,24 @@ module Analyzer::Specification
 
         depth = 1
         body_start = i
+        json_body = name.downcase == "body:json"
+        in_string = false
+        escaped = false
         while i < size && depth > 0
-          case chars[i]
-          when '{'
+          char = chars[i]
+          if in_string
+            if escaped
+              escaped = false
+            elsif char == '\\'
+              escaped = true
+            elsif char == '"'
+              in_string = false
+            end
+          elsif json_body && char == '"'
+            in_string = true
+          elsif char == '{'
             depth += 1
-          when '}'
+          elsif char == '}'
             depth -= 1
           end
           i += 1

@@ -170,9 +170,10 @@ class EndpointOptimizer
     ordered_endpoints.each do |endpoint|
       tiny_tmp = endpoint
 
-      # Drop param names that cannot be sent as-is: one containing a space,
-      # and one that is blank. A blank name renders as `--cookie '='` in the
-      # curl builder, an empty `└──` node in plain output and a
+      # Form field names can contain spaces because they are encoded when
+      # written to the request body. Drop blank names in every location and
+      # spaced names in the other locations. A blank name renders as
+      # `--cookie '='` in the curl builder, an empty `└──` node in plain output and a
       # `{"name": ""}` entry that makes the OAS document invalid, so an
       # analyzer that knows a param exists but not what it is called must
       # not leak that hole into the report.
@@ -196,7 +197,7 @@ class EndpointOptimizer
       tiny_tmp.callees = endpoint.callees.dup
       seen_params = Set(Tuple(String, String)).new
       endpoint.params.each do |param|
-        next if param.name.includes?(" ") || param.name.blank?
+        next if param.name.blank? || (param.request_type != "form" && param.name.includes?(' '))
         unless seen_params.add?({param.name, param.request_type})
           tiny_tmp.push_param(param) if param.schema || !param.required.nil?
           next

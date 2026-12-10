@@ -235,11 +235,11 @@ module Analyzer::Specification
       if stripped.includes?('=') && !stripped.includes?('{')
         stripped.split('&').each do |pair|
           next if pair.empty?
-          idx = pair.index('=')
-          next if idx.nil?
-          name = pair[0...idx].strip
-          value = pair[(idx + 1)..].strip
-          add_param(params, name, resolve_vars(value, env), "form")
+          name, separator, value = pair.partition('=')
+          next if separator.empty?
+          name = decode_form_value(name.strip)
+          value = decode_form_value(resolve_vars(value.strip, env))
+          add_param(params, name, value, "form")
         end
       end
 

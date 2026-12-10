@@ -7,7 +7,7 @@ expected_endpoints = [
     Param.new("limit", "10", "query"),
   ]),
   Endpoint.new("/users", "POST", [
-    Param.new("name", "John Doe", "json"),
+    Param.new("name", %q(John "JD" } Doe), "json"),
     Param.new("email", "john@example.com", "json"),
   ]),
   Endpoint.new("/users/:userId", "PUT", [

@@ -15,5 +15,5 @@ Content-Type: application/json
 
 {
   "order_id": {{createOrder.response.body.$.id}},
-  "note": "x"
+  "note": "Label \"shown\": {{label}}"
 }

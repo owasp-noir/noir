@@ -9,7 +9,7 @@ require "../../func_spec.cr"
 # components.contentDescriptors, so this also covers ref reuse.
 FunctionalTester.new("fixtures/specification/openrpc/common/", {
   :techs     => 1,
-  :endpoints => 3,
+  :endpoints => 4,
 }, [
   Endpoint.new("/rpc#eth_getBalance", "POST", [
     Param.new("address", "", "json"),
@@ -23,6 +23,11 @@ FunctionalTester.new("fixtures/specification/openrpc/common/", {
     Param.new("username", "", "json"),
     Param.new("password", "", "json"),
     Param.new("jsonrpc_session_login", "", "json"),
+  ]),
+  Endpoint.new("/rpc#get_profile", "POST", [
+    Param.new("address", "", "json"),
+    Param.new("blockNumber", "", "json"),
+    Param.new("jsonrpc_get_profile", "", "json"),
   ]),
 ]).perform_tests
 

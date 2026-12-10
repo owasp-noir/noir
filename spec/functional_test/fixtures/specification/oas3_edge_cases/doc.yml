@@ -10,6 +10,16 @@ servers:
 paths:
   /orders:
     $ref: "#/components/pathItems/Orders"
+  /first-report:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/paths/~1reports/post/requestBody/content/application~1vnd.api+json/schema/oneOf/0"
+      responses:
+        "202":
+          description: Accepted
   /reports:
     post:
       requestBody:
