@@ -46,20 +46,20 @@ module Analyzer::Asp
     # `Request.TotalBytes` is only the length, but it is enough to know the
     # page handles a body. `Request.BinaryRead` is the body itself.
     BINARY_READ_RE   = /\brequest\s*\.\s*(?:binaryread|totalbytes)\b/i
-    BINARY_READ_CALL = /\brequest\s*\.\s*binaryread\b/i
+    BINARY_READ_CALL = /\Arequest\s*\.\s*binaryread\s*\(/i
+    JSON_PARSE_RE    = /\Ajson\s*\.\s*parse\s*\(/i
+    BYTE_DECODER_RE  = /\A(?:bytestostr|bytestostring|cstr)\s*\(/i
+    ASSIGN_RE        = /\A\s*(?:(?:set|let)\s+)?([A-Za-z_]\w*)\s*=(?!=)\s*(.*)\z/i
+    PROCEDURE_START  = /\A\s*(?:(?:public|private|default)\s+)*(?:sub|function|property\s+(?:get|let|set))\s+/i
+    PROCEDURE_END    = /\A\s*end\s+(?:sub|function|property)\s*\z/i
+    JSON_KEY_RE      = /\b([A-Za-z_]\w*)\s*(?:\.\s*get\s*\(\s*"((?:""|[^"])*)"\s*\)|\.\s*([A-Za-z_]\w*)\b(?!\s*\()|\(\s*"((?:""|[^"])*)"\s*\)|\[\s*"((?:""|[^"])*)"\s*\])/i
+    MEMBER_WRITE_RE  = /\A\s*(?:(?:set|let)\s+)?\z/i
+    WRITE_SUFFIX_RE  = /\A\s*(?:\.\s*[A-Za-z_]\w*\s*)*=(?!=)/
 
-    # `Set data = JSON.parse(jsonText)`. The argument is read separately so
-    # a chained `.customer` is not mistaken for the parsed object.
-    JSON_PARSE_RE = /\bjson\s*\.\s*parse\s*\(/i
-    # `Set data = ...` or `jsonText = ...`. `==` is not an assignment.
-    ASSIGN_RE = /(?:\bset\s+)?([A-Za-z_]\w*)\s*=(?!=)\s*(.*)\z/i
-
-    # json2.asp (the parser the Classic ASP webhook samples ship) writes a
-    # property with `.set`. That call is not a key the page reads back.
-    JSON_WRITE_MEMBER = "set"
-
-    # `bytes -> BytesToStr(bytes) -> JSON.parse`. Real pages need two hops.
-    JSON_BODY_TAINT_ROUNDS = 4
+    private enum BodyValue
+      Raw
+      Parsed
+    end
 
     # A form only makes *this* page a POST target when it submits back to
     # itself. Treating any `<form>` as a self-post gave every page hosting
@@ -187,14 +187,12 @@ module Analyzer::Asp
         ambiguous << match[1] unless match[1].empty?
       end
 
-      saw_form_read ||= code.matches?(BINARY_READ_RE)
-
-      # `Request.BinaryRead` + `JSON.parse` (json2.asp). The form collection
-      # stays `form`; these keys are the JSON body. A page can read both,
-      # which is how a webhook also accepts a form field.
-      json_body_params(code).each do |param|
-        body << param
-        saw_form_read = true
+      if code.matches?(BINARY_READ_RE)
+        blanked = strip_vbscript_comments(code, blank_strings: true)
+        if blanked.matches?(BINARY_READ_RE)
+          saw_form_read = true
+          body.concat(json_body_params(code, blanked))
+        end
       end
 
       ambiguous.each do |name|
@@ -228,120 +226,100 @@ module Analyzer::Asp
     #   orderId = data.orderId
     #   email = data.customer.email   ' only `customer`
     #
-    # The body is followed through assignments to the variable `JSON.parse`
-    # receives. Keys are the properties of *that* variable: a nested member,
-    # `.set` (json2's writer) and `.keys()` are not body fields. `JSON.parse`
-    # of anything else — an outbound `responseText`, a `"{}"` literal — is
-    # not the request.
-    private def json_body_params(code : String) : Array(Param)
-      return [] of Param unless code.matches?(BINARY_READ_CALL)
-
-      blanked = strip_vbscript_comments(code, blank_strings: true)
-      raw = Set(String).new
-      parsed = [] of String
-      parsed_seen = Set(String).new
-
-      JSON_BODY_TAINT_ROUNDS.times do
-        changed = false
-        each_vbscript_statement(blanked) do |statement|
-          changed = true if note_json_assignment(statement, raw, parsed, parsed_seen)
-        end
-        break unless changed
-      end
-
+    # Follow bindings in source order. Unrelated assignments kill the
+    # binding, and a procedure has its own local names.
+    private def json_body_params(code : String, blanked : String) : Array(Param)
       keys = [] of String
       seen = Set(String).new
-      parsed.each { |var| collect_json_keys(code, blanked, var, keys, seen) }
+      page_bindings = {} of String => BodyValue
+      bindings = page_bindings
+
+      # Colons and newlines delimit statements once literals are masked.
+      blanked.scan(/[^:\r\n]+/) do |match|
+        statement = match[0]
+        if statement.matches?(PROCEDURE_START)
+          bindings = {} of String => BodyValue
+          next
+        end
+        if statement.matches?(PROCEDURE_END)
+          bindings = page_bindings
+          next
+        end
+        next if statement.matches?(/\A\s*rem(?:\s|\z)/i)
+
+        original = code.byte_slice(match.byte_begin, statement.bytesize)
+        collect_json_keys(original, statement, bindings, keys, seen) unless bindings.empty?
+
+        if assignment = statement.match(ASSIGN_RE)
+          name, rhs = assignment[1].downcase, assignment[2].strip
+          if value = json_body_value(rhs, bindings)
+            bindings[name] = value
+          else
+            bindings.delete(name)
+          end
+        end
+      end
+
       keys.map { |name| Param.new(name, "", "json") }
     end
 
-    # One assignment. `raw` holds downcased names of variables that carry
-    # the body bytes or the decoded text. `parsed` is the variable that
-    # received `JSON.parse` of that text, in source order.
-    private def note_json_assignment(statement : String, raw : Set(String), parsed : Array(String), parsed_seen : Set(String)) : Bool
-      match = statement.match(ASSIGN_RE)
-      return false unless match
-
-      lhs = match[1]
-      rhs = match[2]
-      if argument = json_parse_argument(rhs)
-        return false unless body_expression?(argument, raw)
-        return false unless parsed_seen.add?(lhs.downcase)
-
-        parsed << lhs
-        true
-      elsif body_expression?(rhs, raw)
-        raw.add?(lhs.downcase) != nil
+    private def json_body_value(rhs : String, bindings : Hash(String, BodyValue)) : BodyValue?
+      if argument = single_call_argument(rhs, JSON_PARSE_RE)
+        BodyValue::Parsed if raw_body_expression?(argument, bindings)
+      elsif raw_body_expression?(rhs, bindings)
+        BodyValue::Raw
       else
-        false
+        bindings[rhs.downcase]?
       end
     end
 
-    # The argument of a `JSON.parse(...)` that is the whole right-hand
-    # side, or nil when the call is chained (`.customer`) or unclosed.
-    private def json_parse_argument(rhs : String) : String?
-      match = rhs.match(JSON_PARSE_RE)
+    # The argument must be the whole value: `outbound.bytes`,
+    # `remote(JSON.parse(...))` and `JSON.parse(...).customer` are not aliases.
+    private def single_call_argument(expr : String, callee : Regex) : String?
+      match = expr.match(callee)
       return unless match
 
+      start = match.end(0)
       depth = 1
-      index = match.end(0)
-      while index < rhs.size
-        case rhs[index]
+      expr[start..].each_char_with_index do |char, index|
+        case char
         when '('
           depth += 1
         when ')'
           depth -= 1
           if depth == 0
-            return unless rhs[index + 1..].strip.empty?
+            return unless expr[start + index + 1..].strip.empty?
 
-            return rhs[match.end(0)...index]
+            return expr[start, index].strip
           end
-        end
-        index += 1
-      end
-    end
-
-    # True when `expr` reads the request body: the `BinaryRead` call itself,
-    # or a variable that holds it, and not a member of that variable
-    # (`bytes.Read`).
-    private def body_expression?(expr : String, raw : Set(String)) : Bool
-      return true if expr.matches?(BINARY_READ_CALL)
-      return false if raw.empty?
-
-      names = raw.join('|') { |name| Regex.escape(name) }
-      expr.matches?(Regex.new("\\b(?:#{names})\\b(?!\\s*\\.)", Regex::Options::IGNORE_CASE))
-    end
-
-    # `:` separates statements (`dim user : user = ...`). Strings are already
-    # blanked, so a colon inside `"https://..."` is gone and does not split.
-    private def each_vbscript_statement(code : String, &)
-      code.each_line do |line|
-        line.split(':').each do |statement|
-          text = statement.strip
-          yield text unless text.empty?
+        when ','
+          return if depth == 1
         end
       end
+      nil
     end
 
-    # `data.orderId`, `data.get("orderId")`, `data("orderId")`, `data["orderId"]`.
-    # A call (`data.keys()`) is not a key. Scanning the original text keeps
-    # the key's spelling; `blanked` is the same text with string literals
-    # replaced by spaces, so a key mentioned only inside a string is skipped.
-    private def collect_json_keys(code : String, blanked : String, var : String, keys : Array(String), seen : Set(String))
-      pattern = Regex.new(
-        "\\b#{Regex.escape(var)}\\s*(?:\\.\\s*get\\s*\\(\\s*[\"']([^\"']+)[\"']|\\.\\s*([A-Za-z_]\\w*)\\b(?!\\s*\\()|(?:\\(\\s*|\\[\\s*)[\"']([^\"']+)[\"']\\s*[\\)\\]])",
-        Regex::Options::IGNORE_CASE,
-      )
-      code.scan(pattern) do |match|
-        start = match.begin(0)
-        next if code[start] != blanked[start]
+    private def raw_body_expression?(expr : String, bindings : Hash(String, BodyValue)) : Bool
+      while argument = single_call_argument(expr, BYTE_DECODER_RE)
+        expr = argument
+      end
+      bindings[expr.downcase]? == BodyValue::Raw || single_call_argument(expr, BINARY_READ_CALL).try(&.present?) == true
+    end
 
-        name = match[1]? || match[2]? || match[3]?
-        next if name.nil? || name.empty?
-        next if match[2]? && name.downcase == JSON_WRITE_MEMBER
-        next unless seen.add?(name)
+    private def collect_json_keys(code : String, blanked : String, bindings : Hash(String, BodyValue), keys : Array(String), seen : Set(String))
+      code.scan(JSON_KEY_RE) do |match|
+        start = match.byte_begin
+        next if code.byte_at(start) != blanked.byte_at(start)
+        next unless bindings[match[1].downcase]? == BodyValue::Parsed
 
-        keys << name
+        head = blanked.byte_slice(0, start)
+        next if head.rstrip.ends_with?('.')
+        tail = blanked.byte_slice(match.byte_end)
+        next if head.matches?(MEMBER_WRITE_RE) && tail.matches?(WRITE_SUFFIX_RE)
+        next if match[3]?.try(&.downcase) == "set" && tail.starts_with?(' ')
+
+        name = (match[2]? || match[3]? || match[4]? || match[5]?).to_s.gsub(%(""), %("))
+        keys << name if !name.empty? && seen.add?(name)
       end
     end
 
@@ -484,7 +462,11 @@ module Analyzer::Asp
 
           if in_string
             in_string = false if char == '"'
-            io << (blank_strings ? ' ' : char)
+            if blank_strings
+              char.bytesize.times { io << ' ' }
+            else
+              io << char
+            end
             next
           end
 

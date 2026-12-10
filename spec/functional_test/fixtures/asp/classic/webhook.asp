@@ -40,4 +40,35 @@ bytes = Request.BinaryRead(Request.TotalBytes)
 decoded = BytesToStr(bytes)
 Set event = JSON.parse(decoded)
 status = event.status
+
+' A read before an assignment, a later overwrite, and a different
+' subroutine must not be attributed to the inbound JSON object.
+before = payload.beforeParse
+Set payload = JSON.parse(decoded)
+accepted = payload.accepted
+Set aliasPayload = payload
+aliased = aliasPayload.aliased
+label = "결제" & aliasPayload("display""name")
+payload.written = True
+payload.set "alsoWritten", True
+Set payload = JSON.parse(req.responseText)
+after = payload.afterOverwrite
+decoded = req.responseText
+Set reused = JSON.parse(decoded)
+afterRaw = reused.afterRawOverwrite
+
+Set member = JSON.parse(outbound.bytes)
+remoteMember = member.remoteMember
+Set wrapped = remote(JSON.parse(Request.BinaryRead(Request.TotalBytes)))
+remoteWrapper = wrapped.remoteWrapper
+
+Sub ShowExternal(data)
+  external = data.externalOnly
+End Sub
+
+Sub ReadInbound()
+  Dim data
+  Set data = JSON.parse(BytesToStr(Request.BinaryRead(Request.TotalBytes)))
+  scoped = data.scoped
+End Sub
 %>

@@ -86,3 +86,7 @@ endpoints:
       - {name: "attempt", type: "json"}
       - {name: "paymentKey", type: "json"}
       - {name: "status", type: "json"}
+      - {name: "accepted", type: "json"}
+      - {name: "aliased", type: "json"}
+      - {name: 'display"name', type: "json"}
+      - {name: "scoped", type: "json"}
