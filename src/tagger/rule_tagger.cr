@@ -1,4 +1,5 @@
 require "yaml"
+require "uri/params"
 require "../models/tagger"
 require "../models/endpoint"
 require "../utils/http_symbols"
@@ -208,6 +209,9 @@ module NoirTagRules
     when "url_contains"
       needles = strings(value, key, where).map(&.downcase)
       ->(ep : Endpoint) { url = ep.url.downcase; needles.any? { |s| url.includes?(s) } }
+    when "query_key"
+      names = strings(value, key, where).map(&.downcase).to_set
+      ->(ep : Endpoint) { query_key_matches?(ep, names) }
     when "method", "method_not"
       methods = strings(value, key, where).flat_map { |m| m.downcase == "safe" ? SAFE_HTTP_METHODS.to_a : [m.upcase] }.to_set
       negate = key == "method_not"
@@ -220,6 +224,19 @@ module NoirTagRules
     else
       raise RuleError.new("#{where}: unknown condition '#{key}'")
     end
+  end
+
+  private def self.query_key_matches?(endpoint : Endpoint, names : Set(String)) : Bool
+    return true if endpoint.params.any? { |param| param.param_type == "query" && names.includes?(param.name.downcase) }
+
+    address = endpoint.url.partition('#')[0]
+    start = address.index(Noir::URLPath::TAG_QUERY_START)
+    return false unless start
+
+    URI::Params.parse(address[(start + 1)..]) do |key, _|
+      return true if names.includes?(key.downcase)
+    end
+    false
   end
 
   private def self.compile_param(value : YAML::Any, where : String) : Matcher
