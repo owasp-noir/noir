@@ -27,13 +27,14 @@ jobs:
         uses: owasp-noir/noir@main
         with:
           base_path: '.'
+          output_file: 'noir-results.json'
 
       - name: Display results
-        run: echo '${{ steps.noir.outputs.endpoints }}' | jq .
+        run: jq . noir-results.json
 ~~~
 
 - `base_path`: Directory to analyze (`-b/--base-path`)
-- `endpoints`: The JSON result, for later steps to process
+- `output_file`: Report path relative to the workspace, which later steps read
 
 ## Inputs
 
@@ -84,14 +85,21 @@ jobs:
 | `endpoints` | The full Noir result document (`{"endpoints":[...],"passive_results":[...],"errors":[...]}`) when `format` is `json` or `jsonl`. Empty for other formats |
 | `passive_results` | A JSON array of passive-scan findings when `format` is `json` or `jsonl`. `[]` when passive scan is off, found nothing, or the format is anything else |
 
-Consuming outputs:
+Consuming results. Set a workspace-relative `output_file` and have later steps read that file. Don't write the output expressions into `run:`: the outputs carry text from the scanned code and from tag descriptions, so one single quote (built-in tag descriptions say "another user's") closes an `echo '...'` early and fails the step, and on an untrusted pull request a crafted value can run commands on the runner. Passing them through `env:` avoids that, but a large report can exceed Linux's per-variable limit (about 128 KiB) and fail the step:
 
 ~~~yaml
+- name: Run OWASP Noir
+  id: noir
+  uses: owasp-noir/noir@main
+  with:
+    base_path: '.'
+    output_file: 'noir-results.json'
+
 - name: Count endpoints
-  run: echo '${{ steps.noir.outputs.endpoints }}' | jq '.endpoints | length'
+  run: jq '.endpoints | length' noir-results.json
 
 - name: Show passive issues (if enabled)
-  run: echo '${{ steps.noir.outputs.passive_results }}' | jq '. | length'
+  run: jq '.passive_results | length' noir-results.json
 ~~~
 
 ## Examples
@@ -123,10 +131,10 @@ jobs:
       - name: Process Results
         run: |
           echo "Endpoints discovered:"
-          echo '${{ steps.noir.outputs.endpoints }}' | jq '.endpoints | length'
+          jq '.endpoints | length' noir-results.json
 
           echo "Passive scan findings:"
-          echo '${{ steps.noir.outputs.passive_results }}' | jq '. | length'
+          jq '.passive_results | length' noir-results.json
 
       - name: Save detailed results
         uses: actions/upload-artifact@v4

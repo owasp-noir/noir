@@ -27,13 +27,14 @@ jobs:
         uses: owasp-noir/noir@main
         with:
           base_path: '.'
+          output_file: 'noir-results.json'
 
       - name: Display results
-        run: echo '${{ steps.noir.outputs.endpoints }}' | jq .
+        run: jq . noir-results.json
 ~~~
 
 - `base_path`: 분석 대상 디렉터리 (`-b/--base-path`)
-- `endpoints`: 뒤 스텝에서 처리할 JSON 결과
+- `output_file`: 뒤 스텝에서 읽을 결과 파일 경로(워크스페이스 기준)
 
 ## 입력값(Inputs)
 
@@ -84,14 +85,21 @@ jobs:
 | `endpoints` | `format`이 `json`이나 `jsonl`일 때 Noir 결과 문서 전체(`{"endpoints":[...],"passive_results":[...],"errors":[...]}`). 다른 출력 형식이면 빈 값 |
 | `passive_results` | `format`이 `json`이나 `jsonl`일 때 패시브 스캔 결과 JSON 배열. 패시브 스캔을 껐거나, 결과가 없거나, 다른 출력 형식이면 `[]` |
 
-출력값 활용:
+결과 활용. 워크스페이스 기준 `output_file`을 지정하고 뒤 스텝에서 그 파일을 읽으세요. 출력값 표현식을 `run:`에 직접 쓰면 안 됩니다. 출력값에는 스캔한 코드와 태그 설명의 텍스트가 들어 있어서, 작은따옴표가 하나만 있어도(기본 태그 설명에 "another user's" 같은 문구가 있습니다) `echo '...'`의 따옴표가 일찍 닫혀 스텝이 실패하고, 신뢰할 수 없는 풀 리퀘스트에서는 조작된 값으로 러너에서 명령을 실행할 수 있습니다. `env:`로 넘기면 이 문제는 피하지만, 보고서가 크면 Linux의 환경 변수 하나당 크기 제한(약 128 KiB)을 넘어 스텝이 실패할 수 있습니다:
 
 ~~~yaml
+- name: Run OWASP Noir
+  id: noir
+  uses: owasp-noir/noir@main
+  with:
+    base_path: '.'
+    output_file: 'noir-results.json'
+
 - name: Count endpoints
-  run: echo '${{ steps.noir.outputs.endpoints }}' | jq '.endpoints | length'
+  run: jq '.endpoints | length' noir-results.json
 
 - name: Show passive issues (if enabled)
-  run: echo '${{ steps.noir.outputs.passive_results }}' | jq '. | length'
+  run: jq '.passive_results | length' noir-results.json
 ~~~
 
 ## 예시
@@ -123,10 +131,10 @@ jobs:
       - name: Process Results
         run: |
           echo "Endpoints discovered:"
-          echo '${{ steps.noir.outputs.endpoints }}' | jq '.endpoints | length'
+          jq '.endpoints | length' noir-results.json
 
           echo "Passive scan findings:"
-          echo '${{ steps.noir.outputs.passive_results }}' | jq '. | length'
+          jq '.passive_results | length' noir-results.json
 
       - name: Save detailed results
         uses: actions/upload-artifact@v4

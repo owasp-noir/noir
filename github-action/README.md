@@ -37,15 +37,15 @@ jobs:
         uses: owasp-noir/noir@v1.5.0
         with:
           base_path: '.'
+          output_file: 'noir-results.json'
 
-      # Pass outputs via env vars, never inline `'${{ ... }}'` into the
-      # shell. `endpoints` is JSON derived from the scanned code, so on an
-      # untrusted PR a crafted value could break out of the quotes and inject
-      # commands into the runner.
+      # Read the report file, never inline `'${{ ... }}'` into the shell.
+      # `endpoints` is JSON derived from the scanned code, so on an untrusted
+      # PR a crafted value could break out of the quotes and inject commands
+      # into the runner. Passing it through `env:` is safe but can exceed
+      # Linux's per-variable limit (about 128 KiB) on a large report.
       - name: Display results
-        env:
-          NOIR_ENDPOINTS: ${{ steps.noir.outputs.endpoints }}
-        run: echo "$NOIR_ENDPOINTS" | jq .
+        run: jq . noir-results.json
 ```
 
 ### Advanced Example
@@ -71,17 +71,15 @@ jobs:
           use_all_taggers: 'true'
           include_path: 'true'
           verbose: 'true'
+          output_file: 'noir-results.json'
 
       - name: Process Results
-        env:
-          NOIR_ENDPOINTS: ${{ steps.noir.outputs.endpoints }}
-          NOIR_PASSIVE: ${{ steps.noir.outputs.passive_results }}
         run: |
           echo "🔍 Endpoints discovered:"
-          echo "$NOIR_ENDPOINTS" | jq '.endpoints | length'
+          jq '.endpoints | length' noir-results.json
 
           echo "🚨 Security issues found:"
-          echo "$NOIR_PASSIVE" | jq '. | length'
+          jq '.passive_results | length' noir-results.json
 
       - name: Save detailed results
         uses: actions/upload-artifact@v4
@@ -118,10 +116,12 @@ jobs:
 | `endpoints` | The full Noir result document (`{"endpoints": [...], "passive_results": [...], "errors": [...]}`) when `format` is `json` or `jsonl` (JSONL lines are folded into one document). Empty for plain / yaml / oas / mermaid / etc. |
 | `passive_results` | JSON array of passive-scan findings when `format` is `json` / `jsonl`; otherwise `[]`. |
 
-For non-JSON formats the raw scan output is still written to the file
-under `output_file` (default `/tmp/noir_output.json`). Upload it with
+For non-JSON formats, set `output_file` to a path in the workspace (it is
+relative to the workspace) and upload that file with
 `actions/upload-artifact` instead of reading from
-`steps.<id>.outputs.endpoints`.
+`steps.<id>.outputs.endpoints`. Without `output_file` the report goes to
+`/tmp/noir_output.json` inside the action's container, which is gone once
+the step ends.
 
 ## Supported Technologies
 
