@@ -31,6 +31,15 @@ describe Noir::WaspExtractor do
     ]
   end
 
+  it "keeps completed declarations when the final string ends in a backslash" do
+    content = <<-WASP
+      api ready { httpRoute: (GET, "/ready") }
+      api editing { httpRoute: (GET, "/editing
+      WASP
+    spec = Noir::WaspExtractor.parse_dsl(content + "\\")
+    spec.apis.map { |api| {api.path, api.line} }.should eq [{"/ready", 1}]
+  end
+
   it "reads many declarations of a non-ASCII spec in linear time, on the right lines" do
     content = %(app a {\n  title: "한국어 앱"\n}\n) +
               (0...4000).join { |i| %(api a#{i} {\n  fn: import { a } from "@src/a",\n  httpRoute: (GET, "/한/#{i}")\n}\n) }
