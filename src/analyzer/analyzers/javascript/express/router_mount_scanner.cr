@@ -190,6 +190,7 @@ module Analyzer::Javascript
       main_files.each do |main_file|
         process_file_for_mounts(main_file, locator, file_contexts, global_deferred_mounts)
       end
+      scan_route_class_mounts(main_files, locator) if @framework == :express
       # Before pass 2, so a hand-off target's own nested mounts defer onto
       # the prefix it inherits; again after, for factories pass 2 placed.
       carry_factory_prefixes(main_files, locator) if @framework == :express
@@ -1161,6 +1162,90 @@ module Analyzer::Javascript
           global_deferred_mounts << mount unless place_if_known(mount, context, locator)
         end
       end
+    end
+
+    # Route classes mounted by a loop over their instances, as
+    # typescript-express-starter generates them:
+    #   export class UsersRoute { public path = '/users'; public router = Router(); … }
+    #   routes.forEach((route) => { this.app.use(apiPrefix + route.path, route.router); });
+    # (or `this.app.use(apiPrefix, route.router)` when the class puts
+    # `${this.path}` in each route). The instances come from elsewhere
+    # (`new App([new UsersRoute()])`, `container.resolve(UsersRoute)`), so
+    # every file holding a route class takes the mount, with `route.path`
+    # read as that class's `path`.
+    ROUTE_CLASS_LOOP_RE   = /\.\s*forEach\s*\(\s*(?:async\s+)?\(?\s*([A-Za-z_$][\w$]*)(?:\s*:\s*[\w$.<>\[\]]+)?\s*\)?\s*=>\s*\{?\s*(?:this\s*\.\s*)?[A-Za-z_$][\w$]*\s*\.\s*use\s*\(\s*([^,()]+?)\s*,\s*\1\s*\.\s*router\s*\)/
+    ROUTE_CLASS_PATH_RE   = /^\s*(?:(?:public|private|protected|readonly)\s+)*(?:this\s*\.\s*)?path\s*(?::\s*string\s*)?=\s*(['"`])(\/[^'"`$]*)\1/m
+    ROUTE_CLASS_ROUTER_RE = /^\s*(?:(?:public|private|protected|readonly)\s+)*(?:this\s*\.\s*)?router\s*(?::\s*[\w$.]+\s*)?=\s*(?:express\s*\.\s*)?Router\s*\(/m
+
+    private def scan_route_class_mounts(main_files : Array(String), locator : CodeLocator)
+      mounts = [] of Tuple(String, String, String)
+      main_files.each do |file|
+        content = read_source(file)
+        next unless content.includes?(".router") && content.includes?("forEach")
+        Noir::JSRouteExtractor.strip_js_comments(content).scan(ROUTE_CLASS_LOOP_RE) do |m|
+          mounts << {file, m[1], m[2]}
+        end
+      end
+      return if mounts.empty?
+
+      main_files.each do |file|
+        content = read_source(file)
+        next unless content.includes?("class") && content.includes?("Router")
+        content = Noir::JSRouteExtractor.strip_js_comments(content)
+        next unless content.matches?(ROUTE_CLASS_ROUTER_RE)
+        class_path = route_class_path(content)
+        key = ExpressConstants.file_key(Noir::PathScope.expand(file))
+        mounts.each do |mount_file, param, expression|
+          prefix = route_class_prefix(expression, param, class_path, mount_file) || next
+          next if Noir::JSMountPrefix.visible(prefix).in?("", "/")
+          push_prefix_to_locator(locator, key, prefix, "Route class mount: #{prefix} -> #{file}")
+        end
+      end
+    end
+
+    # The `path` of the file's route class; none when two classes of the
+    # file set it differently.
+    private def route_class_path(content : String) : String?
+      paths = [] of String
+      content.scan(ROUTE_CLASS_PATH_RE) { |m| paths << m[2] unless paths.includes?(m[2]) }
+      paths.size == 1 ? paths.first : nil
+    end
+
+    # `apiPrefix + route.path`, `'/api' + route.path`, `` `${apiPrefix}${route.path}` ``
+    # with `route.path` replaced by the class path. A name the file defines
+    # only as a parameter default (`constructor(routes, apiPrefix = '/api/v1')`)
+    # reads as that default.
+    private def route_class_prefix(expression : String, param : String, class_path : String?, mount_file : String) : String?
+      name = Regex.escape(param)
+      own_path = /\A#{name}\s*\.\s*path\z/
+      return if class_path.nil? && expression.matches?(/(?<![\w$])#{name}\s*\.\s*path\b/)
+      template = if expression.starts_with?('`') && expression.ends_with?('`')
+                   expression[1...-1].gsub(/\$\{\s*#{name}\s*\.\s*path\s*\}/, class_path || "")
+                 else
+                   String.build do |io|
+                     expression.split('+').each do |part|
+                       part = part.strip
+                       if literal = part.match(/\A(['"])([^'"]*)\1\z/)
+                         io << literal[2]
+                       elsif part.matches?(own_path)
+                         io << class_path
+                       elsif part.matches?(/\A[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?\z/) && !part.starts_with?("#{param}.")
+                         io << "${" << part << "}"
+                       else
+                         return
+                       end
+                     end
+                   end
+                 end
+
+      content = read_source(mount_file)
+      template = template.gsub(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}/) do |whole, m|
+        local = Regex.escape(m[1])
+        next whole if content.matches?(/(?:const|let|var)\s+#{local}\s*=/)
+        default = content.match(/[(,]\s*#{local}\s*(?::\s*string\s*)?=\s*(['"])(\/[^'"]*)\1/)
+        default ? "#{default[2]}#{Noir::JSMountPrefix::DEFAULT}" : whole
+      end
+      Noir::JSRouteExtractor.resolve_mount_template(template, mount_file, content, mark_defaults: true)
     end
 
     # Hono `<chain>.route('/prefix', ChildApp)` mounts. Registers the

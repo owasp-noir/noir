@@ -1,0 +1,16 @@
+# The other typescript-express-starter layout: the loop mounts every route
+# class at `apiPrefix` alone, and each class puts `${this.path}` in its own
+# routes. The routes used to lose `/api/v1`.
+fixture: fixtures/javascript/express_route_class_mount_this_path/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/api/v1/posts"
+    method: "GET"
+  - url: "/api/v1/posts/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/v1/posts/:id"
+    method: "PUT"
+    params:
+      - {name: "id", type: "path"}

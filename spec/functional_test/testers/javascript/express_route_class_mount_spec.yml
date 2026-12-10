@@ -1,0 +1,25 @@
+# Route classes mounted by a loop over their instances, the current
+# typescript-express-starter layout: each class has `path = '/users'` and
+# registers relative routes on `this.router`, and the app mounts every
+# instance with `this.app.use(apiPrefix + route.path, route.router)`, where
+# `apiPrefix` is a constructor default. The routes used to come out bare
+# (`/`, `/:id`, `/login`).
+fixture: fixtures/javascript/express_route_class_mount/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "/api/v1/users/"
+    method: "GET"
+  - url: "/api/v1/users/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/v1/users/"
+    method: "POST"
+  - url: "/api/v1/users/:id"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/v1/auth/login"
+    method: "POST"
+  - url: "/api/v1/auth/logout"
+    method: "POST"
