@@ -27,18 +27,20 @@ note_pass() { printf '    \033[32m✓\033[0m %s\n' "$1"; }
 note_fail() { printf '    \033[31m✗\033[0m %s\n' "$1"; fail_count=$((fail_count + 1)); }
 
 # Run entrypoint.sh in the image the way action.yml does: mount an isolated
-# workspace (root-owned container writes stay out of the checkout), point the
-# container's $GITHUB_OUTPUT at a workspace file so we can read the promoted
-# outputs back, and forward INPUT_* env. Echoes the workspace dir on success,
+# workspace, mount the container's $GITHUB_OUTPUT separately, and forward
+# INPUT_* env. Echoes the test directory on success,
 # or "__FAILED__ <dir>" if the container exited non-zero.
 run_action() {
   local scenario="$1"; shift
   local ws; ws="$(mktemp -d)"
-  cp -R "$FIXTURE" "$ws/src"
+  mkdir "$ws/workspace"
+  cp -R "$FIXTURE" "$ws/workspace/src"
+  touch "$ws/.noir-output"
   if docker run --rm \
-      -v "$ws":/github/workspace \
+      -v "$ws/workspace":/github/workspace \
+      -v "$ws/.noir-output":/noir-action-output \
       -w /github/workspace \
-      -e GITHUB_OUTPUT=/github/workspace/.noir-output \
+      -e GITHUB_OUTPUT=/noir-action-output \
       -e INPUT_BASE_PATH="src" \
       "$@" \
       --entrypoint /entrypoint.sh \
@@ -173,39 +175,39 @@ diff_scenario "[4] diff_ref with the repository in a subdirectory" "app" "app/sr
 # single-line document the json format produces.
 json_contract_scenario "[5] format=jsonl, passive_scan=true" jsonl
 
-# A key passed as a literal or through `vars.*` is not masked by GitHub, so
-# neither the entrypoint's command echo nor noir's own output may print it.
-# URL inputs keep their host but lose embedded credentials (userinfo and
-# query values). probe_via without url makes noir stop at option validation,
-# before any delivery, with a fixed proxy URL example on stderr.
-echo "[6] ai_key / export_webhook and URL credentials are redacted from the log"
-ws="$(run_action redact -e INPUT_AI_KEY=sk-noir-leak-check -e INPUT_EXPORT_WEBHOOK=http://127.0.0.1:9/hook-leak-check \
+# An invalid probe setting stops Noir at option validation, before delivery.
+# The entrypoint and the CLI error must keep the input values out of the log.
+echo "[6] input credentials are kept out of the log"
+key=$'action%key\\test\r\nmask-line-check\n'
+mask='::add-mask::action%25key\test%0D%0Amask-line-check%0A'
+ws="$(run_action redact -e GITHUB_ACTIONS=true -e "INPUT_AI_KEY=$key" \
+  -e INPUT_EXPORT_WEBHOOK=http://127.0.0.1:9/hook-leak-check \
   -e INPUT_EXPORT_ES='http://elastic:es-leak-check@127.0.0.1:9' \
   -e INPUT_PROBE_VIA='http://proxy:proxy-leak-check@[::1]:9?token=proxy-query-leak-check' \
-  -e INPUT_AI_PROVIDER='http://127.0.0.1:9/v1?key=provider-leak-check')"
+  -e INPUT_AI_PROVIDER='http://127.0.0.1:9/provider-leak-check')"
 ws="${ws#__FAILED__ }"
-if grep -qxF '::add-mask::sk-noir-leak-check' "$ws/stdout" && grep -q 'Executing command:' "$ws/stdout" &&
-  ! grep -qE 'Executing command:.*(sk-noir-leak-check|hook-leak-check)' "$ws/stdout"; then
-  note_pass "command echo hides the secret values"
+if grep -qxF "$mask" "$ws/stdout" && grep -qxF 'Running Noir analysis' "$ws/stdout"; then
+  note_pass "GitHub receives an escaped, single-line mask command"
 else
-  note_fail "command echo printed a secret value (or was missing)"
+  note_fail "GitHub mask command or analysis status was missing"
 fi
-if grep -qF -- '--export-es http://***@127.0.0.1:9' "$ws/stdout" &&
-  grep -qF -- '--probe-via http://***@[::1]:9?token=***' "$ws/stdout" &&
-  ! grep -qE 'Executing command:.*(es-leak-check|proxy-leak-check|proxy-query-leak-check|provider-leak-check)' "$ws/stdout"; then
-  note_pass "command echo hides credentials inside URL values"
-else
-  note_fail "command echo printed a credential from a URL value"
-fi
-# stdout minus the ::add-mask:: line, which has to carry the key itself.
-leaks='sk-noir-leak-check|hook-leak-check|es-leak-check|proxy-leak-check|proxy-query-leak-check|provider-leak-check'
+leaks='action%key|mask-line-check|hook-leak-check|es-leak-check|proxy-leak-check|proxy-query-leak-check|provider-leak-check'
 if grep -qF -- '--probe-via needs a target URL' "$ws/stderr" &&
   grep -qF -- '--probe-via http://127.0.0.1:8080 -u http://localhost:3000' "$ws/stderr" &&
   ! grep -qE "$leaks" "$ws/stderr" &&
-  ! grep -vxF '::add-mask::sk-noir-leak-check' "$ws/stdout" | grep -qE "$leaks"; then
-  note_pass "noir's stderr hides the proxy credentials"
+  ! grep -vxF "$mask" "$ws/stdout" | grep -E "$leaks" >/dev/null; then
+  note_pass "stdout and stderr omit credentials outside the GitHub mask command"
 else
-  note_fail "noir's stderr printed a credential (or the probe_via error was missing)"
+  note_fail "the log included an input credential or lacked the proxy diagnostic"
+fi
+
+ws="$(run_action redact-local -e INPUT_AI_KEY=local-key-check -e INPUT_PROBE_VIA=http://127.0.0.1:9)"
+ws="${ws#__FAILED__ }"
+if grep -qxF 'Running Noir analysis' "$ws/stdout" &&
+  ! grep -qE '^::add-mask::|local-key-check' "$ws/stdout" "$ws/stderr"; then
+  note_pass "a standalone container run omits the mask command and key"
+else
+  note_fail "a standalone container run exposed the key or lacked the analysis status"
 fi
 
 echo "[7] only_techs, exclude_path and workspace-relative tagger_rules"

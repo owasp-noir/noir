@@ -181,9 +181,8 @@ runs:
     # place of the legacy positional argv it used to receive via the
     # `args:` array under `using: docker`.
     #
-    # $GITHUB_OUTPUT inside the container points at a workspace path
-    # so the runner host can read it back after the container exits —
-    # the runner's real $GITHUB_OUTPUT lives outside the container.
+    # The container writes its outputs to a fresh runner temporary file,
+    # mounted separately from the scanned workspace.
     # `--diff-ref` runs git inside the container, against the mounted
     # checkout. The container has no credentials, so a revision the
     # checkout lacks (the default `actions/checkout` is one commit deep) is
@@ -251,17 +250,22 @@ runs:
         INPUT_FAIL_ON: ${{ inputs.fail_on }}
         INPUT_NO_LOG: ${{ inputs.no_log }}
       run: |
+        output="$(mktemp "${RUNNER_TEMP:?}/noir-output.XXXXXXXX")"
+        trap 'rm -f -- "$output"' EXIT
+        container_output="/tmp/${output##*/}"
+
         # Captured rather than left to `bash -e`: a `fail_on` match exits
         # non-zero on purpose, and the outputs below still have to be
         # promoted so a later step can read what failed the job.
         rc=0
         docker run --rm \
           -v "$GITHUB_WORKSPACE:/github/workspace" \
+          -v "$output:$container_output" \
           -w /github/workspace \
           -e GITHUB_ACTIONS=true \
           -e GITHUB_REPOSITORY \
           -e GITHUB_ACTOR \
-          -e GITHUB_OUTPUT=/github/workspace/.noir-output \
+          -e "GITHUB_OUTPUT=$container_output" \
           -e INPUT_BASE_PATH \
           -e INPUT_URL \
           -e INPUT_FORMAT \
@@ -296,13 +300,5 @@ runs:
           --entrypoint /entrypoint.sh \
           "$NOIR_IMAGE" || rc=$?
 
-        # The container wrote to /github/workspace/.noir-output (its
-        # view of $GITHUB_OUTPUT); promote that into the composite
-        # step's real $GITHUB_OUTPUT so the `endpoints` /
-        # `passive_results` outputs surface.
-        output="$GITHUB_WORKSPACE/.noir-output"
-        if [ -f "$output" ]; then
-          cat "$output" >> "$GITHUB_OUTPUT"
-          rm -f "$output"
-        fi
+        cat "$output" >> "$GITHUB_OUTPUT"
         exit "$rc"
