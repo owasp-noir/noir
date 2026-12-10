@@ -4,7 +4,7 @@ All notable changes to [Noir](https://github.com/owasp-noir/noir) will be docume
 
 ## v1.6.0
 
-Noir v1.6.0 adds endpoint access requirements, typed requests, and discovery of MCP capabilities and message consumers. It also includes four security fixes.
+Noir v1.6.0 adds endpoint access requirements, typed requests, and discovery of MCP capabilities and message consumers. It also includes security fixes.
 
 ### Security
 
@@ -12,6 +12,7 @@ Noir v1.6.0 adds endpoint access requirements, typed requests, and discovery of 
 - `--diff-ref` now reads Git objects directly to build the comparison snapshot without running repository-configured commands. ([GHSA-7w4p-q52q-q22f](https://github.com/owasp-noir/noir/security/advisories/GHSA-7w4p-q52q-q22f))
 - On Windows, Noir keeps directory junctions within the scan root to prevent passive scan reports from exposing source from outside it. ([GHSA-gvqj-2xmf-q2c4](https://github.com/owasp-noir/noir/security/advisories/GHSA-gvqj-2xmf-q2c4))
 - Noir checks AI-reported routes against source evidence and limits probes of AI-only endpoints to the configured target origin. ([GHSA-44w3-8xc2-vjv9](https://github.com/owasp-noir/noir/security/advisories/GHSA-44w3-8xc2-vjv9))
+- Direct and proxied probes and status-code checks now match the scheme, host, and port configured by `--url`. Passive scan reports fully mask extracts that contain secrets. ([#4295](https://github.com/owasp-noir/noir/pull/4295))
 
 ### Added
 
