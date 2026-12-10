@@ -6,7 +6,9 @@ sort_by = "weight"
 
 +++
 
+{% mascot(mood="good") %}
 `Tab` 키로 Noir의 명령어, 플래그, 옵션을 자동완성할 수 있습니다. Noir는 네 가지 셸용 완성 스크립트를 만들어 줍니다.
+{% end %}
 
 ## Zsh
 

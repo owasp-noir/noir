@@ -6,7 +6,9 @@ sort_by = "weight"
 
 +++
 
+{% mascot(mood="peace") %}
 Noir를 쓰거나 Noir 옆에 두는 프로젝트입니다. 직접 만든 작품을 올리고 싶다면 이슈나 풀 리퀘스트를 열어 주세요.
+{% end %}
 
 ## alibi
 

@@ -6,7 +6,11 @@ sort_by = "weight"
 
 +++
 
-Output results as SARIF v2.1.0 (Static Analysis Results Interchange Format), the OASIS standard that GitHub Code Scanning, GitLab, and Azure DevOps can read. Each result carries a severity level and a file location, so a pipeline can gate on it.
+Output results as SARIF v2.1.0 (Static Analysis Results Interchange Format), the OASIS standard that GitHub Code Scanning, GitLab, and Azure DevOps can read.
+
+{% mascot(mood="alert") %}
+Each result carries a severity level and a file location, so a pipeline can gate on it.
+{% end %}
 
 ## Usage
 

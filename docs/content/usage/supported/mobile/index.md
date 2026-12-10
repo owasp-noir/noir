@@ -6,7 +6,11 @@ sort_by = "weight"
 
 +++
 
-Noir reports the entry points of an Android or iOS app as endpoints. These are the deep links and exported components the app exposes to the outside world. Noir also links each one to the source code that handles it.
+Noir reports the entry points of an Android or iOS app as endpoints. These are the deep links and exported components the app exposes to the outside world.
+
+{% mascot(mood="call") %}
+Noir also links each one to the source code that handles it.
+{% end %}
 
 Deep links are a classic mobile attack surface. An externally supplied URL or intent flows into the app and can reach a WebView, an SQL query, or another component.
 

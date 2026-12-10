@@ -6,7 +6,9 @@ sort_by = "weight"
 
 +++
 
+{% mascot(mood="map") %}
 Draw the discovered endpoints as a [Mermaid mindmap](https://mermaid.js.org/syntax/mindmap.html) to see the shape of the API at a glance.
+{% end %}
 
 ## Usage
 

@@ -6,7 +6,9 @@ sort_by = "weight"
 
 +++
 
+{% mascot(mood="fix") %}
 Put the options you use on every scan in a `config.yaml` file, so you don't have to retype them.
+{% end %}
 
 ## File Location
 

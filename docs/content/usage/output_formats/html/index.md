@@ -6,7 +6,11 @@ sort_by = "weight"
 
 +++
 
-Write the scan results as one interactive HTML file. It has no external dependencies, so it opens offline and is easy to share. Color marks only HTTP methods and finding severities.
+{% mascot(mood="present") %}
+Write the scan results as one interactive HTML file. It has no external dependencies, so it opens offline and is easy to share.
+{% end %}
+
+Color marks only HTTP methods and finding severities.
 
 ## Basic Usage
 

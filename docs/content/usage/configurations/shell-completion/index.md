@@ -6,7 +6,9 @@ sort_by = "weight"
 
 +++
 
+{% mascot(mood="good") %}
 Press `Tab` to auto-complete Noir's commands, flags, and options. Noir can generate completion scripts for four shells.
+{% end %}
 
 ## Zsh
 
