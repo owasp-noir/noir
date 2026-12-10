@@ -260,20 +260,22 @@ module Noir::CLI::ScanCommand
       noir_options["probe_via"] = YAML::Any.new(probe_via)
     end
 
+    # Keep the supplied URL out of these errors. It can contain credentials
+    # even when it fails to parse.
     lowered = probe_via.downcase
     unless lowered.starts_with?("http://") || lowered.starts_with?("https://")
-      Noir::CLI.die("--probe-via must use http:// or https:// (got '#{probe_via}').")
+      Noir::CLI.die("--probe-via must use http:// or https://.")
     end
 
     begin
       parsed = URI.parse(probe_via)
-    rescue ex : URI::Error
-      Noir::CLI.die("--probe-via is not a valid proxy URL: '#{probe_via}' (#{ex.message}).")
+    rescue URI::Error
+      Noir::CLI.die("--probe-via is not a valid proxy URL. Expected a URL like http://127.0.0.1:8080.")
     end
 
     host = parsed.host
     if host.nil? || host.empty?
-      Noir::CLI.die("--probe-via has no host in '#{probe_via}'. Expected proxy_host:port, e.g. --probe-via http://127.0.0.1:8080.")
+      Noir::CLI.die("--probe-via has no host. Expected proxy_host:port, e.g. --probe-via http://127.0.0.1:8080.")
     end
 
     # The port is required, not defaulted. Guessing would silently pick
@@ -283,11 +285,11 @@ module Noir::CLI::ScanCommand
     # the outside — traffic going somewhere they didn't ask for.
     port = parsed.port
     if port.nil?
-      Noir::CLI.die("--probe-via needs an explicit proxy port in '#{probe_via}' — otherwise probes would silently bypass the proxy and hit the target directly. Burp/ZAP default to 8080, e.g. --probe-via #{parsed.scheme}://#{host}:8080.")
+      Noir::CLI.die("--probe-via needs an explicit proxy port. Burp/ZAP default to 8080, e.g. --probe-via http://127.0.0.1:8080.")
     end
 
     unless (1..65535).includes?(port)
-      Noir::CLI.die("--probe-via port #{port} is out of range (1-65535) in '#{probe_via}'.")
+      Noir::CLI.die("--probe-via port #{port} is out of range (1-65535).")
     end
   end
 
@@ -342,7 +344,7 @@ module Noir::CLI::ScanCommand
       unless probe_via.empty?
         require_url_or_disable!(noir_options, cli_flags,
           flag: "--probe-via", key: "probe_via",
-          example: "noir scan ./app --probe-via #{probe_via} -u http://localhost:3000",
+          example: "noir scan ./app --probe-via http://127.0.0.1:8080 -u http://localhost:3000",
           disabled: YAML::Any.new(""))
       end
 

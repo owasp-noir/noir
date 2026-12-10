@@ -75,6 +75,7 @@ jobs:
 **Notes:**
 - Pass boolean options as strings (`'true'`/`'false'`).
 - `output_file` is relative to the workspace. Set it when a later step needs the report file. The step outputs are filled either way.
+- Pass `ai_key` and any URL that carries credentials (`url`, `ai_provider`, `probe_via`, `export_es`, `export_webhook`) from GitHub Secrets, e.g. `export_es: ${{ secrets.NOIR_ES_URL }}`. Before the action runs, the runner prints its inputs in the step's `env:` block and masks only values that come from `secrets.*`. The action hides these credentials in its own command line and error messages, except in `url`, which it prints as given. It cannot reach that block.
 - `status_codes`, `exclude_codes`, `probe` and `probe_via` need `url`. Without it the scan stops with an error.
 - With `jsonl`, the outputs below fold the lines into the same single document `json` produces.
 
