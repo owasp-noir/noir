@@ -76,10 +76,12 @@ module Noir
       # Byte offsets throughout: char offsets cost a scan from the start of a
       # non-ASCII file on every declaration (and the char brace matcher a
       # full copy), which went quadratic in the declaration count.
+      # Validate the subject once so PCRE2 does not rescan it for every match.
+      match_options = code.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       pos = 0
       line = 1
       line_pos = 0
-      while m = DSL_DECL.match_at_byte_index(code, pos)
+      while m = DSL_DECL.match_at_byte_index(code, pos, match_options)
         open = m.byte_end(0) - 1
         close = JSLiteralScanner.find_matching_brace_at_byte(code, open)
         break unless close
@@ -479,10 +481,11 @@ module Noir
     private def each_call(code : String, callees : Hash(String, String), & : String, Array(String), Int32, Int32 ->)
       return if callees.empty?
       pattern = Regex.union(callees.keys.sort_by!(&.size).reverse!.map { |name| /(?<![\w$.])#{Regex.escape(name)}\s*\(/ })
+      match_options = code.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       pos = 0
       line = 1
       line_pos = 0
-      while m = pattern.match_at_byte_index(code, pos)
+      while m = pattern.match_at_byte_index(code, pos, match_options)
         open = m.byte_end(0) - 1
         name = m[0].rchop('(').strip
         pos = open + 1
