@@ -34,6 +34,14 @@ module Analyzer::Javascript
       Noir::LocatorKeys::EXPRESS_ROUTER_PREFIX.key(file_path, function_name)
     end
 
+    def self.class_key(file_path : String, class_name : String) : Noir::LocatorKey(Array(String))
+      Noir::LocatorKeys::EXPRESS_ROUTER_PREFIX.key(file_path, "@class:#{class_name}")
+    end
+
+    def self.class_names_key(file_path : String) : Noir::LocatorKey(Array(String))
+      Noir::LocatorKeys::EXPRESS_ROUTER_PREFIX.key(file_path, "@classes")
+    end
+
     # The mount prefixes of a function's router parameter, bound from the
     # arguments of its call sites (koa-router helpers).
     def self.param_key(file_path : String, function_name : String, param : String) : Noir::LocatorKey(Array(String))

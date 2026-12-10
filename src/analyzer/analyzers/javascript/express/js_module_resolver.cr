@@ -24,10 +24,10 @@ module Analyzer::Javascript
       is_root_alias = require_path.starts_with?("@/") || require_path.starts_with?("~/")
       # `@app/server/routes/v1` through tsconfig `paths`.
       locator = CodeLocator.instance
-      unless is_relative || is_root_alias
-        return if locator.scan_files_active? && locator.files_by_basename("tsconfig.json").empty?
-        alias_target = Noir::JSHandlerResolver.tsconfig_alias_target(from_file, require_path, root) || return
+      if !is_relative && (!locator.scan_files_active? || !locator.files_by_basename("tsconfig.json").empty?)
+        alias_target = Noir::JSHandlerResolver.tsconfig_alias_target(from_file, require_path, root)
       end
+      return unless is_relative || is_root_alias || alias_target
 
       resolved = if alias_target
                    alias_target

@@ -10,6 +10,7 @@ require "../../../../miniparsers/js_mount_prefix"
 require "../../../../miniparsers/firebase_functions_extractor"
 require "./js_module_resolver"
 require "../../../../miniparsers/express_middleware"
+require "../../../../miniparsers/express_route_class_mounts"
 
 module Analyzer::Javascript
   # RouterMountScanner handles the two-pass scanning process for Express router mounts.
@@ -190,7 +191,7 @@ module Analyzer::Javascript
       main_files.each do |main_file|
         process_file_for_mounts(main_file, locator, file_contexts, global_deferred_mounts)
       end
-      scan_route_class_mounts(main_files, locator) if @framework == :express
+      scan_route_class_mounts(main_files, file_contexts, global_deferred_mounts, locator) if @framework == :express
       # Before pass 2, so a hand-off target's own nested mounts defer onto
       # the prefix it inherits; again after, for factories pass 2 placed.
       carry_factory_prefixes(main_files, locator) if @framework == :express
@@ -799,7 +800,7 @@ module Analyzer::Javascript
 
       # Only deferred placements need this file's imports and local prefixes
       # again. Immediate placements have already consumed them.
-      if global_deferred_mounts.size == deferred_start
+      if global_deferred_mounts.size == deferred_start && !(@framework == :express && Noir::ExpressRouteClassMounts.candidate?(content))
         @export_bindings.delete(main_file)
         return
       end
@@ -1164,88 +1165,134 @@ module Analyzer::Javascript
       end
     end
 
-    # Route classes mounted by a loop over their instances, as
-    # typescript-express-starter generates them:
-    #   export class UsersRoute { public path = '/users'; public router = Router(); … }
-    #   routes.forEach((route) => { this.app.use(apiPrefix + route.path, route.router); });
-    # (or `this.app.use(apiPrefix, route.router)` when the class puts
-    # `${this.path}` in each route). The instances come from elsewhere
-    # (`new App([new UsersRoute()])`, `container.resolve(UsersRoute)`), so
-    # every file holding a route class takes the mount, with `route.path`
-    # read as that class's `path`.
-    ROUTE_CLASS_LOOP_RE   = /\.\s*forEach\s*\(\s*(?:async\s+)?\(?\s*([A-Za-z_$][\w$]*)(?:\s*:\s*[\w$.<>\[\]]+)?\s*\)?\s*=>\s*\{?\s*(?:this\s*\.\s*)?[A-Za-z_$][\w$]*\s*\.\s*use\s*\(\s*([^,()]+?)\s*,\s*\1\s*\.\s*router\s*\)/
-    ROUTE_CLASS_PATH_RE   = /^\s*(?:(?:public|private|protected|readonly)\s+)*(?:this\s*\.\s*)?path\s*(?::\s*string\s*)?=\s*(['"`])(\/[^'"`$]*)\1/m
-    ROUTE_CLASS_ROUTER_RE = /^\s*(?:(?:public|private|protected|readonly)\s+)*(?:this\s*\.\s*)?router\s*(?::\s*[\w$.]+\s*)?=\s*(?:express\s*\.\s*)?Router\s*\(/m
+    private alias RouteClasses = Noir::ExpressRouteClassMounts
 
-    private def scan_route_class_mounts(main_files : Array(String), locator : CodeLocator)
-      mounts = [] of Tuple(String, String, String)
-      main_files.each do |file|
+    private def scan_route_class_mounts(files, contexts, deferred, locator)
+      loops = {} of String => Array(RouteClasses::Loop)
+      contexts.each_key do |file|
         content = read_source(file)
-        next unless content.includes?(".router") && content.includes?("forEach")
-        Noir::JSRouteExtractor.strip_js_comments(content).scan(ROUTE_CLASS_LOOP_RE) do |m|
-          mounts << {file, m[1], m[2]}
+        next unless RouteClasses.candidate?(content)
+        entries = RouteClasses.loops(content, file)
+        loops[file] = entries unless entries.empty?
+      end
+      return if loops.empty?
+
+      owner_files = loops.keys.to_h { |file| {Noir::PathScope.expand(file), file} }
+      owners = loops.transform_values do |entries|
+        entries.select(&.constructor).compact_map(&.owner).to_set
+      end
+      calls = Hash(Tuple(String, String, Bool), Array(Tuple(String, RouteClasses::Invocation))).new do |hash, key|
+        hash[key] = [] of Tuple(String, RouteClasses::Invocation)
+      end
+      imports = {} of String => FileContext
+      defaults = {} of String => String?
+      files.each do |file|
+        functions = loops[file]?.try { |entries| entries.reject(&.constructor).compact_map(&.owner).to_set } || Set(String).new
+        content = read_source(file)
+        next if functions.empty? && !content.matches?(/\bnew\s/)
+        next if Noir::JSRouteExtractor.test_file?(file, content) || Noir::JSRouteExtractor.other_shared_extractor_framework?(content, @framework)
+        context = imports[file] ||= contexts[file]? || route_class_imports(file, content)
+        constructors = {} of String => Tuple(String, String)
+        owners[file]?.try &.each { |name| constructors[name] = {file, name} }
+        context[:function_map].each do |local, target|
+          owner_file = owner_files[Noir::PathScope.expand(target)]? || next
+          name = exported_name(file, local)
+          constructors[local] = {owner_file, name} if owners[owner_file].includes?(name)
+        end
+        context[:require_map].each do |local, target|
+          owner_file = owner_files[Noir::PathScope.expand(target)]? || next
+          names = owners[owner_file]
+          next if names.empty?
+          unless defaults.has_key?(target)
+            target_content = read_source(target)
+            exports = Noir::JSRouteExtractor.export_bindings(target_content)
+            defaults[target] = RouteClasses.default_class_name(target_content, target) ||
+                               names.find { |candidate| exports[candidate]?.try(&.includes?("default")) }
+          end
+          name = defaults[target] || next
+          constructors[local] = {owner_file, name} if names.includes?(name)
+        end
+        next if constructors.empty? && functions.empty?
+        RouteClasses.invocations(content, file, constructors.keys.to_set, functions).each do |call|
+          owner_file, name = call.constructor ? constructors[call.name] : {file, call.name}
+          calls[{owner_file, name, call.constructor}] << {file, call}
         end
       end
-      return if mounts.empty?
 
-      main_files.each do |file|
-        content = read_source(file)
-        next unless content.includes?("class") && content.includes?("Router")
-        content = Noir::JSRouteExtractor.strip_js_comments(content)
-        next unless content.matches?(ROUTE_CLASS_ROUTER_RE)
-        class_path = route_class_path(content)
-        key = ExpressConstants.file_key(Noir::PathScope.expand(file))
-        mounts.each do |mount_file, param, expression|
-          prefix = route_class_prefix(expression, param, class_path, mount_file) || next
-          next if Noir::JSMountPrefix.visible(prefix).in?("", "/")
-          push_prefix_to_locator(locator, key, prefix, "Route class mount: #{prefix} -> #{file}")
+      classes = {} of String => Array(RouteClasses::RouteClass)
+      loops.each do |file, entries|
+        context = contexts[file]
+        entries.each do |loop_mount|
+          invocations = loop_mount.owner.try { |owner| calls[{file, owner, loop_mount.constructor}] }
+          if invocations && !invocations.empty?
+            invocations.each do |call_file, call|
+              members = loop_mount.classes || loop_mount.parameter.try { |index| call.lists[index]? } || next
+              members_file = loop_mount.classes ? file : call_file
+              place_route_class_loop(loop_mount, members, members_file, file, context, imports,
+                classes, deferred, locator, call_file, call)
+            end
+          elsif members = loop_mount.classes
+            place_route_class_loop(loop_mount, members, file, file, context, imports, classes, deferred, locator)
+          end
         end
       end
     end
 
-    # The `path` of the file's route class; none when two classes of the
-    # file set it differently.
-    private def route_class_path(content : String) : String?
-      paths = [] of String
-      content.scan(ROUTE_CLASS_PATH_RE) { |m| paths << m[2] unless paths.includes?(m[2]) }
-      paths.size == 1 ? paths.first : nil
+    private def route_class_imports(file : String, content : String) : FileContext
+      imports = parse_imports(Noir::JSRouteExtractor.strip_js_comments(content), file)
+      imports.merge({var_prefix: {} of String => Array(String)})
     end
 
-    # `apiPrefix + route.path`, `'/api' + route.path`, `` `${apiPrefix}${route.path}` ``
-    # with `route.path` replaced by the class path. A name the file defines
-    # only as a parameter default (`constructor(routes, apiPrefix = '/api/v1')`)
-    # reads as that default.
-    private def route_class_prefix(expression : String, param : String, class_path : String?, mount_file : String) : String?
-      name = Regex.escape(param)
-      own_path = /\A#{name}\s*\.\s*path\z/
-      return if class_path.nil? && expression.matches?(/(?<![\w$])#{name}\s*\.\s*path\b/)
-      template = if expression.starts_with?('`') && expression.ends_with?('`')
-                   expression[1...-1].gsub(/\$\{\s*#{name}\s*\.\s*path\s*\}/, class_path || "")
-                 else
-                   String.build do |io|
-                     expression.split('+').each do |part|
-                       part = part.strip
-                       if literal = part.match(/\A(['"])([^'"]*)\1\z/)
-                         io << literal[2]
-                       elsif part.matches?(own_path)
-                         io << class_path
-                       elsif part.matches?(/\A[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?\z/) && !part.starts_with?("#{param}.")
-                         io << "${" << part << "}"
-                       else
-                         return
-                       end
-                     end
-                   end
-                 end
-
-      content = read_source(mount_file)
-      template = template.gsub(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}/) do |whole, m|
-        local = Regex.escape(m[1])
-        next whole if content.matches?(/(?:const|let|var)\s+#{local}\s*=/)
-        default = content.match(/[(,]\s*#{local}\s*(?::\s*string\s*)?=\s*(['"])(\/[^'"]*)\1/)
-        default ? "#{default[2]}#{Noir::JSMountPrefix::DEFAULT}" : whole
+    private def place_route_class_loop(loop_mount, members, members_file, file, context, imports, classes, deferred, locator,
+                                       call_file : String? = nil, call : RouteClasses::Invocation? = nil)
+      return if members.empty?
+      content = read_source(file)
+      constants = mount_constants(file, content).dup
+      loop_mount.bindings.each do |binding|
+        argument = call.try(&.arguments[binding.index]?)
+        value = if argument && argument != "undefined" && call_file
+                  call_content = read_source(call_file)
+                  Noir::JSMountPrefix.read(argument, mount_constants(call_file, call_content), call_content)
+                elsif default = binding.default
+                  Noir::JSMountPrefix.read(default, constants, content) + Noir::JSMountPrefix::DEFAULT
+                else
+                  Noir::JSMountPrefix::UNREAD.to_s
+                end
+        constants[binding.name] = value
       end
-      Noir::JSRouteExtractor.resolve_mount_template(template, mount_file, content, mark_defaults: true)
+
+      member_imports = imports[members_file] ||= route_class_imports(members_file, read_source(members_file))
+      args = loop_mount.arguments
+      expression = args.first
+      has_prefix = args.size > 1 && !Noir::JSRouteExtractor.mount_middleware?(expression, content, file)
+      steps = args.skip(has_prefix ? 1 : 0)
+      members.each do |member|
+        named = member_imports[:function_map][member]?
+        default = member_imports[:require_map][member]?
+        target_file = named || default || members_file
+        target_content = read_source(target_file)
+        next if Noir::JSRouteExtractor.test_file?(target_file, target_content) ||
+                Noir::JSRouteExtractor.other_shared_extractor_framework?(target_content, @framework)
+        candidates = classes[target_file] ||= RouteClasses.classes(target_content, target_file)
+        name = named ? exported_name(members_file, member) : member
+        target_class = candidates.find { |candidate| default ? candidate.default_export : candidate.name == name } || next
+        target_path = Noir::PathScope.expand(target_file)
+        key = ExpressConstants.class_key(target_path, target_class.name)
+        prefix = "/"
+        if has_prefix
+          loop_mount.path_members.each { |part| constants[part] = target_class.path || Noir::JSMountPrefix::UNREAD.to_s }
+          prefix = Noir::JSMountPrefix.read(expression, constants, content)
+        end
+        names = ExpressConstants.class_names_key(target_path)
+        locator.push(names, target_class.name) unless locator.all(names).includes?(target_class.name)
+        site = if @middleware
+                 Noir::ExpressMiddleware::Use.new(Noir::PathScope.expand(file), loop_mount.caller, loop_mount.offset,
+                   has_prefix ? prefix : nil, steps, written: has_prefix ? Noir::ExpressMiddleware.literal_scope(expression, prefix) : nil)
+               end
+        target = {key: key, note: " (route class): #{target_file}:#{target_class.name}", var: nil}
+        mount = Mount.new(file, loop_mount.caller, prefix, target, site, steps[0...-1])
+        deferred << mount unless place_if_known(mount, context, locator)
+      end
     end
 
     # Hono `<chain>.route('/prefix', ChildApp)` mounts. Registers the

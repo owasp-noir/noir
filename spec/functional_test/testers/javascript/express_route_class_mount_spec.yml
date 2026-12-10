@@ -5,7 +5,7 @@
 # `apiPrefix` is a constructor default. The routes used to come out bare
 # (`/`, `/:id`, `/login`).
 fixture: fixtures/javascript/express_route_class_mount/
-counts: {techs: 1, endpoints: 6}
+counts: {techs: 1, endpoints: 7}
 endpoints:
   - url: "/api/v1/users/"
     method: "GET"
@@ -23,3 +23,5 @@ endpoints:
     method: "POST"
   - url: "/api/v1/auth/logout"
     method: "POST"
+  - url: "/ops/live"
+    method: "GET"

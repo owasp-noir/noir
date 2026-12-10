@@ -1,7 +1,7 @@
 import express from 'express';
 import type { Routes } from './interfaces/routes.interface';
 
-export class App {
+class App {
   public app: express.Application;
 
   constructor(routes: Routes[], apiPrefix = '/api/v1') {
@@ -16,3 +16,5 @@ export class App {
     });
   }
 }
+
+export default App;

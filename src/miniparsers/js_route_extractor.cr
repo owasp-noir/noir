@@ -12,6 +12,7 @@ require "../analyzer/analyzers/javascript/express_constants"
 require "../utils/text_file"
 require "./ts_class_fields"
 require "./express_middleware"
+require "./express_route_class_mounts"
 
 module Noir
   # JSRouteExtractor provides a unified interface for extracting routes from JavaScript files
@@ -169,6 +170,14 @@ module Noir
         lookup_key = Analyzer::Javascript::ExpressConstants.file_key(absolute_file_path)
         # Use all() since routers can be mounted at multiple prefixes
         file_prefixes = locator.all(lookup_key)
+        class_prefixes = [] of Tuple(Array(Range(Int32, Int32)), String, Array(String), Bool)
+        if resolve_mount_prefixes && !locator.all(Analyzer::Javascript::ExpressConstants.class_names_key(absolute_file_path)).empty?
+          ExpressRouteClassMounts.classes(content, file_path, read_sites: true).each do |route_class|
+            key = Analyzer::Javascript::ExpressConstants.class_key(absolute_file_path, route_class.name)
+            prefixes = locator.all(key)
+            class_prefixes << {route_class.sites, key.name, prefixes, route_class.default_router} unless prefixes.empty?
+          end
+        end
 
         offsets = ByteOffsets.new(content)
 
@@ -407,6 +416,11 @@ module Noir
                 owner_keys = exports[root].map { |name| Analyzer::Javascript::ExpressConstants.function_key(absolute_file_path, name).name } if middleware
               end
             end
+          end
+          if class_mount = class_prefixes.find { |sites, _, _, _| sites.any?(&.includes?(start_byte)) }
+            prefixes = prefixes | class_mount[2]
+            prefixes |= file_prefixes if class_mount[3]
+            owner_keys = [class_mount[1]] if middleware
           end
           # An unplaced router may be mounted outside this scan. Keep its
           # own path, without borrowing a sibling router's file mount.
