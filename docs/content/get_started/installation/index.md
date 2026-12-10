@@ -132,7 +132,7 @@ Prebuilt binaries are on [GitHub Releases](https://github.com/owasp-noir/noir/re
 
 To install or update:
 
-1. Download the binary for your platform (e.g., `noir-v1.5.0-linux-x86_64` on Linux, `noir-v1.5.0-osx-arm64.tar.gz` on macOS, or `noir-v1.5.0-windows-x86_64.exe` on Windows).
+1. Download the binary for your platform (e.g., `noir-v1.6.0-linux-x86_64` on Linux, `noir-v1.6.0-osx-arm64.tar.gz` on macOS, or `noir-v1.6.0-windows-x86_64.exe` on Windows).
 2. **Linux**: make it executable and move it into your `PATH`:
 
     ```bash
