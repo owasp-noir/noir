@@ -6,7 +6,11 @@ sort_by = "weight"
 
 +++
 
-Starting with v1.0, Noir's CLI uses a verb-based layout. `scan` is the
+{% mascot(mood="dev") %}
+Starting with v1.0, Noir's CLI uses a verb-based layout.
+{% end %}
+
+`scan` is the
 main command, alongside query verbs (`trace`, `reach`, `query`)
 and namespaces (`list`, `cache`, `config`, `rules`).
 

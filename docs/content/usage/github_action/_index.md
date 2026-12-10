@@ -6,7 +6,9 @@ sort_by = "weight"
 
 +++
 
+{% mascot(mood="checklist") %}
 Run OWASP Noir in GitHub Actions for endpoint discovery and optional passive security scanning during CI.
+{% end %}
 
 ## Quick Start
 

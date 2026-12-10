@@ -6,7 +6,11 @@ sort_by = "weight"
 
 +++
 
-v1.0부터 Noir CLI는 동사 기반 구조를 씁니다. 핵심 명령은 `scan`이고,
+{% mascot(mood="dev") %}
+v1.0부터 Noir CLI는 동사 기반 구조를 씁니다.
+{% end %}
+
+핵심 명령은 `scan`이고,
 여기에 질의 명령(`trace`, `reach`, `query`)과 네임스페이스(`list`, `cache`, `config`, `rules`)가
 붙습니다.
 

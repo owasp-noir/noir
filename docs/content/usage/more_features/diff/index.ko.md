@@ -6,7 +6,9 @@ sort_by = "weight"
 
 +++
 
+{% mascot(mood="binoculars") %}
 Diff 모드는 코드베이스의 두 버전을 스캔해 추가, 삭제, 변경된 엔드포인트를 보여 줍니다. 코드 리뷰나 CI에서 쓰세요.
+{% end %}
 
 ```bash
 noir scan <NEW_VERSION_PATH> --diff-path <OLD_VERSION_PATH>

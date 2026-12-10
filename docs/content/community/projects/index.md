@@ -6,7 +6,9 @@ sort_by = "weight"
 
 +++
 
+{% mascot(mood="peace") %}
 Projects that use Noir, or sit next to it. Want yours listed? Open an issue or a pull request.
+{% end %}
 
 ## alibi
 

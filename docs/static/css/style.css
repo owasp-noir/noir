@@ -804,31 +804,28 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
 
 /* Hak, delivering an aside. */
 .mascot-note {
-  display: flex; align-items: center; gap: 1.1rem;
-  margin: 1.75rem 0; padding: 0.9rem 1.2rem 0.9rem 0.6rem;
-  border-left: 2px solid var(--border);
-  background: var(--bg-subtle);
-  border-radius: 0 var(--r) var(--r) 0;
+  display: grid; grid-template-columns: clamp(7rem, 26%, 9.5rem) minmax(0, 1fr);
+  align-items: center; gap: clamp(1rem, 3vw, 1.5rem);
+  margin: 1.75rem 0; padding: 0.75rem clamp(0.85rem, 2.5vw, 1.5rem);
+  background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--r-lg);
 }
-.mascot-note img { width: 72px; height: 72px; flex: none; border: 0; border-radius: 0; }
-.mascot-note figcaption { color: var(--text); font-size: 0.9375rem; }
+.mascot-note > img { display: block; width: 100%; height: auto; border: 0; border-radius: 0; }
 .mascot-note figcaption > :first-child { margin-top: 0; }
 .mascot-note figcaption > :last-child { margin-bottom: 0; }
-.mascot-note p { margin: 0; }
-/* The mascot is decorative next to its own caption; give it a light touch in
-   dark mode so the white trench coat does not glare. */
-.mascot-note img { opacity: 0.92; }
 
 /* The full Hak set on the artwork page. */
 .mascot-gallery {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 0.75rem;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(8.25rem, 1fr)); gap: 0.85rem;
   margin: 1.5rem 0;
 }
 .mascot-gallery figure {
-  margin: 0; padding: 0.75rem 0.5rem 0.5rem; text-align: center;
+  margin: 0; padding: 0.75rem 0.5rem; text-align: center;
   background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--r-lg);
 }
-.mascot-gallery img { width: 96px; height: 96px; border: 0; border-radius: 0; }
+.mascot-gallery img {
+  display: block; width: min(100%, 9rem); height: auto; margin-inline: auto;
+  border: 0; border-radius: 0;
+}
 .mascot-gallery figcaption { margin-top: 0.35rem; font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted); }
 
 /* ------------------------------------------- 10. Article footer, prev/next */
@@ -1579,11 +1576,14 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   .header-version { display: none; }
 }
 @media (max-width: 400px) {
+  .mascot-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .header-inner { gap: 0.6rem; padding-inline: 1rem; }
   .header-logo img { height: 20px; }
   .header-right { gap: 0.35rem; }
 }
 @media (max-width: 360px) {
+  .mascot-note { grid-template-columns: minmax(0, 1fr); }
+  .mascot-note > img { justify-self: center; width: min(100%, 8rem); }
   .header-inner { gap: 0.4rem; padding-inline: 0.5rem; }
   .header-right { gap: 0.2rem; }
 }
@@ -1617,5 +1617,4 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   .prose { font-size: 1rem; }
   .flow-cmd { font-size: 0.75rem; }
   .code-copy-label { display: none; }
-  .mascot-note { flex-direction: column; align-items: flex-start; }
 }

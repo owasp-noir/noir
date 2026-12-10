@@ -6,7 +6,11 @@ sort_by = "weight"
 
 +++
 
-`-f access-matrix` prints a Markdown table with one row per endpoint and one column per kind of caller. Each cell says whether that caller passes the guards Noir found on the route.
+`-f access-matrix` prints a Markdown table with one row per endpoint and one column per kind of caller.
+
+{% mascot(mood="shield") %}
+Each cell says whether that caller passes the guards Noir found on the route.
+{% end %}
 
 ## Usage
 

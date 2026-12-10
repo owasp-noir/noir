@@ -8,7 +8,9 @@ sort_by = "weight"
 
 Noir scans a project in two phases. A **detector** decides which frameworks are present, then an **analyzer** extracts endpoints for each detected framework. This page shows how the analyzer side is laid out and how to add a new framework.
 
+{% mascot(mood="inspect") %}
 If you only want to add a framework, start at [Adding a new framework](#adding-a-new-framework). The sections before it describe the structure your code plugs into.
+{% end %}
 
 ## Pipeline overview
 

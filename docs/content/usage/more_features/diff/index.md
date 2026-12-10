@@ -6,7 +6,9 @@ sort_by = "weight"
 
 +++
 
+{% mascot(mood="binoculars") %}
 Diff mode scans two versions of a codebase and reports which endpoints were added, removed or changed. Use it in code review or in CI.
+{% end %}
 
 ```bash
 noir scan <NEW_VERSION_PATH> --diff-path <OLD_VERSION_PATH>
