@@ -209,8 +209,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Refresh apt package indexes
-        run: sudo apt-get update
+      - name: Refresh Ubuntu package indexes
+        # Crystal's system dependencies come from Ubuntu's archive.
+        run: sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.0
@@ -314,8 +315,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Refresh apt package indexes
-        run: sudo apt-get update
+      - name: Refresh Ubuntu package indexes
+        run: sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.0
@@ -338,8 +339,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Refresh apt package indexes
-        run: sudo apt-get update
+      - name: Refresh Ubuntu package indexes
+        run: sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.0
@@ -397,8 +398,8 @@ jobs:
         crystal-version: ${{ fromJSON(needs.changes.outputs.test_versions) }}
     steps:
       - uses: actions/checkout@v7
-      - name: Refresh apt package indexes
-        run: sudo apt-get update
+      - name: Refresh Ubuntu package indexes
+        run: sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: ${{ matrix.crystal-version }}
@@ -606,8 +607,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Refresh apt package indexes
-        run: sudo apt-get update
+      - name: Refresh Ubuntu package indexes
+        run: sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.0

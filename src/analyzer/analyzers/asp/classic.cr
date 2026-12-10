@@ -303,7 +303,7 @@ module Analyzer::Asp
       while argument = single_call_argument(expr, BYTE_DECODER_RE)
         expr = argument
       end
-      bindings[expr.downcase]? == BodyValue::Raw || single_call_argument(expr, BINARY_READ_CALL).try(&.present?) == true
+      bindings[expr.downcase]? == BodyValue::Raw || single_call_argument(expr, BINARY_READ_CALL).try { |byte_count| !byte_count.blank? } == true
     end
 
     private def collect_json_keys(code : String, blanked : String, bindings : Hash(String, BodyValue), keys : Array(String), seen : Set(String))

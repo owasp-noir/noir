@@ -18,7 +18,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install just
-        run: sudo apt-get update && sudo apt-get install -y just
+        run: |
+          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
+          sudo apt-get install -y just
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.0

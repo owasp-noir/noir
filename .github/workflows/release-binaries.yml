@@ -29,9 +29,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Refresh apt package indexes
+      - name: Refresh Ubuntu package indexes
         if: runner.os == 'Linux'
-        run: sudo apt-get update
+        run: sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
       - name: Install Crystal
         uses: crystal-lang/install-crystal@v1
       - name: Checkout source code
