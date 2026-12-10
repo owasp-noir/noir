@@ -113,19 +113,27 @@ describe "detect_techs file walker" do
       project = File.tempname("noir_detector_junction_alias")
       real_dir = File.join(project, "real")
       linked = File.join(project, "alias")
-      Dir.mkdir_p(real_dir)
+      nested = File.join("src", "routes")
+      Dir.mkdir_p(File.join(real_dir, nested))
       begin
-        File.write(File.join(real_dir, "app.py"), "from flask import Flask\napp = Flask(__name__)\n")
+        source = File.join(nested, "app.py")
+        File.write(File.join(real_dir, source), "from flask import Flask\napp = Flask(__name__)\n")
         Process.run("cmd.exe", ["/d", "/c", "mklink", "/J", linked.gsub('/', '\\'), real_dir.gsub('/', '\\')]).success?.should be_true
         options = create_test_options
         options["base"] = YAML::Any.new([YAML::Any.new(project)])
         locator = CodeLocator.instance
 
-        {"real/app.py" => File.join(linked, "app.py"), "alias/app.py" => File.join(real_dir, "app.py")}.each do |excluded, expected|
+        exclusions = {
+          "real/#{source}"  => linked,
+          "alias/#{source}" => real_dir,
+          "real/#{nested}"  => linked,
+          "alias/#{nested}" => real_dir,
+        }
+        exclusions.each do |excluded, kept_dir|
           locator.clear_all
           options["exclude_path"] = YAML::Any.new(excluded)
           detect_techs([project], options, [] of PassiveScan, NoirLogger.new(false, false, false, true))
-          locator.all_files.should contain(expected)
+          locator.all_files.should eq([File.join(kept_dir, source)])
         end
 
         locator.clear_all
