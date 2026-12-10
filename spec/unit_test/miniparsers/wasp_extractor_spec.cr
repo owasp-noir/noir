@@ -89,6 +89,16 @@ describe Noir::WaspExtractor do
     spec.apis.map { |api| {api.method, api.path} }.should eq [{"ALL", "/hook"}]
   end
 
+  it "only treats Wasp constructors in code as declarations" do
+    content = <<-TS
+      import { api } from "@wasp.sh/spec";
+      const example = 'api("GET", "/example", handler)';
+      const template = `api("GET", "/template", handler)`;
+      api("GET", "/한/ready", handler);
+      TS
+    Noir::WaspExtractor.parse_spec(content).apis.map { |api| {api.path, api.line} }.should eq [{"/한/ready", 4}]
+  end
+
   it "finds arrow, function and wrapped handlers" do
     source = <<-TS
       export const one: One<{ a: string }> = async ({ a, b: renamed, c = 1 }, ctx) => { return a; };

@@ -11,6 +11,12 @@ expected_endpoints = [
   Endpoint.new("/smile-(", "GET", [
     Param.new("a", "", "query"),
   ]),
+  Endpoint.new("/literal-defaults", "GET", [
+    Param.new("prefix", "", "query"),
+    Param.new("separator", "", "query"),
+    Param.new("delimiter", "", "query"),
+    Param.new("limit", "", "query"),
+  ]),
   Endpoint.new("/after-smile", "PUT", [
     Param.new("q", "", "query"),
   ]),

@@ -154,6 +154,11 @@ describe Noir::GroovyLiteralScanner do
         result = Noir::GroovyLiteralScanner.skip_literal(content, 4)
         result.should eq(content.size)
       end
+
+      it "closes after an escaped dollar" do
+        content = "x = $/foo$$/$ tail"
+        expect_remaining(content, Noir::GroovyLiteralScanner.skip_literal(content, 4), " tail")
+      end
     end
 
     context "non-literal positions" do

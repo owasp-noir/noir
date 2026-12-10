@@ -481,11 +481,12 @@ module Noir
     private def each_call(code : String, callees : Hash(String, String), & : String, Array(String), Int32, Int32 ->)
       return if callees.empty?
       pattern = Regex.union(callees.keys.sort_by!(&.size).reverse!.map { |name| /(?<![\w$.])#{Regex.escape(name)}\s*\(/ })
-      match_options = code.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
+      masked = JSLiteralScanner.blank_literals(code)
+      match_options = masked.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       pos = 0
       line = 1
       line_pos = 0
-      while m = pattern.match_at_byte_index(code, pos, match_options)
+      while m = pattern.match_at_byte_index(masked, pos, match_options)
         open = m.byte_end(0) - 1
         name = m[0].rchop('(').strip
         pos = open + 1

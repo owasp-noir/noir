@@ -35,12 +35,17 @@ module Noir
       return "" if ABSENT.includes?(value)
       return value if value == "true" || value == "false"
 
-      if value.size >= 2 && value[0] == value[-1] && value[0].in?('"', '\'')
+      quote = value[0]
+      if value.size >= 2 && quote == value[-1] && quote.in?('"', '\'')
         inner = value[1..-2]
         # `"Hello, " + "world"` also starts and ends with a quote; an
         # unescaped quote inside means it is an expression, not one literal.
-        return "" if inner.matches?(value[0] == '"' ? /(?<!\\)"/ : /(?<!\\)'/)
-        return inner
+        escaped = false
+        inner.each_char do |char|
+          return "" if !escaped && char == quote
+          escaped = !escaped && char == '\\'
+        end
+        return escaped ? "" : inner
       end
 
       numeric = value.delete('_')

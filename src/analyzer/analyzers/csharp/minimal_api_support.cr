@@ -852,13 +852,12 @@ module Analyzer::CSharp::MinimalApiSupport
   end
 
   private def extract_lambda_param_list(block : String) : String
-    arrow_index = block.index("=>")
+    lexer = Noir::CSharpLexer.new(block)
+    arrow_index = lexer.masked_source.index("=>")
     return "" unless arrow_index
 
-    # Index over `Array(Char)` (O(1)) rather than `String#[](Int)`, which is
-    # O(n) per access on multi-byte source and turns these backward scans
-    # O(n^2) on a non-ASCII (CJK comment/string) inline lambda handler.
-    chars = block.chars
+    # Literal defaults may contain an arrow, a parenthesis or both.
+    chars = lexer.masked
 
     end_index = arrow_index - 1
     while end_index >= 0 && chars[end_index].ascii_whitespace?

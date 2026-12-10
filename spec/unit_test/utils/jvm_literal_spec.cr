@@ -9,6 +9,14 @@ describe Noir::JvmLiteral do
       Noir::JvmLiteral.value_of("'c'").should eq "c"
     end
 
+    it "distinguishes escaped quotes from quotes after escaped backslashes" do
+      backslash = "\\"
+      Noir::JvmLiteral.value_of(%("a#{backslash * 2}"b")).should eq ""
+      Noir::JvmLiteral.value_of(%("a#{backslash}")).should eq ""
+      Noir::JvmLiteral.value_of(%("a#{backslash * 2}")).should eq "a#{backslash * 2}"
+      Noir::JvmLiteral.value_of(%("a#{backslash * 3}"b")).should eq "a#{backslash * 3}\"b"
+    end
+
     it "keeps numeric literals, dropping the type suffix and separators" do
       Noir::JvmLiteral.value_of("1").should eq "1"
       Noir::JvmLiteral.value_of("25").should eq "25"

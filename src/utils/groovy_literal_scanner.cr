@@ -125,13 +125,15 @@ module Noir::GroovyLiteralScanner
   private def skip_dollar_slashy(content, pos : Int32) : Int32
     index = pos + 2
     while index + 1 < content.size
-      if content[index] == '/' &&
-         content[index + 1] == '$' &&
-         !escaped_dollar_slashy_delimiter?(content, pos, index)
-        return index + 2
-      end
+      char = content[index]
+      next_char = content[index + 1]
+      return index + 2 if char == '/' && next_char == '$'
 
-      index += 1
+      if char == '$' && (next_char == '$' || next_char == '/')
+        index += 2
+      else
+        index += 1
+      end
     end
 
     content.size
@@ -162,9 +164,5 @@ module Noir::GroovyLiteralScanner
     end
 
     backslashes.odd?
-  end
-
-  private def escaped_dollar_slashy_delimiter?(content, start : Int32, slash_pos : Int32) : Bool
-    slash_pos > start + 2 && content[slash_pos - 1] == '$'
   end
 end
