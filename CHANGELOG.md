@@ -4,7 +4,7 @@ All notable changes to [Noir](https://github.com/owasp-noir/noir) will be docume
 
 ## v1.6.0
 
-Noir v1.6.0 adds endpoint access requirements, typed requests, and discovery of MCP capabilities and message consumers. It also includes security fixes.
+Noir v1.6.0 adds endpoint access requirements, typed requests, and discovery of MCP capabilities and message consumers.
 
 ### Security
 
@@ -73,6 +73,7 @@ Noir v1.5.0 adds query verbs for agents, native Windows and npm installs, and 69
 - Recovered route surfaces that were mostly missing, for example meilisearch, zammad, n8n, sonarr, readthedocs, taiga and flaskbb (#3404-#3456).
 - Bug hunts fixed more than 300 verified defects across analyzers, output, CLI and AI, including a Windows sandbox escape through `File.realpath` (#2837, #2936-#2965, #3025, #3070, #3102-#3108).
 
+## v1.4.0
 
 Noir v1.4.0 adds a PR attack-surface diff mode for CI, and makes scans faster and deterministic.
 
