@@ -67,25 +67,33 @@ describe "DTO index scaling" do
 
   it "reuses the Kotlin package index without losing same-file precedence" do
     dir = File.tempname("noir-kotlin-dto-lookup")
-    Dir.mkdir_p(dir)
-    first = File.join(dir, "A.kt")
-    second = File.join(dir, "B.kt")
-    third = File.join(dir, "C.kt")
-    first_source = "package sample\nimport kotlin.time.Duration\ndata class Item(val first: String)"
+    package_dir = File.join(dir, "sample")
+    Dir.mkdir_p(package_dir)
+    first = File.join(package_dir, "A.kt")
+    second = File.join(package_dir, "B.kt")
+    third = File.join(package_dir, "C.kt")
+    fourth = File.join(package_dir, "D.kt")
+    first_source = "package sample\nimport kotlin.time.Duration\ndata class Customer(val key: String)"
     second_source = "package sample\ndata class Order(val count: Int)"
-    third_source = "package sample\ndata class Item(val last: String)"
+    third_source = "package sample\ndata class Item(val left: String)"
+    fourth_source = "package sample\ndata class Item(val right: String)"
+    File.write(fourth, fourth_source)
+    File.write(third, third_source)
     File.write(first, first_source)
     File.write(second, second_source)
-    File.write(third, third_source)
 
     builder = Noir::TreeSitterKotlinDtoIndex.new
     first_index = builder.build_for(first, first_source)
     second_index = builder.build_for(second, second_source)
     third_index = builder.build_for(third, third_source)
+    fourth_index = builder.build_for(fourth, fourth_source)
 
+    # Neither unambiguous declaration needs an override. Each duplicate
+    # must still see its own field, regardless of the directory walk order.
     first_index.same?(second_index).should be_true
-    first_index["Item"].map(&.name).should eq(["first"])
-    third_index["Item"].map(&.name).should eq(["last"])
+    first_index["Customer"].map(&.name).should eq(["key"])
+    third_index["Item"].map(&.name).should eq(["left"])
+    fourth_index["Item"].map(&.name).should eq(["right"])
     third_index["Order"].map(&.name).should eq(["count"])
   ensure
     FileUtils.rm_rf(dir) if dir
