@@ -813,7 +813,32 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
 .mascot-note figcaption > :first-child { margin-top: 0; }
 .mascot-note figcaption > :last-child { margin-bottom: 0; }
 
-/* The full Hak set on the artwork page. */
+/* Artwork page. */
+.artwork-illustrations {
+  display: grid;
+  /* A wider column for the panorama keeps both images uncropped. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.32fr);
+  gap: 1.75rem 1rem;
+}
+.artwork-illustrations figure { margin: 0; }
+.artwork-illustration-lead { grid-column: 1 / -1; }
+.artwork-illustrations figure > a { display: block; }
+.artwork-illustrations img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--r-lg);
+}
+.artwork-illustrations figcaption { margin-top: 0.55rem; }
+.artwork-illustrations small {
+  display: block;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+@media (max-width: 600px) {
+  .artwork-illustrations { grid-template-columns: minmax(0, 1fr); }
+}
+
 .mascot-gallery {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(8.25rem, 1fr)); gap: 0.85rem;
   margin: 1.5rem 0;
