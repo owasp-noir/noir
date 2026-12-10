@@ -340,18 +340,9 @@ module Analyzer::Specification
     # value still carrying `{{...}}`, which is a placeholder the caller's
     # environment never resolved and is left empty.
     protected def request_query_pairs(url_string : String) : Array(Tuple(String, String))
-      query = ""
-      begin
-        query = URI.parse(url_string).query || ""
-      rescue
-        # Templated URLs often fail to parse; fall back to the raw split.
-      end
-
-      if query.empty?
-        if idx = url_string.index('?')
-          query = url_string[(idx + 1)..].split("#", 2)[0]
-        end
-      end
+      # The first `#` ends the request URL even when the authority contains
+      # an unresolved template and cannot be parsed as a URI.
+      query = url_string.partition('#')[0].partition('?')[2]
 
       pairs = [] of Tuple(String, String)
       query.split('&').each do |pair|
@@ -359,24 +350,36 @@ module Analyzer::Specification
         name, _, raw_value = pair.partition('=')
         name = name.strip
         next if name.empty?
-        name = URI.decode_www_form(name) rescue name
+        name = decode_form_value(name)
         value = raw_value.strip
         value = "" if value.includes?("{{")
-        value = URI.decode_www_form(value) rescue value
+        value = decode_form_value(value)
         pairs << {name, value}
       end
       pairs
+    end
+
+    protected def decode_form_value(value : String) : String
+      decoded = URI.decode_www_form(value)
+      decoded.valid_encoding? ? decoded : value
     end
 
     # Top-level keys (and stringified values) of a JSON object request body.
     # API clients allow an unquoted placeholder as a JSON value (`"n":
     # {{count}}`, `{{$randomInt 5 200}}`), which is invalid JSON, so a failed
     # parse is retried with every `placeholder` or `{{...}}` in value position
-    # nulled out. A quoted one (`"{{name}}"`) follows a `"`, so it keeps its text.
+    # nulled out. Match complete JSON strings first so recovery leaves their
+    # contents intact, including placeholder-like text after a colon.
     protected def json_body_pairs(text : String, placeholder : Regex) : Array(Tuple(String, String))
       stripped = text.strip
       return [] of Tuple(String, String) unless stripped.starts_with?('{')
-      parsed = json_any?(stripped) || json_any?(stripped.gsub(/([:\[,]\s*)(?:#{placeholder}|\{\{[^{}]*\}\})/) { "#{$1}null" })
+      parsed = json_any?(stripped) || begin
+        recovered = stripped.gsub(/"(?:[^"\\]|\\.)*"|([:\[,]\s*)(?:#{placeholder}|\{\{[^{}]*\}\})/m) do |match, data|
+          prefix = data[1]?
+          prefix ? "#{prefix}null" : match
+        end
+        json_any?(recovered)
+      end
       hash = parsed.try(&.as_h?)
       return [] of Tuple(String, String) unless hash
       hash.map { |k, v| {k, json_value_text(v)} }
@@ -429,8 +432,9 @@ module Analyzer::Specification
     # *which* file wrote the ref before a relative path means anything, and
     # that is the `SpecDoc` overload below.
     protected def resolve_ref_json(root : JSON::Any, ref : String) : JSON::Any?
-      return unless ref.starts_with?("#/")
-      resolve_pointer_json(root, ref[1..])
+      return unless ref.starts_with?('#')
+      pointer = URI.decode(ref[1..])
+      resolve_pointer_json(root, pointer) if pointer.starts_with?('/')
     end
 
     # `resolve_ref_json` for the YAML parse of the same formats. Kept
@@ -438,8 +442,9 @@ module Analyzer::Specification
     # unrelated and their hashes are keyed differently — YAML mappings are
     # keyed by `YAML::Any`, not by `String`.
     protected def resolve_ref_yaml(root : YAML::Any, ref : String) : YAML::Any?
-      return unless ref.starts_with?("#/")
-      resolve_pointer_yaml(root, ref[1..])
+      return unless ref.starts_with?('#')
+      pointer = URI.decode(ref[1..])
+      resolve_pointer_yaml(root, pointer) if pointer.starts_with?('/')
     end
 
     # Walks a JSON Pointer (RFC 6901) from a document root — OAS2's
@@ -452,16 +457,20 @@ module Analyzer::Specification
     #
     # An empty pointer is the whole document, which is what a bare
     # `./paths/pets.yaml` ref resolves to. Returns nil at the first segment
-    # that is not a mapping or is absent, which is what lets callers treat a
+    # that does not address an object member or array element, so callers treat a
     # dangling ref as "no schema" instead of raising mid-walk.
     protected def resolve_pointer_json(root : JSON::Any, pointer : String) : JSON::Any?
       return root if pointer.empty?
-      return unless pointer.starts_with?('/')
+      return unless pointer.starts_with?('/') && pointer.valid_encoding?
       node = root
       pointer[1..].split('/').each do |segment|
         decoded = segment.gsub("~1", "/").gsub("~0", "~")
-        return unless hash = node.as_h?
-        return unless next_node = hash[decoded]?
+        next_node = if hash = node.as_h?
+                      hash[decoded]?
+                    elsif (array = node.as_a?) && (index = pointer_array_index(decoded))
+                      array[index]?
+                    end
+        return unless next_node
         node = next_node
       end
       node
@@ -469,15 +478,24 @@ module Analyzer::Specification
 
     protected def resolve_pointer_yaml(root : YAML::Any, pointer : String) : YAML::Any?
       return root if pointer.empty?
-      return unless pointer.starts_with?('/')
+      return unless pointer.starts_with?('/') && pointer.valid_encoding?
       node = root
       pointer[1..].split('/').each do |segment|
         decoded = segment.gsub("~1", "/").gsub("~0", "~")
-        return unless hash = node.as_h?
-        return unless next_node = hash[YAML::Any.new(decoded)]?
+        next_node = if hash = node.as_h?
+                      hash[YAML::Any.new(decoded)]?
+                    elsif (array = node.as_a?) && (index = pointer_array_index(decoded))
+                      array[index]?
+                    end
+        return unless next_node
         node = next_node
       end
       node
+    end
+
+    # RFC 6901 array indexes use unsigned decimal with no leading zeroes.
+    private def pointer_array_index(segment : String) : Int32?
+      segment.to_i? if segment.matches?(/\A(?:0|[1-9][0-9]*)\z/)
     end
 
     # Follows a `$ref` written in `doc`, across a local file boundary when it

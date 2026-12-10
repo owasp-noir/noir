@@ -59,6 +59,19 @@
         "name": "SessionToken",
         "schema": { "type": "string" }
       }
+    },
+    {
+      "name": "get_profile",
+      "params": [
+        { "$ref": "#/methods/0/params/0" },
+        { "$ref": "#%2Fcomponents/contentDescriptors/Block%4Eumber" },
+        { "$ref": "#/methods/02/params/0" },
+        { "$ref": "#/methods/%FF/params/0" }
+      ],
+      "result": {
+        "name": "Profile",
+        "schema": { "type": "object" }
+      }
     }
   ],
   "components": {

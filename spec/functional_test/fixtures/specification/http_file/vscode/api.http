@@ -15,7 +15,13 @@ Content-Type: application/json
 PUT https://api.example.com/users/{{userId}}
 Content-Type: application/x-www-form-urlencoded
 
-name=updated&active=true
+full%20name=Jane+Doe%2BJr&active=true&legacy=%FF
 
 ### Fetch a service description with an encoded query key
-GET https://api.example.com/service?lang=ko&%57SDL
+GET https://api.example.com/service?lang=ko&%57SDL#docs?tab=ignored
+
+### A question mark inside a fragment
+GET /fragment-normal#notes?tab=history
+
+### A fragment on a URL with a templated port
+GET http://localhost:{{port}}/fragment-templated#notes?tab=history

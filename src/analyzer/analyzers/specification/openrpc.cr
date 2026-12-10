@@ -137,24 +137,12 @@ module Analyzer::Specification
       while current.as_h? && (ref = current["$ref"]?.try(&.as_s?))
         return if seen.includes?(ref)
         seen << ref
-        resolved = resolve_ref(root, ref)
+        resolved = resolve_ref_json(root, ref)
         return unless resolved
         current = resolved
       end
 
       current
-    end
-
-    private def resolve_ref(root : JSON::Any, ref : String) : JSON::Any?
-      return unless ref.starts_with?("#/")
-      node = root
-      ref[2..].split('/').each do |segment|
-        decoded = segment.gsub("~1", "/").gsub("~0", "~")
-        return unless hash = node.as_h?
-        return unless next_node = hash[decoded]?
-        node = next_node
-      end
-      node
     end
   end
 end

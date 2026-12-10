@@ -183,6 +183,9 @@ FunctionalTester.new("fixtures/specification/oas3/utf8_bom/", {
 ]).perform_tests
 
 edge_case_endpoints = [
+  Endpoint.new("/api/v2/first-report", "POST", [
+    Param.new("filter", "", "json"),
+  ]),
   Endpoint.new("/api/v2/orders", "GET", [
     Param.new("X-Tenant", "", "header"),
     Param.new("state", "", "query"),
