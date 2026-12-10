@@ -19,6 +19,10 @@ vscode_endpoints = [
     Param.new("active", "true", "form"),
     Param.new("userId", "", "path"),
   ]),
+  Endpoint.new("https://api.example.com/service", "GET", [
+    Param.new("lang", "ko", "query"),
+    Param.new("WSDL", "", "query"),
+  ]),
 ]
 
 FunctionalTester.new("fixtures/specification/http_file/vscode/", {

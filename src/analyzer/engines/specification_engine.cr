@@ -359,6 +359,7 @@ module Analyzer::Specification
         name, _, raw_value = pair.partition('=')
         name = name.strip
         next if name.empty?
+        name = URI.decode_www_form(name) rescue name
         value = raw_value.strip
         value = "" if value.includes?("{{")
         value = URI.decode_www_form(value) rescue value

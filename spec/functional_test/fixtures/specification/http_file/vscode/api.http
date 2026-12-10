@@ -16,3 +16,6 @@ PUT https://api.example.com/users/{{userId}}
 Content-Type: application/x-www-form-urlencoded
 
 name=updated&active=true
+
+### Fetch a service description with an encoded query key
+GET https://api.example.com/service?lang=ko&%57SDL
