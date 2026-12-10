@@ -141,3 +141,12 @@ contact = "Contact"
 community = "Community"
 media = "Articles & Talks"
 related_projects = "Related Projects"
+
+[artwork]
+window_title = "Window Watch"
+window_alt = "Hak stands in a trench coat beside a window. The window frame casts a shadow on the wall behind him."
+map_title = "Route Map"
+map_alt = "Hak points to a junction on a paper map."
+seoul_title = "Moonlit Seoul"
+seoul_alt = "Hak looks down on moonlit Seoul from Inwangsan as red lines trace routes through the city."
+seoul_credit = "Reference photo from Seoul Tourism Archive"

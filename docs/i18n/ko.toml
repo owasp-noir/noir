@@ -141,3 +141,12 @@ contact = "연락처"
 community = "커뮤니티"
 media = "아티클 및 발표"
 related_projects = "연계 작품"
+
+[artwork]
+window_title = "창가의 정찰"
+window_alt = "트렌치코트를 입은 Hak이 창가에 서 있다. 뒤쪽 벽에 창틀 그림자가 드리워져 있다."
+map_title = "경로 지도"
+map_alt = "Hak이 종이 지도 위에서 길이 갈라지는 지점을 가리킨다."
+seoul_title = "달빛 아래 서울"
+seoul_alt = "인왕산에 선 Hak이 달빛 아래 서울을 내려다본다. 붉은 선이 도시의 경로를 따라 이어진다."
+seoul_credit = "서울관광아카이브 참고 사진"
