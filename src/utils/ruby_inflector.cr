@@ -6,13 +6,15 @@ module Noir
   # name), so both have to agree with Rails.
   # The irregular plural table is limited. `-ves`, `-oes`, and `-ices` are not inferred.
   module RubyInflector
+    UNCOUNTABLE_TAIL = /(?:\A|_)(?:news|series|species|information|equipment|money|rice|fish|sheep|jeans|police)\z/
+
     SINGULAR_IRREGULARS = {
       "people" => "person", "men" => "man", "children" => "child",
       "movies" => "movie", "zombies" => "zombie",
     }
 
     def self.singularize(name : String) : String
-      return name if name.matches?(/(?:\A|_)(?:news|series|species|information|equipment|money|rice|fish|sheep|jeans|police)\z/)
+      return name if name.matches?(UNCOUNTABLE_TAIL)
       return name if name.matches?(/(?:status|bus|virus)\z/)
       SINGULAR_IRREGULARS.each { |plural, single| return name.rchop(plural) + single if name.ends_with?(plural) }
       return name.rchop("zes") if name.ends_with?("zzes")
@@ -26,6 +28,7 @@ module Noir
     # The regular-English subset of ActiveSupport's `pluralize`
     # (`project` -> `projects`, `policy` -> `policies`, `box` -> `boxes`).
     def self.pluralize(name : String) : String
+      return name if name.matches?(UNCOUNTABLE_TAIL)
       return "#{name.rchop('y')}ies" if name.matches?(/(?:[^aeiouy]|qu)y\z/)
       return "#{name}zes" if name.ends_with?("quiz")
       return "#{name}es" if name.matches?(/(?:s|x|z|ch|sh)\z/)

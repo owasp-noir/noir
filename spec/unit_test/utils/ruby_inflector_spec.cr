@@ -79,6 +79,12 @@ describe Noir::RubyInflector do
   end
 
   describe ".pluralize" do
+    it "leaves uncountable words and compound tails unchanged" do
+      Noir::RubyInflector.pluralize("series").should eq("series")
+      Noir::RubyInflector.pluralize("office_equipment").should eq("office_equipment")
+      Noir::RubyInflector.pluralize("goldfish").should eq("goldfishes")
+    end
+
     it "turns -y into -ies after a consonant or qu" do
       Noir::RubyInflector.pluralize("policy").should eq("policies")
       Noir::RubyInflector.pluralize("soliloquy").should eq("soliloquies")

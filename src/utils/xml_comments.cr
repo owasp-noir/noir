@@ -33,19 +33,44 @@ module Noir::XmlComments
         elsif at?(bytes, lt, "<?")
           cursor = past(content, "?>", lt + 2)
         elsif at?(bytes, lt, "<!DOCTYPE")
-          # Up to the first `[` or `>` only: searching for each separately
-          # rescans the file from every repeated `<!DOCTYPE`.
-          i = lt + 9
-          while i < bytes.size && bytes[i] != '['.ord && bytes[i] != '>'.ord
-            i += 1
-          end
-          cursor = i < bytes.size && bytes[i] == '['.ord ? past(content, "]>", i) : i + 1
+          cursor = doctype_end(content, lt + 9)
         else
           cursor = lt + 1
         end
       end
       io.write(bytes[pos, bytes.size - pos])
     end
+  end
+
+  private def self.doctype_end(content : String, cursor : Int32) : Int32
+    bytes = content.to_slice
+    in_subset = false
+    while cursor < bytes.size
+      case bytes[cursor]
+      when '"'.ord
+        cursor = past(content, "\"", cursor + 1)
+        next
+      when '\''.ord
+        cursor = past(content, "'", cursor + 1)
+        next
+      when '['.ord
+        in_subset = true
+      when ']'.ord
+        in_subset = false
+      when '>'.ord
+        return cursor + 1 unless in_subset
+      when '<'.ord
+        if at?(bytes, cursor, "<!--")
+          cursor = past(content, "-->", cursor + 4)
+          next
+        elsif at?(bytes, cursor, "<?")
+          cursor = past(content, "?>", cursor + 2)
+          next
+        end
+      end
+      cursor += 1
+    end
+    cursor
   end
 
   private def self.at?(bytes : Bytes, index : Int32, token : String) : Bool

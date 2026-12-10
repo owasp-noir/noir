@@ -58,6 +58,7 @@ app.MapGet("/one", (string y) => y); app.MapPost("/two", (string z) => z);
 app.MapGroup("/chain")
    .MapGet("/tail", () => "c");
 app.MapGet("/smile-(", (string a) => a);
+app.MapGet("/literal-defaults", ([FromQuery] char prefix = '(', [FromQuery] string separator = "=>", [FromQuery] char delimiter = ',', [FromQuery] int limit = 10) => Results.Ok(new { prefix, separator, delimiter, limit }));
 app.MapMethods("/after-smile", new[] { "PUT" }, (string q) => q);
 
 app.MapPost("/webhook", async (HttpRequest req) =>

@@ -138,11 +138,8 @@ module Noir
         clamp: true,
       )
 
-      # Inside a string literal commas/brackets are data, not structure — e.g.
-      # a route literal `"/a,b"` or a `new[] { "GET", "POST" }` arg. Single
-      # quotes are NOT a quote style: in C# they wrap a char literal, which
-      # never carries a route, and treating `'` as a quote would let an
-      # apostrophe inside a `"..."`-free fragment swallow the rest of the list.
+      # Ignore commas and brackets inside string and char literals, including
+      # char defaults in lambda parameters (`char delimiter = ','`).
       #
       # `Empties::DropTrailing`, not `DropAll`: the comma branch pushed
       # `current.to_s.strip` with no emptiness guard, so `(a, , b)` kept its
@@ -154,7 +151,7 @@ module Noir
       # depth.
       CSHARP_PARAMS = new(
         nest: Nest::Paren | Nest::Bracket | Nest::Brace | Nest::Angle,
-        quotes: "\"",
+        quotes: "\"'",
         escape: Escape::InQuotes,
         strip: true,
         empties: Empties::DropTrailing,

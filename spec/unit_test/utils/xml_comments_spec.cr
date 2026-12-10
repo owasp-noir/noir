@@ -29,6 +29,19 @@ describe Noir::XmlComments do
     Noir::XmlComments.strip("<a><b/></a>").should eq("<a><b/></a>")
   end
 
+  it "resumes stripping comments after a DOCTYPE with whitespace before the closing angle bracket" do
+    doctype = %(<!DOCTYPE r [<!ENTITY e "<!--">] \n>)
+    root = "<r><s>x</s></r>"
+    xml = doctype + "<!-- gone -->" + root
+    Noir::XmlComments.strip(xml).should eq(doctype + root)
+    Noir::XmlComments.parse(xml).xpath_string("string(//s)").should eq("x")
+  end
+
+  it "ignores DOCTYPE delimiters inside entity values, comments and processing instructions" do
+    doctype = %(<!DOCTYPE r [<!ENTITY e "]> <!--"><?pi ]> ?> <!-- ]> -->]>)
+    Noir::XmlComments.strip(doctype + "<!-- gone --><r/>").should eq(doctype + "<r/>")
+  end
+
   # libxml2 copies the comment text parsed so far into every error it raises
   # inside a comment, and each `--` is one: 400k of them took ~15s, 200k
   # unterminated `<!--` ~6s.
