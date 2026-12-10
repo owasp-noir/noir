@@ -6,14 +6,18 @@ sort_by = "weight"
 
 +++
 
-## GitHub
-
-[GitHub 저장소](https://github.com/owasp-noir/noir)로 연락해 주세요.
-
-*   **버그 제보와 기능 요청**: [이슈](https://github.com/owasp-noir/noir/issues)를 열어주세요.
-*   **질문과 토론**: [토론](https://github.com/orgs/owasp-noir/discussions) 페이지를 이용하세요.
-
 ## 프로젝트 리더
 
-{{ member(name="HAHWUL", role="공동 리더, 창시자", image="./hahwul.jpeg", links="𝕏|https://x.com/hahwul, GitHub|https://github.com/hahwul") }}
+{% members() %}
+{{ member(name="HAHWUL", role="공동 리더, 창시자", image="./hahwul.jpeg", links="GitHub|https://github.com/hahwul, X|https://x.com/hahwul") }}
 {{ member(name="KSG", role="공동 리더", image="./ksg.jpeg", links="GitHub|https://github.com/ksg97031") }}
+{% end %}
+
+## GitHub
+
+[OWASP Noir 저장소](https://github.com/owasp-noir/noir)
+
+<ul class="contact-links">
+  <li><a href="https://github.com/owasp-noir/noir/issues">이슈</a><span>버그 제보와 기능 요청</span></li>
+  <li><a href="https://github.com/orgs/owasp-noir/discussions">토론</a><span>질문과 커뮤니티 토론</span></li>
+</ul>
