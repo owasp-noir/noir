@@ -771,25 +771,93 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
    pushed it under AA, so the state is carried by the line, not by opacity. */
 .tech-chip.off { text-decoration: line-through; }
 
-.members-grid {
-  display: grid; gap: 1rem; margin-block: 1.5rem;
+.prose > .members-grid {
+  display: grid;
+  gap: 1rem;
+  max-width: none;
   grid-template-columns: repeat(var(--member-cols, 2), minmax(0, 1fr));
 }
 .member-card {
-  display: flex; align-items: center; gap: 1rem;
-  padding: 1rem 1.15rem; margin-block: 0.75rem;
-  border: 1px solid var(--border); border-radius: var(--r-lg);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
   background: var(--surface);
 }
-.member-avatar {
-  width: 56px; height: 56px; flex: none;
-  border-radius: 50%; object-fit: cover;
-  border: 1px solid var(--border);
+.member-info {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: clamp(0.8rem, 2vw, 1.4rem);
+  padding: clamp(1rem, 2vw, 1.5rem);
 }
-.member-name { font-size: var(--fs-base); font-weight: 600; margin: 0; }
-.member-role { color: var(--text-secondary); font-size: var(--fs-sm); margin: 0.1rem 0 0; }
-.member-links { display: flex; gap: 0.85rem; margin-top: 0.45rem; }
-.member-links a { font-size: var(--fs-sm); }
+.member-avatar {
+  width: clamp(5.25rem, 8vw, 6.5rem);
+  height: auto;
+  aspect-ratio: 1;
+  flex: none;
+  object-fit: cover;
+}
+.prose .member-name {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 650;
+  line-height: 1.2;
+}
+.prose .member-role {
+  margin: 0.35rem 0 0;
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.member-links {
+  display: flex;
+  overflow: clip;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+  background: var(--bg-subtle);
+}
+.prose .member-links a {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  color: var(--heading);
+  font-size: var(--fs-sm);
+  font-weight: 550;
+  text-decoration: none;
+}
+.member-links a + a { border-left: 1px solid var(--border); }
+.prose .member-links a:is(:hover, :focus-visible) {
+  background: var(--surface-2);
+  color: var(--accent-text);
+}
+.member-links a:focus-visible { outline-offset: -3px; }
+.member-link-arrow {
+  margin-left: auto;
+  color: var(--accent-text);
+}
+.members-grid + #github { font-size: var(--fs-lg); }
+.prose .contact-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1rem;
+  padding: 0;
+  list-style: none;
+}
+.contact-links li + li { margin: 0; }
+.contact-links a { font-weight: 600; }
+.contact-links span {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+@media (max-width: 650px) {
+  .prose > .members-grid,
+  .prose .contact-links { grid-template-columns: minmax(0, 1fr); }
+}
 
 .mermaid-figure {
   margin-block: 1.75rem; padding: 1.25rem;

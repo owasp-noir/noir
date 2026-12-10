@@ -6,14 +6,18 @@ sort_by = "weight"
 
 +++
 
-## GitHub
-
-Reach us through the [GitHub repository](https://github.com/owasp-noir/noir):
-
-*   **Bug reports and feature requests**: Open an [issue](https://github.com/owasp-noir/noir/issues).
-*   **Questions and discussions**: Use the [discussions](https://github.com/orgs/owasp-noir/discussions) page.
-
 ## Project Leaders
 
-{{ member(name="HAHWUL", role="Co-Lead, Creator", image="./hahwul.jpeg", links="𝕏|https://x.com/hahwul, GitHub|https://github.com/hahwul") }}
+{% members() %}
+{{ member(name="HAHWUL", role="Co-Lead, Creator", image="./hahwul.jpeg", links="GitHub|https://github.com/hahwul, X|https://x.com/hahwul") }}
 {{ member(name="KSG", role="Co-Lead", image="./ksg.jpeg", links="GitHub|https://github.com/ksg97031") }}
+{% end %}
+
+## GitHub
+
+[OWASP Noir repository](https://github.com/owasp-noir/noir)
+
+<ul class="contact-links">
+  <li><a href="https://github.com/owasp-noir/noir/issues">Issues</a><span>Bug reports and feature requests</span></li>
+  <li><a href="https://github.com/orgs/owasp-noir/discussions">Discussions</a><span>Questions and community discussion</span></li>
+</ul>

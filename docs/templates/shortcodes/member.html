@@ -1,20 +1,21 @@
 <div class="member-card">
-  <img class="member-avatar" src="{{ image }}" alt="{{ name }}" loading="lazy" decoding="async">
   <div class="member-info">
-    <h3 class="member-name">{{ name }}</h3>
-    <p class="member-role">{{ role }}</p>
-    {% if links %}
-    <div class="member-links">
-      {#
-        Each entry is `label|url`. Crinja rejects bracket indexing on a
-        parenthesized filter expression, and `set` inside a `for` does not
-        survive an inner `if` boundary, so `first` / `last` pull the two ends
-        without naming intermediate variables.
-      #}
-      {% for link in links | split(pat=",") %}
-        <a href="{{ link | trim | split(pat="|") | last | trim }}" target="_blank" rel="noopener noreferrer">{{ link | trim | split(pat="|") | first | trim }}</a>
-      {% endfor %}
+    <img class="member-avatar" src="{{ image | e }}" alt="" width="104" height="104" decoding="async">
+    <div>
+      <h3 class="member-name">{{ name | e }}</h3>
+      <p class="member-role">{{ role | e }}</p>
     </div>
-    {% endif %}
   </div>
+  {% if links %}
+  <div class="member-links">
+    {% for link in links | split(pat=",") %}
+      {% set label = link | split(pat="|") | first | trim %}
+      <a href="{{ link | split(pat="|") | last | trim | e }}" target="_blank" rel="noopener noreferrer" aria-label="{{ name | e }} · {{ label | e }}">
+        {% if label == "GitHub" %}<svg class="ic" aria-hidden="true"><use href="#i-brand-github"/></svg>{% endif %}
+        <span>{{ label | e }}</span>
+        <svg class="ic member-link-arrow" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>
+      </a>
+    {% endfor %}
+  </div>
+  {% endif %}
 </div>
