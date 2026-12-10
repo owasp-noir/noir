@@ -1208,10 +1208,8 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
 .contributors p { color: var(--text-muted); font-size: var(--fs-sm); margin-bottom: 1.25rem; }
 .contributors img { width: 100%; max-width: 780px; margin-inline: auto; height: auto; }
 
-/* 11.8 Closing CTA. The page opened on a poster and it closes on one: Hak in
-   the rain, scrimmed into the panel's own surface so the copy sits on solid
-   ground and both themes keep AA. The accent is still spent only on the
-   primary button, never as a decorative stripe or glow.
+/* 11.8 Closing CTA. The window-side portrait fades into the panel's surface
+   so the heading, copy and actions remain readable in both themes.
 
    Image and scrim share one ::before for the same reason the bento plate
    does: a separate ::after would paint over the panel's children. */
@@ -1229,7 +1227,7 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
       var(--surface) 38%,
       color-mix(in srgb, var(--surface) 82%, transparent) 60%,
       color-mix(in srgb, var(--surface) 26%, transparent) 100%),
-    url("../images/hak-poster.webp") 100% 40% / 70% auto no-repeat;
+    url("../images/hak-poster.webp") 100% 16% / 70% auto no-repeat;
 }
 .cta > * { position: relative; }
 /* On a narrow panel the sized crop no longer covers, and copy sits over the
@@ -1240,11 +1238,14 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
       linear-gradient(
         color-mix(in srgb, var(--surface) 86%, transparent),
         color-mix(in srgb, var(--surface) 86%, transparent)),
-      url("../images/hak-poster.webp") 50% 12% / auto 160% no-repeat;
+      url("../images/hak-poster.webp") 56% 12% / auto 160% no-repeat;
   }
 }
 .cta .section-title { max-width: 18ch; }
-.cta .section-lede { margin-top: 0.9rem; max-width: 42ch; }
+.cta .section-lede { margin-top: 0.9rem; max-width: 42ch; color: var(--text); }
+@media (min-width: 701px) and (max-width: 900px) {
+  .cta .section-lede { max-width: 34ch; }
+}
 .cta-actions {
   margin-top: 2rem;
   display: flex;
