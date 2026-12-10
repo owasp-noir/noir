@@ -522,17 +522,19 @@ describe "noir CLI surface (built binary)" do
     end
 
     it "hides proxy credentials in --probe-via errors" do
-      # CI logs keep stderr, and the GitHub Action passes probe_via straight
-      # through, so the proxy's `user:pass@` must not be echoed back.
+      # CI logs keep stderr. The proxy may carry credentials in its authority
+      # or query, so use a fixed example in validation errors.
       {
-        {"http://proxy:proxy-leak-check@127.0.0.1:8080", "--probe-via needs a target URL", "http://***@127.0.0.1:8080"},
-        {"http://proxy:proxy-leak-check@burp.local", "--probe-via needs an explicit proxy port", "http://***@burp.local"},
-      }.each do |(proxy, message, shown)|
+        {"http://proxy:proxy-leak-check@127.0.0.1:8080", "--probe-via needs a target URL"},
+        {"http://proxy:proxy-leak-check@burp.local", "--probe-via needs an explicit proxy port"},
+        {"http://[::1]:8080?token=proxy-leak-check", "--probe-via needs a target URL"},
+        {"http://[::1]?token=proxy-leak-check", "--probe-via needs an explicit proxy port"},
+      }.each do |(proxy, message)|
         result = run_noir(["scan", FIXTURE, "--probe-via", proxy, "-f", "json", "--no-log"])
         result.stdout.should be_empty
         result.stderr.should contain(message)
-        result.stderr.should contain(shown)
         result.stderr.should_not contain("proxy-leak-check")
+        result.stderr.should contain("--probe-via http://127.0.0.1:8080")
         result.exit_code.should eq(1)
       end
     end

@@ -177,11 +177,11 @@ json_contract_scenario "[5] format=jsonl, passive_scan=true" jsonl
 # neither the entrypoint's command echo nor noir's own output may print it.
 # URL inputs keep their host but lose embedded credentials (userinfo and
 # query values). probe_via without url makes noir stop at option validation,
-# before any delivery, with an error that names the proxy URL on stderr.
+# before any delivery, with a fixed proxy URL example on stderr.
 echo "[6] ai_key / export_webhook and URL credentials are redacted from the log"
 ws="$(run_action redact -e INPUT_AI_KEY=sk-noir-leak-check -e INPUT_EXPORT_WEBHOOK=http://127.0.0.1:9/hook-leak-check \
   -e INPUT_EXPORT_ES='http://elastic:es-leak-check@127.0.0.1:9' \
-  -e INPUT_PROBE_VIA='http://proxy:proxy-leak-check@127.0.0.1:9' \
+  -e INPUT_PROBE_VIA='http://proxy:proxy-leak-check@[::1]:9?token=proxy-query-leak-check' \
   -e INPUT_AI_PROVIDER='http://127.0.0.1:9/v1?key=provider-leak-check')"
 ws="${ws#__FAILED__ }"
 if grep -qxF '::add-mask::sk-noir-leak-check' "$ws/stdout" && grep -q 'Executing command:' "$ws/stdout" &&
@@ -191,15 +191,16 @@ else
   note_fail "command echo printed a secret value (or was missing)"
 fi
 if grep -qF -- '--export-es http://***@127.0.0.1:9' "$ws/stdout" &&
-  ! grep -qE 'Executing command:.*(es-leak-check|proxy-leak-check|provider-leak-check)' "$ws/stdout"; then
+  grep -qF -- '--probe-via http://***@[::1]:9?token=***' "$ws/stdout" &&
+  ! grep -qE 'Executing command:.*(es-leak-check|proxy-leak-check|proxy-query-leak-check|provider-leak-check)' "$ws/stdout"; then
   note_pass "command echo hides credentials inside URL values"
 else
   note_fail "command echo printed a credential from a URL value"
 fi
 # stdout minus the ::add-mask:: line, which has to carry the key itself.
-leaks='sk-noir-leak-check|hook-leak-check|es-leak-check|proxy-leak-check|provider-leak-check'
+leaks='sk-noir-leak-check|hook-leak-check|es-leak-check|proxy-leak-check|proxy-query-leak-check|provider-leak-check'
 if grep -qF -- '--probe-via needs a target URL' "$ws/stderr" &&
-  grep -qF 'http://***@127.0.0.1:9' "$ws/stderr" &&
+  grep -qF -- '--probe-via http://127.0.0.1:8080 -u http://localhost:3000' "$ws/stderr" &&
   ! grep -qE "$leaks" "$ws/stderr" &&
   ! grep -vxF '::add-mask::sk-noir-leak-check' "$ws/stdout" | grep -qE "$leaks"; then
   note_pass "noir's stderr hides the proxy credentials"
