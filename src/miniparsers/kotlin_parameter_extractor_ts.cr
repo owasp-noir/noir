@@ -1672,6 +1672,7 @@ module Noir
     def initialize
     end
 
+    # The returned index and its field arrays are read-only to callers.
     def build_for(path : String, content : String) : Index
       Noir::TreeSitter.parse_kotlin(content) do |root|
         return build_for_with_root(path, content, root)
@@ -1689,11 +1690,10 @@ module Noir
 
       # Seed the shared caches for the current file from the already-parsed
       # root so this and any concurrent analyzer's loop reuses it.
-      current_fields = TreeSitterKotlinParameterExtractor.extract_class_fields_from(root, content)
-      current_supers = TreeSitterKotlinParameterExtractor.extract_class_supertypes_from(root, content)
-      @@shared_cache_mutex.synchronize do
-        @@shared_cache[path] ||= current_fields
-        @@shared_super_cache[path] ||= current_supers
+      current_fields, current_supers = cached_file(path) || begin
+        fields = TreeSitterKotlinParameterExtractor.extract_class_fields_from(root, content)
+        supers = TreeSitterKotlinParameterExtractor.extract_class_supertypes_from(root, content)
+        cache_file(path, fields, supers)
       end
 
       # `supers[class] = superclass simple name`; `origin[class] = the
@@ -1706,7 +1706,17 @@ module Noir
       # `related_files` (the file itself, its package, its imports), with the
       # package and each on-demand import merged once instead of once per
       # controller.
-      result, supers, origin = package_layer(File.dirname(path))
+      package_dir = File.dirname(path)
+      package_fields, package_supers, package_origins = package_layer(package_dir)
+      if current_supers.empty? && package_supers.empty? &&
+         package_covers_file?(path, current_fields, package_origins) &&
+         !source_imports?(path, package_name, imports)
+        return package_fields
+      end
+
+      result = package_fields.dup
+      supers = package_supers.dup
+      origin = package_origins.dup
       Noir::ImportGraph.visit_file(path, Set(String).new) do |own|
         own_fields, own_supers = load_file(own)
         own_fields.each do |name, fs|
@@ -1730,16 +1740,28 @@ module Noir
       end
 
       # The lookup walks every visible class once per controller.
-      resolve_inheritance!(result, supers, origin, File.dirname(path))
+      resolve_inheritance!(result, supers, origin, package_dir)
       result
     end
 
-    # A copy of the package-wide merge, built on first use per directory.
+    # The shared package-wide merge, built on first use per directory.
     private def package_layer(dir : String) : Layer
-      layer = merged_layer(dir) do |visit|
+      merged_layer(dir) do |visit|
         Noir::ImportGraph.package_files(dir, "kt") { |file| visit.call(file) }
       end
-      {layer[0].dup, layer[1].dup, layer[2].dup}
+    end
+
+    # A local declaration always wins over a same-named sibling. Reuse the
+    # package only when it already gives each own declaration precedence.
+    private def package_covers_file?(path : String, own_fields : Index, origins : Hash(String, String)) : Bool
+      own_fields.each_key.all? { |name| origins[name]? == path }
+    end
+
+    # Most imports refer to the standard library or external dependencies.
+    # Only imports that resolve to source can change the DTO lookup.
+    private def source_imports?(path : String, package_name : String, imports : Array(ImportGraph::ImportRef)) : Bool
+      Noir::ImportGraph.import_files(path, package_name, imports, "kt") { return true }
+      false
     end
 
     # The merge of the files one on-demand import resolves to, shared by
@@ -1785,10 +1807,9 @@ module Noir
     # it once on a miss. Both maps populate together so a DTO file is
     # never parsed twice.
     private def load_file(file : String) : {Index, Hash(String, String)}
-      cached_fields, cached_supers = @@shared_cache_mutex.synchronize do
-        {@@shared_cache[file]?, @@shared_super_cache[file]?}
+      if cached = cached_file(file)
+        return cached
       end
-      return {cached_fields, cached_supers} if cached_fields && cached_supers
 
       fields = Index.new
       supertypes = Hash(String, String).new
@@ -1798,13 +1819,22 @@ module Noir
         supertypes = TreeSitterKotlinParameterExtractor.extract_class_supertypes_from(root, body)
       end
 
-      @@shared_cache_mutex.synchronize do
-        @@shared_cache[file] ||= fields
-        @@shared_super_cache[file] ||= supertypes
-        {@@shared_cache[file], @@shared_super_cache[file]}
-      end
+      cache_file(file, fields, supertypes)
     rescue IO::Error
       {Index.new, Hash(String, String).new}
+    end
+
+    private def cached_file(path : String) : {Index, Hash(String, String)}?
+      fields, supers = @@shared_cache_mutex.synchronize do
+        {@@shared_cache[path]?, @@shared_super_cache[path]?}
+      end
+      {fields, supers} if fields && supers
+    end
+
+    private def cache_file(path : String, fields : Index, supers : Hash(String, String)) : {Index, Hash(String, String)}
+      @@shared_cache_mutex.synchronize do
+        {@@shared_cache[path] ||= fields, @@shared_super_cache[path] ||= supers}
+      end
     end
 
     private def file_body(file : String) : String

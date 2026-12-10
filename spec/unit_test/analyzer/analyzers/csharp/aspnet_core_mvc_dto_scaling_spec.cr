@@ -53,6 +53,42 @@ describe "ASP.NET Core MVC body DTO lookup scaling" do
 end
 
 describe "ASP.NET Core MVC parameter schema" do
+  it "prefers a nested DTO in the current controller over a same-named DTO in an earlier controller" do
+    dir = File.tempname("noir_aspnet_nested_dto")
+    Dir.mkdir_p(dir)
+    path = File.join(dir, "Controllers.cs")
+    source = <<-CS
+      using Microsoft.AspNetCore.Mvc;
+      namespace App.Controllers;
+
+      public class EarlierController : ControllerBase
+      {
+          public class Payload { public string Other { get; set; } }
+      }
+
+      [Route("items")]
+      public class ItemsController : ControllerBase
+      {
+          public class Payload { public string Local { get; set; } }
+
+          [HttpPost]
+          public IActionResult Add([FromBody] Payload request) => Ok();
+      }
+      CS
+    locator = CodeLocator.instance
+    locator.clear_all
+    File.write(path, source)
+    locator.register_file(path, source)
+
+    options = create_test_options
+    options["base"] = YAML::Any.new([YAML::Any.new(dir)])
+    endpoint = Analyzer::CSharp::AspNetCoreMvc.new(options).analyze.find! { |route| route.url == "/items" }
+    endpoint.params.map(&.name).should eq(["local"])
+  ensure
+    CodeLocator.instance.clear_all
+    FileUtils.rm_rf(dir) if dir
+  end
+
   it "preserves serializer-defined names, scalar arrays and required properties" do
     dir = File.tempname("noir_aspnet_typed")
     Dir.mkdir_p(dir)

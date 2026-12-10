@@ -51,6 +51,11 @@ it "ignores routes/ files without an onRequest handler", tags: "functional" do
   tester.app.endpoints.any? { |e| e.url == "/dashboard_route" }.should be_false
 end
 
+it "attributes Dart Frog routes to the handler declaration", tags: "functional" do
+  users = tester.app.endpoints.select { |endpoint| endpoint.url == "/users" }
+  users.map(&.details.code_paths.first.line).should eq([4, 4])
+end
+
 # A `webSocketHandler` route is a single GET with the `ws` protocol, not a
 # 5-verb fall-back.
 it "narrows a WebSocket route to GET and marks the ws protocol", tags: "functional" do
