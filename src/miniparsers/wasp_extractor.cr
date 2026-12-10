@@ -172,7 +172,8 @@ module Noir
             io << char
             if char == '\\'
               reader.next_char
-              io << reader.current_char if reader.has_next?
+              break unless reader.has_next?
+              io << reader.current_char
             elsif char == '"' || char == '\n'
               state = :code
             end
