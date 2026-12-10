@@ -11,24 +11,33 @@ match:
     - param: { type: header, name: soapaction }
     # SOAP 1.2 carries the action in Content-Type instead.
     - param: { type: header, name: content_type, value_contains: soap+xml }
-    # A bare `soap` segment is not enough (store listings sell soap).
-    # `?singleWsdl` is how WCF serves its WSDL as one file; lowercased it
-    # does not contain `?wsdl`.
-    - url_contains: ["?wsdl", "?singlewsdl", ".wsdl", ".asmx"]
+    # Some importers preserve the URL query and others expose its keys
+    # as params. WCF serves a single file when `singleWsdl` is requested.
+    - query_key: [wsdl, singlewsdl]
     # A WCF service address. WCF speaks SOAP unless a webHttpBinding
     # endpoint is configured, and that REST style puts the operation after
     # the file (`/OrderService.svc/orders/42`). So only a URL whose path
     # ends in `.svc` is taken.
-    - path_extension: svc
+    - path_extension: [wsdl, asmx, svc]
 examples:
   match:
     - { method: POST, url: /webservice, params: [{ name: SOAPAction, value: GetUser, type: header }] }
     - { method: POST, url: /webservice, params: [{ name: Content-Type, value: application/soap+xml, type: header }] }
     - { url: /Service.asmx }
     - { url: /service?WSDL }
+    - { url: "/service?lang=ko&singleWsdl" }
+    - { url: "/service?%57SDL" }
+    - { url: /Service.wsdl }
+    - { url: /service, params: [{ name: singleWsdl, type: query }] }
     - { url: /OrderService.svc?singleWsdl }
     - { method: POST, url: /OrderService.svc }
   no_match:
     - { url: /products/soap }
     - { url: /OrderService.svc/orders/42 }
+    - { url: /service.wsdl.bak }
+    - { url: /service?wsdlVersion=2 }
+    - { url: "/docs?next=/service?wsdl" }
+    - { url: "/docs#section?wsdl" }
+    - { url: /docs, params: [{ name: wsdl, type: header }] }
+    - { url: /docs, params: [{ name: ws_dl, type: query }] }
     - { method: POST, url: /api/data, params: [{ name: soapaction, type: json }] }
