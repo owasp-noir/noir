@@ -1,6 +1,6 @@
 +++
 title = "Noir 설치"
-description = "Homebrew, Snapcraft, Docker, npm, Nix, AUR, .deb, .rpm, .apk, 바이너리 다운로드(Linux, macOS, Windows), 소스 빌드 중 하나로 OWASP Noir를 설치합니다."
+description = "Homebrew, Chocolatey, Snapcraft, Docker, npm, Nix, AUR, .deb, .rpm, .apk, 바이너리 다운로드, 소스 빌드 중 하나로 OWASP Noir를 설치합니다."
 weight = 2
 sort_by = "weight"
 prev_page_path = "/get_started/overview/"
@@ -35,6 +35,24 @@ brew upgrade noir
 {% alert_info() %}
 Homebrew는 Zsh, Bash, Fish용 셸 자동완성도 함께 설치합니다.
 {% end %}
+
+## Chocolatey (Windows x64)
+
+[Chocolatey 패키지](https://community.chocolatey.org/packages/noir)는 Windows x64 릴리즈를 설치합니다. PowerShell을 관리자 권한으로 열고 아래 명령을 실행하세요.
+
+Noir를 설치합니다.
+
+```powershell
+choco install noir
+```
+
+Noir를 업데이트합니다.
+
+```powershell
+choco upgrade noir
+```
+
+[Chocolatey 검토](https://docs.chocolatey.org/en-us/faqs/#how-do-i-install-an-unlisted-package--package-version) 중인 버전을 설치하려면 `choco install noir --version=1.6.0`처럼 버전을 지정하세요.
 
 ## Snapcraft (Linux)
 
@@ -93,7 +111,7 @@ npx @owasp-noir/noir -h
 ```
 
 {% alert_info() %}
-패키지는 x86_64와 arm64의 Linux, macOS를 지원합니다. Windows에서는 바이너리 다운로드를 쓰세요. 바이너리는 설치 스크립트가 내려받으므로, 패키지 매니저가 설치 스크립트를 건너뛰는 경우(pnpm, bun, `--ignore-scripts`를 준 npm)에는 이 패키지만 허용하세요: `pnpm approve-builds`, `bun pm trust @owasp-noir/noir`, `npm rebuild @owasp-noir/noir`.
+npm 패키지는 x86_64와 arm64의 Linux, macOS를 지원합니다. Windows에서는 [Chocolatey](#chocolatey-windows-x64)로 설치하거나 바이너리를 다운로드할 수 있습니다. 바이너리는 설치 스크립트가 내려받으므로, 패키지 매니저가 설치 스크립트를 건너뛰는 경우(pnpm, bun, `--ignore-scripts`를 준 npm)에는 이 패키지만 허용하세요: `pnpm approve-builds`, `bun pm trust @owasp-noir/noir`, `npm rebuild @owasp-noir/noir`.
 {% end %}
 
 ## Nix

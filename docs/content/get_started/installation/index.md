@@ -1,6 +1,6 @@
 +++
 title = "Install Noir"
-description = "Install OWASP Noir via Homebrew, Snapcraft, Docker, npm, Nix, AUR, .deb, .rpm, .apk, binary download (Linux, macOS, Windows), or from source."
+description = "Install OWASP Noir via Homebrew, Chocolatey, Snapcraft, Docker, npm, Nix, AUR, .deb, .rpm, .apk, binary download, or from source."
 weight = 2
 sort_by = "weight"
 prev_page_path = "/get_started/overview/"
@@ -35,6 +35,24 @@ brew upgrade noir
 {% alert_info() %}
 Homebrew also installs shell completions for Zsh, Bash, and Fish.
 {% end %}
+
+## Chocolatey (Windows x64)
+
+The [Chocolatey package](https://community.chocolatey.org/packages/noir) installs the Windows x64 release. Run these commands in an elevated PowerShell session.
+
+Install Noir.
+
+```powershell
+choco install noir
+```
+
+Upgrade Noir.
+
+```powershell
+choco upgrade noir
+```
+
+To install a version that is still under [Chocolatey review](https://docs.chocolatey.org/en-us/faqs/#how-do-i-install-an-unlisted-package--package-version), specify the version explicitly, for example `choco install noir --version=1.6.0`.
 
 ## Snapcraft (Linux)
 
@@ -93,7 +111,7 @@ npx @owasp-noir/noir -h
 ```
 
 {% alert_info() %}
-The package supports Linux and macOS on x86_64 and arm64; on Windows, use the binary download instead. The binary is fetched by an install script, so if your package manager skips install scripts (pnpm, bun, or npm with `--ignore-scripts`), allow it for this package: `pnpm approve-builds`, `bun pm trust @owasp-noir/noir`, or `npm rebuild @owasp-noir/noir`.
+The npm package supports x86_64 and arm64 on Linux and macOS. Windows users can install with [Chocolatey](#chocolatey-windows-x64) or download the binary. The binary is fetched by an install script, so if your package manager skips install scripts (pnpm, bun, or npm with `--ignore-scripts`), allow it for this package: `pnpm approve-builds`, `bun pm trust @owasp-noir/noir`, or `npm rebuild @owasp-noir/noir`.
 {% end %}
 
 ## Nix
