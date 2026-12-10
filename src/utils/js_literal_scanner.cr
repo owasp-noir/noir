@@ -548,7 +548,9 @@ module Noir
         quote = char
         pos += 1
         while pos < size && (c = chr(src, pos)) != quote && c != '\n'
-          pos += if c != '\\'
+          # A backslash as the last byte escapes nothing; stepping two would
+          # return `size + 1` and `blank_literals` would index past the end.
+          pos += if c != '\\' || pos + 1 == size
                    1
                  elsif pos + 2 < size && chr(src, pos + 1) == '\r' && chr(src, pos + 2) == '\n'
                    3 # `\` + CRLF line continuation

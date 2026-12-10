@@ -311,4 +311,11 @@ describe Noir::JSLiteralScanner do
       Noir::JSLiteralScanner.find_matching_paren_at_byte(src, 1).should eq(src.size - 1)
     end
   end
+
+  describe "blank_literals" do
+    it "does not run past the end on a string cut after a backslash" do
+      # The first line of `get('/a', 'one \` + newline + `two')`.
+      Noir::JSLiteralScanner.blank_literals("get('/a', 'one \\").should eq("get(    ,       ")
+    end
+  end
 end
