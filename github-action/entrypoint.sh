@@ -14,7 +14,7 @@
 # (quotes, semicolons, backticks) cannot inject extra commands.
 
 error_exit() {
-    echo "Error: $1" >&2
+    printf 'Error: %s\n' "$1" >&2
     exit "$2"
 }
 
@@ -117,33 +117,20 @@ fi
 # Execute
 # ==============================================================================
 
-# Mask the credentials a URL value can carry, as noir's own logs do
-# (Noir::Redact.url): userinfo (`user:pass@`, up to the last `@` of the
-# authority, with or without a scheme) and every query value (`?key=`).
-redact_url() {
-    printf '%s\n' "$1" | sed \
-        -e 's|^\([A-Za-z][A-Za-z0-9+.-]*://\)\{0,1\}[^/?#]*@|\1***@|' \
-        -e 's|\([?&][^=&#]*\)=[^&#]*|\1=***|g'
-}
+# GitHub already masks secrets.*. Register keys supplied through other inputs
+# as well, escaping workflow command data in the order the runner expects.
+if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -n "$ai_key" ]; then
+    awk 'BEGIN {
+        key = ENVIRON["INPUT_AI_KEY"]
+        gsub(/%/, "%25", key)
+        gsub(/\r/, "%0D", key)
+        gsub(/\n/, "%0A", key)
+        printf "::add-mask::%s\n", key
+    }'
+fi
 
-# GitHub masks only `secrets.*` values, so an ai_key from `vars.*` or a
-# literal was printed here. Mask it for GitHub, and redact both secret flags
-# (a webhook URL carries its token in the path) for any other runner. The
-# Elasticsearch, proxy and AI provider URLs keep their host for debugging,
-# but lose any credentials embedded in them.
-[ -n "$ai_key" ] && echo "::add-mask::$ai_key"
-log_cmd=""
-prev=""
-for arg in "$@"; do
-    shown=$arg
-    case $prev in
-        --ai-key|--export-webhook) shown="***" ;;
-        --ai-provider|--probe-via|--export-es) shown=$(redact_url "$arg") ;;
-    esac
-    log_cmd="${log_cmd:+$log_cmd }$shown"
-    prev=$arg
-done
-echo "Executing command: $log_cmd"
+# Arguments can contain credentials anywhere in a URL or other input value.
+echo "Running Noir analysis"
 "$@"
 exit_code=$?
 
@@ -156,15 +143,14 @@ if [ $exit_code -eq 3 ] && [ -n "$fail_on" ]; then
 elif [ $exit_code -ne 0 ]; then
     error_exit "Noir command failed with exit code $exit_code" $exit_code
 fi
-[ ! -f "$output_file" ] && error_exit "Output file $output_file not found" 1
+[ ! -f "$output_file" ] && error_exit "Noir did not create the output file" 1
 
 # ==============================================================================
 # Process Output
 # ==============================================================================
 
 # GITHUB_OUTPUT may be absent when this image is run outside a GitHub
-# Action (e.g. ad-hoc `docker run`). Fall back to /dev/null so the
-# script still finishes cleanly with the scan results on disk.
+# Action (e.g. ad-hoc `docker run`). The scan results are still on disk.
 github_output="${GITHUB_OUTPUT:-/dev/null}"
 
 if [ "$format" = "json" ] || [ "$format" = "jsonl" ]; then
@@ -209,12 +195,8 @@ fi
 # ==============================================================================
 
 if [ "$fail_on_matched" = "true" ]; then
-    echo "::error title=OWASP Noir::The diff matched fail_on ($fail_on)"
-    echo "Output format: $format"
-    echo "Output file:   $output_file"
+    echo "::error title=OWASP Noir::The diff matched fail_on"
     exit 3
 fi
 
 echo "Noir analysis completed successfully"
-echo "Output format: $format"
-echo "Output file:   $output_file"
