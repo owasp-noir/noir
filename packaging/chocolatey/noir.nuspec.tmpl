@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>noir</id>
+    <version>__VERSION__</version>
+    <title>OWASP Noir</title>
+    <authors>OWASP Noir contributors</authors>
+    <projectUrl>https://owasp-noir.github.io/noir/</projectUrl>
+    <iconUrl>https://cdn.jsdelivr.net/gh/owasp-noir/noir@v__VERSION__/docs/static/logos/web-app-manifest-192x192.png</iconUrl>
+    <projectSourceUrl>https://github.com/owasp-noir/noir</projectSourceUrl>
+    <packageSourceUrl>https://github.com/owasp-noir/noir/tree/main/packaging/chocolatey</packageSourceUrl>
+    <licenseUrl>https://github.com/owasp-noir/noir/blob/v__VERSION__/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <docsUrl>https://owasp-noir.github.io/noir/</docsUrl>
+    <bugTrackerUrl>https://github.com/owasp-noir/noir/issues</bugTrackerUrl>
+    <tags>owasp security static-analysis endpoints cli</tags>
+    <summary>Attack surface detector that identifies endpoints by static analysis.</summary>
+    <description>OWASP Noir scans source code to identify application endpoints, their parameters, and access requirements across supported languages and frameworks. This package installs the Windows x64 command-line release.</description>
+    <releaseNotes>https://github.com/owasp-noir/noir/releases/tag/v__VERSION__</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\chocolateyinstall.ps1" target="tools" />
+  </files>
+</package>

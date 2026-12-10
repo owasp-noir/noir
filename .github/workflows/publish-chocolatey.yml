@@ -1,0 +1,102 @@
+name: Publish Chocolatey package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version to package (e.g. 1.6.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Pack and test without submitting to Chocolatey"
+        type: boolean
+        default: false
+  workflow_run:
+    workflows: ["Build and Release Binaries"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'release' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout package templates
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Read the Windows release asset digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.event.workflow_run.head_branch }}
+        run: |
+          $version = $env:RELEASE_VERSION -creplace '^v', ''
+          if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release version: '$version'."
+          }
+          $tag = "v$version"
+          $assetName = "noir-$tag-windows-x86_64.exe"
+          $metadata = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw "Could not read release $tag." }
+          $release = $metadata | ConvertFrom-Json
+          if ($release.draft) { throw "Release $tag is still a draft." }
+          $asset = $release.assets | Where-Object { $_.name -ceq $assetName -and $_.state -eq 'uploaded' }
+          if ($asset.digest -notmatch '^sha256:([0-9a-fA-F]{64})$') {
+            throw "Release $tag has no SHA-256 digest for $assetName."
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "SHA256=$($Matches[1].ToLowerInvariant())" >> $env:GITHUB_ENV
+          "PRERELEASE=$($release.prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
+
+      - name: Render and pack the Chocolatey package
+        run: |
+          $packageDir = Join-Path $env:RUNNER_TEMP 'noir-chocolatey'
+          $toolsDir = Join-Path $packageDir 'tools'
+          New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+          $nuspec = (Get-Content 'packaging/chocolatey/noir.nuspec.tmpl' -Raw).Replace('__VERSION__', $env:VERSION)
+          $install = Get-Content 'packaging/chocolatey/tools/chocolateyinstall.ps1.tmpl' -Raw
+          $install = $install.Replace('__VERSION__', $env:VERSION).Replace('__SHA256__', $env:SHA256)
+          Set-Content (Join-Path $packageDir 'noir.nuspec') $nuspec -Encoding utf8NoBOM
+          Set-Content (Join-Path $toolsDir 'chocolateyinstall.ps1') $install -Encoding utf8NoBOM
+          Push-Location $packageDir
+          try {
+            choco pack noir.nuspec
+            if ($LASTEXITCODE -ne 0) { throw 'Chocolatey pack failed.' }
+          } finally {
+            Pop-Location
+          }
+          "PACKAGE_DIR=$packageDir" >> $env:GITHUB_ENV
+
+      - name: Install the local package and check the version
+        run: |
+          choco install noir --source "$env:PACKAGE_DIR" --version "$env:VERSION" --pre --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Chocolatey install failed.' }
+          $version = (& noir.exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -cne $env:VERSION) {
+            throw "Expected noir --version to print $env:VERSION, got '$version'."
+          }
+          Write-Host "Verified noir $version through the Chocolatey shim."
+
+      - name: Submit package to Chocolatey
+        if: >-
+          (github.event_name == 'workflow_dispatch' && !inputs.dry_run) ||
+          (github.event_name == 'workflow_run' && env.PRERELEASE == 'false')
+        env:
+          CHOCOLATEY_KEY: ${{ secrets.CHOCOLATEY_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:CHOCOLATEY_KEY)) {
+            throw 'CHOCOLATEY_KEY is not configured.'
+          }
+          $package = Join-Path $env:PACKAGE_DIR "noir.$env:VERSION.nupkg"
+          choco push "$package" --source https://push.chocolatey.org/ --api-key "$env:CHOCOLATEY_KEY"
+          if ($LASTEXITCODE -ne 0) { throw 'Chocolatey submission failed.' }

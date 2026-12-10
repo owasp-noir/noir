@@ -1,0 +1,10 @@
+$ErrorActionPreference = 'Stop'
+
+if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITEW6432 -ne 'AMD64') {
+  throw 'OWASP Noir requires x64 Windows.'
+}
+
+Get-ChocolateyWebFile -PackageName 'noir' `
+  -FileFullPath (Join-Path $PSScriptRoot 'noir.exe') `
+  -Url64bit 'https://github.com/owasp-noir/noir/releases/download/v__VERSION__/noir-v__VERSION__-windows-x86_64.exe' `
+  -Checksum64 '__SHA256__' -ChecksumType64 'sha256'
