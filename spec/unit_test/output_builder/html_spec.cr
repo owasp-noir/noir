@@ -115,6 +115,29 @@ describe "OutputBuilderHtml" do
     output.should contain("Passive Findings")
   end
 
+  it "counts methods case-insensitively like the method filters" do
+    options = {
+      "debug"   => YAML::Any.new(false),
+      "verbose" => YAML::Any.new(false),
+      "color"   => YAML::Any.new(false),
+      "nolog"   => YAML::Any.new(false),
+      "output"  => YAML::Any.new(""),
+    }
+    builder = OutputBuilderHtml.new(options)
+    builder.io = IO::Memory.new
+
+    builder.print([
+      Endpoint.new("/upper", "GET"),
+      Endpoint.new("/lower", "get"),
+      Endpoint.new("/create", "POST"),
+    ])
+    output = builder.io.to_s
+
+    output.should match(/<h3>2<\/h3>\s*<p>HTTP Methods<\/p>/)
+    output.should contain("data-filter-method=\"GET\"")
+    output.should contain("data-filter-method=\"POST\"")
+  end
+
   it "escapes HTML special characters" do
     options = {
       "debug"   => YAML::Any.new(false),

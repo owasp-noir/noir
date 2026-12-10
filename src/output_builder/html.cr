@@ -104,7 +104,8 @@ class OutputBuilderHtml < OutputBuilder
   end
 
   private def build_summary(endpoints : Array(Endpoint), passive_results : Array(PassiveScanResult)) : String
-    methods = endpoints.map(&.method).uniq!.size
+    # Match the method chips, which normalize verbs before displaying them.
+    methods = endpoints.map(&.method.upcase).uniq!.size
     total_params = endpoints.sum(&.params.size)
 
     <<-HTML
