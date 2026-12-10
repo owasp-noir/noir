@@ -51,12 +51,12 @@ noir scan <BASE_PATH> -P --passive-scan-severity low
 ```
 ★ Passive Results:
 [critical][aws-access-key][secret] Detect AWS_ACCESS_KEY
-  ├── extract: AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+  ├── extract: [REDACTED]
   └── file: ./config/settings.py:1
 ```
 
 **출력 구성:**
 *   `[critical][aws-access-key][secret]`: 심각도, 규칙 `id`, 규칙 `category`
 *   `Detect AWS_ACCESS_KEY`: 규칙 이름(`info.name`)
-*   `extract`: 매칭된 코드 줄
+*   `extract`: 매칭된 코드 줄. 비밀값을 탐지한 줄은 보고서와 GitHub Action 출력에 `[REDACTED]`로 표시합니다.
 *   `file`: 파일 경로와 줄 번호

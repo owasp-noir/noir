@@ -87,6 +87,8 @@ describe "OutputBuilderHtml" do
     output.should contain("Test Rule Name")
     output.should contain("test.cr")
     output.should contain("high")
+    output.should contain("<code>[REDACTED]</code>")
+    output.should_not contain("test finding")
   end
 
   it "generates summary statistics" do

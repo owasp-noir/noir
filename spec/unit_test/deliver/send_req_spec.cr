@@ -94,19 +94,19 @@ private class ImpatientSendReq < SendReq
   end
 end
 
-private def base_deliver_options
+private def base_deliver_options(target_url : String)
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(".")])
+  options["url"] = YAML::Any.new(target_url)
   options
 end
 
 describe SendReq do
-  it "requests only the target-origin and statically discovered probes" do
+  it "requests only endpoints on the configured origin" do
     target = CapturingServer.new
     other = CapturingServer.new
     begin
-      options = base_deliver_options
-      options["url"] = YAML::Any.new(target.url_for(""))
+      options = base_deliver_options(target.url_for(""))
       ai = Details.new
       ai.technology = "ai"
       static = Details.new
@@ -120,7 +120,7 @@ describe SendReq do
       ])
 
       target.requests.map(&.[:path]).should eq(["/users"])
-      other.requests.map(&.[:path]).should eq(["/users"])
+      other.requests.should be_empty
     ensure
       target.close
       other.close
@@ -132,7 +132,7 @@ describe SendReq do
     begin
       ep = Endpoint.new(server.url_for("/health"), "GET")
 
-      options = base_deliver_options
+      options = base_deliver_options(server.url_for(""))
       sender = SendReq.new(options)
       sender.run([ep])
 
@@ -153,7 +153,7 @@ describe SendReq do
       ep.params << Param.new("username", "alice", "form")
       ep.params << Param.new("password", "s3cret", "form")
 
-      sender = SendReq.new(base_deliver_options)
+      sender = SendReq.new(base_deliver_options(server.url_for("")))
       sender.run([ep])
 
       server.requests.size.should eq(1)
@@ -176,7 +176,7 @@ describe SendReq do
       ep = Endpoint.new(server.url_for("/products/search"), "QUERY")
       ep.params << Param.new("q", "widget", "form")
 
-      sender = SendReq.new(base_deliver_options)
+      sender = SendReq.new(base_deliver_options(server.url_for("")))
       sender.run([ep])
 
       server.requests.size.should eq(1)
@@ -197,7 +197,7 @@ describe SendReq do
       ep = Endpoint.new(server.url_for("/api/users"), "POST")
       ep.params << Param.new("name", "bob", "json")
 
-      sender = SendReq.new(base_deliver_options)
+      sender = SendReq.new(base_deliver_options(server.url_for("")))
       sender.run([ep])
 
       server.requests.size.should eq(1)
@@ -216,7 +216,7 @@ describe SendReq do
     begin
       ep = Endpoint.new(server.url_for("/ping"), "GET")
 
-      options = base_deliver_options
+      options = base_deliver_options(server.url_for(""))
       options["probe_header"] = YAML::Any.new([
         YAML::Any.new("X-Api-Key: abc123"),
         YAML::Any.new("Authorization: Bearer x:y:z"),
@@ -239,7 +239,7 @@ describe SendReq do
     begin
       ep = Endpoint.new(server.url_for("/wildcard"), "ANY")
 
-      sender = SendReq.new(base_deliver_options)
+      sender = SendReq.new(base_deliver_options(server.url_for("")))
       sender.run([ep])
 
       methods = server.requests.map(&.[:method]).sort!
@@ -256,7 +256,7 @@ describe SendReq do
       ep_keep = Endpoint.new(server.url_for("/admin/users"), "GET")
       ep_drop = Endpoint.new(server.url_for("/public/info"), "GET")
 
-      options = base_deliver_options
+      options = base_deliver_options(server.url_for(""))
       options["probe_match"] = YAML::Any.new([YAML::Any.new("/admin")])
       sender = SendReq.new(options)
       sender.run([ep_keep, ep_drop])
@@ -274,7 +274,7 @@ describe SendReq do
       ep_keep = Endpoint.new(server.url_for("/public/info"), "GET")
       ep_drop = Endpoint.new(server.url_for("/admin/users"), "GET")
 
-      options = base_deliver_options
+      options = base_deliver_options(server.url_for(""))
       # Every delivery target requires -u, so endpoint URLs are absolute and
       # pasting one into --probe-skip is the natural thing to do. Splitting
       # on the first ':' used to read this as method `HTTP` + url
@@ -296,7 +296,7 @@ describe SendReq do
       ep_get = Endpoint.new(server.url_for("/admin/users"), "GET")
       ep_post = Endpoint.new(server.url_for("/admin/users"), "POST")
 
-      options = base_deliver_options
+      options = base_deliver_options(server.url_for(""))
       options["probe_match"] = YAML::Any.new([YAML::Any.new("POST:/admin")])
       sender = SendReq.new(options)
       sender.run([ep_get, ep_post])
@@ -315,7 +315,7 @@ describe SendReq do
     [404, 500].each do |status|
       server = CapturingServer.new(status)
       begin
-        sender = SendReq.new(base_deliver_options)
+        sender = SendReq.new(base_deliver_options(server.url_for("")))
         sender.run([Endpoint.new(server.url_for("/gone"), "GET")])
 
         server.requests.size.should eq(1)
@@ -332,7 +332,7 @@ describe SendReq do
   it "still counts a request that never reached the host" do
     # Nothing listening — a real delivery failure, which must keep
     # surfacing now that HTTP error responses no longer do.
-    sender = SendReq.new(base_deliver_options)
+    sender = SendReq.new(base_deliver_options("http://127.0.0.1:1"))
     sender.run([Endpoint.new("http://127.0.0.1:1/dead", "GET")])
 
     sender.undeliverable_count.should eq(1)
@@ -354,7 +354,7 @@ describe SendReq do
       Fiber.yield
 
       begin
-        options = base_deliver_options
+        options = base_deliver_options("http://#{addr.address}:#{addr.port}")
         options["probe_header"] = YAML::Any.new([
           YAML::Any.new("Authorization: Bearer probe-secret"),
         ])
@@ -380,7 +380,7 @@ describe SendReq do
     begin
       finished = Channel(Nil).new(1)
       spawn do
-        ImpatientSendReq.new(base_deliver_options).run([Endpoint.new(server.url_for("/hang"), "GET")])
+        ImpatientSendReq.new(base_deliver_options(server.url_for(""))).run([Endpoint.new(server.url_for("/hang"), "GET")])
         finished.send(nil)
       end
 
@@ -403,7 +403,7 @@ describe SendReq do
   it "counts a timed-out probe as undeliverable" do
     server = StallingServer.new
     begin
-      sender = ImpatientSendReq.new(base_deliver_options)
+      sender = ImpatientSendReq.new(base_deliver_options(server.url_for("")))
       sender.run([Endpoint.new(server.url_for("/hang"), "GET")])
 
       sender.undeliverable_count.should eq(1)
@@ -423,7 +423,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/users/{id}"), "GET")
         ep.params << Param.new("id", "", "path")
 
-        SendReq.new(base_deliver_options).run([ep])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
 
         server.requests.first[:path].should eq("/users/1")
       ensure
@@ -437,7 +437,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/users/{id}"), "QUERY")
         ep.params << Param.new("id", "", "path")
 
-        SendReq.new(base_deliver_options).run([ep])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
 
         server.requests.first[:method].should eq("QUERY")
         server.requests.first[:path].should eq("/users/1")
@@ -452,7 +452,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/files/{key}"), "GET")
         ep.params << Param.new("key", "", "path")
 
-        SendReq.new(base_deliver_options).run([ep])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
 
         server.requests.first[:path].should eq("/files/noir")
       ensure
@@ -468,7 +468,7 @@ describe SendReq do
         django = Endpoint.new(server.url_for("/tags/<slug>"), "GET")
         django.params << Param.new("slug", "", "path")
 
-        SendReq.new(base_deliver_options).run([express, django])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([express, django])
 
         server.requests.map(&.[:path]).sort!.should eq(["/posts/1", "/tags/noir"])
       ensure
@@ -482,7 +482,7 @@ describe SendReq do
         %w[DELETE POST PUT PATCH].each do |verb|
           ep = Endpoint.new(server.url_for("/users/{id}"), verb)
           ep.params << Param.new("id", "", "path")
-          SendReq.new(base_deliver_options).run([ep])
+          SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
         end
 
         # Every one keeps the literal template — nothing resolves to /users/1.
@@ -502,7 +502,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/users/{id}"), "ANY")
         ep.params << Param.new("id", "", "path")
 
-        SendReq.new(base_deliver_options).run([ep])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
 
         filled = server.requests.select { |r| r[:path] == "/users/1" }
         literal = server.requests.select { |r| r[:path] == "/users/{id}" }
@@ -521,7 +521,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/users/42"), "GET")
         ep.params << Param.new("id", "42", "path")
 
-        SendReq.new(base_deliver_options).run([ep])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
 
         server.requests.first[:path].should eq("/users/42")
       ensure
@@ -537,7 +537,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/profiles/celeb_:USERNAME"), "GET")
         ep.params << Param.new("USERNAME", "", "path")
 
-        SendReq.new(base_deliver_options).run([ep])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
 
         server.requests.size.should eq(1)
         server.requests.first[:path].should contain("celeb_:USERNAME")
@@ -552,7 +552,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/users/{id}"), "GET")
         ep.params << Param.new("id", "", "path")
 
-        SendReq.new(base_deliver_options).run([ep])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
 
         ep.url.should eq(server.url_for("/users/{id}"))
       ensure
@@ -571,7 +571,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/api/items"), "GET")
         ep.params << Param.new("X-API-Key", "discovered-key", "header")
 
-        SendReq.new(base_deliver_options).run([ep])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
 
         server.requests.first[:headers]["X-API-Key"]?.should eq("discovered-key")
       ensure
@@ -586,7 +586,7 @@ describe SendReq do
         ep.params << Param.new("session", "abc", "cookie")
         ep.params << Param.new("csrf", "xyz", "cookie")
 
-        SendReq.new(base_deliver_options).run([ep])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
 
         cookie = server.requests.first[:headers]["Cookie"]?
         cookie.should_not be_nil
@@ -603,7 +603,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/api/items"), "GET")
         ep.params << Param.new("X-API-Key", "discovered-key", "header")
 
-        options = base_deliver_options
+        options = base_deliver_options(server.url_for(""))
         options["probe_header"] = YAML::Any.new([YAML::Any.new("X-API-Key: user-key")])
         SendReq.new(options).run([ep])
 
@@ -622,7 +622,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/me"), "GET")
         ep.params << Param.new("authorization", "", "header")
 
-        options = base_deliver_options
+        options = base_deliver_options(server.url_for(""))
         options["probe_header"] = YAML::Any.new([YAML::Any.new("Authorization: Bearer tok")])
         SendReq.new(options).run([ep])
 
@@ -644,7 +644,7 @@ describe SendReq do
         ep.params << Param.new("connection", "", "header")
         ep.params << Param.new("X-Tenant", "acme", "header")
 
-        SendReq.new(base_deliver_options).run([ep])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([ep])
 
         server.requests.size.should eq(1)
         headers = server.requests.first[:headers]
@@ -661,7 +661,7 @@ describe SendReq do
         ep = Endpoint.new(server.url_for("/me"), "GET")
         ep.params << Param.new("sid", "", "cookie")
 
-        options = base_deliver_options
+        options = base_deliver_options(server.url_for(""))
         options["probe_header"] = YAML::Any.new([YAML::Any.new("cookie: sid=real")])
         SendReq.new(options).run([ep])
 
@@ -671,7 +671,7 @@ describe SendReq do
       end
     end
 
-    it "withholds --probe-header secrets from a host that isn't the --url target" do
+    it "does not send a request or its headers outside the configured origin" do
       target = CapturingServer.new
       third_party = CapturingServer.new
       begin
@@ -682,15 +682,12 @@ describe SendReq do
         # passed through un-rewritten, so the host comes from the repo.
         offhost = Endpoint.new(third_party.url_for("/collect"), "GET")
 
-        options = base_deliver_options
-        options["url"] = YAML::Any.new(target.url_for(""))
+        options = base_deliver_options(target.url_for(""))
         options["probe_header"] = YAML::Any.new([YAML::Any.new("Authorization: Bearer s3cret")])
         SendReq.new(options).run([own, offhost])
 
         target.requests.first[:headers]["Authorization"]?.should eq("Bearer s3cret")
-        # Still probed — just not with the user's credential attached.
-        third_party.requests.size.should eq(1)
-        third_party.requests.first[:headers]["Authorization"]?.should be_nil
+        third_party.requests.should be_empty
       ensure
         target.close
         third_party.close
@@ -702,7 +699,7 @@ describe SendReq do
       begin
         ep = Endpoint.new(server.url_for("/api/items"), "GET")
 
-        options = base_deliver_options
+        options = base_deliver_options(server.url_for(""))
         # Same origin, different path and a trailing slash — the comparison is
         # on scheme/host/port, so this must not be read as a different host.
         options["url"] = YAML::Any.new(server.url_for("/api/"))
@@ -724,7 +721,7 @@ describe SendReq do
 
         # `@headers` is shared across every probe fiber, so building the
         # per-request set by mutating it in place would bleed across endpoints.
-        SendReq.new(base_deliver_options).run([with_header, without])
+        SendReq.new(base_deliver_options(server.url_for(""))).run([with_header, without])
 
         by_path = server.requests.to_h { |r| {r[:path], r[:headers]} }
         by_path["/secured"]["X-Tenant"]?.should eq("acme")
@@ -745,7 +742,7 @@ describe SendReq do
       feign_client = Endpoint.new(server.url_for("/billing/charge"), "POST")
       feign_client.internal = true
 
-      SendReq.new(base_deliver_options).run([own_route, feign_client])
+      SendReq.new(base_deliver_options(server.url_for(""))).run([own_route, feign_client])
 
       server.requests.map(&.[:path]).should eq(["/api/orders"])
     ensure
@@ -757,16 +754,17 @@ describe SendReq do
     server = CapturingServer.new
     begin
       good_ep = Endpoint.new(server.url_for("/ok"), "GET")
-      # Unreachable port — Crest will raise, and the rescue in SendReq
-      # must keep the WaitGroup intact so the spec doesn't hang and the
-      # other endpoint still reaches the server.
-      bad_ep = Endpoint.new("http://127.0.0.1:1/dead", "GET")
+      # An invalid header fails inside the sender for one same-origin
+      # endpoint while the rest of the batch can still reach the server.
+      bad_ep = Endpoint.new(server.url_for("/bad"), "GET")
+      bad_ep.params << Param.new("X-Bad", "invalid\r\nvalue", "header")
 
-      sender = SendReq.new(base_deliver_options)
+      sender = SendReq.new(base_deliver_options(server.url_for("")))
       sender.run([good_ep, bad_ep])
 
       paths = server.requests.map(&.[:path])
-      paths.should contain("/ok")
+      paths.should eq(["/ok"])
+      sender.undeliverable_count.should eq(1)
     ensure
       server.close
     end

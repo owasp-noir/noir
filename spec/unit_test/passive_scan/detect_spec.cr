@@ -160,6 +160,33 @@ describe NoirPassiveScan do
       results.first.extract.should contain("MY_SECRET_TOKEN")
     end
 
+    it "masks a secret line in every finding while retaining unrelated extracts" do
+      rule_for = ->(id : String, category : String, pattern : String) do
+        PassiveScan.new(YAML.parse(<<-YAML))
+          id: #{id}
+          category: #{category}
+          info:
+            name: Test rule
+            severity: high
+          matchers:
+            - type: word
+              patterns: [#{pattern}]
+          YAML
+      end
+      secret = rule_for.call("secret-test", "secret", "API_KEY")
+      custom = rule_for.call("custom-test", "custom", "review")
+      content = "API_KEY = 'fixture-value' # review\nretry = true # review"
+
+      results = NoirPassiveScan.detect("config.py", content, [custom, secret], logger)
+
+      results.map { |result| {result.id, result.line_number, result.extract} }.should eq([
+        {"custom-test", 1, "[REDACTED]"},
+        {"custom-test", 2, "retry = true # review"},
+        {"secret-test", 1, "[REDACTED]"},
+      ])
+      results.to_json.should_not contain("fixture-value")
+    end
+
     it "detects matches with uppercase condition: OR and type: WORD / REGEX" do
       word_rule_yaml = <<-YAML
         id: test-upper-word

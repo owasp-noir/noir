@@ -51,12 +51,12 @@ Example output:
 ```
 ★ Passive Results:
 [critical][aws-access-key][secret] Detect AWS_ACCESS_KEY
-  ├── extract: AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+  ├── extract: [REDACTED]
   └── file: ./config/settings.py:1
 ```
 
 **Output components:**
 *   `[critical][aws-access-key][secret]`: severity, rule `id`, rule `category`
 *   `Detect AWS_ACCESS_KEY`: rule name (`info.name`)
-*   `extract`: Matched code line
+*   `extract`: Matched code line. Noir uses `[REDACTED]` in reports and GitHub Action outputs for any line flagged as a secret.
 *   `file`: File path and line number

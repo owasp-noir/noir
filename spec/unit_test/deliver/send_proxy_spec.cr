@@ -48,11 +48,12 @@ private def base_deliver_options(proxy_url : String)
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(".")])
   options["probe_via"] = YAML::Any.new(proxy_url)
+  options["url"] = YAML::Any.new("http://example.test")
   options
 end
 
 describe SendWithProxy do
-  it "forwards only the target-origin and statically discovered probes" do
+  it "forwards only probes to the configured origin" do
     proxy = StubProxy.new
     begin
       target = "http://127.0.0.1:8000"
@@ -70,7 +71,7 @@ describe SendWithProxy do
         Endpoint.new("#{target}/users", "GET", details: ai),
       ])
 
-      proxy.requests.map(&.[:target]).sort!.should eq(["#{target}/users", other_url])
+      proxy.requests.map(&.[:target]).should eq(["#{target}/users"])
     ensure
       proxy.close
     end
@@ -133,6 +134,7 @@ describe SendWithProxy do
     options = create_test_options
     options["base"] = YAML::Any.new([YAML::Any.new(".")])
     options["probe_via"] = YAML::Any.new("http://127.0.0.1:1")
+    options["url"] = YAML::Any.new("http://example.test")
 
     ep = Endpoint.new("http://example.test/", "GET")
     sender = SendWithProxy.new(options)
@@ -240,6 +242,7 @@ describe SendWithProxy do
       begin
         options = create_test_options
         options["base"] = YAML::Any.new([YAML::Any.new(".")])
+        options["url"] = YAML::Any.new(target.url)
         # URI#port is nil here, so Crest used to drop the proxy entirely.
         options["probe_via"] = YAML::Any.new("http://127.0.0.1")
 
@@ -256,6 +259,7 @@ describe SendWithProxy do
       begin
         options = create_test_options
         options["base"] = YAML::Any.new([YAML::Any.new(".")])
+        options["url"] = YAML::Any.new(target.url)
         # `curl -x` accepts this shape; URI.parse yields host=nil. The CLI
         # normalizes it to http:// before we get here, but config-file and
         # library callers skip that path, so the deliverer must refuse.

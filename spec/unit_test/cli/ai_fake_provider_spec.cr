@@ -168,7 +168,7 @@ describe "AI analyzer against a fake provider (built binary)" do
           target_requests.should eq(["GET /users", "GET /users"])
           other_requests.should be_empty
           JSON.parse(result.stdout)["endpoints"].as_a.map(&.["url"].as_s).should contain(provider.endpoint_url)
-          result.stderr.lines.count(&.includes?("AI-only endpoints on #{other}")).should eq(1)
+          result.stderr.lines.count(&.includes?("skipping endpoints on #{other}")).should eq(1)
           # The per-file request names the file, so the prompt's "judge test
           # files by their path" rule has a path to judge.
           provider.bodies.any?(&.includes?(%q(- File: \"app.rb\"))).should be_true

@@ -136,7 +136,7 @@ describe "OutputBuilderPassiveScan" do
       # drifting back off this stream.
       io.to_s.should eq(<<-REPORT)
         [high][test-rule][secret] Test Rule Name
-          ├── extract: found secret
+          ├── extract: [REDACTED]
           └── file: src/test.cr:15\n\n
         REPORT
     end
@@ -183,7 +183,8 @@ describe "OutputBuilderPassiveScan" do
         # its copy, so both halves are asserted.
         written = File.read(output_file)
         written.should contain("[leaky-rule]")
-        written.should contain("├── extract: hunter2")
+        written.should contain("├── extract: [REDACTED]")
+        written.should_not contain("hunter2")
         written.should contain("└── file: src/leak.cr:7")
 
         io.to_s.should eq(written)
@@ -293,7 +294,8 @@ describe "OutputBuilderPassiveScan" do
 
         written = File.read(output_file)
         written.should contain("[piped-rule]")
-        written.should contain("├── extract: swordfish")
+        written.should contain("├── extract: [REDACTED]")
+        written.should_not contain("swordfish")
         written.should contain("└── file: src/piped.cr:3")
       ensure
         NoirOutputFiles.reset
