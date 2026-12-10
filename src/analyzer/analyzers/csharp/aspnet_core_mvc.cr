@@ -890,7 +890,7 @@ module Analyzer::CSharp
         # controller route or the conventional templates).
         selectors = action.selectors.empty? ? [{"GET", nil, false}] : action.selectors
         selectors.each do |emit_verb, emit_route, unresolved|
-          parameters = extract_parameters(method.params, emit_verb, file, lines, masked_lines, api_controller)
+          parameters = extract_parameters(method.params, emit_verb, file, lines, masked_lines, line_offset, api_controller)
           parameters = merge_params(parameters, body_params, emit_verb)
           routes = controller_routes.flat_map do |controller_route, unread_class_route|
             effective_action_route = emit_route || ""
@@ -951,7 +951,7 @@ module Analyzer::CSharp
     }
 
     private def extract_parameters(params : Array(Noir::CSharpDecl::Parameter), http_method : String, file : String,
-                                   lines : Array(String), masked_lines : Array(String), api_controller : Bool) : Array(Param)
+                                   lines : Array(String), masked_lines : Array(String), line_offset : Int32, api_controller : Bool) : Array(Param)
       parameters = [] of Param
       default_param_type = default_param_type(http_method)
 
@@ -977,12 +977,12 @@ module Analyzer::CSharp
         end
 
         bound = param_type
-        bound ||= api_controller && explicit_name.nil? ? api_controller_binding(param, file, lines, masked_lines) : default_param_type
+        bound ||= api_controller && explicit_name.nil? ? api_controller_binding(param, file, lines, masked_lines, line_offset) : default_param_type
         # A model-bound complex type (`LoginInputModel model`) is the members
         # a client sends, not a field named after the argument.
         # `[FromQuery] PagingQuery query` binds its members from the query string.
         expand = bound.in?("json", "form") || (bound == "query" && param_type == "query")
-        members = body_type_params("#{param.type} #{param.name}", bound, file, lines, masked_lines) if expand && explicit_name.nil?
+        members = body_type_params("#{param.type} #{param.name}", bound, file, lines, masked_lines, line_offset) if expand && explicit_name.nil?
         members ? parameters.concat(members) : (parameters << Param.new(explicit_name || param.name, "", bound))
       end
 
@@ -995,9 +995,9 @@ module Analyzer::CSharp
     # body for a complex type, the form for an upload, else the query string
     # (a parameter named after a route value is matched to it later).
     private def api_controller_binding(param : Noir::CSharpDecl::Parameter, file : String,
-                                       lines : Array(String), masked_lines : Array(String)) : String
+                                       lines : Array(String), masked_lines : Array(String), line_offset : Int32) : String
       return "form" if param.type.matches?(FORM_FILE_TYPE_RE)
-      body_type_params("#{param.type} #{param.name}", "json", file, lines, masked_lines) ? "json" : "query"
+      body_type_params("#{param.type} #{param.name}", "json", file, lines, masked_lines, line_offset) ? "json" : "query"
     end
 
     private def default_param_type(http_method : String) : String

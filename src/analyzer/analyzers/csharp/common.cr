@@ -395,10 +395,19 @@ module Analyzer::CSharp::Common
   # from base classes the scan declares. Empty when the scan does not
   # declare it. A qualified name (`Create.Command`, a nested type) is looked
   # up through its qualifier, so another `Command` does not answer.
-  protected def type_member_defs(type_name : String, file : String, lines : Array(String), masked_lines : Array(String)) : Array(String)
+  protected def type_member_defs(type_name : String, file : String, lines : Array(String), masked_lines : Array(String),
+                                 line_offset : Int32 = 0) : Array(String)
     short = type_name.split('.').last
-    if short == type_name && (decl = member_defs_in(type_name, lines, masked_lines))
-      return with_inherited_members(decl, file)
+    if short == type_name && (file_declarations = type_decl_lines(file)[short]?)
+      # MVC supplies a slice of the file for the current controller. Keep its
+      # local-type precedence without rescanning that slice for every action.
+      local_declarations = file_declarations.compact_map do |line|
+        relative = line - line_offset
+        relative if 0 <= relative < lines.size
+      end
+      if decl = member_defs_in(type_name, lines, masked_lines, decl_lines: local_declarations)
+        return with_inherited_members(decl, file)
+      end
     end
     # Memoised: a project's DTOs often share one file, which every action
     # naming one of them would otherwise re-read.
@@ -995,20 +1004,20 @@ module Analyzer::CSharp::Common
   # (`IEnumerable<EventModel>`, `EventModel[]`) is an array of that element,
   # so its inputs are the element's members.
   protected def body_type_params(param_def : String, param_type : String, file : String,
-                                 lines : Array(String), masked_lines : Array(String)) : Array(Param)?
+                                 lines : Array(String), masked_lines : Array(String), line_offset : Int32 = 0) : Array(Param)?
     decl = param_def.gsub(ATTRIBUTE_LIST_RE, "").sub(/=.*/m, "").gsub(/\b(?:ref|out|in|params|this)\s+/, "").strip
     type = decl.sub(/\s*[A-Za-z_]\w*\z/, "")
-    body_type_params_for_type(type, param_type, file, lines, masked_lines)
+    body_type_params_for_type(type, param_type, file, lines, masked_lines, line_offset)
   end
 
   protected def body_type_params_for_type(type : String, param_type : String, file : String,
-                                          lines : Array(String), masked_lines : Array(String)) : Array(Param)?
+                                          lines : Array(String), masked_lines : Array(String), line_offset : Int32 = 0) : Array(Param)?
     type = type.rchop('?')
     if param_type == "json" && (element = type.match(JSON_COLLECTION_BODY_RE))
       type = element[1]? || element[2]
     end
     return unless type.matches?(/\A[A-Za-z_][\w.]*\z/)
-    params = type_member_defs(type, file, lines, masked_lines).compact_map do |member|
+    params = type_member_defs(type, file, lines, masked_lines, line_offset).compact_map do |member|
       body_member_param(member, param_type)
     end
     params.uniq(&.name) unless params.empty?

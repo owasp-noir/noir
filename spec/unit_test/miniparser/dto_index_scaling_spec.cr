@@ -64,4 +64,31 @@ describe "DTO index scaling" do
     large_fields.should eq(["a", "b"])
     large.should be < (small * 3 + 300.milliseconds)
   end
+
+  it "reuses the Kotlin package index without losing same-file precedence" do
+    dir = File.tempname("noir-kotlin-dto-lookup")
+    Dir.mkdir_p(dir)
+    first = File.join(dir, "A.kt")
+    second = File.join(dir, "B.kt")
+    third = File.join(dir, "C.kt")
+    first_source = "package sample\nimport kotlin.time.Duration\ndata class Item(val first: String)"
+    second_source = "package sample\ndata class Order(val count: Int)"
+    third_source = "package sample\ndata class Item(val last: String)"
+    File.write(first, first_source)
+    File.write(second, second_source)
+    File.write(third, third_source)
+
+    builder = Noir::TreeSitterKotlinDtoIndex.new
+    first_index = builder.build_for(first, first_source)
+    second_index = builder.build_for(second, second_source)
+    third_index = builder.build_for(third, third_source)
+
+    first_index.same?(second_index).should be_true
+    first_index["Item"].map(&.name).should eq(["first"])
+    third_index["Item"].map(&.name).should eq(["last"])
+    third_index["Order"].map(&.name).should eq(["count"])
+  ensure
+    FileUtils.rm_rf(dir) if dir
+    Noir::TreeSitterKotlinDtoIndex.clear_cache!
+  end
 end

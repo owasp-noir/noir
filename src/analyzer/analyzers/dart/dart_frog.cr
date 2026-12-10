@@ -92,13 +92,14 @@ module Analyzer::Dart
           # Only files exporting an `onRequest` handler are Dart Frog
           # routes; skip a Flutter client's `routes/` UI files and any
           # other non-route `.dart` that happens to live under `routes/`.
-          next unless content.matches?(ON_REQUEST_HANDLER_REGEX)
+          cleaned = Noir::CComments.strip(content)
+          next unless handler = cleaned.match(ON_REQUEST_HANDLER_REGEX)
+          line = Noir::DartCalleeExtractor.line_number_for(cleaned, handler.byte_begin(0))
 
           # A `dart_frog_web_socket` route upgrades an HTTP GET; it does
           # not serve the other verbs, so narrow it to GET (rather than the
           # fall-back verb set) and mark the protocol as WebSocket.
-          websocket = websocket_route?(content)
-          cleaned = Noir::CComments.strip(content)
+          websocket = websocket_route?(cleaned)
           methods = websocket ? ["GET"] : detect_methods(cleaned)
           # Follow each method arm into its in-file handler when the
           # `onRequest` dispatch is recognizable. This keeps inputs read by
@@ -107,10 +108,10 @@ module Analyzer::Dart
           params_by_method = request_params_by_method(cleaned, methods)
           fallback_params = params_by_method ? [] of Param : Helper.request_params(cleaned)
           body_verbs = methods.any? { |verb| verb != "GET" && verb != "HEAD" }
-          callees = include_callee ? callees_for_on_request(content, path) : [] of Noir::DartCalleeExtractor::Entry
+          callees = include_callee ? callees_for_on_request(cleaned, path) : [] of Noir::DartCalleeExtractor::Entry
           mutex.synchronize do
             methods.each do |verb|
-              endpoint = build_endpoint(url, verb, path, callees, websocket)
+              endpoint = build_endpoint(url, verb, path, line, callees, websocket)
               method_params = params_by_method ? params_by_method[verb]? || [] of Param : fallback_params
               method_params.each do |param|
                 next if params_by_method.nil? && body_verbs && (verb == "GET" || verb == "HEAD") && (param.param_type == "json" || param.param_type == "form")
@@ -136,11 +137,12 @@ module Analyzer::Dart
     private def build_endpoint(url : String,
                                verb : String,
                                path : String,
+                               line : Int32,
                                callees : Array(Noir::DartCalleeExtractor::Entry) = [] of Noir::DartCalleeExtractor::Entry,
                                websocket : Bool = false) : Endpoint
       endpoint = Endpoint.new(url, verb)
       endpoint.protocol = "ws" if websocket
-      endpoint.details = Details.new(PathInfo.new(path, 1))
+      endpoint.details = Details.new(PathInfo.new(path, line))
       Noir::URLPath.add_params(endpoint, url, Noir::URLPath::BRACE_WORD)
       Noir::DartCalleeExtractor.attach_to(endpoint, callees)
       endpoint
