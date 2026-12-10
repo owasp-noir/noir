@@ -71,8 +71,15 @@ match:
     - all:
         - path_segment: lsh
         - path_segment: ["256", "384", "512"]
+    # KCDSA and EC-KCDSA are Korean digital signature algorithms. Require
+    # signing or verification context so a documentation page is excluded.
+    - all:
+        - path_segment: kcdsa
+        - path_segment: [sign, signing, verify, signature, signatures, keygen]
 examples:
   match:
+    - { method: POST, url: /kcdsa/verify }
+    - { method: POST, url: /ec-kcdsa/sign }
     - { method: POST, url: /api/encrypt }
     - { method: POST, url: /api/data, params: [{ name: privateKey, type: json }] }
     - { method: POST, url: /api/verify, params: [{ name: signature, type: json }, { name: algorithm, type: json }] }
@@ -86,6 +93,8 @@ examples:
     - { method: POST, url: /api/lea256 }
     - { method: POST, url: /api/lsh256 }
   no_match:
+    - { url: /docs/kcdsarchive }
+    - { url: /docs/kcdsa }
     - { url: /files/hash }
     - { method: POST, url: /db/seed }
     - { url: /random/seed, params: [{ name: length }] }
