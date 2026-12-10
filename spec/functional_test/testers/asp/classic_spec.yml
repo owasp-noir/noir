@@ -1,8 +1,8 @@
 # Classic ASP is file-path routed, so each requestable `.asp` becomes an
-# endpoint. A page is also POST when it reads the form collection or a
-# bare `Request(...)` that could resolve to it.
+# endpoint. A page is also POST when it reads the form collection, a
+# bare `Request(...)` that could resolve to it, or the raw body.
 fixture: fixtures/asp/classic/
-counts: {techs: 1, endpoints: 11}
+counts: {techs: 1, endpoints: 13}
 endpoints:
   # `<%@ %>` directive skipped; commented-out reads and client-side
   # <script> are not server code, so `legacy_id` / `clientside` must not
@@ -68,3 +68,25 @@ endpoints:
   # a string that resembles a VBScript request read.
   - url: "/static-help.asp"
     method: "GET"
+  # `Request.BinaryRead` feeds `JSON.parse` (json2.asp). First-level keys
+  # are json params beside the form field, including `data("token")` and
+  # `data.get("attempt")`. Nested `.customer.email`, `.set`, `.keys()`,
+  # a key named only inside a string, and a parse of `responseText` are
+  # not body keys.
+  - url: "/webhook.asp"
+    method: "GET"
+  - url: "/webhook.asp"
+    method: "POST"
+    params:
+      - {name: "coupon", type: "form"}
+      - {name: "secret", type: "json"}
+      - {name: "orderId", type: "json"}
+      - {name: "customer", type: "json"}
+      - {name: "token", type: "json"}
+      - {name: "attempt", type: "json"}
+      - {name: "paymentKey", type: "json"}
+      - {name: "status", type: "json"}
+      - {name: "accepted", type: "json"}
+      - {name: "aliased", type: "json"}
+      - {name: 'display"name', type: "json"}
+      - {name: "scoped", type: "json"}

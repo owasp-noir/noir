@@ -43,7 +43,23 @@ module Analyzer::Asp
     # dynamic param through aspLite's `getRequest`.
     WRAPPER_RE = /\b(?:getRequest|Easp\s*\.\s*[GPR])\s*\(\s*"([^"]*)"\s*\)/i
 
-    BINARY_READ_RE = /\brequest\s*\.\s*(?:binaryread|totalbytes)\b/i
+    # `Request.TotalBytes` is only the length, but it is enough to know the
+    # page handles a body. `Request.BinaryRead` is the body itself.
+    BINARY_READ_RE   = /\brequest\s*\.\s*(?:binaryread|totalbytes)\b/i
+    BINARY_READ_CALL = /\Arequest\s*\.\s*binaryread\s*\(/i
+    JSON_PARSE_RE    = /\Ajson\s*\.\s*parse\s*\(/i
+    BYTE_DECODER_RE  = /\A(?:bytestostr|bytestostring|cstr)\s*\(/i
+    ASSIGN_RE        = /\A\s*(?:(?:set|let)\s+)?([A-Za-z_]\w*)\s*=(?!=)\s*(.*)\z/i
+    PROCEDURE_START  = /\A\s*(?:(?:public|private|default)\s+)*(?:sub|function|property\s+(?:get|let|set))\s+/i
+    PROCEDURE_END    = /\A\s*end\s+(?:sub|function|property)\s*\z/i
+    JSON_KEY_RE      = /\b([A-Za-z_]\w*)\s*(?:\.\s*get\s*\(\s*"((?:""|[^"])*)"\s*\)|\.\s*([A-Za-z_]\w*)\b(?!\s*\()|\(\s*"((?:""|[^"])*)"\s*\)|\[\s*"((?:""|[^"])*)"\s*\])/i
+    MEMBER_WRITE_RE  = /\A\s*(?:(?:set|let)\s+)?\z/i
+    WRITE_SUFFIX_RE  = /\A\s*(?:\.\s*[A-Za-z_]\w*\s*)*=(?!=)/
+
+    private enum BodyValue
+      Raw
+      Parsed
+    end
 
     # A form only makes *this* page a POST target when it submits back to
     # itself. Treating any `<form>` as a self-post gave every page hosting
@@ -171,7 +187,13 @@ module Analyzer::Asp
         ambiguous << match[1] unless match[1].empty?
       end
 
-      saw_form_read ||= code.matches?(BINARY_READ_RE)
+      if code.matches?(BINARY_READ_RE)
+        blanked = strip_vbscript_comments(code, blank_strings: true)
+        if blanked.matches?(BINARY_READ_RE)
+          saw_form_read = true
+          body.concat(json_body_params(code, blanked))
+        end
+      end
 
       ambiguous.each do |name|
         query << Param.new(name, "", "query")
@@ -195,6 +217,110 @@ module Analyzer::Asp
       # params on both methods when this page handles form submissions.
       post_params = unique_params(body + query + cookies + headers)
       urls.each { |url| @result << Endpoint.new(url, "POST", post_params, details) }
+    end
+
+    # First-level keys read off a JSON body, in first-seen order.
+    #
+    #   jsonText = BytesToStr(Request.BinaryRead(Request.TotalBytes))
+    #   Set data = JSON.parse(jsonText)
+    #   orderId = data.orderId
+    #   email = data.customer.email   ' only `customer`
+    #
+    # Follow bindings in source order. Unrelated assignments kill the
+    # binding, and a procedure has its own local names.
+    private def json_body_params(code : String, blanked : String) : Array(Param)
+      keys = [] of String
+      seen = Set(String).new
+      page_bindings = {} of String => BodyValue
+      bindings = page_bindings
+
+      # Colons and newlines delimit statements once literals are masked.
+      blanked.scan(/[^:\r\n]+/) do |match|
+        statement = match[0]
+        if statement.matches?(PROCEDURE_START)
+          bindings = {} of String => BodyValue
+          next
+        end
+        if statement.matches?(PROCEDURE_END)
+          bindings = page_bindings
+          next
+        end
+        next if statement.matches?(/\A\s*rem(?:\s|\z)/i)
+
+        original = code.byte_slice(match.byte_begin, statement.bytesize)
+        collect_json_keys(original, statement, bindings, keys, seen) unless bindings.empty?
+
+        if assignment = statement.match(ASSIGN_RE)
+          name, rhs = assignment[1].downcase, assignment[2].strip
+          if value = json_body_value(rhs, bindings)
+            bindings[name] = value
+          else
+            bindings.delete(name)
+          end
+        end
+      end
+
+      keys.map { |name| Param.new(name, "", "json") }
+    end
+
+    private def json_body_value(rhs : String, bindings : Hash(String, BodyValue)) : BodyValue?
+      if argument = single_call_argument(rhs, JSON_PARSE_RE)
+        BodyValue::Parsed if raw_body_expression?(argument, bindings)
+      elsif raw_body_expression?(rhs, bindings)
+        BodyValue::Raw
+      else
+        bindings[rhs.downcase]?
+      end
+    end
+
+    # The argument must be the whole value: `outbound.bytes`,
+    # `remote(JSON.parse(...))` and `JSON.parse(...).customer` are not aliases.
+    private def single_call_argument(expr : String, callee : Regex) : String?
+      match = expr.match(callee)
+      return unless match
+
+      start = match.end(0)
+      depth = 1
+      expr[start..].each_char_with_index do |char, index|
+        case char
+        when '('
+          depth += 1
+        when ')'
+          depth -= 1
+          if depth == 0
+            return unless expr[start + index + 1..].strip.empty?
+
+            return expr[start, index].strip
+          end
+        when ','
+          return if depth == 1
+        end
+      end
+      nil
+    end
+
+    private def raw_body_expression?(expr : String, bindings : Hash(String, BodyValue)) : Bool
+      while argument = single_call_argument(expr, BYTE_DECODER_RE)
+        expr = argument
+      end
+      bindings[expr.downcase]? == BodyValue::Raw || single_call_argument(expr, BINARY_READ_CALL).try(&.present?) == true
+    end
+
+    private def collect_json_keys(code : String, blanked : String, bindings : Hash(String, BodyValue), keys : Array(String), seen : Set(String))
+      code.scan(JSON_KEY_RE) do |match|
+        start = match.byte_begin
+        next if code.byte_at(start) != blanked.byte_at(start)
+        next unless bindings[match[1].downcase]? == BodyValue::Parsed
+
+        head = blanked.byte_slice(0, start)
+        next if head.rstrip.ends_with?('.')
+        tail = blanked.byte_slice(match.byte_end)
+        next if head.matches?(MEMBER_WRITE_RE) && tail.matches?(WRITE_SUFFIX_RE)
+        next if match[3]?.try(&.downcase) == "set" && tail.starts_with?(' ')
+
+        name = (match[2]? || match[3]? || match[4]? || match[5]?).to_s.gsub(%(""), %("))
+        keys << name if !name.empty? && seen.add?(name)
+      end
     end
 
     # `default.asp` / `index.asp` answer the bare directory URL too.
@@ -308,8 +434,13 @@ module Analyzer::Asp
     # no backslash escape, so an apostrophe inside a string literal (very
     # common in emitted JavaScript) is not a comment — the scan has to be
     # string-aware or it truncates live code.
-    private def strip_vbscript_comments(content : String) : String
-      return content unless content.includes?('\'')
+    #
+    # `blank_strings` replaces those literals with spaces too, keeping every
+    # index in place, so a JSON key mentioned only inside a string is not a
+    # body field. A newline ends both a comment and a string: VBScript
+    # literals do not span lines.
+    private def strip_vbscript_comments(content : String, blank_strings : Bool = false) : String
+      return content unless content.includes?('\'') || (blank_strings && content.includes?('"'))
 
       chars = content.chars
       in_string = false
@@ -331,14 +462,18 @@ module Analyzer::Asp
 
           if in_string
             in_string = false if char == '"'
-            io << char
+            if blank_strings
+              char.bytesize.times { io << ' ' }
+            else
+              io << char
+            end
             next
           end
 
           case char
           when '"'
             in_string = true
-            io << char
+            io << (blank_strings ? ' ' : char)
           when '\''
             in_comment = true
             io << ' '
