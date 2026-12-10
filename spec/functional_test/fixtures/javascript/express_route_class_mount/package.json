@@ -1,0 +1,6 @@
+{
+  "name": "express-route-class-mount",
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
