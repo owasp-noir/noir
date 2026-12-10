@@ -845,6 +845,21 @@ def detect_techs(base_paths : Array(String), options : Hash(String, YAML::Any), 
             entry = listed.name
             full_path = File.join(dir, entry)
             info = listed.info
+            total_files += 1 if info.try(&.file?)
+
+            if exclude_path.active?
+              rel_path = full_path.starts_with?(base_prefix) ? full_path[base_prefix.size..] : full_path
+              if exclude_path.excluded?(rel_path)
+                skipped_exclude_path += 1
+                {% if flag?(:windows) %}
+                  # An alias of any ancestor can reach this entry under a
+                  # name that the base-relative pattern does not exclude.
+                  real_dirs_with_exclusions.concat(ancestor_real_dirs)
+                {% end %}
+                next
+              end
+            end
+
             if info.nil?
               # `File.info?` turns every `stat(2)` failure into `nil`, and
               # the walk used to `next` on it without a word. The entry is
@@ -930,19 +945,6 @@ def detect_techs(base_paths : Array(String), options : Hash(String, YAML::Any), 
                   noun: "entry", phase: Noir::SkippedFiles::Phase::Scan)
               end
               next
-            end
-
-            total_files += 1
-
-            if exclude_path.active?
-              rel_path = full_path.starts_with?(base_prefix) ? full_path[base_prefix.size..] : full_path
-              if exclude_path.excluded?(rel_path)
-                skipped_exclude_path += 1
-                {% if flag?(:windows) %}
-                  real_dirs_with_exclusions << (ancestor_real_dirs.last? || root_real_dir)
-                {% end %}
-                next
-              end
             end
 
             next if base_paths.size > 1 && !seen_file_paths.add?(Noir::PathScope.expand(full_path))
@@ -1046,7 +1048,7 @@ def detect_techs(base_paths : Array(String), options : Hash(String, YAML::Any), 
       logger.debug "Pruned #{skipped_ignored_dirs} ignored directory tree(s)"
     end
     if skipped_exclude_path > 0
-      logger.info "Skipped #{skipped_exclude_path} files matching --exclude-path patterns"
+      logger.info "Skipped #{skipped_exclude_path} path#{"s" if skipped_exclude_path != 1} matching --exclude-path patterns"
     end
     if skipped_content_reads > 0
       logger.debug "Avoided content reads for #{skipped_content_reads} file(s) with no applicable detectors"

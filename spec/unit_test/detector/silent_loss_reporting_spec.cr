@@ -22,9 +22,10 @@ require "../../../src/utils/media_filter"
 # the boundary the CLI reads too: `NoirRunner#detect` snapshots exactly this
 # list into `analyzer_failures`, which is what `errors` and the `--strict`
 # exit code are computed from.
-private def scan_gaps(dir : String) : Array(AnalyzerFailure)
+private def scan_gaps(dir : String, exclude_path : String = "") : Array(AnalyzerFailure)
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(dir)])
+  options["exclude_path"] = YAML::Any.new(exclude_path)
   logger = NoirLogger.new(false, false, false, true)
   CodeLocator.instance.clear_all
   detect_techs([dir], options, [] of PassiveScan, logger)
@@ -122,6 +123,7 @@ describe "detection walk coverage reporting" do
       # the loss a single file would understate it by the size of the subtree.
       gaps.first.message.should contain("skipped 1 directory")
       gaps.first.message.should contain(locked)
+      scan_gaps(temp_dir, "sub").should be_empty
     ensure
       File.chmod(locked, 0o755) if File.exists?(locked)
       FileUtils.rm_rf(temp_dir)
@@ -253,6 +255,25 @@ describe "detection walk coverage reporting" do
     ensure
       FileUtils.rm_rf(temp_dir)
       FileUtils.rm_rf(outside)
+    end
+  end
+
+  it "reports only in-scope entries when links or their directories are excluded" do
+    temp_dir = File.tempname("noir_excluded_links")
+    generated = File.join(temp_dir, "generated")
+    Dir.mkdir_p(generated)
+    begin
+      File.symlink("missing", File.join(generated, "stale"))
+      File.symlink("missing", File.join(temp_dir, "old"))
+      kept = File.join(temp_dir, "current")
+      File.symlink("missing", kept)
+
+      gaps = scan_gaps(temp_dir, "generated,old")
+      gaps.size.should eq(1)
+      gaps.first.message.should contain("skipped 1 entry")
+      gaps.first.message.should contain(kept)
+    ensure
+      FileUtils.rm_rf(temp_dir)
     end
   end
 
