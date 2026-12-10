@@ -1,8 +1,11 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/static/logos/owasp-noir-white.svg">
-    <img alt="OWASP Noir Logo" src="./docs/static/logos/owasp-noir-black.svg" width="454">
-  </picture>
+  <br>
+  <p>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/static/logos/owasp-noir-white.svg">
+      <img alt="OWASP Noir Logo" src="./docs/static/logos/owasp-noir-black.svg" width="454">
+    </picture>
+  </p>
   <p>Hunt every Endpoint in your code, expose Shadow APIs, map the Attack Surface!</p>
 </div>
 
