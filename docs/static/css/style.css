@@ -1583,6 +1583,10 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   .header-logo img { height: 20px; }
   .header-right { gap: 0.35rem; }
 }
+@media (max-width: 360px) {
+  .header-inner { gap: 0.4rem; padding-inline: 0.5rem; }
+  .header-right { gap: 0.2rem; }
+}
 
 /* Tall viewports crop the sides of a full-height poster, including the
    wordmark. Show the whole poster above the copy. Keep these media queries
