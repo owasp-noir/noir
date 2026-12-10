@@ -6,7 +6,10 @@ module Noir
   # name), so both have to agree with Rails.
   # The irregular plural table is limited. `-ves`, `-oes`, and `-ices` are not inferred.
   module RubyInflector
-    SINGULAR_IRREGULARS = {"people" => "person", "men" => "man", "children" => "child"}
+    SINGULAR_IRREGULARS = {
+      "people" => "person", "men" => "man", "children" => "child",
+      "movies" => "movie", "zombies" => "zombie",
+    }
 
     def self.singularize(name : String) : String
       return name if name.matches?(/(?:\A|_)(?:news|series|species|information|equipment|money|rice|fish|sheep|jeans|police)\z/)
