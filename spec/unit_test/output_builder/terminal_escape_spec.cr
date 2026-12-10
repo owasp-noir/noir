@@ -89,7 +89,7 @@ describe "terminal escapes in stdout formats" do
         - type: "regex"
           patterns: ["x"]
           condition: "or"
-      category: "secret"
+      category: "custom"
       techs: ["*"]
       YAML
     builder = OutputBuilderPassiveScan.new(terminal_options)

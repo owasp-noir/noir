@@ -104,6 +104,8 @@ describe "OutputBuilderJson" do
     passive_result = json["passive_results"][0]
     passive_result["file_path"].as_s.should eq("test.cr")
     passive_result["line_number"].as_i.should eq(10)
+    passive_result["extract"].as_s.should eq("[REDACTED]")
+    output.should_not contain("test finding")
   end
   it "omits empty ai_context buckets from endpoint JSON" do
     options = {

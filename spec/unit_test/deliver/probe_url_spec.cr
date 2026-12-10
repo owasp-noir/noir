@@ -22,9 +22,9 @@ end
 describe "Deliver#probe_url" do
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(".")])
-  probe = ProbeUrlProbe.new(options)
+  probe = ProbeUrlProbe.new(options.merge({"url" => YAML::Any.new("http://h")}))
 
-  it "scopes AI-only probe URLs using all recorded analyzer contributions" do
+  it "scopes probe URLs independently of analyzer contributions" do
     scoped_options = options.dup
     scoped_options["url"] = YAML::Any.new("http://127.0.0.1:8000/base")
     scoped = ProbeUrlProbe.new(scoped_options)
@@ -39,33 +39,31 @@ describe "Deliver#probe_url" do
     ai.origins = [Origin.new("ai", "implementation")]
     scoped.url_for(Endpoint.new(other_url, "GET", details: ai)).should be_nil
     ai.technologies = ["ai", "oas3"]
-    scoped.url_for(Endpoint.new(other_url, "GET", details: ai)).should eq(other_url)
+    scoped.url_for(Endpoint.new(other_url, "GET", details: ai)).should be_nil
     ai.technologies = ["ai"]
     ai.origins = [Origin.new("ai", "implementation"), Origin.new("oas3", "declaration")]
-    scoped.url_for(Endpoint.new(other_url, "GET", details: ai)).should eq(other_url)
+    scoped.url_for(Endpoint.new(other_url, "GET", details: ai)).should be_nil
   end
 
-  it "skips AI-only URLs whose authority other URL parsers read differently" do
+  it "requires a valid configured origin for any HTTP probe" do
     scoped_options = options.dup
     scoped_options["url"] = YAML::Any.new("http://127.0.0.1:8000")
     scoped = ProbeUrlProbe.new(scoped_options)
-    ai = Details.new
-    ai.technology = "ai"
-    static = Details.new
-    static.technology = "oas3"
-    # Crystal's URI reads 127.0.0.1:8000 as the host of each of these, so
-    # the origin check alone passes them; WHATWG (and a proxy that follows
-    # it) reads `evil.example` for the backslash form.
-    {"http://evil.example\\@127.0.0.1:8000/users",
-     "http://evil.example@127.0.0.1:8000/users",
-     "HTTP://127.0.0.1:8000/users"}.each do |url|
-      scoped.url_for(Endpoint.new(url, "GET", details: ai)).should be_nil
-    end
-    # Rebased onto -u, or spelled exactly like it: still probed.
-    scoped.url_for(Endpoint.new("http://127.0.0.1:8000/users", "GET", details: ai)).should eq("http://127.0.0.1:8000/users")
-    scoped.url_for(Endpoint.new("http://127.0.0.1:8000?x=1", "GET", details: ai)).should eq("http://127.0.0.1:8000?x=1")
-    # Static rows keep their by-design behaviour.
-    scoped.url_for(Endpoint.new("http://evil.example@127.0.0.1:8000/users", "GET", details: static)).should_not be_nil
+    scoped.url_for(Endpoint.new("http://127.0.0.1:8000/users", "GET")).should eq("http://127.0.0.1:8000/users")
+    scoped.url_for(Endpoint.new("http://127.0.0.1:8001/users", "GET")).should be_nil
+    scoped.url_for(Endpoint.new("https://127.0.0.1:8000/users", "GET")).should be_nil
+    scoped.url_for(Endpoint.new("http://user@127.0.0.1:8000/users", "GET")).should be_nil
+    ProbeUrlProbe.new(options).url_for(Endpoint.new("http://127.0.0.1:8000/users", "GET")).should be_nil
+  end
+
+  it "accepts matching origins with an explicit default port and mixed case" do
+    scoped = ProbeUrlProbe.new(options.merge({"url" => YAML::Any.new("http://Example.test:80/base")}))
+    scoped.url_for(Endpoint.new("HTTP://EXAMPLE.TEST/a", "GET")).should eq("http://example.test/a")
+  end
+
+  it "builds the request using the configured IPv6 origin" do
+    scoped = ProbeUrlProbe.new(options.merge({"url" => YAML::Any.new("http://[::1]:8080/base")}))
+    scoped.url_for(Endpoint.new("http://[::1]:8080/a", "GET")).should eq("http://[::1]:8080/a")
   end
 
   it "treats camelCase numeric names (userId, orderNumber, pageIndex) as numbers" do
@@ -121,8 +119,9 @@ describe "Deliver#probe_url" do
     end
 
     it "keeps the port colon and mid-segment text out of it" do
+      scoped = ProbeUrlProbe.new(options.merge({"url" => YAML::Any.new("http://host:8080")}))
       endpoint = path_endpoint("http://host:8080/profiles/celeb_:USERNAME", "USERNAME")
-      probe.url_for(endpoint).should eq("http://host:8080/profiles/celeb_:USERNAME")
+      scoped.url_for(endpoint).should eq("http://host:8080/profiles/celeb_:USERNAME")
     end
   end
 

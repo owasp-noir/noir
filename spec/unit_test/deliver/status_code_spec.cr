@@ -172,9 +172,10 @@ private class ExposedStatusCodeProbe < StatusCodeProbe
   end
 end
 
-private def base_probe_options : Hash(String, YAML::Any)
+private def base_probe_options(target_url = "") : Hash(String, YAML::Any)
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new("noir")])
+  options["url"] = YAML::Any.new(target_url)
   options
 end
 
@@ -186,6 +187,7 @@ describe StatusCodeProbe do
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new("noir")])
   options["exclude_codes"] = YAML::Any.new("404")
+  options["url"] = YAML::Any.new("http://example.com")
 
   probe = -> { TestStatusCodeProbe.new(options, NoirLogger.new(false, false, false, true)) }
 
@@ -270,7 +272,7 @@ describe StatusCodeProbe do
     headers["X-Api-Key"].should eq("k")
   end
 
-  it "withholds --probe-header from endpoints off the --url origin" do
+  it "skips status requests outside the configured origin" do
     header_options = options.dup
     header_options["probe_header"] = YAML::Any.new([YAML::Any.new("Authorization: Bearer t")])
     header_options["url"] = YAML::Any.new("http://target.example")
@@ -278,10 +280,11 @@ describe StatusCodeProbe do
     runner = TestStatusCodeProbe.new(header_options, NoirLogger.new(false, false, false, true))
     runner.apply([Endpoint.new("http://example.com/200", "GET")])
 
-    runner.last_request_headers.should eq({} of String => String)
+    runner.last_request_url.should be_nil
+    runner.last_request_headers.should be_nil
   end
 
-  it "keeps off-origin AI-only endpoints without requesting their status" do
+  it "keeps off-origin endpoints without requesting their status" do
     scoped = options.dup
     scoped["url"] = YAML::Any.new("http://127.0.0.1:8000")
     runner = TestStatusCodeProbe.new(scoped, NoirLogger.new(false, false, false, true))
@@ -299,7 +302,7 @@ describe StatusCodeProbe do
     result = runner.apply(endpoints)
 
     result.map(&.url).should eq(endpoints.map(&.url))
-    result.map(&.details.status_code).should eq([nil, 200, 200])
+    result.map(&.details.status_code).should eq([nil, nil, 200])
   end
 
   it "uses GET as the representative status probe for synthetic ANY methods" do
@@ -338,7 +341,7 @@ describe StatusCodeProbe do
         redirector = CountingServer.new(302, final.url_for("/final"))
         begin
           endpoint = Endpoint.new(redirector.url_for("/redirect"), "GET")
-          result = probe_for(base_probe_options).apply([endpoint])
+          result = probe_for(base_probe_options(redirector.url_for(""))).apply([endpoint])
 
           # Crest's max_redirects defaults to 10 and `Redirector#follow` only
           # stops at `<= 0`, so pre-fix the probe silently walked to /final
@@ -363,7 +366,7 @@ describe StatusCodeProbe do
       begin
         redirector = CountingServer.new(302, final.url_for("/final"))
         begin
-          probe_options = base_probe_options
+          probe_options = base_probe_options(redirector.url_for(""))
           probe_options["exclude_codes"] = YAML::Any.new("302")
           result = probe_for(probe_options).apply([Endpoint.new(redirector.url_for("/redirect"), "GET")])
 
@@ -384,7 +387,7 @@ describe StatusCodeProbe do
       server = CountingServer.new(200)
       begin
         endpoint = Endpoint.new(server.url_for("/graphql#Query.user"), "POST")
-        result = probe_for(base_probe_options).apply([endpoint])
+        result = probe_for(base_probe_options(server.url_for(""))).apply([endpoint])
 
         server.resources.should eq(["/graphql"])
         result.first.url.should end_with("/graphql#Query.user")
@@ -398,7 +401,7 @@ describe StatusCodeProbe do
       begin
         endpoints = (1..12).map { |i| Endpoint.new(server.url_for("/r#{i}"), "GET") }
 
-        result = probe_for(base_probe_options).apply(endpoints)
+        result = probe_for(base_probe_options(server.url_for(""))).apply(endpoints)
 
         result.map(&.url).should eq(endpoints.map(&.url))
         result.each(&.details.status_code.should(eq(200)))
@@ -415,7 +418,7 @@ describe StatusCodeProbe do
       begin
         endpoints = (1..8).map { |i| Endpoint.new(server.url_for("/hang#{i}"), "GET") }
 
-        probe_options = base_probe_options
+        probe_options = base_probe_options(server.url_for(""))
         probe_options["concurrency"] = YAML::Any.new("8")
         started = Time.instant
         result = ImpatientStatusCodeProbe.new(probe_options, NoirLogger.new(false, false, false, true)).apply(endpoints)
@@ -437,7 +440,7 @@ describe StatusCodeProbe do
       begin
         endpoints = (1..12).map { |i| Endpoint.new(server.url_for("/c#{i}"), "GET") }
 
-        probe_options = base_probe_options
+        probe_options = base_probe_options(server.url_for(""))
         probe_options["concurrency"] = YAML::Any.new("3")
         probe_for(probe_options).apply(endpoints)
 

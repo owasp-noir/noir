@@ -48,6 +48,21 @@ module NoirPassiveScan
       record_rule_failure(rule, file_path, ex)
     end
 
+    # A custom rule can report the same line under a different category.
+    # Mask that copy too so the secret cannot reappear in another finding.
+    return results if results.size < 2
+
+    secret_lines = Set(Int32).new
+    results.each do |result|
+      secret_lines.add(result.line_number) if result.secret?
+    end
+    unless secret_lines.empty?
+      results.map! do |result|
+        result.extract = PassiveScanResult::REDACTED_EXTRACT if secret_lines.includes?(result.line_number)
+        result
+      end
+    end
+
     results
   end
 

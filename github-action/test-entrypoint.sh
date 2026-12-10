@@ -35,6 +35,9 @@ run_action() {
   local ws; ws="$(mktemp -d)"
   mkdir "$ws/workspace"
   cp -R "$FIXTURE" "$ws/workspace/src"
+  if [[ "$scenario" == json || "$scenario" == jsonl ]]; then
+    printf '%s\n' 'AWS_SECRET_ACCESS_KEY = "noir-ci-fixture-value"' > "$ws/workspace/src/secret-fixture.txt"
+  fi
   touch "$ws/.noir-output"
   if docker run --rm \
       -v "$ws/workspace":/github/workspace \
@@ -86,10 +89,11 @@ json_contract_scenario() {
       note_fail "endpoints is not valid JSON with a non-empty endpoints[]"
     fi
     pr="$(printf '%s\n' "$out" | sed -n 's/^passive_results=//p')"
-    if printf '%s' "$pr" | jq -e 'type == "array"' >/dev/null 2>&1; then
-      note_pass "passive_results is a JSON array"
+    if printf '%s' "$pr" | jq -e 'type == "array" and any(.[]; .id == "aws-access-key" and .extract == "[REDACTED]")' >/dev/null 2>&1 &&
+      ! grep -qF 'noir-ci-fixture-value' "$ws/.noir-output" "$ws/stdout" "$ws/stderr"; then
+      note_pass "passive_results contains the masked finding and the fixture value never reaches CI output"
     else
-      note_fail "passive_results is not a JSON array"
+      note_fail "expected a masked finding with no fixture value in CI output"
     fi
   fi
 }

@@ -435,6 +435,8 @@ struct PassiveScanResult
   include YAML::Serializable
   property id, info, category, techs, file_path, line_number, extract
 
+  REDACTED_EXTRACT = "[REDACTED]"
+
   def initialize(passive_scan : PassiveScan, file_path : String, line_number : Int32, extract : String)
     @id = passive_scan.id
     @info = passive_scan.info
@@ -442,6 +444,12 @@ struct PassiveScanResult
     @techs = passive_scan.techs
     @file_path = file_path
     @line_number = line_number
-    @extract = extract
+    # Word rules may match a variable name without identifying the value's
+    # boundaries. Mask the whole line, including any adjacent credentials.
+    @extract = secret? ? REDACTED_EXTRACT : extract
+  end
+
+  def secret? : Bool
+    @category.strip.compare("secret", case_insensitive: true) == 0
   end
 end

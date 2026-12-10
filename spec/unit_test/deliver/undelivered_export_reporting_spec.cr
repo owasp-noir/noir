@@ -50,7 +50,9 @@ describe "undelivered export reporting" do
   end
 
   it "records probes that could not be sent" do
-    sender = SendReq.new(create_test_options)
+    options = create_test_options
+    options["url"] = YAML::Any.new(UNREACHABLE)
+    sender = SendReq.new(options)
     sender.run(endpoints)
 
     # The existing counter still says what it said; the point is that the
@@ -67,6 +69,7 @@ describe "undelivered export reporting" do
   it "records proxy probes that could not be sent" do
     options = create_test_options
     options["probe_via"] = YAML::Any.new(UNREACHABLE)
+    options["url"] = YAML::Any.new(UNREACHABLE)
     SendWithProxy.new(options).run(endpoints)
 
     gaps = deliver_gaps

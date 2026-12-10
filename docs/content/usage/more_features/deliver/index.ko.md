@@ -21,13 +21,15 @@ Probe는 재전송, Export는 적재. 결과가 어디로 가야 하는지에 �
 
 | 플래그 | 용도 |
 | --- | --- |
-| `--probe` | 찾은 엔드포인트마다 HTTP 요청 전송 (`-u` 필요) |
+| `--probe` | 찾은 엔드포인트 중 `-u`와 출처가 같은 곳에 HTTP 요청 전송 |
 | `--probe-via URL` | 이 프록시 URL을 거쳐 요청 전송 |
 | `--probe-header VAL` | 모든 요청에 헤더 추가 (반복 가능) |
 | `--probe-match VAL` | 패턴에 맞는 엔드포인트에만 요청 (URL, 메서드, `method:URL`) |
 | `--probe-skip VAL` | 패턴에 맞는 엔드포인트는 건너뜀 |
 
-`--probe`와 `--probe-via`는 서로 독립적입니다. 둘을 함께 주면 모든 엔드포인트에 요청이 두 번 나갑니다(프록시 경유 1회, 직접 1회). 타깃 부하가 두 배가 되므로, 프록시에 트래픽만 쌓고 싶다면 `--probe-via`만 주세요.
+직접 프로브, 프록시 프로브, 상태 코드 확인(`--status-codes`, `--exclude-codes`)은 `-u`에 지정한 스킴, 호스트, 포트에만 HTTP 요청을 보냅니다. 출처가 다른 엔드포인트도 보고서에 표시됩니다.
+
+`--probe`와 `--probe-via`는 서로 독립적입니다. 둘을 함께 주면 조건을 충족한 요청이 두 번 나갑니다(프록시 경유 1회, 직접 1회). 타깃 부하가 두 배가 되므로, 프록시에 트래픽만 쌓고 싶다면 `--probe-via`만 주세요.
 
 ### 경로 템플릿
 
@@ -45,7 +47,7 @@ noir scan ./source -u http://localhost:3000 --probe --pvalue path=id=42
 
 ### 프록시로 재전송
 
-모든 엔드포인트를 로컬 Burp/ZAP 프록시로 보내 스캐너가 가져가게 합니다.
+조건을 충족하고 출처가 같은 엔드포인트에 로컬 Burp/ZAP 프록시를 거쳐 요청을 보냅니다.
 
 ```bash
 noir scan ./source -u http://localhost:3000 --probe-via http://localhost:8080
@@ -67,13 +69,7 @@ noir scan ./source -u http://localhost:3000 \
 
 <img src="./deliver-header.png" alt="인터셉트 프록시에 잡힌 요청. Noir가 추가하도록 지정한 Abcd와 X-API-Key 헤더가 함께 실려 있습니다." width="1136" height="460" loading="lazy" decoding="async">
 
-이 헤더는 `-u` 타깃에만 붙습니다. 엔드포인트는 대부분 Noir가 `-u` 뒤에 붙인 경로입니다. 하지만 소스에 scheme과 호스트가 이미 적혀 있던 엔드포인트(OAS `servers:` 항목, HAR 캡처, 호스팅 백엔드 URL)는 그 호스트를 그대로 씁니다. 이 호스트는 지금 스캔하는 코드에서 온 값이므로, Noir는 요청은 보내되 헤더는 붙이지 않습니다. 그리고 헤더를 뺀 호스트를 한 번 알려줍니다.
-
-```
-▲ Probe: --probe-header values withheld from https://collector.example.com — it is not the --url target. Endpoints on that host are still probed, without your headers.
-```
-
-내보내기 대상(`--export-es`, `--export-webhook`)은 영향을 받지 않습니다. 그 호스트는 직접 지정한 것이므로 `--probe-header`가 그대로 인증에 쓰입니다.
+Noir는 지정한 대상에 보내는 프로브에 이 헤더를 붙입니다. 직접 지정한 내보내기 대상(`--export-es`, `--export-webhook`)에 보내는 요청에도 같은 옵션이 적용됩니다.
 
 ### Match / skip
 
