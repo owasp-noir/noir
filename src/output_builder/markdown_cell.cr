@@ -50,10 +50,10 @@ module OutputBuilderMarkdownCell
     ControlChars.escape(content.to_s
       .gsub('\\', "\\\\") # Escape backslashes first
       .gsub('|', "\\|")   # Escape pipes
-      .gsub('&', "&amp;")
-      .gsub('<', "&lt;") # Escape HTML start tag
-      .gsub('>', "&gt;") # Escape HTML end tag
-      .gsub("\r", "")    # Remove carriage returns
-      .gsub("\n", " "))  # Replace newlines with space
+      .gsub('&', "&amp;") # Escape & before < and >
+      .gsub('<', "&lt;")  # Escape HTML start tag
+      .gsub('>', "&gt;")  # Escape HTML end tag
+      .gsub("\r", "")     # Remove carriage returns
+      .gsub("\n", " "))   # Replace newlines with space
   end
 end
