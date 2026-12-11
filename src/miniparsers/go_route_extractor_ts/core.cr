@@ -2577,8 +2577,42 @@ module Noir
       key = "#{Noir::TreeSitter.node_text(function, source)}()"
       if !router_fields.includes?(key) && Noir::TreeSitter.node_type(function) == "selector_expression"
         key = Noir::TreeSitter.field(function, "field").try { |f| ".#{Noir::TreeSitter.node_text(f, source)}()" } || return
+        # `srv.V1()` on a variable declared as `&Server{...}` (or a
+        # `s *Server` parameter or receiver) takes `(Server).V1()` when the
+        # package records one (see `accessor_prefixes`).
+        operand = Noir::TreeSitter.field(function, "operand")
+        if router_fields.includes?(key) && operand && Noir::TreeSitter.node_type(operand) == "identifier" &&
+           (type = declared_type(operand, source)) && router_fields.includes?("(#{type})#{key}")
+          key = "(#{type})#{key}"
+        end
       end
       {key, ""} if router_fields.includes?(key)
+    end
+
+    # The package type an identifier is declared with: a parameter or
+    # receiver (`s *Server`), `var s *Server`, or `s := &Server{...}`.
+    # Nil for another package's type, a value read from a call, or a name
+    # last bound by a plain assignment.
+    private def declared_type(ident : LibTreeSitter::TSNode, source : String) : String?
+      name = Noir::TreeSitter.node_text(ident, source)
+      binding = lexical_binding(ident, name, source)
+      binding ||= begin
+        found = nil
+        Noir::TreeSitter.each_named_child(tree_root(ident)) do |decl|
+          found ||= statement_binding(decl, name, source) if Noir::TreeSitter.node_type(decl) == "var_declaration"
+        end
+        found
+      end
+      return if binding.nil? || binding.range
+      declaration = binding.declaration
+      kind = Noir::TreeSitter.node_type(declaration)
+      type = Noir::TreeSitter.field(declaration, "type") if kind.in?("parameter_declaration", "var_spec")
+      if type.nil? && kind.in?("var_spec", "short_var_declaration") && (value = binding.value)
+        value = Noir::TreeSitter.field(value, "operand") || return if Noir::TreeSitter.node_type(value) == "unary_expression"
+        type = Noir::TreeSitter.field(value, "type") if Noir::TreeSitter.node_type(value) == "composite_literal"
+      end
+      text = type.try { |t| Noir::TreeSitter.node_text(t, source).lchop('*').split('[').first } || return
+      text if text.matches?(/\A\w+\z/)
     end
 
     # A function or method declaration: its name, its declared result as
@@ -2609,6 +2643,185 @@ module Noir
         end
       end
       found
+    end
+
+    # The package-level variables of `source`, name to the type as
+    # written (`var api *gin.RouterGroup`). Without one, the type of a
+    # composite literal (`&Server{...}` -> `Server`), the callee of a call
+    # (`gin.Default()`), else "".
+    def package_var_types(source : String) : Hash(String, String)
+      found = Hash(String, String).new
+      Noir::TreeSitter.parse_go(source) do |root|
+        Noir::TreeSitter.each_named_child(root) do |decl|
+          next unless Noir::TreeSitter.node_type(decl) == "var_declaration"
+          specs = [decl]
+          while list = specs.pop?
+            Noir::TreeSitter.each_named_child(list) do |spec|
+              specs << spec if Noir::TreeSitter.node_type(spec) == "var_spec_list"
+              next unless Noir::TreeSitter.node_type(spec) == "var_spec"
+              type = Noir::TreeSitter.field(spec, "type")
+              names = [] of String
+              Noir::TreeSitter.each_named_child(spec) do |id|
+                names << Noir::TreeSitter.node_text(id, source) if Noir::TreeSitter.node_type(id) == "identifier"
+              end
+              names.each_with_index do |name, index|
+                found[name] = if type
+                                Noir::TreeSitter.node_text(type, source)
+                              else
+                                initializer_type(lexical_value(Noir::TreeSitter.field(spec, "value"), index, names.size), source)
+                              end
+              end
+            end
+          end
+        end
+      end
+      found
+    end
+
+    # `Server` for `&Server{...}`, `gin.Default()` for a call, else "".
+    private def initializer_type(value : LibTreeSitter::TSNode?, source : String) : String
+      value = Noir::TreeSitter.field(value, "operand") if value && Noir::TreeSitter.node_type(value) == "unary_expression"
+      return "" unless value
+      case Noir::TreeSitter.node_type(value)
+      when "composite_literal"
+        Noir::TreeSitter.field(value, "type").try { |t| Noir::TreeSitter.node_text(t, source) } || ""
+      when "call_expression"
+        Noir::TreeSitter.field(value, "function").try { |f| "#{Noir::TreeSitter.node_text(f, source)}()" } || ""
+      else
+        ""
+      end
+    end
+
+    # An accessor `router_accessors` lists, with its receiver type (nil
+    # for a function, "" when unread) and the group prefix it returns.
+    record AccessorPrefix, name : String, receiver : String?, result : String, prefix : String
+
+    # Each accessor's prefix, read by evaluating every returned expression
+    # the way a route's receiver chain is read: `s.Group("/v1", mw)`,
+    # `s.V1().Group("/adm")` (an accessor key `router_fields` lists, its
+    # prefix in `groups`), or a local `g := s.Group("/v2"); return g`.
+    # `receiver_roots[type]` names the receiver's root-router members: ""
+    # for the receiver itself, else a field (`router` for `s.router`); any
+    # other receiver, or any other field of it, is unread (see
+    # `field_prefix`). A package-level name, or the root of a chain on
+    # one, is read from `groups` as a route on it is; one of `group_vars` (declared as a
+    # group type) that `groups` does not hold is unread. A name bound in
+    # the function is read only from that binding: unread when it may be
+    # reassigned or its value is not a group. Returns that disagree make
+    # the prefix unread; one that is not a group keeps the name-only
+    # reading of `router_accessors`.
+    def accessor_prefixes(source : String, groups : Hash(String, String), router_fields : Set(String),
+                          receiver_roots : Hash(String, Set(String)), string_seed : Hash(String, String)? = nil,
+                          group_vars : Set(String) = Set(String).new) : Array(AccessorPrefix)
+      found = [] of AccessorPrefix
+      Noir::TreeSitter.parse_go(source) do |root|
+        values = collect_string_values(root, source, string_seed)
+        Noir::TreeSitter.each_named_child(root) do |decl|
+          kind = Noir::TreeSitter.node_type(decl)
+          next unless kind == "function_declaration" || kind == "method_declaration"
+          name = Noir::TreeSitter.field(decl, "name")
+          result = Noir::TreeSitter.field(decl, "result")
+          body = Noir::TreeSitter.field(decl, "body")
+          params = Noir::TreeSitter.field(decl, "parameters")
+          next unless name && result && body && params && Noir::TreeSitter.first_named_child(params).nil?
+          next if Noir::TreeSitter.node_type(result) == "parameter_list"
+          receiver = (receiver_type(decl, source) || "" if kind == "method_declaration")
+          roots = receiver.try { |type| receiver_roots[type]? } || Set(String).new
+          names = Set(String?).new
+          prefixes = [] of String?
+          each_return_value(body) do |expr|
+            names << receiver_key(expr, source)
+            prefixes << accessor_return_prefix(expr, decl, roots, source, groups, router_fields, values, group_vars, 0)
+          end
+          prefix = if prefixes.empty? || prefixes.includes?(nil)
+                     (names.first.try { |n| groups[n]? } if names.size == 1) || ""
+                   else
+                     prefixes.uniq.size == 1 ? prefixes.first.as(String) : UNREAD_PREFIX.to_s
+                   end
+          found << AccessorPrefix.new(Noir::TreeSitter.node_text(name, source), receiver, Noir::TreeSitter.node_text(result, source), prefix)
+        end
+      end
+      found
+    end
+
+    # The bare type name of a method's receiver (`*Server[T]` -> `Server`).
+    private def receiver_type(decl : LibTreeSitter::TSNode, source : String) : String?
+      list = Noir::TreeSitter.field(decl, "receiver") || return
+      param = Noir::TreeSitter.first_named_child(list) || return
+      type = Noir::TreeSitter.field(param, "type") || return
+      text = Noir::TreeSitter.node_text(type, source).lchop('*').split('[').first
+      text if text.matches?(/\A\w+\z/)
+    end
+
+    # Whether `ident` names the receiver of method `decl`.
+    private def receiver_bound?(ident : LibTreeSitter::TSNode, decl : LibTreeSitter::TSNode, source : String) : Bool
+      receiver = Noir::TreeSitter.field(decl, "receiver") || return false
+      binding = lexical_binding(ident, Noir::TreeSitter.node_text(ident, source), source) || return false
+      Noir::TreeSitter.parent(binding.declaration).try(&.id) == receiver.id
+    end
+
+    # The prefix of the group `expr` evaluates to inside accessor `decl`
+    # (see `accessor_prefixes`), nil when `expr` is not a group.
+    private def accessor_return_prefix(expr : LibTreeSitter::TSNode, decl : LibTreeSitter::TSNode, roots : Set(String),
+                                       source : String, groups : Hash(String, String), router_fields : Set(String),
+                                       values : Hash(String, String), group_vars : Set(String), depth : Int32) : String?
+      return if depth > 8
+      case Noir::TreeSitter.node_type(expr)
+      when "identifier"
+        name = Noir::TreeSitter.node_text(expr, source)
+        binding = lexical_binding(expr, name, source)
+        return groups[name]? || (group_vars.includes?(name) ? UNREAD_PREFIX.to_s : "") unless binding
+        return roots.includes?("") ? "" : UNREAD_PREFIX.to_s if receiver_bound?(expr, decl, source)
+        value = binding.value
+        return UNREAD_PREFIX.to_s if binding.range || value.nil? || reassigned?(binding.declaration, expr, name, source)
+        accessor_return_prefix(value, decl, roots, source, groups, router_fields, values, group_vars, depth + 1) || UNREAD_PREFIX.to_s
+      when "selector_expression"
+        field_prefix(expr, decl, roots, source, groups)
+      when "call_expression"
+        router_name, chain = router_operand_info(expr, source, groups, "Group", [] of String, values, router_fields) || return
+        chain_root = expr
+        while Noir::TreeSitter.node_type(chain_root) == "call_expression"
+          function = Noir::TreeSitter.field(chain_root, "function")
+          break unless function && Noir::TreeSitter.node_type(function) == "selector_expression"
+          chain_root = Noir::TreeSitter.field(function, "operand") || break
+        end
+        root_kind = Noir::TreeSitter.node_type(chain_root)
+        root_prefix = if Noir::TreeSitter.node_text(chain_root, source) != router_name
+                        groups[router_name]? || ""
+                      elsif root_kind == "identifier"
+                        accessor_return_prefix(chain_root, decl, roots, source, groups, router_fields, values, group_vars, depth + 1) || return
+                      elsif root_kind == "selector_expression"
+                        field_prefix(chain_root, decl, roots, source, groups)
+                      else
+                        groups[router_name]? || ""
+                      end
+        chain.empty? ? root_prefix : group_join(root_prefix, chain)
+      end
+    end
+
+    # The prefix of the group a field path (`s.api`, `app.api`) holds
+    # inside accessor `decl`. The group map keys a field by the variable
+    # it was set through, not by its struct type, so a key can stand for
+    # a field of another type (`s.api` set in `(*Other).setup`) or miss
+    # one set through another name (`srv.api = ...`). Only a receiver's
+    # root-router member (`s.engine`) is read, as no prefix; a package-level
+    # variable's field is read from the map. Any other field is unread.
+    private def field_prefix(selector : LibTreeSitter::TSNode, decl : LibTreeSitter::TSNode, roots : Set(String),
+                             source : String, groups : Hash(String, String)) : String
+      unread = UNREAD_PREFIX.to_s
+      key = receiver_key(selector, source) || return unread
+      operand = Noir::TreeSitter.field(selector, "operand") || return unread
+      root = operand
+      while Noir::TreeSitter.node_type(root) == "selector_expression"
+        root = Noir::TreeSitter.field(root, "operand") || return unread
+      end
+      if receiver_bound?(root, decl, source)
+        field = Noir::TreeSitter.field(selector, "field")
+        direct = Noir::TreeSitter.node_type(operand) == "identifier"
+        return direct && field && roots.includes?(Noir::TreeSitter.node_text(field, source)) ? "" : unread
+      end
+      return unread if lexical_binding(root, Noir::TreeSitter.node_text(root, source), source)
+      groups[key]? || unread
     end
 
     private def group_chain_operand_info(call : LibTreeSitter::TSNode,

@@ -446,8 +446,13 @@ module Analyzer::Go
     record RouterReceivers, fields : Hash(String, Set(String)), accessors : Hash(String, Hash(String, String)),
       import_dirs : Hash(String, String), struct_fields : Hash(String, Hash(String, Array(String)))
 
+    # `accessor_root` (Gin: `Engine`) opts into `evaluate_accessor_chains`,
+    # which reads each accessor's prefix from the expressions it returns.
     def package_router_fields(file_contents : Hash(String, String), types : Hash(String, Array(String)),
-                              import_dirs : Hash(String, String), package_groups : Hash(String, Hash(String, String))) : RouterReceivers
+                              import_dirs : Hash(String, String), package_groups : Hash(String, Hash(String, String)),
+                              *, accessor_root : String? = nil, string_seed : Hash(String, String)? = nil) : RouterReceivers
+      accessor_files = [] of String
+      receiver_roots = Hash(String, Hash(String, Set(String))).new
       routers = Hash(String, Set(String)).new
       others = Hash(String, Set(String)).new
       # dir -> struct name -> its router fields, for embedding packages.
@@ -474,6 +479,13 @@ module Analyzer::Go
               name = field.embedded ? field.type.split('[').first.rpartition('.').last : field.name
               ((router ? routers : others)[dir] ||= Set(String).new) << name
               ((struct_routers[dir] ||= Hash(String, Array(String)).new)[struct_name] ||= [] of String) << name if router
+              next unless accessor_root && router
+              # The struct's root-router members: "" for an embedded root
+              # router (the struct is one), "\0" for another embedded router.
+              root = root_type?(field.type, accessor_root)
+              members = (receiver_roots[dir] ||= Hash(String, Set(String)).new)[struct_name] ||= Set(String).new
+              members << name if root
+              members << (root ? "" : "\0") if field.embedded
             end
           end
         end
@@ -482,11 +494,84 @@ module Analyzer::Go
           next unless router_type?(accessor.result, aliases, types)
           prefix = accessor.returns.try { |name| package_groups[dir]?.try(&.[name]?) } || ""
           (accessors[dir] ||= Hash(String, String).new)["#{accessor.method ? "." : ""}#{accessor.name}()"] = prefix
+          accessor_files << path if accessor_root && accessor_files.last? != path
         end
       end
       embedded_router_fields(file_contents, struct_routers, import_dirs, routers) unless struct_routers.empty? || import_dirs.empty?
       routers.each { |dir, found| others[dir]?.try { |o| found.subtract(o) } }
-      RouterReceivers.new(routers, accessors, import_dirs, struct_routers)
+      receivers = RouterReceivers.new(routers, accessors, import_dirs, struct_routers)
+      if accessor_root && !accessor_files.empty?
+        receiver_roots.each_value &.each_value { |members| members.delete("") if members.includes?("\0") }
+        evaluate_accessor_chains(receivers, file_contents, accessor_files, types, package_groups, receiver_roots, string_seed, accessor_root)
+      end
+      receivers
+    end
+
+    # Re-reads every accessor's prefix through
+    # `TreeSitterGoRouteExtractor#accessor_prefixes` until none changes, so
+    # one built on another (`s.V1().Group("/adm")`) sees it. A method is
+    # also keyed by its receiver type (`(Server).V1()`), which a call on a
+    # variable of that declared type takes. Accessors sharing a key with
+    # different prefixes leave it unread. `receiver_roots` holds, per
+    # package and struct, its root-router members. An accessor declared to
+    # return the `root` type has no prefix.
+    private def evaluate_accessor_chains(receivers : RouterReceivers, file_contents : Hash(String, String), files : Array(String),
+                                         types : Hash(String, Array(String)), package_groups : Hash(String, Hash(String, String)),
+                                         receiver_roots : Hash(String, Hash(String, Set(String))), string_seed : Hash(String, String)?,
+                                         root : String)
+      # A returned `s.Group(BasePath + "/v3")` reads the package-level
+      # strings of every file in the accessor's package; a name two files
+      # define differently is left out. A package-level variable not known
+      # to hold a `root` router (see `root_var?`) is a group whose prefix
+      # only the group map knows.
+      seeds = Hash(String, Hash(String, String)).new
+      group_vars = Hash(String, Set(String)).new
+      files.map { |path| File.dirname(path) }.uniq!.each do |dir|
+        seed = seeds[dir] = string_seed.try(&.dup) || Hash(String, String).new
+        conflicts = Set(String).new
+        vars = group_vars[dir] = Set(String).new
+        file_contents.each do |path, content|
+          next if File.dirname(path) != dir || go_test_path?(path)
+          Noir::TreeSitterGoRouteExtractor.extract_string_values(content, top_level_only: true).each do |name, value|
+            conflicts << name if seed.put_if_absent(name) { value } != value
+          end
+          next unless content.includes?("var")
+          aliases = Noir::GoCalleeExtractor.extract_import_aliases(content)
+          struct_roots = receiver_roots[dir]? || Hash(String, Set(String)).new
+          Noir::TreeSitterGoRouteExtractor.package_var_types(content).each do |name, type|
+            vars << name unless root_var?(type, root, aliases, types, struct_roots)
+          end
+        end
+        conflicts.each { |name| seed.delete(name) }
+      end
+      (receivers.accessors.sum { |_, found| found.size } + 1).times do
+        read = Hash(String, Hash(String, Set(String))).new
+        files.each do |path|
+          content = file_contents[path]
+          dir = File.dirname(path)
+          aliases = Noir::GoCalleeExtractor.extract_import_aliases(content)
+          keys, groups = file_router_receivers(receivers, path, content, ts_groups_for_directory(package_groups, dir))
+          roots = receiver_roots[dir]? || Hash(String, Set(String)).new
+          Noir::TreeSitterGoRouteExtractor.accessor_prefixes(content, groups, keys, roots, seeds[dir], group_vars[dir]).each do |accessor|
+            next unless router_type?(accessor.result, aliases, types)
+            found = read[dir] ||= Hash(String, Set(String)).new
+            receiver = accessor.receiver
+            prefix = root_type?(accessor.result, root) ? "" : accessor.prefix
+            (found["#{receiver ? "." : ""}#{accessor.name}()"] ||= Set(String).new) << prefix
+            (found["(#{receiver}).#{accessor.name}()"] ||= Set(String).new) << prefix if receiver && !receiver.empty?
+          end
+        end
+        changed = false
+        read.each do |dir, found|
+          known = receivers.accessors[dir] ||= Hash(String, String).new
+          found.each do |key, prefixes|
+            prefix = prefixes.size == 1 ? prefixes.first : Noir::TreeSitterGoRouteExtractor::UNREAD_PREFIX.to_s
+            changed ||= known[key]? != prefix
+            known[key] = prefix
+          end
+        end
+        break unless changed
+      end
     end
 
     # Index the caller placements of group-typed fields before scanning
@@ -505,6 +590,25 @@ module Analyzer::Go
       result.each_value do |fields|
         fields.reject! { |_, placements| placements.all? { |p| p == Noir::TreeSitterGoRouteExtractor::UNREAD_PREFIX.to_s } }
       end
+    end
+
+    # Whether `type_text` (`*gin.Engine`) names the `root` router type.
+    private def root_type?(type_text : String, root : String) : Bool
+      type_text.strip.lchop('*').split('[').first.rpartition('.').last == root
+    end
+
+    # Whether a package-level variable of `type_text` (see
+    # `TreeSitterGoRouteExtractor#package_var_types`) holds a `root`
+    # router: declared as one or as a struct embedding one, or set from
+    # the framework's `New()` / `Default()`.
+    private def root_var?(type_text : String, root : String, aliases : Hash(String, String),
+                          types : Hash(String, Array(String)), struct_roots : Hash(String, Set(String))) : Bool
+      if call = type_text.rchop?("()")
+        qualifier, _, function = call.rpartition('.')
+        import_path = aliases[qualifier]?.try(&.gsub(/\/v\d+(?=\/|\z)/, ""))
+        return !!(import_path && types.has_key?(import_path) && function.in?("New", "Default"))
+      end
+      root_type?(type_text, root) || !!struct_roots[type_text.lchop('*').split('[').first]?.try(&.includes?(""))
     end
 
     # Whether `type_text` (`*gin.Engine`, `gin.IRouter`) names one of the
@@ -554,7 +658,7 @@ module Analyzer::Go
       aliases = nil
       receivers.accessors.each do |accessor_dir, found|
         next if accessor_dir == dir
-        exported = found.reject { |key, _| key.starts_with?('.') }
+        exported = found.reject { |key, _| key.starts_with?('.') || key.starts_with?('(') }
         next unless exported.each_key.any? { |key| content.includes?(".#{key}") }
         aliases ||= Noir::GoCalleeExtractor.extract_import_aliases(content)
         aliases.each do |name, import_path|

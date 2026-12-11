@@ -1,0 +1,37 @@
+# Routes on a group an accessor returns (#4305), its prefix read from the
+# returned expression: `s.Group("/sv1")`, a local `g := s.Group(...)` (two
+# accessors both naming it `g`), another accessor's group, a prefix built
+# from a package constant with a middleware argument, a package function
+# over a package-level engine, another package's accessor, a `.Use(...)`
+# link, a root router held in a receiver field, and the returned
+# package-level group of #3596. `Server.V1` and `Other.V1` are told apart
+# by the declared type of the variable they are called on. /q, /items/r,
+# /w, /mv/y, /x/2 and /3 keep the path without the prefix that was not
+# read; the Crystal tester of the same name checks they are marked
+# unresolved. /x/2 and /3 are on groups held in a struct field (`s.api`):
+# the group map keys that field by variable name, not by struct type, so
+# its prefix is not taken from there.
+fixture: fixtures/go/gin_accessor_chain/
+counts: {techs: 1, endpoints: 21}
+endpoints:
+  - {url: "/sv1/login", method: "POST"}
+  - {url: "/sv2/a", method: "GET"}
+  - {url: "/sv5/i", method: "GET"}
+  - {url: "/sv1/adm/b", method: "GET"}
+  - {url: "/scim/v2/v3/c", method: "GET"}
+  - {url: "/sv1/ping", method: "GET"}
+  - {url: "/other1/ping", method: "GET"}
+  - {url: "/papi/e", method: "GET"}
+  - {url: "/sv9/f", method: "GET"}
+  - {url: "/pv/g", method: "GET"}
+  - {url: "/sv1/h", method: "GET"}
+  - {url: "/sv1/s", method: "GET"}
+  - {url: "/sv2/t", method: "GET"}
+  - {url: "/v4/u", method: "GET"}
+  - {url: "/q", method: "GET"}
+  - {url: "/items/r", method: "GET"}
+  - {url: "/w", method: "GET"}
+  - {url: "/rc/x", method: "GET"}
+  - {url: "/mv/y", method: "GET"}
+  - {url: "/x/2", method: "GET"}
+  - {url: "/3", method: "GET"}
