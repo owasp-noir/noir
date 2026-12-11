@@ -81,18 +81,21 @@ module Analyzer::Javascript
       analyze_with_extensions([".js", ".jsx"])
     end
 
+    # `export const routesV1 = {`: imported by controllers without `as const`.
+    EXPORTED_OBJECT_CONST = /\bexport\s+const\s+[\w$]+\s*(?::[^=\n]+)?=\s*(?:Object\.freeze\s*\(\s*)?\{/
+
     # Scan every JS/TS source for `enum Foo { Bar = 'x' }` / `const Obj =
     # { k: 'v' } as const` definitions and keep only the DOTTED keys
     # (`Foo.Bar`, `Obj.k`) — those are the shape used cross-file as a
     # `@Controller`/`@Get` prefix. Bare-identifier consts are file-local
-    # and collision-prone, so they stay per-file. Gated on the cheap
-    # `enum `/`as const` substrings so most files are skipped outright.
+    # and collision-prone, so they stay per-file. Gated on `enum `, `as const`
+    # or an exported object literal so most files are skipped outright.
     private def collect_global_literal_values : LiteralValues
       acc = LiteralValues.new
       all_files.each do |path|
         next unless GLOBAL_LITERAL_EXTENSIONS.any? { |ext| path.ends_with?(ext) }
         content = read_file_content(path)
-        next unless content.includes?("enum ") || content.includes?("as const")
+        next unless content.includes?("enum ") || content.includes?("as const") || content.matches?(EXPORTED_OBJECT_CONST)
         local = extract_literal_values(content)
         local.each do |key, value|
           next if !key.includes?(".") || acc.has_key?(key)
@@ -1254,6 +1257,12 @@ module Analyzer::Javascript
           next unless property.size >= 4
           literal_values.store_literal("#{object_name}.#{property[1]}", property[2], property[3], !!property[4]?)
         end
+      end
+
+      # Nested objects (`routes.user.root`) and members whose value is another
+      # const (`version: v1`, `` remove: `/${usersRoot}/:id` ``).
+      Noir::JSRouteExtractor.string_constants(content).each do |key, value|
+        literal_values.store_literal(key, "'", value, false) if key.includes?('.')
       end
 
       literal_values
