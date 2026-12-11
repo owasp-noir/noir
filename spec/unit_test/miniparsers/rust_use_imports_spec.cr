@@ -1,0 +1,70 @@
+require "../../spec_helper"
+require "../../../src/miniparsers/rust_use_imports"
+
+describe Noir::RustUseImports do
+  describe "consts" do
+    it "records top-level &str constants: literals and path aliases" do
+      imports = Noir::RustUseImports.parse(<<-'RUST')
+        pub const API: &str = "/api/v1";
+        const ESC: &'static str = "/a\tb";
+        pub static STAT: &str = "/stat";
+        pub const CHAINED: &str = crate::consts::BASE;
+        const BARE: &str = API;
+        fn handler() {}
+        RUST
+      imports.consts["API"].should eq(Noir::RustUseImports::ConstValue.new("/api/v1", false))
+      imports.consts["ESC"].should eq(Noir::RustUseImports::ConstValue.new("/a\\tb", false))
+      imports.consts["STAT"].should eq(Noir::RustUseImports::ConstValue.new("/stat", false))
+      imports.consts["CHAINED"].should eq(Noir::RustUseImports::ConstValue.new("crate::consts::BASE", true))
+      imports.consts["BARE"].should eq(Noir::RustUseImports::ConstValue.new("API", true))
+      imports.fns.keys.should eq(["handler"])
+    end
+
+    it "leaves out values it cannot read, static mut, other types and nested items" do
+      imports = Noir::RustUseImports.parse(<<-RUST)
+        const JOINED: &str = concat!("/jo", "ined");
+        const OWNED: String = String::new();
+        const BYTES: &[u8] = b"/b";
+        const RAW: &str = r"/raw";
+        static mut MUTABLE: &str = "/m";
+        const N: usize = 3;
+        struct Cfg;
+        impl Cfg { pub const PREFIX: &'static str = "/assoc"; }
+        mod inline { pub const INNER: &str = "/inner"; }
+        fn f() { const LOCAL: &str = "/local"; }
+        #[cfg(test)]
+        const TEST_ONLY: &str = "/test";
+        RUST
+      imports.consts.should be_empty
+    end
+
+    it "drops a name two definitions bind to different values" do
+      imports = Noir::RustUseImports.parse(<<-RUST)
+        #[cfg(feature = "v2")]
+        const TWIN: &str = "/v2";
+        #[cfg(not(feature = "v2"))]
+        const TWIN: &str = "/v1";
+        #[cfg(feature = "v2")]
+        const SAME: &str = "/same";
+        #[cfg(not(feature = "v2"))]
+        const SAME: &str = "/same";
+        #[cfg(feature = "v2")]
+        const MIXED: &str = concat!("/a", "b");
+        #[cfg(not(feature = "v2"))]
+        const MIXED: &str = "/ab";
+        RUST
+      imports.consts.keys.should eq(["SAME"])
+    end
+
+    it "keeps consts apart from fns and use names" do
+      imports = Noir::RustUseImports.parse(<<-RUST)
+        use crate::consts::API_PREFIX as RP;
+        static routes: &str = "/s";
+        fn routes() {}
+        RUST
+      imports.fns.has_key?("routes").should be_true
+      imports.names["RP"].should eq("crate::consts::API_PREFIX")
+      imports.consts.keys.should eq(["routes"])
+    end
+  end
+end

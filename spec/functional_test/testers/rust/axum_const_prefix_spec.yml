@@ -1,0 +1,65 @@
+# `.nest(PREFIX, f())`, `.route(PATH, ..)` and `.nest_service(PREFIX, ..)`
+# where the path is a `&str` constant: in another module, in the same file,
+# imported bare or renamed with `as`, aliasing another constant, a `static`,
+# or two deep. The constant is resolved by path, so `alt::API_PREFIX` and
+# `consts::API_PREFIX` stay apart. A value that is not a plain literal
+# (`concat!`, a runtime `String`, an associated const), a name a block
+# shadows, and cfg twins with different values stay unresolved: those routes
+# keep their unprefixed paths, as before.
+fixture: fixtures/rust/axum_const_prefix/
+counts: {techs: 1, endpoints: 24}
+options:
+  only_techs: "rust_axum"
+endpoints:
+  - url: "/api/v1/ping"
+    method: "GET"
+  - url: "/api/v1/things/{tid}"
+    method: "GET"
+    params:
+      - {name: "tid", type: "path"}
+  - url: "/local/a"
+    method: "GET"
+  - url: "/admin/stats"
+    method: "GET"
+  - url: "/outer/inner/leaf"
+    method: "GET"
+  - url: "/alt-api/alt-ping"
+    method: "GET"
+  - url: "/renamed/r"
+    method: "GET"
+  - url: "/base/c"
+    method: "GET"
+  - url: "/stat/st"
+    method: "GET"
+  - url: "/j"
+    method: "GET"
+  - url: "/d"
+    method: "GET"
+  - url: "/s"
+    method: "GET"
+  - url: "/sh"
+    method: "GET"
+  - url: "/t"
+    method: "GET"
+  - url: "/users/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/healthz"
+    method: "GET"
+  - url: "/assets/*"
+    method: "DELETE"
+  - url: "/assets/*"
+    method: "GET"
+  - url: "/assets/*"
+    method: "HEAD"
+  - url: "/assets/*"
+    method: "OPTIONS"
+  - url: "/assets/*"
+    method: "PATCH"
+  - url: "/assets/*"
+    method: "POST"
+  - url: "/assets/*"
+    method: "PUT"
+  - url: "/panel/home"
+    method: "GET"
