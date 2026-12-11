@@ -1,0 +1,66 @@
+# Symfony's Router replaces container parameters (`%name%`, from the
+# `parameters:` under config/) in the composed route path: an import
+# prefix, a class prefix, a method path or a YAML `path:`. `%%` is a literal
+# `%`. A reference without one certain value stays as written.
+fixture: fixtures/php/symfony_parameters/
+counts: {techs: 2, endpoints: 21}
+endpoints:
+  # Import prefix from config/services.yaml.
+  - url: "/api/v1/items/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  # Class-level and method-level attribute paths.
+  - url: "/panel/home"
+    method: "GET"
+  - url: "/assets-x/list"
+    method: "GET"
+  # A value holding a placeholder with an inline requirement.
+  - url: "/things/{thing}"
+    method: "GET"
+    params:
+      - {name: "thing", type: "path"}
+  # A parameter referencing another one, and one from config/packages/.
+  - url: "/base/v2/n"
+    method: "GET"
+  - url: "/pkg/p"
+    method: "GET"
+  # Embedded in a prefix (string) and in a method path (integer).
+  - url: "/tenant-acme/v3/int"
+    method: "GET"
+  # YAML routes: a parameter, the `%%` escape, a plain path.
+  - url: "/ypfx/ping"
+    method: "GET"
+  - url: "/100%/x"
+    method: "GET"
+  - url: "/plain/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  # A plain import prefix next to the parameterised ones.
+  - url: "/imp/ping"
+    method: "GET"
+  # Not certain, so kept as written: a value overridden under when@dev,
+  # defined only under when@dev, defined twice with different values, a
+  # cycle, undefined, an env or kernel parameter, a boolean, a value with an
+  # env reference, and a path with one undefined reference among defined ones.
+  - url: "/%app.mode_prefix%/m"
+    method: "GET"
+  - url: "/%app.dev_only%/d"
+    method: "GET"
+  - url: "/%app.split%/s"
+    method: "GET"
+  - url: "/%app.loop_a%/c"
+    method: "GET"
+  - url: "/%app.missing%/gone"
+    method: "GET"
+  - url: "/%env(EDGE)%/e"
+    method: "GET"
+  - url: "/%kernel.project_dir%/k"
+    method: "GET"
+  - url: "/%app.flag%/f"
+    method: "GET"
+  - url: "/%app.with_env%/w"
+    method: "GET"
+  - url: "/%app.tenant%/%app.missing%"
+    method: "GET"

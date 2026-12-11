@@ -1,0 +1,8 @@
+param_path:
+    path: '%app.yaml_pfx%/ping'
+escaped_percent:
+    path: '/100%%/x'
+plain_path:
+    path: /plain/{id}
+undefined_path:
+    path: '%app.missing%/gone'

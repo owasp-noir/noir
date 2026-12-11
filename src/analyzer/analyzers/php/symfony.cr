@@ -1,6 +1,7 @@
 require "../../engines/php_engine"
 require "../../../utils/spec_line_index"
 require "./symfony_security"
+require "./symfony_parameters"
 require "./symfony_route_attributes"
 require "../../../miniparsers/php_class_members"
 require "../../../tagger/framework_taggers/php/php_access"
@@ -97,9 +98,11 @@ module Analyzer::Php
 
     @route_imports = [] of RouteImport
     @security_configs = [] of SymfonySecurity::Config
+    @parameter_bags = [] of SymfonyParameters::Bag
 
     def analyze
       @route_imports = collect_route_imports
+      @parameter_bags = SymfonyParameters.collect(php_source_files) { |path| read_file_content(path) }
       @security_configs = php_source_files.compact_map do |path|
         SymfonySecurity.config?(path) { read_file_content(path) }
       end
@@ -267,7 +270,7 @@ module Analyzer::Php
 
       combine_symfony_paths(klass.try(&.prefixes), route_paths).each do |class_path|
         import_prefixes.each do |import_prefix|
-          full_path = normalize_symfony_placeholders(build_full_path(import_prefix, class_path).presence || "/")
+          full_path = normalize_symfony_placeholders(resolve_route_parameters(build_full_path(import_prefix, class_path).presence || "/", path))
           params = dedup_params(extract_brace_path_params(full_path) + body_params)
 
           methods.each do |method|
@@ -279,6 +282,13 @@ module Analyzer::Php
           end
         end
       end
+    end
+
+    # The Router replaces container parameters (`%name%`) in the composed
+    # path, then roots it; a path it cannot resolve for certain is kept.
+    private def resolve_route_parameters(full_path : String, file : String) : String
+      resolved = SymfonyParameters.resolve(@parameter_bags, full_path, file)
+      resolved == full_path ? full_path : "/#{resolved}".gsub(/\/+/, "/")
     end
 
     private def combine_symfony_paths(class_prefixes : Array(Tuple(String?, String))?,
@@ -743,7 +753,11 @@ module Analyzer::Php
             next unless route_path
 
             route_path = normalize_symfony_placeholders(route_path)
-            routes_prefixed = import_prefixes.map { |prefix| prefix.empty? ? route_path : build_full_path(prefix, route_path).presence || "/" }
+            routes_prefixed = import_prefixes.map do |prefix|
+              full_path = prefix.empty? ? route_path : build_full_path(prefix, route_path).presence || "/"
+              resolved = resolve_route_parameters(full_path, path)
+              resolved == full_path ? full_path : normalize_symfony_placeholders(resolved)
+            end
             methods = extract_yaml_methods(route_h[YAML::Any.new("methods")]?)
             methods = ["GET"] if methods.empty?
 

@@ -1,0 +1,3 @@
+parameters:
+    app.pkg_prefix: '/pkg'
+    app.split: '/two'

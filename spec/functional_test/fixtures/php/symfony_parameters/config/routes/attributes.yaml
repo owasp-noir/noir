@@ -1,0 +1,33 @@
+api_dir:
+    resource: ../../src/Controller/Api/
+    type: attribute
+    prefix: '%app.api_prefix%'
+class_dir:
+    resource: ../../src/Controller/ClassParam/
+    type: attribute
+method_dir:
+    resource: ../../src/Controller/MethodParam/
+    type: attribute
+nested_dir:
+    resource: ../../src/Controller/Nested/
+    type: attribute
+    prefix: '%app.v2_prefix%'
+pkg_dir:
+    resource: ../../src/Controller/Pkg/
+    type: attribute
+    prefix: '%app.pkg_prefix%'
+mid_dir:
+    resource: ../../src/Controller/Mid/
+    type: attribute
+    prefix: '/tenant-%app.tenant%'
+env_dir:
+    resource: ../../src/Controller/Env/
+    type: attribute
+    prefix: '%app.mode_prefix%'
+plain_dir:
+    resource: ../../src/Controller/Plain/
+    type: attribute
+    prefix: '/imp'
+unresolved_dir:
+    resource: ../../src/Controller/Unresolved/
+    type: attribute

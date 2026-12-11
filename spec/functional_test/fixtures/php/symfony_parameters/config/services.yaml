@@ -1,0 +1,21 @@
+parameters:
+    app.api_prefix: '/api/v1'
+    app.panel: '/panel'
+    app.assets: '/assets-x'
+    app.item_path: '/things/{thing<\d+>}'
+    app.yaml_pfx: '/ypfx'
+    app.base: '/base'
+    app.v2_prefix: '%app.base%/v2'
+    app.tenant: acme
+    app.api_version: 3
+    app.mode_prefix: '/mode-base'
+    app.split: '/one'
+    app.loop_a: '%app.loop_b%'
+    app.loop_b: '%app.loop_a%'
+    app.with_env: '/e-%env(EDGE)%'
+    app.flag: true
+
+when@dev:
+    parameters:
+        app.mode_prefix: '/mode-dev'
+        app.dev_only: '/dev-only'
