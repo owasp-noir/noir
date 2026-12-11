@@ -179,6 +179,18 @@ describe "OutputBuilderMarkdownTable" do
     lines[4].should eq("| `GET /c/*bold*_it_~~s~~` | http | - |")
   end
 
+  it "preserves literal HTML entity references in project names" do
+    builder = OutputBuilderMarkdownTable.new(create_test_options)
+    builder.io = IO::Memory.new
+
+    endpoint = Endpoint.new("/test", "GET")
+    endpoint.details.project = "docs&lt;en&gt; & tools"
+
+    builder.print([endpoint])
+
+    builder.io.to_s.lines[2].should eq("| `GET /test` | http | - | docs&amp;lt;en&amp;gt; &amp; tools |")
+  end
+
   it "renders a placeholder for an endpoint with no params" do
     options = {
       "debug"   => YAML::Any.new(false),
