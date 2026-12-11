@@ -1,0 +1,18 @@
+# Route segments kept in one exported object and read in decorators, as
+# Domain-Driven Hexagon does: no `as const`, nested members, values naming
+# another const, and a template literal built from those consts.
+fixture: fixtures/javascript/nestjs_route_constants/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "/v1/users"
+    method: "GET"
+  - url: "/v1/users"
+    method: "POST"
+    params:
+      - {name: "body", type: "body"}
+  - url: "/v1/users/:id"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/v1/wallets"
+    method: "GET"

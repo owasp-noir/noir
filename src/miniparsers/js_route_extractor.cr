@@ -1933,9 +1933,12 @@ module Noir
     # `const routes = Object.freeze({ prefix, verification: `${prefix}/verification` })`.
     # A string `enum Routes { Users = '/users' }` too.
     OBJECT_CONST_RE = /\b(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[\w.]+\s*)?=\s*(?:Object\.freeze\s*\(\s*)?|enum\s+([A-Za-z_$][\w$]*)\s*)\{/
-    # One property: `key: 'lit'`, `key: `${a}/b``, or the shorthand `key`.
-    OBJECT_CONST_ENTRY_RE  = /\A\s*([A-Za-z_$][\w$]*)\s*(?:[:=]\s*(?:'([^'\n]*)'|"([^"\n]*)"|`([^`]*)`))?\s*\z/
+    # One property: `key: 'lit'`, `key: `${a}/b``, `key: CONST`, or the shorthand `key`.
+    OBJECT_CONST_ENTRY_RE = /\A\s*([A-Za-z_$][\w$]*)\s*(?:[:=]\s*(?:'([^'\n]*)'|"([^"\n]*)"|`([^`]*)`|([A-Za-z_$][\w$]*)))?\s*\z/
+    # A nested object, `user: { root: 'users' }`, read as `NAME.user.root`.
+    OBJECT_CONST_NESTED_RE = /\A\s*([A-Za-z_$][\w$]*)\s*:\s*\{/
     MAX_OBJECT_CONST_BYTES = 4096
+    MAX_OBJECT_CONST_DEPTH =    4
 
     def self.string_constants(content : String) : Hash(String, String)
       constants = Hash(String, String).new
@@ -1954,17 +1957,27 @@ module Noir
         # walk to the end of the file once per declaration.
         window = content.byte_slice(open, {MAX_OBJECT_CONST_BYTES + 2, content.bytesize - open}.min)
         close = JSLiteralScanner.find_matching_brace_at_byte(window, 0) || next
-        body = window.byte_slice(1, close - 1)
-        TopLevelSplit.split(body, ',', TopLevelSplit::Rules::JS_POSITIONAL_ARGS).each do |entry|
-          next if entry.blank?
-          e = entry.match(OBJECT_CONST_ENTRY_RE) || next
-          value = if template = e[4]?
-                    resolve_template(template, constants)
-                  else
-                    e[2]? || e[3]? || constants[e[1]]?
-                  end
-          constants["#{m[1]? || m[2]}.#{e[1]}"] = value if value && !value.includes?("${")
+        object_entry_constants(window.byte_slice(1, close - 1), m[1]? || m[2], constants, 0)
+      end
+    end
+
+    private def self.object_entry_constants(body : String, name : String, constants : Hash(String, String), depth : Int32) : Nil
+      TopLevelSplit.split(body, ',', TopLevelSplit::Rules::JS_POSITIONAL_ARGS).each do |entry|
+        next if entry.blank?
+        if nested = entry.match(OBJECT_CONST_NESTED_RE)
+          next if depth >= MAX_OBJECT_CONST_DEPTH
+          open = nested.byte_end(0) - 1
+          close = JSLiteralScanner.find_matching_brace_at_byte(entry, open) || next
+          object_entry_constants(entry.byte_slice(open + 1, close - open - 1), "#{name}.#{nested[1]}", constants, depth + 1)
+          next
         end
+        e = entry.match(OBJECT_CONST_ENTRY_RE) || next
+        value = if template = e[4]?
+                  resolve_template(template, constants)
+                else
+                  e[2]? || e[3]? || constants[e[5]? || e[1]]?
+                end
+        constants["#{name}.#{e[1]}"] = value if value && !value.includes?("${")
       end
     end
 
