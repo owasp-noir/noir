@@ -133,6 +133,9 @@ class NextjsAuthTagger < FrameworkTagger
   end
 
   private def check_endpoint(endpoint : Endpoint)
+    # A page renders a component, and a config rewrite or redirect points
+    # at its rule: neither is a handler body that replies 401.
+    return if endpoint.kind.in?("page", "rewrite", "redirect")
     target = endpoint.handler || endpoint.details.code_paths.first?
     return unless target && (path = target.path) && (line = target.line)
     return unless (lines = read_file_lines(path)) && line >= 1 && line <= lines.size
