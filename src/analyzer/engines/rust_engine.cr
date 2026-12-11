@@ -625,6 +625,52 @@ module Analyzer::Rust
       string_content(node, source)
     end
 
+    # `string_literal_content` that also reads a path naming a `&str`
+    # constant (`API_PREFIX`, `consts::API_PREFIX`, an imported or renamed
+    # one) through `resolve_rust_item`, following `const A: &str = B;`.
+    # A constant it cannot pin down (a macro value, an associated const,
+    # one outside the scan, one a block or inline `mod` may shadow) is nil.
+    protected def resolve_rust_str(node : LibTreeSitter::TSNode, source : String, from_path : String) : String?
+      case Noir::TreeSitter.node_type(node)
+      when "string_literal"
+        string_content(node, source)
+      when "identifier", "scoped_identifier"
+        ref = Noir::TreeSitter.node_text(node, source).gsub(/\s+/, "")
+        return if rust_block_scoped?(node, ref.lchop("::").split("::").first, source)
+        rust_const_str(ref, from_path, 0)
+      end
+    end
+
+    RUST_CONST_ALIAS_MAX_DEPTH = 16
+
+    private def rust_const_str(ref : String, from_path : String, depth : Int32) : String?
+      return if depth > RUST_CONST_ALIAS_MAX_DEPTH
+      file, leaf = resolve_rust_item(ref, from_path, RustItemKind::Const) || return
+      value = rust_imports(file).consts[leaf]
+      value.alias ? rust_const_str(value.text, file, depth + 1) : value.text.presence
+    end
+
+    # Whether an enclosing block or inline `mod` may bind `head` differently
+    # from the file's top level (a local `const`, `static`, `use` or `mod`).
+    private def rust_block_scoped?(node : LibTreeSitter::TSNode, head : String, source : String) : Bool
+      word = /\b#{Regex.escape(head)}\b/
+      while parent = Noir::TreeSitter.parent(node)
+        case Noir::TreeSitter.node_type(parent)
+        when "mod_item"
+          return true
+        when "block"
+          Noir::TreeSitter.each_named_child(parent) do |item|
+            case Noir::TreeSitter.node_type(item)
+            when "const_item", "static_item", "use_declaration", "mod_item"
+              return true if Noir::TreeSitter.node_text(item, source).matches?(word)
+            end
+          end
+        end
+        node = parent
+      end
+      false
+    end
+
     # The first string literal anywhere under `node`, depth-first.
     #
     # Ten adapters carried their own copy of this walk. Eight read only the
@@ -813,6 +859,7 @@ module Analyzer::Rust
     enum RustItemKind
       Fn
       Struct
+      Const
     end
 
     # `{file, fn name, line}` of the top-level fn `ref` names from `from_path`.
@@ -839,7 +886,11 @@ module Analyzer::Rust
     end
 
     private def rust_defines?(kind : RustItemKind, file : String, leaf : String) : Bool
-      kind.fn? ? rust_imports(file).fns.has_key?(leaf) : struct_fields_of_file(file).has_key?(leaf)
+      case kind
+      in .fn?     then rust_imports(file).fns.has_key?(leaf)
+      in .const?  then rust_imports(file).consts.has_key?(leaf)
+      in .struct? then struct_fields_of_file(file).has_key?(leaf)
+      end
     end
 
     # `{file, leaf}` of the item `ref` names from `from_path`, memoised per

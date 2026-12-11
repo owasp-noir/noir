@@ -103,8 +103,8 @@ module Analyzer::Rust
         let_router_builders = build_let_call_index(root, source)
         ambiguous = duplicate_function_names(root, source)
         merged_router_names = Set(String).new
-        mounted_router_names = collect_mounted_router_names(root, source, test_regions, let_router_builders, ambiguous, merged_router_names)
-        mounted_router_ranges = mounted_router_value_ranges(root, source, test_regions, let_router_builders)
+        mounted_router_names = collect_mounted_router_names(root, source, path, test_regions, let_router_builders, ambiguous, merged_router_names)
+        mounted_router_ranges = mounted_router_value_ranges(root, source, path, test_regions, let_router_builders)
 
         # Cross-file nest: a router-builder fn DEFINED in this file is mounted
         # under a path prefix by a `.nest("/p", var=mod::fn())` in another
@@ -126,14 +126,14 @@ module Analyzer::Rust
           mounted_router_names.add(fn_name)
           relocated[fn_name] = prefixes
         end
-        nested_router_prefixes = collect_nested_router_prefixes(root, source, test_regions, "", mounted_router_names, let_router_builders, mounted_router_ranges, merged_router_names)
+        nested_router_prefixes = collect_nested_router_prefixes(root, source, path, test_regions, "", mounted_router_names, let_router_builders, mounted_router_ranges, merged_router_names)
         relocated.each do |fn_name, prefixes|
           bucket = (nested_router_prefixes[fn_name] ||= [] of String)
           prefixes.each { |p| bucket << p unless bucket.includes?(p) }
         end
 
-        walk_router_builders(root, source, "", test_regions, mounted_router_names, let_router_builders, mounted_router_ranges) do |node, prefix|
-          route = extract_route(node, source, let_router_builders, router_functions)
+        walk_router_builders(root, source, path, "", test_regions, mounted_router_names, let_router_builders, mounted_router_ranges) do |node, prefix|
+          route = extract_route(node, source, path, let_router_builders, router_functions)
           next unless route
 
           path_str, handlers = route
@@ -181,8 +181,8 @@ module Analyzer::Rust
           router_function = router_functions[router_name]?
           next unless router_function
 
-          walk_router_builders(router_function, source, prefix, test_regions, Set(String).new, let_router_builders, mounted_router_ranges) do |node, active_prefix|
-            route = extract_route(node, source, let_router_builders, router_functions)
+          walk_router_builders(router_function, source, path, prefix, test_regions, Set(String).new, let_router_builders, mounted_router_ranges) do |node, active_prefix|
+            route = extract_route(node, source, path, let_router_builders, router_functions)
             next unless route
 
             path_str, handlers = route
@@ -202,7 +202,7 @@ module Analyzer::Rust
             end
           end
 
-          collect_nested_router_prefixes(router_function, source, test_regions, prefix, Set(String).new, let_router_builders, mounted_router_ranges, merged_router_names).each do |nested_name, prefixes|
+          collect_nested_router_prefixes(router_function, source, path, test_regions, prefix, Set(String).new, let_router_builders, mounted_router_ranges, merged_router_names).each do |nested_name, prefixes|
             # A router whose body nests another router resolved (by bare name)
             # back to itself — e.g. `user_routes::create_routes` nesting
             # `token_routes::create_routes`, both leaf `create_routes` — would
@@ -289,7 +289,7 @@ module Analyzer::Rust
     # call overflowed the fiber stack on a few thousand `.route()` calls.
     # Work is pushed in reverse so it pops in the old recursive order.
     private def walk_router_builders(node : LibTreeSitter::TSNode,
-                                     source : String,
+                                     source : String, path : String,
                                      prefix : String,
                                      test_regions : Array(Tuple(Int32, Int32)),
                                      mounted_router_names : Set(String),
@@ -334,7 +334,7 @@ module Analyzer::Rust
             next
           end
 
-          if nest = extract_nest_call(node, source)
+          if nest = extract_nest_call(node, source, path)
             nest_prefix, nested_router = nest
             resolved_router = resolve_router_argument(nested_router, source, let_router_builders)
             resolved_byte = LibTreeSitter.ts_node_start_byte(resolved_router).to_i
@@ -384,12 +384,12 @@ module Analyzer::Rust
     NEST_NAMES = Set{"nest", "nest_api_service"}
 
     private def extract_nest_call(call : LibTreeSitter::TSNode,
-                                  source : String) : Tuple(String, LibTreeSitter::TSNode)?
+                                  source : String, path : String) : Tuple(String, LibTreeSitter::TSNode)?
       name = field_call_name(call, source)
       return unless name && NEST_NAMES.includes?(name)
       args = named_arguments(call)
       return unless args.size >= 2
-      prefix = string_literal_content(args[0], source)
+      prefix = resolve_rust_str(args[0], source, path)
       return unless prefix
       {prefix, args[1]}
     end
@@ -402,7 +402,7 @@ module Analyzer::Rust
     end
 
     private def collect_mounted_router_names(root : LibTreeSitter::TSNode,
-                                             source : String,
+                                             source : String, path : String,
                                              test_regions : Array(Tuple(Int32, Int32)),
                                              let_router_builders : Hash(String, LibTreeSitter::TSNode),
                                              ambiguous : Set(String),
@@ -413,7 +413,7 @@ module Analyzer::Rust
         next unless Noir::TreeSitter.node_type(node) == "call_expression"
         next if RustEngine.inside_test_region?(node, test_regions)
 
-        if nest = extract_nest_call(node, source)
+        if nest = extract_nest_call(node, source, path)
           router_name = local_router_function_call_name(resolve_router_argument(nest[1], source, let_router_builders), source)
           names.add(router_name) if router_name
         elsif merge_arg = extract_merge_call(node, source)
@@ -432,7 +432,7 @@ module Analyzer::Rust
     end
 
     private def mounted_router_value_ranges(root : LibTreeSitter::TSNode,
-                                            source : String,
+                                            source : String, path : String,
                                             test_regions : Array(Tuple(Int32, Int32)),
                                             let_router_builders : Hash(String, LibTreeSitter::TSNode)) : Array(ByteRange)
       ranges = [] of ByteRange
@@ -440,7 +440,7 @@ module Analyzer::Rust
         next unless Noir::TreeSitter.node_type(node) == "call_expression"
         next if RustEngine.inside_test_region?(node, test_regions)
 
-        nest = extract_nest_call(node, source)
+        nest = extract_nest_call(node, source, path)
         next unless nest
 
         _, nested_router = nest
@@ -456,7 +456,7 @@ module Analyzer::Rust
     end
 
     private def collect_nested_router_prefixes(root : LibTreeSitter::TSNode,
-                                               source : String,
+                                               source : String, path : String,
                                                test_regions : Array(Tuple(Int32, Int32)),
                                                active_prefix : String,
                                                skip_function_names : Set(String),
@@ -464,14 +464,14 @@ module Analyzer::Rust
                                                skip_ranges : Array(ByteRange),
                                                merged_router_names : Set(String)) : Hash(String, Array(String))
       prefixes = {} of String => Array(String)
-      collect_nested_router_prefixes(root, source, test_regions, active_prefix, skip_function_names, let_router_builders, skip_ranges, merged_router_names, prefixes)
+      collect_nested_router_prefixes(root, source, path, test_regions, active_prefix, skip_function_names, let_router_builders, skip_ranges, merged_router_names, prefixes)
       prefixes
     end
 
     # Explicit-stack walk for the same reason as `walk_router_builders`;
     # items are pushed in reverse so they pop in the old recursive order.
     private def collect_nested_router_prefixes(node : LibTreeSitter::TSNode,
-                                               source : String,
+                                               source : String, path : String,
                                                test_regions : Array(Tuple(Int32, Int32)),
                                                active_prefix : String,
                                                skip_function_names : Set(String),
@@ -506,7 +506,7 @@ module Analyzer::Rust
           next if RustEngine.inside_test_region?(node, test_regions)
           receiver = chain_receiver(node)
 
-          if nest = extract_nest_call(node, source)
+          if nest = extract_nest_call(node, source, path)
             nest_prefix, nested_router = nest
             mounted_prefix = nest_join(active_prefix, nest_prefix)
             resolved_router = resolve_router_argument(nested_router, source, let_router_builders)
@@ -609,7 +609,7 @@ module Analyzer::Rust
     # * `fallback(handler)` / `fallback_service(svc)` — catch-all
     #   registration; we emit at `/*` so the endpoint surfaces in
     #   downstream tooling without colliding with a real path.
-    private def extract_route(call : LibTreeSitter::TSNode, source : String,
+    private def extract_route(call : LibTreeSitter::TSNode, source : String, file_path : String,
                               let_calls : Hash(String, LibTreeSitter::TSNode),
                               router_functions : Hash(String, LibTreeSitter::TSNode)) : Tuple(String, Array(Tuple(String, String?)))?
       kind = field_call_name(call, source)
@@ -625,7 +625,7 @@ module Analyzer::Rust
         return unless args
         named = named_children(args)
         return if named.size < 2
-        path = string_literal_content(named[0], source)
+        path = resolve_rust_str(named[0], source, file_path)
         return unless path
         {path, decode_handler(resolve_method_router(named[1], source, let_calls, router_functions), source)}
       when "route_service"
@@ -633,7 +633,7 @@ module Analyzer::Rust
         return unless args
         named = named_children(args)
         return if named.size < 1
-        path = string_literal_content(named[0], source)
+        path = resolve_rust_str(named[0], source, file_path)
         return unless path
         {path, [{SERVICE_METHOD, nil.as(String?)}]}
       when "nest_service"
@@ -641,7 +641,7 @@ module Analyzer::Rust
         return unless args
         named = named_children(args)
         return if named.size < 1
-        prefix = string_literal_content(named[0], source)
+        prefix = resolve_rust_str(named[0], source, file_path)
         return unless prefix
         {nest_join(prefix, "/*"), [{SERVICE_METHOD, nil.as(String?)}]}
       when "fallback", "fallback_service"
@@ -654,20 +654,20 @@ module Analyzer::Rust
         handler = named.last?.try { |n| callable_text(n, source) }
         {"/*", [{SERVICE_METHOD, handler}]}
       else
-        extract_builder_route(kind, call, source)
+        extract_builder_route(kind, call, source, file_path)
       end
     end
 
     private def extract_builder_route(kind : String,
                                       call : LibTreeSitter::TSNode,
-                                      source : String) : Tuple(String, Array(Tuple(String, String?)))?
+                                      source : String, file_path : String) : Tuple(String, Array(Tuple(String, String?)))?
       verb = builder_route_verb(kind)
       return unless verb
 
       named = named_arguments(call)
       return if named.size < 2
 
-      path = string_literal_content(named[0], source)
+      path = resolve_rust_str(named[0], source, file_path)
       return unless path
 
       handler = callable_text(named[1], source)
@@ -1378,7 +1378,7 @@ module Analyzer::Rust
                                            test_regions : Array(Tuple(Int32, Int32)),
                                            let_calls : Hash(String, LibTreeSitter::TSNode),
                                            edges : Hash(NestScopedKey, Array(NestEdge)))
-      inline_ranges = inline_nest_ranges(root, source, test_regions, let_calls)
+      inline_ranges = inline_nest_ranges(root, source, fpath, test_regions, let_calls)
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
         next if RustEngine.inside_test_region?(node, test_regions)
@@ -1408,7 +1408,7 @@ module Analyzer::Rust
             next unless NEST_NAMES.includes?(field)
             args = named_arguments(call)
             next unless args.size >= 2
-            prefix = string_literal_content(args[0], source)
+            prefix = resolve_rust_str(args[0], source, fpath)
             next unless prefix
             child = resolve_router_call(args[1], source, let_calls)
             next unless child
@@ -1423,14 +1423,14 @@ module Analyzer::Rust
     # `{start, end} => [prefix]` of every router built inline under a nest:
     # `.nest("/p", Router::new()..)` or `.nest("/p", api)` with
     # `let api = Router::new()..`. Mounts inside that chain sit under `/p`.
-    private def inline_nest_ranges(root : LibTreeSitter::TSNode, source : String,
+    private def inline_nest_ranges(root : LibTreeSitter::TSNode, source : String, path : String,
                                    test_regions : Array(Tuple(Int32, Int32)),
                                    let_calls : Hash(String, LibTreeSitter::TSNode)) : Hash(ByteRange, Array(String))
       ranges = {} of ByteRange => Array(String)
       walk(root) do |call|
         next unless Noir::TreeSitter.node_type(call) == "call_expression"
         next if RustEngine.inside_test_region?(call, test_regions)
-        nest = extract_nest_call(call, source)
+        nest = extract_nest_call(call, source, path)
         next unless nest
         target = resolve_router_call(nest[1], source, let_calls)
         next unless target && inline_router_chain?(target, source)
@@ -1730,7 +1730,7 @@ module Analyzer::Rust
             named = [] of LibTreeSitter::TSNode
             Noir::TreeSitter.each_named_arg(args) { |a| named << a }
             next if named.size < 2
-            prefix = string_literal_content(named[0], source)
+            prefix = resolve_rust_str(named[0], source, fpath)
             next unless prefix
             child_key = nest_child_key(named[1], source, base, file_mod, fpath)
             next unless child_key
