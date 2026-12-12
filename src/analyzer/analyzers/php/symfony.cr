@@ -15,7 +15,8 @@ module Analyzer::Php
     # A class declared in a controller file: its name, its `#[Route]` prefixes,
     # its class-level route attribute (if any, used when it is invocable),
     # the guard its class-level security attributes impose and what they
-    # require, and its body.
+    # require, its body, and whether it is abstract (Symfony loads no routes
+    # from an abstract class).
     private record ClassInfo,
       name : String,
       prefixes : Array(Tuple(String?, String)),
@@ -24,7 +25,8 @@ module Analyzer::Php
       body_start : Int32,
       body_end : Int32,
       route_attr : RouteAttr?,
-      invoke_start : Int32?
+      invoke_start : Int32?,
+      abstract_class : Bool = false
 
     # What a controller method contributes to the routes it serves.
     # `requires` holds every check that applies, `guard` names the first.
@@ -76,12 +78,12 @@ module Analyzer::Php
     # A YAML route import (`resource: ../src/Controller/Api/`, `type:
     # attribute`, `prefix: /api/v1`): attribute routes in files under `path`
     # are mounted under each of `prefixes`, unless an `excludes` glob matches
-    # them. `source` is the routing file that declares it; `name_prefix` and
-    # `locales` (the keys of a localized prefix, which renames each route
-    # `name.<locale>`) decide the names its routes get. With
+    # them. `name_prefix` and `locales` (the keys of a localized prefix,
+    # which renames each route `name.<locale>`) decide the names its routes
+    # get. With
     # `trailing_slash_on_root: false`, the route at the import's own root
     # (`/` under `prefix: /shop`) is `/shop` rather than `/shop/`.
-    private record RouteImport, path : String, prefixes : Array(String), source : String,
+    private record RouteImport, path : String, prefixes : Array(String),
       name_prefix : String, locales : Array(String), excludes : Array(String),
       trailing_slash_on_root : Bool = true do
       def covers?(file : String) : Bool
@@ -149,8 +151,7 @@ module Analyzer::Php
     # not followed.
     private def collect_route_imports : Array(RouteImport)
       imports = [] of RouteImport
-      php_source_files.each do |path|
-        next unless yaml_route_file?(path)
+      php_source_files.select { |path| yaml_route_file?(path) }.sort_by! { |path| {route_load_order(path), path} }.each do |path|
         # A file that fails to parse is reported by `analyze_yaml_routes`.
         routes = begin
           YAML.parse(read_file_content(path)).as_h?
@@ -165,6 +166,8 @@ module Analyzer::Php
           resource_node = route_h[YAML::Any.new("resource")]?
           resource = resource_node.try { |node| node.as_s? || node.as_h?.try(&.[YAML::Any.new("path")]?.try(&.as_s?)) }
           next if resource.nil? || resource.starts_with?('@') || resource.matches?(/\.xml\z/i)
+          # A service route loader (`type: service`) names a service, not a path.
+          next if route_h[YAML::Any.new("type")]?.try(&.as_s?) == "service"
 
           # `prefix` is one path, or a locale => path map.
           prefix_node = route_h[YAML::Any.new("prefix")]?
@@ -177,11 +180,24 @@ module Analyzer::Php
           excludes = (exclude_node.try(&.as_a?).try(&.compact_map(&.as_s?)) || [exclude_node.try(&.as_s?)].compact)
             .map { |glob| File.expand_path(glob, dir).rstrip('/') }
           trailing_slash_on_root = route_h[YAML::Any.new("trailing_slash_on_root")]?.try(&.as_bool?)
-          imports << RouteImport.new(File.expand_path(resource, dir).rstrip('/'), prefixes, path, name_prefix, locales, excludes,
+          imports << RouteImport.new(File.expand_path(resource, dir).rstrip('/'), prefixes, name_prefix, locales, excludes,
             trailing_slash_on_root.nil? ? true : trailing_slash_on_root)
         end
       end
       imports
+    end
+
+    # The kernel imports config/routes/<env>/*, then config/routes/*, then
+    # config/routes.yaml (MicroKernelTrait::configureRoutes), each file top to
+    # bottom. A later route with the same name replaces an earlier one, so
+    # this order decides which import a route keeps.
+    private def route_load_order(path : String) : Int32
+      case path
+      when %r{/config/routes/[^/]+/[^/]+\.ya?ml\z} then 0
+      when %r{/config/routes/[^/]+\.ya?ml\z}       then 1
+      when %r{/config/routes\.ya?ml\z}             then 2
+      else                                              3
+      end
     end
 
     # URL prefixes for a controller file, each with its import's
@@ -189,15 +205,16 @@ module Analyzer::Php
     # when no import does. Symfony keys routes by name, and an
     # attribute route keeps its name (one derived from class and method when
     # it declares none) whichever import loads it, so a later import of the
-    # same file in the same routing file replaces the earlier one's routes,
-    # unless a different `name_prefix`, or a localized prefix (whose routes
-    # are renamed `name.<locale>`) over other locales, keeps the names apart.
+    # same file (in load order, across routing files) replaces the earlier
+    # one's routes, unless a different `name_prefix`, or a localized prefix
+    # (whose routes are renamed `name.<locale>`) over other locales, keeps
+    # the names apart.
     # A YAML routing file takes only the imports naming it: a directory
     # import loads the controllers under it, not its routing files.
     private def import_prefixes_for(path : String, routing_file : Bool = false) : Array(Tuple(String, Bool))
       file = File.expand_path(path)
       prefixes = @route_imports.select { |import| routing_file ? import.path == file : import.covers?(file) }
-        .group_by { |import| {import.source, import.name_prefix, import.locales} }.values
+        .group_by { |import| {import.name_prefix, import.locales} }.values
         .flat_map { |imports| imports.last.prefixes.map { |prefix| {prefix, imports.last.trailing_slash_on_root} } }.uniq!
       prefixes.empty? ? [{"", true}] : prefixes
     end
@@ -248,7 +265,8 @@ module Analyzer::Php
       content = lexer.without_comments
       offsets = Noir::CharOffsets.new(content)
 
-      attrs = route_attributes(content, parser)
+      # An `@Route` annotation inside a string literal is text, not a docblock.
+      attrs = route_attributes(content, parser).reject { |attr| content[attr.start]? == '@' && lexer.literal?(attr.start) }
       classes = extract_classes(content, parser, attrs)
       import_prefixes = import_prefixes_for(path)
       routed_classes = Set(Int32).new
@@ -260,6 +278,10 @@ module Analyzer::Php
         next if docblock_orphaned?(content, attr)
 
         klass = classes.find { |c| attr.start >= c.body_start && attr.start < c.body_end }
+        # Symfony's attribute and annotation loaders skip abstract classes. A
+        # concrete subclass that inherits a routed method without overriding
+        # it registers that route; this per-file pass does not follow it.
+        next if klass.try(&.abstract_class)
         routed_classes << klass.body_start if klass
         action = (sig = offsets.match(SIGNATURE_RE, attr.stop)) ? action_at(path, offsets, lexer, sig, klass) : nil
         emit_attribute_endpoints(endpoints, path, offsets, attr, route_paths, klass, action, import_prefixes, include_callee)
@@ -268,7 +290,7 @@ module Analyzer::Php
       # Class-level `#[Route]` on an invocable controller (`__invoke`): only
       # registers a route when no method in the class carries its own route.
       classes.each do |klass|
-        next if routed_classes.includes?(klass.body_start)
+        next if klass.abstract_class || routed_classes.includes?(klass.body_start)
         next unless (attr = klass.route_attr) && (invoke_start = klass.invoke_start)
         next if docblock_orphaned?(content, attr)
         route_paths = klass.prefixes
@@ -294,7 +316,8 @@ module Analyzer::Php
       # A class-level `#[Route(methods: ...)]` adds its verbs to each route's.
       methods = (klass.try(&.route_attr).try { |class_attr| route_methods(class_attr) } || [] of String)
       methods = (methods + route_methods(attr)).uniq
-      methods = ["GET"] if methods.empty?
+      # A route that names no method matches every method.
+      methods = ["ANY"] if methods.empty?
       method_body = action.try(&.body)
       body_params = action.try(&.params) || [] of Param
       route_line = offsets.line(attr.start)
@@ -361,7 +384,8 @@ module Analyzer::Php
         prelude = content[member_prelude_start(content, parser.lexer, class_start)...class_start]
         guard = security_attribute_guard(prelude)
         invoke_start = node.children.find { |child| child.kind.method? && child.name == "__invoke" }.try(&.start)
-        classes << ClassInfo.new(name, prefixes, guard, PhpAccess.symfony_attributes(prelude), node.body.begin, node.body.end, attr, invoke_start)
+        classes << ClassInfo.new(name, prefixes, guard, PhpAccess.symfony_attributes(prelude), node.body.begin, node.body.end, attr, invoke_start,
+          node.modifiers.includes?("abstract"))
       end
       classes
     end
@@ -780,6 +804,16 @@ module Analyzer::Php
             route_h = route.as_h?
             next unless route_h
 
+            # SecurityBundle's logout route loader adds a route at each
+            # firewall's logout path.
+            if route_h[YAML::Any.new("resource")]?.try(&.as_s?) == "security.route_loader.logout"
+              loader_line = route_name.as_s?.try { |name| line_index.line(name) }
+              firewall_logout_paths(path).each do |logout_path|
+                endpoints << Endpoint.new(logout_path, "ANY", [] of Param, Details.new(PathInfo.new(path, loader_line)))
+              end
+              next
+            end
+
             route_path = route_h[YAML::Any.new("path")]?.try(&.as_s?)
             next unless route_path
 
@@ -789,8 +823,9 @@ module Analyzer::Php
               resolved = resolve_route_parameters(full_path, path)
               resolved == full_path ? full_path : normalize_symfony_placeholders(resolved)
             end
+            # A route that names no method matches every method.
             methods = extract_yaml_methods(route_h[YAML::Any.new("methods")]?)
-            methods = ["GET"] if methods.empty?
+            methods = ["ANY"] if methods.empty?
 
             action = yaml_action(route_h)
             route_line = route_name.as_s?.try { |name| line_index.line(name) }
@@ -812,6 +847,30 @@ module Analyzer::Php
       end
 
       endpoints
+    end
+
+    # The logout paths of the firewalls in config/packages/security.yaml
+    # beside this routing file: `logout.path`, or `/logout` when a firewall
+    # enables logout without one. A path that is a route name adds no route,
+    # and firewalls sharing a path share its route (LogoutRouteLoader).
+    private def firewall_logout_paths(routing_file : String) : Array(String)
+      config_dir = File.dirname(routing_file)
+      3.times { config_dir = File.dirname(config_dir) unless File.basename(config_dir) == "config" }
+      security = {"security.yaml", "security.yml"}.map { |name| File.join(config_dir, "packages", name) }.find { |file| File.exists?(file) }
+      return [] of String unless security
+
+      firewalls = YAML.parse(read_file_content(security))["security"]?.try(&.["firewalls"]?).try(&.as_h?)
+      return [] of String unless firewalls
+
+      firewalls.values.compact_map do |firewall|
+        logout = firewall.as_h?.try(&.[YAML::Any.new("logout")]?)
+        next if logout.nil? || logout.raw == false
+        logout_path = logout.as_h?.try(&.[YAML::Any.new("path")]?.try(&.as_s?)) || "/logout"
+        logout_path if logout_path.starts_with?('/')
+      end.uniq!
+    rescue e
+      logger.debug "Error reading firewall logout paths for #{routing_file}: #{e}"
+      [] of String
     end
 
     # The controller method a YAML route's `controller:` (or

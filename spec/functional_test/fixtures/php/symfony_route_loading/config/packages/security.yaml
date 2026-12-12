@@ -1,0 +1,25 @@
+security:
+    firewalls:
+        dev:
+            pattern: ^/(_(profiler|wdt)|css|images|js)/
+            security: false
+        # `logout: ~` takes the default path, /logout.
+        admin:
+            pattern: ^/backoffice
+            logout: ~
+        main:
+            logout:
+                path: /signout
+        # Same path as `main`: one route.
+        legacy:
+            pattern: ^/legacy
+            logout:
+                path: /signout
+        # A route name rather than a path adds no route.
+        api:
+            pattern: ^/api
+            logout:
+                path: api_logout
+        partner:
+            pattern: ^/partner
+            logout: false

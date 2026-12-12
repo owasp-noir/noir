@@ -72,7 +72,7 @@ describe "Symfony handler / access_control auth / form params", tags: "functiona
     # A path from a constant is unknown, so no route (not the class prefix);
     # an annotation's parentheses are matched past `()` inside a string.
     endpoints.any? { |ep| ep.url.starts_with?("/public/edge") && ep.handler.try(&.name) == "EdgeController::list" }.should be_false
-    find.call("GET", "/public/edge/ajax").handler.try(&.name).should eq("EdgeController::ajax")
+    find.call("ANY", "/public/edge/ajax").handler.try(&.name).should eq("EdgeController::ajax")
     # A form name read from a variable is unknown: its fields are not listed.
     params.call(find.call("POST", "/public/edge/named")).should be_empty
     # getBlockPrefix returning a class constant; the guard of the method

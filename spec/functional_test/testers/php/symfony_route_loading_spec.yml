@@ -1,0 +1,30 @@
+# Which routes a Symfony app loads, and for which methods. Every URL and
+# method below is what symfony/routing and symfony/security-bundle 6.4, 7.4
+# and 8.1 load from this fixture, with config/routes/*.yaml read before
+# config/routes.yaml as the kernel does.
+fixture: fixtures/php/symfony_route_loading/
+counts: {techs: 2, endpoints: 7}
+endpoints:
+  # config/routes/admin.yaml mounts Admin/ under /admin; the later
+  # `backoffice` import in config/routes.yaml gives the same routes the same
+  # names, so it replaces them.
+  - url: "/backoffice/users"
+    method: "GET"
+  # A route that names no method matches every method.
+  - url: "/backoffice/users/{id}"
+    method: "ANY"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/webhook"
+    method: "ANY"
+  # ...in a YAML routing file too.
+  - url: "/ping"
+    method: "ANY"
+  - url: "/status"
+    method: "GET"
+  # `security.route_loader.logout`: one route per firewall logout path,
+  # `/logout` by default; a route name adds none, a shared path one.
+  - url: "/logout"
+    method: "ANY"
+  - url: "/signout"
+    method: "ANY"

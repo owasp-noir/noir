@@ -9,7 +9,9 @@ require "yaml"
 #     `security: false` (or no matching firewall) means no access control runs;
 #   * the first `access_control` rule whose `path` (and `methods`) matches
 #     decides; its roles are alternatives, and `PUBLIC_ACCESS` /
-#     `IS_AUTHENTICATED_ANONYMOUSLY` (or no roles at all) let anyone through.
+#     `IS_AUTHENTICATED_ANONYMOUSLY` (or no roles at all) let anyone through;
+#     a route that takes every method (`ANY`) meets a method-restricted rule
+#     on some requests only, so such a rule leaves it undecided.
 # A firewall or rule that also conditions on host, IP, port, `allow_if` or a
 # request matcher cannot be decided statically, so the answer is "unknown".
 module Analyzer::Php::SymfonySecurity
@@ -78,8 +80,14 @@ module Analyzer::Php::SymfonySecurity
       firewall = @firewalls.find { |f| covers.call(f.pattern, f.conditional) }
       return if firewall.nil? || firewall.conditional || firewall.open
 
+      every_method = method.upcase == "ANY"
       rule = @rules.find do |r|
-        covers.call(r.path, r.conditional) && (r.methods.empty? || r.methods.includes?(method.upcase))
+        next false unless covers.call(r.path, r.conditional)
+        next true if r.methods.empty?
+        # A route that takes every method meets a method-restricted rule on
+        # some requests only, so which rule decides depends on the request.
+        return if every_method
+        r.methods.includes?(method.upcase)
       end
       return if rule.nil? || rule.conditional || rule.roles.empty?
       return if rule.roles.any? { |role| PUBLIC_ROLES.includes?(role) }

@@ -25,8 +25,15 @@ class PageController extends AbstractController
         return $this->json([]);
     }
 
-    #[Route(path: '/m/x', name: 'm')]
+    #[Route(path: '/m/x', name: 'm', methods: ['GET'])]
     public function m()
+    {
+        return $this->json([]);
+    }
+
+    // No methods: POST requests meet the POST-only rule.
+    #[Route(path: '/m/any', name: 'm_any')]
+    public function mAny()
     {
         return $this->json([]);
     }

@@ -1,0 +1,6 @@
+# Loaded before config/routes.yaml, whose `backoffice` import loads the same
+# controllers under the same route names and so replaces these routes.
+admin:
+    resource: ../../src/Controller/Admin/
+    type: attribute
+    prefix: /admin

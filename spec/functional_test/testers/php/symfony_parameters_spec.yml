@@ -7,60 +7,60 @@ counts: {techs: 2, endpoints: 21}
 endpoints:
   # Import prefix from config/services.yaml.
   - url: "/api/v1/items/{id}"
-    method: "GET"
+    method: "ANY"
     params:
       - {name: "id", type: "path"}
   # Class-level and method-level attribute paths.
   - url: "/panel/home"
-    method: "GET"
+    method: "ANY"
   - url: "/assets-x/list"
-    method: "GET"
+    method: "ANY"
   # A value holding a placeholder with an inline requirement.
   - url: "/things/{thing}"
-    method: "GET"
+    method: "ANY"
     params:
       - {name: "thing", type: "path"}
   # A parameter referencing another one, and one from config/packages/.
   - url: "/base/v2/n"
-    method: "GET"
+    method: "ANY"
   - url: "/pkg/p"
-    method: "GET"
+    method: "ANY"
   # Embedded in a prefix (string) and in a method path (integer).
   - url: "/tenant-acme/v3/int"
-    method: "GET"
+    method: "ANY"
   # YAML routes: a parameter, the `%%` escape, a plain path.
   - url: "/ypfx/ping"
-    method: "GET"
+    method: "ANY"
   - url: "/100%/x"
-    method: "GET"
+    method: "ANY"
   - url: "/plain/{id}"
-    method: "GET"
+    method: "ANY"
     params:
       - {name: "id", type: "path"}
   # A plain import prefix next to the parameterised ones.
   - url: "/imp/ping"
-    method: "GET"
+    method: "ANY"
   # Not certain, so kept as written: a value overridden under when@dev,
   # defined only under when@dev, defined twice with different values, a
   # cycle, undefined, an env or kernel parameter, a boolean, a value with an
   # env reference, and a path with one undefined reference among defined ones.
   - url: "/%app.mode_prefix%/m"
-    method: "GET"
+    method: "ANY"
   - url: "/%app.dev_only%/d"
-    method: "GET"
+    method: "ANY"
   - url: "/%app.split%/s"
-    method: "GET"
+    method: "ANY"
   - url: "/%app.loop_a%/c"
-    method: "GET"
+    method: "ANY"
   - url: "/%app.missing%/gone"
-    method: "GET"
+    method: "ANY"
   - url: "/%env(EDGE)%/e"
-    method: "GET"
+    method: "ANY"
   - url: "/%kernel.project_dir%/k"
-    method: "GET"
+    method: "ANY"
   - url: "/%app.flag%/f"
-    method: "GET"
+    method: "ANY"
   - url: "/%app.with_env%/w"
-    method: "GET"
+    method: "ANY"
   - url: "/%app.tenant%/%app.missing%"
-    method: "GET"
+    method: "ANY"
