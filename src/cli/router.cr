@@ -7,6 +7,7 @@ require "./commands/reach"
 require "./commands/query"
 require "./commands/list"
 require "./commands/cache"
+require "./commands/doctor"
 require "./commands/config"
 require "./commands/rules"
 require "./commands/completion"
@@ -21,6 +22,7 @@ require "./commands/help"
 #   noir query --no-guard ./app → QueryCommand
 #   noir list techs          → ListCommand
 #   noir cache info          → CacheCommand
+#   noir doctor              → DoctorCommand
 #   noir config show         → ConfigCommand
 #   noir rules update        → RulesCommand
 #   noir completion zsh      → CompletionCommand
@@ -130,6 +132,7 @@ module Noir::CLI::Router
     when "query"      then QueryCommand.run(args)
     when "list"       then ListCommand.run(strip_global_flags(args))
     when "cache"      then CacheCommand.run(strip_global_flags(args))
+    when "doctor"     then DoctorCommand.run(strip_global_flags(args))
     when "config"     then ConfigCommand.run(strip_global_flags(args))
     when "rules"      then RulesCommand.run(strip_global_flags(args))
     when "completion" then CompletionCommand.run(strip_global_flags(args))

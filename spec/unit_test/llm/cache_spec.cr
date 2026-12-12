@@ -161,6 +161,25 @@ describe LLM::Cache do
     end
   end
 
+  describe ".entry_health" do
+    it "tracks incomplete writes independently of read access to completed entries" do
+      with_isolated_cache_dir do |_|
+        LLM::Cache.entry_health.should eq({unreadable: false, incomplete: false})
+        LLM::Cache.store("live", "response").should be_true
+        File.write(File.join(LLM::Cache.cache_dir, "other.json.tmp-123"), "unfinished")
+        LLM::Cache.entry_health.should eq({unreadable: false, incomplete: true})
+
+        {% unless flag?(:windows) %}
+          entry = LLM::Cache.path_for("live")
+          File.chmod(entry, 0o000)
+          unless File::Info.readable?(entry)
+            LLM::Cache.entry_health.should eq({unreadable: true, incomplete: true})
+          end
+        {% end %}
+      end
+    end
+  end
+
   # A crash between `File.write` and `File.rename` strands a temp file.
   # It doesn't end in `.json`, so it used to be invisible to every bulk
   # operation: `clear` couldn't delete it and `stats` didn't count its

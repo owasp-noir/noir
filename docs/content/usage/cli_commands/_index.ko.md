@@ -1,6 +1,6 @@
 +++
 title = "CLI 명령어"
-description = "Noir v1 서브커맨드(scan, trace, reach, query, list, cache, config, rules, completion, version, help) 레퍼런스."
+description = "Noir CLI 명령어와 옵션, 사용 예시를 정리한 문서입니다."
 weight = 1
 sort_by = "weight"
 
@@ -44,6 +44,7 @@ noir <command> [arguments] [flags]
 | `noir cache info`      | LLM 캐시 디렉터리, 항목 수, 크기 표시                   |
 | `noir cache clear`     | 캐시된 AI 응답 전체 삭제                                |
 | `noir cache purge <days>` | N일보다 오래된 캐시 항목 삭제                         |
+| `noir doctor`          | 로컬 설치 상태와 설정, 캐시 점검                        |
 | `noir config show`     | 현재 사용 중인 설정 파일 출력                           |
 | `noir config edit`     | `$VISUAL` / `$EDITOR`로 설정 파일 열기                  |
 | `noir config init`     | 기본 설정 파일 생성 (여러 번 실행해도 안전)             |
@@ -463,6 +464,17 @@ noir cache purge 30   # 30일보다 오래된 항목 삭제
 
 스캔할 때 쓰는 캐시 옵션은 `noir scan`에 그대로 있습니다. `--cache-disable`은
 그 실행에서만 캐시를 쓰지 않고, `--cache-clear`는 스캔 전에 캐시를 비웁니다.
+
+## Doctor
+
+`noir doctor`는 Noir 버전과 빌드에 사용한 Crystal 버전, 설정 디렉터리의 접근 권한,
+`config.yaml`의 YAML 구조를 점검합니다. 캐시된 응답의 내용을 읽지 않고 캐시
+디렉터리 접근 권한, 캐시 파일 읽기 권한, 완료되지 않은 쓰기 작업을 확인합니다.
+`NOIR_CACHE_DISABLE=1`이면 캐시 점검을 건너뜁니다.
+
+파일을 만들거나 수정하지 않습니다. 디렉터리가 없으면 가장 가까운 상위 디렉터리에
+새 디렉터리를 만들 수 있는지 확인합니다. 점검에 통과하면 종료 코드는 `0`이고, 문제가 있으면 해결 방법을
+표시하고 `1`로 종료합니다.
 
 ## Config
 
