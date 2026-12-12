@@ -1,0 +1,7 @@
+docs_index:
+    path: /
+    methods: [GET]
+
+docs_guide:
+    path: /guide/
+    methods: [GET]
