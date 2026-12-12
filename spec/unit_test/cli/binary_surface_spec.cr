@@ -259,6 +259,25 @@ describe "noir CLI surface (built binary)" do
     report.try &.delete
   end
 
+  describe "noir explain" do
+    it "treats --format as a topic and accepts global flags" do
+      result = run_noir(%w[--no-color explain --format --no-spinner])
+      result.exit_code.should eq(0)
+      result.stdout.should contain("noir list formats")
+      result.stderr.should be_empty
+    end
+
+    it "lists topics without an argument and rejects unknown or extra topics" do
+      run_noir(["explain"]).stdout.should contain("exit-codes")
+      [%w[explain bogus], %w[explain config extra]].each do |args|
+        result = run_noir(args)
+        result.exit_code.should eq(1)
+        result.stdout.should be_empty
+        result.stderr.should contain("topic")
+      end
+    end
+  end
+
   describe "noir help <command>" do
     it "routes every catalog command to a help page" do
       Noir::CLI::Catalog::NAMES.each do |name|

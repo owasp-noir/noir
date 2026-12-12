@@ -1,6 +1,6 @@
 +++
 title = "CLI 명령어"
-description = "Noir v1 서브커맨드(scan, trace, reach, query, list, cache, config, rules, completion, version, help) 레퍼런스."
+description = "Noir CLI 명령어와 옵션, 사용 예시를 정리한 문서입니다."
 weight = 1
 sort_by = "weight"
 
@@ -58,6 +58,7 @@ noir <command> [arguments] [flags]
 |------------------------|--------------------------------------------------------|
 | `noir completion zsh`  | Zsh / Bash / Fish / Elvish 자동완성 스크립트 생성       |
 | `noir version`         | 버전 출력 (`--verbose`를 붙이면 빌드 정보 추가)         |
+| `noir explain <topic>` | 옵션이나 주제의 설명과 예시 출력                        |
 | `noir help [command]`  | 전체 도움말 또는 명령어별 도움말                        |
 
 ## Scan
@@ -531,6 +532,17 @@ noir completion elvish > ~/.config/elvish/lib/noir.elv  # 그 다음 rc.elv에�
 `noir version`은 버전 번호만 출력합니다. `noir version --verbose`는
 Crystal, LLVM, 타깃 트리플 같은 빌드 정보를 함께 보여줍니다(v0의
 `--build-info`와 같은 내용).
+
+## Explain
+
+`noir explain`은 터미널에서 짧은 설명과 예시를 보여줍니다.
+인수를 생략하면 주제 목록이 나옵니다.
+
+```bash
+noir explain --format
+noir explain config
+noir explain exit-codes
+```
 
 ## Help
 

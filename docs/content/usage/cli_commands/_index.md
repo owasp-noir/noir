@@ -1,6 +1,6 @@
 +++
 title = "CLI Commands"
-description = "Subcommands available in Noir v1: scan, trace, reach, query, list, cache, config, rules, completion, version, help."
+description = "Reference for Noir CLI commands, options, and examples."
 weight = 1
 sort_by = "weight"
 
@@ -58,6 +58,7 @@ noir <command> [arguments] [flags]
 |------------------------|---------------------------------------------------------|
 | `noir completion zsh`  | Generate Zsh / Bash / Fish / Elvish completion scripts  |
 | `noir version`         | Print the version (use `--verbose` for build details)   |
+| `noir explain <topic>` | Explain a flag or topic with an example                 |
 | `noir help [command]`  | Show top-level help or per-command help                 |
 
 ## Scan
@@ -536,6 +537,17 @@ per-shell setup.
 `noir version` prints the version number. `noir version --verbose` adds
 Crystal, LLVM, and target-triple build details (the same content the v0
 `--build-info` flag produced).
+
+## Explain
+
+`noir explain` prints a short explanation and an example in the terminal.
+Omit the topic to list available topics.
+
+```bash
+noir explain --format
+noir explain config
+noir explain exit-codes
+```
 
 ## Help
 
