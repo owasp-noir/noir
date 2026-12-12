@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  
+  
+  <meta name="description" content="OWASP Korea Day에서 참가자들과 OWASP Noir에 직접 기여해 본 두 시간.">
+  <title>OWASP Korea Day 2026에서 함께한 Noir 핸즈온 - OWASP Noir</title>
+  
+
+  
+  <meta name="theme-color" content="#0b0b0c" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)">
+
+  
+  <script>
+    (function () {
+      var r = document.documentElement;
+      r.classList.add("js");
+      try {
+        var t = localStorage.getItem("noir-theme");
+        if (t === "light" || t === "dark") r.setAttribute("data-theme", t);
+      } catch (e) {}
+    })();
+  </script>
+
+  
+  <meta property="og:title" content="OWASP Korea Day 2026에서 함께한 Noir 핸즈온">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://owasp-noir.github.io/noir/ko/blog/owasp-korea-day-2026/">
+  <meta property="og:description" content="OWASP Korea Day에서 참가자들과 OWASP Noir에 직접 기여해 본 두 시간.">
+  <meta property="og:image" content="https://owasp-noir.github.io/noir/blog/owasp-korea-day-2026/cover.webp">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="OWASP Korea Day 2026에서 함께한 Noir 핸즈온">
+  <meta name="twitter:description" content="OWASP Korea Day에서 참가자들과 OWASP Noir에 직접 기여해 본 두 시간.">
+  <meta name="twitter:image" content="https://owasp-noir.github.io/noir/blog/owasp-korea-day-2026/cover.webp">
+  
+  
+  <link rel="canonical" href="https://owasp-noir.github.io/noir/ko/blog/owasp-korea-day-2026/">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"OWASP Korea Day 2026에서 함께한 Noir 핸즈온","url":"https://owasp-noir.github.io/noir/ko/blog/owasp-korea-day-2026/","datePublished":"2026-12-08","dateModified":"2026-12-12T16:17:28+09:00","description":"OWASP Korea Day에서 참가자들과 OWASP Noir에 직접 기여해 본 두 시간.","image":"https://owasp-noir.github.io/noir/blog/owasp-korea-day-2026/cover.webp","author":{"@type":"Person","name":"HAHWUL"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"OWASP Noir","item":"https://owasp-noir.github.io/noir/ko/"},{"@type":"ListItem","position":2,"name":"블로그","item":"https://owasp-noir.github.io/noir/ko/blog/"},{"@type":"ListItem","position":3,"name":"OWASP Korea Day 2026에서 함께한 Noir 핸즈온"}]}</script>
+  
+  <link rel="alternate" hreflang="ko" href="https://owasp-noir.github.io/noir/ko/blog/owasp-korea-day-2026/">
+<link rel="alternate" hreflang="en" href="https://owasp-noir.github.io/noir/blog/owasp-korea-day-2026/">
+<link rel="alternate" hreflang="x-default" href="https://owasp-noir.github.io/noir/blog/owasp-korea-day-2026/">
+  
+  
+
+  <link rel="icon" href="https://owasp-noir.github.io/noir/logos/favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" href="https://owasp-noir.github.io/noir/logos/favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="icon" href="https://owasp-noir.github.io/noir/logos/favicon-96x96.png" type="image/png" sizes="96x96">
+  <link rel="icon" href="https://owasp-noir.github.io/noir/logos/favicon-16x16.png" type="image/png" sizes="16x16">
+  <link rel="apple-touch-icon" href="https://owasp-noir.github.io/noir/logos/apple-touch-icon.png">
+  
+  <link rel="manifest" href="https://owasp-noir.github.io/noir/logos/site.webmanifest">
+
+  <link rel="alternate" type="application/rss+xml" title="OWASP Noir Blog" href="https://owasp-noir.github.io/noir/rss.xml">
+  <link rel="alternate" type="application/rss+xml" title="OWASP Noir Blog (한국어)" href="https://owasp-noir.github.io/noir/ko/rss.xml">
+
+  <link rel="preload" href="https://owasp-noir.github.io/noir/fonts/geist-variable-latin.woff2" as="font" type="font/woff2" crossorigin>
+
+  
+  <link rel="stylesheet" href="https://owasp-noir.github.io/noir/assets/css/highlight/atom-one-dark.min.css">
+  <link rel="stylesheet" href="https://owasp-noir.github.io/noir/css/style.css">
+  
+</head>
+<body>
+  <a class="skip-link" href="#main">본문으로 건너뛰기</a>
+  
+<svg xmlns="http://www.w3.org/2000/svg" class="icon-sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" />
+    <path d="M21 21l-6 -6" />
+  </symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0" />
+    <path d="M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7" />
+  </symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454l0 .008" />
+  </symbol>
+  <symbol id="i-contrast" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" />
+    <path d="M12 17a5 5 0 0 0 0 -10v10" />
+  </symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 9l6 6l6 -6" />
+  </symbol>
+  <symbol id="i-menu-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 6l16 0" />
+    <path d="M4 12l16 0" />
+    <path d="M4 18l16 0" />
+  </symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 6l-12 12" />
+    <path d="M6 6l12 12" />
+  </symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666" />
+    <path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1" />
+  </symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 12l5 5l10 -10" />
+  </symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 12l14 0" />
+    <path d="M13 18l6 -6" />
+    <path d="M13 6l6 6" />
+  </symbol>
+  <symbol id="i-arrow-up-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M17 7l-10 10" />
+    <path d="M8 7l9 0l0 9" />
+  </symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 12l14 0" />
+    <path d="M5 12l6 6" />
+    <path d="M5 12l6 -6" />
+  </symbol>
+  <symbol id="i-brand-github" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 19c-4.3 1.4 -4.3 -2.5 -6 -3m12 5v-3.5c0 -1 .1 -1.4 -.5 -2c2.8 -.3 5.5 -1.4 5.5 -6a4.6 4.6 0 0 0 -1.3 -3.2a4.2 4.2 0 0 0 -.1 -3.2s-1.1 -.3 -3.5 1.3a12.3 12.3 0 0 0 -6.2 0c-2.4 -1.6 -3.5 -1.3 -3.5 -1.3a4.2 4.2 0 0 0 -.1 3.2a4.6 4.6 0 0 0 -1.3 3.2c0 4.6 2.7 5.7 5.5 6c-.6 .6 -.6 1.2 -.5 2v3.5" />
+  </symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+    <path d="M13.5 6.5l4 4" />
+  </symbol>
+  <symbol id="i-rocket" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 13a8 8 0 0 1 7 7a6 6 0 0 0 3 -5a9 9 0 0 0 6 -8a3 3 0 0 0 -3 -3a9 9 0 0 0 -8 6a6 6 0 0 0 -5 3" />
+    <path d="M7 14a6 6 0 0 0 -3 6a6 6 0 0 0 6 -3" />
+    <path d="M14 9a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" />
+  </symbol>
+  <symbol id="i-terminal-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 9l3 3l-3 3" />
+    <path d="M13 15l3 0" />
+    <path d="M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12" />
+  </symbol>
+  <symbol id="i-lifebuoy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0" />
+    <path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" />
+    <path d="M15 15l3.35 3.35" />
+    <path d="M9 15l-3.35 3.35" />
+    <path d="M5.65 5.65l3.35 3.35" />
+    <path d="M18.35 5.65l-3.35 3.35" />
+  </symbol>
+  <symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 6l11 0" />
+    <path d="M9 12l11 0" />
+    <path d="M9 18l11 0" />
+    <path d="M5 6l0 .01" />
+    <path d="M5 12l0 .01" />
+    <path d="M5 18l0 .01" />
+  </symbol>
+  <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 8l-4 4l4 4" />
+    <path d="M17 8l4 4l-4 4" />
+    <path d="M14 4l-4 16" />
+  </symbol>
+  <symbol id="i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 7m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0" />
+    <path d="M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2" />
+    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    <path d="M21 21v-2a4 4 0 0 0 -3 -3.85" />
+  </symbol>
+  <symbol id="i-rss" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" />
+    <path d="M4 4a16 16 0 0 1 16 16" />
+    <path d="M4 11a9 9 0 0 1 9 9" />
+  </symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 7a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-12" />
+    <path d="M16 3v4" />
+    <path d="M8 3v4" />
+    <path d="M4 11h16" />
+    <path d="M11 15h1" />
+    <path d="M12 15v3" />
+  </symbol>
+</svg>
+
+<header class="site-header">
+  <div class="header-inner">
+    <button class="icon-btn hamburger" id="drawerToggle" aria-label="메뉴 열기" aria-expanded="false" aria-controls="sidebar">
+      <svg class="ic" aria-hidden="true"><use href="#i-menu-2"/></svg>
+    </button>
+
+    <a href="https://owasp-noir.github.io/noir/ko/" class="header-logo" aria-label="OWASP Noir 홈">
+      <img class="logo-dark" src="https://owasp-noir.github.io/noir/logos/owasp-noir-white.svg" alt="OWASP Noir" width="1161" height="261">
+      <img class="logo-light" src="https://owasp-noir.github.io/noir/logos/owasp-noir-black.svg" alt="OWASP Noir" width="1161" height="261">
+    </a>
+    <a class="header-version" href="https://github.com/owasp-noir/noir/releases" target="_blank" rel="noopener noreferrer">v1.6.0</a>
+
+    <nav class="header-nav" aria-label="주요 메뉴">
+      <a href="https://owasp-noir.github.io/noir/ko/get_started/overview/">시작하기</a>
+      <a href="https://owasp-noir.github.io/noir/ko/usage/">사용 가이드</a>
+      <a href="https://owasp-noir.github.io/noir/ko/development/">개발</a>
+      <a href="https://owasp-noir.github.io/noir/ko/blog/">블로그</a>
+      <a href="https://owasp-noir.github.io/noir/ko/resources/">리소스</a>
+    </nav>
+
+    <div class="header-right">
+      <button class="header-btn search-trigger" id="searchTrigger" aria-label="문서 검색">
+        <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+        <span>검색</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+
+      
+      
+      <nav class="lang-switcher" aria-label="언어">
+        
+        <a href="https://owasp-noir.github.io/noir/blog/owasp-korea-day-2026/" hreflang="en">EN</a>
+        
+        <a href="https://owasp-noir.github.io/noir/ko/blog/owasp-korea-day-2026/" hreflang="ko" aria-current="true">KO</a>
+        
+      </nav>
+      
+
+      <a class="icon-btn" href="https://github.com/owasp-noir/noir" target="_blank" rel="noopener noreferrer" aria-label="GitHub의 OWASP Noir">
+        <svg class="ic" aria-hidden="true"><use href="#i-brand-github"/></svg>
+      </a>
+
+      
+      <button class="icon-btn theme-toggle" id="themeToggle" data-mode="auto" type="button" aria-label="테마">
+        <svg class="ic ic-auto" aria-hidden="true"><use href="#i-contrast"/></svg>
+        <svg class="ic ic-light" aria-hidden="true"><use href="#i-sun"/></svg>
+        <svg class="ic ic-dark" aria-hidden="true"><use href="#i-moon"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+<div class="search-overlay" id="searchOverlay" role="dialog" aria-modal="true" aria-label="문서 검색" hidden>
+  <div class="search-modal">
+    <div class="search-input-wrap">
+      <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+      <input type="search" id="searchInput" aria-label="문서 검색" placeholder="문서 검색" autocomplete="off" spellcheck="false">
+      <kbd id="searchClose" role="button" tabindex="0">Esc</kbd>
+    </div>
+    <div class="search-results" id="searchResults" role="listbox" aria-label="검색"></div>
+  </div>
+</div>
+
+<main id="main" class="blog">
+  <div class="wrap blog-inner blog-inner-post">
+    <a class="blog-back" href="https://owasp-noir.github.io/noir/ko/blog/">
+      <svg class="ic" aria-hidden="true"><use href="#i-arrow-left"/></svg>
+      블로그로 돌아가기
+    </a>
+
+    <article class="blog-post">
+      <header class="blog-post-head">
+        <div class="post-meta">
+          <time datetime="2026-12-08">2026년 12월 8일</time>
+          <span>2분 분량</span>
+        </div>
+        <h1 class="blog-post-title">OWASP Korea Day 2026에서 함께한 Noir 핸즈온</h1>
+        <p class="blog-post-lede">OWASP Korea Day에서 참가자들과 OWASP Noir에 직접 기여해 본 두 시간.</p>
+
+        
+        <ul class="post-authors">
+          
+          
+          <li class="post-author">
+            
+            <img class="author-avatar" src="https://github.com/hahwul.png" alt="" width="40" height="40" decoding="async">
+            
+            <span class="author-chip-info">
+              
+              <a class="author-name" href="https://owasp-noir.github.io/noir/ko/authors/hahwul/">HAHWUL</a>
+              <span class="author-role">Noir Co-Lead, Creator</span>
+            </span>
+          </li>
+          
+        </ul>
+        
+      </header>
+
+      
+      <img class="post-cover post-cover-hero" src="https://owasp-noir.github.io/noir/ko/blog/owasp-korea-day-2026/cover.webp" alt="" width="1600" height="840" decoding="async">
+      
+
+      <div class="prose blog-post-body">
+        <p>11월 28일, OWASP 서울 챕터가 스페이스쉐어 삼성역센터에서 OWASP Korea Day 2026을 열었습니다. AI 시대의 보안을 주제로 발표와 커뮤니티 세션이 이어졌고, 저는 두 시간 동안 참가자들과 함께 OWASP Noir에 직접 기여하는 핸즈온 랩을 진행했습니다. <a href="https://www.owaspkr.org/2026/">행사 프로그램</a></p>
+<p>먼저 소스 코드에서 엔드포인트를 찾아 주는 도구인 Noir를 소개했습니다. 참가자들은 각자 해 보고 싶은 일을 골랐습니다. 브라우저에서 태그 규칙을 고쳐도 되고, Noir를 쓰다가 발견한 문제를 이슈로 올리거나 코드를 직접 수정해도 됐습니다. 오픈소스 기여가 처음인 분도 GitHub에서 파일 하나를 고쳐 PR을 올릴 수 있도록 예제를 준비했습니다. <a href="https://owasp-noir.github.io/owasp-korea-day/">핸즈온 가이드</a></p>
+<p>현장에서 코드와 문서를 개선하는 PR이 올라왔습니다. 한 참가자분이 LEA 암호화 관련 엔드포인트에 <code>crypto</code> 태그를 붙이는 규칙을 보내 주셨고, 그날 바로 머지했습니다. <a href="https://github.com/owasp-noir/noir/pull/3949">PR #3949</a></p>
+<p>취약점 제보 트랙에서 받은 비공개 제보를 검토해 Noir의 취약점 한 건을 확인했습니다. 수정 사항은 Noir v1.6.0에 담아 릴리스할 예정입니다.</p>
+<p>Noir 로고와 Hak 스티커도 각각 300장 정도 준비했습니다. 참가자들이 행사 중에 자유롭게 가져갈 수 있도록 놓아뒀습니다.</p>
+<p><img loading="lazy" src="./stickers.webp" alt="검은 바탕 위에 놓인 Noir 로고 스티커와 Hak 캐릭터 스티커" /></p>
+<h2 id="이슈와-pr-집계">이슈와 PR 집계</h2>
+<p>11월 28일부터 12월 8일까지 한국 시간 기준으로 <code>owasp-noir/noir</code>에서 <code>owasp-korea-day</code> 라벨이 붙은 공개 이슈와 같은 저장소에서 해당 이슈를 참조한 PR·커밋을 집계했습니다. <a href="https://github.com/owasp-noir/noir/issues?q=is%3Aissue+label%3Aowasp-korea-day+created%3A2026-11-28..2026-12-08">GitHub 이슈 목록</a></p>
+<div>
+<table>
+<thead>
+<tr>
+<th>항목</th>
+<th style="text-align: right;">집계</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>이슈</td>
+<td style="text-align: right;">72건 중 66건 종료 (6건 열림)</td>
+</tr>
+<tr>
+<td>관련 PR</td>
+<td style="text-align: right;">77건, 모두 머지</td>
+</tr>
+<tr>
+<td>PR에 제출된 커밋</td>
+<td style="text-align: right;">104개</td>
+</tr>
+<tr>
+<td><code>main</code> 반영 커밋</td>
+<td style="text-align: right;">77개</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>제출 커밋은 SHA당 한 번만 세고 브랜치 병합 커밋은 제외했습니다. 제가 작성한 후속 PR 28건과 직접 닫은 이슈 6건도 집계에 포함했습니다.</p>
+
+<div class="mermaid-figure">
+  <pre class="mermaid">%%{init: {"xyChart": {"width": 430, "height": 255, "xAxis": {"labelFontSize": 15}, "yAxis": {"labelFontSize": 15}}, "themeVariables": {"xyChart": {"plotColorPalette": "var(--heading)"}}}}%%
+xychart-beta
+    accTitle: 날짜별 누적 이슈 종료 건수
+    accDescr: 11월 28일 28건에서 12월 8일 66건으로 늘었습니다. 날짜는 한국 시간 기준입니다.
+    title "날짜별 누적 이슈 종료 건수"
+    x-axis ["11/28", "29", "30", "12/1", "2", "3", "4", "5", "6", "7", "8"]
+    y-axis 0 --> 72
+    line [28, 31, 31, 33, 33, 38, 61, 62, 62, 62, 66]</pre>
+</div>
+<p>같은 기간 행사 참가자와 프로젝트 기여자들이 이 집계 범위 밖에서도 일반 PR을 여럿 올렸습니다.</p>
+<p>함께 실습하고 기여해 주신 참가자분들, 그리고 자리를 마련해 주신 OWASP 서울 챕터와 행사 스태프에게 감사드립니다. <a href="https://www.hahwul.com/ko/posts/2026/owasp-korea-day-2026-hands-on/">개인 후기는 여기에서 읽을 수 있습니다.</a></p>
+
+      </div>
+
+      <footer class="blog-post-foot">
+        
+        <div class="post-tags"><span>community</span><span>events</span></div>
+        
+
+        
+        <section class="post-written" aria-labelledby="written-by">
+          <h2 class="blog-label" id="written-by">글쓴이</h2>
+          <ul class="author-row">
+            
+            
+            <li class="author-chip">
+              
+              <img class="author-avatar author-avatar-lg" src="https://github.com/hahwul.png" alt="" width="56" height="56" loading="lazy" decoding="async">
+              
+              <div class="author-chip-info">
+                <a class="author-name" href="https://owasp-noir.github.io/noir/ko/authors/hahwul/">HAHWUL</a>
+                <span class="author-role">Noir Co-Lead, Creator</span>
+                <p class="author-bio">OWASP Noir co-lead and creator. Builds offensive security tooling for fun and OSS.</p>
+                
+                <div class="author-links">
+                  
+                  <a class="author-link" href="https://github.com/hahwul" target="_blank" rel="noopener noreferrer">
+                    
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/></svg>
+
+                    <span>@hahwul</span>
+                  </a>
+                  
+                  <a class="author-link" href="https://x.com/hahwul" target="_blank" rel="noopener noreferrer">
+                    
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+
+                    <span>@hahwul</span>
+                  </a>
+                  
+                  <a class="author-link" href="https://www.hahwul.com" target="_blank" rel="noopener noreferrer">
+                    
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+
+                    <span>hahwul.com</span>
+                  </a>
+                  
+                </div>
+                
+              </div>
+            </li>
+            
+          </ul>
+        </section>
+        
+
+        
+        
+        <nav class="prev-next" aria-label="페이지 이동">
+          
+          
+          <a class="prevnext-next" href="https://owasp-noir.github.io/noir/ko/blog/hono-route-inventory-diff/">
+            <span class="prevnext-dir">이전 글</span>
+            릴리스 전에 Noir로 Hono 라우트 변경 검토하기
+          </a>
+          
+        </nav>
+      </footer>
+    </article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="footer-inner">
+    <span>OWASP Noir는 MIT 라이선스로 배포되는 오픈소스입니다.</span>
+    <nav class="footer-links" aria-label="푸터">
+      <a href="https://owasp-noir.github.io/noir/ko/get_started/overview/">문서</a>
+      <a href="https://owasp-noir.github.io/noir/ko/blog/">블로그</a>
+      <a href="https://github.com/owasp-noir/noir" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://owasp.org/projects/noir" target="_blank" rel="noopener noreferrer">OWASP</a>
+      <a href="https://github.com/owasp-noir/noir/blob/main/.github/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">기여하기</a>
+    </nav>
+  </div>
+</footer>
+
+<script src="https://owasp-noir.github.io/noir/assets/js/highlight.min.js" defer></script>
+<script>
+  window.NOIR_BASE = "https://owasp-noir.github.io/noir";
+  
+  window.NOIR_I18N = {
+    copy: "복사",
+    copied: "복사됨",
+    copyManual: "Ctrl C 를 누르세요",
+    noResults: "검색 결과가 없습니다:",
+    theme: "테마",
+    themeAuto: "자동",
+    themeLight: "라이트",
+    themeDark: "다크"
+  };
+</script>
+<script src="https://owasp-noir.github.io/noir/js/theme.js" defer></script>
+<script src="https://owasp-noir.github.io/noir/js/nav.js" defer></script>
+<script src="https://owasp-noir.github.io/noir/js/code.js" defer></script>
+<script src="https://owasp-noir.github.io/noir/js/toc.js" defer></script>
+<script src="https://owasp-noir.github.io/noir/js/reveal.js" defer></script>
+<script src="https://owasp-noir.github.io/noir/js/mermaid.js" defer></script>
+<script src="https://owasp-noir.github.io/noir/js/search.js" defer></script>
+
+</body>
+</html>
