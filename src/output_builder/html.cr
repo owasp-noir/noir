@@ -80,13 +80,14 @@ class OutputBuilderHtml < OutputBuilder
         <div class="container">
           <div class="brand">
             <img class="brand-mark" src="data:image/png;base64,#{HtmlReportAssets::LOGO_PNG_BASE64}" alt="" width="38" height="38">
-            <span class="brand-text">
+            <h1 class="brand-text">
               <span class="brand-eyebrow">OWASP</span>
               <span class="brand-title">Noir</span>
-            </span>
+              <span class="visually-hidden">Attack Surface Report</span>
+            </h1>
           </div>
           <div class="header-actions">
-            <span class="header-tagline">Attack Surface Report</span>
+            <span class="header-tagline" aria-hidden="true">Attack Surface Report</span>
             <button type="button" class="theme-toggle" data-action="toggle-theme" aria-pressed="false" aria-label="Switch to dark theme" title="Toggle theme">
               <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                 <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path>
@@ -109,24 +110,24 @@ class OutputBuilderHtml < OutputBuilder
     total_params = endpoints.sum(&.params.size)
 
     <<-HTML
-      <div class="summary">
+      <dl class="summary" aria-label="Report summary">
         <div class="summary-card endpoints">
-          <h3>#{endpoints.size}</h3>
-          <p>Endpoints</p>
+          <dt>Endpoints</dt>
+          <dd>#{endpoints.size}</dd>
         </div>
         <div class="summary-card methods">
-          <h3>#{methods}</h3>
-          <p>HTTP Methods</p>
+          <dt>HTTP Methods</dt>
+          <dd>#{methods}</dd>
         </div>
         <div class="summary-card params">
-          <h3>#{total_params}</h3>
-          <p>Parameters</p>
+          <dt>Parameters</dt>
+          <dd>#{total_params}</dd>
         </div>
         <div class="summary-card passive">
-          <h3>#{passive_results.size}</h3>
-          <p>Passive Findings</p>
+          <dt>Passive Findings</dt>
+          <dd>#{passive_results.size}</dd>
         </div>
-      </div>
+      </dl>
 
       HTML
   end
@@ -291,7 +292,7 @@ class OutputBuilderHtml < OutputBuilder
 
         if !endpoint.params.empty?
           html << "<table class=\"params-table\">\n"
-          html << "<thead><tr><th>Parameter</th><th>Type</th><th>Value</th></tr></thead>\n"
+          html << "<thead><tr><th scope=\"col\">Parameter</th><th scope=\"col\">Type</th><th scope=\"col\">Value</th></tr></thead>\n"
           html << "<tbody>\n"
 
           endpoint.params.each do |param|

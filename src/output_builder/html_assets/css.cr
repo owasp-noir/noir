@@ -4,7 +4,7 @@ module HtmlReportAssets
   STYLES = <<-CSS
     /* ===== OWASP Noir report theme ==================================
        Dark-tech base with restrained semantic color: hue is reserved
-       for meaning (HTTP method risk, finding severity, one emerald
+       for meaning (HTTP method risk, finding severity, one red
        brand accent). Chrome stays neutral in both themes. */
     :root {
       --bg: #fafafa;
@@ -54,49 +54,51 @@ module HtmlReportAssets
       --sev-low-soft: rgba(71, 85, 105, 0.08);
       --sev-low-line: rgba(71, 85, 105, 0.38);
     }
-    [data-theme="dark"] {
-      --bg: #050507;
-      --bg-subtle: #0a0a0e;
-      --surface: #0b0b10;
-      --ink: #ededf0;
-      --ink-2: #b4b4c2;
-      --ink-3: #74748a;
-      --line: #1a1a22;
-      --line-2: #2a2a36;
-      --fill: #ededf0;
-      --on-fill: #0b0b10;
-      --hover: #131319;
-      --selection: rgba(237, 237, 240, 0.16);
-      --accent: #ff6a5e;
-      --m-get: #34d399;
-      --m-get-soft: rgba(52, 211, 153, 0.09);
-      --m-get-line: rgba(52, 211, 153, 0.34);
-      --m-post: #fbbf24;
-      --m-post-soft: rgba(251, 191, 36, 0.09);
-      --m-post-line: rgba(251, 191, 36, 0.34);
-      --m-put: #60a5fa;
-      --m-put-soft: rgba(96, 165, 250, 0.09);
-      --m-put-line: rgba(96, 165, 250, 0.34);
-      --m-patch: #a78bfa;
-      --m-patch-soft: rgba(167, 139, 250, 0.09);
-      --m-patch-line: rgba(167, 139, 250, 0.34);
-      --m-delete: #f87171;
-      --m-delete-soft: rgba(248, 113, 113, 0.09);
-      --m-delete-line: rgba(248, 113, 113, 0.34);
-      --m-query: #22d3ee;
-      --m-query-soft: rgba(34, 211, 238, 0.09);
-      --m-query-line: rgba(34, 211, 238, 0.34);
-      --sev-critical-bg: #e05252;
-      --sev-critical-ink: #0b0b10;
-      --sev-high: #f87171;
-      --sev-high-soft: rgba(248, 113, 113, 0.09);
-      --sev-high-line: rgba(248, 113, 113, 0.36);
-      --sev-medium: #fbbf24;
-      --sev-medium-soft: rgba(251, 191, 36, 0.09);
-      --sev-medium-line: rgba(251, 191, 36, 0.34);
-      --sev-low: #94a3b8;
-      --sev-low-soft: rgba(148, 163, 184, 0.09);
-      --sev-low-line: rgba(148, 163, 184, 0.34);
+    @media screen {
+      [data-theme="dark"] {
+        --bg: #050507;
+        --bg-subtle: #0a0a0e;
+        --surface: #0b0b10;
+        --ink: #ededf0;
+        --ink-2: #b4b4c2;
+        --ink-3: #74748a;
+        --line: #1a1a22;
+        --line-2: #2a2a36;
+        --fill: #ededf0;
+        --on-fill: #0b0b10;
+        --hover: #131319;
+        --selection: rgba(237, 237, 240, 0.16);
+        --accent: #ff6a5e;
+        --m-get: #34d399;
+        --m-get-soft: rgba(52, 211, 153, 0.09);
+        --m-get-line: rgba(52, 211, 153, 0.34);
+        --m-post: #fbbf24;
+        --m-post-soft: rgba(251, 191, 36, 0.09);
+        --m-post-line: rgba(251, 191, 36, 0.34);
+        --m-put: #60a5fa;
+        --m-put-soft: rgba(96, 165, 250, 0.09);
+        --m-put-line: rgba(96, 165, 250, 0.34);
+        --m-patch: #a78bfa;
+        --m-patch-soft: rgba(167, 139, 250, 0.09);
+        --m-patch-line: rgba(167, 139, 250, 0.34);
+        --m-delete: #f87171;
+        --m-delete-soft: rgba(248, 113, 113, 0.09);
+        --m-delete-line: rgba(248, 113, 113, 0.34);
+        --m-query: #22d3ee;
+        --m-query-soft: rgba(34, 211, 238, 0.09);
+        --m-query-line: rgba(34, 211, 238, 0.34);
+        --sev-critical-bg: #e05252;
+        --sev-critical-ink: #0b0b10;
+        --sev-high: #f87171;
+        --sev-high-soft: rgba(248, 113, 113, 0.09);
+        --sev-high-line: rgba(248, 113, 113, 0.36);
+        --sev-medium: #fbbf24;
+        --sev-medium-soft: rgba(251, 191, 36, 0.09);
+        --sev-medium-line: rgba(251, 191, 36, 0.34);
+        --sev-low: #94a3b8;
+        --sev-low-soft: rgba(148, 163, 184, 0.09);
+        --sev-low-line: rgba(148, 163, 184, 0.34);
+      }
     }
     * { margin: 0; padding: 0; box-sizing: border-box; }
     ::selection { background: var(--selection); }
@@ -143,7 +145,7 @@ module HtmlReportAssets
       flex-shrink: 0;
       display: block;
     }
-    .brand-text { display: flex; flex-direction: column; min-width: 0; }
+    .brand-text { font-weight: 400; display: flex; flex-direction: column; min-width: 0; }
     .brand-eyebrow {
       font-family: var(--font-mono);
       font-size: 0.66rem;
@@ -310,11 +312,15 @@ module HtmlReportAssets
       margin-bottom: 3rem;
     }
     .summary-card {
-      padding: 1.5rem 1.5rem;
+      display: flex;
+      overflow-wrap: anywhere;
+      flex-direction: column-reverse;
+      justify-content: flex-end;
+      padding: 1.5rem;
       border-left: 1px solid var(--line);
     }
     .summary-card:first-child { border-left: none; }
-    .summary-card h3 {
+    .summary-card dd {
       font-family: var(--font-mono);
       font-size: 2.4rem;
       font-weight: 700;
@@ -322,7 +328,7 @@ module HtmlReportAssets
       letter-spacing: -0.03em;
       font-variant-numeric: tabular-nums;
     }
-    .summary-card p {
+    .summary-card dt {
       color: var(--ink-3);
       font-family: var(--font-mono);
       font-size: 0.68rem;
@@ -374,6 +380,7 @@ module HtmlReportAssets
 
     /* ===== Cards ================================================== */
     .card {
+      overflow-wrap: anywhere;
       background: var(--surface);
       border: 1px solid var(--line);
       margin-bottom: -1px;
@@ -537,6 +544,7 @@ module HtmlReportAssets
     }
     .params-table th, .params-table td {
       padding: 0.5rem 0.6rem;
+      vertical-align: top;
       text-align: left;
       border-bottom: 1px solid var(--line);
     }
@@ -547,10 +555,13 @@ module HtmlReportAssets
       font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.12em;
+      white-space: nowrap;
       color: var(--ink-3);
     }
+    .params-table th:first-child { width: 35%; }
+    .params-table th:nth-child(2) { width: 7rem; }
     .params-table td:first-child { font-family: var(--font-mono); }
-    .params-table td:last-child { font-family: var(--font-mono); color: var(--ink-2); word-break: break-all; }
+    .params-table td:last-child { font-family: var(--font-mono); color: var(--ink-2); white-space: pre-wrap; }
 
     /* ===== Param-type chips: uniform monochrome ================== */
     .param-type {
@@ -604,10 +615,11 @@ module HtmlReportAssets
 
     /* ===== Compact table view ==================================== */
     .table-head { display: none; }
-    @media (min-width: 721px) {
+    @media screen and (min-width: 721px) {
+      html[data-view="table"] { --report-columns: 16px 6.4rem minmax(0, 1fr) auto; }
       html[data-view="table"] .table-head {
         display: grid;
-        grid-template-columns: 16px 6.8em minmax(0, 1fr) auto;
+        grid-template-columns: var(--report-columns);
         column-gap: 0.7rem;
         align-items: center;
         padding: 0.45rem 1rem;
@@ -625,7 +637,7 @@ module HtmlReportAssets
       html[data-view="table"] .table-head .th-details { justify-self: end; }
       html[data-view="table"] .card[data-endpoint] .card-toggle {
         display: grid;
-        grid-template-columns: 16px 6.8em minmax(0, 1fr) auto;
+        grid-template-columns: var(--report-columns);
         column-gap: 0.7rem;
         align-items: center;
         padding: 0.5rem 1rem;
@@ -672,7 +684,20 @@ module HtmlReportAssets
     footer a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--line-2); }
     footer a:hover { border-bottom-color: var(--ink); }
 
-    @media (max-width: 720px) {
+    @media screen and (max-width: 720px) {
+      /* Only the card layout is available at this width. */
+      .view-seg { display: none; }
+      .controls { position: static; }
+      .container { padding: 0 1rem; }
+      main.container { padding-top: 1.5rem; }
+      .summary-card { padding: 1rem; }
+      .summary-card dd { font-size: 1.8rem; }
+      .summary-card dt { letter-spacing: 0.08em; }
+      .summary, .section { margin-bottom: 1.5rem; }
+      .params-table th:nth-child(2) { width: 5rem; }
+      .params-table th, .params-table td { padding: 0.4rem 0.25rem; }
+      .card-toggle, .card-body, .passive-card .card-header { padding: 0.75rem; }
+      .card-actions { padding: 0 0.25rem; }
       .summary { grid-template-columns: repeat(2, 1fr); }
       .summary-card:nth-child(3) { border-left: none; }
       .summary-card:nth-child(n+3) { border-top: 1px solid var(--line); }
@@ -684,12 +709,21 @@ module HtmlReportAssets
     }
 
     @media print {
-      body { background: #fff; color: #000; }
-      .report-header, footer { border-color: #ccc; }
-      .card { break-inside: avoid; }
-      .card.collapsed .card-collapse { grid-template-rows: 1fr; }
-      .group.collapsed .group-body { display: block; }
-      .chevron, .theme-toggle, .controls, .card-actions, .table-head { display: none; }
+      :root { color-scheme: light; --bg: #fff; --surface: #fff; --ink-3: #444; }
+      * { transition: none !important; }
+      .container { padding: 0; }
+      .report-header .container, main.container, footer { padding: 1rem 0; }
+      .summary, .section { margin-bottom: 1rem; }
+      .summary-card { padding: 0.75rem; }
+      .summary-card dd { font-size: 1.5rem; }
+      .section-title, .group-header, .card-header { break-after: avoid; }
+      .card, .params-table tr { break-inside: avoid; }
+      /* Expand visible cards without overriding the filter's hidden attribute. */
+      .group.collapsed .group-body, .card-collapse { display: block; }
+      .card-collapse > .card-pane { overflow: visible; }
+      /* Badges must stay legible when the printer drops backgrounds. */
+      .param-type, .severity-critical { color: var(--ink); background: transparent; }
+      .chevron, .chevron-spacer, .theme-toggle, .controls, .card-actions { display: none; }
     }
     CSS
 end

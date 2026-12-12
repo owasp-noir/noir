@@ -27,6 +27,10 @@ describe "OutputBuilderHtml" do
     # Verify output is valid HTML and contains expected data
     output.should contain("<!DOCTYPE html>")
     output.should contain("OWASP Noir")
+    output.should contain(%(<h1 class="brand-text">))
+    output.should contain(%(<th scope="col">Parameter</th>))
+    output.should contain(%(<th scope="col">Type</th>))
+    output.should contain(%(<th scope="col">Value</th>))
     output.should contain("/test")
     output.should contain("GET")
     output.should contain("id")
@@ -110,11 +114,11 @@ describe "OutputBuilderHtml" do
     builder.print(endpoints)
     output = builder.io.to_s
 
-    # Check summary card content
-    output.should contain("Endpoints")
-    output.should contain("HTTP Methods")
-    output.should contain("Parameters")
-    output.should contain("Passive Findings")
+    output.should contain(%(<dl class="summary" aria-label="Report summary">))
+    output.should match(%r{<dt>Endpoints</dt>\s*<dd>2</dd>})
+    output.should match(%r{<dt>HTTP Methods</dt>\s*<dd>2</dd>})
+    output.should match(%r{<dt>Parameters</dt>\s*<dd>1</dd>})
+    output.should match(%r{<dt>Passive Findings</dt>\s*<dd>0</dd>})
   end
 
   it "counts methods case-insensitively like the method filters" do
@@ -135,7 +139,7 @@ describe "OutputBuilderHtml" do
     ])
     output = builder.io.to_s
 
-    output.should match(/<h3>2<\/h3>\s*<p>HTTP Methods<\/p>/)
+    output.should match(%r{<dt>HTTP Methods</dt>\s*<dd>2</dd>})
     output.should contain("data-filter-method=\"GET\"")
     output.should contain("data-filter-method=\"POST\"")
   end
@@ -558,6 +562,16 @@ describe "OutputBuilderHtml" do
     output.should contain("data-view-mode=\"table\"")
     output.should contain("table-head")
     output.should contain("noir-view")
+  end
+
+  it "keeps compact table mode off the printed page and expands card details" do
+    # A portrait A4 page can also match the desktop min-width breakpoint.
+    css = HtmlReportAssets::STYLES
+    css.should match(/@media screen and \(min-width: [^)]+\)\s*\{\s*html\[data-view="table"\]/)
+    print_styles = css.partition("@media print").last
+    print_styles.should contain(".card-collapse { display: block; }")
+    print_styles.should contain(".group.collapsed .group-body")
+    print_styles.should contain(".card-pane { overflow: visible; }")
   end
 
   it "renders copy buttons with a precomputed curl command" do
