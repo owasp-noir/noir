@@ -76,4 +76,4 @@ Something on fire? Start with the symptom below that matches. Most of these have
 ## Still Need Help?
 
 - Open a [GitHub Issue](https://github.com/owasp-noir/noir/issues)
-- See the [Contact](@/resources/contact/index.md) page for more ways to reach the team
+- See [other ways to reach the team](@/contributing/contributors/index.md#get-in-touch)

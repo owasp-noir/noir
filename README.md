@@ -90,7 +90,7 @@ OWASP Noir joined the OWASP Foundation in **June 2024**.
 
 ## Core Team
 
-[![](./docs/static/CORETEAM.svg)](https://owasp-noir.github.io/noir/resources/contact/)
+[![](./docs/static/CORETEAM.svg)](https://owasp-noir.github.io/noir/contributing/contributors/#core-team)
 
 ## Contributing
 
