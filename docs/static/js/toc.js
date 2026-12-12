@@ -18,9 +18,21 @@
   var edit = document.querySelector(".docs-article-footer .edit-link");
   if (edit) toc.querySelector(".docs-tools").prepend(edit.cloneNode(true));
 
+  var active;
+  // Scroll only the index, never the article or the surrounding page.
+  function revealCurrent() {
+    if (!active || panel.hidden) return;
+    var scroller = compact.matches ? panel : toc;
+    var bounds = scroller.getBoundingClientRect();
+    var row = active.getBoundingClientRect();
+    if (row.top < bounds.top) scroller.scrollTop += row.top - bounds.top;
+    else if (row.bottom > bounds.bottom) scroller.scrollTop += row.bottom - bounds.bottom;
+  }
+
   function expand(open) {
     toggle.setAttribute("aria-expanded", String(open));
     panel.hidden = compact.matches && !open;
+    if (open) revealCurrent();
   }
 
   function layout() {
@@ -46,17 +58,28 @@
     if (compact.matches && event.relatedTarget && !toc.contains(event.relatedTarget)) expand(false);
   });
 
-  // Large indexes can have hundreds of children. Keep the parent anchor
-  // navigable independently of the native disclosure triangle.
+  // Only the button changes disclosure state. Navigating an index with hundreds
+  // of headings must not open groups or shift other links under the pointer.
   if (panel.querySelectorAll("a").length > 30 || prose.querySelector(".install-picker")) {
-    panel.querySelectorAll(":scope > ul > li > ul").forEach(function (list) {
+    panel.querySelectorAll(":scope > ul > li > ul").forEach(function (list, index) {
       var link = list.previousElementSibling;
       if (!link || !link.matches("a")) return;
-      var group = document.createElement("details");
-      var summary = document.createElement("summary");
-      list.before(group);
-      summary.appendChild(link);
-      group.append(summary, list);
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "toc-disclosure";
+      button.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-chevron-right"/></svg>';
+      button.setAttribute("aria-label", link.textContent + " · " + panel.dataset.subsections);
+      list.id = "toc-section-" + index;
+      list.hidden = true;
+      button.setAttribute("aria-controls", list.id);
+      button.setAttribute("aria-expanded", "false");
+      list.parentElement.classList.add("toc-group");
+      list.before(button);
+      button.addEventListener("click", function () {
+        list.hidden = !list.hidden;
+        button.setAttribute("aria-expanded", String(!list.hidden));
+        paint(lastId);
+      });
     });
   }
 
@@ -75,45 +98,69 @@
   headings.forEach(function (h, i) { order[h.id] = i; });
 
   var visible = new Set();
-  var lastId = headings[0].id;
+  var lastId = null;
 
-  var active;
   function paint(id) {
     var link = links[id];
-    if (!link || link === active) return;
-    if (active) {
-      active.classList.remove("is-active");
-      active.removeAttribute("aria-current");
-    }
+    // A collapsed group represents its active child. Only one visible link
+    // carries aria-current, even when the reader closes the current group.
+    var closed = link && link.closest("ul[hidden]");
+    if (closed) link = closed.parentElement.querySelector("a");
+    if (link === active) return;
+    if (active) active.removeAttribute("aria-current");
     active = link;
-    link.classList.add("is-active");
-    link.setAttribute("aria-current", "location");
-    var group = link.closest("details");
-    if (group) group.open = true;
+    if (active) active.setAttribute("aria-current", "location");
+    if (!compact.matches && !toc.matches(":hover, :focus-within")) revealCurrent();
   }
 
-  var headerH = document.querySelector(".site-header").offsetHeight;
+  var header = document.querySelector(".site-header");
+  var inset;
 
-  var io = new IntersectionObserver(function (entries) {
-    entries.forEach(function (e) {
-      if (e.isIntersecting) visible.add(e.target.id);
-      else visible.delete(e.target.id);
-    });
-
+  function updateCurrent() {
     if (visible.size) {
       // Topmost heading currently inside the band wins.
       var topId = null;
       visible.forEach(function (id) {
         if (topId === null || order[id] < order[topId]) topId = id;
       });
+      // Two cards can share a row. Prefer the actual anchor when their
+      // headings cross the band together, even if the jump did not scroll.
+      var target = location.hash && prose.querySelector(":target");
       lastId = topId;
+      if (target && visible.has(target.id)) {
+        var first = headings[order[topId]];
+        if (target.getBoundingClientRect().top === first.getBoundingClientRect().top) lastId = target.id;
+      }
+    } else if (headings[0].getBoundingClientRect().top > inset) {
+      lastId = null;
     }
     paint(lastId);
-  }, {
-    rootMargin: "-" + (headerH + 4) + "px 0px -72% 0px",
-    threshold: 0
-  });
+  }
+  window.addEventListener("hashchange", updateCurrent);
 
-  headings.forEach(function (h) { io.observe(h); });
-  paint(lastId);
+  function onIntersection(entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) visible.add(e.target.id);
+      else visible.delete(e.target.id);
+    });
+
+    updateCurrent();
+  }
+
+  // Exclude both sticky bars. Keep the band tall enough for anchor jumps on
+  // short landscape screens, and rebuild it when the reading layout changes.
+  var observer;
+  function watchHeadings() {
+    inset = header.offsetHeight + (compact.matches ? toggle.offsetHeight : 0);
+    var bottom = Math.max(0, Math.min(Math.round(window.innerHeight * 0.72), window.innerHeight - inset - 72));
+    var margin = -inset + "px 0px " + -bottom + "px 0px";
+    if (observer && observer.rootMargin === margin) return;
+    if (observer) observer.disconnect();
+    visible.clear();
+    observer = new IntersectionObserver(onIntersection, { rootMargin: margin });
+    headings.forEach(function (h) { observer.observe(h); });
+  }
+
+  watchHeadings();
+  window.addEventListener("resize", watchHeadings);
 })();

@@ -5,7 +5,7 @@
     {{ "ui.on_this_page" | t }}
     <svg class="ic sidebar-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
   </button>
-  <div id="tocLinks">{{ toc }}</div>
+  <div id="tocLinks" data-subsections="{{ "ui.subsections" | t }}">{{ toc }}</div>
   <div class="docs-tools">
     <button class="copy-link" type="button" hidden>
       <svg class="ic" aria-hidden="true"><use href="#i-link"/></svg>
