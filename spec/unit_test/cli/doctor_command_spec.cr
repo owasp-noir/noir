@@ -16,6 +16,25 @@ describe Noir::CLI::DoctorCommand do
     File.exists?(File.dirname(File.dirname(path))).should be_false
   end
 
+  {% unless flag?(:windows) %}
+    it "requires read access only for an existing target, not its parent" do
+      parent = File.tempname("noir-doctor")
+      Dir.mkdir(parent, 0o700)
+      begin
+        File.chmod(parent, 0o300)
+        next if File::Info.readable?(parent) # Privileged users can still list the directory.
+        missing = File.join(parent, "cache", "ai")
+        Noir::CLI::DoctorCommand.directory_problem(missing).should be_nil
+        Noir::CLI::DoctorCommand.directory_problem(parent).to_s.should contain("read permissions")
+        File.chmod(parent, 0o100)
+        Noir::CLI::DoctorCommand.directory_problem(missing).to_s.should contain("write permissions")
+      ensure
+        File.chmod(parent, 0o700)
+        Dir.delete(parent)
+      end
+    end
+  {% end %}
+
   it "rejects a file blocking the directory path" do
     with_doctor_file do |path|
       Noir::CLI::DoctorCommand.directory_problem(File.join(path, "cache")).should_not be_nil

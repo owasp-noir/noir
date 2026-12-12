@@ -335,6 +335,35 @@ describe "noir CLI surface (built binary)" do
       File.exists?(home).should be_false
     end
 
+    {% unless flag?(:windows) %}
+      it "reports unreadable cache entries but ignores unrelated files" do
+        home = File.tempname("noir-doctor")
+        cache = File.join(home, "cache", "ai")
+        Dir.mkdir_p(cache)
+        begin
+          env = {"NOIR_HOME" => home, "NOIR_CACHE_DISABLE" => "0"}
+          file = File.join(cache, "unrelated.txt")
+          File.write(file, "private-example")
+          File.chmod(file, 0o000)
+          next if File::Info.readable?(file)
+          run_noir(["doctor"], env: env).exit_code.should eq(0)
+
+          entry = File.join(cache, "entry.json")
+          File.rename(file, entry)
+          result = run_noir(["doctor"], env: env)
+          result.exit_code.should eq(1)
+          result.stdout.should contain("[FAIL] Cache")
+          result.stdout.should contain("read permissions")
+          result.stdout.should_not contain("entry.json")
+
+          File.chmod(entry, 0o600)
+          run_noir(["doctor"], env: env).exit_code.should eq(0)
+        ensure
+          FileUtils.rm_rf(home)
+        end
+      end
+    {% end %}
+
     it "reports independent failures and skips a disabled cache" do
       home = File.join(Dir.tempdir, "noir-doctor-#{Random.new.hex(8)}")
       cache = File.join(home, "cache", "ai")

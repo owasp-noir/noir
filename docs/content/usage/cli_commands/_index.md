@@ -474,12 +474,13 @@ for one run, and `--cache-clear` clears it before scanning.
 ## Doctor
 
 `noir doctor` reports the Noir version and checks the Crystal build version,
-home directory permissions, the YAML structure of `config.yaml`, cache access,
-and incomplete cache writes. Set `NOIR_CACHE_DISABLE=1` to skip the cache check.
+home directory permissions, and the YAML structure of `config.yaml`. It checks
+cache directory access, read permissions on cache entries, and incomplete writes
+without reading cached responses. Set `NOIR_CACHE_DISABLE=1` to skip the cache check.
 
 The command never creates or changes files. For a missing directory it checks
-the nearest existing parent. It exits with `0` on success or `1` with a suggested
-fix for each failed check.
+whether the nearest existing parent allows creating a child directory.
+It exits with `0` on success or `1` with a suggested fix for each failed check.
 
 ## Config
 

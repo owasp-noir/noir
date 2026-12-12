@@ -61,7 +61,8 @@ module Noir::CLI::DoctorCommand
   # On a fresh install, check the nearest existing parent instead of
   # probing write access by creating and removing a temporary file.
   def self.directory_problem(path : String) : String?
-    dir = File.expand_path(path)
+    target = File.expand_path(path)
+    dir = target
     until File.info?(dir, follow_symlinks: false)
       parent = File.dirname(dir)
       return "Set NOIR_HOME to an accessible directory." if parent == dir
@@ -72,8 +73,10 @@ module Noir::CLI::DoctorCommand
     {% unless flag?(:windows) %}
       return "Check directory traversal permissions on #{dir}." unless File::Info.executable?(dir)
     {% end %}
-    unless File::Info.readable?(dir) && File::Info.writable?(dir)
-      return "Check read and write permissions on #{dir} or set NOIR_HOME."
+    # Creating a child requires write and traversal access, not a directory listing.
+    return "Check write permissions on #{dir} or set NOIR_HOME." unless File::Info.writable?(dir)
+    if dir == target && !File::Info.readable?(dir)
+      return "Check read permissions on #{dir} or set NOIR_HOME."
     end
     nil
   rescue IO::Error
@@ -99,10 +102,11 @@ module Noir::CLI::DoctorCommand
     if problem = directory_problem(path)
       return problem
     end
-    if LLM::Cache.stats.orphans > 0
-      return "Incomplete cache writes found. Check `noir cache info` when no jobs are running."
-    end
-    nil
+    health = LLM::Cache.entry_health
+    problems = [] of String
+    problems << "Check read permissions on unreadable cache entries." if health[:unreadable]
+    problems << "Incomplete cache writes found. Check `noir cache info` when no jobs are running." if health[:incomplete]
+    problems.join(" ").presence
   rescue IO::Error
     "Check access to the cache directory."
   end
