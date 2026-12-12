@@ -86,17 +86,7 @@ flowchart LR
     %% 4.67:1, the same pairing the primary CTA uses.
 {% end %}
 
-## 기여하기
-
-Noir는 오픈 소스이며 기여를 받습니다. [기여 가이드](https://github.com/owasp-noir/noir/blob/main/.github/CONTRIBUTING.md)를 참고하세요.
-
-### 코어 팀
-
-![OWASP Noir 공동 리더.](https://raw.githubusercontent.com/owasp-noir/noir/refs/heads/main/docs/static/CORETEAM.svg)
-
-### 기여자
-
-![OWASP Noir에 기여한 사람들의 프로필 이미지.](https://raw.githubusercontent.com/owasp-noir/noir/refs/heads/main/docs/static/CONTRIBUTORS.svg)
+<a id="기여하기" href="../../contributing/">OWASP Noir에 기여하기</a>
 
 ---
 

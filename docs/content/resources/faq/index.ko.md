@@ -47,7 +47,7 @@ Homebrew, Snapcraft, Docker 등으로 설치합니다. [설치](@/get_started/in
 
 ### Noir에 어떻게 기여할 수 있나요?
 
-[기여 가이드](https://github.com/owasp-noir/noir/blob/main/.github/CONTRIBUTING.md)를 읽고 시작하세요.
+[기여 가이드](../../contributing/)를 읽고 시작하세요.
 
 ### Noir는 무료인가요?
 

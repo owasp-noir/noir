@@ -2,7 +2,7 @@
 #
 # The core team is a curated list, not an API query: only the logins below are
 # rendered, and `sort: none` keeps the file in the order they are written here.
-# Roles match the ones on the Contact Us page (docs/content/resources/contact).
+# Roles match the ones on the All Contributors page (docs/content/contributing/contributors).
 style: grid
 
 output: docs/static/CORETEAM.svg

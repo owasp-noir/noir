@@ -86,17 +86,7 @@ flowchart LR
     %% 4.67:1, the same pairing the primary CTA uses.
 {% end %}
 
-## Contributing
-
-Noir is open source and takes contributions. See the [Contributing Guide](https://github.com/owasp-noir/noir/blob/main/.github/CONTRIBUTING.md) for details.
-
-### Core team
-
-![The OWASP Noir co-leads.](https://raw.githubusercontent.com/owasp-noir/noir/refs/heads/main/docs/static/CORETEAM.svg)
-
-### Contributors
-
-![Avatars of the people who have contributed to OWASP Noir.](https://raw.githubusercontent.com/owasp-noir/noir/refs/heads/main/docs/static/CONTRIBUTORS.svg)
+<a id="contributing" href="../../contributing/">Contribute to OWASP Noir</a>
 
 ---
 

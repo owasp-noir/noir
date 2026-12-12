@@ -76,4 +76,4 @@ sort_by = "weight"
 ## 더 도움이 필요하다면
 
 - [GitHub 이슈](https://github.com/owasp-noir/noir/issues)를 열어주세요
-- [연락처](@/resources/contact/index.ko.md) 페이지에서 팀에 연락하는 다른 방법을 확인하세요
+- [팀에 연락하는 다른 방법](@/contributing/contributors/index.ko.md#연락하기)을 확인하세요

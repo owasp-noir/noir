@@ -464,7 +464,7 @@ body:has(.search-overlay[open]) { overflow: hidden; }
   height: 100%; display: flex; align-items: center;
   box-shadow: 0 2px var(--accent); font-weight: 600;
 }
-@media (min-width: 1100px) {
+@media (min-width: 1280px) {
   .documentation .header-logo img { height: 26px; }
   .documentation .header-right { gap: 0.875rem; }
   .documentation .header-nav { gap: 1.875rem; }
@@ -1766,6 +1766,8 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
 /* ---------------------------------------------------------- 14. Responsive */
 
 @media (max-width: 1199px) {
+  .header-inner { gap: 0.75rem; }
+  .header-nav { gap: 0.75rem; margin-left: 0; }
   .docs-container { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); gap: 2.5rem; }
   .docs-container > .docs-toc, .docs-tools { display: none; }
   .documentation .docs-brand { font-size: 1rem; }
@@ -1812,7 +1814,6 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   .sidebar-heading.mobile-blog { display: flex; margin-top: 1.6rem; }
   .docs-main { padding-top: 1.25rem; }
   .hamburger { display: inline-grid; order: -1; margin-left: -0.35rem; }
-  .header-inner { gap: 0.75rem; }
 
   .docs-container { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .docs-sidebar {
