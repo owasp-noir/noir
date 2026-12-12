@@ -18,13 +18,21 @@ module Analyzer::Php
 
     include CliEndpointSupport
 
-    SET_NAME     = /\$this->setName\s*\(\s*['"]([^'"]+)['"]/
-    DEFAULT_NAME = /protected\s+(?:static\s+)?\$defaultName\s*=\s*['"]([^'"]+)['"]/
-    AS_COMMAND   = /#\[\s*AsCommand\s*\(\s*name\s*:\s*['"]([^'"]+)['"]/
-    ADD_ARGUMENT = /->\s*addArgument\s*\(\s*['"]([^'"]+)['"]/
-    ADD_OPTION   = /->\s*addOption\s*\(\s*['"]([^'"]+)['"]/
-    GET_OPTION   = /\$input->getOption\s*\(\s*['"]([^'"]+)['"]/
-    GET_ARGUMENT = /\$input->getArgument\s*\(\s*['"]([^'"]+)['"]/
+    SET_NAME = /\$this->setName\s*\(\s*['"]([^'"]+)['"]/
+    # `->setName('…')` on its own line. The receiver is resolved by walking
+    # the fluent chain back to `$this`.
+    CHAINED_SET_NAME = /\A\s*->\s*setName\s*\(\s*['"]([^'"]+)['"]/
+    DEFAULT_NAME     = /protected\s+(?:static\s+)?\$defaultName\s*=\s*['"]([^'"]+)['"]/
+    # Positional name only: `#[AsCommand('app:x', …)]`. A named argument
+    # such as `description:` or `aliases:` must not lend its string.
+    AS_COMMAND_POSITIONAL = /#\[\s*AsCommand\s*\(\s*['"]([^'"]+)['"]/
+    # `name: 'app:x'` after other arguments, over one line or several.
+    AS_COMMAND_NAMED = /#\[\s*AsCommand\s*\([\s\S]*?\bname\s*:\s*['"]([^'"]+)['"]/
+    AS_COMMAND_OPEN  = /#\[\s*AsCommand\s*\(/
+    ADD_ARGUMENT     = /->\s*addArgument\s*\(\s*['"]([^'"]+)['"]/
+    ADD_OPTION       = /->\s*addOption\s*\(\s*['"]([^'"]+)['"]/
+    GET_OPTION       = /\$input->getOption\s*\(\s*['"]([^'"]+)['"]/
+    GET_ARGUMENT     = /\$input->getArgument\s*\(\s*['"]([^'"]+)['"]/
 
     GETOPT     = /\bgetopt\s*\(\s*(['"])([^'"]*)\1\s*(?:,\s*\[([^\]]*)\])?/
     ARGV_INDEX = /\$argv\s*\[\s*(\d+)\s*\]/
@@ -116,10 +124,67 @@ module Analyzer::Php
 
     private def cli_evidence?(content : String) : Bool
       content.includes?("Symfony\\Component\\Console") || content.matches?(/\bextends\s+Command\b/) ||
-        content.matches?(AS_COMMAND) || content.matches?(GETOPT) || content.matches?(ARGV_INDEX) ||
+        content.matches?(AS_COMMAND_OPEN) || content.matches?(GETOPT) || content.matches?(ARGV_INDEX) ||
         content.includes?("League\\CLImate") || content.includes?("Minicli\\") ||
         content.matches?(ARTISAN_SIGNATURE) || content.matches?(ROBO_MARKER) ||
         content.matches?(WP_ADD_COMMAND) || content.matches?(/extends\s+WP_CLI_Command\b/)
+    end
+
+    # `->setName(...)` names the command when the fluent chain starts at
+    # `$this`, including a call in between (`->setDescription()->setName()`).
+    # Another object's chain (`$entry->setName()`) does not.
+    private def chained_set_name(lines : Array(String), index : Int32) : String?
+      return unless name = lines[index].match(CHAINED_SET_NAME).try(&.[1])
+      cursor = index - 1
+      while cursor >= 0 && index - cursor <= 16
+        line = lines[cursor].strip
+        cursor -= 1
+        next if line.empty?
+        return name if line == "$this" || line.starts_with?("$this->")
+        # The inside of a call started on `$this` or `->`: a string or a `)`.
+        next if line.starts_with?("->") || line.starts_with?(")") || line.starts_with?("'") || line.starts_with?("\"")
+        return
+      end
+      nil
+    end
+
+    # The `#[AsCommand(...)]` that starts on this line, through the `)` that
+    # closes it. A `name:` past a long `aliases:` list still belongs to it.
+    private def as_command_attribute(lines : Array(String), index : Int32) : String?
+      return unless lines[index].matches?(AS_COMMAND_OPEN)
+      last = index
+      depth = 0
+      started = false
+      while last < lines.size
+        lines[last].each_char do |char|
+          case char
+          when '('
+            depth += 1
+            started = true
+          when ')'
+            depth -= 1 if started && depth > 0
+          end
+        end
+        break if started && depth == 0
+        break if last - index >= 40
+        last += 1
+      end
+      lines[index..last].join("\n")
+    end
+
+    # The command name an `#[AsCommand(...)]` declares. A quoted `name:` wins.
+    # Otherwise only a positional string does: `description:` or `aliases:`
+    # is not the name, and neither is `name: self::NAME`. The Command
+    # constructor splits the literal on `|`: the first part is the name and
+    # the rest are aliases, and an empty first part hides the command under
+    # the next one.
+    private def as_command_name(lines : Array(String), index : Int32) : String?
+      return unless attribute = as_command_attribute(lines, index)
+      declared = attribute.match(AS_COMMAND_NAMED).try(&.[1]) ||
+                 attribute.match(AS_COMMAND_POSITIONAL).try(&.[1])
+      return unless declared
+      parts = declared.split('|')
+      parts.first.empty? && parts.size > 1 ? parts[1] : parts.first
     end
 
     private def php_binary_name(path : String) : String
@@ -136,8 +201,9 @@ module Analyzer::Php
         line_no = index + 1
 
         # Symfony command name (setName / $defaultName / #[AsCommand]).
-        if m = line.match(SET_NAME) || line.match(DEFAULT_NAME) || line.match(AS_COMMAND)
-          current_url = "#{root_url}/#{m[1]}"
+        if name = line.match(SET_NAME).try(&.[1]) || chained_set_name(lines, index) ||
+                  line.match(DEFAULT_NAME).try(&.[1]) || as_command_name(lines, index)
+          current_url = "#{root_url}/#{name}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
 
