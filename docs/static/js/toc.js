@@ -162,5 +162,7 @@
   }
 
   watchHeadings();
+  // A resize can fire while the mobile toggle is still hidden in the rail.
+  compact.addEventListener("change", watchHeadings);
   window.addEventListener("resize", watchHeadings);
 })();
