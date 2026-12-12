@@ -152,6 +152,12 @@ module Noir::CLI::ConfigCommand
       HELP
   end
 
+  # Share the read-only path with doctor. Each caller decides how to
+  # report an I/O error, and neither should initialize missing files.
+  def self.read_config_file(path : String) : String
+    File.read(path)
+  end
+
   def self.show(override_path : String? = nil)
     path = config_path(override_path)
 
@@ -169,7 +175,7 @@ module Noir::CLI::ConfigCommand
     die_if_directory(path, override_path)
 
     content = begin
-      File.read(path)
+      read_config_file(path)
     rescue ex : IO::Error
       Noir::CLI.die("Cannot read config file #{path}: #{ex.os_error.try(&.message) || ex.message}")
     end

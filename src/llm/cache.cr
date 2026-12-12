@@ -217,6 +217,21 @@ module LLM
       end
     end
 
+    # Doctor only needs access checks. Never load response bodies or log their paths.
+    def self.entry_health : NamedTuple(unreadable: Bool, incomplete: Bool)
+      unreadable = false
+      incomplete = false
+      each_entry do |path, tmp|
+        if tmp
+          incomplete = true
+        else
+          unreadable ||= !File::Info.readable?(path)
+        end
+        break if unreadable && incomplete
+      end
+      {unreadable: unreadable, incomplete: incomplete}
+    end
+
     # `orphans`/`orphan_bytes` are tracked apart from `entries`/`bytes` so
     # `entries` keeps counting usable cached responses while the reported
     # footprint can still account for every byte the cache occupies.
