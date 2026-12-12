@@ -78,9 +78,12 @@ module Analyzer::Php
     # are mounted under each of `prefixes`, unless an `excludes` glob matches
     # them. `source` is the routing file that declares it; `name_prefix` and
     # `locales` (the keys of a localized prefix, which renames each route
-    # `name.<locale>`) decide the names its routes get.
+    # `name.<locale>`) decide the names its routes get. With
+    # `trailing_slash_on_root: false`, the route at the import's own root
+    # (`/` under `prefix: /shop`) is `/shop` rather than `/shop/`.
     private record RouteImport, path : String, prefixes : Array(String), source : String,
-      name_prefix : String, locales : Array(String), excludes : Array(String) do
+      name_prefix : String, locales : Array(String), excludes : Array(String),
+      trailing_slash_on_root : Bool = true do
       def covers?(file : String) : Bool
         return false unless file == path || file.starts_with?("#{path}/")
         # Symfony's glob loader skips an excluded file, or a file under an
@@ -173,14 +176,17 @@ module Analyzer::Php
           exclude_node = route_h[YAML::Any.new("exclude")]?
           excludes = (exclude_node.try(&.as_a?).try(&.compact_map(&.as_s?)) || [exclude_node.try(&.as_s?)].compact)
             .map { |glob| File.expand_path(glob, dir).rstrip('/') }
-          imports << RouteImport.new(File.expand_path(resource, dir).rstrip('/'), prefixes, path, name_prefix, locales, excludes)
+          trailing_slash_on_root = route_h[YAML::Any.new("trailing_slash_on_root")]?.try(&.as_bool?)
+          imports << RouteImport.new(File.expand_path(resource, dir).rstrip('/'), prefixes, path, name_prefix, locales, excludes,
+            trailing_slash_on_root.nil? ? true : trailing_slash_on_root)
         end
       end
       imports
     end
 
-    # URL prefixes for a controller file: those of the imports covering it,
-    # or just "" when no import does. Symfony keys routes by name, and an
+    # URL prefixes for a controller file, each with its import's
+    # `trailing_slash_on_root`: those of the imports covering it, or just ""
+    # when no import does. Symfony keys routes by name, and an
     # attribute route keeps its name (one derived from class and method when
     # it declares none) whichever import loads it, so a later import of the
     # same file in the same routing file replaces the earlier one's routes,
@@ -188,12 +194,34 @@ module Analyzer::Php
     # are renamed `name.<locale>`) over other locales, keeps the names apart.
     # A YAML routing file takes only the imports naming it: a directory
     # import loads the controllers under it, not its routing files.
-    private def import_prefixes_for(path : String, routing_file : Bool = false) : Array(String)
+    private def import_prefixes_for(path : String, routing_file : Bool = false) : Array(Tuple(String, Bool))
       file = File.expand_path(path)
       prefixes = @route_imports.select { |import| routing_file ? import.path == file : import.covers?(file) }
         .group_by { |import| {import.source, import.name_prefix, import.locales} }.values
-        .flat_map(&.last.prefixes).uniq!
-      prefixes.empty? ? [""] : prefixes
+        .flat_map { |imports| imports.last.prefixes.map { |prefix| {prefix, imports.last.trailing_slash_on_root} } }.uniq!
+      prefixes.empty? ? [{"", true}] : prefixes
+    end
+
+    # Symfony joins a class-level route path and a method's by
+    # concatenation, so a trailing slash survives: `/blog` + `/` is
+    # `/blog/`, a different route from `/blog` (`''`). The shared
+    # `build_full_path` drops it.
+    private def symfony_join(prefix : String, path : String) : String
+      prefix = normalize_php_interpolation(prefix)
+      path = normalize_php_interpolation(path)
+      return path if prefix.empty?
+      return prefix if path.empty?
+      "/#{prefix.strip('/')}/#{path.lstrip('/')}".gsub(/\/+/, "/")
+    end
+
+    # RouteCollection::addPrefix: the import prefix, then the route path,
+    # trailing slash kept. With `trailing_slash_on_root: false` the route at
+    # the import's own root loses its trailing slash (PrefixTrait).
+    private def symfony_prefixed(prefix : String, path : String, trailing_slash_on_root : Bool) : String
+      full_path = symfony_join(prefix, path).presence || "/"
+      return full_path if trailing_slash_on_root
+      root = symfony_join(prefix, "/")
+      root.size > 1 && full_path == root ? root.rchop('/') : full_path
     end
 
     private def analyze_php_routes(path : String, include_callee : Bool) : Array(Endpoint)
@@ -258,7 +286,7 @@ module Analyzer::Php
                                          route_paths : Array(Tuple(String?, String)),
                                          klass : ClassInfo?,
                                          action : Action?,
-                                         import_prefixes : Array(String),
+                                         import_prefixes : Array(Tuple(String, Bool)),
                                          include_callee : Bool)
       # A class-level `#[Route(methods: ...)]` adds its verbs to each route's.
       methods = (klass.try(&.route_attr).try { |class_attr| route_methods(class_attr) } || [] of String)
@@ -269,8 +297,8 @@ module Analyzer::Php
       route_line = offsets.line(attr.start)
 
       combine_symfony_paths(klass.try(&.prefixes), route_paths).each do |class_path|
-        import_prefixes.each do |import_prefix|
-          full_path = normalize_symfony_placeholders(resolve_route_parameters(build_full_path(import_prefix, class_path).presence || "/", path))
+        import_prefixes.each do |(import_prefix, trailing_slash_on_root)|
+          full_path = normalize_symfony_placeholders(resolve_route_parameters(symfony_prefixed(import_prefix, class_path, trailing_slash_on_root), path))
           params = dedup_params(extract_brace_path_params(full_path) + body_params)
 
           methods.each do |method|
@@ -298,7 +326,7 @@ module Analyzer::Php
       class_prefixes.each do |c_locale, c_path|
         route_paths.each do |r_locale, r_path|
           next if c_locale && r_locale && c_locale != r_locale
-          combined << build_full_path(c_path, r_path)
+          combined << symfony_join(c_path, r_path)
         end
       end
       combined
@@ -753,8 +781,8 @@ module Analyzer::Php
             next unless route_path
 
             route_path = normalize_symfony_placeholders(route_path)
-            routes_prefixed = import_prefixes.map do |prefix|
-              full_path = prefix.empty? ? route_path : build_full_path(prefix, route_path).presence || "/"
+            routes_prefixed = import_prefixes.map do |(prefix, trailing_slash_on_root)|
+              full_path = prefix.empty? ? route_path : symfony_prefixed(prefix, route_path, trailing_slash_on_root)
               resolved = resolve_route_parameters(full_path, path)
               resolved == full_path ? full_path : normalize_symfony_placeholders(resolved)
             end

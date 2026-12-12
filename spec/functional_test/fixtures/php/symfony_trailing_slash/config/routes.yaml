@@ -1,0 +1,25 @@
+blog:
+    resource: ../src/Controller/Blog/
+    type: attribute
+    prefix: /blog
+
+# The route at the import's own root drops its trailing slash; the others
+# keep theirs.
+shop:
+    resource: ../src/Controller/Shop/
+    type: attribute
+    prefix: /shop
+    trailing_slash_on_root: false
+
+intl:
+    resource: ../src/Controller/Intl/
+    type: attribute
+    prefix:
+        en: /en
+        fr: /fr
+    trailing_slash_on_root: false
+
+docs:
+    resource: routes_extra/docs.yaml
+    prefix: /docs
+    trailing_slash_on_root: false

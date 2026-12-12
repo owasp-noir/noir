@@ -1,0 +1,37 @@
+# Symfony composes route paths by concatenation and keeps a trailing slash:
+# `/blog` + `/` is `/blog/`, a different route from `/blog`. With
+# `trailing_slash_on_root: false`, only the route at an import's own root
+# drops it. Every URL below is what symfony/routing 6.4, 7.4 and 8.1 load
+# from this fixture.
+fixture: fixtures/php/symfony_trailing_slash/
+counts: {techs: 2, endpoints: 11}
+endpoints:
+  # Import prefix + `/`.
+  - url: "/blog/"
+    method: "GET"
+  # Class prefix + `/`, and class prefix + `''`.
+  - url: "/blog/posts/"
+    method: "GET"
+  - url: "/blog/posts"
+    method: "POST"
+  - url: "/blog/posts/{slug}/"
+    method: "GET"
+    params:
+      - {name: "slug", type: "path"}
+  # `trailing_slash_on_root: false`: the import's root only.
+  - url: "/shop"
+    method: "GET"
+  - url: "/shop/items/"
+    method: "GET"
+  - url: "/shop/cart/"
+    method: "GET"
+  # ...under a localized prefix.
+  - url: "/en"
+    method: "GET"
+  - url: "/fr"
+    method: "GET"
+  # ...on an imported YAML routing file.
+  - url: "/docs"
+    method: "GET"
+  - url: "/docs/guide/"
+    method: "GET"

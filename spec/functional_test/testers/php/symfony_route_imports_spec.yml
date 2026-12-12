@@ -8,7 +8,8 @@ endpoints:
     method: "GET"
     params:
       - {name: "id", type: "path"}
-  - url: "/{_locale}"
+  # Symfony keeps the trailing slash of the route at the import's root.
+  - url: "/{_locale}/"
     method: "GET"
     params:
       - {name: "_locale", type: "path"}
