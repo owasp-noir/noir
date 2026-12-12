@@ -136,7 +136,7 @@ visual, read the header comment in `static/css/style.css`.
 
 ### Bilingual site
 
-Every page exists in English and Korean. `scripts/check_doc_parity.sh` is a CI
+Every page exists in English and Korean. `docs/scripts/check_doc_parity.sh` is a CI
 gate: adding `foo.md` without `foo.ko.md` (or the reverse) fails the build,
 because the language switcher would point at a 404.
 

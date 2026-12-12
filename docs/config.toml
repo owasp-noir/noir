@@ -9,7 +9,7 @@ base_url = "https://owasp-noir.github.io/noir"
 # =============================================================================
 # Multilingual
 # =============================================================================
-# Every page must exist in both languages. scripts/check_doc_parity.sh enforces
+# Every page must exist in both languages. docs/scripts/check_doc_parity.sh enforces
 # it in CI, because the language switcher would otherwise point at a 404.
 
 default_language = "en"
