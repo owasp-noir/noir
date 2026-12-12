@@ -204,13 +204,16 @@ module Analyzer::Php
 
     # Symfony joins a class-level route path and a method's by
     # concatenation, so a trailing slash survives: `/blog` + `/` is
-    # `/blog/`, a different route from `/blog` (`''`). The shared
-    # `build_full_path` drops it.
+    # `/blog/`, a different route from `/blog` (`''`). `Route::setPath`
+    # still roots that result (`pages` + `''` is `/pages`) and keeps a
+    # trailing slash on the prefix (`guides/` + `''` is `/guides/`).
+    # The shared `build_full_path` drops the slash.
     private def symfony_join(prefix : String, path : String) : String
       prefix = normalize_php_interpolation(prefix)
       path = normalize_php_interpolation(path)
       return path if prefix.empty?
-      return prefix if path.empty?
+      # `lstrip` leaves a trailing slash in place. `setPath` only trims left.
+      return "/#{prefix.lstrip('/')}".gsub(/\/+/, "/") if path.empty?
       "/#{prefix.strip('/')}/#{path.lstrip('/')}".gsub(/\/+/, "/")
     end
 
