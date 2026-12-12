@@ -2,6 +2,7 @@
 # Every key here must also exist in ko.toml.
 
 [ui]
+website = "Website"
 release_notes = "Release notes"
 copy_link = "Copy link"
 hak_tip = "Tip from Hak"

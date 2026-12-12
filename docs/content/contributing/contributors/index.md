@@ -9,15 +9,17 @@ prev_page_label = "Contributing Guide"
 ## Core team
 
 {% members() %}
-{{ member(name="HAHWUL", role="Co-Lead, Creator", image="./hahwul.jpeg", links="GitHub|https://github.com/hahwul, X|https://x.com/hahwul") }}
-{{ member(name="KSG", role="Co-Lead", image="./ksg.jpeg", links="GitHub|https://github.com/ksg97031") }}
+{{ member(name="HAHWUL", role="Co-Lead, Creator", image="./hahwul.jpeg", github="hahwul", x="hahwul", website="https://www.hahwul.com") }}
+{{ member(name="KSG", role="Co-Lead", image="./ksg.jpeg", github="ksg97031") }}
 {% end %}
 
 ## Contributors across all repositories
 
 Browse contributor profiles on GitHub for [Noir](https://github.com/owasp-noir/noir/graphs/contributors), [community rules](https://github.com/owasp-noir/noir-passive-rules/graphs/contributors), and [artwork](https://github.com/owasp-noir/noir-artwork/graphs/contributors).
 
-![Avatars of contributors across the three OWASP Noir repositories.](../../CONTRIBUTORS.svg)
+<object class="contributor-mural" type="image/svg+xml" data="../../CONTRIBUTORS.svg" aria-label="Select a contributor’s photo to open their GitHub profile in a new tab.">
+  <a href="../../CONTRIBUTORS.svg">View contributor profiles</a>
+</object>
 
 ## Get in touch
 

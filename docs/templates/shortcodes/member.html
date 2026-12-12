@@ -1,21 +1,32 @@
+{% macro member_link(url, label, icon) %}
+    <a href="{{ url | e }}" target="_blank" rel="noopener noreferrer" aria-label="{{ name | e }} · {{ label | e }}">
+      {% if icon %}<svg class="ic" aria-hidden="true"><use href="#i-{{ icon | e }}"/></svg>{% endif %}
+      {% if icon != "brand-x" %}<span>{{ label | e }}</span>{% endif %}
+      <svg class="ic member-link-arrow" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>
+    </a>
+{% endmacro %}
+{% if github %}{% set profile = "https://github.com/" ~ github %}{% endif %}
 <div class="member-card">
   <div class="member-info">
+    {% if github %}<a href="{{ profile | e }}" target="_blank" rel="noopener noreferrer" aria-label="{{ name | e }} · GitHub">{% endif %}
     <img class="member-avatar" src="{{ image | e }}" alt="" width="104" height="104" decoding="async">
+    {% if github %}</a>{% endif %}
     <div>
       <h3 class="member-name">{{ name | e }}</h3>
       <p class="member-role">{{ role | e }}</p>
     </div>
   </div>
-  {% if links %}
+  {% if github or x or website or links %}
   <div class="member-links">
+    {% if github %}{{ member_link(profile, "GitHub", "brand-github") }}{% endif %}
+    {% if x %}{{ member_link("https://x.com/" ~ x, "X", "brand-x") }}{% endif %}
+    {% if website %}{{ member_link(website, "ui.website" | t, "world") }}{% endif %}
+    {% if links %}
     {% for link in links | split(pat=",") %}
-      {% set label = link | split(pat="|") | first | trim %}
-      <a href="{{ link | split(pat="|") | last | trim | e }}" target="_blank" rel="noopener noreferrer" aria-label="{{ name | e }} · {{ label | e }}">
-        {% if label == "GitHub" %}<svg class="ic" aria-hidden="true"><use href="#i-brand-github"/></svg>{% endif %}
-        <span>{{ label | e }}</span>
-        <svg class="ic member-link-arrow" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>
-      </a>
+      {% set parts = link | split(pat="|") %}
+      {{ member_link(parts | last | trim, parts | first | trim, "") }}
     {% endfor %}
+    {% endif %}
   </div>
   {% endif %}
 </div>

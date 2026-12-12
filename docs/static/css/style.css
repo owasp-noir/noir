@@ -899,6 +899,7 @@ body:has(.search-overlay[open]) { overflow: hidden; }
   grid-template-columns: repeat(var(--member-cols, 2), minmax(0, 1fr));
 }
 .member-card {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
@@ -912,6 +913,8 @@ body:has(.search-overlay[open]) { overflow: hidden; }
   gap: clamp(0.8rem, 2vw, 1.4rem);
   padding: clamp(1rem, 2vw, 1.5rem);
 }
+.member-info > a { flex: none; }
+.member-info > a:hover .member-avatar { border-color: var(--accent-edge); }
 .member-avatar {
   width: clamp(5.25rem, 8vw, 6.5rem);
   height: auto;
@@ -940,7 +943,7 @@ body:has(.search-overlay[open]) { overflow: hidden; }
 }
 .prose .member-links a {
   display: flex;
-  flex: 1;
+  flex: 1 1 auto;
   align-items: center;
   gap: 0.45rem;
   min-height: 2.75rem;
@@ -960,7 +963,16 @@ body:has(.search-overlay[open]) { overflow: hidden; }
   margin-left: auto;
   color: var(--accent-text);
 }
-.members-grid + #github { font-size: var(--fs-lg); }
+@container (max-width: 23rem) {
+  .prose .member-links a { justify-content: center; padding-inline: 0.5rem; }
+  .member-link-arrow { display: none; }
+}
+.contributor-mural {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+}
 .prose .contact-links {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
