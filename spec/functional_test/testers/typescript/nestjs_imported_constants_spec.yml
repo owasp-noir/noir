@@ -1,0 +1,69 @@
+# `@Controller(PETS_PATH)` where `PETS_PATH` is a plain string constant
+# imported from another file (#4306). The import binding resolves the name
+# in the importing file only: aliased, default and namespace imports, a
+# barrel `export *`, a `../` path and a tsconfig `paths` alias, used bare,
+# in a template, a `+` concatenation, an array, `{ path }` or `@Get(...)`.
+# Two modules exporting the same `PATH` keep their own values, and a local
+# `PATH` wins. A runtime value (a call, a package outside the scan) keeps
+# no prefix rather than a guessed one. Only module-scope declarations are
+# exported: a same-named const inside a function or method body is not.
+# Only real exports answer an import: a non-exported local in a barrel does
+# not shadow its `export *`, and an exported `let` reassigned at module scope
+# stays unresolved.
+fixture: fixtures/typescript/nestjs_imported_constants/
+counts: {techs: 1, endpoints: 27}
+endpoints:
+  - url: "/api/pets"
+    method: "GET"
+  - url: "/api/lp-a"
+    method: "GET"
+  - url: "/api/right/g"
+    method: "GET"
+  - url: "/api/col-a/who"
+    method: "GET"
+  - url: "/api/col-b/who"
+    method: "GET"
+  - url: "/api/col-local/who"
+    method: "GET"
+  - url: "/api/local-same/x"
+    method: "GET"
+  - url: "/api/alias/x"
+    method: "GET"
+  - url: "/api/fam-method/by-const"
+    method: "GET"
+  - url: "/api/tpl/inner/x"
+    method: "GET"
+  - url: "/api/tpl-cat/x"
+    method: "GET"
+  - url: "/api/asconst/x"
+    method: "GET"
+  - url: "/api/typed/x"
+    method: "GET"
+  - url: "/api/objform/x"
+    method: "GET"
+  - url: "/api/defaultexp/x"
+    method: "GET"
+  - url: "/api/alias-ns/x"
+    method: "GET"
+  - url: "/api/barrel/x"
+    method: "GET"
+  - url: "/api/aliased/x"
+    method: "GET"
+  - url: "/api/objconst/x"
+    method: "GET"
+  - url: "/api/enum-users/x"
+    method: "GET"
+  - url: "/api/fn-x"
+    method: "GET"
+  - url: "/api/trim-x"
+    method: "GET"
+  - url: "/api/pkg-x"
+    method: "GET"
+  - url: "/api/deep/x"
+    method: "GET"
+  - url: "/api/scoped-users/list"
+    method: "GET"
+  - url: "/api/orders-list"
+    method: "GET"
+  - url: "/api/base/dflt/t"
+    method: "GET"
