@@ -76,21 +76,28 @@
   }
 
   /* ---- Sidebar ----------------------------------------------------------- */
-  // The drawer hides the current branch on small screens. Reuse the parent
-  // overview links so the breadcrumb follows the same translated hierarchy.
-  if (current) {
-    var trail = document.createElement("nav");
-    trail.className = "docs-breadcrumb";
-    trail.setAttribute("aria-label", window.NOIR_I18N.breadcrumb);
-    for (var group = current.closest("details"); group; group = group.parentElement.closest("details")) {
-      var parent = group.querySelector(":scope > ul > li > a");
-      if (!parent || parent === current) continue;
-      var link = parent.cloneNode(false);
-      link.textContent = group.querySelector("summary span").textContent;
-      trail.prepend(link);
-    }
-    if (trail.children.length) document.querySelector(".docs-main article").prepend(trail);
+  // Keep one version literal for the release script in partials/nav.html.
+  var release = document.querySelector(".docs-release");
+  if (release) {
+    var version = document.createElement("b");
+    version.textContent = document.querySelector(".header-version").textContent;
+    release.querySelector("span").before(version);
   }
+
+  // The chapter is rendered with the heading. Add a nested overview only
+  // when the current page is inside a subgroup.
+  var subgroup = current && current.closest(".sidebar-subgroup");
+  if (subgroup) {
+    var parent = subgroup.querySelector(".sidebar-sub a");
+    if (parent && parent !== current) {
+      var trail = document.querySelector(".docs-breadcrumb");
+      var link = parent.cloneNode(false);
+      link.textContent = subgroup.querySelector("summary span").textContent;
+      link.prepend(trail.querySelector(".ic").cloneNode(true));
+      trail.append(link);
+    }
+  }
+
   if (current && sidebar && current.offsetTop > sidebar.clientHeight) {
     sidebar.scrollTop = current.offsetTop - sidebar.clientHeight / 2;
   }

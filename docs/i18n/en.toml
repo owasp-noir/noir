@@ -2,6 +2,15 @@
 # Every key here must also exist in ko.toml.
 
 [ui]
+release_notes = "Release notes"
+copy_link = "Copy link"
+hak_tip = "Tip from Hak"
+platform = "Choose your platform"
+macos = "On macOS, you can use Homebrew."
+windows = "On Windows, you can use Chocolatey."
+linux = "On Linux, you can use Snapcraft."
+docker = "For containers, see the Docker instructions."
+guide = "installation guide"
 breadcrumb = "Breadcrumb"
 permalink = "Link to this section"
 retry = "Try again"

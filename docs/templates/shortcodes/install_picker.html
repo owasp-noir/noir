@@ -1,0 +1,19 @@
+{# Native radios provide arrow-key navigation. All guides remain in the page
+   so links, browser search and printing work without JavaScript. #}
+{% macro option(id, name, icon, guide, anchor) %}
+  <label>
+    <input type="radio" name="platform" value="{{ id }}" class="sr-only"{% if id == "macos" %} checked{% endif %}>
+    <svg class="ic" aria-hidden="true"><use href="#i-brand-{{ icon }}"/></svg>{{ name }}
+  </label>
+  <div class="install-choice">
+    <p>{{ ("ui." ~ id) | t }}</p>
+    <a href="#{{ anchor | e }}">{{ guide }} {{ "ui.guide" | t }} <svg class="ic" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+  </div>
+{% endmacro %}
+<fieldset class="install-picker">
+  <legend class="sr-only">{{ "ui.platform" | t }}</legend>
+  {{ option("macos", "macOS", "apple", "Homebrew", mac) }}
+  {{ option("windows", "Windows", "windows", "Chocolatey", windows) }}
+  {{ option("linux", "Linux", "ubuntu", "Snapcraft", linux) }}
+  {{ option("docker", "Docker", "docker", "Docker", "docker") }}
+</fieldset>

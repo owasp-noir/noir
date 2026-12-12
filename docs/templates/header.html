@@ -78,6 +78,6 @@
   <link rel="stylesheet" href="{{ base_url }}/css/style.css">
   {{ auto_includes_css }}
 </head>
-<body>
+<body{% if docs_layout %} class="documentation"{% endif %}>
   <a class="skip-link" href="#main">{{ "ui.skip_to_content" | t }}</a>
   {% include "partials/icons.html" %}

@@ -42,6 +42,11 @@
 
 <div class="drawer-scrim" id="drawerScrim"></div>
 <aside class="docs-sidebar" id="sidebar">
+  <a class="docs-release" href="https://github.com/owasp-noir/noir/releases" target="_blank" rel="noopener noreferrer">
+    <svg class="ic" aria-hidden="true"><use href="#i-box"/></svg>
+    <span>{{ "ui.release_notes" | t }}</span>
+    <svg class="ic" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>
+  </a>
   <nav class="sidebar-nav" aria-label="{{ "ui.docs_nav_aria" | t }}">
 
     <details class="sidebar-group" data-group="get_started"{% if g_started %} open{% endif %}>
@@ -62,7 +67,7 @@
 
     <details class="sidebar-group" data-group="usage"{% if g_usage %} open{% endif %}>
       <summary class="sidebar-heading">
-        <svg class="ic" aria-hidden="true"><use href="#i-terminal-2"/></svg>
+        <svg class="ic" aria-hidden="true"><use href="#i-book-2"/></svg>
         <span>{{ "sidebar.usage" | t }}</span>
         <svg class="ic sidebar-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
       </summary>

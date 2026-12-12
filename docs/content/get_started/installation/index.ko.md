@@ -1,6 +1,6 @@
 +++
 title = "Noir 설치"
-description = "사용 중인 운영체제에 맞는 설치 방법을 고르세요."
+description = "내 환경에 맞게 설치하고 버전을 확인하세요."
 weight = 2
 sort_by = "weight"
 prev_page_path = "/get_started/overview/"
@@ -10,18 +10,25 @@ next_page_label = "첫 번째 스캔"
 
 +++
 
-<nav class="install-links" aria-label="설치 바로가기">
-<a href="#homebrew-macos-및-linux">macOS</a>
-<a href="#chocolatey-windows-x64">Windows</a>
-<a href="#snapcraft-linux">Linux</a>
-<a href="#설치-확인">설치 확인</a>
-</nav>
+## 설치 방법
 
-{% mascot(mood="think") %}
-Noir는 런타임 의존성이 없는 단일 바이너리야. macOS에서는 Homebrew가 간편해.
+{% install_picker(mac="homebrew-macos-및-linux", windows="chocolatey-windows-x64", linux="snapcraft-linux") %}{% end %}
+
+## 설치 확인
+
+터미널에서 설치된 Noir의 버전을 확인하세요.
+
+```bash
+noir --version
+```
+
+{% mascot(mood="idea") %}
+Noir는 런타임 의존성이 없는 단일 바이너리야.
 {% end %}
 
-## Homebrew (macOS 및 Linux)
+## 환경별 설치 가이드
+
+### Homebrew (macOS 및 Linux)
 
 Noir에는 공식 [Homebrew formula](https://formulae.brew.sh/formula/noir)가 있습니다.
 
@@ -41,7 +48,7 @@ brew upgrade noir
 Homebrew는 Zsh, Bash, Fish용 셸 자동완성도 함께 설치합니다.
 {% end %}
 
-## Chocolatey (Windows x64)
+### Chocolatey (Windows x64)
 
 [Chocolatey 패키지](https://community.chocolatey.org/packages/noir)는 Windows x64 릴리즈를 설치합니다. PowerShell을 관리자 권한으로 열고 아래 명령을 실행하세요.
 
@@ -59,7 +66,7 @@ choco upgrade noir
 
 [Chocolatey 검토](https://docs.chocolatey.org/en-us/faqs/#how-do-i-install-an-unlisted-package--package-version) 중인 버전을 설치하려면 `choco install noir --version=1.6.0`처럼 버전을 지정하세요.
 
-## Snapcraft (Linux)
+### Snapcraft (Linux)
 
 [Snap](https://snapcraft.io) 패키지는 대부분의 Linux 배포판에서 동작하고, 백그라운드에서 자동 업데이트됩니다.
 
@@ -75,7 +82,7 @@ sudo snap install noir
 sudo snap refresh noir
 ```
 
-## Docker
+### Docker
 
 호스트에 직접 설치하고 싶지 않거나, CI/CD 파이프라인에서 쓸 때 유용합니다.
 
@@ -93,7 +100,7 @@ docker run --rm -v $(pwd):/tmp ghcr.io/owasp-noir/noir:latest noir scan /tmp
 
 릴리즈 이미지 태그에는 `v` 접두사가 붙지 않습니다: `:1.4.0`, `:1.4`, `:1`, `:latest`. `:main` 태그는 main 브랜치를 따라갑니다. v0.29.1까지는 `:vX.Y.Z` 형태를 썼으니, 버전을 고정해 둔 참조가 있다면 바꾸세요. 전체 태그 목록은 [GitHub Packages 페이지](https://github.com/owasp-noir/noir/pkgs/container/noir)에 있습니다.
 
-## npm (macOS 및 Linux)
+### npm (macOS 및 Linux)
 
 Node.js 20 이상이 이미 있다면 [`@owasp-noir/noir`](https://www.npmjs.com/package/@owasp-noir/noir) 패키지로 설치할 수 있습니다. 설치 중에 플랫폼에 맞는 릴리즈 바이너리를 내려받고, 패키지에 고정된 SHA-256과 맞는지 확인합니다.
 
@@ -119,7 +126,7 @@ npx @owasp-noir/noir -h
 npm 패키지는 x86_64와 arm64의 Linux, macOS를 지원합니다. Windows에서는 [Chocolatey](#chocolatey-windows-x64)로 설치하거나 바이너리를 다운로드할 수 있습니다. 바이너리는 설치 스크립트가 내려받으므로, 패키지 매니저가 설치 스크립트를 건너뛰는 경우(pnpm, bun, `--ignore-scripts`를 준 npm)에는 이 패키지만 허용하세요: `pnpm approve-builds`, `bun pm trust @owasp-noir/noir`, `npm rebuild @owasp-noir/noir`.
 {% end %}
 
-## Nix
+### Nix
 
 [Nix](https://nixos.org) 사용자라면 Flakes로 설치할 수 있습니다.
 
@@ -149,7 +156,7 @@ nix --extra-experimental-features "nix-command flakes" profile add github:owasp-
 nix run github:owasp-noir/noir -- -h
 ```
 
-## 바이너리 직접 다운로드
+### 바이너리 직접 다운로드
 
 [GitHub Releases](https://github.com/owasp-noir/noir/releases/latest)에 미리 빌드된 바이너리가 있습니다. Linux와 macOS용이 있고, v1.5.0부터는 Windows(x86_64)용도 있습니다.
 
@@ -193,7 +200,7 @@ nix run github:owasp-noir/noir -- -h
     noir --version
     ```
 
-## Debian 패키지 (.deb)
+### Debian 패키지 (.deb)
 
 Debian/Ubuntu 계열이라면 [GitHub Releases](https://github.com/owasp-noir/noir/releases/latest)의 `.deb` 패키지를 쓸 수 있습니다. `amd64`와 `arm64`를 모두 제공합니다. 아래 명령은 `amd64` 기준이니 ARM 머신에서는 `arm64`로 바꾸세요.
 
@@ -224,7 +231,7 @@ Debian/Ubuntu 계열이라면 [GitHub Releases](https://github.com/owasp-noir/no
     noir --version
     ```
 
-## Arch Linux (AUR)
+### Arch Linux (AUR)
 
 Noir는 [AUR](https://aur.archlinux.org/packages/noir)에 공식 등록되어 있습니다.
 
@@ -234,7 +241,7 @@ Noir는 [AUR](https://aur.archlinux.org/packages/noir)에 공식 등록되어 �
 yay -S noir
 ```
 
-## RPM 패키지 (.rpm)
+### RPM 패키지 (.rpm)
 
 Fedora, RHEL, CentOS, openSUSE 등 RPM 기반 배포판은 [GitHub Releases](https://github.com/owasp-noir/noir/releases/latest)의 `.rpm` 패키지를 쓸 수 있습니다. `x86_64`와 `aarch64`를 모두 제공합니다. 아래 명령은 `x86_64` 기준이니 ARM 머신에서는 `aarch64`로 바꾸세요.
 
@@ -280,7 +287,7 @@ Fedora, RHEL, CentOS, openSUSE 등 RPM 기반 배포판은 [GitHub Releases](htt
     noir --version
     ```
 
-## Alpine 패키지 (.apk)
+### Alpine 패키지 (.apk)
 
 Alpine Linux 사용자는 [GitHub Releases](https://github.com/owasp-noir/noir/releases/latest)의 `.apk` 패키지를 쓸 수 있습니다. `x86_64`와 `aarch64`를 모두 제공합니다. 아래 명령은 `x86_64` 기준이니 ARM 머신에서는 `aarch64`로 바꾸세요.
 
@@ -305,7 +312,7 @@ Alpine Linux 사용자는 [GitHub Releases](https://github.com/owasp-noir/noir/r
     noir --version
     ```
 
-## 소스에서 빌드
+### 소스에서 빌드
 
 직접 빌드하거나 프로젝트에 기여할 때 씁니다.
 
@@ -355,14 +362,6 @@ Alpine Linux 사용자는 [GitHub Releases](https://github.com/owasp-noir/noir/r
     shards build --release
     ```
 
-## 설치 확인
-
-아래 명령으로 설치를 확인합니다.
-
-```bash
-noir --version
-```
-
----
+## 다음 단계
 
 **다음**: [첫 번째 스캔](@/get_started/running/index.ko.md)

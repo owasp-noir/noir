@@ -1,6 +1,6 @@
 +++
 title = "Install Noir"
-description = "Choose an installation method for your operating system."
+description = "Choose a method for your platform and check the installed version."
 weight = 2
 sort_by = "weight"
 prev_page_path = "/get_started/overview/"
@@ -10,18 +10,25 @@ next_page_label = "Your First Scan"
 
 +++
 
-<nav class="install-links" aria-label="Installation shortcuts">
-<a href="#homebrew-macos-and-linux">macOS</a>
-<a href="#chocolatey-windows-x64">Windows</a>
-<a href="#snapcraft-linux">Linux</a>
-<a href="#verify-your-installation">Verify installation</a>
-</nav>
+## Installation methods
 
-{% mascot(mood="think") %}
-Noir is a single binary with no runtime dependencies. On macOS, Homebrew is a quick way to get started.
+{% install_picker(mac="homebrew-macos-and-linux", windows="chocolatey-windows-x64", linux="snapcraft-linux") %}{% end %}
+
+## Verify Your Installation
+
+Check the installed version in your terminal.
+
+```bash
+noir --version
+```
+
+{% mascot(mood="idea") %}
+Noir is a single binary with no runtime dependencies.
 {% end %}
 
-## Homebrew (macOS and Linux)
+## Platform guides
+
+### Homebrew (macOS and Linux)
 
 Noir has an official [Homebrew formula](https://formulae.brew.sh/formula/noir).
 
@@ -41,7 +48,7 @@ brew upgrade noir
 Homebrew also installs shell completions for Zsh, Bash, and Fish.
 {% end %}
 
-## Chocolatey (Windows x64)
+### Chocolatey (Windows x64)
 
 The [Chocolatey package](https://community.chocolatey.org/packages/noir) installs the Windows x64 release. Run these commands in an elevated PowerShell session.
 
@@ -59,7 +66,7 @@ choco upgrade noir
 
 To install a version that is still under [Chocolatey review](https://docs.chocolatey.org/en-us/faqs/#how-do-i-install-an-unlisted-package--package-version), specify the version explicitly, for example `choco install noir --version=1.6.0`.
 
-## Snapcraft (Linux)
+### Snapcraft (Linux)
 
 [Snap](https://snapcraft.io) packages work across most Linux distros and auto-update in the background.
 
@@ -75,7 +82,7 @@ To update manually:
 sudo snap refresh noir
 ```
 
-## Docker
+### Docker
 
 Handy when you don't want to install anything on the host, or need Noir inside a CI/CD pipeline.
 
@@ -93,7 +100,7 @@ docker run --rm -v $(pwd):/tmp ghcr.io/owasp-noir/noir:latest noir scan /tmp
 
 Release images are tagged without the `v` prefix: `:1.4.0`, `:1.4`, `:1`, and `:latest`. The `:main` tag tracks the main branch. Versions up to v0.29.1 used the `:vX.Y.Z` form, so update any pinned references. All tags are on the [GitHub Packages page](https://github.com/owasp-noir/noir/pkgs/container/noir).
 
-## npm (macOS and Linux)
+### npm (macOS and Linux)
 
 If you already have Node.js 20 or later, install the [`@owasp-noir/noir`](https://www.npmjs.com/package/@owasp-noir/noir) package. It downloads the release binary for your platform during install and checks it against the SHA-256 pinned in the package.
 
@@ -119,7 +126,7 @@ npx @owasp-noir/noir -h
 The npm package supports x86_64 and arm64 on Linux and macOS. Windows users can install with [Chocolatey](#chocolatey-windows-x64) or download the binary. The binary is fetched by an install script, so if your package manager skips install scripts (pnpm, bun, or npm with `--ignore-scripts`), allow it for this package: `pnpm approve-builds`, `bun pm trust @owasp-noir/noir`, or `npm rebuild @owasp-noir/noir`.
 {% end %}
 
-## Nix
+### Nix
 
 If you use [Nix](https://nixos.org), install via Flakes.
 
@@ -149,7 +156,7 @@ Or run once without installing:
 nix run github:owasp-noir/noir -- -h
 ```
 
-## Direct Binary Download
+### Direct Binary Download
 
 Prebuilt binaries are on [GitHub Releases](https://github.com/owasp-noir/noir/releases/latest) for Linux, macOS and, since v1.5.0, Windows (x86_64).
 
@@ -193,7 +200,7 @@ To install or update:
     noir --version
     ```
 
-## Debian Package (.deb)
+### Debian Package (.deb)
 
 Debian/Ubuntu users can use the `.deb` package from [GitHub Releases](https://github.com/owasp-noir/noir/releases/latest). Both `amd64` and `arm64` are provided; the commands below use `amd64`, so swap in `arm64` on ARM machines.
 
@@ -224,7 +231,7 @@ To install or update:
     noir --version
     ```
 
-## Arch Linux (AUR)
+### Arch Linux (AUR)
 
 Noir is officially published on the [AUR](https://aur.archlinux.org/packages/noir).
 
@@ -234,7 +241,7 @@ To install or update:
 yay -S noir
 ```
 
-## RPM Package (.rpm)
+### RPM Package (.rpm)
 
 Fedora, RHEL, CentOS, openSUSE, and other RPM-based distros can use the `.rpm` package from [GitHub Releases](https://github.com/owasp-noir/noir/releases/latest). Both `x86_64` and `aarch64` are provided; the commands below use `x86_64`, so swap in `aarch64` on ARM machines.
 
@@ -280,7 +287,7 @@ To update:
     noir --version
     ```
 
-## Alpine Package (.apk)
+### Alpine Package (.apk)
 
 Alpine Linux users can use the `.apk` package from [GitHub Releases](https://github.com/owasp-noir/noir/releases/latest). Both `x86_64` and `aarch64` are provided; the commands below use `x86_64`, so swap in `aarch64` on ARM machines.
 
@@ -305,7 +312,7 @@ To install or update:
     noir --version
     ```
 
-## Build from Source
+### Build from Source
 
 For custom builds or contributing back to the project.
 
@@ -355,14 +362,6 @@ To update:
     shards build --release
     ```
 
-## Verify Your Installation
-
-Confirm Noir is installed:
-
-```bash
-noir --version
-```
-
----
+## Next steps
 
 **Next**: [Your First Scan](@/get_started/running/index.md)
