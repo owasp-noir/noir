@@ -11,6 +11,7 @@ require "./commands/config"
 require "./commands/rules"
 require "./commands/completion"
 require "./commands/version"
+require "./commands/explain"
 require "./commands/help"
 
 # Top-level subcommand router.
@@ -25,6 +26,7 @@ require "./commands/help"
 #   noir rules update        → RulesCommand
 #   noir completion zsh      → CompletionCommand
 #   noir version             → VersionCommand
+#   noir explain --format    → ExplainCommand
 #   noir help                → HelpCommand
 #
 # Anything else (including the v0 `noir -b ./app` pattern) routes to
@@ -134,6 +136,7 @@ module Noir::CLI::Router
     when "rules"      then RulesCommand.run(strip_global_flags(args))
     when "completion" then CompletionCommand.run(strip_global_flags(args))
     when "version"    then VersionCommand.run(strip_global_flags(args))
+    when "explain"    then ExplainCommand.run(strip_global_flags(args))
     when "help"       then HelpCommand.run(strip_global_flags(args))
     else
       # Catalog::NAMES guards this branch — should never be reached.

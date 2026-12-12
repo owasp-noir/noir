@@ -24,6 +24,7 @@ module Noir::CLI::HelpCommand
     when "config"                    then ConfigCommand.print_help
     when "rules"                     then RulesCommand.print_help
     when "completion"                then CompletionCommand.print_help
+    when "explain"                   then ExplainCommand.print_help
     when "version"                   then VersionCommand.print_help
     else
       Noir::CLI.die("Unknown command: #{argv.first}\nRun `noir help` to see available commands.")

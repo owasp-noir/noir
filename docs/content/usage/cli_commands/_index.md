@@ -1,6 +1,6 @@
 +++
 title = "CLI Commands"
-description = "Subcommands available in Noir v1: scan, trace, reach, query, list, cache, config, rules, completion, version, help."
+description = "Reference for Noir CLI commands, options, and examples."
 weight = 1
 sort_by = "weight"
 
@@ -58,6 +58,7 @@ noir <command> [arguments] [flags]
 |------------------------|---------------------------------------------------------|
 | `noir completion zsh`  | Generate Zsh / Bash / Fish / Elvish completion scripts  |
 | `noir version`         | Print the version (use `--verbose` for build details)   |
+| `noir explain <topic>` | Explain a flag or topic with an example                 |
 | `noir help [command]`  | Show top-level help or per-command help                 |
 
 ## Scan
@@ -409,7 +410,7 @@ When `--from` is used, passing scan paths or scan flags is a usage error (exit c
 
 Exit codes follow grep conventions:
 - `0`: one or more endpoints matched.
-- `1`: nothing matched (trace miss, reach finding no touched endpoints, or query matching zero endpoints).
+- `1`: Nothing matched, or input validation failed during a source scan. A missing base path also returns `1`, so check stderr before treating it as an empty result.
 - `2`: usage error (invalid flag, missing required argument, mutually exclusive flags, non-positive limit, scan arguments passed with `--from`, or unreadable report).
 - `3`: `query --fail-on-match` matched one or more endpoints (it then exits `0` when nothing matched).
 
@@ -484,6 +485,9 @@ noir config path      # print the resolved path
 The config directory follows `NOIR_HOME` if set. Otherwise it falls back
 to `$HOME/.config/noir` on Unix and `%APPDATA%\noir` on Windows.
 
+An explicit `--concurrency` flag takes priority. Without it, a positive integer
+in `NOIR_CONCURRENCY` overrides the YAML `concurrency` setting.
+
 `noir config edit` resolves the editor in the order `$VISUAL`,
 `$EDITOR`, then a platform default (`vi` on Unix, `notepad` on Windows).
 The config file is created first if it does not exist yet.
@@ -536,6 +540,17 @@ per-shell setup.
 `noir version` prints the version number. `noir version --verbose` adds
 Crystal, LLVM, and target-triple build details (the same content the v0
 `--build-info` flag produced).
+
+## Explain
+
+`noir explain` prints a short explanation and an example in the terminal.
+Omit the topic to list available topics.
+
+```bash
+noir explain --format
+noir explain config
+noir explain exit-codes
+```
 
 ## Help
 
