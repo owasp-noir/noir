@@ -17,6 +17,7 @@ module Noir::CLI::Catalog
   CACHE_ACTIONS  = %w[info clear purge]
   CONFIG_ACTIONS = %w[show edit init path]
   RULES_ACTIONS  = %w[list update path]
+  EXPLAIN_TOPICS = %w[--format config exit-codes]
   SHELLS         = %w[zsh bash fish elvish]
 
   # One top-level verb.
@@ -51,6 +52,7 @@ module Noir::CLI::Catalog
     Command.new("rules", "MANAGEMENT", "Manage the passive-scan rules repository", RULES_ACTIONS),
     Command.new("completion", "UTILITY", "Generate a shell completion script", SHELLS),
     Command.new("version", "UTILITY", "Print version (or full build details)", args: "[--verbose]"),
+    Command.new("explain", "UTILITY", "Explain a flag or topic with an example", EXPLAIN_TOPICS, args: "<topic>"),
     Command.new("help", "UTILITY", "Show this overview or a command's help", args: "[command]"),
   ]
 
