@@ -404,7 +404,7 @@ noir query --diff-ref origin/main --no-guard --sink any --fail-on-match .
 
 종료 코드는 grep 규칙을 따릅니다:
 - `0`: 하나 이상의 엔드포인트가 매칭됨.
-- `1`: 매칭된 결과 없음 (trace 미스, reach에서 해당 파일에 닿는 엔드포인트 없음, query 매칭 결과 0건).
+- `1`: 매칭된 결과가 없거나 소스 스캔의 입력 검증에 실패했습니다. 경로가 존재하지 않을 때도 `1`이므로 결과가 없다고 판단하기 전에 표준 오류(stderr)를 확인하세요.
 - `2`: 사용법 오류 (잘못된 플래그, 필수 인자 누락, 상호 배타적 플래그 동시 사용, 양의 정수가 아닌 `--limit`, `--from`과 함께 스캔 인자 전달, 리포트 읽기 실패).
 - `3`: `query --fail-on-match`에서 하나 이상의 엔드포인트가 매칭됨 (이때 매칭이 없으면 `0`으로 끝남).
 
@@ -478,6 +478,9 @@ noir config path      # 최종 경로 출력
 
 설정 디렉터리는 `NOIR_HOME`이 있으면 그 값을 씁니다. 없으면 Unix에서는
 `$HOME/.config/noir`, Windows에서는 `%APPDATA%\noir`를 씁니다.
+
+동시 작업 수는 `--concurrency`가 최우선입니다. 이 플래그가 없으면
+`NOIR_CONCURRENCY`에 지정한 양의 정수가 YAML의 `concurrency` 값보다 우선합니다.
 
 `noir config edit`는 `$VISUAL`, `$EDITOR`, 플랫폼 기본값(Unix는 `vi`,
 Windows는 `notepad`) 순서로 에디터를 고릅니다. 설정 파일이 아직 없으면

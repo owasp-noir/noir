@@ -15,9 +15,17 @@ describe Noir::CLI::ExplainCommand do
     Noir::CLI::ExplainCommand.explanation("-f").should eq(Noir::CLI::ExplainCommand.explanation("--format"))
   end
 
-  it "distinguishes normal query results from --fail-on-match" do
+  it "explains the environment override and the flag that takes priority" do
+    text = Noir::CLI::ExplainCommand.explanation("config").to_s
+    text.should contain("NOIR_CONCURRENCY overrides the YAML value")
+    text.should contain("--concurrency overrides both")
+  end
+
+  it "distinguishes query results from scan validation failures and --fail-on-match" do
     text = Noir::CLI::ExplainCommand.explanation("exit-codes").to_s
     text.should contain("0 match, 1 no match")
+    text.should contain("1 can also mean scan validation failed")
+    text.should contain("Check stderr")
     text.should contain("--fail-on-match: 3 match, 0 no match")
   end
 

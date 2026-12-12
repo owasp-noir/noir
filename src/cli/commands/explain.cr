@@ -25,14 +25,18 @@ module Noir::CLI::ExplainCommand
       <<-TEXT
         Noir reads config.yaml from its configuration directory. NOIR_HOME overrides
         the default directory. Use --config-file PATH to select another file.
-        Precedence, lowest to highest: built-in defaults, YAML file, CLI flags.
+        YAML overrides built-in defaults. CLI flags take precedence.
+        For concurrency, a positive NOIR_CONCURRENCY overrides the YAML value.
+        An explicit --concurrency overrides both.
         Example: noir config path
         TEXT
     when "exit-codes"
       <<-TEXT
         scan: 0 success, 1 error, 2 incomplete results with --strict,
               3 a change matched --fail-on.
-        trace, reach, query: 0 match, 1 no match, 2 usage or input error.
+        trace, reach, query: 0 match, 1 no match, 2 usage or report error.
+        When scanning source, 1 can also mean scan validation failed (for example,
+        a missing base path). Check stderr before treating 1 as no match.
         With query --fail-on-match: 3 match, 0 no match.
         Example: noir scan . --strict
         In a POSIX shell, run `echo $?` immediately afterwards to see the exit code.

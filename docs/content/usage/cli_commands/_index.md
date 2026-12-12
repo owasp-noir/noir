@@ -410,7 +410,7 @@ When `--from` is used, passing scan paths or scan flags is a usage error (exit c
 
 Exit codes follow grep conventions:
 - `0`: one or more endpoints matched.
-- `1`: nothing matched (trace miss, reach finding no touched endpoints, or query matching zero endpoints).
+- `1`: Nothing matched, or input validation failed during a source scan. A missing base path also returns `1`, so check stderr before treating it as an empty result.
 - `2`: usage error (invalid flag, missing required argument, mutually exclusive flags, non-positive limit, scan arguments passed with `--from`, or unreadable report).
 - `3`: `query --fail-on-match` matched one or more endpoints (it then exits `0` when nothing matched).
 
@@ -484,6 +484,9 @@ noir config path      # print the resolved path
 
 The config directory follows `NOIR_HOME` if set. Otherwise it falls back
 to `$HOME/.config/noir` on Unix and `%APPDATA%\noir` on Windows.
+
+An explicit `--concurrency` flag takes priority. Without it, a positive integer
+in `NOIR_CONCURRENCY` overrides the YAML `concurrency` setting.
 
 `noir config edit` resolves the editor in the order `$VISUAL`,
 `$EDITOR`, then a platform default (`vi` on Unix, `notepad` on Windows).
