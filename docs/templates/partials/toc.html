@@ -6,5 +6,11 @@
     <svg class="ic sidebar-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
   </button>
   <div id="tocLinks">{{ toc }}</div>
+  <div class="docs-tools">
+    <button class="copy-link" type="button" hidden>
+      <svg class="ic" aria-hidden="true"><use href="#i-link"/></svg>
+      <span aria-live="polite">{{ "ui.copy_link" | t }}</span>
+    </button>
+  </div>
 </nav>
 {% endif %}

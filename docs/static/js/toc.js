@@ -15,6 +15,9 @@
   var toggle = toc.querySelector(".docs-toc-title");
   var panel = toc.querySelector("#tocLinks");
 
+  var edit = document.querySelector(".docs-article-footer .edit-link");
+  if (edit) toc.querySelector(".docs-tools").prepend(edit.cloneNode(true));
+
   function expand(open) {
     toggle.setAttribute("aria-expanded", String(open));
     panel.hidden = compact.matches && !open;
@@ -45,7 +48,7 @@
 
   // Large indexes can have hundreds of children. Keep the parent anchor
   // navigable independently of the native disclosure triangle.
-  if (panel.querySelectorAll("a").length > 30) {
+  if (panel.querySelectorAll("a").length > 30 || prose.querySelector(".install-picker")) {
     panel.querySelectorAll(":scope > ul > li > ul").forEach(function (list) {
       var link = list.previousElementSibling;
       if (!link || !link.matches("a")) return;
@@ -89,7 +92,7 @@
     if (group) group.open = true;
   }
 
-  var headerH = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--header-h"), 10) || 64;
+  var headerH = document.querySelector(".site-header").offsetHeight;
 
   var io = new IntersectionObserver(function (entries) {
     entries.forEach(function (e) {

@@ -3,6 +3,10 @@
   "use strict";
 
   if (window.hljs && typeof window.hljs.highlightAll === "function") {
+    // Keep plain output free of guessed syntax labels.
+    document.querySelectorAll(".prose pre > code:not([class])").forEach(function (code) {
+      code.classList.add("nohighlight");
+    });
     window.hljs.highlightAll();
   }
 
@@ -18,6 +22,55 @@
     var match = /(?:^|\s)language-([\w+#-]+)/.exec(code.className || "");
     if (match) return match[1];
     return "code";
+  }
+
+  /* The async Clipboard API rejects on an unfocused document and does not
+     exist outside a secure context, so keep the old execCommand path as a
+     fallback rather than telling the reader to copy it by hand. */
+  function legacyCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:absolute;left:-9999px;top:0";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+
+  function bindCopy(btn, getText) {
+    var label = btn.querySelector("span");
+    var initial = label.textContent;
+    var resetTimer = null;
+    btn.addEventListener("click", function () {
+      var text = getText();
+      var done = function (ok) {
+        label.textContent = ok ? COPIED : COPY_MANUAL;
+        if (ok) btn.setAttribute("data-copied", "");
+        clearTimeout(resetTimer);
+        resetTimer = setTimeout(function () {
+          btn.removeAttribute("data-copied");
+          label.textContent = initial;
+        }, 1800);
+      };
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(
+          function () { done(true); },
+          function () { done(legacyCopy(text)); }
+        );
+      } else {
+        done(legacyCopy(text));
+      }
+    });
+  }
+
+  var share = document.querySelector(".copy-link");
+  if (share) {
+    share.hidden = false;
+    bindCopy(share, function () { return location.href; });
   }
 
   /* :not(.mermaid) matters. The mermaid shortcode emits <pre class="mermaid">
@@ -44,47 +97,12 @@
     btn.className = "code-copy";
     btn.innerHTML = COPY_ICON + CHECK_ICON + '<span class="code-copy-label"></span>';
     btn.querySelector(".code-copy-label").textContent = COPY;
-    btn.setAttribute("aria-label", COPY);
+    btn.querySelector("span").setAttribute("aria-live", "polite");
 
-    /* The async Clipboard API rejects on an unfocused document and does not
-       exist outside a secure context, so keep the old execCommand path as a
-       fallback rather than telling the reader to copy it by hand. */
-    function legacyCopy(text) {
-      var ta = document.createElement("textarea");
-      ta.value = text;
-      ta.setAttribute("readonly", "");
-      ta.style.cssText = "position:absolute;left:-9999px;top:0";
-      document.body.appendChild(ta);
-      ta.select();
-      var ok = false;
-      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
-      ta.remove();
-      return ok;
-    }
+    bindCopy(btn, function () { return (code || pre).innerText; });
 
-    var resetTimer = null;
-    btn.addEventListener("click", function () {
-      var text = (code || pre).innerText;
-      var done = function (ok) {
-        btn.querySelector(".code-copy-label").textContent = ok ? COPIED : COPY_MANUAL;
-        if (ok) btn.setAttribute("data-copied", "");
-        clearTimeout(resetTimer);
-        resetTimer = setTimeout(function () {
-          btn.removeAttribute("data-copied");
-          btn.querySelector(".code-copy-label").textContent = COPY;
-        }, 1800);
-      };
-
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(
-          function () { done(true); },
-          function () { done(legacyCopy(text)); }
-        );
-      } else {
-        done(legacyCopy(text));
-      }
-    });
-
+    var icon = /^(bash|sh|shell|console|powershell)$/.test(lang.textContent) ? "terminal-2" : "code";
+    head.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-' + icon + '"/></svg>';
     head.appendChild(lang);
     head.appendChild(btn);
     wrap.appendChild(head);

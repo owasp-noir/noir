@@ -1,0 +1,10 @@
+<header class="docs-heading{% if page.description | length > 105 or page.title | length > 38 %} docs-heading-long{% endif %}" data-chapter="{{ chapter | e }}">
+  <nav class="docs-breadcrumb" aria-label="{{ "ui.breadcrumb" | t }}">
+    <span>Docs</span>
+    {% if src != "/" ~ chapter ~ "/" %}
+    <a href="{{ base_url }}{{ lang_prefix }}/{{ chapter }}/"><svg class="ic" aria-hidden="true"><use href="#i-chevron-right"/></svg>{{ ("sidebar." ~ chapter) | t }}</a>
+    {% endif %}
+  </nav>
+  <h1 class="docs-title">{{ page.title | e }}</h1>
+  {% if page.description is present %}<p class="docs-lede">{{ page.description | e }}</p>{% endif %}
+</header>

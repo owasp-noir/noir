@@ -2,5 +2,8 @@
 <figure class="mascot-note">
   <img src="{{ base_url }}/images/mascot/hak-{{ mood | default("wave") }}.webp"
        alt="" width="512" height="512" loading="lazy" decoding="async">
-  <figcaption>{{ body | markdownify }}</figcaption>
+  <figcaption>
+    <strong class="mascot-label">{{ "ui.hak_tip" | t }}</strong>
+    {{ body | markdownify }}
+  </figcaption>
 </figure>
