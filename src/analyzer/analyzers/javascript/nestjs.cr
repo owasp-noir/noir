@@ -65,6 +65,14 @@ module Analyzer::Javascript
     end
 
     @nest_global_literals : LiteralValues? = nil
+    # Module file => its literal table as an importer reads it
+    # (`export_literals`). Filled from the parallel scan, so locked.
+    @nest_export_literals = {} of String => LiteralValues
+    # {exported name, module file} => where re-exports lead it.
+    @nest_export_origins = {} of Tuple(String, String) => Tuple(String, String)?
+    # Module file => every name it exports itself, literal or not.
+    @nest_export_names = {} of String => Set(String)
+    @nest_export_mutex = Mutex.new
 
     @nest_dtos : Noir::TsDtoResolver?
 
@@ -128,7 +136,7 @@ module Analyzer::Javascript
         code.scan(/\.enableVersioning\s*\(/) do |match|
           open_paren = match.end(0) - 1
           next unless close_paren = Noir::JSRouteExtractor.find_matching_paren(code, open_paren)
-          literal_values ||= file_literal_values(code)
+          literal_values ||= file_literal_values(code, path)
           configs << {path, parse_versioning_options(code[(open_paren + 1)...close_paren], literal_values)}
         end
       rescue
@@ -138,17 +146,213 @@ module Analyzer::Javascript
       configs.sort_by!(&.[0])
     end
 
-    # `extract_literal_values` backed by the cross-file enum/object table.
-    private def file_literal_values(code : String) : LiteralValues
+    # The constants `code` (the file at `path`) can name: its own
+    # declarations, then the plain literals its imports bind, then the
+    # cross-file enum/object table.
+    private def file_literal_values(code : String, path : String) : LiteralValues
       values = extract_literal_values(code)
-      if global = @nest_global_literals
-        global.each do |key, value|
-          next if values.has_key?(key)
-          values[key] = value
-          values.unread << key if global.unread.includes?(key)
+      merge_literals(values, imported_literal_values(code, path), resolved_only: true)
+      @nest_global_literals.try { |global| merge_literals(values, global) }
+      values
+    end
+
+    private def merge_literals(into : LiteralValues, from : LiteralValues, resolved_only : Bool = false)
+      from.each do |key, value|
+        unread = from.unread.includes?(key)
+        next if into.has_key?(key) || (resolved_only && unread)
+        into[key] = value
+        into.unread << key if unread
+      end
+    end
+
+    # Literal values bound by the imports of `code` (the file at `path`),
+    # keyed by the local name: `import { A as B }` binds `B` (and `B.key`
+    # of an object or enum `A`), a default import the module's
+    # `export default`, and `import * as ns` each `ns.A`. Named and default
+    # imports follow re-exports. Scoped to this file, so two modules that
+    # export the same name stay apart. Values a module does not declare as
+    # a plain literal are kept marked unread.
+    private def imported_literal_values(code : String, path : String) : LiteralValues
+      bound = LiteralValues.new
+      Noir::JSHandlerResolver.imports_of(code, path).each do |local, (specifier, exported)|
+        target = Noir::JSHandlerResolver.resolve_specifier(path, specifier) || next
+        if exported.nil? && !code.matches?(/\bimport\s+#{Regex.escape(local)}\s*(?:,|from\b)/)
+          file, name = target, nil
+        else
+          file, name = export_origin(exported || "default", target) || next
+        end
+        table = export_literals(file)
+        table.each do |key, value|
+          local_key = if name.nil?
+                        "#{local}.#{key}" unless key == "default"
+                      elsif key == name
+                        local
+                      elsif key.starts_with?("#{name}.")
+                        local + key[name.size..]
+                      end
+          next unless local_key
+          bound[local_key] = value
+          bound.unread << local_key if table.unread.includes?(key)
         end
       end
-      values
+      bound
+    rescue
+      LiteralValues.new
+    end
+
+    private def export_origin(name : String, file : String) : Tuple(String, String)?
+      key = {name, file}
+      found, origin = @nest_export_mutex.synchronize { {@nest_export_origins.has_key?(key), @nest_export_origins[key]?} }
+      return origin if found
+      origin = declaring_file(name, file, 0) { |f, n| declares_literal?(f, n) }
+      @nest_export_mutex.synchronize { @nest_export_origins[key] = origin }
+    end
+
+    # Whether `file` itself exports `name`, as a literal or otherwise: its
+    # own export shadows what `export *` would bring in. A declaration the
+    # module does not export answers no import.
+    private def declares_literal?(file : String, name : String) : Bool
+      export_literals(file)
+      @nest_export_mutex.synchronize { @nest_export_names[file]? }.try(&.includes?(name)) || false
+    end
+
+    # The module at `file` without comments and with every function, class
+    # and statement block body blanked (newlines kept), so a declaration
+    # left in it is one the module binds: `function f() { const X = 'b' }`
+    # does not stand for an exported `X`. Object literal and enum bodies stay.
+    private def module_scope_code(file : String) : String
+      code = Noir::JSRouteExtractor.strip_js_comments(read_file_content(file))
+      code_only = Noir::JSLiteralScanner.blank_literals(code).to_slice
+      scoped = code.to_slice.dup
+      blanked = [] of Bool # per open brace: whether its body is blanked
+      hidden = 0
+      code_only.each_with_index do |byte, i|
+        case byte
+        when '{'.ord
+          blank = hidden > 0 || !value_brace?(code_only, i)
+          scoped[i] = 0x20_u8 if hidden > 0
+          blanked << blank
+          hidden += 1 if blank
+        when '}'.ord
+          hidden -= 1 if blanked.pop?
+          scoped[i] = 0x20_u8 if hidden > 0
+        else
+          scoped[i] = 0x20_u8 if hidden > 0 && byte != 0x0a_u8
+        end
+      end
+      String.new(scoped)
+    end
+
+    # Whether the `{` at byte `at` opens a value (an object literal or an
+    # enum body) rather than a block: it follows `=`, `(`, `,`, `[`, `:`,
+    # `?`, `|`, `&`, `export default` or `enum Name`.
+    private def value_brace?(code : Bytes, at : Int32) : Bool
+      last = at - 1
+      while last >= 0 && code[last].unsafe_chr.ascii_whitespace?
+        last -= 1
+      end
+      return false if last < 0
+      return true if "=(,[:?|&".includes?(code[last].unsafe_chr)
+      from = {last - 63, 0}.max
+      String.new(code[from, last - from + 1]).scrub.matches?(/(?:\bdefault|\benum\s+[A-Za-z_$][\w$]*)\z/)
+    end
+
+    # `export default 'x'` or `export default NAME` ending its statement.
+    EXPORT_DEFAULT_VALUE = /\bexport\s+default\s+(?:(['"])([^'"\n]*)\1|([A-Za-z_$][\w$]*))[ \t]*(?:as[ \t]+const[ \t]*)?(?:[;\r\n]|\z)/
+
+    EXPORT_DECLARATION  = /\bexport\s+(?:declare\s+)?(default\s+)?(?:abstract\s+)?(?:async\s+)?(?:const\s+enum|const|let|var|function\s*\*?|class|enum|namespace)\s*([A-Za-z_$][\w$]*)/
+    EXPORT_CLAUSE       = /\bexport\s+(?:type\s+)?\{([^{}]*)\}(?!\s*from\b)/
+    BINDING_DECLARATION = /\b(const\s+enum|const|let|var|enum)\s+([A-Za-z_$][\w$]*)/
+
+    # A module's literal table as an importer reads it: only the names the
+    # module exports (`export const`, `export { a as b }`, `export
+    # default`), each bound to one value for good. A bare name counts as
+    # plain only when its literal ends the declaration, and the default
+    # export is stored under `default`.
+    private def export_literals(file : String) : LiteralValues
+      if cached = @nest_export_mutex.synchronize { @nest_export_literals[file]? }
+        return cached
+      end
+      source = Noir::JSLiteralScanner.blank_literals(Noir::JSRouteExtractor.strip_js_comments(read_file_content(file)))
+      code = module_scope_code(file)
+      bare = Noir::JSLiteralScanner.blank_literals(code)
+      locals = extract_literal_values(code, strict: true)
+      # A name declared twice at module scope is not pinned to one value.
+      kinds = {} of String => String
+      bare.scan(BINDING_DECLARATION) { |m| kinds[m[2]] = kinds.has_key?(m[2]) ? "var" : m[1] }
+
+      names = Set(String).new
+      bindings = [] of Tuple(String, String) # {exported, local}
+      bare.scan(EXPORT_DECLARATION) do |m|
+        next if m[1]?
+        names << m[2]
+        bindings << {m[2], m[2]}
+      end
+      names << "default" if bare.matches?(/\bexport\s+default\b/)
+      bare.scan(EXPORT_CLAUSE) do |m|
+        m[1].split(',').each do |entry|
+          parts = entry.strip.split(/\s+as\s+/)
+          local = parts[0].strip
+          next if local.empty? || local.starts_with?("type ")
+          exported = (parts[1]? || local).strip
+          names << exported
+          bindings << {exported, local} unless exported == "default"
+        end
+      end
+
+      table = LiteralValues.new
+      bindings.each do |exported, local|
+        next unless pinned_binding?(source, local, kinds[local]?)
+        locals.each do |key, value|
+          exported_key = if key == local
+                           exported
+                         elsif key.starts_with?("#{local}.")
+                           exported + key[local.size..]
+                         end
+          next unless exported_key
+          table[exported_key] = value
+          table.unread << exported_key if locals.unread.includes?(key)
+        end
+      end
+      if export_default = code.match(EXPORT_DEFAULT_VALUE)
+        if literal = export_default[2]?
+          table.store_literal("default", "'", literal, false)
+        elsif (local = export_default[3]?) && (value = locals[local]?) && !locals.unread.includes?(local) && pinned_binding?(source, local, kinds[local]?)
+          table["default"] = value
+        end
+      end
+      @nest_export_mutex.synchronize do
+        @nest_export_names[file] = names
+        @nest_export_literals[file] = table
+      end
+    rescue
+      LiteralValues.new
+    end
+
+    ASSIGN_OPERATOR = /\s*(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*\/%&|^])?=(?![=>])/
+
+    # Whether the module-scope binding `name`, declared as `kind`, keeps the
+    # one value its declaration gives it: a `const` or `enum`, or a
+    # `let`/`var` that nothing in `source` (the whole module, comments
+    # stripped and literals blanked) assigns again. Its members must not be
+    # written either. Anything unsure counts as not pinned.
+    private def pinned_binding?(source : String, name : String, kind : String?) : Bool
+      return false unless kind
+      id = Regex.escape(name)
+      return false if source.matches?(/(?<![\w$.])#{id}\s*(?:\??\.\s*[\w$]+|\[[^\]]*\])+#{ASSIGN_OPERATOR.source}/)
+      return false if source.matches?(/\b(?:Object\s*\.\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)\s*\(|delete\s+)\s*#{id}(?![\w$])/)
+      return true unless kind == "let" || kind == "var"
+      return false if source.matches?(/(?:\+\+|--)\s*#{id}(?![\w$])|(?<![\w$.])#{id}\s*(?:\+\+|--)/)
+      return false if source.matches?(/\bfor\s*\(\s*#{id}\s+(?:of|in)\b/)
+      source.scan(/(?<![\w$.])#{id}#{ASSIGN_OPERATOR.source}/) do |m|
+        from = {m.begin(0) - 32, 0}.max
+        return false unless source[from...m.begin(0)].matches?(/\b(?:let|var)\s+\z/)
+      end
+      # Destructuring: `[A, B] = pair`, `({ A } = obj)`.
+      source.scan(/[\[{]([^\[\]{}]*)[\]}]\s*=(?![=>])/) do |m|
+        return false if m[1].matches?(/(?<![\w$.])#{id}(?![\w$])/)
+      end
+      true
     end
 
     # `enableVersioning()` defaults to URI. A CUSTOM extractor's header is
@@ -403,7 +607,7 @@ module Analyzer::Javascript
           close_paren = Noir::JSRouteExtractor.find_matching_paren(masked, open_paren) || next
           arg = code[(open_paren + 1)...close_paren].strip
           arg = routes_array_for(arg, path, code) || next if arg.matches?(/\A[A-Za-z_$][\w$]*\z/)
-          collect_router_mounts(arg, "", path, file_literal_values(code), code, mounts, 0)
+          collect_router_mounts(arg, "", path, file_literal_values(code, path), code, mounts, 0)
         end
       rescue
         next
@@ -507,7 +711,7 @@ module Analyzer::Javascript
           when "children" then children = value.strip
           end
         end
-        path, unread = (expr = path_expr) ? router_path_literal(expr, file, literals) : {"", false}
+        path, unread = (expr = path_expr) ? router_path_literal(expr, file, literals, code) : {"", false}
         unread ||= parent_unread
         full = parent && path && join_router_prefix(parent, path)
         if (name = module_name) && name.matches?(/\A\w+\z/)
@@ -530,22 +734,15 @@ module Analyzer::Javascript
       code[open..close]
     end
 
-    private def router_path_literal(expr : String, file : String, literals : LiteralValues) : Tuple(String?, Bool)
+    private def router_path_literal(expr : String, file : String, literals : LiteralValues, code : String) : Tuple(String?, Bool)
       if lit = expr.match(/\A(['"`])([^'"`$]*)\1\z/)
         return {lit[2], false}
       end
       return {nil, true} unless expr.matches?(/\A[\w$.]+\z/)
-      if value = literals[expr]?.try(&.first?)
-        return {value, literals.unread.includes?(expr)}
-      end
-      read_file_content(file).scan(NAMED_IMPORT) do |imp|
-        declared = imported_name(imp[1], expr) || next
-        next unless imp[2].starts_with?('.')
-        target = Noir::ImportGraph.resolve_relative_import(file, imp[2], boundary: import_boundary_for(file)) || next
-        imported = extract_literal_values(read_file_content(target))
-        return {imported[declared]?.try(&.first?), imported.unread.includes?(declared)}
-      end
-      {nil, true}
+      # An imported value that is not a plain literal is kept, marked.
+      table = literals.has_key?(expr) ? literals : imported_literal_values(code, file)
+      value = table[expr]?.try(&.first?)
+      {value, value.nil? || table.unread.includes?(expr)}
     end
 
     private def join_router_prefix(prefix : String, url : String) : String
@@ -571,17 +768,24 @@ module Analyzer::Javascript
     end
 
     private def declaring_module_file(name : String, file : String, depth : Int32) : Tuple(String, String)?
-      return {file, name} if module_decls(file).has_key?(name)
+      declaring_file(name, file, depth) { |f, n| module_decls(f).has_key?(n) }
+    end
+
+    # {file, name} where `declares` finds `name` exported by `file`,
+    # following `export { a as name } from` and `export * from` (barrel
+    # `index` files) up to four hops.
+    private def declaring_file(name : String, file : String, depth : Int32, &declares : String, String -> Bool) : Tuple(String, String)?
+      return {file, name} if declares.call(file, name)
       return if depth >= 4
       content = read_file_content(file)
       content.scan(NAMED_REEXPORT) do |m|
         declared = imported_name(m[1], name) || next
         target = Noir::ImportGraph.resolve_relative_import(file, m[2], boundary: import_boundary_for(file)) || next
-        return declaring_module_file(declared, target, depth + 1)
+        return declaring_file(declared, target, depth + 1, &declares)
       end
       content.scan(STAR_REEXPORT) do |m|
         target = Noir::ImportGraph.resolve_relative_import(file, m[1], boundary: import_boundary_for(file)) || next
-        if found = declaring_module_file(name, target, depth + 1)
+        if found = declaring_file(name, target, depth + 1, &declares)
           return found
         end
       end
@@ -914,7 +1118,7 @@ module Analyzer::Javascript
     # prefixing would mis-route every controller. An `exclude` array may be
     # a named const (see `exclude_array_source`).
     private def extract_global_prefix_config(content : String, path : String) : GlobalPrefixConfig?
-      literal_values = extract_literal_values(content)
+      literal_values = file_literal_values(content, path)
 
       unread = nil
       content.scan(/\.setGlobalPrefix\s*\(/) do |match|
@@ -1070,7 +1274,7 @@ module Analyzer::Javascript
 
     private def analyze_nestjs_controllers(content : String, path : String, result : Array(Endpoint), include_callee : Bool)
       return unless controller_source?(content)
-      literal_values = file_literal_values(content)
+      literal_values = file_literal_values(content, path)
       # URI versioning (Nest's default, and the reading when no
       # `enableVersioning` is in the scan) prepends `v<n>`:
       # `@Controller({ path: 'cats', version: '1' })` serves `/v1/cats`.
@@ -1091,7 +1295,7 @@ module Analyzer::Javascript
         # reported at the subclass so its module, app and versioning apply.
         owner = {klass.name, path, klass.row + 1}
         inherited_classes(klass, classes, content, path).each do |base, base_content, base_path|
-          base_literals = base_path == path ? literal_values : file_literal_values(base_content)
+          base_literals = base_path == path ? literal_values : file_literal_values(base_content, base_path)
           process_http_methods(base_content, base, base_paths, versions, uri_versioning, versioning, base_path, result, include_callee, base_literals, controller.name, known_versions, owner)
         end
       end
@@ -1231,12 +1435,22 @@ module Analyzer::Javascript
       [{"", !options_without_path}]
     end
 
-    private def extract_literal_values(content : String) : LiteralValues
+    SCALAR_CONST       = /\b(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(['"`])([^'"`]*?)\2(\s*\+)?/
+    TYPED_SCALAR_CONST = /\b(?:export\s+)?(?:const|let|var)\s+(\w+)\s*(?::\s*[\w$.]+\s*)?=\s*(['"`])([^'"`]*?)\2(\s*\+)?/
+    PLAIN_LITERAL_END  = /\G[ \t]*(?:as[ \t]+const\b[ \t]*)?(?:[;,)\]}\r\n]|\z)/
+    # An unescaped `${NAME}` / `${NAME.key}`.
+    TEMPLATE_PLACEHOLDER = Regex.new("(?<!\\\\)" + Noir::JSRouteExtractor::TEMPLATE_PLACEHOLDER_RE.source)
+
+    # `strict` (a module read by an importer) also takes a typed
+    # declaration, and marks one whose literal does not end the statement
+    # (`'a'.trim()`, `'a' || b`).
+    private def extract_literal_values(content : String, strict : Bool = false) : LiteralValues
       literal_values = LiteralValues.new
 
-      content.scan(/\b(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(['"`])([^'"`]*?)\2(\s*\+)?/) do |match|
+      content.scan(strict ? TYPED_SCALAR_CONST : SCALAR_CONST) do |match|
         next unless match.size >= 4
-        literal_values.store_literal(match[1], match[2], match[3], !!match[4]?)
+        continued = !!match[4]? || (strict && !content.match(PLAIN_LITERAL_END, match.end(0)))
+        literal_values.store_literal(match[1], match[2], match[3], continued)
       end
 
       content.scan(/\benum\s+(\w+)\s*\{([\s\S]*?)\}/m) do |match|
@@ -1276,8 +1490,15 @@ module Analyzer::Javascript
       expr = expr.sub(/\s+as\s+const\s*$/, "").strip
 
       if str = expr.match(/^(['"`])([^'"`]*)\1$/)
-        unread.try &.add(str[2]) if str[1] == "`" && str[2].matches?(/(?<!\\)\$\{/)
-        return [str[2]]
+        text = str[2]
+        if str[1] == "`" && text.matches?(/(?<!\\)\$\{/)
+          # `${NAME}` placeholders the table resolves are filled in.
+          text = text.gsub(TEMPLATE_PLACEHOLDER) do |whole, m|
+            (literal_values[m[1]]?.try(&.first?) unless literal_values.unread.includes?(m[1])) || whole
+          end
+          unread.try &.add(text) if text.matches?(/(?<!\\)\$\{/)
+        end
+        return [text]
       end
 
       if expr.starts_with?("[") && expr.ends_with?("]")
@@ -1814,13 +2035,7 @@ module Analyzer::Javascript
       return names if names && partial.empty?
 
       local = expression.strip.match(/\A([A-Za-z_$][\w$]*)\z/).try(&.[1]) || return
-      imported = Noir::JSHandlerResolver.imports_of(content, file_path)[local]? || return
-      source_path = Noir::JSHandlerResolver.resolve_specifier(file_path, imported[0]) || return
-      source = Noir::JSRouteExtractor.strip_js_comments(read_file_content(source_path))
-      symbol = imported[1] || "default"
-      extract_literal_values(source)[symbol]?
-    rescue
-      nil
+      imported_literal_values(content, file_path)[local]?
     end
 
     REQUEST_DECORATORS = {"Req", "Request"}
