@@ -1,6 +1,6 @@
 +++
 title = "Install Noir"
-description = "Install OWASP Noir via Homebrew, Chocolatey, Snapcraft, Docker, npm, Nix, AUR, .deb, .rpm, .apk, binary download, or from source."
+description = "Choose an installation method for your operating system."
 weight = 2
 sort_by = "weight"
 prev_page_path = "/get_started/overview/"
@@ -10,11 +10,16 @@ next_page_label = "Your First Scan"
 
 +++
 
-{% mascot(mood="think") %}
-Noir is a single binary with no runtime dependencies. Homebrew is the quickest way for most users, but pick whatever fits your system.
-{% end %}
+<nav class="install-links" aria-label="Installation shortcuts">
+<a href="#homebrew-macos-and-linux">macOS</a>
+<a href="#chocolatey-windows-x64">Windows</a>
+<a href="#snapcraft-linux">Linux</a>
+<a href="#verify-your-installation">Verify installation</a>
+</nav>
 
-Every method below installs the same `noir` binary. They're ordered roughly easiest-first.
+{% mascot(mood="think") %}
+Noir is a single binary with no runtime dependencies. On macOS, Homebrew is a quick way to get started.
+{% end %}
 
 ## Homebrew (macOS and Linux)
 

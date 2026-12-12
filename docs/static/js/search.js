@@ -11,9 +11,12 @@
   if (!overlay || !input || !results) return;
 
   var data = null;
-  var loading = false;
+  var pending = null;
+  var loading = document.getElementById("searchLoading");
+  var error = document.getElementById("searchError");
+  var retry = document.getElementById("searchRetry");
   var active = -1;
-  var lastFocus = null;
+  var empty = document.getElementById("searchEmpty");
 
   var base = (window.NOIR_BASE || "").replace(/\/+$/, "");
   var T = window.NOIR_I18N || {};
@@ -33,13 +36,27 @@
     return basePath + url;
   }
 
+  // One request owns the loading state. Read the latest query when it
+  // settles, even when the reader typed before the first response.
   function load() {
-    if (data || loading) return Promise.resolve(data || []);
-    loading = true;
-    return fetch(base + "/search.json")
-      .then(function (r) { return r.json(); })
-      .then(function (json) { data = json; return data; })
-      .catch(function () { data = []; return data; });
+    if (data || pending) return;
+    error.hidden = true;
+    loading.hidden = false;
+    pending = fetch(base + "/search.json")
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.statusText);
+        return r.json();
+      })
+      .then(function (json) {
+        if (!Array.isArray(json)) throw new Error("Invalid search index");
+        data = json;
+        render(input.value);
+      })
+      .catch(function () { error.hidden = false; })
+      .finally(function () {
+        pending = null;
+        loading.hidden = true;
+      });
   }
 
   function escapeHtml(s) {
@@ -68,6 +85,9 @@
   }
 
   function render(query) {
+    input.removeAttribute("aria-activedescendant");
+    input.setAttribute("aria-expanded", "false");
+    empty.hidden = true;
     var q = query.trim();
     if (!data || !q) { results.innerHTML = ""; active = -1; return; }
 
@@ -88,14 +108,17 @@
     hits = hits.slice(0, 8);
 
     if (!hits.length) {
-      results.innerHTML = '<p class="search-empty">' + escapeHtml(T.noResults || "No results for") + ' "' + escapeHtml(q) + '"</p>';
+      results.innerHTML = "";
+      empty.textContent = (T.noResults || "No results for") + ' "' + q + '"';
+      empty.hidden = false;
       active = -1;
       return;
     }
 
+    input.setAttribute("aria-expanded", "true");
     results.innerHTML = hits.map(function (h, n) {
       var url = resolve(h.item.url || h.item.permalink);
-      return '<a class="search-result" role="option" aria-selected="false" data-i="' + n + '" href="' + escapeHtml(url) + '">' +
+      return '<a class="search-result" role="option" aria-selected="false" id="search-result-' + n + '" href="' + escapeHtml(url) + '">' +
         "<strong>" + mark(h.item.title || "Untitled", q) + "</strong>" +
         "<span>" + mark(snippet(h.item.content, q), q) + "</span>" +
         "</a>";
@@ -108,7 +131,8 @@
   function move(delta) {
     var list = items();
     if (!list.length) return;
-    active = (active + delta + list.length) % list.length;
+    active = active < 0 && delta < 0 ? list.length - 1 : (active + delta + list.length) % list.length;
+    input.setAttribute("aria-activedescendant", list[active].id);
     for (var i = 0; i < list.length; i++) {
       var on = i === active;
       list[i].classList.toggle("is-active", on);
@@ -118,40 +142,35 @@
   }
 
   function open() {
-    lastFocus = document.activeElement;
-    overlay.hidden = false;
-    overlay.classList.add("is-open");
     input.value = "";
-    results.innerHTML = "";
-    active = -1;
-    input.focus();
+    render("");
+    overlay.showModal();
     load();
   }
 
   function close() {
-    overlay.classList.remove("is-open");
-    overlay.hidden = true;
-    active = -1;
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
+    overlay.close();
   }
-
-  function isOpen() { return overlay.classList.contains("is-open"); }
 
   if (trigger) trigger.addEventListener("click", open);
-  if (closeBtn) {
-    closeBtn.addEventListener("click", close);
-    closeBtn.addEventListener("keydown", function (e) {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); close(); }
-    });
-  }
-
+  closeBtn.addEventListener("click", close);
+  retry.addEventListener("click", function () { input.focus(); load(); });
   overlay.addEventListener("click", function (e) { if (e.target === overlay) close(); });
-
-  input.addEventListener("input", function () {
-    load().then(function () { render(input.value); });
+  overlay.addEventListener("keydown", function (e) {
+    if (e.key !== "Tab") return;
+    var last = results.lastElementChild || (error.hidden ? closeBtn : retry);
+    if (e.shiftKey && e.target === input) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && e.target === last) {
+      e.preventDefault();
+      input.focus();
+    }
   });
+  input.addEventListener("input", function () { render(input.value); });
 
   input.addEventListener("keydown", function (e) {
+    if (e.isComposing) return;
     if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
     else if (e.key === "Enter") {
@@ -165,8 +184,9 @@
   document.addEventListener("keydown", function (e) {
     if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
       e.preventDefault();
-      isOpen() ? close() : open();
-    } else if (e.key === "Escape" && isOpen()) {
+      overlay.open ? close() : open();
+    } else if (e.key === "Escape" && overlay.open && !e.isComposing) {
+      e.preventDefault();
       close();
     }
   });

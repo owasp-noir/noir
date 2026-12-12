@@ -8,7 +8,56 @@
   var prose = document.querySelector(".prose");
   if (!toc || !prose || !("IntersectionObserver" in window)) return;
 
-  var links = {};
+  // Move the same list into the article on narrow screens, keeping its
+  // keyboard order and anchor targets in sync with the desktop rail.
+  var compact = window.matchMedia("(max-width: 1199px)");
+  var rail = toc.parentNode;
+  var toggle = toc.querySelector(".docs-toc-title");
+  var panel = toc.querySelector("#tocLinks");
+
+  function expand(open) {
+    toggle.setAttribute("aria-expanded", String(open));
+    panel.hidden = compact.matches && !open;
+  }
+
+  function layout() {
+    if (compact.matches) prose.before(toc);
+    else rail.appendChild(toc);
+    toggle.disabled = !compact.matches;
+    expand(!compact.matches);
+  }
+
+  layout();
+  compact.addEventListener("change", layout);
+  toggle.addEventListener("click", function () { expand(panel.hidden); });
+  document.addEventListener("click", function (event) {
+    if (compact.matches && (!toc.contains(event.target) || event.target.closest("a"))) expand(false);
+  });
+  toc.addEventListener("keydown", function (event) {
+    if (compact.matches && event.key === "Escape") {
+      expand(false);
+      toggle.focus();
+    }
+  });
+  toc.addEventListener("focusout", function (event) {
+    if (compact.matches && event.relatedTarget && !toc.contains(event.relatedTarget)) expand(false);
+  });
+
+  // Large indexes can have hundreds of children. Keep the parent anchor
+  // navigable independently of the native disclosure triangle.
+  if (panel.querySelectorAll("a").length > 30) {
+    panel.querySelectorAll(":scope > ul > li > ul").forEach(function (list) {
+      var link = list.previousElementSibling;
+      if (!link || !link.matches("a")) return;
+      var group = document.createElement("details");
+      var summary = document.createElement("summary");
+      list.before(group);
+      summary.appendChild(link);
+      group.append(summary, list);
+    });
+  }
+
+  var links = Object.create(null);
   toc.querySelectorAll('a[href^="#"]').forEach(function (a) {
     links[decodeURIComponent(a.getAttribute("href").slice(1))] = a;
   });
@@ -19,16 +68,25 @@
   );
   if (!headings.length) return;
 
-  var order = {};
+  var order = Object.create(null);
   headings.forEach(function (h, i) { order[h.id] = i; });
 
   var visible = new Set();
   var lastId = headings[0].id;
 
+  var active;
   function paint(id) {
-    if (!id) return;
-    Object.keys(links).forEach(function (k) { links[k].classList.remove("is-active"); });
-    if (links[id]) links[id].classList.add("is-active");
+    var link = links[id];
+    if (!link || link === active) return;
+    if (active) {
+      active.classList.remove("is-active");
+      active.removeAttribute("aria-current");
+    }
+    active = link;
+    link.classList.add("is-active");
+    link.setAttribute("aria-current", "location");
+    var group = link.closest("details");
+    if (group) group.open = true;
   }
 
   var headerH = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--header-h"), 10) || 64;

@@ -1,6 +1,6 @@
 +++
 title = "Noir 설치"
-description = "Homebrew, Chocolatey, Snapcraft, Docker, npm, Nix, AUR, .deb, .rpm, .apk, 바이너리 다운로드, 소스 빌드 중 하나로 OWASP Noir를 설치합니다."
+description = "사용 중인 운영체제에 맞는 설치 방법을 고르세요."
 weight = 2
 sort_by = "weight"
 prev_page_path = "/get_started/overview/"
@@ -10,11 +10,16 @@ next_page_label = "첫 번째 스캔"
 
 +++
 
-{% mascot(mood="think") %}
-Noir는 런타임 의존성 없이 단일 바이너리로 배포돼. 대부분은 Homebrew가 제일 빠르지만, 시스템에 맞는 걸 골라.
-{% end %}
+<nav class="install-links" aria-label="설치 바로가기">
+<a href="#homebrew-macos-및-linux">macOS</a>
+<a href="#chocolatey-windows-x64">Windows</a>
+<a href="#snapcraft-linux">Linux</a>
+<a href="#설치-확인">설치 확인</a>
+</nav>
 
-아래 방법은 모두 같은 `noir` 바이너리를 설치합니다. 대략 쉬운 순서로 정리했습니다.
+{% mascot(mood="think") %}
+Noir는 런타임 의존성이 없는 단일 바이너리야. macOS에서는 Homebrew가 간편해.
+{% end %}
 
 ## Homebrew (macOS 및 Linux)
 

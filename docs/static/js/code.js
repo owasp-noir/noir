@@ -107,7 +107,7 @@
     a.className = "heading-anchor";
     a.href = "#" + h.id;
     a.textContent = "#";
-    a.setAttribute("aria-label", "Link to this section");
+    a.setAttribute("aria-label", T.permalink || "Link to this section");
     h.appendChild(a);
   });
 })();
