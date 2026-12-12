@@ -1,10 +1,15 @@
-<div class="search-overlay" id="searchOverlay" role="dialog" aria-modal="true" aria-label="{{ "ui.search_aria" | t }}" hidden>
+<dialog class="search-overlay" id="searchOverlay" aria-label="{{ "ui.search_aria" | t }}">
   <div class="search-modal">
     <div class="search-input-wrap">
       <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
-      <input type="search" id="searchInput" aria-label="{{ "ui.search_aria" | t }}" placeholder="{{ "ui.search_placeholder" | t }}" autocomplete="off" spellcheck="false">
-      <kbd id="searchClose" role="button" tabindex="0">Esc</kbd>
+      <input type="search" id="searchInput" role="combobox" aria-controls="searchResults" aria-expanded="false" aria-autocomplete="list" aria-label="{{ "ui.search_aria" | t }}" placeholder="{{ "ui.search_placeholder" | t }}" autocomplete="off" spellcheck="false" autofocus>
+      <button type="button" id="searchClose" aria-label="{{ "ui.close_search" | t }}">Esc</button>
     </div>
-    <div class="search-results" id="searchResults" role="listbox" aria-label="{{ "ui.search" | t }}"></div>
+    <div role="status">
+      <p class="search-empty" id="searchEmpty" hidden></p>
+      <p class="search-empty" id="searchLoading" hidden>{{ "ui.search_loading" | t }}</p>
+      <p class="search-empty" id="searchError" hidden>{{ "ui.search_error" | t }} <button type="button" id="searchRetry">{{ "ui.retry" | t }}</button></p>
+    </div>
+    <div class="search-results" id="searchResults" role="listbox" aria-label="{{ "ui.search" | t }}" aria-live="polite"></div>
   </div>
-</div>
+</dialog>

@@ -2,6 +2,13 @@
 # Every key here must also exist in ko.toml.
 
 [ui]
+breadcrumb = "Breadcrumb"
+permalink = "Link to this section"
+retry = "Try again"
+search_error = "Unable to load search."
+search_loading = "Loading search…"
+close_search = "Close search"
+close_nav = "Close navigation"
 skip_to_content = "Skip to content"
 search = "Search"
 search_placeholder = "Search the docs"
@@ -77,6 +84,11 @@ all_posts = "Posts"
 back = "All authors"
 
 [sidebar]
+start_index = "Getting Started Guide"
+access_matrix = "Access Matrix"
+mcp = "MCP Servers"
+gemini = "Google Gemini"
+anthropic = "Anthropic"
 overview = "Overview"
 get_started = "Get Started"
 what_is_noir = "What is Noir?"

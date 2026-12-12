@@ -364,17 +364,20 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
 .theme-toggle[data-mode="light"] .ic-light,
 .theme-toggle[data-mode="dark"]  .ic-dark { display: block; }
 
-.hamburger { display: none; }
+.hamburger, .primary-drawer, .sidebar-heading.mobile-blog { display: none; }
 
 /* -------------------------------------------------------- 5. Search modal */
 
 .search-overlay {
   position: fixed; inset: 0; z-index: var(--z-modal);
+  width: 100%; height: 100%; max-width: none; max-height: none;
+  margin: 0; padding: 12dvh 0 0; border: 0; color: var(--text);
   background: color-mix(in srgb, #000 62%, transparent);
   backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
-  display: none; padding-top: 12vh;
 }
-.search-overlay.is-open { display: block; }
+.search-overlay::backdrop { background: transparent; }
+body:has(.search-overlay[open]) { overflow: hidden; }
+#searchRetry { color: var(--accent-text); text-decoration: underline; }
 
 .search-modal {
   width: min(640px, calc(100vw - 2rem));
@@ -400,7 +403,7 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
 }
 /* Placeholder clears AA against --surface. --text-muted would not. */
 #searchInput::placeholder { color: var(--text-secondary); opacity: 1; }
-.search-input-wrap kbd {
+#searchClose {
   font-family: var(--font-mono); font-size: 0.6875rem;
   color: var(--text-secondary);
   border: 1px solid var(--border); border-radius: var(--r);
@@ -497,10 +500,11 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
 .docs-main { min-width: 0; padding: 2.5rem 0 5rem; }
 
 .docs-breadcrumb {
-  display: flex; gap: 0.4rem; align-items: center;
+  display: none; flex-wrap: wrap; gap: 0.4rem; align-items: center;
   font-size: var(--fs-sm); color: var(--text-muted);
   margin-bottom: 0.9rem;
 }
+.docs-breadcrumb a + a::before { content: "/"; margin-right: 0.4rem; color: var(--text-muted); }
 .docs-breadcrumb a { color: var(--text-secondary); }
 .docs-breadcrumb a:hover { color: var(--heading); text-decoration: none; }
 
@@ -523,6 +527,9 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
   text-transform: uppercase; letter-spacing: 0.08em;
   margin: 0 0 0.75rem;
 }
+.docs-toc-title:disabled { cursor: default; opacity: 1; }
+.docs-toc-title .sidebar-chevron { display: none; }
+.docs-toc summary { cursor: pointer; padding-left: 0.55rem; }
 .docs-toc-title .ic { font-size: 0.95rem; color: var(--text-muted); }
 .docs-toc ul { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--border); }
 .docs-toc li ul { border-left: 0; }
@@ -532,6 +539,7 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
   border-left: 1px solid transparent;
   color: var(--text-secondary); line-height: 1.45;
 }
+.docs-toc summary > a { display: inline-block; padding-left: 0.25rem; max-width: calc(100% - 1.4rem); vertical-align: middle; }
 .docs-toc li li a { padding-left: 1.7rem; font-size: 0.78rem; }
 .docs-toc a:hover { color: var(--heading); text-decoration: none; }
 .docs-toc a.is-active { color: var(--accent-text); border-left-color: var(--accent); }
@@ -869,6 +877,9 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
 /* Until the renderer lands (or if it never does) the source stays legible. */
 pre.mermaid:not([data-processed]) { font-size: 0.75rem; color: var(--text-muted); text-align: left; }
 pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
+
+.install-links { display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
+.install-links a { padding-block: 0.55rem; font-size: var(--fs-sm); }
 
 /* Hak, delivering an aside. */
 .mascot-note {
@@ -1356,6 +1367,7 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
 
 /* Hangul breaks between any two syllables by default, which splits words
    across lines in headlines and summaries. Break at spaces instead. */
+:lang(ko) :is(h1, h2, h3, h4, .docs-lede, .mascot-note p) { word-break: keep-all; overflow-wrap: anywhere; }
 :lang(ko) .blog :is(h1, h2, h3, p, li) { word-break: keep-all; }
 
 .blog-back {
@@ -1620,10 +1632,34 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
 
 @media (max-width: 1199px) {
   .docs-container { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); gap: 2.5rem; }
-  .docs-toc { display: none; }
+  .docs-container > .docs-toc { display: none; }
+  .docs-main .docs-toc {
+    z-index: calc(var(--z-header) - 1);
+    margin: 1.25rem 0 0.75rem; padding: 0; overflow: visible;
+    background: var(--bg);
+  }
+  .docs-toc-title {
+    width: 100%; margin: 0; padding: 0.75rem;
+    border: 1px solid var(--border); border-radius: var(--r);
+    background: var(--surface); font-size: var(--fs-sm);
+    text-transform: none; letter-spacing: normal;
+  }
+  .docs-toc-title .sidebar-chevron { display: block; }
+  .docs-toc-title[aria-expanded="true"] .sidebar-chevron { transform: rotate(180deg); }
+  #tocLinks {
+    position: absolute; inset: 100% 0 auto; padding: 0.5rem;
+    max-height: min(52dvh, 26rem); overflow-y: auto; overscroll-behavior: contain;
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--r);
+  }
+  .docs-toc a { padding-block: 0.65rem; }
+  .docs-toc li li a { font-size: var(--fs-sm); }
+  .docs-main:has(.docs-toc) .prose :is(h2, h3, h4) { scroll-margin-top: calc(var(--header-h) + 4rem); }
 }
 
 @media (max-width: 1023px) {
+  .header-version { display: none; }
+  .search-trigger { min-width: 0; }
+  .search-trigger > span, .search-trigger kbd { display: none; }
   .split { grid-template-columns: 1fr; }
   .community-inner { grid-template-columns: 1fr; }
   .cell-a, .cell-b { grid-column: span 12; }
@@ -1635,8 +1671,11 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
    at top level and the sidebar disappears off-screen at every width. */
 @media (max-width: 900px) {
   .header-nav { display: none; }
-  .search-trigger { min-width: 0; }
-  .search-trigger > span, .search-trigger kbd { display: none; }
+  .primary-drawer { display: block; }
+  .primary-drawer a { display: block; padding: 0.75rem 0; color: var(--heading); }
+  .sidebar-heading.mobile-blog { display: flex; margin-top: 1.6rem; }
+  .docs-breadcrumb { display: flex; }
+  .docs-main { padding-top: 1.25rem; }
   .hamburger { display: inline-grid; order: -1; margin-left: -0.35rem; }
   .header-inner { gap: 0.75rem; }
 
@@ -1663,11 +1702,11 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   :root[data-drawer="open"] body { overflow: hidden; }
 }
 
-/* The header has to fit a hamburger, a wordmark, a version chip, search, the
-   language switcher, GitHub and the theme toggle. At 390px that needs 415px,
-   so the decorative pieces stand down before the functional ones. */
+/* Compact the introductory note and keep installation shortcuts in reach. */
 @media (max-width: 640px) {
-  .header-version { display: none; }
+  .mascot-note { grid-template-columns: 4rem minmax(0, 1fr); gap: 0.85rem; margin-block: 1rem; }
+  .prose > .mascot-note + h2 { margin-top: 2rem; }
+  .install-links { justify-content: space-between; gap: 0 0.75rem; }
 }
 @media (max-width: 400px) {
   .mascot-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1676,8 +1715,6 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   .header-right { gap: 0.35rem; }
 }
 @media (max-width: 360px) {
-  .mascot-note { grid-template-columns: minmax(0, 1fr); }
-  .mascot-note > img { justify-self: center; width: min(100%, 8rem); }
   .header-inner { gap: 0.4rem; padding-inline: 0.5rem; }
   .header-right { gap: 0.2rem; }
 }

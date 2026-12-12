@@ -51,7 +51,7 @@
         <svg class="ic sidebar-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
       </summary>
       <ul class="sidebar-links">
-        {{ navlink("/get_started/", "sidebar.overview") }}
+        {{ navlink("/get_started/", "sidebar.start_index") }}
         {{ navlink("/get_started/overview/", "sidebar.what_is_noir") }}
         {{ navlink("/get_started/installation/", "sidebar.install") }}
         {{ navlink("/get_started/running/", "sidebar.first_scan") }}
@@ -85,6 +85,7 @@
             {{ navlink("/usage/supported/ai_context_coverage/", "sidebar.ai_context_coverage") }}
             {{ navlink("/usage/supported/mobile/", "sidebar.mobile_apps") }}
             {{ navlink("/usage/supported/cli/", "sidebar.cli_apps") }}
+            {{ navlink("/usage/supported/mcp/", "sidebar.mcp") }}
             {{ navlink("/usage/supported/tech-commands/", "sidebar.tech_scopes") }}
           </ul>
           </details>
@@ -104,6 +105,7 @@
             {{ navlink("/usage/output_formats/openapi/", "sidebar.openapi") }}
             {{ navlink("/usage/output_formats/sarif/", "sidebar.sarif") }}
             {{ navlink("/usage/output_formats/html/", "sidebar.html_report") }}
+            {{ navlink("/usage/output_formats/access_matrix/", "sidebar.access_matrix") }}
             {{ navlink("/usage/output_formats/mermaid/", "sidebar.mermaid") }}
             {{ navlink("/usage/output_formats/more/", "sidebar.more_formats") }}
           </ul>
@@ -150,6 +152,8 @@
           <ul class="sidebar-sub">
             {{ navlink("/usage/ai_providers/", "sidebar.overview") }}
             {{ navlink("/usage/ai_providers/openai/", "sidebar.openai") }}
+            {{ navlink("/usage/ai_providers/anthropic/", "sidebar.anthropic") }}
+            {{ navlink("/usage/ai_providers/gemini/", "sidebar.gemini") }}
             {{ navlink("/usage/ai_providers/xai/", "sidebar.xai") }}
             {{ navlink("/usage/ai_providers/azure/", "sidebar.azure") }}
             {{ navlink("/usage/ai_providers/github_marketplace/", "sidebar.github_marketplace") }}
@@ -224,5 +228,6 @@
       </ul>
     </details>
 
+    <a class="sidebar-heading mobile-blog" href="{{ base_url }}{{ lang_prefix }}/blog/">{{ "nav.blog" | t }}</a>
   </nav>
 </aside>
