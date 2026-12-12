@@ -6,6 +6,8 @@ require "../../../miniparsers/js_request_method_scope"
 require "../../../miniparsers/import_graph"
 require "../../../miniparsers/js_handler_resolver"
 require "../../../miniparsers/js_serverless_function_extractor"
+require "../../../miniparsers/next_config_routes"
+require "../../../utils/route_matcher"
 require "../../../utils/top_level_split"
 
 module Analyzer::Javascript
@@ -73,9 +75,19 @@ module Analyzer::Javascript
     # `{ basePath }` / `basePath: IDENT`, as a property key (not `assetPrefix: basePath`).
     BASE_PATH_IDENT_RE = /[{,]\s*basePath\b(?:\s*:\s*([A-Za-z_$][\w$]*))?\s*(?=[,}])/
 
+    # Next.js's default `pageExtensions`; `.mjs` serves route handlers only.
+    PAGE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"]
+    # A page module must default-export its component.
+    PAGE_DEFAULT_EXPORT = /^[ \t]*export\s+default\b|\bexport\s*\{[^}]*\bdefault\b[^}]*\}/m
+    # Top-level Pages Router files that render error pages, not routes.
+    PAGES_ERROR_PAGES = Set{"404", "500"}
+
     # Config directory => its `basePath`, which prefixes every route below it.
     @next_base_paths = {} of String => String
     @project_roots = [] of String
+    # Config directories that set `pageExtensions`: which files are pages
+    # there is not the default, so no page is reported below them.
+    @custom_page_extension_dirs = Set(String).new
 
     def analyze
       result = [] of Endpoint
@@ -83,6 +95,7 @@ module Analyzer::Javascript
       include_callee = callees_needed?
       project_roots = @project_roots = discover_js_project_roots(["\"next\""], CONFIG_BASENAMES)
       @next_base_paths = collect_base_paths
+      config_routes = collect_config_routes
 
       parallel_file_scan(EXTENSIONS) do |path|
         next unless path_under_project_roots?(path, project_roots)
@@ -94,10 +107,134 @@ module Analyzer::Javascript
           analyze_pages_router_file(path, result, mutex, include_callee)
         else
           analyze_server_actions_file(path, result, mutex, include_callee)
+          analyze_page_file(path, result, mutex)
         end
       end
 
+      emit_config_routes(config_routes, result)
       result
+    end
+
+    # Config directory => its file and the rewrites and redirects it
+    # declares. Also records the directories with custom `pageExtensions`.
+    private def collect_config_routes : Hash(String, {String, Array(Noir::NextConfigRoutes::Rule)})
+      configs = {} of String => {String, Array(Noir::NextConfigRoutes::Rule)}
+      CONFIG_BASENAMES.each do |basename|
+        get_files_by_basename(basename).each do |file|
+          content = read_file_content(file)
+          dir = File.dirname(Noir::PathScope.expand(file))
+          @custom_page_extension_dirs << dir if Noir::JSRouteExtractor.strip_js_comments(content).includes?("pageExtensions")
+          # A test or e2e harness config: its routes are dropped like its pages.
+          next if ignored_next_path?(file) || Noir::JSRouteExtractor.test_file?(file, content)
+          rules = Noir::NextConfigRoutes.extract(content, file)
+          configs[dir] = {file, rules} unless rules.empty? || configs.has_key?(dir)
+        rescue IO::Error
+          next
+        end
+      end
+      configs
+    end
+
+    # The closest `next.config.*` directory above `path`.
+    private def config_dir_for(path : String) : String?
+      dir = File.dirname(Noir::PathScope.expand(path))
+      loop do
+        return dir if @next_base_paths.has_key?(dir)
+        parent = File.dirname(dir)
+        return if parent == dir
+        dir = parent
+      end
+    end
+
+    # An App Router `page.*`, or a Pages Router page outside `pages/api`:
+    # served as GET at the URL its place in the router tree gives. Parallel
+    # `@slot` and intercepting `(.)x` folders only render inside another
+    # route, so they are left out.
+    private def analyze_page_file(path : String, result : Array(Endpoint), mutex : Mutex)
+      ext = PAGE_EXTENSIONS.find { |e| path.ends_with?(e) } || return
+      return if path.ends_with?(".d.ts") || config_dir_for(path).try { |dir| @custom_page_extension_dirs.includes?(dir) }
+      if File.basename(path) == "page#{ext}" && (relative = project_router_relative(path, "app"))
+        dir = (parent = File.dirname(relative)) == "." ? "" : parent
+        return if dir.split("/").any? { |seg| seg.starts_with?('@') || seg.starts_with?("(.") }
+        url = app_route_url(path, dir) || return
+        urls = catch_all_urls(url.size > 1 ? url.rstrip('/') : url, dir)
+      elsif (relative = project_router_relative(path, "pages")) && !relative.starts_with?("api/")
+        stem = relative[0, relative.size - ext.size]
+        return if PAGES_ERROR_PAGES.includes?(stem) || stem.split("/").any?(&.starts_with?("_"))
+        urls = catch_all_urls(normalize_url("#{base_path_for(path)}/" + convert_segments(stem)), stem)
+      else
+        return
+      end
+
+      content = (read_file_content(path) rescue nil) || return
+      return if Noir::JSRouteExtractor.test_file?(path, content)
+      sanitized = Noir::JSRouteExtractor.strip_js_comments(content)
+      export = sanitized.match(PAGE_DEFAULT_EXPORT) || return
+      line = line_number_for_index(sanitized, export.begin(0))
+      urls.each do |served|
+        endpoint = Endpoint.new(served, "GET")
+        endpoint.kind = "page"
+        endpoint.details = Details.new(PathInfo.new(path, line))
+        Noir::URLPath.add_params(endpoint, served, Noir::URLPath::BRACE_CATCH_ALL)
+        mutex.synchronize { result << endpoint }
+      end
+    end
+
+    # A config rule's source, served at the methods of the one route its
+    # destination reaches in the same project (a redirect answers GET). An
+    # afterFiles or fallback source a file route answers is left out, as is
+    # one an earlier rule matches (redirects first): that rule applies instead.
+    private def emit_config_routes(configs : Hash(String, {String, Array(Noir::NextConfigRoutes::Rule)}), result : Array(Endpoint))
+      return if configs.empty?
+      served = result.map { |endpoint| {endpoint.method, endpoint.url} }.to_set
+      configs.each do |dir, (file, rules)|
+        routes = result.select do |endpoint|
+          endpoint.kind.in?("", "page") && endpoint.details.code_paths.first?.try { |info| config_dir_for(info.path) == dir }
+        end
+        earlier = [] of Endpoint
+        rules.each_with_index.to_a.sort_by! { |(rule, index)| {rule.table == "redirects" ? 0 : 1, index} }.each do |(rule, _)|
+          base = rule.base_path ? base_path_for(file) : ""
+          # An unconditional source it cannot write as a route may match any later one.
+          alternatives = Noir::NextConfigRoutes.alternatives(rule.source) || (rule.conditional ? next : break)
+          alternatives.each do |url, present|
+            source = base + (Noir::NextConfigRoutes.sample_path(rule.source, present) || next)
+            next unless matching_routes(source, earlier).empty?
+            next if rule.phase.in?("afterFiles", "fallback") && !matching_routes(source, routes).empty?
+            methods = rule.table == "redirects" ? ["GET"] : destination_methods(base, Noir::NextConfigRoutes.sample_path(rule.destination, present), routes)
+            full = base.empty? || url != "/" ? base + url : base
+            (methods || next).each do |method|
+              next unless served.add?({method, full})
+              endpoint = Endpoint.new(full, method)
+              endpoint.kind = rule.table.rchop('s')
+              endpoint.details = Details.new(PathInfo.new(file, rule.line))
+              Noir::URLPath.add_params(endpoint, full, Noir::URLPath::BRACE_CATCH_ALL)
+              endpoint.add_tag(Tag.new("conditional", "Applies only when the rule's has/missing conditions match", "analyzer")) if rule.conditional
+              result << endpoint
+            end
+          end
+          alternatives.each { |url, _| earlier << Endpoint.new(base.empty? || url != "/" ? base + url : base, "GET") } unless rule.conditional
+        end
+      end
+    end
+
+    # The methods of the one most specific route serving `sample`.
+    private def destination_methods(base : String, sample : String?, routes : Array(Endpoint)) : Array(String)?
+      matched = matching_routes(base + (sample || return), routes)
+      return if matched.empty?
+      best = matched.min_of { |endpoint| Noir::RouteMatcher.specificity(endpoint.url) }
+      top = matched.select { |endpoint| Noir::RouteMatcher.specificity(endpoint.url) == best }
+      return unless top.map(&.url).uniq!.size == 1
+      HTTP_METHODS.select { |method| top.any? { |endpoint| endpoint.method == method } }
+    end
+
+    # Matched as Next.js routes: `{*x}` (`[...x]`) takes one or more segments.
+    private def matching_routes(sample : String, routes : Array(Endpoint)) : Array(Endpoint)
+      routes.select do |endpoint|
+        details = endpoint.details
+        details.technology = "js_nextjs"
+        endpoint.details = details
+        Noir::RouteMatcher.route_regex(endpoint).try(&.matches?(sample))
+      end
     end
 
     # Every config is recorded, a missing `basePath` as "": a nested app
@@ -130,13 +267,7 @@ module Analyzer::Javascript
     # `basePath` of the closest `next.config.*` above `path`.
     private def base_path_for(path : String) : String
       return "" if @next_base_paths.values.all?(&.empty?)
-      dir = File.dirname(Noir::PathScope.expand(path))
-      loop do
-        return @next_base_paths[dir] if @next_base_paths.has_key?(dir)
-        parent = File.dirname(dir)
-        return "" if parent == dir
-        dir = parent
-      end
+      config_dir_for(path).try { |dir| @next_base_paths[dir] } || ""
     end
 
     private def ignored_next_path?(path : String) : Bool
@@ -257,17 +388,19 @@ module Analyzer::Javascript
         end
       end
 
-      # Skip private folders (leading underscore)
-      return if relative.split("/").any?(&.starts_with?("_"))
-
-      # Strip route groups (parenthesized segments)
-      segments = relative.split("/").reject { |seg| seg.empty? || (seg.starts_with?("(") && seg.ends_with?(")")) }
-      converted = segments.map { |seg| Noir::URLPath.bracket_segment(seg, catch_all: true) }
-
-      url = "#{base_path_for(path)}/" + converted.join("/")
+      url = app_route_url(path, relative) || return
       catch_all_urls(normalize_url(url), relative).each do |served|
         analyze_route_handler_file(path, served, result, mutex, include_callee)
       end
+    end
+
+    # The URL an `app/` directory serves below its config's basePath: route
+    # groups dropped, `[x]` as `{x}`. Nil inside a private `_folder`.
+    private def app_route_url(path : String, relative : String) : String?
+      return if relative.split("/").any?(&.starts_with?("_"))
+      segments = relative.split("/").reject { |seg| seg.empty? || (seg.starts_with?("(") && seg.ends_with?(")")) }
+      converted = segments.map { |seg| Noir::URLPath.bracket_segment(seg, catch_all: true) }
+      "#{base_path_for(path)}/" + converted.join("/")
     end
 
     # Verb-exported Web `Request` handlers in one module, served at `url`.

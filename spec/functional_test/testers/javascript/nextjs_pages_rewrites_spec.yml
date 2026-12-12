@@ -1,0 +1,107 @@
+# #4311: App Router `page.*` files and non-API Pages Router pages are served
+# as GET at their router-tree URL; route groups drop out, while private
+# `_x`, `@slot` and intercepting `(.)x` folders, `layout`/`loading`, `_app`,
+# `404` and modules without a default export are not routes. Literal
+# `rewrites()` sources take the methods of the route their destination
+# reaches in the same project, and `redirects()` sources answer GET.
+# Spread, env, interpolated, external, unmatched and file-shadowed rules,
+# and a conditional `rewrites()` body, stay unreported. A source an earlier
+# rule already matches (same source, an earlier phase, or a catch-all it
+# cannot read) never runs, and configs under test/e2e paths are not read.
+fixture: fixtures/javascript/nextjs_pages_rewrites/
+counts: {techs: 1, endpoints: 33}
+endpoints:
+  # App Router pages
+  - url: "/dashboard/settings"
+    method: "GET"
+  - url: "/blog/{slug}"
+    method: "GET"
+    params:
+      - {name: "slug", type: "path"}
+  - url: "/team/{teamId}/members/{memberId}"
+    method: "GET"
+    params:
+      - {name: "teamId", type: "path"}
+      - {name: "memberId", type: "path"}
+  - url: "/wiki/{*path}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/guide"
+    method: "GET"
+  - url: "/guide/{*path}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/about"
+    method: "GET"
+  - url: "/arr"
+    method: "GET"
+  # Pages Router pages
+  - url: "/"
+    method: "GET"
+  - url: "/contact"
+    method: "GET"
+  - url: "/posts/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  # Route handlers and API routes (already reported before #4311)
+  - url: "/cart"
+    method: "GET"
+  - url: "/api/users"
+    method: "GET"
+  - url: "/api/users"
+    method: "POST"
+  - url: "/api/hello"
+    method: "GET"
+  - url: "/api/post/{pid}"
+    method: "GET"
+    params:
+      - {name: "pid", type: "path"}
+  - url: "/api/files/{*slug}"
+    method: "GET"
+    params:
+      - {name: "slug", type: "path"}
+  - url: "/arr/api/hello"
+    method: "GET"
+  - url: "/api/ping"
+    method: "GET"
+  # next.config redirects and rewrites
+  - url: "/go-old"
+    method: "GET"
+  - url: "/before-hello"
+    method: "GET"
+  - url: "/legacy-hello"
+    method: "GET"
+  - url: "/legacy-users"
+    method: "GET"
+  - url: "/legacy-users"
+    method: "POST"
+  - url: "/proxy-post/{pid}"
+    method: "GET"
+    params:
+      - {name: "pid", type: "path"}
+  - url: "/old/{*path}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/num/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  # First of two same-source rules: GET only (not the later POST)
+  - url: "/dup"
+    method: "GET"
+  - url: "/item/{pid}"
+    method: "GET"
+    params:
+      - {name: "pid", type: "path"}
+  - url: "/fb-hello"
+    method: "GET"
+  - url: "/arr/legacy-hello"
+    method: "GET"
+  - url: "/arr/flag"
+    method: "GET"
+  - url: "/raw"
+    method: "GET"
