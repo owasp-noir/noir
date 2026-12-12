@@ -21,6 +21,7 @@ module Noir::CLI::HelpCommand
     when "query"                     then QueryCommand.print_help
     when "list"                      then ListCommand.print_help
     when "cache"                     then CacheCommand.print_help
+    when "doctor"                    then DoctorCommand.print_help
     when "config"                    then ConfigCommand.print_help
     when "rules"                     then RulesCommand.print_help
     when "completion"                then CompletionCommand.print_help

@@ -324,6 +324,51 @@ describe "noir CLI surface (built binary)" do
     end
   end
 
+  describe "noir doctor" do
+    it "reports a fresh installation without creating a home" do
+      home = File.join(Dir.tempdir, "noir-doctor-#{Random.new.hex(8)}")
+      result = run_noir(%w[--no-color doctor], env: {"NOIR_HOME" => home})
+      result.exit_code.should eq(0)
+      result.stdout.should contain("[OK] Noir")
+      result.stdout.should contain("Crystal")
+      result.stdout.should contain("not created yet")
+      File.exists?(home).should be_false
+    end
+
+    it "reports independent failures and skips a disabled cache" do
+      home = File.join(Dir.tempdir, "noir-doctor-#{Random.new.hex(8)}")
+      cache = File.join(home, "cache", "ai")
+      Dir.mkdir_p(cache)
+      begin
+        config = File.join(home, "config.yaml")
+        File.write(config, "value: [private-example")
+        File.write(File.join(cache, "example.json.tmp-1"), "unfinished")
+        env = {"NOIR_HOME" => home, "NOIR_CACHE_DISABLE" => "0"}
+        result = run_noir(["doctor"], env: env)
+        result.exit_code.should eq(1)
+        result.stdout.should contain("[FAIL] Config")
+        result.stdout.should contain("noir cache info")
+        (result.stdout + result.stderr).should_not contain("private-example")
+        File.read(config).should eq("value: [private-example")
+
+        File.write(config, "{}")
+        env["NOIR_CACHE_DISABLE"] = "1"
+        skipped = run_noir(["doctor"], env: env)
+        skipped.exit_code.should eq(0)
+        skipped.stdout.should contain("[SKIP] Cache")
+      ensure
+        FileUtils.rm_rf(home)
+      end
+    end
+
+    it "rejects unexpected arguments before running checks" do
+      result = run_noir(%w[doctor extra])
+      result.exit_code.should eq(1)
+      result.stdout.should be_empty
+      result.stderr.should contain("Unexpected argument")
+    end
+  end
+
   describe "config" do
     it "rejects --config-file with no value instead of using the default file" do
       result = run_noir(["config", "path", "--config-file"])

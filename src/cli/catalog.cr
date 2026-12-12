@@ -47,6 +47,7 @@ module Noir::CLI::Catalog
     Command.new("query", "QUERY", "Search the attack surface with AND-ed filters", args: "[FILTERS] [PATHS...]"),
     Command.new("list", "MANAGEMENT", "Enumerate built-in catalogs", LIST_SUBJECTS),
     Command.new("cache", "MANAGEMENT", "Manage the on-disk LLM response cache", CACHE_ACTIONS),
+    Command.new("doctor", "MANAGEMENT", "Check the local Noir setup without making changes", args: "[--help]"),
     Command.new("config", "MANAGEMENT", "Manage the user-level YAML configuration", CONFIG_ACTIONS),
     Command.new("rules", "MANAGEMENT", "Manage the passive-scan rules repository", RULES_ACTIONS),
     Command.new("completion", "UTILITY", "Generate a shell completion script", SHELLS),

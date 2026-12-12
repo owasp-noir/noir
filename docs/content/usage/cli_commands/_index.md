@@ -1,6 +1,6 @@
 +++
 title = "CLI Commands"
-description = "Subcommands available in Noir v1: scan, trace, reach, query, list, cache, config, rules, completion, version, help."
+description = "Reference for Noir CLI commands, options, and examples."
 weight = 1
 sort_by = "weight"
 
@@ -44,6 +44,7 @@ noir <command> [arguments] [flags]
 | `noir cache info`      | Show LLM cache directory, entry count, and size         |
 | `noir cache clear`     | Remove every cached AI response                         |
 | `noir cache purge <days>` | Remove cached entries older than N days              |
+| `noir doctor`          | Check the local installation, config, and cache         |
 | `noir config show`     | Print the active config file                            |
 | `noir config edit`     | Open the config file in `$VISUAL` / `$EDITOR`           |
 | `noir config init`     | Create the default config file (idempotent)             |
@@ -469,6 +470,16 @@ noir cache purge 30   # remove entries older than 30 days
 
 In-scan controls stay on `noir scan`: `--cache-disable` skips the cache
 for one run, and `--cache-clear` clears it before scanning.
+
+## Doctor
+
+`noir doctor` reports the Noir version and checks the Crystal build version,
+home directory permissions, the YAML structure of `config.yaml`, cache access,
+and incomplete cache writes. Set `NOIR_CACHE_DISABLE=1` to skip the cache check.
+
+The command never creates or changes files. For a missing directory it checks
+the nearest existing parent. It exits with `0` on success or `1` with a suggested
+fix for each failed check.
 
 ## Config
 
