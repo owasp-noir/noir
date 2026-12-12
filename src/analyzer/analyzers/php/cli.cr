@@ -18,13 +18,19 @@ module Analyzer::Php
 
     include CliEndpointSupport
 
-    SET_NAME     = /\$this->setName\s*\(\s*['"]([^'"]+)['"]/
-    DEFAULT_NAME = /protected\s+(?:static\s+)?\$defaultName\s*=\s*['"]([^'"]+)['"]/
-    AS_COMMAND   = /#\[\s*AsCommand\s*\(\s*name\s*:\s*['"]([^'"]+)['"]/
-    ADD_ARGUMENT = /->\s*addArgument\s*\(\s*['"]([^'"]+)['"]/
-    ADD_OPTION   = /->\s*addOption\s*\(\s*['"]([^'"]+)['"]/
-    GET_OPTION   = /\$input->getOption\s*\(\s*['"]([^'"]+)['"]/
-    GET_ARGUMENT = /\$input->getArgument\s*\(\s*['"]([^'"]+)['"]/
+    SET_NAME = /\$this->setName\s*\(\s*['"]([^'"]+)['"]/
+    # `$this` on its own line, then `->setName('…')` on the next.
+    CHAINED_SET_NAME = /\A\s*->\s*setName\s*\(\s*['"]([^'"]+)['"]/
+    DEFAULT_NAME     = /protected\s+(?:static\s+)?\$defaultName\s*=\s*['"]([^'"]+)['"]/
+    # `#[AsCommand('app:x', …)]` or `#[AsCommand(name: 'app:x', …)]`; the
+    # attribute may span lines, with `name:` after other arguments.
+    AS_COMMAND       = /#\[\s*AsCommand\s*\(\s*(?:name\s*:\s*)?['"]([^'"]+)['"]/
+    AS_COMMAND_NAMED = /#\[\s*AsCommand\s*\([\s\S]*?\bname\s*:\s*['"]([^'"]+)['"]/
+    AS_COMMAND_OPEN  = /#\[\s*AsCommand\s*\(/
+    ADD_ARGUMENT     = /->\s*addArgument\s*\(\s*['"]([^'"]+)['"]/
+    ADD_OPTION       = /->\s*addOption\s*\(\s*['"]([^'"]+)['"]/
+    GET_OPTION       = /\$input->getOption\s*\(\s*['"]([^'"]+)['"]/
+    GET_ARGUMENT     = /\$input->getArgument\s*\(\s*['"]([^'"]+)['"]/
 
     GETOPT     = /\bgetopt\s*\(\s*(['"])([^'"]*)\1\s*(?:,\s*\[([^\]]*)\])?/
     ARGV_INDEX = /\$argv\s*\[\s*(\d+)\s*\]/
@@ -122,6 +128,30 @@ module Analyzer::Php
         content.matches?(WP_ADD_COMMAND) || content.matches?(/extends\s+WP_CLI_Command\b/)
     end
 
+    # `$this` alone on the previous line makes `->setName(...)` the command's
+    # own; another object's `->setName()` (an entity in `execute`) is not.
+    private def chained_set_name(lines : Array(String), index : Int32) : String?
+      return unless index > 0 && lines[index - 1].strip == "$this"
+      lines[index].match(CHAINED_SET_NAME).try(&.[1])
+    end
+
+    # The command name an `#[AsCommand(...)]` starting on this line declares,
+    # read up to the attribute's closing `)]`. The Command constructor splits
+    # it on `|`: the first part is the name and the rest are aliases, and an
+    # empty first part hides the command under the next one.
+    private def as_command_name(lines : Array(String), index : Int32) : String?
+      return unless lines[index].matches?(AS_COMMAND_OPEN)
+      last = index
+      while last < lines.size - 1 && last < index + 12 && !lines[last].includes?(")]")
+        last += 1
+      end
+      attribute = lines[index..last].join("\n")
+      declared = (attribute.match(AS_COMMAND_NAMED) || attribute.match(AS_COMMAND)).try(&.[1])
+      return unless declared
+      parts = declared.split('|')
+      parts.first.empty? && parts.size > 1 ? parts[1] : parts.first
+    end
+
     private def php_binary_name(path : String) : String
       base = @base_path.empty? ? File.dirname(path) : @base_path
       name = File.basename(Noir::PathScope.expand(base))
@@ -136,8 +166,9 @@ module Analyzer::Php
         line_no = index + 1
 
         # Symfony command name (setName / $defaultName / #[AsCommand]).
-        if m = line.match(SET_NAME) || line.match(DEFAULT_NAME) || line.match(AS_COMMAND)
-          current_url = "#{root_url}/#{m[1]}"
+        if name = line.match(SET_NAME).try(&.[1]) || chained_set_name(lines, index) ||
+                  line.match(DEFAULT_NAME).try(&.[1]) || as_command_name(lines, index)
+          current_url = "#{root_url}/#{name}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
 
