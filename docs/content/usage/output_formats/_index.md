@@ -6,7 +6,9 @@ sort_by = "weight"
 
 +++
 
-Pick an output format with `-f`. Some formats are for scripts and other tools, others are for people to read.
+Use `-f` to set the output format. Choose a format below to see the command and results for the same sample app.
+
+{% output_example() %}{% end %}
 
 ## Choosing the Right Format
 

@@ -1,0 +1,17 @@
+{% set demo = site.data.playground %}
+{% set project = demo.projects[0] %}
+<fieldset class="output-example playground-options">
+  <legend class="sr-only">{{ "playground.format" | t }}</legend>
+  {% for format in demo.formats %}
+  {% set output = project.outputs[format.id] %}
+  <label>
+    <input class="sr-only" type="radio" name="format" value="{{ format.id | e }}"{% if loop.first %} checked{% endif %}>
+    <span>{{ format.name | e }}</span>
+  </label>
+  <div class="output-sample">
+    <pre aria-label="{{ "playground.command" | t }}"><code class="language-bash">{{ output.command | e }}</code></pre>
+    <pre tabindex="0" aria-label="{{ "playground.output" | t }}"><code class="language-{{ format.syntax | e }}">{{ output.text | e }}</code></pre>
+  </div>
+  {% endfor %}
+</fieldset>
+<p class="output-snapshot">{{ "playground.snapshot" | t | replace("{version}", demo.version) | e }}</p>

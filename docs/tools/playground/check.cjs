@@ -58,11 +58,36 @@ async function check(browser, lang, width, colorScheme) {
   await page.close();
 }
 
+async function checkOutputExample(browser, lang, width, colorScheme, javaScriptEnabled) {
+  const page = await browser.newPage({ viewport: { width, height: 844 }, colorScheme, javaScriptEnabled });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(base + lang + "/usage/output_formats/");
+  const example = page.locator(".output-example");
+  const options = example.getByRole("radio");
+  assert.equal(await options.count(), formats.length);
+  await options.first().focus();
+  for (const [index, format] of formats.entries()) {
+    if (index) await page.keyboard.press("ArrowRight");
+    assert.equal(await example.locator("input:checked").inputValue(), format.id);
+    const output = projects[0].outputs[format.id];
+    const sample = example.locator(".output-sample:visible");
+    assert.deepEqual(await sample.locator("pre code").allTextContents(), [output.command, output.text]);
+    if (javaScriptEnabled) assert.equal(await sample.getByRole("button").count(), 2);
+    assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+  }
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
   try {
-    await check(browser, "", 1280, "dark");
-    await check(browser, "/ko", 390, "light");
+    for (const [lang, width, theme] of [["", 1280, "dark"], ["/ko", 390, "light"]]) {
+      await check(browser, lang, width, theme);
+      await checkOutputExample(browser, lang, width, theme, true);
+      await checkOutputExample(browser, lang, width, theme, false);
+    }
     console.log(`Playground OK: ${projects.length} projects × ${formats.length} formats in EN and KO`);
   } finally {
     await browser.close();

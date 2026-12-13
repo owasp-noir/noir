@@ -97,7 +97,8 @@
 
     var lang = document.createElement("span");
     lang.className = "code-lang";
-    lang.textContent = code ? labelFor(code) : "code";
+    var syntax = code ? labelFor(code) : "code";
+    lang.textContent = pre.getAttribute("aria-label") || syntax;
 
     var btn = document.createElement("button");
     btn.type = "button";
@@ -108,7 +109,7 @@
 
     bindCopy(btn, function () { return (code || pre).innerText; });
 
-    var icon = /^(bash|sh|shell|console|powershell)$/.test(lang.textContent) ? "terminal-2" : "code";
+    var icon = /^(bash|sh|shell|console|powershell)$/.test(syntax) ? "terminal-2" : "code";
     head.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-' + icon + '"/></svg>';
     head.appendChild(lang);
     head.appendChild(btn);

@@ -65,6 +65,7 @@ owasp = "OWASP"
 contributing = "Contributing"
 
 [playground]
+command = "Command"
 project = "Sample project"
 format = "Output format"
 source = "Source code"
