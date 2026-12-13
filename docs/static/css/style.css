@@ -671,6 +671,7 @@ body:has(.search-overlay[open]) { overflow: hidden; }
 .prose > .table-scroll,
 .prose > table,
 .prose > .code-block,
+.prose > .contributor-mural,
 .prose > .tech-grid,
 .prose > .tech-legend,
 .prose > figure,
@@ -972,7 +973,6 @@ body:has(.search-overlay[open]) { overflow: hidden; }
   width: 100%;
   /* Match the embedded SVG's color scheme so transparent areas stay clear in dark mode. */
   color-scheme: normal;
-  border: 1px solid var(--border);
   border-radius: var(--r);
 }
 .prose .contact-links {
