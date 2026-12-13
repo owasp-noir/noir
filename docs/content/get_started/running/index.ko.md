@@ -8,7 +8,7 @@ prev_page_label = "Noir 설치"
 
 +++
 
-{% mascot(mood="run") %}
+{% mascot(mood="run", side="left") %}
 Noir를 설치했으니 프로젝트에 돌려 보고 뭘 찾는지 보자.
 {% end %}
 

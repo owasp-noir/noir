@@ -1028,16 +1028,38 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
 }
 .prose > .install-picker + h2 { margin-top: 2.4rem; }
 
-/* Hak, delivering an aside. */
+/* Hak speaks from either side. Only the illustration moves. */
 .mascot-note {
-  display: grid; grid-template-columns: 3.5rem minmax(0, 1fr);
-  align-items: center; gap: 1rem; font-size: 0.875rem; color: var(--text-secondary);
-  margin: 1.5rem 0; padding: 1rem 1.25rem;
+  display: flex; align-items: center; gap: 1rem;
+  margin: 1.5rem 0;
+  font-size: 0.9375rem; line-height: 1.6;
+}
+.mascot-right { flex-direction: row-reverse; }
+.mascot-note > img {
+  width: clamp(6rem, 9vw, 7.5rem); flex: none;
+  border: 0; border-radius: 0;
+}
+.mascot-flip { transform: scaleX(-1); }
+.mascot-note figcaption {
+  position: relative; min-width: 0;
+  padding: 0.875rem 1.25rem;
   background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--r-lg);
 }
-.mascot-note > img { display: block; width: 100%; height: auto; border: 0; border-radius: 0; }
-.mascot-label { display: block; font-size: 0.9375rem; margin-bottom: 0.25rem; }
-.mascot-note figcaption > :last-child { margin-bottom: 0; }
+.mascot-note figcaption::before {
+  content: ""; position: absolute; top: 50%; left: 0;
+  width: 0.875rem; height: 0.875rem;
+  background: inherit; border: solid var(--border); border-width: 0 0 1px 1px;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.mascot-right figcaption::before {
+  left: 100%; transform: translate(-50%, -50%) rotate(225deg);
+}
+.mascot-label { display: block; margin-bottom: 0.2rem; }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .mascot-note > img { transform-origin: center bottom; transition: rotate 0.25s var(--ease); }
+  .mascot-note:hover > img { rotate: 4deg; }
+  .mascot-right:hover > img { rotate: -4deg; }
+}
 
 /* Artwork page. */
 .artwork-illustrations {
@@ -1861,7 +1883,9 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   .docs-heading .docs-lede { font-size: var(--fs-md); margin-top: 0.6rem; }
   .docs-breadcrumb { font-size: var(--fs-xs); gap: 0.4rem; margin-bottom: 0.875rem; }
   .docs-heading + .prose { margin-top: 1.5rem; }
-  .mascot-note { grid-template-columns: 2.75rem minmax(0, 1fr); gap: 0.75rem; padding: 0.875rem; margin-block: 1rem; font-size: var(--fs-sm); }
+  .mascot-note { gap: 0.75rem; margin-block: 1rem; font-size: var(--fs-sm); }
+  .mascot-note > img { width: clamp(4rem, 19vw, 6rem); }
+  .mascot-note figcaption { padding: 0.75rem 0.875rem; }
   .prose > .mascot-note + h2 { margin-top: 2rem; }
   .prose > .install-picker { justify-content: space-between; gap: 0; margin-top: 0.5rem; }
   .install-picker label { font-size: var(--fs-sm); gap: 0.25rem; padding-inline: 0; }

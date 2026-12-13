@@ -1,6 +1,18 @@
-{# Hak, the mascot. `mood` maps to the artwork filenames in static/images/mascot. #}
-<figure class="mascot-note">
-  <img src="{{ base_url }}/images/mascot/hak-{{ mood | default("wave") }}.webp"
+{# Pick a side for each pose. Authors can override it with side="left" or "right".
+   Most poses face left. Keep artwork with lettering (dev, hacker) unmirrored. #}
+{% set pose = mood | default("wave") %}
+{% set faces_right = pose == "checklist" or pose == "shield" or pose == "coffee" or pose == "back" %}
+{% if not side %}
+  {% if faces_right or pose == "wave" or pose == "good" or pose == "inspect" or pose == "peace" or pose == "fix" %}
+    {% set side = "left" %}
+  {% else %}
+    {% set side = "right" %}
+  {% endif %}
+{% endif %}
+{% set flip = (side == "left" and not faces_right) or (side == "right" and faces_right) %}
+<figure class="mascot-note{% if side == "right" %} mascot-right{% endif %}">
+  <img src="{{ base_url }}/images/mascot/hak-{{ pose | e }}.webp"
+       {% if flip and pose != "dev" and pose != "hacker" %}class="mascot-flip"{% endif %}
        alt="" width="512" height="512" loading="lazy" decoding="async">
   <figcaption>
     <strong class="mascot-label">{{ "ui.hak_tip" | t }}</strong>
