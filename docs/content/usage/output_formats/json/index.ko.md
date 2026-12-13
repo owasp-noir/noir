@@ -293,10 +293,12 @@ noir scan . -f jsonl --no-log
 {"callees":[],"url":"/query","method":"POST","internal":false,"details":{"code_paths":[{"path":"./src/testapp.cr","line":17}],"technology":"crystal_kemal"},"protocol":"http","kind":"","tags":[],"params":[{"name":"my_auth","value":"","param_type":"cookie","tags":[]},{"name":"query","value":"","param_type":"form","tags":[]}]}
 ```
 
-여러 레코드가 섞인 스트림에서 엔드포인트 줄만 골라 `method`와 `url`을 탭으로 구분해 출력하려면 두 키를 모두 가진 객체만 선택하세요.
+엔드포인트만 보려면 `method`와 `url`이 모두 있는 객체를 고르세요. 아래 Bash 예제는 두 값을 탭으로 구분해 출력하고 패시브 스캔 결과와 분석기 오류는 건너뜁니다.
 
 ```bash
-noir scan . -f jsonl --no-log | jq -r 'select(has("method") and has("url")) | [.method, .url] | @tsv'
+set -o pipefail
+noir scan . -f jsonl --no-log --strict |
+  jq -r 'select(has("method") and has("url")) | [.method, .url] | @tsv'
 ```
 
-이렇게 걸러낸 출력에서는 패시브 스캔 결과와 분석기 오류가 빠집니다. 스캔이 온전하지 않을 때 0이 아닌 종료 코드를 받아야 한다면 `--strict`를 함께 쓰세요.
+기본적으로 Bash는 마지막 명령인 `jq`의 종료 코드를 반환합니다. `--strict`를 쓰면 스캔이 온전하지 않을 때 Noir가 종료 코드 2를 반환합니다. `pipefail`을 켜 두면 `jq`가 성공해도 이 코드가 파이프라인에 그대로 전달됩니다.

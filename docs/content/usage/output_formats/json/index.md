@@ -293,10 +293,12 @@ Each line is a self-contained JSON object. Endpoints come first; with `-P`, pass
 {"callees":[],"url":"/query","method":"POST","internal":false,"details":{"code_paths":[{"path":"./src/testapp.cr","line":17}],"technology":"crystal_kemal"},"protocol":"http","kind":"","tags":[],"params":[{"name":"my_auth","value":"","param_type":"cookie","tags":[]},{"name":"query","value":"","param_type":"form","tags":[]}]}
 ```
 
-To print only endpoint rows as tab-separated `method` and `url` fields from a mixed stream, filter for objects that have both keys:
+To print only endpoints, select objects that have both `method` and `url`. This Bash example prints the two fields separated by a tab and skips passive findings and analyzer errors.
 
 ```bash
-noir scan . -f jsonl --no-log | jq -r 'select(has("method") and has("url")) | [.method, .url] | @tsv'
+set -o pipefail
+noir scan . -f jsonl --no-log --strict |
+  jq -r 'select(has("method") and has("url")) | [.method, .url] | @tsv'
 ```
 
-This filtered view leaves out passive findings and analyzer errors. Combine it with `--strict` if a degraded scan should still exit with a non-zero status.
+By default, Bash reports the exit status of `jq`. With `pipefail` enabled, the pipeline returns exit code 2 when `--strict` flags an incomplete scan and `jq` succeeds.
