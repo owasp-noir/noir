@@ -31,7 +31,9 @@ sort_by = "weight"
 - `--exclude-path`로 vendor·생성 코드 트리를 건너뛰세요: `--exclude-path "vendor/*,**/node_modules/**"`
 - AI 응답은 캐시되므로 같은 코드를 다시 스캔하면 더 빠릅니다
 - `NOIR_PARSE_TIMEOUT_MS`는 tree-sitter가 파일 하나를 파싱하는 시간 제한입니다(기본값 `10000`, 10초). 제한을 넘은 파일만 빠지고 스캔은 계속됩니다. 값을 줄이면 느린 파일을 더 빨리 포기하지만, 그 파일의 엔드포인트는 놓칩니다
-- `NOIR_PARSER_MAX_DEPTH`는 import를 따라가는 깊이를 제한합니다. 이 제한은 Flask와 Quart 분석이 import를 따라가는 깊이와 Symfony YAML 라우트 임포트 확장 깊이 모두에 적용됩니다(기본값은 제한 없음). Flask와 Quart의 경우 `0`은 시작 파일만, `1`은 직접 import한 파일까지 읽습니다. Symfony의 경우 `routes.yaml`에서 시작할 때 `0`은 `a.yaml` 앞에서 멈추고, `1`은 `routes.yaml → a.yaml → b.yaml` 체인에서 `a.yaml`은 읽지만 `b.yaml`은 읽지 않습니다. 값을 줄이면 빨라지지만, 더 깊은 import 뒤에 있는 엔드포인트를 놓칠 수 있습니다. 이 설정은 중첩 YAML 임포트 확장만 제어하며, 파일 탐색이나 모든 PHP 컨트롤러 스캔을 제한하지 않습니다
+- `NOIR_PARSER_MAX_DEPTH`로 import를 따라가는 깊이를 제한할 수 있습니다. 설정하지 않으면 깊이 제한이 없습니다. 값을 낮추면 스캔이 빨라질 수 있지만, 더 깊은 단계에서 가져오는 엔드포인트를 놓칠 수 있습니다.
+  - Flask와 Quart에서 `0`은 시작 파일만, `1`은 직접 import한 파일까지 읽습니다.
+  - Symfony에서 `routes.yaml` → `a.yaml` → `b.yaml` 순으로 라우트를 가져온다면, `0`은 `routes.yaml`의 import를 확장하지 않고 `1`은 `a.yaml`까지만 확장합니다. Noir는 중첩된 YAML 파일을 먼저 읽은 뒤 import를 확장할 때 이 제한을 적용합니다. 이 설정은 파일 탐색이나 PHP 컨트롤러 스캔 범위를 제한하지 않습니다.
 
 ## AI 제공업체 연결 오류
 
