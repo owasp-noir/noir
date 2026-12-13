@@ -456,7 +456,10 @@ noir list techs       # supported languages, frameworks, and specs
 noir list taggers     # built-in and framework-specific tagger plugins
 noir list formats     # every supported output format
 noir list techs -f json   # machine-readable; -f accepts text (default), json, yaml
+noir list taggers --tagger-rules ./team-rules   # also list custom tag rules and check their examples
 ```
+
+`--tagger-rules PATH` accepts a YAML rule file or a directory (and can be repeated) to inspect custom tag rules and check their examples before a scan. Only the `taggers` subject accepts `--tagger-rules`.
 
 ## Cache
 
@@ -516,13 +519,17 @@ noir config path --config-file ./ci/noir.yaml   # resolve its absolute path
 
 ## Rules
 
-`noir rules` manages the passive-scan rules repository.
+`noir rules` manages the passive-scan rules repository (separate from custom tag rules passed to `--tagger-rules`).
 
 ```bash
-noir rules list       # show installed rule files
-noir rules update     # clone or pull the latest rules
-noir rules path       # print the rules directory
+noir rules list             # show installed rule files
+noir rules update           # clone or pull the latest rules
+noir rules update -v        # show verbose progress (same as --verbose)
+noir rules update --debug   # show debug diagnostics if an update fails
+noir rules path             # print the rules directory
 ```
+
+Pass `-v` / `--verbose` to `noir rules update` to print detailed progress, or `--debug` to surface diagnostic logs when an update fails.
 
 The default rules path is `~/.config/noir/passive_rules`. Override it
 via `NOIR_HOME`, or with `--passive-scan-path PATH` at scan time.
