@@ -8,9 +8,9 @@ module Noir::CLI::ExplainCommand
 
     topic = argv.first
     if text = explanation(topic)
-      puts text
+      Noir::CLI::HelpText.print(STDOUT, text)
     else
-      Noir::CLI.die("Unknown topic '#{topic}'. Choose from #{Catalog::EXPLAIN_TOPICS.join(", ")}.")
+      Noir::CLI.die("Unknown topic '#{topic}'. Choose from #{Catalog::EXPLAIN_TOPICS.join(", ")}.#{Noir::CLI.suggestion(topic, Catalog::EXPLAIN_TOPICS)}")
     end
   end
 
@@ -45,7 +45,7 @@ module Noir::CLI::ExplainCommand
   end
 
   def self.print_help(io : IO = STDOUT)
-    io.puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{Noir::CLI.section("USAGE:")}
         noir explain <topic>
 

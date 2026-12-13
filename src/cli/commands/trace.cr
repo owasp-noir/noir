@@ -92,7 +92,7 @@ module Noir::CLI::TraceCommand
   end
 
   def self.print_help(io : IO = STDOUT)
-    io.puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{Noir::CLI.section("USAGE:")}
         noir trace "<METHOD> <URL>" [paths...] [flags]
         noir trace <URL> [paths...] [flags]              # every method at that path

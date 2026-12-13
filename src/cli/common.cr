@@ -1,5 +1,7 @@
 require "colorize"
 require "log"
+require "levenshtein"
+require "./help_text"
 require "./catalog"
 
 module Noir::CLI
@@ -69,7 +71,7 @@ module Noir::CLI
   # lets that placement work: without it the router only ever looked at
   # `argv.first`, so `noir --no-color scan ./app` fell through to the v0
   # bare-flag path and died with `Base path does not exist: scan`.
-  GLOBAL_FLAGS = ["--no-color", "--no-spinner"]
+  GLOBAL_FLAGS = Catalog::GLOBAL_FLAGS
 
   # Index of the first token that is not one of the leading global flags,
   # i.e. where the subcommand verb would be. Returns `argv.size` when argv
@@ -80,6 +82,18 @@ module Noir::CLI
       index += 1
     end
     index
+  end
+
+  # Only suggest a unique close match. A swapped pair costs two edits in
+  # Levenshtein distance, even for short commands like "list".
+  def self.suggestion(input : String?, choices : Array(String) = Catalog::NAMES) : String
+    return "" unless input && input.size.in?(2..32)
+    word = input.downcase
+    scores = choices.map { |choice| {Levenshtein.distance(word, choice), choice} }
+    distance, guess = scores.min? || return ""
+    return "" if distance > 2 || scores.count { |score, _| score == distance } > 1
+    return "" if distance == 2 && word.size < 5 && word.chars.sort! != guess.chars.sort!
+    "\nDid you mean '#{guess}'?"
   end
 
   def self.die(message : String, code : Int32 = 1) : NoReturn

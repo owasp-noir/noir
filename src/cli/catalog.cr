@@ -13,12 +13,15 @@ module Noir::CLI::Catalog
   # Sub-action vocabularies. Each command module re-exports the one it owns,
   # so `CacheCommand::ACTIONS` still reads naturally at its use site while
   # the list itself lives in one place.
-  LIST_SUBJECTS  = %w[techs taggers formats]
-  CACHE_ACTIONS  = %w[info clear purge]
-  CONFIG_ACTIONS = %w[show edit init path]
-  RULES_ACTIONS  = %w[list update path]
-  EXPLAIN_TOPICS = %w[--format config exit-codes]
-  SHELLS         = %w[zsh bash fish elvish]
+  GLOBAL_FLAGS    = %w[--no-color --no-spinner]
+  LIST_FORMATS    = %w[text json yaml]
+  INSPECT_FORMATS = %w[jsonl json text]
+  LIST_SUBJECTS   = %w[techs taggers formats]
+  CACHE_ACTIONS   = %w[info clear purge]
+  CONFIG_ACTIONS  = %w[show edit init path]
+  RULES_ACTIONS   = %w[list update path]
+  EXPLAIN_TOPICS  = %w[--format config exit-codes]
+  SHELLS          = %w[zsh bash fish elvish]
 
   # One top-level verb.
   #

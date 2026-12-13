@@ -73,9 +73,7 @@ describe "Completion Script Generation" do
 
     it "completes `noir help <cmd>` with subcommand list" do
       script = Noir::Completions::Zsh.script
-      # The help branch must describe commands at CURRENT == 3
-      script.should contain("help)")
-      script.should match(/help\)\s+if \(\( CURRENT == 3 \)\); then\s+_describe -t commands/)
+      script.should contain("1:command:_describe -t commands command commands")
     end
   end
 
@@ -283,19 +281,11 @@ describe "Completion Script Generation" do
       script.should contain("${COMP_WORDS[COMP_CWORD-2]}")
     end
 
-    it "bash subcommands return unconditionally so scan flags never leak" do
-      # `noir cache clear <TAB>` (CWORD != 2) must not fall through to the
-      # scan-flag block. Each subcommand case returns after its `if`.
-      collapsed = Noir::Completions::Bash.script.gsub(/\s+/, " ")
-      %w[
-        techs\ taggers\ formats
-        info\ clear\ purge
-        show\ edit\ init\ path
-        list\ update\ path
-        zsh\ bash\ fish\ elvish
-      ].each do |values|
-        collapsed.should contain("#{values}\" -- \"${cur}\") ) fi return 0")
-      end
+    it "isolates management flags and format choices in Bash" do
+      script = Noir::Completions::Bash.script
+      script.should contain(%(actions="info clear purge"))
+      script.should contain(%(compgen -W "text json yaml"))
+      script.should contain(%(opts="--no-color --no-spinner -h --help --verbose"))
     end
 
     it "fish guards scan flags so they don't leak into subcommands" do
@@ -307,6 +297,90 @@ describe "Completion Script Generation" do
     it "fish completes `noir help <cmd>` with the subcommand list" do
       Noir::Completions::Fish.script.should contain(
         "-n '__fish_noir_using_command help' -a '#{Noir::CLI::Catalog::NAMES.join(" ")}'")
+    end
+  end
+end
+
+# Check actual candidates where a shell is available. No installed Noir
+# binary, user startup files or shell-specific completion plugins needed.
+private def run_completion_shell(shell : String, args : Array(String), script : String) : Array(String)
+  stdout = IO::Memory.new
+  stderr = IO::Memory.new
+  status = Process.run(shell, args, input: IO::Memory.new(script), output: stdout, error: stderr)
+  stderr.to_s.should be_empty
+  status.success?.should be_true
+  stdout.to_s.lines
+end
+
+describe "Shell completion behavior" do
+  if Process.find_executable("bash")
+    it "handles globals, values, spaced paths and already supplied actions in Bash" do
+      script = Noir::Completions::Bash.script + "\n" + <<-BASH
+        compgen() {
+          if [[ $1 == -f ]]; then echo 'path with spaces'; else builtin compgen "$@"; fi
+        }
+        candidates() {
+          COMP_WORDS=(noir "$@")
+          COMP_CWORD=$#
+          _noir_completions
+          echo "[${COMPREPLY[*]}]"
+        }
+        candidates --no-color --no-spinner li
+        candidates --no-color list form
+        candidates list -f json ta
+        candidates list formats --format = ""
+        candidates list formats --format =
+        candidates config show --config-f
+        candidates cache clear --form
+        candidates completion bash z
+        candidates version --ver
+        candidates --no-sp
+        candidates query --format ""
+        candidates config --config-file "path with"
+        [[ ${#COMPREPLY[@]} == 1 ]] || exit 1
+        candidates explain --for
+        candidates explain --format ""
+        candidates explain config --for
+        candidates doctor --form
+        BASH
+      run_completion_shell("bash", %w[--noprofile --norc], script).should eq([
+        "[list]", "[formats]", "[taggers]", "[text json yaml]", "[text json yaml]", "[--config-file]",
+        "[]", "[]", "[--verbose]", "[--no-spinner]", "[jsonl json text]", "[path with spaces]",
+        "[--format]", "[]", "[]", "[]",
+      ])
+    end
+  end
+
+  if Process.find_executable("fish")
+    it "offers only the remaining actions and accepted formats in Fish" do
+      script = Noir::Completions::Fish.script + "\n" + <<-'FISH'
+        for line in 'noir --no-color li' 'noir list --no-color form' 'noir list -f json ta' \
+                    'noir list --format ' 'noir version --ver' 'noir cache clear --form' \
+                    'noir completion bash z' 'noir query --format ' 'noir explain --for' \
+                    'noir explain --format ' 'noir explain config --for' 'noir doctor --form'
+            set -l items (complete -C "$line" | string replace -r '\t.*' '')
+            echo "[$items]"
+        end
+        FISH
+      run_completion_shell("fish", ["--no-config"], script).should eq([
+        "[list]", "[formats]", "[taggers]", "[json text yaml]", "[--verbose]", "[]", "[]", "[json jsonl text]",
+        "[--format]", "[]", "[]", "[]",
+      ])
+    end
+  end
+
+  if Process.find_executable("zsh")
+    it "dispatches Zsh's first autoload call and strips leading global flags" do
+      script = "function _noir {\n" + Noir::Completions::Zsh.script + "\n}\n" + <<-ZSH
+        _arguments() { print -rl -- "$@" }
+        words=(noir --no-color --no-spinner list formats --format '')
+        CURRENT=7
+        _noir
+        ZSH
+      specs = run_completion_shell("zsh", ["-f"], script)
+      specs.should contain("1:list:(techs taggers formats)")
+      specs.join.should contain("--format=[Output format]:format:(text json yaml)")
+      specs.join.should_not contain("--output")
     end
   end
 end

@@ -250,7 +250,7 @@ module Noir::CLI::QueryCommand
   end
 
   def self.print_help(io : IO = STDOUT)
-    io.puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{Noir::CLI.section("USAGE:")}
         noir query [filters] [paths...] [flags]
 

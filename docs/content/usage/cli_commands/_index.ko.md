@@ -542,6 +542,11 @@ noir completion elvish > ~/.config/elvish/lib/noir.elv  # 그 다음 rc.elv에�
 방법은 [셸 자동완성](@/usage/configurations/shell-completion/index.ko.md)을
 참고하세요.
 
+Bash, Zsh, Fish에서 `noir --no-color list form`까지 입력하고 Tab을 누르면
+`formats`가 완성됩니다. `noir list formats --format` 뒤에 공백을 넣고 Tab을 누르면
+`text`, `json`, `yaml`이 표시됩니다. 스크립트를 직접 저장했다면 업그레이드 후
+스크립트를 다시 생성하고 새 셸을 열어 변경 사항을 적용하세요.
+
 ## Version
 
 `noir version`은 버전 번호만 출력합니다. `noir version --verbose`는
@@ -564,6 +569,13 @@ noir explain exit-codes
 `noir help`는 전체 개요를, `noir help <command>`는 그 명령어의
 플래그를 보여줍니다.
 
+도움말은 터미널 너비에 맞춰 줄바꿈됩니다. `COLUMNS=50 noir help > help.txt`처럼
+`COLUMNS`를 지정하면 파일로 저장할 때도 한 줄의 너비를 정할 수 있습니다.
+
+잘못 입력한 명령과 가장 가까운 후보가 하나라면 Noir는 표준 오류로 후보를
+알리고 오류 코드로 종료합니다. 제안한 명령을 자동으로 실행하지 않습니다.
+실제로 존재하는 경로는 계속 위치 인자로 사용할 수 있습니다.
+
 ## 글로벌 플래그
 
 다음 플래그는 모든 서브커맨드에서 동작합니다.
@@ -579,6 +591,9 @@ noir explain exit-codes
 `noir --no-color list techs`와 `noir list techs --no-color`는 같은 명령입니다.
 `-v`/`--version`은 동사 앞에서만 동작합니다. 동사 뒤에서는 `noir version`을
 쓰세요(`noir rules update -v`의 `-v`는 verbose입니다).
+
+색상을 끄거나 표준 오류를 파일이나 파이프로 보내면 상태 메시지에
+`[INFO]`, `[WARNING]`, `[ERROR]` 같은 등급이 표시됩니다.
 
 명령어별 플래그(출력 형식, 동시성, 패시브 스캔, AI 제공업체 등)는
 `noir scan`에 있습니다. 전체 목록은 `noir help scan`으로 볼 수 있습니다.

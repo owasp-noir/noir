@@ -76,7 +76,7 @@ module Noir::CLI::CompletionCommand
     when "fish"   then puts Noir::Completions::Fish.script
     when "elvish" then puts Noir::Completions::Elvish.script
     else
-      Noir::CLI.die("Unsupported shell: #{parsed.shell}. Valid: #{SHELLS.join(", ")}.")
+      Noir::CLI.die("Unsupported shell: #{parsed.shell}. Valid: #{SHELLS.join(", ")}.#{Noir::CLI.suggestion(parsed.shell, SHELLS)}")
     end
   end
 
@@ -84,7 +84,7 @@ module Noir::CLI::CompletionCommand
     cyan = ->(s : String) { Noir::CLI.name(s) }
     green = ->(s : String) { Noir::CLI.section(s) }
 
-    io.puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{green.call("USAGE:")}
         noir completion <shell>
 
@@ -96,14 +96,14 @@ module Noir::CLI::CompletionCommand
 
       Pipe the output to your shell's completion path — these create the
       target dir first so they work on a fresh macOS/Linux setup:
-        noir completion zsh    > "${fpath[1]}/_noir"
+        noir completion zsh > "${fpath[1]}/_noir"
         mkdir -p ~/.local/share/bash-completion/completions
-        noir completion bash   > ~/.local/share/bash-completion/completions/noir
+        noir completion bash > ~/.local/share/bash-completion/completions/noir
         mkdir -p ~/.config/fish/completions
-        noir completion fish   > ~/.config/fish/completions/noir.fish
+        noir completion fish > ~/.config/fish/completions/noir.fish
         mkdir -p ~/.config/elvish/lib
         noir completion elvish > ~/.config/elvish/lib/noir.elv
-                                # then `use noir` from ~/.config/elvish/rc.elv
+        # then `use noir` from ~/.config/elvish/rc.elv
       HELP
   end
 end

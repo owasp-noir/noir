@@ -1,9 +1,16 @@
+require "./cli/help_text"
+
 # The ASCII banner, printed to STDERR so `-f json` piped to a file stays
 # machine-readable.
 module Noir::Banner
   extend self
 
   def print(io : IO = STDERR)
+    if (columns = Noir::CLI::HelpText.width(io)) && columns < 67
+      Noir::CLI::HelpText.print(io, "N O I R   v#{Noir::VERSION}", columns)
+      return
+    end
+
     # The default art uses extended/box-drawing glyphs that mojibake on a
     # non-UTF-8 Windows console (CP949, …). Ship an ASCII-only variant on
     # Windows so the banner renders cleanly there. Both variants are 11 lines

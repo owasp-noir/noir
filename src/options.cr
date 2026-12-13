@@ -746,7 +746,7 @@ def run_options_parser
     end
 
     parser.on "-h", "--help", "Show this help" do
-      puts parser
+      Noir::CLI::HelpText.print(STDOUT, parser.to_s)
       exit
     end
 
@@ -759,7 +759,7 @@ def run_options_parser
         exit(1)
       else
         STDERR.puts "ERROR: #{flag} is not a valid option.".colorize(:red)
-        STDERR.puts parser
+        Noir::CLI::HelpText.print(STDERR, parser.to_s)
         exit(1)
       end
     end

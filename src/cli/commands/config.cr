@@ -120,15 +120,15 @@ module Noir::CLI::ConfigCommand
       init
     when "path" then puts config_path(override_path)
     else
-      Noir::CLI.die("Unknown config action: #{action}. Valid: #{ACTIONS.join(", ")}.")
+      Noir::CLI.die("Unknown config action: #{action}. Valid: #{ACTIONS.join(", ")}.#{Noir::CLI.suggestion(action, ACTIONS)}")
     end
   end
 
-  def self.print_help
+  def self.print_help(io : IO = STDOUT)
     cyan = ->(s : String) { Noir::CLI.name(s) }
     green = ->(s : String) { Noir::CLI.section(s) }
 
-    puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{green.call("USAGE:")}
         noir config <action>
 

@@ -278,6 +278,48 @@ describe "noir CLI surface (built binary)" do
     end
   end
 
+  describe "terminal usability" do
+    # spellchecker:off
+    it "offers corrections on stderr without running the suggested command" do
+      {
+        %w[--no-color vesrion] => "version",
+        %w[help lsit]          => "list",
+        %w[config shwo]        => "show",
+        %w[explain confgi]     => "config",
+        %w[completion bahs]    => "bash",
+        %w[list formtas]       => "formats",
+      }.each do |args, expected|
+        result = run_noir(args)
+        result.exit_code.should eq(1)
+        result.stdout.should be_empty
+        result.stderr.should contain("Did you mean '#{expected}'?")
+      end
+    end
+
+    it "keeps path-like input and distant words out of typo suggestions" do
+      %w[./vesrion unrelated].each do |arg|
+        result = run_noir([arg])
+        result.exit_code.should_not eq(0)
+        result.stderr.should_not contain("Did you mean")
+      end
+    end
+
+    # spellchecker:on
+    it "fits the banner and every help page to COLUMNS without losing text" do
+      Noir::CLI::Catalog::NAMES.each do |command|
+        args = ["help", command, "--no-color"]
+        narrow = run_noir(args, env: {"COLUMNS" => "40"})
+        wide = run_noir(args, env: {"COLUMNS" => "invalid"})
+        narrow.exit_code.should eq(0)
+        narrow.stdout.gsub(/\s/, "").should eq(wide.stdout.gsub(/\s/, ""))
+        [narrow.stdout, narrow.stderr].each do |stream|
+          stream.should_not contain("\e[")
+          stream.each_line(&.size.should(be <= 40))
+        end
+      end
+    end
+  end
+
   describe "noir help <command>" do
     it "routes every catalog command to a help page" do
       Noir::CLI::Catalog::NAMES.each do |name|

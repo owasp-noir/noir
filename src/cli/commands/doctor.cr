@@ -12,7 +12,7 @@ module Noir::CLI::DoctorCommand
   end
 
   def self.print_help(io : IO = STDOUT)
-    io.puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{Noir::CLI.section("USAGE:")}
         noir doctor
 
