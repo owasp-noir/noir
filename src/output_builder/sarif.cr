@@ -45,15 +45,9 @@ class OutputBuilderSarif < OutputBuilder
 
         # Add endpoint results
         endpoints.each do |endpoint|
-          params_info = [] of String
-
-          endpoint.params.each do |param|
-            params_info << "#{param.param_type}: #{param.name}"
-          end
-
           message_text = "#{endpoint.method} #{endpoint.url}"
-          if !params_info.empty?
-            message_text += " (Parameters: #{params_info.join(", ")})"
+          if !endpoint.params.empty?
+            message_text += " (Parameters: #{endpoint.params.join(", ") { |param| "#{param.param_type}: #{param.name}" }})"
           end
 
           # `code_paths` is a non-nilable `Array(PathInfo)`, so the old

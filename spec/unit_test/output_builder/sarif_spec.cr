@@ -64,6 +64,29 @@ describe "OutputBuilderSarif" do
     ai_context.as_h.has_key?("callees").should be_false
   end
 
+  it "builds exact result messages for parameters and for none" do
+    options = {
+      "debug"   => YAML::Any.new(false),
+      "verbose" => YAML::Any.new(false),
+      "color"   => YAML::Any.new(false),
+      "nolog"   => YAML::Any.new(false),
+      "output"  => YAML::Any.new(""),
+    }
+    builder = OutputBuilderSarif.new(options)
+    builder.io = IO::Memory.new
+
+    with_params = Endpoint.new("/test", "GET")
+    with_params.push_param(Param.new("id", "1", "query"))
+    with_params.push_param(Param.new("token", "abc", "header"))
+    without_params = Endpoint.new("/test", "GET")
+
+    builder.print([with_params, without_params])
+    results = JSON.parse(builder.io.to_s)["runs"][0]["results"].as_a
+
+    results[0]["message"]["text"].as_s.should eq("GET /test (Parameters: query: id, header: token)")
+    results[1]["message"]["text"].as_s.should eq("GET /test")
+  end
+
   it "print with endpoints and passive results" do
     options = {
       "debug"   => YAML::Any.new(false),
