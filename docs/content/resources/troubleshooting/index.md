@@ -31,7 +31,7 @@ Something on fire? Start with the symptom below that matches. Most of these have
 - Use `--exclude-path` to skip vendored or generated trees: `--exclude-path "vendor/*,**/node_modules/**"`
 - AI responses are cached, so repeat runs on the same code are faster
 - `NOIR_PARSE_TIMEOUT_MS` limits how long tree-sitter may spend parsing one file (default `10000`, 10 seconds). A file that runs over is left out and the scan continues. A lower value gives up on slow files sooner, but endpoints in those files are missed
-- `NOIR_PARSER_MAX_DEPTH` limits how far Flask and Quart analysis follows imports (no limit by default). `0` reads only the starting file and `1` also reads its direct imports. A lower value is faster, but endpoints behind deeper imports can be missed. Other frameworks and languages do not use it
+- `NOIR_PARSER_MAX_DEPTH` limits how far import-following goes: it caps how deep Flask and Quart analysis follows imports and how deep Symfony YAML route imports are expanded (no limit by default). For Flask and Quart, `0` reads only the starting file and `1` also reads its direct imports. For Symfony, starting from a root `routes.yaml`, `0` stops before `a.yaml`, and `1` allows `a.yaml` but not `b.yaml` in a `routes.yaml → a.yaml → b.yaml` chain. A lower value is faster, but endpoints behind deeper imports can be missed. This controls expansion of nested YAML imports; it does not limit file discovery or all PHP controller scans
 
 ## AI Provider Connection Errors
 
