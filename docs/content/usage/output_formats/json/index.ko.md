@@ -286,9 +286,17 @@ noir scan . -f json --no-log --strict > endpoints.json
 noir scan . -f jsonl --no-log
 ```
 
-각 줄은 독립된 엔드포인트 객체 하나입니다. `-P`를 쓰면 엔드포인트 뒤에 패시브 스캔 결과가 한 줄에 하나씩 붙습니다(엔드포인트에는 `url`, `method`가 있고, 패시브 결과에는 `id`, `info`가 있어서 구분할 수 있습니다). 분석기가 실패하면 실패 하나당 `tech`, `message`가 담긴 줄이 맨 뒤에 붙습니다(JSON의 `errors` 항목과 같은 내용). 문제없는 스캔에는 이 줄이 없습니다. 스캔이 온전하지 않을 때 0이 아닌 종료 코드를 받으려면 `--strict`를 쓰세요.
+각 줄은 독립된 JSON 객체 하나입니다. 엔드포인트가 먼저 나오고, `-P`를 쓰면 그 뒤에 패시브 스캔 결과가 한 줄에 하나씩 붙습니다(엔드포인트에는 `url`, `method`가 있고, 패시브 결과에는 `id`, `info`가 있어서 구분할 수 있습니다). 분석기가 실패하면 실패 하나당 `tech`, `message`가 담긴 줄이 맨 뒤에 붙습니다(JSON의 `errors` 항목과 같은 내용). 문제없는 스캔에는 이 줄이 없습니다. 스캔이 온전하지 않을 때 0이 아닌 종료 코드를 받으려면 `--strict`를 쓰세요.
 
 ```jsonl
 {"callees":[],"url":"/","method":"GET","internal":false,"details":{"code_paths":[{"path":"./src/testapp.cr","line":3}],"technology":"crystal_kemal"},"protocol":"http","kind":"","tags":[],"params":[{"name":"x-api-key","value":"","param_type":"header","tags":[]}]}
 {"callees":[],"url":"/query","method":"POST","internal":false,"details":{"code_paths":[{"path":"./src/testapp.cr","line":17}],"technology":"crystal_kemal"},"protocol":"http","kind":"","tags":[],"params":[{"name":"my_auth","value":"","param_type":"cookie","tags":[]},{"name":"query","value":"","param_type":"form","tags":[]}]}
 ```
+
+여러 레코드가 섞인 스트림에서 엔드포인트 줄만 골라 `method`와 `url`을 탭으로 구분해 출력하려면 두 키를 모두 가진 객체만 선택하세요.
+
+```bash
+noir scan . -f jsonl --no-log | jq -r 'select(has("method") and has("url")) | [.method, .url] | @tsv'
+```
+
+이렇게 걸러낸 출력에서는 패시브 스캔 결과와 분석기 오류가 빠집니다. 스캔이 온전하지 않을 때 0이 아닌 종료 코드를 받아야 한다면 `--strict`를 함께 쓰세요.
