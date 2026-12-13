@@ -39,7 +39,7 @@ module Analyzer::Javascript
 
     def analyze
       owners = js_package_owners(PACKAGE_MARKERS)
-      return @result unless owners.values.includes?(true)
+      return @result unless owners.has_value?(true)
 
       routers = [] of String
       controllers = {} of Tuple(String, String) => String

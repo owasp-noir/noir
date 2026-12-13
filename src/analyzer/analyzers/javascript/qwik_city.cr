@@ -34,7 +34,7 @@ module Analyzer::Javascript
       # layout, so a file counts only when its closest package.json is
       # Qwik City's.
       owners = js_package_owners(PACKAGE_MARKERS)
-      return result unless owners.values.includes?(true)
+      return result unless owners.has_value?(true)
 
       parallel_file_scan(EXTENSIONS) do |path|
         relative = src_routes_relative(path) || next
