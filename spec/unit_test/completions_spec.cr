@@ -396,3 +396,44 @@ describe "Shell completion behavior" do
     end
   end
 end
+
+describe "Noir::Completions.flags_for" do
+  it "offers only the common switches on cache" do
+    longs = Noir::Completions.flags_for("cache").map(&.long)
+
+    longs.should contain("--help")
+    longs.should contain("--no-color")
+    longs.should contain("--no-spinner")
+    longs.should_not contain("--format")
+    longs.should_not contain("--config-file")
+  end
+
+  it "offers --tagger-rules and a -f/--format choice of text, json and yaml on list" do
+    flags = Noir::Completions.flags_for("list")
+
+    flags.map(&.long).should contain("--tagger-rules")
+    format = flags.find! { |flag| flag.long == "--format" }
+    format.shorts.should eq(["-f"])
+    format.choices.sort.should eq(["json", "text", "yaml"])
+  end
+
+  it "offers --config-file with a value on config" do
+    config_file = Noir::Completions.flags_for("config").find! { |flag| flag.long == "--config-file" }
+
+    config_file.takes_value?.should be_true
+  end
+
+  it "offers --debug and -v/--verbose on rules" do
+    flags = Noir::Completions.flags_for("rules")
+
+    flags.map(&.long).should contain("--debug")
+    flags.find! { |flag| flag.long == "--verbose" }.shorts.should eq(["-v"])
+  end
+
+  it "offers --verbose without -v and no --debug on version" do
+    flags = Noir::Completions.flags_for("version")
+
+    flags.find! { |flag| flag.long == "--verbose" }.shorts.should be_empty
+    flags.map(&.long).should_not contain("--debug")
+  end
+end
