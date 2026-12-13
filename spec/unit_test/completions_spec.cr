@@ -306,14 +306,26 @@ end
 private def run_completion_shell(shell : String, args : Array(String), script : String) : Array(String)
   stdout = IO::Memory.new
   stderr = IO::Memory.new
-  status = Process.run(shell, args, input: IO::Memory.new(script), output: stdout, error: stderr)
+  status = Process.run(shell, args, input: IO::Memory.new(script.gsub("\r\n", "\n")), output: stdout, error: stderr)
   stderr.to_s.should be_empty
-  status.success?.should be_true
+  status.success?.should be_true, "#{shell} exited with #{status.exit_code}, stdout was #{stdout.to_s.inspect}"
   stdout.to_s.lines
 end
 
+# CreateProcess can resolve bare bash.exe to the System32 WSL launcher
+# even when the runner itself uses Git Bash. Pass an absolute path.
+private def completion_bash : String?
+  {% if flag?(:windows) %}
+    if program_files = ENV["ProgramFiles"]?
+      git_bash = File.join(program_files, "Git", "bin", "bash.exe")
+      return git_bash if File.file?(git_bash)
+    end
+  {% end %}
+  Process.find_executable("bash")
+end
+
 describe "Shell completion behavior" do
-  if Process.find_executable("bash")
+  if bash = completion_bash
     it "handles globals, values, spaced paths and already supplied actions in Bash" do
       script = Noir::Completions::Bash.script + "\n" + <<-BASH
         compgen() {
@@ -343,7 +355,7 @@ describe "Shell completion behavior" do
         candidates explain config --for
         candidates doctor --form
         BASH
-      run_completion_shell("bash", %w[--noprofile --norc], script).should eq([
+      run_completion_shell(bash, %w[--noprofile --norc -s], script).should eq([
         "[list]", "[formats]", "[taggers]", "[text json yaml]", "[text json yaml]", "[--config-file]",
         "[]", "[]", "[--verbose]", "[--no-spinner]", "[jsonl json text]", "[path with spaces]",
         "[--format]", "[]", "[]", "[]",
@@ -351,7 +363,7 @@ describe "Shell completion behavior" do
     end
   end
 
-  if Process.find_executable("fish")
+  if fish = Process.find_executable("fish")
     it "offers only the remaining actions and accepted formats in Fish" do
       script = Noir::Completions::Fish.script + "\n" + <<-'FISH'
         for line in 'noir --no-color li' 'noir list --no-color form' 'noir list -f json ta' \
@@ -362,14 +374,14 @@ describe "Shell completion behavior" do
             echo "[$items]"
         end
         FISH
-      run_completion_shell("fish", ["--no-config"], script).should eq([
+      run_completion_shell(fish, ["--no-config"], script).should eq([
         "[list]", "[formats]", "[taggers]", "[json text yaml]", "[--verbose]", "[]", "[]", "[json jsonl text]",
         "[--format]", "[]", "[]", "[]",
       ])
     end
   end
 
-  if Process.find_executable("zsh")
+  if zsh = Process.find_executable("zsh")
     it "dispatches Zsh's first autoload call and strips leading global flags" do
       script = "function _noir {\n" + Noir::Completions::Zsh.script + "\n}\n" + <<-ZSH
         _arguments() { print -rl -- "$@" }
@@ -377,7 +389,7 @@ describe "Shell completion behavior" do
         CURRENT=7
         _noir
         ZSH
-      specs = run_completion_shell("zsh", ["-f"], script)
+      specs = run_completion_shell(zsh, ["-f"], script)
       specs.should contain("1:list:(techs taggers formats)")
       specs.join.should contain("--format=[Output format]:format:(text json yaml)")
       specs.join.should_not contain("--output")
