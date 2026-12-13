@@ -29,7 +29,7 @@ faq_answers = [
 
 +++
 
-{% mascot(mood="question") %}
+{% mascot(mood="question", side="left") %}
 Got a question that isn't here? Open a discussion and I'll add it.
 {% end %}
 

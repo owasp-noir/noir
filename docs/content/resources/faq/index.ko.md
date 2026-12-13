@@ -29,7 +29,7 @@ faq_answers = [
 
 +++
 
-{% mascot(mood="question") %}
+{% mascot(mood="question", side="left") %}
 여기 없는 질문이 있어? 디스커션에 올려주면 추가할게.
 {% end %}
 
