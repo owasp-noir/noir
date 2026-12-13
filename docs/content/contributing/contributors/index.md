@@ -15,9 +15,9 @@ prev_page_label = "Contributing Guide"
 
 ## Contributors across all repositories
 
-Browse contributor profiles on GitHub for [Noir](https://github.com/owasp-noir/noir/graphs/contributors), [community rules](https://github.com/owasp-noir/noir-passive-rules/graphs/contributors), and [artwork](https://github.com/owasp-noir/noir-artwork/graphs/contributors).
+Meet the people behind [Noir](https://github.com/owasp-noir/noir/graphs/contributors), the [community rules](https://github.com/owasp-noir/noir-passive-rules/graphs/contributors), and the [artwork](https://github.com/owasp-noir/noir-artwork/graphs/contributors). Select a photo to open that contributor’s GitHub profile in a new tab.
 
-<object class="contributor-mural" type="image/svg+xml" data="../../CONTRIBUTORS.svg" aria-label="Select a contributor’s photo to open their GitHub profile in a new tab.">
+<object class="contributor-mural" type="image/svg+xml" data="../../CONTRIBUTORS.svg" aria-label="Contributors’ GitHub profile links">
   <a href="../../CONTRIBUTORS.svg">View contributor profiles</a>
 </object>
 
