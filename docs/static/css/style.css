@@ -970,6 +970,8 @@ body:has(.search-overlay[open]) { overflow: hidden; }
 .contributor-mural {
   display: block;
   width: 100%;
+  /* Match the embedded SVG's color scheme so transparent areas stay clear in dark mode. */
+  color-scheme: normal;
   border: 1px solid var(--border);
   border-radius: var(--r);
 }

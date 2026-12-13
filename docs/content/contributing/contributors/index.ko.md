@@ -15,9 +15,9 @@ prev_page_label = "기여 가이드"
 
 ## 세 저장소의 기여자
 
-GitHub에서 [Noir](https://github.com/owasp-noir/noir/graphs/contributors), [커뮤니티 규칙](https://github.com/owasp-noir/noir-passive-rules/graphs/contributors), [아트워크](https://github.com/owasp-noir/noir-artwork/graphs/contributors) 저장소별로 기여자 프로필을 확인할 수 있습니다.
+[Noir](https://github.com/owasp-noir/noir/graphs/contributors), [커뮤니티 규칙](https://github.com/owasp-noir/noir-passive-rules/graphs/contributors), [아트워크](https://github.com/owasp-noir/noir-artwork/graphs/contributors)에 기여한 분들입니다. 사진을 선택하면 해당 기여자의 GitHub 프로필이 새 탭에서 열립니다.
 
-<object class="contributor-mural" type="image/svg+xml" data="../../../CONTRIBUTORS.svg" aria-label="기여자 사진을 선택하면 해당 GitHub 프로필이 새 탭에서 열립니다.">
+<object class="contributor-mural" type="image/svg+xml" data="../../../CONTRIBUTORS.svg" aria-label="기여자별 GitHub 프로필 링크">
   <a href="../../../CONTRIBUTORS.svg">기여자 프로필 보기</a>
 </object>
 
