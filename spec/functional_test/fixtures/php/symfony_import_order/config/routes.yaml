@@ -1,0 +1,18 @@
+shared:
+    resource: routes_extra/greetings.yaml
+    prefix: /shared
+    methods: [POST]
+
+# This declaration comes after the nested import, so it wins for "hello".
+current:
+    resource: ../src/Controller/
+    type: attribute
+    methods: [GET]
+
+# Another name keeps a separate copy with its own methods.
+preview:
+    resource: ../src/Controller/
+    type: attribute
+    name_prefix: preview_
+    prefix: /preview
+    methods: [PUT, PATCH]

@@ -1,0 +1,13 @@
+# Union of the dev and prod collections. The PHP engine skips config/routes/test.
+fixture: fixtures/php/symfony_import_order/
+counts: {techs: 2, endpoints: 7}
+endpoints:
+  - {url: /dev/hello, method: ANY}
+  - {url: /prod/hello, method: ANY}
+  # The common import replaces both the dev-only and the nested "hello".
+  - {url: /hello, method: GET}
+  - {url: /preview/hello, method: PUT}
+  - {url: /preview/hello, method: PATCH}
+  # The outer YAML import overrides both inner method declarations.
+  - {url: /shared/nested/hello, method: POST}
+  - {url: /shared/welcome, method: POST}
