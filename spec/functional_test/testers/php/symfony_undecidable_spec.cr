@@ -30,5 +30,7 @@ describe "Symfony undecidable access_control scope", tags: "functional" do
     guards.call(find.call("/page/{slug}")).should be_empty
     # The POST-only undecidable rule does not cover GET.
     guards.call(find.call("/m/x")).should eq(["Symfony access_control (ROLE_USER)"])
+    # A route that takes every method meets it on POST requests: undecided.
+    guards.call(find.call("/m/any")).should be_empty
   end
 end

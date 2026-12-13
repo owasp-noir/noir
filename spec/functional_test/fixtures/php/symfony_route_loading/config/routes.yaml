@@ -1,0 +1,16 @@
+backoffice:
+    resource: ../src/Controller/Admin/
+    type: attribute
+    prefix: /backoffice
+
+app:
+    resource: ../src/Controller/App/
+    type: attribute
+
+# No methods: the route matches every method.
+ping:
+    path: /ping
+
+status:
+    path: /status
+    methods: [GET]

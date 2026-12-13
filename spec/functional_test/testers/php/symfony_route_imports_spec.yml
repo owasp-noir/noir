@@ -33,6 +33,7 @@ endpoints:
   # The later `site` import excludes Admin/, so it never replaces /admin.
   - url: "/admin/panel"
     method: "GET"
-  # A YAML routing file imported with a prefix.
+  # A YAML routing file imported with a prefix; its route names no method,
+  # so it matches every method.
   - url: "/extra/dash"
-    method: "GET"
+    method: "ANY"

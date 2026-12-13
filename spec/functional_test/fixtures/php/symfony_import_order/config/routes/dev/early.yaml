@@ -1,0 +1,9 @@
+early:
+    resource: ../../../src/Controller/
+    type: attribute
+    name_prefix: env_
+    prefix: /old-dev
+common:
+    resource: ../../../src/Controller/
+    type: attribute
+    prefix: /dev-only

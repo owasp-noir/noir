@@ -6,13 +6,13 @@ require "../../func_spec.cr"
 expected_endpoints = [
   Endpoint.new("/api/login", "POST", [Param.new("username", "", "form")]),
   Endpoint.new("/api/logout", "POST"),
-  Endpoint.new("/site/about-us", "GET"),
-  Endpoint.new("/site/over-ons", "GET"),
+  Endpoint.new("/site/about-us", "ANY"),
+  Endpoint.new("/site/over-ons", "ANY"),
   Endpoint.new("/site/contact", "GET"),
   Endpoint.new("/site/contact", "POST"),
   Endpoint.new("/site/kontakt", "GET"),
   Endpoint.new("/site/kontakt", "POST"),
-  Endpoint.new("/site/page/{page}", "GET", [Param.new("page", "", "path")]),
+  Endpoint.new("/site/page/{page}", "ANY", [Param.new("page", "", "path")]),
 ]
 
 tester = FunctionalTester.new("fixtures/php/symfony_invocable_localized/", {

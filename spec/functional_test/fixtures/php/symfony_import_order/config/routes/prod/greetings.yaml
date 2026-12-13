@@ -1,0 +1,5 @@
+greetings:
+    resource: ../../../src/Controller/
+    type: attribute
+    name_prefix: env_
+    prefix: /prod

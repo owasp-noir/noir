@@ -1,0 +1,15 @@
+previous:
+    resource: ../../src/Controller/
+    type: attribute
+    prefix: /old
+
+nested:
+    resource: ../../src/Controller/
+    type: attribute
+    name_prefix: nested_
+    prefix: /nested
+    methods: [GET]
+
+welcome:
+    path: /welcome
+    methods: [GET]
