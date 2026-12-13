@@ -65,6 +65,7 @@ owasp = "OWASP"
 contributing = "기여하기"
 
 [playground]
+command = "명령어"
 project = "예제 프로젝트"
 format = "출력 형식"
 source = "소스 코드"

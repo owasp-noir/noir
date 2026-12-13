@@ -831,6 +831,8 @@ body:has(.search-overlay[open]) { overflow: hidden; }
   margin-block: 1.6rem; overflow-x: auto; scrollbar-width: thin;
   border: 1px solid var(--border); border-radius: var(--r-lg);
 }
+/* Keep wide reference tables scrollable when code.js cannot wrap them. */
+.prose > table { display: block; overflow-x: auto; }
 .table-scroll > table { margin: 0; }
 /* On a phone the table keeps a readable column width and scrolls sideways,
    rather than wrapping every description one word per line. */
@@ -1029,6 +1031,17 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
   font-size: 0.875rem; font-weight: 550;
 }
 .prose > .install-picker + h2 { margin-top: 2.4rem; }
+
+/* Keep each command and its captured output together, even without scripts. */
+.prose > .output-example {
+  min-width: 0; max-width: none; margin-inline: 0; flex-wrap: wrap;
+}
+.output-example label:has(input:not(:checked)) + .output-sample { display: none; }
+.output-sample { order: 1; width: 100%; min-width: 0; }
+.output-sample .code-block { margin: 0; border: 0; }
+.output-sample pre { max-height: 20rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.output-sample pre:focus-visible { outline-offset: -2px; }
+.prose > .output-snapshot { margin-top: 0.5rem; font-size: var(--fs-sm); color: var(--text-secondary); }
 
 /* Hak speaks from either side. Only the illustration moves. */
 .mascot-note {
@@ -1817,7 +1830,7 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--bg-subtle);
 }
 .playground-options label { flex: 1 0 auto; cursor: pointer; }
-.playground-options span {
+.playground-options label > span {
   display: flex; align-items: baseline; justify-content: center; gap: 0.5rem;
   padding-block: 0.5rem; border-radius: var(--r);
   font-size: 0.875rem; font-weight: 500; color: var(--text-secondary);
@@ -1872,7 +1885,7 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   .playground-intro p { font-size: 1rem; }
   .playground pre { padding: 0.75rem 0.55rem; font-size: var(--fs-xs); }
   .playground pre[data-lines]::before { margin-right: 0.75rem; }
-  .playground-options span, .playground .code-block-head { font-size: var(--fs-xs); }
+  .playground-options label > span, .playground .code-block-head { font-size: var(--fs-xs); }
   .playground footer > span { width: 100%; }
 }
 

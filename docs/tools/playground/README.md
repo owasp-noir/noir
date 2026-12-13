@@ -1,8 +1,9 @@
 # Noir Playground
 
 Hwaro renders the sample sources and saved scans from `docs/data/playground.json`
-into both language pages. Visitors can switch between results without sending
-source code to a server. Building the site only requires Hwaro.
+into both language pages. The Output Formats guide uses the first project
+to compare commands and results. Visitors can switch between results
+without sending source code to a server. Building the site only requires Hwaro.
 
 ## Refresh the examples
 
@@ -35,3 +36,5 @@ node docs/tools/playground/check.cjs
 
 The check compares each displayed source and result to the saved data,
 then verifies that reloading and switching languages preserve the selection.
+It also steps through the Output Formats example with the arrow keys and
+checks each command and result against the same data with JavaScript on and off.
