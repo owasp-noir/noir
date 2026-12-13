@@ -1,0 +1,125 @@
+{
+  "version": "1.6.0",
+  "formats": [
+    {
+      "id": "plain",
+      "name": "Plain",
+      "syntax": "plaintext"
+    },
+    {
+      "id": "json",
+      "name": "JSON",
+      "syntax": "json"
+    },
+    {
+      "id": "yaml",
+      "name": "YAML",
+      "syntax": "yaml"
+    },
+    {
+      "id": "oas3",
+      "name": "OpenAPI 3",
+      "syntax": "json"
+    },
+    {
+      "id": "curl",
+      "name": "cURL",
+      "syntax": "bash"
+    }
+  ],
+  "projects": [
+    {
+      "id": "express",
+      "name": "Express",
+      "language": "JavaScript",
+      "path": "express/app.js",
+      "source": "const express = require(\"express\");\nconst app = express();\napp.use(express.json());\n\napp.get(\"/books\", (req, res) => {\n  res.json({ author: req.query.author });\n});\n\napp.get(\"/books/:id\", (req, res) => {\n  res.json({ id: req.params.id });\n});\n\napp.post(\"/books\", (req, res) => {\n  const { title, author } = req.body;\n  res.status(201).json({ title, author });\n});\n\napp.listen(3000);",
+      "endpoints": 3,
+      "params": 4,
+      "outputs": {
+        "plain": {
+          "command": "noir scan express -f plain --include path",
+          "text": "GET /books?author=\n  ○ file: express/app.js (line 5)\n\nGET /books/:id\n  ○ path: id\n  ○ file: express/app.js (line 9)\n\nPOST /books\n  ○ body: {\"title\":\"\",\"author\":\"\"}\n  ○ file: express/app.js (line 13)"
+        },
+        "json": {
+          "command": "noir scan express -f json",
+          "text": "{\n  \"endpoints\": [\n    {\n      \"handler\": {\n        \"name\": \"closure\",\n        \"path\": \"express/app.js\",\n        \"line\": 5\n      },\n      \"callees\": [],\n      \"url\": \"/books\",\n      \"method\": \"GET\",\n      \"internal\": false,\n      \"details\": {\n        \"code_paths\": [\n          {\n            \"path\": \"express/app.js\",\n            \"line\": 5\n          }\n        ],\n        \"technology\": \"js_express\",\n        \"origins\": [\n          {\n            \"technology\": \"js_express\",\n            \"kind\": \"code\"\n          }\n        ]\n      },\n      \"protocol\": \"http\",\n      \"kind\": \"\",\n      \"tags\": [],\n      \"params\": [\n        {\n          \"name\": \"author\",\n          \"value\": \"\",\n          \"param_type\": \"query\",\n          \"tags\": []\n        }\n      ]\n    },\n    {\n      \"handler\": {\n        \"name\": \"closure\",\n        \"path\": \"express/app.js\",\n        \"line\": 9\n      },\n      \"callees\": [],\n      \"url\": \"/books/:id\",\n      \"method\": \"GET\",\n      \"internal\": false,\n      \"details\": {\n        \"code_paths\": [\n          {\n            \"path\": \"express/app.js\",\n            \"line\": 9\n          }\n        ],\n        \"technology\": \"js_express\",\n        \"origins\": [\n          {\n            \"technology\": \"js_express\",\n            \"kind\": \"code\"\n          }\n        ]\n      },\n      \"protocol\": \"http\",\n      \"kind\": \"\",\n      \"tags\": [],\n      \"params\": [\n        {\n          \"name\": \"id\",\n          \"value\": \"\",\n          \"param_type\": \"path\",\n          \"tags\": []\n        }\n      ]\n    },\n    {\n      \"handler\": {\n        \"name\": \"closure\",\n        \"path\": \"express/app.js\",\n        \"line\": 13\n      },\n      \"callees\": [],\n      \"url\": \"/books\",\n      \"method\": \"POST\",\n      \"internal\": false,\n      \"details\": {\n        \"code_paths\": [\n          {\n            \"path\": \"express/app.js\",\n            \"line\": 13\n          }\n        ],\n        \"technology\": \"js_express\",\n        \"origins\": [\n          {\n            \"technology\": \"js_express\",\n            \"kind\": \"code\"\n          }\n        ]\n      },\n      \"protocol\": \"http\",\n      \"kind\": \"\",\n      \"tags\": [],\n      \"params\": [\n        {\n          \"name\": \"title\",\n          \"value\": \"\",\n          \"param_type\": \"json\",\n          \"tags\": []\n        },\n        {\n          \"name\": \"author\",\n          \"value\": \"\",\n          \"param_type\": \"json\",\n          \"tags\": []\n        }\n      ]\n    }\n  ],\n  \"passive_results\": [],\n  \"errors\": [],\n  \"scan_technologies\": [\n    \"js_express\"\n  ],\n  \"coverage\": {\n    \"openapi\": {\n      \"enabled_analyzers\": [\n        \"oas2\",\n        \"oas3\"\n      ],\n      \"documents_read\": 0,\n      \"status\": \"no_documents\"\n    }\n  }\n}"
+        },
+        "yaml": {
+          "command": "noir scan express -f yaml",
+          "text": "---\nendpoints:\n- handler:\n    name: closure\n    path: express/app.js\n    line: 5\n  callees: []\n  url: /books\n  method: GET\n  internal: false\n  details:\n    code_paths:\n    - path: express/app.js\n      line: 5\n    technology: js_express\n    origins:\n    - technology: js_express\n      kind: code\n  protocol: http\n  kind: \"\"\n  tags: []\n  params:\n  - name: author\n    value: \"\"\n    param_type: query\n    tags: []\n- handler:\n    name: closure\n    path: express/app.js\n    line: 9\n  callees: []\n  url: /books/:id\n  method: GET\n  internal: false\n  details:\n    code_paths:\n    - path: express/app.js\n      line: 9\n    technology: js_express\n    origins:\n    - technology: js_express\n      kind: code\n  protocol: http\n  kind: \"\"\n  tags: []\n  params:\n  - name: id\n    value: \"\"\n    param_type: path\n    tags: []\n- handler:\n    name: closure\n    path: express/app.js\n    line: 13\n  callees: []\n  url: /books\n  method: POST\n  internal: false\n  details:\n    code_paths:\n    - path: express/app.js\n      line: 13\n    technology: js_express\n    origins:\n    - technology: js_express\n      kind: code\n  protocol: http\n  kind: \"\"\n  tags: []\n  params:\n  - name: title\n    value: \"\"\n    param_type: json\n    tags: []\n  - name: author\n    value: \"\"\n    param_type: json\n    tags: []\npassive_results: []\nerrors: []"
+        },
+        "oas3": {
+          "command": "noir scan express -f oas3",
+          "text": "{\n  \"openapi\": \"3.0.3\",\n  \"info\": {\n    \"title\": \"Generated by Noir\",\n    \"version\": \"1.0.0\"\n  },\n  \"servers\": [\n    {\n      \"url\": \"http://localhost\"\n    }\n  ],\n  \"paths\": {\n    \"/books\": {\n      \"get\": {\n        \"responses\": {\n          \"200\": {\n            \"description\": \"Successful response\",\n            \"content\": {\n              \"application/json\": {\n                \"schema\": {\n                  \"type\": \"object\"\n                }\n              }\n            }\n          }\n        },\n        \"parameters\": [\n          {\n            \"name\": \"author\",\n            \"in\": \"query\",\n            \"required\": false,\n            \"schema\": {\n              \"type\": \"string\"\n            }\n          }\n        ],\n        \"x-noir-origins\": [\n          {\n            \"technology\": \"js_express\",\n            \"kind\": \"code\"\n          }\n        ]\n      },\n      \"post\": {\n        \"responses\": {\n          \"200\": {\n            \"description\": \"Successful response\",\n            \"content\": {\n              \"application/json\": {\n                \"schema\": {\n                  \"type\": \"object\"\n                }\n              }\n            }\n          }\n        },\n        \"parameters\": [],\n        \"requestBody\": {\n          \"required\": false,\n          \"content\": {\n            \"application/json\": {\n              \"schema\": {\n                \"type\": \"object\",\n                \"properties\": {\n                  \"title\": {\n                    \"type\": \"string\"\n                  },\n                  \"author\": {\n                    \"type\": \"string\"\n                  }\n                }\n              }\n            }\n          }\n        },\n        \"x-noir-origins\": [\n          {\n            \"technology\": \"js_express\",\n            \"kind\": \"code\"\n          }\n        ]\n      }\n    },\n    \"/books/{id}\": {\n      \"get\": {\n        \"responses\": {\n          \"200\": {\n            \"description\": \"Successful response\",\n            \"content\": {\n              \"application/json\": {\n                \"schema\": {\n                  \"type\": \"object\"\n                }\n              }\n            }\n          }\n        },\n        \"parameters\": [\n          {\n            \"name\": \"id\",\n            \"in\": \"path\",\n            \"required\": true,\n            \"schema\": {\n              \"type\": \"string\"\n            }\n          }\n        ],\n        \"x-noir-origins\": [\n          {\n            \"technology\": \"js_express\",\n            \"kind\": \"code\"\n          }\n        ]\n      }\n    }\n  }\n}"
+        },
+        "curl": {
+          "command": "noir scan express -f curl -u https://api.example",
+          "text": "curl -i -g -X 'GET' 'https://api.example/books?author='\ncurl -i -g -X 'GET' 'https://api.example/books/:id'\ncurl -i -g -X 'POST' 'https://api.example/books' --data-raw '{\"title\":\"\",\"author\":\"\"}' -H 'Content-Type: application/json'"
+        }
+      }
+    },
+    {
+      "id": "flask",
+      "name": "Flask",
+      "language": "Python",
+      "path": "flask/app.py",
+      "source": "from flask import Flask, request\n\napp = Flask(__name__)\n\n\n@app.get(\"/weather/<city>\")\ndef forecast(city):\n    units = request.args.get(\"units\", \"metric\")\n    return {\"city\": city, \"units\": units}\n\n\n@app.post(\"/alerts\")\ndef subscribe():\n    city = request.form.get(\"city\")\n    email = request.form.get(\"email\")\n    return {\"city\": city, \"email\": email}, 201",
+      "endpoints": 2,
+      "params": 4,
+      "outputs": {
+        "plain": {
+          "command": "noir scan flask -f plain --include path",
+          "text": "GET /weather/<city>?units=\n  ○ path: city\n  ○ file: flask/app.py (line 6)\n\nPOST /alerts\n  ○ body: \n    ├── city\n    └── email\n  ○ file: flask/app.py (line 12)"
+        },
+        "json": {
+          "command": "noir scan flask -f json",
+          "text": "{\n  \"endpoints\": [\n    {\n      \"handler\": {\n        \"name\": \"forecast\",\n        \"path\": \"flask/app.py\",\n        \"line\": 7\n      },\n      \"callees\": [],\n      \"url\": \"/weather/<city>\",\n      \"method\": \"GET\",\n      \"internal\": false,\n      \"details\": {\n        \"code_paths\": [\n          {\n            \"path\": \"flask/app.py\",\n            \"line\": 6\n          }\n        ],\n        \"technology\": \"python_flask\",\n        \"origins\": [\n          {\n            \"technology\": \"python_flask\",\n            \"kind\": \"code\"\n          }\n        ]\n      },\n      \"protocol\": \"http\",\n      \"kind\": \"\",\n      \"tags\": [],\n      \"params\": [\n        {\n          \"name\": \"units\",\n          \"value\": \"\",\n          \"param_type\": \"query\",\n          \"tags\": []\n        },\n        {\n          \"name\": \"city\",\n          \"value\": \"\",\n          \"param_type\": \"path\",\n          \"tags\": []\n        }\n      ]\n    },\n    {\n      \"handler\": {\n        \"name\": \"subscribe\",\n        \"path\": \"flask/app.py\",\n        \"line\": 13\n      },\n      \"callees\": [],\n      \"url\": \"/alerts\",\n      \"method\": \"POST\",\n      \"internal\": false,\n      \"details\": {\n        \"code_paths\": [\n          {\n            \"path\": \"flask/app.py\",\n            \"line\": 12\n          }\n        ],\n        \"technology\": \"python_flask\",\n        \"origins\": [\n          {\n            \"technology\": \"python_flask\",\n            \"kind\": \"code\"\n          }\n        ]\n      },\n      \"protocol\": \"http\",\n      \"kind\": \"\",\n      \"tags\": [],\n      \"params\": [\n        {\n          \"name\": \"city\",\n          \"value\": \"\",\n          \"param_type\": \"form\",\n          \"tags\": []\n        },\n        {\n          \"name\": \"email\",\n          \"value\": \"\",\n          \"param_type\": \"form\",\n          \"tags\": []\n        }\n      ]\n    }\n  ],\n  \"passive_results\": [],\n  \"errors\": [],\n  \"scan_technologies\": [\n    \"python_flask\"\n  ],\n  \"coverage\": {\n    \"openapi\": {\n      \"enabled_analyzers\": [\n        \"oas2\",\n        \"oas3\"\n      ],\n      \"documents_read\": 0,\n      \"status\": \"no_documents\"\n    }\n  }\n}"
+        },
+        "yaml": {
+          "command": "noir scan flask -f yaml",
+          "text": "---\nendpoints:\n- handler:\n    name: forecast\n    path: flask/app.py\n    line: 7\n  callees: []\n  url: /weather/<city>\n  method: GET\n  internal: false\n  details:\n    code_paths:\n    - path: flask/app.py\n      line: 6\n    technology: python_flask\n    origins:\n    - technology: python_flask\n      kind: code\n  protocol: http\n  kind: \"\"\n  tags: []\n  params:\n  - name: units\n    value: \"\"\n    param_type: query\n    tags: []\n  - name: city\n    value: \"\"\n    param_type: path\n    tags: []\n- handler:\n    name: subscribe\n    path: flask/app.py\n    line: 13\n  callees: []\n  url: /alerts\n  method: POST\n  internal: false\n  details:\n    code_paths:\n    - path: flask/app.py\n      line: 12\n    technology: python_flask\n    origins:\n    - technology: python_flask\n      kind: code\n  protocol: http\n  kind: \"\"\n  tags: []\n  params:\n  - name: city\n    value: \"\"\n    param_type: form\n    tags: []\n  - name: email\n    value: \"\"\n    param_type: form\n    tags: []\npassive_results: []\nerrors: []"
+        },
+        "oas3": {
+          "command": "noir scan flask -f oas3",
+          "text": "{\n  \"openapi\": \"3.0.3\",\n  \"info\": {\n    \"title\": \"Generated by Noir\",\n    \"version\": \"1.0.0\"\n  },\n  \"servers\": [\n    {\n      \"url\": \"http://localhost\"\n    }\n  ],\n  \"paths\": {\n    \"/weather/{city}\": {\n      \"get\": {\n        \"responses\": {\n          \"200\": {\n            \"description\": \"Successful response\",\n            \"content\": {\n              \"application/json\": {\n                \"schema\": {\n                  \"type\": \"object\"\n                }\n              }\n            }\n          }\n        },\n        \"parameters\": [\n          {\n            \"name\": \"units\",\n            \"in\": \"query\",\n            \"required\": false,\n            \"schema\": {\n              \"type\": \"string\"\n            }\n          },\n          {\n            \"name\": \"city\",\n            \"in\": \"path\",\n            \"required\": true,\n            \"schema\": {\n              \"type\": \"string\"\n            }\n          }\n        ],\n        \"x-noir-origins\": [\n          {\n            \"technology\": \"python_flask\",\n            \"kind\": \"code\"\n          }\n        ]\n      }\n    },\n    \"/alerts\": {\n      \"post\": {\n        \"responses\": {\n          \"200\": {\n            \"description\": \"Successful response\",\n            \"content\": {\n              \"application/json\": {\n                \"schema\": {\n                  \"type\": \"object\"\n                }\n              }\n            }\n          }\n        },\n        \"parameters\": [],\n        \"requestBody\": {\n          \"required\": false,\n          \"content\": {\n            \"application/x-www-form-urlencoded\": {\n              \"schema\": {\n                \"type\": \"object\",\n                \"properties\": {\n                  \"city\": {\n                    \"type\": \"string\"\n                  },\n                  \"email\": {\n                    \"type\": \"string\"\n                  }\n                }\n              }\n            }\n          }\n        },\n        \"x-noir-origins\": [\n          {\n            \"technology\": \"python_flask\",\n            \"kind\": \"code\"\n          }\n        ]\n      }\n    }\n  }\n}"
+        },
+        "curl": {
+          "command": "noir scan flask -f curl -u https://api.example",
+          "text": "curl -i -g -X 'GET' 'https://api.example/weather/<city>?units='\ncurl -i -g -X 'POST' 'https://api.example/alerts' --data-raw 'city=&email=' -H 'Content-Type: application/x-www-form-urlencoded'"
+        }
+      }
+    },
+    {
+      "id": "gin",
+      "name": "Gin",
+      "language": "Go",
+      "path": "gin/main.go",
+      "source": "package main\n\nimport \"github.com/gin-gonic/gin\"\n\nfunc main() {\n\trouter := gin.Default()\n\tapi := router.Group(\"/api\")\n\n\tapi.GET(\"/notes\", func(c *gin.Context) {\n\t\tc.String(200, \"%s\", c.Query(\"tag\"))\n\t})\n\n\tapi.DELETE(\"/notes/:id\", func(c *gin.Context) {\n\t\tc.Status(204)\n\t})\n\n\trouter.Run()\n}",
+      "endpoints": 2,
+      "params": 2,
+      "outputs": {
+        "plain": {
+          "command": "noir scan gin -f plain --include path",
+          "text": "GET /api/notes?tag=\n  ○ file: gin/main.go (line 9)\n\nDELETE /api/notes/:id\n  ○ path: id\n  ○ file: gin/main.go (line 13)"
+        },
+        "json": {
+          "command": "noir scan gin -f json",
+          "text": "{\n  \"endpoints\": [\n    {\n      \"handler\": {\n        \"name\": \"closure\",\n        \"path\": \"gin/main.go\",\n        \"line\": 9\n      },\n      \"callees\": [],\n      \"url\": \"/api/notes\",\n      \"method\": \"GET\",\n      \"internal\": false,\n      \"details\": {\n        \"code_paths\": [\n          {\n            \"path\": \"gin/main.go\",\n            \"line\": 9\n          }\n        ],\n        \"technology\": \"go_gin\",\n        \"origins\": [\n          {\n            \"technology\": \"go_gin\",\n            \"kind\": \"code\"\n          }\n        ]\n      },\n      \"protocol\": \"http\",\n      \"kind\": \"\",\n      \"tags\": [],\n      \"params\": [\n        {\n          \"name\": \"tag\",\n          \"value\": \"\",\n          \"param_type\": \"query\",\n          \"tags\": []\n        }\n      ]\n    },\n    {\n      \"handler\": {\n        \"name\": \"closure\",\n        \"path\": \"gin/main.go\",\n        \"line\": 13\n      },\n      \"callees\": [],\n      \"url\": \"/api/notes/:id\",\n      \"method\": \"DELETE\",\n      \"internal\": false,\n      \"details\": {\n        \"code_paths\": [\n          {\n            \"path\": \"gin/main.go\",\n            \"line\": 13\n          }\n        ],\n        \"technology\": \"go_gin\",\n        \"origins\": [\n          {\n            \"technology\": \"go_gin\",\n            \"kind\": \"code\"\n          }\n        ]\n      },\n      \"protocol\": \"http\",\n      \"kind\": \"\",\n      \"tags\": [],\n      \"params\": [\n        {\n          \"name\": \"id\",\n          \"value\": \"\",\n          \"param_type\": \"path\",\n          \"tags\": []\n        }\n      ]\n    }\n  ],\n  \"passive_results\": [],\n  \"errors\": [],\n  \"scan_technologies\": [\n    \"go_gin\"\n  ],\n  \"coverage\": {\n    \"openapi\": {\n      \"enabled_analyzers\": [\n        \"oas2\",\n        \"oas3\"\n      ],\n      \"documents_read\": 0,\n      \"status\": \"no_documents\"\n    }\n  }\n}"
+        },
+        "yaml": {
+          "command": "noir scan gin -f yaml",
+          "text": "---\nendpoints:\n- handler:\n    name: closure\n    path: gin/main.go\n    line: 9\n  callees: []\n  url: /api/notes\n  method: GET\n  internal: false\n  details:\n    code_paths:\n    - path: gin/main.go\n      line: 9\n    technology: go_gin\n    origins:\n    - technology: go_gin\n      kind: code\n  protocol: http\n  kind: \"\"\n  tags: []\n  params:\n  - name: tag\n    value: \"\"\n    param_type: query\n    tags: []\n- handler:\n    name: closure\n    path: gin/main.go\n    line: 13\n  callees: []\n  url: /api/notes/:id\n  method: DELETE\n  internal: false\n  details:\n    code_paths:\n    - path: gin/main.go\n      line: 13\n    technology: go_gin\n    origins:\n    - technology: go_gin\n      kind: code\n  protocol: http\n  kind: \"\"\n  tags: []\n  params:\n  - name: id\n    value: \"\"\n    param_type: path\n    tags: []\npassive_results: []\nerrors: []"
+        },
+        "oas3": {
+          "command": "noir scan gin -f oas3",
+          "text": "{\n  \"openapi\": \"3.0.3\",\n  \"info\": {\n    \"title\": \"Generated by Noir\",\n    \"version\": \"1.0.0\"\n  },\n  \"servers\": [\n    {\n      \"url\": \"http://localhost\"\n    }\n  ],\n  \"paths\": {\n    \"/api/notes\": {\n      \"get\": {\n        \"responses\": {\n          \"200\": {\n            \"description\": \"Successful response\",\n            \"content\": {\n              \"application/json\": {\n                \"schema\": {\n                  \"type\": \"object\"\n                }\n              }\n            }\n          }\n        },\n        \"parameters\": [\n          {\n            \"name\": \"tag\",\n            \"in\": \"query\",\n            \"required\": false,\n            \"schema\": {\n              \"type\": \"string\"\n            }\n          }\n        ],\n        \"x-noir-origins\": [\n          {\n            \"technology\": \"go_gin\",\n            \"kind\": \"code\"\n          }\n        ]\n      }\n    },\n    \"/api/notes/{id}\": {\n      \"delete\": {\n        \"responses\": {\n          \"200\": {\n            \"description\": \"Successful response\",\n            \"content\": {\n              \"application/json\": {\n                \"schema\": {\n                  \"type\": \"object\"\n                }\n              }\n            }\n          }\n        },\n        \"parameters\": [\n          {\n            \"name\": \"id\",\n            \"in\": \"path\",\n            \"required\": true,\n            \"schema\": {\n              \"type\": \"string\"\n            }\n          }\n        ],\n        \"x-noir-origins\": [\n          {\n            \"technology\": \"go_gin\",\n            \"kind\": \"code\"\n          }\n        ]\n      }\n    }\n  }\n}"
+        },
+        "curl": {
+          "command": "noir scan gin -f curl -u https://api.example",
+          "text": "curl -i -g -X 'GET' 'https://api.example/api/notes?tag='\ncurl -i -g -X 'DELETE' 'https://api.example/api/notes/:id'"
+        }
+      }
+    }
+  ]
+}

@@ -43,6 +43,10 @@ template = "landing"
           시작하기
           <svg class="ic" aria-hidden="true"><use href="#i-arrow-right"/></svg>
         </a>
+        <a class="btn btn-ghost" href="./playground/">
+          <svg class="ic" aria-hidden="true"><use href="#i-terminal-2"/></svg>
+          플레이그라운드
+        </a>
         <a class="btn btn-ghost" href="https://github.com/owasp-noir/noir" target="_blank" rel="noopener noreferrer">
           <svg class="ic" aria-hidden="true"><use href="#i-brand-github"/></svg>
           GitHub

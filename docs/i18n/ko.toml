@@ -64,7 +64,18 @@ github = "GitHub"
 owasp = "OWASP"
 contributing = "기여하기"
 
+[playground]
+project = "예제 프로젝트"
+format = "출력 형식"
+source = "소스 코드"
+output = "스캔 결과"
+endpoints = "엔드포인트"
+params = "파라미터"
+snapshot = "Noir v{version}으로 미리 생성한 결과입니다."
+guide = "출력 형식 가이드"
+
 [nav]
+playground = "플레이그라운드"
 get_started = "시작하기"
 usage = "사용 가이드"
 development = "개발"

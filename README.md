@@ -24,6 +24,7 @@
 
 <p align="center">
   <a href="https://owasp-noir.github.io/noir/">Documentation</a> •
+  <a href="https://owasp-noir.github.io/noir/playground/">Playground</a> •
   <a href="https://owasp-noir.github.io/noir/get_started/installation/">Installation</a> •
   <a href="#usage">Usage</a> •
   <a href="https://owasp-noir.github.io/noir/usage/github_action/">GitHub Action</a> •
