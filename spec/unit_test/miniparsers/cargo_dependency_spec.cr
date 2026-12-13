@@ -1,0 +1,62 @@
+require "spec"
+require "../../../src/miniparsers/cargo_dependency"
+
+private MANIFEST = <<-TOML
+  [package]
+  name = "x"
+  [dependencies]
+  axum = "0.7"
+  web = { package = "actix-web", version = "4" }
+  [dev-dependencies]
+  warp = "0.3"
+  [workspace.dependencies]
+  rocket = "0.5"
+  [target.'cfg(unix)'.dependencies]
+  tide = "0.16"
+  TOML
+
+describe Noir::CargoDependency do
+  describe ".declares?" do
+    it "finds a plain dependency" do
+      Noir::CargoDependency.declares?(MANIFEST, "axum").should be_true
+    end
+
+    it "finds a renamed dependency by its package name" do
+      Noir::CargoDependency.declares?(MANIFEST, "actix-web").should be_true
+    end
+
+    it "does not take the local name of a renamed dependency for the crate" do
+      Noir::CargoDependency.declares?(MANIFEST, "web").should be_false
+    end
+
+    it "does not count dev-dependencies" do
+      Noir::CargoDependency.declares?(MANIFEST, "warp").should be_false
+    end
+
+    it "counts workspace dependencies" do
+      Noir::CargoDependency.declares?(MANIFEST, "rocket").should be_true
+    end
+
+    it "counts target specific dependencies" do
+      Noir::CargoDependency.declares?(MANIFEST, "tide").should be_true
+    end
+
+    it "does not find a crate that is not declared" do
+      Noir::CargoDependency.declares?(MANIFEST, "nothing").should be_false
+    end
+
+    it "returns false for a manifest that does not parse" do
+      Noir::CargoDependency.declares?("[[[ bar", "bar").should be_false
+    end
+
+    it "recovers a manifest with a mixed-type array" do
+      manifest = "[dependencies]\nfoo = \"1\"\n[package.metadata]\nx = [1, \"a\"]\n"
+      Noir::CargoDependency.declares?(manifest, "foo").should be_true
+    end
+
+    it "recovers a manifest with an empty inline table" do
+      manifest = "[dependencies]\nbar = \"1\"\n[x]\ny = {}\n"
+      Noir::CargoDependency.declares?(manifest, "bar").should be_true
+    end
+  end
+end
