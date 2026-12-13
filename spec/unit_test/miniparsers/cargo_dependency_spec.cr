@@ -46,7 +46,7 @@ describe Noir::CargoDependency do
     end
 
     it "returns false for a manifest that does not parse" do
-      Noir::CargoDependency.declares?("[[[ nope", "bar").should be_false
+      Noir::CargoDependency.declares?("[[[ bar", "bar").should be_false
     end
 
     it "recovers a manifest with a mixed-type array" do
