@@ -450,7 +450,10 @@ noir list techs       # 지원하는 언어, 프레임워크, 스펙
 noir list taggers     # 기본 태거와 프레임워크별 태거
 noir list formats     # 지원하는 모든 출력 형식
 noir list techs -f json   # 기계가 읽는 형식. -f는 text(기본), json, yaml
+noir list taggers --tagger-rules ./team-rules   # 사용자 정의 태그 규칙을 함께 표시하고 예시 점검
 ```
+
+`--tagger-rules PATH`에는 YAML 규칙 파일이나 디렉터리를 지정할 수 있으며(여러 번 지정 가능), 스캔 전에 사용자 정의 태그 규칙을 확인하고 예시를 점검할 때 유용합니다. 이 옵션은 `taggers` 대상에서만 사용할 수 있습니다.
 
 ## Cache
 
@@ -510,13 +513,17 @@ noir config path --config-file ./ci/noir.yaml   # 절대 경로 해석
 
 ## Rules
 
-`noir rules`는 패시브 스캔 규칙 저장소를 관리합니다.
+`noir rules`는 패시브 스캔 규칙 저장소를 관리합니다(`--tagger-rules`로 넘기는 사용자 정의 태그 규칙과는 별개입니다).
 
 ```bash
-noir rules list       # 설치된 규칙 파일 목록
-noir rules update     # 최신 규칙을 clone 또는 pull
-noir rules path       # 규칙 디렉터리 출력
+noir rules list             # 설치된 규칙 파일 목록
+noir rules update           # 최신 규칙을 clone 또는 pull
+noir rules update -v        # --verbose의 단축형
+noir rules update --debug   # 업데이트 확인 과정과 실패 원인 출력
+noir rules path             # 규칙 디렉터리 출력
 ```
+
+`noir rules update`에 `-v`나 `--verbose`를 붙일 수 있지만, 현재는 진행 메시지가 추가로 나오지 않습니다. 업데이트 확인 과정이나 실패 원인을 보려면 `--debug`를 쓰세요.
 
 기본 규칙 경로는 `~/.config/noir/passive_rules`입니다. `NOIR_HOME`으로
 바꾸거나, 스캔할 때 `--passive-scan-path PATH`로 다른 경로를 지정할 수
