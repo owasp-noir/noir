@@ -50,7 +50,7 @@ module Noir::CLI::ReachCommand
   end
 
   def self.print_help(io : IO = STDOUT)
-    io.puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{Noir::CLI.section("USAGE:")}
         noir reach <FILE[:LINE]> [paths...] [flags]
 

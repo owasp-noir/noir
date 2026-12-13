@@ -82,7 +82,7 @@ module Noir::CLI::Router
       # A bare word that is neither a known command nor an existing path is
       # almost certainly a mistyped subcommand. Pre-fix this fell through to
       # scan and surfaced the misleading "Base path does not exist: <word>".
-      Noir::CLI.die("Unknown command or non-existent path: '#{head}'.\n" \
+      Noir::CLI.die("Unknown command or non-existent path: '#{head}'.#{Noir::CLI.suggestion(head)}\n" \
                     "Run 'noir help' to see commands, or 'noir scan #{head}' to scan a path.")
     else
       # v0 compat: bare flags or an existing positional path → default to scan.

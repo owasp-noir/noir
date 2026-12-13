@@ -18,7 +18,7 @@ module Noir::CLI::ListCommand
 
   # Output formats `list` itself understands. `text` is the human-readable
   # default; `json`/`yaml` re-serialize the same catalogs for scripting.
-  LIST_FORMATS = %w[text json yaml]
+  LIST_FORMATS = Catalog::LIST_FORMATS
 
   # Parsed argv. Extracted from `run` so the parser stays unit-testable
   # without going through the `exit`/`die` side effects. `errors` collects
@@ -116,7 +116,7 @@ module Noir::CLI::ListCommand
       print_taggers(parsed.format, custom_rules: rules)
     when "formats" then print_formats(parsed.format)
     else
-      Noir::CLI.die("Unknown list subject: #{parsed.subject}. Valid: #{SUBJECTS.join(", ")}.")
+      Noir::CLI.die("Unknown list subject: #{parsed.subject}. Valid: #{SUBJECTS.join(", ")}.#{Noir::CLI.suggestion(parsed.subject, SUBJECTS)}")
     end
   end
 
@@ -124,7 +124,7 @@ module Noir::CLI::ListCommand
     cyan = ->(s : String) { Noir::CLI.name(s) }
     green = ->(s : String) { Noir::CLI.section(s) }
 
-    io.puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{green.call("USAGE:")}
         noir list <subject> [-f/--format text|json|yaml]
 

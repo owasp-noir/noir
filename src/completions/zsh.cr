@@ -1,5 +1,3 @@
-require "../cli/catalog"
-require "../cli/scan_flags"
 require "./shell"
 
 module Noir::Completions::Zsh
@@ -12,40 +10,46 @@ module Noir::Completions::Zsh
       #compdef noir
 
       _noir() {
-        local -a commands #{word_arrays.join(" ")}
-
+        local -a commands formats
         commands=(
       #{command_descriptions}
         )
-      #{word_assignments}
 
-        if (( CURRENT == 2 )); then
-          _describe -t commands 'noir command' commands
-          _files
+        # Normalize leading globals before indexing the verb. Completion
+        # provides a local copy of words and CURRENT for this call.
+        while (( CURRENT > 2 )); do
+          case "${words[2]}" in
+            #{Noir::CLI::Catalog::GLOBAL_FLAGS.join("|")}) shift words; (( CURRENT-- )) ;;
+            *) break ;;
+          esac
+        done
+
+        if (( CURRENT == 2 )) && [[ $PREFIX != -* ]]; then
+          _describe -t commands 'noir command' commands || _files
           return
         fi
 
         case "${words[2]}" in
       #{subcommand_branches}
-          scan|*)
-            _arguments \\
-      #{argument_specs} \\
-              '*:path:_files'
-            return
-            ;;
+          #{Noir::Completions::INSPECT_COMMANDS.join("|")})
+            formats=(#{Noir::CLI::Catalog::INSPECT_FORMATS.join(" ")}) ;;
+          *)
+            formats=(#{Noir::OutputFormats::NAMES.join(" ")}) ;;
         esac
+
+        _arguments \\
+      #{argument_specs(Noir::CLI::ScanFlags::FLAGS, dynamic_format: true)} \\
+          '*:path:_files'
       }
 
-      compdef _noir noir
+      # compinit autoloads this file on the first Tab. Run the function
+      # immediately in that case, or register it when sourced directly.
+      if [[ ${funcstack[1]} == _noir ]]; then
+        _noir "$@"
+      else
+        compdef _noir noir
+      fi
       SCRIPT
-  end
-
-  # `list_words`, `cache_words`, … — one array per verb with a fixed
-  # vocabulary. `help` reuses `commands`, so it gets no array of its own.
-  private def word_arrays : Array(String)
-    Noir::CLI::Catalog.completable
-      .select { |(name, values)| !values.empty? && name != "help" }
-      .map { |(name, _)| "#{name}_words" }
   end
 
   private def command_descriptions : String
@@ -54,56 +58,42 @@ module Noir::Completions::Zsh
     end.join("\n")
   end
 
-  private def word_assignments : String
-    Noir::CLI::Catalog.completable
-      .select { |(name, values)| !values.empty? && name != "help" }
-      .map { |(name, values)| "  #{name}_words=(#{values.join(" ")})" }
-      .join("\n")
-  end
-
   private def subcommand_branches : String
     Noir::CLI::Catalog.completable.map do |(name, values)|
-      body = if values.empty?
-               ""
-             elsif name == "help"
-               # `noir help <cmd>` completes the verb list, descriptions and
-               # all, so it reuses the `commands` array built above.
-               "      if (( CURRENT == 3 )); then\n" \
-               "        _describe -t commands 'noir command' commands\n" \
-               "      fi\n"
-             else
-               "      if (( CURRENT == 3 )); then\n" \
-               "        _describe -t values '#{name}' #{name}_words\n" \
-               "      fi\n"
-             end
-
-      "    #{name})\n#{body}      return\n      ;;"
+      body = "    #{name})\n"
+      # Treat the verb as argv[0] so _arguments can count positionals
+      # correctly even if the user put a flag before the action.
+      body += "      shift words; (( CURRENT-- ))\n      _arguments \\\n"
+      body += argument_specs(Noir::Completions.flags_for(name))
+      if name == "help"
+        body += " \\\n        '1:command:_describe -t commands command commands'"
+      elsif !values.empty?
+        body += " \\\n        '1:#{name}:(#{values.join(" ")})'"
+      end
+      "#{body}\n      return ;;"
     end.join("\n")
   end
 
-  private def argument_specs : String
-    Noir::CLI::ScanFlags::FLAGS.map { |flag| "        #{argument_spec(flag)} \\" }
-      .join("\n")
-      .rchop(" \\")
+  private def argument_specs(flags : Array(Noir::Completions::Flag), dynamic_format : Bool = false) : String
+    flags.map do |flag|
+      spec = argument_spec(flag, dynamic_format && flag.long == "--format")
+      "        #{spec}"
+    end.join(" \\\n")
   end
 
-  # zsh spec form. A flag with short forms declares them as mutually
-  # exclusive with the long one — `'(-b --base-path)'{-b,--base-path}'[…]'`
-  # — so zsh stops offering the alias once either is on the line.
-  private def argument_spec(flag : Noir::CLI::ScanFlags::Flag) : String
-    body = "[#{flag.description}]#{value_spec(flag)}"
+  # The '=' suffix on a long option accepts both --flag value and
+  # --flag=value. Keep the plain names in the mutual exclusion group.
+  private def argument_spec(flag : Noir::Completions::Flag, dynamic_format : Bool) : String
+    body = Noir::Completions.quote("[#{flag.description}]#{value_spec(flag, dynamic_format)}")
+    long = flag.takes_value? ? "#{flag.long}=" : flag.long
+    return "#{long}#{body}" if flag.shorts.empty?
 
-    if flag.shorts.empty?
-      Noir::Completions.quote("#{flag.long}#{body}")
-    else
-      names = flag.names
-      "#{Noir::Completions.quote("(#{names.join(" ")})")}{#{names.join(",")}}#{Noir::Completions.quote(body)}"
-    end
+    names = flag.shorts + [long]
+    "#{Noir::Completions.quote("(#{flag.names.join(" ")})")}{#{names.join(",")}}#{body}"
   end
 
-  # A doubled colon marks an optional value — what `--ai-context` with no
-  # argument relies on.
-  private def value_spec(flag : Noir::CLI::ScanFlags::Flag) : String
+  private def value_spec(flag : Noir::Completions::Flag, dynamic_format : Bool) : String
+    return ":format:compadd -a formats" if dynamic_format
     case flag.arg
     in Arg::None           then ""
     in Arg::Value          then ":#{flag.hint}:"

@@ -17,7 +17,7 @@ require "./commands/scan"
 # `noir scan -f json` / `-f jsonl` report, so an agent pays for one scan
 # and asks many questions.
 module Noir::CLI::Inspect
-  FORMATS = %w[jsonl json text]
+  FORMATS = Catalog::INSPECT_FORMATS
 
   # grep's convention, so a shell or an agent can branch without parsing.
   EXIT_MATCH    = 0

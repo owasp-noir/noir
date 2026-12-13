@@ -1,7 +1,32 @@
 require "../../spec_helper"
 require "../../../src/models/logger.cr"
 
+private class CapturingLogger < NoirLogger
+  getter lines = [] of String
+
+  private def write_stderr_line(message : String)
+    @lines << message
+    nil
+  end
+end
+
 describe "NoirLogger" do
+  it "identifies every status in plain text and respects log suppression" do
+    logger = CapturingLogger.new(true, true, false, false)
+    NoirLogger::LogLevel.each do |level|
+      logger.log(level, "message")
+      logger.lines.last.should eq("[#{level}] message")
+    end
+    logger.loading("working") { 42 }.should eq(42)
+    logger.lines.last.should eq("[INFO] working")
+
+    quiet = CapturingLogger.new(true, true, false, true)
+    quiet.warning("hidden")
+    quiet.lines.should be_empty
+    quiet.report("visible")
+    quiet.lines.should eq(["[INFO] visible"])
+  end
+
   describe "initialization" do
     it "creates logger with all options" do
       logger = NoirLogger.new(debug: true, verbose: true, colorize: true, no_log: false)

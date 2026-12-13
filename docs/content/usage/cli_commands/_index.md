@@ -547,6 +547,11 @@ its completer at `$edit:completion:arg-completer[noir]`. See
 [Shell Completion](@/usage/configurations/shell-completion/index.md) for
 per-shell setup.
 
+In Bash, Zsh and Fish, try `noir --no-color list form<TAB>` to complete
+`formats`. After `noir list formats --format`, press Space and Tab to see `text`,
+`json` and `yaml`. If you saved a script by hand, regenerate it after an
+upgrade and start a new shell to pick up the changes.
+
 ## Version
 
 `noir version` prints the version number. `noir version --verbose` adds
@@ -569,6 +574,13 @@ noir explain exit-codes
 `noir help` shows the top-level overview. `noir help <command>` shows
 the flags for a specific command.
 
+Help wraps to the terminal width. Set `COLUMNS` to choose a width even
+when redirecting output, for example `COLUMNS=50 noir help > help.txt`.
+
+When a mistyped command has one close match, Noir suggests it on stderr
+and exits with an error. It never runs the suggestion automatically.
+Existing paths still work as positional arguments.
+
 ## Global flags
 
 These flags work on every subcommand:
@@ -584,6 +596,9 @@ These flags work on every subcommand:
 `noir --no-color list techs` and `noir list techs --no-color` are the
 same command. `-v`/`--version` works only before a verb; after one, use
 `noir version` (`noir rules update -v` means verbose).
+
+When color is disabled or stderr goes to a file or pipe, status lines
+use text labels such as `[INFO]`, `[WARNING]` and `[ERROR]`.
 
 Per-command flags (output format, concurrency, passive scan, AI
 provider, and so on) live under `noir scan`. See `noir help scan` for

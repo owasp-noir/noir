@@ -28,7 +28,7 @@ module Noir::CLI::HelpCommand
     when "explain"                   then ExplainCommand.print_help
     when "version"                   then VersionCommand.print_help
     else
-      Noir::CLI.die("Unknown command: #{argv.first}\nRun `noir help` to see available commands.")
+      Noir::CLI.die("Unknown command: #{argv.first}#{Noir::CLI.suggestion(argv.first)}\nRun `noir help` to see available commands.")
     end
   end
 
@@ -38,7 +38,7 @@ module Noir::CLI::HelpCommand
     cyan = ->(s : String) { Noir::CLI.name(s) }
     green = ->(s : String) { Noir::CLI.section(s) }
 
-    io.puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{green.call("USAGE:")}
         noir <command> [arguments] [flags]
         noir [flags]                       # v0-compatible: routes to `noir scan`
@@ -46,11 +46,11 @@ module Noir::CLI::HelpCommand
       #{command_sections(cyan, green)}
 
       #{green.call("GLOBAL FLAGS:")}
-        --no-color        Strip ANSI color from every command's output (NO_COLOR env also works)
-        --no-spinner      Disable loading spinner animations while keeping normal logs
-        -v, -V, --version Print the noir version and exit; after a verb, use `noir version`
-                          (a subcommand's own -v is its own — e.g. `noir rules update -v`)
-        -h, --help        Show this overview, or, after a verb, that command's help
+        --no-color         Strip ANSI color from every command's output (NO_COLOR env also works)
+        --no-spinner       Disable loading spinner animations while keeping normal logs
+        -v, -V, --version  Print the noir version and exit; after a verb, use `noir version`
+                           (a subcommand's own -v is its own — e.g. `noir rules update -v`)
+        -h, --help         Show this overview, or, after a verb, that command's help
 
       Run `noir help <command>` (or `noir <command> -h`) for command-specific flags.
       HELP

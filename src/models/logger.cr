@@ -43,7 +43,7 @@ class NoirLogger
   def initialize(debug : Bool, verbose : Bool, colorize : Bool, no_log : Bool, no_spinner : Bool = false)
     @debug = debug
     @verbose = verbose
-    # Every glyph below is emitted as `.colorize(...).toggle(@color_mode)`,
+    # Colored glyphs below are emitted with `.colorize(...).toggle(true)`,
     # and `Colorize::Object#toggle` overwrites the enabled flag the object
     # captured from `Colorize.enabled?` — so it bypasses Crystal's own
     # "only on a terminal" default the same way it bypasses `NO_COLOR`.
@@ -70,21 +70,27 @@ class NoirLogger
   def log(level : LogLevel, message : String, force : Bool = false)
     return if @no_log && !force
 
+    # Plain terminals and redirected logs may lack both color and the
+    # symbol font. Use the level name so the severity survives either.
+    unless @color_mode
+      return write_stderr_line "[#{level}] #{message}"
+    end
+
     prefix = case level
              when LogLevel::DEBUG
-               "❏".colorize(:dark_gray).toggle(@color_mode)
+               "❏".colorize(:dark_gray).toggle(true)
              when LogLevel::VERBOSE
-               "▹".colorize(:dark_gray).toggle(@color_mode)
+               "▹".colorize(:dark_gray).toggle(true)
              when LogLevel::INFO
-               "⚬".colorize(:light_cyan).toggle(@color_mode)
+               "⚬".colorize(:light_cyan).toggle(true)
              when LogLevel::SUCCESS
-               "✔".colorize(:green).toggle(@color_mode)
+               "✔".colorize(:green).toggle(true)
              when LogLevel::WARNING
-               "▲".colorize(:yellow).toggle(@color_mode)
+               "▲".colorize(:yellow).toggle(true)
              when LogLevel::ERROR
-               "✖︎".colorize(:red).toggle(@color_mode)
+               "✖︎".colorize(:red).toggle(true)
              when LogLevel::HEADING
-               "★".colorize(:yellow).toggle(@color_mode)
+               "★".colorize(:yellow).toggle(true)
              end
 
     write_stderr_line "#{prefix} #{message}"

@@ -1,3 +1,6 @@
+require "../cli/catalog"
+require "../cli/scan_flags"
+
 # Helpers shared by the four completion-script generators.
 module Noir::Completions
   # Wraps `value` in a single-quoted shell literal, closing and reopening the
@@ -8,4 +11,43 @@ module Noir::Completions
   def self.quote(value : String) : String
     "'#{value.gsub("'", %q('\''))}'"
   end
+
+  alias Flag = Noir::CLI::ScanFlags::Flag
+  alias Arg = Noir::CLI::ScanFlags::Arg
+
+  # The small commands accept global switches and their own options only.
+  # Reuse the existing flag metadata wherever the spelling and values agree.
+  COMMON = Noir::CLI::ScanFlags::FLAGS.select do |flag|
+    flag.long == "--help" || Noir::CLI::Catalog::GLOBAL_FLAGS.includes?(flag.long)
+  end
+
+  def self.flags_for(command : String) : Array(Flag)
+    extra = case command
+            when "list"
+              [format_flag(Noir::CLI::Catalog::LIST_FORMATS), scan_flag("--tagger-rules")]
+            when "config"
+              [scan_flag("--config-file")]
+            when "rules"
+              [Flag.new("--verbose", "Show progress", shorts: %w[-v]), Flag.new("--debug", "Show diagnostics")]
+            when "version"
+              [Flag.new("--verbose", "Show build details")]
+            else
+              [] of Flag
+            end
+    COMMON + extra
+  end
+
+  def self.format_flag(choices : Array(String)) : Flag
+    Flag.new("--format", "Output format", Arg::Choice, %w[-f], "format", choices)
+  end
+
+  private def self.scan_flag(name : String) : Flag
+    Noir::CLI::ScanFlags::FLAGS.find! { |flag| flag.long == name }
+  end
+
+  ACTION_VALUE_FLAGS = Noir::CLI::Catalog.completable.flat_map do |(name, _)|
+    flags_for(name).select(&.takes_value?).flat_map(&.names)
+  end.uniq!
+
+  INSPECT_COMMANDS = Noir::CLI::Catalog::SCAN_LIKE - ["scan"]
 end

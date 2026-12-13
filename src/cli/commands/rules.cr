@@ -88,7 +88,7 @@ module Noir::CLI::RulesCommand
     when "update" then update_rules(parsed.debug, parsed.verbose)
     when "path"   then puts effective_rules_path
     else
-      Noir::CLI.die("Unknown rules action: #{parsed.action}. Valid: #{ACTIONS.join(", ")}.")
+      Noir::CLI.die("Unknown rules action: #{parsed.action}. Valid: #{ACTIONS.join(", ")}.#{Noir::CLI.suggestion(parsed.action, ACTIONS)}")
     end
   rescue ex : File::Error
     # `Dir.exists?` / `Dir.glob` raise (rather than return false) when the
@@ -102,7 +102,7 @@ module Noir::CLI::RulesCommand
     cyan = ->(s : String) { Noir::CLI.name(s) }
     green = ->(s : String) { Noir::CLI.section(s) }
 
-    io.puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{green.call("USAGE:")}
         noir rules <action> [options]
 

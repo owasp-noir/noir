@@ -14,46 +14,57 @@ module Noir::Completions::Fish
 
   def script : String
     <<-SCRIPT
-      function __fish_noir_using_command
+      function __fish_noir_args
           set -l cmd (commandline -opc)
-          if test (count $cmd) -ge 2
-              if test "$cmd[2]" = $argv[1]
-                  return 0
+          for arg in $cmd[2..-1]
+              if not contains -- "$arg" #{Noir::CLI::Catalog::GLOBAL_FLAGS.join(" ")}
+                  printf '%s\\n' "$arg"
               end
           end
-          return 1
       end
 
       function __fish_noir_needs_command
-          set -l cmd (commandline -opc)
-          if test (count $cmd) -eq 1
-              return 0
-          end
-          return 1
+          test (count (__fish_noir_args)) -eq 0
       end
 
-      # True when the current line is (or is becoming) a scan: an explicit
-      # `noir scan ...`, or a bare `noir <flag> ...` v0 invocation, or an
-      # empty `noir ` line before any subcommand is chosen.
-      function __fish_noir_scan_context
-          set -l cmd (commandline -opc)
-          if test (count $cmd) -eq 1
-              return 0
-          end
-          if test "$cmd[2]" = scan
-              return 0
-          end
-          if string match -q -- '-*' "$cmd[2]"
-              return 0
-          end
-          return 1
+      function __fish_noir_command
+          set -l args (__fish_noir_args)
+          contains -- "$args[1]" $argv
       end
+
+      function __fish_noir_using_command
+          set -l args (__fish_noir_args)
+          test "$args[1]" = "$argv[1]"; or return 1
+          set -e args[1]
+          while test (count $args) -gt 0
+              switch "$args[1]"
+                  case #{Noir::Completions::ACTION_VALUE_FLAGS.join(" ")}
+                      test "$argv[1]" = explain; and return 1
+                      test (count $args) -gt 1; or return 1
+                      set -e args[1]
+                  case '-*'
+                  case '*'
+                      return 1
+              end
+              set -e args[1]
+          end
+          return 0
+      end
+
+      function __fish_noir_scan_context
+          not __fish_noir_command #{Noir::CLI::Catalog.completable.map(&.first).join(" ")}
+      end
+
+      # Suppress file fallback after a management command's action.
+      complete -c noir -f -n 'not __fish_noir_scan_context'
 
       # Top-level subcommands
       #{command_completions}
 
       # Sub-actions per command
       #{action_completions}
+
+      #{command_flags}
 
       # Scan-time flags (also valid under bare `noir` for v0 compat)
       #{flag_completions}
@@ -74,26 +85,36 @@ module Noir::Completions::Fish
     end.join("\n")
   end
 
-  private def flag_completions : String
-    # Both columns are padded so the `-l` names and the descriptions line up
-    # whether or not a flag has short forms — the generated file is meant to
-    # stay readable for anyone who opens the one their shell installed.
-    short_width = Noir::CLI::ScanFlags::FLAGS.max_of { |flag| short_forms(flag).size }
-    width = Noir::CLI::ScanFlags::FLAGS.max_of(&.long.lchop("--").size)
-
-    Noir::CLI::ScanFlags::FLAGS.map do |flag|
-      String.build do |line|
-        line << "complete -c noir " << SCAN_GUARD << " "
-        line << short_forms(flag).ljust(short_width)
-        line << "-l " << flag.long.lchop("--").ljust(width)
-        line << " -d " << Noir::Completions.quote(flag.description)
-        # `-r` marks the flag as requiring a value; `-F` lets fish fall back
-        # to filenames for the ones that take a path.
-        line << " -r" if requires_value?(flag)
-        line << " -F" if flag.arg.file?
-        line << " -a '" << flag.choice_list << '\'' unless flag.choices.empty?
+  private def command_flags : String
+    Noir::CLI::Catalog.completable.flat_map do |(name, _)|
+      Noir::Completions.flags_for(name).map do |flag|
+        completion(flag, "-n '__fish_noir_command #{name}'")
       end
     end.join("\n")
+  end
+
+  private def flag_completions : String
+    inspect_guard = "__fish_noir_command #{Noir::Completions::INSPECT_COMMANDS.join(" ")}"
+    Noir::CLI::ScanFlags::FLAGS.map do |flag|
+      if flag.long == "--format"
+        inspect_format = Noir::Completions.format_flag(Noir::CLI::Catalog::INSPECT_FORMATS)
+        completion(inspect_format, "-n '#{inspect_guard}'") + "\n" +
+          completion(flag, "-n '__fish_noir_scan_context; and not #{inspect_guard}'")
+      else
+        completion(flag, SCAN_GUARD)
+      end
+    end.join("\n")
+  end
+
+  private def completion(flag : Noir::Completions::Flag, guard : String) : String
+    String.build do |line|
+      line << "complete -c noir " << guard << " " << short_forms(flag)
+      line << "-l " << flag.long.lchop("--")
+      line << " -d " << Noir::Completions.quote(flag.description)
+      line << " -r" if requires_value?(flag)
+      line << " -F" if flag.arg.file?
+      line << " -f -a '" << flag.choice_list << "'" unless flag.choices.empty?
+    end
   end
 
   # `-s b -s V ` — fish spells short forms without the leading dash.

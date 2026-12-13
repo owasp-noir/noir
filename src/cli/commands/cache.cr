@@ -114,7 +114,7 @@ module Noir::CLI::CacheCommand
     when "clear" then clear
     when "purge" then purge(parsed.rest)
     else
-      Noir::CLI.die("Unknown cache action: #{parsed.action}. Valid: #{ACTIONS.join(", ")}.")
+      Noir::CLI.die("Unknown cache action: #{parsed.action}. Valid: #{ACTIONS.join(", ")}.#{Noir::CLI.suggestion(parsed.action, ACTIONS)}")
     end
   rescue ex : File::Error
     # `Dir.children` raises (rather than returning empty) when the cache
@@ -128,7 +128,7 @@ module Noir::CLI::CacheCommand
     cyan = ->(s : String) { Noir::CLI.name(s) }
     green = ->(s : String) { Noir::CLI.section(s) }
 
-    io.puts <<-HELP
+    Noir::CLI::HelpText.print(io, <<-HELP)
       #{green.call("USAGE:")}
         noir cache <action>
 

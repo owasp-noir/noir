@@ -1,68 +1,88 @@
-require "../cli/catalog"
-require "../cli/scan_flags"
+require "./shell"
 
 module Noir::Completions::Bash
   extend self
 
   def script : String
     <<-SCRIPT
+      # Read one candidate per line. Command substitution would split paths
+      # containing spaces and expand wildcard characters a second time.
+      _noir_files() {
+        local file
+        compopt -o filenames 2>/dev/null || :
+        while IFS= read -r file; do
+          COMPREPLY+=("${file}")
+        done < <(compgen -f -- "${cur}")
+      }
+
       _noir_completions() {
-        local cur prev cmd opts
+        local cur prev cmd opts actions i=1 word
+        local commands="#{Noir::CLI::Catalog::NAMES.join(" ")}"
         COMPREPLY=()
         cur="${COMP_WORDS[COMP_CWORD]}"
         prev="${COMP_WORDS[COMP_CWORD-1]}"
-        cmd="${COMP_WORDS[1]}"
 
-        local commands="#{Noir::CLI::Catalog::NAMES.join(" ")}"
-
-        if [[ ${COMP_CWORD} -eq 1 ]]; then
+        # The router accepts global flags before a command.
+        while (( i < COMP_CWORD )); do
+          case "${COMP_WORDS[i]}" in
+            #{Noir::CLI::Catalog::GLOBAL_FLAGS.join("|")}) ((i+=1)) ;;
+            *) break ;;
+          esac
+        done
+        if (( i == COMP_CWORD )) && [[ ${cur} != -* ]]; then
           COMPREPLY=( $(compgen -W "${commands}" -- "${cur}") )
           if [[ ${#COMPREPLY[@]} -eq 0 ]]; then
-            COMPREPLY=( $(compgen -f -- "${cur}") )
+            _noir_files
           fi
           return 0
         fi
 
+        cmd="${COMP_WORDS[i]}"
+        # Bash normally splits --option=value at the equals sign.
+        if [[ ${cur} == "=" ]]; then cur=""; fi
+        if [[ ${prev} == "=" ]]; then
+          prev="${COMP_WORDS[COMP_CWORD-2]}"
+        fi
+
         case "${cmd}" in
       #{subcommand_branches}
-        esac
-
-        # scan flags (also covers bare `noir -b ...` v0 invocation since the
-        # router default-routes to scan)
-        local opts="
-          #{Noir::CLI::ScanFlags::NAMES.join(" ")}
-        "
-
-        # `--flag=value` form: bash treats '=' as a word break (default
-        # COMP_WORDBREAKS), so the value is $cur and '=' is $prev. Look one
-        # token further back for the flag to complete its enum values.
-        if [[ ${prev} == "=" ]]; then
-          case "${COMP_WORDS[COMP_CWORD-2]}" in
-      #{choice_branches("      ")}
-          esac
-        fi
-
-        case "${prev}" in
-      #{choice_branches("    ")}
-          #{Noir::CLI::ScanFlags.path_like.flat_map(&.names).join("|")})
-            COMPREPLY=( $(compgen -f -- "${cur}") )
-            return 0
-            ;;
-          #{Noir::CLI::ScanFlags.opaque_value.flat_map(&.names).join("|")})
-            # value flags — no useful completion, just let the user type
-            return 0
-            ;;
           *)
-            ;;
+            opts="#{Noir::CLI::ScanFlags::NAMES.join(" ")}"
+            case "${cmd}:${prev}" in
+              #{Noir::Completions::INSPECT_COMMANDS.flat_map { |verb| ["#{verb}:-f", "#{verb}:--format"] }.join("|")})
+                COMPREPLY=( $(compgen -W "#{Noir::CLI::Catalog::INSPECT_FORMATS.join(" ")}" -- "${cur}") )
+                return 0 ;;
+            esac
+            case "${prev}" in
+      #{value_branches(Noir::CLI::ScanFlags::FLAGS)}
+            esac
+            if [[ ${cur} == -* ]]; then
+              COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            else
+              _noir_files
+            fi
+            return 0 ;;
         esac
 
-        # A leading '-' means the user is typing a flag; otherwise fall back
-        # to filesystem completion so `noir scan <path>` completes base paths.
+        # Only offer an action until one has been entered. Skip options
+        # and their arguments, e.g. "list -f json <TAB>".
         if [[ ${cur} == -* ]]; then
           COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
-        else
-          COMPREPLY=( $(compgen -f -- "${cur}") )
         fi
+        # Topics like "explain --format" also match a dash prefix.
+        for ((i+=1; i<COMP_CWORD; i++)); do
+          word="${COMP_WORDS[i]}"
+          case "${word}" in
+            #{Noir::Completions::ACTION_VALUE_FLAGS.join("|")})
+              # In "explain", -f and --format are themselves the topic.
+              if [[ ${cmd} == explain ]]; then return 0; fi
+              ((i+=1))
+              if [[ ${COMP_WORDS[i]} == "=" ]]; then ((i+=1)); fi ;;
+            -*) ;;
+            *) return 0 ;;
+          esac
+        done
+        COMPREPLY+=( $(compgen -W "${actions}" -- "${cur}") )
         return 0
       }
 
@@ -70,34 +90,29 @@ module Noir::Completions::Bash
       SCRIPT
   end
 
-  # Each subcommand branch returns unconditionally, so `noir cache clear
-  # <TAB>` can never fall through to the scan-flag block below.
   private def subcommand_branches : String
     Noir::CLI::Catalog.completable.map do |(name, values)|
-      # `noir help <cmd>` completes the verb list, which the function
-      # already holds in `$commands`.
-      words = name == "help" ? "${commands}" : values.join(" ")
-
-      body = if values.empty?
-               ""
-             else
-               "      if [[ ${COMP_CWORD} -eq 2 ]]; then\n" \
-               "        COMPREPLY=( $(compgen -W \"#{words}\" -- \"${cur}\") )\n" \
-               "      fi\n"
-             end
-
-      "    #{name})\n#{body}      return 0\n      ;;"
+      flags = Noir::Completions.flags_for(name)
+      actions = name == "help" ? "${commands}" : values.join(" ")
+      body = "    #{name})\n      actions=\"#{actions}\"\n      opts=\"#{flags.flat_map(&.names).join(" ")}\""
+      if flags.any?(&.takes_value?)
+        body += "\n      case \"${prev}\" in\n#{value_branches(flags)}\n      esac"
+      end
+      "#{body}\n      ;;"
     end.join("\n")
   end
 
-  # The enum-valued flags, rendered once for the `--flag value` form and
-  # again for `--flag=value` (which bash splits at the `=`).
-  private def choice_branches(indent : String) : String
-    Noir::CLI::ScanFlags.with_choices.map do |flag|
-      "#{indent}#{flag.names.join("|")})\n" \
-      "#{indent}  COMPREPLY=( $(compgen -W \"#{flag.choice_list}\" -- \"${cur}\") )\n" \
-      "#{indent}  return 0\n" \
-      "#{indent}  ;;"
+  private def value_branches(flags : Array(Noir::Completions::Flag)) : String
+    flags.select(&.takes_value?).group_by do |flag|
+      if flag.arg.file? || flag.arg.url?
+        "_noir_files; "
+      elsif flag.choices.empty?
+        ""
+      else
+        "COMPREPLY=( $(compgen -W \"#{flag.choice_list}\" -- \"${cur}\") ); "
+      end
+    end.map do |action, group|
+      "        #{group.flat_map(&.names).join("|")}) #{action}return 0 ;;"
     end.join("\n")
   end
 end
