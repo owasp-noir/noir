@@ -12,7 +12,7 @@ Noir는 결과를 두 가지 방식으로 보냅니다.
 - **Export**: 엔드포인트 목록을 데이터로 Elasticsearch, OpenSearch, 웹훅 수신기에 보냅니다. 엔드포인트 자체에는 트래픽이 가지 않습니다.
 
 {% mascot(mood="run") %}
-Probe는 재전송, Export는 적재. 결과가 어디로 가야 하는지에 맞춰 고르면 돼.
+어디로 보낼지부터 생각해 봐. 요청을 다시 보내려면 Probe, 스캔 결과를 내보내려면 Export를 고르면 돼.
 {% end %}
 
 ## Probe

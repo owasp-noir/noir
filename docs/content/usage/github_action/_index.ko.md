@@ -7,7 +7,7 @@ sort_by = "weight"
 +++
 
 {% mascot(mood="checklist") %}
-CI에서 GitHub Actions로 OWASP Noir를 돌려 엔드포인트를 찾고, 원하면 패시브 보안 스캔도 함께 돌릴 수 있습니다.
+GitHub Actions에서 Noir를 실행하면 CI에서도 엔드포인트를 찾을 수 있어. 원하면 패시브 보안 스캔도 함께 돌려 봐.
 {% end %}
 
 ## 빠른 시작

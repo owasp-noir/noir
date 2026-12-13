@@ -15,7 +15,7 @@ Noir는 소스 코드를 대규모 언어 모델(LLM)에 보내, 정적 분석�
 - ACP(Agent Client Protocol) 에이전트(Codex, Gemini, Claude 등). Noir가 내 머신에서 프로세스로 실행합니다
 
 {% mascot(mood="idea") %}
-정적 규칙이 모르는 프레임워크야? 코드를 LLM에 넘기면 그래도 내가 엔드포인트를 찾아 줄게.
+Noir가 모르는 프레임워크를 쓰고 있어? LLM과 함께라면 정적 규칙이 놓친 엔드포인트도 찾을 수 있어.
 {% end %}
 
 <img src="./ai_integration.jpeg" alt="어떤 정적 분석기도 알아보지 못하는 코드베이스를 Noir가 스캔하는 모습. Ollama를 붙이자 LLM 분석기가 엔드포인트 2개와 쿠키를 추론해 낸다." width="3562" height="1492" loading="lazy" decoding="async">

@@ -7,7 +7,7 @@ sort_by = "weight"
 +++
 
 {% mascot(mood="fix") %}
-스캔마다 쓰는 옵션을 `config.yaml`에 적어 두면 매번 다시 입력하지 않아도 됩니다.
+스캔할 때마다 같은 옵션을 입력하고 있어? 자주 쓰는 옵션은 `config.yaml`에 한 번만 적어 둬.
 {% end %}
 
 ## 파일 위치

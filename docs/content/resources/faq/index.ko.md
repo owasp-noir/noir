@@ -30,7 +30,7 @@ faq_answers = [
 +++
 
 {% mascot(mood="question", side="left") %}
-여기 없는 질문이 있어? 디스커션에 올려주면 추가할게.
+찾던 질문이 안 보여? GitHub Discussions에 올려 줘. 내가 여기에도 추가할게!
 {% end %}
 
 ### OWASP Noir란 무엇인가요?

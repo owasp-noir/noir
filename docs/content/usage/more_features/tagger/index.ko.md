@@ -9,7 +9,7 @@ sort_by = "weight"
 태거는 엔드포인트와 파라미터에 태그를 붙입니다. 태그는 엔드포인트가 무슨 일을 하는지, 어디가 위험할 수 있는지를 알려 줍니다. 예를 들어 SQL 인젝션에 취약할 수 있는 파라미터나 로그인 엔드포인트가 그렇습니다.
 
 {% mascot(mood="inspect") %}
-태그는 내 돋보기야. redirect_url 같은 파라미터는 핸들러를 읽기도 전에 ssrf로 표시돼.
+태그는 내 돋보기야. `redirect_url` 같은 파라미터에 붙은 `ssrf` 태그를 보면 어느 핸들러부터 살펴볼지 감이 올 거야.
 {% end %}
 
 <img src="./tagger.png" alt="엔드포인트에 태그가 붙은 Noir 출력. GET /token에는 oauth, GET /api/me에는 sqli 태그가 붙어 있습니다." width="769" height="172" loading="lazy" decoding="async">

@@ -7,7 +7,7 @@ sort_by = "weight"
 +++
 
 {% mascot(mood="dev") %}
-v1.0부터 Noir CLI는 동사 기반 구조를 씁니다.
+v1.0부터는 `noir` 뒤에 동사를 붙이면 돼. 스캔하려면 `scan`을 붙이는 식이야.
 {% end %}
 
 핵심 명령은 `scan`이고,
