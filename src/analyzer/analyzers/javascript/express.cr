@@ -1004,10 +1004,8 @@ module Analyzer::Javascript
       # Find all app.route() declarations
       route_starts = [] of Tuple(Int32, String)
       content.scan(/(?:app|router)\.route\s*\(\s*['"]([^'"]+)['"]/) do |match|
-        if match.size >= 1
-          if start = match.begin(0)
-            route_starts << {start, match[1]}
-          end
+        if start = match.begin(0)
+          route_starts << {start, match[1]}
         end
       end
 

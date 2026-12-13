@@ -3195,23 +3195,19 @@ module Noir
         # app.use(serve('public'))
         # app.use(serve('./static'))
         content.scan(/(?:app|router|\w+)\.use\s*\(\s*serve\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-          if match.size >= 1
-            static_paths << {
-              "static_path" => "/",
-              "file_path"   => match[1],
-            }
-          end
+          static_paths << {
+            "static_path" => "/",
+            "file_path"   => match[1],
+          }
         end
 
         # Koa patterns with koa-mount + koa-static:
         # app.use(mount('/static', serve('public')))
         content.scan(/(?:app|router|\w+)\.use\s*\(\s*mount\s*\(\s*['"]([^'"]+)['"]\s*,\s*serve\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-          if match.size >= 2
-            static_paths << {
-              "static_path" => match[1],
-              "file_path"   => match[2],
-            }
-          end
+          static_paths << {
+            "static_path" => match[1],
+            "file_path"   => match[2],
+          }
         end
       end
 
@@ -3219,22 +3215,18 @@ module Noir
         # Fastify patterns:
         # fastify.register(require('@fastify/static'), { root: path.join(__dirname, 'public'), prefix: '/public/' })
         content.scan(/(?:fastify|app|server)\.register\s*\([^{]*\{[^}]*root\s*:\s*[^,}]*['"]([^'"]+)['"][^}]*prefix\s*:\s*['"]([^'"]+)['"]/) do |match|
-          if match.size >= 2
-            static_paths << {
-              "static_path" => match[2],
-              "file_path"   => match[1],
-            }
-          end
+          static_paths << {
+            "static_path" => match[2],
+            "file_path"   => match[1],
+          }
         end
 
         # Also try reverse order (prefix first, then root)
         content.scan(/(?:fastify|app|server)\.register\s*\([^{]*\{[^}]*prefix\s*:\s*['"]([^'"]+)['"][^}]*root\s*:\s*[^,}]*['"]([^'"]+)['"]/) do |match|
-          if match.size >= 2
-            static_paths << {
-              "static_path" => match[1],
-              "file_path"   => match[2],
-            }
-          end
+          static_paths << {
+            "static_path" => match[1],
+            "file_path"   => match[2],
+          }
         end
       end
 
@@ -3243,25 +3235,21 @@ module Noir
         # server.get(/\/public\/.*/, restify.plugins.serveStatic({directory: './public'}))
         # Try to extract the path from the regex pattern first
         content.scan(/(?:server|app)\.(?:get|use)\s*\(\s*\/\\?\/([^\/]+)\/[^,]*,\s*restify\.plugins\.serveStatic\s*\(\s*\{[^}]*directory\s*:\s*['"]([^'"]+)['"]/) do |match|
-          if match.size >= 2
-            static_paths << {
-              "static_path" => "/#{match[1]}",
-              "file_path"   => match[2],
-            }
-          end
+          static_paths << {
+            "static_path" => "/#{match[1]}",
+            "file_path"   => match[2],
+          }
         end
 
         # Fallback: If no path in regex, use directory name as path
         content.scan(/(?:server|app)\.(?:get|use)\s*\([^,]*,\s*restify\.plugins\.serveStatic\s*\(\s*\{[^}]*directory\s*:\s*['"]\.?\/?([\w-]+)['"]\s*\}/) do |match|
-          if match.size >= 1
-            dir_name = match[1]
-            # Check if this is already captured (exact match on directory name)
-            unless static_paths.any? { |s| s["file_path"] == dir_name || s["file_path"].ends_with?("/#{dir_name}") }
-              static_paths << {
-                "static_path" => "/#{dir_name}",
-                "file_path"   => match[1],
-              }
-            end
+          dir_name = match[1]
+          # Check if this is already captured (exact match on directory name)
+          unless static_paths.any? { |s| s["file_path"] == dir_name || s["file_path"].ends_with?("/#{dir_name}") }
+            static_paths << {
+              "static_path" => "/#{dir_name}",
+              "file_path"   => match[1],
+            }
           end
         end
       end
@@ -3270,22 +3258,18 @@ module Noir
         # NestJS patterns typically use ServeStaticModule in app.module.ts
         # ServeStaticModule.forRoot({ rootPath: join(__dirname, '..', 'public'), serveRoot: '/static' })
         content.scan(/ServeStaticModule\.forRoot\s*\(\s*\{[^}]*rootPath\s*:[^,}]*['"]([^'"]+)['"][^}]*serveRoot\s*:\s*['"]([^'"]+)['"]/) do |match|
-          if match.size >= 2
-            static_paths << {
-              "static_path" => match[2],
-              "file_path"   => match[1],
-            }
-          end
+          static_paths << {
+            "static_path" => match[2],
+            "file_path"   => match[1],
+          }
         end
 
         # Also try reverse order for NestJS
         content.scan(/ServeStaticModule\.forRoot\s*\(\s*\{[^}]*serveRoot\s*:\s*['"]([^'"]+)['"][^}]*rootPath\s*:[^,}]*['"]([^'"]+)['"]/) do |match|
-          if match.size >= 2
-            static_paths << {
-              "static_path" => match[1],
-              "file_path"   => match[2],
-            }
-          end
+          static_paths << {
+            "static_path" => match[1],
+            "file_path"   => match[2],
+          }
         end
       end
 
