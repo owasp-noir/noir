@@ -37,9 +37,12 @@ module Analyzer::Php
     # the group applies.
     # `uses` is the closure's `use ($a, $b)` capture list, `captured` the
     # values the body's variables hold on entry. `prefix` is nil when the
-    # group sets one that does not evaluate.
+    # group sets one that does not evaluate. `where` is the placeholder
+    # constraints the group sets (`Route::whereNumber('id')->group(...)`,
+    # `'where' => [...]`).
     private record RouteGroup, prefix : String?, body : String, body_start : Int32, body_end : Int32, controller : String?,
-      namespace : String?, middleware : Array(String), uses : Array(String), captured : Hash(String, String?)
+      namespace : String?, middleware : Array(String), uses : Array(String), captured : Hash(String, String?),
+      where : Hash(String, String)
 
     # `chain` is the fluent prelude before the call (`middleware('auth')->`).
     private record ResourceRouteCall, resource : String, statement : String, start_pos : Int32, chain : String
@@ -65,7 +68,8 @@ module Analyzer::Php
       middleware : Array(String),
       arrays : Hash(String, LiteralArray),
       scopes : Array(Range(Int32, Int32)),
-      values : ValueScope
+      values : ValueScope,
+      constraints : Hash(String, String)
 
     # {body, controller file, body start line, request params, handler,
     # middleware the routed controller's constructor applies to the action,
@@ -109,10 +113,14 @@ module Analyzer::Php
       # `channels.php` (broadcast channels) contribute nothing.
       if laravel_route_file?(path)
         endpoints.concat(analyze_routes_file(path))
+      elsif laravel_service_provider?(path)
+        endpoints.concat(analyze_provider_routes(path))
       end
 
       if path.ends_with?("/bootstrap/app.php")
         endpoints.concat(analyze_health_route(path))
+        endpoints.concat(analyze_bootstrap_broadcasting(path))
+        endpoints.concat(analyze_storage_routes(path))
       end
 
       # Analyze Laravel controller files
@@ -134,6 +142,24 @@ module Analyzer::Php
         File.basename(File.dirname(path)).in?("routes", "Routes")
     end
 
+    # A service provider, by the same test `route_file_prefixes` uses to read
+    # route wiring: `*Provider.php`, or any file under a `Providers/`
+    # directory (akaunting's is `app/Providers/Route.php`).
+    private def laravel_service_provider?(path : String) : Bool
+      path.ends_with?(".php") && (path.ends_with?("Provider.php") || path.includes?("/Providers/")) &&
+        !PhpEngine.test_path?(base_relative_path(path))
+    end
+
+    # A provider's `boot` can register routes itself rather than load a route
+    # file: `Route::get('/ping', ...)` in an AppServiceProvider, or a
+    # package's `Route::get('/health', ...)` beside its `loadRoutesFrom`.
+    # Laravel registers them unprefixed unless the provider wraps them in a
+    # group, so they are read like a route file loaded under no prefix.
+    private def analyze_provider_routes(path : String) : Array(Endpoint)
+      return [] of Endpoint unless read_file_content(path).includes?("Route::")
+      analyze_routes_file(path)
+    end
+
     private def analyze_routes_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       include_callee = callees_needed?
@@ -146,7 +172,7 @@ module Analyzer::Php
         expanded = Noir::PathScope.expand(path)
         prefix = @route_file_prefixes[expanded]? || default_route_file_prefix(path)
         middleware = @route_file_middleware[expanded]? || default_route_file_middleware(path)
-        endpoints = analyze_routes_content(php_code(content), prefix, path, include_callee, imports: imports, middleware: middleware,
+        endpoints = analyze_routes_content(route_facade_calls(php_code(content)), prefix, path, include_callee, imports: imports, middleware: middleware,
           prefix_unresolved: @route_file_prefix_unresolved.includes?(expanded))
       rescue e
         logger.debug "Error analyzing routes file #{path}: #{e}"
@@ -168,6 +194,237 @@ module Analyzer::Php
       return [] of Endpoint unless health
       details = Details.new(PathInfo.new(path, line_number_for_index(content, health.begin(0))))
       [Endpoint.new("/#{health[1].lstrip('/')}", "GET", [] of Param, details)]
+    end
+
+    # `->withBroadcasting($channels, [...attributes])`: the first argument may
+    # hold a call (`base_path('routes/channels.php')`); capture 1 is the
+    # attributes array, if any.
+    WITH_BROADCASTING_RE = /->\s*withBroadcasting\s*\(\s*(?:[^,()]|\([^()]*\))+(?:,\s*(?:attributes\s*:\s*)?(\[(?:[^\[\]]|\[[^\[\]]*\])*\]))?/i
+    # `withRouting(channels: __DIR__.'/../routes/channels.php')` or
+    # `channels: base_path('routes/channels.php')`: capture 1 is the path after
+    # `__DIR__`, capture 2 the one `base_path` is given.
+    WITH_ROUTING_CHANNELS_RE = /\bchannels\s*:\s*(?:__DIR__\s*\.\s*['"]([^'"]+)['"]|\\?base_path\s*\(\s*['"]([^'"]+)['"]\s*\))/i
+
+    # Laravel 11+ registers `Broadcast::routes()` (GET and POST
+    # `broadcasting/auth`) for `->withBroadcasting(...)`, under its
+    # attributes' prefix, and for `withRouting(channels: ...)` when that is a
+    # path to a file that exists (`ApplicationBuilder` checks it with
+    # `realpath`). `channels: null`, or a path this does not read, registers
+    # nothing here.
+    private def analyze_bootstrap_broadcasting(path : String) : Array(Endpoint)
+      content = read_file_content(path)
+      return [] of Endpoint unless content.includes?("withBroadcasting") || content.includes?("channels")
+      content = php_code(content)
+      lexer = Noir::PhpLexer.new(content)
+      registrations = [] of Tuple(String?, Int32)
+      content.scan(WITH_BROADCASTING_RE) do |m|
+        next unless lexer.in_code?(m.begin(0))
+        attributes = m[1]? || ""
+        registrations << {extract_group_prefix(attributes, ValueScope.new(path, EMPTY_IMPORTS)), m.begin(0)}
+      end
+      # Only `withRouting`'s own argument list: `withBroadcasting` names its
+      # first parameter `channels` too.
+      if (routing = content.match(/->\s*withRouting\s*\(/)) && lexer.in_code?(routing.begin(0)) &&
+         (close = lexer.matching_delimiter(routing.end(0) - 1)) &&
+         (m = content[routing.end(0)...close].match(WITH_ROUTING_CHANNELS_RE))
+        file = m[1]?.try { |relative| File.join(File.dirname(path), relative) } ||
+               File.join(File.dirname(File.dirname(path)), m[2])
+        at = routing.end(0) + m.begin(0)
+        registrations << {"", at} if lexer.in_code?(at) && scanned_file?(file)
+      end
+      endpoints = [] of Endpoint
+      registrations.each do |(prefix, at)|
+        details = Details.new(PathInfo.new(path, line_number_for_index(content, at)))
+        url = build_full_path(prefix || "", "broadcasting/auth")
+        {"GET", "POST"}.each do |method|
+          endpoint = Endpoint.new(url, method, [] of Param, details.dup)
+          endpoints << (prefix ? endpoint : endpoint.mark_resolution("prefix"))
+        end
+      end
+      endpoints
+    end
+
+    # Laravel 11.23+ (`FilesystemServiceProvider::serveFiles`) serves every
+    # `local` disk whose config sets `'serve' => true`: `GET <uri>/{path}`,
+    # and from 12.52 also `PUT <uri>/{path}` (temporary upload URLs), both
+    # with `path` constrained to `.*`. `<uri>` is the path of the disk's
+    # `url`, or `/storage` when it sets none. The app's `disks` are merged
+    # over the framework's by key, and from 12.0 the framework's own `local`
+    # disk is served, so an app whose config has no `local` disk (or no
+    # config/filesystems.php) serves `/storage/{path}` too.
+    STORAGE_SERVE_SINCE         = {11, 23, 0}
+    STORAGE_DEFAULT_LOCAL_SINCE = {12, 0, 0}
+    STORAGE_UPLOAD_SINCE        = {12, 52, 0}
+    STORAGE_ROUTE_CONSTRAINTS   = {"path" => ".*"}
+
+    private def analyze_storage_routes(bootstrap : String) : Array(Endpoint)
+      root = File.dirname(File.dirname(bootstrap))
+      bound = laravel_framework_bound(root)
+      # An unknown version is taken to be a current release for the disks the
+      # app's own config serves, but the framework's own `local` disk is only
+      # added when the version is known to serve it.
+      return [] of Endpoint unless framework_allows?(bound, STORAGE_SERVE_SINCE)
+      upload = framework_allows?(bound, STORAGE_UPLOAD_SINCE)
+      default_local = framework_allows?(bound, STORAGE_DEFAULT_LOCAL_SINCE, unknown: false)
+
+      served = [] of Tuple(String, PathInfo)
+      config = File.join(root, "config", "filesystems.php")
+      disks = scanned_file?(config) ? storage_disks(config) : {} of String => Tuple(String?, Int32)?
+      disks.each_value do |disk|
+        next unless disk
+        uri, line = disk
+        served << {uri, PathInfo.new(config, line)} if uri
+      end
+      served << {"/storage", PathInfo.new(bootstrap)} if default_local && !disks.has_key?("local")
+
+      methods = upload ? ["GET", "PUT"] : ["GET"]
+      served.flat_map do |(uri, location)|
+        route = "/#{uri.strip('/')}/{path}".gsub(%r{/+}, "/")
+        url = constrain_placeholders(route, STORAGE_ROUTE_CONSTRAINTS)
+        methods.map { |method| Endpoint.new(url, method, extract_brace_path_params(route), Details.new(location)) }
+      end
+    rescue e
+      logger.debug "Error reading Laravel storage routes for #{bootstrap}: #{e}"
+      [] of Endpoint
+    end
+
+    # Each disk in config/filesystems.php by name: nil when it is not served,
+    # else the URI it is served at (nil when its `url` has a computed path)
+    # and the line of its `serve`.
+    private def storage_disks(config : String) : Hash(String, Tuple(String?, Int32)?)
+      disks = {} of String => Tuple(String?, Int32)?
+      content = php_code(read_file_content(config))
+      parser = Noir::PhpBlockParser.new(content)
+      ret = nil
+      content.scan(/\breturn\s*\[/) do |m|
+        ret = m if parser.lexer.in_code?(m.begin(0)) && parser.path(m.begin(0)).empty?
+      end
+      return disks unless ret && (list = keyed_array_value(parser, ret.end(0) - 1, "disks"))
+      parser.array_entries(list[0]).try &.each do |disk|
+        next unless (key = disk.key) && (name = php_string_key(parser, key))
+        disks[name] = nil
+        next unless parser.lexer.masked[disk.value.begin]? == '['
+        settings = {} of String => Tuple(String, Int32)
+        parser.array_entries(disk.value.begin).try &.each do |entry|
+          next unless (setting = entry.key) && (setting_name = php_string_key(parser, setting))
+          settings[setting_name] = {parser.lexer.source(entry.value).strip, entry.value.begin}
+        end
+        next unless settings["driver"]?.try(&.[0]).try(&.matches?(/\A(['"])local\1\z/)) &&
+                    (serve = settings["serve"]?) && serve[0].downcase == "true"
+        uri = settings["url"]?.try { |url| storage_url_path(url[0]) } || (settings.has_key?("url") ? nil : "/storage")
+        disks[name] = {uri, line_number_for_index(content, serve[1])}
+      end
+      disks
+    end
+
+    # The path of a disk's `url`, as `parse_url(...)['path']` gives it: a
+    # literal URL (`'https://cdn.test/files'`, `'/files'`), or a literal path
+    # appended to the app URL (`env('APP_URL').'/storage'`). Nil when the path
+    # is computed.
+    private def storage_url_path(value : String) : String?
+      if literal = value.match(/\A(['"])([^'"$\\]*)\1\z/)
+        return literal[2].sub(%r{\A[a-z][\w+.-]*://[^/]*}i, "")
+      end
+      value.match(/\.\s*(['"])(\/[^'"$\\]*)\1\s*\z/).try(&.[2])
+    end
+
+    alias FrameworkVersion = Tuple(Int32, Int32, Int32)
+    # The newest laravel/framework release an app runs, as {version,
+    # inclusive}: the installed one from composer.lock, else the highest the
+    # `require` constraint in composer.json admits (Composer installs the
+    # newest release it allows). An unbounded constraint (`>=11`, `*`) has no
+    # bound. Nil when neither file names one, or the constraint is not one
+    # this reads.
+    UNBOUNDED_FRAMEWORK = { {Int32::MAX, 0, 0}, true }
+
+    private def laravel_framework_bound(root : String) : Tuple(FrameworkVersion, Bool)?
+      lock = File.join(root, "composer.lock")
+      if scanned_file?(lock)
+        JSON.parse(read_file_content(lock))["packages"]?.try(&.as_a?).try &.each do |package|
+          next unless package["name"]?.try(&.as_s?) == "laravel/framework"
+          version = package["version"]?.try(&.as_s?).try(&.match(/\Av?(\d+)\.(\d+)(?:\.(\d+))?/)) || break
+          return { {version[1].to_i, version[2].to_i, version[3]?.try(&.to_i) || 0}, true }
+        end
+      end
+      manifest = File.join(root, "composer.json")
+      return unless scanned_file?(manifest)
+      constraint = JSON.parse(read_file_content(manifest))["require"]?.try(&.["laravel/framework"]?).try(&.as_s?)
+      constraint.try { |text| composer_upper_bound(text) }
+    rescue JSON::ParseException
+      nil
+    end
+
+    # Whether a framework within `bound` can be at least `since`; `unknown`
+    # when there is no bound to go by.
+    private def framework_allows?(bound : Tuple(FrameworkVersion, Bool)?, since : FrameworkVersion, unknown : Bool = true) : Bool
+      return unknown unless bound
+      version, inclusive = bound
+      inclusive ? version >= since : version > since
+    end
+
+    # The highest version a Composer constraint admits: the highest over its
+    # `||` alternatives, the lowest over an alternative's space- or
+    # comma-separated conditions. Nil when any part is not read.
+    private def composer_upper_bound(constraint : String) : Tuple(FrameworkVersion, Bool)?
+      best = nil
+      constraint.strip.split(/\s*\|\|?\s*/).each do |alternative|
+        bound = composer_alternative_bound(alternative) || return
+        best = bound if best.nil? || bound_above?(bound, best)
+      end
+      best
+    end
+
+    private def composer_alternative_bound(alternative : String) : Tuple(FrameworkVersion, Bool)?
+      if range = alternative.match(/\A(\S+)\s+-\s+(\S+)\z/)
+        # `11.0 - 12.5`: a partial upper version is a wildcard (`< 12.6`).
+        return composer_condition_bound(range[2].count('.') >= 2 ? "<=#{range[2]}" : "#{range[2]}.*")
+      end
+      lowest = nil
+      # `>= 11.0 <12` is two conditions: an operator may be spaced from its version.
+      alternative.gsub(/(<=|>=|!=|==?|<|>|\^|~)\s+/, "\\1").split(/\s*,\s*|\s+/).reject(&.empty?).each do |condition|
+        bound = composer_condition_bound(condition) || return
+        lowest = bound if lowest.nil? || bound_above?(lowest, bound)
+      end
+      lowest
+    end
+
+    COMPOSER_CONDITION_RE = /\A(\^|~|<=|<|>=|>|!=|==?)?\s*v?(\d+)(?:\.(\d+|\*|x))?(?:\.(\d+|\*|x))?(?:\.\d+)?(?:-[\w.]+)?(?:@\w+)?\z/i
+
+    # One condition's upper bound, as Composer's VersionParser reads it.
+    private def composer_condition_bound(condition : String) : Tuple(FrameworkVersion, Bool)?
+      condition = condition.sub(/@\w+\z/, "")
+      return UNBOUNDED_FRAMEWORK if condition.in?("*", "x", "X")
+      return unless m = condition.match(COMPOSER_CONDITION_RE)
+      op = m[1]? || ""
+      major = m[2].to_i
+      minor_text, patch_text = m[3]?, m[4]?
+      return UNBOUNDED_FRAMEWORK if op.in?(">=", ">", "!=")
+      wildcard = ->(text : String?) { text.nil? || text == "*" || text.downcase == "x" }
+      minor = minor_text.try(&.to_i?) || 0
+      patch = patch_text.try(&.to_i?) || 0
+      case op
+      when "^"
+        major > 0 || minor_text.nil? ? { {major + 1, 0, 0}, false } : { {0, minor + 1, 0}, false }
+      when "~"
+        patch_text.nil? || minor_text.nil? ? { {major + 1, 0, 0}, false } : { {major, minor + 1, 0}, false }
+      when "<"  then { {major, minor, patch}, false }
+      when "<=" then { {major, minor, patch}, true }
+      else
+        # A wildcard in the minor or patch place (`11.*`, `12.51.*`), else an
+        # exact version; a partial one (`12.51`) means its `.0` release.
+        if minor_text && wildcard.call(minor_text)
+          { {major + 1, 0, 0}, false }
+        elsif minor_text && patch_text && wildcard.call(patch_text)
+          { {major, minor + 1, 0}, false }
+        else
+          { {major, minor, patch}, true }
+        end
+      end
+    end
+
+    # Whether bound `a` admits a newer version than bound `b`.
+    private def bound_above?(a : Tuple(FrameworkVersion, Bool), b : Tuple(FrameworkVersion, Bool)) : Bool
+      a[0] > b[0] || (a[0] == b[0] && a[1] && !b[1])
     end
 
     # A custom middleware can read request inputs before the controller does
@@ -293,12 +550,44 @@ module Analyzer::Php
     APP_ROUTE_INCLUDE_RE   = /\b(?:require|include)(?:_once)?\s*\(?\s*\\?app_path\s*\(\s*\z/
     APP_ROUTE_GROUP_ARG_RE = /\G\s*(?:,\s*)?\\?app_path\s*\(\s*(['"])[^'"\n]*\.php\1\s*,?\s*\)\s*,?\s*\)/i
 
+    ROUTE_FACADE_ALIAS_RE = /\buse\s+\\?Illuminate\\Support\\Facades\\Route\s+as\s+(\w+)\s*;/
+    # The router itself: the `$router` a route file is loaded with
+    # (`RouteFileRegistrar` requires the file with it in scope), the one a
+    # group callback is handed (`Router::group` calls it with the router),
+    # and `app('router')`.
+    ROUTER_RECEIVER_RE = /(?<![\w$>:])(?:\$router|\bapp\s*\(\s*['"]router['"]\s*\))\s*->\s*(?=\w+\s*\()/
+
+    # `content` with every other way of reaching the router written as the
+    # `Route::` facade the route scans read: an aliased facade
+    # (`use …\Facades\Route as R;`, then `R::get(...)`), `$router->get(...)`
+    # and `app('router')->get(...)` register what `Route::get(...)` does. A
+    # receiver is padded in front to keep its length, and keeps its
+    # newlines, so line numbers stay put. Only code is rewritten: the same
+    # text in a string literal or a comment is left as written.
+    private def route_facade_calls(content : String) : String
+      aliased = content.match(ROUTE_FACADE_ALIAS_RE)
+      receivers = content.includes?("router")
+      return content unless aliased || receivers
+      lexer = Noir::PhpLexer.new(content)
+      if receivers
+        # Same length out as in, so `lexer` still maps the result.
+        content = content.gsub(ROUTER_RECEIVER_RE) do |receiver, m|
+          next receiver unless lexer.in_code?(m.begin(0))
+          newlines = receiver.count('\n')
+          "\n" * newlines + "Route::".rjust(receiver.size - newlines)
+        end
+      end
+      if aliased
+        content = content.gsub(/(?<![\w$\\])#{aliased[1]}::/) do |call, m|
+          lexer.in_code?(m.begin(0)) ? "Route::" : call
+        end
+      end
+      content
+    end
+
     private def collect_route_wiring(content : String, source_path : String, base : String, prefixes : Hash(String, String), middleware : Hash(String, Array(String)),
                                      unresolved : Set(String), sibling_refs : Bool = false) : Nil
-      # `use Illuminate\Support\Facades\Route as Facade;` -> read `Facade::` as `Route::`.
-      if aliased = content.match(/\buse\s+\\?Illuminate\\Support\\Facades\\Route\s+as\s+(\w+)\s*;/)
-        content = content.gsub(/\b#{aliased[1]}::/, "Route::")
-      end
+      content = route_facade_calls(content)
       parser = Noir::PhpBlockParser.new(content)
       lexer = parser.lexer
       # {open paren, close paren, prefix (nil: not read), middleware} of
@@ -423,7 +712,9 @@ module Analyzer::Php
     # (`Paths::HOME`, `Ver::V1->value`), which `eval_php_string` reads; the
     # route is skipped when that does not resolve. Named `path`.
     PATH_CONST = %q(\\?[A-Za-z_][\w\\]*::(?!class\b)\w++(?:\s*->\s*value\b)?(?!\s*(?:[\x28\[]|::|->)))
-    PATH_ARG   = "(?<path>(?:" + PATH_LITERAL + "|" + PATH_CONST + ")" + PATH_TAIL + ")"
+    # Or with a variable (`Route::get($base . '/x', …)`), read the same way.
+    PATH_VAR = %q(\$\w++(?!\s*(?:[\x28\[]|::|->)))
+    PATH_ARG = "(?<path>(?:" + PATH_LITERAL + "|" + PATH_CONST + "|" + PATH_VAR + ")" + PATH_TAIL + ")"
 
     # `Route::get('/x', …)` and friends: the verb is capture 1, the path
     # capture 2.
@@ -454,6 +745,20 @@ module Analyzer::Php
     # registers a GET route. Capture 1 is the path.
     VOLT_ROUTE_REGEX = /\bVolt::route\s*\(\s*['"]([^'"]+)['"]\s*,/mi
 
+    # `Route::fallback(…)`: the match ends where the action argument starts.
+    FALLBACK_REGEX = /Route::fallback\s*\(\s*/mi
+    # Router::fallback registers `{fallbackPlaceholder}` with this constraint.
+    FALLBACK_CONSTRAINTS = {"fallbackPlaceholder" => ".*"}
+
+    # laravel/ui's `Auth::routes([...options])`: capture 1 is the options
+    # array, if any. The array patterns here allow one level of nesting.
+    AUTH_ROUTES_REGEX = /\bAuth::routes\s*\(\s*(\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*\)/mi
+    # `Broadcast::routes([...attributes])`, its alias `channelRoutes` and
+    # `userRoutes`: capture 1 is the method, capture 2 the attributes array.
+    BROADCAST_ROUTES_REGEX = /\bBroadcast::(routes|channelRoutes|userRoutes)\s*\(\s*(\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*\)/mi
+    # laravel/mcp's `Mcp::web('/mcp', Server::class)`. Named capture `path`.
+    MCP_WEB_REGEX = /\bMcp::web\s*\(\s*#{PATH_ARG}\s*,/mi
+
     # Any `Route::…('path', …` registration, whatever verb or chain precedes
     # it. Used only to locate handler-closure bodies up front; the six scans
     # above are what actually decide which registrations become endpoints.
@@ -473,7 +778,8 @@ module Analyzer::Php
                                        budget : LoopBudget = LoopBudget.new,
                                        loop_body : Bool = false,
                                        prefix_unresolved : Bool = false,
-                                       captured : Hash(String, String?) = NO_CAPTURES) : Array(Endpoint)
+                                       captured : Hash(String, String?) = NO_CAPTURES,
+                                       constraints : Hash(String, String) = NO_CONSTRAINTS) : Array(Endpoint)
       endpoints = [] of Endpoint
       # One structural pass over this file/body. `PhpLexer` masks strings,
       # comments and heredoc/nowdoc bodies a single time; every
@@ -497,7 +803,7 @@ module Analyzer::Php
       expanded_loops = expand_route_loops(content, lexer, arrays, budget) do |body, body_start, visible|
         analyze_routes_content(body, prefix, file_path, include_callee, base_line + offsets.line(body_start) - 1, imports, php_mode: true,
           controller: controller, namespace: namespace, middleware: middleware, arrays: visible, budget: budget, loop_body: true,
-          prefix_unresolved: prefix_unresolved)
+          prefix_unresolved: prefix_unresolved, constraints: constraints)
       end
       loop_bodies = expanded_loops.map(&.[0])
       route_groups.reject! { |group| loop_bodies.any?(&.includes?(group.body_start)) }
@@ -512,7 +818,7 @@ module Analyzer::Php
       handler_bodies = collect_handler_bodies(offsets, base_line, lexer)
       flag_unresolved_route_args(content, lexer, handler_bodies + loop_bodies, budget) if loop_body
       handler_bodies.concat(loop_bodies)
-      ctx = RouteScanContext.new(offsets, file_path, include_callee, base_line, lexer, imports, route_groups, skip_ranges, handler_bodies, controller, namespace, middleware, arrays, scopes, values)
+      ctx = RouteScanContext.new(offsets, file_path, include_callee, base_line, lexer, imports, route_groups, skip_ranges, handler_bodies, controller, namespace, middleware, arrays, scopes, values, constraints)
 
       # 1. Verb routes. Every scan below walks the body the same way, with the
       # same guards — `each_laravel_route` holds that walk once. What differs
@@ -523,14 +829,14 @@ module Analyzer::Php
 
       # Simple routes: Route::get, Route::post, etc.
       each_laravel_route(ctx, VERB_REGEX) do |route_match|
-        verb, route_path = route_match[1], laravel_path_arg(route_match[2], ctx.values)
+        verb, route_path = route_match[1], laravel_path_arg(route_match[2], route_scope(ctx, route_match))
         emit_handler_route(endpoints, ctx, route_match, [verb.upcase], build_full_path(prefix, route_path))
       end
 
       # The same verbs behind a fluent chain, which may carry a `->prefix(...)`.
       each_laravel_route(ctx, CHAINED_VERB_REGEX) do |route_match|
-        chain, verb, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], ctx.values)
-        full_path, unread = chained_full_path(prefix, chain, route_path, ctx.values.copy_with(at: ctx.offsets.begin(route_match)))
+        chain, verb, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], route_scope(ctx, route_match))
+        full_path, unread = chained_full_path(prefix, chain, route_path, route_scope(ctx, route_match))
         method = verb.upcase
         methods = method == "ANY" ? ANY_ROUTE_HTTP_METHODS : [method]
         marking_unread_prefix(endpoints, unread) { emit_handler_route(endpoints, ctx, route_match, methods, full_path) }
@@ -538,38 +844,71 @@ module Analyzer::Php
 
       # Route::match(['get', 'post'], ...) / Route::addRoute('QUERY', ...) — the verbs come from the array or string literal.
       each_laravel_route(ctx, MATCH_REGEX) do |route_match|
-        verb_array, route_path = route_match[1], laravel_path_arg(route_match[2], ctx.values)
+        verb_array, route_path = route_match[1], laravel_path_arg(route_match[2], route_scope(ctx, route_match))
         emit_handler_route(endpoints, ctx, route_match, extract_methods_from_array(verb_array), build_full_path(prefix, route_path))
       end
 
       # Chained Route::match / Route::addRoute
       each_laravel_route(ctx, CHAINED_MATCH_REGEX) do |route_match|
-        chain, verb_array, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], ctx.values)
-        full_path, unread = chained_full_path(prefix, chain, route_path, ctx.values.copy_with(at: ctx.offsets.begin(route_match)))
+        chain, verb_array, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], route_scope(ctx, route_match))
+        full_path, unread = chained_full_path(prefix, chain, route_path, route_scope(ctx, route_match))
         marking_unread_prefix(endpoints, unread) { emit_handler_route(endpoints, ctx, route_match, extract_methods_from_array(verb_array), full_path) }
       end
 
       # Route::any(...) — one registration standing for every verb.
       each_laravel_route(ctx, ANY_REGEX) do |route_match|
-        route_path = laravel_path_arg(route_match[1], ctx.values)
+        route_path = laravel_path_arg(route_match[1], route_scope(ctx, route_match))
         emit_handler_route(endpoints, ctx, route_match, ANY_ROUTE_HTTP_METHODS, build_full_path(prefix, route_path))
       end
 
       # Static routes: no handler to walk into.
       each_laravel_route(ctx, STATIC_ROUTE_REGEX) do |route_match|
-        kind, route_path = route_match[1], laravel_path_arg(route_match[2], ctx.values)
+        kind, route_path = route_match[1], laravel_path_arg(route_match[2], route_scope(ctx, route_match))
         emit_static_route(endpoints, ctx, route_match, build_full_path(prefix, route_path), static_route_methods(kind))
       end
 
       # Static routes behind a fluent chain.
       each_laravel_route(ctx, CHAINED_STATIC_ROUTE_REGEX) do |route_match|
-        chain, kind, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], ctx.values)
-        full_path, unread = chained_full_path(prefix, chain, route_path, ctx.values.copy_with(at: ctx.offsets.begin(route_match)))
+        chain, kind, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], route_scope(ctx, route_match))
+        full_path, unread = chained_full_path(prefix, chain, route_path, route_scope(ctx, route_match))
         marking_unread_prefix(endpoints, unread) { emit_static_route(endpoints, ctx, route_match, full_path, static_route_methods(kind)) }
       end
 
       each_laravel_route(ctx, VOLT_ROUTE_REGEX) do |route_match|
         emit_static_route(endpoints, ctx, route_match, build_full_path(prefix, route_match[1]), ["GET"])
+      end
+
+      # Route::fallback(...): GET `{fallbackPlaceholder}` under the current
+      # prefix, matching any remaining path.
+      each_laravel_route(ctx, FALLBACK_REGEX) do |route_match|
+        emit_handler_route(endpoints, ctx, route_match, ["GET"], build_full_path(prefix, "{fallbackPlaceholder}"), FALLBACK_CONSTRAINTS)
+      end
+
+      # Auth::routes(): laravel/ui's authentication routes, as its options select.
+      each_laravel_route(ctx, AUTH_ROUTES_REGEX) do |route_match|
+        routes = laravel_ui_auth_routes(route_match[1]? || "", namespace, file_path)
+        emit_registered_routes(endpoints, ctx, route_match, routes.map { |(method, uri)| {method, build_full_path(prefix, uri)} })
+      end
+
+      # Broadcast::routes() / userRoutes(): GET and POST on the auth endpoint,
+      # in a group with the given attributes (`['middleware' => ['web']]` when
+      # none are given).
+      each_laravel_route(ctx, BROADCAST_ROUTES_REGEX) do |route_match|
+        uri = route_match[1] == "userRoutes" ? "broadcasting/user-auth" : "broadcasting/auth"
+        attribute_prefix = extract_group_prefix(route_match[2]? || "", ctx.values.copy_with(at: offsets.begin(route_match)))
+        full_path = build_full_path(build_full_path(prefix, attribute_prefix || ""), uri)
+        marking_unread_prefix(endpoints, attribute_prefix.nil?) do
+          emit_registered_routes(endpoints, ctx, route_match, [{"GET", full_path}, {"POST", full_path}])
+        end
+      end
+
+      # laravel/mcp's Mcp::web(): GET and DELETE, which the package answers
+      # with 405, and the POST that runs the server. A chain on the call
+      # (`->middleware(...)`) applies only to the POST, the route it returns.
+      each_laravel_route(ctx, MCP_WEB_REGEX) do |route_match|
+        full_path = build_full_path(prefix, laravel_path_arg(route_match["path"], route_scope(ctx, route_match)))
+        emit_registered_routes(endpoints, ctx, route_match, [{"GET", full_path}, {"DELETE", full_path}], statement: "")
+        emit_registered_routes(endpoints, ctx, route_match, [{"POST", full_path}])
       end
 
       # 2. Resource routes: `resource`/`apiResource`, their plural array forms
@@ -589,7 +928,7 @@ module Analyzer::Php
           resource_entries(kind, call, lexer, call_line).each do |name, statement, line|
             templates = resource_route_templates(resource_prefix, name, parameter_overrides, kind, statement.matches?(SHALLOW_RE))
             marking_unread_prefix(endpoints, chain_prefix.nil?) do
-              endpoints.concat(create_resource_endpoints(templates, file_path, line, actions, statement, include_callee, imports, resource_controller_cache, middleware, scoped_arrays(arrays, scopes, call.start_pos), call.start_pos, namespace))
+              endpoints.concat(create_resource_endpoints(templates, file_path, line, actions, statement, include_callee, imports, resource_controller_cache, middleware, scoped_arrays(arrays, scopes, call.start_pos), call.start_pos, namespace, constraints))
             end
           end
         end
@@ -604,7 +943,8 @@ module Analyzer::Php
         endpoints.concat(analyze_routes_content(group.body, new_prefix, file_path, include_callee, group_base_line, imports, php_mode: true,
           controller: group.controller || controller, namespace: nested_namespace(namespace, group.namespace), middleware: middleware + group.middleware,
           arrays: arrays_captured_by(arrays, group.uses, group.body_start), budget: budget, loop_body: loop_body,
-          prefix_unresolved: prefix_unresolved || group.prefix.nil?, captured: group.captured))
+          prefix_unresolved: prefix_unresolved || group.prefix.nil?, captured: group.captured,
+          constraints: group.where.empty? ? constraints : constraints.merge(group.where)))
       end
 
       # 4. The expanded loops' routes.
@@ -649,7 +989,7 @@ module Analyzer::Php
                  enters_laravel_group_body?(start, offsets.end(route_match), ctx.route_groups) ||
                  inside_php_skip_range?(start, ctx.skip_ranges) ||
                  inside_handler_body?(start, ctx.handler_bodies) ||
-                 unresolved_constant_path?(route_match, ctx.values)
+                 unresolved_constant_path?(route_match, ctx.values.copy_with(at: start))
                 offsets.end(route_match)
               else
                 yield route_match
@@ -657,10 +997,17 @@ module Analyzer::Php
       end
     end
 
-    # A path argument that opens with a constant the evaluator cannot read.
+    # A path argument that opens with a constant or a variable the evaluator
+    # cannot read.
     private def unresolved_constant_path?(route_match : Regex::MatchData, values : ValueScope) : Bool
       raw = route_match["path"]? || return false
       !raw.starts_with?('\'') && !raw.starts_with?('"') && eval_php_string(raw, values).nil?
+    end
+
+    # Where a route's own arguments are evaluated: at its registration, so a
+    # variable reads the last value assigned before it.
+    private def route_scope(ctx : RouteScanContext, route_match : Regex::MatchData) : ValueScope
+      ctx.values.copy_with(at: ctx.offsets.begin(route_match))
     end
 
     # Whether `offset` falls inside some route handler's closure body.
@@ -715,9 +1062,9 @@ module Analyzer::Php
                                    ctx : RouteScanContext,
                                    route_match : Regex::MatchData,
                                    methods : Array(String),
-                                   full_path : String) : Int32
-      full_path = "/" if full_path.empty? # `Route::get('', …)` outside any prefix
-      full_path = strip_binding_fields(full_path)
+                                   full_path : String,
+                                   constraints : Hash(String, String)? = nil) : Int32
+      full_path = laravel_uri(full_path)
       offsets = ctx.offsets
       action_pos = offsets.end(route_match)
       route_line = ctx.base_line + offsets.line(offsets.begin(route_match)) - 1
@@ -738,7 +1085,12 @@ module Analyzer::Php
       prelude = ctx.offsets.slice(offsets.begin(route_match), action_pos)
       tail = ctx.offsets.slice(next_pos, ctx.lexer.statement_end(next_pos))
       middleware_params = route_middleware_request_params(ctx.file_path, ctx.middleware + middleware_names(prelude + tail, ctx.imports))
-      url = constrain_placeholders(full_path, route_where_constraints(ctx, next_pos, tail))
+      # Laravel applies the group's constraints and the registrar chain's when
+      # it creates the route, then the registration's own (a fallback's
+      # `.*`), then the route's own `->where()`; a later one wins.
+      chain = chain_where_constraints(prelude)
+      chain = chain.merge(constraints) if constraints
+      url = constrain_placeholders(full_path, merged_constraints(ctx.constraints, chain, route_where_constraints(ctx, next_pos, tail)))
       controller_names = action.try(&.[5]) || NO_CTOR_NAMES
       check = (handler_body || action.try(&.[0])).try { |body| handler_user_check(body) }
 
@@ -761,8 +1113,17 @@ module Analyzer::Php
     # placeholder span slashes and `[0-9]+` makes `/x/new` fall through to the
     # next route; the URL keeps the constraint as `{path:.*}` (Laravel is in
     # `URLPath::REGEX_PLACEHOLDER_TECHS`).
-    WHERE_CALL_RE = /->\s*(where|whereNumber|whereAlpha|whereAlphaNumeric)\s*\(/
-    WHERE_FIXED   = {"whereNumber" => "[0-9]+", "whereAlpha" => "[a-zA-Z]+", "whereAlphaNumeric" => "[a-zA-Z0-9]+"}
+    WHERE_CALL_RE = /->\s*(where|whereNumber|whereAlpha|whereAlphaNumeric|whereUuid|whereUlid|whereIn)\s*\(/
+    # The shorthands' patterns, as `CreatesRegularExpressionRouteConstraints`
+    # spells them.
+    WHERE_FIXED = {
+      "whereNumber"       => "[0-9]+",
+      "whereAlpha"        => "[a-zA-Z]+",
+      "whereAlphaNumeric" => "[a-zA-Z0-9]+",
+      "whereUuid"         => "[\\da-fA-F]{8}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{12}",
+      "whereUlid"         => "[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}",
+    }
+    NO_CONSTRAINTS = {} of String => String
 
     # Constraints the route statement continuing at `from` (past its handler,
     # so a query builder `->where(...)` inside a closure body is not read)
@@ -775,16 +1136,78 @@ module Analyzer::Php
       while (m = ctx.offsets.match(WHERE_CALL_RE, pos)) && (open = ctx.offsets.end(m) - 1) < to
         pos = open + 1
         next unless ctx.lexer.in_code?(open) && (close = ctx.lexer.matching_delimiter(open))
-        args = ctx.offsets.slice(open + 1, close)
-        if fixed = WHERE_FIXED[m[1]]?
-          args.scan(/['"](\w+)['"]/) { |name| constraints[name[1]] = fixed }
-        elsif pair = args.match(/\A\s*['"](\w+)['"]\s*,\s*(['"])(.+?)\2\s*\z/m)
-          constraints[pair[1]] = pair[3]
-        else
-          args.scan(/['"](\w+)['"]\s*=>\s*(['"])(.+?)\2/) { |entry| constraints[entry[1]] = entry[3] }
-        end
+        collect_where_args(m[1], ctx.offsets.slice(open + 1, close), constraints)
       end
       constraints
+    end
+
+    # One `where`-family call's arguments into `constraints`: a shorthand's
+    # fixed pattern for each name it lists, `whereIn`'s literal values joined
+    # with `|` (as Laravel implodes them), a `(name, pattern)` pair or a
+    # `[name => pattern]` array. `pair: false` reads a route registrar's
+    # `where`, which takes only the array.
+    private def collect_where_args(kind : String, args : String, constraints : Hash(String, String), pair : Bool = true) : Nil
+      if kind == "whereIn"
+        return unless m = args.match(/\A\s*(\[[^\[\]]*\]|['"]\w+['"])\s*,\s*\[([^\[\]]*)\]\s*\z/m)
+        values = m[2].scan(/(['"])([^'"]*)\1/).map(&.[2])
+        # Only literal strings: an enum case or a variable has no value here.
+        return if values.empty? || !m[2].gsub(/(['"])[^'"]*\1/, "").delete(", \n\t\r").empty?
+        m[1].scan(/['"](\w+)['"]/) { |name| constraints[name[1]] = values.join('|') }
+      elsif fixed = WHERE_FIXED[kind]?
+        args.scan(/['"](\w+)['"]/) { |name| constraints[name[1]] = fixed }
+      elsif pair && (match = args.match(/\A\s*['"](\w+)['"]\s*,\s*(['"])(.+?)\2\s*\z/m))
+        constraints[match[1]] = match[3]
+      elsif args.lstrip.starts_with?('[')
+        args.scan(/['"](\w+)['"]\s*=>\s*(['"])(.+?)\2/) { |entry| constraints[entry[1]] = entry[3] }
+      end
+    end
+
+    # A route registrar's constraints: `Route::whereNumber('id')->group(...)`,
+    # `Route::where(['id' => '[0-9]+'])->get(...)`, or a group's
+    # `'where' => [...]` option. The registrar keeps a single `where`
+    # attribute, so the last call of a chain replaces the earlier ones.
+    REGISTRAR_WHERE_CALL_RE = /(?:->|::)\s*(where|whereNumber|whereAlpha|whereAlphaNumeric|whereUuid|whereUlid|whereIn)\s*\(/
+    GROUP_WHERE_KEY_RE      = /['"]where['"]\s*=>\s*\[/
+
+    private def chain_where_constraints(prelude : String) : Hash(String, String)
+      return NO_CONSTRAINTS unless prelude.includes?("where")
+      last = nil
+      prelude.scan(REGISTRAR_WHERE_CALL_RE) do |m|
+        stop = php_scan(prelude, m.end(0), "")
+        last = {m[1], prelude[m.end(0)...stop]} if prelude[stop]? == ')'
+      end
+      if last
+        constraints = {} of String => String
+        collect_where_args(last[0], last[1], constraints, pair: false)
+        return constraints
+      end
+      if key = prelude.match(GROUP_WHERE_KEY_RE)
+        open = key.end(0) - 1
+        stop = php_scan(prelude, open + 1, "")
+        if prelude[stop]? == ']'
+          constraints = {} of String => String
+          collect_where_args("where", prelude[open..stop], constraints, pair: false)
+          return constraints
+        end
+      end
+      NO_CONSTRAINTS
+    end
+
+    # Laravel merges a group's constraints (outer, then inner), then the
+    # registrar chain's on the route, then the route's own `->where()`;
+    # a later one wins for the same parameter.
+    private def merged_constraints(group : Hash(String, String), chain : Hash(String, String), own : Hash(String, String)) : Hash(String, String)
+      return own if group.empty? && chain.empty?
+      group.merge(chain).merge(own)
+    end
+
+    # The URI Laravel registers for a joined path: `Router::prefix` trims
+    # the slashes off both ends of the group prefix and of the URI before
+    # joining them, so `prefix('/pp/')` with `get('/')` is `/pp` and
+    # `get('x/')` is `/x`. `Route::get('', …)` outside any prefix is `/`.
+    # A binding field is dropped too (`strip_binding_fields`).
+    private def laravel_uri(path : String) : String
+      "/#{strip_binding_fields(path).strip('/')}"
     end
 
     # `{post:slug}` names the Eloquent column a model is bound by; the URL
@@ -798,11 +1221,14 @@ module Analyzer::Php
     # `{name}` -> `{name:regex}`. Laravel (via Symfony) drops a leading `^`
     # and trailing `$` from the requirement; a pattern the placeholder syntax
     # cannot carry is left off.
+    #
+    # An optional parameter keeps its marker before the constraint:
+    # `{page?}` with `where('page', '.*')` is `{page?:.*}`.
     private def constrain_placeholders(path : String, constraints : Hash(String, String)) : String
       return path if constraints.empty?
-      path.gsub(/\{(\w+)\}/) do |whole, m|
+      path.gsub(/\{(\w+)(\?)?\}/) do |whole, m|
         next whole unless regex = constraints[m[1]]?
-        placeholder = "{#{m[1]}:#{regex.lchop('^').rchop('$')}}"
+        placeholder = "{#{m[1]}#{m[2]?}:#{regex.lchop('^').rchop('$')}}"
         Noir::URLPath::REGEX_PLACEHOLDER_RE.match(placeholder).try(&.[0]) == placeholder ? placeholder : whole
       end
     end
@@ -816,18 +1242,82 @@ module Analyzer::Php
                                   route_match : Regex::MatchData,
                                   full_path : String,
                                   methods : Array(String)) : Int32
-      full_path = strip_binding_fields(full_path)
-      route_line = ctx.base_line + ctx.offsets.line(ctx.offsets.begin(route_match)) - 1
       match_end = ctx.offsets.end(route_match)
-      statement = ctx.offsets.slice(ctx.offsets.begin(route_match), ctx.lexer.statement_end(match_end))
+      statement_end = ctx.lexer.statement_end(match_end)
+      # The route's own `->where(...)`: these return a `Route` like any other
+      # registration.
+      own = route_where_constraints(ctx, match_end, ctx.offsets.slice(match_end, statement_end))
+      emit_registered_routes(endpoints, ctx, route_match, methods.map { |method| {method, full_path} }, own: own)
+    end
+
+    # Append one endpoint per `{method, path}` a statement registers with no
+    # handler in the application to walk into: a static route, or the routes
+    # a framework or package macro adds (`Auth::routes()`). Middleware and
+    # guards come from the group and from `statement` (by default the whole
+    # statement, so `Broadcast::routes(['middleware' => ...])` counts). The
+    # group's constraints apply to every route the group creates; `own` adds
+    # the statement's `->where()`.
+    # Returns the position to resume scanning from.
+    private def emit_registered_routes(endpoints : Array(Endpoint),
+                                       ctx : RouteScanContext,
+                                       route_match : Regex::MatchData,
+                                       routes : Array(Tuple(String, String)),
+                                       statement : String? = nil,
+                                       own : Hash(String, String) = NO_CONSTRAINTS) : Int32
+      start = ctx.offsets.begin(route_match)
+      route_line = ctx.base_line + ctx.offsets.line(start) - 1
+      match_end = ctx.offsets.end(route_match)
+      statement ||= ctx.offsets.slice(start, ctx.lexer.statement_end(match_end))
       middleware_params = route_middleware_request_params(ctx.file_path, ctx.middleware + middleware_names(statement, ctx.imports))
-      methods.each do |http_method|
+      constraints = merged_constraints(ctx.constraints, NO_CONSTRAINTS, own)
+      routes.each do |(http_method, path)|
+        full_path = laravel_uri(path)
         params = extract_brace_path_params(full_path) + middleware_params
-        endpoint = Endpoint.new(full_path, http_method, dedup_params(params), Details.new(PathInfo.new(ctx.file_path, route_line)))
-        tag_route_guard(endpoint, ctx.file_path, ctx.middleware, statement, ctx.imports, scoped_arrays(ctx.arrays, ctx.scopes, ctx.offsets.begin(route_match)), ctx.offsets.begin(route_match))
+        endpoint = Endpoint.new(constrain_placeholders(full_path, constraints), http_method, dedup_params(params), Details.new(PathInfo.new(ctx.file_path, route_line)))
+        tag_route_guard(endpoint, ctx.file_path, ctx.middleware, statement, ctx.imports, scoped_arrays(ctx.arrays, ctx.scopes, start), start)
         endpoints << endpoint
       end
       match_end
+    end
+
+    # The routes laravel/ui's `Auth::routes()` registers, as `{method, uri}`.
+    # `login`, `logout`, `register` and `reset` default to on, `verify` to
+    # off, and `confirm` to whether `Auth\ConfirmPasswordController` exists
+    # in the namespace the macro's group sets: the enclosing one when
+    # `Auth\LoginController` exists there, else `App\Http\Controllers`
+    # nested in it.
+    private def laravel_ui_auth_routes(options : String, namespace : String?, file_path : String) : Array(Tuple(String, String))
+      flags = {} of String => Bool
+      options.scan(/['"](\w+)['"]\s*=>\s*(true|false)\b/i) { |m| flags[m[1].downcase] = m[2].downcase == "true" }
+      routes = [] of Tuple(String, String)
+      routes.concat([{"GET", "login"}, {"POST", "login"}]) if flags.fetch("login", true)
+      routes << {"POST", "logout"} if flags.fetch("logout", true)
+      routes.concat([{"GET", "register"}, {"POST", "register"}]) if flags.fetch("register", true)
+      if flags.fetch("reset", true)
+        routes.concat([{"GET", "password/reset"}, {"POST", "password/email"}, {"GET", "password/reset/{token}"}, {"POST", "password/reset"}])
+      end
+      confirm = flags.fetch("confirm") do
+        group = namespace && app_class_exists?("#{namespace}\\Auth\\LoginController", file_path) ? namespace : nested_namespace(namespace, "App\\Http\\Controllers")
+        app_class_exists?("#{group}\\Auth\\ConfirmPasswordController", file_path)
+      end
+      routes.concat([{"GET", "password/confirm"}, {"POST", "password/confirm"}]) if confirm
+      if flags.fetch("verify", false)
+        routes.concat([{"GET", "email/verify"}, {"GET", "email/verify/{id}/{hash}"}, {"POST", "email/resend"}])
+      end
+      routes
+    end
+
+    # Whether the project's PSR-4 map puts a file at `fqcn`.
+    private def app_class_exists?(fqcn : String, file_path : String) : Bool
+      root = composer_project_root(file_path)
+      return false if root.empty?
+      app_class_path(fqcn, root).try { |file| scanned_file?(file) } || false
+    end
+
+    # Whether the scan has `path`: an excluded or unregistered file counts as
+    # missing, as `CodeLocator#source_path?` decides.
+    private def scanned_file?(path : String) : Bool
+      !CodeLocator.instance.source_path?(path).nil?
     end
 
     # `Route::view` (and the page macros) is GET (and HEAD); a redirect is
@@ -840,24 +1330,42 @@ module Analyzer::Php
     PATH_PIECE_RE = /\G\s*\.?\s*(?:(['"])([^'"]*)\1|\$(?:\w+->)*(\w+)|(?:[\w\\]+::|\\?(?:\w+\\)*)?(\w+)\s*\((?:[^()'"]++|['"][^'"]*['"])*+\))/
 
     # The path a `PATH_ARG` capture stands for: literals concatenated, a
-    # `config('x.y')` with a literal default resolved, and any other
-    # expression kept as a `{name}` placeholder (`'/c/' . $prefix` ->
-    # `/c/{prefix}`).
+    # `config('x.y')` with a literal default resolved, a variable the file
+    # assigns a string (`$base = 'docs'`, also interpolated in a
+    # double-quoted literal) read as its value, and any other expression
+    # kept as a `{name}` placeholder (`'/c/' . $prefix` -> `/c/{prefix}`).
+    # `values.at` is where the route is registered.
     private def laravel_path_arg(raw : String, values : ValueScope) : String
-      return raw[1...-1] if raw.size >= 2 && raw.index(raw[0], 1) == raw.size - 1
+      if raw.size >= 2 && raw.index(raw[0], 1) == raw.size - 1
+        return raw[0] == '"' ? interpolate_php_string(raw[1...-1], values) : raw[1...-1]
+      end
       return eval_php_string(raw, values) || "" unless raw.starts_with?('\'') || raw.starts_with?('"')
       raw = resolve_config_calls(raw, values.file) if raw.includes?("config")
       path = String::Builder.new
       pos = 0
       while pos < raw.size && (m = raw.match(PATH_PIECE_RE, pos))
         if literal = m[2]?
-          path << literal
+          path << (m[1] == "\"" ? interpolate_php_string(literal, values) : literal)
+        elsif (name = m[3]?) && m[0].matches?(/\A\s*\.?\s*\$\w+\z/) && (value = php_variable(name, values, 0))
+          path << value
         else
           path << '{' << (m[3]? || m[4]) << '}'
         end
         pos = m.end(0)
       end
       path.to_s
+    end
+
+    INTERPOLATED_VAR_RE = /\{\$(\w+)\}|\$\{(\w+)\}|\$(\w++)(?!->|\[)/
+
+    # A double-quoted literal's text with each variable it interpolates
+    # (`$base`, `{$base}`, `${base}`) replaced by the string `values` says it
+    # holds. One that does not evaluate is left as written.
+    private def interpolate_php_string(text : String, values : ValueScope) : String
+      return text unless text.includes?('$')
+      text.gsub(INTERPOLATED_VAR_RE) do |whole, m|
+        php_variable(m[1]? || m[2]? || m[3], values, 0) || whole
+      end
     end
 
     # Path for a route registered behind a fluent chain. The chain is fed back
@@ -1730,7 +2238,7 @@ module Analyzer::Php
         body = lexer.source(closure.body)
         groups << RouteGroup.new(extract_group_prefix(prelude, values.copy_with(at: group_start)), body, body_start, body_end, controller, namespace,
           middleware_names(expand_middleware_vars(prelude, scoped_arrays(arrays, scopes, group_start), group_start), imports), uses,
-          closure_captures(body, values.copy_with(at: body_start)))
+          closure_captures(body, values.copy_with(at: body_start)), chain_where_constraints(prelude))
         body_end + 1
       end
       groups
@@ -1859,7 +2367,8 @@ module Analyzer::Php
                                           middleware : Array(String),
                                           arrays : Hash(String, LiteralArray),
                                           at : Int32,
-                                          namespace : String?) : Array(Endpoint)
+                                          namespace : String?,
+                                          constraints : Hash(String, String) = NO_CONSTRAINTS) : Array(Endpoint)
       endpoints = [] of Endpoint
       details = Details.new(PathInfo.new(file_path, line))
 
@@ -1873,7 +2382,8 @@ module Analyzer::Php
         params = extract_brace_path_params(path)
         params.concat(params_for_method(resolved[3], method, resolved[6])) if resolved
         params.concat(route_middleware_request_params(file_path, middleware + middleware_names(statement, imports)))
-        endpoint = Endpoint.new(path, method, dedup_params(params), details)
+        # The enclosing groups' constraints reach resource routes too.
+        endpoint = Endpoint.new(constrain_placeholders(path, constraints), method, dedup_params(params), details)
         endpoint.handler = resolved[4] if resolved
         tag_route_guard(endpoint, file_path, middleware, statement, imports, arrays, at, resolved.try { |hit| handler_user_check(hit[0]) }, resolved.try(&.[5]) || NO_CTOR_NAMES)
         if include_callee && resolved

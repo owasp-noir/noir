@@ -1,0 +1,29 @@
+# `withRouting(channels: ...)` registers the broadcasting auth routes when the
+# file it names exists, written with `__DIR__` or `base_path()`; a missing
+# file or `channels: null` registers none. No app has config/filesystems.php, and both
+# requires laravel/framework ^12.0, so the framework's own `local` disk serves
+# /storage in each app. Every route below is what
+# `php artisan route:list` lists for each app on Laravel 12.77.
+fixture: fixtures/php/laravel_routing_channels/
+counts: {techs: 2, endpoints: 16}
+endpoints:
+  - url: "/listed"
+    method: "GET"
+  - url: "/broadcasting/auth"
+    method: "GET"
+  - url: "/broadcasting/auth"
+    method: "POST"
+  - url: "/missing"
+    method: "GET"
+  - url: "/nulled"
+    method: "GET"
+  - url: "/based"
+    method: "GET"
+  - url: "/storage/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/storage/{path:.*}"
+    method: "PUT"
+    params:
+      - {name: "path", type: "path"}

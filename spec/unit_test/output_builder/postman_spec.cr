@@ -229,6 +229,21 @@ describe "OutputBuilderPostman URLs" do
     items[3]["request"]["url"]["raw"].as_s.should eq("{{baseUrl}}/users/:user-id")
   end
 
+  it "binds a constrained optional placeholder by its name" do
+    builder = OutputBuilderPostman.new(options)
+    builder.io = IO::Memory.new
+
+    # Laravel's `{page?:.*}`: the `?` marks the parameter optional. It is not
+    # part of the name, and not a query string.
+    docs = Endpoint.new("/docs/{page?:.*}", "GET")
+    docs.push_param(Param.new("page", "", "path"))
+    builder.print([docs])
+    items = JSON.parse(builder.io.to_s)["item"].as_a
+
+    items[0]["request"]["url"]["raw"].as_s.should eq("{{baseUrl}}/docs/:page")
+    items[0]["request"]["url"]["variable"][0]["key"].as_s.should eq("page")
+  end
+
   it "binds a catch-all {*name} / {**name} placeholder as :name" do
     builder = OutputBuilderPostman.new(options)
     builder.io = IO::Memory.new
