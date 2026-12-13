@@ -858,11 +858,11 @@ module Analyzer::Mobile
                                package : String) : Hash(String, String)
       metadata = {} of String => String
       metadata["via"] = via unless via.empty?
-      if actions.size > 0
+      unless actions.empty?
         metadata["action"] = actions.first
         metadata["actions"] = actions.join(", ")
       end
-      if categories.size > 0
+      unless categories.empty?
         metadata["category"] = categories.first
         metadata["categories"] = categories.join(", ")
       end

@@ -209,7 +209,7 @@ module Analyzer::Python
             if is_class_router
               # Replace the class expect params with the function expect params
               def_expect_params, _ = extract_params_from_decorator(path, lines, _class_def_index, :up)
-              if def_expect_params.size > 0
+              unless def_expect_params.empty?
                 expect_params = def_expect_params
               end
             end

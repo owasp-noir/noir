@@ -1147,7 +1147,7 @@ module Analyzer::Python
 
               # Replace the class expect params with the function expect params
               def_expect_params, _ = extract_params_from_decorator(path, lines, _class_def_index, :up)
-              if def_expect_params.size > 0
+              unless def_expect_params.empty?
                 expect_params = def_expect_params
               end
             end
@@ -1177,7 +1177,7 @@ module Analyzer::Python
               )
 
               # Add expect params as endpoint params
-              if expect_params.size > 0
+              unless expect_params.empty?
                 expect_params.each do |param|
                   # Change the param type to form if the endpoint method is POST
                   if endpoint.method == "GET"

@@ -1139,7 +1139,7 @@ module Noir
       base_prefix = local_groups[router_name]? || prefix_stack.join
       unless raw_path.starts_with?("/")
         group_root = (raw_path.empty? || raw_path.starts_with?('.')) && path_was_literal &&
-                     base_prefix.size > 0 && handler_text.size > 0
+                     !base_prefix.empty? && !handler_text.empty?
         return unless group_root
       end
 
