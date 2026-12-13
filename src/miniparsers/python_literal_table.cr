@@ -160,7 +160,7 @@ module Noir::PythonLiteralTable
         i = bind_string(chars, i, "", row, buffer) || return
       else
         depth += 1 if CLOSERS.has_key?(ch)
-        depth -= 1 if CLOSERS.values.includes?(ch)
+        depth -= 1 if CLOSERS.has_value?(ch)
         buffer << ch
         i += 1
       end
@@ -252,7 +252,7 @@ module Noir::PythonLiteralTable
         quote = ch
       elsif CLOSERS.has_key?(ch)
         depth += 1
-      elsif CLOSERS.values.includes?(ch)
+      elsif CLOSERS.has_value?(ch)
         depth -= 1
       end
     end
