@@ -733,7 +733,7 @@ module Noir::CLI::ScanCommand
         # here skipped the diff, so every removed endpoint went unreported
         # and `--fail-on removed` passed the change that removed them all.
         app.logger.info "Continuing so the diff can report what the old side had."
-      elsif app.passive_results.size > 0
+      elsif !app.passive_results.empty?
         app.logger.info "Noir found #{app.passive_results.size} passive results."
         # The detection walk still ran, so it can still have lost a subtree
         # — and this branch returns without ever reaching the `--strict`

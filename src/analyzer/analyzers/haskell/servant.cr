@@ -239,7 +239,7 @@ module Analyzer::Haskell
 
         block, next_index = collect_record_block(lines, open_index)
         routes = record_field_routes(block)
-        if routes.size > 0
+        unless routes.empty?
           results << {name: name, body: routes.join(" :<|> "), line: start_line}
         end
         i = next_index
@@ -520,7 +520,7 @@ module Analyzer::Haskell
           visited << key
           expanded = flatten_server_expression(binding[:body], handler_bodies, server_bindings, binding[:path], visited)
           visited.delete(key)
-          return expanded if expanded && expanded.size > 0
+          return expanded if expanded && !expanded.empty?
           return if server_binding
         end
       end

@@ -38,7 +38,7 @@ module Analyzer::Specification
           hosts = [] of String
         elsif directive?(line, "ServerName")
           args = directive_args(line, "ServerName")
-          hosts << args[0] if args.size > 0
+          hosts << args[0] unless args.empty?
         elsif directive?(line, "ServerAlias")
           directive_args(line, "ServerAlias").each { |alias_host| hosts << alias_host }
         elsif location = block_arg(line, "Location")

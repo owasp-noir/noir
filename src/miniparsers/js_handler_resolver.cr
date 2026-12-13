@@ -142,7 +142,7 @@ module Noir::JSHandlerResolver
     end
     # `module.exports = function (app, middleware, controllers)` whose callers
     # all hand it the same module.
-    if members.size > 0 && (target = parameter_module(file_path, base, reference_offset))
+    if !members.empty? && (target = parameter_module(file_path, base, reference_offset))
       return follow_members(text, target, members[0...-1], members.last)
     end
     # `const controllers = { helpers: require('../controllers/helpers') }`.

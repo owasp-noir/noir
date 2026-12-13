@@ -87,7 +87,7 @@ module Noir
         return scope.local[name] if scope.local.has_key?(name)
         return "#{scope.package}.#{name}" if project?("#{scope.package}.#{name}")
         found = scope.wildcards.map { |pkg| "#{pkg}.#{name}" }.select { |fqn| project?(fqn) }
-        return found.size > 1 ? nil : found.first if found.size > 0
+        return found.size > 1 ? nil : found.first unless found.empty?
         # A Spring package known to declare the name: another on-demand import supplying it would not compile.
         library = scope.wildcards.select { |pkg| LIBRARY_ANNOTATIONS[pkg]?.try(&.has_key?(name)) }
         library.size == 1 ? "#{library.first}.#{name}" : "?.#{name}"

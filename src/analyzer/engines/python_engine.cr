@@ -525,7 +525,7 @@ module Analyzer::Python
 
       # Infer indentation size
       indent_size = 0
-      if lines.size > 0
+      unless lines.empty?
         while indent_size < lines[0].size && lines[0][indent_size] == ' '
           # Only spaces, no tabs
           indent_size += 1
