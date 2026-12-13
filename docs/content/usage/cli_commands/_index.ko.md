@@ -518,12 +518,12 @@ noir config path --config-file ./ci/noir.yaml   # 절대 경로 해석
 ```bash
 noir rules list             # 설치된 규칙 파일 목록
 noir rules update           # 최신 규칙을 clone 또는 pull
-noir rules update -v        # 자세한 진행 상황 출력 (--verbose와 동일)
-noir rules update --debug   # 업데이트 실패 시 디버그 진단 로그 출력
+noir rules update -v        # --verbose의 단축형
+noir rules update --debug   # 업데이트 확인 과정과 실패 원인 출력
 noir rules path             # 규칙 디렉터리 출력
 ```
 
-`noir rules update`에 `-v` / `--verbose`를 붙이면 자세한 진행 상황을 볼 수 있고, `--debug`를 붙이면 업데이트 실패 시 진단 로그를 확인할 수 있습니다.
+`noir rules update`에 `-v`나 `--verbose`를 붙일 수 있지만, 현재는 진행 메시지가 추가로 나오지 않습니다. 업데이트 확인 과정이나 실패 원인을 보려면 `--debug`를 쓰세요.
 
 기본 규칙 경로는 `~/.config/noir/passive_rules`입니다. `NOIR_HOME`으로
 바꾸거나, 스캔할 때 `--passive-scan-path PATH`로 다른 경로를 지정할 수

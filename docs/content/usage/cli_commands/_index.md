@@ -524,12 +524,12 @@ noir config path --config-file ./ci/noir.yaml   # resolve its absolute path
 ```bash
 noir rules list             # show installed rule files
 noir rules update           # clone or pull the latest rules
-noir rules update -v        # show verbose progress (same as --verbose)
-noir rules update --debug   # show debug diagnostics if an update fails
+noir rules update -v        # short form of --verbose
+noir rules update --debug   # show update checks and failure details
 noir rules path             # print the rules directory
 ```
 
-Pass `-v` / `--verbose` to `noir rules update` to print detailed progress, or `--debug` to surface diagnostic logs when an update fails.
+`noir rules update` accepts `-v` and `--verbose`, but neither currently adds progress messages. Use `--debug` to see what Noir checked and why an update failed.
 
 The default rules path is `~/.config/noir/passive_rules`. Override it
 via `NOIR_HOME`, or with `--passive-scan-path PATH` at scan time.
