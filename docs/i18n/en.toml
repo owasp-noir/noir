@@ -64,7 +64,18 @@ github = "GitHub"
 owasp = "OWASP"
 contributing = "Contributing"
 
+[playground]
+project = "Sample project"
+format = "Output format"
+source = "Source code"
+output = "Scan results"
+endpoints = "Endpoints"
+params = "Parameters"
+snapshot = "Results precomputed with Noir v{version}"
+guide = "Output format guide"
+
 [nav]
+playground = "Playground"
 get_started = "Get Started"
 usage = "Usage"
 development = "Development"

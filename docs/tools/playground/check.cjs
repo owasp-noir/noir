@@ -1,0 +1,57 @@
+// Run against a locally served Hwaro build, including its base path.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const { projects, formats, version } = require("../../data/playground.json");
+
+const base = (process.argv[2] || "http://127.0.0.1:3100").replace(/\/$/, "");
+
+async function check(browser, lang, width, colorScheme) {
+  const page = await browser.newPage({ viewport: { width, height: 844 }, colorScheme });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.setDefaultTimeout(5000);
+  await page.goto(base + lang + "/playground/");
+  const source = page.locator(".playground-source:visible pre code");
+  const result = page.locator("[data-format]:visible pre code");
+  const select = value => page.locator(`input[value="${value}"] + span`).click();
+
+  assert.equal(await source.textContent(), projects[0].source);
+  assert.equal(await result.textContent(), projects[0].outputs.plain.text);
+  assert.ok((await page.locator("main footer").textContent()).includes(version));
+
+  for (const project of projects) {
+    await select(project.id);
+    const counts = await page.locator(".playground-counts:visible b").allTextContents();
+    assert.deepEqual(counts.map(Number), [project.endpoints, project.params]);
+    for (const format of formats) {
+      await select(format.id);
+      const output = project.outputs[format.id];
+      assert.equal(await source.textContent(), project.source);
+      assert.equal(await result.textContent(), output.text);
+      assert.equal(await page.locator("[data-format]:visible .code-block-head code").textContent(), output.command);
+      assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+    }
+  }
+
+  const url = new URL(page.url());
+  assert.equal(url.searchParams.get("project"), projects.at(-1).id);
+  assert.equal(url.searchParams.get("format"), formats.at(-1).id);
+  const last = await result.textContent();
+  await page.reload();
+  assert.equal(await result.textContent(), last);
+  await page.locator(".lang-switcher a:not([aria-current])").click();
+  assert.equal(await result.textContent(), last);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  try {
+    await check(browser, "", 1280, "dark");
+    await check(browser, "/ko", 390, "light");
+    console.log(`Playground OK: ${projects.length} projects × ${formats.length} formats in EN and KO`);
+  } finally {
+    await browser.close();
+  }
+})();

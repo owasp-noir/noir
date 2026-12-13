@@ -1797,6 +1797,83 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   }
 }
 
+/* ----------------------------------------------------------- Playground */
+
+.playground { max-width: 1280px; padding-block: clamp(1.5rem, 3vw, 2.5rem) 3rem; }
+.playground-intro {
+  display: flex; align-items: center; justify-content: space-between; gap: 2rem;
+  margin-bottom: 1.5rem;
+}
+.playground-intro h1 { font-size: clamp(2rem, 4vw, 3rem); letter-spacing: -0.04em; }
+.playground-intro p { max-width: 65ch; word-break: keep-all; margin-top: 0.65rem; font-size: var(--fs-md); }
+.playground-intro img { height: 7rem; object-fit: contain; }
+#playground { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
+.playground fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
+.playground legend { padding: 0; font-weight: 550; color: var(--heading); }
+.playground-options {
+  display: flex; margin-top: 0.6rem; padding: 3px; gap: 3px;
+  border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--bg-subtle);
+}
+.playground-options label { flex: 1 0 auto; cursor: pointer; }
+.playground-options span {
+  display: flex; align-items: baseline; justify-content: center; gap: 0.5rem;
+  padding-block: 0.5rem; border-radius: var(--r);
+  font-size: 0.875rem; font-weight: 500; color: var(--text-secondary);
+}
+.playground-options small { font-size: var(--fs-xs); font-weight: 400; }
+.playground-options label:hover span { color: var(--heading); background: var(--surface-2); }
+.playground-options input:checked + span {
+  color: var(--heading); background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border), inset 0 -2px var(--accent);
+}
+.playground-options input:focus-visible + span { outline: 2px solid var(--accent); }
+.playground .code-block { margin: 1rem 0 0; }
+.playground .code-block-head { min-height: 3rem; font-size: var(--fs-sm); gap: 0.6rem; }
+.playground .code-block-head code { overflow-wrap: anywhere; color: var(--text); }
+.playground .code-copy { flex: none; }
+.playground [hidden] { display: none; }
+.playground pre {
+  display: flex; overflow: auto; margin: 0; padding: 1rem;
+  height: clamp(20rem, 55vh, 27rem); scrollbar-width: thin; tab-size: 4;
+  font-size: var(--fs-sm); line-height: 1.7;
+}
+.playground pre:focus-visible { outline-offset: -2px; }
+.playground pre[data-lines]::before {
+  content: attr(data-lines) / ""; flex: none; color: var(--text-muted);
+  margin-right: 1.25rem; text-align: right; user-select: none;
+}
+.playground pre code { padding: 0; overflow: visible; }
+.playground [data-format="curl"] pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (min-width: 841px) and (max-width: 1140px) {
+  .playground .code-block-head { min-height: 3.75rem; }
+}
+.playground-counts, .playground footer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem 1.5rem;
+  font-size: var(--fs-sm); color: var(--text-secondary);
+}
+.playground-counts { margin-top: 0.75rem; }
+.playground-counts b { margin-left: 0.3rem; color: var(--heading); }
+.playground footer { border-top: 1px solid var(--border); margin-top: 1.75rem; padding-top: 1rem; }
+.playground footer > span { margin-right: auto; }
+.playground footer :is(button, a) { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0; }
+
+@media (max-width: 1000px) {
+  .playground-options small { display: none; }
+}
+@media (max-width: 840px) {
+  #playground { grid-template-columns: minmax(0, 1fr); }
+  .playground pre { height: auto; max-height: 48vh; }
+  .playground-source pre { max-height: 32vh; }
+  .playground-intro img { display: none; }
+}
+@media (max-width: 520px) {
+  .playground-intro p { font-size: 1rem; }
+  .playground pre { padding: 0.75rem 0.55rem; font-size: var(--fs-xs); }
+  .playground pre[data-lines]::before { margin-right: 0.75rem; }
+  .playground-options span, .playground .code-block-head { font-size: var(--fs-xs); }
+  .playground footer > span { width: 100%; }
+}
+
 /* ---------------------------------------------------------- 14. Responsive */
 
 @media (max-width: 1199px) {

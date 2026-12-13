@@ -67,6 +67,13 @@
     });
   }
 
+  // Pre-rendered panels already have a header and a specific copy target.
+  document.querySelectorAll("[data-copy-code]").forEach(function (btn) {
+    var code = btn.closest(".code-block").querySelector("pre code");
+    bindCopy(btn, function () { return code.textContent; });
+    btn.hidden = false;
+  });
+
   var share = document.querySelector(".copy-link");
   if (share) {
     share.hidden = false;

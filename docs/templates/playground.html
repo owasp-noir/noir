@@ -1,0 +1,91 @@
+{% include "header.html" %}
+{% include "partials/nav.html" %}
+{% include "partials/search.html" %}
+{% set demo = site.data.playground %}
+
+{% macro panel(icon, label, syntax, text) %}
+      <div class="code-block">
+        <div class="code-block-head">
+          <svg class="ic" aria-hidden="true"><use href="#i-{{ icon }}"/></svg>
+          <code>{{ label | e }}</code>
+          <button class="code-copy" type="button" data-copy-code hidden>
+            <svg class="ic ic-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+            <svg class="ic ic-check" aria-hidden="true"><use href="#i-check"/></svg>
+            <span aria-live="polite">{{ "ui.copy" | t }}</span>
+          </button>
+        </div>
+        <pre tabindex="0" aria-label="{{ label | e }}"><code class="language-{{ syntax | lower | e }}">{{ text | e }}</code></pre>
+      </div>
+{% endmacro %}
+
+<main id="main" class="wrap playground">
+  <header class="playground-intro">
+    <div>
+      <h1>{{ page.title | e }}</h1>
+      <p>{{ page.description | e }}</p>
+    </div>
+    <img src="{{ base_url }}/images/mascot/hak-dev.webp" alt="" width="144">
+  </header>
+
+  <form id="playground">
+    <section aria-label="{{ "playground.source" | t }}">
+      <fieldset hidden>
+        <legend>{{ "playground.project" | t }}</legend>
+        <div class="playground-options">
+          {% for project in demo.projects %}
+          <label>
+            <input class="sr-only" type="radio" name="project" value="{{ project.id | e }}"{% if loop.first %} checked{% endif %}>
+            <span>{{ project.name | e }} <small>{{ project.language | e }}</small></span>
+          </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+      {% for project in demo.projects %}
+      <div data-project="{{ project.id | e }}" class="playground-source">
+        {{ panel("code", project.path, project.language, project.source) }}
+      </div>
+      {% endfor %}
+    </section>
+
+    <section aria-label="{{ "playground.output" | t }}">
+      <fieldset hidden>
+        <legend>{{ "playground.format" | t }}</legend>
+        <div class="playground-options">
+          {% for format in demo.formats %}
+          <label>
+            <input class="sr-only" type="radio" name="format" value="{{ format.id | e }}"{% if loop.first %} checked{% endif %}>
+            <span>{{ format.name | e }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+      {% for project in demo.projects %}
+      <div data-project="{{ project.id | e }}">
+        {% for format in demo.formats %}
+        {% set output = project.outputs[format.id] %}
+        <div data-format="{{ format.id | e }}">
+          {{ panel("terminal-2", output.command, format.syntax, output.text) }}
+        </div>
+        {% endfor %}
+        <div class="playground-counts">
+          <span>{{ "playground.endpoints" | t }} <b>{{ project.endpoints }}</b></span>
+          <span>{{ "playground.params" | t }} <b>{{ project.params }}</b></span>
+        </div>
+      </div>
+      {% endfor %}
+    </section>
+  </form>
+  <footer>
+    <span>{{ "playground.snapshot" | t | replace("{version}", demo.version) | e }}</span>
+    <button class="copy-link" type="button" hidden>
+      <svg class="ic" aria-hidden="true"><use href="#i-link"/></svg>
+      <span aria-live="polite">{{ "ui.copy_link" | t }}</span>
+    </button>
+    <a href="{{ base_url }}{{ lang_prefix }}/usage/output_formats/">{{ "playground.guide" | t }} <svg class="ic" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+  </footer>
+</main>
+{% include "partials/site-footer.html" %}
+{% include "partials/scripts.html" %}
+<script src="{{ base_url }}/js/playground.js" defer></script>
+</body>
+</html>

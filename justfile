@@ -84,6 +84,11 @@ docs-supported:
 [group('documents')]
 docs-serve-supported: docs-supported docs-serve
 
+# Refresh the built-in Playground examples with the current CLI.
+[group('documents')]
+docs-playground: build
+    python3 docs/tools/playground/generate.py
+
 # Regenerate the CLI screenshots in the docs (needs a release binary).
 [group('documents')]
 docs-capture: build-release
