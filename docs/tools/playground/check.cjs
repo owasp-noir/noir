@@ -10,7 +10,20 @@ async function check(browser, lang, width, colorScheme) {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(5000);
-  await page.goto(base + lang + "/playground/");
+  await page.goto(base + lang + "/get_started/overview/");
+  const link = page.locator('.header-nav a[href$="/playground/"]');
+  assert.equal(await link.getAttribute("href"), base + lang + "/playground/");
+  assert.equal(await page.locator('.header-nav a[href$="/resources/"]').count(), 0);
+  assert.equal(await page.locator('#sidebar a[href$="/resources/"]').count(), 1);
+  if (width <= 900) {
+    await page.locator("#drawerToggle").click();
+    await page.locator('#sidebar a[href$="/playground/"]').click();
+  } else {
+    assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+    await link.click();
+  }
+  await page.waitForURL(base + lang + "/playground/");
+  assert.equal(await link.getAttribute("aria-current"), "page");
   const source = page.locator(".playground-source:visible pre code");
   const result = page.locator("[data-format]:visible pre code");
   const select = value => page.locator(`input[value="${value}"] + span`).click();
