@@ -139,6 +139,23 @@ module Analyzer::Elixir
       ElixirEngine.test_path?(base_relative_path(path))
     end
 
+    # Path params of a Plug.Router or Phoenix route, read with their own
+    # segment grammar (`Noir::URLPath::PLUG_SEGMENT_PARAM`). The optimizer's
+    # shared fallback only reads a `:name` or `*name` that starts a segment,
+    # so a param after a literal prefix (`/api/v:version`, `/pre-:slug`,
+    # `/pre*rest`) was dropped. A route with such a segment gets all of its
+    # params here, in route order. Other routes are left to the fallback,
+    # which reads them the same way. Socket and realtime URLs carry topics,
+    # not path params.
+    protected def add_plug_path_params(endpoint : Endpoint) : Nil
+      return if endpoint.protocol == "ws" || endpoint.realtime?
+      url = endpoint.url
+      return unless url.includes?(':') || url.includes?('*')
+      segments = url.scan(Noir::URLPath::PLUG_SEGMENT_PARAM)
+      return unless segments.any? { |segment| !segment[0].starts_with?(':') && !segment[0].starts_with?('*') }
+      Noir::URLPath.add_params(endpoint, url, Noir::URLPath::PLUG_SEGMENT_PARAM)
+    end
+
     PLUG_ROUTER_USE_RE = /^\s*use\s+Plug\.Router\b/m
     DEFMODULE_RE       = /\bdefmodule\s+([A-Z]\w*(?:\.[A-Z]\w*)*)\s+do\b/
 
