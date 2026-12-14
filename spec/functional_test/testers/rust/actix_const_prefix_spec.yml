@@ -1,0 +1,24 @@
+# `web::scope(NAME)`, `web::resource(NAME)` and `.route(NAME, ..)` where the
+# path is a `&str` constant: in the same file, in another module, imported
+# with `use`, crate-qualified, and in nested scopes, for builder routes and
+# for `#[get]` handlers mounted from another file. A value that is not a
+# plain literal (`concat!`) stays unresolved and keeps its unprefixed path.
+fixture: fixtures/rust/actix_const_prefix/
+counts: {techs: 1, endpoints: 6}
+options:
+  only_techs: "rust_actix_web"
+endpoints:
+  - url: "/remote/r"
+    method: "GET"
+  - url: "/svc/ping"
+    method: "GET"
+  - url: "/neg"
+    method: "GET"
+  - url: "/v1/users/list"
+    method: "GET"
+  - url: "/items/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/health"
+    method: "GET"
