@@ -3198,7 +3198,11 @@ module Noir
     #   * `<router>.Handle("/path", handler).Methods(...)`
     #   * `<router>.Methods(...).Path("/path").HandlerFunc(handler)`
     #   * `<router>.Path("/path").Methods(...).Handler(handler)`
+    #   * `<router>.NewRoute().Path("/path").Methods(...).HandlerFunc(handler)`
     #
+    # Each `.Path` / `.PathPrefix` / `.HandleFunc` path on one route
+    # appends to the template before it (mux's `addRegexpMatcher`), so
+    # `r.PathPrefix("/a").Path("/b")` serves `/a/b`.
     # Returns one Route per method listed, so `.Methods("GET", "POST")`
     # emits both endpoints. Further chained calls like `.Queries(...)`,
     # `.Name(...)`, `.Host(...)`, etc. are peeled back while collecting
@@ -3225,6 +3229,8 @@ module Noir
       path_prefix = false
       registration_args = nil
       inline_prefix = nil
+      # Every path the chain sets, outermost first; nil when one is unread.
+      path_segments = [] of {String, Bool}?
 
       loop do
         fn = Noir::TreeSitter.field(current, "function")
@@ -3254,6 +3260,7 @@ module Noir
           registration_line = Noir::TreeSitter.node_start_row(current)
           offset = LibTreeSitter.ts_node_end_byte(current).to_i
           if args = Noir::TreeSitter.field(current, "arguments")
+            path_segments << Noir::TreeSitter.first_named_arg(args).try { |arg| mux_path_segment(arg, source, string_values) }
             Noir::TreeSitter.each_named_arg(args) do |arg|
               case Noir::TreeSitter.node_type(arg)
               when "interpreted_string_literal", "raw_string_literal"
@@ -3290,6 +3297,7 @@ module Noir
           # `r.PathPrefix("/proxy/").Handler(h)` serves everything under it.
           path_prefix ||= raw_path.nil? && field_name == "PathPrefix"
           if args = Noir::TreeSitter.field(current, "arguments")
+            path_segments << Noir::TreeSitter.first_named_arg(args).try { |arg| mux_path_segment(arg, source, string_values) }
             Noir::TreeSitter.each_named_arg(args) do |arg|
               if raw_path.nil? && (path_text = route_path_text(arg, source, string_values))
                 raw_path = path_text
@@ -3316,8 +3324,9 @@ module Noir
           # request — it exists solely to reverse-build URLs elsewhere.
           # Suppress the whole chain rather than emit a phantom endpoint.
           build_only = true
-        when "Host", "Schemes", "Headers", "HeadersRegexp", "Name", "MatcherFunc"
-          # Metadata/matcher chain; keep peeling.
+        when "Host", "Schemes", "Headers", "HeadersRegexp", "Name", "MatcherFunc", "NewRoute"
+          # Metadata/matcher chain; keep peeling. `NewRoute()` starts an
+          # empty route on the router it is called on.
         else
           return empty
         end
@@ -3334,6 +3343,11 @@ module Noir
       end
 
       return empty if build_only
+      if path_segments.size > 1 && (read = path_segments.reverse.compact) && read.size == path_segments.size &&
+         read.skip(1).all?(&.[0].starts_with?('/'))
+        raw_path = read.map(&.[0]).reduce { |acc, seg| group_join(acc, seg) }
+        unread = read.any?(&.[1])
+      end
       return empty unless router_name && raw_path && saw_registration
       return empty if handler_text.empty?
       # A file server under a prefix is a static mount (`extract_mux_statics`).
@@ -3357,6 +3371,15 @@ module Noir
 
       verbs.uniq.map do |verb|
         Route.new(router_name, verb, resolved, raw_path, handler_text, registration_line, query_params.dup, offset: offset, prefix_unresolved: unread)
+      end
+    end
+
+    # The template of one mux path step and whether its base is unread.
+    private def mux_path_segment(arg : LibTreeSitter::TSNode, source : String, values : Hash(String, String)) : {String, Bool}?
+      if Noir::TreeSitter.node_type(arg).in?("interpreted_string_literal", "raw_string_literal")
+        {decode_string_literal(arg, source), false}
+      elsif text = route_path_text(arg, source, values)
+        {text, unread_base?(arg, source, values)}
       end
     end
 
