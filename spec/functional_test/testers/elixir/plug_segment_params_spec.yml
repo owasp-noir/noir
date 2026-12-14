@@ -1,0 +1,34 @@
+# Plug.Router shares Phoenix's segment grammar: a `:name` after a literal
+# prefix (`/api/v:version`, `/css-:md5`) is a path param. A child router's
+# routes keep those params when a `forward` re-roots them.
+fixture: fixtures/elixir/plug_segment_params/
+counts: {techs: 2, endpoints: 6}
+endpoints:
+  - url: "/admin/r:ver/users"
+    method: "GET"
+    params:
+      - {name: "ver", type: "path"}
+  - url: "/api/v:version/pages/:id"
+    method: "GET"
+    params:
+      - {name: "version", type: "path"}
+      - {name: "id", type: "path"}
+      - {name: "lang", type: "query"}
+  - url: "/assets/css-:md5"
+    method: "GET"
+    params:
+      - {name: "md5", type: "path"}
+  - url: "/rel:major/:minor"
+    method: "GET"
+    params:
+      - {name: "major", type: "path"}
+      - {name: "minor", type: "path"}
+  - url: "/rel:major/:minor"
+    method: "POST"
+    params:
+      - {name: "major", type: "path"}
+      - {name: "minor", type: "path"}
+  - url: "/pages/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}

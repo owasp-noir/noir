@@ -412,6 +412,8 @@ module Analyzer::Elixir
         end
       end
 
+      # A `forward` mount (ANY) is a prefix, not a route with params.
+      endpoints.each { |endpoint| add_plug_path_params(endpoint) unless endpoint.method == "ANY" }
       endpoints
     end
 

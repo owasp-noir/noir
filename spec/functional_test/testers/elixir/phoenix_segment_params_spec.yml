@@ -1,0 +1,72 @@
+# Plug.Router.Utils lets a `:name` param follow a literal prefix inside a
+# segment (`/api/v:version`) and a `*name` glob follow one at the end
+# (`/pre*rest`). Verb, match, resources and live routes and scope paths
+# report those params with the whole-segment ones, in route order. The URL
+# stays as written; routes with only whole-segment params and the forward
+# mount read as before.
+fixture: fixtures/elixir/phoenix_segment_params/
+counts: {techs: 1, endpoints: 15}
+endpoints:
+  - url: "/api/v:version/pages/:id"
+    method: "GET"
+    params:
+      - {name: "version", type: "path"}
+      - {name: "id", type: "path"}
+  - url: "/fam/pre-:slug/a"
+    method: "GET"
+    params:
+      - {name: "slug", type: "path"}
+  - url: "/fam/item_:sku"
+    method: "GET"
+    params:
+      - {name: "sku", type: "path"}
+  - url: "/fam/rel:major/:minor/c"
+    method: "GET"
+    params:
+      - {name: "major", type: "path"}
+      - {name: "minor", type: "path"}
+  - url: "/fam/x:one/y:two"
+    method: "GET"
+    params:
+      - {name: "one", type: "path"}
+      - {name: "two", type: "path"}
+  - url: "/fam/m:ver/e"
+    method: "GET"
+    params:
+      - {name: "ver", type: "path"}
+  - url: "/fam/r:ver/items"
+    method: "GET"
+    params:
+      - {name: "ver", type: "path"}
+  - url: "/fam/r:ver/items/:id"
+    method: "GET"
+    params:
+      - {name: "ver", type: "path"}
+      - {name: "id", type: "path"}
+  - url: "/fam/lv:ver/dash"
+    method: "GET"
+    params:
+      - {name: "ver", type: "path"}
+  - url: "/fam/glob/pre*rest"
+    method: "GET"
+    params:
+      - {name: "rest", type: "path"}
+  - url: "/events/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/files/*path"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/jobs{/*path}"
+    method: "ANY"
+  - url: "/fam/s:tenant/f"
+    method: "GET"
+    params:
+      - {name: "tenant", type: "path"}
+  - url: "/fam/s:tenant/n:inner/g"
+    method: "GET"
+    params:
+      - {name: "tenant", type: "path"}
+      - {name: "inner", type: "path"}

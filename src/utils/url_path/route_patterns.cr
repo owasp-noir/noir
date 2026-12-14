@@ -50,6 +50,12 @@ module Noir::URLPath
   DOLLAR_SLOTS          = {DOLLAR_BRACED_IDENT, DOLLAR_IDENT}
   COLON_THEN_BRACE      = {COLON_WORD, BRACE_WORD}
 
+  # Plug.Router.Utils (Plug, Bandit, Phoenix): a segment is an optional
+  # literal prefix and then one `:name` that runs to the end of the segment
+  # (`/v:version`), or a `*name` glob that ends the path (`/pre*rest`). The
+  # whole match is the segment, so a non-empty prefix is visible in it.
+  PLUG_SEGMENT_PARAM = /(?<=\A|\/)[^\/:*{}#]*(?|:([A-Za-z0-9_]+)(?=\/|\z)|\*([A-Za-z0-9_]+)\z)/
+
   # Callers that need the rewritten path and its declared names take both
   # from the same matches. A framework can supply names for anonymous slots.
   def self.rewrite_names(path : String, pattern : Regex, *, colon : Bool = false, &)

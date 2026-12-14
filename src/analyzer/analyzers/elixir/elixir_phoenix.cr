@@ -275,6 +275,8 @@ module Analyzer::Elixir
         end
         index += consumed
       end
+      # Every route of the file, scope-joined, passes here once.
+      endpoints.each { |endpoint| add_plug_path_params(endpoint) }
       endpoints
     end
 
