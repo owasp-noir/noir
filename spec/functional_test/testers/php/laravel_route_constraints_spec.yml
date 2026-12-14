@@ -1,0 +1,101 @@
+# Laravel writes a parameter's constraint into the route, and Noir keeps it in
+# the URL (`{id:[0-9]+}`). Every constraint below is what laravel/framework
+# 12.x's router assigns when it loads this fixture:
+#   * `whereUuid`, `whereUlid` and `whereIn` (string or number values joined
+#     with `|`), with the patterns of CreatesRegularExpressionRouteConstraints;
+#   * a constraint on an optional parameter keeps the `?`;
+#   * a group's constraints (`Route::where([...])`, `whereNumber()` on the
+#     chain, `'where' => [...]`) reach every route in it, including a route
+#     file the group loads, nested groups add theirs, and a route's own
+#     constraint wins for the same parameter;
+#   * a registrar keeps one `where` attribute, so the last call of a chain
+#     replaces the earlier ones (`/archive`).
+fixture: fixtures/php/laravel_route_constraints/
+counts: {techs: 2, endpoints: 20}
+endpoints:
+  - url: "/orders/{order:[\\da-fA-F]{8}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{12}}"
+    method: "GET"
+    params:
+      - {name: "order", type: "path"}
+  - url: "/jobs/{job:[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}}"
+    method: "GET"
+    params:
+      - {name: "job", type: "path"}
+  - url: "/exports/{format:csv|json}"
+    method: "GET"
+    params:
+      - {name: "format", type: "path"}
+  - url: "/statuses/{status:1|2}"
+    method: "GET"
+    params:
+      - {name: "status", type: "path"}
+  - url: "/codes/{code:10|x}"
+    method: "GET"
+    params:
+      - {name: "code", type: "path"}
+  - url: "/reports/{kind:daily|weekly}/{period:daily|weekly}"
+    method: "GET"
+    params:
+      - {name: "kind", type: "path"}
+      - {name: "period", type: "path"}
+  - url: "/docs/{page?:.*}"
+    method: "GET"
+    params:
+      - {name: "page", type: "path"}
+  - url: "/tags/{tag?:[a-zA-Z]+}"
+    method: "GET"
+    params:
+      - {name: "tag", type: "path"}
+  - url: "/posts/{id:[0-9]+}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/drafts/{id:[a-zA-Z]+}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/pages/{id:[0-9]+}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/teams/{team:[0-9]+}/members"
+    method: "GET"
+    params:
+      - {name: "team", type: "path"}
+  - url: "/teams/{team:[0-9]+}/projects/{project:[\\da-fA-F]{8}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{12}}"
+    method: "GET"
+    params:
+      - {name: "team", type: "path"}
+      - {name: "project", type: "path"}
+  - url: "/shops/{shop:[a-z]+}"
+    method: "GET"
+    params:
+      - {name: "shop", type: "path"}
+  - url: "/items/{item:[0-9]+}"
+    method: "GET"
+    params:
+      - {name: "item", type: "path"}
+  - url: "/help/{topic:[a-zA-Z]+}"
+    method: "GET"
+    params:
+      - {name: "topic", type: "path"}
+  - url: "/invoices/{invoice:[0-9]+}"
+    method: "GET"
+    params:
+      - {name: "invoice", type: "path"}
+  - url: "/archive/{year}/{slug:[a-zA-Z]+}"
+    method: "GET"
+    params:
+      - {name: "year", type: "path"}
+      - {name: "slug", type: "path"}
+  # `whereNumber('tenant')->group(base_path('routes/tenant.php'))`. The
+  # file's own `whereUuid` is added on top.
+  - url: "/tenants/{tenant:[0-9]+}/orders"
+    method: "GET"
+    params:
+      - {name: "tenant", type: "path"}
+  - url: "/tenants/{tenant:[0-9]+}/orders/{order:[\\da-fA-F]{8}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{12}}"
+    method: "GET"
+    params:
+      - {name: "tenant", type: "path"}
+      - {name: "order", type: "path"}

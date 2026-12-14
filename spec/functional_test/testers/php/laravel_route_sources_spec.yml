@@ -1,0 +1,56 @@
+# Routes a service provider registers itself, outside any route file: an
+# app's AppServiceProvider (one unprefixed, one in a prefixed group), a
+# provider whose boot calls `Broadcast::routes`, an aliased facade, `Mcp::web`
+# and `Auth::routes` with no literal `Route::` in the file, and a
+# package's provider beside its `loadRoutesFrom`. The module and package
+# route files are loaded the way nwidart/laravel-modules and the package
+# provider load them. Every URL below is what `php artisan route:list`
+# reports for this fixture on laravel/framework 12.77 with
+# nwidart/laravel-modules 13.6, including the framework's own
+# `storage/{path}` routes.
+fixture: fixtures/php/laravel_route_sources/
+counts: {techs: 2, endpoints: 19}
+endpoints:
+  - url: "/"
+    method: "GET"
+  - url: "/up"
+    method: "GET"
+  - url: "/provider-ping"
+    method: "GET"
+  - url: "/hooks/deploy"
+    method: "POST"
+  # MacroServiceProvider: no literal `Route::`.
+  - url: "/provider-ws/broadcasting/auth"
+    method: "GET"
+  - url: "/provider-ws/broadcasting/auth"
+    method: "POST"
+  - url: "/aliased-provider"
+    method: "GET"
+  - url: "/provider-mcp"
+    method: "GET"
+  - url: "/provider-mcp"
+    method: "DELETE"
+  - url: "/provider-mcp"
+    method: "POST"
+  - url: "/login"
+    method: "GET"
+  - url: "/login"
+    method: "POST"
+  - url: "/logout"
+    method: "POST"
+  - url: "/widgets"
+    method: "GET"
+  - url: "/widgets/health"
+    method: "GET"
+  - url: "/api/v1/blogs"
+    method: "GET"
+  - url: "/blogs"
+    method: "GET"
+  - url: "/storage/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/storage/{path:.*}"
+    method: "PUT"
+    params:
+      - {name: "path", type: "path"}

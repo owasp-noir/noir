@@ -204,9 +204,10 @@ module Noir
     REGEX_PLACEHOLDER_TECHS = Set{"go_chi", "go_mux", "php_laravel", "php_slim"}
 
     # Such a `{name:regex}` placeholder, the regex allowed one level of its
-    # own braces (`{sha:[a-f0-9]{7,64}}`); `$1` is the name. Path templates
-    # (OAS, Postman) carry only `{name}`.
-    REGEX_PLACEHOLDER_RE = /\{([A-Za-z_][\w-]*):(?:[^{}]|\{[^{}]*\})+\}/
+    # own braces (`{sha:[a-f0-9]{7,64}}`); `$1` is the name. An optional
+    # Laravel parameter keeps its marker (`{page?:.*}`), which is not part of
+    # the name. Path templates (OAS, Postman) carry only `{name}`.
+    REGEX_PLACEHOLDER_RE = /\{([A-Za-z_][\w-]*)\??:(?:[^{}]|\{[^{}]*\})+\}/
 
     # Frameworks whose route syntax spells params `<name>` / `<type:name>` /
     # `<name:type>`. Anywhere else `<...>` is literal path text: Express

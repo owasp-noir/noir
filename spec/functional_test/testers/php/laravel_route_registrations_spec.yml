@@ -1,0 +1,150 @@
+# Routes that framework and package calls register, rather than a
+# `Route::<verb>()` of the app's own: laravel/ui's Auth::routes(), the
+# broadcasting auth routes (Broadcast::routes(), userRoutes() and
+# `->withBroadcasting()`), Route::fallback(), laravel/mcp's Mcp::web() and
+# the storage routes of local disks with `'serve' => true`. Every route below
+# is what `php artisan route:list` lists for this fixture on Laravel 12.77
+# with laravel/ui 4.6 and laravel/mcp 1.4. A GET route also answers HEAD.
+fixture: fixtures/php/laravel_route_registrations/
+counts: {techs: 2, endpoints: 45}
+endpoints:
+  - url: "/"
+    method: "GET"
+  - url: "/up"
+    method: "GET"
+  # Auth::routes(['verify' => true]): confirmation is on because
+  # App\Http\Controllers\Auth\ConfirmPasswordController exists.
+  - url: "/login"
+    method: "GET"
+  - url: "/login"
+    method: "POST"
+  - url: "/logout"
+    method: "POST"
+  - url: "/register"
+    method: "GET"
+  - url: "/register"
+    method: "POST"
+  - url: "/password/reset"
+    method: "GET"
+  - url: "/password/email"
+    method: "POST"
+  - url: "/password/reset/{token}"
+    method: "GET"
+    params:
+      - {name: "token", type: "path"}
+  - url: "/password/reset"
+    method: "POST"
+  - url: "/password/confirm"
+    method: "GET"
+  - url: "/password/confirm"
+    method: "POST"
+  - url: "/email/verify"
+    method: "GET"
+  - url: "/email/verify/{id}/{hash}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "hash", type: "path"}
+  - url: "/email/resend"
+    method: "POST"
+  # Auth::routes() in a `{team}` group with register, reset and confirm off.
+  - url: "/{team}/login"
+    method: "GET"
+    params:
+      - {name: "team", type: "path"}
+  - url: "/{team}/login"
+    method: "POST"
+    params:
+      - {name: "team", type: "path"}
+  - url: "/{team}/logout"
+    method: "POST"
+    params:
+      - {name: "team", type: "path"}
+  # Broadcast::userRoutes() in routes/web.php.
+  - url: "/broadcasting/user-auth"
+    method: "GET"
+  - url: "/broadcasting/user-auth"
+    method: "POST"
+  # Broadcast::routes() in routes/api.php, under its `api` prefix.
+  - url: "/api/broadcasting/auth"
+    method: "GET"
+  - url: "/api/broadcasting/auth"
+    method: "POST"
+  # `['prefix' => 'squads/{team}', 'where' => ['team' => '[0-9]+']]`.
+  - url: "/api/squads/{team:[0-9]+}/broadcasting/auth"
+    method: "GET"
+    params:
+      - {name: "team", type: "path"}
+  - url: "/api/squads/{team:[0-9]+}/broadcasting/auth"
+    method: "POST"
+    params:
+      - {name: "team", type: "path"}
+  # ->withBroadcasting(..., ['prefix' => 'ws']) in bootstrap/app.php.
+  - url: "/ws/broadcasting/auth"
+    method: "GET"
+  - url: "/ws/broadcasting/auth"
+    method: "POST"
+  # ->withBroadcasting(..., ['prefix' => 'orgs/{org}', 'where' => ...]).
+  - url: "/orgs/{org:[0-9]+}/broadcasting/auth"
+    method: "GET"
+    params:
+      - {name: "org", type: "path"}
+  - url: "/orgs/{org:[0-9]+}/broadcasting/auth"
+    method: "POST"
+    params:
+      - {name: "org", type: "path"}
+  # Route::fallback(), at the top level and in the `api/v1` group.
+  - url: "/{fallbackPlaceholder:.*}"
+    method: "GET"
+    params:
+      - {name: "fallbackPlaceholder", type: "path"}
+  - url: "/api/v1/status"
+    method: "GET"
+  - url: "/api/v1/{fallbackPlaceholder:.*}"
+    method: "GET"
+    params:
+      - {name: "fallbackPlaceholder", type: "path"}
+  # Mcp::web(): GET and DELETE answer 405, POST runs the server.
+  - url: "/api/mcp/weather"
+    method: "GET"
+  - url: "/api/mcp/weather"
+    method: "DELETE"
+  - url: "/api/mcp/weather"
+    method: "POST"
+  # `$mcp = '/mcp/desk'; Mcp::web($mcp, ...)`.
+  - url: "/api/mcp/desk"
+    method: "GET"
+  - url: "/api/mcp/desk"
+    method: "DELETE"
+  - url: "/api/mcp/desk"
+    method: "POST"
+  # `->whereNumber('tenant')` is on the POST route `web()` returns.
+  - url: "/api/mcp/{tenant}"
+    method: "GET"
+    params:
+      - {name: "tenant", type: "path"}
+  - url: "/api/mcp/{tenant}"
+    method: "DELETE"
+    params:
+      - {name: "tenant", type: "path"}
+  - url: "/api/mcp/{tenant:[0-9]+}"
+    method: "POST"
+    params:
+      - {name: "tenant", type: "path"}
+  # The `local` and `uploads` disks; `public` does not serve, `s3` is not local.
+  - url: "/storage/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/storage/{path:.*}"
+    method: "PUT"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/files/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/files/{path:.*}"
+    method: "PUT"
+    params:
+      - {name: "path", type: "path"}

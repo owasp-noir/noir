@@ -1,0 +1,11 @@
+{
+    "name": "acme/widgets",
+    "require": {
+        "illuminate/support": "^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Acme\\Widgets\\": "src/"
+        }
+    }
+}

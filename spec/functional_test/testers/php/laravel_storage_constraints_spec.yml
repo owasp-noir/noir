@@ -1,0 +1,44 @@
+# Storage routes when an app has no composer.lock: Composer installs the
+# newest laravel/framework release its composer.json constraint allows, so
+# that release decides what is served. Every route below is what
+# `php artisan route:list` lists after `composer update` installs each app
+# (12.51.0, 11.57.2, 11.22.0 and 12.77.0). `>=12.0 <=12.52.0 !=12.52.0`
+# excludes 12.52.0, so the newest release it admits has no PUT upload route.
+fixture: fixtures/php/laravel_storage_constraints/
+counts: {techs: 2, endpoints: 11}
+endpoints:
+  # `12.51.0`: exactly 12.51.0, so the framework's own disk without PUT.
+  - url: "/exact_12_51"
+    method: "GET"
+  - url: "/storage/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  # `<12`: the newest 11.x serves the app's uploads disk only.
+  - url: "/below_12"
+    method: "GET"
+  - url: "/files/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  # `~11.22.0`: 11.22.x serves nothing.
+  - url: "/tilde_11_22"
+    method: "GET"
+  # `^11.0|^12.0`: the newest 12.x, with the upload route.
+  - url: "/either_11_12"
+    method: "GET"
+  - url: "/storage/{path:.*}"
+    method: "PUT"
+    params:
+      - {name: "path", type: "path"}
+  # `>=12.0 <=12.52.0 !=12.52.0`: 12.x before 12.52, so GET only.
+  - url: "/excluded_patch"
+    method: "GET"
+  - url: "/excluded/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/storage/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}

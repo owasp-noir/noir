@@ -1,0 +1,68 @@
+# Storage routes by installed Laravel version (each app's composer.lock).
+# Local disks with `'serve' => true` are served from 11.23, the framework's
+# own `local` disk (kept when the app's config has no `local` key) from 12.0,
+# and the PUT upload route exists from 12.52. Every route below is what
+# `php artisan route:list` lists for each app on that exact release.
+fixture: fixtures/php/laravel_storage_routes/
+counts: {techs: 2, endpoints: 15}
+endpoints:
+  # 11.22: no serving yet, though its `local` disk sets `serve`.
+  - url: "/v11_22"
+    method: "GET"
+  # 11.23: the `uploads` disk at its URL's path; Laravel 11's own `local`
+  # disk is not served.
+  - url: "/v11_23"
+    method: "GET"
+  - url: "/files/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  # 11.57: no config/filesystems.php, nothing served.
+  - url: "/v11_57"
+    method: "GET"
+  # 12.51: no config/filesystems.php, so the framework's `local` disk; no PUT.
+  - url: "/v12_51"
+    method: "GET"
+  - url: "/storage/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  # 12.52: `local` without `serve` replaces the framework's; `media` is
+  # served at the path of its URL, with the upload route.
+  - url: "/v12_52"
+    method: "GET"
+  - url: "/media/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/media/{path:.*}"
+    method: "PUT"
+    params:
+      - {name: "path", type: "path"}
+  # `https://cdn.example.com/files?download=1#section` serves `/files`.
+  - url: "/files/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/files/{path:.*}"
+    method: "PUT"
+    params:
+      - {name: "path", type: "path"}
+  # `//cdn.example.com/assets` serves `/assets`.
+  - url: "/assets/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/assets/{path:.*}"
+    method: "PUT"
+    params:
+      - {name: "path", type: "path"}
+  # `env('APP_URL').'/bucket?x=1#top'` serves `/bucket`.
+  - url: "/bucket/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/bucket/{path:.*}"
+    method: "PUT"
+    params:
+      - {name: "path", type: "path"}

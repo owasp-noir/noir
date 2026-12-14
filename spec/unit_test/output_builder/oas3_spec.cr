@@ -162,7 +162,12 @@ describe "OutputBuilderOas3" do
     constrained.push_param(Param.new("sha", "", "path"))
     constrained.push_param(Param.new("type", "", "path"))
 
-    builder.print([typed_path, optional_path, mixed_body, unsupported, constrained])
+    # Laravel's optional parameter with a constraint: the `?` is not part of
+    # the name.
+    optional_constrained = Endpoint.new("/docs/{page?:.*}", "GET")
+    optional_constrained.push_param(Param.new("page", "", "path"))
+
+    builder.print([typed_path, optional_path, mixed_body, unsupported, constrained, optional_constrained])
     spec = JSON.parse(builder.io.to_s)
     paths = spec["paths"]
 
@@ -184,6 +189,7 @@ describe "OutputBuilderOas3" do
     content.has_key?("application/x-www-form-urlencoded").should be_true
 
     paths["/repos/{sha}/{type}"]["get"]["parameters"].as_a.map(&.["name"].as_s).should eq(["sha", "type"])
+    paths["/docs/{page}"]["get"]["parameters"].as_a.map(&.["name"].as_s).should eq(["page"])
 
     paths["/jobs"].as_h.has_key?("subscribe").should be_false
     paths["/jobs"]["x-noir-unsupported-methods"].as_a.should contain(JSON::Any.new("SUBSCRIBE"))

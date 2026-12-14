@@ -64,6 +64,15 @@ module Analyzer::Php
     CONST_NEXT_RE    = /\G\s*,\s*([A-Za-z_]\w*)\s*=/
     SCALAR_ASSIGN_RE = /(?<![\w$>:])\$(\w+)\s*=(?![=>])/
     PREFIX_VAR_RE    = /prefix['"]?\s*(?:\(|=>)[^;)\]$]*+\$/i
+    # A route path argument that reads a variable: `Route::get($base, …)`,
+    # `Route::get('/x/' . $base, …)`, `Route::get("/$base/x", …)`. Each chain
+    # call is atomic, so a long `->a()->b()->…` chain is read in linear time
+    # rather than retried in every split.
+    PATH_VAR_RE = /Route::(?>\w+\s*\([^;]*?\)\s*->\s*)*\w+\s*\(\s*(?:(?:\[[^\]]*\]|['"][^'"]*['"])\s*,\s*)?(?:\$|"[^"]*\$|['"][^'"]*['"]\s*\.\s*\$)/
+    # `Mcp::web($uri, …)` takes the same path shapes and is not a `Route::`
+    # call, so the pattern above does not see it. Without a variable table
+    # the registration is skipped, and a closure does not capture the variable.
+    MCP_PATH_VAR_RE = /Mcp::web\s*\(\s*(?:\$|"[^"]*\$|['"][^'"]*['"]\s*\.\s*\$)/
 
     # `expr` as a string, or nil when any part of it is not one.
     protected def eval_php_string(expr : String, scope : ValueScope, depth : Int32 = 0) : String?
@@ -242,9 +251,9 @@ module Analyzer::Php
     STATEMENT_OPEN = {';', '{', '}'}
 
     # The variable writes of `content` (see `VarTable`). Only read when a
-    # prefix in it names a variable.
+    # prefix or a route path in it names a variable.
     private def variable_table(content : String, parser : Noir::PhpBlockParser) : VarTable
-      return NO_VARS unless content.includes?('$') && content.matches?(PREFIX_VAR_RE)
+      return NO_VARS unless reads_route_variable?(content)
       masked = parser.lexer.masked
       code = masked.join
       return NO_VARS if code.matches?(DYNAMIC_VARS_RE)
@@ -280,6 +289,11 @@ module Analyzer::Php
       end
       writes.each_value(&.sort_by!(&.pos))
       VarTable.new(writes, poisoned, false)
+    end
+
+    # Whether a prefix or a route path argument in `content` reads a variable.
+    private def reads_route_variable?(content : String) : Bool
+      content.includes?('$') && (content.matches?(PREFIX_VAR_RE) || content.matches?(PATH_VAR_RE) || content.matches?(MCP_PATH_VAR_RE))
     end
 
     # Index of the first character of `stops` (or unmatched closer) at the
@@ -334,7 +348,7 @@ module Analyzer::Php
     # for each variable its `body` names: the `use` list's values (any
     # variable, for an arrow function), nil where not known.
     private def closure_captures(body : String, scope : ValueScope) : Hash(String, String?)
-      return NO_CAPTURES unless body.matches?(PREFIX_VAR_RE)
+      return NO_CAPTURES unless reads_route_variable?(body)
       captured = {} of String => String?
       body.scan(/\$(\w+)/) { |m| captured[m[1]] = php_variable(m[1], scope, 0) unless captured.has_key?(m[1]) }
       captured

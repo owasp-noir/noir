@@ -27,6 +27,10 @@ expected_endpoints = [
   # The canonical `Route::group` nesting still resolves, prefix and all.
   Endpoint.new("/admin/users", "GET"),
   Endpoint.new("/admin/users", "POST"),
+  Endpoint.new("/{fallbackPlaceholder:.*}", "GET", [
+    Param.new("fallbackPlaceholder", "", "path"),
+  ]),
+  Endpoint.new("/variable-outer", "GET"),
 ]
 
 FunctionalTester.new("fixtures/php/laravel_nested_handlers/", {
@@ -53,6 +57,8 @@ describe "Laravel routes nested in a handler body", tags: "functional" do
     urls.should_not contain("/phantom-in-any")
     urls.should_not contain("/phantom-in-chain")
     urls.should_not contain("/phantom-static")
+    urls.should_not contain("/phantom-fallback")
+    urls.should_not contain("/phantom-variable")
     # …and not under the enclosing prefix either, which is how they surfaced.
     urls.should_not contain("/chain/phantom-in-chain")
   end

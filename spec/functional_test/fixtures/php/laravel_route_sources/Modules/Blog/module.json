@@ -1,0 +1,7 @@
+{
+    "name": "Blog",
+    "alias": "blog",
+    "providers": [
+        "Modules\\Blog\\Providers\\BlogServiceProvider"
+    ]
+}

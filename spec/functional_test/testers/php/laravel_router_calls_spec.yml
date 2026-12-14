@@ -1,0 +1,57 @@
+# Route statements that reach the router some other way than `Route::`, a
+# URI built from a variable, and Laravel trimming slashes. Every URL below is
+# what `php artisan route:list` lists for this fixture on Laravel 12.77.
+fixture: fixtures/php/laravel_router_calls/
+counts: {techs: 2, endpoints: 18}
+endpoints:
+  # `$router->get(...)`, `app('router')->post(...)`, and the router a group
+  # callback is handed.
+  - url: "/router-var"
+    method: "GET"
+  - url: "/router-app"
+    method: "POST"
+  - url: "/grouped/inner"
+    method: "GET"
+  - url: "/grouped/chained"
+    method: "POST"
+  # `$section = 'docs';` read as its value, alone, concatenated or
+  # interpolated.
+  - url: "/docs"
+    method: "GET"
+  - url: "/docs/intro"
+    method: "GET"
+  - url: "/docs/faq"
+    method: "GET"
+  - url: "/docs/terms"
+    method: "GET"
+  - url: "/v1/docs"
+    method: "GET"
+  # `prefix('/trim/')` with `get('/')` and `get('page/')`; a URI's own
+  # trailing slash.
+  - url: "/trim"
+    method: "GET"
+  - url: "/trim/page"
+    method: "GET"
+  - url: "/plain"
+    method: "GET"
+  - url: "/static"
+    method: "GET"
+  # routes/api.php: `use ...\Facades\Route as R;`. A registrar's prefix goes
+  # in front of the group's (`R::prefix('v2')->post(...)` in the api group).
+  - url: "/api/aliased"
+    method: "GET"
+  - url: "/v2/api/items"
+    method: "POST"
+  # The alias inside the URI string is text, not a call.
+  - url: "/api/manual/R::get"
+    method: "GET"
+  # composer.json requires ^12.0 and there is no config/filesystems.php, so
+  # the framework's own `local` disk is served.
+  - url: "/storage/{path:.*}"
+    method: "GET"
+    params:
+      - {name: "path", type: "path"}
+  - url: "/storage/{path:.*}"
+    method: "PUT"
+    params:
+      - {name: "path", type: "path"}
