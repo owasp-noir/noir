@@ -1,0 +1,20 @@
+# `Router.NewRoute()` builder chains in any call order, on a subrouter, and
+# with a `.PathPrefix(...).Path(...)` template join. A chain without a
+# handler serves nothing.
+fixture: fixtures/go/mux_newroute/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/reports/{id:[0-9]+}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/exports/{id}"
+    method: "POST"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/jobs"
+    method: "GET"
+  - url: "/api/jobs"
+    method: "DELETE"
+  - url: "/docs/latest"
+    method: "GET"
