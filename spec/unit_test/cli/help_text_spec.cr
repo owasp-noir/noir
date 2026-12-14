@@ -23,6 +23,48 @@ describe Noir::CLI::HelpText do
     Noir::CLI::HelpText.print(io, text, nil)
     io.to_s.should eq(text + "\n")
   end
+
+  describe ".width" do
+    it "uses an explicit COLUMNS value even when help is redirected" do
+      with_help_text_columns("42") do
+        Noir::CLI::HelpText.width(IO::Memory.new).should eq(42)
+      end
+    end
+
+    it "returns nil for a redirected stream when COLUMNS is unset" do
+      with_help_text_columns(nil) do
+        Noir::CLI::HelpText.width(IO::Memory.new).should be_nil
+      end
+    end
+
+    ["", "0", "-1", "invalid"].each do |value|
+      it "ignores COLUMNS=#{value.inspect}, which is not a positive width" do
+        with_help_text_columns(value) do
+          Noir::CLI::HelpText.width(IO::Memory.new).should be_nil
+        end
+      end
+    end
+  end
+end
+
+# Runs the block with COLUMNS set to `value` (or removed when nil), then puts
+# back whatever the developer's shell had, deleting the key if it was absent.
+private def with_help_text_columns(value : String?, &)
+  original = ENV["COLUMNS"]?
+  begin
+    if value
+      ENV["COLUMNS"] = value
+    else
+      ENV.delete("COLUMNS")
+    end
+    yield
+  ensure
+    if original
+      ENV["COLUMNS"] = original
+    else
+      ENV.delete("COLUMNS")
+    end
+  end
 end
 
 describe "CLI command suggestions" do
