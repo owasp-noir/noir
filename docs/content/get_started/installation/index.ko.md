@@ -163,14 +163,20 @@ nix run github:owasp-noir/noir -- -h
 설치 및 업데이트:
 
 1. 플랫폼에 맞는 바이너리를 다운로드합니다(예: Linux는 `noir-v1.6.0-linux-x86_64`, macOS는 `noir-v1.6.0-osx-arm64.tar.gz`, Windows는 `noir-v1.6.0-windows-x86_64.exe`).
-2. **Linux**: 실행 권한을 주고 `PATH`로 옮깁니다.
+2. 필요하면 다운로드한 파일이 Noir의 릴리스 워크플로에서 빌드되었는지 확인합니다. [GitHub CLI](https://cli.github.com)가 필요하며, v1.6.0 이후 릴리스부터 사용할 수 있습니다. 파일 이름과 두 곳의 버전을 받은 파일에 맞게 바꾸고, macOS에서는 압축을 풀기 전에 `.tar.gz` 파일을 확인하세요.
+
+    ```bash
+    gh attestation verify noir-vX.Y.Z-linux-x86_64 --repo owasp-noir/noir --signer-workflow owasp-noir/noir/.github/workflows/release-binaries.yml --source-ref refs/tags/vX.Y.Z
+    ```
+
+3. **Linux**: 실행 권한을 주고 `PATH`로 옮깁니다.
 
     ```bash
     chmod +x noir-v*-linux-*
     sudo mv noir-v*-linux-* /usr/local/bin/noir
     ```
 
-3. **macOS**: tarball을 풀고, 함께 들어 있는 `lib/` 디렉터리는 바이너리 옆에 그대로 둡니다.
+4. **macOS**: tarball을 풀고, 함께 들어 있는 `lib/` 디렉터리는 바이너리 옆에 그대로 둡니다.
 
     ```bash
     # 시스템 전역 설치
@@ -183,7 +189,7 @@ nix run github:owasp-noir/noir -- -h
 
     macOS 아카이브에는 OpenSSL 라이브러리가 `lib/`에 포함되어 있으므로, `noir` 바이너리만 따로 옮기지 마세요.
 
-4. **Windows**: `.exe` 하나로 동작합니다. 이름을 `noir.exe`로 바꾸고 `PATH`에 들어 있는 폴더에 둡니다. 사용자 단위로 설치하려면 PowerShell에서 다음을 실행합니다.
+5. **Windows**: `.exe` 하나로 동작합니다. 이름을 `noir.exe`로 바꾸고 `PATH`에 들어 있는 폴더에 둡니다. 사용자 단위로 설치하려면 PowerShell에서 다음을 실행합니다.
 
     ```powershell
     $dir = "$env:LOCALAPPDATA\noir"
@@ -194,7 +200,7 @@ nix run github:owasp-noir/noir -- -h
 
     바뀐 `PATH`가 적용되도록 터미널을 새로 엽니다. 나중에 업데이트할 때는 새로 받은 파일로 `Move-Item` 줄만 다시 실행하면 됩니다(`-Force`가 기존 `noir.exe`를 교체합니다).
 
-5. 설치를 확인합니다.
+6. 설치를 확인합니다.
 
     ```bash
     noir --version

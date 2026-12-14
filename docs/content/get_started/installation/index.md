@@ -163,14 +163,20 @@ Prebuilt binaries are on [GitHub Releases](https://github.com/owasp-noir/noir/re
 To install or update:
 
 1. Download the binary for your platform (e.g., `noir-v1.6.0-linux-x86_64` on Linux, `noir-v1.6.0-osx-arm64.tar.gz` on macOS, or `noir-v1.6.0-windows-x86_64.exe` on Windows).
-2. **Linux**: make it executable and move it into your `PATH`:
+2. [Optional] Check that Noir's release workflow built the file you downloaded. This needs the [GitHub CLI](https://cli.github.com) and works for releases after v1.6.0. Replace the file name and both versions (vX.Y.Z) with yours, and on macOS check the `.tar.gz` before extracting it:
+
+    ```bash
+    gh attestation verify noir-vX.Y.Z-linux-x86_64 --repo owasp-noir/noir --signer-workflow owasp-noir/noir/.github/workflows/release-binaries.yml --source-ref refs/tags/vX.Y.Z
+    ```
+
+3. **Linux**: make it executable and move it into your `PATH`:
 
     ```bash
     chmod +x noir-v*-linux-*
     sudo mv noir-v*-linux-* /usr/local/bin/noir
     ```
 
-3. **macOS**: extract the tarball and keep the bundled `lib/` directory next to the binary:
+4. **macOS**: extract the tarball and keep the bundled `lib/` directory next to the binary:
 
     ```bash
     # system-wide install
@@ -183,7 +189,7 @@ To install or update:
 
     The macOS archive ships OpenSSL libraries in `lib/`, so don't move the `noir` binary without them.
 
-4. **Windows**: the `.exe` is self-contained. Rename it to `noir.exe` and put it in a folder on your `PATH`. In PowerShell, for a per-user install:
+5. **Windows**: the `.exe` is self-contained. Rename it to `noir.exe` and put it in a folder on your `PATH`. In PowerShell, for a per-user install:
 
     ```powershell
     $dir = "$env:LOCALAPPDATA\noir"
@@ -194,7 +200,7 @@ To install or update:
 
     Open a new terminal so the updated `PATH` takes effect. To update later, run the `Move-Item` line again with the new download (`-Force` replaces the old `noir.exe`).
 
-5. Verify:
+6. Verify:
 
     ```bash
     noir --version
