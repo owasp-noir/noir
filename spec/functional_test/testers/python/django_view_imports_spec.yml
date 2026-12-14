@@ -1,0 +1,85 @@
+# Django's views reached through the import shapes projects use: a
+# multi-line import, an alias (`RedirectView as Redirect`,
+# `LoginView as DjangoLogin`) and a module alias (`import
+# django.views.generic as g`), plus a view with two Django bases, and the tuple form of a package include
+# with a namespace, in a local list. Checked
+# with get_resolver() on Django 5.2.20, 6.0.11 and 6.1.4 (form views also
+# accept PUT, which Noir does not report for them). django_cas_ng's
+# LoginView and LogoutView are not Django's, so they keep the bare GET of a
+# view outside the scan; django-cas-ng 5.0.1's LogoutView serves GET only,
+# 5.1's GET and POST, and its LoginView GET and POST.
+fixture: fixtures/python/django_view_imports/
+counts: {techs: 1, endpoints: 33}
+endpoints:
+  - url: "/logout/"
+    method: "POST"
+  - url: "/redirect/"
+    method: "GET"
+  - url: "/redirect/"
+    method: "POST"
+  - url: "/redirect/"
+    method: "PUT"
+  - url: "/redirect/"
+    method: "PATCH"
+  - url: "/redirect/"
+    method: "DELETE"
+  - url: "/generic-redirect/"
+    method: "GET"
+  - url: "/generic-redirect/"
+    method: "POST"
+  - url: "/generic-redirect/"
+    method: "PUT"
+  - url: "/generic-redirect/"
+    method: "PATCH"
+  - url: "/generic-redirect/"
+    method: "DELETE"
+  - url: "/login/"
+    method: "GET"
+  - url: "/login/"
+    method: "POST"
+  - url: "/add/"
+    method: "GET"
+  - url: "/add/"
+    method: "POST"
+  - url: "/contact/"
+    method: "GET"
+  - url: "/contact/"
+    method: "POST"
+  - url: "/contact2/"
+    method: "GET"
+  - url: "/contact2/"
+    method: "POST"
+  - url: "/sso/login/"
+    method: "GET"
+  - url: "/sso/logout/"
+    method: "GET"
+  - url: "/staff/auth/login/"
+    method: "GET"
+  - url: "/staff/auth/login/"
+    method: "POST"
+  - url: "/staff/auth/logout/"
+    method: "POST"
+  - url: "/staff/auth/password_change/"
+    method: "GET"
+  - url: "/staff/auth/password_change/"
+    method: "POST"
+  - url: "/staff/auth/password_change/done/"
+    method: "GET"
+  - url: "/staff/auth/password_reset/"
+    method: "GET"
+  - url: "/staff/auth/password_reset/"
+    method: "POST"
+  - url: "/staff/auth/password_reset/done/"
+    method: "GET"
+  - url: "/staff/auth/reset/<uidb64>/<token>/"
+    method: "GET"
+    params:
+      - {name: "uidb64", type: "path"}
+      - {name: "token", type: "path"}
+  - url: "/staff/auth/reset/<uidb64>/<token>/"
+    method: "POST"
+    params:
+      - {name: "uidb64", type: "path"}
+      - {name: "token", type: "path"}
+  - url: "/staff/auth/reset/done/"
+    method: "GET"

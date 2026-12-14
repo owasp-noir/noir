@@ -43,12 +43,15 @@ module Analyzer::Python
     TAGGER                  = "django_analyzer"
 
     # Verbs Django's own class-based views accept, for a urlconf that mounts
-    # one directly (`auth_views.PasswordResetView.as_view()`): the class lives
-    # in site-packages, outside the scan, so its body cannot be read.
-    # `LogoutView` answered GET too below Django 5.
+    # one directly (`auth_views.PasswordResetView.as_view()`) and for a view
+    # that inherits one: the class lives in site-packages, outside the scan,
+    # so its body cannot be read.
+    # `LogoutView` is POST only from Django 5.0 (every supported release);
+    # it also served GET below that. `RedirectView` redirects every verb it
+    # defines a handler for.
     DJANGO_BUILTIN_VIEW_METHODS = {
       "LoginView"                 => %w[GET POST],
-      "LogoutView"                => %w[GET POST],
+      "LogoutView"                => %w[POST],
       "PasswordChangeView"        => %w[GET POST],
       "PasswordChangeDoneView"    => %w[GET],
       "PasswordResetView"         => %w[GET POST],
@@ -56,8 +59,52 @@ module Analyzer::Python
       "PasswordResetConfirmView"  => %w[GET POST],
       "PasswordResetCompleteView" => %w[GET],
       "TemplateView"              => %w[GET],
-      "RedirectView"              => %w[GET],
+      "RedirectView"              => %w[GET POST PUT PATCH DELETE],
     }
+
+    # Django's generic views that serve a form: GET shows it, POST submits it.
+    DJANGO_EDIT_VIEWS = %w[FormView CreateView UpdateView DeleteView BaseFormView BaseCreateView BaseUpdateView BaseDeleteView ProcessFormView]
+
+    # The routes a package URLconf declares, for an `include("package.urls")`
+    # whose module is not in the scan: {route as the package writes it,
+    # view, verbs}. Any other unfollowed include keeps its prefix route.
+    # allauth's table is the account URLconf every django-allauth release
+    # from 65.0.0 to 65.23.1 declares under default settings. Settings such
+    # as `ACCOUNT_LOGIN_BY_CODE_ENABLED`, an installed `allauth.socialaccount`
+    # and later releases (`reauthenticate/code/`, from 65.22.0) add routes
+    # this table omits. Form views take GET and POST, as
+    # `DJANGO_BUILTIN_VIEW_METHODS` has them; Django also lets them take PUT.
+    PACKAGE_URLCONF_ROUTES = {
+      "django.contrib.auth.urls" => [
+        {"login/", "LoginView"},
+        {"logout/", "LogoutView"},
+        {"password_change/", "PasswordChangeView"},
+        {"password_change/done/", "PasswordChangeDoneView"},
+        {"password_reset/", "PasswordResetView"},
+        {"password_reset/done/", "PasswordResetDoneView"},
+        {"reset/<uidb64>/<token>/", "PasswordResetConfirmView"},
+        {"reset/done/", "PasswordResetCompleteView"},
+      ].map { |(route, view)| {route, "django.contrib.auth.views.#{view}", DJANGO_BUILTIN_VIEW_METHODS[view]} },
+      "allauth.urls" => [
+        {"login/", "login", %w[GET POST]},
+        {"logout/", "logout", %w[GET POST]},
+        {"inactive/", "account_inactive", %w[GET]},
+        {"signup/", "signup", %w[GET POST]},
+        {"reauthenticate/", "reauthenticate", %w[GET POST]},
+        {"email/", "email", %w[GET POST]},
+        {"confirm-email/", "email_verification_sent", %w[GET]},
+        {"password/change/", "password_change", %w[GET POST]},
+        {"password/set/", "password_set", %w[GET POST]},
+        {"password/reset/", "password_reset", %w[GET POST]},
+        {"login/code/confirm/", "confirm_login_code", %w[GET POST]},
+        {"^confirm-email/(?P<key>[-:\\w]+)/$", "confirm_email", %w[GET POST]},
+        {"password/reset/key/done/", "password_reset_from_key_done", %w[GET]},
+        {"^password/reset/key/(?P<uidb36>[0-9A-Za-z]+)-(?P<key>.+)/$", "password_reset_from_key", %w[GET POST]},
+        {"password/reset/done/", "password_reset_done", %w[GET]},
+      ].map { |(route, view, methods)| {route, "allauth.account.views.#{view}", methods} },
+    }
+    # `include("allauth.urls")`, also in the tuple form `include(("m", "ns"))`.
+    PACKAGE_INCLUDE_RE = /\A(?:django\.urls\.)?include\s*\(\s*(?:\(\s*)?r?['"]([\w.]+)['"]/
 
     # A module-level `X = get_class("search.views", "X")` or
     # `A, X = get_classes("m", ["A", "X"])` (Oscar's dynamic loader).
@@ -663,6 +710,11 @@ module Analyzer::Python
             end
           end
 
+          if package_routes = package_urlconf_endpoints(url, view, entry_path)
+            endpoints.concat(package_routes)
+            next
+          end
+
           if view.empty?
             endpoints << Endpoint.new(url, "GET", Details.new(entry_path))
           else
@@ -1168,29 +1220,51 @@ module Analyzer::Python
       nil
     end
 
+    # The routes an `include()` of a package URLconf mounts at `url`, or nil
+    # when `view` includes no package `PACKAGE_URLCONF_ROUTES` knows.
+    private def package_urlconf_endpoints(url : ::String, view : ::String, entry_path : PathInfo) : Array(Endpoint)?
+      routes = view.match(PACKAGE_INCLUDE_RE).try { |include_match| PACKAGE_URLCONF_ROUTES[include_match[1]]? } || return
+      routes.flat_map do |(route, handler, methods)|
+        path = join_url_parts(url, normalize_django_route(route))
+        methods.map do |method|
+          endpoint = Endpoint.new(path, method, Details.new(entry_path))
+          endpoint.handler = Handler.new(handler)
+          endpoint
+        end
+      end
+    end
+
     # A urlconf view nothing in the tree defines. Django's own class-based
     # views (`auth_views.PasswordResetView`, `generic.RedirectView`) get
     # the verbs they accept and the reference as a location-less handler;
     # anything else stays a bare GET.
-    # Only single-line imports are recognized.
+    # Token views are recognized on single-line imports only.
     private def unresolved_view_endpoints(url : ::String, view : ::String, content : ::String,
                                           entry_path : PathInfo) : Array(Endpoint)
       root = view.partition('.')[0]
       name = view.rpartition('.')[2]
       # DRF's and simplejwt's token views serve POST only.
-      token_view = name.matches?(DRF_TOKEN_VIEW_RE)
-      methods = token_view ? ["POST"] : DJANGO_BUILTIN_VIEW_METHODS[name]?
-      django_import = methods && content.each_line.any? do |line|
-        statement = line.strip
-        statement.starts_with?(token_view ? "from rest_framework" : "from django") &&
-          statement.partition(" import ")[2].split(',').any? { |spec| spec.split(/\s+as\s+/).last.strip == root }
-      end
-      return [Endpoint.new(url, "GET", Details.new(entry_path))] unless methods && django_import
+      methods = if name.matches?(DRF_TOKEN_VIEW_RE)
+                  ["POST"] if rest_framework_import?(content, root)
+                else
+                  django_name(content, view).try { |django_view| DJANGO_BUILTIN_VIEW_METHODS[django_view]? }
+                end
+      return [Endpoint.new(url, "GET", Details.new(entry_path))] unless methods
 
       methods.map do |method|
         endpoint = Endpoint.new(url, method, Details.new(entry_path))
         endpoint.handler = Handler.new(view)
         endpoint
+      end
+    end
+
+    # Whether a single-line `from rest_framework... import` (DRF, simplejwt)
+    # binds `name`.
+    private def rest_framework_import?(content : ::String, name : ::String) : Bool
+      content.each_line.any? do |line|
+        statement = line.strip
+        statement.starts_with?("from rest_framework") &&
+          statement.partition(" import ")[2].split(',').any? { |spec| spec.split(/\s+as\s+/).last.strip == name }
       end
     end
 
@@ -1319,6 +1393,11 @@ module Analyzer::Python
         end
 
         url = join_url_parts(prefix, route)
+        if package_routes = package_urlconf_endpoints(url, view, entry_path)
+          package_routes.each { |endpoint| append_code_path(endpoint.details, parent_route_path) }
+          endpoints.concat(package_routes)
+          next
+        end
         if view.empty?
           endpoint = Endpoint.new(url, "GET", Details.new(entry_path))
           append_code_path(endpoint.details, parent_route_path)
@@ -1945,6 +2024,10 @@ module Analyzer::Python
         end
 
         url = join_url_parts(django_urls.prefix, mount_route, route)
+        if package_routes = package_urlconf_endpoints(url, view, entry_path)
+          endpoints.concat(package_routes)
+          next
+        end
         if view.empty?
           endpoints << Endpoint.new(url, "GET", Details.new(entry_path))
           next
@@ -2378,6 +2461,11 @@ module Analyzer::Python
             suspicious_http_methods = drf_methods
           elsif plain_view
             suspicious_http_methods = [] of ::String
+          elsif builtin_methods = django_base_methods(chain)
+            # A subclass of Django's own views (`SiteLogin(LoginView)`,
+            # `NoteAdd(BaseAdd)` over `BaseAdd(CreateView)`), directly or
+            # through a project base, serves their verbs.
+            suspicious_http_methods = builtin_methods
           else
             # Determine implicit HTTP methods based on class name
             if class_define_line.includes? "Form"
@@ -2620,6 +2708,74 @@ module Analyzer::Python
 
     private def drf_class_chain(filepath : ::String, class_name : ::String) : Array(DrfClass)
       @class_chains[{filepath, class_name}] ||= collect_class_chain(filepath, class_name, Set(::String).new, 0)
+    end
+
+    # The verbs the Django views a class inherits serve, or nil when it
+    # inherits none `DJANGO_BUILTIN_VIEW_METHODS` or `DJANGO_EDIT_VIEWS`
+    # names. `View.dispatch` serves a handler from anywhere in the MRO, so
+    # every such base adds its verbs: `Contact(BasePage, FormView)` over
+    # `BasePage(TemplateView)` takes the form's POST.
+    private def django_base_methods(chain : Array(DrfClass)) : Array(::String)?
+      methods = [] of ::String
+      django_bases(chain).each do |base|
+        if verbs = DJANGO_BUILTIN_VIEW_METHODS[base]? || (%w[GET POST] if DJANGO_EDIT_VIEWS.includes?(base))
+          verbs.each { |verb| methods << verb unless methods.includes?(verb) }
+        end
+      end
+      methods.empty? ? nil : methods
+    end
+
+    # The Django names of the bases a view's chain takes from Django itself:
+    # a base no scanned file defines, bound by an import from `django` in the
+    # file that names it. A project class, or one from another package, of
+    # the same name is not one.
+    private def django_bases(chain : Array(DrfClass)) : Array(::String)
+      chain.flat_map do |klass|
+        content = view_file_index(klass.filepath).content
+        python_class_bases(klass.header).compact_map do |base|
+          next if resolve_python_class(klass.filepath, base)
+          django_name(content, base)
+        end
+      end
+    end
+
+    # The name `reference` has in Django, when an import from the `django`
+    # package in `content` binds it: `LoginView` for `DjangoLogin` after
+    # `from django.contrib.auth.views import LoginView as DjangoLogin`, for
+    # `auth_views.LoginView` after `from django.contrib.auth import views as
+    # auth_views`, and for `django.contrib.auth.views.LoginView` after
+    # `import django.contrib.auth.views`. Nil for anything else, including
+    # `django_cas_ng`'s views.
+    private def django_name(content : ::String, reference : ::String) : ::String?
+      head, _, rest = reference.partition('.')
+      # The last import that binds `head` wins, as in Python.
+      found = nil
+      Noir::ImportGraph::Python.each_import_statement(content) do |from_import, names|
+        names.split(',').each do |spec|
+          imported, _, alias_name = spec.strip.partition(/\s+as\s+/)
+          imported = imported.strip
+          alias_name = alias_name.strip
+          if from_import.empty?
+            # `import django.views.generic as generic`, `import django.views.generic`
+            if alias_name.empty?
+              next unless imported.partition('.')[0] == head
+              found = django_module?(imported) && reference.starts_with?("#{imported}.") ? reference.rpartition('.')[2] : nil
+            elsif alias_name == head
+              found = django_module?(imported) && !rest.empty? ? rest.rpartition('.')[2] : nil
+            end
+          elsif imported == "*"
+            # Only a star import from Django is known to bind the name.
+            found = reference if django_module?(from_import) && rest.empty?
+          elsif (alias_name.empty? ? imported : alias_name) == head
+            found = django_module?(from_import) ? (rest.empty? ? imported : rest.rpartition('.')[2]) : nil
+          end
+        end
+      end
+      found
+    end
+
+    private def django_module?(module_name : ::String) : Bool
+      module_name == "django" || module_name.starts_with?("django.")
     end
 
     private def collect_class_chain(filepath : ::String, class_name : ::String,
