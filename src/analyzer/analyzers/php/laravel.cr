@@ -81,6 +81,9 @@ module Analyzer::Php
     # Prefix each route file is loaded under, keyed by its expanded path.
     # Built once before the parallel file scan, so workers only read it.
     @route_file_prefixes = {} of String => String
+    # Constraints of the groups that load each route file, same keys as
+    # `@route_file_prefixes`. A route's own `->where()` still overrides them.
+    @route_file_constraints = {} of String => Hash(String, String)
     # Route files loaded under a group prefix that does not evaluate: their
     # endpoints are marked `resolution["prefix"] = "unresolved"`.
     @route_file_prefix_unresolved = Set(String).new
@@ -156,8 +159,22 @@ module Analyzer::Php
     # Laravel registers them unprefixed unless the provider wraps them in a
     # group, so they are read like a route file loaded under no prefix.
     private def analyze_provider_routes(path : String) : Array(Endpoint)
-      return [] of Endpoint unless read_file_content(path).includes?("Route::")
+      return [] of Endpoint unless provider_registers_routes?(read_file_content(path))
       analyze_routes_file(path)
+    end
+
+    # A provider is worth parsing when it can register a route. `Route::` is
+    # the common case. An aliased facade and `$router` / `app('router')` are
+    # rewritten to `Route::` by `route_facade_calls`, so the literal is absent
+    # until then. `Auth::routes`, `Broadcast::routes` and `Mcp::web` are not
+    # rewritten at all.
+    private def provider_registers_routes?(content : String) : Bool
+      content.includes?("Route::") ||
+        content.includes?("Broadcast::") ||
+        content.includes?("Auth::routes") ||
+        content.includes?("Mcp::web") ||
+        content.matches?(ROUTE_FACADE_ALIAS_RE) ||
+        (content.includes?("router") && content.matches?(ROUTER_RECEIVER_RE))
     end
 
     private def analyze_routes_file(path : String) : Array(Endpoint)
@@ -173,7 +190,8 @@ module Analyzer::Php
         prefix = @route_file_prefixes[expanded]? || default_route_file_prefix(path)
         middleware = @route_file_middleware[expanded]? || default_route_file_middleware(path)
         endpoints = analyze_routes_content(route_facade_calls(php_code(content)), prefix, path, include_callee, imports: imports, middleware: middleware,
-          prefix_unresolved: @route_file_prefix_unresolved.includes?(expanded))
+          prefix_unresolved: @route_file_prefix_unresolved.includes?(expanded),
+          constraints: @route_file_constraints[expanded]? || NO_CONSTRAINTS)
       rescue e
         logger.debug "Error analyzing routes file #{path}: #{e}"
         Noir::SkippedFiles.record(tech, path, e.message.presence || e.class.name)
@@ -196,10 +214,10 @@ module Analyzer::Php
       [Endpoint.new("/#{health[1].lstrip('/')}", "GET", [] of Param, details)]
     end
 
-    # `->withBroadcasting($channels, [...attributes])`: the first argument may
-    # hold a call (`base_path('routes/channels.php')`); capture 1 is the
-    # attributes array, if any.
-    WITH_BROADCASTING_RE = /->\s*withBroadcasting\s*\(\s*(?:[^,()]|\([^()]*\))+(?:,\s*(?:attributes\s*:\s*)?(\[(?:[^\[\]]|\[[^\[\]]*\])*\]))?/i
+    # `->withBroadcasting($channels, [...attributes])`. The attributes array is
+    # read by `call_array_argument`: a pattern such as `'[0-9]+'` holds
+    # brackets a one-level regex cannot see past.
+    WITH_BROADCASTING_RE = /->\s*withBroadcasting\s*\(/i
     # `withRouting(channels: __DIR__.'/../routes/channels.php')` or
     # `channels: base_path('routes/channels.php')`: capture 1 is the path after
     # `__DIR__`, capture 2 the one `base_path` is given.
@@ -216,11 +234,12 @@ module Analyzer::Php
       return [] of Endpoint unless content.includes?("withBroadcasting") || content.includes?("channels")
       content = php_code(content)
       lexer = Noir::PhpLexer.new(content)
-      registrations = [] of Tuple(String?, Int32)
+      # {prefix (nil: not read), the attributes' `where`, source offset}
+      registrations = [] of Tuple(String?, Hash(String, String), Int32)
       content.scan(WITH_BROADCASTING_RE) do |m|
         next unless lexer.in_code?(m.begin(0))
-        attributes = m[1]? || ""
-        registrations << {extract_group_prefix(attributes, ValueScope.new(path, EMPTY_IMPORTS)), m.begin(0)}
+        attributes = call_array_argument(lexer, m.end(0) - 1)
+        registrations << {extract_group_prefix(attributes, ValueScope.new(path, EMPTY_IMPORTS)), chain_where_constraints(attributes), m.begin(0)}
       end
       # Only `withRouting`'s own argument list: `withBroadcasting` names its
       # first parameter `channels` too.
@@ -230,18 +249,43 @@ module Analyzer::Php
         file = m[1]?.try { |relative| File.join(File.dirname(path), relative) } ||
                File.join(File.dirname(File.dirname(path)), m[2])
         at = routing.end(0) + m.begin(0)
-        registrations << {"", at} if lexer.in_code?(at) && scanned_file?(file)
+        registrations << {"", NO_CONSTRAINTS, at} if lexer.in_code?(at) && scanned_file?(file)
       end
       endpoints = [] of Endpoint
-      registrations.each do |(prefix, at)|
+      registrations.each do |(prefix, where, at)|
         details = Details.new(PathInfo.new(path, line_number_for_index(content, at)))
-        url = build_full_path(prefix || "", "broadcasting/auth")
+        # `Broadcast::routes` groups under the attributes, so their `where`
+        # constrains the prefix (`['prefix' => '{team}', 'where' => ...]`).
+        url = constrain_placeholders(build_full_path(prefix || "", "broadcasting/auth"), where)
         {"GET", "POST"}.each do |method|
           endpoint = Endpoint.new(url, method, [] of Param, details.dup)
           endpoints << (prefix ? endpoint : endpoint.mark_resolution("prefix"))
         end
       end
       endpoints
+    end
+
+    # The first array argument of the call whose `(` is at `open`, brackets
+    # included, or "" when the call passes none. The lexer has already blanked
+    # strings, so a pattern like `'[0-9]+'` does not end the array. A nested
+    # call (`base_path(...)`) is skipped; the array may be a later argument
+    # (`withBroadcasting($channels, [...])`).
+    private def call_array_argument(lexer : Noir::PhpLexer, open : Int32) : String
+      return "" unless close = lexer.matching_delimiter(open)
+      masked = lexer.masked
+      i = open + 1
+      while i < close
+        case masked[i]
+        when '['
+          return "" unless array_close = lexer.matching_delimiter(i)
+          return lexer.source(i..array_close)
+        when '('
+          return "" unless inner = lexer.matching_delimiter(i)
+          i = inner
+        end
+        i += 1
+      end
+      ""
     end
 
     # Laravel 11.23+ (`FilesystemServiceProvider::serveFiles`) serves every
@@ -318,14 +362,20 @@ module Analyzer::Php
     end
 
     # The path of a disk's `url`, as `parse_url(...)['path']` gives it: a
-    # literal URL (`'https://cdn.test/files'`, `'/files'`), or a literal path
-    # appended to the app URL (`env('APP_URL').'/storage'`). Nil when the path
-    # is computed.
+    # literal URL (`'https://cdn.test/files'`, `'//cdn.test/files'`, `'/files'`),
+    # or a literal path appended to the app URL (`env('APP_URL').'/storage'`).
+    # The authority, query and fragment are not the path. Nil when the path
+    # is computed or `parse_url` would report none.
     private def storage_url_path(value : String) : String?
-      if literal = value.match(/\A(['"])([^'"$\\]*)\1\z/)
-        return literal[2].sub(%r{\A[a-z][\w+.-]*://[^/]*}i, "")
-      end
-      value.match(/\.\s*(['"])(\/[^'"$\\]*)\1\s*\z/).try(&.[2])
+      raw = if literal = value.match(/\A(['"])([^'"$\\]*)\1\z/)
+              literal[2]
+            else
+              value.match(/\.\s*(['"])(\/[^'"$\\]*)\1\s*\z/).try(&.[2])
+            end
+      return unless raw
+      path = raw.sub(/\A(?:[a-z][\w+.-]*:)?\/\/[^\/]*/i, "").sub(/[?#].*\z/, "")
+      return if path.empty?
+      path
     end
 
     alias FrameworkVersion = Tuple(Int32, Int32, Int32)
@@ -380,12 +430,35 @@ module Analyzer::Php
         return composer_condition_bound(range[2].count('.') >= 2 ? "<=#{range[2]}" : "#{range[2]}.*")
       end
       lowest = nil
+      excluded = [] of FrameworkVersion
       # `>= 11.0 <12` is two conditions: an operator may be spaced from its version.
       alternative.gsub(/(<=|>=|!=|==?|<|>|\^|~)\s+/, "\\1").split(/\s*,\s*|\s+/).reject(&.empty?).each do |condition|
-        bound = composer_condition_bound(condition) || return
+        if condition.starts_with?("!=")
+          # `!=` names no ceiling (`!=12.0` still installs the newest release).
+          # An exact release it names is remembered so an inclusive ceiling on
+          # that same release can be made exclusive below.
+          if version = composer_excluded_version(condition)
+            excluded << version
+          end
+          bound = UNBOUNDED_FRAMEWORK
+        else
+          bound = composer_condition_bound(condition) || return
+        end
         lowest = bound if lowest.nil? || bound_above?(lowest, bound)
       end
-      lowest
+      return unless lowest
+      version, inclusive = lowest
+      # `<=12.52.0 !=12.52.0` admits nothing at 12.52.0, so the features that
+      # release added are not present. A `!=` of any other release leaves the
+      # ceiling where the other conditions put it.
+      inclusive && excluded.includes?(version) ? {version, false} : lowest
+    end
+
+    # The release a `!=` excludes when it names exactly one (`!=12.52.0`,
+    # `!=v12.52`). A wildcard or a stability suffix is not one release.
+    private def composer_excluded_version(condition : String) : FrameworkVersion?
+      return unless m = condition.match(/\A!=\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?\z/i)
+      {m[1].to_i, m[2]?.try(&.to_i) || 0, m[3]?.try(&.to_i) || 0}
     end
 
     COMPOSER_CONDITION_RE = /\A(\^|~|<=|<|>=|>|!=|==?)?\s*v?(\d+)(?:\.(\d+|\*|x))?(?:\.(\d+|\*|x))?(?:\.\d+)?(?:-[\w.]+)?(?:@\w+)?\z/i
@@ -491,9 +564,9 @@ module Analyzer::Php
       prefixes = {} of String => String
       # Route files another route file loads (`Route::prefix('v1')->group(base_path('routes/api/v1.php'))`,
       # `require __DIR__.'/admin.php'` inside a group): loaded file => {includer,
-      # prefix, middleware, prefix unresolved} relative to the includer,
-      # resolved once every provider has been read.
-      included = {} of String => Tuple(String, String, Array(String), Bool)
+      # prefix, middleware, prefix unresolved, group constraints} relative to
+      # the includer, resolved once every provider has been read.
+      included = {} of String => Tuple(String, String, Array(String), Bool, Hash(String, String))
       php_source_files.each do |path|
         bootstrap = path.ends_with?("/bootstrap/app.php")
         route_file = !bootstrap && laravel_route_file?(path)
@@ -507,41 +580,47 @@ module Analyzer::Php
             next unless content.includes?(".php")
             base = composer_project_root(path).presence || laravel_project_root(path) || ""
             local, names = {} of String => String, {} of String => Array(String)
+            local_constraints = {} of String => Hash(String, String)
             unread = Set(String).new
-            collect_route_wiring(php_code(content), path, base, local, names, unread, sibling_refs: true)
+            collect_route_wiring(php_code(content), path, base, local, names, unread, local_constraints, sibling_refs: true)
             includer = Noir::PathScope.expand(path)
-            local.each { |file, prefix| included[file] ||= {includer, prefix, names[file], unread.includes?(file)} unless file == includer }
+            local.each do |file, prefix|
+              next if file == includer
+              included[file] ||= {includer, prefix, names[file], unread.includes?(file), local_constraints[file]? || NO_CONSTRAINTS}
+            end
             next
           end
           next unless content.includes?("routes/") || content.includes?("Routes/")
           base = bootstrap ? File.dirname(File.dirname(path)) : composer_project_root(path)
-          collect_route_wiring(php_code(content), path, base, prefixes, @route_file_middleware, @route_file_prefix_unresolved) unless base.empty?
+          collect_route_wiring(php_code(content), path, base, prefixes, @route_file_middleware, @route_file_prefix_unresolved, @route_file_constraints) unless base.empty?
         rescue e
           logger.debug "Error reading Laravel route wiring #{path}: #{e}"
         end
       end
       included.each_key do |file|
         next if prefixes.has_key?(file)
-        prefixes[file], @route_file_middleware[file], unread = included_route_wiring(file, included, prefixes)
+        prefixes[file], @route_file_middleware[file], unread, constraints = included_route_wiring(file, included, prefixes)
         @route_file_prefix_unresolved << file if unread
+        @route_file_constraints[file] = constraints unless constraints.empty?
       end
       prefixes
     end
 
-    # {prefix, middleware, prefix unresolved} a route file is loaded under:
-    # its provider wiring, else its includer's plus the groups around the
-    # include, else the default.
-    private def included_route_wiring(file : String, included : Hash(String, Tuple(String, String, Array(String), Bool)),
-                                      prefixes : Hash(String, String), depth : Int32 = 0) : Tuple(String, Array(String), Bool)
+    # {prefix, middleware, prefix unresolved, group constraints} a route file
+    # is loaded under: its provider wiring, else its includer's plus the
+    # groups around the include, else the default. Constraints merge outer
+    # group, then inner; a route's own `->where()` overrides them later.
+    private def included_route_wiring(file : String, included : Hash(String, Tuple(String, String, Array(String), Bool, Hash(String, String))),
+                                      prefixes : Hash(String, String), depth : Int32 = 0) : Tuple(String, Array(String), Bool, Hash(String, String))
       if prefix = prefixes[file]?
-        return {prefix, @route_file_middleware[file]? || default_route_file_middleware(file), @route_file_prefix_unresolved.includes?(file)}
+        return {prefix, @route_file_middleware[file]? || default_route_file_middleware(file), @route_file_prefix_unresolved.includes?(file), @route_file_constraints[file]? || NO_CONSTRAINTS}
       end
       if depth < 8 && (edge = included[file]?)
-        includer, prefix, names, unread = edge
-        outer_prefix, outer_names, outer_unread = included_route_wiring(includer, included, prefixes, depth + 1)
-        return {build_full_path(outer_prefix, prefix), outer_names + names, unread || outer_unread}
+        includer, prefix, names, unread, constraints = edge
+        outer_prefix, outer_names, outer_unread, outer_constraints = included_route_wiring(includer, included, prefixes, depth + 1)
+        return {build_full_path(outer_prefix, prefix), outer_names + names, unread || outer_unread, merged_constraints(outer_constraints, NO_CONSTRAINTS, constraints)}
       end
-      {default_route_file_prefix(file), default_route_file_middleware(file), false}
+      {default_route_file_prefix(file), default_route_file_middleware(file), false, NO_CONSTRAINTS}
     end
 
     # Route files can include siblings relative to __DIR__ or files in the
@@ -586,14 +665,14 @@ module Analyzer::Php
     end
 
     private def collect_route_wiring(content : String, source_path : String, base : String, prefixes : Hash(String, String), middleware : Hash(String, Array(String)),
-                                     unresolved : Set(String), sibling_refs : Bool = false) : Nil
+                                     unresolved : Set(String), route_constraints : Hash(String, Hash(String, String)), sibling_refs : Bool = false) : Nil
       content = route_facade_calls(content)
       parser = Noir::PhpBlockParser.new(content)
       lexer = parser.lexer
-      # {open paren, close paren, prefix (nil: not read), middleware} of
-      # every `Route::…->group(` call, outermost first. A `Route::group([...], …)`
-      # carries its prefix in the leading options array rather than the chain.
-      groups = [] of Tuple(Int32, Int32, String?, Array(String))
+      # {open paren, close paren, prefix (nil: not read), middleware, where}
+      # of every `Route::…->group(` call, outermost first. A `Route::group([...], …)`
+      # carries its prefix and `where` in the leading options array rather than the chain.
+      groups = [] of Tuple(Int32, Int32, String?, Array(String), Hash(String, String))
       app_path_offsets = Set(Int32).new
       imports = parse_use_imports(content)
       namespace = content.match(NAMESPACE_DECL_RE).try(&.[1])
@@ -608,7 +687,7 @@ module Analyzer::Php
         if (argument = content.match(APP_ROUTE_GROUP_ARG_RE, argument_start)) && argument.end(0) == close + 1
           app_path_offsets << argument.begin(1)
         end
-        groups << {open, close, extract_group_prefix(prelude, values.copy_with(at: start, klass: enclosing_class(parser, start, namespace))), middleware_names(prelude.includes?("config") ? resolve_config_calls(prelude, source_path) : prelude, imports)}
+        groups << {open, close, extract_group_prefix(prelude, values.copy_with(at: start, klass: enclosing_class(parser, start, namespace))), middleware_names(prelude.includes?("config") ? resolve_config_calls(prelude, source_path) : prelude, imports), chain_where_constraints(prelude)}
         open + 1
       end
 
@@ -629,9 +708,10 @@ module Analyzer::Php
                       else
                         base
                       end
-        enclosing = groups.select { |(open, close, _, _)| open < at && at < close }
+        enclosing = groups.select { |(open, close, _, _, _)| open < at && at < close }
         prefix = enclosing.reduce("") { |acc, group| build_full_path(acc, group[2] || "") }
         names = enclosing.flat_map(&.[3])
+        file_constraints = enclosing.reduce(NO_CONSTRAINTS) { |acc, group| merged_constraints(acc, NO_CONSTRAINTS, group[4]) }
         if api_spans.any?(&.includes?(at))
           prefix = build_full_path(api_prefix, prefix)
           names = ["api"] + names + ["#{ACCESS_ENTRY}api"]
@@ -642,6 +722,7 @@ module Analyzer::Php
         unless prefixes.has_key?(file)
           prefixes[file] = prefix
           unresolved << file if enclosing.any?(&.[2].nil?)
+          route_constraints[file] = file_constraints unless file_constraints.empty?
         end
         middleware[file] ||= names
       end
@@ -754,15 +835,19 @@ module Analyzer::Php
     # array, if any. The array patterns here allow one level of nesting.
     AUTH_ROUTES_REGEX = /\bAuth::routes\s*\(\s*(\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*\)/mi
     # `Broadcast::routes([...attributes])`, its alias `channelRoutes` and
-    # `userRoutes`: capture 1 is the method, capture 2 the attributes array.
-    BROADCAST_ROUTES_REGEX = /\bBroadcast::(routes|channelRoutes|userRoutes)\s*\(\s*(\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*\)/mi
+    # `userRoutes`: capture 1 is the method. The attributes array is read by
+    # `call_array_argument`, so a `where` pattern may contain brackets.
+    BROADCAST_ROUTES_REGEX = /\bBroadcast::(routes|channelRoutes|userRoutes)\s*\(/mi
     # laravel/mcp's `Mcp::web('/mcp', Server::class)`. Named capture `path`.
     MCP_WEB_REGEX = /\bMcp::web\s*\(\s*#{PATH_ARG}\s*,/mi
 
-    # Any `Route::…('path', …` registration, whatever verb or chain precedes
-    # it. Used only to locate handler-closure bodies up front; the six scans
+    # Any `Route::…(path, …` registration, whatever verb or chain precedes
+    # it. Used only to locate handler-closure bodies up front; the scans
     # above are what actually decide which registrations become endpoints.
-    ROUTE_REGISTRATION_RE = /Route::(?:\w+\s*\([^;]*?\)\s*->\s*)*\w+\s*\(\s*(?:(?:\[[^\]]*\]|['"][^'"]*['"])\s*,\s*)?#{LITERAL_PATH_ARG}\s*,/mi
+    # The path is the same shape `PATH_ARG` accepts, so a closure on a
+    # variable or constant path is skipped too. `Route::fallback` has no
+    # path; `collect_handler_bodies` reads it with `FALLBACK_REGEX`.
+    ROUTE_REGISTRATION_RE = /Route::(?:\w+\s*\([^;]*?\)\s*->\s*)*\w+\s*\(\s*(?:(?:\[[^\]]*\]|['"][^'"]*['"])\s*,\s*)?#{PATH_ARG}\s*,/mi
 
     private def analyze_routes_content(content : String,
                                        prefix : String,
@@ -895,20 +980,33 @@ module Analyzer::Php
       # none are given).
       each_laravel_route(ctx, BROADCAST_ROUTES_REGEX) do |route_match|
         uri = route_match[1] == "userRoutes" ? "broadcasting/user-auth" : "broadcasting/auth"
-        attribute_prefix = extract_group_prefix(route_match[2]? || "", ctx.values.copy_with(at: offsets.begin(route_match)))
+        attributes = call_array_argument(ctx.lexer, ctx.offsets.end(route_match) - 1)
+        attribute_prefix = extract_group_prefix(attributes, ctx.values.copy_with(at: offsets.begin(route_match)))
         full_path = build_full_path(build_full_path(prefix, attribute_prefix || ""), uri)
+        # `Broadcast::routes($attributes)` groups under those attributes, so
+        # their `where` constrains the routes (`['prefix' => '{team}', 'where' => ...]`).
+        own = chain_where_constraints(attributes)
         marking_unread_prefix(endpoints, attribute_prefix.nil?) do
-          emit_registered_routes(endpoints, ctx, route_match, [{"GET", full_path}, {"POST", full_path}])
+          emit_registered_routes(endpoints, ctx, route_match, [{"GET", full_path}, {"POST", full_path}], own: own)
         end
       end
 
       # laravel/mcp's Mcp::web(): GET and DELETE, which the package answers
       # with 405, and the POST that runs the server. A chain on the call
-      # (`->middleware(...)`) applies only to the POST, the route it returns.
+      # (`->middleware(...)`, `->whereNumber(...)`) applies only to the POST,
+      # the route `web()` returns (laravel/mcp 1.4).
       each_laravel_route(ctx, MCP_WEB_REGEX) do |route_match|
         full_path = build_full_path(prefix, laravel_path_arg(route_match["path"], route_scope(ctx, route_match)))
         emit_registered_routes(endpoints, ctx, route_match, [{"GET", full_path}, {"DELETE", full_path}], statement: "")
-        emit_registered_routes(endpoints, ctx, route_match, [{"POST", full_path}])
+        # The chain sits after `web(...)` returns. A `->where` inside an
+        # argument is not that chain.
+        match_end = ctx.offsets.end(route_match)
+        head = ctx.offsets.slice(ctx.offsets.begin(route_match), match_end)
+        paren = head.index('(') || 0
+        close = ctx.lexer.matching_delimiter(ctx.offsets.begin(route_match) + paren)
+        tail_from = close ? close + 1 : match_end
+        own = route_where_constraints(ctx, tail_from, ctx.offsets.slice(tail_from, ctx.lexer.statement_end(tail_from)))
+        emit_registered_routes(endpoints, ctx, route_match, [{"POST", full_path}], own: own)
       end
 
       # 2. Resource routes: `resource`/`apiResource`, their plural array forms
@@ -1040,18 +1138,22 @@ module Analyzer::Php
     # already uses for strings, comments and heredocs.
     private def collect_handler_bodies(offsets : Noir::CharOffsets, base_line : Int32, lexer : Noir::PhpLexer) : Array(Range(Int32, Int32))
       bodies = [] of Range(Int32, Int32)
-      pos = 0
+      append_handler_bodies(bodies, offsets, base_line, lexer, ROUTE_REGISTRATION_RE)
+      append_handler_bodies(bodies, offsets, base_line, lexer, FALLBACK_REGEX)
+      bodies
+    end
 
-      while route_match = offsets.match(ROUTE_REGISTRATION_RE, pos)
+    private def append_handler_bodies(bodies : Array(Range(Int32, Int32)), offsets : Noir::CharOffsets, base_line : Int32, lexer : Noir::PhpLexer, regex : Regex) : Nil
+      pos = 0
+      while route_match = offsets.match(regex, pos)
         action_pos = offsets.end(route_match)
         if lexer.in_code?(offsets.begin(route_match))
           _body, next_pos, _line = extract_inline_closure_body(offsets, action_pos, base_line, lexer)
           bodies << (action_pos...next_pos) if next_pos > action_pos
         end
-        pos = action_pos
+        # A match that ends where it started would rescan forever.
+        pos = action_pos > offsets.begin(route_match) ? action_pos : action_pos + 1
       end
-
-      bodies
     end
 
     # Append one endpoint per HTTP method for a route that has a handler — an
@@ -1141,17 +1243,29 @@ module Analyzer::Php
       constraints
     end
 
+    # A `whereIn` value Laravel can implode: a string literal or a number.
+    # An enum case or a variable has no value here, and drops the constraint.
+    WHERE_IN_VALUE_RE = /(['"])([^'"]*)\1|(-?\d+(?:\.\d+)?)/
+
     # One `where`-family call's arguments into `constraints`: a shorthand's
     # fixed pattern for each name it lists, `whereIn`'s literal values joined
     # with `|` (as Laravel implodes them), a `(name, pattern)` pair or a
     # `[name => pattern]` array. `pair: false` reads a route registrar's
     # `where`, which takes only the array.
+
     private def collect_where_args(kind : String, args : String, constraints : Hash(String, String), pair : Bool = true) : Nil
       if kind == "whereIn"
         return unless m = args.match(/\A\s*(\[[^\[\]]*\]|['"]\w+['"])\s*,\s*\[([^\[\]]*)\]\s*\z/m)
-        values = m[2].scan(/(['"])([^'"]*)\1/).map(&.[2])
-        # Only literal strings: an enum case or a variable has no value here.
-        return if values.empty? || !m[2].gsub(/(['"])[^'"]*\1/, "").delete(", \n\t\r").empty?
+        values = [] of String
+        m[2].scan(WHERE_IN_VALUE_RE) do |token|
+          if quoted = token[2]?
+            values << quoted
+          elsif number = token[3]?
+            values << number
+          end
+        end
+        # Only those literals: anything else (an enum case, a variable) has no value here.
+        return if values.empty? || !m[2].gsub(WHERE_IN_VALUE_RE, "").delete(", \n\t\r").empty?
         m[1].scan(/['"](\w+)['"]/) { |name| constraints[name[1]] = values.join('|') }
       elsif fixed = WHERE_FIXED[kind]?
         args.scan(/['"](\w+)['"]/) { |name| constraints[name[1]] = fixed }

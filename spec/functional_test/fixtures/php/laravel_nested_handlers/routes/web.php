@@ -29,3 +29,14 @@ Route::prefix('admin')->group(function () {
     Route::get('/users', 'UserController@index');
     Route::post('/users', 'UserController@store');
 });
+
+// `Route::fallback` has no path argument, and a variable path is not a
+// literal. A route inside either handler still runs per request, not at boot.
+Route::fallback(function () {
+    Route::post('/phantom-fallback', function () { return 'x'; });
+});
+
+$dynamic = '/variable-outer';
+Route::get($dynamic, function () {
+    Route::post('/phantom-variable', function () { return 'x'; });
+});

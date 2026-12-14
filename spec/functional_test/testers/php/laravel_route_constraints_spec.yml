@@ -1,16 +1,17 @@
 # Laravel writes a parameter's constraint into the route, and Noir keeps it in
 # the URL (`{id:[0-9]+}`). Every constraint below is what laravel/framework
 # 12.x's router assigns when it loads this fixture:
-#   * `whereUuid`, `whereUlid` and `whereIn` (values joined with `|`), with
-#     the patterns of CreatesRegularExpressionRouteConstraints;
+#   * `whereUuid`, `whereUlid` and `whereIn` (string or number values joined
+#     with `|`), with the patterns of CreatesRegularExpressionRouteConstraints;
 #   * a constraint on an optional parameter keeps the `?`;
 #   * a group's constraints (`Route::where([...])`, `whereNumber()` on the
-#     chain, `'where' => [...]`) reach every route in it, nested groups add
-#     theirs, and a route's own constraint wins for the same parameter;
+#     chain, `'where' => [...]`) reach every route in it, including a route
+#     file the group loads, nested groups add theirs, and a route's own
+#     constraint wins for the same parameter;
 #   * a registrar keeps one `where` attribute, so the last call of a chain
 #     replaces the earlier ones (`/archive`).
 fixture: fixtures/php/laravel_route_constraints/
-counts: {techs: 2, endpoints: 16}
+counts: {techs: 2, endpoints: 20}
 endpoints:
   - url: "/orders/{order:[\\da-fA-F]{8}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{12}}"
     method: "GET"
@@ -24,6 +25,14 @@ endpoints:
     method: "GET"
     params:
       - {name: "format", type: "path"}
+  - url: "/statuses/{status:1|2}"
+    method: "GET"
+    params:
+      - {name: "status", type: "path"}
+  - url: "/codes/{code:10|x}"
+    method: "GET"
+    params:
+      - {name: "code", type: "path"}
   - url: "/reports/{kind:daily|weekly}/{period:daily|weekly}"
     method: "GET"
     params:
@@ -79,3 +88,14 @@ endpoints:
     params:
       - {name: "year", type: "path"}
       - {name: "slug", type: "path"}
+  # `whereNumber('tenant')->group(base_path('routes/tenant.php'))`. The
+  # file's own `whereUuid` is added on top.
+  - url: "/tenants/{tenant:[0-9]+}/orders"
+    method: "GET"
+    params:
+      - {name: "tenant", type: "path"}
+  - url: "/tenants/{tenant:[0-9]+}/orders/{order:[\\da-fA-F]{8}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{12}}"
+    method: "GET"
+    params:
+      - {name: "tenant", type: "path"}
+      - {name: "order", type: "path"}

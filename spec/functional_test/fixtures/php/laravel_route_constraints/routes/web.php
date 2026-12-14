@@ -9,6 +9,9 @@ Route::get('/orders/{order}', [ItemController::class, 'show'])->whereUuid('order
 Route::get('/jobs/{job}', [ItemController::class, 'show'])->whereUlid('job');
 Route::get('/exports/{format}', [ItemController::class, 'show'])->whereIn('format', ['csv', 'json']);
 Route::get('/reports/{kind}/{period}', [ItemController::class, 'show'])->whereIn(['kind', 'period'], ['daily', 'weekly']);
+// Numbers are values too: Laravel implodes them the same way (`1|2`).
+Route::get('/statuses/{status}', [ItemController::class, 'show'])->whereIn('status', [1, 2]);
+Route::get('/codes/{code}', [ItemController::class, 'show'])->whereIn('code', [10, 'x']);
 
 // A constraint on an optional parameter keeps the `?`.
 Route::get('/docs/{page?}', [ItemController::class, 'index'])->where('page', '.*');
@@ -51,3 +54,7 @@ Route::whereNumber('invoice')->get('/invoices/{invoice}', [ItemController::class
 Route::whereNumber('year')->whereAlpha('slug')->group(function () {
     Route::get('/archive/{year}/{slug}', [ItemController::class, 'show']);
 });
+
+// The same group constraints reach a route file the group loads, and a
+// route in that file still adds its own.
+Route::whereNumber('tenant')->prefix('tenants/{tenant}')->group(base_path('routes/tenant.php'));

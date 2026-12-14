@@ -12,6 +12,8 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     // Broadcast::routes() under these attributes.
     ->withBroadcasting(__DIR__.'/../routes/channels.php', ['prefix' => 'ws', 'middleware' => ['web']])
+    // The attributes' `where` constrains the prefix, same as Broadcast::routes().
+    ->withBroadcasting(__DIR__.'/../routes/channels.php', ['prefix' => 'orgs/{org}', 'where' => ['org' => '[0-9]+']])
     ->withMiddleware(function (Middleware $middleware) {
         //
     })
