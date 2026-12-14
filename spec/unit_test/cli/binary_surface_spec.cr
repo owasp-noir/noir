@@ -459,6 +459,37 @@ describe "noir CLI surface (built binary)" do
     end
   end
 
+  describe "rules update failure" do
+    it "suggests --debug unless --debug already printed the cause" do
+      home = File.join(Dir.tempdir, "noir-rules-#{Random.new.hex(8)}")
+      rules = File.join(home, "passive_rules")
+      Dir.mkdir_p(rules)
+      begin
+        # Nonempty, so the initial clone is skipped, but with no `.git` or
+        # `.revision`, so the update check fails without the network.
+        File.write(File.join(rules, "README"), "")
+        env = {"NOIR_HOME" => home}
+
+        [[] of String, ["-v"], ["--verbose"]].each do |flags|
+          result = run_noir(["--no-color", "rules", "update"] + flags, env: env)
+          result.exit_code.should eq(1)
+          result.stdout.should be_empty
+          result.stderr.should contain("Re-run `noir rules update --debug` for details.")
+          result.stderr.should_not contain("See the diagnostics above.")
+          result.stderr.should_not contain("No revision file found")
+        end
+
+        result = run_noir(["--no-color", "rules", "update", "--debug"], env: env)
+        result.exit_code.should eq(1)
+        result.stderr.should contain("No revision file found")
+        result.stderr.should contain("See the diagnostics above.")
+        result.stderr.should_not contain("Re-run `noir rules update --debug`")
+      ensure
+        FileUtils.rm_rf(home)
+      end
+    end
+  end
+
   describe "config" do
     it "rejects --config-file with no value instead of using the default file" do
       result = run_noir(["config", "path", "--config-file"])
