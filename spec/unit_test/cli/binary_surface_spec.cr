@@ -867,6 +867,80 @@ describe "noir CLI surface (built binary)" do
       end
     end
 
+    it "writes the schema diff before --fail-on breaking exits 3 for --diff-path" do
+      root = File.join(REPO_ROOT, "spec/functional_test/fixtures/specification/oas3_request_diff")
+      old = File.join(root, "before")
+      new = File.join(root, "after")
+      flags = %w[--fail-on breaking --no-color --no-log -f json]
+      result = run_noir(["scan", new, "--diff-path", old] + flags)
+      result.exit_code.should eq(3)
+      result.stderr.should contain("--fail-on matched: 1 breaking")
+      JSON.parse(result.stdout)["changes"][0]["schema_changes"][0]["classification"].should eq("breaking")
+
+      compatible = run_noir(["scan", old, "--diff-path", new] + flags)
+      compatible.exit_code.should eq(0)
+      JSON.parse(compatible.stdout)["changes"][0]["schema_changes"][0]["classification"].should eq("compatible")
+    end
+
+    it "gates source-only FastAPI changes with --diff-ref and combined categories" do
+      repo = File.tempname("noir-breaking-diff-")
+      fixture = File.join(REPO_ROOT, "spec/functional_test/fixtures/python/fastapi_request_diff")
+      begin
+        Dir.mkdir(repo)
+        path = File.join(repo, "main.py")
+        FileUtils.cp(File.join(fixture, "before/main.py"), path)
+        git = ->(args : Array(String)) do
+          Process.run("git", args: ["-C", repo, "-c", "user.email=spec@noir", "-c", "user.name=spec",
+                                    "-c", "commit.gpgsign=false"] + args).success?.should be_true
+        end
+        git.call(["init", "-q"])
+        git.call(["add", "main.py"])
+        git.call(["commit", "-q", "-m", "base"])
+        FileUtils.cp(File.join(fixture, "after/main.py"), path)
+        result = run_noir(["scan", repo, "--diff-ref", "HEAD", "--fail-on", "breaking,changed",
+                           "--no-color", "--no-log", "-f", "markdown-table"])
+        result.exit_code.should eq(3)
+        result.stderr.should contain("--fail-on matched: 1 breaking, 1 changed")
+        result.stdout.should contain("**breaking** `json: locale (string, optional → string, required)`")
+      ensure
+        FileUtils.rm_rf(repo)
+      end
+    end
+
+    it "gives --strict precedence over --fail-on breaking after writing the report" do
+      root = File.join(REPO_ROOT, "spec/functional_test/fixtures/python/fastapi_request_diff")
+      dir = File.tempname("noir-breaking-empty-rules-")
+      begin
+        Dir.mkdir(dir)
+        File.write(File.join(dir, "README.md"), "No rules")
+        result = run_noir(["scan", File.join(root, "after"), "--diff-path", File.join(root, "before"),
+                           "--strict", "-P", "--passive-scan-path", dir, "--passive-scan-no-update-check",
+                           "--fail-on", "breaking", "--no-log", "-f", "json"])
+        result.exit_code.should eq(2)
+        report = JSON.parse(result.stdout)
+        report["errors"].as_a.should_not be_empty
+        report["changes"][0]["schema_changes"][0]["classification"].should eq("breaking")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "keeps unverified changes out of --fail-on breaking" do
+      root = File.join(REPO_ROOT, "spec/functional_test/fixtures/specification/oas3_request_diff")
+      dir = File.tempname("noir-unverified-diff-")
+      begin
+        Dir.mkdir(dir)
+        spec = File.read(File.join(root, "before/openapi.yaml")).sub("type: string", "description: Language")
+        File.write(File.join(dir, "openapi.yaml"), spec)
+        result = run_noir(["scan", File.join(root, "before"), "--diff-path", dir, "--fail-on", "breaking",
+                           "--no-color", "--no-log", "-f", "json"])
+        result.exit_code.should eq(0)
+        JSON.parse(result.stdout)["changes"][0]["schema_changes"][0]["classification"].should eq("unverified")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
     it "exits 3 and says why when --fail-on matches" do
       result = run_noir(["scan", FIXTURE, "--diff-path", DIFF_FIXTURE,
                          "--fail-on", "added", "--no-color", "--no-log", "-f", "json"])

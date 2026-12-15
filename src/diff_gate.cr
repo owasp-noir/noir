@@ -9,7 +9,7 @@ module Noir
     # three apart.
     EXIT_CODE = 3
 
-    CATEGORIES = %w[added removed changed auth-removed access-widened]
+    CATEGORIES = %w[added removed changed auth-removed access-widened breaking]
 
     def parse(value : String) : Array(String)
       value.split(',').map(&.strip.downcase).reject(&.empty?).uniq!

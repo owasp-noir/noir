@@ -314,6 +314,103 @@ describe "OutputBuilderDiff" do
     end
   end
 
+  describe "request schema changes" do
+    ["python/fastapi_request_diff", "specification/oas3_request_diff"].each do |fixture|
+      it "reports a schema-only change once in #{fixture}" do
+        scan = ->(side : String) do
+          options = create_test_options
+          path = File.expand_path("../../functional_test/fixtures/#{fixture}/#{side}", __DIR__)
+          options["base"] = YAML::Any.new([YAML::Any.new(path)])
+          runner = NoirRunner.new(options)
+          runner.detect
+          runner.analyze
+          runner.analyzer_failures.should be_empty
+          runner
+        end
+        old = scan.call("before")
+        new = scan.call("after")
+        result = new.diff(old)
+        result[:added].should be_empty
+        result[:removed].should be_empty
+        result[:changed].map(&.url).should eq(["/reports"])
+        result[:changes].size.should eq(1)
+        change = result[:changes].first
+        change.params_added.should be_empty
+        change.params_removed.should be_empty
+        change.schema_changes.size.should eq(1)
+        field = change.schema_changes.first
+        field.name.should eq("locale")
+        field.param_type.should eq("json")
+        field.before.not_nil!.required.should be_false
+        field.after.not_nil!.required.should be_true
+        OutputBuilderDiff.gate_counts(result)["breaking"].should eq(1)
+        OutputBuilderDiff.gate_counts(old.diff(new))["breaking"].should eq(0)
+      ensure
+        CodeLocator.instance.clear_all
+      end
+    end
+
+    it "preserves typed enum choices in reports and escapes table delimiters" do
+      before = Param.new("size|code", "", "query")
+      before.schema = ParamSchema.new("integer", enum_values: [1_i64, 2_i64] of ParamSchema::Scalar)
+      before.required = false
+      after = before
+      after.schema = ParamSchema.new("integer", enum_values: [1_i64] of ParamSchema::Scalar)
+      old = Endpoint.new("/orders", "GET", [before])
+      new = Endpoint.new("/orders", "GET", [after])
+      options = create_test_options
+      options["color"] = YAML::Any.new(false)
+      builder = OutputBuilderDiff.new(options)
+      result = builder.diff([new], [old])
+      builder.io = IO::Memory.new
+      builder.print_json(result)
+      record = JSON.parse(builder.io.to_s)["changes"][0]
+      field = record["schema_changes"][0]
+      field["classification"].should eq("breaking")
+      field["before"]["enum"].as_a.map(&.as_i).should eq([1, 2])
+      field["after"]["enum"].as_a.map(&.as_i).should eq([1])
+      OutputBuilderDiff::Change.from_json(record.to_json).breaking?.should be_true
+
+      builder.io = IO::Memory.new
+      builder.print(result)
+      builder.io.to_s.should contain("! breaking query: size|code (integer, optional, enum [1,2] → integer, optional, enum [1])")
+      builder.io = IO::Memory.new
+      builder.print_markdown(result)
+      builder.io.to_s.should contain("| 0 | 0 | 1 | 0 | 0 | 1 |")
+      builder.io.to_s.should contain("**breaking** `query: size\\|code (integer, optional, enum [1,2] → integer, optional, enum [1])`")
+      builder.io = IO::Memory.new
+      builder.print_sarif(result)
+      finding = JSON.parse(builder.io.to_s)["runs"][0]["results"][0]
+      finding["ruleId"].should eq("diff-request-breaking")
+      finding["level"].should eq("warning")
+      builder.io = IO::Memory.new
+      builder.print_yaml(result)
+      YAML.parse(builder.io.to_s)["changes"][0]["schema_changes"][0]["before"]["enum"][1].as_i.should eq(2)
+      builder.io = IO::Memory.new
+      builder.print_toml(result)
+      builder.io.to_s.should contain("schema_changes")
+    end
+
+    it "counts a route once across multiple breaks and retains parameter, tag and access changes" do
+      old = Endpoint.new("/orders", "POST")
+      old.add_tag(Tag.new("auth", "", "spring_auth", "App.java", 2, [Access::Clause.new([Access::Atom.new(:role, "ADMIN")], "admin")]))
+      new = Endpoint.new("/orders", "POST")
+      %w[locale currency].each do |name|
+        param = Param.new(name, "", "json")
+        param.required = true
+        new.push_param(param)
+      end
+      result = OutputBuilderDiff.new(create_test_options).diff([new], [old])
+      result[:changes].size.should eq(1)
+      change = result[:changes].first
+      change.params_added.map(&.name).should eq(%w[locale currency])
+      change.tags_removed.should eq(["auth"])
+      change.access_widened.size.should eq(1)
+      change.schema_changes.count(&.breaking?).should eq(2)
+      OutputBuilderDiff.gate_counts(result)["breaking"].should eq(1)
+    end
+  end
+
   describe "change details in the rendered report" do
     it "lists what changed under a changed endpoint in the text report" do
       builder = OutputBuilderDiff.new(create_test_options)
@@ -355,6 +452,7 @@ describe "OutputBuilderDiff" do
       change["url"].should eq("/a")
       change["params_added"].as_a.first["name"].should eq("id")
       change["auth_removed"].as_bool.should be_false
+      change.as_h.has_key?("schema_changes").should be_false
       change.as_h.has_key?("access_widened").should be_false
       change.as_h.has_key?("access_unverified").should be_false
       OutputBuilderDiff::Change.from_json(change.to_json).access_widened.should be_empty
@@ -396,7 +494,7 @@ describe "OutputBuilderDiff" do
 
     it "counts each --fail-on category" do
       counts = OutputBuilderDiff.gate_counts(fixture.call)
-      counts.should eq({"added" => 1, "removed" => 1, "changed" => 2, "auth-removed" => 1, "access-widened" => 1})
+      counts.should eq({"added" => 1, "removed" => 1, "changed" => 2, "auth-removed" => 1, "access-widened" => 1, "breaking" => 0})
     end
 
     it "renders a markdown summary with the lost-auth routes first" do

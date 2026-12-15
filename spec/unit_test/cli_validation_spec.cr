@@ -500,7 +500,7 @@ describe Noir::CliValidation do
   describe "validate_fail_on!" do
     it "accepts known categories when a diff is configured" do
       options = create_test_options
-      options["fail_on"] = YAML::Any.new("added, Auth-Removed")
+      options["fail_on"] = YAML::Any.new("added, Auth-Removed, breaking")
       options["diff_ref"] = YAML::Any.new("main")
 
       Noir::CliValidation.validate_fail_on!(options)

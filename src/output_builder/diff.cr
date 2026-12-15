@@ -1,6 +1,7 @@
 require "../models/output_builder"
 require "../models/endpoint"
 require "../models/access"
+require "../models/request_schema_diff"
 require "./toml_serializer"
 require "./markdown_cell"
 require "sarif"
@@ -56,16 +57,25 @@ class OutputBuilderDiff < OutputBuilder
     @[YAML::Field(ignore_serialize: @access_unverified.empty?)]
     getter access_unverified : Array(Access::Clause) = [] of Access::Clause
 
+    @[JSON::Field(ignore_serialize: @schema_changes.empty?)]
+    @[YAML::Field(ignore_serialize: @schema_changes.empty?)]
+    getter schema_changes : Array(Noir::RequestSchemaDiff::Change) = [] of Noir::RequestSchemaDiff::Change
+
+    def breaking? : Bool
+      schema_changes.any?(&.breaking?)
+    end
+
     def initialize(@method : String, @url : String, @params_added : Array(ParamRef),
                    @params_removed : Array(ParamRef), @tags_added : Array(String),
                    @tags_removed : Array(String), @access_widened = [] of Access::Clause,
-                   @access_unverified = [] of Access::Clause)
+                   @access_unverified = [] of Access::Clause,
+                   @schema_changes = [] of Noir::RequestSchemaDiff::Change)
       @auth_removed = @tags_removed.includes?(AUTH_TAG)
     end
 
     def empty? : Bool
       params_added.empty? && params_removed.empty? && tags_added.empty? && tags_removed.empty? &&
-        access_widened.empty? && access_unverified.empty?
+        access_widened.empty? && access_unverified.empty? && schema_changes.empty?
     end
   end
 
@@ -111,8 +121,7 @@ class OutputBuilderDiff < OutputBuilder
   # changed default reported the route as changed without anything a
   # scanner would send differently.
   def describe_change(new_endpoint : Endpoint, old_endpoint : Endpoint) : Change
-    new_params = param_index(new_endpoint)
-    old_params = param_index(old_endpoint)
+    fields = Noir::RequestSchemaDiff.compare(old_endpoint.params, new_endpoint.params)
     new_tags = new_endpoint.tags.map(&.name).uniq!.sort!
     old_tags = old_endpoint.tags.map(&.name).uniq!.sort!
     access = Access.compare(Access.of(old_endpoint), Access.of(new_endpoint))
@@ -120,21 +129,14 @@ class OutputBuilderDiff < OutputBuilder
     Change.new(
       method: new_endpoint.method,
       url: new_endpoint.url,
-      params_added: new_params.reject { |key, _| old_params.has_key?(key) }.values,
-      params_removed: old_params.reject { |key, _| new_params.has_key?(key) }.values,
+      params_added: fields.added.map { |param| ParamRef.new(param.name, param.param_type) },
+      params_removed: fields.removed.map { |param| ParamRef.new(param.name, param.param_type) },
+      schema_changes: fields.changes,
       tags_added: new_tags - old_tags,
       tags_removed: old_tags - new_tags,
       access_widened: access.widened,
       access_unverified: access.unverified,
     )
-  end
-
-  private def param_index(endpoint : Endpoint) : Hash({String, String}, ParamRef)
-    index = {} of {String, String} => ParamRef
-    endpoint.params.each do |param|
-      index.put_if_absent({param.name, param.request_type}) { ParamRef.new(param.name, param.param_type) }
-    end
-    index
   end
 
   private def route_identity(endpoint : Endpoint) : RouteIdentity
@@ -153,6 +155,7 @@ class OutputBuilderDiff < OutputBuilder
       "added"          => result[:added].size,
       "removed"        => result[:removed].size,
       "changed"        => result[:changed].size,
+      "breaking"       => result[:changes].count(&.breaking?),
       "auth-removed"   => result[:changes].count(&.auth_removed?),
       "access-widened" => result[:changes].count { |change| !change.access_widened.empty? },
     }
@@ -203,11 +206,34 @@ class OutputBuilderDiff < OutputBuilder
     end
     rows << {"  now requires: #{requirement(Access.of(endpoint))}", :red} unless change.access_widened.empty?
     change.access_unverified.each { |clause| rows << {"~ access check changed: #{declared(clause)}", :yellow} }
+    change.schema_changes.each do |field|
+      label = "#{field.classification} #{schema_change(field)}"
+      rows << (field.breaking? ? {"! #{label}", :red} : {"~ #{label}", :yellow})
+    end
     change.params_added.each { |param| rows << {"+ #{param.param_type}: #{param.name}", :green} }
     change.params_removed.each { |param| rows << {"- #{param.param_type}: #{param.name}", :red} }
     change.tags_added.each { |tag| rows << {"+ tag: #{tag}", :green} }
     change.tags_removed.each { |tag| rows << {"- tag: #{tag}", :red} unless tag == AUTH_TAG }
     rows.join("\n") { |(text, color)| "  #{escape_control_chars(text).colorize(color).toggle(@is_color)}" }
+  end
+
+  private def schema_change(field : Noir::RequestSchemaDiff::Change) : String
+    "#{field.param_type}: #{field.name} (#{constraints(field.before)} → #{constraints(field.after)})"
+  end
+
+  private def constraints(value : Noir::RequestSchemaDiff::Constraints?) : String
+    return "absent" unless value
+    parts = [value.data_type || "unknown type"]
+    required = case value.required
+               when true  then "required"
+               when false then "optional"
+               else            "requiredness unknown"
+               end
+    parts << required
+    if values = value.enum_values
+      parts << "enum #{values.to_json}"
+    end
+    parts.join(", ")
   end
 
   private def declared(clause : Access::Clause) : String
@@ -293,9 +319,10 @@ class OutputBuilderDiff < OutputBuilder
       return
     end
 
-    ob_puts "| Added | Removed | Changed | Auth removed | Access widened |"
-    ob_puts "| ----- | ------- | ------- | ------------ | -------------- |"
-    ob_puts "| #{result[:added].size} | #{result[:removed].size} | #{result[:changed].size} | #{auth_removed.size} | #{widened.size} |"
+    breaking = result[:changes].count(&.breaking?)
+    ob_puts "| Added | Removed | Changed | Auth removed | Access widened | Breaking |"
+    ob_puts "| ----- | ------- | ------- | ------------ | -------------- | -------- |"
+    ob_puts "| #{result[:added].size} | #{result[:removed].size} | #{result[:changed].size} | #{auth_removed.size} | #{widened.size} | #{breaking} |"
 
     unless auth_removed.empty?
       ob_puts ""
@@ -386,6 +413,10 @@ class OutputBuilderDiff < OutputBuilder
     change.access_unverified.each do |clause|
       parts << "access check changed: #{markdown_code_span(sanitize_code_span_cell(clause.source))}"
     end
+    change.schema_changes.each do |field|
+      label = field.breaking? ? "**breaking**" : field.classification
+      parts << "#{label} #{markdown_code_span(sanitize_code_span_cell(schema_change(field)))}"
+    end
     parts << "added #{markdown_params(change.params_added)}" unless change.params_added.empty?
     parts << "removed #{markdown_params(change.params_removed)}" unless change.params_removed.empty?
     change.tags_added.each { |tag| parts << "tag #{markdown_code_span(sanitize_code_span_cell(tag))} added" }
@@ -425,6 +456,14 @@ class OutputBuilderDiff < OutputBuilder
           help_uri: "https://owasp-noir.github.io/noir/usage/more_features/diff/")
         # Registered only when used, so a diff without an access change keeps
         # the rule list it had before these rules existed.
+        if result[:changes].any?(&.breaking?)
+          r.rule("diff-request-breaking",
+            name: "Breaking Request Change",
+            short_description: "A request constraint became stricter",
+            full_description: "Clients may need to supply new fields or change the values they send.",
+            level: Sarif::Level::Warning,
+            help_uri: "https://owasp-noir.github.io/noir/usage/more_features/diff/")
+        end
         if result[:changes].any? { |change| !change.access_widened.empty? }
           r.rule("diff-access-widened",
             name: "Access Widened",
@@ -460,6 +499,11 @@ class OutputBuilderDiff < OutputBuilder
           change.access_unverified.each do |clause|
             sarif_result(r, endpoint, "diff-access-unverified", Sarif::Level::Note,
               "#{endpoint.method} #{endpoint.url} access check changed: #{declared(clause)}")
+          end
+          change.schema_changes.each do |field|
+            next unless field.breaking?
+            sarif_result(r, endpoint, "diff-request-breaking", Sarif::Level::Warning,
+              "#{endpoint.method} #{endpoint.url} breaking request change: #{schema_change(field)}")
           end
           unless change.params_added.empty?
             sarif_result(r, endpoint, "diff-params-added", Sarif::Level::Note,
