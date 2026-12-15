@@ -111,11 +111,10 @@ module Noir
     def self.extract_runtime_serve(file_path : String, content : String, runtime : String, debug : Bool = false) : Array(Endpoint)
       return [] of Endpoint unless source_file?(file_path)
       return [] of Endpoint unless content.includes?("#{runtime}.serve") || content.matches?(RUNTIME_SERVE_CALLS[runtime])
-      # Mock servers inside `Deno.test(...)` / `bun:test` suites (Deno names
-      # them `*_test.ts`, which the shared test-stub gate does not know).
-      return [] of Endpoint if content.includes?("Deno.test(") || content.includes?("bun:test")
+      return [] of Endpoint if runtime == "Bun" && content.includes?("bun:test")
       stripped = prepared_source(file_path, content, "#{runtime}.serve", debug)
       return [] of Endpoint unless stripped
+      stripped = mask_deno_tests(stripped) if runtime == "Deno" && stripped.matches?(/\bDeno\s*\.\s*test\s*\(/)
 
       src = CharOffsets.new(stripped)
       named_handlers = collect_named_handlers(src)
@@ -153,6 +152,27 @@ module Noir
       end
 
       endpoints
+    end
+
+    # Preserve source offsets while excluding temporary servers inside test
+    # calls. A production module can also contain a Deno.test(...) block.
+    private def self.mask_deno_tests(source : String) : String
+      visible = JSLiteralScanner.blank_literals(source)
+      masked = nil.as(Bytes?)
+
+      visible.scan(/\bDeno\s*\.\s*test\s*\(/) do |match|
+        start_byte = match.byte_begin(0)
+        close_byte = JSLiteralScanner.find_matching_paren_at_byte(source, match.byte_end(0) - 1)
+        next unless close_byte
+
+        bytes = masked || source.to_slice.dup
+        masked = bytes
+        (start_byte..close_byte).each do |index|
+          bytes[index] = ' '.ord.to_u8 unless bytes[index] == '\n'.ord.to_u8
+        end
+      end
+
+      masked ? String.new(masked) : source
     end
 
     # Comment-stripped source, or nil (with a debug note) for minified

@@ -124,6 +124,28 @@ describe Noir::JSHttpRouteExtractor do
   end
 
   describe ".extract_runtime_serve" do
+    it "keeps production Deno routes around a test server" do
+      code = <<-TS
+        Deno.serve((req) => {
+          const url = new URL(req.url);
+          if (url.pathname === "/live") return new Response("ok");
+        });
+        Deno . test("mock", () => {
+          Deno.serve((req) => {
+            const url = new URL(req.url);
+            if (url.pathname === "/mock") return new Response("ok");
+          });
+        });
+        Deno.serve((req) => {
+          const url = new URL(req.url);
+          if (url.pathname === "/ready") return new Response("ok");
+        });
+        TS
+
+      endpoints = Noir::JSHttpRouteExtractor.extract_runtime_serve("main.ts", code, "Deno")
+      endpoints.map { |endpoint| {endpoint.method, endpoint.url} }.should eq([{"GET", "/live"}, {"GET", "/ready"}])
+    end
+
     it "keeps a large inline Deno.serve handler" do
       # The inline handler used to be escaped into an object-literal lookup
       # regex, which PCRE2 refused to compile once the handler was big.
