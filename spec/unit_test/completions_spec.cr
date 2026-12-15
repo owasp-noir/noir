@@ -18,6 +18,13 @@ describe "Completion Script Generation" do
     Noir::Completions::Elvish.script.size.should be > 0
   end
 
+  it "offers the diff gate categories for --fail-on" do
+    flag = Noir::CLI::ScanFlags::FLAGS.find! { |entry| entry.long == "--fail-on" }
+    flag.choices.should contain("breaking")
+    Noir::Completions::Bash.script.should contain(flag.choice_list)
+    Noir::Completions::Zsh.script.should contain(flag.choice_list)
+  end
+
   describe "Zsh completion" do
     it "includes all output formats" do
       script = Noir::Completions::Zsh.script

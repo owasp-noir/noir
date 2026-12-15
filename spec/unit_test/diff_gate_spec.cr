@@ -18,6 +18,14 @@ describe Noir::DiffGate do
     Noir::DiffGate.tagged(["access-widened", "added", "auth-removed"]).should eq(["access-widened", "auth-removed"])
   end
 
+  it "recognizes breaking alone and with other categories without enabling taggers" do
+    categories = Noir::DiffGate.parse("Breaking,added")
+    Noir::DiffGate.unknown(categories).should be_empty
+    Noir::DiffGate.needs_taggers?(categories).should be_false
+    Noir::DiffGate.fired(categories, {"breaking" => 1, "added" => 0}).should eq(["breaking"])
+    Noir::DiffGate.fired(["breaking"], {"breaking" => 0, "changed" => 1}).should be_empty
+  end
+
   it "fires the requested categories that have findings" do
     counts = {"added" => 2, "removed" => 0, "changed" => 1, "auth-removed" => 0}
     Noir::DiffGate.fired(["added", "removed", "auth-removed"], counts).should eq(["added"])

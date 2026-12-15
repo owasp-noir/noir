@@ -4,6 +4,7 @@ require "yaml"
 require "colorize"
 require "levenshtein"
 require "./utils/home.cr"
+require "./diff_gate"
 require "./llm/native_tool_calling"
 
 class ConfigInitializer
@@ -523,7 +524,7 @@ class ConfigInitializer
       diff_ref: "#{options["diff_ref"]}"
 
       # Exit 3 when the diff has any of these (--fail-on)
-      # e.g "added,auth-removed" (added, removed, changed, auth-removed, access-widened)
+      # e.g "added,auth-removed" (#{Noir::DiffGate::CATEGORIES.join(", ")})
       fail_on: "#{options["fail_on"]}"
 
       # The passive rules to use

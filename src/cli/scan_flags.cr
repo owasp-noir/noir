@@ -1,4 +1,5 @@
 require "../ai_context/features"
+require "../diff_gate"
 require "../output_builder/formats"
 require "../passive_scan/severity"
 
@@ -123,7 +124,7 @@ module Noir::CLI::ScanFlags
     Flag.new("--ai-stream", "Stream AI replies (OpenAI-compatible)"),
     Flag.new("--diff-path", "Old code version for diff", Arg::File, hint: "path"),
     Flag.new("--diff-ref", "Git revision to diff against", Arg::Value, hint: "ref"),
-    Flag.new("--fail-on", "Exit 3 on these diff findings", Arg::Value, hint: "list"),
+    Flag.new("--fail-on", "Exit 3 on these diff findings", Arg::Choice, hint: "list", choices: Noir::DiffGate::CATEGORIES),
     Flag.new("--techs", "Specify technologies", Arg::Value, %w[-t], "techs"),
     Flag.new("--exclude-techs", "Exclude technologies", Arg::Value, hint: "techs"),
     Flag.new("--only-techs", "Only run these tech detectors", Arg::Value, hint: "techs"),
