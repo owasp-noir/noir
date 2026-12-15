@@ -1,0 +1,11 @@
+fixture: fixtures/javascript/apollo_custom_app_mount/
+counts: {techs: 2, endpoints: 3}
+endpoints:
+  - url: "/custom-graphql"
+    method: "GET"
+  - url: "/custom-graphql"
+    method: "POST"
+  - url: "/custom-graphql#Query.status"
+    method: "POST"
+    params:
+      - {name: "graphql_query_status", type: "json"}
