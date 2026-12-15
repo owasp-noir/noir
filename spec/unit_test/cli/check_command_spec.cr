@@ -2,6 +2,19 @@ require "../../spec_helper"
 require "../../../src/cli/commands/check"
 require "../../../src/completions"
 
+private class FailedReportIO < IO
+  def initialize(@errno : Errno)
+  end
+
+  def read(slice : Bytes) : Int32
+    0
+  end
+
+  def write(slice : Bytes) : Nil
+    raise IO::Error.from_os_error("write", @errno)
+  end
+end
+
 describe Noir::CLI::CheckCommand do
   it "tests the published policy against each example even without a built CLI" do
     root = "spec/functional_test/fixtures/policy"
@@ -32,6 +45,21 @@ describe Noir::CLI::CheckCommand do
     Noir::CLI::CheckCommand.emit(report, "text", io).should eq(3)
     io.to_s.should contain("/x\\x0a (file\\x1b)")
     io.to_s.lines.size.should eq(3)
+  end
+
+  it "preserves CI results when a reader closes early and surfaces other write errors" do
+    item = Noir::Policy::Finding.new("docs", "error", "GET", "/books", nil, nil, "reason")
+    errors = [] of AnalyzerFailure
+    failed = Noir::Policy::Report.new([item], [] of Noir::Policy::Finding, errors)
+    incomplete = Noir::Policy::Report.new([] of Noir::Policy::Finding, [item], errors)
+    %w[text json].each do |format|
+      pipe = FailedReportIO.new(Errno::EPIPE)
+      Noir::CLI::CheckCommand.emit(failed, format, pipe).should eq(3)
+      Noir::CLI::CheckCommand.emit(incomplete, format, pipe).should eq(2)
+      expect_raises(IO::Error) do
+        Noir::CLI::CheckCommand.emit(failed, format, FailedReportIO.new(Errno::ENOSPC))
+      end
+    end
   end
 
   it "completes the policy flag in all four shells" do

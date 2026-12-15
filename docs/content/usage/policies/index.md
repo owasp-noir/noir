@@ -47,9 +47,9 @@ demo=spec/functional_test/fixtures/policy
 
 ## Version 1 rules
 
-Use integer `version: 1` and a nonempty `rules` list. Each rule needs a unique `id` (ASCII letters, digits, dots, underscores or hyphens), `severity` (`error` or `warning`), and nonempty `match` and `require` mappings. Unknown fields, duplicate keys and invalid values stop the command before scanning.
+Use integer `version: 1` and a nonempty `rules` list. Each rule needs a unique `id` (ASCII letters, digits, dots, underscores or hyphens), `severity` (`error` or `warning`), and nonempty `match` and `require` mappings. Unknown fields, duplicate keys, custom YAML tags such as `!env` and invalid values stop the command before scanning.
 
-- All `match` fields must match the same route. Other routes are outside the rule. For `method`, `protocol`, `tech` and `seen_in`, use a nonempty string or a YAML list of alternatives. Methods are case-insensitive. Use technology names such as `python_flask` and views from `code`, `spec`, `gateway` and `traffic`. A merged route retains all its technologies.
+- All `match` fields must match the same route. Other routes are outside the rule. For `method`, `protocol`, `tech` and `seen_in`, use a nonempty string or a YAML list of alternatives. Methods are case-insensitive tokens. Write `[GET, POST]` for two methods. For `tech`, use the exact key from `noir list techs`, such as `python_flask`. A scan alias such as `flask` is invalid here. Choose views from `code`, `spec`, `gateway` and `traffic`. A merged route retains all its technologies.
 - `match.url`, `match.path` and `require.url` take one pattern each, including any literal commas. As in `noir query`, a pattern containing `*`, `?` or `[` is a glob. Otherwise it matches a substring. A star can cross slashes. A relative source path glob can start at any directory boundary.
 - `require` accepts `url`, `seen_in` or both. Every requirement must pass. `require.seen_in` takes one value. Use `openapi` for an OAS 2 or 3 operation on the merged route, or `spec` for any specification technology, including gRPC.
 - Missing route provenance, disabled analysis, unreadable documents or no usable documents can leave documentation unevaluated. An empty OpenAPI paths map is usable evidence. A recorded operation still counts if another file failed. With `spec`, a missing match needs specification evidence and no relevant scan failure. URL checks run independently.
@@ -68,7 +68,9 @@ With Noir installed, run this step after checking out the project. The shell pre
     exit "$status"
 ```
 
-One local scan uses built-in defaults. User scan configuration is ignored. Limit the scan explicitly with `--only-techs`, `--exclude-techs` or `--exclude-path`. All rules share the same results.
+One local scan uses built-in defaults. User scan configuration is ignored. Limit the scan explicitly with `--only-techs`, `--exclude-techs` or `--exclude-path`. All rules share the same results. Excluding every technology selected with `--only-techs` is a usage error, even when the two flags use different aliases.
+
+A rule that selects no routes appears as `unmatched` in text and by ID in the JSON array `unmatched_rules`. This alone does not fail CI. Check the selector and scan scope if you expected matches. An unevaluated requirement means a route matched but Noir lacked evidence to check it.
 
 The default text report and `-f json` include the rule ID, severity, method, URL, reason and available source path and line. JSON separates `violations`, `unevaluated` and `scan_errors`. Diagnostics go to stderr. Invalid input can stop the command before a report exists.
 

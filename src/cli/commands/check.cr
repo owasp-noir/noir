@@ -18,7 +18,7 @@ module Noir::CLI::CheckCommand
         raise Policy::Invalid.new("pass --policy only once") if policy
         policy = path
       end
-      parser.on("-f FORMAT", "--format FORMAT", "Report format") { |value| format = value }
+      parser.on("-f FORMAT", "--format FORMAT", "Report format") { |value| format = value.lchop('=') }
       parser.on("--only-techs LIST", "Limit technologies") { |value| only << value }
       parser.on("--exclude-techs LIST", "Exclude technologies") { |value| exclude << value }
       parser.on("--exclude-path GLOB", "Exclude paths") { |value| skip << value }
@@ -43,6 +43,13 @@ module Noir::CLI::CheckCommand
     options["exclude_path"] = YAML::Any.new(skip.join(","))
     options["nolog"] = YAML::Any.new(true)
     ScanCommand.prepare!(options, argv)
+    unless only.empty? || exclude.empty?
+      included = NoirTechs.resolve_tech_list(options["only_techs"].to_s)
+      excluded = NoirTechs.resolve_tech_list(options["exclude_techs"].to_s)
+      if (included - excluded).empty?
+        raise Policy::Invalid.new("--exclude-techs excludes every technology selected by --only-techs")
+      end
+    end
     app, _ = ScanCommand.collect(options)
     report = Policy::Evaluator.evaluate(rules, app.endpoints, app.openapi_coverage, app.analyzer_failures)
     exit(emit(report, format))
@@ -58,6 +65,19 @@ module Noir::CLI::CheckCommand
   end
 
   def self.emit(report : Policy::Report, format : String, io : IO = STDOUT) : Int32
+    # The router treats a broken pipe as success for display commands.
+    # A CI gate must preserve its verdict even when the reader stops early.
+    begin
+      write_report(report, format, io)
+      io.flush
+    rescue ex : IO::Error
+      raise ex unless NoirLogger.broken_pipe?(ex)
+    end
+    return 3 if report.violations.any? { |finding| finding.severity == "error" }
+    report.incomplete? ? 2 : 0
+  end
+
+  private def self.write_report(report : Policy::Report, format : String, io : IO)
     if format == "json"
       report.to_json(io)
       io.puts
@@ -65,10 +85,9 @@ module Noir::CLI::CheckCommand
       report.violations.each { |finding| write_finding(io, "violation", finding) }
       report.unevaluated.each { |finding| write_finding(io, "unevaluated", finding) }
       report.scan_errors.each { |error| io.puts ControlChars.escape("scan error [#{error.tech}] #{error.message}") }
+      report.unmatched_rules.each { |id| io.puts "unmatched #{id} - no routes selected" }
       io.puts "violations=#{report.violations.size} unevaluated=#{report.unevaluated.size} scan_errors=#{report.scan_errors.size}"
     end
-    return 3 if report.violations.any? { |finding| finding.severity == "error" }
-    report.incomplete? ? 2 : 0
   end
 
   private def self.write_finding(io : IO, status : String, finding : Policy::Finding)
@@ -85,6 +104,7 @@ module Noir::CLI::CheckCommand
 
       Evaluate all version 1 YAML rules in one local scan using built-in defaults.
       Each rule selects routes with match and checks them against require.
+      Rules that select no routes are listed as unmatched and do not fail CI.
 
       #{Noir::CLI.section("OPTIONS:")}
         --policy FILE          Required YAML policy file

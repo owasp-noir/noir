@@ -121,6 +121,28 @@ describe "noir CLI surface (built binary)" do
       end
     end
 
+    it "reports rules that selected no routes and accepts query's short inline format" do
+      args = command + [File.join(root, "error"), "--only-techs", "oas3"]
+      json = run_noir(args + ["-f=json"])
+      json.exit_code.should eq(0)
+      report = JSON.parse(json.stdout)
+      report["violations"].as_a.should be_empty
+      report["unmatched_rules"].as_a.map(&.as_s).should eq(%w[public-api-documented public-api-versioned])
+      text = run_noir(args)
+      text.stdout.should contain("unmatched public-api-documented - no routes selected")
+      text.exit_code.should eq(0)
+    end
+
+    it "rejects an entirely excluded scope after resolving technology aliases" do
+      args = command + [File.join(root, "error"), "--only-techs", "flask", "--exclude-techs", "python_flask"]
+      invalid = run_noir(args)
+      invalid.exit_code.should eq(2)
+      invalid.stderr.should contain("--exclude-techs excludes every technology")
+      invalid.stdout.should be_empty
+      partial = run_noir(args + ["--only-techs", "oas3"])
+      partial.exit_code.should eq(0)
+    end
+
     it "works on CI runners without a user configuration directory" do
       result = run_noir(command + [File.join(root, "clean")], env: {"NOIR_HOME" => "", "HOME" => "", "APPDATA" => ""})
       result.exit_code.should eq(0)
