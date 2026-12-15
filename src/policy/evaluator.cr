@@ -12,7 +12,8 @@ module Noir::Policy
     end
   end
 
-  record Report, violations : Array(Finding), unevaluated : Array(Finding), scan_errors : Array(AnalyzerFailure) do
+  record Report, violations : Array(Finding), unevaluated : Array(Finding), scan_errors : Array(AnalyzerFailure),
+    unmatched_rules : Array(String) = [] of String do
     include JSON::Serializable
 
     def incomplete? : Bool
@@ -32,33 +33,42 @@ module Noir::Policy
                  failures = [] of AnalyzerFailure) : Report
       report = Report.new([] of Finding, [] of Finding, failures.sort_by { |error| {error.tech, error.message} })
       status = coverage.try(&.summary(failures)[:status])
-      spec_evidence = status == "available" || endpoints.any? { |endpoint| SPEC.matches?(endpoint) }
+      needs_spec = rules.any? { |rule| rule.documentation == "spec" }
+      spec_evidence = status == "available" || (needs_spec && endpoints.any? { |endpoint| SPEC.matches?(endpoint) })
       spec_gap = failures.any? do |error|
         error.tech == SkippedFiles::DETECT_SCOPE || NoirTechs.view(error.tech) == "spec"
       end
-      ordered = endpoints.sort_by do |endpoint|
-        location = CLI::Inspect.primary_declaration(endpoint)
-        {endpoint.url, endpoint.method, location.try(&.path).to_s, location.try(&.line) || 0}
-      end
-      rules.each do |rule|
-        url_filter = CLI::Inspect::Filters.routes(url: rule.required_url)
-        ordered.each do |endpoint|
+      # Sort only findings. Most scans pass or select a small subset of
+      # the routes, so avoid copying and sorting every endpoint struct.
+      order = {} of String => Int32
+      rules.each_with_index do |rule, index|
+        order[rule.id] = index
+        matched = false
+        url_filter = rule.required_url.try { |url| CLI::Inspect::Filters.routes(url: url) }
+        view = rule.documentation
+        matcher = view == "openapi" ? OPENAPI : SPEC
+        endpoints.each do |endpoint|
           next unless rule.selection.matches?(endpoint)
-          reasons = [] of String
-          unless url_filter.matches?(endpoint)
-            reasons << "URL must match #{rule.required_url}"
+          matched = true
+          violation = nil
+          if url_filter && !url_filter.matches?(endpoint)
+            violation = "URL must match #{rule.required_url}"
           end
-          if view = rule.documentation
-            matcher = view == "openapi" ? OPENAPI : SPEC
-            unless matcher.matches?(endpoint)
-              if reason = unavailable(view, endpoint, status, spec_evidence, spec_gap)
-                report.unevaluated << Finding.for(rule, endpoint, reason)
-              else
-                reasons << "not seen in #{view}"
-              end
+          if view && !matcher.matches?(endpoint)
+            if reason = unavailable(view, endpoint, status, spec_evidence, spec_gap)
+              report.unevaluated << Finding.for(rule, endpoint, reason)
+            else
+              missing = "not seen in #{view}"
+              violation = violation ? "#{violation}, #{missing}" : missing
             end
           end
-          report.violations << Finding.for(rule, endpoint, reasons.join(", ")) unless reasons.empty?
+          report.violations << Finding.for(rule, endpoint, violation) if violation
+        end
+        report.unmatched_rules << rule.id unless matched
+      end
+      {report.violations, report.unevaluated}.each do |findings|
+        findings.sort_by! do |finding|
+          {order[finding.rule_id], finding.url, finding.method, finding.path.to_s, finding.line || 0, finding.reason}
         end
       end
       report
