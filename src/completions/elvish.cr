@@ -1,5 +1,6 @@
 require "../cli/catalog"
 require "../cli/scan_flags"
+require "./shell"
 
 # Native Elvish (https://elv.sh) completion. Wires the noir verb surface into
 # `$edit:completion:arg-completer` so `noir <Tab>` lists the subcommands,
@@ -23,6 +24,7 @@ module Noir::Completions::Elvish
       use str
 
       var commands = [#{Noir::CLI::Catalog::NAMES.join(" ")}]
+      var check-flags = [#{Noir::Completions.flags_for("check").flat_map(&.names).join(" ")}]
       #{action_variables}
       var scan-flags = [
       #{flag_lines}
@@ -40,6 +42,14 @@ module Noir::Completions::Elvish
           if (or (eq $verb scan) (str:has-prefix $verb -)) {
             if (str:has-prefix $last -) {
               put $@scan-flags
+            } else {
+              edit:complete-filename $last
+            }
+          } elif (eq $verb check) {
+            if (or (eq $cmd[-2] -f) (eq $cmd[-2] --format)) {
+              put #{Noir::CLI::Catalog::CHECK_FORMATS.join(" ")}
+            } elif (str:has-prefix $last -) {
+              put $@check-flags
             } else {
               edit:complete-filename $last
             }

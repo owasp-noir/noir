@@ -38,6 +38,9 @@ module Noir::CLI::ExplainCommand
         When scanning source, 1 can also mean scan validation failed (for example,
         a missing base path). Check stderr before treating 1 as no match.
         With query --fail-on-match: 3 match, 0 no match.
+        check: 0 clean or warnings only, 1 scan validation error,
+               2 invalid policy, usage error or incomplete evidence,
+               3 error-level violation (even with incomplete evidence).
         Example: noir scan . --strict
         In a POSIX shell, run `echo $?` immediately afterwards to see the exit code.
         TEXT

@@ -286,6 +286,10 @@ class ConfigInitializer
     end
   end
 
+  # CI commands can use the built-in settings without resolving a home
+  # directory or opening a user configuration file.
+  delegate default_options, default_concurrency, env_concurrency, to: ConfigInitializer
+
   # Default concurrency scales with the host's CPU count, clamped to a
   # safe window. The lower bound of 4 keeps low-core CI runners from
   # serializing on a single worker; the upper bound of 32 keeps
@@ -298,17 +302,17 @@ class ConfigInitializer
   # `concurrency:` > this CPU-derived default. The env step is re-applied
   # after the file merge in read_config, since this method only seeds the
   # defaults the file overwrites.
-  def default_concurrency : String
+  def self.default_concurrency : String
     env_concurrency || System.cpu_count.clamp(4, 32).to_s
   end
 
   # A valid (>= 1) NOIR_CONCURRENCY, or nil.
-  def env_concurrency : String?
+  def self.env_concurrency : String?
     parsed = ENV["NOIR_CONCURRENCY"]?.try(&.strip.to_i?)
     parsed.to_s if parsed && parsed >= 1
   end
 
-  def default_options
+  def self.default_options
     noir_options = {
       "base"                         => YAML::Any.new([] of YAML::Any),
       "color"                        => YAML::Any.new(true),

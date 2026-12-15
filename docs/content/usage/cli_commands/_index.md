@@ -33,6 +33,7 @@ noir <command> [arguments] [flags]
 | `noir trace "<METHOD> <URL>"` | Map a request to its route, guards, params and sinks |
 | `noir reach FILE[:LINE]` | List the endpoints that touch a source file           |
 | `noir query [FILTERS]` | Search the attack surface with AND-ed filters           |
+| `noir check --policy FILE PATHS...` | [API policies](@/usage/policies/index.md) |
 
 **Management**
 

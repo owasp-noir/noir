@@ -23,6 +23,10 @@ module Noir::Completions
 
   def self.flags_for(command : String) : Array(Flag)
     extra = case command
+            when "check"
+              [Flag.new("--policy", "YAML policy file", Arg::File, hint: "path"),
+               format_flag(Noir::CLI::Catalog::CHECK_FORMATS),
+               scan_flag("--only-techs"), scan_flag("--exclude-techs"), scan_flag("--exclude-path"), scan_flag("--no-log")]
             when "list"
               [format_flag(Noir::CLI::Catalog::LIST_FORMATS), scan_flag("--tagger-rules")]
             when "config"

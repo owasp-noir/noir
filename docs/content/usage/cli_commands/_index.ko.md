@@ -33,6 +33,7 @@ noir <command> [arguments] [flags]
 | `noir trace "<METHOD> <URL>"` | 요청을 라우트·가드·파라미터·싱크로 매핑          |
 | `noir reach FILE[:LINE]` | 소스 파일에 닿는 엔드포인트 목록                      |
 | `noir query [FILTERS]` | AND 조건 필터로 공격 표면 검색                          |
+| `noir check --policy FILE PATHS...` | [API 정책](@/usage/policies/index.ko.md) |
 
 **관리**
 

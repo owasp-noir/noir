@@ -1,0 +1,15 @@
+version: 1
+rules:
+  - id: public-api-documented
+    match:
+      url: "/public/**"
+    require:
+      seen_in: openapi
+    severity: error
+  - id: public-api-versioned
+    match:
+      url: "/public/**"
+      seen_in: code
+    require:
+      url: "/public/v[0123456789]/*"
+    severity: warning
