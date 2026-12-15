@@ -10,3 +10,5 @@ class PushAudiencesRouter extends PromiseRouter {
     })
   }
 }
+
+const example = "this.route('GET', '/phantom', () => {})"
