@@ -1,0 +1,5 @@
+fixture: fixtures/javascript/deno_mixed_test/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/live"
+    method: "GET"
