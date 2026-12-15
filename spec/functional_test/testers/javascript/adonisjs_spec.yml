@@ -1,6 +1,10 @@
 fixture: fixtures/javascript/adonisjs/
-counts: {techs: 1, endpoints: 23}
+counts: {techs: 1, endpoints: 25}
 endpoints:
+  - url: "/jsx-route"
+    method: "GET"
+  - url: "/tsx-route"
+    method: "POST"
   - url: "/"
     method: "GET"
   - url: "/health"
