@@ -31,6 +31,7 @@ module Analyzer::Javascript
       "onRequestOptions" => "OPTIONS",
     }
     CATCH_ALL_EXPORT = "onRequest"
+    FIREBASE_IMPORT  = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*(?:\(\s*)?)['"]firebase-functions(?:\/[^'"]*)?['"]/
 
     def analyze
       include_callee = callees_needed?
@@ -38,7 +39,7 @@ module Analyzer::Javascript
         segments = route_segments(path) || next
         content = Noir::JSRouteExtractor.strip_js_comments(read_file_content(path))
         next unless content.includes?(CATCH_ALL_EXPORT)
-        next if content.includes?("firebase-functions")
+        next if content.matches?(FIREBASE_IMPORT)
 
         endpoints_for(path, content, file_route_url(segments), include_callee)
       end.each { |endpoints| @result.concat(endpoints) }
