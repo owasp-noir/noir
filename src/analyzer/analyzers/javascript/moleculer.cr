@@ -31,15 +31,22 @@ module Analyzer::Javascript
 
     def analyze
       owners = js_package_owners(PACKAGE_MARKERS)
-      return @result unless owners.has_value?(true)
 
       services = ordered_scan_files(get_files_by_extensions(DEFAULT_EXTENSIONS)) do |path|
         content = read_file_content(path)
-        next unless content.matches?(SERVICE_HINT) && owned_by_js_package?(path, owners)
+        next unless content.matches?(SERVICE_HINT)
+        gateway = content.matches?(GATEWAY_IMPORT)
+        if owner = js_package_dir(path, owners)
+          next unless owners[owner]
+        else
+          # Without package metadata, a gateway import is the evidence that
+          # this service registers HTTP routes. Generic action objects alone
+          # are insufficient to identify a Moleculer project.
+          next unless gateway
+        end
         next if js_test_file?(path)
         # The gateway mixin is what serves `settings.routes`; a look-alike
         # object elsewhere is not routed.
-        gateway = content.matches?(GATEWAY_IMPORT)
         Noir::JSObjectConfigExtractor.extract(content, ["name"], path).map { |schema| Service.new(path, schema, gateway) }
       end.flatten
 

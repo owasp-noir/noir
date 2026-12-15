@@ -1,0 +1,5 @@
+fixture: fixtures/javascript/moleculer_source_only/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/api/ping"
+    method: "GET"
