@@ -61,6 +61,17 @@ describe Noir::EggRouterExtractor do
     Noir::EggRouterExtractor.extract(content).should be_empty
   end
 
+  it "ignores route and namespace calls inside string literals" do
+    content = <<-JS
+      const sample = "router.get('/phantom', controller.home.index)";
+      const v1 = router.namespace('/v1');
+      const other = "const v1 = router.namespace('/wrong')";
+      v1.get('/real', controller.home.index);
+      JS
+
+    Noir::EggRouterExtractor.extract(content).map { |route| {route.verb, route.path} }.should eq([{"get", "/v1/real"}])
+  end
+
   it "reads many routes of a non-ASCII router in linear time, on the right lines" do
     content = %(module.exports = app => {\n  const title = "한국어";\n) +
               (0...4000).join { |i| %(  app.router.get("/한/#{i}", controller.a.b#{i});\n) } + "};\n"

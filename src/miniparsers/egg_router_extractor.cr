@@ -28,15 +28,18 @@ module Noir
     # `path`, when given, lets a path constant come from a relative import.
     def extract(content : String, path : String? = nil) : Array(Route)
       code = JSRouteExtractor.strip_js_comments(content)
+      visible = JSLiteralScanner.blank_literals(code)
       constants = path ? JSRouteExtractor.file_string_constants(path, code) : JSRouteExtractor.string_constants(code)
       prefixes = {"router" => "", "app.router" => "", "app" => ""}
-      code.scan(NAMESPACE) { |m| prefixes[m[1]] = m[3] }
+      code.scan(NAMESPACE) do |m|
+        prefixes[m[1]] = m[3] unless visible.to_slice[m.byte_begin(0)] == ' '.ord.to_u8
+      end
 
       routes = [] of Route
       # Byte offsets throughout: char-indexed matching and slicing rescan
       # the file per route once it holds one non-ASCII char.
       offsets = JSRouteExtractor::ByteOffsets.new(code)
-      code.scan(CALL) do |m|
+      visible.scan(CALL) do |m|
         prefix = prefixes[m[1]]? || next
         open = m.byte_end(0) - 1
         close = JSLiteralScanner.find_matching_paren_at_byte(code, open) || next
