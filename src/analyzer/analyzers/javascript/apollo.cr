@@ -61,11 +61,12 @@ module Analyzer::Javascript
       end
     end
 
-    # Look for an Express mount: `app.use('/graphql', expressMiddleware(server))`.
+    # Look for an Express mount, regardless of the application variable name:
+    # `graphqlApp.use('/graphql', expressMiddleware(server))`.
     # Falls back to `/graphql` when no explicit mount is found — that matches
     # the convention used by the SDL analyzer and most production deployments.
     private def detect_mount_path(content : String) : String
-      if m = content.match(/\b(?:app|router|server|application)\s*\.\s*use\s*\(\s*['"]([^'"]+)['"]\s*,\s*(?:[A-Za-z_][\w]*\s*,\s*)?expressMiddleware\b/)
+      if m = content.match(/\b[A-Za-z_$][\w$]*\s*\.\s*use\s*\(\s*['"]([^'"]+)['"]\s*,\s*(?:[A-Za-z_][\w]*\s*,\s*)?expressMiddleware\b/)
         return m[1]
       end
       DEFAULT_GRAPHQL_PATH
