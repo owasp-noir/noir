@@ -271,6 +271,7 @@ module Noir
 
       resolved_path = path
       return if resolved_path.nil? || methods.empty?
+      methods.uniq!
       line = Noir::TreeSitter.node_start_row(obj)
 
       query_params = [] of String
@@ -354,10 +355,7 @@ module Noir
       when "array"
         Noir::TreeSitter.each_named_arg(value) do |elem|
           elem = Noir::TreeSitter.unwrap_expression(elem)
-          if Noir::TreeSitter.node_type(elem) == "string"
-            text = decode_string(elem, source).upcase
-            sink << text if HTTP_VERBS.includes?(text)
-          end
+          collect_method_values(elem, source, sink) if Noir::TreeSitter.node_type(elem) == "string"
         end
       end
     end
