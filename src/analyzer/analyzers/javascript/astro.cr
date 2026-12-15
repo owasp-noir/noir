@@ -47,11 +47,11 @@ module Analyzer::Javascript
     def analyze
       result = [] of Endpoint
       mutex = Mutex.new
-      # `src/pages/` is also Next.js's pages router, so in a monorepo only
-      # files under an Astro project root count. No root found waves
-      # everything through, as for SvelteKit and Nitro.
-      project_roots = discover_js_project_roots(["\"astro\""], CONFIG_BASENAMES)
       @config_bases = config_base_paths(CONFIG_BASENAMES, BASE_RE)
+      owners = js_package_owners(["\"astro\""])
+      # `src/pages/` is also Next.js's pages router. Config files and Astro
+      # packages establish project roots; source-only scans have no roots.
+      project_roots = (@config_bases.keys + owners.select { |_, astro| astro }.keys).uniq
 
       parallel_file_scan(EXTENSIONS) do |path|
         next unless path_under_project_roots?(path, project_roots)
@@ -61,6 +61,19 @@ module Analyzer::Javascript
         scoped = base_relative_path(path)
         idx = scoped.index("/src/pages/")
         next if idx.nil? || in_test_tree?(scoped[0...idx])
+        if owner = js_package_dir(path, owners)
+          unless owners[owner]
+            # A nested non-Astro package does not inherit its parent's
+            # routes. A config root inside that package is direct evidence
+            # of Astro even when its package.json has no Astro dependency.
+            expanded = Noir::PathScope.expand(path)
+            astro_root_inside_package = project_roots.any? do |root|
+              Noir::PathScope.under_normalized_root?(expanded, root) &&
+                Noir::PathScope.under_normalized_root?(root, owner)
+            end
+            next unless astro_root_inside_package
+          end
+        end
 
         relative = scoped[(idx + "/src/pages/".size)..-1]
         # Skip private files / dirs (`_` prefix) and Astro components
