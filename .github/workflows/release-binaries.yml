@@ -6,6 +6,9 @@ on:
     types: [published]
 permissions:
   contents: write
+  # OIDC token for signing the build provenance; no signing key is stored.
+  id-token: write
+  attestations: write
 jobs:
   build:
     name: Build Binaries
@@ -87,6 +90,13 @@ jobs:
         with:
           name: build-${{ matrix.os }}-${{ env.ARCH }}
           path: build
+      # Records which workflow and commit built each file, so a download can be
+      # checked with `gh attestation verify`.
+      - if: startsWith(github.ref, 'refs/tags/')
+        name: Attest release assets
+        uses: actions/attest@v4
+        with:
+          subject-path: build/*
       - if: startsWith(github.ref, 'refs/tags/')
         name: Upload to GitHub Releases
         uses: svenstaro/upload-release-action@v2
