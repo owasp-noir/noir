@@ -64,7 +64,7 @@ module Analyzer::Javascript
     # `createYoga({ ..., graphqlEndpoint: '/api/graphql' })`. Falls back
     # to `/graphql` when omitted, matching Yoga's own default.
     private def detect_mount_path(content : String) : String
-      if m = content.match(/['"]?graphqlEndpoint['"]?\s*:\s*['"]([^'"]+)['"]/)
+      if m = content.match(/\bgraphqlEndpoint\b['"]?\s*:\s*['"]([^'"]+)['"]/)
         return m[1]
       end
       DEFAULT_GRAPHQL_PATH

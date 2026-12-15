@@ -1,5 +1,7 @@
 import { createYoga, createSchema } from 'graphql-yoga';
 
+export const metadata = { mygraphqlEndpoint: '/unrelated' };
+
 export const yoga = createYoga({
   schema: createSchema({
     typeDefs: `
