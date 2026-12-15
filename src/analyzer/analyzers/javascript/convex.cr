@@ -20,12 +20,16 @@ module Analyzer::Javascript
 
     def analyze
       owners = js_package_owners(PACKAGE_MARKERS)
-      return @result unless owners.has_value?(true)
 
       ordered_scan_files(get_files_by_extensions(DEFAULT_EXTENSIONS)) do |path|
         content = read_file_content(path)
         next unless content.includes?("convex/server") && content.matches?(ROUTER_IMPORT)
-        next unless owned_by_js_package?(path, owners)
+        # A source-only checkout still exposes routes when it imports the
+        # Convex router. A closest package.json for another framework keeps
+        # that package's files out of this scan.
+        if owner = js_package_dir(path, owners)
+          next unless owners[owner]
+        end
         next if js_test_file?(path)
 
         Noir::JSObjectConfigExtractor.extract(content, ["method", "handler"], path).compact_map do |route|
