@@ -1,0 +1,8 @@
+fixture: fixtures/javascript/cli_direct_argv/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "cli://direct-argv"
+    method: "CLI"
+    protocol: "cli"
+    params:
+      - {name: "API_TOKEN", type: "env"}

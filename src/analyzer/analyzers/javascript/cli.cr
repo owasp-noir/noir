@@ -32,6 +32,7 @@ module Analyzer::Javascript
     DENO_ARGS  = /\bDeno\.args\b/
     BUN_ARGV   = /\bBun\.argv\b/
     ARGV_SLICE = /\bprocess\.argv\.slice\s*\(\s*2\s*\)/
+    ARGV_INDEX = /\bprocess\s*\.\s*argv\s*\[\s*(?:[2-9]|\d{2,})\s*\]/
 
     FUNCTION_ARGV_PARAM_RE = /\bfunction\s+([A-Za-z_$][\w$]*)\s*\(\s*([A-Za-z_$][\w$]*)/
     ARROW_ARGV_PARAM_RE    = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>/
@@ -145,7 +146,7 @@ module Analyzer::Javascript
     # Two more OR-ed pairs of whole-file scans, collapsed the same way:
     # the evidence gate every JS/TS file passes through, and the
     # web-framework veto that decides whether env reads are emitted.
-    CLI_EVIDENCE_RE = Regex.union(CLI_MARKERS_RE, ARGV_SLICE, LIB_IMPORT_ONLY_RE)
+    CLI_EVIDENCE_RE = Regex.union(CLI_MARKERS_RE, ARGV_SLICE, ARGV_INDEX, LIB_IMPORT_ONLY_RE)
     WEB_EVIDENCE_RE = Regex.union(WEB_FRAMEWORK_RE, WEB_LISTEN_RE)
 
     def analyze
@@ -331,7 +332,7 @@ module Analyzer::Javascript
         end
 
         # Runtime argv markers -> ensure a root endpoint exists.
-        if line.matches?(DENO_ARGS) || line.matches?(BUN_ARGV) || line.matches?(ARGV_SLICE)
+        if line.matches?(DENO_ARGS) || line.matches?(BUN_ARGV) || line.matches?(ARGV_SLICE) || line.matches?(ARGV_INDEX)
           fetch_endpoint(endpoints, root_url, path, line_no)
         end
 

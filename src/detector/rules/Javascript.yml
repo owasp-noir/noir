@@ -176,6 +176,7 @@ Cli:
       - '\bDeno\.args\b'
       - '\bBun\.argv\b'
       - '\bprocess\.argv\.slice\s*\(\s*2\s*\)'
+      - '\bprocess\s*\.\s*argv\s*\[\s*(?:[2-9]|\d{2,})\s*\]'
   examples:
     match:
       - {path: 'app.js', content: "const args = process.argv.slice(2)"}
