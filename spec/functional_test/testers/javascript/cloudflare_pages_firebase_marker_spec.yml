@@ -1,0 +1,5 @@
+fixture: fixtures/javascript/cloudflare_pages_firebase_marker/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/health"
+    method: "GET"
