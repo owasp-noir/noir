@@ -812,6 +812,14 @@ module Noir::CLI::Inspect
     # Read once per query by `with_gateway_rules`: a rule covers routes other
     # than its own row, so one endpoint alone cannot say.
     gateway_rules : Array(GatewayRule)? = nil do
+    # Structured route criteria. Callers supply OR lists, with one list
+    # per repeated seen-in condition. URL and path are literal patterns.
+    def self.routes(*, methods = [] of String, url : String? = nil, path : String? = nil,
+                    techs = [] of String, protocols = [] of String, seen_in = [] of Array(String)) : self
+      new(methods: methods.map(&.upcase), url: url, path: path, techs: techs,
+        protocols: protocols, seen_in: seen_in)
+    end
+
     def matches?(endpoint : Endpoint, definite : Bool = false) : Bool
       return false unless methods.empty? || Inspect.method_listed?(methods, endpoint.method)
       return false unless (u = url).nil? || Inspect.glob_or_substring?(u, endpoint.url)
@@ -875,7 +883,7 @@ module Noir::CLI::Inspect
   # Every technology that reported the endpoint; `technologies` is only
   # serialized once two contributed.
   def self.technologies(endpoint : Endpoint) : Array(String)
-    endpoint.details.technologies.empty? ? [endpoint.details.technology].compact : endpoint.details.technologies
+    endpoint.details.technologies.empty? ? [endpoint.details.technology.presence].compact : endpoint.details.technologies
   end
 
   def self.views(endpoint : Endpoint) : Array(String)

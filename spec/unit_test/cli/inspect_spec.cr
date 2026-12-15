@@ -1717,3 +1717,38 @@ describe "query --requires / --reachable-by" do
       .should eq(["no endpoint carries a guard tag, so every route reads as open; a report made without `-T` or `--ai-context` has none"])
   end
 end
+
+describe "structured route filters" do
+  it "keeps query's method, comma, path, view and technology semantics" do
+    merged = endpoint("GET", "/public/a,b", "app/routes/books.rb")
+    merged.details.technologies.concat(%w[ruby_grape oas3])
+    rows = [merged, endpoint("ANY", "/public/a,b", "routes/books.rb", tech: "grpc"),
+            endpoint("GET", "/public/a,b", tech: ""), endpoint("PUT", "/public/a,b")]
+    filters = Noir::CLI::Inspect::Filters.routes(methods: %w[get POST], url: "/public/a,b",
+      path: "routes/*.rb", techs: %w[oas3 grpc], seen_in: [%w[spec traffic]])
+    cli = Noir::CLI::QueryCommand.parse_filters(["--method", "get,POST", "--url", "/public/a,b", "--path", "routes/*.rb", "--tech", "oas3,grpc", "--seen-in", "spec,traffic"])
+    cli.errors.should be_empty
+    rows.select { |row| filters.matches?(row) }.should eq(rows.first(2))
+    rows.map { |row| filters.matches?(row) }.should eq(rows.map { |row| cli.filters.matches?(row) })
+    filters.copy_with(techs: %w[oas3]).matches?(rows[1]).should be_false
+  end
+
+  it "ANDs repeated views and does not infer a view from missing evidence" do
+    filters = Noir::CLI::Inspect::Filters.routes(url: "/public/**", seen_in: [%w[code], %w[spec]])
+    cli = Noir::CLI::QueryCommand.parse_filters(%w[--url /public/** --seen-in code --seen-in spec])
+    merged = endpoint("GET", "/public/a/b")
+    merged.details.technologies.concat(%w[go_gin oas2])
+    missing = Endpoint.new("/public/a/b", "GET")
+    [merged, missing].map { |row| filters.matches?(row) }.should eq([true, false])
+    filters.should eq(cli.filters)
+  end
+end
+
+describe "route provenance" do
+  it "does not infer code from a blank technology name" do
+    row = endpoint("GET", "/books", tech: "")
+    Noir::CLI::Inspect.technologies(row).should be_empty
+    Noir::CLI::Inspect::Filters.routes(seen_in: [%w[code]]).matches?(row).should be_false
+    Noir::CLI::QueryCommand.parse_filters(%w[--not-seen-in spec]).filters.matches?(row).should be_false
+  end
+end
