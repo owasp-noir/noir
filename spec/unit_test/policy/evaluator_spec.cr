@@ -42,6 +42,33 @@ describe Noir::Policy::Evaluator do
     Noir::Policy::Evaluator.evaluate(rules, rows.reverse, policy_coverage).to_json.should eq(result.to_json)
   end
 
+  it "distinguishes rules that selected nothing from rules that passed" do
+    absent = rules.first.copy_with(id: "absent", selection: Noir::CLI::Inspect::Filters.routes(url: "/other/**"))
+    rows = [policy_route("/public/v1/books", %w[python_flask oas3])]
+    report = Noir::Policy::Evaluator.evaluate(rules + [absent], rows, policy_coverage)
+    report.unmatched_rules.should eq(["absent"])
+    report.violations.should be_empty
+    report.incomplete?.should be_false
+    empty = Noir::Policy::Evaluator.evaluate(rules, [] of Endpoint, nil)
+    empty.unmatched_rules.should eq(%w[docs version])
+    empty.unevaluated.should be_empty
+  end
+
+  it "orders reasons deterministically when two rows have the same route and location" do
+    rows = [policy_route("/public/a"), policy_route("/public/a", [] of String)]
+    result = Noir::Policy::Evaluator.evaluate(rules, rows, nil)
+    result.unevaluated.map(&.reason).uniq!.size.should eq(2)
+    Noir::Policy::Evaluator.evaluate(rules, rows.reverse, nil).to_json.should eq(result.to_json)
+  end
+
+  it "combines failed requirements without leaking a URL filter into the next rule" do
+    both = rules.first.copy_with(id: "both", required_url: "/public/v1/*")
+    rows = [policy_route("/public/books")]
+    result = Noir::Policy::Evaluator.evaluate([both, rules.first], rows, policy_coverage)
+    result.violations.map(&.reason).should eq(["URL must match /public/v1/*, not seen in openapi", "not seen in openapi"])
+    result.unmatched_rules.should be_empty
+  end
+
   it "does not substitute other specifications for OpenAPI" do
     rows = [policy_route("/public/v1/books", %w[python_flask grpc])]
     broad = rules.first.copy_with(id: "any-spec", documentation: "spec")
