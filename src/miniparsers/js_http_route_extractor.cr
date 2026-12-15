@@ -110,7 +110,7 @@ module Noir
     # map is read key by key.
     def self.extract_runtime_serve(file_path : String, content : String, runtime : String, debug : Bool = false) : Array(Endpoint)
       return [] of Endpoint unless source_file?(file_path)
-      return [] of Endpoint unless content.includes?("#{runtime}.serve")
+      return [] of Endpoint unless content.includes?("#{runtime}.serve") || content.matches?(RUNTIME_SERVE_CALLS[runtime])
       # Mock servers inside `Deno.test(...)` / `bun:test` suites (Deno names
       # them `*_test.ts`, which the shared test-stub gate does not know).
       return [] of Endpoint if content.includes?("Deno.test(") || content.includes?("bun:test")

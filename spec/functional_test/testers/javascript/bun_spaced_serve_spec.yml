@@ -1,0 +1,5 @@
+fixture: fixtures/javascript/bun_spaced_serve/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/spaced"
+    method: "GET"

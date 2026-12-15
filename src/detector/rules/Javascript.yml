@@ -142,7 +142,7 @@ Bun:
   gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .tsx]}
   match:
     all:
-      - contains: 'Bun.serve'
+      - regex: '\bBun\s*\.\s*serve\s*\('
       - regex: '\b(?:routes|static)\s*[:,}]|\.\s*pathname\b|\bURLPattern\b|\.\s*method\b'
   examples:
     match:
