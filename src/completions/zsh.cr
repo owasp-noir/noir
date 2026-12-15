@@ -65,6 +65,7 @@ module Noir::Completions::Zsh
       # correctly even if the user put a flag before the action.
       body += "      shift words; (( CURRENT-- ))\n      _arguments \\\n"
       body += argument_specs(Noir::Completions.flags_for(name))
+      body += " '*:path:_files'" if name == "check"
       if name == "help"
         body += " \\\n        '1:command:_describe -t commands command commands'"
       elsif !values.empty?

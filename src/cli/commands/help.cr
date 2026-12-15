@@ -19,6 +19,7 @@ module Noir::CLI::HelpCommand
     when "trace"                     then TraceCommand.print_help
     when "reach"                     then ReachCommand.print_help
     when "query"                     then QueryCommand.print_help
+    when "check"                     then CheckCommand.print_help
     when "list"                      then ListCommand.print_help
     when "cache"                     then CacheCommand.print_help
     when "doctor"                    then DoctorCommand.print_help

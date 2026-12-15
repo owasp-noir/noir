@@ -93,6 +93,111 @@ describe "noir CLI surface (built binary)" do
     next
   end
 
+  describe "noir check" do
+    root = File.join(REPO_ROOT, "spec/functional_test/fixtures/policy")
+    command = ["check", "--policy", File.join(root, "policy.yml")]
+
+    it "passes clean and warning-only runs and prints every finding before failing" do
+      {"clean" => {0, [] of String}, "warning" => {0, ["warning"]}, "error" => {3, %w[error warning]}}.each do |name, expected|
+        args = command + [File.join(root, name)]
+        result = run_noir(args + %w[-f json])
+        result.exit_code.should eq(expected[0])
+        report = JSON.parse(result.stdout)
+        report["unevaluated"].as_a.should be_empty
+        report["scan_errors"].as_a.should be_empty
+        violations = report["violations"].as_a
+        violations.map(&.["severity"].as_s).should eq(expected[1])
+        text = run_noir(args)
+        text.exit_code.should eq(expected[0])
+        text.stdout.should contain("violations=#{violations.size}")
+        violations.each do |violation|
+          violation["method"].should eq("GET")
+          violation["url"].should eq("/public/books")
+          violation["path"].as_s.should end_with("app.py")
+          violation["line"].should eq(6)
+          text.stdout.should contain("[#{violation["severity"]}] #{violation["rule_id"]} GET /public/books")
+          text.stdout.should contain("app.py:6")
+        end
+      end
+    end
+
+    it "reports rules that selected no routes and accepts query's short inline format" do
+      args = command + [File.join(root, "error"), "--only-techs", "oas3"]
+      json = run_noir(args + ["-f=json"])
+      json.exit_code.should eq(0)
+      report = JSON.parse(json.stdout)
+      report["violations"].as_a.should be_empty
+      report["unmatched_rules"].as_a.map(&.as_s).should eq(%w[public-api-documented public-api-versioned])
+      text = run_noir(args)
+      text.stdout.should contain("unmatched public-api-documented - no routes selected")
+      text.exit_code.should eq(0)
+    end
+
+    it "rejects an entirely excluded scope after resolving technology aliases" do
+      args = command + [File.join(root, "error"), "--only-techs", "flask", "--exclude-techs", "python_flask"]
+      invalid = run_noir(args)
+      invalid.exit_code.should eq(2)
+      invalid.stderr.should contain("--exclude-techs excludes every technology")
+      invalid.stdout.should be_empty
+      partial = run_noir(args + ["--only-techs", "oas3"])
+      partial.exit_code.should eq(0)
+    end
+
+    it "works on CI runners without a user configuration directory" do
+      result = run_noir(command + [File.join(root, "clean")], env: {"NOIR_HOME" => "", "HOME" => "", "APPDATA" => ""})
+      result.exit_code.should eq(0)
+      result.stdout.should contain("violations=0 unevaluated=0 scan_errors=0")
+    end
+
+    it "distinguishes unavailable documentation from error-level violations" do
+      args = command + [File.join(root, "error"), "--exclude-techs=oas2,oas3"]
+      result = run_noir(args + ["--format=json"])
+      result.exit_code.should eq(2)
+      report = JSON.parse(result.stdout)
+      report["violations"].as_a.map(&.["severity"]).should eq(["warning"])
+      report["unevaluated"].as_a.map(&.["reason"]).should eq(["OpenAPI analysis disabled"])
+      text = run_noir(args)
+      text.exit_code.should eq(2)
+      text.stdout.should contain("unevaluated [error] public-api-documented")
+      text.stdout.should contain("OpenAPI analysis disabled")
+    end
+
+    it "reports malformed documentation and preserves scan failures in JSON" do
+      dir = File.tempname("noir-check-docs-")
+      Dir.mkdir(dir)
+      begin
+        File.write(File.join(dir, "openapi.yaml"), "openapi: 3.0.3\npaths: [\n")
+        result = run_noir(command + [dir, File.join(root, "error"), "-f", "json"])
+        result.exit_code.should eq(2)
+        report = JSON.parse(result.stdout)
+        report["scan_errors"].as_a.should_not be_empty
+        report["unevaluated"].as_a.map(&.["reason"]).should eq(["OpenAPI analysis incomplete"])
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects invalid input before scanning and never implicitly discovers a policy" do
+      File.tempfile("noir-invalid", ".yml") do |file|
+        file.puts "version: 777"
+        file.flush
+        result = run_noir(["check", "--policy=#{file.path}", "-f", "json", "/nonexistent/app"])
+        result.exit_code.should eq(2)
+        result.stdout.should be_empty
+        result.stderr.should contain("version")
+        result.stderr.should_not contain("/nonexistent/app")
+      end
+      [%w[check .], command + %w[--format yaml .], command + %w[--policy other .],
+       command + %w[--typo .], %w[check --policy /nonexistent/policy .]].each do |args|
+        result = run_noir(args)
+        result.exit_code.should eq(2)
+        result.stdout.should be_empty
+        result.stderr.should_not contain("Unhandled exception")
+      end
+      run_noir(command + ["/nonexistent/app"]).exit_code.should eq(1)
+    end
+  end
+
   it "reports an invalid reach line before loading the report" do
     %w[0 2147483648 999999999999999999999].each do |line|
       result = run_noir(["reach", "src/a.go:#{line}", "--from", "/nonexistent/report.json", "--no-color"])
