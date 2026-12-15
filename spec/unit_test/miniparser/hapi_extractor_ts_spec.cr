@@ -57,6 +57,13 @@ describe Noir::TreeSitterHapiExtractor do
     routes.map(&.verb).sort!.should eq(["DELETE", "GET", "PATCH", "POST", "PUT"])
   end
 
+  it "expands a wildcard inside a method array without duplicate routes" do
+    source = "server.route({ method: ['GET', '*', 'POST', 'GET'], path: '/health', handler: () => 'ok' })"
+
+    routes = Noir::TreeSitterHapiExtractor.extract_routes(source)
+    routes.map(&.verb).sort!.should eq(["DELETE", "GET", "PATCH", "POST", "PUT"])
+  end
+
   it "ignores unknown HTTP method strings" do
     source = <<-JS
       server.route({
