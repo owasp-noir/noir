@@ -233,9 +233,14 @@ module Analyzer::Javascript
       # `this.route(/* x */ 'GET', …)` and a commented-out call: blanked in
       # place, so offsets and lines stay put.
       content = Noir::JSRouteExtractor.strip_js_comments(content)
+      visible = Noir::JSLiteralScanner.blank_literals(content)
       pattern = /(^|[^.\w])this\.route\(\s*['"]([A-Z]+)['"]\s*,\s*['"]([^'"]+)['"]/m
       seen = Set(Tuple(String, String)).new
       content.scan(pattern) do |m|
+        # The regex reads quoted method and path arguments from the original
+        # source, but the call itself must be outside a string literal.
+        call_byte = m.byte_begin(0) + m[1].bytesize
+        next if visible.to_slice[call_byte] == ' '.ord.to_u8
         next unless m.size >= 4
         method = m[2].upcase
         next unless ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"].includes?(method)
