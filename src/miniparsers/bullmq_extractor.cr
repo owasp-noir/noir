@@ -15,8 +15,19 @@ module Noir::BullmqExtractor
       next if names.empty?
       handlers = {} of String => Node
       TS.each_named_child(root) do |item|
-        next unless TS.node_type(item) == "function_declaration"
-        handlers[AST.field_text(item, "name", source)] = item
+        declaration = TS.node_type(item) == "export_statement" ? TS.field(item, "declaration") : item
+        next unless declaration
+        case TS.node_type(declaration)
+        when "function_declaration"
+          handlers[AST.field_text(declaration, "name", source)] = declaration
+        when "lexical_declaration", "variable_declaration"
+          TS.each_named_child(declaration) do |variable|
+            next unless TS.node_type(variable) == "variable_declarator"
+            value = TS.field(variable, "value") || next
+            next unless TS.node_type(value).in?("arrow_function", "function_expression")
+            handlers[AST.field_text(variable, "name", source)] = value
+          end
+        end
       end
       TS.walk(root) do |node|
         next unless TS.node_type(node) == "new_expression" && names.includes?(AST.field_text(node, "constructor", source))

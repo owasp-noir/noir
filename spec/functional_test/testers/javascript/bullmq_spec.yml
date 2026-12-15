@@ -1,5 +1,5 @@
 fixture: fixtures/javascript/bullmq/
-counts: {techs: 1, endpoints: 1}
+counts: {techs: 1, endpoints: 2}
 endpoints:
   - url: "bullmq:///inventory"
     method: SUBSCRIBE
@@ -9,3 +9,8 @@ endpoints:
       - {name: payload, type: json}
       - {name: itemId, type: json}
       - {name: priority, type: json}
+  - url: "bullmq:///reports"
+    method: SUBSCRIBE
+    protocol: bullmq
+    params:
+      - {name: reportId, type: json}
