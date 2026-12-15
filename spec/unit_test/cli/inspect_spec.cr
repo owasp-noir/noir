@@ -1743,3 +1743,12 @@ describe "structured route filters" do
     filters.should eq(cli.filters)
   end
 end
+
+describe "route provenance" do
+  it "does not infer code from a blank technology name" do
+    row = endpoint("GET", "/books", tech: "")
+    Noir::CLI::Inspect.technologies(row).should be_empty
+    Noir::CLI::Inspect::Filters.routes(seen_in: [%w[code]]).matches?(row).should be_false
+    Noir::CLI::QueryCommand.parse_filters(%w[--not-seen-in spec]).filters.matches?(row).should be_false
+  end
+end

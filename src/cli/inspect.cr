@@ -883,7 +883,7 @@ module Noir::CLI::Inspect
   # Every technology that reported the endpoint; `technologies` is only
   # serialized once two contributed.
   def self.technologies(endpoint : Endpoint) : Array(String)
-    endpoint.details.technologies.empty? ? [endpoint.details.technology].compact : endpoint.details.technologies
+    endpoint.details.technologies.empty? ? [endpoint.details.technology.presence].compact : endpoint.details.technologies
   end
 
   def self.views(endpoint : Endpoint) : Array(String)
