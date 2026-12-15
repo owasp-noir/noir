@@ -6,7 +6,7 @@ module Analyzer::Javascript
   class Adonisjs < Analyzer
     analyzer_for "js_adonisjs"
 
-    JS_EXTENSIONS = [".js", ".mjs", ".cjs", ".ts"]
+    JS_EXTENSIONS = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"]
     # Precompiled once — a single PCRE2-JIT scan replaces two naive
     # String#includes? substring scans over the whole file content.
     # Regex.union auto-escapes each literal, so it is provably equivalent
@@ -14,9 +14,8 @@ module Analyzer::Javascript
     ADONIS_MARKERS_RE = Regex.union("@adonisjs/core", "@ioc:Adonis")
 
     def analyze
-      file_list = all_files()
+      file_list = get_files_by_extensions(JS_EXTENSIONS)
       file_list.each do |path|
-        next unless JS_EXTENSIONS.any? { |ext| path.ends_with?(ext) }
         next unless File.exists?(path)
 
         content = read_file_content(path)

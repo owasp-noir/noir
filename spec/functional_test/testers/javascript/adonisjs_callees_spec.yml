@@ -1,5 +1,5 @@
 fixture: fixtures/javascript/adonisjs/
-counts: {techs: 1, endpoints: 23}
+counts: {techs: 1, endpoints: 25}
 options:
   include_callee: true
 endpoints:
