@@ -20,16 +20,15 @@ module Analyzer::Javascript
       mutex = Mutex.new
       include_callee = callees_needed?
       owners = js_package_owners(["\"expo-router\""])
-      return result unless owners.has_value?(true)
 
       parallel_file_scan(EXTENSIONS) do |path|
         next unless path.matches?(API_MODULE)
-        # The routes root is `app/` (or `src/app/`) beside the package.json,
-        # not the first `app/` anywhere in the path: a project directory
-        # itself named `app` would otherwise prefix every URL with `/app`.
-        root = js_package_dir(path, owners) || next
-        next unless owners[root]
-        relative = Noir::PathScope.base_relative(Noir::PathScope.expand(path), root)
+        # Package ownership prevents a nested project from contributing
+        # routes to its parent. Without package metadata, the `+api` path
+        # itself identifies the router root relative to the scan base.
+        root = js_package_dir(path, owners)
+        next if root && !owners[root]
+        relative = root ? Noir::PathScope.base_relative(Noir::PathScope.expand(path), root) : base_relative_path(path)
         routed = relative.lchop?("/app/") || relative.lchop?("/src/app/") || next
 
         segments = routed.sub(API_MODULE, "").split('/')
