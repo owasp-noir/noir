@@ -1,9 +1,13 @@
 # The Next.js app beside the Astro one also keeps `src/pages/`; its
-# `api/hello.ts` and `about.md` are not Astro routes.
+# `api/hello.ts` and `about.md` are not Astro routes. A Next.js package
+# nested within the Astro project must not contribute Astro routes either.
+# An Astro config nested beneath that package still establishes its own site.
 fixture: fixtures/javascript/astro_monorepo/
-counts: {endpoints: 1}
+counts: {endpoints: 2}
 options:
   only_techs: "js_astro"
 endpoints:
   - url: "/"
+    method: "GET"
+  - url: "/nested"
     method: "GET"
