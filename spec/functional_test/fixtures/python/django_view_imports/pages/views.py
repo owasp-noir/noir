@@ -1,6 +1,9 @@
 import django.views.generic as g
 from django.contrib.auth.views import LoginView as DjangoLogin
+from django.views import View
 from django.views.generic import FormView, TemplateView
+
+from .base import SafeRedirect
 
 
 class BasePage(TemplateView):
@@ -21,4 +24,18 @@ class Contact(BasePage, FormView):
 
 
 class Contact2(FormView, BasePage):
+    pass
+
+
+# `http_method_names` on a base in another file limits the subclass: GET only.
+class Go(SafeRedirect):
+    pass
+
+
+# A plain View base adds no handler; LoginView's GET and POST stay.
+class Common(View):
+    pass
+
+
+class Account(Common, DjangoLogin):
     pass

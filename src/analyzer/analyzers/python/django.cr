@@ -1225,7 +1225,9 @@ module Analyzer::Python
     private def package_urlconf_endpoints(url : ::String, view : ::String, entry_path : PathInfo) : Array(Endpoint)?
       routes = view.match(PACKAGE_INCLUDE_RE).try { |include_match| PACKAGE_URLCONF_ROUTES[include_match[1]]? } || return
       routes.flat_map do |(route, handler, methods)|
-        path = join_url_parts(url, normalize_django_route(route))
+        # Django concatenates the include's pattern and the child's:
+        # `path("auth-", include(...))` serves `auth-login/`.
+        path = "/#{url}#{normalize_django_route(route)}".gsub(/\/+/, "/")
         methods.map do |method|
           endpoint = Endpoint.new(path, method, Details.new(entry_path))
           endpoint.handler = Handler.new(handler)
@@ -2459,13 +2461,15 @@ module Analyzer::Python
           if drf_methods = default_drf_generic_view_methods(chain_header)
             drf_generic_class = true
             suspicious_http_methods = drf_methods
-          elsif plain_view
-            suspicious_http_methods = [] of ::String
           elsif builtin_methods = django_base_methods(chain)
             # A subclass of Django's own views (`SiteLogin(LoginView)`,
             # `NoteAdd(BaseAdd)` over `BaseAdd(CreateView)`), directly or
-            # through a project base, serves their verbs.
+            # through a project base, serves their verbs. A plain `View`
+            # elsewhere in the chain (`Account(Common, LoginView)` over
+            # `Common(View)`) adds no handler, so it does not take them away.
             suspicious_http_methods = builtin_methods
+          elsif plain_view
+            suspicious_http_methods = [] of ::String
           else
             # Determine implicit HTTP methods based on class name
             if class_define_line.includes? "Form"
@@ -2583,7 +2587,8 @@ module Analyzer::Python
             end
           end
 
-          if declared = declared_http_method_names(view_file, class_codeblock, class_define_line)
+          if declared = declared_http_method_names(view_file, class_codeblock, class_define_line) ||
+                        chain_http_method_names(chain)
             suspicious_http_methods = declared
           end
 
@@ -2647,6 +2652,20 @@ module Analyzer::Python
         base_codeblock = parse_python_class_codeblock(base_lines) || parse_code_block(base_lines) || next
         if declared = declared_http_method_names(view_file, base_codeblock, base_codeblock.lines.first? || "", depth + 1)
           return declared
+        end
+      end
+      nil
+    end
+
+    # The `http_method_names` the nearest class in a view's chain declares,
+    # bases in other files included (`Go(SafeRedirect)` over
+    # `SafeRedirect(RedirectView)` with `http_method_names = ["get"]` in
+    # base.py serves GET only).
+    private def chain_http_method_names(chain : Array(DrfClass)) : Array(::String)?
+      chain.each_with_index do |klass, index|
+        next if index == 0
+        if allowed = klass.codeblock.match(DRF_HTTP_METHOD_NAMES_RE)
+          return allowed[1].scan(/['"]([A-Za-z]+)['"]/).map(&.[1].upcase) & %w[GET POST PUT PATCH DELETE]
         end
       end
       nil
@@ -2759,7 +2778,15 @@ module Analyzer::Python
             # `import django.views.generic as generic`, `import django.views.generic`
             if alias_name.empty?
               next unless imported.partition('.')[0] == head
-              found = django_module?(imported) && reference.starts_with?("#{imported}.") ? reference.rpartition('.')[2] : nil
+              # `import django.contrib.auth.views` then `import
+              # django.views.generic` both bind `django`, and the first
+              # submodule stays reachable through it: a later plain import
+              # of the same package adds a path, it does not replace one.
+              if !django_module?(imported)
+                found = nil
+              elsif reference.starts_with?("#{imported}.")
+                found = reference.rpartition('.')[2]
+              end
             elsif alias_name == head
               found = django_module?(imported) && !rest.empty? ? rest.rpartition('.')[2] : nil
             end

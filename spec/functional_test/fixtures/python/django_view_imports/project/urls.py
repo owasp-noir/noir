@@ -25,6 +25,13 @@ urlpatterns = [
     path("contact/", views.Contact.as_view()),
     path("contact2/", views.Contact2.as_view()),
     path("staff/", include(auth_patterns)),
+    path("go/", views.Go.as_view()),
+    path("account/", views.Account.as_view()),
+    # Two plain imports of Django modules, in either order.
+    path("auth-first/", include("project.urls_auth_first")),
+    path("generic-first/", include("project.urls_generic_first")),
+    # Django concatenates an include's pattern with its children's.
+    path("auth-", include("django.contrib.auth.urls")),
     # Another package's views named like Django's.
     path("sso/", include("sso.urls")),
 ]
