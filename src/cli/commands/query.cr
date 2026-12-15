@@ -122,7 +122,7 @@ module Noir::CLI::QueryCommand
     end
 
     errors << "--reachable-by takes one principal" if values["--reachable-by"].size > 1
-    filters = build_filters(values, guard).copy_with(seen_in: seen_in, not_seen_in: not_seen_in, behind_gateway: behind)
+    filters = build_filters(values, guard, seen_in).copy_with(not_seen_in: not_seen_in, behind_gateway: behind)
     Parsed.new(filters, rest, errors, excludes, changes, fail_on_match)
   end
 
@@ -189,18 +189,20 @@ module Noir::CLI::QueryCommand
     end
   end
 
-  private def self.build_filters(values : Hash(String, Array(String)), guard : Bool?) : Inspect::Filters
-    Inspect::Filters.new(
-      methods: values["--method"].map(&.upcase),
+  private def self.build_filters(values : Hash(String, Array(String)), guard : Bool?, seen_in = [] of Array(String)) : Inspect::Filters
+    Inspect::Filters.routes(
+      methods: values["--method"],
       url: values["--url"].first?,
       path: values["--path"].first?,
+      techs: values["--tech"],
+      protocols: values["--protocol"],
+      seen_in: seen_in,
+    ).copy_with(
       projects: values["--project"],
       handler: values["--handler"].first?,
-      techs: values["--tech"],
       tags: values["--tag"],
       params: values["--param"],
       param_types: values["--param-type"],
-      protocols: values["--protocol"],
       guard: guard,
       sinks: values["--sink"],
       sources: values["--source"],
