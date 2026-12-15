@@ -5,6 +5,11 @@ new QueueWorker('inventory', async (job) => {
   return { id: job.data.itemId, priority: job.data['priority'], force, details };
 });
 
+export const processReports = async (job) => {
+  return job.data.reportId;
+};
+new QueueWorker('reports', processReports);
+
 const Unrelated = class Worker {};
 new Unrelated('unrelated', () => undefined);
 
