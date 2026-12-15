@@ -10,11 +10,8 @@ module Detector::Javascript
 
     PACKAGE_MARKER          = /"elysia"\s*:/
     RUNTIME_DEPENDENCY_KEYS = %w[dependencies peerDependencies]
-    SOURCE_MARKERS          = Regex.union(
-      "from 'elysia'", "from \"elysia\"",
-      "require('elysia')", "require(\"elysia\")",
-    )
-    SOURCE_EXTENSIONS = %w[.js .mjs .cjs .jsx .ts .mts .cts .tsx]
+    SOURCE_MARKERS          = /\b(?:from\s+['"]elysia['"]|require\s*\(\s*['"]elysia['"]\s*\))/
+    SOURCE_EXTENSIONS       = %w[.js .mjs .cjs .jsx .ts .mts .cts .tsx]
 
     def detect(filename : String, file_contents : String) : Bool
       base = File.basename(filename)
