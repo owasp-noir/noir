@@ -6,12 +6,9 @@ module Analyzer::Javascript
   class Elysia < JavascriptEngine
     analyzer_for "js_elysia"
 
-    # Precompiled once — a single PCRE2-JIT scan replaces four naive
-    # String#includes? substring scans over the whole file content.
-    # Regex.union auto-escapes each literal (including the parens in
-    # "require('elysia')"), so it is provably equivalent to the
-    # OR-of-includes? it replaces.
-    ELYSIA_MARKERS_RE = Regex.union("from 'elysia'", "from \"elysia\"", "require('elysia')", "require(\"elysia\")")
+    # Import and CommonJS require calls may contain whitespace around the
+    # package name or call parentheses.
+    ELYSIA_MARKERS_RE = /\b(?:from\s+['"]elysia['"]|require\s*\(\s*['"]elysia['"]\s*\))/
 
     def analyze
       include_callee = callees_needed?

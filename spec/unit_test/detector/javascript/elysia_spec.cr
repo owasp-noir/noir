@@ -8,6 +8,7 @@ describe "Detect JS Elysia" do
   it "detects elysia import" do
     instance.detect("index.ts", "import { Elysia } from 'elysia'").should be_true
     instance.detect("index.js", "const { Elysia } = require('elysia')").should be_true
+    instance.detect("index.cjs", "const { Elysia } = require ('elysia' )").should be_true
   end
 
   it "detects elysia package.json dependency" do
