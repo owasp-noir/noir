@@ -1,0 +1,2 @@
+Django>=5.2,<6.2
+django-cas-ng>=5.0,<5.2
