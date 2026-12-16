@@ -6,7 +6,7 @@ require "../../func_spec.cr"
 # produce no endpoints.
 FunctionalTester.new("fixtures/javascript/netlify_functions/", {
   :techs     => 1,
-  :endpoints => 9,
+  :endpoints => 10,
 }, [
   Endpoint.new("/api/hello", "GET", [Param.new("name", "", "query")]),
   Endpoint.new("/api/users/:id", "GET", [
@@ -31,6 +31,7 @@ FunctionalTester.new("fixtures/javascript/netlify_functions/", {
     Param.new("title", "", "json"),
   ]),
   Endpoint.new("/.netlify/functions/status", "ANY"),
+  Endpoint.new("/.netlify/functions/mixed", "ANY", [Param.new("page", "", "query")]),
   Endpoint.new("/api/fetchable", "ANY", [Param.new("x-token", "", "header")]),
   Endpoint.new("/geo", "ANY", [Param.new("accept-language", "", "header")]),
 ]).perform_tests

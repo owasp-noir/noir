@@ -28,7 +28,8 @@ module Analyzer::Javascript
     FUNCTION_KIND    = "functions"
     DEFAULT_URL_BASE = "/.netlify/functions/"
     # v1 `export const handler = schedule("@hourly", async () => ...)`.
-    SCHEDULE_WRAPPER_RE = /\bschedule\s*\(\s*['"`]/
+    # A schedule call elsewhere in the module must not hide an HTTP handler.
+    SCHEDULED_HANDLER_RE = /\b(?:export\s+(?:const|let|var)\s+handler|(?:module\s*\.\s*)?exports\s*\.\s*handler)\s*=\s*schedule\s*\(\s*['"`]/
 
     def analyze
       include_callee = callees_needed?
@@ -91,7 +92,7 @@ module Analyzer::Javascript
       style = :request
       unless handler
         handler = extractor.exported_handler(content, path, "handler", include_callee) || return [] of Endpoint
-        return [] of Endpoint if content.matches?(SCHEDULE_WRAPPER_RE)
+        return [] of Endpoint if scheduled_handler?(content)
         style = :lambda
       end
 
@@ -110,6 +111,15 @@ module Analyzer::Javascript
       paths.uniq.flat_map do |url|
         methods.map { |verb| serverless_endpoint(url, verb, path, handler, style, include_callee) }
       end
+    end
+
+    private def scheduled_handler?(content : String) : Bool
+      return false unless content.matches?(SCHEDULED_HANDLER_RE)
+      visible = Noir::JSLiteralScanner.blank_literals(content).to_slice
+      content.scan(SCHEDULED_HANDLER_RE) do |match|
+        return true unless visible[match.byte_begin(0)] == 0x20_u8
+      end
+      false
     end
   end
 end
