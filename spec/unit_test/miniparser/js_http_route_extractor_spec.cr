@@ -121,6 +121,34 @@ describe Noir::JSHttpRouteExtractor do
       endpoints = Noir::JSHttpRouteExtractor.extract("server.ts", code)
       endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/api/status"}])
     end
+
+    it "follows a core HTTP module loaded with await import" do
+      code = <<-JS
+        const http = await import('node:http');
+        const other = await import('some-server');
+        other.createServer((req, res) => {
+          if (req.method === 'GET' && req.url === '/not-http') res.end('x');
+        });
+        http.createServer((req, res) => {
+          if (req.method === 'GET' && req.url === '/status') res.end('ok');
+        });
+        JS
+
+      endpoints = Noir::JSHttpRouteExtractor.extract("server.mjs", code)
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/status"}])
+    end
+
+    it "follows a destructured createServer alias from await import" do
+      code = <<-JS
+        const { createServer: serve } = await import('node:https');
+        serve((req, res) => {
+          if (req.method === 'POST' && req.url === '/submit') res.end('ok');
+        });
+        JS
+
+      endpoints = Noir::JSHttpRouteExtractor.extract("server.mts", code)
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"POST", "/submit"}])
+    end
   end
 
   describe ".extract_runtime_serve" do

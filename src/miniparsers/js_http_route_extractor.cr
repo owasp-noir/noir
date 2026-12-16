@@ -376,7 +376,7 @@ module Noir
     private def self.core_http_module_aliases(content : String) : Set(String)
       aliases = Set(String).new
 
-      content.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*require\s*\(\s*['"](?:node:)?https?['"]\s*\)/) do |match|
+      content.scan(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:require|await\s+import)\s*\(\s*['"](?:node:)?https?['"]\s*\)/) do |match|
         aliases.add(match[1]) if match.size > 1
       end
 
@@ -394,7 +394,7 @@ module Noir
     private def self.direct_create_server_names(content : String) : Set(String)
       names = Set(String).new
 
-      content.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*require\s*\(\s*['"](?:node:)?https?['"]\s*\)/) do |match|
+      content.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*(?:require|await\s+import)\s*\(\s*['"](?:node:)?https?['"]\s*\)/) do |match|
         add_create_server_destructure_names(names, match[1]) if match.size > 1
       end
 
