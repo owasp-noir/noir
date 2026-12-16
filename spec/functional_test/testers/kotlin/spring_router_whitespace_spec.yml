@@ -1,0 +1,5 @@
+fixture: fixtures/kotlin/spring_router_whitespace/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/compact"
+    method: "GET"

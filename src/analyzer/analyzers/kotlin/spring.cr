@@ -64,16 +64,14 @@ module Analyzer::Kotlin
       "Flux.",
     ]
 
-    # File-classification gates: several `String#includes?` calls OR-ed
-    # over the same buffer, replaced with a single precompiled
-    # `Regex.union` scan (PCRE2 JIT, auto-escapes each literal). Each of
-    # these runs once (sometimes twice) per Kotlin file in the scan.
+    # File-classification gates use one precompiled regex scan instead
+    # of several `String#includes?` calls per Kotlin source.
     SPRING_MAPPING_ANNOTATION_RE = Regex.union(
       "@RequestMapping", "@GetMapping", "@PostMapping", "@PutMapping", "@DeleteMapping", "@PatchMapping"
     )
     STOMP_ROUTE_MARKER_RE       = Regex.union("addEndpoint", "addHandler", "@MessageMapping", "@SubscribeMapping")
     GRAPHQL_ROUTE_MARKER_RE     = Regex.union("@QueryMapping", "@MutationMapping", "@SubscriptionMapping", "@SchemaMapping")
-    FUNCTIONAL_ROUTER_MARKER_RE = Regex.union("coRouter", "router {", "RouterFunctions")
+    FUNCTIONAL_ROUTER_MARKER_RE = /(?:coRouter|\brouter[ \t]*\{|RouterFunctions)/
     CONTROLLER_ANNOTATION_RE    = Regex.union("RestController", "Controller")
     CLASS_OR_OBJECT_RE          = Regex.union("class", "object")
 
