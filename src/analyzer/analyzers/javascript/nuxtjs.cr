@@ -7,7 +7,10 @@ module Analyzer::Javascript
 
     EXTENSIONS = [".js", ".ts", ".mjs", ".mts"]
 
-    NUXT_CONFIG_RE = /\Anuxt\.config\.(?:js|ts|mjs|mts)\z/
+    NUXT_CONFIG_RE        = /\Anuxt\.config\.(?:js|ts|mjs|mts)\z/
+    NUXT_CONFIG_BASENAMES = ["nuxt.config.js", "nuxt.config.ts", "nuxt.config.mjs", "nuxt.config.mts"]
+
+    private record RouteLocation, app_root : String, relative_path : String, api : Bool
 
     def analyze
       # Route candidates paired with the Nuxt app root they came from. A
@@ -19,6 +22,7 @@ module Analyzer::Javascript
       candidates = [] of Tuple(String, Endpoint)
       mutex = Mutex.new
       include_callee = callees_needed?
+      project_roots = discover_js_project_roots(["\"nuxt\""], NUXT_CONFIG_BASENAMES)
 
       parallel_file_scan(EXTENSIONS) do |path|
         # `nuxt.config.*` declares forwards (`routeRules` proxy, the Nuxt 2
@@ -42,10 +46,37 @@ module Analyzer::Javascript
         # routes serve real traffic.
         next if relative.includes?("/test/fixtures/") || relative.includes?("/tests/fixtures/")
         next if relative.includes?("/__tests__/") || relative.includes?("/__mocks__/")
-        analyze_nuxt_file(path, candidates, mutex, include_callee)
+        location = nuxt_route_location(path, project_roots)
+        next if !project_roots.empty? && location.nil? && path_under_project_roots?(path, project_roots)
+        analyze_nuxt_file(path, location, candidates, mutex, include_callee)
       end
 
       fold_route_candidates(candidates)
+    end
+
+    # The first server route directory below the closest Nuxt project root.
+    # A parent directory named `server/api` is part of the checkout path, not
+    # this app's URL. With no project marker, the old scan-relative reader
+    # remains available below.
+    private def nuxt_route_location(path : String, roots : Array(String)) : RouteLocation?
+      return if roots.empty?
+      expanded = Noir::PathScope.expand(path)
+      root = nil.as(String?)
+      roots.each do |candidate|
+        next unless Noir::PathScope.under_normalized_root?(expanded, candidate)
+        root = candidate if candidate.size > (root.try(&.size) || -1)
+      end
+      return unless root
+
+      api_idx = expanded.index("/server/api/", root.size)
+      routes_idx = expanded.index("/server/routes/", root.size)
+      return unless api_idx || routes_idx
+      api = !api_idx.nil? && (routes_idx.nil? || api_idx < routes_idx)
+      marker = api ? "/server/api/" : "/server/routes/"
+      idx = (api ? api_idx : routes_idx) || return
+      app_root = Noir::PathScope.base_relative(root, Noir::PathScope.expand(configured_base_for(path)))
+      app_root = "" if app_root == "/" || app_root == "."
+      RouteLocation.new(app_root, expanded[(idx + marker.size)..], api)
     end
 
     # Served prefixes a Nuxt config declares: Nitro `routeRules` entries that
@@ -118,43 +149,34 @@ module Analyzer::Javascript
       end
     end
 
-    private def analyze_nuxt_file(path : String, candidates : Array(Tuple(String, Endpoint)), mutex : Mutex, include_callee : Bool)
+    private def analyze_nuxt_file(path : String, location : RouteLocation?, candidates : Array(Tuple(String, Endpoint)), mutex : Mutex, include_callee : Bool)
       # Extract endpoint from file path
       # server/api/hello.ts -> /api/hello
       # server/api/users/[id].ts -> /api/users/:id
       # server/api/users.get.ts -> /api/users (GET only)
       # server/routes/custom.ts -> /custom
 
-      # Scan-base-relative, never absolute: `String#index` takes the
-      # FIRST occurrence, so a same-named directory above the scan base
-      # won outright and the derived URL changed with the checkout path.
-      scoped = base_relative_path(path)
-      relative_path = scoped
-      base_path_idx = scoped.index("/server/api/")
-      is_api_route = true
-
-      if base_path_idx.nil?
-        base_path_idx = scoped.index("/server/routes/")
-        is_api_route = false
-      end
-
-      return if base_path_idx.nil?
-
-      # Everything above `/server/api/` or `/server/routes/` is the Nuxt app
-      # root — empty when the scan base *is* the app. It keys the dedup in
-      # `fold_route_candidates` and nothing else: an app root is a filesystem
-      # location, not a URL prefix. Nitro mounts each app's `server/` tree at
-      # that app's own base, so `apps/admin/server/routes/auth.ts` is served as
-      # `/auth`, and prefixing the directory (`/apps/admin/auth`) would invent
-      # a URL no deployment answers.
-      app_root = scoped[0...base_path_idx]
-
-      # Get the path after /server/api/ or /server/routes/
-      if is_api_route
-        relative_path = scoped[(base_path_idx + "/server/api/".size)..-1]
+      if location
+        app_root = location.app_root
+        relative_path = location.relative_path
+        is_api_route = location.api
       else
-        relative_path = scoped[(base_path_idx + "/server/routes/".size)..-1]
+        # For a project with no Nuxt marker, retain the scan-base-relative
+        # path fallback instead of dropping its server route outright.
+        scoped = base_relative_path(path)
+        base_path_idx = scoped.index("/server/api/")
+        is_api_route = true
+        if base_path_idx.nil?
+          base_path_idx = scoped.index("/server/routes/")
+          is_api_route = false
+        end
+        return if base_path_idx.nil?
+        app_root = scoped[0...base_path_idx]
+        marker = is_api_route ? "/server/api/" : "/server/routes/"
+        relative_path = scoped[(base_path_idx + marker.size)..]
       end
+
+      # The app root keys deduplication only; it is never a URL prefix.
 
       # Remove file extension
       relative_path = strip_extension(relative_path, EXTENSIONS).sub(NITRO_ENV_SUFFIX_RE, "")
