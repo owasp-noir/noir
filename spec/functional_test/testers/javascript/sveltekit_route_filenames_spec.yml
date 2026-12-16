@@ -1,0 +1,7 @@
+fixture: fixtures/javascript/sveltekit_route_filenames/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/api/live"
+    method: "GET"
+  - url: "/account"
+    method: "GET"

@@ -120,13 +120,13 @@ module Analyzer::Javascript
     end
 
     private def server_file?(leaf : String) : Bool
-      return false unless leaf.starts_with?("+server")
-      API_EXTENSIONS.any? { |ext| leaf.ends_with?(ext) }
+      return false unless leaf.starts_with?("+server.")
+      API_EXTENSIONS.any? { |ext| leaf == "+server#{ext}" }
     end
 
     private def page_server_file?(leaf : String) : Bool
-      return false unless leaf.starts_with?("+page.server")
-      API_EXTENSIONS.any? { |ext| leaf.ends_with?(ext) }
+      return false unless leaf.starts_with?("+page.server.")
+      API_EXTENSIONS.any? { |ext| leaf == "+page.server#{ext}" }
     end
 
     # `+page.js` / `+page.ts`: the universal `load` of a page.
