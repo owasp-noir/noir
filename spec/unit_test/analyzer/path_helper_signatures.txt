@@ -22,7 +22,7 @@ src/analyzer/analyzers/javascript/nestjs.cr: private def join_router_prefix(pref
 src/analyzer/analyzers/javascript/nestjs.cr: private def join_router_prefix_after_version(prefix : String, url : String, file : String?) : String
 src/analyzer/analyzers/javascript/nestjs.cr: private def normalized_global_prefix(config : GlobalPrefixConfig) : String?
 src/analyzer/analyzers/javascript/nextjs.cr: private def convert_segments(relative : String) : String
-src/analyzer/analyzers/javascript/nextjs.cr: private def normalize_url(url : String) : String
+src/analyzer/analyzers/javascript/nextjs.cr: private def normalize_url(url : String, keep_index : Bool = false) : String
 src/analyzer/analyzers/javascript/nuxtjs.cr: private def convert_nuxt_segments(path : String) : String
 src/analyzer/analyzers/javascript/remix.cr: private def normalize_segment(seg : String) : String
 src/analyzer/analyzers/kotlin/ktor.cr: private def ktor_path_param_name(body : String) : String?

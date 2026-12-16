@@ -1,0 +1,9 @@
+fixture: fixtures/javascript/nextjs_app_index/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/index"
+    method: "GET"
+  - url: "/api/index"
+    method: "GET"
+  - url: "/api"
+    method: "POST"
