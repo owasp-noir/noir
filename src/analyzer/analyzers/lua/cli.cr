@@ -81,15 +81,20 @@ module Analyzer::Lua
           root_url = "cli://#{binary}"
           emit_env = !content.matches?(WEB_RE)
           var_urls = {} of String => String
+          argparse_urls = {} of String => String
 
           content.each_line.with_index do |line, index|
             line_no = index + 1
             if m = line.match(ARGPARSE_CTOR)
               var_urls[m[1]] = root_url
+              argparse_urls[m[1]] = root_url
             end
-            if m = line.match(SUBCOMMAND)
-              url = "#{root_url}/#{m[3]}"
-              var_urls[m[1]] = url if m[1]?
+            if (m = line.match(SUBCOMMAND)) && (parent_url = argparse_urls[m[2]]?)
+              url = "#{parent_url}/#{m[3]}"
+              if child = m[1]?
+                var_urls[child] = url
+                argparse_urls[child] = url
+              end
               fetch_endpoint(endpoints, url, path, line_no)
             end
             if (m = line.match(OPTION)) && var_urls.has_key?(m[1])

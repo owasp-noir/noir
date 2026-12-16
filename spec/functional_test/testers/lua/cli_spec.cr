@@ -17,6 +17,9 @@ endpoints = [
     Param.new("host", "", "flag"),
     Param.new("config", "", "argument"),
   ]),
+  build.call("cli://tool/serve/inspect", [
+    Param.new("json", "", "flag"),
+  ]),
 ]
 FunctionalTester.new("fixtures/lua/cli_argparse/", {:techs => 1, :endpoints => endpoints.size}, endpoints).perform_tests
 
