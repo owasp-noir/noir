@@ -1,4 +1,6 @@
 fixture: fixtures/javascript/mcp_scope/
+# The foreign.ts files call a non-MCP package's registerTool method in
+# direct SDK and workspace scopes; neither call is an MCP endpoint.
 counts: {techs: 1, endpoints: 6}
 endpoints:
   - url: "mcp://workspace-fallback/tools/ambiguous-file"
