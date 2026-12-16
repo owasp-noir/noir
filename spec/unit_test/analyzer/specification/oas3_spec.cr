@@ -123,6 +123,56 @@ describe "OAS3 Analyzer" do
     end
   end
 
+  it "lets an operation parameter replace the matching path parameter" do
+    dir = File.tempname("noir_oas3_param_override")
+    Dir.mkdir_p(dir)
+    begin
+      yaml = <<-YAML
+        openapi: 3.0.3
+        info: {title: t, version: "1"}
+        paths:
+          /items:
+            parameters:
+              - {name: limit, in: query, required: true, schema: {type: integer}}
+              - {name: X-Trace, in: header, schema: {type: string}}
+            get:
+              parameters:
+                - {name: limit, in: query, required: false, schema: {type: string}}
+              responses: {"200": {description: ok}}
+            post:
+              responses: {"200": {description: ok}}
+        YAML
+      yaml_path = File.join(dir, "openapi.yaml")
+      json_path = File.join(dir, "openapi.json")
+      File.write(yaml_path, yaml)
+      File.write(json_path, YAML.parse(yaml).to_json)
+      locator = CodeLocator.instance
+      locator.clear_all
+      locator.push(Noir::LocatorKeys::OAS3_YAML, yaml_path)
+      locator.push(Noir::LocatorKeys::OAS3_JSON, json_path)
+      options = create_test_options
+      options["base"] = YAML::Any.new([YAML::Any.new(dir)])
+
+      endpoints = Analyzer::Specification::Oas3.new(options).analyze
+      endpoints.size.should eq(4)
+      endpoints.map(&.method).sort!.should eq(["GET", "GET", "POST", "POST"])
+      endpoints.each do |endpoint|
+        endpoint.params.map(&.name).should eq(["limit", "X-Trace"])
+        limit = endpoint.params.first
+        if endpoint.method == "GET"
+          limit.required.should be_false
+          limit.schema.not_nil!.data_type.should eq("string")
+        else
+          limit.required.should be_true
+          limit.schema.not_nil!.data_type.should eq("integer")
+        end
+      end
+    ensure
+      CodeLocator.instance.clear_all
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   # The effective `security` (operation-level, else global) is an auth guard;
   # `[]` and an empty `{}` alternative admit anonymous callers.
   it "turns the effective security requirement into an auth guard" do

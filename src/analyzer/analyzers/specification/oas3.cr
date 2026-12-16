@@ -292,6 +292,19 @@ module Analyzer::Specification
       end
     end
 
+    # OpenAPI identifies a parameter by its name and location. An operation's
+    # declaration replaces the matching path-level one, including its schema
+    # and required flag; add_param's normal dedupe retains the first value.
+    private def override_inherited_params(params : Array(Param), operation_params : Array(Param))
+      operation_params.each do |param|
+        if index = params.index(param)
+          params[index] = param
+        else
+          params << param
+        end
+      end
+    end
+
     # Builds `scheme name => Param` from `components.securitySchemes`. An
     # `apiKey` scheme is a concrete request parameter (header/query/cookie);
     # token schemes (`http` bearer/basic, `oauth2`, `openIdConnect`) ride on the
@@ -496,9 +509,11 @@ module Analyzer::Specification
           begin
             if method_obj_h = method_obj.as_h?
               if method_params = method_obj_h["parameters"]?.try(&.as_a?)
+                operation_params = [] of Param
                 method_params.each do |param_obj|
-                  extract_param_json(op_doc, param_obj, params)
+                  extract_param_json(op_doc, param_obj, operation_params)
                 end
+                override_inherited_params(params, operation_params)
               end
 
               if request_body = method_obj_h["requestBody"]?
@@ -562,9 +577,11 @@ module Analyzer::Specification
             if method_obj_h = method_obj.as_h?
               if method_params_node = method_obj_h[YAML::Any.new("parameters")]?
                 if method_params = method_params_node.as_a?
+                  operation_params = [] of Param
                   method_params.each do |param_obj|
-                    extract_param_yaml(op_doc, param_obj, params)
+                    extract_param_yaml(op_doc, param_obj, operation_params)
                   end
+                  override_inherited_params(params, operation_params)
                 end
               end
 
