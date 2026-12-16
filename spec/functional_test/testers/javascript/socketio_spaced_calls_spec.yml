@@ -1,0 +1,11 @@
+fixture: fixtures/javascript/socketio_spaced_calls/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "ws://admin/update"
+    method: "SEND"
+  - url: "ws://audit/record"
+    method: "SEND"
+  - url: "ws://publish"
+    method: "SEND"
+  - url: "ws://sync"
+    method: "SEND"

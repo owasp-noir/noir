@@ -26,13 +26,13 @@ module Analyzer::Javascript
     )
 
     # `const admin = io.of("/admin")` — binds a variable to a namespace.
-    NS_ASSIGN = /\b(\w+)\s*=\s*\w+\.of\(\s*["']([^"']+)["']/
+    NS_ASSIGN = /\b(\w+)\s*=\s*\w+\s*\.\s*of\s*\(\s*["']([^"']+)["']/
 
     # A connection handler on an inline namespace: `io.of("/x").on("connection"`.
-    NS_INLINE_CONNECTION = /\.of\(\s*["']([^"']+)["']\s*\)\s*\.on\(\s*["'](?:connection|connect)["']/
+    NS_INLINE_CONNECTION = /\.\s*of\s*\(\s*["']([^"']+)["']\s*\)\s*\.\s*on\s*\(\s*["'](?:connection|connect)["']/
 
     # A connection handler on a receiver variable: `admin.on("connection"`.
-    CONNECTION_HANDLER = /\b(\w+)\.on\(\s*["'](?:connection|connect)["']/
+    CONNECTION_HANDLER = /\b(\w+)\s*\.\s*on\s*\(\s*["'](?:connection|connect)["']/
 
     # The socket parameter bound by a connection callback:
     # `.on("connection", (socket) => …`, `… , async function (client) {`, etc.
@@ -40,11 +40,11 @@ module Analyzer::Javascript
     # event handlers, so unrelated emitters that co-locate with the server
     # (`process.on("SIGTERM")`, `httpServer.on("error")`) don't leak phantom
     # events.
-    SOCKET_PARAM = /\.on\(\s*["'](?:connection|connect)["']\s*,\s*(?:async\s+)?(?:function\s*)?\(?\s*(\w+)/
+    SOCKET_PARAM = /\.\s*on\s*\(\s*["'](?:connection|connect)["']\s*,\s*(?:async\s+)?(?:function\s*)?\(?\s*(\w+)/
 
     # Any `<recv>.on("event", ...)` handler, or `<recv>.on(prefix + "event"`
     # (the prefix variable is group 2).
-    EVENT_HANDLER = /\b(\w+)\.on\(\s*(?:([A-Za-z_$][\w$]*)\s*\+\s*)?["']([^"']+)["']/
+    EVENT_HANDLER = /\b(\w+)\s*\.\s*on\s*\(\s*(?:([A-Za-z_$][\w$]*)\s*\+\s*)?["']([^"']+)["']/
 
     # `const prefix = "cloudflared_";` (group 1 the keyword).
     STRING_CONST = /^\s*(?:export\s+)?(const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*["']([^"'\\]*)["']\s*;?\s*$/m
@@ -101,7 +101,7 @@ module Analyzer::Javascript
     # callback writes with `.send(` and has none of that API.
     private def socketio_evidence?(content : String) : Bool
       return true if content.matches?(/from\s+['"]socket\.io['"]|require\(\s*['"]socket\.io['"]\s*\)/)
-      return false unless content.includes?(".on(")
+      return false unless content.includes?("connect")
       return true if content.includes?("new Server(")
       content.matches?(CONNECTION_HANDLER) && content.matches?(SOCKET_IO_API)
     end
