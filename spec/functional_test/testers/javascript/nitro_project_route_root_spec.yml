@@ -1,0 +1,11 @@
+fixture: fixtures/javascript/nitro_project_route_root/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "/users"
+    method: "GET"
+  - url: "/v1/routes/ping"
+    method: "GET"
+  - url: "/status"
+    method: "POST"
+  - url: "/custom"
+    method: "GET"

@@ -39,9 +39,10 @@ module Analyzer::Javascript
 
       parallel_file_scan([".js", ".ts", ".mjs", ".mts"]) do |path|
         api_dir = nitro_api_dir(path, project_roots)
-        next unless api_dir || path.includes?("/routes/")
+        routes_dir = nitro_routes_dir(path, project_roots)
+        next unless api_dir || routes_dir || (project_roots.empty? && path.includes?("/routes/"))
         next unless path_under_project_roots?(path, project_roots)
-        analyze_nitro_file(path, api_dir, result, seen, mutex, include_callee)
+        analyze_nitro_file(path, api_dir, routes_dir, result, seen, mutex, include_callee)
       end
 
       result
@@ -63,7 +64,27 @@ module Analyzer::Javascript
       nil
     end
 
-    private def analyze_nitro_file(path : String, api_dir : String?, result : Array(Endpoint),
+    # Prefer the actual Nitro app's route directory over an unrelated
+    # `routes/` component in its monorepo path. For custom source directories,
+    # the first routes directory *below* the nearest project root is used.
+    private def nitro_routes_dir(path : String, roots : Array(String)) : String?
+      return if roots.empty? || !path.includes?("/routes/")
+      expanded = Noir::PathScope.expand(path)
+      root = nil.as(String?)
+      roots.each do |candidate|
+        next unless Noir::PathScope.under_normalized_root?(expanded, candidate)
+        root = candidate if candidate.size > (root.try(&.size) || -1)
+      end
+      return unless root
+      {"/routes/", "/server/routes/"}.each do |dir|
+        prefix = root + dir
+        return prefix if expanded.starts_with?(prefix)
+      end
+      marker = expanded.index("/routes/", root.size) || return
+      expanded[0...(marker + "/routes/".size)]
+    end
+
+    private def analyze_nitro_file(path : String, api_dir : String?, routes_dir : String?, result : Array(Endpoint),
                                    seen : Hash(Tuple(String, String, String), Int32),
                                    mutex : Mutex, include_callee : Bool)
       # Extract endpoint from file path
@@ -73,9 +94,9 @@ module Analyzer::Javascript
       # routes/api/items.ts -> /api/items
       # api/items.get.ts -> /api/items (GET only)
 
-      # Scan-base-relative, never absolute: `String#index` takes the
-      # FIRST occurrence, so a same-named directory above the scan base
-      # won outright and the derived URL changed with the checkout path.
+      # Anchor known Nitro layouts to their project root. The fallback uses
+      # a scan-base-relative path so a checkout directory above the scan base
+      # cannot change the URL.
       if api_dir
         # `api_dir` is absolute, so it is made base-relative against the
         # expanded base, not through `base_relative_path`.
@@ -85,6 +106,10 @@ module Analyzer::Javascript
         # `routes/api/x.get.ts` stay two endpoints for the optimizer to merge.
         routes_root = api_dir
         relative_path = "api/" + Noir::PathScope.expand(path)[api_dir.size..]
+      elsif routes_dir
+        return if in_test_tree?(Noir::PathScope.base_relative(routes_dir, Noir::PathScope.expand(configured_base_for(path))))
+        routes_root = routes_dir
+        relative_path = Noir::PathScope.expand(path)[routes_dir.size..]
       else
         scoped = base_relative_path(path)
         base_path_idx = scoped.index("/routes/")
