@@ -1,0 +1,13 @@
+fixture: fixtures/javascript/nuxt_project_route_root/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/api/users"
+    method: "GET"
+  - url: "/api/v1/server/routes/ping"
+    method: "GET"
+  - url: "/status"
+    method: "POST"
+  - url: "/api/custom"
+    method: "GET"
+  - url: "/api/ping"
+    method: "GET"
