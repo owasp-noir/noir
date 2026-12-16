@@ -280,7 +280,7 @@ module Analyzer::Perl
       end
 
       if body.includes?("upload")
-        body.scan(/\bupload\s*\(\s*['"]([^'"]+)['"]/) do |m|
+        body.scan(/\bupload(?:\s*\(\s*|\s+)['"]([^'"]+)['"]/) do |m|
           params << Param.new(m[1], "", "form")
         end
       end
@@ -302,7 +302,7 @@ module Analyzer::Perl
       # Bucket by HTTP method since the source is ambiguous.
       if body.includes?("param")
         param_type = read_method ? "query" : "form"
-        body.scan(/(?<![:\w>])param\s*\(\s*['"]([^'"]+)['"]/) do |m|
+        body.scan(/(?<![:\w>])param(?:\s*\(\s*|\s+)['"]([^'"]+)['"]/) do |m|
           params << Param.new(m[1], "", param_type)
         end
         body.scan(/\bparams\s*->\s*\{\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)/) do |m|
