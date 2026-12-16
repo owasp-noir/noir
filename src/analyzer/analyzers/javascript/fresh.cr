@@ -2,6 +2,7 @@ require "../../engines/javascript_engine"
 require "../../../miniparsers/js_handler_table"
 require "../../../miniparsers/js_callee_extractor"
 require "../../../miniparsers/js_route_extractor"
+require "../../../utils/js_literal_scanner"
 
 module Analyzer::Javascript
   # Fresh is Deno's filesystem-routed framework. Routes live under
@@ -187,7 +188,7 @@ module Analyzer::Javascript
              else
                table.exports["handler"]?.try(&.line)
              end
-      line || default_export_line(content)
+      line || table.default.try(&.line) || default_export_line(Noir::JSLiteralScanner.blank_literals(content))
     end
 
     private def strip_extension(name : String) : String
@@ -236,7 +237,7 @@ module Analyzer::Javascript
     end
 
     private def has_default_export?(content : String) : Bool
-      content.matches?(/export\s+default\b/)
+      content.includes?("export") && Noir::JSLiteralScanner.blank_literals(content).matches?(/export\s+default\b/)
     end
   end
 end
