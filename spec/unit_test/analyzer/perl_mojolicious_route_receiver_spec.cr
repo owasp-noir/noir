@@ -78,6 +78,31 @@ describe Analyzer::Perl::Mojolicious do
     mojolicious_routes(analyzer, source).should be_empty
   end
 
+  it "ignores framework names found only in comments" do
+    source = <<-PERL
+      package OtherApp;
+      use SomeRouter;
+      # This module used to depend on Mojolicious.
+      my $r = SomeRouter->new;
+      $r->get('/not-mojo');
+      PERL
+
+    mojolicious_routes(analyzer, source).should be_empty
+  end
+
+  it "ignores framework names found only in POD" do
+    source = <<-PERL
+      package OtherApp;
+      =head1 Mojolicious migration notes
+      =cut
+      use SomeRouter;
+      my $r = SomeRouter->new;
+      $r->get('/not-mojo');
+      PERL
+
+    mojolicious_routes(analyzer, source).should be_empty
+  end
+
   it "does not emit a nesting parent route that receives children" do
     source = <<-PERL
       package App;
