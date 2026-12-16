@@ -1,13 +1,6 @@
-require "spec" # Make spec DSL available
+require "../spec_helper"
 require "../../src/models/noir.cr"
 require "../../src/models/endpoint.cr"
-require "../../src/config_initializer.cr" # Added to define ConfigInitializer
-
-module Noir
-  {% unless Noir.has_constant?("VERSION") %}
-    VERSION = "SPEC"
-  {% end %}
-end
 
 # Drives one fixture through a real scan and asserts the endpoints it produced.
 #

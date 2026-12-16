@@ -1,6 +1,5 @@
 require "file_utils"
-require "../../../spec_helper"
-require "../../../../src/tagger/tagger"
+require "../../../support/go_auth"
 
 private def guard_resolution_endpoint(fixture : String, file : String, line : Int32, url : String,
                                       tech : String = "go_gin", method : String = "GET") : Endpoint
