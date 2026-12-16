@@ -1,5 +1,5 @@
 fixture: fixtures/kotlin/mcp/
-counts: {techs: 1, endpoints: 4}
+counts: {techs: 1, endpoints: 6}
 endpoints:
   - url: "mcp://inventory/tools/lookup"
     method: MCP
@@ -21,3 +21,9 @@ endpoints:
     params:
       - {name: id, type: path}
       - {name: locale, type: query}
+  - url: "mcp://inventory/tools/private_lookup"
+    method: MCP
+    protocol: mcp
+  - url: "mcp://inventory/tools/delayed_lookup"
+    method: MCP
+    protocol: mcp
