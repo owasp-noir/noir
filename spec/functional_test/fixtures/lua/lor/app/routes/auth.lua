@@ -1,5 +1,7 @@
 local lor = require("lor.index")
+local deepRouter = require("app.routes.deep")
 local authRouter = lor:Router()
+authRouter:use("/inner", deepRouter())
 
 authRouter:get("/login", function(req, res, next)
     res:render("login")

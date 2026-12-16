@@ -217,18 +217,29 @@ module Analyzer::Lua
         end
       end
 
+      # First mount wins, but a child's URL must wait for its parent's
+      # prefix. Walk outward from unmounted files so scan order cannot
+      # turn a nested mount into a root-level route.
+      parent_by_dst = {} of String => {String, String}
+      edges.each do |(src, prefix, dst)|
+        parent_by_dst[dst] ||= {src, prefix}
+      end
+      children = Hash(String, Array({String, String})).new { |hash, key| hash[key] = [] of {String, String} }
+      parent_by_dst.each do |dst, (src, prefix)|
+        children[src] << {dst, prefix}
+      end
+
       prefixes = {} of String => String
-      # Iterate to a fixpoint so nested mounts compose regardless of file order.
-      # Depth is tiny in practice; cap the passes as a runaway guard.
-      8.times do
-        changed = false
-        edges.each do |(src, prefix, dst)|
-          next if prefixes.has_key?(dst) # first mount wins (deterministic)
-          src_prefix = prefixes[src]? || ""
-          prefixes[dst] = join_prefix(src_prefix, prefix)
-          changed = true
+      queue = infos.compact_map { |info| info.path unless parent_by_dst.has_key?(info.path) }
+      cursor = 0
+      while cursor < queue.size
+        src = queue[cursor]
+        cursor += 1
+        next unless descendants = children[src]?
+        descendants.each do |dst, prefix|
+          prefixes[dst] = join_prefix(prefixes[src]? || "", prefix)
+          queue << dst
         end
-        break unless changed
       end
       prefixes
     end
