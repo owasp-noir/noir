@@ -6,6 +6,7 @@ class Reviews {
 
   async get(id, params) {
     const trace = params.headers['x-trace-id'];
+    const example = "params.headers['x-phantom']";
     return { id };
   }
 }

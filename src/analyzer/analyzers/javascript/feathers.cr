@@ -4,6 +4,7 @@ require "../../../miniparsers/import_graph"
 require "../../../utils/url_path"
 require "../../../ext/tree_sitter/tree_sitter"
 require "../../../miniparsers/extraction_result_cache"
+require "../../../utils/js_literal_scanner"
 
 module Analyzer::Javascript
   # Feathers.js (https://feathersjs.com) is service-based rather than
@@ -713,17 +714,25 @@ module Analyzer::Javascript
 
     private def extract_method_params(body : String) : Array(Param)
       params = [] of Param
+      return params unless body.includes?("params.query") || body.includes?("params.headers")
+
+      # Keep quoted bracket keys in the source regexes, but only accept a
+      # property access when its start is outside comments and literals.
+      visible = Noir::JSLiteralScanner.blank_literals(body)
       body.scan(QUERY_PARAM_RE) do |m|
+        next if visible.to_slice[m.byte_begin(0)] == ' '.ord.to_u8
         name = (m[1]? || m[2]?).to_s
         params << Param.new(name, "", "query") unless name.empty?
       end
       body.scan(QUERY_DESTRUCTURE_RE) do |m|
+        next if visible.to_slice[m.byte_begin(0)] == ' '.ord.to_u8
         (m[1]? || "").split(",").each do |raw|
           name = raw.split("=").first.strip.split(":").first.strip
           params << Param.new(name, "", "query") unless name.empty?
         end
       end
       body.scan(HEADER_PARAM_RE) do |m|
+        next if visible.to_slice[m.byte_begin(0)] == ' '.ord.to_u8
         name = (m[1]? || m[2]?).to_s
         params << Param.new(name, "", "header") unless name.empty?
       end
