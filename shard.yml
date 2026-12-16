@@ -18,7 +18,7 @@ targets:
 
 # Project Dependencies
 #
-# Every entry carries a version constraint. `shard.lock` pins the exact
+# Every entry specifies a version range or commit. `shard.lock` pins the exact
 # revisions used to build this repo, but the lock is not what a consumer
 # resolves against: a shard that depends on noir, or any checkout without a
 # lock, resolves from the constraints below and would otherwise take whatever
@@ -45,9 +45,10 @@ dependencies:
   sarif:
     github: hahwul/sarif.cr
     version: ~> 0.2.0
+  # Switch back to a release once a tag includes the MIT license (toml.cr#46).
   toml:
     github: crystal-community/toml.cr
-    version: ~> 0.8.0
+    commit: 937b7d7e67dca76d5baecab32b93527581eb9532
 
 # Development Dependencies
 development_dependencies:

@@ -36,7 +36,7 @@
   };
   "toml" = {
     url = "https://github.com/crystal-community/toml.cr.git";
-    rev = "v0.8.1";
-    sha256 = "1v1hpx7f772ky09r9fzyx5d1gvw8kih5msvp0h81dg4cpgmy8lv5";
+    rev = "937b7d7e67dca76d5baecab32b93527581eb9532";
+    sha256 = "1ww6wn2bf86w0ix3ps8rl5q8an4pg0gf64x7mh7dzai4a0nfqd1s";
   };
 }
