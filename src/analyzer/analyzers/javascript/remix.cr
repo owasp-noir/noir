@@ -269,11 +269,11 @@ module Analyzer::Javascript
     end
 
     private def export_named?(content : String, name : String) : Bool
-      # `name` is "loader" / "action" — memoized so the three patterns
-      # compile once per scan instead of once per file.
+      # `name` is "loader" / "action". Check the exported name in brace
+      # lists: `export { action as helper }` does not export an action.
       content.matches?(cached_regex("remix:export_fn:#{name}") { /export\s+(?:async\s+)?function\s+#{name}\b/ }) ||
         content.matches?(cached_regex("remix:export_const:#{name}") { /export\s+(?:const|let|var)\s+#{name}\b\s*(?::[^=]+)?=/ }) ||
-        content.matches?(cached_regex("remix:export_brace:#{name}") { /export\s+\{\s*[^}]*\b#{name}\b[^}]*\}/ })
+        !exported_alias_for(content, name).nil?
     end
 
     private def exported_handler_line(content : String, name : String) : Int32?
