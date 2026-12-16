@@ -10,10 +10,13 @@ module Analyzer::Kotlin
 
     def analyze
       include_callee = callees_needed?
-      kotlin_files = get_files_by_extension(".kt").select do |path|
-        path.ends_with?(".kt") && !KotlinEngine.test_path?(base_relative_path(path))
+      kotlin_files = get_files_by_extension(".kt").reject do |path|
+        KotlinEngine.test_path?(base_relative_path(path))
       end
-      file_contents = Hash(String, String).new
+      # Constants may live in any source file, but only files with http4k
+      # routes or contract helpers need their contents in the later passes.
+      route_sources = [] of Tuple(String, String, String)
+      contract_sources = [] of Tuple(String, String, String)
       string_constants_by_base = Hash(String, Hash(String, String)).new do |hash, key|
         hash[key] = Hash(String, String).new
       end
@@ -21,20 +24,23 @@ module Analyzer::Kotlin
         hash[key] = Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Route)).new
       end
       kotlin_files.each do |path|
-        string_constants = string_constants_by_base[configured_base_for(path)]
-        content = file_contents[path] = read_file_content(path)
-        Noir::TreeSitterHttp4kExtractor.extract_string_constants(content).each do |name, value|
-          next unless fully_qualified_constant?(name)
+        base = configured_base_for(path)
+        content = read_file_content(path)
+        constants = Noir::TreeSitterHttp4kExtractor.extract_string_constants(content)
+        unless constants.empty?
+          string_constants = string_constants_by_base[base]
+          constants.each do |name, value|
+            next unless fully_qualified_constant?(name)
 
-          string_constants[name] ||= value
+            string_constants[name] ||= value
+          end
         end
+        source = {path, base, content}
+        route_sources << source if content.includes?(HTTP4K_MARKER)
+        contract_sources << source if content.includes?("bindContract")
       end
 
-      kotlin_files.each do |path|
-        content = file_contents[path]
-        next unless content.includes?("bindContract")
-
-        base = configured_base_for(path)
+      contract_sources.each do |_path, base, content|
         string_constants = string_constants_by_base[base]? || Hash(String, String).new
         Noir::TreeSitterHttp4kExtractor.extract_contract_route_functions(content, string_constants, include_callees: include_callee).each do |name, routes|
           contract_routes_by_base[base][name] ||= [] of Noir::TreeSitterHttp4kExtractor::Route
@@ -48,11 +54,7 @@ module Analyzer::Kotlin
       mounts_by_base = Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Mount)).new do |hash, key|
         hash[key] = [] of Noir::TreeSitterHttp4kExtractor::Mount
       end
-      kotlin_files.each do |path|
-        content = file_contents[path]
-        next unless content.includes?(HTTP4K_MARKER)
-
-        base = configured_base_for(path)
+      route_sources.each do |path, base, content|
         string_constants = string_constants_by_base[base]? || Hash(String, String).new
         contract_routes = contract_routes_by_base[base]? || Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Route)).new
         Noir::TreeSitterHttp4kExtractor.extract_routes(
