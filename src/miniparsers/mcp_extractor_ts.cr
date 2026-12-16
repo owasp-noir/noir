@@ -216,6 +216,14 @@ module Noir
       registered_name = args.first? || return
       modern = method != kind
       callback = args.last
+      if modern
+        # Keep unknown receivers for wrapper APIs, but an import from an
+        # unrelated package gives this registration a different owner.
+        receiver = TS.field(fn, "object") || return
+        if identifier?(receiver) && (imported = local_binding(receiver).try(&.imported))
+          return unless relative_module?(imported.specifier) || sdk_server_module?(imported.specifier)
+        end
+      end
       if workspace_only
         return unless modern && workspace_call_shape?(kind, args)
       elsif modern
