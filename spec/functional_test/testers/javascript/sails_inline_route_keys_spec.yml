@@ -1,0 +1,9 @@
+fixture: fixtures/javascript/sails_inline_route_keys/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/inline/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/submit"
+    method: "POST"
