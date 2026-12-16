@@ -83,8 +83,10 @@ module Analyzer::Javascript
       all_files.each do |path|
         next unless [".ts", ".js", ".mjs", ".cjs"].any? { |ext| path.ends_with?(ext) }
         content = read_file_content(path)
-        # Cheap gate: the mount chain always pairs `.use(` with `.routes(`.
-        next unless content.includes?(".use(") && content.includes?(".routes(")
+        # Only imported children need cross-file resolution. Oak accepts
+        # whitespace before `(` and a bare imported middleware returned by
+        # `router.routes()`, so neither exact `.use(` nor `.routes(` is safe.
+        next unless content.includes?(".use") && (content.includes?("import") || content.includes?("require"))
         next if Noir::JSRouteExtractor.test_file?(path, content)
         # Koa's `api.use('/users', users.routes())` is the same shape, and
         # the prefix key is shared with Koa/Express: a Koa mount resolved
