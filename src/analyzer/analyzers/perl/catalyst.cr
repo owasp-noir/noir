@@ -88,10 +88,14 @@ module Analyzer::Perl
       actions_by_name = actions_by_name(actions)
       actions_by_private = actions_by_private(actions)
       rest_handlers = rest_handlers(actions, actions_by_name)
+      rest_handler_keys = Set(String).new
+      rest_handlers.each_value do |handlers|
+        handlers.each_value { |handler| rest_handler_keys << action_key(handler) }
+      end
       endpoints = [] of Endpoint
 
       actions.each do |action|
-        next if rest_handler_action?(action, rest_handlers)
+        next if rest_handler_keys.includes?(action_key(action))
         next if attr_present?(action, "chained") && attr_present?(action, "captureargs")
         next unless dispatch_action?(action)
 
@@ -556,15 +560,6 @@ module Analyzer::Perl
 
     private def rest_action?(action : RouteAction) : Bool
       attr_values(action, "actionclass").any?(&.downcase.includes?("rest"))
-    end
-
-    private def rest_handler_action?(action : RouteAction,
-                                     rest_handlers : Hash(String, Hash(String, RouteAction))) : Bool
-      key = action_key(action)
-      rest_handlers.each_value do |handlers|
-        return true if handlers.any? { |_method, handler| action_key(handler) == key }
-      end
-      false
     end
 
     private def rest_handler_method(suffix : String) : String?
