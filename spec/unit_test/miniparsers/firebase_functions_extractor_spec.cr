@@ -22,6 +22,20 @@ describe Noir::FirebaseFunctionsExtractor do
     Noir::FirebaseFunctionsExtractor.extract(%(exports.y = https.onRequest(h);)).should be_empty
   end
 
+  it "reads separately exported triggers using their public names" do
+    content = <<-JS
+      import { onRequest, onCall } from "firebase-functions/v2/https";
+      const local = onRequest((req, res) => res.send("ok"));
+      const callable = onCall((request) => request.data);
+      const hidden = onRequest((req, res) => res.send("private"));
+      export { local as publicApi, callable };
+      JS
+
+    Noir::FirebaseFunctionsExtractor.extract(content).map { |t| {t.name, t.kind, t.line} }.should eq [
+      {"publicApi", "onRequest", 2}, {"callable", "onCall", 3},
+    ]
+  end
+
   it "reads many triggers of a non-ASCII file in linear time, on the right lines" do
     content = %(const functions = require("firebase-functions");\nconst title = "한국어";\n) +
               (0...4000).join { |i| %(exports.f#{i} = functions.https.onRequest((req, res) => res.send("한 #{i}"));\n) }
