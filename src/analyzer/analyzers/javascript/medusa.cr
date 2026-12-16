@@ -1,6 +1,7 @@
 require "../../engines/javascript_engine"
 require "../../../miniparsers/js_route_extractor"
 require "../../../miniparsers/js_serverless_function_extractor"
+require "../../../utils/js_literal_scanner"
 
 module Analyzer::Javascript
   # Medusa v2 custom APIs are file routes under `src/api`, one exported
@@ -20,7 +21,7 @@ module Analyzer::Javascript
 
     def analyze
       roots = discover_js_project_roots(PACKAGE_MARKERS, [] of String)
-      files = get_files_by_extensions([".ts"]).select { |path| File.basename(path) == "route.ts" }
+      files = get_files_by_basename("route.ts")
       ordered_scan_files(files) do |path|
         endpoints_for(path, roots)
       end.each { |endpoints| @result.concat(endpoints) }
@@ -72,20 +73,25 @@ module Analyzer::Javascript
     # extractors know `req.body` and do not know this name.
     private def validated_body_names(handler : Noir::JSServerlessFunctionExtractor::Handler) : Array(String)
       body = handler.body
+      return [] of String unless body.includes?("validatedBody")
       if name = handler.params.lstrip.match(/\A([A-Za-z_$][\w$]*)/).try(&.[1])
         unless name == "req" || name == "request"
           body = body.gsub(/(?<![\w$.])#{Regex.escape(name)}(?=\s*\??\s*[.\[])/, "req")
         end
       end
 
+      visible = Noir::JSLiteralScanner.blank_literals(body)
       names = [] of String
       body.scan(/(?:req|request)\s*\??\.\s*validatedBody\s*\??\.\s*([A-Za-z_$][\w$]*)\b(?!\s*\()/) do |match|
+        next if visible.byte_at(match.byte_begin(0)) == 0x20_u8
         names << match[1] unless match[1] == "length"
       end
       body.scan(/(?:req|request)\s*\??\.\s*validatedBody\s*(?:\?\.)?\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match|
+        next if visible.byte_at(match.byte_begin(0)) == 0x20_u8
         names << match[1]
       end
       body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*(?:req|request)\s*\??\.\s*validatedBody\b/) do |match|
+        next if visible.byte_at(match.byte_begin(0)) == 0x20_u8
         match[1].split(',').each do |part|
           clean = part.split(/[:=]/).first.strip.lchop("...")
           names << clean if clean.matches?(/\A[A-Za-z_$][\w$]*\z/)
