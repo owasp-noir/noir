@@ -57,6 +57,9 @@ module Noir
     # to the ones inferred from a verb call — every `request.get(...)`
     # would otherwise vouch for itself as a router.
     @explicit_router_vars = Set(String).new
+    # Unlike a receiver's name, a client constructor identifies its HTTP
+    # calls even when the file also imports a server framework.
+    @explicit_client_vars = Set(String).new
     # child => parents of this file's `parent.use('/p', child)` mounts, kept
     # after `parse_routes` so a caller can walk a sub-router up to the
     # router the file exports.
@@ -284,6 +287,7 @@ module Noir
       # 2. Variables that have route methods called on them (.get, .post, etc.)
       @named_route_receivers.clear
       @explicit_router_vars.clear
+      @explicit_client_vars.clear
       identify_router_variables(router_variables)
       identify_named_route_receivers(router_variables)
       scan_router_constructor_prefixes(router_prefixes, router_variables, router_parents)
@@ -1271,6 +1275,7 @@ module Noir
     # app (`module.exports = function registerRoutes(http) { http.get('/ping',
     # handler) }`), so for them the call shape decides (`request_handler_call?`).
     CONTEXTUAL_CLIENT_RECEIVERS = Set{"http", "https", "socket"}
+    HTTP_CLIENT_FACTORIES       = Set{"createJSONClient", "createStringClient", "createHttpClient"}
 
     # A receiver is a client only when the file never builds a router
     # from that name, so a project that genuinely names its router
@@ -1279,6 +1284,7 @@ module Noir
     # (`request.formData.post(…)`), and an awaited call is a client whatever
     # its receiver: a route registration is never awaited.
     private def http_client_receiver?(router_var : String, recv_idx : Int32, lparen_idx : Int32) : Bool
+      return true if @explicit_client_vars.includes?(router_var) && !@explicit_router_vars.includes?(router_var)
       if HTTP_CLIENT_RECEIVERS.includes?(router_var) && !@explicit_router_vars.includes?(router_var)
         return true unless CONTEXTUAL_CLIENT_RECEIVERS.includes?(router_var) && request_handler_call?(recv_idx, lparen_idx)
       end
@@ -1333,6 +1339,12 @@ module Noir
           factory_idx = idx + 2
           factory_idx += 1 if @tokens[factory_idx].value == "new"
           factory = @tokens[factory_idx]?
+          client_factory = @tokens[factory_idx + 2]?.try(&.value)
+          if factory && ((HTTP_CLIENT_FACTORIES.includes?(factory.value) && @tokens[factory_idx + 1]?.try(&.type) == :lparen) ||
+             (@tokens[factory_idx + 1]?.try(&.type) == :dot && client_factory &&
+             HTTP_CLIENT_FACTORIES.includes?(client_factory) && @tokens[factory_idx + 3]?.try(&.type) == :lparen))
+            @explicit_client_vars.add(@tokens[idx].value)
+          end
           if factory && (APP_FACTORIES.includes?(factory.value) ||
              (factory.value == "restify" && @tokens[factory_idx + 2]?.try(&.value) == "createServer"))
             @explicit_router_vars.add(@tokens[idx].value)

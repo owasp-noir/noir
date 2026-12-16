@@ -1211,11 +1211,9 @@ module Noir
     # `GET /todo` and `DELETE /todo/example` out of a restify-clients module
     # that only calls a remote API.
     #
-    # The restify analyzer already refused these; the check belongs here so
-    # every framework sharing the extractor gets it. It is deliberately
-    # limited to client *constructors* rather than client package names —
-    # a genuine route file may well `require('axios')` to call downstream
-    # services, and gating on that would drop its routes.
+    # This check keeps client-only files out of every framework sharing the
+    # extractor. It recognizes Restify's client library and constructors;
+    # unrelated outbound libraries such as axios can appear in real routes.
     HTTP_CLIENT_CONSTRUCTOR_MARKER = Regex.union(
       "restify-clients", "createJSONClient(", "createStringClient(", "createHttpClient("
     )
