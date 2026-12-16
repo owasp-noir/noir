@@ -53,7 +53,7 @@ module Analyzer::Javascript
         config_paths.each do |config_path|
           config = begin
             source = read_file_content(config_path)
-            auto_dirs << app_dir if source.matches?(AUTO_ROUTES_RE)
+            auto_dirs << app_dir if auto_routes_call?(source)
             Noir::TreeSitterReactRouterConfigExtractor.extract(source, config_path)
           rescue e
             logger.debug "Error reading route config #{config_path}: #{e.message}"
@@ -93,6 +93,19 @@ module Analyzer::Javascript
     end
 
     AUTO_ROUTES_RE = /\bautoRoutes\s*\(/
+
+    # A mention in documentation or a string does not enable the auto-routes
+    # convention. Ignore those literals before scanning route modules.
+    private def auto_routes_call?(source : String) : Bool
+      return false unless source.includes?("autoRoutes")
+      code = Noir::JSRouteExtractor.strip_js_comments(source)
+      literal_mask = string_literal_mask(code)
+      code.scan(AUTO_ROUTES_RE) do |match|
+        return true unless literal_position?(literal_mask, match.begin(0))
+      end
+      false
+    end
+
     # Index and layout modules sit at their folder's URL; `route` is the
     # legacy name for the index.
     AUTO_FOLDER_MODULES = Set{"index", "_index", "route", "_layout"}
