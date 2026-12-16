@@ -1,0 +1,7 @@
+fixture: fixtures/javascript/oak_mount_gate/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/api/items"
+    method: "GET"
+  - url: "/admin/audit"
+    method: "POST"
