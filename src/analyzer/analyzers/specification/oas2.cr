@@ -95,11 +95,11 @@ module Analyzer::Specification
     # `consumes` lets body params pick form vs. json when the route advertises
     # `multipart/form-data` or `application/x-www-form-urlencoded`.
     private def param_type_for_body(consumes : Array(String)) : String
-      if consumes.any? { |c| c.starts_with?("multipart/form-data") || c.starts_with?("application/x-www-form-urlencoded") }
-        "form"
-      else
-        "json"
+      form_media_type = consumes.any? do |c|
+        media_type = c.downcase
+        media_type.starts_with?("multipart/form-data") || media_type.starts_with?("application/x-www-form-urlencoded")
       end
+      form_media_type ? "form" : "json"
     end
 
     # `seen` breaks a ref that leads back to itself, directly or through
