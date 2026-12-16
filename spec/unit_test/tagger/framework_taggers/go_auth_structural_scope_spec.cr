@@ -1,5 +1,4 @@
-require "../../../spec_helper"
-require "../../../../src/tagger/tagger"
+require "../../../support/go_auth"
 
 private def structural_scope_endpoint(body : String, framework = "gin", gate : String? = nil, method = "GET") : Endpoint
   import = {"gin" => "github.com/gin-gonic/gin", "chi" => "github.com/go-chi/chi/v5", "echo" => "github.com/labstack/echo/v4", "fiber" => "github.com/gofiber/fiber/v2", "mux" => "github.com/gorilla/mux", "web" => "gitea.dev/modules/web"}[framework]
