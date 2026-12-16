@@ -121,7 +121,6 @@ module Analyzer::Lua
     # binding is detected so legacy files keep working.
     private def detect_app_vars(cleaned : String) : Array(String)
       vars = Set(String).new
-      vars << "app"
       if cleaned.includes?("lapis.Application")
         cleaned.scan(APP_VAR_RE) do |match|
           name = match[1]
@@ -129,6 +128,7 @@ module Analyzer::Lua
           vars << name
         end
       end
+      vars << "app" if vars.empty?
       vars.to_a
     end
 
