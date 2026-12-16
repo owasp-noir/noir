@@ -39,4 +39,17 @@ describe "Detect JS Vercel Functions" do
     instance.detect("api/types.ts", %(import type { VercelRequest } from "@vercel/node";\nexport type Req = VercelRequest;)).should be_false
     instance.detect("api/hello.test.ts", %(import "@vercel/node";\nexport default function t() {})).should be_false
   end
+
+  it "recognizes aliased and CommonJS method handlers" do
+    signal = %(import type { VercelRequest } from "@vercel/node";\n)
+    instance.detect("api/alias.ts", signal + %(const handler = (req: VercelRequest) => req.url;\nexport { handler as GET };)).should be_true
+    instance.detect("api/common.js", %(const { waitUntil } = require("@vercel/functions");\nexports.POST = (req) => req.body;)).should be_true
+    instance.detect("api/default.ts", signal + %(const handler = (req: VercelRequest) => req.url;\nexport { handler as default };)).should be_true
+  end
+
+  it "ignores non-function and re-exported method names" do
+    signal = %(import type { VercelRequest } from "@vercel/node";\n)
+    instance.detect("api/constant.ts", signal + %(export const GET = 42;)).should be_false
+    instance.detect("api/reexport.ts", signal + %(export { GET } from "./other";)).should be_false
+  end
 end
