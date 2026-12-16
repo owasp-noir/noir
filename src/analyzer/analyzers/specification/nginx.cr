@@ -183,6 +183,7 @@ module Analyzer::Specification
     private class State
       getter stack = [] of Frame
       property server_names = [] of String
+      property pending_server_names : String? = nil
       property? server_tls = false
       getter owners = [] of Frame
       getter base : Int32
@@ -250,6 +251,18 @@ module Analyzer::Specification
         line = Conf.strip_template_actions(uncommented).strip
         next if line.empty?
 
+        if names = state.pending_server_names
+          if semicolon = line.index(';')
+            add_server_names(state, "#{names} #{line[...semicolon]}")
+            state.pending_server_names = nil
+            line = line[(semicolon + 1)..].strip
+            next if line.empty?
+          else
+            state.pending_server_names = "#{names} #{line}"
+            next
+          end
+        end
+
         # Pre-handle a trailing `}` so we pop the closing frame
         # before processing the rest of the line's directives.
         balanced = line
@@ -270,10 +283,14 @@ module Analyzer::Specification
         if balanced.matches?(/^server\s*(?:\{|\z)/)
           stack << Frame.new("server", "", idx + 1, parent: stack.last?)
           state.server_names = [] of String
+          state.pending_server_names = nil
           state.server_tls = false
         elsif m = SERVER_NAME_RE.match(balanced)
-          # `_` and `""` are the conventional catch-all names, not hosts.
-          m[1].split(/\s+/).each { |n| state.server_names << n unless n.in?("", "_", %(""), "''") || Nginx.template_token?(n) }
+          if balanced.includes?(';')
+            add_server_names(state, m[1])
+          else
+            state.pending_server_names = m[1]
+          end
         elsif balanced.matches?(LISTEN_RE)
           state.server_tls = true if balanced.matches?(LISTEN_TLS_RE)
         elsif m = INCLUDE_RE.match(balanced)
@@ -325,6 +342,11 @@ module Analyzer::Specification
         net.times { stack << Frame.new("block", "", idx + 1, parent: stack.last?) }
         structure.count('}').times { pop_frame(stack, owners, base) }
       end
+    end
+
+    private def add_server_names(state : State, names : String)
+      # `_` and `""` are the conventional catch-all names, not hosts.
+      names.split(/\s+/).each { |n| state.server_names << n unless n.in?("", "_", %(""), "''") || Nginx.template_token?(n) }
     end
 
     # Access rules are resolved only after the whole file is read: a
