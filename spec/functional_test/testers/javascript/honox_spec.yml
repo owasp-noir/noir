@@ -1,5 +1,5 @@
 fixture: fixtures/javascript/honox/
-counts: {techs: 2, endpoints: 10}
+counts: {techs: 2, endpoints: 14}
 endpoints:
   - url: "/"
     method: "GET"
@@ -37,6 +37,15 @@ endpoints:
       - {name: "index", type: "path"}
   # So is a `createApp()` app from `honox/factory`; no bogus `GET /api/mw`.
   - url: "/api/mw/list"
+    method: "GET"
+  # A local Hono/createApp helper is not the module's default export.
+  - url: "/api/mixed-hono"
+    method: "GET"
+  - url: "/api/mixed-hono"
+    method: "POST"
+  - url: "/api/mixed-factory"
+    method: "GET"
+  - url: "/api/typed-app/typed"
     method: "GET"
 # Not routes: `_renderer`, `_middleware`, `_404`, the `$counter` island
 # and everything outside `app/routes/`.

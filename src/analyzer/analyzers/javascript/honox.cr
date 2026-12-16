@@ -1,5 +1,6 @@
 require "../../engines/javascript_engine"
 require "../../../miniparsers/js_route_extractor"
+require "../../../utils/js_literal_scanner"
 require "../../../utils/url_path"
 
 module Analyzer::Javascript
@@ -18,10 +19,12 @@ module Analyzer::Javascript
     analyzer_for "js_honox"
 
     EXTENSIONS = [".ts", ".tsx", ".js", ".jsx"]
-    HONO_APP   = /\bnew\s+Hono\b/
     # `createApp()` only counts when it comes from a Hono factory, not Vue's.
-    FACTORY_APP    = /\bcreateApp\s*\(/
-    FACTORY_IMPORT = /['"]honox?\/factory['"]/
+    FACTORY_IMPORT       = /['"]honox?\/factory['"]/
+    DEFAULT_APP_RE       = /\bexport\s+default\s+(new\s+Hono\b|createApp\s*\()/
+    DEFAULT_APP_NAME_RE  = /\bexport\s+default\s+([A-Za-z_$][\w$]*)(?![\w$])/
+    DEFAULT_APP_ALIAS_RE = /\bexport\s*\{\s*([A-Za-z_$][\w$]*)\s+as\s+default\s*\}/
+    APP_BINDING_RE       = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(new\s+Hono\b|createApp\s*\()/
 
     def analyze
       result = [] of Endpoint
@@ -52,7 +55,7 @@ module Analyzer::Javascript
         segments.pop if segments.last == "index"
         url = file_route_url(segments)
 
-        endpoints = if content.matches?(HONO_APP) || (content.matches?(FACTORY_IMPORT) && content.matches?(FACTORY_APP))
+        endpoints = if default_exported_app?(content)
                       mounted_routes(path, content, url, include_callee)
                     else
                       handler_routes(path, content, url, include_callee)
@@ -61,6 +64,23 @@ module Analyzer::Javascript
       end
 
       result
+    end
+
+    private def default_exported_app?(content : String) : Bool
+      return false unless content.includes?("default") && (content.includes?("Hono") || content.includes?("createApp"))
+
+      visible = Noir::JSLiteralScanner.blank_literals(content)
+      factory_imported = content.includes?("createApp") && content.matches?(FACTORY_IMPORT)
+      if direct = visible.match(DEFAULT_APP_RE)
+        return direct[1].starts_with?("new") || factory_imported
+      end
+
+      export = visible.match(DEFAULT_APP_NAME_RE) || visible.match(DEFAULT_APP_ALIAS_RE)
+      return false unless export
+      name = export[1]
+      visible[0...export.begin(0)].scan(APP_BINDING_RE).any? do |binding|
+        binding[1] == name && (binding[2].starts_with?("new") || factory_imported)
+      end
     end
 
     # `export const POST = createRoute(...)` per verb, `export default` as
