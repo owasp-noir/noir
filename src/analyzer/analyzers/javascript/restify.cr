@@ -16,7 +16,6 @@ module Analyzer::Javascript
 
       parallel_file_scan do |path|
         content = read_file_content(path)
-        next if client_library_file?(content)
         next if Noir::JSRouteExtractor.other_shared_extractor_framework?(content, :restify)
         parser_endpoints = Noir::JSRouteExtractor.extract_routes(path, content, @is_debug,
           include_callees: include_callee)
@@ -43,18 +42,6 @@ module Analyzer::Javascript
       process_js_static_dirs(static_dirs, result)
 
       result
-    end
-
-    # Precompiled once — a single PCRE2-JIT scan replaces four naive
-    # String#includes? substring scans over the whole file content.
-    # Regex.union auto-escapes each literal, so this is provably
-    # equivalent to the OR-of-includes? it replaces.
-    CLIENT_LIBRARY_RE = Regex.union(
-      "restify-clients", "createJSONClient(", "createStringClient(", "createHttpClient("
-    )
-
-    private def client_library_file?(content : String) : Bool
-      content.matches?(CLIENT_LIBRARY_RE)
     end
 
     private def analyze_with_regex(path : String, result : Array(Endpoint), static_dirs : Array(Hash(String, String)) = [] of Hash(String, String))
