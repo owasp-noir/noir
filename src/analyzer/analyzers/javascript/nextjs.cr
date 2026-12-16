@@ -389,7 +389,9 @@ module Analyzer::Javascript
       end
 
       url = app_route_url(path, relative) || return
-      catch_all_urls(normalize_url(url), relative).each do |served|
+      # App Router's `index` is an ordinary segment; only Pages Router
+      # treats an `index` file as the parent URL.
+      catch_all_urls(normalize_url(url, keep_index: true), relative).each do |served|
         analyze_route_handler_file(path, served, result, mutex, include_callee)
       end
     end
@@ -1045,9 +1047,9 @@ module Analyzer::Javascript
       stripped.starts_with?(%("use server")) || stripped.starts_with?(%('use server'))
     end
 
-    private def normalize_url(url : String) : String
+    private def normalize_url(url : String, keep_index : Bool = false) : String
       url = url.gsub(/\/+/, "/")
-      url = url.sub(/\/index$/, "")
+      url = url.sub(/\/index$/, "") unless keep_index
       url = url.sub(/\/+$/, "") unless url == "/"
       url = "/" if url.empty?
       url
