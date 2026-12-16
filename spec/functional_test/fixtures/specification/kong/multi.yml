@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: unrelated
+routes:
+  - paths:
+      - /not-a-kong-route
+---
+apiVersion: configuration.konghq.com/v1
+kind: KongRoute
+metadata:
+  name: reports-route
+spec:
+  paths:
+    - /v1/reports
+  methods:
+    - GET

@@ -7,7 +7,7 @@ module Analyzer::Specification
     def analyze
       each_spec_file_with_details(Noir::LocatorKeys::KONG_SPEC) do |path, details|
         content = read_file_content(path)
-        process_doc(YAML.parse(content), details)
+        parse_all_yaml_template(content).each { |doc| process_doc(doc, details) }
       end
 
       @result
@@ -15,9 +15,13 @@ module Analyzer::Specification
 
     private def process_doc(data : YAML::Any, details : Details)
       if data_h = data.as_h?
-        process_services(data_h[YAML::Any.new("services")]?, details)
-        # decK also takes routes at the top level, naming their service.
-        data_h[YAML::Any.new("routes")]?.try(&.as_a?).try &.each { |route| emit_route(route, details, "") }
+        # Only decK documents define these top-level routes. Other YAML
+        # resources can have a `routes` key in a multi-document manifest.
+        if data_h.has_key?(YAML::Any.new("_format_version"))
+          process_services(data_h[YAML::Any.new("services")]?, details)
+          # decK also takes routes at the top level, naming their service.
+          data_h[YAML::Any.new("routes")]?.try(&.as_a?).try &.each { |route| emit_route(route, details, "") }
+        end
         process_kic(data_h, details)
 
         if items = data_h[YAML::Any.new("items")]?.try(&.as_a?)

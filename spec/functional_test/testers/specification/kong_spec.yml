@@ -1,5 +1,5 @@
 fixture: fixtures/specification/kong/
-counts: {techs: 1, endpoints: 5}
+counts: {techs: 1, endpoints: 6}
 endpoints:
   - url: "/v1/users"
     method: "GET"
@@ -13,3 +13,6 @@ endpoints:
     method: "GET"
   - url: "/v1/orders"
     method: "POST"
+  # The multi-document file also has unrelated ConfigMap `routes`.
+  - url: "/v1/reports"
+    method: "GET"
