@@ -87,7 +87,8 @@ module Noir::KotlinMcpExtractor
       case TS.node_type(node)
       when "property_declaration", "parameter", "class_parameter"
         text = TS.node_text(node, source)
-        if match = text.match(/\A(?:(?:val|var)\s+)?(\w+)\s*(?::\s*([\w.]+)\??\s*(?:=|\z)|=\s*([\w.]+)\s*\()/m)
+        # Properties may have visibility or lateinit modifiers before val/var.
+        if match = text.match(/(?:\b(?:val|var)\s+|\A)(\w+)\s*(?::\s*([\w.]+)\??\s*(?:=|\z)|=\s*([\w.]+)\s*\()/m)
           names << match[1] if server_types.includes?(match[2]? || match[3]? || "")
         end
       end

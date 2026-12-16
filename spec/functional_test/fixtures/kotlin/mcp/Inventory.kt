@@ -17,6 +17,14 @@ fun Server.register() {
 
 val identity = Implementation(name = "inventory", version = "1.0")
 
+private val privateServer: Server = TODO()
+internal lateinit var delayedServer: Server
+
+fun registerModifiedServers() {
+    privateServer.addTool(name = "private_lookup") { _ -> TODO() }
+    delayedServer.addTool(name = "delayed_lookup") { _ -> TODO() }
+}
+
 fun fake() {
     val unrelated = LocalRouter()
     unrelated.addTool(name = "unrelated") { _ -> TODO() }
