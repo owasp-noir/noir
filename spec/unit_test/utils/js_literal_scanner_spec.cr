@@ -317,5 +317,14 @@ describe Noir::JSLiteralScanner do
       # The first line of `get('/a', 'one \` + newline + `two')`.
       Noir::JSLiteralScanner.blank_literals("get('/a', 'one \\").should eq("get(    ,       ")
     end
+
+    it "keeps code inside nested template substitutions while masking template text" do
+      source = %(const hint = "${req.query.fake}"; const label = `한글 req.query.fake ${req.query.real + `x${req.body.name}`}`)
+      visible = Noir::JSLiteralScanner.blank_literals(source, preserve_template_expressions: true)
+      visible.bytesize.should eq(source.bytesize)
+      visible.should_not contain("req.query.fake")
+      visible.should contain("req.query.real")
+      visible.should contain("req.body.name")
+    end
   end
 end
