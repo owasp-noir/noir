@@ -21,6 +21,53 @@ private def tag_descriptions(endpoint : Endpoint, name : String) : Array(String)
 end
 
 describe "Kubernetes Ingress Analyzer" do
+  it "keeps rewrite targets as metadata instead of public routes" do
+    endpoints = analyze_ingress <<-YAML
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: rewritten
+        annotations:
+          nginx.ingress.kubernetes.io/rewrite-target: /internal/$1
+      spec:
+        rules:
+          - host: api.example.com
+            http:
+              paths:
+                - path: /public
+                  pathType: Prefix
+                  backend: {service: {name: app, port: {number: 80}}}
+      YAML
+
+    endpoints.map(&.url).should eq ["/public"]
+    tag_descriptions(endpoints[0], "ingress-rewrite-target").should eq ["/internal/$1"]
+    tag_descriptions(endpoints[0], "ingress-source").should eq ["rule"]
+  end
+
+  it "does not expose rewrite targets from Helm templates" do
+    endpoints = analyze_ingress <<-YAML
+      {{- if .Values.ingress.enabled }}
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: rewritten
+        annotations:
+          nginx.ingress.kubernetes.io/rewrite-target: /internal
+      spec:
+        rules:
+          - host: api.example.com
+            http:
+              paths:
+                - path: /public
+                  pathType: Prefix
+      {{- end }}
+      YAML
+
+    endpoints.map(&.url).should eq ["/public"]
+    tag_descriptions(endpoints[0], "ingress-rewrite-target").should eq ["/internal"]
+    tag_descriptions(endpoints[0], "ingress-source").should eq ["template"]
+  end
+
   it "extracts each path under spec.rules[].http.paths" do
     endpoints = analyze_ingress <<-YAML
       apiVersion: networking.k8s.io/v1

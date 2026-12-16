@@ -222,14 +222,9 @@ module Analyzer::Specification
         path_type = path_h[YAML::Any.new("pathType")]?.try(&.as_s?) || DEFAULT_PATH_TYPE
         rule_details = line_details(details, line)
         backend = backend_service(path_h[YAML::Any.new("backend")]?)
-        emit_endpoint(path, path_type, host, tls_hosts, rule_details, access: access, backend: backend, redirect: redirect)
-
-        if rewrite_target && !rewrite_target.empty?
-          rewritten = strip_capture_groups(rewrite_target)
-          if rewritten != path
-            emit_endpoint(rewritten, path_type, host, tls_hosts, rule_details, "rewrite", access, backend, redirect)
-          end
-        end
+        # rewrite-target changes the path sent to the backend, not the
+        # public URL that the Ingress matches.
+        emit_endpoint(path, path_type, host, tls_hosts, rule_details, access: access, backend: backend, redirect: redirect, rewrite: rewrite_target)
       end
     end
 
@@ -252,11 +247,12 @@ module Analyzer::Specification
       backend.try(&.as_h?) != nil
     end
 
-    private def emit_endpoint(path : String, path_type : String, host : String, tls_hosts : Set(String), details : Details, origin : String = "rule", access : Tag? = nil, backend : String = "", redirect : Tag? = nil)
+    private def emit_endpoint(path : String, path_type : String, host : String, tls_hosts : Set(String), details : Details, origin : String = "rule", access : Tag? = nil, backend : String = "", redirect : Tag? = nil, rewrite : String? = nil)
       # ingress-nginx reads `ImplementationSpecific` paths as regexes when
       # `use-regex` is on; `Exact` / `Prefix` paths are literal.
       # GCE / ALB spell a prefix as `/static/*` under the same path type.
       regex = path_type == "ImplementationSpecific" && Noir::URLPath.regex_route?(path.ends_with?("/*") ? path.rchop('*') : path)
+      rewrite_path = rewrite if rewrite && !rewrite.empty? && rewrite != path
       path = Noir::URLPath.strip_regex_anchors(path) if path_type == "ImplementationSpecific"
       endpoint = Endpoint.new(path, METHOD_ANY, details)
       endpoint.kind = "regex" if regex
@@ -266,15 +262,9 @@ module Analyzer::Specification
       endpoint.add_tag(Tag.new("ingress-backend", backend, "k8s_ingress_analyzer")) unless backend.empty? || Nginx.template_token?(backend)
       endpoint.add_tag(access) if access
       endpoint.add_tag(redirect) if redirect
+      endpoint.add_tag(Tag.new("ingress-rewrite-target", rewrite_path, "k8s_ingress_analyzer")) if rewrite_path
       endpoint.protocol = "https" if !host.empty? && tls_hosts.includes?(host)
       @result << endpoint
-    end
-
-    # `rewrite-target` values commonly reference capture groups (e.g. `/$2`).
-    # Surface them as bare path segments since downstream consumers expect
-    # plain URL strings, not regex back-references.
-    private def strip_capture_groups(target : String) : String
-      target.gsub(/\$\d+/, "")
     end
 
     private def process_template(content : String, details : Details)
@@ -298,12 +288,7 @@ module Analyzer::Specification
         path = clean_template_path(path_match[1]) || "/"
         path_type = find_template_path_type(lines, index) || DEFAULT_PATH_TYPE
         rule_details = line_details(details, index + 1)
-        emit_template_endpoint(path, path_type, host, tls_hosts, rule_details, emitted)
-
-        if rewrite_target && !rewrite_target.empty?
-          rewritten = strip_capture_groups(rewrite_target)
-          emit_template_endpoint(rewritten, path_type, host, tls_hosts, rule_details, emitted, "rewrite") unless rewritten == path
-        end
+        emit_template_endpoint(path, path_type, host, tls_hosts, rule_details, emitted, rewrite: rewrite_target)
       end
 
       if emitted.empty? && content.matches?(/(?m)^[ \t]*defaultBackend:\s*(?:#.*)?$/)
@@ -311,12 +296,12 @@ module Analyzer::Specification
       end
     end
 
-    private def emit_template_endpoint(path : String, path_type : String, host : String, tls_hosts : Set(String), details : Details, emitted : Set(String), origin : String = "template")
+    private def emit_template_endpoint(path : String, path_type : String, host : String, tls_hosts : Set(String), details : Details, emitted : Set(String), origin : String = "template", rewrite : String? = nil)
       key = "#{origin}\0#{host}\0#{path_type}\0#{path}"
       return if emitted.includes?(key)
 
       emitted << key
-      emit_endpoint(path, path_type, host, tls_hosts, details, origin)
+      emit_endpoint(path, path_type, host, tls_hosts, details, origin, rewrite: rewrite)
     end
 
     # Lines of each `path:` value in the Ingress documents, in file order.
