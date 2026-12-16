@@ -10,10 +10,10 @@ module Analyzer::Kotlin
     def analyze
       include_callee = callees_needed?
       kotlin_files = get_files_by_extension(".kt").select do |path|
-        path.ends_with?(".kt") && !KotlinEngine.test_path?(base_relative_path(path))
+        !KotlinEngine.test_path?(base_relative_path(path))
       end
-      file_contents = Hash(String, String).new
-      paths_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
+      route_sources = [] of {String, String, String}
+      model_sources_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
       string_constants_by_base = Hash(String, Hash(String, String)).new do |hash, key|
         hash[key] = Hash(String, String).new
       end
@@ -22,9 +22,8 @@ module Analyzer::Kotlin
       end
       kotlin_files.each do |path|
         base = configured_base_for(path)
-        paths_by_base[base] << path
         string_constants = string_constants_by_base[base]
-        content = file_contents[path] = read_file_content(path)
+        content = read_file_content(path)
         Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content).each do |name, value|
           next unless fully_qualified_constant?(name)
 
@@ -37,6 +36,9 @@ module Analyzer::Kotlin
         if content.includes?("@Resource")
           raw_resources_by_base[base].concat(Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(content))
         end
+        route_sources << {path, base, content} if potential_ktor_route_file?(content)
+        # The later model lookup only matches class/object declarations.
+        model_sources_by_base[base] << content if content.includes?("class") || content.includes?("object")
       end
 
       resource_paths_by_base = Hash(String, Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource)).new
@@ -47,11 +49,7 @@ module Analyzer::Kotlin
       parsed_by_base = Hash(String, Array(MountPrefixes::Source)).new do |hash, key|
         hash[key] = [] of MountPrefixes::Source
       end
-      kotlin_files.each do |path|
-        content = file_contents[path]
-        next unless potential_ktor_route_file?(content)
-
-        base = configured_base_for(path)
+      route_sources.each do |path, base, content|
         string_constants = string_constants_by_base[base]? || Hash(String, String).new
         resource_paths = resource_paths_by_base[base]? || Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource).new
         module_root = Noir::PathScope.marker_root(path, base, {"/src/main/kotlin/", "/src/"}) || File.dirname(path)
@@ -61,7 +59,7 @@ module Analyzer::Kotlin
 
       parsed_by_base.each do |base, files|
         prefixes = MountPrefixes.new(files)
-        body_fields = receive_type_fields(files, paths_by_base[base], file_contents)
+        body_fields = receive_type_fields(files, model_sources_by_base[base]? || [] of String)
         files.each do |source|
           source.file.routes.each_with_index do |route, index|
             prefixes.for_route(source, index).each do |prefix, guard|
@@ -332,8 +330,7 @@ module Analyzer::Kotlin
     # Resolve models within the configured base. A name with conflicting
     # declarations maps to nil so the route keeps its body fallback.
     private def receive_type_fields(files : Array(MountPrefixes::Source),
-                                    paths : Array(String),
-                                    contents : Hash(String, String)) : Hash(String, Array(String)?)
+                                    model_sources : Array(String)) : Hash(String, Array(String)?)
       found = Hash(String, Array(String)?).new
       names = files.flat_map do |source|
         source.file.routes.compact_map { |route| route.body_type.try(&.model_key) }
@@ -342,8 +339,7 @@ module Analyzer::Kotlin
 
       leaves = names.map { |name| Regex.escape(name.split('.').last) }.uniq!
       declares = /\b(?:class|object)\s+(?:#{leaves.join('|')})\b/
-      paths.each do |path|
-        content = contents[path]
+      model_sources.each do |content|
         next unless content.matches?(declares)
 
         Noir::TreeSitterKotlinParameterExtractor.each_class_fields(content) do |keys, fields|
