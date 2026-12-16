@@ -13,8 +13,9 @@ module Analyzer::Perl
 
     include CliEndpointSupport
 
-    # GetOptions("port=i" => \$port) — the spec string bound to a reference.
-    GETOPT_KEY = /["']([a-zA-Z][\w-]*)[^"']*["']\s*=>\s*\\/
+    # GetOptions("port=i" => \$port, "help" => sub { ... }) accepts
+    # both a reference and an inline callback as an option destination.
+    GETOPT_KEY = /["']([a-zA-Z][\w-]*)[^"']*["']\s*=>\s*(?:\\|sub\b)/
     GETOPTS    = /\bgetopts?\s*\(\s*['"]([^'"]*)['"]/
     ARGV_IDX   = /\$ARGV\s*\[\s*(\d+)\s*\]/
     # `$ENV{X} = v` (plain assignment) sets the variable for children; it is
@@ -74,8 +75,10 @@ module Analyzer::Perl
               if line.includes?("getopt") && (m = line.match(GETOPTS))
                 parse_getopt_short(m[1], fetch_endpoint(endpoints, root_url, path, line_no))
               end
-              if line.includes?("ARGV") && (m = line.match(ARGV_IDX))
-                fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
+              if line.includes?("ARGV")
+                line.scan(ARGV_IDX) do |arg_match|
+                  fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{arg_match[1]}", "", "argument"))
+                end
               end
               if emit_env && line.includes?("ENV")
                 line.scan(ENV_READ) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }

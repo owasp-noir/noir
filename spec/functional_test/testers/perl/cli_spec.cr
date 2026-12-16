@@ -16,6 +16,15 @@ endpoints = [
 ]
 FunctionalTester.new("fixtures/perl/cli_getopt/", {:techs => 1, :endpoints => endpoints.size}, endpoints).perform_tests
 
+callback_argv_endpoints = [
+  build.call("cli://tool", [
+    Param.new("help", "", "flag"),
+    Param.new("arg0", "", "argument"),
+    Param.new("arg1", "", "argument"),
+  ]),
+]
+FunctionalTester.new("fixtures/perl/cli_callback_argv/", {:techs => 1, :endpoints => callback_argv_endpoints.size}, callback_argv_endpoints).perform_tests
+
 descriptive_endpoints = [
   build.call("cli://tool", [
     Param.new("verbose", "", "flag"),
