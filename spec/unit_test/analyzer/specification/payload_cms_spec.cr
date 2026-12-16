@@ -172,6 +172,32 @@ describe "Payload CMS Analyzer" do
     without_auth.none?(&.url.includes?("/login")).should be_true
   end
 
+  it "uses the configured username login fields" do
+    endpoints = analyze_payload(collection: <<-TS)
+      export const Users = {
+        slug: 'users',
+        auth: { loginWithUsername: { allowEmailLogin: false, requireUsername: true } },
+        fields: [],
+      }
+      TS
+
+    login = endpoints.find! { |e| e.url == "/api/users/login" }
+    login.params.map(&.name).should eq(["username", "password"])
+  end
+
+  it "allows both login identifiers when username login is enabled with email" do
+    endpoints = analyze_payload(collection: <<-TS)
+      export const Users = {
+        slug: 'users',
+        auth: { loginWithUsername: true },
+        fields: [],
+      }
+      TS
+
+    login = endpoints.find! { |e| e.url == "/api/users/login" }
+    login.params.map(&.name).should eq(["email", "username", "password"])
+  end
+
   it "emits version routes only when versions are enabled" do
     endpoints = analyze_payload(collection: <<-TS)
       import type { CollectionConfig } from 'payload'

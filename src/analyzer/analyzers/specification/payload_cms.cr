@@ -94,7 +94,7 @@ module Analyzer::Specification
         base = api_mount_join(api_prefix, slug)
 
         emit_collection(base, slug, body_params, config, details)
-        emit_auth_routes(base, slug, details) if config.truthy?("auth")
+        emit_auth_routes(base, slug, config, details) if config.truthy?("auth")
         emit_version_routes(base, slug, details) if config.truthy?("versions")
         emit_custom_endpoints(base, slug, config, details)
       end
@@ -119,11 +119,15 @@ module Analyzer::Specification
 
     # An auth-enabled collection gets the whole credential surface, which
     # is the most security-relevant part of a Payload app.
-    private def emit_auth_routes(base : String, slug : String, details : Details)
-      credentials = [
-        Param.new("email", "string", "json"),
-        Param.new("password", "string", "json"),
-      ]
+    private def emit_auth_routes(base : String, slug : String,
+                                 config : Noir::JSObjectConfigExtractor::ConfigObject, details : Details)
+      credentials = [] of Param
+      username_login = config.hash("auth").try &.["loginWithUsername"]?
+      username_enabled = !username_login.nil? && username_login != false
+      allow_email = !username_login.is_a?(Hash(String, Noir::JSObjectConfigExtractor::ConfigValue)) || username_login["allowEmailLogin"]? != false
+      credentials << Param.new("email", "string", "json") if allow_email
+      credentials << Param.new("username", "string", "json") if username_enabled
+      credentials << Param.new("password", "string", "json")
 
       emit(@result, "#{base}/login", "POST", credentials.dup, details, "payload", "auth-login:#{slug}", TAG_SOURCE)
       emit(@result, "#{base}/logout", "POST", [] of Param, details, "payload", "auth-logout:#{slug}", TAG_SOURCE)
