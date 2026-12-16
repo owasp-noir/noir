@@ -1,0 +1,5 @@
+fixture: fixtures/javascript/react_router_auto_routes_mentions/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/live"
+    method: "GET"
