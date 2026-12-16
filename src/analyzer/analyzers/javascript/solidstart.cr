@@ -19,7 +19,9 @@ module Analyzer::Javascript
 
     EXTENSIONS = [".tsx", ".jsx", ".ts", ".js"]
     # `solid-start` is the pre-1.0 package, same layout and verb exports.
-    PACKAGE_MARKERS = ["\"@solidjs/start\"", "\"solid-start\""]
+    PACKAGE_MARKERS  = ["\"@solidjs/start\"", "\"solid-start\""]
+    PAGE_REEXPORT_RE = /^[ \t]*export\s*\{([^}]*)\}/m
+    DEFAULT_SPEC_RE  = /\A(?:default|[A-Za-z_$][\w$]*\s+as\s+default)\z/
 
     def analyze
       result = [] of Endpoint
@@ -47,7 +49,7 @@ module Analyzer::Javascript
         end
 
         verbs = explicit_api_methods(content)
-        page = content.match(DEFAULT_EXPORT_RE) unless Dir.exists?(path.rchop(File.extname(path)))
+        page = page_export_match(content) unless Dir.exists?(path.rchop(File.extname(path)))
         next if verbs.empty? && page.nil?
 
         url = url_for(relative)
@@ -70,6 +72,19 @@ module Analyzer::Javascript
       segments = relative.rchop(File.extname(relative)).split('/')
       segments.pop if segments.last == "index"
       file_route_url(segments)
+    end
+
+    # A route can re-export its page from another module. Inspect the names
+    # after `as`: `export { default as Named }` does not publish a page.
+    private def page_export_match(content : String) : Regex::MatchData?
+      if page_match = content.match(DEFAULT_EXPORT_RE)
+        return page_match
+      end
+      return unless content.includes?("default")
+      content.scan(PAGE_REEXPORT_RE) do |match|
+        return match if match[1].split(',').any?(&.strip.matches?(DEFAULT_SPEC_RE))
+      end
+      nil
     end
   end
 end
