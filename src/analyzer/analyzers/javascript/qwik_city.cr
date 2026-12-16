@@ -25,7 +25,7 @@ module Analyzer::Javascript
       {verb, /export\s+(?:const|let|var|(?:async\s+)?function)\s+on#{verb.capitalize}\b/}
     end
     ON_REQUEST   = /export\s+(?:const|let|var|(?:async\s+)?function)\s+onRequest\b/
-    ROUTE_ACTION = /export\s+const\s+\w+\s*=\s*(?:routeAction|formAction)\$\s*\(/
+    ROUTE_ACTION = /export\s+const\s+\w+\s*(?::[^=;]+)?=\s*(?:routeAction|formAction)\$\s*(?:<[^>]+>\s*)?\(/
 
     def analyze
       result = [] of Endpoint
