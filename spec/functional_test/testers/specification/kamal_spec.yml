@@ -1,5 +1,5 @@
 fixture: fixtures/specification/kamal/
-counts: {techs: 1, endpoints: 2}
+counts: {techs: 1, endpoints: 3}
 endpoints:
   - url: "/"
     method: "ANY"
@@ -7,3 +7,7 @@ endpoints:
   - url: "/healthz"
     method: "GET"
     protocol: "https"
+  # The second proxy only serves /api; its internal /up probe is not public.
+  - url: "/api"
+    method: "ANY"
+    protocol: "http"

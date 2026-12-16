@@ -4,8 +4,8 @@ module Analyzer::Specification
   # Extracts the externally reachable surface described by a Kamal
   # (https://kamal-deploy.org) `config/deploy.yml`. The `proxy` block
   # declares the hosts kamal-proxy serves, the path prefixes it forwards,
-  # and the health endpoint it probes on every deploy — all of which are
-  # live HTTP routes worth inventorying.
+  # and the health endpoint it probes on every deploy. The health endpoint
+  # is public only when it falls under a forwarded path prefix.
   class Kamal < SpecificationEngine
     analyzer_for "kamal"
 
@@ -36,15 +36,18 @@ module Analyzer::Specification
 
       # The app's served surface: each configured path prefix, or the site
       # root when the proxy forwards every request to the app.
-      collect_path_prefixes(proxy).each do |prefix|
+      prefixes = collect_path_prefixes(proxy)
+      prefixes.each do |prefix|
         emit(prefix, APP_METHOD, "proxy", hosts, protocol, service, app_port, details)
       end
 
       # kamal-proxy probes the app's health endpoint (default `/up`) on
-      # every deploy, so it is always a live, reachable route. It is
-      # configured independently of `path_prefix`, so emit it verbatim
-      # rather than composing it under a prefix.
-      emit(healthcheck_path(proxy), HEALTHCHECK_METHOD, "healthcheck", hosts, protocol, service, app_port, details)
+      # every deploy. A path prefix can keep that internal probe from being
+      # reachable through the public proxy, so only report a matching path.
+      healthcheck = healthcheck_path(proxy)
+      if public_path?(healthcheck, prefixes)
+        emit(healthcheck, HEALTHCHECK_METHOD, "healthcheck", hosts, protocol, service, app_port, details)
+      end
     end
 
     private def emit(path : String, method : String, origin : String, hosts : Array(String),
@@ -112,6 +115,14 @@ module Analyzer::Specification
         end
       end
       DEFAULT_HEALTHCHECK_PATH
+    end
+
+    private def public_path?(path : String, prefixes : Array(String)) : Bool
+      route = Noir::URLPath.normalize(path.strip)
+      prefixes.any? do |raw|
+        prefix = Noir::URLPath.normalize(raw.strip).rstrip('/')
+        prefix.empty? || route == prefix || route.starts_with?("#{prefix}/")
+      end
     end
 
     # `ssl` is either a boolean (`ssl: true`) or a hash carrying custom
