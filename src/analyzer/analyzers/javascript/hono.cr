@@ -2,6 +2,7 @@ require "../../engines/javascript_engine"
 require "../../../miniparsers/js_callee_extractor"
 require "../../../miniparsers/js_route_extractor"
 require "../../../miniparsers/ts_contract_extractor"
+require "../../../utils/js_literal_scanner"
 require "./express/router_mount_scanner"
 
 module Analyzer::Javascript
@@ -98,43 +99,41 @@ module Analyzer::Javascript
       end
     end
 
+    REQUEST_PARAM_RE = /\w+\.req\.(query|queries|param|header)\s*\(\s*['"]([^'"]+)['"]\s*\)/
+    BODY_PARAM_RE    = /(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*await\s+\w+\.req\.(json|parseBody)\s*\(/
+    COOKIE_PARAM_RE  = /getCookie\s*\(\s*\w+\s*,\s*['"]([^'"]+)['"]\s*\)/
+
     def line_to_params(line : String) : Array(Param)
-      # c.req.query('param') - any variable name (c, ctx, context, etc.)
-      if line =~ /\w+\.req\.query\s*\(\s*['"]([^'"]+)['"]\s*\)/
-        return [Param.new($1, "", "query")]
+      return [] of Param unless line.includes?(".req.") || line.includes?("getCookie")
+
+      # Keep the argument text in the original line, but only accept calls
+      # whose callee starts in code rather than a string or comment.
+      visible = Noir::JSLiteralScanner.blank_literals(line)
+      params = [] of Param
+      line.scan(REQUEST_PARAM_RE) do |match|
+        next if visible.byte_at(match.byte_begin(0)) == 0x20_u8
+        kind = case match[1]
+               when "query", "queries" then "query"
+               when "param"            then "path"
+               else                         "header"
+               end
+        params << Param.new(match[2], "", kind)
       end
 
-      # c.req.queries('param') - returns array
-      if line =~ /\w+\.req\.queries\s*\(\s*['"]([^'"]+)['"]\s*\)/
-        return [Param.new($1, "", "query")]
+      line.scan(BODY_PARAM_RE) do |match|
+        next if visible.byte_at(match.byte_begin(0)) == 0x20_u8
+        kind = match[2] == "json" ? "json" : "form"
+        match[1].split(",").each do |name|
+          name = name.strip
+          params << Param.new(name, "", kind) unless name.empty?
+        end
       end
 
-      # c.req.param('id')
-      if line =~ /\w+\.req\.param\s*\(\s*['"]([^'"]+)['"]\s*\)/
-        return [Param.new($1, "", "path")]
+      line.scan(COOKIE_PARAM_RE) do |match|
+        next if visible.byte_at(match.byte_begin(0)) == 0x20_u8
+        params << Param.new(match[1], "", "cookie")
       end
-
-      # c.req.header('X-Custom')
-      if line =~ /\w+\.req\.header\s*\(\s*['"]([^'"]+)['"]\s*\)/
-        return [Param.new($1, "", "header")]
-      end
-
-      # await c.req.json() destructuring: const { name, email } = await c.req.json()
-      if line =~ /(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*await\s+\w+\.req\.json\s*\(/
-        return $1.split(",").map(&.strip).reject(&.empty?).map { |name| Param.new(name, "", "json") }
-      end
-
-      # c.req.parseBody() destructuring
-      if line =~ /(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*await\s+\w+\.req\.parseBody\s*\(/
-        return $1.split(",").map(&.strip).reject(&.empty?).map { |name| Param.new(name, "", "form") }
-      end
-
-      # Cookie: getCookie(c, 'name') from hono/cookie
-      if line =~ /getCookie\s*\(\s*\w+\s*,\s*['"]([^'"]+)['"]\s*\)/
-        return [Param.new($1, "", "cookie")]
-      end
-
-      [] of Param
+      params
     end
 
     HTTP_METHODS = %w[get post put delete patch options head query]
