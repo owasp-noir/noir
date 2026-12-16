@@ -42,6 +42,22 @@ private def tag_descriptions(endpoint : Endpoint, name : String) : Array(String)
 end
 
 describe "Nginx Analyzer" do
+  it "reads every host from a multiline server_name directive" do
+    endpoints = analyze_nginx <<-CONF
+      server {
+          server_name api.example.com
+                      www.example.com
+                      ${DEPLOY_HOST};
+          location /api { proxy_pass http://app; }
+      }
+      CONF
+
+    endpoints.map { |e| {e.url, tag_descriptions(e, "nginx-host")} }.should eq([
+      {"/api", ["api.example.com"]},
+      {"/api", ["www.example.com"]},
+    ])
+  end
+
   it "emits each location block with its modifier as path-type" do
     endpoints = analyze_nginx <<-CONF
       server {
