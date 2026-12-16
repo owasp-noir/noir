@@ -1,0 +1,9 @@
+fixture: fixtures/javascript/solidstart_page_reexports/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/reexport"
+    method: "GET"
+  - url: "/alias"
+    method: "GET"
+  - url: "/mixed"
+    method: "GET"
