@@ -3,6 +3,7 @@ require "../../../miniparsers/js_callee_extractor"
 require "../../../miniparsers/js_route_extractor"
 require "../../../miniparsers/js_handler_resolver"
 require "../../../utils/url_path"
+require "../../../utils/js_literal_scanner"
 require "./express/router_mount_scanner"
 require "../../../ext/tree_sitter/tree_sitter"
 require "../../../miniparsers/extraction_result_cache"
@@ -747,7 +748,15 @@ module Analyzer::Javascript
     # of the most specific root (a directory autoloaded twice, under
     # `options: { prefix: '/v1' }` and `'/v2'`, serves both).
     private def autoload_prefixes_for(path : String, roots : Array(AutoloadRoot), content : String) : Array(String)
-      auto_prefix = content.includes?("autoPrefix") && (m = content.match(AUTO_PREFIX_RE)) ? m[1] : ""
+      auto_prefix = ""
+      if content.includes?("autoPrefix")
+        visible = Noir::JSLiteralScanner.blank_literals(content)
+        content.scan(AUTO_PREFIX_RE) do |match|
+          next if visible.to_slice[match.byte_begin(0)] == ' '.ord.to_u8
+          auto_prefix = match[1]
+          break
+        end
+      end
       return [auto_prefix] if roots.empty?
 
       file_dir = File.dirname(Noir::PathScope.expand(path))
