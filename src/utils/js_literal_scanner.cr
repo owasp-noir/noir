@@ -126,7 +126,8 @@ module Noir
     # `content` with every comment and string, template and regex literal
     # blanked to spaces byte for byte (newlines kept), so a pattern run over
     # the result only matches code, and its byte offsets index `content`.
-    def self.blank_literals(content : String) : String
+    # Optionally retain executable code inside template `${...}` expressions.
+    def self.blank_literals(content : String, preserve_template_expressions : Bool = false) : String
       src = content.to_slice
       size = src.size
       blanked = Bytes.new(size)
@@ -141,12 +142,40 @@ module Noir
         end
         if stop
           (idx...stop).each { |k| blanked[k] = 0x20_u8 unless blanked[k] == 0x0a_u8 }
+          if preserve_template_expressions && src[idx] == '`'.ord
+            restore_template_expressions(content, src, blanked, idx, stop)
+          end
           idx = stop
         else
           idx += 1
         end
       end
       String.new(blanked)
+    end
+
+    # Keep executable `${...}` code while leaving the template's text blank.
+    # The matching-brace scanner skips nested literals and template strings.
+    private def self.restore_template_expressions(content : String, src : Bytes, blanked : Bytes, start : Int32, stop : Int32)
+      pos = start + 1
+      while pos < stop
+        if src[pos] == '\\'.ord
+          pos += 2
+        elsif src[pos] == '`'.ord
+          break
+        elsif src[pos] == '$'.ord && pos + 1 < stop && src[pos + 1] == '{'.ord
+          open = pos + 1
+          close = find_matching_brace_at_byte(content, open) || break
+          break if close >= stop
+          code = content.byte_slice(open + 1, close - open - 1)
+          visible = blank_literals(code, preserve_template_expressions: true).to_slice
+          visible.each_with_index do |byte, offset|
+            blanked[open + 1 + offset] = byte unless byte == 0x20_u8
+          end
+          pos = close + 1
+        else
+          pos += 1
+        end
+      end
     end
 
     # `extract_paren_content` from a BYTE offset; `end_pos` is a byte offset

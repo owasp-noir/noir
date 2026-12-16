@@ -6,6 +6,7 @@ require "../../../miniparsers/js_route_extractor"
 require "../../../miniparsers/ts_dto_resolver"
 require "../../../miniparsers/ts_decorator_extractor"
 require "../../../utils/top_level_split"
+require "../../../utils/js_literal_scanner"
 
 module Analyzer::Javascript
   class Nestjs < JavascriptEngine
@@ -13,7 +14,8 @@ module Analyzer::Javascript
 
     # Request-object fields read in handler bodies, paired with the param
     # type they map to. Iterated in this order when extracting params.
-    REQUEST_OBJECT_FIELDS = { {"query", "query"}, {"body", "body"}, {"headers", "header"}, {"params", "path"} }
+    REQUEST_OBJECT_FIELDS    = { {"query", "query"}, {"body", "body"}, {"headers", "header"}, {"params", "path"} }
+    REQUEST_OBJECT_SOURCE_RE = Regex.union(".query", ".body", ".headers", ".params")
 
     private record GlobalPrefixExclude, path : String, method : String? = nil
 
@@ -1579,6 +1581,11 @@ module Analyzer::Javascript
         unread = uri_versioning && (missing_declaration || (effective_versions.empty? && (!known.nil? || !!versioning.try(&.options_unread))))
 
         body = method_body(content, method)
+        # Blank literals once per handler. A string containing `req.query.x`
+        # is documentation or data, not a request field access.
+        code_body = body.try do |source|
+          Noir::JSLiteralScanner.blank_literals(source, preserve_template_expressions: true) if source.matches?(REQUEST_OBJECT_SOURCE_RE)
+        end
         # Once per method: every version × path × verb endpoint shares them.
         callees = nil
         dto_fields = dto_params(method.params, file_path)
@@ -1612,7 +1619,7 @@ module Analyzer::Javascript
                 extract_decorator_parameters(method.params, endpoint, dto_fields, uploaded_fields)
                 extract_api_parameters(method.decorators, content, file_path, endpoint, literal_values, custom_decorator_cache)
                 route_decorated(endpoint, method, route, controller_decorator)
-                extract_request_object_params(body, method.params, endpoint)
+                extract_request_object_params(body, code_body, method.params, endpoint)
                 callees.try &.each do |name, callee_path, line|
                   endpoint.push_callee(Callee.new(name, path: callee_path, line: line))
                 end
@@ -2040,8 +2047,8 @@ module Analyzer::Javascript
 
     REQUEST_DECORATORS = {"Req", "Request"}
 
-    private def extract_request_object_params(body : String?, params : Array(Noir::TsDecoratorExtractor::Parameter), endpoint : Endpoint)
-      return unless body
+    private def extract_request_object_params(body : String?, code_body : String?, params : Array(Noir::TsDecoratorExtractor::Parameter), endpoint : Endpoint)
+      return unless body && code_body
       request_names = [] of String
       params.each do |param|
         name = param.name || next
@@ -2057,8 +2064,13 @@ module Analyzer::Javascript
         REQUEST_OBJECT_FIELDS.each do |field, param_type|
           dot_re = cached_regex("nestjs:req_dot:#{name}:#{field}") { /\b#{Regex.escape(name)}\.#{field}\.(\w+)/ }
           bracket_re = cached_regex("nestjs:req_bracket:#{name}:#{field}") { /\b#{Regex.escape(name)}\.#{field}\s*\[\s*['"`]([^'"`]+)['"`]\s*\]/ }
-          body.scan(dot_re) { |m| endpoint.push_param(Param.new(m[1], "", param_type)) }
-          body.scan(bracket_re) { |m| endpoint.push_param(Param.new(m[1], "", param_type)) }
+          code_body.scan(dot_re) { |m| endpoint.push_param(Param.new(m[1], "", param_type)) }
+          # The quoted key is blanked in `code_body`, so match the original
+          # text and check its request-object start against the code mask.
+          body.scan(bracket_re) do |m|
+            next if code_body.to_slice[m.byte_begin(0)] == 0x20_u8
+            endpoint.push_param(Param.new(m[1], "", param_type))
+          end
         end
       end
     end

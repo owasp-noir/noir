@@ -299,7 +299,7 @@ src/tagger/framework_taggers/javascript/express_auth.cr: private def code_with_w
 src/tagger/framework_taggers/javascript/js_read_shape.cr: private def blank_strings(code : String) : String
 src/tagger/framework_taggers/javascript/nextjs_auth.cr: private def typed_code(line : String) : String
 src/tagger/framework_taggers/javascript/socketio_auth.cr: private def stripped(path : String, raw : String) : String
-src/utils/js_literal_scanner.cr: def self.blank_literals(content : String) : String
+src/utils/js_literal_scanner.cr: def self.blank_literals(content : String, preserve_template_expressions : Bool = false) : String
 # Match
 src/analyzer/analyzers/javascript/cli.cr: private def matching_token(tokens : Array(Noir::JSToken), start : Int32, opening : Symbol, closing : Symbol) : Int32?
 src/analyzer/analyzers/javascript/nestjs.cr: private def find_matching_bracket(text : String, open_idx : Int32) : Int32?
