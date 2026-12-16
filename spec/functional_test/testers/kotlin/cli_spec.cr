@@ -60,3 +60,18 @@ FunctionalTester.new("fixtures/kotlin/cli_picocli_multiline/", {
   :techs     => 1,
   :endpoints => picocli_multiline_endpoints.size,
 }, picocli_multiline_endpoints).perform_tests
+
+# Wrapped option and positional annotations decorate properties several lines
+# below their starts, and the long option name must survive the body join.
+picocli_multiline_params_endpoints = [
+  build.call("cli://tool", [] of Param),
+  build.call("cli://tool/serve", [
+    Param.new("port", "", "flag"),
+    Param.new("config", "", "argument"),
+  ]),
+]
+
+FunctionalTester.new("fixtures/kotlin/cli_picocli_multiline_params/", {
+  :techs     => 1,
+  :endpoints => picocli_multiline_params_endpoints.size,
+}, picocli_multiline_params_endpoints).perform_tests

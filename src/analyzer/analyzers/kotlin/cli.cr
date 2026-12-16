@@ -30,18 +30,16 @@ module Analyzer::Kotlin
     KX_OPTION   = /\bby\s+\w*\.?option\s*\(\s*ArgType\.\w+\s*,\s*"([^"]+)"/
     KX_ARGUMENT = /\bby\s+\w*\.?argument\s*\(\s*ArgType\.\w+\s*,\s*"([^"]+)"/
 
-    # picocli: annotations sit on the line above the class/property they
-    # decorate (`@Command(name = "serve")` \n `class Serve : Callable<Int>`),
-    # so a one-line lookahead resolves each pending annotation.
-    # A `@Command(` may wrap across lines once `description`/`subcommands` are
-    # added, so the annotation start is matched with a bounded body-join
-    # instead of requiring the close paren on the same line.
+    # picocli annotations may sit above the class/property they decorate or
+    # wrap across lines when names, descriptions, or subcommands are added.
+    # Match their starts and use bounded lookahead for the declaration.
     PICOCLI_COMMAND_START = /@Command\s*\(/
     PICOCLI_NAME          = /\bname\s*=\s*"([^"]+)"/
     PICOCLI_CLASS         = /\bclass\s+(\w+)\b/
-    PICOCLI_OPTION        = /@Option\s*\(([^)]*)\)/
+    PICOCLI_OPTION_START  = /@Option\s*\(/
     PICOCLI_PARAMS        = /@Parameters\b/
     PICOCLI_PROPERTY      = /\b(?:var|val)\s+(\w+)\s*:/
+    PICOCLI_DECLARATION   = /^\s*(?:(?:lateinit|private|public|protected|internal|override|open)\s+)*(?:var|val)\s+(\w+)\s*:/
 
     GET_ENV = /\bSystem\.getenv\s*\(\s*"([^"]+)"\s*\)/
 
@@ -90,15 +88,16 @@ module Analyzer::Kotlin
                      root_url : String, endpoints : Hash(String, Endpoint), emit_env : Bool)
       current_url = root_url
 
-      # picocli pending-annotation state: annotations decorate the class or
-      # property declared on the *next* line, so each is resolved with a
-      # single-line lookahead (never a sticky cursor across commands).
+      # picocli pending-annotation state: annotations decorate the following
+      # class or property, possibly after a multi-line annotation body.
       awaiting_picocli_command = false
       pending_picocli_command_name = nil.as(String?)
       picocli_command_wait = 0
       awaiting_picocli_flag = false
       pending_picocli_flag_name = nil.as(String?)
+      picocli_flag_wait = 0
       awaiting_picocli_positional = false
+      picocli_positional_wait = 0
 
       lines.each_with_index do |line, index|
         line_no = index + 1
@@ -122,18 +121,24 @@ module Analyzer::Kotlin
         end
 
         if awaiting_picocli_flag
-          if m = line.match(PICOCLI_PROPERTY)
+          if m = line.match(PICOCLI_DECLARATION)
             name = pending_picocli_flag_name || camel_to_kebab(m[1])
             fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(name, "", "flag"))
+            awaiting_picocli_flag = false
+          else
+            picocli_flag_wait += 1
+            awaiting_picocli_flag = false if picocli_flag_wait > 10 || line.matches?(PICOCLI_CLASS)
           end
-          awaiting_picocli_flag = false
         end
 
         if awaiting_picocli_positional
-          if m = line.match(PICOCLI_PROPERTY)
+          if m = line.match(PICOCLI_DECLARATION)
             fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(camel_to_kebab(m[1]), "", "argument"))
+            awaiting_picocli_positional = false
+          else
+            picocli_positional_wait += 1
+            awaiting_picocli_positional = false if picocli_positional_wait > 10 || line.matches?(PICOCLI_CLASS)
           end
-          awaiting_picocli_positional = false
         end
 
         # clikt command class: name= or the class name lower-cased; the class
@@ -179,13 +184,14 @@ module Analyzer::Kotlin
           awaiting_picocli_command = true
           picocli_command_wait = 0
         end
-        if m = line.match(PICOCLI_OPTION)
-          long = option_long(m[1])
+        if m = line.match(PICOCLI_OPTION_START)
+          long = option_long(picocli_join_body(lines, index))
           if pm = line[m.end..].match(PICOCLI_PROPERTY)
             fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(long || camel_to_kebab(pm[1]), "", "flag"))
           else
             pending_picocli_flag_name = long
             awaiting_picocli_flag = true
+            picocli_flag_wait = 0
           end
         end
         if m = line.match(PICOCLI_PARAMS)
@@ -193,6 +199,7 @@ module Analyzer::Kotlin
             fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(camel_to_kebab(pm[1]), "", "argument"))
           else
             awaiting_picocli_positional = true
+            picocli_positional_wait = 0
           end
         end
 
