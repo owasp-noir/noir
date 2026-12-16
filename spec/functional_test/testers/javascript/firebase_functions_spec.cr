@@ -2,7 +2,7 @@ require "../../func_spec.cr"
 
 FunctionalTester.new("fixtures/javascript/firebase_functions/", {
   :techs     => 1,
-  :endpoints => 4,
+  :endpoints => 6,
 }, [
   Endpoint.new("/helloWorld", "ANY", [
     Param.new("name", "", "query"),
@@ -14,6 +14,8 @@ FunctionalTester.new("fixtures/javascript/firebase_functions/", {
     Param.new("quantity", "", "json"),
   ]),
   Endpoint.new("/getProfile", "POST", [Param.new("data", "", "json")]),
+  Endpoint.new("/status", "ANY", [Param.new("state", "", "query")]),
+  Endpoint.new("/callJob", "POST", [Param.new("data", "", "json")]),
 ]).perform_tests
 
 # `onRequest(app)` serves an Express app under the function name, whether the

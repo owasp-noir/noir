@@ -10,3 +10,8 @@ export const getProfile = onCall({ enforceAppCheck: true }, (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "login");
   return { uid: request.auth.uid };
 });
+
+const publicApi = onRequest((req, res) => res.json({ state: req.query.state }));
+const callJob = onCall((request) => request.data);
+const hidden = onRequest((req, res) => res.send("private"));
+export { publicApi as status, callJob };
