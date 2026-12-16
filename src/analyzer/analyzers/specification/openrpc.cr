@@ -29,24 +29,25 @@ module Analyzer::Specification
     def analyze
       each_spec_file_with_details(Noir::LocatorKeys::OPENRPC_JSON) do |path, details|
         content = read_file_content(path)
-        process_document(parse_json_lenient(content), details)
+        process_document(SpecDoc.new(parse_json_lenient(content), path), details)
       end
 
       @result
     end
 
-    private def process_document(root : JSON::Any, details : Details)
-      base_path = base_path_for(root)
-      return unless methods = root["methods"]?.try(&.as_a?)
+    private def process_document(doc : SpecDoc(JSON::Any), details : Details)
+      base_path = base_path_for(doc.root)
+      return unless methods = doc.root["methods"]?.try(&.as_a?)
 
       methods.each do |method_entry|
-        resolved = resolve_node(root, method_entry)
-        next unless method_obj = resolved.try(&.as_h?)
+        next unless resolved = resolve_node(doc, method_entry)
+        method_node, method_doc = resolved
+        next unless method_obj = method_node.as_h?
 
         name = method_obj["name"]?.try(&.as_s?) || ""
         next if name.empty?
 
-        descriptors = param_descriptors(root, method_obj)
+        descriptors = param_descriptors(method_doc, method_obj)
         param_structure = method_obj["paramStructure"]?.try(&.as_s?)
 
         params = [] of Param
@@ -62,7 +63,7 @@ module Analyzer::Specification
         if structure = param_structure
           endpoint.add_tag(Tag.new("jsonrpc-param-structure", structure, "openrpc_analyzer"))
         end
-        if result_name = result_name_for(root, method_obj)
+        if result_name = result_name_for(method_doc, method_obj)
           endpoint.add_tag(Tag.new("jsonrpc-return", result_name, "openrpc_analyzer"))
         end
 
@@ -74,13 +75,13 @@ module Analyzer::Specification
     # `$ref` into `components.contentDescriptors`. Only the descriptor *names*
     # become params: those are the named arguments on the wire. Flattening the
     # nested schema properties would misrepresent the request shape.
-    private def param_descriptors(root : JSON::Any, method_obj : Hash(String, JSON::Any)) : Array(String)
+    private def param_descriptors(doc : SpecDoc(JSON::Any), method_obj : Hash(String, JSON::Any)) : Array(String)
       names = [] of String
       return names unless params = method_obj["params"]?.try(&.as_a?)
 
       params.each do |param_entry|
-        resolved = resolve_node(root, param_entry)
-        next unless descriptor = resolved.try(&.as_h?)
+        next unless resolved = resolve_node(doc, param_entry)
+        next unless descriptor = resolved[0].as_h?
         name = descriptor["name"]?.try(&.as_s?) || ""
         names << name unless name.empty? || names.includes?(name)
       end
@@ -88,10 +89,10 @@ module Analyzer::Specification
       names
     end
 
-    private def result_name_for(root : JSON::Any, method_obj : Hash(String, JSON::Any)) : String?
+    private def result_name_for(doc : SpecDoc(JSON::Any), method_obj : Hash(String, JSON::Any)) : String?
       return unless result_entry = method_obj["result"]?
-      resolved = resolve_node(root, result_entry)
-      return unless result_obj = resolved.try(&.as_h?)
+      return unless resolved = resolve_node(doc, result_entry)
+      return unless result_obj = resolved[0].as_h?
       name = result_obj["name"]?.try(&.as_s?)
       return if name.nil? || name.empty?
       name
@@ -129,20 +130,20 @@ module Analyzer::Specification
     end
 
     # Follows a `$ref` chain to its target, guarding against cycles. Returns the
-    # node itself when it isn't a reference.
-    private def resolve_node(root : JSON::Any, node : JSON::Any) : JSON::Any?
+    # node and its source document so the next relative reference has a base.
+    private def resolve_node(doc : SpecDoc(JSON::Any), node : JSON::Any) : Tuple(JSON::Any, SpecDoc(JSON::Any))?
       current = node
+      current_doc = doc
       seen = Set(String).new
 
       while current.as_h? && (ref = current["$ref"]?.try(&.as_s?))
-        return if seen.includes?(ref)
-        seen << ref
-        resolved = resolve_ref_json(root, ref)
+        return unless seen.add?(ref_key(current_doc, ref))
+        resolved = resolve_ref_json(current_doc, ref)
         return unless resolved
-        current = resolved
+        current, current_doc = resolved
       end
 
-      current
+      {current, current_doc}
     end
   end
 end
