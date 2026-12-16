@@ -179,6 +179,35 @@ describe "Mitmproxy Analyzer" do
     endpoints.should be_empty
   end
 
+  it "does not match --url inside another host or a query value" do
+    requests = [
+      {"host" => "example.com.evil", "path" => "/api"},
+      {"host" => "other.example.org", "path" => "/redirect?next=https://example.com/api"},
+    ].map do |fields|
+      {
+        "method" => "GET".as(Tnetstring::Value),
+        "scheme" => "https".as(Tnetstring::Value),
+        "host"   => fields["host"].as(Tnetstring::Value),
+        "path"   => fields["path"].as(Tnetstring::Value),
+      } of String => Tnetstring::Value
+    end
+
+    analyze_flows(requests.map { |request| flow(request) }, url: "https://example.com").should be_empty
+  end
+
+  it "matches a configured path prefix at a segment boundary" do
+    requests = ["/apix", "/api/users"].map do |path|
+      {
+        "method" => "GET".as(Tnetstring::Value),
+        "scheme" => "https".as(Tnetstring::Value),
+        "host"   => "example.com".as(Tnetstring::Value),
+        "path"   => path.as(Tnetstring::Value),
+      } of String => Tnetstring::Value
+    end
+
+    analyze_flows(requests.map { |request| flow(request) }, url: "https://example.com/api").map(&.url).should eq ["/users"]
+  end
+
   it "emits one endpoint per flow in a multi-flow capture" do
     requests = [
       "/a", "/b", "/c",

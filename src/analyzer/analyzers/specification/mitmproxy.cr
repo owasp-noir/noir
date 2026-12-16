@@ -87,7 +87,13 @@ module Analyzer::Specification
       if @url.empty?
         endpoint_path = full_url
       else
-        return unless (base_url + raw_path).includes?(@url)
+        request_url = base_url + raw_path
+        return unless request_url.starts_with?(@url)
+        remainder = request_url[@url.size..]? || ""
+        unless @url.ends_with?('/') || remainder.empty?
+          boundary = remainder[0]
+          return unless boundary == '/' || boundary == '?' || boundary == '#'
+        end
 
         # Strip the user URL as a LEADING prefix only — gsub removed every
         # occurrence, mangling paths where the prefix recurs (e.g. a redirect param).
