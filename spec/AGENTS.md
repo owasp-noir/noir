@@ -8,6 +8,7 @@ This document explains the test directory structure and how to add new test case
 spec/
 ├── spec_helper.cr              # Shared test helpers
 ├── suite.cr                    # Entry point: both CI suites in one binary
+├── support/                    # Shared spec helpers loaded by multiple spec files
 ├── unit_test/                  # Unit tests (included in CI)
 ├── functional_test/            # Functional/integration tests (included in CI)
 │   ├── func_spec.cr            # FunctionalTester class

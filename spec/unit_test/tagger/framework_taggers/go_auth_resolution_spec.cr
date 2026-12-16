@@ -1,3 +1,4 @@
+require "file_utils"
 require "../../../support/go_auth"
 
 private def guard_resolution_endpoint(fixture : String, file : String, line : Int32, url : String,

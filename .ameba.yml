@@ -28,6 +28,7 @@ Naming/BlockParameterName:
 Lint/NotNil:
   Excluded:
     - "spec/*.cr"
+    - "spec/support/**/*"
     - "spec/functional_test/*.cr"
     - "spec/functional_test/testers/**/*"
     - "spec/unit_test/**/*"

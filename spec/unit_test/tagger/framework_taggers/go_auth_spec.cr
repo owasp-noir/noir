@@ -1,3 +1,4 @@
+require "file_utils"
 require "../../../support/go_auth"
 
 describe "GoAuthTagger" do
