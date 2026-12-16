@@ -39,14 +39,11 @@ module Analyzer::Javascript
     # still deserves to be reported.
     ADDRESS_METHOD_RE = /\A(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|QUERY|ALL)[ \t]+(\/.*)\z/i
 
-    # One quoted-key route entry per line is the universal `routes.js`
-    # style (every official example and every real app follows it). The
-    # captured group requires the string to actually look like a route
-    # address -- an optional method name followed by `/...` -- so nested
-    # option keys inside a target object (`locals: {...}`, `cors: {...}`)
-    # can't be mistaken for a sibling route entry: those keys are bare
-    # identifiers, never quoted strings immediately followed by `:`.
-    ADDRESS_LINE_RE = /^[ \t]*['"]((?:[A-Za-z]+[ \t]+)?\/[^'"]*)['"][ \t]*:/m
+    # A quoted route key may start a line or follow `{` / `,` on the same
+    # line in a compact `routes.js` object. The captured string must look
+    # like a route address -- an optional method followed by `/...` -- so
+    # ordinary target option keys such as `locals` and `cors` are ignored.
+    ADDRESS_LINE_RE = /(?:^[ \t]*|[,{][ \t]*)['"]((?:[A-Za-z]+[ \t]+)?\/[^'"]*)['"][ \t]*:/m
 
     CONTROLLER_FILE_RE = /\A([A-Za-z0-9_]+)Controller\.(js|ts|mjs|cjs)\z/
 
