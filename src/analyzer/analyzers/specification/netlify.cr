@@ -11,6 +11,7 @@ module Analyzer::Specification
     # fully-qualified URL for a domain-level rule
     # (`https://old.example.com/*  https://new.example.com/:splat  301!`).
     ABSOLUTE_SOURCE_RE = /\A[a-z][a-z0-9+.-]*:\/\/([^\/]+)(\/.*)?\z/i
+    REDIRECT_HEADER_RE = /\A[A-Za-z][A-Za-z0-9-]*:\z/
 
     # Line shapes `parse_toml_fallback` reads. Any `[...]` / `[[...]]` line is
     # a header, quoted keys (`[context."deploy-preview"]`) included, so a
@@ -39,6 +40,9 @@ module Analyzer::Specification
 
         fields = stripped.split(/\s+/, remove_empty: true)
         next if fields.size < 2
+        # Netlify lets a redirect rule carry indented response headers. Their
+        # `Name: value` shape is not another route.
+        next if fields[0].matches?(REDIRECT_HEADER_RE)
 
         add_endpoint(fields[0], path, index + 1)
       end

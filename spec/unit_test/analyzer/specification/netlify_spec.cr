@@ -49,6 +49,17 @@ describe "Netlify Analyzer" do
     endpoints.all? { |e| e.method == "ANY" }.should be_true
   end
 
+  it "does not treat response headers in _redirects as routes" do
+    endpoints = analyze_netlify <<-TXT, nil
+      /private /login 302
+        X-Robots-Tag: noindex
+        Cache-Control: no-store
+      /public /index 200
+      TXT
+
+    endpoints.map(&.url).should eq ["/private", "/public"]
+  end
+
   it "extracts endpoint paths from netlify.toml redirects and edge functions" do
     endpoints = analyze_netlify nil, <<-TOML
       [[redirects]]
