@@ -7,9 +7,9 @@ const articles = require('./articles-router');
 
 // Aggregate sub-routers into `api` (no prefix), then mount `api` under
 // /api via the koa-router `.routes()` middleware chain.
-api.use(users);
-api.use(articles);
+api . use (users);
+api.use (articles);
 
-router.use('/api', api.routes());
+router . use ('/api', api . routes ());
 
 module.exports = router;

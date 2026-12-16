@@ -69,9 +69,9 @@ module Analyzer::Javascript
       result
     end
 
-    KOA_USE_CALL_RE     = /(\w+)\.use\s*\(/
+    KOA_USE_CALL_RE     = /([A-Za-z_$][\w$]*)\s*\.\s*use\s*\(/
     KOA_PREFIX_ARG_RE   = /\A['"]([^'"]+)['"]\z/
-    KOA_ROUTES_ARG_RE   = /\A(\w+)\.routes\s*\(\s*\)\z/
+    KOA_ROUTES_ARG_RE   = /\A([A-Za-z_$][\w$]*)\s*\.\s*routes\s*\(\s*\)\z/
     KOA_BARE_ARG_RE     = /\A(\w+)\z/
     KOA_FACTORY_CALL_RE = /\b(?:const|let|var)\s+(\w+)\s*=\s*(?:await\s+)?(\w+)\s*\(/
     # koa-mount: `app.use(mount('/api', api))`, `app.use(mount(routes))`.
@@ -126,8 +126,9 @@ module Analyzer::Javascript
       end
 
       sources.each do |path, content|
-        # Cheap gate: a mount chain pairs `.use(` with `.routes(` or `mount(`.
-        mounts = content.includes?(".use(") && (content.includes?(".routes(") || content.includes?("ount("))
+        # Cheap text gate before the compiled call pattern; JS permits spaces
+        # around `.` and before `(` in both `.use()` and `.routes()` calls.
+        mounts = content.includes?("use") && (content.includes?("routes") || content.includes?("ount")) && content.matches?(KOA_USE_CALL_RE)
         next unless mounts || helper_names.any? { |name| content.includes?(name) }
 
         # Map local identifiers to the router file they import.
