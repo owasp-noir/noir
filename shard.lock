@@ -30,5 +30,5 @@ shards:
 
   toml:
     git: https://github.com/crystal-community/toml.cr.git
-    version: 0.8.1
+    version: 0.8.1+git.commit.937b7d7e67dca76d5baecab32b93527581eb9532
 
