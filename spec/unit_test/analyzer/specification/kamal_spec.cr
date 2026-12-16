@@ -73,6 +73,24 @@ describe "Kamal Analyzer" do
     app_routes.each do |e|
       tag_descriptions(e, "kamal-host").should eq ["app.example.com, www.example.com"]
     end
+    endpoints.map(&.url).sort!.should eq ["/api", "/oauth_callback"]
+  end
+
+  it "reports healthchecks only when a public prefix includes their path" do
+    routes = ->(health_path : String) do
+      analyze_kamal <<-YAML
+        service: my-app
+        image: acme/my-app
+        proxy:
+          path_prefix: /api
+          healthcheck:
+            path: #{health_path}
+        YAML
+    end
+
+    routes.call("/up").map(&.url).should eq ["/api"]
+    routes.call("/apix/up").map(&.url).should eq ["/api"]
+    routes.call("/api/up").map { |e| {e.method, e.url} }.should eq [{"ANY", "/api"}, {"GET", "/api/up"}]
   end
 
   it "normalizes prefixes that omit the leading slash" do
