@@ -4,7 +4,7 @@ require "../../func_spec.cr"
 # files and non-root `api` dirs are not deployed as functions.
 FunctionalTester.new("fixtures/javascript/vercel_functions/", {
   :techs     => 1,
-  :endpoints => 6,
+  :endpoints => 9,
 }, [
   Endpoint.new("/api/hello", "ANY", [Param.new("name", "", "query")]),
   Endpoint.new("/api", "ANY", [Param.new("session", "", "cookie")]),
@@ -24,6 +24,9 @@ FunctionalTester.new("fixtures/javascript/vercel_functions/", {
     Param.new("sku", "", "json"),
     Param.new("quantity", "", "json"),
   ]),
+  Endpoint.new("/api/aliased", "GET", [Param.new("search", "", "query")]),
+  Endpoint.new("/api/common", "POST", [Param.new("message", "", "json")]),
+  Endpoint.new("/api/alias-default", "ANY", [Param.new("x-session", "", "header")]),
 ]).perform_tests
 
 # A Next.js app on Vercel: `pages/api` and `app/api` stay with the Next.js

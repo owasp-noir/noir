@@ -1,4 +1,5 @@
 require "../../../models/detector"
+require "../../../miniparsers/js_handler_table"
 require "../../../utils/serverless_layout"
 
 module Detector::Javascript
@@ -12,7 +13,8 @@ module Detector::Javascript
 
     EXTENSIONS = {".js", ".mjs", ".ts", ".tsx"}
 
-    HANDLER_EXPORT = /(?:^|[^\w$.])export\s+default\b|(?:^|[^\w$.])module\s*\.\s*exports\s*=(?!=)|(?:^|[^\w$.])export\s+(?:(?:async\s+)?function\s+|(?:const|let|var)\s+)(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/m
+    # Cheap gate before parsing: include aliases and CommonJS method exports.
+    HANDLER_EXPORT = /(?:^|[^\w$.])export\s+default\b|(?:^|[^\w$.])module\s*\.\s*exports\s*=(?!=)|(?:^|[^\w$.])export\s+(?:(?:async\s+)?function\s+|(?:const|let|var)\s+)(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|(?:^|[^\w$.])export\s*\{[^}]*\b(?:default|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b[^}]*\}|(?:^|[^\w$.])(?:module\s*\.\s*)?exports\s*\.\s*(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*=/m
 
     def applicable?(filename : String) : Bool
       return false unless EXTENSIONS.any? { |ext| filename.ends_with?(ext) }
@@ -31,8 +33,10 @@ module Detector::Javascript
       root, segments = Noir::ServerlessLayout.routing_remainder(filename, relative, "api") || return false
       return false if Noir::ServerlessLayout.private_segment?(segments)
       return false unless content_matches?(file_contents, HANDLER_EXPORT)
+      return false unless content_matches?(file_contents, Noir::ServerlessLayout::VERCEL_IMPORT) || Noir::ServerlessLayout.vercel_project?(root)
 
-      content_matches?(file_contents, Noir::ServerlessLayout::VERCEL_IMPORT) || Noir::ServerlessLayout.vercel_project?(root)
+      handlers = Noir::JSHandlerTable.for(file_contents, filename)
+      !handlers.default.nil? || Noir::JSHandlerTable::KNOWN_METHODS.any? { |method| handlers.exports.has_key?(method) }
     end
   end
 end
