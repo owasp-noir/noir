@@ -1,5 +1,5 @@
 fixture: fixtures/specification/k8s_gateway_api/
-counts: {techs: 1, endpoints: 5}
+counts: {techs: 1, endpoints: 4}
 endpoints:
   # `headers` / `queryParams` matchers are conditions the route will not fire
   # without, so they are request params.
@@ -7,9 +7,8 @@ endpoints:
     method: "GET"
   - url: "/v1/users"
     method: "POST"
+  # URLRewrite forwards to /v1/legacy internally; it is not a public route.
   - url: "/v2/.*"
-    method: "ANY"
-  - url: "/v1/legacy"
     method: "ANY"
   - url: "/v1/search"
     method: "GET"

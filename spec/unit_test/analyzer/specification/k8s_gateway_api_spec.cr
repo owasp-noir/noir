@@ -63,7 +63,7 @@ describe "Kubernetes Gateway API Analyzer" do
     endpoints[0].method.should eq "PUT"
   end
 
-  it "emits rewritten path as a separate tagged endpoint" do
+  it "keeps rewritten backend paths as metadata on the public route" do
     endpoints = analyze_gateway_api <<-YAML
       apiVersion: gateway.networking.k8s.io/v1
       kind: HTTPRoute
@@ -79,9 +79,9 @@ describe "Kubernetes Gateway API Analyzer" do
                     type: ReplaceFullPath
                     replaceFullPath: /v1
       YAML
-    endpoints.map(&.url).sort!.should eq ["/v1", "/v2"]
-    rewritten = endpoints.find!(&.url.==("/v1"))
-    tag_descriptions(rewritten, "gateway-source").should eq ["rewrite"]
+    endpoints.map(&.url).should eq ["/v2"]
+    tag_descriptions(endpoints[0], "gateway-source").should eq ["match"]
+    tag_descriptions(endpoints[0], "gateway-rewrite-path").should eq ["/v1"]
   end
 
   # A Helm chart's manifest is a Go template, not YAML; it used to yield
