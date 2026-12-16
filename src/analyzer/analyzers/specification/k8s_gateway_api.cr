@@ -85,11 +85,9 @@ module Analyzer::Specification
       # declared param is — the route is unreachable without sending them.
       params = collect_params(match_h)
 
-      emit_endpoint(path_value, method, path_type, hosts, "match", details, params)
-
-      if url_rewrite && !url_rewrite.empty? && url_rewrite != path_value
-        emit_endpoint(url_rewrite, method, path_type, hosts, "rewrite", details, params)
-      end
+      # URLRewrite changes the request sent to the backend. It does not
+      # create another public route at the rewritten path.
+      emit_endpoint(path_value, method, path_type, hosts, details, params, url_rewrite)
     end
 
     private def collect_params(match_h : Hash(YAML::Any, YAML::Any)) : Array(Param)
@@ -126,8 +124,8 @@ module Analyzer::Specification
       METHOD_ANY
     end
 
-    private def emit_endpoint(path : String, method : String, path_type : String, hosts : Array(String), origin : String, details : Details, params : Array(Param) = [] of Param)
-      regex = origin == "match" && path_type.downcase == "regularexpression" && Noir::URLPath.regex_route?(path)
+    private def emit_endpoint(path : String, method : String, path_type : String, hosts : Array(String), details : Details, params : Array(Param), url_rewrite : String?)
+      regex = path_type.downcase == "regularexpression" && Noir::URLPath.regex_route?(path)
       path = Noir::URLPath.strip_regex_anchors(path) if path_type.downcase == "regularexpression"
       hosts = [""] if hosts.empty?
       hosts.each do |host|
@@ -135,7 +133,10 @@ module Analyzer::Specification
         endpoint.kind = "regex" if regex
         endpoint.add_tag(Tag.new("gateway-path-type", path_type.downcase, "k8s_gateway_api_analyzer"))
         endpoint.add_tag(Tag.new("gateway-host", host, "k8s_gateway_api_analyzer")) unless host.empty?
-        endpoint.add_tag(Tag.new("gateway-source", origin, "k8s_gateway_api_analyzer"))
+        endpoint.add_tag(Tag.new("gateway-source", "match", "k8s_gateway_api_analyzer"))
+        if url_rewrite && !url_rewrite.empty? && url_rewrite != path
+          endpoint.add_tag(Tag.new("gateway-rewrite-path", url_rewrite, "k8s_gateway_api_analyzer"))
+        end
         @result << endpoint
       end
     end
