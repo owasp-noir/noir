@@ -6,6 +6,9 @@ exports.Messages = class Messages {
 
   async find(params) {
     const author = params.query.author;
+    const example = "params.query.phantom";
+    const destructureExample = "const { ghost } = params.query";
+    // params.query.commented
     return [];
   }
 
