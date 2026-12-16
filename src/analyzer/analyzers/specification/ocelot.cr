@@ -30,7 +30,7 @@ module Analyzer::Specification
       return unless route_h = route.as_h?
       return unless template = route_h["UpstreamPathTemplate"]?.try(&.as_s?).presence
 
-      methods = fixed_method ? [fixed_method] : json_strings(route_h["UpstreamHttpMethod"]?).map(&.upcase)
+      methods = fixed_method ? [fixed_method] : json_strings(route_h["UpstreamHttpMethod"]?).map(&.upcase).uniq!
       methods = ["ANY"] if methods.empty?
       downstream = route_h["DownstreamPathTemplate"]?.try(&.as_s?).presence
       hosts = json_strings(route_h["UpstreamHost"]?)
