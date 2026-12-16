@@ -168,16 +168,17 @@ module Analyzer::Specification
       list_params = query_option_params
       keyed_params = [Param.new("key", "", "path")]
 
-      body_params = entity ? entity_body_params(entity) : [] of Param
+      create_params = entity ? entity_body_params(entity) : [] of Param
+      update_params = entity ? entity_body_params(entity, for_update: true) : [] of Param
 
       details = Details.new(PathInfo.new(source))
       base_url = "/#{name}"
       keyed_url = "/#{name}({key})"
 
       emit_endpoint(base_url, "GET", list_params.dup, details, "entityset-list", name)
-      emit_endpoint(base_url, "POST", body_params.dup, details, "entityset-create", name)
+      emit_endpoint(base_url, "POST", create_params, details, "entityset-create", name)
       emit_endpoint(keyed_url, "GET", keyed_params.dup, details, "entityset-read", name)
-      emit_endpoint(keyed_url, "PATCH", keyed_params + body_params, details, "entityset-update", name)
+      emit_endpoint(keyed_url, "PATCH", keyed_params + update_params, details, "entityset-update", name)
       emit_endpoint(keyed_url, "DELETE", keyed_params.dup, details, "entityset-delete", name)
     end
 
@@ -191,7 +192,7 @@ module Analyzer::Specification
 
       type_ref = node["Type"]?
       entity = type_ref ? entity_types[type_ref]? : nil
-      body_params = entity ? entity_body_params(entity) : [] of Param
+      body_params = entity ? entity_body_params(entity, for_update: true) : [] of Param
 
       details = Details.new(PathInfo.new(source))
       url = "/#{name}"
@@ -258,8 +259,10 @@ module Analyzer::Specification
       end
     end
 
-    private def entity_body_params(entity : EntityType) : Array(Param)
-      entity[:properties].map do |prop|
+    private def entity_body_params(entity : EntityType, for_update : Bool = false) : Array(Param)
+      entity[:properties].compact_map do |prop|
+        # Entity keys identify the resource; OData does not let PATCH change them.
+        next if for_update && entity[:keys].includes?(prop[:name])
         hint = EDM_PRIMITIVE_BODY_TYPES[prop[:type]]?
         Param.new(prop[:name], hint || "", "json")
       end
