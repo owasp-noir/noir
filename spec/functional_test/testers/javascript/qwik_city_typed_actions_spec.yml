@@ -1,0 +1,7 @@
+fixture: fixtures/javascript/qwik_city_typed_actions/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/typed"
+    method: "POST"
+  - url: "/generic"
+    method: "POST"
