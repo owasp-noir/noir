@@ -19,6 +19,10 @@
       "backend": [
         { "host": [ "http://orders:8000" ], "url_pattern": "/orders" }
       ]
+    },
+    {
+      "endpoint": "/v1/orphan",
+      "method": "GET"
     }
   ]
 }

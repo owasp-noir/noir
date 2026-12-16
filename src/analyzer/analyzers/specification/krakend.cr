@@ -24,6 +24,8 @@ module Analyzer::Specification
     private def emit(entry : JSON::Any, details : Details, lines : Hash(String, Array(Int32)))
       return unless entry_h = entry.as_h?
       return unless url = entry_h["endpoint"]?.try(&.as_s?).presence
+      # Match the detector's entry check, including for sibling entries.
+      return unless backend_entries = entry_h["backend"]?.try(&.as_a?)
 
       params = [] of Param
       # KrakenD 1.x (config `version: 2`) named them `querystring_params` / `headers_to_pass`.
@@ -36,7 +38,7 @@ module Analyzer::Specification
       endpoint = Endpoint.new(url, method, params, details_at(details, take_line(lines, url)))
       # `add_tag` keeps one tag per name, so an aggregating endpoint lists
       # all of its backends in one.
-      backends = (entry_h["backend"]?.try(&.as_a?) || [] of JSON::Any).compact_map do |backend|
+      backends = backend_entries.compact_map do |backend|
         backend.as_h?.try(&.["url_pattern"]?.try(&.as_s?)).presence
       end
       endpoint.add_tag(Tag.new("krakend-backend", backends.join(", "), "krakend_analyzer")) unless backends.empty?
