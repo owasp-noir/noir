@@ -1,0 +1,13 @@
+fixture: fixtures/javascript/remix_export_alias_verbs/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/renamed-in"
+    method: "GET"
+  - url: "/renamed-in"
+    method: "POST"
+  - url: "/renamed-in"
+    method: "PUT"
+  - url: "/renamed-in"
+    method: "PATCH"
+  - url: "/renamed-in"
+    method: "DELETE"
