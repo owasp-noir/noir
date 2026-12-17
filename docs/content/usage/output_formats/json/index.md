@@ -23,7 +23,7 @@ Use `-f json` to get JSON. Logs go to stderr, so stdout holds only the JSON and 
 noir scan . -f json --no-log
 ```
 
-The result is an object with an `endpoints` array, a `passive_results` array, an `errors` array, and a `scan_technologies` array. Each endpoint has the URL, HTTP method, and parameters (typed as `query`, `path`, `header`, `cookie`, `form`, `json`, `file`, `xml`, and others). It also has the source code location in `details.code_paths`, the analyzer that produced it in `details.technology`, and any security tags from taggers.
+The result is an object with a `schema_version` number, an `endpoints` array, a `passive_results` array, an `errors` array, and a `scan_technologies` array. Its shape is published as a JSON Schema (see [Schema and versioning](#schema-and-versioning)). Each endpoint has the URL, HTTP method, and parameters (typed as `query`, `path`, `header`, `cookie`, `form`, `json`, `file`, `xml`, and others). It also has the source code location in `details.code_paths`, the analyzer that produced it in `details.technology`, and any security tags from taggers.
 
 When more than one analyzer finds the same endpoint, for example a Go router and the project's OpenAPI document, Noir merges them into one entry. `details.technology` names the analyzer that won the merge, and `details.technologies` lists every analyzer that contributed, sorted and deduplicated. The list is only emitted when it holds two or more entries, so an endpoint seen by a single analyzer has only `technology`. A consumer that wants every source should read `technologies` when present and fall back to `[technology]` when it is absent.
 
@@ -119,6 +119,7 @@ A full report looks like this. It was produced with taggers enabled (`-T`), whic
 
 ```json
 {
+  "schema_version": 1,
   "endpoints": [
     {
       "callees": [],
@@ -259,6 +260,7 @@ If an analyzer crashes, Noir logs it, skips it, and continues with the other ana
 
 ```json
 {
+  "schema_version": 1,
   "endpoints": [],
   "passive_results": [],
   "errors": [
@@ -277,6 +279,34 @@ The key is always present. `"errors": []` means every selected analyzer ran to c
 ```bash
 noir scan . -f json --no-log --strict > endpoints.json
 ```
+
+## Schema and versioning
+
+The JSON report is published as a JSON Schema at [`schemas/report-v1.schema.json`](https://owasp-noir.github.io/noir/schemas/report-v1.schema.json). Use it to validate reports in CI or to generate types for an integration. The `ai_context` object has its own schema, [`schemas/ai-context.schema.json`](https://owasp-noir.github.io/noir/schemas/ai-context.schema.json), which the report schema references.
+
+```bash
+noir scan . -f json --no-log > report.json
+pipx run check-jsonschema \
+  --schemafile https://owasp-noir.github.io/noir/schemas/report-v1.schema.json report.json
+```
+
+Every report begins with `schema_version`, the major version of that contract. Check it before reading the rest:
+
+```sh
+jq -e '.schema_version == 1' report.json > /dev/null || echo "unsupported Noir report" >&2
+```
+
+What changes the version:
+
+*   **Kept**: adding an optional field, or a new value of an open vocabulary such as `protocol`, `param_type`, a tag name or an `ai_context` entry `kind`. The schema file is updated in place. Ignore fields you do not know, so a report from a newer Noir still reads.
+*   **Raised**: removing or renaming a field, changing its type, making an optional field required, or changing what an existing value means. The new version gets a new file, `report-v2.schema.json`, and the old file stays at its URL.
+*   **Deprecated**: a field due to be removed is first marked `"deprecated": true` in the schema, with a description naming what replaces it. Noir keeps writing it until the next major version.
+
+The schema is strict: it lists every field Noir writes and rejects others. A validator pinned to an older copy of the file can therefore reject a newer report with an added optional field. Fetch the schema from its URL, or update the copy along with Noir.
+
+A report without `schema_version` was written by a Noir release that predates versioning. It follows version 1 for the fields it has, but can lack fields added since, such as `scan_technologies` or `coverage`.
+
+The schema covers `noir scan -f json`. Each `-f jsonl` line matches `$defs/jsonl_line` in the same file, and carries no `schema_version`. The YAML and TOML reports hold the same fields without `schema_version`. Diff reports (`--diff-path`, `--diff-ref`) have a different shape and are not covered.
 
 ## JSONL Output
 
