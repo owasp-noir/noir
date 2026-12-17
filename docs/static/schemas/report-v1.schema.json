@@ -1,0 +1,448 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://owasp-noir.github.io/noir/schemas/report-v1.schema.json",
+  "title": "OWASP Noir JSON report, schema version 1",
+  "description": "The document `noir scan -f json` writes. `schema_version` names the major version of this contract: adding an optional field keeps it, and removing, renaming or retyping a field raises it. The schema lists every field Noir writes, so a report from a newer Noir 1.x can carry optional fields an older copy of this file does not know. Each line of `-f jsonl` output matches `#/$defs/jsonl_line`.",
+  "type": "object",
+  "required": ["schema_version", "endpoints", "passive_results", "errors"],
+  "properties": {
+    "schema_version": {
+      "description": "Major version of this schema. Reports written before versioning carry no such field.",
+      "const": 1
+    },
+    "endpoints": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/endpoint" }
+    },
+    "passive_results": {
+      "description": "Findings of the passive scan (`-P`). Empty when it did not run.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/passive_result" }
+    },
+    "errors": {
+      "description": "Analyzers that failed or skipped files. Always present, so `[]` means every analyzer ran.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/analyzer_error" }
+    },
+    "scan_technologies": {
+      "description": "Every technology the scan detected or was given with `--techs`, sorted, including those that produced no endpoints. Written by `noir scan`.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "coverage": {
+      "description": "What the scan could read of the inputs it was given. Written by `noir scan`.",
+      "type": "object",
+      "required": ["openapi"],
+      "properties": {
+        "openapi": { "$ref": "#/$defs/openapi_coverage" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "endpoint": {
+      "type": "object",
+      "required": ["url", "method", "params", "protocol", "kind", "details", "tags", "callees", "internal"],
+      "properties": {
+        "url": {
+          "description": "The route as the source declares it, e.g. `/users/{id}`. Non-HTTP entry points use their own scheme: `cli://`, `mcp://`, `ws://`, mobile deep links.",
+          "type": "string"
+        },
+        "method": {
+          "description": "HTTP method, or a synthetic verb for non-HTTP entry points (`CLI`, `MCP`, `SEND`, `SUBSCRIBE`, ...).",
+          "type": "string"
+        },
+        "params": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/param" }
+        },
+        "protocol": {
+          "description": "`http` for ordinary routes; also `https`, `ws`, `grpc`, `connect`, `thrift`, `cli`, `mcp` and the mobile deep-link protocols. An open vocabulary.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Extra classification of the URL, e.g. `regex` for a pattern rather than a path. Empty when none applies.",
+          "type": "string"
+        },
+        "details": { "$ref": "#/$defs/details" },
+        "tags": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/tag" }
+        },
+        "callees": {
+          "description": "Functions the handler calls directly (`--include-callee`). Empty when not collected.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/callee" }
+        },
+        "internal": {
+          "description": "True when the endpoint comes from a client declaration the application calls (a Spring FeignClient interface under `--analyze-feign`) rather than a route it serves.",
+          "type": "boolean"
+        },
+        "ai_context": {
+          "description": "Review context from `--ai-context`, described by its own schema.",
+          "$ref": "ai-context.schema.json"
+        },
+        "service_variant": {
+          "description": "Tells apart request-condition variants of one route in service references.",
+          "type": "string"
+        },
+        "calls": {
+          "description": "Outbound requests the handler makes to other services.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/service_call" }
+        },
+        "called_by": {
+          "description": "Endpoints of other services that call this one.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/service_edge" }
+        },
+        "metadata": {
+          "description": "Free-form attributes of non-HTTP entry points, such as a deep link's action, host or package.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "handler": { "$ref": "#/$defs/handler" },
+        "resolution": {
+          "description": "Claims about the endpoint that were not followed to a definition, keyed by claim (`prefix`, `handler`, `guard`, ...). A resolved claim is not listed.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "enum": ["heuristic", "unresolved"] }
+        },
+        "requires": {
+          "description": "What a caller must hold, rolled up from the guard tags: every clause must hold.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/access_clause" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "param": {
+      "type": "object",
+      "required": ["name", "value", "param_type", "tags"],
+      "properties": {
+        "name": { "type": "string" },
+        "value": {
+          "description": "An example or default value. Empty when the source gives none.",
+          "type": "string"
+        },
+        "param_type": {
+          "description": "Where the input travels: `query`, `json`, `form`, `header`, `cookie`, `path`, or a framework-specific spelling such as `body`. CLI endpoints use `flag`, `argument` and `env`. An open vocabulary.",
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/tag" }
+        },
+        "schema": { "$ref": "#/$defs/param_schema" },
+        "required": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "param_schema": {
+      "description": "The declared shape of a param, when the source states one.",
+      "type": "object",
+      "required": ["data_type"],
+      "properties": {
+        "data_type": { "type": "string" },
+        "enum": {
+          "type": "array",
+          "items": { "type": ["string", "boolean", "integer", "number"] }
+        },
+        "properties": {
+          "description": "Fields of an object.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/param" }
+        },
+        "items": {
+          "description": "Element shape of an array.",
+          "$ref": "#/$defs/param_schema"
+        }
+      },
+      "additionalProperties": false
+    },
+    "details": {
+      "type": "object",
+      "required": ["code_paths"],
+      "properties": {
+        "code_paths": {
+          "description": "Where the route is declared. Several entries when declarations were merged.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/path_info" }
+        },
+        "status_code": { "type": "integer" },
+        "technology": {
+          "description": "The technology key of the analyzer that reported the endpoint, e.g. `go_gin`.",
+          "type": "string"
+        },
+        "technologies": {
+          "description": "Every technology that reported the endpoint, sorted. Written only when there are two or more; otherwise read `[technology]`.",
+          "type": "array",
+          "minItems": 2,
+          "items": { "type": "string" }
+        },
+        "project": {
+          "description": "The monorepo project (nearest build manifest) the route belongs to, relative to the scan root.",
+          "type": "string",
+          "minLength": 1
+        },
+        "origins": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/origin" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin": {
+      "description": "The source of one contribution to a route.",
+      "type": "object",
+      "required": ["technology", "kind"],
+      "properties": {
+        "technology": { "type": "string" },
+        "kind": { "type": "string" },
+        "project": {
+          "description": "`.` when the project owns the scan root.",
+          "type": "string"
+        },
+        "platform": { "type": "string" },
+        "variant": { "type": "string" },
+        "application": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "path_info": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string" },
+        "line": {
+          "description": "1-based. Absent when the source has no line to point at.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "tag": {
+      "type": "object",
+      "required": ["name", "description", "tagger"],
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "tagger": {
+          "description": "Key of the tagger that added the tag.",
+          "type": "string"
+        },
+        "path": { "type": "string" },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "requires": {
+          "description": "What the guard this tag reports requires.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/access_clause" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "access_clause": {
+      "description": "A requirement that holds when any of its atoms does.",
+      "type": "object",
+      "required": ["any_of", "source"],
+      "properties": {
+        "any_of": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/access_atom" }
+        },
+        "source": {
+          "description": "The declaration the requirement was read from.",
+          "type": "string"
+        },
+        "path": { "type": "string" },
+        "line": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "access_atom": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "description": "`unresolved` carries a source fragment that could not be read and never counts as held.",
+          "enum": ["role", "permission", "scope", "authenticated", "anonymous", "deny", "unresolved"]
+        },
+        "value": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "callee": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "description": "The call as written in the source, e.g. `User.create`.",
+          "type": "string"
+        },
+        "path": { "type": "string" },
+        "line": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "handler": {
+      "description": "The function that serves the route.",
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "path": { "type": "string" },
+        "line": { "type": "integer" },
+        "dispatch_path": {
+          "description": "File of the class the route dispatches to, when that is not `path`.",
+          "type": "string"
+        },
+        "other_locations": {
+          "description": "Other definitions recorded before registrations merged into this endpoint.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/handler_location" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "handler_location": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "path": { "type": "string" },
+        "line": { "type": "integer" },
+        "dispatch_path": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "service_call": {
+      "type": "object",
+      "required": ["sink", "matches"],
+      "properties": {
+        "sink": {
+          "description": "The outbound call in the handler.",
+          "$ref": "ai-context.schema.json#/$defs/entry"
+        },
+        "url": { "type": "string" },
+        "method": { "type": "string" },
+        "matches": {
+          "description": "Endpoints of other scanned services the call may reach.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/service_edge" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "service_edge": {
+      "type": "object",
+      "required": ["endpoint", "matched_by"],
+      "properties": {
+        "endpoint": { "$ref": "#/$defs/service_endpoint" },
+        "matched_by": { "type": "string" },
+        "path": { "type": "string" },
+        "line": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "service_endpoint": {
+      "type": "object",
+      "required": ["project", "method", "url"],
+      "properties": {
+        "project": { "type": "string" },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "variant": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "passive_result": {
+      "type": "object",
+      "required": ["id", "info", "category", "techs", "file_path", "line_number", "extract"],
+      "properties": {
+        "id": {
+          "description": "ID of the passive scan rule that matched.",
+          "type": "string"
+        },
+        "info": { "$ref": "#/$defs/passive_rule_info" },
+        "category": { "type": "string" },
+        "techs": {
+          "description": "The rule's `techs` list, as written in the rule file.",
+          "type": "array"
+        },
+        "file_path": { "type": "string" },
+        "line_number": { "type": "integer" },
+        "extract": {
+          "description": "The matching line. `[REDACTED]` for rules in the `secret` category.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "passive_rule_info": {
+      "type": "object",
+      "required": ["name", "author", "severity", "description", "reference"],
+      "properties": {
+        "name": { "type": "string" },
+        "author": {
+          "description": "As written in the rule file, usually strings.",
+          "type": "array"
+        },
+        "severity": { "enum": ["critical", "high", "medium", "low"] },
+        "description": { "type": "string" },
+        "reference": {
+          "description": "As written in the rule file, usually URLs.",
+          "type": "array"
+        }
+      },
+      "additionalProperties": false
+    },
+    "analyzer_error": {
+      "description": "Coverage an analyzer did not deliver: it raised, or it skipped files it could not read.",
+      "type": "object",
+      "required": ["tech", "message"],
+      "properties": {
+        "tech": { "type": "string" },
+        "message": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "openapi_coverage": {
+      "type": "object",
+      "required": ["enabled_analyzers", "documents_read", "status"],
+      "properties": {
+        "enabled_analyzers": {
+          "type": "array",
+          "items": { "enum": ["oas2", "oas3"] }
+        },
+        "documents_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "description": "`disabled`: no OpenAPI analyzer ran. `incomplete`: one failed. `no_documents`: none was found. `available`: documents were read.",
+          "enum": ["disabled", "incomplete", "no_documents", "available"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "jsonl_line": {
+      "description": "One line of `noir scan -f jsonl`: an endpoint, then passive findings, then analyzer errors. JSONL carries no `schema_version`.",
+      "anyOf": [
+        { "$ref": "#/$defs/endpoint" },
+        { "$ref": "#/$defs/passive_result" },
+        { "$ref": "#/$defs/analyzer_error" }
+      ]
+    }
+  }
+}
