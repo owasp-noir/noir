@@ -14,7 +14,11 @@ return array_merge_recursive(
             ['name' => 'api#share', 'url' => '/api/v1/share', 'verb' => /* write */ 'POST'],
         ],
         'resources' => [
-            'note' => ['url' => '/notes'],
+            'note' =>
+                /* The resource key can be separated from its route definition
+                   by a long application comment explaining controller behavior
+                   and compatibility across versions, including older releases. */
+                ['url' => '/notes'],
         ],
     ]
 );

@@ -61,7 +61,7 @@ module Analyzer::Php
 
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
-      app = @apps.select { |root, _| path.starts_with?(root + "/") }.max_by? { |root, _| root.size }
+      app = app_for_path(path)
       # `appinfo/routes.php`, plus the files apps split it into and
       # `include` from it (Talk's `appinfo/routes/routesXController.php`).
       if app && (path == File.join(app[0], "appinfo", "routes.php") || path.starts_with?(File.join(app[0], "appinfo", "routes") + "/"))
@@ -77,6 +77,22 @@ module Analyzer::Php
       logger.debug "Error analyzing Nextcloud routes #{path}: #{e}"
       Noir::SkippedFiles.record(tech, path, e.message.presence || e.class.name)
       [] of Endpoint
+    end
+
+    # The nearest app root wins for nested apps in a monorepo. Walk ancestors
+    # instead of allocating and searching the whole app map for every PHP file.
+    private def app_for_path(path : String) : Tuple(String, String)?
+      return if @apps.empty?
+      dir = File.dirname(path)
+      loop do
+        if id = @apps[dir]?
+          return {dir, id}
+        end
+        parent = File.dirname(dir)
+        break if parent == dir
+        dir = parent
+      end
+      nil
     end
 
     private def routes_file(endpoints : Array(Endpoint), path : String, root : String, id : String)
@@ -183,12 +199,15 @@ module Analyzer::Php
       close = lexer.matching_delimiter(open) || return
       chars = lexer.masked
       i = open + 1
+      key_start = i
       while i < close
         if chars[i] == '['
           entry_close = lexer.matching_delimiter(i) || return
-          key = lexer.source(Math.max(open + 1, i - 120)...i).match(RESOURCE_KEY).try(&.[1])
+          # Comments and whitespace between a resource key and '[' are unbounded.
+          key = lexer.source(key_start...i).match(RESOURCE_KEY).try(&.[1])
           yield i, entry_close, key
           i = entry_close + 1
+          key_start = i
         else
           i += 1
         end

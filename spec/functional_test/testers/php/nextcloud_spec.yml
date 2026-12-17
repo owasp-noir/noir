@@ -5,8 +5,10 @@
 # routes. The app's own `.php` files are not URLs (no php_pure
 # file-path endpoints).
 fixture: fixtures/php/nextcloud/
-counts: {techs: 2, endpoints: 11}
+counts: {techs: 2, endpoints: 12}
 endpoints:
+  - url: "/apps/nested/ping"
+    method: "GET"
   - url: "/apps/notes/"
     method: "GET"
   - url: "/apps/notes/home"
