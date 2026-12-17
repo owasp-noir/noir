@@ -543,9 +543,14 @@ module Analyzer::Python
       emit_env = !content.matches?(WEB_FRAMEWORK_RE)
       has_main = content.matches?(MAIN_GUARD_RE)
 
-      lines.each_with_index do |line, index|
+      lines.each_with_index do |source_line, index|
+        env_candidate = emit_env && (source_line.includes?("os.environ") || source_line.includes?("os.getenv"))
+        argv_candidate = has_main && source_line.includes?("sys.argv")
+        next unless env_candidate || argv_candidate
+
+        line = source_line.includes?('#') ? strip_python_comment(source_line) : source_line
         line_no = index + 1
-        if emit_env
+        if env_candidate
           {OS_ENVIRON_RE, OS_ENVIRON_GET_RE, OS_GETENV_RE}.each do |re|
             # `scan` so multiple env reads on one line all surface.
             line.scan(re) do |m|
@@ -553,7 +558,7 @@ module Analyzer::Python
             end
           end
         end
-        if has_main && (m = line.match(SYS_ARGV_RE)) && m[1] != "0"
+        if argv_candidate && (m = line.match(SYS_ARGV_RE)) && m[1] != "0"
           fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
         end
       end
