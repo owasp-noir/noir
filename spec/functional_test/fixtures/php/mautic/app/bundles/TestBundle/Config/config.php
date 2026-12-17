@@ -9,10 +9,18 @@ return [
                 'path'       => '/test',
                 'controller' => 'Mautic\TestBundle\Controller\TestController::indexAction',
             ],
+            'mautic_test_early_method' => [
+                'method'     => 'DELETE',
+                'path'       => '/test/early',
+                'controller' => 'Mautic\TestBundle\Controller\TestController::earlyAction',
+            ],
             'mautic_test_action' => [
                 'path'       => '/test/{objectId}',
                 'controller' => 'Mautic\TestBundle\Controller\TestController::executeAction',
                 'method'     => /* write */ 'POST',
+            ],
+            'mautic_test_no_path' => [
+                'defaults' => ['path' => '/not-a-route'],
             ],
         ],
         'public' => [

@@ -3,12 +3,14 @@
 # optional `'method'` key (`'GET|POST'`, pipe-separated, default GET); path
 # params are `{brace}`-style.
 fixture: fixtures/php/mautic/
-counts: {techs: 1, endpoints: 6}
+counts: {techs: 1, endpoints: 7}
 options:
   only_techs: "php_mautic"
 endpoints:
   - url: "/test"
     method: "GET"
+  - url: "/test/early"
+    method: "DELETE"
   - url: "/test/{objectId}"
     method: "POST"
     params:

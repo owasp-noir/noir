@@ -19,6 +19,7 @@ module Analyzer::Php
     analyzer_for "php_mautic"
 
     GROUP_PREFIXES = {"main" => "", "public" => "", "api" => "/api"}
+    ROUTE_FIELD_RE = /['"](path|method)['"]\s*=>\s*['"]([^'"]+)['"]/
 
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
@@ -51,50 +52,71 @@ module Analyzer::Php
       endpoints
     end
 
-    # Parse the route entries of one group body (`[from, to)`). Each entry is
-    # `'name' => ['path' => '…', 'controller' => '…', 'method' => '…']`; the
-    # `'method'` of an entry is whatever lies between its `'path'` and the next
-    # `'path'` (path always precedes method/controller in Mautic configs).
+    # Parse each route array separately so field order cannot attach a method
+    # to the preceding route, and nested option arrays cannot supply a path.
     private def parse_group(content : String, lexer : Noir::PhpLexer, from : Int32, to : Int32,
                             prefix : String, path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
-      body = content[from...to]
+      pos = from
 
-      path_hits = [] of Tuple(Int32, String)
-      pos = 0
-      while match = body.match(/['"]path['"]\s*=>\s*['"]([^'"]+)['"]/, pos)
-        start = body.index(match[0], pos)
-        break unless start
-        # Validate the `=>` operator (code) rather than the `'path'` opening
-        # quote (masked string content) to keep heredoc/comment matches out.
-        arrow = match[0].index("=>") || 0
-        path_hits << {start, match[1]} if lexer.in_code?(from + start + arrow)
-        pos = start + match[0].size
-      end
-
-      path_hits.each_with_index do |hit, i|
-        rel_pos, route_path = hit
-        next_pos = i + 1 < path_hits.size ? path_hits[i + 1][0] : body.size
-        entry = body[rel_pos...next_pos]
-
-        methods =
-          if method_match = entry.match(/['"]method['"]\s*=>\s*['"]([^'"]+)['"]/)
-            method_match[1].split('|').map(&.strip.upcase).reject(&.empty?)
-          else
-            ["GET"]
-          end
-        methods = ["GET"] if methods.empty?
-
-        full_path = build_full_path(prefix, route_path)
-        params = extract_brace_path_params(full_path)
-        details = Details.new(PathInfo.new(path))
-
-        methods.each do |method|
-          endpoints << Endpoint.new(full_path, method, params, details.dup)
+      while pos < to
+        unless lexer.masked[pos] == '['
+          pos += 1
+          next
         end
+
+        entry_close = lexer.matching_delimiter(pos)
+        break unless entry_close && entry_close < to
+
+        route_path, method_text = route_fields(content, lexer, pos + 1, entry_close)
+        if route_path
+          methods = method_text ? method_text.split('|').map(&.strip.upcase).reject(&.empty?) : ["GET"]
+          methods = ["GET"] if methods.empty?
+
+          full_path = build_full_path(prefix, route_path)
+          params = extract_brace_path_params(full_path)
+          details = Details.new(PathInfo.new(path))
+          methods.each do |method|
+            endpoints << Endpoint.new(full_path, method, params, details.dup)
+          end
+        end
+
+        pos = entry_close + 1
       end
 
       endpoints
+    end
+
+    private def route_fields(content : String, lexer : Noir::PhpLexer, from : Int32, to : Int32) : Tuple(String?, String?)
+      body = content[from...to]
+      route_path = nil
+      method_text = nil
+      depth = 0
+      scan_pos = from
+      pos = 0
+
+      while match = body.match(ROUTE_FIELD_RE, pos)
+        arrow = from + match.begin(0) + (match[0].index("=>") || 0)
+        while scan_pos < arrow
+          case lexer.masked[scan_pos]
+          when '[', '{', '(' then depth += 1
+          when ']', '}', ')' then depth -= 1
+          end
+          scan_pos += 1
+        end
+
+        if depth == 0 && lexer.in_code?(arrow)
+          case match[1]
+          when "path"   then route_path ||= match[2]
+          when "method" then method_text ||= match[2]
+          end
+        end
+
+        pos = match.end(0)
+        scan_pos = from + pos
+      end
+
+      {route_path, method_text}
     end
   end
 end
