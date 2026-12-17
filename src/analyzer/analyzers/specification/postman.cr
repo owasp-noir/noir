@@ -10,7 +10,13 @@ module Analyzer::Specification
     # `{{var}}`, plus the `{{$guid}}` dynamic variables Postman generates.
     POSTMAN_VAR = /\{\{\s*\$?[A-Za-z0-9_.-]+\s*\}\}/
 
+    private alias EnvironmentCandidates = Hash(String, Array(Tuple(String, String, String)))
+    @environment_files_by_dir : Hash(String, Array(String))? = nil
+    @environment_values_by_dir = {} of String => EnvironmentCandidates
+
     def analyze
+      @environment_files_by_dir = nil
+      @environment_values_by_dir.clear
       each_spec_file(Noir::LocatorKeys::POSTMAN_JSON) do |postman_file|
         content = read_file_content(postman_file)
         json_obj = parse_json_lenient(content)
@@ -302,7 +308,8 @@ module Analyzer::Specification
       query_idx = url_string.index("?")
       return params unless query_idx
 
-      fragment_idx = url_string.index("#", query_idx)
+      fragment_idx = url_string.index("#")
+      return params if fragment_idx && fragment_idx < query_idx
       query = fragment_idx ? url_string[(query_idx + 1)...fragment_idx] : url_string[(query_idx + 1)..]
       return params if query.empty?
 
@@ -415,21 +422,20 @@ module Analyzer::Specification
     # walk past `--exclude-path`.
     private def environment_variables(collection_path : String, collection_name : String) : Hash(String, String)
       dir = File.expand_path(File.dirname(collection_path))
-      files = get_files_by_extension(".json").select do |path|
-        File.basename(path).ends_with?(".postman_environment.json") &&
-          File.expand_path(File.dirname(path)) == dir
-      end
-      files.sort_by! { |path| File.basename(path) }
-
       chosen = {} of String => String
-      values_for = {} of String => Array(Tuple(String, String, String))
-      files.each do |path|
-        env = read_environment(path)
-        next unless env
-        env_name, env_values = env
-        env_values.each do |key, value|
-          (values_for[key] ||= [] of Tuple(String, String, String)) << {File.basename(path), env_name, value}
+      values_for = @environment_values_by_dir[dir] ||= begin
+        values = EnvironmentCandidates.new
+        if files = environment_files_by_dir[dir]?
+          files.each do |path|
+            env = read_environment(path)
+            next unless env
+            env_name, env_values = env
+            env_values.each do |key, value|
+              (values[key] ||= [] of Tuple(String, String, String)) << {File.basename(path), env_name, value}
+            end
+          end
         end
+        values
       end
 
       values_for.each do |key, entries|
@@ -443,6 +449,19 @@ module Analyzer::Specification
         end
       end
       chosen
+    end
+
+    private def environment_files_by_dir : Hash(String, Array(String))
+      @environment_files_by_dir ||= begin
+        index = {} of String => Array(String)
+        get_files_by_extension(".json").each do |path|
+          next unless File.basename(path).ends_with?(".postman_environment.json")
+          dir = File.expand_path(File.dirname(path))
+          (index[dir] ||= [] of String) << path
+        end
+        index.each_value { |files| files.sort_by! { |path| File.basename(path) } }
+        index
+      end
     end
 
     # Nil when the file is not an environment document, so one bad sibling
