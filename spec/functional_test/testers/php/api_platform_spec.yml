@@ -3,10 +3,13 @@
 # `/{plural}/{id}` path, under `routePrefix` and the `type: api_platform`
 # route import's `/api` prefix.
 fixture: fixtures/php/api_platform/
-counts: {techs: 1, endpoints: 20}
+counts: {techs: 1, endpoints: 21}
 options:
   only_techs: "php_api_platform"
 endpoints:
+  # Fully qualified attribute without a use declaration
+  - url: "/api/direct"
+    method: "GET"
   # #[ApiResource] defaults
   - url: "/api/books/{id}"
     method: "GET"

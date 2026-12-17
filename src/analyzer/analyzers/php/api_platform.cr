@@ -74,7 +74,7 @@ module Analyzer::Php
       content = read_file_content(path)
       return endpoints unless content.includes?("ApiPlatform") && content.includes?("#[")
       imported, aliases = imports(content)
-      return endpoints if imported.empty? && aliases.empty?
+      return endpoints if imported.empty? && aliases.empty? && !content.includes?("ApiPlatform\\Metadata\\")
 
       lexer = Noir::PhpLexer.new(content)
       text, scan = searchable(content, lexer)
