@@ -374,11 +374,16 @@ module Analyzer::Php
     # distinct inputs instead of repeated reads.
     private def extract_handler_params(body : String) : Array(Param)
       params = [] of Param
+      return params unless body.includes?("$args") || body.includes?("->get")
+
+      # Handler bodies are PHP fragments without an opening tag.
+      lexer = Noir::PhpLexer.new(body, php_mode: true)
       seen = Set(String).new
 
       PARAM_PATTERNS.each do |entry|
         pattern, type = entry
         body.scan(pattern) do |m|
+          next unless lexer.in_code?(m.begin(0))
           name = m[1]
           key = "#{type}:#{name}"
           next if seen.includes?(key)

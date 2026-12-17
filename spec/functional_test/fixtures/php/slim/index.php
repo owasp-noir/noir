@@ -14,6 +14,7 @@ $app->get('/', function (Request $request, Response $response) {
 
 $app->get('/search', function (Request $request, Response $response) {
     $q = $request->getQueryParams()['q'];
+    $example = '$request->getQueryParams()["ghost"]';
     return $response;
 });
 
@@ -25,6 +26,7 @@ $app->post('/users', function (Request $request, Response $response) {
 
 $app->get('/users/{id}', function (Request $request, Response $response, array $args) {
     $id = $args['id'];
+    $example = '$args["phantom"]';
     $token = $request->getHeaderLine('X-Auth-Token');
     return $response;
 });
