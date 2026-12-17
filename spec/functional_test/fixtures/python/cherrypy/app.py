@@ -14,6 +14,7 @@ class Users(object):
     @cherrypy.expose
     def profile(self, user_id):
         session = cherrypy.request.cookie['session_id'].value
+        # old_token = cherrypy.request.headers.get('X-Retired')
         return {"user_id": user_id, "session": session}
 
     @cherrypy.expose
@@ -38,5 +39,12 @@ class Root(object):
         return ''.join(['a'] * int(length))
 
 
+class RetiredRoot(object):
+    @cherrypy.expose
+    def index(self):
+        return "retired"
+
+
 if __name__ == '__main__':
     cherrypy.quickstart(Root(), '/')
+    # cherrypy.quickstart(RetiredRoot(), '/retired')

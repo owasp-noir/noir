@@ -115,6 +115,7 @@ module Analyzer::Python
       getter instance_registry = Hash(::String, Hash(::String, ::String)).new
       getter import_maps = Hash(::String, Hash(::String, Tuple(::String, Int32))).new
       getter source_cache = Hash(::String, ::String).new
+      getter lines_cache = Hash(::String, Array(::String)).new
     end
 
     def analyze
@@ -132,6 +133,7 @@ module Analyzer::Python
 
             reg.source_cache[path] = content
             lines = sanitize_python_lines(content.lines)
+            reg.lines_cache[path] = lines
             reg.class_registry[path] = collect_classes(lines)
             reg.instance_registry[path] = collect_instance_registry(lines)
             reg.import_maps[path] = find_imported_modules(current_base_path, path, content)
@@ -161,7 +163,8 @@ module Analyzer::Python
         bare_root_var = root_expr.strip
         if !bare_root_var.empty? && !bare_root_var.includes?('(') && !bare_root_var.includes?('.')
           origin_source = reg.source_cache[origin_file]? || read_file_content(origin_file)
-          extra_attr_targets = collect_external_attr_assignments(sanitize_python_lines(origin_source.lines), bare_root_var)
+          origin_lines = reg.lines_cache[origin_file] ||= sanitize_python_lines(origin_source.lines)
+          extra_attr_targets = collect_external_attr_assignments(origin_lines, bare_root_var)
         end
 
         visited = Set(::String).new
@@ -174,9 +177,10 @@ module Analyzer::Python
     end
 
     # Blank out (replace with "") every line that falls inside a
-    # triple-quoted string. Library and application code alike commonly
-    # embeds example snippets in a module/class docstring (CherryPy's own
-    # `cherrypy/lib/profiler.py` has a `class Root: ... cherrypy.tree.
+    # triple-quoted string, and strip ordinary Python comments. Library and
+    # application code commonly embed example snippets in a module/class
+    # docstring (CherryPy's own `cherrypy/lib/profiler.py` has a
+    # `class Root: ... cherrypy.tree.
     # mount(Root())` usage example in its module docstring) — without this,
     # every regex-based structural scan below (`class` detection, root-call
     # detection, `@expose`d-method detection, nested-attribute detection)
@@ -218,7 +222,7 @@ module Analyzer::Python
           end
         end
 
-        line
+        line.includes?('#') ? strip_python_comment(line) : line
       end
     end
 
@@ -304,7 +308,8 @@ module Analyzer::Python
       return if file_path.empty? || !File.exists?(file_path)
 
       source = reg.source_cache[file_path] ||= read_file_content(file_path)
-      classes = reg.class_registry[file_path] ||= collect_classes(sanitize_python_lines(source.lines))
+      lines = reg.lines_cache[file_path] ||= sanitize_python_lines(source.lines)
+      classes = reg.class_registry[file_path] ||= collect_classes(lines)
       return unless start_line = classes[class_name]?
 
       {file_path, start_line}
@@ -371,7 +376,7 @@ module Analyzer::Python
       return unless visited.add?(key)
 
       source = reg.source_cache[file_path] ||= read_file_content(file_path)
-      lines = sanitize_python_lines(source.lines)
+      lines = reg.lines_cache[file_path] ||= sanitize_python_lines(source.lines)
       return if class_start_line >= lines.size
 
       class_indent = indent_level(lines[class_start_line])
