@@ -61,11 +61,11 @@ private MEZZIO_ROUTES = <<-PHP
 
 private HYPERF_ROUTES = <<-'PHP'
   <?php
-  use Hyperf\\HttpServer\\Router\\Router;
+  use Hyperf\HttpServer\Router\Router;
 
-  Router::get('/items/{itemId}', [App\\Controller\\ItemController::class, 'show']);
+  Router::get('/items/{itemId}', [App\Controller\ItemController::class, 'show']);
   Router::addGroup('/api/v1', function () {
-      Router::get('/me', [App\\Controller\\AuthController::class, 'me']);
+      Router::get('/me', [App\Controller\AuthController::class, 'me']);
   });
   PHP
 

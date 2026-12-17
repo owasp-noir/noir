@@ -20,12 +20,10 @@ module Analyzer::Php
       endpoints
     end
 
-    # Hyperf keeps its route table at `config/routes.php` too, and writes it
-    # as `Router::get('/items/{itemId}', …)` — a call shape CakePHP 3 also
-    # used, so the verb matchers below hit it. In a repo holding both, CakePHP
-    # reported Hyperf's routes as its own. `Hyperf\` is unambiguous: the file
-    # imports `Hyperf\HttpServer\Router\Router`, and CakePHP never names it.
-    HYPERF_MARKER_RE = /Hyperf\\/
+    # Hyperf also uses `config/routes.php` and `Router::get(...)`. Skip its
+    # router import or fully qualified calls, but not a CakePHP file that
+    # merely mentions Hyperf in a string.
+    HYPERF_MARKER_RE = /^\s*(?:use\s+\\?Hyperf\\HttpServer\\Router\\Router\b|\\?Hyperf\\HttpServer\\Router\\Router::)/m
 
     private def analyze_routes_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
