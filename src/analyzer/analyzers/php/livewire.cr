@@ -209,10 +209,11 @@ module Analyzer::Php
       nil
     end
 
-    # Laravel's `Str::kebab`: a dash before every capital that follows a
-    # character, then lowercase (`EditPost` → `edit-post`).
+    # Laravel's `Str::kebab`: keep acronym runs together (`XMLParser` →
+    # `xml-parser`) and separate ordinary word boundaries.
     private def kebab(name : String) : String
-      name.gsub(/(.)(?=[A-Z])/, "\\1-").downcase
+      name.gsub(/([A-Z]+)([A-Z][a-z])/, "\\1-\\2")
+        .gsub(/([a-z\d])([A-Z])/, "\\1-\\2").downcase
     end
   end
 end
