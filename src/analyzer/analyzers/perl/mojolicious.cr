@@ -111,6 +111,7 @@ module Analyzer::Perl
 
       raw_lines = content.lines
       sanitized_lines = sanitize_perl_lines(raw_lines)
+      return endpoints unless sanitized_lines.any? { |line| mojolicious_code_line?(line) }
       offsets = line_offsets(content)
       last_endpoint : Endpoint? = nil
       # Resolve route-prefix variables (`my $api = $r->any('/api')`) up front,
@@ -186,6 +187,11 @@ module Analyzer::Perl
     # once per file before any of the route regexes.
     private def mojolicious_file?(content : String) : Bool
       MOJO_MARKERS.any? { |marker| content.includes?(marker) }
+    end
+
+    private def mojolicious_code_line?(line : String) : Bool
+      return false unless mojolicious_file?(line)
+      mojolicious_file?(PerlEngine.strip_line_comment(line))
     end
 
     def line_to_endpoints(line : String) : Array(Endpoint)
