@@ -199,7 +199,8 @@ module Analyzer::Php
       endpoints
     end
 
-    HEALTH_ROUTE_RE = /\bhealth\s*:\s*['"]([^'"]+)['"]/
+    HEALTH_ROUTE_RE      = /\bhealth\s*:\s*['"]([^'"]+)['"]/
+    WITH_ROUTING_CALL_RE = /->\s*withRouting\s*\(/
 
     # Laravel 11+ `->withRouting(..., health: '/up')` registers a GET
     # health-check route at the given path.
@@ -207,11 +208,31 @@ module Analyzer::Php
       content = read_file_content(path)
       return [] of Endpoint unless content.includes?("withRouting")
       content = php_code(content)
-      routing = content.index("withRouting")
-      health = routing.try { |at| content.match(HEALTH_ROUTE_RE, at) }
-      return [] of Endpoint unless health
-      details = Details.new(PathInfo.new(path, line_number_for_index(content, health.begin(0))))
-      [Endpoint.new("/#{health[1].lstrip('/')}", "GET", [] of Param, details)]
+      lexer = Noir::PhpLexer.new(content)
+      endpoints = [] of Endpoint
+      content.scan(WITH_ROUTING_CALL_RE) do |routing|
+        next unless lexer.in_code?(routing.begin(0))
+        open = routing.end(0) - 1
+        next unless close = lexer.matching_delimiter(open)
+        content[(open + 1)...close].scan(HEALTH_ROUTE_RE) do |health|
+          at = open + 1 + health.begin(0)
+          next unless lexer.in_code?(at) && top_level_php_argument?(lexer.masked, open + 1, at)
+          details = Details.new(PathInfo.new(path, line_number_for_index(content, at)))
+          endpoints << Endpoint.new("/#{health[1].lstrip('/')}", "GET", [] of Param, details)
+        end
+      end
+      endpoints
+    end
+
+    private def top_level_php_argument?(masked : Array(Char), from : Int32, at : Int32) : Bool
+      depth = 0
+      (from...at).each do |i|
+        case masked[i]
+        when '(', '[', '{' then depth += 1
+        when ')', ']', '}' then depth -= 1
+        end
+      end
+      depth == 0
     end
 
     # `->withBroadcasting($channels, [...attributes])`. The attributes array is
