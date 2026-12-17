@@ -5,6 +5,7 @@ endpoints:
     method: "GET"
     params:
       - {name: "status", type: "query"}
+      - {name: "X-Alias", type: "header"}
   - url: "/todos/{todo_id}"
     method: "POST"
     params:
