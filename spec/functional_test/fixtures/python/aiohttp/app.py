@@ -187,7 +187,7 @@ def setup_admin_routes(admin_app):
 
 
 def main():
-    app = web.Application()
+    app = web.Application()  # app.router.add_get('/ghost-comment', missing_handler)
     admin_app = web.Application()
     tenant_app = web.Application()
     setup_routes(app)
