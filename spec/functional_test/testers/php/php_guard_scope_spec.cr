@@ -64,12 +64,13 @@ describe "PHP guard scope", tags: "functional" do
     requires.call(endpoints, "POST", "/wp-admin/admin-ajax.php?action=demo_admin").should eq(["authenticated", "unresolved"])
   end
 
-  it "adds Drupal's _access: 'FALSE' to the route's other checks" do
+  it "records Drupal's _access: 'FALSE' with or without other checks" do
     endpoints = scan.call({
       "composer.json"                        => %({"require": {"drupal/core-recommended": "^10.2"}}),
       "modules/custom/demo/demo.info.yml"    => "name: Demo\ntype: module\ncore_version_requirement: ^10\n",
-      "modules/custom/demo/demo.routing.yml" => "demo.false:\n  path: '/d/false'\n  requirements:\n    _permission: 'a'\n    _access: 'FALSE'\n",
+      "modules/custom/demo/demo.routing.yml" => "demo.false:\n  path: '/d/false'\n  requirements:\n    _permission: 'a'\n    _access: 'FALSE'\ndemo.denied:\n  path: '/d/denied'\n  requirements:\n    _access: 'FALSE'\n",
     })
     requires.call(endpoints, "GET", "/d/false").should eq(["(permission:a | unresolved)", "deny"])
+    requires.call(endpoints, "GET", "/d/denied").should eq(["deny"])
   end
 end
