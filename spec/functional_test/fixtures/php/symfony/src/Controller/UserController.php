@@ -14,7 +14,7 @@ class UserController extends AbstractController
      */
     public function list(Request $request): JsonResponse
     {
-        $page = $request->query->get('page');
+        $page = $request->query->get('page'); $example = '$request->query->get("ghost")';
         $limit = $request->query->get('limit');
         $search = $request->get('search');
         $apiKey = $request->headers->get('X-API-Key');

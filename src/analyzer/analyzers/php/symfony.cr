@@ -79,7 +79,7 @@ module Analyzer::Php
     private alias RouteImports = Noir::SymfonyRouteImports
 
     @route_imports = RouteImports.new
-    @security_configs = [] of SymfonySecurity::Config
+    @security_configs = {} of String => SymfonySecurity::Config
     @parameter_bags = [] of SymfonyParameters::Bag
 
     def analyze
@@ -88,8 +88,11 @@ module Analyzer::Php
       @route_imports = RouteImports.new
       @route_imports.collect(yaml_files) { |path| read_file_content(path) }
       @parameter_bags = SymfonyParameters.collect(files) { |path| read_file_content(path) }
-      @security_configs = files.compact_map do |path|
-        SymfonySecurity.config?(path) { read_file_content(path) }
+      @security_configs = {} of String => SymfonySecurity::Config
+      files.each do |path|
+        if config = SymfonySecurity.config?(path) { read_file_content(path) }
+          @security_configs[config.root] ||= config
+        end
       end
       super
     end
@@ -108,16 +111,33 @@ module Analyzer::Php
         endpoints.concat(analyze_yaml_routes(path))
       end
 
-      endpoints.each { |endpoint| tag_access_control(endpoint, path) }
+      unless endpoints.empty?
+        if config = security_config_for(path)
+          endpoints.each { |endpoint| tag_access_control(endpoint, config) }
+        end
+      end
       endpoints
+    end
+
+    # The closest project config applies; look up its root once per route file.
+    private def security_config_for(path : String) : SymfonySecurity::Config?
+      dir = File.dirname(File.expand_path(path))
+      loop do
+        if config = @security_configs[dir]?
+          return config
+        end
+        parent = File.dirname(dir)
+        break if parent == dir
+        dir = parent
+      end
+      nil
     end
 
     # A route the firewall's access_control refuses to an anonymous caller.
     # Tagged after any attribute guard, which `add_tag` then keeps.
-    private def tag_access_control(endpoint : Endpoint, path : String)
-      file = File.expand_path(path)
-      config = @security_configs.select { |c| file.starts_with?("#{c.root}/") }.max_by?(&.root.size)
-      return unless config && (roles = config.required_roles(endpoint.method, endpoint.url))
+    private def tag_access_control(endpoint : Endpoint, config : SymfonySecurity::Config)
+      roles = config.required_roles(endpoint.method, endpoint.url)
+      return unless roles
       source = "access_control (#{roles.join(", ")})"
       requires = Access.clauses(PhpAccess.symfony_roles(roles, config.affirmative?, SymfonySecurity::VOTER_NOTE), source)
       endpoint.add_tag(Tag.new("auth", "Protected by Symfony #{source}#{SymfonySecurity.roles_note(roles)}", "php_auth", requires: requires))
@@ -828,7 +848,10 @@ module Analyzer::Php
       params = [] of Param
       return params unless method_body.includes?("$request")
 
+      lexer = nil.as(Noir::PhpLexer?)
       method_body.scan(REQUEST_READ_RE) do |m|
+        active_lexer = lexer ||= Noir::PhpLexer.new(method_body, php_mode: true)
+        next unless active_lexer.in_code?(m.begin(0))
         if bag = m[1]?
           params << Param.new(m[2], "", REQUEST_BAGS[bag])
         elsif bag = m[3]?
