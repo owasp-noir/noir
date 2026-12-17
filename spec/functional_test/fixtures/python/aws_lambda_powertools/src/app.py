@@ -15,6 +15,9 @@ v2 = Router()
 @app.get("/todos")
 def get_todos():
     status = app.current_event.get_query_string_value(name="status", default_value="open")
+    event = app.current_event
+    event.get_header_value("X-Alias")
+    cache.get_header_value("X-Cached")
     # legacy = app.current_event.headers["X-Legacy"]
     return {"todos": [], "status": status}
 
@@ -68,3 +71,11 @@ app.include_router (v2, "/v2")
 @logger.inject_lambda_context
 def lambda_handler(event, context):
     return app.resolve(event, context)
+
+
+class HeaderCache:
+    def get_header_value(self, name):
+        return None
+
+
+cache = HeaderCache()

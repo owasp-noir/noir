@@ -21,7 +21,7 @@ module Analyzer::Python
     PATH_PARAM_RE = /<(\w+)>/
     ALIAS_RE      = /\b([A-Za-z_]\w*)\s*=\s*(?:\w+\.)*current_event\b(?!\s*\.)/
     # `current_event.get_query_string_value("q")` / `get_header_value(name="X")`.
-    GETTER_RE     = /\.get_(query_string|header)_value\(\s*(?:name\s*=\s*)?['"]([^'"]+)['"]/
+    GETTER_RE     = /\b((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\.get_(query_string|header)_value\(\s*(?:name\s*=\s*)?['"]([^'"]+)['"]/
     REQUEST_ATTRS = {
       "query_string_parameters"             => "query",
       "multi_value_query_string_parameters" => "query",
@@ -57,7 +57,7 @@ module Analyzer::Python
         params = path_names.map { |name| Param.new(name, "", "path") }
         params.concat(argument_params(lines, deco.def_line, path_names))
         params.concat(request_params(body, "current_event", ALIAS_RE, REQUEST_ATTRS))
-        body.scan(GETTER_RE) { |m| params << Param.new(m[2], "", m[1] == "header" ? "header" : "query") }
+        params.concat(getter_params(body))
 
         routes << Route.new(deco.router_name, url, deco.methods.uniq, params, deco.decorator_line + 1, callees)
       end
@@ -77,6 +77,20 @@ module Analyzer::Python
         elsif arg.type.matches?(SCALAR_ARG_RE)
           params << Param.new(arg.name, "", "query")
         end
+      end
+      params
+    end
+
+    private def getter_params(body : ::String) : Array(Param)
+      params = [] of Param
+      return params unless body.includes?(".get_")
+
+      readers = Set{"current_event"}
+      body.scan(ALIAS_RE) { |match| readers << match[1] }
+      body.scan(GETTER_RE) do |match|
+        receiver = match[1]
+        next unless readers.any? { |reader| receiver == reader || receiver.ends_with?(".#{reader}") }
+        params << Param.new(match[3], "", match[2] == "header" ? "header" : "query")
       end
       params
     end
