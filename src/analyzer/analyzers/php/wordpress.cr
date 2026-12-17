@@ -59,8 +59,9 @@ module Analyzer::Php
         next unless path.ends_with?(".php")
         content = read_file_content(path)
         next unless content.includes?("nopriv_")
-        php_code(content).scan(HOOK_RE) do |m|
-          @public_hook_urls << hook_url(m[1], m[2]) if m[1].downcase.ends_with?("nopriv_")
+        lexer = Noir::PhpLexer.new(content)
+        lexer.without_comments.scan(HOOK_RE) do |m|
+          @public_hook_urls << hook_url(m[1], m[2]) if lexer.in_code?(m.begin(0)) && m[1].downcase.ends_with?("nopriv_")
         end
       end
       super
@@ -75,7 +76,8 @@ module Analyzer::Php
       hooks = content.includes?("wp_ajax_") || content.includes?("admin_post_")
       return endpoints unless rest || hooks
 
-      src = index_source(php_code(content))
+      lexer = Noir::PhpLexer.new(content)
+      src = index_source(lexer.without_comments, lexer)
       endpoints.concat(analyze_rest_routes(src, path)) if rest
       endpoints.concat(analyze_action_hooks(src, path)) if hooks
 
@@ -94,9 +96,8 @@ module Analyzer::Php
     DEFINE_RE        = /\bdefine\s*\(\s*['"](\w+)['"]\s*,\s*(?:'([^'\\]*)'|"([^"\\$]*)")\s*\)/
     CONST_RE         = /\bconst\s+(?:\??[\w\\]+\s+)?(\w+)\s*=\s*(?:'([^'\\]*)'|"([^"\\$]*)")\s*;/
 
-    private def index_source(content : String) : Source
+    private def index_source(content : String, lexer : Noir::PhpLexer) : Source
       offsets = Noir::CharOffsets.new(content)
-      lexer = Noir::PhpLexer.new(content)
       classes = class_scopes(content, lexer, offsets)
       functions = [] of FunctionDecl
       content.scan(FUNCTION_DECL_RE) do |m|
@@ -107,10 +108,10 @@ module Analyzer::Php
         functions << FunctionDecl.new(m[1], m[2], start, open, close)
       end
       constants = {} of String => String
-      content.scan(DEFINE_RE) { |m| constants[m[1]] ||= m[2]? || m[3] }
+      content.scan(DEFINE_RE) { |m| constants[m[1]] ||= m[2]? || m[3] if lexer.in_code?(offsets.begin(m)) }
       content.scan(CONST_RE) do |m|
         start = offsets.begin(m)
-        constants[m[1]] ||= m[2]? || m[3] if classes.none?(&.range.includes?(start))
+        constants[m[1]] ||= m[2]? || m[3] if lexer.in_code?(start) && classes.none?(&.range.includes?(start))
       end
       Source.new(content, offsets, lexer, classes, functions, constants)
     end
@@ -124,46 +125,50 @@ module Analyzer::Php
 
       offset = 0
       while call_start = content.index("register_rest_route", offset)
-        paren_open = content.index('(', call_start)
-        paren_close = paren_open ? find_matching_paren(content, paren_open) : nil
-
-        if paren_open && paren_close
-          # Advance past the whole balanced call for the next iteration.
-          offset = paren_close + 1
-          args = content[(paren_open + 1)...paren_close]
-
-          parts = split_top_level_args(args)
-          klass = src.classes.find(&.range.includes?(call_start))
-          # The namespace/route are the first two *positional* args, each a
-          # string expression `resolve_string_expr` can evaluate.
-          # Anything else can't be resolved statically — skip rather than emit
-          # a bogus URL such as /wp-json/books/{id}/GET (which is what naively
-          # scanning for the first two literals anywhere would produce).
-          namespace = parts[0]?.try { |arg| resolve_string_expr(arg, src, klass, call_start) }
-          route = parts[1]?.try { |arg| resolve_string_expr(arg, src, klass, call_start) }
-          if namespace && route
-            full_path = build_rest_path(namespace, route)
-            path_params = Noir::URLPath.params(full_path, Noir::URLPath::BRACE_WORD, unique: true)
-            details = Details.new(PathInfo.new(path, offsets.line(call_start)))
-
-            rest_handlers(parts[2]? || "", src, klass).each do |method, (arg_names, typed, guard)|
-              params = path_params.dup
-              type = method == "GET" || method == "DELETE" ? "query" : "form"
-              arg_names.each do |name|
-                params << Param.new(name, "", type) unless params.any? { |param| param.name == name }
-              end
-              typed.each do |param|
-                params << param unless params.any? { |known| known.name == param.name }
-              end
-              endpoint = Endpoint.new(full_path, method, params, details.dup)
-              guard.try { |found| endpoint.add_tag(Tag.new(found.kind, "Protected by #{found.name}", TAGGER, requires: found.requires)) }
-              endpoints << endpoint
-            end
-          end
-        else
-          # Malformed/unbalanced call — skip past this occurrence so the
-          # scan makes progress instead of re-matching the same position.
+        if !src.lexer.in_code?(call_start)
           offset = call_start + "register_rest_route".size
+        else
+          paren_open = content.index('(', call_start)
+          paren_close = paren_open ? find_matching_paren(content, paren_open) : nil
+
+          if paren_open && paren_close
+            # Advance past the whole balanced call for the next iteration.
+            offset = paren_close + 1
+            args = content[(paren_open + 1)...paren_close]
+
+            parts = split_top_level_args(args)
+            klass = src.classes.find(&.range.includes?(call_start))
+            # The namespace/route are the first two *positional* args, each a
+            # string expression `resolve_string_expr` can evaluate.
+            # Anything else can't be resolved statically — skip rather than emit
+            # a bogus URL such as /wp-json/books/{id}/GET (which is what naively
+            # scanning for the first two literals anywhere would produce).
+            namespace = parts[0]?.try { |arg| resolve_string_expr(arg, src, klass, call_start) }
+            route = parts[1]?.try { |arg| resolve_string_expr(arg, src, klass, call_start) }
+            if namespace && route
+              full_path = build_rest_path(namespace, route)
+              path_params = Noir::URLPath.params(full_path, Noir::URLPath::BRACE_WORD, unique: true)
+              details = Details.new(PathInfo.new(path, offsets.line(call_start)))
+
+              rest_handlers(parts[2]? || "", src, klass).each do |method, (arg_names, typed, guard)|
+                params = path_params.dup
+                type = method == "GET" || method == "DELETE" ? "query" : "form"
+                arg_names.each do |name|
+                  params << Param.new(name, "", type) unless params.any? { |param| param.name == name }
+                end
+                typed.each do |param|
+                  params << param unless params.any? { |known| known.name == param.name }
+                end
+                endpoint = Endpoint.new(full_path, method, params, details.dup)
+                guard.try { |found| endpoint.add_tag(Tag.new(found.kind, "Protected by #{found.name}", TAGGER, requires: found.requires)) }
+                endpoints << endpoint
+              end
+            end
+          else
+            # Malformed/unbalanced call — skip past this occurrence so the
+            # scan makes progress instead of re-matching the same position.
+            offset = call_start + "register_rest_route".size
+          end
         end
       end
 
@@ -500,6 +505,7 @@ module Analyzer::Php
 
         url = hook_url(match[1], action)
         call_start = offsets.begin(match)
+        next unless src.lexer.in_code?(call_start)
         details = Details.new(PathInfo.new(path, offsets.line(call_start)))
         code = hook_callback_code(src, call_start)
 
