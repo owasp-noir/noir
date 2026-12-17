@@ -25,13 +25,18 @@ module Analyzer::Php
     private BYTE_SQUOTE    = '\''.ord.to_u8
     private BYTE_BACKSLASH = '\\'.ord.to_u8
 
+    def analyze
+      @phalcon_controller_base_names = build_phalcon_controller_base_names
+      super
+    end
+
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       return endpoints unless path.ends_with?(".php")
 
       include_callee = callees_needed?
       content = read_file_content(path)
-      return endpoints unless phalcon_relevant?(content) || extends_phalcon_controller_base?(content)
+      return endpoints unless phalcon_relevant?(content) || extends_phalcon_controller_base?(path, content)
       content = php_code(content)
 
       prefixes = extract_prefixes(content)
@@ -67,40 +72,51 @@ module Analyzer::Php
     # miss the entire app.
     #
     # This resolves exactly one level of indirection: collect every class
-    # name that *directly* extends `Phalcon\Mvc\Controller` project-wide
-    # (memoized — computed once per scan, not per file), then admit a file
+    # name that *directly* extends `Phalcon\Mvc\Controller` in each Composer
+    # project (computed before workers start), then admit a file
     # whose class extends one of those names even without its own `Phalcon\`
     # reference. A second-level base (a `ControllerBase` that itself extends
     # a *third* local class before reaching `Phalcon\Mvc\Controller`) is not
     # resolved — a deliberate, bounded trade-off against building a full
     # cross-file import graph for this one case.
-    @phalcon_controller_base_names : Set(String)? = nil
+    @phalcon_controller_base_names : Hash(String, Set(String))? = nil
 
-    private def phalcon_controller_base_names : Set(String)
-      cached = @phalcon_controller_base_names
-      return cached if cached
+    private def phalcon_project_scope(path : String) : String
+      project = composer_project_root(path)
+      project.empty? ? php_base_path_for(path) : project
+    end
 
-      names = Set(String).new
+    private def build_phalcon_controller_base_names : Hash(String, Set(String))
+      names = {} of String => Set(String)
+
       php_source_files.each do |file|
+        next unless scan_accepts?(file)
         file_content = read_file_content(file)
         # `Phalcon\Mvc\Controller` also matches a bare `use Phalcon\Mvc\
         # Controller;` import — the shape `ControllerBase` itself uses
         # (`class ControllerBase extends Controller`), not just a fully-
         # qualified `extends \Phalcon\Mvc\Controller`.
         next unless file_content.includes?("Phalcon\\Mvc\\Controller")
+        file_content = php_code(file_content)
+        next unless file_content.includes?("Phalcon\\Mvc\\Controller")
 
         file_content.scan(/class\s+(\w+)\s+extends\s+\\?([\w\\]+)\b/) do |m|
-          names << m[1] if m[2].split('\\').last == "Controller"
+          next unless m[2].split('\\').last == "Controller"
+          (names[phalcon_project_scope(file)] ||= Set(String).new) << m[1]
         end
       end
 
-      @phalcon_controller_base_names = names
       names
     end
 
-    private def extends_phalcon_controller_base?(content : String) : Bool
-      bases = phalcon_controller_base_names
-      return false if bases.empty?
+    private def phalcon_controller_base_names_for(path : String) : Set(String)?
+      names = @phalcon_controller_base_names || build_phalcon_controller_base_names
+      names[phalcon_project_scope(path)]?
+    end
+
+    private def extends_phalcon_controller_base?(path : String, content : String) : Bool
+      bases = phalcon_controller_base_names_for(path)
+      return false unless bases
 
       content.scan(/class\s+\w+\s+extends\s+\\?([\w\\]+)\b/) do |m|
         return true if bases.includes?(m[1].split('\\').last)
@@ -473,7 +489,7 @@ module Analyzer::Php
       recognized_base = if parent_short == "Controller"
                           content.includes?("Phalcon\\Mvc\\Controller")
                         else
-                          phalcon_controller_base_names.includes?(parent_short)
+                          phalcon_controller_base_names_for(path).try(&.includes?(parent_short)) || false
                         end
       return endpoints unless recognized_base
 

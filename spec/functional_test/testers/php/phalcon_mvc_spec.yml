@@ -1,6 +1,8 @@
 fixture: fixtures/php/phalcon_mvc/
-counts: {techs: 2, endpoints: 12}
+counts: {techs: 2, endpoints: 13}
 endpoints:
+  - url: "/reports"
+    method: "GET"
   - url: "/products/edit/{id}"
     method: "GET"
     params:
