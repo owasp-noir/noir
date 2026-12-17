@@ -18,6 +18,8 @@ def main():
 
     args = parser.parse_args()
     token = os.environ["API_TOKEN"]
+    # retired_token = os.environ["RETIRED_TOKEN"]
+    # retired_arg = sys.argv[9]
     print(args, token)
 
 
