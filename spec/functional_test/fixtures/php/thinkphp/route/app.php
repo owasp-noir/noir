@@ -2,6 +2,13 @@
 
 use think\facade\Route;
 
+$example = "Route::get('ghost', 'index/hello')";
+$exampleGroup = <<<'ROUTES'
+Route::group('phantom', function () {
+    Route::get('hidden', 'index/hello');
+});
+ROUTES;
+
 // 1. Basic explicit GET with param
 Route::get('hello/:name', 'index/hello');
 
@@ -16,6 +23,7 @@ Route::resource('blog', 'Blog');
 
 // 5. Nested group prefix
 Route::group('admin', function () {
+    $example = "Route::post('ghost-child', 'index/save')";
     Route::get('dashboard', 'admin/Index/dashboard');
     Route::post('users', 'admin/User/save');
 });
