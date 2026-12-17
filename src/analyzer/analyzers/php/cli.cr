@@ -29,10 +29,8 @@ module Analyzer::Php
     # `name: 'app:x'` after other arguments, over one line or several.
     AS_COMMAND_NAMED = /#\[\s*AsCommand\s*\([\s\S]*?\bname\s*:\s*['"]([^'"]+)['"]/
     AS_COMMAND_OPEN  = /#\[\s*AsCommand\s*\(/
-    ADD_ARGUMENT     = /->\s*addArgument\s*\(\s*['"]([^'"]+)['"]/
-    ADD_OPTION       = /->\s*addOption\s*\(\s*['"]([^'"]+)['"]/
-    GET_OPTION       = /\$input->getOption\s*\(\s*['"]([^'"]+)['"]/
-    GET_ARGUMENT     = /\$input->getArgument\s*\(\s*['"]([^'"]+)['"]/
+    ARGUMENT_ACCESS  = /(?:->\s*addArgument|\$input->getArgument)\s*\(\s*['"]([^'"]+)['"]/
+    OPTION_ACCESS    = /(?:->\s*addOption|\$input->getOption)\s*\(\s*['"]([^'"]+)['"]/
 
     GETOPT     = /\bgetopt\s*\(\s*(['"])([^'"]*)\1\s*(?:,\s*\[([^\]]*)\])?/
     ARGV_INDEX = /\$argv\s*\[\s*(\d+)\s*\]/
@@ -207,11 +205,11 @@ module Analyzer::Php
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
 
-        if m = line.match(ADD_OPTION) || line.match(GET_OPTION)
-          fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
+        line.scan(OPTION_ACCESS) do |option_match|
+          fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(option_match[1], "", "flag"))
         end
-        if m = line.match(ADD_ARGUMENT) || line.match(GET_ARGUMENT)
-          fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "argument"))
+        line.scan(ARGUMENT_ACCESS) do |argument_match|
+          fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(argument_match[1], "", "argument"))
         end
 
         # builtin getopt: short spec + optional long-opt array (root flags).
@@ -224,10 +222,10 @@ module Analyzer::Php
           end
         end
 
-        if m = line.match(ARGV_INDEX)
+        line.scan(ARGV_INDEX) do |arg_match|
           # $argv[0] is the script name, not input.
-          unless m[1] == "0"
-            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
+          unless arg_match[1] == "0"
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{arg_match[1]}", "", "argument"))
           end
         end
 

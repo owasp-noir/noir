@@ -12,10 +12,14 @@ end
 endpoints = [
   build.call("cli://cli_symfony", [
     Param.new("API_TOKEN", "", "env"),
+    Param.new("arg1", "", "argument"),
+    Param.new("arg2", "", "argument"),
   ]),
   build.call("cli://cli_symfony/app:create-user", [
     Param.new("username", "", "argument"),
+    Param.new("team", "", "argument"),
     Param.new("admin", "", "flag"),
+    Param.new("dry-run", "", "flag"),
   ]),
   # php_pure's per-file GET pseudo-endpoint, same as cli_robo_fp below.
   # This directory has no composer.json, so php_pure reads it as a plain-PHP
