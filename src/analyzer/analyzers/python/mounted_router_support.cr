@@ -91,9 +91,11 @@ module Analyzer::Python
     # `x.query_params or {}`: Chalice leaves an absent query dict as `None`.
     OR_EMPTY_RE   = /\(\s*((?:\w+\.)*\w+)\s+or\s+\{\s*\}\s*\)/
     ATTR_ALIAS_RE = /\b([A-Za-z_]\w*)\s*=\s*((?:\w+\.)*\w+)\.(\w+)\s*(?:or\s*\{\s*\}\s*)?$/m
+    JSON_BODY_RE  = /\b((?:\w+\.)*\w+)\.json_body\b/
 
     private def request_params(body : ::String, accessor : ::String, alias_re : Regex,
                                attrs : Hash(::String, ::String)) : Array(Param)
+      return [] of Param unless body.includes?(accessor)
       readers = [accessor]
       body.scan(alias_re) { |m| readers << m[1] }
       reads_from = ->(receiver : ::String) { readers.any? { |r| receiver == r || receiver.ends_with?(".#{r}") } }
@@ -110,7 +112,11 @@ module Analyzer::Python
         type = attr_aliases[m[1]]? || (attrs[attr]?.try { |t| t if reads_from.call(receiver) })
         params << Param.new(m[2]? || m[3], "", type) if type
       end
-      params << Param.new("body", "", "json") if body.includes?(".json_body") && params.none? { |p| p.param_type == "json" }
+      if body.includes?(".json_body") && params.none? { |p| p.param_type == "json" }
+        has_body = false
+        body.scan(JSON_BODY_RE) { |match| has_body = true if reads_from.call(match[1]) }
+        params << Param.new("body", "", "json") if has_body
+      end
       params
     end
 

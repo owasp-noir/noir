@@ -1,9 +1,11 @@
 from chalice import Chalice, CognitoUserPoolAuthorizer
+from types import SimpleNamespace
 
 from chalicelib.admin import admin_bp
 from chalicelib import reports
 
 app = Chalice(app_name='helloworld')
+cache = SimpleNamespace(json_body={'internal': True})
 REPORTS_PREFIX = '/reports'
 authorizer = CognitoUserPoolAuthorizer('MyPool', provider_arns=['arn:aws:cognito-idp:us-east-1:1:userpool/x'])
 
@@ -41,6 +43,12 @@ def open_route():
     # Chalice's query_params is None without a query string.
     params = app.current_request.query_params or {}
     return {'page': params.get('page')}
+
+
+@app.route('/cache', methods=['POST'])
+def cache_route():
+    metadata = cache.json_body
+    return {'cached': bool(metadata)}
 
 
 @app.lambda_function()

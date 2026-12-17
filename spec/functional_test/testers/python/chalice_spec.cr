@@ -17,6 +17,7 @@ expected_endpoints = [
   ]),
   Endpoint.new("/keys", "GET"),
   Endpoint.new("/open", "GET", [Param.new("page", "", "query")]),
+  Endpoint.new("/cache", "POST"),
   Endpoint.new("/admin/users/{uid}", "DELETE", [
     Param.new("uid", "", "path"),
   ]),
