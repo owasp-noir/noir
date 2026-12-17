@@ -1,0 +1,42 @@
+require "file_utils"
+require "../../spec_helper"
+require "../../../src/analyzer/analyzers/php/hyperf"
+
+private def hyperf_attribute_routes(source : String) : Array(String)
+  path = File.tempname("noir_hyperf_prefix", ".php")
+  File.write(path, source)
+  Analyzer::Php::Hyperf.new(create_test_options).analyze_file(path)
+    .map { |endpoint| "#{endpoint.method} #{endpoint.url}" }.sort!
+ensure
+  File.delete(path) if path && File.exists?(path)
+end
+
+describe Analyzer::Php::Hyperf do
+  it "keeps a controller prefix across a docblock and final modifier" do
+    hyperf_attribute_routes(<<-PHP).should eq(["GET /api/ping"])
+      <?php
+      use HyperfHttpServerAnnotationController;
+      use HyperfHttpServerAnnotationGetMapping;
+
+      #[Controller(prefix: '/api')]
+      /** Controller documentation. */
+      final class PingController {
+          #[GetMapping(path: '/ping')]
+          public function ping() {}
+      }
+      PHP
+  end
+
+  it "keeps a controller prefix across blank lines" do
+    hyperf_attribute_routes(<<-PHP).should eq(["GET /api/status"])
+      <?php
+      #[Controller(prefix: '/api')]
+
+
+      class StatusController {
+          #[GetMapping(path: '/status')]
+          public function status() {}
+      }
+      PHP
+  end
+end
