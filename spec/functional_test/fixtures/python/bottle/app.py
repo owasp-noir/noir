@@ -11,6 +11,7 @@ nested_admin_app = Bottle()
 def ping():
     name = request.query.get('name')
     age = request.query.age
+    # old_name = request.query.get('retired_name')
     return f"pong {name} {age}"
 
 
@@ -103,6 +104,7 @@ def programmatic_health():
 
 
 app.route('/health', method='GET', callback=programmatic_health)
+# app.route('/retired', method='GET', callback=programmatic_health)
 api_app.mount('/admin', nested_admin_app)
 app.mount('/admin', admin_app)
 app.mount('/api', api_app)

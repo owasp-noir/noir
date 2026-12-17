@@ -61,8 +61,8 @@ module Analyzer::Python
         @logger.debug "Analyzing #{path}"
 
         file_content = read_file_content(path)
-        lines = file_content.lines
-        next unless lines.any?(&.includes?("bottle"))
+        next unless file_content.includes?("bottle")
+        lines = file_content.lines.map { |line| line.includes?('#') ? strip_python_comment(line) : line }
 
         router_prefixes = collect_router_prefixes(lines)
 
@@ -92,6 +92,7 @@ module Analyzer::Python
         # no router object, so the tree-sitter extractor (which gates
         # on `<router>.<attr>`) doesn't match it.
         lines.each_with_index do |line, line_index|
+          next unless line.includes?('@') || line.includes?(".route(")
           effective_line = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, line_index, line) : line
           stripped = effective_line.gsub(" ", "")
           # `@deco` (contiguous in the source by both regex shapes) is a
@@ -214,6 +215,7 @@ module Analyzer::Python
       mounts = [] of Tuple(::String, ::String, ::String)
 
       lines.each_with_index do |line, index|
+        next unless line.includes?("Bottle") || line.includes?(".mount(")
         stripped = line.gsub(" ", "")
         if stripped.includes?("Bottle(") && (instance_match = stripped.match(BOTTLE_INSTANCE_RE))
           prefixes[instance_match[1]] ||= [""]
