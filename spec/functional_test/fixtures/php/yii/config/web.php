@@ -1,6 +1,6 @@
 <?php
 
-$params = require __DIR__ . '/params.php';
+$params = require __DIR__ . '/params.php'; $example = "'rules' => ['phantom' => 'site/ghost']";
 
 $config = [
     'id' => 'basic',

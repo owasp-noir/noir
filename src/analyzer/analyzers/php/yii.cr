@@ -28,9 +28,12 @@ module Analyzer::Php
                     !!content.match(/class\s+\w+Controller\s+extends/))
       return endpoints unless url_manager || controller
 
-      content = php_code(content)
-      endpoints.concat(analyze_url_manager(path, content)) if url_manager
-      endpoints.concat(analyze_controller(path, content, include_callee)) if controller
+      lexer = Noir::PhpLexer.new(content)
+      content = lexer.without_comments
+      # The rules parser reads source slices for scalar options, so it must
+      # see the same comment-masked text it did before this lexical guard.
+      endpoints.concat(analyze_url_manager(path, content, Noir::PhpLexer.new(content))) if url_manager
+      endpoints.concat(analyze_controller(path, content, lexer, include_callee)) if controller
 
       endpoints
     end
@@ -82,16 +85,19 @@ module Analyzer::Php
     #
     # Only the rules array's own entries are rules: the `'k' => 'v'` pairs
     # inside an array-style rule are its options, not routes.
-    private def analyze_url_manager(path : String, content : String) : Array(Endpoint)
-      key = content.match(RULES_KEY_RE)
-      return [] of Endpoint unless key
-
-      lexer = Noir::PhpLexer.new(content)
-      open = key.end(0) - 1
-      close = lexer.matching_delimiter(open)
-      return [] of Endpoint unless close
-
-      rules_endpoints(lexer, (open + 1)...close, "", RuleSource.new(path, Noir::CharOffsets.new(content)), 0)
+    private def analyze_url_manager(path : String, content : String, lexer : Noir::PhpLexer) : Array(Endpoint)
+      offsets = Noir::CharOffsets.new(content)
+      pos = 0
+      while key = offsets.match(RULES_KEY_RE, pos)
+        open = offsets.end(key) - 1
+        pos = open + 1
+        if lexer.in_code?(open)
+          if close = lexer.matching_delimiter(open)
+            return rules_endpoints(lexer, (open + 1)...close, "", RuleSource.new(path, offsets), 0)
+          end
+        end
+      end
+      [] of Endpoint
     end
 
     # GroupUrlRule nesting beyond this is not followed.
@@ -308,7 +314,7 @@ module Analyzer::Php
       false
     end
 
-    private def analyze_controller(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+    private def analyze_controller(path : String, content : String, lexer : Noir::PhpLexer, include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
 
       controller_name = extract_controller_name(path, content)
@@ -342,18 +348,14 @@ module Analyzer::Php
       end
 
       # Scan action*() methods — the standard Yii2 controller action pattern.
-      offset = 0
       # Only public methods are actions; Yii never routes to a protected or
       # private `actionX()`.
       content.scan(/(?:^|[\s;{}])((?:(?:public|protected|private|static|final|abstract)\s+)*)function\s+action([A-Z]\w*)\s*\(([^)]*)\)\s*(?::\s*[^{;]+)?\{/) do |match|
+        method_start = offsets.begin(match)
+        next unless lexer.in_code?(offsets.begin(match, 2))
         next if match[1].matches?(/\b(?:protected|private)\b/)
         action_name = match[2]
         param_sig = match[3]
-        full_match = match[0]
-
-        method_start = content.index(full_match, offset)
-        next unless method_start
-        offset = method_start + full_match.size
 
         route_action = camel_to_dashed(action_name)
         route_path = "/#{controller_name}/#{route_action}"

@@ -11,7 +11,7 @@ class PostController extends Controller
     public function actionIndex()
     {
         $page = Yii::$app->request->get('page');
-        $limit = Yii::$app->request->get('limit');
+        $limit = Yii::$app->request->get('limit'); $example = ' public function actionGhost() {';
         return $this->render('index', ['page' => $page, 'limit' => $limit]);
     }
 

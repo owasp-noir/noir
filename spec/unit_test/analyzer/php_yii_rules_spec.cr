@@ -47,6 +47,13 @@ describe "Analyzer::Php::Yii urlManager rules" do
       PHP
   end
 
+  it "ignores comments after scalar REST options" do
+    yii_rule_routes(<<-'PHP').should eq(["GET /user", "HEAD /user"])
+      ['class' => 'yii\rest\UrlRule', 'controller' => 'user',
+       'pluralize' => false /* keep singular */, 'only' => ['index']],
+      PHP
+  end
+
   it "honours pluralize, only, except and extraPatterns on a REST rule" do
     yii_rule_routes(<<-'PHP').should eq([
       ['class' => 'yii\rest\UrlRule', 'controller' => 'person', 'pluralize' => false, 'only' => ['index', 'view']],
