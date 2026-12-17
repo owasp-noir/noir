@@ -16,8 +16,8 @@ module Analyzer::Php
   #     class (with an `execute()` method) maps to
   #     `/{frontName}/{controller}/{action}`.
   #
-  # We parse only `webapi.xml` / `routes.xml` (a Magento tree is full of
-  # other XML — `module.xml`, `di.xml`, `config.xml`, `acl.xml` …) and
+  # We parse only `webapi.xml`, `routes.xml`, and `module.xml` (a Magento tree is full of
+  # other XML — `di.xml`, `config.xml`, `acl.xml` …) and
   # controller classes under `/Controller/`.
   class Magento < PhpEngine
     analyzer_for "php_magento"
@@ -41,6 +41,7 @@ module Analyzer::Php
     # module_name + area -> frontName, built from routes.xml before the
     # parallel controller pass and read-only thereafter.
     @front_names = {} of String => String
+    @module_names = {} of String => String
 
     # Magento route configs live in XML alongside PHP controllers.
     protected def php_source_files : Array(String)
@@ -48,6 +49,7 @@ module Analyzer::Php
     end
 
     def analyze
+      @module_names = build_module_name_map
       @front_names = build_front_name_map
       ordered_file_scan { |path| analyze_file(path) }.each do |file_endpoints|
         result.concat(file_endpoints)
@@ -68,6 +70,35 @@ module Analyzer::Php
     end
 
     # -- routes.xml -> frontName map ------------------------------------
+
+    # Installed modules use paths such as vendor/magento/module-catalog,
+    # whose directory names cannot be converted to Magento_Catalog.
+    private def build_module_name_map : Hash(String, String)
+      map = {} of String => String
+
+      get_files_by_basename("module.xml").each do |path|
+        next unless path.ends_with?("/etc/module.xml")
+        next if PhpEngine.test_path?(base_relative_path(path))
+
+        begin
+          doc = Noir::XmlComments.parse(read_file_content(path))
+          root = doc.root
+          next unless root
+
+          each_child(root, "module") do |module_node|
+            name = xml_attr(module_node, "name")
+            next if name.empty?
+            module_root = Noir::PathScope.normalize_root(File.dirname(File.dirname(path)))
+            map[module_root] = name
+          end
+        rescue e
+          logger.debug "Error parsing Magento module.xml #{path}: #{e}"
+          Noir::SkippedFiles.record(tech, path, e.message.presence || e.class.name)
+        end
+      end
+
+      map
+    end
 
     private def build_front_name_map : Hash(String, String)
       map = {} of String => String
@@ -186,7 +217,10 @@ module Analyzer::Php
 
       vendor = parts[ctrl_index - 2]
       module_name = parts[ctrl_index - 1]
-      full_module = "#{vendor}_#{module_name}"
+      controller_root_end = path.rindex("/Controller/")
+      return unless controller_root_end
+      module_root = Noir::PathScope.normalize_root(path[0...controller_root_end])
+      full_module = @module_names[module_root]? || "#{vendor}_#{module_name}"
 
       rest = parts[(ctrl_index + 1)..]
       return if rest.empty?

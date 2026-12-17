@@ -1,5 +1,5 @@
 fixture: fixtures/php/magento/
-counts: {techs: 2, endpoints: 10}
+counts: {techs: 2, endpoints: 11}
 endpoints:
   # Web API (webapi.xml -> /rest prefix)
   - url: "/rest/V1/blog/posts"
@@ -30,6 +30,10 @@ endpoints:
   # Implements HttpGetActionInterface only; the imported (but unimplemented)
   # HttpPostActionInterface must NOT add POST.
   - url: "/blog/feed/view"
+    method: "GET"
+  # Composer-style modules use package directories, with the module name
+  # declared in etc/module.xml.
+  - url: "/catalog/product/view"
     method: "GET"
 # Controller/Support/Helper.php has only executeInternal() -> no endpoint.
 # php_magento + php_pure (suppressed in analysis)

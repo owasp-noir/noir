@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<config>
+    <router id="standard">
+        <route id="catalog" frontName="catalog">
+            <module name="Magento_Catalog"/>
+        </route>
+    </router>
+</config>
