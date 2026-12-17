@@ -74,8 +74,8 @@ module Analyzer::Php
         pos = next_pos
       end
 
-      # 2. Generic addRoute: $router->addRoute(['GET','POST'], '/path', handler)
-      add_route_regex = /\$router\s*->\s*addRoute\s*\(\s*\[([^\]]+)\]\s*,\s*['"]([^'"]+)['"]\s*,/mi
+      # 2. Generic addRoute: the method may be a string or an array.
+      add_route_regex = /\$router\s*->\s*addRoute\s*\(\s*(?:\[([^\]]+)\]|['"]([^'"]+)['"])\s*,\s*['"]([^'"]+)['"]\s*,/mi
       pos = 0
       loop do
         route_match = offsets.match(add_route_regex, pos)
@@ -86,21 +86,25 @@ module Analyzer::Php
           next
         end
 
-        methods = extract_methods_from_array(route_match[1])
-        route_path = route_match[2]
+        methods = if array_methods = route_match[1]?
+                    extract_methods_from_array(array_methods)
+                  else
+                    method = route_match[2]?.try(&.upcase) || ""
+                    ANY_ROUTE_HTTP_METHODS.includes?(method) ? [method] : [] of String
+                  end
+        route_path = route_match[3]
         full_path = build_full_path(prefix, route_path)
         route_line = base_line + offsets.line(offsets.begin(route_match)) - 1
 
         handler_body, next_pos, body_start_line = extract_inline_closure_body(offsets, offsets.end(route_match), base_line)
         handler_params = handler_body ? illuminate_request_params(handler_body) : [] of Param
+        params = extract_brace_path_params(full_path)
+        params.concat(handler_params)
+        params = dedup_params(params)
+        details = Details.new(PathInfo.new(file_path, route_line))
 
         methods.each do |http_method|
-          params = extract_brace_path_params(full_path)
-          params.concat(handler_params)
-          params = dedup_params(params)
-
-          details = Details.new(PathInfo.new(file_path, route_line))
-          endpoint = Endpoint.new(full_path, http_method, params, details.dup)
+          endpoint = Endpoint.new(full_path, http_method, params.dup, details.dup)
           attach_handler_callees(endpoint, handler_body, file_path, body_start_line) if include_callee
           endpoints << endpoint
         end
@@ -235,7 +239,8 @@ module Analyzer::Php
     private def extract_methods_from_array(methods_str : String) : Array(String)
       methods = [] of String
       methods_str.scan(/['"]([^'"]+)['"]/).each do |match|
-        methods << match[1].upcase
+        method = match[1].upcase
+        methods << method if ANY_ROUTE_HTTP_METHODS.includes?(method) && !methods.includes?(method)
       end
       methods
     end
