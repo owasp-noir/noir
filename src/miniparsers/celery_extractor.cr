@@ -32,11 +32,29 @@ module Noir::CeleryExtractor
       end
       constructors.concat(modules.map { |owner| "#{owner}.Celery" })
       decorators.concat(modules.map { |owner| "#{owner}.shared_task" })
-      unless constructors.empty?
-        PythonDeclarations.parse(source).attributes.each do |name, value|
+      if !constructors.empty? && source.includes?(".task")
+        bindings = PythonDeclarations.parse(source).attributes
+        apps = Set(String).new
+        aliases = Hash(String, Array(String)).new
+        bindings.each do |name, value|
           owner = value.partition('(')[0].strip
-          decorators << "#{name}.task" if constructors.includes?(owner)
+          if constructors.includes?(owner)
+            apps << name
+          elsif value.strip == owner && bindings.has_key?(owner)
+            (aliases[owner] ||= [] of String) << name
+          end
         end
+        pending_apps = apps.to_a
+        index = 0
+        while index < pending_apps.size
+          if children = aliases[pending_apps[index]]?
+            children.each do |name|
+              pending_apps << name if apps.add?(name)
+            end
+          end
+          index += 1
+        end
+        decorators.concat(apps.map { |name| "#{name}.task" })
       end
       next if decorators.empty?
       TS.walk(root) do |node|
