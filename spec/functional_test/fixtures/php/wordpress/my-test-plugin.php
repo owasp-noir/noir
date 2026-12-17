@@ -19,6 +19,7 @@ add_action('wp_ajax_save_settings', 'mtp_save_settings');
 // admin-post.php handlers.
 add_action('admin_post_export_csv', 'mtp_export_csv');
 add_action('admin_post_nopriv_public_submit', 'mtp_public_submit');
+$example_hook = "add_action('wp_ajax_phantom', 'mtp_get_user_data')";
 
 function mtp_get_user_data() {
     $id = isset($_REQUEST['user']) ? intval($_REQUEST['user']) : 0;
