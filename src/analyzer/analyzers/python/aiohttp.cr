@@ -55,8 +55,9 @@ module Analyzer::Python
     # reach a route whose verb has no dedicated `web.<method>()` shorthand
     # (e.g. `QUERY`, RFC 10008). Same free-form method capture as
     # ROUTE_DECO_RE/ADD_ROUTE_RE, so any verb works, not just QUERY.
-    WEB_ROUTE_RE  = /\bweb\.route\s*\(\s*[rf]?['"]([A-Za-z*]+)['"]\s*,\s*[rf]?['"]([^'"]*)['"]\s*,\s*(?:handler\s*=\s*)?(#{DOT_NATION})/
-    DEF_METHOD_RE = /^\s*(?:async\s+)?def\s+(#{METHODS_ALT})\s*\(/
+    WEB_ROUTE_RE   = /\bweb\.route\s*\(\s*[rf]?['"]([A-Za-z*]+)['"]\s*,\s*[rf]?['"]([^'"]*)['"]\s*,\s*(?:handler\s*=\s*)?(#{DOT_NATION})/
+    HANDLER_DEF_RE = /^\s*(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/
+    DEF_METHOD_RE  = /^\s*(?:async\s+)?def\s+(#{METHODS_ALT})\s*\(/
 
     # Spaces are stripped before the `add_<method>` match, so the route
     # path is re-extracted from the original (spaced) line. Precompile one
@@ -189,7 +190,12 @@ module Analyzer::Python
             end
           end
 
-          lines.each_with_index do |line, line_index|
+          handler_definitions = {} of ::String => Int32
+          lines.each_with_index do |source_line, line_index|
+            line = source_line.includes?('#') ? strip_python_comment(source_line) : source_line
+            if line.includes?("def ") && (definition = line.match(HANDLER_DEF_RE))
+              handler_definitions[definition[1]] ||= line_index
+            end
             stripped = line.gsub(" ", "")
 
             # Style B (continued): the method-first `@<router>.route("GET", "/path")`
@@ -361,7 +367,7 @@ module Analyzer::Python
 
           # Resolve add_X handler references by finding their def lines.
           handler_routes[path].each do |route_path, method, line_index, handler_name|
-            def_index = find_handler_def(lines, handler_name)
+            def_index = handler_definitions[handler_name.split(".").last]?
             if def_index.nil?
               if emit_external_handler_endpoint(
                    path,
@@ -780,10 +786,9 @@ module Analyzer::Python
 
     private def find_handler_def(lines : Array(::String), handler_name : ::String) : Int32?
       handler_name = handler_name.split(".").last
-      # `find_handler_def` runs once per route and used to recompile this
-      # matcher on every line of the file (the dominant aiohttp scan cost
-      # on handler-heavy apps). Compile once per call and gate the match
-      # behind a cheap substring check that any real `def <name>` satisfies.
+      # Imported handlers still need a one-off search in their source file.
+      # Compile once per call and gate the match behind a cheap substring
+      # check that any real `def <name>` satisfies.
       handler_def_re = /^\s*(async\s+)?def\s+#{handler_name}\s*\(/
       lines.each_with_index do |line, idx|
         next unless line.includes?("def") && line.includes?(handler_name)
