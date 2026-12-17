@@ -45,11 +45,13 @@ module Analyzer::Php
         content = read_file_content(path)
         mounts_in(path, content) if content.includes?("Folio::")
       end.flatten
-      if found.empty?
-        roots = get_files_by_basename("composer.json").select { |f| read_file_content(f).includes?(%("laravel/folio")) }.map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }
-        roots = [""] if roots.empty?
-        found = roots.map { |root| Mount.new(root, DEFAULT_DIR, "/", [] of Tuple(Regex, Array(String))) }
+      # An explicit mount suppresses the installer default only in its own project.
+      roots = get_files_by_basename("composer.json").select { |f| read_file_content(f).includes?(%("laravel/folio")) }.map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }
+      mounted_roots = found.map(&.root).to_set
+      roots.each do |root|
+        found << Mount.new(root, DEFAULT_DIR, "/", [] of Tuple(Regex, Array(String))) unless mounted_roots.includes?(root)
       end
+      found << Mount.new("", DEFAULT_DIR, "/", [] of Tuple(Regex, Array(String))) if found.empty?
       @mounts = found.sort_by { |mount| -(mount.root.size + mount.dir.size) }
       super
     end
