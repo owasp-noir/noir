@@ -58,7 +58,9 @@ module Analyzer::Php
     # together. Crystal's `String#includes?` is measurably slower than a
     # single precompiled `Regex#matches?` call, and this runs on every
     # `.php` file fed into the analyzer during a project-wide scan.
-    NAMESPACE_MARKER_RE = /Laminas\\|Zend\\|Mezzio\\/
+    NAMESPACE_MARKER_RE  = /Laminas\\|Zend\\|Mezzio\\/
+    HTTP_METHOD_ANY_RE   = /\b(?:HTTP_METHOD_ANY|METHOD_ANY)\b/i
+    HTTP_METHOD_TOKEN_RE = /\b(?:HTTP_METHOD_|METHOD_)?(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\b/i
 
     # Every PHP analyzer is fed every `.php` file in the scan, so this gate is
     # the only thing keeping Laminas off other frameworks' route files.
@@ -376,10 +378,10 @@ module Analyzer::Php
     end
 
     private def extract_http_methods(content : String) : Array(String)
-      return ANY_ROUTE_HTTP_METHODS if content.match(/HTTP_METHOD_ANY|METHOD_ANY/i)
+      return ANY_ROUTE_HTTP_METHODS if content.matches?(HTTP_METHOD_ANY_RE)
 
       methods = [] of String
-      content.scan(/['"]?(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)['"]?/i) do |match|
+      content.scan(HTTP_METHOD_TOKEN_RE) do |match|
         methods << match[1].upcase
       end
       methods.uniq
