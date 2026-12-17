@@ -16,8 +16,6 @@ module Analyzer::Php
       "hash"     => "hash",
     }
 
-    CI3_VERBS = %w[get post put patch delete options head cli]
-
     # group()/environment() bodies nested deeper than this are not followed:
     # each level is one recursion, and a hostile depth would overflow the
     # stack and kill the process.
@@ -311,12 +309,13 @@ module Analyzer::Php
         next if route_path == "default_controller" || route_path == "404_override" ||
                 route_path == "translate_uri_dashes"
 
-        # Only treat the second [...] as an HTTP verb when it's actually one;
-        # CI3 also uses keys like ['namespace'] or ['hostname'] for non-method config.
-        methods = if method_qualifier && CI3_VERBS.includes?(method_qualifier.downcase)
-                    [method_qualifier.upcase]
+        # CLI routes and other second keys do not accept HTTP requests.
+        # Bare $route['x'] = '...' matches any HTTP verb.
+        methods = if method_qualifier
+                    method = method_qualifier.upcase
+                    next unless ANY_ROUTE_HTTP_METHODS.includes?(method)
+                    [method]
                   else
-                    # Bare $route['x'] = '...' matches any HTTP verb.
                     ANY_ROUTE_HTTP_METHODS
                   end
 
@@ -401,7 +400,8 @@ module Analyzer::Php
     private def extract_methods_from_array(methods_str : String) : Array(String)
       methods = [] of String
       methods_str.scan(/['"]([^'"]+)['"]/) do |match|
-        methods << match[1].upcase
+        method = match[1].upcase
+        methods << method if ANY_ROUTE_HTTP_METHODS.includes?(method) && !methods.includes?(method)
       end
       methods
     end
