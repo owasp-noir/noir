@@ -14,6 +14,14 @@ def refresh(self, item_id: int, *, priority=0):
     return item_id
 
 
+worker = app
+
+
+@worker.task(name="inventory.alias")
+def alias_task(item_id: int):
+    return item_id
+
+
 def maintenance():
     pass
 

@@ -10,7 +10,7 @@ module Analyzer::Python
     def analyze
       ordered_scan_files(python_source_files) do |path|
         source = read_file_content(path)
-        next unless source.includes?("celery")
+        next unless source.includes?("celery") && source.includes?('@')
         Noir::CeleryExtractor.extract(source).map do |task|
           endpoint = message_consumer("celery", task.name, task.resolved, path, task.line, task.params, handler: task.handler)
           if queue = task.queue
