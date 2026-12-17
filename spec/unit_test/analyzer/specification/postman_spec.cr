@@ -50,6 +50,18 @@ describe "Postman Analyzer" do
     param_tuples(endpoint).should contain({"trace", "true", "query"})
   end
 
+  it "does not treat question marks in URL fragments as query parameters" do
+    endpoints = analyze_postman <<-JSON
+      {
+        "info": {"name": "Fragments", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "item": [{"name": "Item", "request": "https://api.example.test/items#section?ghost=1"}]
+      }
+      JSON
+
+    endpoints.map(&.url).should eq(["/items"])
+    endpoints.first.params.map(&.name).should be_empty
+  end
+
   it "honors disabled Postman params and derives path variables from raw URLs" do
     endpoints = analyze_postman <<-JSON
       {
@@ -381,15 +393,15 @@ end
 private def analyze_postman_with_files(files : Hash(String, String)) : Array(Endpoint)
   dir = File.tempname("postman_env")
   Dir.mkdir_p(dir)
-  collection = ""
+  collections = [] of String
   CodeLocator.instance.clear_all
   files.each do |name, content|
     path = File.join(dir, name)
     File.write(path, content)
     CodeLocator.instance.register_file(path, content)
-    collection = path if name.ends_with?(".postman_collection.json") || name == "collection.json"
+    collections << path if name.ends_with?(".postman_collection.json") || name == "collection.json"
   end
-  CodeLocator.instance.push(Noir::LocatorKeys::POSTMAN_JSON, collection)
+  collections.each { |path| CodeLocator.instance.push(Noir::LocatorKeys::POSTMAN_JSON, path) }
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(dir)])
   Analyzer::Specification::Postman.new(options).analyze
@@ -399,6 +411,18 @@ ensure
 end
 
 describe "Postman environment files" do
+  it "chooses a matching environment for each collection in the same directory" do
+    a = %({"info":{"name":"A","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},"item":[{"request":"{{apiUrl}}/items"}]})
+    b = %({"info":{"name":"B","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},"item":[{"request":"{{apiUrl}}/items"}]})
+    endpoints = analyze_postman_with_files({
+      "A.postman_collection.json"  => a,
+      "B.postman_collection.json"  => b,
+      "a.postman_environment.json" => %({"name":"A","values":[{"key":"apiUrl","value":"https://a.example/a"}]}),
+      "b.postman_environment.json" => %({"name":"B","values":[{"key":"apiUrl","value":"https://b.example/b"}]}),
+    })
+    endpoints.map(&.url).sort!.should eq(["/a/items", "/b/items"])
+  end
+
   it "applies a sibling environment and lets the collection variable win" do
     collection = <<-JSON
       {
