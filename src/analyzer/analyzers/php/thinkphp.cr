@@ -28,7 +28,8 @@ module Analyzer::Php
 
       include_callee = callees_needed?
 
-      content = php_code(read_file_content(path))
+      lexer = Noir::PhpLexer.new(read_file_content(path))
+      content = lexer.without_comments
 
       # 1. Explicit Route definitions
       if is_route
@@ -45,7 +46,7 @@ module Analyzer::Php
           end
         end
 
-        endpoints.concat(analyze_routes_content(content, base_prefix, path, include_callee))
+        endpoints.concat(analyze_routes_content(content, base_prefix, path, include_callee, lexer))
       end
 
       # 2. Implicit Controller auto-routing
@@ -61,10 +62,12 @@ module Analyzer::Php
                                        prefix : String,
                                        file_path : String,
                                        include_callee : Bool,
+                                       lexer : Noir::PhpLexer,
+                                       lexer_offset : Int32 = 0,
                                        base_line : Int32 = 1,
                                        depth : Int32 = 0) : Array(Endpoint)
       endpoints = [] of Endpoint
-      route_groups = extract_route_groups(content)
+      route_groups = extract_route_groups(content, lexer, lexer_offset)
       offsets = Noir::CharOffsets.new(content)
 
       # 1. Standard verb routes: Route::get('pattern', 'handler')
@@ -74,7 +77,7 @@ module Analyzer::Php
         route_match = offsets.match(verb_regex, pos)
         break unless route_match
 
-        if inside_group_body?(offsets.begin(route_match), route_groups)
+        if !lexer.in_code?(lexer_offset + offsets.begin(route_match)) || inside_group_body?(offsets.begin(route_match), route_groups)
           pos = offsets.end(route_match)
           next
         end
@@ -114,7 +117,7 @@ module Analyzer::Php
         route_match = offsets.match(rule_regex, pos)
         break unless route_match
 
-        if inside_group_body?(offsets.begin(route_match), route_groups)
+        if !lexer.in_code?(lexer_offset + offsets.begin(route_match)) || inside_group_body?(offsets.begin(route_match), route_groups)
           pos = offsets.end(route_match)
           next
         end
@@ -146,7 +149,7 @@ module Analyzer::Php
         route_match = offsets.match(resource_regex, pos)
         break unless route_match
 
-        if inside_group_body?(offsets.begin(route_match), route_groups)
+        if !lexer.in_code?(lexer_offset + offsets.begin(route_match)) || inside_group_body?(offsets.begin(route_match), route_groups)
           pos = offsets.end(route_match)
           next
         end
@@ -166,14 +169,14 @@ module Analyzer::Php
         route_groups.each do |group|
           new_prefix = group.prefix.empty? ? prefix : build_full_path(prefix, group.prefix)
           group_base_line = base_line + offsets.line(group.body_start) - 1
-          endpoints.concat(analyze_routes_content(group.body, new_prefix, file_path, include_callee, group_base_line, depth + 1))
+          endpoints.concat(analyze_routes_content(group.body, new_prefix, file_path, include_callee, lexer, lexer_offset + group.body_start, group_base_line, depth + 1))
         end
       end
 
       endpoints
     end
 
-    private def extract_route_groups(content : String) : Array(RouteGroup)
+    private def extract_route_groups(content : String, lexer : Noir::PhpLexer, lexer_offset : Int32) : Array(RouteGroup)
       groups = [] of RouteGroup
       group_regex = /Route::group\s*\(\s*['"]([^'"]*)['"]\s*,\s*(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/mi
       pos = 0
@@ -181,6 +184,11 @@ module Analyzer::Php
       loop do
         group_match = content.match(group_regex, pos)
         break unless group_match
+
+        unless lexer.in_code?(lexer_offset + group_match.begin(0))
+          pos = group_match.end(0)
+          next
+        end
 
         brace_pos = group_match.end(0) - 1 # opening '{'
         body_end = find_matching_php_close_brace(content, brace_pos)
@@ -217,7 +225,8 @@ module Analyzer::Php
     end
 
     private def inside_group_body?(pos : Int32, groups : Array(RouteGroup)) : Bool
-      groups.any? { |group| pos >= group.body_start && pos < group.body_end }
+      index = groups.bsearch_index { |group| group.body_end > pos }
+      index ? pos >= groups[index].body_start : false
     end
 
     private def extract_methods_from_string(methods_str : String) : Array(String)
