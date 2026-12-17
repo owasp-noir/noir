@@ -275,18 +275,21 @@ module Analyzer::Php
       params_body = [] of Param
       methods = [] of String
 
-      # Pure-PHP still emits a GET pseudo-endpoint per file even when no
-      # superglobals are present. Only the per-line param walk is gated.
-      if content.includes?("$_") || content.includes?("filter_input")
-        scan_superglobal_reads(php_code(content), params_query, params_body, methods)
-      end
+      has_superglobals = content.includes?("$_") || content.includes?("filter_input")
+      has_json_body = content.includes?("php://input")
+      if has_superglobals || has_json_body
+        code = php_code(content)
+        # Pure-PHP still emits a GET pseudo-endpoint per file even when no
+        # superglobals are present. Only the per-line param walk is gated.
+        scan_superglobal_reads(code, params_query, params_body, methods) if has_superglobals
 
-      # A JSON API reads its body from `php://input` instead of `$_POST`.
-      if content.includes?("php://input")
-        json_keys = php_input_json_keys(php_code(content))
-        if json_keys
-          methods << "POST"
-          json_keys.each { |name| params_body << Param.new(name, "", "json") }
+        # A JSON API reads its body from `php://input` instead of `$_POST`.
+        if has_json_body
+          json_keys = php_input_json_keys(code)
+          if json_keys
+            methods << "POST"
+            json_keys.each { |name| params_body << Param.new(name, "", "json") }
+          end
         end
       end
 
@@ -409,7 +412,7 @@ module Analyzer::Php
     # `customer` key. A method call (`$json->toArray()`) is not a key.
     private def php_input_json_keys(code : String) : Array(String)?
       json_vars = php_input_json_vars(code)
-      json_vars && php_json_keys(code, json_vars)
+      json_vars && php_json_keys(code, json_vars, Noir::PhpLexer.new(code))
     end
 
     # Variables holding the decoded JSON body, or nil when `code` does not
