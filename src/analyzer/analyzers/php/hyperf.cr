@@ -121,11 +121,10 @@ module Analyzer::Php
       lookbehind_start = Math.max(0, class_start - 800)
       prelude = content[lookbehind_start...class_start]
 
-      if attr_match = prelude.match(/#\[\s*(?:AutoController|Controller)\s*\(([^)]*)\)\s*\][^\n]*\n[^\n]*\z/m)
-        return extract_attribute_path(attr_match[1]) || ""
+      # php_code keeps docblocks, which may separate the attribute and class.
+      if attr_match = prelude.match(/#\[\s*(?:AutoController|Controller)(?:\s*\(([^)]*)\))?\s*\]\s*(?:\/\*\*[\s\S]*?\*\/\s*)*(?:(?:final|abstract|readonly)\s+)*\z/m)
+        return attr_match[1]?.try { |args| extract_attribute_path(args) } || ""
       end
-
-      return "" if prelude.match(/#\[\s*(?:AutoController|Controller)\s*\]\s*$/m)
 
       nil
     end
