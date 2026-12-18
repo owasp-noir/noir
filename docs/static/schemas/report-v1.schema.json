@@ -4,7 +4,7 @@
   "title": "OWASP Noir JSON report, schema version 1",
   "description": "The document `noir scan -f json` writes. `schema_version` names the major version of this contract: adding an optional field keeps it, and removing, renaming or retyping a field raises it. The schema lists every field Noir writes, so a report from a newer Noir 1.x can carry optional fields an older copy of this file does not know. Each line of `-f jsonl` output matches `#/$defs/jsonl_line`.",
   "type": "object",
-  "required": ["schema_version", "endpoints", "passive_results", "errors"],
+  "required": ["schema_version", "endpoints", "passive_results", "errors", "scan_technologies", "coverage"],
   "properties": {
     "schema_version": {
       "description": "Major version of this schema. Reports written before versioning carry no such field.",

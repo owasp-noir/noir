@@ -63,8 +63,8 @@ YAML
 
 reports=()
 for root in "${roots[@]}"; do
-  name=$(basename "$root")
-  report="$work/$name.json"
+  # Different fixture roots can share a basename (java/spring, kotlin/spring).
+  report="$work/${#reports[@]}-$(basename "$root").json"
   # Without `--strict`, noir exits nonzero only when the scan itself fails;
   # `set -e` stops here then, since there is no report to validate.
   "$noir" scan "$root" -f json --no-log -T --include-callee --ai-context \

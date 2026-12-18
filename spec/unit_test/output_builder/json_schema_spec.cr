@@ -269,6 +269,23 @@ describe "JSON report schema" do
     walker.errors.should be_empty
   end
 
+  it "includes scan metadata even when no scan ran" do
+    builder = OutputBuilderJson.new(create_test_options)
+    builder.io = IO::Memory.new
+    builder.print([] of Endpoint)
+    report = JSON.parse(builder.io.to_s)
+
+    report["scan_technologies"].as_a.should be_empty
+    report["coverage"]["openapi"]["status"].as_s.should eq("disabled")
+    %w[scan_technologies coverage].each do |key|
+      incomplete = report.as_h.dup
+      incomplete.delete(key)
+      walker = ReportSchemaWalker.new(schema_docs)
+      walker.check(JSON::Any.new(incomplete))
+      walker.errors.should eq(["$: required `#{key}` is missing"])
+    end
+  end
+
   it "rejects a field the schema does not declare" do
     report = full_report.as_h
     report["endpoints"].as_a[0].as_h["undeclared"] = JSON::Any.new("x")

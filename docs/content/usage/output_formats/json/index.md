@@ -23,7 +23,7 @@ Use `-f json` to get JSON. Logs go to stderr, so stdout holds only the JSON and 
 noir scan . -f json --no-log
 ```
 
-The result is an object with a `schema_version` number, an `endpoints` array, a `passive_results` array, an `errors` array, and a `scan_technologies` array. Its shape is published as a JSON Schema (see [Schema and versioning](#schema-and-versioning)). Each endpoint has the URL, HTTP method, and parameters (typed as `query`, `path`, `header`, `cookie`, `form`, `json`, `file`, `xml`, and others). It also has the source code location in `details.code_paths`, the analyzer that produced it in `details.technology`, and any security tags from taggers.
+The result is an object with a `schema_version` number, an `endpoints` array, a `passive_results` array, an `errors` array, a `scan_technologies` array, and a `coverage` object. Its shape is published as a JSON Schema (see [Schema and versioning](#schema-and-versioning)). Each endpoint has the URL, HTTP method, and parameters (typed as `query`, `path`, `header`, `cookie`, `form`, `json`, `file`, `xml`, and others). It also has the source code location in `details.code_paths`, the analyzer that produced it in `details.technology`, and any security tags from taggers.
 
 When more than one analyzer finds the same endpoint, for example a Go router and the project's OpenAPI document, Noir merges them into one entry. `details.technology` names the analyzer that won the merge, and `details.technologies` lists every analyzer that contributed, sorted and deduplicated. The list is only emitted when it holds two or more entries, so an endpoint seen by a single analyzer has only `technology`. A consumer that wants every source should read `technologies` when present and fall back to `[technology]` when it is absent.
 
@@ -206,7 +206,10 @@ A full report looks like this. It was produced with taggers enabled (`-T`), whic
   ],
   "passive_results": [],
   "errors": [],
-  "scan_technologies": ["crystal_kemal"]
+  "scan_technologies": ["crystal_kemal"],
+  "coverage": {
+    "openapi": {"enabled_analyzers": ["oas2", "oas3"], "documents_read": 0, "status": "no_documents"}
+  }
 }
 ```
 
@@ -266,7 +269,11 @@ If an analyzer crashes, Noir logs it, skips it, and continues with the other ana
   "errors": [
     { "tech": "go_gin", "message": "Index out of bounds" },
     { "tech": "rust_axum", "message": "skipped 2 files: src/gen.rs, src/vendor.rs; first error: ts_parser_parse_string returned null (timed out after 10000ms, or out of memory)" }
-  ]
+  ],
+  "scan_technologies": ["go_gin", "rust_axum"],
+  "coverage": {
+    "openapi": {"enabled_analyzers": ["oas2", "oas3"], "documents_read": 0, "status": "no_documents"}
+  }
 }
 ```
 
@@ -293,7 +300,10 @@ pipx run check-jsonschema \
 Every report begins with `schema_version`, the major version of that contract. Check it before reading the rest:
 
 ```sh
-jq -e '.schema_version == 1' report.json > /dev/null || echo "unsupported Noir report" >&2
+jq -e '.schema_version == 1' report.json > /dev/null || {
+  echo "unsupported Noir report" >&2
+  exit 1
+}
 ```
 
 What changes the version:

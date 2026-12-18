@@ -22,13 +22,12 @@ class OutputBuilderJson < OutputBuilder
     # it, since it reads the same as an older Noir that never reported one.
     # First, so a reader can check it before parsing the rest.
     document = {"schema_version" => SCHEMA_VERSION}.merge(report_document(endpoints, passive_results))
-    if technologies = @scan_technologies
-      document = document.merge({"scan_technologies" => technologies.sort})
-    end
-    if coverage = @openapi_coverage
-      ob_puts document.merge({"coverage" => {openapi: coverage.summary(analyzer_failures)}}).to_json
-    else
-      ob_puts document.to_json
-    end
+    # A standalone builder may have no scan metadata. In that case no
+    # technologies were selected and no OpenAPI analyzer ran.
+    coverage = @openapi_coverage || Noir::OpenAPICoverage.new
+    ob_puts document.merge({
+      "scan_technologies" => @scan_technologies.try(&.sort) || [] of String,
+      "coverage"          => {openapi: coverage.summary(analyzer_failures)},
+    }).to_json
   end
 end

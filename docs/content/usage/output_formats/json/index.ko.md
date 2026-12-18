@@ -23,7 +23,7 @@ Noir의 JSON 출력은 두 가지입니다.
 noir scan . -f json --no-log
 ```
 
-결과는 `schema_version` 숫자와 `endpoints`, `passive_results`, `errors`, `scan_technologies` 배열을 담은 객체입니다. 이 구조는 JSON Schema로 공개되어 있습니다([스키마와 버전](#스키마와-버전) 참고). 각 엔드포인트에는 URL, HTTP 메서드, 파라미터(타입: `query`, `path`, `header`, `cookie`, `form`, `json`, `file`, `xml` 등), 소스 코드 위치(`details.code_paths`), 엔드포인트를 만든 분석기(`details.technology`), 그리고 태거가 붙인 보안 태그가 들어갑니다.
+결과는 `schema_version` 숫자와 `endpoints`, `passive_results`, `errors`, `scan_technologies` 배열, 그리고 `coverage` 객체를 담습니다. 이 구조는 JSON Schema로 공개되어 있습니다([스키마와 버전](#스키마와-버전) 참고). 각 엔드포인트에는 URL, HTTP 메서드, 파라미터(타입: `query`, `path`, `header`, `cookie`, `form`, `json`, `file`, `xml` 등), 소스 코드 위치(`details.code_paths`), 엔드포인트를 만든 분석기(`details.technology`), 그리고 태거가 붙인 보안 태그가 들어갑니다.
 
 같은 엔드포인트를 여러 분석기가 찾으면(예: Go 라우터와 프로젝트의 OpenAPI 문서) Noir는 하나의 항목으로 합칩니다. `details.technology`는 병합에서 이긴 분석기이고, `details.technologies`는 기여한 모든 분석기를 정렬·중복 제거해 담은 목록입니다. 이 목록은 항목이 둘 이상일 때만 출력되므로, 분석기 하나만 찾은 엔드포인트에는 `technology`만 있습니다. 출처가 모두 필요하면 `technologies`를 읽고, 이 키가 없을 때는 `[technology]`로 대체하면 됩니다.
 
@@ -206,7 +206,10 @@ YAML, JSONL, TOML 출력에도 `requires`가 들어갑니다.
   ],
   "passive_results": [],
   "errors": [],
-  "scan_technologies": ["crystal_kemal"]
+  "scan_technologies": ["crystal_kemal"],
+  "coverage": {
+    "openapi": {"enabled_analyzers": ["oas2", "oas3"], "documents_read": 0, "status": "no_documents"}
+  }
 }
 ```
 
@@ -266,7 +269,11 @@ jq '
   "errors": [
     { "tech": "go_gin", "message": "Index out of bounds" },
     { "tech": "rust_axum", "message": "skipped 2 files: src/gen.rs, src/vendor.rs; first error: ts_parser_parse_string returned null (timed out after 10000ms, or out of memory)" }
-  ]
+  ],
+  "scan_technologies": ["go_gin", "rust_axum"],
+  "coverage": {
+    "openapi": {"enabled_analyzers": ["oas2", "oas3"], "documents_read": 0, "status": "no_documents"}
+  }
 }
 ```
 
@@ -293,7 +300,10 @@ pipx run check-jsonschema \
 모든 리포트는 이 계약의 주 버전인 `schema_version`으로 시작합니다. 나머지를 읽기 전에 먼저 확인하세요.
 
 ```sh
-jq -e '.schema_version == 1' report.json > /dev/null || echo "unsupported Noir report" >&2
+jq -e '.schema_version == 1' report.json > /dev/null || {
+  echo "unsupported Noir report" >&2
+  exit 1
+}
 ```
 
 버전이 바뀌는 기준은 다음과 같습니다.
