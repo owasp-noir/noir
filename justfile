@@ -228,6 +228,12 @@ test-func-one TESTER:
 test-func-lang LANG:
     NOIR_SPEC_DATA_PATH=spec/functional_test/testers/{{quote(LANG)}} scripts/compile_gate.sh crystal spec {{linux_link_flags}} spec/functional_test/data_testers_spec.cr spec/functional_test/testers/{{quote(LANG)}}
 
+# Validate real `-f json` reports against docs/static/schemas/report-v1.schema.json
+# (needs check-jsonschema: `pipx install check-jsonschema`).
+[group('development')]
+schema-check: build
+    scripts/validate_report_schema.sh
+
 # Check version consistency across all files.
 [group('development')]
 version-check:

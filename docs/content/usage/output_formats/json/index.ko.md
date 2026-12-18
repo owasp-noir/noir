@@ -23,7 +23,7 @@ Noir의 JSON 출력은 두 가지입니다.
 noir scan . -f json --no-log
 ```
 
-결과는 `endpoints`, `passive_results`, `errors`, `scan_technologies` 배열을 담은 객체입니다. 각 엔드포인트에는 URL, HTTP 메서드, 파라미터(타입: `query`, `path`, `header`, `cookie`, `form`, `json`, `file`, `xml` 등), 소스 코드 위치(`details.code_paths`), 엔드포인트를 만든 분석기(`details.technology`), 그리고 태거가 붙인 보안 태그가 들어갑니다.
+결과는 `schema_version` 숫자와 `endpoints`, `passive_results`, `errors`, `scan_technologies` 배열, 그리고 `coverage` 객체를 담습니다. 이 구조는 JSON Schema로 공개되어 있습니다([스키마와 버전](#스키마와-버전) 참고). 각 엔드포인트에는 URL, HTTP 메서드, 파라미터(타입: `query`, `path`, `header`, `cookie`, `form`, `json`, `file`, `xml` 등), 소스 코드 위치(`details.code_paths`), 엔드포인트를 만든 분석기(`details.technology`), 그리고 태거가 붙인 보안 태그가 들어갑니다.
 
 같은 엔드포인트를 여러 분석기가 찾으면(예: Go 라우터와 프로젝트의 OpenAPI 문서) Noir는 하나의 항목으로 합칩니다. `details.technology`는 병합에서 이긴 분석기이고, `details.technologies`는 기여한 모든 분석기를 정렬·중복 제거해 담은 목록입니다. 이 목록은 항목이 둘 이상일 때만 출력되므로, 분석기 하나만 찾은 엔드포인트에는 `technology`만 있습니다. 출처가 모두 필요하면 `technologies`를 읽고, 이 키가 없을 때는 `[technology]`로 대체하면 됩니다.
 
@@ -119,6 +119,7 @@ YAML, JSONL, TOML 출력에도 `requires`가 들어갑니다.
 
 ```json
 {
+  "schema_version": 1,
   "endpoints": [
     {
       "callees": [],
@@ -205,7 +206,10 @@ YAML, JSONL, TOML 출력에도 `requires`가 들어갑니다.
   ],
   "passive_results": [],
   "errors": [],
-  "scan_technologies": ["crystal_kemal"]
+  "scan_technologies": ["crystal_kemal"],
+  "coverage": {
+    "openapi": {"enabled_analyzers": ["oas2", "oas3"], "documents_read": 0, "status": "no_documents"}
+  }
 }
 ```
 
@@ -259,12 +263,17 @@ jq '
 
 ```json
 {
+  "schema_version": 1,
   "endpoints": [],
   "passive_results": [],
   "errors": [
     { "tech": "go_gin", "message": "Index out of bounds" },
     { "tech": "rust_axum", "message": "skipped 2 files: src/gen.rs, src/vendor.rs; first error: ts_parser_parse_string returned null (timed out after 10000ms, or out of memory)" }
-  ]
+  ],
+  "scan_technologies": ["go_gin", "rust_axum"],
+  "coverage": {
+    "openapi": {"enabled_analyzers": ["oas2", "oas3"], "documents_read": 0, "status": "no_documents"}
+  }
 }
 ```
 
@@ -277,6 +286,37 @@ jq '
 ```bash
 noir scan . -f json --no-log --strict > endpoints.json
 ```
+
+## 스키마와 버전
+
+JSON 리포트의 구조는 JSON Schema로 [`schemas/report-v1.schema.json`](https://owasp-noir.github.io/noir/schemas/report-v1.schema.json)에 공개되어 있습니다. CI에서 리포트를 검증하거나 연동 코드의 타입을 생성할 때 쓰세요. `ai_context` 객체는 별도 스키마인 [`schemas/ai-context.schema.json`](https://owasp-noir.github.io/noir/schemas/ai-context.schema.json)을 따르며, 리포트 스키마가 이를 참조합니다.
+
+```bash
+noir scan . -f json --no-log > report.json
+pipx run check-jsonschema \
+  --schemafile https://owasp-noir.github.io/noir/schemas/report-v1.schema.json report.json
+```
+
+모든 리포트는 이 계약의 주 버전인 `schema_version`으로 시작합니다. 나머지를 읽기 전에 먼저 확인하세요.
+
+```sh
+jq -e '.schema_version == 1' report.json > /dev/null || {
+  echo "unsupported Noir report" >&2
+  exit 1
+}
+```
+
+버전이 바뀌는 기준은 다음과 같습니다.
+
+*   **유지**: 선택 필드를 추가하거나, `protocol`, `param_type`, 태그 이름, `ai_context` 항목의 `kind`처럼 열린 어휘에 새 값을 추가하는 경우입니다. 스키마 파일은 그 자리에서 갱신됩니다. 모르는 필드는 무시하도록 작성하면 새 버전의 Noir가 만든 리포트도 그대로 읽을 수 있습니다.
+*   **올림**: 필드를 없애거나 이름을 바꾸는 경우, 타입을 바꾸는 경우, 선택 필드를 필수로 바꾸는 경우, 기존 값의 의미를 바꾸는 경우입니다. 새 버전은 `report-v2.schema.json` 같은 새 파일로 공개되고, 이전 파일은 원래 URL에 남습니다.
+*   **폐기 예정**: 없앨 필드는 먼저 스키마에 `"deprecated": true`로 표시하고, 설명에 대체 필드를 적습니다. Noir는 다음 주 버전까지 그 필드를 계속 기록합니다.
+
+스키마는 엄격합니다. Noir가 쓰는 필드를 모두 나열하고 그 밖의 필드는 거부합니다. 따라서 예전 사본에 고정된 검증기는 선택 필드가 추가된 새 리포트를 거부할 수 있습니다. 스키마는 URL에서 받아 쓰거나, Noir를 올릴 때 사본도 함께 갱신하세요.
+
+`schema_version`이 없는 리포트는 버전 관리 이전의 Noir가 만든 것입니다. 들어 있는 필드는 버전 1을 따르지만, `scan_technologies`나 `coverage`처럼 이후에 추가된 필드는 없을 수 있습니다.
+
+이 스키마는 `noir scan -f json`을 다룹니다. `-f jsonl`의 각 줄은 같은 파일의 `$defs/jsonl_line`에 맞고, `schema_version`은 들어가지 않습니다. YAML과 TOML 리포트도 같은 필드를 담지만 `schema_version`은 없습니다. 비교 리포트(`--diff-path`, `--diff-ref`)는 구조가 달라 이 스키마의 대상이 아닙니다.
 
 ## JSONL 출력
 

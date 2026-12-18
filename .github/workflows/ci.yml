@@ -84,6 +84,9 @@ jobs:
             spec:
               - *crystal
               - spec/**
+              # Published contracts the specs and the report check read.
+              - docs/static/schemas/**
+              - scripts/validate_report_schema.sh
             lint:
               - *crystal
               - .ameba.yml
@@ -576,6 +579,16 @@ jobs:
             echo "::endgroup::"
           done
           exit $failed
+      # The JSON report schema against real scans of every fixture language.
+      # The unit spec checks each model field by field; this checks the values
+      # analyzers actually emit. It runs after the suite, and whatever its
+      # result, so one failure does not hide the other. The report does not
+      # depend on the Crystal version, so the first matrix leg is enough.
+      - name: Validate JSON reports against the published schema
+        if: always() && steps.app-build.outcome == 'success' && strategy.job-index == 0
+        run: |
+          pipx install check-jsonschema==0.40.0
+          scripts/validate_report_schema.sh
       - name: Save Crystal compiler cache
         # From main only (a push or a manual run there), and only once both
         # programs were built: a key is written once, so a save after one
