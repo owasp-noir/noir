@@ -96,17 +96,16 @@ module Analyzer::CSharp
     # `Infrastructure/SecureBase.cs`), so a controller's base can be followed
     # to a framework one. A name declared more than once keeps every base.
     #
-    # The whole solution is read here, so instead of lexing every file a
-    # match is dropped when its own line puts it inside a comment or string.
-    # A declaration-shaped line inside a multiline string or block comment still matches this check.
+    # The whole solution is read here, so the declaration-shaped regex is a
+    # cheap file gate. Lex only its candidates and read declarations from the
+    # masked view, which also handles multiline comments and raw strings.
     private def local_base_classes : Hash(String, Array(String))
       bases = Hash(String, Array(String)).new
       get_files_by_extension(".cs").each do |file|
         content = read_file_content(file)
         next unless content.matches?(LOCAL_CLASS_BASE_RE)
-        prefix = LinePrefixScan.new(content.to_slice)
-        content.scan(LOCAL_CLASS_BASE_RE) do |m|
-          next unless prefix.code?(m.byte_begin)
+        masked = Noir::CSharpLexer.new(content).masked_source
+        masked.scan(LOCAL_CLASS_BASE_RE) do |m|
           parents = bases[m[1]] ||= [] of String
           parent = m[2].split('.').last
           parents << parent unless parents.includes?(parent)
@@ -115,39 +114,6 @@ module Analyzer::CSharp
         next
       end
       bases
-    end
-
-    # Whether the line text before a byte offset leaves it in code: no `//`,
-    # `/*` or `"` earlier on the line, and not a `*`-led `/* */` continuation.
-    # Offsets must be asked in increasing order; each byte is read once.
-    private class LinePrefixScan
-      @position = 0
-      @blocked = false
-      @line_blank = true
-
-      def initialize(@bytes : Bytes)
-      end
-
-      def code?(offset : Int32) : Bool
-        while @position < offset
-          byte = @bytes[@position]
-          if byte == '\n'.ord
-            @blocked = false
-            @line_blank = true
-            @position += 1
-            next
-          elsif byte == '"'.ord
-            @blocked = true
-          elsif byte == '/'.ord && (next_byte = @bytes[@position + 1]?) && (next_byte == '/'.ord || next_byte == '*'.ord)
-            @blocked = true
-          elsif byte == '*'.ord && @line_blank
-            @blocked = true
-          end
-          @line_blank = false unless byte.unsafe_chr.ascii_whitespace?
-          @position += 1
-        end
-        !@blocked
-      end
     end
 
     private def analyze_controller_file(file : String, bases : Hash(String, Array(String)), core_project : Bool,
