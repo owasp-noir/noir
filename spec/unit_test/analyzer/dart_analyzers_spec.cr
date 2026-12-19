@@ -30,6 +30,20 @@ ensure
 end
 
 describe Analyzer::Dart::Shelf do
+  it "ignores router calls inside multiline strings" do
+    source = <<-DART
+      import 'package:shelf_router/shelf_router.dart';
+      final router = Router();
+      final docs = '''
+        router.get('/fake', (request) => Response.ok('example'));
+      ''';
+      router.get('/real', (request) => Response.ok('ready'));
+      DART
+
+    endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Shelf)
+    endpoints.map(&.url).should eq(["/real"])
+  end
+
   # Every route used to pay O(offset) char<->byte seeks (`String#[]`,
   # `MatchData#end`, `char_index_to_byte_index`) once the file held one
   # multi-byte char, so a many-route non-ASCII file was quadratic.
