@@ -459,9 +459,11 @@ module Analyzer::Swift
     private def extract_params_from_line(line : String, endpoint : Endpoint, existing_path_params : Set(String))
       # Extract query parameters from req.query
       if line.includes?("req.query[") || line.includes?("req.query.get(")
-        match = line.match(/req\.query\[["']([^"']+)["']\]/) ||
-                line.match(/req\.query\.get\(["']([^"']+)["']\)/)
-        if match
+        line.scan(/req\.query\[["']([^"']+)["']\]/) do |match|
+          query_name = match[1]
+          endpoint.push_param(Param.new(query_name, "", "query"))
+        end
+        line.scan(/req\.query\.get\(["']([^"']+)["']\)/) do |match|
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
@@ -474,8 +476,7 @@ module Analyzer::Swift
 
       # Extract headers from req.headers
       if line.includes?("req.headers[")
-        match = line.match(/req\.headers\[["']([^"']+)["']\]/)
-        if match
+        line.scan(/req\.headers\[["']([^"']+)["']\]/) do |match|
           header_name = match[1]
           endpoint.push_param(Param.new(header_name, "", "header"))
         end
@@ -483,8 +484,7 @@ module Analyzer::Swift
 
       # Extract cookies from req.cookies
       if line.includes?("req.cookies[")
-        match = line.match(/req\.cookies\[["']([^"']+)["']\]/)
-        if match
+        line.scan(/req\.cookies\[["']([^"']+)["']\]/) do |match|
           cookie_name = match[1]
           endpoint.push_param(Param.new(cookie_name, "", "cookie"))
         end
@@ -492,8 +492,7 @@ module Analyzer::Swift
 
       # Extract path parameters from req.parameters.get
       if line.includes?("req.parameters.get(")
-        match = line.match(/req\.parameters\.get\(["']([^"']+)["']\)/)
-        if match
+        line.scan(/req\.parameters\.get\(["']([^"']+)["']\)/) do |match|
           param_name = match[1]
           if !existing_path_params.includes?(param_name)
             endpoint.push_param(Param.new(param_name, "", "path"))
