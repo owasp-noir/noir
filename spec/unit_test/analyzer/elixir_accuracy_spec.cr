@@ -147,6 +147,30 @@ describe "Absinthe custom root names" do
   end
 end
 
+describe "Absinthe field argument depth" do
+  it "does not treat resolver code as schema arguments" do
+    endpoints = scan_absinthe_project_endpoints({
+      "lib/schema.ex" => <<-ELIXIR,
+        defmodule App.Schema do
+          use Absinthe.Schema
+          query do
+            field :user, :user do
+              arg :id, :id
+              resolve fn _root, args, _resolution ->
+                case args do
+                  arg :ghost, :string
+                end
+              end
+            end
+          end
+        end
+        ELIXIR
+    })
+
+    endpoints.first.params.map(&.name).should eq(["id", "graphql_query_user"])
+  end
+end
+
 describe "Phoenix singular resources" do
   it "emits singleton REST routes without an id segment" do
     routes = scan_phoenix_routes({

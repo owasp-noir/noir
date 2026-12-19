@@ -172,7 +172,7 @@ module Analyzer::Elixir
             elsif m = line.match(IMPORT)
               block.imports << m[1]
             end
-          elsif depth > body_depth && (field = block.fields.last?) && (m = line.match(ARG))
+          elsif depth == body_depth + 1 && (field = block.fields.last?) && (m = line.match(ARG))
             field.args << {name: m[1], type: graphql_type(m[2])}
           end
         elsif m = comment_stripped.match(ROOT_OPEN)
