@@ -84,7 +84,8 @@ module Noir::RustRoutesMacro
     macro_text = source[start, MAX_INVOCATION]
     arm = enclosing_arm(macro_text, m[0].size, attr_open - start) || return
     shape = arm_shape(arm) || return
-    mod_vars = macro_text.scan(MOD_VAR_RE).map(&.[1])
+    macro_code = code[start, MAX_INVOCATION]
+    mod_vars = macro_code.scan(MOD_VAR_RE).map(&.[1])
     pos = 0
     inv = Regex.new("(?<![\\w])#{Regex.escape(m[1])}!\\s*\\(")
     while im = inv.match(code, pos)

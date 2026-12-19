@@ -139,6 +139,23 @@ describe Noir::RustRoutesMacro do
     Noir::RustRoutesMacro.extract(source)[0].entries.map { |e| {e.path, e.generated} }.should eq [{"/ext", false}, {"/in", true}]
   end
 
+  it "does not infer generated modules from macro comments" do
+    source = <<-RUST
+      macro_rules! mk {
+          ($({route: $r:literal, handler: $h:ident},)*) => {
+              // mod $h is documentation, not a transcriber item.
+              #[routes::routes(routes(
+                  $( $r => get($h::get) ),*
+              ))]
+              pub struct Api;
+          };
+      }
+      mk!({route: "/x", handler: external},);
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.generated).should eq [false]
+  end
+
   it "terminates on an unclosed attribute" do
     Noir::RustRoutesMacro.extract("#[routes::routes(routes(\"/a\" => get(a))\npub struct A;").should be_empty
   end
