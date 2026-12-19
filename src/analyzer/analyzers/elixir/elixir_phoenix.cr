@@ -27,6 +27,7 @@ module Analyzer::Elixir
     # Indices, not copies: `Endpoint` is a struct, and the param pass writes
     # the resolved handler back into `@result`.
     @controller_endpoint_index = Hash(String, Hash(String, Hash(String, Array(Int32)))).new
+    @bases_with_fq_controller_keys = Set(String).new
 
     # `get`/`post`/… → its precompiled route regex. `add_standard_route` runs
     # once per verb per line of every `.ex` file; `Regex.new` there recompiled
@@ -400,6 +401,7 @@ module Analyzer::Elixir
     # indexes under the full normalized form alone.
     private def build_controller_endpoint_index : Nil
       @controller_endpoint_index.clear
+      @bases_with_fq_controller_keys.clear
 
       @result.each_with_index do |endpoint, result_index|
         route_key = endpoint_route_map_key(endpoint)
@@ -409,6 +411,7 @@ module Analyzer::Elixir
         action = mapping.action
         mapped = mapping.controller
         norm = normalize_controller_ref(mapped)
+        @bases_with_fq_controller_keys << base if norm.includes?('.')
 
         by_base = @controller_endpoint_index[base] ||=
           Hash(String, Hash(String, Array(Int32))).new
@@ -444,8 +447,9 @@ module Analyzer::Elixir
     # cached content only after the cheap index lookup says the base has
     # fully-qualified controller keys at all.
     private def fq_controller_file?(path : String) : Bool
-      return false unless by_base = @controller_endpoint_index[configured_base_for(path)]?
-      return false unless by_base.each_key.any?(&.includes?('.'))
+      base = configured_base_for(path)
+      return false unless @bases_with_fq_controller_keys.includes?(base)
+      return false unless by_base = @controller_endpoint_index[base]?
       return false unless mod = extract_module_name(read_file_content(path))
       by_base.has_key?(normalize_controller_ref(mod))
     end
