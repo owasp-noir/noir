@@ -73,8 +73,12 @@ module Noir
           add_token(:semicolon, ";")
           advance
         when '.'
-          add_token(:dot, ".")
-          advance
+          if peek.ascii_number?
+            tokenize_number
+          else
+            add_token(:dot, ".")
+            advance
+          end
         when '"', '\''
           if JSLiteralScanner.quote_opens_string?(@chars, @position)
             tokenize_string
@@ -194,15 +198,59 @@ module Noir
       add_token(:string, string_value)
     end
 
+    # Keep the original spelling, including separators and BigInt suffixes.
+    # Only consume a prefix or exponent when a digit follows it.
     private def tokenize_number
-      number = String.build do |io|
-        while '0' <= @current_char <= '9' || @current_char == '.'
-          io << @current_char
-          advance
-        end
+      start = @position
+      base = radix_prefix
+      if base
+        advance
+        advance
       end
-
+      consume_digits(base || 10)
+      if @current_char == 'n'
+        advance
+      elsif !base
+        if @current_char == '.'
+          advance
+          consume_digits
+        end
+        consume_exponent
+      end
+      number = String.build(@position - start) do |io|
+        (start...@position).each { |i| io << @chars[i] }
+      end
       add_token(:number, number)
+    end
+
+    private def radix_prefix : Int32?
+      return unless @current_char == '0' && @position + 2 < @size
+
+      base = case peek
+             when 'x', 'X' then 16
+             when 'b', 'B' then 2
+             when 'o', 'O' then 8
+             else               return
+             end
+      base if @chars[@position + 2].ascii_number?(base)
+    end
+
+    private def consume_digits(base = 10)
+      while @current_char.ascii_number?(base)
+        advance
+        advance if @current_char == '_' && peek.ascii_number?(base)
+      end
+    end
+
+    private def consume_exponent
+      return unless @current_char.in?('e', 'E')
+      signed = peek.in?('+', '-')
+      first = @position + (signed ? 2 : 1)
+      return unless first < @size && @chars[first].ascii_number?
+
+      advance
+      advance if signed
+      consume_digits
     end
 
     private def tokenize_template_literal
