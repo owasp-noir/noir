@@ -502,6 +502,35 @@ describe Noir::TreeSitterKotlinKtorRouteExtractor do
       ])
     end
 
+    it "leaves ambiguous simple parent resources unresolved" do
+      alpha_root = <<-KT
+        @Resource("/alpha")
+        data object Root
+        KT
+      beta_root = <<-KT
+        @Resource("/beta")
+        data object Root
+        KT
+      child = <<-KT
+        @Resource("/articles")
+        class ArticleList(val root: Root, val limit: Int = 20)
+
+        fun Route.articleRoutes() {
+            get<ArticleList> { }
+        }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha_root) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta_root) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(child)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+
+      paths.has_key?("Root").should be_false
+      route = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(child, resource_paths: paths).first
+      route.not_nil!.path.should eq("/articles")
+      route.not_nil!.query_params.should eq(["limit"])
+    end
+
     it "skips an unresolved type-safe route instead of emitting the bare prefix" do
       source = <<-KT
         fun Application.module() {

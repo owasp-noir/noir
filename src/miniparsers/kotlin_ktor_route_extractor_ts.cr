@@ -261,14 +261,31 @@ module Noir
     # resolve either way.
     def compose_resources(raws : Array(RawResource)) : Hash(String, ResolvedResource)
       by_simple = Hash(String, RawResource).new
-      raws.each { |r| by_simple[r.simple_name] ||= r }
+      ambiguous_simple = Set(String).new
+      raws.each do |resource|
+        next if ambiguous_simple.includes?(resource.simple_name)
+        if by_simple.has_key?(resource.simple_name)
+          by_simple.delete(resource.simple_name)
+          ambiguous_simple << resource.simple_name
+        else
+          by_simple[resource.simple_name] = resource
+        end
+      end
 
       result = Hash(String, ResolvedResource).new
+      ambiguous_keys = Set(String).new
       raws.each do |r|
-        resolved = compose_resource(r, by_simple, Set(String).new, 0)
+        resolved = compose_resource(r, by_simple, ambiguous_simple, Set(String).new, 0)
         next if resolved.path.empty?
-        result[r.lexical_name] = resolved
-        result[r.simple_name] ||= resolved
+        [r.lexical_name, r.simple_name].uniq.each do |key|
+          next if ambiguous_keys.includes?(key)
+          if result.has_key?(key)
+            result.delete(key)
+            ambiguous_keys << key
+          else
+            result[key] = resolved
+          end
+        end
       end
       result
     end
@@ -279,6 +296,7 @@ module Noir
 
     private def compose_resource(r : RawResource,
                                  by_simple : Hash(String, RawResource),
+                                 ambiguous_simple : Set(String),
                                  visiting : Set(String),
                                  depth : Int32) : ResolvedResource
       if depth > Noir::TreeSitter::MAX_AST_DEPTH || visiting.includes?(r.lexical_name)
@@ -292,7 +310,12 @@ module Noir
       r.ctor_params.each do |param|
         next if param.type_name == r.simple_name
         if parent = by_simple[param.type_name]?
-          parent_resolved = compose_resource(parent, by_simple, visiting, depth + 1)
+          parent_resolved = compose_resource(parent, by_simple, ambiguous_simple, visiting, depth + 1)
+          parent_param_name = param.name
+          break
+        elsif ambiguous_simple.includes?(param.type_name)
+          # Keep the child path when the parent type name identifies more
+          # than one resource, and do not report the parent as a query input.
           parent_param_name = param.name
           break
         end
