@@ -87,14 +87,14 @@ module Analyzer::Elixir
 
         roots = group.flat_map(&.blocks.select(&.root))
         type_names = DEFAULT_ROOT_NAMES.dup
-        roots.each { |root| root.type_name.try { |name| type_names[root.key] = name } }
+        roots.each { |schema_root| schema_root.type_name.try { |name| type_names[schema_root.key] = name } }
 
-        roots.each do |root|
-          each_field(root, objects, Set(String).new) do |field|
+        roots.each do |schema_root|
+          each_field(schema_root, objects, Set(String).new) do |field|
             args = field.args.map { |arg| {name: external(arg[:name]), type: arg[:type]} }
             result << Analyzer::Specification::GraphqlSdlParser.field_endpoint(
-              field.path, field.line, root.key, external(field.name), args, field.return_type,
-              "elixir_absinthe", mount, type_names[root.key])
+              field.path, field.line, schema_root.key, external(field.name), args, field.return_type,
+              "elixir_absinthe", mount, type_names[schema_root.key])
           end
         end
       end

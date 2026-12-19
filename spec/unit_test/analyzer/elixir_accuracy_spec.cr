@@ -63,7 +63,7 @@ end
 describe "Absinthe Mix project namespaces" do
   it "resolves same-named imported objects within their own project" do
     endpoints = scan_absinthe_projects({
-      "alpha/mix.exs" => "defmodule Alpha.MixProject do\nend\n",
+      "alpha/mix.exs"       => "defmodule Alpha.MixProject do\nend\n",
       "alpha/lib/schema.ex" => <<-ELIXIR,
         defmodule Alpha.Schema do
           use Absinthe.Schema
@@ -80,7 +80,7 @@ describe "Absinthe Mix project namespaces" do
           end
         end
         ELIXIR
-      "beta/mix.exs" => "defmodule Beta.MixProject do\nend\n",
+      "beta/mix.exs"       => "defmodule Beta.MixProject do\nend\n",
       "beta/lib/schema.ex" => <<-ELIXIR,
         defmodule Beta.Schema do
           use Absinthe.Schema
@@ -364,7 +364,7 @@ end
 describe "Phoenix channel topic resolution" do
   it "keeps same-named channels isolated by Mix project" do
     endpoints = scan_phoenix_channels({
-      "alpha/mix.exs" => "defmodule Alpha.MixProject do\nend\n",
+      "alpha/mix.exs"       => "defmodule Alpha.MixProject do\nend\n",
       "alpha/lib/socket.ex" => <<-ELIXIR,
         defmodule Alpha.Socket do
           use Phoenix.Socket
@@ -377,7 +377,7 @@ describe "Phoenix channel topic resolution" do
           def handle_in("from_alpha", _payload, socket), do: {:noreply, socket}
         end
         ELIXIR
-      "beta/mix.exs" => "defmodule Beta.MixProject do\nend\n",
+      "beta/mix.exs"       => "defmodule Beta.MixProject do\nend\n",
       "beta/lib/socket.ex" => <<-ELIXIR,
         defmodule Beta.Socket do
           use Phoenix.Socket

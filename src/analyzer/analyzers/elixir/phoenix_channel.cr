@@ -106,8 +106,8 @@ module Analyzer::Elixir
       end
 
       per_file.each do |file_topics, file_modules|
-        file_topics.each do |key, file_topics|
-          topics[key].concat(file_topics.reject { |topic| topics[key].includes?(topic) })
+        file_topics.each do |key, declared_topics|
+          topics[key].concat(declared_topics.reject { |topic| topics[key].includes?(topic) })
         end
         modules.concat(file_modules)
       end

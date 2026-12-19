@@ -87,7 +87,7 @@ describe Analyzer::Elixir::Plug do
       ELIXIR
 
     plug_routes(source).should eq({
-      "POST /first"  => ["first:form"],
+      "POST /first" => ["first:form"],
       "GET /second" => ["second:query"],
     })
   end
