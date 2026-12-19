@@ -911,7 +911,8 @@ module Analyzer::Specification
     # `Endpoint` exists.
     protected def push_param_once(params : Array(Param), param : Param) : Nil
       return if param.name.empty?
-      return if params.any? { |existing| existing.name == param.name && existing.param_type == param.param_type }
+      identity = parameter_identity(param.name, param.param_type)
+      return if params.any? { |existing| parameter_identity(existing.name, existing.param_type) == identity }
       params << param
     end
 
