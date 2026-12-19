@@ -228,7 +228,7 @@ module Analyzer::Javascript
     # The base of the closest config directory above `path`, prepended to
     # `url`; the root route of a based app is the bare base.
     protected def with_config_base(url : String, path : String, bases : Hash(String, String)) : String
-      return url if bases.values.all?(&.empty?)
+      return url if bases.empty?
       dir = File.dirname(Noir::PathScope.expand(path))
       loop do
         if base = bases[dir]?
