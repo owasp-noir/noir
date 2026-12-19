@@ -112,36 +112,29 @@ module Analyzer::Erlang
       while match = HANDLE_CALL_START.match(content, offset)
         open_idx = match.byte_end(0) - 1
         close_idx = balanced_call_end(content, open_idx)
-        unless close_idx
-          offset = match.byte_end(0)
-          next
-        end
+        next_offset = match.byte_end(0)
 
-        arrow_idx = content.index("->", close_idx + 1)
-        unless arrow_idx
-          offset = close_idx + 1
-          next
-        end
-
-        between = content.byte_slice(close_idx + 1, arrow_idx - close_idx - 1)
-        unless between.strip.empty? || between.lstrip.starts_with?("when ")
-          offset = close_idx + 1
-          next
-        end
-
-        body_start = arrow_idx + 2
-        body = content.byte_slice(body_start, content.bytesize - body_start)
-        if call = ROUTE_CALL_START.match(body)
-          target_open = body_start + call.byte_end(0) - 1
-          if target_close = balanced_call_end(content, target_open)
-            target = content.byte_slice(target_open, target_close - target_open + 1)
-            if target.includes?("#req.method") || target.includes?("elli_request:method")
-              return call[1]
+        if close_idx
+          next_offset = close_idx + 1
+          if arrow_idx = content.index("->", close_idx + 1)
+            between = content.byte_slice(close_idx + 1, arrow_idx - close_idx - 1)
+            if between.strip.empty? || between.lstrip.starts_with?("when ")
+              body_start = arrow_idx + 2
+              body = content.byte_slice(body_start, content.bytesize - body_start)
+              if call = ROUTE_CALL_START.match(body)
+                target_open = body_start + call.byte_end(0) - 1
+                if target_close = balanced_call_end(content, target_open)
+                  target = content.byte_slice(target_open, target_close - target_open + 1)
+                  if target.includes?("#req.method") || target.includes?("elli_request:method")
+                    return call[1]
+                  end
+                end
+              end
             end
           end
         end
 
-        offset = close_idx + 1
+        offset = next_offset
       end
       nil
     end
