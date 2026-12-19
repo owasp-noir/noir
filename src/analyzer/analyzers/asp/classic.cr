@@ -67,6 +67,7 @@ module Analyzer::Asp
     # POST endpoint.
     FORM_TAG_RE    = /<form\b([^>]*)>/i
     FORM_ACTION_RE = /\baction\s*=\s*["']?([^"'\s>]*)/i
+    EXTERNAL_FORM_ACTION_RE = /\A(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/
 
     # Only an equality test is evidence the page handles POST; `<>` is the
     # opposite guard.
@@ -340,8 +341,8 @@ module Analyzer::Asp
     private def self_posting_form?(raw : String, path : String) : Bool
       return false unless raw.matches?(FORM_TAG_RE)
 
-      basename = File.basename(path).downcase
       markup = raw.gsub(HTML_COMMENT_RE, " ")
+      expected_paths = request_paths(path).map { |url| Noir::PathScope.expand(url).downcase }.to_set
 
       markup.scan(FORM_TAG_RE) do |match|
         action = match[1].match(FORM_ACTION_RE)
@@ -349,10 +350,13 @@ module Analyzer::Asp
         return true unless action
 
         target = action[1].strip
-        return true if target.empty? || target == "#"
+        return true if target.empty? || target.starts_with?('#')
+        next if target.matches?(EXTERNAL_FORM_ACTION_RE)
 
-        target = target.split('?').first.split('#').first.split('/').last.downcase
-        return true if target.empty? || target == basename
+        target_path = target.split('?').first.split('#').first
+        current_path = web_root_path(path, WEBROOT_MARKERS)
+        resolved_path = target_path.starts_with?('/') ? target_path : File.join(File.dirname(current_path), target_path)
+        return true if expected_paths.includes?(Noir::PathScope.expand(resolved_path).downcase)
       end
 
       false
