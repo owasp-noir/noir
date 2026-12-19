@@ -36,4 +36,4 @@ endpoints:
   - url: "/docs"
     method: "GET"
     callees:
-      - {name: "RealService.fetch", line: 4}
+      - {name: "RealService.fetch", line: 7}

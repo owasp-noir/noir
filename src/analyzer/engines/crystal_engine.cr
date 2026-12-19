@@ -453,7 +453,8 @@ module Analyzer::Crystal
           # .cr files. `read_file_content` prefers the cache and falls
           # back to File.read(utf-8, invalid: :skip); String#lines
           # chomps by default, matching File.read_lines for valid UTF-8.
-          collect_actions_into(index, read_file_content(path).lines, path)
+          source_lines = mask_crystal_heredocs(read_file_content(path).lines)
+          collect_actions_into(index, source_lines, path)
         rescue e
           logger.debug "crystal action index #{path}: #{e}"
           # A file missing from the action index costs the callees of every
