@@ -33,13 +33,15 @@ module Noir::ClojureCalleeExtractor
 
   def callees_for_body(body : String, file_path : String, start_line : Int32) : Array(Entry)
     entries = [] of Entry
-    scan_forms(body, 0, body.bytesize, file_path, start_line, entries)
+    line_index = Noir::ClojureScanner::LineIndex.new(body)
+    scan_forms(body, 0, body.bytesize, file_path, start_line, entries, line_index)
     entries.uniq
   end
 
   def function_callees(source : String, file_path : String) : Hash(String, Array(Entry))
     result = Hash(String, Array(Entry)).new
-    scan_function_definitions(source, 0, source.bytesize, file_path, result)
+    line_index = Noir::ClojureScanner::LineIndex.new(source)
+    scan_function_definitions(source, 0, source.bytesize, file_path, result, line_index)
     result
   end
 
@@ -47,7 +49,8 @@ module Noir::ClojureCalleeExtractor
                                         start_index : Int32,
                                         end_index : Int32,
                                         file_path : String,
-                                        result : Hash(String, Array(Entry)))
+                                        result : Hash(String, Array(Entry)),
+                                        line_index : Noir::ClojureScanner::LineIndex)
     i = start_index
     while i < end_index
       case source.byte_at(i).unsafe_chr
@@ -77,9 +80,9 @@ module Noir::ClojureCalleeExtractor
         symbol, after_symbol = read_symbol(source, symbol_start, form_end)
         base = base_symbol(symbol)
         if base == "defn" || base == "defn-"
-          collect_defn_callees(source, after_symbol, form_end, file_path, result)
+          collect_defn_callees(source, after_symbol, form_end, file_path, result, line_index)
         else
-          scan_function_definitions(source, after_symbol, form_end, file_path, result) unless quoted_form?(symbol)
+          scan_function_definitions(source, after_symbol, form_end, file_path, result, line_index) unless quoted_form?(symbol)
         end
 
         i = form_end + 1
@@ -93,7 +96,8 @@ module Noir::ClojureCalleeExtractor
                                    index : Int32,
                                    form_end : Int32,
                                    file_path : String,
-                                   result : Hash(String, Array(Entry)))
+                                   result : Hash(String, Array(Entry)),
+                                   line_index : Noir::ClojureScanner::LineIndex)
     name_start = skip_metadata(source, index, form_end)
     name, after_name = read_symbol(source, name_start, form_end)
     return if name.empty?
@@ -102,7 +106,7 @@ module Noir::ClojureCalleeExtractor
     return if body_start >= form_end
 
     body = source.byte_slice(body_start, form_end - body_start)
-    start_line = line_number_for(source, body_start, 1)
+    start_line = line_number_for(source, body_start, 1, line_index)
     result[name] = callees_for_body(body, file_path, start_line)
   end
 
@@ -161,7 +165,8 @@ module Noir::ClojureCalleeExtractor
                          end_index : Int32,
                          file_path : String,
                          start_line : Int32,
-                         entries : Array(Entry))
+                         entries : Array(Entry),
+                         line_index : Noir::ClojureScanner::LineIndex)
     i = start_index
     while i < end_index
       case source.byte_at(i).unsafe_chr
@@ -176,7 +181,7 @@ module Noir::ClojureCalleeExtractor
         # Syntax-quote of a bare symbol (`` `ns/handler ``) is the idiomatic
         # Pedestal tabular-route handler reference — capture it. Syntax-quoted
         # collections/strings stay code templates and are skipped.
-        i = scan_quoted_symbol(source, i, end_index, file_path, start_line, entries)
+        i = scan_quoted_symbol(source, i, end_index, file_path, start_line, entries, line_index)
       when '\''
         i = skip_quoted_form(source, i + 1, end_index)
       when '#'
@@ -190,7 +195,7 @@ module Noir::ClojureCalleeExtractor
           # rather than skipping it like an ordinary quote.
           symbol, after_symbol = read_symbol(source, i + 2, end_index)
           unless skip_callee?(symbol)
-            entries << {symbol, file_path, line_number_for(source, i, start_line)}
+            entries << {symbol, file_path, line_number_for(source, i, start_line, line_index)}
           end
           i = after_symbol
         else
@@ -203,10 +208,10 @@ module Noir::ClojureCalleeExtractor
         symbol_start = skip_ws_and_comments(source, i + 1, form_end)
         symbol, after_symbol = read_symbol(source, symbol_start, form_end)
         unless skip_callee?(symbol)
-          entries << {symbol, file_path, line_number_for(source, i, start_line)}
+          entries << {symbol, file_path, line_number_for(source, i, start_line, line_index)}
         end
 
-        scan_forms(source, after_symbol, form_end, file_path, start_line, entries) unless quoted_form?(symbol)
+        scan_forms(source, after_symbol, form_end, file_path, start_line, entries, line_index) unless quoted_form?(symbol)
         i = form_end + 1
       else
         i += 1
@@ -261,7 +266,8 @@ module Noir::ClojureCalleeExtractor
                                  limit : Int32,
                                  file_path : String,
                                  start_line : Int32,
-                                 entries : Array(Entry)) : Int32
+                                 entries : Array(Entry),
+                                 line_index : Noir::ClojureScanner::LineIndex) : Int32
     i = skip_ws_and_comments(source, index + 1, limit)
     return i if i >= limit
 
@@ -273,7 +279,7 @@ module Noir::ClojureCalleeExtractor
       # Auto-gensyms (`foo#`) only occur in macro templates, never as handler
       # references — leave them out.
       unless skip_callee?(symbol) || symbol.ends_with?('#')
-        entries << {symbol, file_path, line_number_for(source, index, start_line)}
+        entries << {symbol, file_path, line_number_for(source, index, start_line, line_index)}
       end
       after > i ? after : i + 1
     end
