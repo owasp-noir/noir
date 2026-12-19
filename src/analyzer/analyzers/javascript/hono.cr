@@ -21,14 +21,13 @@ module Analyzer::Javascript
       per_file = ordered_scan_files(get_files_by_extensions(DEFAULT_EXTENSIONS)) do |path|
         next if base_relative_path(path).includes?("/app/routes/") && owned_by_js_package?(path, honox)
         result = [] of Endpoint
-        static_dirs = [] of Hash(String, String)
         source = read_file_content(path)
         route_candidate = Noir::JSRouteExtractor.route_call_candidate?(source, on_routes: true)
         contract_candidate = Noir::TSContractExtractor.hono_candidate?(source)
-        next {result, static_dirs, nil} unless route_candidate || contract_candidate
+        next {result, nil} unless route_candidate || contract_candidate
 
         content = Noir::JSRouteExtractor.strip_js_comments(source)
-        next if Noir::JSRouteExtractor.other_shared_extractor_framework?(content, :hono)
+        next {result, nil} if Noir::JSRouteExtractor.other_shared_extractor_framework?(content, :hono)
         include_callee = callees_needed?
         route_candidate = Noir::JSRouteExtractor.route_call_candidate?(content, on_routes: true)
         callees_by_route = if include_callee && route_candidate
@@ -49,18 +48,14 @@ module Analyzer::Javascript
                        !Noir::JSRouteExtractor.minified_content?(content)
                       Noir::TSContractExtractor.hono_file(source, path, descriptors: content.includes?("@hono/zod-openapi"))
                     end
-        collect_static_paths(path, content, static_dirs, :hono)
-        {result, static_dirs, contracts}
+        {result, contracts}
       rescue e
         logger.debug "Parser failed for #{path}: #{e.message}"
-        {result || [] of Endpoint, static_dirs || [] of Hash(String, String), nil}
+        {result || [] of Endpoint, nil}
       end
 
       result = per_file.flat_map(&.[0])
-      static_dirs = per_file.flat_map(&.[1]).uniq! { |dir| {dir["static_path"], dir["file_path"]} }
-
-      result.concat(openapi_endpoints(per_file.compact_map(&.[2])))
-      process_js_static_dirs(static_dirs, result)
+      result.concat(openapi_endpoints(per_file.compact_map(&.[1])))
 
       result
     end
