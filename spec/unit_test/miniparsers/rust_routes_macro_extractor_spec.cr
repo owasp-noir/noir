@@ -170,6 +170,16 @@ describe Noir::RustRoutesMacro do
     Noir::RustRoutesMacro.extract(source).flat_map(&.entries.map(&.path)).should eq ["/real"]
   end
 
+  it "allows comments between route attributes and their owner" do
+    source = <<-RUST
+      #[routes::routes(routes("/real" => get(real)))]
+      /* comments may separate an outer attribute from its struct */
+      pub struct RealApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].owner.should eq("RealApi")
+  end
+
   it "decodes Rust escapes in ordinary route keys" do
     source = <<-RUST
       #[routes::routes(routes("/users/\\x7bid\\x7d" => get(show)))]

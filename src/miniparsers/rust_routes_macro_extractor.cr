@@ -48,7 +48,7 @@ module Noir::RustRoutesMacro
       r = ROUTES_RE.match(args) || next
       r_open = (r.end(0) - 1)
       r_close = matching_paren(args, r_open) || next
-      owner = OWNER_RE.match(source, attr_close + 1).try(&.[1]) || next
+      owner = OWNER_RE.match(code, attr_close + 1).try(&.[1]) || next
       base_line = source[0, attr_open + 1 + r_open + 1].count('\n') + 1
       body = args[(r_open + 1)...r_close]
       entries = [] of Entry
