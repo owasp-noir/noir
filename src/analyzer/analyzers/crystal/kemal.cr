@@ -191,18 +191,21 @@ module Analyzer::Crystal
       param_receiver = "env"
       param_lines = crystal_param_lines(lines)
       loop_bindings = crystal_loop_bindings(lines)
+      path_constants = crystal_path_constants(lines)
 
       lines.each_with_index do |line, index|
         bind_router_name(line, routers)
+        code_line = Noir::CrystalCalleeExtractor.strip_comment(line)
 
         # Collect public folder / serve_static info (used by post-pass)
-        if line.matches?(SERVE_STATIC_DISABLED_RE)
+        if (static_match = code_line.match(SERVE_STATIC_DISABLED_RE)) &&
+           crystal_code_position?(code_line, static_match.begin(0))
           @static_disabled_bases << file_base
         end
 
-        if line.includes?("public_folder")
+        if crystal_code_marker?(code_line, "public_folder")
           begin
-            split = line.split("public_folder")
+            split = code_line.split("public_folder")
 
             if split.size > 1
               match_data = split[1].match(/[=\(]\s*['"]?(.*?)['"]?\s*[\),]/)
@@ -244,6 +247,7 @@ module Analyzer::Crystal
         # Parse endpoint
         # `get "/x",` + `do |env|` puts the handler on the next line.
         route_line = line.rstrip.ends_with?(',') ? "#{line} #{lines[index + 1]?}" : line
+        route_line = expand_crystal_route_constant(route_line, path_constants)
         variants = loop_bindings[index]?.try(&.map { |binding| substitute_loop_vars(route_line, binding) }.uniq!) || [route_line]
         routes = variants.compact_map do |variant|
           endpoint = line_to_endpoint(variant)
@@ -372,17 +376,18 @@ module Analyzer::Crystal
 
       PARAM_ACCESSORS.each do |accessor, type|
         marker = "#{receiver}.#{accessor}"
-        if content.includes?(marker)
+        if crystal_code_marker?(content, marker)
           param = content.split(marker)[1].split("]")[0].gsub("\"", "").gsub("'", "")
           return Param.new(param, "", type)
         end
       end
 
-      if content.includes?(".fetch") && (match = content.match(PARAM_FETCH_RE)) && match[1] == receiver
+      if content.includes?(".fetch") && (match = content.match(PARAM_FETCH_RE)) &&
+         match[1] == receiver && crystal_code_position?(content, match.begin(0))
         return Param.new(match[3], "", match[2] == "body" ? "form" : match[2])
       end
 
-      if content.includes? "cookies.get_raw("
+      if crystal_code_marker?(content, "cookies.get_raw(")
         param = content.split("cookies.get_raw(")[1].split(")")[0].gsub("\"", "").gsub("'", "")
         return Param.new(param, "", "cookie")
       end

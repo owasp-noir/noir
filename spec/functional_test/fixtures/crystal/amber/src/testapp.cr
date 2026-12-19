@@ -54,3 +54,13 @@ Amber::Server.start
 
 # Controller-action route examples are string data, not registered routes.
 ROUTE_DOC = "Example: get '/quoted-controller-ghost', ApplicationController, :show"
+
+ROUTE_DOCS = <<-routes
+get "/heredoc-ghost", ApplicationController, :show
+routes
+
+HEREDOC_TEXT = "Example marker: <<-missing_terminator"
+get "/after-string-marker", ApplicationController, :index
+PARAM_DOC = "params.query[\"ghost\"]"
+PUBLIC_DOC = "public_folder \"ghost_public\""
+STATIC_DOC = "serve_static false"

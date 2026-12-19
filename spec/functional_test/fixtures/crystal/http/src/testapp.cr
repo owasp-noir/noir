@@ -44,6 +44,13 @@ server = HTTP::Server.new do |context|
   page = context.request.query_params["page"]?
   token = context.request.headers["X-API-KEY"]?
   sess = context.request.cookies["session"]?
+  doc = "context.request.query_params[\"ghost\"]"
+end
+
+# A path-like string inside a case expression does not make it an HTTP route.
+case "request.path"
+when "/quoted-case-ghost"
+  puts "documentation"
 end
 
 # Unrelated case (e.g. status/enum handling) that happens to contain a path-like literal.

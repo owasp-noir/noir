@@ -14,6 +14,7 @@ module Analyzer::Crystal
     WHEN_RE         = /(?:^|[^.\w])when\s+((?:"[^"]*"|'[^']*')(?:\s*,\s*(?:"[^"]*"|'[^']*'))*)(?=\s*(?:,|;|then\b|$))/
     WHEN_LITERAL_RE = /"([^"]*)"|'([^']*)'/
     PATH_CASE_RE    = /(?:^\s*|[=(]\s*|\breturn\s+)(case)\b.*\brequest\.path\b/
+    REQUEST_PATH_RE = /\brequest\.path\b/
     PATH_BRANCH_RE  = /^\s*(?:when|else)\b/
     # The handler's argument goes by any name (`HTTP::Server.new do |ctx|`,
     # `def call(ctx)`, or `ctx = context` inside one). The patterns above
@@ -51,7 +52,8 @@ module Analyzer::Crystal
         # this line closes once the line is scanned.
         one_line_case = false
         if stripped.includes?("case") && (case_match = stripped.match(PATH_CASE_RE)) &&
-           crystal_code_position?(stripped, case_match.begin(1))
+           crystal_code_position?(stripped, case_match.begin(1)) &&
+           (request_match = stripped.match(REQUEST_PATH_RE)) && crystal_code_position?(stripped, request_match.begin(0))
           case_column = case_match.begin(1)
           path_case_stack << {indent: indent, column: case_column, branch_indent: nil}
           one_line_case = stripped[case_column..].matches?(END_WORD_RE)
@@ -134,16 +136,20 @@ module Analyzer::Crystal
       # skip four PCRE2 scans when the prefix is absent.
       return Param.new("", "", "") unless content.includes?("context.request.")
 
-      if content.includes?("query_params") && (match = content.match(/context\.request\.query_params\[[^\]]*["']([^"'\]]+)["']/))
+      if content.includes?("query_params") && (match = content.match(/context\.request\.query_params\[[^\]]*["']([^"'\]]+)["']/)) &&
+         crystal_code_position?(content, match.begin(0))
         return Param.new(match[1], "", "query")
       end
-      if content.includes?("form_params") && (match = content.match(/context\.request\.form_params\[[^\]]*["']([^"'\]]+)["']/))
+      if content.includes?("form_params") && (match = content.match(/context\.request\.form_params\[[^\]]*["']([^"'\]]+)["']/)) &&
+         crystal_code_position?(content, match.begin(0))
         return Param.new(match[1], "", "form")
       end
-      if content.includes?("headers") && (match = content.match(/context\.request\.headers\[[^\]]*["']([^"'\]]+)["']/))
+      if content.includes?("headers") && (match = content.match(/context\.request\.headers\[[^\]]*["']([^"'\]]+)["']/)) &&
+         crystal_code_position?(content, match.begin(0))
         return Param.new(match[1], "", "header")
       end
-      if content.includes?("cookies") && (match = content.match(/context\.request\.cookies\[[^\]]*["']([^"'\]]+)["']/))
+      if content.includes?("cookies") && (match = content.match(/context\.request\.cookies\[[^\]]*["']([^"'\]]+)["']/)) &&
+         crystal_code_position?(content, match.begin(0))
         return Param.new(match[1], "", "cookie")
       end
 

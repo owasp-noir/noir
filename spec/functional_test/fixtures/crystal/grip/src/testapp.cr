@@ -61,8 +61,8 @@ class Application
 
     property environment : String = ENV["ENVIRONMENT"]? || "PRODUCTION"
 
-    scope "/api" do
-      scope "/v1" do
+    scope "/api/" do
+      scope "/v1/" do
         get "/", IndexController
         get "/:id", IndexController, as: :index
         post "/items", IndexController, as: :create
@@ -71,6 +71,10 @@ class Application
           get "/:user_id", UserController, as: :show
         end
       end
+    end
+
+    scope "/relative" do
+      get "child", IndexController
     end
 
     # Comments are not routes. Pre-fix the analyzer matched raw source
@@ -82,6 +86,8 @@ class Application
     get "/health", IndexController # a trailing comment must not break a real route
     # legacy: context.fetch_query_params["debug"] used to be read here
     ws "/chat", ChatController
+    get "health", IndexController # relative text is not a mounted route path
+    ws "chat", ChatController
   end
 end
 
@@ -89,4 +95,6 @@ app = Application.new
 app.run
 
 # Route syntax inside a normal string is documentation, not a route.
-ROUTE_DOC = "Example: get '/quoted-grip-ghost'"
+ROUTE_DOC         = "Example: get '/quoted-grip-ghost'"
+PARAM_DOC         = "context.fetch_query_params[\"ghost\"]"
+PERCENT_ROUTE_DOC = %q(get "/percent-ghost")

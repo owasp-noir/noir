@@ -23,6 +23,7 @@ get "/token" do
   env.params.body["client_id"].as(String)
   env.params.body["redirect_url"].as(String)
   env.params.body["grant_type"].as(String)
+  doc = "env.params.body[\"ghost\"]"
 end
 
 ws "/socket" do |socket|
@@ -76,8 +77,15 @@ get "/after-heredoc" do
   "still routed"
 end
 
+CONSTANT_PATH = "/constant-health"
+get CONSTANT_PATH do
+  "constant path"
+end
+
 Kemal.run
 
 # Route-shaped documentation after real routes must stay inert.
 ROUTE_DOC  = "Example: use get '/quoted-ghost' do to serve a page"
 ROUTER_DOC = "Example: api.get '/router-quoted-ghost' do"
+PUBLIC_DOC = "public_folder \"ghost_public\""
+STATIC_DOC = "serve_static false"

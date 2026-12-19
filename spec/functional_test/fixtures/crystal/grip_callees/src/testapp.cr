@@ -5,6 +5,7 @@ class IndexController
 
   def get(context : Context) : Context
     payload = HomeService.build
+    doc = "Pretend call: FakeService.run, result: #{TemplateRenderer.render(payload)}"
     context.json({"home" => payload}).halt
   end
 

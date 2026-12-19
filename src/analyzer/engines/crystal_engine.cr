@@ -34,8 +34,7 @@ module Analyzer::Crystal
 
       patterns = dependencies.map { |name| shard_dependency_re(name) }
       roots = [] of String
-      all_files.each do |file|
-        next unless File.basename(file) == "shard.yml"
+      get_files_by_basename("shard.yml").each do |file|
         begin
           content = read_file_content(file)
         rescue
@@ -94,9 +93,9 @@ module Analyzer::Crystal
       expanded_path = Noir::PathScope.expand(path)
 
       base_paths.any? do |root|
-        next false unless path_under_root?(expanded_path, root)
+        next false unless expanded_under_root?(expanded_path, root)
 
-        expanded_root = Noir::PathScope.expand(root)
+        expanded_root = expanded_root_for(root)
         expanded_root = expanded_root.rstrip('/') unless expanded_root == "/"
         relative = expanded_path[expanded_root.size..]?.try(&.lchop('/')) || ""
         relative.starts_with?("spec/")
@@ -133,6 +132,35 @@ module Analyzer::Crystal
     protected def normalize_crystal_interpolation(path : String) : String
       return path unless path.includes?("\#{")
       path.gsub(INTERPOLATION_RE) { |_| "{#{$~[1].strip}}" }
+    end
+
+    # Simple absolute route constants are common in Kemal apps (`PATH =
+    # "/users"; get PATH do … end`). Keep ambiguous reassignments out of the
+    # map so a same-named constant from another class cannot redirect a route.
+    CRYSTAL_PATH_CONSTANT_RE  = /^\s*([A-Z][A-Z0-9_]*)\s*=\s*["']([^"']*)["']\s*$/
+    CRYSTAL_ROUTE_CONSTANT_RE = /(?:^|[^.\w])(get|post|put|patch|delete|options|head|ws|query|trace)\s+([A-Z][A-Z0-9_]*)\b/
+
+    protected def crystal_path_constants(lines : Array(String)) : Hash(String, String)
+      constants = {} of String => String?
+      lines.each do |line|
+        content = line.lstrip
+        next if content.empty? || !content[0].in?('A'..'Z') || !content.includes?('=')
+        next unless match = Noir::CrystalCalleeExtractor.strip_comment(line).match(CRYSTAL_PATH_CONSTANT_RE)
+
+        name, value = match[1], match[2]
+        constants[name] = constants.has_key?(name) ? nil : value
+      end
+      constants.compact_map { |name, value| value ? {name, value} : nil }.to_h
+    end
+
+    protected def expand_crystal_route_constant(line : String, constants : Hash(String, String)) : String
+      return line if constants.empty?
+      match = line.match(CRYSTAL_ROUTE_CONSTANT_RE)
+      return line unless match && crystal_code_position?(line, match.begin(1))
+      path = constants[match[2]]?
+      return line unless path
+
+      "#{line[0...match.begin(2)]}\"#{path}\"#{line[match.end(2)..]}"
     end
 
     # `<collection>.each do |a|` / `do |key, value|`, where the collection is
@@ -339,6 +367,14 @@ module Analyzer::Crystal
     # wrapped over lines (`env.params.query[` / `"q"` / `]`) folded onto its
     # first line (see `Noir::CallFold`). Same size as `lines`.
     protected def crystal_param_lines(lines : Array(String)) : Array(String)
+      needs_fold = lines.any? do |line|
+        line.includes?("params") || line.includes?("request.") ||
+          line.includes?("cookies") || line.includes?("fetch_")
+      end
+      unless needs_fold
+        return lines.map { |line| Noir::CrystalCalleeExtractor.strip_comment(line).rstrip }
+      end
+
       Noir::CallFold.fold(lines) { |line| Noir::CrystalCalleeExtractor.strip_comment(line) }
     end
 
@@ -361,57 +397,8 @@ module Analyzer::Crystal
       first == '/' || first == '*' || first == '{'
     end
 
-    # Opening token of a Crystal heredoc: `<<-DELIM`, optionally quoted
-    # (`<<-'SQL'`). The delimiter must start with an uppercase letter or
-    # underscore — the universal Crystal convention (MD/HTML/SQL/EOF/…) —
-    # which keeps the matcher from firing on `arr << -value`. The negative
-    # lookbehind rejects a `<<-` that sits inside a string literal
-    # (`"<<-MD"`), so a stray quoted token can't open a phantom heredoc and
-    # blank the rest of the file.
-    HEREDOC_OPEN = /(?<!['"])<<-['"]?([A-Z_]\w*)/
-
-    # Crystal heredocs (`<<-DELIM … DELIM`) hold string data, never
-    # executable routing DSL. Real apps embed example code inside them —
-    # Lucky's own guide site documents routing with `get "/me" do … end`
-    # snippets inside `<<-MD … MD` markdown blocks, and noir was emitting
-    # every one of those as a live endpoint (70 of 90 endpoints on the
-    # Lucky website were heredoc examples). Blank out heredoc bodies before
-    # the per-line route/param scan, preserving line count so line numbers
-    # and the indentation-based namespace tracking stay accurate.
-    #
-    # A line that opens several heredocs at once (`foo(<<-A, <<-B)`) is
-    # handled with a FIFO of pending delimiters: A's body comes first, then
-    # B's, each closed by its own terminator.
     protected def mask_crystal_heredocs(lines : Array(String)) : Array(String)
-      return lines unless lines.any?(&.includes?("<<-"))
-
-      pending = [] of String
-      lines.map do |line|
-        if pending.empty?
-          if line.includes?("<<-")
-            Noir::CrystalCalleeExtractor.strip_comment(line).scan(HEREDOC_OPEN) do |match|
-              pending << match[1]
-            end
-          end
-          line
-        elsif heredoc_terminator?(line.lstrip, pending.first)
-          pending.shift
-          line
-        else
-          ""
-        end
-      end
-    end
-
-    # A heredoc terminator is the delimiter alone on its (optionally
-    # indented) line, allowed a trailing method/operator chain
-    # (`MD.strip`, `SQL)`). Requiring the next char to be a non-identifier
-    # avoids closing on a body line that merely starts with the delimiter
-    # word (`ENDPOINT` does not terminate `<<-END`).
-    private def heredoc_terminator?(stripped : String, delim : String) : Bool
-      return false unless stripped.starts_with?(delim)
-      rest = stripped[delim.size..]
-      rest.empty? || !(rest[0].alphanumeric? || rest[0] == '_')
+      Noir::CrystalCalleeExtractor.mask_heredoc_bodies(lines)
     end
 
     # Every file under a `public/` directory, plus each extra `{base, folder}`
@@ -496,13 +483,14 @@ module Analyzer::Crystal
         # the cheap extension gate so non-Crystal paths never hit the
         # lexer. Prefer `get_files_by_extension(".cr")` at the call site.
         next unless path.ends_with?(".cr")
-        next if crystal_dependency_path?(path)
+        next unless scan_accepts?(path)
         begin
           # Cache-first: detector already warmed CodeLocator for most
           # .cr files. `read_file_content` prefers the cache and falls
           # back to File.read(utf-8, invalid: :skip); String#lines
           # chomps by default, matching File.read_lines for valid UTF-8.
-          collect_actions_into(index, read_file_content(path).lines, path)
+          source_lines = mask_crystal_heredocs(read_file_content(path).lines)
+          collect_actions_into(index, source_lines, path)
         rescue e
           logger.debug "crystal action index #{path}: #{e}"
           # A file missing from the action index costs the callees of every
@@ -708,40 +696,18 @@ module Analyzer::Crystal
     # executable DSL. Callers pass a regex match's byte offset; scan only to
     # that point and track escaped quotes and Crystal's triple-quoted strings.
     protected def crystal_code_position?(content : String, byte_offset : Int32) : Bool
-      quote = nil.as(UInt8?)
-      triple_quoted = false
-      escaped = false
+      Noir::CrystalCalleeExtractor.code_position?(content, byte_offset)
+    end
+
+    # Parameter readers use quoted keys, but the accessor itself must be
+    # executable code rather than text inside a string literal.
+    protected def crystal_code_marker?(content : String, marker : String) : Bool
       offset = 0
-
-      while offset < byte_offset
-        byte = content.byte_at(offset)
-
-        if quote
-          if escaped
-            escaped = false
-          elsif byte == '\\'.ord
-            escaped = true
-          elsif triple_quoted && byte == '"'.ord && content.byte_slice(offset, 3) == "\"\"\""
-            quote = nil
-            triple_quoted = false
-            offset += 3
-            next
-          elsif !triple_quoted && byte == quote
-            quote = nil
-          end
-        elsif byte == '"'.ord && content.byte_slice(offset, 3) == "\"\"\""
-          quote = byte
-          triple_quoted = true
-          offset += 3
-          next
-        elsif byte == '"'.ord || byte == '\''.ord
-          quote = byte
-        end
-
-        offset += 1
+      while position = content.index(marker, offset)
+        return true if crystal_code_position?(content, position)
+        offset = position + marker.bytesize
       end
-
-      quote.nil?
+      false
     end
 
     # Match the first `verb "/path"` / `verb("/path")` on a comment-stripped

@@ -33,6 +33,7 @@ module Analyzer::Crystal
     # stdlib subcommand dispatch. `case ARGV.shift?` / `case ARGV[0]?` with
     # string `when` arms; `ARGV[0]? == "x"` / `ARGV == ["x", "--y"]` tests.
     ARGV_CASE      = /\bcase\s+ARGV(?:\.(?:shift|first)\??|\s*\[\s*0\s*\]\??)\s*$/
+    ARGV_CODE      = /\bARGV\b/
     ARGV_CASE_PEEK = /\bcase\s+ARGV(?:\s*\[|\.first\b)/
     WHEN_STRINGS   = /^\s*when\s+("[^"]*"(?:\s*,\s*"[^"]*")*)(?:\s+then\b|\s*$)/
     ARGV_SUB_EQ    = /\bARGV(?:\s*\[\s*0\s*\]\??|\.first\??)\s*[!=]=\s*"([^"]+)"/
@@ -58,11 +59,15 @@ module Analyzer::Crystal
         begin
           # Comment-cut first: a doc comment's `ARGV[0]` or `parser.on`
           # example is not the program reading input.
-          lines = read_file_content(path).lines.map { |line| Noir::CrystalCalleeExtractor.strip_comment(line) }
+          source_lines = Noir::CrystalCalleeExtractor.mask_heredoc_bodies(read_file_content(path).lines)
+          lines = source_lines.map { |line| Noir::CrystalCalleeExtractor.strip_comment(line) }
           content = lines.join('\n')
           next unless source_detector.detect(path, content)
           root_url = "cli://#{cli_binary_name(path)}"
-          emit_env = !content.matches?(WEB_RE)
+          has_web_entry = lines.any? do |line|
+            (match = line.match(WEB_RE)) && Noir::CrystalCalleeExtractor.code_position?(line, match.begin(0))
+          end
+          emit_env = !has_web_entry
           scan(lines, path, root_url, endpoints, emit_env)
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
@@ -141,35 +146,37 @@ module Analyzer::Crystal
           offset = chain.offset
         end
 
-        if m = line.match(CLIM_SUB)
+        if (m = line.match(CLIM_SUB)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           current_url = "#{root_url}/#{m[1]}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
-        if m = line.match(ADM_SUB)
+        if (m = line.match(ADM_SUB)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           sub = "#{root_url}/#{m[1]}"
           fetch_endpoint(endpoints, sub, path, line_no)
         end
 
         if m = line.match(OPT_LONG) || line.match(OPT_SHORT)
-          push_params(endpoints, targets, path, line_no, m[1].lstrip('-'), "flag")
+          if Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
+            push_params(endpoints, targets, path, line_no, m[1].lstrip('-'), "flag")
+          end
         end
-        if m = line.match(CLIM_OPTION)
+        if (m = line.match(CLIM_OPTION)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
         end
-        if m = line.match(CLIM_ARGUMENT)
+        if (m = line.match(CLIM_ARGUMENT)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "argument"))
         end
-        if m = line.match(ADM_FLAG)
+        if (m = line.match(ADM_FLAG)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
         end
-        if m = line.match(ADM_ARG)
+        if (m = line.match(ADM_ARG)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "argument"))
         end
 
         if m = line.match(ASSIGN)
           guards.delete(m[1])
         end
-        if line.includes?("ARGV")
+        if executable_argv?(line)
           if line.matches?(ARGV_CASE)
             cases << ArgvCase.new(targets, !line.matches?(ARGV_CASE_PEEK), line_no)
           else
@@ -184,11 +191,24 @@ module Analyzer::Crystal
           end
         end
         if emit_env
-          line.scan(ENV_INDEX) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
-          line.scan(ENV_FETCH) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
+          line.scan(ENV_INDEX) do |em|
+            next unless Noir::CrystalCalleeExtractor.code_position?(line, em.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
+          end
+          line.scan(ENV_FETCH) do |em|
+            next unless Noir::CrystalCalleeExtractor.code_position?(line, em.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
+          end
         end
       end
       cases.reverse_each { |frame| close_case(frame, endpoints, path) }
+    end
+
+    private def executable_argv?(line : String) : Bool
+      line.scan(ARGV_CODE) do |match|
+        return true if Noir::CrystalCalleeExtractor.code_position?(line, match.begin(0))
+      end
+      false
     end
 
     # The subcommands the line's ARGV comparisons name. A positional read
