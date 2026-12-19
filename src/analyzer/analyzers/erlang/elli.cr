@@ -338,6 +338,8 @@ module Analyzer::Erlang
     end
 
     private def extract_params(body : String, existing : Array(Param)) : Array(Param)
+      return [] of Param unless body.includes?("elli_request:")
+
       params = [] of Param
       seen = Set(Tuple(String, String)).new
       existing.each { |param| seen.add({param.name, param.param_type}) }
