@@ -112,6 +112,7 @@ module Noir::PythonCallBindings
     sites = [] of Site
     lines.each_with_index do |line, i|
       next if docstrings[i]?
+      next unless line.includes?(name)
       text = code_without_strings(line)
       next unless text.matches?(word)
       if text.matches?(/\A\s*(?:from|import)\s/)
