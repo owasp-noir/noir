@@ -145,7 +145,7 @@ module Analyzer::Crystal
           offset = chain.offset
         end
 
-        if m = line.match(CLIM_SUB)
+        if (m = line.match(CLIM_SUB)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           current_url = "#{root_url}/#{m[1]}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
@@ -159,16 +159,16 @@ module Analyzer::Crystal
             push_params(endpoints, targets, path, line_no, m[1].lstrip('-'), "flag")
           end
         end
-        if m = line.match(CLIM_OPTION)
+        if (m = line.match(CLIM_OPTION)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
         end
-        if m = line.match(CLIM_ARGUMENT)
+        if (m = line.match(CLIM_ARGUMENT)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "argument"))
         end
-        if m = line.match(ADM_FLAG)
+        if (m = line.match(ADM_FLAG)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
         end
-        if m = line.match(ADM_ARG)
+        if (m = line.match(ADM_ARG)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "argument"))
         end
 

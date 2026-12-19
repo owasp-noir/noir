@@ -16,7 +16,8 @@ parser.on("--example", "Documentation only")
 ENV["DOC_TOKEN"]
 examples
 
-WEB_DOC     = "HTTP::Server.new"
-ENV_DOC     = "ENV[\"GHOST_TOKEN\"]"
-OPTION_DOC  = "parser.on(\"--ghost\")"
-COMMAND_DOC = "register_sub_command help"
+WEB_DOC         = "HTTP::Server.new"
+ENV_DOC         = "ENV[\"GHOST_TOKEN\"]"
+OPTION_DOC      = "parser.on(\"--ghost\")"
+COMMAND_DOC     = "register_sub_command help"
+DECLARATION_DOC = "define_flag ghost; define_argument spare"
