@@ -325,8 +325,8 @@ module Analyzer::Cpp
     # Drogon would derive for a controller of that name.
     private def controller_scopes(content : String) : Array(ControllerScope)
       scopes = [] of ControllerScope
-      content.scan(/\b(?:class|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b/) do |match|
-        class_start = (content.char_index_to_byte_index(match.begin(0) || 0)) || 0
+      Noir::CppCalleeExtractor.each_code_match(content, /\b(?:class|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b/) do |match|
+        class_start = match.byte_begin(0)
         open_brace = Noir::CppCalleeExtractor.find_next_code_char(content, '{', class_start)
         next unless open_brace
 
@@ -346,8 +346,8 @@ module Analyzer::Cpp
 
     private def enclosing_namespaces(content : String, target : Int32) : Array(String)
       found = [] of Tuple(Int32, String)
-      content.scan(/\bnamespace\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*\{/) do |match|
-        ns_start = (content.char_index_to_byte_index(match.begin(0) || 0)) || 0
+      Noir::CppCalleeExtractor.each_code_match(content, /\bnamespace\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*\{/) do |match|
+        ns_start = match.byte_begin(0)
         open_brace = Noir::CppCalleeExtractor.find_next_code_char(content, '{', ns_start)
         next unless open_brace
         next if open_brace >= target
@@ -433,8 +433,8 @@ module Analyzer::Cpp
                                              line_index : Noir::CppCalleeExtractor::LineIndex) : Tuple(String, Int32)?
       range_start, range_end = range
       method_regex = @method_def_regexes[method_pattern] ||= /\b#{method_pattern}\s*\(/
-      content.scan(method_regex) do |match|
-        match_start = (content.char_index_to_byte_index(match.begin(0) || 0)) || 0
+      Noir::CppCalleeExtractor.each_code_match(content, method_regex) do |match|
+        match_start = match.byte_begin(0)
         next if match_start < range_start || match_start >= range_end
         next if call_context?(content, match_start)
 
@@ -463,8 +463,8 @@ module Analyzer::Cpp
 
     private def class_body_range(content : String, class_name : String) : SourceRange?
       class_regex = @class_decl_regexes[class_name] ||= /\b(?:class|struct)\s+#{Regex.escape(class_name)}\b/
-      content.scan(class_regex) do |match|
-        class_start = (content.char_index_to_byte_index(match.begin(0) || 0)) || 0
+      Noir::CppCalleeExtractor.each_code_match(content, class_regex) do |match|
+        class_start = match.byte_begin(0)
         open_brace = Noir::CppCalleeExtractor.find_next_code_char(content, '{', class_start)
         next unless open_brace
 
