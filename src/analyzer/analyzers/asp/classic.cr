@@ -150,6 +150,7 @@ module Analyzer::Asp
     private def analyze_page(path : String)
       raw = read_file_content(path)
       code = strip_vbscript_comments(server_code(raw)).gsub(CONTINUATION_RE, " ")
+      code_without_strings = strip_vbscript_comments(code, blank_strings: true)
 
       query = [] of Param
       body = [] of Param
@@ -159,6 +160,8 @@ module Analyzer::Asp
       saw_form_read = false
 
       code.scan(REQUEST_RE) do |match|
+        next if code.byte_at(match.byte_begin) != code_without_strings.byte_at(match.byte_begin)
+
         name = match[2]
         next if name.empty?
 
@@ -186,15 +189,14 @@ module Analyzer::Asp
       end
 
       code.scan(WRAPPER_RE) do |match|
+        next if code.byte_at(match.byte_begin) != code_without_strings.byte_at(match.byte_begin)
+
         ambiguous << match[1] unless match[1].empty?
       end
 
-      if code.matches?(BINARY_READ_RE)
-        blanked = strip_vbscript_comments(code, blank_strings: true)
-        if blanked.matches?(BINARY_READ_RE)
-          saw_form_read = true
-          body.concat(json_body_params(code, blanked))
-        end
+      if code_without_strings.matches?(BINARY_READ_RE)
+        saw_form_read = true
+        body.concat(json_body_params(code, code_without_strings))
       end
 
       ambiguous.each do |name|
@@ -212,7 +214,7 @@ module Analyzer::Asp
       # a bare `Request(...)` read could resolve to it, or when it posts
       # to itself — the dominant Classic ASP shape, where one URL both
       # renders the form on GET and handles it on POST.
-      posts = saw_form_read || ambiguous.present? || code.matches?(POST_METHOD_RE) || self_posting_form?(raw, path)
+      posts = saw_form_read || ambiguous.present? || code_without_strings.matches?(POST_METHOD_RE) || self_posting_form?(raw, path)
       return unless posts
 
       # QueryString remains available on POST requests too. Keep query
