@@ -1327,8 +1327,13 @@ module Analyzer::Go
     def framework_package_dirs(file_contents : Hash(String, String), import_marker : String | Array(String)) : Set(String)
       dirs = Set(String).new
       marker = import_marker_regex(import_marker)
+      markers = import_markers(import_marker)
       file_contents.each do |path, content|
-        dirs << File.dirname(path) if content_matches?(content, marker)
+        next unless content_matches?(content, marker)
+        imports = Noir::GoCalleeExtractor.extract_import_aliases(content)
+        if imports.each_value.any? { |import_path| markers.any? { |item| import_path == item || import_path.starts_with?("#{item}/") } }
+          dirs << File.dirname(path)
+        end
       end
       dirs
     end
@@ -1395,10 +1400,10 @@ module Analyzer::Go
     def framework_route_source_candidate?(content : String,
                                           dir : String,
                                           framework_dirs : Set(String),
-                                          import_marker : String | Array(String),
+                                          _import_marker : String | Array(String),
                                           extra_methods : Array(String),
                                           verb_calls : Bool = true) : Bool
-      return false unless content_matches?(content, import_marker_regex(import_marker)) || framework_dirs.includes?(dir)
+      return false unless framework_dirs.includes?(dir)
       go_route_source_candidate?(content, extra_methods, verb_calls)
     end
 

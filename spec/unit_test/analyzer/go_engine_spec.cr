@@ -11,6 +11,10 @@ class GoEngineSpecHarness < Analyzer::Go::GoEngine
     group_seed_call = Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(\\s*([\\w.]+(?:\\s*\\(\\s*\\))?)")
     group_decl_file?(content, group_method, seed, group_call, group_seed_call)
   end
+
+  def test_framework_route_source_candidate?(content : String, dir : String, dirs : Set(String), marker : String)
+    framework_route_source_candidate?(content, dir, dirs, marker, [] of String)
+  end
 end
 
 describe Analyzer::Go::GoEngine do
@@ -100,6 +104,19 @@ describe Analyzer::Go::GoEngine do
 
     it "continues to admit literal group paths without a string seed" do
       harness.test_group_decl_file?("router.Group(\"/api\")", "Group", Hash(String, String).new).should be_true
+    end
+  end
+
+  describe "#framework_package_dirs" do
+    it "requires a real framework import and accepts aliased versioned imports" do
+      files = {
+        "/app/main.go"    => "package main\nimport echo \"github.com/labstack/echo/v4\"\n",
+        "/docs/example.go" => "package example\n// github.com/labstack/echo/v4\nvar example = \"github.com/labstack/echo/v4\"\n",
+      }
+      dirs = harness.framework_package_dirs(files, "github.com/labstack/echo")
+
+      dirs.should eq(Set{ "/app" })
+      harness.test_framework_route_source_candidate?("router.GET(\"/phantom\", handler)", "/docs", dirs, "github.com/labstack/echo").should be_false
     end
   end
 
