@@ -103,6 +103,11 @@ module Analyzer::Kotlin
       names
     end
 
+    def self.potential_kotlin_annotation_declaration?(content : String) : Bool
+      return false unless content.includes?("annotation")
+      Noir::KotlinSourceMask.visible(content).matches?(/\bannotation\s+class\b/)
+    end
+
     private struct SpringInterfaceRouteEntry
       getter route : SpringRoute
       getter path : String
@@ -648,10 +653,11 @@ module Analyzer::Kotlin
       declared = Noir::TreeSitterKotlinRouteExtractor::MetaCandidates.new
       file_list.each do |path|
         content = read_file_content(path)
-        next unless content.includes?("annotation")
+        next unless self.class.potential_kotlin_annotation_declaration?(content)
+        code = Noir::KotlinSourceMask.visible(content)
         package, names = Noir::TreeSitterKotlinRouteExtractor.annotation_declarations(content)
         mappings = Noir::TreeSitterKotlinRouteExtractor::MetaMappings.new
-        if content.includes?("annotation class") && content.matches?(SPRING_MAPPING_ANNOTATION_RE)
+        if code.matches?(/\bannotation\s+class\b/) && code.matches?(SPRING_MAPPING_ANNOTATION_RE)
           Noir::TreeSitter.parse_kotlin(content) do |root|
             Noir::TreeSitterKotlinRouteExtractor.extract_meta_mappings_from(
               root, content, mappings, string_constants, local_string_constants[path]? || Hash(String, String).new

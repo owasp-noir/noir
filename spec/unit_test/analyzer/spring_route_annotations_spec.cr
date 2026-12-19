@@ -145,3 +145,11 @@ describe "Analyzer::Kotlin::Spring.companion_object_names" do
     Analyzer::Kotlin::Spring.companion_object_names("class Holder { companion object Named } ").should eq(["Named"])
   end
 end
+
+describe "Analyzer::Kotlin::Spring.potential_kotlin_annotation_declaration?" do
+  it "rejects annotation declarations shown only in comments and strings" do
+    Analyzer::Kotlin::Spring.potential_kotlin_annotation_declaration?("// annotation class Fake").should be_false
+    Analyzer::Kotlin::Spring.potential_kotlin_annotation_declaration?("val docs = \"annotation class Fake\"").should be_false
+    Analyzer::Kotlin::Spring.potential_kotlin_annotation_declaration?("annotation class Admin").should be_true
+  end
+end
