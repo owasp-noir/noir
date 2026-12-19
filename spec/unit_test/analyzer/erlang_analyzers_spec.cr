@@ -261,6 +261,27 @@ describe "Analyzer::Erlang::Cowboy" do
       ])
     end
   end
+
+  it "extracts quoted Cowboy binding and query field names" do
+    files = {
+      "src/router.erl" => "routes() -> [{\"/users/:id\", quoted_params, []}].",
+      "src/quoted_params.erl" => <<-'ERL',
+        -module(quoted_params).
+        init(Req, State) ->
+          _ = cowboy_req:binding('item-id', Req),
+          #{'extra-id' := _} = cowboy_req:bindings(Req),
+          _ = cowboy_req:match_qs([{'filter-by', [], undefined}], Req),
+          {ok, Req, State}.
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      ep = Analyzer::Erlang::Cowboy.new(options).analyze.first
+      ep.not_nil!.params.map { |param| {param.name, param.param_type} }.should eq([
+        {"id", "path"}, {"item-id", "path"}, {"extra-id", "path"}, {"filter-by", "query"},
+      ])
+    end
+  end
 end
 
 describe "Analyzer::Erlang::Elli" do

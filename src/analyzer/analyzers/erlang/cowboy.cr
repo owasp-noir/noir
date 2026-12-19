@@ -67,9 +67,9 @@ module Analyzer::Erlang
     REQ_METHOD_REGEX              = /cowboy_req:method\s*\(/
     COWBOY_REST_REGEX             = /(?:-(?:behaviour|behavior)\s*\(\s*cowboy_rest\s*\)|\{\s*cowboy_rest\s*,)/
 
-    BINDING_REGEX        = /cowboy_req:binding\s*\(\s*([a-z][A-Za-z0-9_@]*)/
+    BINDING_REGEX        = /cowboy_req:binding\s*\(\s*(?:'((?:[^'\\]|\\.)*)'|([a-z][A-Za-z0-9_@]*))/
     BINDINGS_MAP_MATCH   = /#\{([^}]*)\}\s*=\s*cowboy_req:bindings\s*\(/
-    MAP_ATOM_KEY_REGEX   = /\b([a-z][A-Za-z0-9_@]*)\s*:=/
+    MAP_ATOM_KEY_REGEX   = /(?:'((?:[^'\\]|\\.)*)'|\b([a-z][A-Za-z0-9_@]*))\s*:=/
     MATCH_QS_START       = /cowboy_req:match_qs\s*\(\s*\[/
     MATCH_COOKIE_START   = /cowboy_req:match_cookies\s*\(\s*\[/
     PARSE_QS_ASSIGN      = /([A-Z_][A-Za-z0-9_]*)\s*=\s*cowboy_req:parse_qs\s*\(/
@@ -82,7 +82,7 @@ module Analyzer::Erlang
     # whose first element is the field name (`{token, nonempty}`,
     # `{page, int, 1}`). Only that leading atom is the parameter — the
     # rest is the constraint and its default.
-    QS_FIELD_REGEX = /\A\{?\s*([a-z][A-Za-z0-9_@]*)/
+    QS_FIELD_REGEX = /\A\{?\s*(?:'((?:[^'\\]|\\.)*)'|([a-z][A-Za-z0-9_@]*))/
 
     # Verbs that can carry a request body. Handler params are collected
     # per module rather than per clause, so a module that both serves GET
@@ -437,14 +437,16 @@ module Analyzer::Erlang
       seen = Set(Tuple(String, String)).new
 
       content.scan(BINDING_REGEX) do |m|
-        name = m[1]
-        params << Param.new(name, "", "path") if seen.add?({name, "path"})
+        if name = m[1]? || m[2]?
+          params << Param.new(name, "", "path") if seen.add?({name, "path"})
+        end
       end
 
       content.scan(BINDINGS_MAP_MATCH) do |m|
         m[1].scan(MAP_ATOM_KEY_REGEX) do |k|
-          name = k[1]
-          params << Param.new(name, "", "path") if seen.add?({name, "path"})
+          if name = k[1]? || k[2]?
+            params << Param.new(name, "", "path") if seen.add?({name, "path"})
+          end
         end
       end
 
@@ -499,7 +501,9 @@ module Analyzer::Erlang
         if list = balanced_span(content, bracket, '[', ']')
           split_top_level(list[1...-1]).each do |entry|
             if field = entry.match(QS_FIELD_REGEX)
-              yield field[1]
+              if name = field[1]? || field[2]?
+                yield name
+              end
             end
           end
         end
