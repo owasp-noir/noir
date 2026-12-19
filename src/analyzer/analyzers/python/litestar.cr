@@ -263,12 +263,23 @@ module Analyzer::Python
     private def collect_router_edges(path : ::String, base_path : ::String, source : ::String,
                                      routers : Set(::String), edges : Array(Tuple(::String, ::String, ::String))) : Nil
       return unless source.includes?("Router") || source.includes?("Litestar")
+      lines = source.split("\n")
+      docstrings = Helper.docstring_line_flags(lines)
+      code_lines = lines.map_with_index do |line, index|
+        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+          ""
+        else
+          strip_python_comment(line)
+        end
+      end
+      code = code_lines.join("\n")
+      return unless code.includes?("Router") || code.includes?("Litestar")
       symbols = nil
       call_end = -1
-      source.scan(ROUTER_CALL_RE) do |match|
+      code.scan(ROUTER_CALL_RE) do |match|
         next if match.byte_begin(0) < call_end
         open = match.byte_end(0) - 1
-        body = python_call_body(source, open) || next
+        body = python_call_body(code, open) || next
         call_end = open + body.bytesize + 1
         symbols ||= Noir::ImportGraph::Python.find_imported_symbols(base_path, path, source)
         node = "#{path}\0#{match[1]? || "@#{match.byte_begin(0)}"}"
