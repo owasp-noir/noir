@@ -84,6 +84,8 @@ module Analyzer::Specification
     # costs one failed read rather than one per occurrence.
     @external_json_docs = {} of String => SpecDoc(JSON::Any)?
     @external_yaml_docs = {} of String => SpecDoc(YAML::Any)?
+    @request_schema_json_cache = {} of String => ParamSchema?
+    @request_schema_yaml_cache = {} of String => ParamSchema?
     @reported_refs = Set(String).new
     @real_ref_bases : Array(String)? = nil
 
@@ -938,8 +940,7 @@ module Analyzer::Specification
     protected def request_schema(doc : SpecDoc(T), schema : T, location : String, depth : Int32 = 0) : ParamSchema? forall T
       return if depth > 8 || schema.as_h?.nil?
       if ref = schema["$ref"]?.try(&.as_s?)
-        return unless resolved = resolve_request_schema(doc, ref)
-        return request_schema(resolved[1], resolved[0], location, depth + 1)
+        return request_schema_ref(doc, ref, location, depth)
       end
       properties = schema["properties"]?.try(&.as_h?)
       type = schema["type"]?.try(&.as_s?) || ("object" if properties)
@@ -962,6 +963,23 @@ module Analyzer::Specification
         params
       end
       ParamSchema.new(type, enum_values: values, properties: children, items: items)
+    end
+
+    # Reused component schemas are common across operations. Memoize only
+    # `$ref` roots, leaving inline schemas cheap and avoiding repeated tree
+    # construction for shared request models.
+    private def request_schema_ref(doc : SpecDoc(JSON::Any), ref : String, location : String, depth : Int32) : ParamSchema?
+      key = "#{File.expand_path(doc.path)}\u0000#{ref}\u0000#{location}"
+      return @request_schema_json_cache[key] if @request_schema_json_cache.has_key?(key)
+      resolved = resolve_request_schema(doc, ref)
+      @request_schema_json_cache[key] = resolved ? request_schema(resolved[1], resolved[0], location, depth + 1) : nil
+    end
+
+    private def request_schema_ref(doc : SpecDoc(YAML::Any), ref : String, location : String, depth : Int32) : ParamSchema?
+      key = "#{File.expand_path(doc.path)}\u0000#{ref}\u0000#{location}"
+      return @request_schema_yaml_cache[key] if @request_schema_yaml_cache.has_key?(key)
+      resolved = resolve_request_schema(doc, ref)
+      @request_schema_yaml_cache[key] = resolved ? request_schema(resolved[1], resolved[0], location, depth + 1) : nil
     end
 
     private def resolve_request_schema(doc : SpecDoc(JSON::Any), ref : String)
