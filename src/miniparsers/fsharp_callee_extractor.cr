@@ -5,12 +5,13 @@ module Noir::FsharpCalleeExtractor
   extend self
   include Noir::CalleeExtractorBase
 
-  alias StripState = NamedTuple(block_comment_depth: Int32, triple_string: Bool, verbatim_string: Bool)
+  alias StripState = NamedTuple(block_comment_depth: Int32, triple_string: Bool, verbatim_string: Bool, regular_string: Bool)
 
   INITIAL_STATE = {
     block_comment_depth: 0,
     triple_string:       false,
     verbatim_string:     false,
+    regular_string:      false,
   }
 
   RESERVED = Set{
@@ -89,6 +90,7 @@ module Noir::FsharpCalleeExtractor
     block_comment_depth = state[:block_comment_depth]
     triple_string = state[:triple_string]
     verbatim_string = state[:verbatim_string]
+    regular_string = state[:regular_string]
     index = 0
     stripped = String::Builder.new
 
@@ -111,6 +113,12 @@ module Noir::FsharpCalleeExtractor
             verbatim_string = false
           end
         end
+      elsif regular_string
+        if char == '\\'
+          index += 1 if index + 1 < chars.size
+        elsif char == '"'
+          regular_string = false
+        end
       elsif triple_string
         if triple_string_delimiter?(chars, index)
           triple_string = false
@@ -132,7 +140,7 @@ module Noir::FsharpCalleeExtractor
         verbatim_string = true
         index += 1
       elsif char == '"'
-        index = skip_string(chars, index)
+        regular_string = true
       else
         stripped << char
       end
@@ -140,10 +148,13 @@ module Noir::FsharpCalleeExtractor
       index += 1
     end
 
+    regular_string = false unless regular_string && trailing_backslash_continuation?(chars)
+
     next_state = {
       block_comment_depth: block_comment_depth,
       triple_string:       triple_string,
       verbatim_string:     verbatim_string,
+      regular_string:      regular_string,
     }
     {stripped.to_s, next_state}
   end
@@ -152,22 +163,16 @@ module Noir::FsharpCalleeExtractor
     chars[index]? == '"' && chars[index + 1]? == '"' && chars[index + 2]? == '"'
   end
 
-  private def skip_string(chars : Array(Char), index : Int32) : Int32
-    i = index + 1
-    escaping = false
-
-    while i < chars.size
-      char = chars[i]
-      if escaping
-        escaping = false
-      elsif char == '\\'
-        escaping = true
-      elsif char == '"'
-        return i
-      end
-      i += 1
+  private def trailing_backslash_continuation?(chars : Array(Char)) : Bool
+    count = 0
+    index = chars.size - 1
+    while index >= 0 && chars[index].whitespace?
+      index -= 1
     end
-
-    chars.size - 1
+    while index >= 0 && chars[index] == '\\'
+      count += 1
+      index -= 1
+    end
+    count.odd?
   end
 end
