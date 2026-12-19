@@ -422,15 +422,24 @@ module Analyzer::Python
     private def collect_dependency_keys(path : ::String, source : ::String) : Nil
       return unless source.includes?("Provide") || source.includes?("dependencies")
       keys = Set(::String).new
-      source.scan(PROVIDE_KEY_RE) { |m| keys << m[1] }
       lines = source.split("\n")
-      lines.each_with_index do |line, index|
+      docstrings = Helper.docstring_line_flags(lines)
+      code_lines = lines.map_with_index do |line, index|
+        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+          ""
+        else
+          strip_python_comment(line)
+        end
+      end
+      code = code_lines.join("\n")
+      code.scan(PROVIDE_KEY_RE) { |m| keys << m[1] }
+      code_lines.each_with_index do |line, index|
         next unless line.includes?("dependencies") && line.matches?(DEPENDENCIES_LINE_RE)
-        join_until_python_call_closes(lines, index, line).scan(DEPENDENCY_KEY_RE) { |m| keys << m[1] }
+        join_until_python_call_closes(code_lines, index, line).scan(DEPENDENCY_KEY_RE) { |m| keys << m[1] }
       end
       return if keys.empty?
       @dependency_keys[path] = keys
-      @app_dependency_keys.concat(keys) if source.matches?(LITESTAR_APP_RE)
+      @app_dependency_keys.concat(keys) if code.matches?(LITESTAR_APP_RE)
     end
 
     private def dependency_key?(path : ::String, name : ::String) : Bool
