@@ -6,6 +6,7 @@ require "../../../src/analyzer/analyzers/dart/alfred"
 require "../../../src/analyzer/analyzers/dart/angel3"
 require "../../../src/analyzer/analyzers/dart/get_server"
 require "../../../src/analyzer/analyzers/dart/http"
+require "../../../src/analyzer/analyzers/dart/serverpod"
 require "../../../src/analyzer/analyzers/dart/shelf"
 require "../../../src/analyzer/analyzers/dart/dart_frog"
 
@@ -153,6 +154,24 @@ describe Analyzer::Dart::Http do
 
     endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Http)
     endpoints.map { |endpoint| {endpoint.url, endpoint.method} }.should eq([{"/real", "GET"}])
+  end
+end
+
+describe Analyzer::Dart::Serverpod do
+  it "ignores endpoint class examples inside multiline strings" do
+    source = <<-DART
+      final docs = '''
+        class FakeEndpoint extends Endpoint {
+          Future<void> fake(Session session) async {}
+        }
+      ''';
+      class RealEndpoint extends Endpoint {
+        Future<void> ping(Session session) async {}
+      }
+      DART
+
+    endpoints, _ = scan_dart({"lib/src/endpoints/example.dart" => source}, analyzer: Analyzer::Dart::Serverpod)
+    endpoints.map(&.url).should eq(["/real/ping"])
   end
 end
 
