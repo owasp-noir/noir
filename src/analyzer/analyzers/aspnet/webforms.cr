@@ -341,8 +341,9 @@ module Analyzer::Aspnet
       end
       return if raw.empty?
 
-      content = strip_comments(scan_path, raw)
-      csharp_lexer = if File.extname(scan_path).downcase == ".cs" && content.matches?(REQUEST_READ_CANDIDATE_RE)
+      csharp_source = File.extname(scan_path).downcase == ".cs"
+      content = csharp_source ? raw : strip_comments(scan_path, raw)
+      csharp_lexer = if csharp_source && content.matches?(REQUEST_READ_CANDIDATE_RE)
                        Noir::CSharpLexer.new(content)
                      end
       aliases = request_aliases(scan_path, content, csharp_lexer)
