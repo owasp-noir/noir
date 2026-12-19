@@ -282,6 +282,16 @@ describe "Analyzer::Erlang::Cowboy" do
       ])
     end
   end
+
+  it "ignores unresolved path-shaped data tuples outside Cowboy dispatch" do
+    files = {
+      "src/metadata.erl" => "-module(metadata). records() -> [{\"/docs\", section, source}].",
+    }
+
+    with_erlang_fixture(files) do |options|
+      Analyzer::Erlang::Cowboy.new(options).analyze.should be_empty
+    end
+  end
 end
 
 describe "Analyzer::Erlang::Elli" do
