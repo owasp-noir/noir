@@ -36,8 +36,10 @@ module Analyzer::Fsharp
     # `\A`) anchors each match to the exact byte offset passed to
     # `Regex#match_at_byte_index`, mirroring what `\A` did against a
     # freshly sliced `cleaned[i..]` remainder -- but without the slice.
-    SUB_ROUTE_RE       = /\G(subRoute(?:Ci|f)?)\s+"([^"]+)"\s*([\(\[])/
-    SUB_ROUTE_CONST_RE = /\G(subRoute(?:Ci|f)?)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*([\(\[])/
+    SUB_ROUTE_RE             = /\G(subRoute(?:Ci|f)?)\s+"([^"]+)"\s*([\(\[])/
+    SUB_ROUTE_CHAIN_RE       = /\G(subRoute(?:Ci|f)?)\s+"([^"]+)"\s*>=>\s*choose\s*\[/
+    SUB_ROUTE_CONST_RE       = /\G(subRoute(?:Ci|f)?)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*([\(\[])/
+    SUB_ROUTE_CONST_CHAIN_RE = /\G(subRoute(?:Ci|f)?)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*>=>\s*choose\s*\[/
     # `GET_HEAD` is Giraffe's own Endpoint-Routing combinator for
     # `[ GET; HEAD ]`; it must come first in the alternation so `GET` cannot
     # claim its prefix. `VERB_METHODS` maps a matched token to the verbs it
@@ -173,6 +175,17 @@ module Analyzer::Fsharp
 
         # subRoute / subRouteCi / subRoutef "/prefix" (handler)
         # or the Giraffe 6+ Endpoint Routing form: `subRoute "/prefix" [ ... ]`.
+        sub_chain_match = if first_char == 's'
+                            SUB_ROUTE_CHAIN_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                          end
+        if sub_chain_match
+          match_end = sub_chain_match.end(0)
+          if match_end && push_subroute_scope(scope_stack, cleaned_chars, sub_chain_match[1], sub_chain_match[2], "[", match_end)
+            i = match_end
+            next
+          end
+        end
+
         sub_match = if first_char == 's'
                       SUB_ROUTE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
                     end
@@ -184,6 +197,27 @@ module Analyzer::Fsharp
           if match_end && push_subroute_scope(scope_stack, cleaned_chars, combinator, raw_prefix, opener, match_end)
             i = match_end
             next
+          end
+        end
+
+        sub_const_chain_match = if first_char == 's'
+                                  SUB_ROUTE_CONST_CHAIN_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                                end
+        if sub_const_chain_match && token_boundary?(cleaned, i)
+          ident = sub_const_chain_match[2]
+          match_end = sub_const_chain_match.end(0)
+          prefix = resolve_string_constant(ident, string_constants, shared_constants)
+          if match_end && prefix
+            if push_subroute_scope(scope_stack, cleaned_chars, sub_const_chain_match[1], prefix, "[", match_end)
+              i = match_end
+              next
+            end
+          elsif match_end
+            close_pos = find_matching_bracket(cleaned_chars, match_end - 1)
+            if close_pos
+              i = close_pos + 1
+              next
+            end
           end
         end
 
