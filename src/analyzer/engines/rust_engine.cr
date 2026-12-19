@@ -63,10 +63,13 @@ module Analyzer::Rust
     # case `path_under_crate_roots?` waves everything through, so a source
     # tree checked out without its manifest keeps working exactly as before.
     private def crate_roots : Array(String)
-      @crate_roots ||= compute_crate_roots
+      @crate_roots_mutex.synchronize do
+        @crate_roots ||= compute_crate_roots
+      end
     end
 
     @crate_roots : Array(String)?
+    @crate_roots_mutex = Mutex.new
 
     private def compute_crate_roots : Array(String)
       dependencies = crate_dependencies
@@ -115,34 +118,40 @@ module Analyzer::Rust
     # Normalized directory of every scanned `Cargo.toml` => whether it
     # declares a `[workspace]`.
     private def cargo_manifest_dirs : Hash(String, Bool)
-      @cargo_manifest_dirs ||= begin
-        dirs = {} of String => Bool
-        all_files.each do |file|
-          next unless File.basename(file) == "Cargo.toml"
-          content = read_file_content(file) rescue ""
-          dirs[Noir::PathScope.normalize_root(File.dirname(file))] = content.matches?(CARGO_WORKSPACE_RE)
+      @cargo_manifest_dirs_mutex.synchronize do
+        @cargo_manifest_dirs ||= begin
+          dirs = {} of String => Bool
+          all_files.each do |file|
+            next unless File.basename(file) == "Cargo.toml"
+            content = read_file_content(file) rescue ""
+            dirs[Noir::PathScope.normalize_root(File.dirname(file))] = content.matches?(CARGO_WORKSPACE_RE)
+          end
+          dirs
         end
-        dirs
       end
     end
 
     @cargo_manifest_dirs : Hash(String, Bool)?
+    @cargo_manifest_dirs_mutex = Mutex.new
 
     # Directories of the manifests that declare a `[package]`: a virtual
     # `[workspace]`-only manifest is not a crate, so it never owns a file.
     private def cargo_package_dirs : Set(String)
-      @cargo_package_dirs ||= begin
-        dirs = Set(String).new
-        all_files.each do |file|
-          next unless File.basename(file) == "Cargo.toml"
-          content = read_file_content(file) rescue ""
-          dirs << Noir::PathScope.normalize_root(File.dirname(file)) if content.matches?(CARGO_PACKAGE_RE)
+      @cargo_package_dirs_mutex.synchronize do
+        @cargo_package_dirs ||= begin
+          dirs = Set(String).new
+          all_files.each do |file|
+            next unless File.basename(file) == "Cargo.toml"
+            content = read_file_content(file) rescue ""
+            dirs << Noir::PathScope.normalize_root(File.dirname(file)) if content.matches?(CARGO_PACKAGE_RE)
+          end
+          dirs
         end
-        dirs
       end
     end
 
     @cargo_package_dirs : Set(String)?
+    @cargo_package_dirs_mutex = Mutex.new
 
     CARGO_PACKAGE_RE = /(?m)^\s*\[package\]/
 
@@ -158,13 +167,16 @@ module Analyzer::Rust
 
       expanded = Noir::PathScope.expand(path)
       dir = File.dirname(expanded)
-      owner = (@crate_owner_memo[dir] ||= nearest_manifest_dir(dir))
+      owner = @crate_owner_memo_mutex.synchronize do
+        @crate_owner_memo[dir] ||= nearest_manifest_dir(dir)
+      end
       return roots.includes?(owner) unless owner.empty?
 
       roots.any? { |root| Noir::PathScope.under_normalized_root?(expanded, root) }
     end
 
     @crate_owner_memo = Hash(String, String).new
+    @crate_owner_memo_mutex = Mutex.new
 
     # The closest ancestor (or `dir` itself) holding a scanned `Cargo.toml`;
     # empty when there is none.
