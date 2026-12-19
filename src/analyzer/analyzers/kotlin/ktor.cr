@@ -14,20 +14,28 @@ module Analyzer::Kotlin
       end
       route_sources = [] of {String, String, String}
       model_sources_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
-      string_constants_by_base = Hash(String, Hash(String, String)).new do |hash, key|
-        hash[key] = Hash(String, String).new
-      end
+      string_constant_candidates_by_base = Hash(String, Hash(String, Set(String))).new
+      package_constant_candidates_by_base = Hash(String, Hash(String, Hash(String, Set(String)))).new
       raw_resources_by_base = Hash(String, Array(Noir::TreeSitterKotlinKtorRouteExtractor::RawResource)).new do |hash, key|
         hash[key] = [] of Noir::TreeSitterKotlinKtorRouteExtractor::RawResource
       end
       kotlin_files.each do |path|
         base = configured_base_for(path)
-        string_constants = string_constants_by_base[base]
         content = read_file_content(path)
+        package = content.match(KOTLIN_PACKAGE_RE).try(&.[1]) || ""
+        package_prefix = package.empty? ? "" : "#{package}."
         Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content).each do |name, value|
           next unless fully_qualified_constant?(name)
 
-          string_constants[name] ||= value
+          constants = string_constant_candidates_by_base[base] ||= Hash(String, Set(String)).new
+          add_string_constant_candidate(constants, name, value)
+
+          next unless name.starts_with?(package_prefix)
+
+          relative_name = name[package_prefix.bytesize..]
+          packages = package_constant_candidates_by_base[base] ||= Hash(String, Hash(String, Set(String))).new
+          package_constants = packages[package] ||= Hash(String, Set(String)).new
+          add_string_constant_candidate(package_constants, relative_name, value)
         end
 
         # `@Resource` classes may live in a shared module separate from
@@ -41,6 +49,12 @@ module Analyzer::Kotlin
         model_sources_by_base[base] << content if content.includes?("class") || content.includes?("object")
       end
 
+      string_constants_by_base = resolved_constant_candidates(string_constant_candidates_by_base)
+      package_constants_by_base = resolved_package_constant_candidates(package_constant_candidates_by_base, string_constants_by_base)
+      constant_owners_by_base = string_constants_by_base.to_h do |base, constants|
+        {base, constant_owners(constants)}
+      end
+
       resource_paths_by_base = Hash(String, Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource)).new
       raw_resources_by_base.each do |base, raw_resources|
         resource_paths_by_base[base] = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resources(raw_resources)
@@ -52,9 +66,15 @@ module Analyzer::Kotlin
       route_sources.each do |path, base, content|
         string_constants = string_constants_by_base[base]? || Hash(String, String).new
         resource_paths = resource_paths_by_base[base]? || Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource).new
+        owners = constant_owners_by_base[base]? || Hash(String, Hash(String, String)).new
+        package_constants = package_constants_by_base[base]? || Hash(String, Hash(String, String)).new
         module_root = Noir::PathScope.marker_root(path, base, {"/src/main/kotlin/", "/src/"}) || File.dirname(path)
         parsed_by_base[base] << MountPrefixes::Source.new(path, module_root,
-          Noir::TreeSitterKotlinKtorRouteExtractor.extract_file_routes(content, string_constants, resource_paths, include_callees: include_callee))
+          Noir::TreeSitterKotlinKtorRouteExtractor.extract_file_routes(
+            content, string_constants, resource_paths,
+            include_callees: include_callee,
+            local_constants: route_string_constants(content, string_constants, owners, package_constants)
+          ))
       end
 
       parsed_by_base.each do |base, files|
@@ -79,6 +99,109 @@ module Analyzer::Kotlin
     # literal) replaces the three OR-ed `String#includes?` passes over the
     # same buffer — this gate runs once per Kotlin file in the scan.
     POTENTIAL_KTOR_ROUTE_RE = Regex.union("routing", "io.ktor.server.routing", "Route.")
+    KOTLIN_PACKAGE_RE       = /^[ \t]*package[ \t]+([\w.]+)/m
+    KOTLIN_IMPORT_RE        = /^[ \t]*import[ \t]+([\w.]+)(\*)?(?:[ \t]+as[ \t]+(\w+))?/m
+    KOTLIN_IDENTIFIER_RE    = /\b[A-Za-z_][A-Za-z0-9_]*/
+
+    private def add_string_constant_candidate(target : Hash(String, Set(String)), name : String, value : String)
+      (target[name] ||= Set(String).new) << value
+    end
+
+    private def resolved_constant_candidates(candidates_by_base : Hash(String, Hash(String, Set(String)))) : Hash(String, Hash(String, String))
+      result = Hash(String, Hash(String, String)).new
+      candidates_by_base.each do |base, candidates|
+        constants = Hash(String, String).new
+        candidates.each do |name, values|
+          constants[name] = values.first if values.size == 1
+        end
+        result[base] = Noir::TreeSitterKotlinRouteExtractor.expand_constant_interpolations(constants)
+      end
+      result
+    end
+
+    private def resolved_package_constant_candidates(candidates_by_base : Hash(String, Hash(String, Hash(String, Set(String)))),
+                                                     string_constants_by_base : Hash(String, Hash(String, String))) : Hash(String, Hash(String, Hash(String, String)))
+      result = Hash(String, Hash(String, Hash(String, String))).new
+      candidates_by_base.each do |base, packages|
+        project_constants = string_constants_by_base[base]?
+        resolved_packages = Hash(String, Hash(String, String)).new
+        packages.each do |package, candidates|
+          constants = Hash(String, String).new
+          candidates.each do |name, values|
+            constants[name] = values.first if values.size == 1
+          end
+          resolved_packages[package] = Noir::TreeSitterKotlinRouteExtractor.expand_constant_interpolations(constants, project_constants)
+        end
+        result[base] = resolved_packages
+      end
+      result
+    end
+
+    private def constant_owners(constants : Hash(String, String)) : Hash(String, Hash(String, String))
+      owners = Hash(String, Hash(String, String)).new
+      constants.each do |qualified, value|
+        next unless dot = qualified.rindex('.')
+        owner = qualified[...dot]
+        name = qualified[(dot + 1)..]
+        (owners[owner] ||= Hash(String, String).new)[name] ||= value
+      end
+      owners
+    end
+
+    # Constants visible to a Ktor source: declarations in its package,
+    # explicitly imported constants/objects and wildcard imports. Bare names
+    # stay file-scoped so unrelated projects cannot win by iteration order.
+    private def route_string_constants(source : String,
+                                       project_constants : Hash(String, String),
+                                       owners : Hash(String, Hash(String, String)),
+                                       package_constants : Hash(String, Hash(String, String))) : Hash(String, String)
+      local = Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(source)
+      scopes = [] of Hash(String, String)
+
+      source.scan(KOTLIN_IMPORT_RE) do |match|
+        qualified = match[1]
+        if match[2]?
+          owner = qualified.ends_with?('.') ? qualified.rchop('.') : qualified
+          owners[owner]?.try { |scope| scopes << scope }
+          next
+        end
+
+        dot = qualified.rindex('.')
+        next unless dot
+        alias_name = match[3]? || qualified[(dot + 1)..]
+        if value = project_constants[qualified]?
+          local[alias_name] ||= value
+        elsif scope = owners[qualified]?
+          scope.each { |name, constant_value| local["#{alias_name}.#{name}"] ||= constant_value }
+        end
+      end
+
+      if package = source.match(KOTLIN_PACKAGE_RE).try(&.[1])
+        if constants = package_constants[package]?
+          constants.each { |name, value| local[name] ||= value }
+          scopes.unshift(constants)
+        end
+      elsif constants = package_constants[""]?
+        constants.each { |name, value| local[name] ||= value }
+        scopes.unshift(constants)
+      end
+
+      unless scopes.empty?
+        identifiers = Set(String).new
+        source.scan(KOTLIN_IDENTIFIER_RE) { |match| identifiers << match[0] }
+        identifiers.each do |name|
+          next if local.has_key?(name)
+          scopes.each do |scope|
+            if value = scope[name]?
+              local[name] = value
+              break
+            end
+          end
+        end
+      end
+
+      Noir::TreeSitterKotlinRouteExtractor.expand_constant_interpolations(local, project_constants)
+    end
 
     private def potential_ktor_route_file?(content : String) : Bool
       content.matches?(POTENTIAL_KTOR_ROUTE_RE)
