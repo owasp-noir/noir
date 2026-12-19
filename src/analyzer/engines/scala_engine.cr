@@ -6,7 +6,7 @@ require "./file_scan_engine"
 
 module Analyzer::Scala
   abstract class ScalaEngine < FileScanEngine
-    SCALA_ROUTE_INTERPOLATION_RE = /\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/
+    SCALA_ROUTE_INTERPOLATION_RE = /(?<!\$)\$\{([A-Za-z_]\w*)\}|(?<!\$)\$([A-Za-z_]\w*)/
 
     # `.scala` sources from the extension index, minus common test source sets
     # (Specs/Suites build throwaway route tables nothing serves). Subclasses
