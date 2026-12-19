@@ -2,6 +2,7 @@ require "../../utils/url_path"
 require "../../ext/tree_sitter/tree_sitter"
 require "../kotlin_source_mask"
 require "../jvm_ts_helpers"
+require "../extraction_result_cache"
 
 module Noir
   # Tree-sitter-backed Kotlin route extractor.
@@ -37,6 +38,15 @@ module Noir
       "PatchMapping"   => "PATCH",
       "RequestMapping" => nil,
     }
+
+    # Several JVM analyzers collect these same per-file constants. Keep the
+    # source-only result across them; callers receive a copy before adding
+    # imports or cross-file values of their own.
+    @@string_constants_memo = Hash(UInt64, Hash(String, String)).new
+    @@string_constants_mutex = Mutex.new
+    ExtractionResultCache.register_clearer do
+      @@string_constants_mutex.synchronize { @@string_constants_memo.clear }
+    end
 
     private record MappingPrefixes, paths : Array(String), unresolved : Bool = false, unread_paths : Set(String)? = nil do
       def unread?(path : String) : Bool
@@ -103,6 +113,14 @@ module Noir
     KOTLIN_TYPE_DECL_RE = /^\s*(?:(?:public|private|protected|internal|data|enum|sealed|abstract|open|inner|annotation|value|inline|fun|expect|actual|final)\s+)*(?:class|object|interface)\s+([A-Za-z_][A-Za-z0-9_]*)/
 
     def extract_string_constants(source : String) : Hash(String, String)
+      key = ExtractionResultCache.key(source, "kotlin_string_constants")
+      cached = ExtractionResultCache.fetch(@@string_constants_memo, key, mutex: @@string_constants_mutex) do
+        extract_string_constants_uncached(source)
+      end
+      cached.dup
+    end
+
+    private def extract_string_constants_uncached(source : String) : Hash(String, String)
       constants = Hash(String, String).new
       package_name = ""
       # Enclosing `class`/`object`/`interface` names with the brace depth

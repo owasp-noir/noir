@@ -30,7 +30,7 @@ module Analyzer::Kotlin
     @meta_mappings = Noir::TreeSitterKotlinRouteExtractor::MetaMappings.new
     @meta_candidates = Noir::TreeSitterKotlinRouteExtractor::MetaCandidates.new
     @jvm_source_files : Array(String)? = nil
-    @name_uses = {} of Tuple(String, String) => Bool
+    @jvm_identifier_index : Hash(String, Tuple(Int32, String))? = nil
 
     SPRING_FRAMEWORK_CALLEE_NAMES = Set{
       "ok", "created", "accepted", "noContent", "notFound", "badRequest",
@@ -74,6 +74,8 @@ module Analyzer::Kotlin
     FUNCTIONAL_ROUTER_MARKER_RE = /(?:coRouter|\brouter[ \t]*\{|RouterFunctions)/
     CONTROLLER_ANNOTATION_RE    = Regex.union("RestController", "Controller")
     CLASS_OR_OBJECT_RE          = Regex.union("class", "object")
+    JVM_SOURCE_IDENTIFIER_RE    = /\b([A-Za-z_][A-Za-z0-9_]*)\b/
+    SIMPLE_IDENTIFIER_RE        = /\A[A-Za-z_][A-Za-z0-9_]*\z/
 
     private struct SpringInterfaceRouteEntry
       getter route : SpringRoute
@@ -384,7 +386,6 @@ module Analyzer::Kotlin
 
         Noir::TreeSitter.parse_kotlin(content) do |root|
           package_name = Noir::TreeSitterKotlinParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
 
           if interface_candidate
             Noir::TreeSitterKotlinRouteExtractor.extract_interface_routes_from(
@@ -551,11 +552,38 @@ module Analyzer::Kotlin
     # may mount a route-builder helper under a prefix this file cannot see.
     private def name_used_in_other_source?(name : String, path : String) : Bool
       sources = @jvm_source_files ||= get_files_by_extensions([".kt", ".kts", ".java"]).select do |file|
-        file.ends_with?(".kt") || file.ends_with?(".kts") || file.ends_with?(".java")
+        next false unless file.ends_with?(".kt") || file.ends_with?(".kts") || file.ends_with?(".java")
+        relative_path = base_relative_path(file)
+        !KotlinEngine.test_path?(relative_path) && !Analyzer::Java::JavaEngine.test_path?(relative_path)
       end
-      @name_uses.put_if_absent({name, path}) do
+
+      if name.matches?(SIMPLE_IDENTIFIER_RE)
+        count, first_path = jvm_identifier_index(sources)[name]? || return false
+        count > 1 || first_path != path
+      else
         word = /\b#{Regex.escape(name)}\b/
         sources.any? { |file| file != path && read_file_content(file).matches?(word) }
+      end
+    end
+
+    # Router builder names are checked for every file that declares one.
+    # Index source identifiers once so a project with many builder files
+    # does not rescan every source file for each name.
+    private def jvm_identifier_index(sources : Array(String)) : Hash(String, Tuple(Int32, String))
+      @jvm_identifier_index ||= begin
+        index = Hash(String, Tuple(Int32, String)).new
+        sources.each do |file|
+          identifiers = Set(String).new
+          read_file_content(file).scan(JVM_SOURCE_IDENTIFIER_RE) { |match| identifiers << match[1] }
+          identifiers.each do |identifier|
+            if entry = index[identifier]?
+              index[identifier] = {entry[0] + 1, entry[1]}
+            else
+              index[identifier] = {1, file}
+            end
+          end
+        end
+        index
       end
     end
 
@@ -601,6 +629,7 @@ module Analyzer::Kotlin
       return if declared.each_value.all?(&.all?(&.[1].nil?))
       # A Kotlin use can name a Java annotation type too.
       get_files_by_extension(".java").each do |path|
+        next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))
         content = read_file_content(path)
         next unless content.includes?("@interface")
         package, names = Noir::TreeSitterKotlinRouteExtractor.annotation_declarations(content)
@@ -806,10 +835,7 @@ module Analyzer::Kotlin
       # 4 + 2N. Same shape as the Java Spring analyzer's
       # parse-once pipeline.
       Noir::TreeSitter.parse_kotlin(content) do |root|
-        # Skip files without a package declaration — legacy filter that
-        # avoids scanning test stubs / throwaway snippets.
         package_name = Noir::TreeSitterKotlinParameterExtractor.extract_package_name_from(root, content)
-        next if package_name.empty?
         imports = Noir::TreeSitterKotlinParameterExtractor.extract_imports_from(root, content)
 
         project_root = project_root_for(path)

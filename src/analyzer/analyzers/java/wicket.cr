@@ -90,7 +90,6 @@ module Analyzer::Java
       all_files.each do |path|
         next unless path.ends_with?(".#{JAVA_EXTENSION}")
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         content = read_file_content(path)
         next unless WICKET_MARKERS.any? { |marker| content.includes?(marker) }
