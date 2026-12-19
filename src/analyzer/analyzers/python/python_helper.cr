@@ -135,22 +135,70 @@ module Analyzer::Python
     # to, so reporting it hands the next stage (cURL, OpenAPI, a DAST
     # import) a header or field the target rejects.
     #
-    # Pydantic v2 splits the input side out as `validation_alias`, which
-    # wins over a plain `alias` when both are present, so it is tried first.
-    # `\b` keeps `\balias` from matching the tail of `validation_alias`.
-    VALIDATION_ALIAS_RE = /\bvalidation_alias\s*=\s*(?:"([^"]*)"|'([^']*)')/
-    ALIAS_RE            = /\balias\s*=\s*(?:"([^"]*)"|'([^']*)')/
-
     # Callers gate on having seen a real parameter-class call first, so a
     # default that merely contains the text `alias=` (`mode: str =
-    # "alias=1"`) never reaches here.
+    # "alias=1"`) never reaches here. This scanner also skips quoted values
+    # and comments so an alias mention inside `description="..."` is ignored.
     def declared_alias(declaration : ::String) : ::String?
-      {VALIDATION_ALIAS_RE, ALIAS_RE}.each do |pattern|
-        next unless match = declaration.match(pattern)
-        name = match[1]? || match[2]?
-        return name if name && !name.empty?
+      alias_name = nil
+      validation_name = nil
+      quote = 0_u8
+      triple = false
+      escaped = false
+      bytes = declaration.to_slice
+      i = 0
+      while i < bytes.size
+        byte = bytes[i]
+        if quote != 0_u8
+          if escaped
+            escaped = false
+          elsif byte == '\\'.ord
+            escaped = true
+          elsif triple
+            if byte == quote && bytes[i + 1]? == byte && bytes[i + 2]? == byte
+              quote = 0_u8
+              triple = false
+              i += 2
+            end
+          elsif byte == quote
+            quote = 0_u8
+          end
+        elsif byte == '#'.ord
+          break
+        elsif byte == '"'.ord || byte == '\''.ord
+          quote = byte
+          if bytes[i + 1]? == byte && bytes[i + 2]? == byte
+            triple = true
+            i += 2
+          end
+        elsif byte.unsafe_chr.ascii_letter? || byte == '_'.ord
+          start = i
+          i += 1
+          while i < bytes.size && (bytes[i].unsafe_chr.ascii_alphanumeric? || bytes[i] == '_'.ord)
+            i += 1
+          end
+          token = declaration.byte_slice(start, i - start)
+          if token == "alias" || token == "validation_alias"
+            value_start = i
+            value_start += 1 while value_start < bytes.size && bytes[value_start].unsafe_chr.ascii_whitespace?
+            if bytes[value_start]? == '='.ord
+              if piece = PYTHON_STRING_PIECE_RE.match(declaration.byte_slice(value_start + 1))
+                value, dynamic = python_string_with_status(piece[0])
+                if value && !dynamic && !value.empty?
+                  if token == "validation_alias"
+                    validation_name ||= value
+                  else
+                    alias_name ||= value
+                  end
+                end
+              end
+            end
+          end
+          next
+        end
+        i += 1
       end
-      nil
+      validation_name || alias_name
     end
   end
 end
