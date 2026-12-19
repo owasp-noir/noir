@@ -36,6 +36,7 @@ expected_endpoints << httpz_endpoint("/after/second", "GET", [] of Param, [Calle
 expected_endpoints << httpz_endpoint("/items/", "GET", [] of Param, [Callee.new("res.write")])
 expected_endpoints << httpz_endpoint("/items/:id", "GET", [Param.new("id", "", "path")], [Callee.new("lookupItem")])
 expected_endpoints << httpz_endpoint("/items/", "POST", [] of Param, [Callee.new("saveItem")])
+expected_endpoints << httpz_endpoint("/formatted", "GET", [] of Param, [Callee.new("res.write")])
 
 # Two route sources must NOT add endpoints: the `/test-only` routes registered
 # inside main.zig's `test { … }` block (unit-test fixtures), and the vendored

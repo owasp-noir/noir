@@ -30,10 +30,9 @@ module Analyzer::Zig
     # is idiomatic. The `@"…"` alternative keeps that form from being dropped.
     ROUTE_RE  = /(\w+)\s*\.\s*(get|post|put|delete|head|patch|trace|options|connect|all)\s*\(\s*"(\/[^"]*)"\s*,\s*(@"[^"]*"|[A-Za-z_][\w.]*)/
     METHOD_RE = /(\w+)\s*\.\s*method\s*\(\s*"([^"]*)"\s*,\s*"(\/[^"]*)"\s*,\s*(@"[^"]*"|[A-Za-z_][\w.]*)/
-    # Cheap routing-signal gate: one precompiled `Regex.union` scan (PCRE2
-    # JIT) instead of two naive `String#includes?` char scans. Equivalent to
-    # `includes?("(\"/") || includes?(".group(")`.
-    ROUTE_SIGNAL_RE = Regex.union("(\"/", ".group(")
+    # Route gate tolerates common Zig whitespace before route paths and group
+    # calls, as the route patterns themselves do.
+    ROUTE_SIGNAL_RE = /\(\s*"\/|\.group\s*\(/
 
     def analyze
       include_callee = callees_needed?
