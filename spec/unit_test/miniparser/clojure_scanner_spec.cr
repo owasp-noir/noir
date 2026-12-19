@@ -31,6 +31,15 @@ describe Noir::ClojureScanner do
       masked.should_not contain("comment")
       masked.count('\n').should eq(source.count('\n'))
     end
+
+    it "builds both analyzer views in one pass with matching offsets" do
+      source = "; comment\n(def route \"/path\") \\;"
+      comments, code = Noir::ClojureScanner.mask_views(source)
+      comments.should eq(Noir::ClojureScanner.mask_comments(source))
+      code.should eq(Noir::ClojureScanner.mask_code(source))
+      comments.bytesize.should eq(source.bytesize)
+      code.bytesize.should eq(source.bytesize)
+    end
   end
 
   describe "LineIndex" do
