@@ -36,7 +36,7 @@ module Analyzer::Clojure
     def analyze
       endpoints = {} of String => Endpoint
       get_files_by_extensions(Noir::ClojureScanner::CLOJURE_EXTENSIONS).each do |path|
-        next if file_role(path, Noir::FileRole::CLI_TEST).test?
+        next if Noir::ClojureScanner.test_path?(base_relative_path(path))
         begin
           content = read_file_content(path)
           next unless content.matches?(MARKERS)
