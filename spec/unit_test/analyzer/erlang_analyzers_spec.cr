@@ -260,6 +260,24 @@ describe "Analyzer::Erlang::Elli" do
     end
   end
 
+  it "keeps underscore-prefixed path variables as named params" do
+    files = {
+      "src/underscore_elli.erl" => <<-ERL,
+        -module(underscore_elli).
+        handle(Req, Args) -> route(elli_request:method(Req), elli_request:path(Req), Req, Args).
+        route('GET', [<<"users">>, _IgnoredId], Req, _Args) ->
+            {ok, [], Req}.
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      eps = Analyzer::Erlang::Elli.new(options).analyze
+      eps.size.should eq(1)
+      eps[0].url.should eq("/users/:ignored_id")
+      eps[0].params.map { |param| {param.name, param.param_type} }.should eq([{"ignored_id", "path"}])
+    end
+  end
+
   it "handles multi-line heads, custom dispatcher names, binary vars, OTP 27 sigils, and stops at clause end" do
     files = {
       "src/my_elli.erl" => <<-ERL,

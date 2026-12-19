@@ -258,7 +258,20 @@ module Analyzer::Erlang
           next
         end
 
-        if segment == "_" || segment.starts_with?('_')
+        if segment == "_"
+          rendered << "*"
+          next
+        end
+
+        if segment.starts_with?('_')
+          # `_Name` is a named Erlang variable that intentionally suppresses
+          # unused-variable warnings, not the anonymous wildcard `_`.
+          name = segment.lstrip('_').underscore
+          unless name.empty?
+            rendered << ":#{name}"
+            params << Param.new(name, "", "path") if seen.add?(name)
+            next
+          end
           rendered << "*"
           next
         end
