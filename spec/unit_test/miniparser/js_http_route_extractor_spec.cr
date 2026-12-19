@@ -327,6 +327,21 @@ describe Noir::JSHttpRouteExtractor do
   end
 
   describe ".extract_runtime_serve" do
+    it "does not let a Bun test comment hide production routes" do
+      code = <<-TS
+        // Tests in another file use bun:test.
+        Bun.serve({
+          fetch(req) {
+            const url = new URL(req.url);
+            if (url.pathname === "/live") return new Response("ok");
+          },
+        });
+        TS
+
+      endpoints = Noir::JSHttpRouteExtractor.extract_runtime_serve("main.ts", code, "Bun")
+      endpoints.map { |endpoint| {endpoint.method, endpoint.url} }.should eq([{"GET", "/live"}])
+    end
+
     it "keeps production Deno routes around a test server" do
       code = <<-TS
         Deno.serve((req) => {

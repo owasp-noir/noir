@@ -125,6 +125,7 @@ module Noir
       "Bun"  => /\bBun\s*\.\s*serve\s*\(/,
       "Deno" => /\bDeno\s*\.\s*serve\s*\(/,
     }
+    BUN_TEST_IMPORT = /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]bun:test['"]/
 
     # `const NAME = new URLPattern({ pathname: "/p" })` or `new URLPattern("/p")`.
     URL_PATTERN_DECL           = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*(?:\{\s*pathname\s*:\s*)?(['"`])(\/[^'"`]*)\2/
@@ -170,9 +171,9 @@ module Noir
     def self.extract_runtime_serve(file_path : String, content : String, runtime : String, debug : Bool = false) : Array(Endpoint)
       return [] of Endpoint unless source_file?(file_path)
       return [] of Endpoint unless content.includes?("#{runtime}.serve") || content.matches?(RUNTIME_SERVE_CALLS[runtime])
-      return [] of Endpoint if runtime == "Bun" && content.includes?("bun:test")
       stripped = prepared_source(file_path, content, "#{runtime}.serve", debug)
       return [] of Endpoint unless stripped
+      return [] of Endpoint if runtime == "Bun" && stripped.matches?(BUN_TEST_IMPORT)
       stripped = mask_deno_tests(stripped) if runtime == "Deno" && stripped.matches?(/\bDeno\s*\.\s*test\s*\(/)
 
       src = CharOffsets.new(stripped)
