@@ -1,6 +1,6 @@
 # Routes without an explicit method filter fall back to GET/POST/PUT/DELETE/PATCH.
 fixture: fixtures/fsharp/giraffe/
-counts: {techs: 1, endpoints: 57}
+counts: {techs: 1, endpoints: 65}
 endpoints:
   # `route "/" >=> text "home"` — no method filter on the line.
   - url: "/"
@@ -171,6 +171,10 @@ endpoints:
     method: "HEAD"
     params:
       - {name: "petId", type: "path", value: "int"}
+  - url: "/chained/child"
+    method: "GET"
+  - url: "/after-character"
+    method: "GET"
   # --- Api.fs ---------------------------------------------------------------
   # `VERB >=> choose [...]` — verb scopes the whole block, so each nested
   # route reports only that method (no fallback-method explosion).
@@ -178,6 +182,19 @@ endpoints:
     method: "GET"
   # `route Urls.home` resolves against the `let home = "/home"` binding.
   - url: "/home"
+    method: "GET"
+  # Private module bindings are still valid route constants in their scope.
+  - url: "/private-dashboard"
+    method: "GET"
+  - url: "/literal-status"
+    method: "GET"
+  - url: "/cross-file"
+    method: "GET"
+  - url: "/paths-landing"
+    method: "GET"
+  - url: "/views-landing"
+    method: "GET"
+  - url: "/shared/prefixed"
     method: "GET"
   # `routef "/products/%i"` typed param, scoped to GET.
   - url: "/products/:int"

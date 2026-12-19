@@ -78,4 +78,45 @@ describe Noir::FsharpCalleeExtractor do
       {"ctx.BindJsonAsync", 63},
     ])
   end
+
+  it "ignores calls inside multiline verbatim strings" do
+    body = <<-FSHARP
+      let ignored = @"
+        Ignored.multilineVerbatim()
+      "
+      Real.call()
+      FSHARP
+
+    callees = Noir::FsharpCalleeExtractor.callees_for_body(body, "Program.fs", 70)
+    callees.map { |name, _, line| {name, line} }.should eq([
+      {"Real.call", 73},
+    ])
+  end
+
+  it "ignores calls inside continued regular strings" do
+    body = <<-FSHARP
+      let ignored = "continued \\
+        Ignored.continuedString()
+      "
+      Real.call()
+      FSHARP
+
+    callees = Noir::FsharpCalleeExtractor.callees_for_body(body, "Program.fs", 80)
+    callees.map { |name, _, line| {name, line} }.should eq([
+      {"Real.call", 83},
+    ])
+  end
+
+  it "keeps calls after character literals" do
+    body = <<-FSHARP
+      let delimiter = '"'; Real.afterCharacterLiteral()
+      let slash = '\\'; Real.afterEscapedCharacter()
+      FSHARP
+
+    callees = Noir::FsharpCalleeExtractor.callees_for_body(body, "Program.fs", 90)
+    callees.map { |name, _, line| {name, line} }.should eq([
+      {"Real.afterCharacterLiteral", 90},
+      {"Real.afterEscapedCharacter", 91},
+    ])
+  end
 end

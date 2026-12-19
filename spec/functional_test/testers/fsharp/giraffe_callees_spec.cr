@@ -7,6 +7,7 @@ def giraffe_endpoint_with_callees(url, method, params = [] of Param, callees = [
 end
 
 fallback_methods = ["GET", "POST", "PUT", "DELETE", "PATCH"]
+sorted_fallback_methods = fallback_methods.sort
 
 profile_callees = [
   Callee.new("UserService.load", line: 19),
@@ -50,6 +51,28 @@ expected_endpoints << giraffe_endpoint_with_callees("/pipeline", "PATCH", [] of 
 expected_endpoints << giraffe_endpoint_with_callees("/dashboard", "GET", [] of Param, [
   Callee.new("AdminController.render", line: 46),
 ])
+
+fallback_methods.each do |method|
+  expected_endpoints << giraffe_endpoint_with_callees("/method-text", method, [] of Param, [
+    Callee.new("text", line: 52),
+  ])
+end
+
+expected_endpoints << giraffe_endpoint_with_callees("/mixed-extension", "GET", [] of Param, [
+  Callee.new("text", line: 5),
+])
+
+fallback_methods.each do |method|
+  expected_endpoints << giraffe_endpoint_with_callees("/method-chain-string", method, [] of Param, [
+    Callee.new("text", line: 60),
+  ])
+end
+
+fallback_methods.each do |method|
+  expected_endpoints << giraffe_endpoint_with_callees("/child", method, [] of Param, [
+    Callee.new("text", line: 57),
+  ])
+end
 
 tester = FunctionalTester.new("fixtures/fsharp/giraffe_callees/", {
   :techs     => 1,
@@ -103,4 +126,26 @@ it "does not stop multiline Giraffe handlers at inner list delimiters", tags: "f
   endpoint.try do |actual|
     actual.callees.map { |callee| {callee.name, callee.line} }.should eq(pipeline_callees.map { |callee| {callee.name, callee.line} })
   end
+end
+
+it "does not infer a method from unrelated preceding text", tags: "functional" do
+  methods = tester.app.endpoints
+    .select { |endpoint| endpoint.url == "/method-text" }
+    .map(&.method)
+    .sort!
+
+  methods.should eq(sorted_fallback_methods)
+end
+
+it "does not treat helper names containing subRoute as mounts", tags: "functional" do
+  tester.app.endpoints.any? { |endpoint| endpoint.url == "/helper/child" }.should be_false
+end
+
+it "ignores method chains inside string literals", tags: "functional" do
+  methods = tester.app.endpoints
+    .select { |endpoint| endpoint.url == "/method-chain-string" }
+    .map(&.method)
+    .sort!
+
+  methods.should eq(sorted_fallback_methods)
 end

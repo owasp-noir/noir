@@ -5,11 +5,13 @@ module Noir::FsharpCalleeExtractor
   extend self
   include Noir::CalleeExtractorBase
 
-  alias StripState = NamedTuple(block_comment_depth: Int32, triple_string: Bool)
+  alias StripState = NamedTuple(block_comment_depth: Int32, triple_string: Bool, verbatim_string: Bool, regular_string: Bool)
 
   INITIAL_STATE = {
     block_comment_depth: 0,
     triple_string:       false,
+    verbatim_string:     false,
+    regular_string:      false,
   }
 
   RESERVED = Set{
@@ -45,6 +47,70 @@ module Noir::FsharpCalleeExtractor
     end
 
     entries.uniq
+  end
+
+  # Masks F# string and character literals while preserving character
+  # positions and newlines for route scanners that work with source offsets.
+  def mask_strings(chars : Array(Char)) : String
+    result = String::Builder.new
+    index = 0
+
+    while index < chars.size
+      if chars[index] == '\''
+        if finish = char_literal_close(chars, index)
+          while index <= finish
+            result << ' '
+            index += 1
+          end
+        else
+          result << chars[index]
+          index += 1
+        end
+      elsif chars[index] == '"'
+        finish = skip_string_literal(chars, index)
+        while index < finish
+          result << (chars[index] == '\n' ? '\n' : ' ')
+          index += 1
+        end
+      else
+        result << chars[index]
+        index += 1
+      end
+    end
+
+    result.to_s
+  end
+
+  # Returns the index just past the F# string literal at `open_idx`.
+  # Supports regular, triple-quoted and verbatim string forms.
+  def skip_string_literal(chars : Array(Char), open_idx : Int32) : Int32
+    size = chars.size
+    verbatim = (open_idx > 0 && chars[open_idx - 1] == '@') ||
+               (open_idx > 1 && chars[open_idx - 1] == '$' && chars[open_idx - 2] == '@')
+    if !verbatim && open_idx + 2 < size && chars[open_idx + 1] == '"' && chars[open_idx + 2] == '"'
+      j = open_idx + 3
+      while j + 2 < size
+        break if chars[j] == '"' && chars[j + 1] == '"' && chars[j + 2] == '"'
+        j += 1
+      end
+      return j + 2 < size ? j + 3 : size
+    end
+
+    j = open_idx + 1
+    while j < size
+      c = chars[j]
+      if verbatim && c == '"' && chars[j + 1]? == '"'
+        j += 2
+        next
+      elsif !verbatim && c == '\\'
+        j += 2
+        next
+      elsif c == '"'
+        return j + 1
+      end
+      j += 1
+    end
+    size
   end
 
   private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
@@ -87,6 +153,8 @@ module Noir::FsharpCalleeExtractor
     chars = line.chars
     block_comment_depth = state[:block_comment_depth]
     triple_string = state[:triple_string]
+    verbatim_string = state[:verbatim_string]
+    regular_string = state[:regular_string]
     index = 0
     stripped = String::Builder.new
 
@@ -101,6 +169,20 @@ module Noir::FsharpCalleeExtractor
           block_comment_depth -= 1
           index += 1
         end
+      elsif verbatim_string
+        if char == '"'
+          if chars[index + 1]? == '"'
+            index += 1
+          else
+            verbatim_string = false
+          end
+        end
+      elsif regular_string
+        if char == '\\'
+          index += 1 if index + 1 < chars.size
+        elsif char == '"'
+          regular_string = false
+        end
       elsif triple_string
         if triple_string_delimiter?(chars, index)
           triple_string = false
@@ -109,15 +191,30 @@ module Noir::FsharpCalleeExtractor
       elsif triple_string_delimiter?(chars, index)
         triple_string = true
         index += 2
+      elsif char == '\''
+        if finish = char_literal_close(chars, index)
+          while index <= finish
+            stripped << ' '
+            index += 1
+          end
+          index -= 1
+        else
+          stripped << char
+        end
+      elsif (char == '$' && chars[index + 1]? == '@' && chars[index + 2]? == '"') ||
+            (char == '@' && chars[index + 1]? == '$' && chars[index + 2]? == '"')
+        verbatim_string = true
+        index += 2
       elsif char == '/' && chars[index + 1]? == '/'
         break
       elsif char == '(' && chars[index + 1]? == '*'
         block_comment_depth += 1
         index += 1
       elsif char == '@' && chars[index + 1]? == '"'
-        index = skip_verbatim_string(chars, index + 1)
+        verbatim_string = true
+        index += 1
       elsif char == '"'
-        index = skip_string(chars, index)
+        regular_string = true
       else
         stripped << char
       end
@@ -125,45 +222,51 @@ module Noir::FsharpCalleeExtractor
       index += 1
     end
 
-    {stripped.to_s, {block_comment_depth: block_comment_depth, triple_string: triple_string}}
+    regular_string = false unless regular_string && trailing_backslash_continuation?(chars)
+
+    next_state = {
+      block_comment_depth: block_comment_depth,
+      triple_string:       triple_string,
+      verbatim_string:     verbatim_string,
+      regular_string:      regular_string,
+    }
+    {stripped.to_s, next_state}
   end
 
   private def triple_string_delimiter?(chars : Array(Char), index : Int32) : Bool
     chars[index]? == '"' && chars[index + 1]? == '"' && chars[index + 2]? == '"'
   end
 
-  private def skip_string(chars : Array(Char), index : Int32) : Int32
-    i = index + 1
-    escaping = false
-
-    while i < chars.size
-      char = chars[i]
-      if escaping
-        escaping = false
-      elsif char == '\\'
-        escaping = true
-      elsif char == '"'
-        return i
-      end
-      i += 1
+  def char_literal_close(chars : Array(Char), index : Int32) : Int32?
+    if index > 0
+      previous = chars[index - 1]
+      return if previous.alphanumeric? || previous == '_' || previous == '\'' || previous == '<'
     end
+    return if index + 1 >= chars.size
 
-    chars.size - 1
+    if chars[index + 1] == '\\'
+      cursor = index + 2
+      limit = index + 10
+      while cursor < chars.size && cursor <= limit
+        return cursor if chars[cursor] == '\''
+        cursor += 1
+      end
+      nil
+    else
+      index + 2 if index + 2 < chars.size && chars[index + 2] == '\''
+    end
   end
 
-  private def skip_verbatim_string(chars : Array(Char), index : Int32) : Int32
-    i = index + 1
-    while i < chars.size
-      if chars[i] == '"'
-        if chars[i + 1]? == '"'
-          i += 2
-          next
-        end
-        return i
-      end
-      i += 1
+  private def trailing_backslash_continuation?(chars : Array(Char)) : Bool
+    count = 0
+    index = chars.size - 1
+    while index >= 0 && chars[index].whitespace?
+      index -= 1
     end
-
-    chars.size - 1
+    while index >= 0 && chars[index] == '\\'
+      count += 1
+      index -= 1
+    end
+    count.odd?
   end
 end

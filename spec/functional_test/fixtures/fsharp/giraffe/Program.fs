@@ -62,3 +62,13 @@ let endpoints =
             routef "/pet/%i:petId" handlerPet
         ]
     ]
+
+// `subRoute` can be composed with a handler through `>=>` as well as
+// applied directly to a parenthesized handler.
+let chainedEndpoints =
+    subRoute "/chained" >=> choose [
+        GET >=> route "/child" >=> text "child"
+    ]
+
+let quoteCharacter = '"'
+let routeAfterCharacter = GET >=> route @"/after-character" >=> text "ok"

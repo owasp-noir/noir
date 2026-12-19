@@ -164,11 +164,12 @@ src/analyzer/analyzers/erlang/cowboy.cr: private def balanced_span(text : String
 # Split
 src/analyzer/analyzers/erlang/cowboy.cr: private def split_top_level(body : String) : Array(String)
 
-# fsharp (2 / 3 / 0)
-# The callee scanner carries nested block-comment depth and triple-string state. Giraffe distinguishes a char literal from a primed identifier. These states are unavailable to simple C-style comment stripping.
+# fsharp (3 / 3 / 0)
+# The callee scanner carries nested block-comment depth and literal state. Giraffe reuses its position-preserving literal mask and distinguishes char literals from primed identifiers. These states are unavailable to simple C-style comment stripping.
 # Mask
 src/analyzer/analyzers/fsharp/giraffe.cr: private def strip_fsharp_comments(text : String) : String
 src/miniparsers/fsharp_callee_extractor.cr: private def strip_non_code_with_state(line : String, state : StripState) : Tuple(String, StripState)
+src/miniparsers/fsharp_callee_extractor.cr: def mask_strings(chars : Array(Char)) : String
 # Match
 src/analyzer/analyzers/fsharp/giraffe.cr: private def find_matching_paren(chars : Array(Char), open_idx : Int32) : Int32?
 src/analyzer/analyzers/fsharp/giraffe.cr: private def find_matching_bracket(chars : Array(Char), open_idx : Int32) : Int32?

@@ -18,34 +18,33 @@ module Analyzer::Fsharp
   class Giraffe < Analyzer
     analyzer_for "fs_giraffe"
 
-    HTTP_METHODS = %w[GET POST PUT DELETE PATCH HEAD OPTIONS]
-
     FALLBACK_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH"]
 
-    # Crystal recompiles an interpolated regex literal on every evaluation
-    # (a full PCRE2 JIT compile). Both the stop-line matcher and the
-    # per-verb window probes interpolate only fixed patterns, so
-    # precompile them once at load time.
+    METHOD_FILTER_RE = /\b(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*>=>/
+    ROOT_MODULE_RE   = /^\s*module\s+([A-Za-z_][A-Za-z0-9_'.]*)\s*\z/
+    NESTED_MODULE_RE = /^\s*module\s+[A-Za-z_][A-Za-z0-9_'.]*\s*=/
+
+    # Keep the shared route-handler stop matcher precompiled; it is probed
+    # for every source line while finding handler bodies.
     ROUTE_COMBINATOR      = /(?:route(?:Bind|Ci[fx]?|xp?|f)?|subRoute(?:Ci|f)?)\b/
     ROUTE_HANDLER_STOP_RE = /\A(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b.*\b#{ROUTE_COMBINATOR}|#{ROUTE_COMBINATOR})/
-    METHOD_WORD_PATTERNS  = HTTP_METHODS.map do |m|
-      {m, /\b#{m}\b/}
-    end
-
     # Combinator matchers for the main scan loop below. `\G` (rather than
     # `\A`) anchors each match to the exact byte offset passed to
     # `Regex#match_at_byte_index`, mirroring what `\A` did against a
     # freshly sliced `cleaned[i..]` remainder -- but without the slice.
-    SUB_ROUTE_RE = /\G(subRoute(?:Ci|f)?)\s+"([^"]+)"\s*([\(\[])/
+    SUB_ROUTE_RE             = /\G(subRoute(?:Ci|f)?)\s+@?"((?:\\.|[^"\\]|"")+)"\s*([\(\[])/
+    SUB_ROUTE_CHAIN_RE       = /\G(subRoute(?:Ci|f)?)\s+@?"((?:\\.|[^"\\]|"")+)"\s*>=>\s*choose\s*\[/
+    SUB_ROUTE_CONST_RE       = /\G(subRoute(?:Ci|f)?)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*([\(\[])/
+    SUB_ROUTE_CONST_CHAIN_RE = /\G(subRoute(?:Ci|f)?)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*>=>\s*choose\s*\[/
     # `GET_HEAD` is Giraffe's own Endpoint-Routing combinator for
     # `[ GET; HEAD ]`; it must come first in the alternation so `GET` cannot
     # claim its prefix. `VERB_METHODS` maps a matched token to the verbs it
     # actually applies.
     VERB_CHOOSE_RE = /\G(GET_HEAD|GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*>=>\s*choose\s*\[/
     VERB_LIST_RE   = /\G(GET_HEAD|GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*\[/
-    ROUTE_BIND_RE  = /\GrouteBind(?:\s*<[^>\n]*>)?\s+"([^"]+)"/
-    ROUTEF_RE      = /\G(?:routef|routeCif)\s+"([^"]+)"/
-    ROUTE_RE       = /\G(?:routeCix|routexp|routeCi|routex|route)\s+"([^"]+)"/
+    ROUTE_BIND_RE  = /\GrouteBind(?:\s*<[^>\n]*>)?\s+@?"((?:\\.|[^"\\]|"")+)"/
+    ROUTEF_RE      = /\G(?:routef|routeCif)\s+@?"((?:\\.|[^"\\]|"")+)"/
+    ROUTE_RE       = /\G(?:routeCix|routexp|routeCi|routex|route)\s+@?"((?:\\.|[^"\\]|"")+)"/
     ROUTE_CONST_RE = /\G(?:routeCix|routexp|routeCi|routex|route)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)/
 
     # PCRE2 (Crystal's regex backend) re-validates UTF-8 encoding of the
@@ -79,10 +78,21 @@ module Analyzer::Fsharp
 
     TEST_SOURCES = Noir::FileRole::Convention.new(:test, path: Regex.union("/tests/", "/test/"), name: /Tests?\.fs\z/)
 
+    alias SourceFile = NamedTuple(path: String, content: String, cleaned: String, constants: Hash(String, String))
+
     def analyze
       include_callee = callees_needed?
+      source_files = [] of SourceFile
+      shared_constants = {} of String => String
+      ambiguous_constants = Set(String).new
+
+      # Index project constants before route extraction so a route in one
+      # source file can refer to a path declared in another. Keep only
+      # unambiguous bare names in the shared table; each file's own bindings
+      # remain available to process_file and take precedence there.
       all_files.each do |path|
-        next unless path.ends_with?(".fs") || path.ends_with?(".fsx")
+        source_path = path.downcase
+        next unless source_path.ends_with?(".fs") || source_path.ends_with?(".fsx")
         # Skip .NET test conventions: `/tests/` and `/test/`
         # parent dirs, and `*Tests.fs` filenames. Giraffe's own
         # `tests/Giraffe.Tests/*.fs` accounts for ~218 phantom
@@ -91,7 +101,29 @@ module Analyzer::Fsharp
         next if file_role(path, TEST_SOURCES).test?
 
         content = read_file_content(path)
-        process_file(path, content, include_callee)
+        cleaned = strip_fsharp_comments(content)
+        constants, public_constants = collect_string_constants(cleaned)
+        public_constants.each do |name, value|
+          if existing = shared_constants[name]?
+            if existing != value
+              shared_constants.delete(name)
+              ambiguous_constants << name
+            end
+          elsif !ambiguous_constants.includes?(name)
+            shared_constants[name] = value
+          end
+        end
+        source_files << {
+          path:      path,
+          content:   content,
+          cleaned:   cleaned,
+          constants: constants,
+        }
+      end
+
+      source_files.each do |source|
+        process_file(source[:path], source[:content], source[:cleaned], include_callee,
+          source[:constants], shared_constants)
       end
 
       @result
@@ -99,12 +131,13 @@ module Analyzer::Fsharp
 
     alias SubRouteScope = NamedTuple(prefix: String, end_pos: Int32, params: Array(Param), methods: Array(String)?)
 
-    private def process_file(path : String, content : String, include_callee : Bool)
-      cleaned = strip_fsharp_comments(content)
+    private def process_file(path : String, content : String, cleaned : String, include_callee : Bool,
+                             string_constants : Hash(String, String), shared_constants : Hash(String, String))
       # Address `cleaned` through an `Array(Char)`: integer `String#[](Int)` is
       # O(n) on non-ASCII source (one em-dash defeats single-byte optimization),
       # so the per-character work below — and the literal skip — would be O(n²).
       cleaned_chars = cleaned.chars
+      method_text = Noir::FsharpCalleeExtractor.mask_strings(cleaned_chars)
       # Byte offset of every char position (plus one past the end), computed
       # once in O(n). Lets the loop below hand `Regex#match_at_byte_index` a
       # ready byte offset for the *current* position instead of re-slicing
@@ -118,8 +151,6 @@ module Analyzer::Fsharp
       # doc comment for the O(n²) this replaces).
       newline_offsets = collect_newline_offsets(content)
       scope_stack = [] of SubRouteScope
-      string_constants = collect_string_constants(cleaned)
-
       i = 0
       while i < cleaned.size
         # Drop sub-route scopes whose closing paren has already passed.
@@ -127,41 +158,98 @@ module Analyzer::Fsharp
           scope_stack.pop
         end
 
+        # A double quote inside a character literal (for example `'"'`) is
+        # not the start of a string. Skip the whole char token so it cannot
+        # hide route combinators that follow it.
+        if cleaned_chars[i] == '\''
+          if char_end = Noir::FsharpCalleeExtractor.char_literal_close(cleaned_chars, i)
+            i = char_end + 1
+            next
+          end
+        end
+
         # No route combinator begins with a quote, so a string literal reached
         # here is not part of one. Jump past it in a single step — walking it
         # character by character (each re-slicing `cleaned[i..]`) is O(n²) and
         # hangs the scan on a multi-kilobyte literal.
         if cleaned_chars[i] == '"'
-          i = skip_string_literal(cleaned_chars, i)
+          i = Noir::FsharpCalleeExtractor.skip_string_literal(cleaned_chars, i)
           next
         end
 
         byte_i = byte_offsets[i]
+        first_char = cleaned_chars[i]
 
         # subRoute / subRouteCi / subRoutef "/prefix" (handler)
         # or the Giraffe 6+ Endpoint Routing form: `subRoute "/prefix" [ ... ]`.
-        sub_match = SUB_ROUTE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
-        if sub_match
+        sub_chain_match = if first_char == 's'
+                            SUB_ROUTE_CHAIN_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                          end
+        if sub_chain_match && token_boundary?(cleaned, i)
+          match_end = sub_chain_match.end(0)
+          if match_end && push_subroute_scope(scope_stack, cleaned_chars, sub_chain_match[1], sub_chain_match[2], "[", match_end)
+            i = match_end
+            next
+          end
+        end
+
+        sub_match = if first_char == 's'
+                      SUB_ROUTE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                    end
+        if sub_match && token_boundary?(cleaned, i)
           combinator = sub_match[1]
           raw_prefix = sub_match[2]
           opener = sub_match[3]
           match_end = sub_match.end(0)
-          if match_end
+          if match_end && push_subroute_scope(scope_stack, cleaned_chars, combinator, raw_prefix, opener, match_end)
+            i = match_end
+            next
+          end
+        end
+
+        sub_const_chain_match = if first_char == 's'
+                                  SUB_ROUTE_CONST_CHAIN_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                                end
+        if sub_const_chain_match && token_boundary?(cleaned, i)
+          ident = sub_const_chain_match[2]
+          match_end = sub_const_chain_match.end(0)
+          prefix = resolve_string_constant(ident, string_constants, shared_constants)
+          if match_end && prefix
+            if push_subroute_scope(scope_stack, cleaned_chars, sub_const_chain_match[1], prefix, "[", match_end)
+              i = match_end
+              next
+            end
+          elsif match_end
+            close_pos = find_matching_bracket(cleaned_chars, match_end - 1)
+            if close_pos
+              i = close_pos + 1
+              next
+            end
+          end
+        end
+
+        # A path constant may also supply a mounted route prefix. If it
+        # cannot be resolved statically, skip that handler scope so child
+        # routes are not reported with a misleading relative path.
+        sub_const_match = if first_char == 's'
+                            SUB_ROUTE_CONST_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                          end
+        if sub_const_match && token_boundary?(cleaned, i)
+          combinator = sub_const_match[1]
+          ident = sub_const_match[2]
+          opener = sub_const_match[3]
+          match_end = sub_const_match.end(0)
+          prefix = resolve_string_constant(ident, string_constants, shared_constants)
+          if match_end && prefix
+            if push_subroute_scope(scope_stack, cleaned_chars, combinator, prefix, opener, match_end)
+              i = match_end
+              next
+            end
+          elsif match_end
             open_abs = match_end - 1
             close_pos = opener == "(" ? find_matching_paren(cleaned_chars, open_abs) : find_matching_bracket(cleaned_chars, open_abs)
             if close_pos
-              translated_prefix, prefix_params = if combinator == "subRoutef"
-                                                   translate_routef(raw_prefix)
-                                                 else
-                                                   {raw_prefix, [] of Param}
-                                                 end
-              scope_stack << {
-                prefix:  translated_prefix,
-                end_pos: close_pos,
-                params:  prefix_params,
-                methods: nil,
-              }
-              i = match_end
+              i = close_pos + 1
               next
             end
           end
@@ -173,7 +261,15 @@ module Analyzer::Fsharp
         # without it every nested route falls back to the full method
         # set. `\s` spans the line break in the common multi-line layout
         # where the verb sits on its own line above `choose [`.
-        verb_choose_match = VERB_CHOOSE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        verb_start = case first_char
+                     when 'G', 'P', 'U', 'D', 'H', 'O'
+                       true
+                     else
+                       false
+                     end
+        verb_choose_match = if verb_start
+                              VERB_CHOOSE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                            end
         if verb_choose_match && verb_list_method_context?(cleaned, i)
           verb = verb_choose_match[1]
           match_end = verb_choose_match.end(0)
@@ -197,7 +293,9 @@ module Analyzer::Fsharp
         # The verb token wraps a list of routes. When this form is used,
         # the embedded `route` lines do not carry the verb on their own
         # line, so we push a method-only scope until the matching `]`.
-        verb_list_match = VERB_LIST_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        verb_list_match = if verb_start
+                            VERB_LIST_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                          end
         if verb_list_match && verb_list_method_context?(cleaned, i)
           verb = verb_list_match[1]
           match_end = verb_list_match.end(0)
@@ -221,22 +319,26 @@ module Analyzer::Fsharp
         # bound to a record's properties. `{name}` placeholders become
         # `:name` path params. The pattern may also carry trailing regex
         # (e.g. `(/?)`), which is reported verbatim.
-        bind_match = ROUTE_BIND_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        bind_match = if first_char == 'r'
+                       ROUTE_BIND_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                     end
         if bind_match && token_boundary?(cleaned, i)
           path_pattern = bind_match[1]
           match_end = bind_match.end(0)
-          emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, path_pattern, routef: false, include_callee: include_callee, bind: true, newline_offsets: newline_offsets)
+          emit_route(path, content, cleaned, method_text, cleaned_chars, i, scope_stack, path_pattern, routef: false, include_callee: include_callee, bind: true, newline_offsets: newline_offsets)
           i = match_end || (i + 1)
           next
         end
 
         # routef / routeCif "/users/%i/%s" — typed format parameters
         # (routeCif is the case-insensitive variant of routef).
-        routef_match = ROUTEF_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        routef_match = if first_char == 'r'
+                         ROUTEF_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                       end
         if routef_match && token_boundary?(cleaned, i)
           path_pattern = routef_match[1]
           match_end = routef_match.end(0)
-          emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, path_pattern, routef: true, include_callee: include_callee, newline_offsets: newline_offsets)
+          emit_route(path, content, cleaned, method_text, cleaned_chars, i, scope_stack, path_pattern, routef: true, include_callee: include_callee, newline_offsets: newline_offsets)
           i = match_end || (i + 1)
           next
         end
@@ -245,11 +347,13 @@ module Analyzer::Fsharp
         # routex / routeCix / routexp (path reported verbatim). The
         # `routeStartsWith*` prefix guards are intentionally excluded —
         # they filter without defining a complete endpoint.
-        route_match = ROUTE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        route_match = if first_char == 'r'
+                        ROUTE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                      end
         if route_match && token_boundary?(cleaned, i)
           path_pattern = route_match[1]
           match_end = route_match.end(0)
-          emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, path_pattern, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
+          emit_route(path, content, cleaned, method_text, cleaned_chars, i, scope_stack, path_pattern, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
           i = match_end || (i + 1)
           next
         end
@@ -259,13 +363,15 @@ module Analyzer::Fsharp
         # where `let index = "/"`. Resolve it against file-level `let`
         # bindings; if the name is unknown, skip without emitting (no
         # phantom endpoint).
-        route_const_match = ROUTE_CONST_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        route_const_match = if first_char == 'r'
+                              ROUTE_CONST_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                            end
         if route_const_match && token_boundary?(cleaned, i)
           ident = route_const_match[1]
           match_end = route_const_match.end(0)
-          resolved = string_constants[ident.split('.').last]?
+          resolved = resolve_string_constant(ident, string_constants, shared_constants)
           if resolved
-            emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, resolved, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
+            emit_route(path, content, cleaned, method_text, cleaned_chars, i, scope_stack, resolved, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
           end
           i = match_end || (i + 1)
           next
@@ -294,16 +400,66 @@ module Analyzer::Fsharp
     # Collects `let NAME = "VALUE"` string bindings so routes that
     # reference a path constant (`route Urls.index`) can be resolved.
     # Keyed by the bare binding name (last segment of any qualifier);
-    # the first definition wins. Only direct string literals are
-    # captured — concatenations and computed paths are ignored.
-    private def collect_string_constants(text : String) : Hash(String, String)
+    # the first definition wins. Private bindings are returned only in
+    # the file-local table. Only direct string literals are captured —
+    # concatenations and computed paths are ignored.
+    private def collect_string_constants(text : String) : Tuple(Hash(String, String), Hash(String, String))
       consts = {} of String => String
-      text.scan(/\blet\s+(?:mutable\s+|rec\s+|inline\s+)*([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^=\n]+)?=\s*"((?:[^"\\]|\\.)*)"/) do |m|
-        name = m[1]
-        next if consts.has_key?(name)
-        consts[name] = m[2]
+      public_consts = {} of String => String
+      code_only = Noir::FsharpCalleeExtractor.mask_strings(text.chars)
+      text.scan(/(?:\[\s*<[^>\n]+>\]\s*)?(\blet)\s+(?:\[\s*<[^>\n]+>\]\s*)?((?:(?:mutable|rec|inline|private|internal)\s+)*)([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^=\n]+)?=\s*(@?)"((?:\\.|[^"\\]|"")*)"/) do |m|
+        let_start = m.begin(1)
+        next unless let_start && code_only[let_start]? == 'l'
+
+        modifiers = m[2]
+        name = m[3]
+        value = m[5]
+        value = value.gsub("\"\"", "\"") if m[4] == "@"
+        consts[name] = value unless consts.has_key?(name)
+        if !modifiers.includes?("private") && !public_consts.has_key?(name)
+          public_consts[name] = value
+        end
       end
-      consts
+
+      if module_name = source_module_name(code_only)
+        consts.to_a.each do |name, value|
+          consts["#{module_name}.#{name}"] = value
+        end
+        public_consts.to_a.each do |name, value|
+          public_consts["#{module_name}.#{name}"] = value
+        end
+      end
+
+      {consts, public_consts}
+    end
+
+    private def resolve_string_constant(ident : String, local : Hash(String, String),
+                                        shared : Hash(String, String)) : String?
+      if value = local[ident]?
+        return value
+      end
+      if value = shared[ident]?
+        return value
+      end
+
+      dot = ident.rindex('.')
+      name = dot ? ident[(dot + 1)..] : ident
+      local[name]? || shared[name]?
+    end
+
+    # A file-level module gives unambiguous names to its constants across
+    # source files. Files with nested modules are left to the bare-name
+    # fallback until their lexical module scopes can be resolved safely.
+    private def source_module_name(text : String) : String?
+      root_name = nil
+      text.each_line do |line|
+        return if NESTED_MODULE_RE.matches?(line)
+        if match = ROOT_MODULE_RE.match(line)
+          return if root_name
+          root_name = match[1]
+        end
+      end
+      root_name
     end
 
     # True when `offset` begins a fresh token, i.e. the preceding char is
@@ -316,7 +472,9 @@ module Analyzer::Fsharp
     end
 
     private def current_prefix(scope_stack : Array(SubRouteScope)) : String
-      scope_stack.map { |s| s[:prefix] }.join("")
+      String.build do |io|
+        scope_stack.each { |scope| io << scope[:prefix] }
+      end
     end
 
     private def current_prefix_params(scope_stack : Array(SubRouteScope)) : Array(Param)
@@ -334,6 +492,27 @@ module Analyzer::Fsharp
       nil
     end
 
+    private def push_subroute_scope(scope_stack : Array(SubRouteScope), chars : Array(Char),
+                                    combinator : String, raw_prefix : String, opener : String,
+                                    match_end : Int32) : Bool
+      open_abs = match_end - 1
+      close_pos = opener == "(" ? find_matching_paren(chars, open_abs) : find_matching_bracket(chars, open_abs)
+      return false unless close_pos
+
+      translated_prefix, prefix_params = if combinator == "subRoutef"
+                                           translate_routef(raw_prefix)
+                                         else
+                                           {raw_prefix, [] of Param}
+                                         end
+      scope_stack << {
+        prefix:  translated_prefix,
+        end_pos: close_pos,
+        params:  prefix_params,
+        methods: nil,
+      }
+      true
+    end
+
     # Distinguishes a Giraffe Endpoint-Routing `GET [...]` wrapper from
     # an ordinary `GET >=> route ...` chain where `[` appears later on
     # the same line in a literal context. We require the `[` to follow
@@ -349,7 +528,7 @@ module Analyzer::Fsharp
       true
     end
 
-    private def emit_route(path : String, content : String, cleaned : String,
+    private def emit_route(path : String, content : String, cleaned : String, method_text : String,
                            cleaned_chars : Array(Char),
                            offset : Int32, scope_stack : Array(SubRouteScope),
                            path_pattern : String, routef : Bool, include_callee : Bool,
@@ -364,7 +543,7 @@ module Analyzer::Fsharp
       full_url = current_prefix(scope_stack) + url
       full_params = current_prefix_params(scope_stack) + params
 
-      method = find_method_for_route(cleaned, offset)
+      method = find_method_for_route(method_text, offset)
       methods = method ? [method] : (scope_methods(scope_stack) || FALLBACK_METHODS)
 
       line = line_for_offset(newline_offsets, offset)
@@ -425,8 +604,13 @@ module Analyzer::Fsharp
 
       return unless i < chars.size
 
-      if chars[i] == '"'
-        string_end = find_string_end(chars, i)
+      quote_index = if chars[i] == '@' && chars[i + 1]? == '"'
+                      i + 1
+                    elsif chars[i] == '"'
+                      i
+                    end
+      if quote_index
+        string_end = find_string_end(chars, quote_index)
         return unless string_end
         return string_end + 1
       end
@@ -448,22 +632,10 @@ module Analyzer::Fsharp
     # Scans the shared `Array(Char)` threaded down from `route_handler_body`
     # (via `route_pattern_end`) — see the O(n²) rationale there.
     private def find_string_end(chars : Array(Char), quote_index : Int32) : Int32?
-      i = quote_index + 1
-      escaping = false
+      string_end = Noir::FsharpCalleeExtractor.skip_string_literal(chars, quote_index)
+      return if string_end <= quote_index || chars[string_end - 1]? != '"'
 
-      while i < chars.size
-        char = chars[i]
-        if escaping
-          escaping = false
-        elsif char == '\\'
-          escaping = true
-        elsif char == '"'
-          return i
-        end
-        i += 1
-      end
-
-      nil
+      string_end - 1
     end
 
     private def route_handler_end(text : String, start : Int32, base_indent : Int32) : Int32
@@ -630,14 +802,13 @@ module Analyzer::Fsharp
     # declared on a previous line still attaches to the route.
     private def find_method_for_route(text : String, route_pos : Int32) : String?
       cursor = route_pos
-      collected = String::Builder.new
+      collected_lines = [] of String
 
       loop do
         line_start_raw = cursor > 0 ? text.rindex('\n', cursor - 1) : nil
         line_start = line_start_raw ? line_start_raw + 1 : 0
         line = text[line_start...cursor]
-        collected << line
-        collected << ' '
+        collected_lines << line
 
         break if line_start == 0
 
@@ -654,39 +825,20 @@ module Analyzer::Fsharp
         end
       end
 
-      window = collected.to_s
-      methods = METHOD_WORD_PATTERNS.select { |_, pattern| window.match(pattern) }.map { |m, _| m }
-      methods.first?
-    end
-
-    # Returns the index just past the string literal that opens at `open_idx`
-    # (which must be a `"`). Handles triple-quoted (`"""…"""`) and ordinary
-    # backslash-escaped strings; an unterminated literal returns the end of text.
-    # Scans over an `Array(Char)` so each access is O(1) — integer `String#[]`
-    # would be O(n) on non-ASCII source, making the skip itself O(n²).
-    private def skip_string_literal(chars : Array(Char), open_idx : Int32) : Int32
-      size = chars.size
-      if open_idx + 2 < size && chars[open_idx + 1] == '"' && chars[open_idx + 2] == '"'
-        j = open_idx + 3
-        while j + 2 < size
-          break if chars[j] == '"' && chars[j + 1] == '"' && chars[j + 2] == '"'
-          j += 1
+      window = String.build do |io|
+        collected_lines.reverse_each do |line|
+          io << line
+          io << ' '
         end
-        return j + 2 < size ? j + 3 : size
       end
+      method = nil
+      window.scan(METHOD_FILTER_RE) do |match|
+        method_start = match.begin(1)
+        next unless method_start && token_boundary?(window, method_start)
 
-      j = open_idx + 1
-      while j < size
-        c = chars[j]
-        if c == '\\'
-          j += 2
-          next
-        elsif c == '"'
-          return j + 1
-        end
-        j += 1
+        method = match[1]
       end
-      size
+      method
     end
 
     private def find_matching_paren(chars : Array(Char), open_idx : Int32) : Int32?
@@ -695,30 +847,6 @@ module Analyzer::Fsharp
 
     private def find_matching_bracket(chars : Array(Char), open_idx : Int32) : Int32?
       find_matching_delimiter(chars, open_idx, '[', ']')
-    end
-
-    # Returns the index of the closing quote if chars[i] opens a genuine F#
-    # char literal ('c', '\n', '\\', 'A', '\x41', ...); nil if the apostrophe is
-    # a generic type param (`<'T>`) or a tick identifier (`route'`), which must
-    # NOT be treated as a string delimiter.
-    private def fsharp_char_literal_close(chars : Array(Char), i : Int32) : Int32?
-      if i > 0
-        prev = chars[i - 1]
-        return if prev.alphanumeric? || prev == '_' || prev == '\'' || prev == '<'
-      end
-      return if i + 1 >= chars.size
-
-      if chars[i + 1] == '\\'
-        j = i + 2
-        limit = i + 10
-        while j < chars.size && j <= limit
-          return j if chars[j] == '\''
-          j += 1
-        end
-        nil
-      else
-        (i + 2 < chars.size && chars[i + 2] == '\'') ? i + 2 : nil
-      end
     end
 
     # Scans the file's `Array(Char)`, materialized once per file by
@@ -731,30 +859,22 @@ module Analyzer::Fsharp
       return unless open_idx < chars.size && chars[open_idx] == opener
       depth = 1
       i = open_idx + 1
-      in_string = false
 
       while i < chars.size && depth > 0
         c = chars[i]
-        if in_string
-          if c == '\\' && i + 1 < chars.size
-            i += 2
-            next
-          end
-          in_string = false if c == '"'
-          i += 1
-          next
-        end
-
         # An apostrophe is usually a generic param (<'T>) or a tick identifier
         # (route'), not a string. Only skip it when it opens a real char literal.
         if c == '\''
-          i = (close = fsharp_char_literal_close(chars, i)) ? close + 1 : i + 1
+          i = (close = Noir::FsharpCalleeExtractor.char_literal_close(chars, i)) ? close + 1 : i + 1
+          next
+        end
+
+        if c == '"'
+          i = Noir::FsharpCalleeExtractor.skip_string_literal(chars, i)
           next
         end
 
         case c
-        when '"'
-          in_string = true
         when opener
           depth += 1
         when closer
@@ -774,18 +894,42 @@ module Analyzer::Fsharp
       i = 0
       chars = text.chars
       in_string = false
-      string_quote = '\0'
+      in_verbatim_string = false
+      in_triple_string = false
 
       while i < chars.size
         c = chars[i]
 
-        if in_string
+        if in_triple_string
+          if i + 2 < chars.size && c == '"' && chars[i + 1] == '"' && chars[i + 2] == '"'
+            result << c
+            result << chars[i + 1]
+            result << chars[i + 2]
+            i += 3
+            in_triple_string = false
+          else
+            result << c
+            i += 1
+          end
+          next
+        elsif in_verbatim_string
+          if c == '"' && chars[i + 1]? == '"'
+            result << c
+            result << chars[i + 1]
+            i += 2
+          else
+            result << c
+            i += 1
+            in_verbatim_string = false if c == '"'
+          end
+          next
+        elsif in_string
           if c == '\\' && i + 1 < chars.size
             result << c
             result << chars[i + 1]
             i += 2
             next
-          elsif c == string_quote
+          elsif c == '"'
             in_string = false
           end
           result << c
@@ -793,9 +937,30 @@ module Analyzer::Fsharp
           next
         end
 
-        if c == '"'
+        # Interpolated verbatim strings have either `$@"..."` or `@$"..."`.
+        if (c == '$' && chars[i + 1]? == '@' && chars[i + 2]? == '"') ||
+           (c == '@' && chars[i + 1]? == '$' && chars[i + 2]? == '"')
+          result << c
+          result << chars[i + 1]
+          result << chars[i + 2]
+          i += 3
+          in_verbatim_string = true
+          next
+        elsif c == '@' && chars[i + 1]? == '"'
+          result << c
+          result << chars[i + 1]
+          i += 2
+          in_verbatim_string = true
+          next
+        elsif i + 2 < chars.size && c == '"' && chars[i + 1] == '"' && chars[i + 2] == '"'
+          result << c
+          result << chars[i + 1]
+          result << chars[i + 2]
+          i += 3
+          in_triple_string = true
+          next
+        elsif c == '"'
           in_string = true
-          string_quote = c
           result << c
           i += 1
           next
@@ -805,7 +970,7 @@ module Analyzer::Fsharp
         # a string — passing it through verbatim keeps later comments strippable.
         # Only a genuine char literal is copied as an opaque unit.
         if c == '\''
-          if close = fsharp_char_literal_close(chars, i)
+          if close = Noir::FsharpCalleeExtractor.char_literal_close(chars, i)
             (i..close).each { |k| result << chars[k] }
             i = close + 1
           else
