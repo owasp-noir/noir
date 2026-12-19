@@ -62,7 +62,7 @@ end
 
 describe "Absinthe Mix project namespaces" do
   it "resolves same-named imported objects within their own project" do
-    endpoints = scan_absinthe_project_endpoints({
+    endpoints = scan_absinthe_projects({
       "alpha/mix.exs" => "defmodule Alpha.MixProject do\nend\n",
       "alpha/lib/schema.ex" => <<-ELIXIR,
         defmodule Alpha.Schema do
