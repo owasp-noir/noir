@@ -512,8 +512,9 @@ module Analyzer::Dart
       else
         verbs = method == "all" ? ANY_ROUTE_HTTP_METHODS : [HTTP_METHOD_MAP[method]?].compact
         return if verbs.empty?
-        callees = fco && args.size >= 2 ? handler_callees(args[1], fco, close_paren, path, line) : [] of Noir::DartCalleeExtractor::Entry
-        params = args.size >= 2 ? handler_params(args[1], co, close_paren, defs) : [] of Param
+        handler_start = Helper.first_top_level_comma(co.content, open_paren + 1, close_paren).try { |comma| comma + 1 }
+        callees = fco && args.size >= 2 && handler_start ? handler_callees(args[1], fco, handler_start, close_paren, path, line) : [] of Noir::DartCalleeExtractor::Entry
+        params = args.size >= 2 && handler_start ? handler_params(args[1], co, handler_start, close_paren, defs) : [] of Param
         verbs.each do |verb|
           routes << {verb: verb, path: Noir::URLPath.normalize(literal, Noir::URLPath::ANGLE_PIPE), line: line, file: path, callees: callees, params: params}
         end
@@ -541,11 +542,12 @@ module Analyzer::Dart
     # bare reference (`_echo`, `this._echo`) names.
     private def handler_params(handler_arg : String,
                                co : Noir::CharOffsets,
+                               handler_start : Int32,
                                close_paren : Int32,
                                defs : Hash(String, Int32)) : Array(Param)
       stripped = handler_arg.strip
       if stripped.starts_with?('(')
-        body_params(co.content, co.byte(close_paren - handler_arg.size), co.byte(close_paren))
+        body_params(co.content, co.byte(handler_start), co.byte(close_paren))
       elsif stripped.matches?(Helper::HANDLER_REFERENCE_REGEX) && (start_b = defs[stripped.split('.').last]?)
         body_params(co.content, start_b, co.content.bytesize)
       else
@@ -564,6 +566,7 @@ module Analyzer::Dart
     # single callee so the handler still surfaces in AI context.
     private def handler_callees(handler_arg : String,
                                 fco : Noir::CharOffsets,
+                                handler_start : Int32,
                                 close_paren : Int32,
                                 path : String,
                                 line : Int32) : Array(Noir::DartCalleeExtractor::Entry)
@@ -574,11 +577,9 @@ module Analyzer::Dart
         return [{stripped, path, line}] of Noir::DartCalleeExtractor::Entry
       end
 
-      # close_paren is a CHAR index; extract_body_after scans by BYTE offset.
-      # The lambda ends with the route call: unbounded, an arrow body ran to
-      # the next `;`, which for a `..get(...)..get(...)` cascade is the end
-      # of the whole chain, so every route took every later route's callees.
-      callees_after(fco, fco.byte(close_paren - handler_arg.size), path, fco.byte(close_paren))
+      # The handler begins after the first top-level comma; using its exact
+      # start keeps trailing named middleware args outside the extracted body.
+      callees_after(fco, fco.byte(handler_start), path, fco.byte(close_paren))
     end
 
     private def extract_mount_child(arg : String) : String?

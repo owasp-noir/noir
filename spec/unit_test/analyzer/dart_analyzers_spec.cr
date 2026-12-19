@@ -109,6 +109,21 @@ describe Analyzer::Dart::Shelf do
     params.call("/messages").should eq([{"text", "json"}])
     params.call("/raw").should eq([{"body", "json"}])
   end
+
+  it "keeps trailing middleware arguments outside the handler body" do
+    source = <<-DART
+      import 'package:shelf_router/shelf_router.dart';
+      final router = Router()
+        ..post('/messages', (Request request) async =>
+          Response.ok(await request.readAsString()),
+          middleware: [auditMiddleware]);
+      DART
+
+    endpoints, _ = scan_dart({"bin/server.dart" => source}, callees: true, analyzer: Analyzer::Dart::Shelf)
+    post = endpoints.find! { |endpoint| endpoint.url == "/messages" }
+    post.params.map { |param| {param.name, param.param_type} }.should eq([{"body", "json"}])
+    post.callees.map(&.name).sort!.should eq(["Response.ok", "request.readAsString"])
+  end
 end
 
 describe Analyzer::Dart::GetServer do
