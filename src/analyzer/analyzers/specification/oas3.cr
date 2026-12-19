@@ -213,6 +213,7 @@ module Analyzer::Specification
       schemas = doc.root["components"]?.try(&.["schemas"]?).try(&.as_h?)
       if schemas
         schemas.each do |name, schema|
+          next unless schema.as_h?
           child_ref = "#/components/schemas/#{schema_ref_name(name.to_s)}"
           next unless parts = schema["allOf"]?.try(&.as_a?)
           parts.each do |part|
@@ -249,6 +250,7 @@ module Analyzer::Specification
       schemas = doc.root[YAML::Any.new("components")]?.try(&.[YAML::Any.new("schemas")]?).try(&.as_h?)
       if schemas
         schemas.each do |name, schema|
+          next unless schema.as_h?
           child_ref = "#/components/schemas/#{schema_ref_name(name.to_s)}"
           next unless parts = schema[YAML::Any.new("allOf")]?.try(&.as_a?)
           parts.each do |part|
