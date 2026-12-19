@@ -55,7 +55,9 @@ module Analyzer::CSharp
     private def analyze_controllers(include_callee : Bool)
       controller_files = get_files_by_extension(".cs").select do |file|
         next false if Common.csharp_test_path?(base_relative_path(file))
-        file.includes?("Controller") && !File.basename(file).includes?("RouteConfig")
+        next false if File.basename(file).includes?("RouteConfig")
+
+        File.basename(file).includes?("Controller") || read_file_content(file).matches?(CONTROLLER_CLASS_RE)
       end
 
       core_projects = aspnet_core_project_roots
@@ -88,6 +90,7 @@ module Analyzer::CSharp
     # Types that exist only in ASP.NET Core.
     ASPNET_CORE_MARKER_RE = /\bIActionResult\b|\[\s*ApiController\b/
     LOCAL_CLASS_BASE_RE   = /\bclass\s+(\w+)(?:\s*<[^<>]*+>)?\s*:\s*([\w.]+)/
+    CONTROLLER_CLASS_RE   = /\bclass\s+\w*Controller\b/
 
     # Every `class Name : Base` in the scan (bases live anywhere, e.g.
     # `Infrastructure/SecureBase.cs`), so a controller's base can be followed
