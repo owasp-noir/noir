@@ -63,7 +63,10 @@ module Analyzer::Crystal
           content = lines.join('\n')
           next unless source_detector.detect(path, content)
           root_url = "cli://#{cli_binary_name(path)}"
-          emit_env = !content.matches?(WEB_RE)
+          has_web_entry = lines.any? do |line|
+            (match = line.match(WEB_RE)) && Noir::CrystalCalleeExtractor.code_position?(line, match.begin(0))
+          end
+          emit_env = !has_web_entry
           scan(lines, path, root_url, endpoints, emit_env)
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"

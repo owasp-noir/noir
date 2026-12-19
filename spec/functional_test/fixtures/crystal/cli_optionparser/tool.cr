@@ -15,3 +15,5 @@ CLI_DOCS = <<-examples
 parser.on("--example", "Documentation only")
 ENV["DOC_TOKEN"]
 examples
+
+WEB_DOC = "HTTP::Server.new"
