@@ -34,6 +34,37 @@ describe Noir::JSLexer do
       tokens.map(&.value).should eq(["123", "45.67"])
     end
 
+    it "keeps radix literals and exponents out of the identifier stream" do
+      # Reduced from bmp-js 0.1.0 lib/decoder.js, pdf-lib 1.17.1
+      # src/utils/unicode.ts and @pdf-lib/upng 1.0.1 cjs/UPNG.js.
+      code = "fill(0xff); push(0xef, 0xbb, 0xbf); new W(15e3); x < 1e-9"
+      tokens = Noir::JSLexer.new(code).tokenize
+      tokens.select { |token| token.type == :identifier }.map(&.value).should eq(%w[fill push W x])
+      tokens.select { |token| token.type == :number }.map(&.value).should eq(%w[0xff 0xef 0xbb 0xbf 15e3 1e-9])
+    end
+
+    it "preserves numeric spelling and character positions after Unicode text" do
+      values = %w[0XCA_FE 0b1010_0101n 0O7_1 1_000n 2.5E+3 .125 1. 1.e2 3_4.5_6e7_8]
+      code = "/* 한글 */ " + values.join(" ")
+      tokens = Noir::JSLexer.new(code).tokenize
+      tokens.map(&.value).should eq(values)
+      tokens.each do |token|
+        token.type.should eq(:number)
+        code[token.position, token.value.size].should eq(token.value)
+      end
+    end
+
+    it "leaves property access and spread dots outside numbers" do
+      tokens = Noir::JSLexer.new("1..toString() + 0xff.toString() + [...xs]").tokenize
+      tokens.select { |token| token.type == :number }.map(&.value).should eq(%w[1. 0xff])
+      tokens.count { |token| token.type == :dot }.should eq(5)
+    end
+
+    it "does not eat incomplete exponents, radix prefixes or separators" do
+      tokens = Noir::JSLexer.new("1e+ 0x 0b2 3__4 5_ 6E").tokenize
+      tokens.map(&.value).should eq(%w[1 e + 0 x 0 b2 3 __4 5 _ 6 E])
+    end
+
     it "tokenizes strings" do
       lexer = Noir::JSLexer.new("'single' \"double\"")
       tokens = lexer.tokenize
