@@ -28,7 +28,12 @@ module Noir::RustStructFields
   def self.parse(source : String) : Hash(String, Shape)
     structs = {} of String => Shape
     Noir::TreeSitter.parse_rust(source) do |root|
-      collect(root, source, structs)
+      crate_is_test_only = false
+      Noir::TreeSitter.each_named_child(root) do |item|
+        next unless Noir::TreeSitter.node_type(item) == "inner_attribute_item"
+        crate_is_test_only ||= RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
+      end
+      collect(root, source, structs) unless crate_is_test_only
     end
     structs
   end

@@ -47,6 +47,13 @@ module Noir::RustUseImports
     imports = Imports.new
     conflicting_consts = Set(String).new
     Noir::TreeSitter.parse_rust(source) do |root|
+      crate_is_test_only = false
+      Noir::TreeSitter.each_named_child(root) do |item|
+        next unless Noir::TreeSitter.node_type(item) == "inner_attribute_item"
+        crate_is_test_only ||= RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
+      end
+      next if crate_is_test_only
+
       attrs = [] of String
       Noir::TreeSitter.each_named_child(root) do |item|
         type = Noir::TreeSitter.node_type(item)

@@ -17,7 +17,11 @@ module Noir::RustCfg
 
     def test_only_attribute? : Bool
       skip_space
-      return false unless consume('#') && consume('[')
+      return false unless consume('#')
+      skip_space
+      consume('!')
+      skip_space
+      return false unless consume('[')
       skip_space
       return false unless read_identifier == "cfg"
       skip_space
