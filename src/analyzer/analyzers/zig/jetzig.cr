@@ -47,7 +47,8 @@ module Analyzer::Zig
     #   app.route(.GET, "/api/products/:id", @import("app/api/products.zig"), .get);
     # The view module lives outside `app/views/` (so resourceful routing never
     # sees it) and the action is named by the trailing `.<action>` enum literal.
-    CUSTOM_ROUTE_RE = /\.\s*route\s*\(\s*\.\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE)\s*,\s*"(\/[^"]*)"\s*,\s*@import\s*\(\s*"([^"]+\.zig)"\s*\)\s*,\s*\.\s*(\w+)\s*\)/
+    CUSTOM_ROUTE_RE        = /\.\s*route\s*\(\s*\.\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE)\s*,\s*"(\/[^"]*)"\s*,\s*@import\s*\(\s*"([^"]+\.zig)"\s*\)\s*,\s*\.\s*(\w+)\s*,?\s*\)/
+    CUSTOM_ROUTE_SIGNAL_RE = /\.\s*route\s*\(/
 
     def analyze
       include_callee = callees_needed?
@@ -67,7 +68,7 @@ module Analyzer::Zig
 
         # Explicit `app.route(...)` registrations live in the startup file
         # (`main.zig`), not under `app/views/`.
-        process_custom_routes(path, content, include_callee) if content.includes?(".route(")
+        process_custom_routes(path, content, include_callee) if content.matches?(CUSTOM_ROUTE_SIGNAL_RE)
       end
 
       @result
