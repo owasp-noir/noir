@@ -37,7 +37,9 @@ module Analyzer::Javascript
       include_callee = callees_needed?
       ordered_scan_files(get_files_by_extensions(EXTENSIONS)) do |path|
         segments = route_segments(path) || next
-        content = Noir::JSRouteExtractor.strip_js_comments(read_file_content(path))
+        source = read_file_content(path)
+        next unless source.includes?(CATCH_ALL_EXPORT)
+        content = Noir::JSRouteExtractor.strip_js_comments(source)
         next unless content.includes?(CATCH_ALL_EXPORT)
         next if content.matches?(FIREBASE_IMPORT)
 
