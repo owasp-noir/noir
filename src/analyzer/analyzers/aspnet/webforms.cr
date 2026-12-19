@@ -46,12 +46,14 @@ module Analyzer::Aspnet
     # `Request("laauth-" & TabModuleId)` builds its key at runtime, and
     # capturing `laauth-` from it would invent 216 bogus params.
     #
-    # `QueryString` / `Form` / `ServerVariables` name nothing but an HTTP
-    # request, so any receiver is accepted. That is what catches aliased
-    # locals: kartris's `Image.ashx` assigns
-    # `Dim req As HttpRequest = context.Request` and then does ten reads
-    # through `req`, which a `Request`-anchored pattern would all miss.
-    ALIASED_COLLECTION_RE = /\b\w+\s*\.\s*(QueryString|Form|ServerVariables)\s*[\(\[]\s*"([^"]*)"\s*[\)\]]/i
+    # `QueryString` / `Form` / `ServerVariables` are accepted only through
+    # `Request` or a local assigned directly from it. This covers aliases
+    # like kartris's `Dim req As HttpRequest = context.Request` without
+    # treating arbitrary objects' similarly named members as request input.
+    ALIASED_COLLECTION_RE = /\b(\w+)\s*\.\s*(QueryString|Form|ServerVariables)\s*[\(\[]\s*"([^"]*)"\s*[\)\]]/i
+
+    CS_REQUEST_ALIAS_RE = /\b(?:var|[\w.<>?\[\]]+)\s+(\w+)\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|\r?\n|\z)/
+    VB_REQUEST_ALIAS_RE = /\b(?:Dim|Private|Public|Friend)\s+(\w+)(?:\s+As\s+[\w.]+)?\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|:|\r?\n|\z)/i
 
     # `Params` / `Cookies` / `Headers` are ordinary member names — mail
     # messages, HTTP clients and parsers all expose them — so these must
@@ -337,14 +339,21 @@ module Analyzer::Aspnet
       return if raw.empty?
 
       content = strip_comments(scan_path, raw)
+      aliases = request_aliases(scan_path, content)
 
-      {ALIASED_COLLECTION_RE, REQUEST_COLLECTION_RE}.each do |pattern|
-        content.scan(pattern) do |match|
-          name = match[2]
-          next if skip_field?(name)
+      content.scan(ALIASED_COLLECTION_RE) do |match|
+        next unless aliases.includes?(match[1].downcase)
+        name = match[3]
+        next if skip_field?(name)
 
-          record_collection_read(match[1].downcase, name, buckets)
-        end
+        record_collection_read(match[2].downcase, name, buckets)
+      end
+
+      content.scan(REQUEST_COLLECTION_RE) do |match|
+        name = match[2]
+        next if skip_field?(name)
+
+        record_collection_read(match[1].downcase, name, buckets)
       end
 
       content.scan(BARE_REQUEST_RE) do |match|
@@ -355,6 +364,13 @@ module Analyzer::Aspnet
       end
     rescue e
       logger.debug "Error scanning #{path}: #{e}"
+    end
+
+    private def request_aliases(path : String, content : String) : Set(String)
+      aliases = Set{"request"}
+      pattern = File.extname(path).downcase == ".vb" ? VB_REQUEST_ALIAS_RE : CS_REQUEST_ALIAS_RE
+      content.scan(pattern) { |match| aliases.add(match[1].downcase) }
+      aliases
     end
 
     private def record_collection_read(collection : String, name : String, buckets : ParamBuckets)
