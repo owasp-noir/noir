@@ -50,8 +50,7 @@ module Analyzer::Go
           go_files.each do |path|
             next unless path_under_root?(path, current_base_path)
             next if go_test_path?(path)
-            if File.exists?(path)
-              content = read_file_content(path)
+            if content = file_contents[path]?
               next unless content_matches?(content, IMPORT_MARKER_RE)
               last_endpoint = Endpoint.new("", "")
 
