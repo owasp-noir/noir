@@ -205,12 +205,7 @@ module Noir
                             local_constants : Hash(String, String)? = nil) : FileRoutes
       file = FileRoutes.new
       routes = file.routes
-      local_string_constants = extract_string_constants(source)
-      if local_constants
-        local_constants.each do |name, value|
-          local_string_constants[name] ||= value
-        end
-      end
+      local_string_constants = local_constants || extract_string_constants(source)
 
       resources = Hash(String, ResolvedResource).new
       resource_paths.each do |k, v|
