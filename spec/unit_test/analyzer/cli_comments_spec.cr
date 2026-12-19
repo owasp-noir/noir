@@ -59,6 +59,8 @@ describe "CLI analyzers and non-code" do
         return &opts, err
       }
       GO
+    Dir.mkdir_p(File.join(dir, "_examples"))
+    File.write(File.join(dir, "_examples", "main.go"), "package main\n")
 
     options = create_test_options
     options["base"] = YAML::Any.new([YAML::Any.new(dir)])
