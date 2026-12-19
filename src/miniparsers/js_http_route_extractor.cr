@@ -761,23 +761,41 @@ module Noir
       parsed_url_objects = Set(String).new
 
       req_ref = Regex.escape(request_name)
+      method_alias_re = memo_ref_regex("req-method", request_name) do |_|
+        /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{req_ref}\s*\.\s*method\b/
+      end
+      url_alias_re = memo_ref_regex("req-url", request_name) do |_|
+        /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{req_ref}\s*\.\s*url\b/
+      end
+      new_url_alias_re = memo_ref_regex("req-new-url", request_name) do |_|
+        /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*new\s+URL\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)/
+      end
+      parsed_url_alias_re = memo_ref_regex("req-url-parse", request_name) do |_|
+        /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*(?:url|URL)\s*\.\s*parse\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)/
+      end
+      direct_pathname_alias_re = memo_ref_regex("req-new-url-pathname", request_name) do |_|
+        /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*new\s+URL\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)\s*\.\s*pathname\b/
+      end
+      request_destructure_re = memo_ref_regex("req-destructure", request_name) do |_|
+        /(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*#{req_ref}\b/
+      end
 
-      body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{req_ref}\s*\.\s*method\b/) do |match|
+      body.scan(method_alias_re) do |match|
         method_refs << match[1] if match.size > 1
       end
 
-      body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{req_ref}\s*\.\s*url\b/) do |match|
+      body.scan(url_alias_re) do |match|
         path_refs << match[1] if match.size > 1
       end
 
-      body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*new\s+URL\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)/) do |match|
+      body.scan(new_url_alias_re) do |match|
         if match.size > 1
           parsed_url_objects.add(match[1])
           path_refs << "#{match[1]}.pathname"
         end
       end
 
-      body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*(?:url|URL)\s*\.\s*parse\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)/) do |match|
+      body.scan(parsed_url_alias_re) do |match|
         if match.size > 1
           parsed_url_objects.add(match[1])
           path_refs << "#{match[1]}.pathname"
@@ -785,12 +803,15 @@ module Noir
       end
 
       parsed_url_objects.each do |object_name|
-        body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{Regex.escape(object_name)}\s*\.\s*pathname\b/) do |match|
+        pathname_alias_re = memo_ref_regex("url-pathname", object_name) do |_|
+          /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{Regex.escape(object_name)}\s*\.\s*pathname\b/
+        end
+        body.scan(pathname_alias_re) do |match|
           path_refs << match[1] if match.size > 1
         end
       end
 
-      body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*new\s+URL\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)\s*\.\s*pathname\b/) do |match|
+      body.scan(direct_pathname_alias_re) do |match|
         path_refs << match[1] if match.size > 1
       end
 
@@ -805,7 +826,7 @@ module Noir
         end
       end
 
-      body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*#{req_ref}\b/) do |match|
+      body.scan(request_destructure_re) do |match|
         next unless match.size > 1
         match[1].split(",").each do |raw_part|
           source_name, local_name = destructured_pair(raw_part)

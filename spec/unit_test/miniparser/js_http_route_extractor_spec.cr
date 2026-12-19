@@ -177,6 +177,20 @@ describe Noir::JSHttpRouteExtractor do
       endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/api/status"}])
     end
 
+    it "resolves routes through dollar-prefixed request aliases" do
+      code = <<-JS
+        const http = require('http');
+        http.createServer(($req, res) => {
+          const method = $req.method;
+          const target = $req.url;
+          if (method === 'GET' && target === '/dollar') res.end('ok');
+        });
+        JS
+
+      endpoints = Noir::JSHttpRouteExtractor.extract("server.js", code)
+      endpoints.map { |endpoint| {endpoint.method, endpoint.url} }.should eq([{"GET", "/dollar"}])
+    end
+
     it "follows a core HTTP module loaded with await import" do
       code = <<-JS
         const http = await import('node:http');
