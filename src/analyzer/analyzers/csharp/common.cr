@@ -582,6 +582,7 @@ module Analyzer::CSharp::Common
   MAX_STRING_VALUE_DEPTH    =    6
   MAX_STRING_VALUE_STEPS    =   64
   MAX_STRING_VALUE_SIZE     = 1024
+  STRING_TYPE_PATTERN       = "(?:string|String|(?:global::)?System\\.String)"
   STRING_LITERAL_VALUE_RE   = /\A"((?:[^"\\\n]|\\.)*)"\z/
   VERBATIM_LITERAL_VALUE_RE = /\A@"((?:[^"]|"")*)"\z/
   INTERPOLATED_PREFIX_RE    = /\A(?:\$@?|@\$)"/
@@ -726,7 +727,7 @@ module Analyzer::CSharp::Common
     if m = last
       return csharp_string_value(m[1], file, before[0, start + m.begin(0)], depth + 1)
     end
-    field = /\b(?:const\s+string|static\s+(?:readonly\s+)?string)\s+#{Regex.escape(name)}\s*(?:=>|=)\s*([^;]+);/
+    field = /\b(?:const\s+#{STRING_TYPE_PATTERN}|static\s+(?:readonly\s+)?#{STRING_TYPE_PATTERN})\s+#{Regex.escape(name)}\s*(?:=>|=)\s*([^;]+);/
     code = csharp_code(file).code_source
     code.match(field).try { |found| csharp_string_value(found[1], file, "", depth + 1) }
   end
@@ -764,7 +765,7 @@ module Analyzer::CSharp::Common
   # "{lang}"; return string.Empty;` -> "").
   # The fall-through supplies the default. The setting-gated value is omitted.
   private def method_string_value(name : String, file : String, depth : Int32) : String?
-    definition = /\bstring\??\s+#{Regex.escape(name)}\s*\(\s*\)\s*(=>|\{)/
+    definition = /\b#{STRING_TYPE_PATTERN}\??\s+#{Regex.escape(name)}\s*\(\s*\)\s*(=>|\{)/
     MAX_BASE_DEPTH.times do
       lexer = csharp_code(file)
       code = lexer.code_source
@@ -794,7 +795,7 @@ module Analyzer::CSharp::Common
     type = qualifier.split('.').last
     files = csharp_type_files[type]? || return
     decl = /\b(?:class|struct|record|interface)\s+#{Regex.escape(type)}\b[^{;]*\{/
-    field = /\b(?:const\s+string|static\s+(?:readonly\s+)?string)\s+#{Regex.escape(member)}\s*(?:=>|=)\s*([^;]+);|\bstatic\s+string\s+#{Regex.escape(member)}\s*\{\s*get;\s*\}\s*=\s*([^;]+);/
+    field = /\b(?:const\s+#{STRING_TYPE_PATTERN}|static\s+(?:readonly\s+)?#{STRING_TYPE_PATTERN})\s+#{Regex.escape(member)}\s*(?:=>|=)\s*([^;]+);|\bstatic\s+#{STRING_TYPE_PATTERN}\s+#{Regex.escape(member)}\s*\{\s*get;\s*\}\s*=\s*([^;]+);/
     values = Set(String).new
     files.each do |path|
       lexer = csharp_code(path)
