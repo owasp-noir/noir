@@ -16,7 +16,8 @@ module Noir::SidekiqExtractor
         next unless TS.node_type(klass) == "class" && (body = TS.field(klass, "body"))
         name = AST.field_text(klass, "name", source).split("::").last
         next if name.empty?
-        parent = AST.field_text(klass, "superclass", source).split("::").last?
+        parent_text = AST.field_text(klass, "superclass", source).strip
+        parent = parent_text.split(/[<\s]+/).last?.try { |value| value.split("::").last? }
         parent = nil if parent == name
         worker = false
         queue_set = false
