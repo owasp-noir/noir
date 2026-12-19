@@ -127,11 +127,13 @@ module Analyzer::Zig
         text = prepared[:comments]
         stripped = prepared[:non_code]
         code_chars = prepared[:non_code_chars]
+        test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
         local_structs = struct_regions(stripped, code_chars).map(&.name)
 
         events = [] of NamedTuple(kind: Symbol, off: Int32, prefix: String, close: Int32?, target: String)
         # Array-form group: `.group("/p", &.{ … })` — scoped by its body braces.
         text.scan(GROUP_RE) do |m|
+          next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
           brace = (m.end(0) || 0) - 1
           close = Noir::ZigCalleeExtractor.find_matching(code_chars, brace, '{', '}')
           events << {kind: :group, off: m.begin(0) || 0, prefix: m[1], close: close, target: ""}
@@ -140,6 +142,7 @@ module Analyzer::Zig
         # route value, not a `&.{ … }` array, so the scope is the group call's
         # own parentheses.
         text.scan(GROUP_VALUE_RE) do |m|
+          next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
           start = m.begin(0) || 0
           paren = index_of(code_chars, start, '(')
           next if paren.nil?
@@ -147,6 +150,7 @@ module Analyzer::Zig
           events << {kind: :group, off: start, prefix: m[1], close: close, target: ""}
         end
         text.scan(ROUTER_MOUNT_RE) do |m|
+          next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
           events << {kind: :router, off: m.begin(0) || 0, prefix: "", close: nil, target: m[1]}
         end
         events.sort_by! { |ev| ev[:off] }

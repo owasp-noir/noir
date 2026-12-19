@@ -84,3 +84,10 @@ test "controller route fixture" {
     };
     _ = Fixture;
 }
+
+test "controller mounts in tests are ignored" {
+    const test_routes: []const tk.Route = &.{
+        .router(widgets),
+    };
+    _ = test_routes;
+}
