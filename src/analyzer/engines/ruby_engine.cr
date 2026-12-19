@@ -377,6 +377,21 @@ module Analyzer::Ruby
       roots
     end
 
+    # String#lines omits line-feed bytes, while source-position helpers use
+    # byte offsets into the original buffer. Keep offsets aligned across
+    # lines, including CRLF input whose line entries retain the carriage
+    # return byte.
+    protected def ruby_line_offsets(source : String, lines : Array(String)) : Array(Int32)
+      offsets = [] of Int32
+      offset = 0
+      lines.each do |line|
+        offsets << offset
+        offset += line.bytesize
+        offset += 1 if offset < source.bytesize && source.byte_at(offset) == '\n'.ord
+      end
+      offsets
+    end
+
     # Sinatra and Padrino only emit routes from lines that begin with an HTTP
     # verb. Most Ruby files contain no such line, so check the whole buffer
     # once before allocating line arrays, folding calls or stripping comments.

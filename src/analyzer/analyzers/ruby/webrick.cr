@@ -97,12 +97,7 @@ module Analyzer::Ruby
         next unless content.includes?("AbstractServlet")
 
         lines = content.lines
-        offsets = [] of Int32
-        offset = 0
-        lines.each do |line|
-          offsets << offset
-          offset += line.bytesize
-        end
+        offsets = ruby_line_offsets(content, lines)
         i = 0
         while i < lines.size
           line = lines[i]

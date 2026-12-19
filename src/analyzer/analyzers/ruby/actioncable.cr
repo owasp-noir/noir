@@ -117,12 +117,7 @@ module Analyzer::Ruby
 
     private def collect_channels(content : String, path : String, channels : Array(ChannelInfo))
       lines = content.lines
-      offsets = [] of Int32
-      offset = 0
-      lines.each do |line|
-        offsets << offset
-        offset += line.bytesize
-      end
+      offsets = ruby_line_offsets(content, lines)
       lines.each_with_index do |line, index|
         m = line.match(CHANNEL_CLASS)
         next unless m && ruby_code_position?(content, offsets[index] + m.begin(0))
