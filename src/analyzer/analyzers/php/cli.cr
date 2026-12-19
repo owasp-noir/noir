@@ -108,8 +108,9 @@ module Analyzer::Php
           has_robo = code.matches?(ROBO_MARKER)
           has_wp = code.matches?(WP_MARKER)
           lines = content.lines
+          offsets = Noir::CharOffsets.new(content)
 
-          scan(lines, path, root_url, endpoints, emit_env)
+          scan(lines, path, root_url, endpoints, emit_env, lexer, offsets)
           scan_artisan(lines, path, root_url, endpoints) if has_artisan
           scan_robo(raw.lines, path, root_url, endpoints) if has_robo
           scan_wp_cli(lines, path, root_url, endpoints) if has_wp
@@ -195,28 +196,36 @@ module Analyzer::Php
     end
 
     private def scan(lines : Array(String), path : String, root_url : String,
-                     endpoints : Hash(String, Endpoint), emit_env : Bool)
+                     endpoints : Hash(String, Endpoint), emit_env : Bool,
+                     lexer : Noir::PhpLexer, offsets : Noir::CharOffsets)
       current_url = root_url
+      line_start_byte = 0
 
       lines.each_with_index do |line, index|
         line_no = index + 1
 
         # Symfony command name (setName / $defaultName / #[AsCommand]).
-        if name = line.match(SET_NAME).try(&.[1]) || chained_set_name(lines, index) ||
-                  line.match(DEFAULT_NAME).try(&.[1]) || as_command_name(lines, index)
+        set_name = line.match(SET_NAME).try { |m| m[1] if executable_at?(lexer, offsets, line_start_byte, m) }
+        default_name = line.match(DEFAULT_NAME).try { |m| m[1] if executable_at?(lexer, offsets, line_start_byte, m) }
+        attribute_name = line.match(AS_COMMAND_OPEN).try do |m|
+          as_command_name(lines, index) if executable_at?(lexer, offsets, line_start_byte, m)
+        end
+        if name = set_name || chained_set_name(lines, index) || default_name || attribute_name
           current_url = "#{root_url}/#{name}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
 
         line.scan(OPTION_ACCESS) do |option_match|
+          next unless executable_at?(lexer, offsets, line_start_byte, option_match)
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(option_match[1], "", "flag"))
         end
         line.scan(ARGUMENT_ACCESS) do |argument_match|
+          next unless executable_at?(lexer, offsets, line_start_byte, argument_match)
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(argument_match[1], "", "argument"))
         end
 
         # builtin getopt: short spec + optional long-opt array (root flags).
-        if m = line.match(GETOPT)
+        if m = line.match(GETOPT).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
           parse_getopt_short(m[2], fetch_endpoint(endpoints, root_url, path, line_no))
           if longs = m[3]?
             longs.scan(/['"]([^'"]+)['"]/) do |lm|
@@ -226,6 +235,7 @@ module Analyzer::Php
         end
 
         line.scan(ARGV_INDEX) do |arg_match|
+          next unless executable_at?(lexer, offsets, line_start_byte, arg_match)
           # $argv[0] is the script name, not input.
           unless arg_match[1] == "0"
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{arg_match[1]}", "", "argument"))
@@ -234,13 +244,21 @@ module Analyzer::Php
 
         if emit_env
           line.scan(ENV_BRACKET) do |em|
+            next unless executable_at?(lexer, offsets, line_start_byte, em)
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
           line.scan(GETENV) do |em|
+            next unless executable_at?(lexer, offsets, line_start_byte, em)
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
         end
+        line_start_byte += line.bytesize + 1 if index < lines.size - 1
       end
+    end
+
+    private def executable_at?(lexer : Noir::PhpLexer, offsets : Noir::CharOffsets,
+                               line_start_byte : Int32, match : Regex::MatchData) : Bool
+      lexer.in_code?(offsets.char(line_start_byte + match.byte_begin(0)))
     end
 
     # Laravel Artisan `protected $signature = '...'` mini-grammar. The

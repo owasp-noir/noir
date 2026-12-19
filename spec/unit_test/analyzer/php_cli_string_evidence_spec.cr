@@ -14,4 +14,20 @@ describe Analyzer::Php::Cli do
   ensure
     CodeLocator.instance.clear_all
   end
+
+  it "ignores request-shaped input reads inside PHP strings" do
+    locator = CodeLocator.instance
+    locator.clear_all
+    locator.register_file("/repo/command.php", <<-'PHP')
+      <?php
+      getopt('a');
+      $documentation = "$argv[2] getenv('SECRET') $_ENV['TOKEN']";
+      PHP
+
+    endpoints = Analyzer::Php::Cli.new(create_test_options).analyze
+    endpoints.size.should eq(1)
+    endpoints.first.params.map(&.name).should eq(["a"])
+  ensure
+    CodeLocator.instance.clear_all
+  end
 end
