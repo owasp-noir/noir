@@ -18,6 +18,7 @@ endpoints = [
   build.call("cli://tool/serve", [
     Param.new("port", "", "flag"),
     Param.new("config", "", "argument"),
+    Param.new("SERVE_TOKEN", "", "env"),
   ]),
 ]
 

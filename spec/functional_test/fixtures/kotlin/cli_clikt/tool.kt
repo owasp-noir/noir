@@ -16,7 +16,9 @@ class Tool : CliktCommand() {
 class Serve : CliktCommand() {
     val port by option("-p", "--port")
     val config by argument()
-    override fun run() {}
+    override fun run() {
+        val token = System.getenv("SERVE_TOKEN")
+    }
 }
 
 fun main(args: Array<String>) = Tool().subcommands(Serve()).main(args)

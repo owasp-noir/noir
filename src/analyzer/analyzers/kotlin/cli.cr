@@ -222,7 +222,7 @@ module Analyzer::Kotlin
           if structure_line.matches?(GET_ENV_CALL)
             line.scan(GET_ENV) do |env_match|
               next unless structure_line[env_match.begin(0), GET_ENV_CALL_TEXT.size]? == GET_ENV_CALL_TEXT
-              fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(env_match[1], "", "env"))
+              fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(env_match[1], "", "env"))
             end
           end
         end
