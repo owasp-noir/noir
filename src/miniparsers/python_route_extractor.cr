@@ -108,9 +108,11 @@ module Noir
         i += 1
       end
       # A regular string may continue onto the next physical line only when
-      # its final backslash escapes the newline. Unclosed one-line strings
-      # otherwise must not hide the following function definition.
-      quote = nil unless triple || escaped
+      # its final backslash escapes the newline. The backslash consumes the
+      # newline itself; it must not also escape the first character next line.
+      continued = escaped
+      escaped = false
+      quote = nil unless triple || continued
       {depth, quote, triple, escaped}
     end
   end
