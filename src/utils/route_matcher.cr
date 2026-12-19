@@ -703,6 +703,32 @@ module Noir::RouteMatcher
     anchored
   end
 
+  # Contract matching needs the ordered names as well as the shape. Keep
+  # rest and optional captures literal so they cannot become required slots.
+  def contract_template(path : String) : {String, Array(String)}
+    names = [] of String
+    shape = String.build do |io|
+      scan_placeholders(path) do |kind, text|
+        if kind == :one && !text.ends_with?(/(?:\?|\?\}|:path\}|=\*\*\})\z/)
+          name = if text.starts_with?('<')
+                   text[1...-1].split(':').last
+                 elsif text.starts_with?('{')
+                   text[1...-1].partition(':')[0]
+                 else
+                   text.match(/[\w-]+/).try(&.[0])
+                 end
+          if name && !name.empty?
+            names << name
+            io << "{}"
+            next
+          end
+        end
+        io << (kind == :optional ? "{#{text}}" : text)
+      end
+    end
+    {shape, names}
+  end
+
   # Two route templates can agree without choosing a value for a typed
   # parameter. Catch-all routes and optional groups are deliberately not equated.
   def template_shape(url : String) : String?
