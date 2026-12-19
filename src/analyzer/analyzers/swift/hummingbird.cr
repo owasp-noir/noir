@@ -429,7 +429,7 @@ module Analyzer::Swift
     # Closures return nil so the caller knows to read the inline body instead.
     private def handler_from_args(args_str : String) : String?
       if match = args_str.match(/\b(?:use|handler):\s*(?:self\.)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/)
-        return match[1].split('.').last
+        return match[1]
       end
       nil
     end
@@ -961,7 +961,7 @@ module Analyzer::Swift
                                              handler_bodies : Hash(String, Tuple(String, Int32)),
                                              path : String,
                                              endpoint : Endpoint)
-      body = handler_bodies[handler_name]?
+      body = swift_handler_body(handler_name, handler_bodies)
       return unless body
 
       callees = Noir::SwiftCalleeExtractor.callees_for_body(body[0], path, body[1])
@@ -1006,7 +1006,7 @@ module Analyzer::Swift
     private def extract_named_handler_params(handler_name : String,
                                              handler_bodies : Hash(String, Tuple(String, Int32)),
                                              endpoint : Endpoint)
-      body = handler_bodies[handler_name]?
+      body = swift_handler_body(handler_name, handler_bodies)
       return unless body
 
       existing_path_params = Set(String).new

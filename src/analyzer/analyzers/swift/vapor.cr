@@ -442,7 +442,7 @@ module Analyzer::Swift
       handler_name = route_handler_name(masked_route_line)
       return false unless handler_name
 
-      body = handler_bodies[handler_name]?
+      body = swift_handler_body(handler_name, handler_bodies)
       return true unless body
 
       existing_path_params = Set(String).new
@@ -519,13 +519,13 @@ module Analyzer::Swift
       handler_name = route_handler_name(masked_route_line)
       return {"", route_index + 2} unless handler_name
 
-      handler_bodies[handler_name]? || {"", route_index + 2}
+      swift_handler_body(handler_name, handler_bodies) || {"", route_index + 2}
     end
 
     private def route_handler_name(masked_route_line : String) : String?
       # `self.create` / `TodoController.index` name the method `create` / `index`.
       if match = masked_route_line.match(/\buse:\s*(?:self\.)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/)
-        return match[1].split('.').last
+        return match[1]
       end
 
       nil
