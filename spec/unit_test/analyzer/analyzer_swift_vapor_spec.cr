@@ -364,4 +364,24 @@ describe "swift vapor analyzer" do
     File.delete(temp_file) if temp_file && File.exists?(temp_file)
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
+
+  it "reads request params near the end of long route closures" do
+    instance = Analyzer::Swift::Vapor.new(create_test_options)
+
+    temp_dir = File.tempname("swift_vapor_long_handler_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+    filler = Array.new(25) { |i| "let value#{i} = #{i}" }.join('\n')
+
+    File.write(temp_file, "import Vapor\nfunc routes(_ app: Application) throws {\n" +
+      "  app.get(\"long\") { req in\n#{filler}\n" +
+      "    let token = req.query[\"after\"]\n    return \"ok\"\n  }\n}\n")
+
+    endpoint = instance.analyze_file(temp_file).first
+    endpoint.should_not be_nil
+    endpoint.not_nil!.params.map(&.name).should contain("after")
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
 end
