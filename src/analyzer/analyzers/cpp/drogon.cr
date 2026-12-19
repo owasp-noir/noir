@@ -81,7 +81,7 @@ module Analyzer::Cpp
       content = Noir::CppCalleeExtractor.strip_comments(content)
       line_index = Noir::CppCalleeExtractor::LineIndex.new(content)
 
-      extract_register_handler_endpoints(path, content, include_callee).each do |endpoint|
+      extract_register_handler_endpoints(path, content, include_callee, line_index).each do |endpoint|
         @result << endpoint
       end
 
@@ -90,7 +90,8 @@ module Analyzer::Cpp
       end
     end
 
-    private def extract_register_handler_endpoints(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+    private def extract_register_handler_endpoints(path : String, content : String, include_callee : Bool,
+                                                  line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Endpoint)
       endpoints = [] of Endpoint
 
       # For each registerHandler("/path") call, the method list `{Get, Post}`
@@ -126,8 +127,8 @@ module Analyzer::Cpp
 
         line_number += content.to_slice[line_pos, match_start - line_pos].count('\n'.ord.to_u8)
         line_pos = match_start
-        callees = include_callee ? callees_for_block_after(content, path, match_start, call_end) : [] of Noir::CppCalleeExtractor::Entry
-        route_params = params_for_register_handler(content, match_start, call_end, args)
+        callees = include_callee ? callees_for_block_after(content, path, match_start, call_end, line_index) : [] of Noir::CppCalleeExtractor::Entry
+        route_params = params_for_register_handler(content, match_start, call_end, args, line_index)
 
         methods.each do |m|
           details = Details.new(PathInfo.new(path, line_number))
@@ -163,7 +164,7 @@ module Analyzer::Cpp
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
-        body = extract_method_body(content, normalize_handler_target(args[0]))
+        body = extract_method_body(content, normalize_handler_target(args[0]), line_index)
         full = join_controller_path(controller_scope_at(scopes, call_start).try(&.[2]), raw_path)
         add_macro_endpoints(endpoints, path, content, full, args[2..], body, include_callee, call_start, line_index)
       end
@@ -173,7 +174,7 @@ module Analyzer::Cpp
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
-        body = extract_method_body(content, normalize_handler_target(args[0]))
+        body = extract_method_body(content, normalize_handler_target(args[0]), line_index)
         add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start, line_index)
       end
 
@@ -182,7 +183,7 @@ module Analyzer::Cpp
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
-        body = extract_method_body(content, normalize_handler_target(args[0]))
+        body = extract_method_body(content, normalize_handler_target(args[0]), line_index)
         add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start, line_index, via_regex: true)
       end
 
@@ -191,7 +192,7 @@ module Analyzer::Cpp
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
-        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "asyncHandleHttpRequest")
+        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "asyncHandleHttpRequest", line_index)
         add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, line_index)
       end
 
@@ -200,7 +201,7 @@ module Analyzer::Cpp
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
-        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection")
+        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection", line_index)
         add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, line_index, protocol: "ws")
       end
 
@@ -209,7 +210,7 @@ module Analyzer::Cpp
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
-        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection")
+        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection", line_index)
         add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, line_index, via_regex: true, protocol: "ws")
       end
 
@@ -303,15 +304,16 @@ module Analyzer::Cpp
       best
     end
 
-    private def controller_handler_body(content : String, scope : ControllerScope?, method_name : String) : Tuple(String, Int32)?
+    private def controller_handler_body(content : String, scope : ControllerScope?, method_name : String,
+                                        line_index : Noir::CppCalleeExtractor::LineIndex) : Tuple(String, Int32)?
       return unless scope
 
       open_brace, close_brace, prefix = scope
-      body = extract_method_body_in_range(content, method_name, {open_brace + 1, close_brace})
+      body = extract_method_body_in_range(content, method_name, {open_brace + 1, close_brace}, line_index)
       return body if body
 
       owner = prefix.split('/').last
-      extract_method_body_in_range(content, "#{Regex.escape(owner)}\\s*::\\s*#{method_name}", {0, content.bytesize})
+      extract_method_body_in_range(content, "#{Regex.escape(owner)}\\s*::\\s*#{method_name}", {0, content.bytesize}, line_index)
     end
 
     # Collects every class/struct body in the file together with the URL prefix
@@ -356,16 +358,18 @@ module Analyzer::Cpp
       found.flat_map { |_, name| name.split("::") }
     end
 
-    private def callees_for_block_after(content : String, path : String, search_start : Int32, limit : Int32) : Array(Noir::CppCalleeExtractor::Entry)
-      block = Noir::CppCalleeExtractor.extract_block_after(content, search_start, limit)
+    private def callees_for_block_after(content : String, path : String, search_start : Int32, limit : Int32,
+                                        line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Noir::CppCalleeExtractor::Entry)
+      block = Noir::CppCalleeExtractor.extract_block_after(content, search_start, limit, line_index: line_index)
       return [] of Noir::CppCalleeExtractor::Entry unless block
 
       body, start_line = block
       Noir::CppCalleeExtractor.callees_for_body(body, path, start_line)
     end
 
-    private def params_for_register_handler(content : String, search_start : Int32, limit : Int32, args : Array(String)) : Array(Param)
-      if block = Noir::CppCalleeExtractor.extract_block_after(content, search_start, limit)
+    private def params_for_register_handler(content : String, search_start : Int32, limit : Int32, args : Array(String),
+                                            line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Param)
+      if block = Noir::CppCalleeExtractor.extract_block_after(content, search_start, limit, line_index: line_index)
         params = extract_params(block[0].lines)
         return params unless params.empty?
       end
@@ -373,11 +377,12 @@ module Analyzer::Cpp
       handler_target = handler_target_for_register_handler(args)
       return [] of Param unless handler_target
 
-      params_for_handler(content, handler_target)
+      params_for_handler(content, handler_target, line_index)
     end
 
-    private def params_for_handler(content : String, handler_target : HandlerTarget) : Array(Param)
-      block = extract_method_body(content, handler_target)
+    private def params_for_handler(content : String, handler_target : HandlerTarget,
+                                   line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Param)
+      block = extract_method_body(content, handler_target, line_index)
       return [] of Param unless block
 
       body, _ = block
@@ -401,24 +406,26 @@ module Analyzer::Cpp
       Noir::TopLevelSplit.split(raw, ',', Noir::TopLevelSplit::Rules::CPP)
     end
 
-    private def extract_method_body(content : String, handler_target : HandlerTarget) : Tuple(String, Int32)?
+    private def extract_method_body(content : String, handler_target : HandlerTarget,
+                                    line_index : Noir::CppCalleeExtractor::LineIndex) : Tuple(String, Int32)?
       owner, method_name = handler_target
       return if method_name.empty?
 
       if owner
         class_range = class_body_range(content, owner)
         if class_range
-          body = extract_method_body_in_range(content, Regex.escape(method_name), class_range)
+          body = extract_method_body_in_range(content, Regex.escape(method_name), class_range, line_index)
           return body if body
         end
 
-        extract_method_body_in_range(content, "#{Regex.escape(owner)}\\s*::\\s*#{Regex.escape(method_name)}", {0, content.bytesize})
+        extract_method_body_in_range(content, "#{Regex.escape(owner)}\\s*::\\s*#{Regex.escape(method_name)}", {0, content.bytesize}, line_index)
       else
-        extract_method_body_in_range(content, Regex.escape(method_name), {0, content.bytesize})
+        extract_method_body_in_range(content, Regex.escape(method_name), {0, content.bytesize}, line_index)
       end
     end
 
-    private def extract_method_body_in_range(content : String, method_pattern : String, range : SourceRange) : Tuple(String, Int32)?
+    private def extract_method_body_in_range(content : String, method_pattern : String, range : SourceRange,
+                                             line_index : Noir::CppCalleeExtractor::LineIndex) : Tuple(String, Int32)?
       range_start, range_end = range
       method_regex = @method_def_regexes[method_pattern] ||= /\b#{method_pattern}\s*\(/
       content.scan(method_regex) do |match|
@@ -443,7 +450,7 @@ module Analyzer::Cpp
         body_close = Noir::CppCalleeExtractor.find_matching_delimiter(content, body_open, '{', '}')
         next unless body_close
 
-        return {content.byte_slice(body_open + 1, body_close - body_open - 1), Noir::CppCalleeExtractor.line_number_for(content, body_open)}
+        return {content.byte_slice(body_open + 1, body_close - body_open - 1), Noir::CppCalleeExtractor.line_number_for(content, body_open, line_index)}
       end
 
       nil
