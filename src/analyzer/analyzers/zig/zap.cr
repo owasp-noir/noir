@@ -60,6 +60,7 @@ module Analyzer::Zig
     #   struct recover its own bindings.
     private record PathBindings,
       by_type : Hash(String, Array(String)),
+      by_import : Hash(Tuple(String, String), Array(String)),
       aliases_by_file : Hash(String, Array(String))
 
     def analyze
@@ -88,6 +89,7 @@ module Analyzer::Zig
     # struct (one that defines verb methods).
     private def build_path_bindings(files : Array(String)) : PathBindings
       by_type = Hash(String, Array(String)).new
+      by_import = Hash(Tuple(String, String), Array(String)).new
       aliases_by_file = Hash(String, Array(String)).new
       files.each do |path|
         content = read_file_content(path)
@@ -97,11 +99,13 @@ module Analyzer::Zig
 
         prepared = Noir::ZigCalleeExtractor.prepare(content)
         text = prepared[:comments]
+        imported_files = {} of String => String
 
         if need_import
           dir = File.dirname(path)
           text.scan(IMPORT_RE) do |m|
             resolved = Noir::PathScope.expand(File.join(dir, m[2]))
+            imported_files[m[1]] = resolved
             list = aliases_by_file[resolved] ||= [] of String
             list << m[1] unless list.includes?(m[1])
           end
@@ -119,7 +123,11 @@ module Analyzer::Zig
           next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
           type = m[1]
           if pm = m[2].match(/"(\/[^"]*)"/)
-            add_binding(by_type, type, pm[1])
+            if target = imported_files[type]?
+              add_import_binding(by_import, target, type, pm[1])
+            else
+              add_binding(by_type, type, pm[1])
+            end
           end
         end
 
@@ -128,15 +136,25 @@ module Analyzer::Zig
           lit = m[1]
           next if lit.empty? || lit == "(undefined)"
           if type = nearest_type_before(text, m.begin(0) || 0)
-            add_binding(by_type, type, lit)
+            if target = imported_files[type]?
+              add_import_binding(by_import, target, type, lit)
+            else
+              add_binding(by_type, type, lit)
+            end
           end
         end
       end
-      PathBindings.new(by_type, aliases_by_file)
+      PathBindings.new(by_type, by_import, aliases_by_file)
     end
 
     private def add_binding(bindings, type, path)
       list = bindings[type] ||= [] of String
+      list << path unless list.includes?(path)
+    end
+
+    private def add_import_binding(bindings, file, alias_name, path)
+      key = {Noir::PathScope.expand(file), alias_name}
+      list = bindings[key] ||= [] of String
       list << path unless list.includes?(path)
     end
 
@@ -292,6 +310,7 @@ module Analyzer::Zig
 
       binding_paths = [] of String
       keys.each do |key|
+        bindings.by_import[{Noir::PathScope.expand(file_path), key}]?.try(&.each { |p| binding_paths << p unless binding_paths.includes?(p) })
         bindings.by_type[key]?.try(&.each { |p| binding_paths << p unless binding_paths.includes?(p) })
       end
       return binding_paths unless binding_paths.empty?
