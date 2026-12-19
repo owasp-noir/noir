@@ -173,6 +173,7 @@ module Analyzer::Elixir
 
       # Find all route blocks and extract params
       lines = content.lines
+      block_ends = elixir_block_end_indices(lines)
       # Elixir lets `@moduledoc` / `@doc` / `~S` / `~s` use either
       # triple-double (`\"\"\"`) or triple-single (`'''`) delimiters.
       # Phoenix's `verified_routes.ex` opens the module doc with
@@ -204,7 +205,7 @@ module Analyzer::Elixir
             details = Details.new(PathInfo.new(file_path, index + 1))
             endpoint.details = details
 
-            block_end = find_block_end(lines, index)
+            block_end = block_ends[index]
 
             params = extract_params_from_block(lines, index, endpoint.method, block_end)
             params.each { |param| endpoint.push_param(param) }

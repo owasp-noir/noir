@@ -68,4 +68,27 @@ describe Analyzer::Elixir::Plug do
     routes["POST /raw"].should eq(["branch:json", "outside:json"])
     routes["POST /other"].should be_empty
   end
+
+  it "pairs route blocks once without leaking nested params into following routes" do
+    source = <<-ELIXIR
+      defmodule MyRouter do
+        use Plug.Router
+
+        post "/first" do
+          if enabled?() do
+            _first = conn.params["first"]
+          end
+        end
+
+        get "/second" do
+          _second = conn.params["second"]
+        end
+      end
+      ELIXIR
+
+    plug_routes(source).should eq({
+      "POST /first" => ["first:form"],
+      "GET /second" => ["second:query"],
+    })
+  end
 end

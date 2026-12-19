@@ -16,6 +16,9 @@ module Analyzer::Elixir
     # Store mapping of route -> controller/action for parameter extraction
     @route_map : Hash(RouteMapKey, ControllerAction) = Hash(RouteMapKey, ControllerAction).new
     @route_macros : Hash(String, RouteMacro) = Hash(String, RouteMacro).new
+    @ambiguous_route_macro_names = Set(String).new
+    @route_macro_names = Set(String).new
+    @route_using_modules = Set(String).new
     # Plug.Router modules a `forward` can mount; the Plug analyzer emits
     # their routes under the forward path, so the forward is not a route.
     @plug_routers = {} of String => String
@@ -25,6 +28,7 @@ module Analyzer::Elixir
     # Indices, not copies: `Endpoint` is a struct, and the param pass writes
     # the resolved handler back into `@result`.
     @controller_endpoint_index = Hash(String, Hash(String, Hash(String, Array(Int32)))).new
+    @bases_with_fq_controller_keys = Set(String).new
 
     # `get`/`post`/… → its precompiled route regex. `add_standard_route` runs
     # once per verb per line of every `.ex` file; `Regex.new` there recompiled
@@ -61,10 +65,12 @@ module Analyzer::Elixir
     # Custom route macros collected in the first pass are checked by name
     # separately in `may_contain_phoenix_routes?`.
     PHOENIX_ROUTE_EVIDENCE_RE = /
-      \b(?:get|post|put|patch|delete|options|head|match|resources|scope|socket|live|live_dashboard|forward)
+      \b(?:get|post|put|patch|delete|options|head|match|resources?|scope|socket|live|live_dashboard|forward)
       \s*(?:\(\s*)?(?:["']|unquote\b|:)
       |\bdefmacro\s+
     /x
+    ROUTE_MACRO_NAME_RE = /[A-Za-z_]\w*[!?]?/
+    ROUTE_MACRO_USE_RE  = /\buse\s+([A-Z]\w*(?:\.[A-Z]\w*)*)/
 
     # Phoenix's own router DSL. A bare call to one of these is the built-in
     # macro, even when some other module in the tree defines a `defmacro`
@@ -72,7 +78,7 @@ module Analyzer::Elixir
     # the router module's own macro (`current_module` lookup) or an explicit
     # `Mod.get(...)` may override it.
     ROUTER_DSL_NAMES = STANDARD_ROUTE_METHODS.keys.to_set + Set{
-      "match", "resources", "scope", "socket", "live", "live_dashboard",
+      "match", "resource", "resources", "scope", "socket", "live", "live_dashboard",
       "forward", "pipe_through", "pipeline", "plug",
     }
 
@@ -193,7 +199,7 @@ module Analyzer::Elixir
 
         # Bindings only change on assignments / `\\` defaults — skip the
         # multi-regex update on every other line of a large router.
-        if line.includes?('=') || line.includes?("\\\\")
+        if line.includes?('=') || line.includes?("\\\\") || line.lstrip.starts_with?("@")
           update_elixir_string_bindings(string_bindings, line)
         end
 
@@ -237,12 +243,12 @@ module Analyzer::Elixir
           next
         end
 
-        # The `resources` macro can span several lines (options such as
+        # Singular and plural resource macros can span several lines (options such as
         # `only:`/`except:` are often wrapped onto continuation lines)
         # and can open a `do` block that nests child resources under a
         # `/:parent_id` member segment. Both need the whole logical
         # statement, so assemble it before extracting routes.
-        if line.includes?("resources") && line.matches?(/(?:^|[^.\w])resources\s*(?:\(\s*)?["']/)
+        if line.includes?("resource") && line.matches?(/(?:^|[^.\w])resources?\s*(?:\(\s*)?["']/)
           statement, consumed = assemble_statement(lines, index)
           res_endpoints, nested_prefix = resources_from_statement(statement, scope_prefix, scope_module, base, string_bindings)
           res_endpoints.each do |endpoint|
@@ -317,12 +323,16 @@ module Analyzer::Elixir
                                               keyword_overrides : Hash(String, String)) : Nil
       # Callers already cheap-gate on `=` / `\\`; still bail when the
       # stripped line has neither so nested macro expansion stays cheap.
-      return unless line.includes?('=') || line.includes?("\\\\")
+      return unless line.includes?('=') || line.includes?("\\\\") || line.lstrip.starts_with?("@")
 
       code = strip_trailing_comment(line).strip
       return if code.empty?
 
-      if code.includes?("Keyword.get")
+      if match = code.match(/^@([A-Za-z_]\w*)\s+(.+)$/)
+        if value = literal_string_expression(match[2])
+          bindings["@#{match[1]}"] = value
+        end
+      elsif code.includes?("Keyword.get")
         if match = code.match(/^(\w+)\s*=\s*Keyword\.get\([^,]+,\s*:\w+\s*,\s*["']([^"']+)["']\s*\)/)
           key = code.match(/Keyword\.get\([^,]+,\s*:(\w+)/).try(&.[1])
           bindings[match[1]] = key.try { |name| keyword_overrides[name]? } || match[2]
@@ -330,8 +340,10 @@ module Analyzer::Elixir
           key = code.match(/Keyword\.get\([^,]+,\s*:(\w+)/).try(&.[1])
           bindings[match[1]] = key.try { |name| keyword_overrides[name]? } || match[2]
         end
-      elsif match = code.match(/^(\w+)\s*=\s*["']([^"']+)["']/)
-        bindings[match[1]] = match[2]
+      elsif match = code.match(/^(\w+)\s*=\s*(.+)$/)
+        if value = literal_string_expression(match[2])
+          bindings[match[1]] = value
+        end
       end
 
       if code.includes?("\\\\")
@@ -339,6 +351,22 @@ module Analyzer::Elixir
           bindings[default_match[1]] = default_match[2]
         end
       end
+    end
+
+    # Resolve only a complete concatenation of quoted literals. Returning
+    # nil for expressions containing variables avoids treating the first
+    # literal fragment as the whole route prefix.
+    private def literal_string_expression(expression : String) : String?
+      parts = expression.split("<>")
+      return if parts.empty?
+
+      value = String::Builder.new
+      parts.each do |part|
+        match = part.strip.match(/^["']([^"']*)["']$/)
+        return unless match
+        value << match[1]
+      end
+      value.to_s
     end
 
     private def statement_open?(buffer : String) : Bool
@@ -396,6 +424,7 @@ module Analyzer::Elixir
     # indexes under the full normalized form alone.
     private def build_controller_endpoint_index : Nil
       @controller_endpoint_index.clear
+      @bases_with_fq_controller_keys.clear
 
       @result.each_with_index do |endpoint, result_index|
         route_key = endpoint_route_map_key(endpoint)
@@ -405,6 +434,7 @@ module Analyzer::Elixir
         action = mapping.action
         mapped = mapping.controller
         norm = normalize_controller_ref(mapped)
+        @bases_with_fq_controller_keys << base if norm.includes?('.')
 
         by_base = @controller_endpoint_index[base] ||=
           Hash(String, Hash(String, Array(Int32))).new
@@ -425,15 +455,11 @@ module Analyzer::Elixir
     private def may_contain_phoenix_routes?(content : String) : Bool
       return true if content.matches?(PHOENIX_ROUTE_EVIDENCE_RE)
 
-      @route_macros.each_key do |key|
-        if key.ends_with?(".__using__")
-          mod = key[0, key.size - ".__using__".size]
-          return true if content.includes?("use #{mod}")
-        else
-          # Bare macro name only; FQ keys duplicate the same body.
-          next if key.includes?('.')
-          return true if content.includes?(key)
-        end
+      content.scan(ROUTE_MACRO_NAME_RE) do |match|
+        return true if @route_macro_names.includes?(match[0])
+      end
+      content.scan(ROUTE_MACRO_USE_RE) do |match|
+        return true if @route_using_modules.includes?(match[1])
       end
 
       false
@@ -444,8 +470,9 @@ module Analyzer::Elixir
     # cached content only after the cheap index lookup says the base has
     # fully-qualified controller keys at all.
     private def fq_controller_file?(path : String) : Bool
-      return false unless by_base = @controller_endpoint_index[configured_base_for(path)]?
-      return false unless by_base.each_key.any?(&.includes?('.'))
+      base = configured_base_for(path)
+      return false unless @bases_with_fq_controller_keys.includes?(base)
+      return false unless by_base = @controller_endpoint_index[base]?
       return false unless mod = extract_module_name(read_file_content(path))
       by_base.has_key?(normalize_controller_ref(mod))
     end
@@ -693,6 +720,7 @@ module Analyzer::Elixir
 
     private def collect_route_macros : Nil
       @route_macros.clear
+      @ambiguous_route_macro_names.clear
 
       files = get_files_by_extension(".ex").reject { |path| elixir_test_path?(path) }
 
@@ -707,16 +735,45 @@ module Analyzer::Elixir
         # substring gate before line-splitting and signature assembly.
         next unless content.includes?("defmacro")
 
-        module_name = extract_module_name(content)
         lines = content.lines
+        module_stack = [] of Tuple(String, Int32)
+        depth = 0
+        in_triple_double = false
+        in_triple_single = false
         local = [] of Tuple(String, RouteMacro)
 
         index = 0
         while index < lines.size
           line = lines[index]
+
+          if line.includes?("\"\"\"")
+            line.scan("\"\"\"") { in_triple_double = !in_triple_double }
+            index += 1
+            next
+          end
+          if line.includes?("'''")
+            line.scan("'''") { in_triple_single = !in_triple_single }
+            index += 1
+            next
+          end
+          if in_triple_double || in_triple_single
+            index += 1
+            next
+          end
+
+          if module_match = line.match(/^\s*defmodule\s+([A-Z]\w*(?:\.[A-Z]\w*)*)\s+do\b/)
+            depth += elixir_block_depth_delta(line)
+            module_stack << {module_match[1], depth}
+            index += 1
+            next
+          end
           stripped = line.strip
 
           unless stripped.starts_with?("defmacro ")
+            depth += elixir_block_depth_delta(line)
+            while (mod = module_stack.last?) && depth < mod[1]
+              module_stack.pop
+            end
             index += 1
             next
           end
@@ -733,6 +790,7 @@ module Analyzer::Elixir
           default_bindings = Hash(String, String).new
           update_elixir_string_bindings(default_bindings, signature)
           body_lines.each { |body_line| update_elixir_string_bindings(default_bindings, body_line) }
+          module_name = module_stack.last?.try(&.[0])
           route_macro = RouteMacro.new(
             name,
             module_name,
@@ -744,7 +802,11 @@ module Analyzer::Elixir
           local << {name, route_macro}
           local << {"#{module_name}.#{name}", route_macro} if module_name
 
+          (index..macro_end).each { |line_index| depth += elixir_block_depth_delta(lines[line_index]) }
           index = macro_end + 1
+          while (mod = module_stack.last?) && depth < mod[1]
+            module_stack.pop
+          end
         end
 
         local.empty? ? nil : local
@@ -753,8 +815,36 @@ module Analyzer::Elixir
         nil
       end
       per_file.each do |local|
-        local.each { |key, mc| @route_macros[key] = mc }
+        local.each do |key, route_macro|
+          if key.includes?('.')
+            @route_macros[key] = route_macro
+            next
+          end
+
+          next if @ambiguous_route_macro_names.includes?(key)
+          if existing = @route_macros[key]?
+            if existing.module_name != route_macro.module_name
+              @route_macros.delete(key)
+              @ambiguous_route_macro_names << key
+            else
+              @route_macros[key] = route_macro
+            end
+          else
+            @route_macros[key] = route_macro
+          end
+        end
       end
+
+      @route_macro_names.clear
+      @route_using_modules.clear
+      @route_macros.each_key do |key|
+        if key.ends_with?(".__using__")
+          @route_using_modules << key[0, key.size - ".__using__".size]
+        elsif !key.includes?('.')
+          @route_macro_names << key
+        end
+      end
+      @ambiguous_route_macro_names.each { |name| @route_macro_names << name }
     end
 
     private def parse_macro_param_names(signature : String) : Array(String)
@@ -876,15 +966,15 @@ module Analyzer::Elixir
           scope_stack.pop
           inline_scope_open = false
         end
-        line = route_macro.body_lines[index]
+        line = strip_trailing_comment(route_macro.body_lines[index])
         stripped = line.strip
 
-        if stripped.starts_with?("#")
+        if stripped.empty? || stripped.starts_with?("#")
           index += 1
           next
         end
 
-        if line.includes?('=') || line.includes?("\\\\")
+        if line.includes?('=') || line.includes?("\\\\") || line.lstrip.starts_with?("@")
           update_elixir_string_bindings(bindings, line, invocation.keyword_args)
         end
 
@@ -920,7 +1010,7 @@ module Analyzer::Elixir
         scope_prefix = Noir::URLPath.join(outer_scope_prefix, current_scope_prefix(scope_stack))
         scope_module = combine_scope_modules(outer_scope_module, current_scope_module(scope_stack))
 
-        if line.includes?("resources") && line.matches?(/(?:^|[^.\w])resources\s*(?:\(\s*)?["']/)
+        if line.includes?("resource") && line.matches?(/(?:^|[^.\w])resources?\s*(?:\(\s*)?["']/)
           statement, consumed = assemble_statement(route_macro.body_lines, index)
           res_endpoints, nested_prefix = resources_from_statement(statement, scope_prefix, scope_module, base, bindings)
           res_endpoints.each do |endpoint|
@@ -1118,11 +1208,12 @@ module Analyzer::Elixir
 
     # The optional positional alias must not be the first key of a trailing
     # keyword list (`scope "/x", as: :y do`), hence the `(?![a-z_]\w*:)`.
-    SCOPE_LITERAL_RE = /^(\s*)scope\s*(?:\(\s*)?["']([^"']+)["'](?:\s*,\s*(?![a-z_]\w*:)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?/
-    SCOPE_UNQUOTE_RE = /^(\s*)scope\s*(?:\(\s*)?unquote\(\s*(\w+)\s*\)(?:\s*,\s*(?![a-z_]\w*:)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?/
+    SCOPE_LITERAL_RE   = /^(\s*)scope\s*(?:\(\s*)?["']([^"']+)["'](?:\s*,\s*(?![a-z_]\w*:)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?/
+    SCOPE_UNQUOTE_RE   = /^(\s*)scope\s*(?:\(\s*)?unquote\(\s*(\w+)\s*\)(?:\s*,\s*(?![a-z_]\w*:)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?/
+    SCOPE_ATTRIBUTE_RE = /^(\s*)scope\s*(?:\(\s*)?(@[A-Za-z_]\w*)(?:\s*,\s*(?![a-z_]\w*:)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?/
     # `scope path: "/api", alias: App do` / `scope alias: App do`: options only.
     SCOPE_KEYWORD_RE  = /^(\s*)scope\s*(?:\(\s*)?(?=[a-z_]\w*:\s)/
-    SCOPE_PATH_KW_RE  = /\bpath:\s*["']([^"']*)["']/
+    SCOPE_PATH_KW_RE  = /\bpath:\s*(?:["']([^"']*)["']|(@[A-Za-z_]\w*))/
     SCOPE_ALIAS_KW_RE = /\balias:\s*([A-Z]\w*(?:\.[A-Za-z_]\w*)*)/
     SCOPE_INLINE_RE   = /(?:^|[\s,(])do:\s*(.+)$/
 
@@ -1141,6 +1232,10 @@ module Analyzer::Elixir
         match = line.match(SCOPE_UNQUOTE_RE)
         unquote = true if match
       end
+      unless match
+        match = line.match(SCOPE_ATTRIBUTE_RE)
+        unquote = true if match
+      end
       keyword_only = false
       unless match
         match = line.match(SCOPE_KEYWORD_RE)
@@ -1152,7 +1247,21 @@ module Analyzer::Elixir
       inline = tail.match(SCOPE_INLINE_RE)
       inline_body = inline.try(&.[1])
       options = inline ? tail[0, inline.begin(0)] : tail
-      value = keyword_only ? (options.match(SCOPE_PATH_KW_RE).try(&.[1]) || "") : match[2]
+      path_option = options.match(SCOPE_PATH_KW_RE)
+      value = if keyword_only
+                if path_option
+                  if attribute = path_option[2]?
+                    unquote = true
+                    attribute
+                  else
+                    path_option[1]? || ""
+                  end
+                else
+                  ""
+                end
+              else
+                match[2]
+              end
       module_prefix = (keyword_only ? nil : match[3]?) || options.match(SCOPE_ALIAS_KW_RE).try(&.[1]) || ""
       {indent: match[1].size, value: value, unquote: unquote, module_prefix: module_prefix, inline_body: inline_body}
     end
@@ -1258,6 +1367,7 @@ module Analyzer::Elixir
       # cheap substring so the common `get "/…"` lines skip the rest.
       if line.includes?("socket")
         line.scan(/(?:^|[^.\w])socket\s*(?:\(\s*)?['"](.+?)['"]\s*,\s*(.+?)\s*/) do |match|
+          next unless absolute_route_path?(match[1])
           tmp = Endpoint.new(scoped_route_path(scope_prefix, match[1]), "GET")
           tmp.protocol = "ws"
           endpoints << tmp
@@ -1266,11 +1376,13 @@ module Analyzer::Elixir
 
       if line.includes?("live")
         line.scan(/(?:^|[^.\w])live\s*(?:\(\s*)?['"](.+?)['"]\s*,\s*(.+?)\s*/) do |match|
+          next unless absolute_route_path?(match[1])
           endpoints << Endpoint.new(scoped_route_path(scope_prefix, match[1]), "GET")
         end
 
         if line.includes?("live_dashboard")
           line.scan(/(?:^|[^.\w])live_dashboard\s*(?:\(\s*)?['"](.+?)['"]/) do |match|
+            next unless absolute_route_path?(match[1])
             endpoints << Endpoint.new(scoped_route_path(scope_prefix, match[1]), "GET")
           end
         end
@@ -1278,6 +1390,7 @@ module Analyzer::Elixir
 
       if line.includes?("forward")
         line.scan(/(?:^|[^.\w])forward\s*(?:\(\s*)?['"](.+?)['"](?:\s*,\s*(?:to:\s*)?([A-Z]\w*(?:\.[A-Z]\w*)*))?/) do |match|
+          next unless absolute_route_path?(match[1])
           next if (target = match[2]?) && resolve_plug_router(target, scope_module, @plug_routers)
           endpoints << Endpoint.new(forward_mount_url(scoped_route_path(scope_prefix, match[1])), "ANY")
         end
@@ -1285,29 +1398,37 @@ module Analyzer::Elixir
 
       if line.includes?("match")
         if via_match = line.match(/(?:^|[^.\w])match\s*(?:\(\s*)?['"]([^'"]+)['"]\s*,\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*,\s*:(\w+[!?]?)[^\]]*via:\s*\[([^\]]+)\]/)
-          path = scoped_route_path(scope_prefix, via_match[1])
-          controller = scoped_controller(scope_module, via_match[2])
-          controller_action = via_match[3]
-          via_match[4].scan(/:(\w+)/) do |method_match|
-            http_method = method_match[1].upcase
-            @route_map[route_map_key(base, http_method, path)] = ControllerAction.new(controller, controller_action)
-            endpoints << Endpoint.new(path, http_method)
+          if absolute_route_path?(via_match[1])
+            path = scoped_route_path(scope_prefix, via_match[1])
+            controller = scoped_controller(scope_module, via_match[2])
+            controller_action = via_match[3]
+            via_match[4].scan(/:(\w+)/) do |method_match|
+              http_method = method_match[1].upcase
+              @route_map[route_map_key(base, http_method, path)] = ControllerAction.new(controller, controller_action)
+              endpoints << Endpoint.new(path, http_method)
+            end
           end
         end
 
         if match = line.match(/(?:^|[^.\w])match\s*(?:\(\s*)?:(\w+|\*)\s*,\s*['"]([^'"]+)['"]\s*,\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|unquote\(\s*\w+\s*\))\s*,\s*:(\w+[!?]?)/)
-          http_methods = match_route_methods(match[1])
-          path = scoped_route_path(scope_prefix, match[2])
-          controller_action = match[4]
-          controller = resolve_unquoted_ref(match[3], string_bindings)
-          http_methods.each do |http_method|
-            @route_map[route_map_key(base, http_method, path)] = ControllerAction.new(scoped_controller(scope_module, controller), controller_action) if controller
-            endpoints << Endpoint.new(path, http_method)
+          if absolute_route_path?(match[2])
+            http_methods = match_route_methods(match[1])
+            path = scoped_route_path(scope_prefix, match[2])
+            controller_action = match[4]
+            controller = resolve_unquoted_ref(match[3], string_bindings)
+            http_methods.each do |http_method|
+              @route_map[route_map_key(base, http_method, path)] = ControllerAction.new(scoped_controller(scope_module, controller), controller_action) if controller
+              endpoints << Endpoint.new(path, http_method)
+            end
           end
         end
       end
 
       endpoints
+    end
+
+    private def absolute_route_path?(path : String) : Bool
+      path.starts_with?('/')
     end
 
     # Expand a (possibly multi-line) `resources` macro into the REST
@@ -1321,12 +1442,13 @@ module Analyzer::Elixir
                                          string_bindings : Hash(String, String)) : Tuple(Array(Endpoint), String?)
       endpoints = Array(Endpoint).new
 
-      match = statement.match(/(?:^|[^.\w])resources\s*(?:\(\s*)?['"]([^'"]+)['"]\s*,\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|unquote\(\s*\w+\s*\))/)
+      match = statement.match(/(?:^|[^.\w])(resources?)\s*(?:\(\s*)?['"]([^'"]+)['"]\s*,\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|unquote\(\s*\w+\s*\))/)
       return {endpoints, nil} unless match
 
-      resource_path = match[1]
+      resource_path = match[2]
+      return {endpoints, nil} unless absolute_route_path?(resource_path)
       base_path = scoped_route_path(scope_prefix, resource_path)
-      controller = resolve_unquoted_ref(match[2], string_bindings)
+      controller = resolve_unquoted_ref(match[3], string_bindings)
       # `only:`/`except:` may sit behind other options (`as:`, `param:`,
       # `name:`), so scan the whole statement rather than anchoring them
       # to the controller argument.
@@ -1337,7 +1459,7 @@ module Analyzer::Elixir
       # without an id) drops the `/:id` member segment and omits `:index`
       # from the default action set. A `param:` option renames the member
       # capture (`param: "tenant_id"` → `/tenants/:tenant_id`).
-      singleton = statement.matches?(/\bsingleton:\s*true\b/)
+      singleton = match[1] == "resource" || statement.matches?(/\bsingleton:\s*true\b/)
       param_name = statement.match(/\bparam:\s*["']?(\w+)["']?/).try(&.[1]) || "id"
       member = singleton ? base_path : "#{base_path}/:#{param_name}"
 
@@ -1438,6 +1560,7 @@ module Analyzer::Elixir
       return unless line.includes?(route_macro)
       pattern = STANDARD_ROUTE_PATTERNS[route_macro]
       line.scan(pattern) do |match|
+        next unless absolute_route_path?(match[1])
         full_path = scoped_route_path(scope_prefix, match[1])
         endpoint = Endpoint.new(full_path, http_method)
         if (controller = resolve_unquoted_ref(match[2], string_bindings)) && (action = match[3]?)

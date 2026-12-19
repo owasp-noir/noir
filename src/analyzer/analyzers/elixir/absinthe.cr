@@ -21,7 +21,7 @@ module Analyzer::Elixir
 
     # `query do` / `query name: "RootQuery" do` / `mutation(name: "M") do`,
     # matched on the string-stripped line (the name is read off the raw one).
-    ROOT_OPEN = /^\s*(query|mutation|subscription)\s*(?:\(?\s*name:\s*\)?\s*)?do\s*$/
+    ROOT_OPEN = /^\s*(query|mutation|subscription)\s*(?:\((?=[^)]*\bname:\s*["'])[^)]*\)|name:\s*["'][^"']+["'])?\s*do\s*$/
     # `extend object(:query) do` / `extend object :mutation do`.
     EXTEND_ROOT = /^\s*extend\s+object\s*\(?\s*:(query|mutation|subscription)\s*\)?\s*do\s*$/
     OBJECT_OPEN = /^\s*object\s*\(?\s*:(\w+)\b.*\bdo\s*$/
@@ -61,18 +61,25 @@ module Analyzer::Elixir
     @mix_dirs = [] of String
 
     def analyze
-      @mix_dirs = get_files_by_basename("mix.exs").map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }
+      @mix_dirs = get_files_by_basename("mix.exs")
+        .map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }
+        .uniq!
+        .sort_by!(&.size)
       per_file = ordered_file_scan { |path| collect(path) }
 
-      # All schemas share an object namespace. For duplicate object identifiers, the later file
-      # wins.
-      objects = {} of String => Block
+      # Schemas in the same Mix project share an object namespace. Projects
+      # scanned together can declare the same identifier independently.
+      objects_by_root = Hash(String, Hash(String, Block)).new do |hash, root|
+        hash[root] = {} of String => Block
+      end
       per_file.each do |facts|
+        objects = objects_by_root[facts.root]
         facts.blocks.each { |block| objects[block.key] = block unless block.root }
       end
 
       # Each app's mount, adapter and root names on their own.
-      per_file.group_by(&.root).each_value do |group|
+      per_file.group_by(&.root).each do |root, group|
+        objects = objects_by_root[root]
         mount = group.compact_map(&.mount).first? || Analyzer::Specification::GraphqlSdlParser::DEFAULT_GRAPHQL_PATH
         # `adapter: Absinthe.Adapter.Passthrough` / `Underscore` on the plug
         # (or `Absinthe.run`) keep the schema's snake_case names on the wire.
@@ -80,14 +87,14 @@ module Analyzer::Elixir
 
         roots = group.flat_map(&.blocks.select(&.root))
         type_names = DEFAULT_ROOT_NAMES.dup
-        roots.each { |root| root.type_name.try { |name| type_names[root.key] = name } }
+        roots.each { |schema_root| schema_root.type_name.try { |name| type_names[schema_root.key] = name } }
 
-        roots.each do |root|
-          each_field(root, objects, Set(String).new) do |field|
+        roots.each do |schema_root|
+          each_field(schema_root, objects, Set(String).new) do |field|
             args = field.args.map { |arg| {name: external(arg[:name]), type: arg[:type]} }
             result << Analyzer::Specification::GraphqlSdlParser.field_endpoint(
-              field.path, field.line, root.key, external(field.name), args, field.return_type,
-              "elixir_absinthe", mount, type_names[root.key])
+              field.path, field.line, schema_root.key, external(field.name), args, field.return_type,
+              "elixir_absinthe", mount, type_names[schema_root.key])
           end
         end
       end
@@ -98,7 +105,10 @@ module Analyzer::Elixir
     # umbrella's apps share its root, side-by-side projects do not.
     private def mix_project_root(path : String) : String
       expanded = Noir::PathScope.expand(path)
-      @mix_dirs.select { |dir| Noir::PathScope.under_normalized_root?(expanded, dir) }.min_by?(&.size) || configured_base_for(path)
+      @mix_dirs.each do |dir|
+        return dir if Noir::PathScope.under_normalized_root?(expanded, dir)
+      end
+      configured_base_for(path)
     end
 
     # Collection replaces the per-file walk; `analyze` drives everything.
@@ -129,11 +139,24 @@ module Analyzer::Elixir
       current = nil.as(Tuple(Block, Int32)?)
       scopes = [] of Tuple(String, Int32)
       depth = 0
+      in_triple_double = false
+      in_triple_single = false
 
       content.each_line.with_index do |raw, index|
-        # Comments and string literals stripped; the few string-valued
+        # Keep quoted delimiters visible while removing comments, so the
         # options (`name: "…"`, scope and forward paths) are read off `raw`.
-        line = Noir::ElixirCalleeExtractor.strip_comment(raw)
+        comment_stripped = Noir::LineComment.strip(raw, '#')
+        if comment_stripped.includes?("\"\"\"")
+          comment_stripped.scan("\"\"\"") { in_triple_double = !in_triple_double }
+          next
+        end
+        if comment_stripped.includes?("'''")
+          comment_stripped.scan("'''") { in_triple_single = !in_triple_single }
+          next
+        end
+        next if in_triple_double || in_triple_single
+
+        line = Noir::ElixirCalleeExtractor.strip_comment(comment_stripped)
 
         if current
           block, body_depth = current
@@ -149,10 +172,10 @@ module Analyzer::Elixir
             elsif m = line.match(IMPORT)
               block.imports << m[1]
             end
-          elsif depth > body_depth && (field = block.fields.last?) && (m = line.match(ARG))
+          elsif depth == body_depth + 1 && (field = block.fields.last?) && (m = line.match(ARG))
             field.args << {name: m[1], type: graphql_type(m[2])}
           end
-        elsif m = line.match(ROOT_OPEN)
+        elsif m = comment_stripped.match(ROOT_OPEN)
           current = {Block.new(ROOT_KINDS[m[1]], true, raw.match(NAME_OPTION).try(&.[1]), [] of Field, [] of String), depth + 1}
         elsif m = line.match(EXTEND_ROOT)
           current = {Block.new(ROOT_KINDS[m[1]], true, nil, [] of Field, [] of String), depth + 1}

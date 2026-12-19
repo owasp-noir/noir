@@ -109,6 +109,46 @@ module Analyzer::Elixir
       ElixirEngine.block_depth_delta(line)
     end
 
+    # Pair each block opener with the first later line that returns to its
+    # starting depth. Plug routes can then reuse the map instead of rescanning
+    # the rest of a large router once per endpoint.
+    protected def elixir_block_end_indices(lines : Array(String)) : Array(Int32)
+      deltas = Array(Int32).new(lines.size, 0)
+      in_triple_double = false
+      in_triple_single = false
+      lines.each_with_index do |line, index|
+        if line.includes?("\"\"\"")
+          line.scan("\"\"\"") { in_triple_double = !in_triple_double }
+        elsif line.includes?("'''")
+          line.scan("'''") { in_triple_single = !in_triple_single }
+        elsif !in_triple_double && !in_triple_single
+          deltas[index] = elixir_block_depth_delta(line.strip)
+        end
+      end
+
+      depths_before = Array(Int32).new(lines.size, 0)
+      depth = 0
+      deltas.each_with_index do |delta, index|
+        depths_before[index] = depth
+        depth += delta
+      end
+
+      ends = Array(Int32).new(lines.size, -1)
+      next_at_depth = {} of Int32 => Int32
+      index = lines.size - 1
+      while index >= 0
+        delta = deltas[index]
+        if delta > 0
+          ends[index] = next_at_depth[depths_before[index]]? || -1
+        elsif Noir::ElixirCalleeExtractor.strip_comment(lines[index]).matches?(/\bdo:/)
+          ends[index] = index
+        end
+        next_at_depth[depths_before[index] + delta] = index
+        index -= 1
+      end
+      ends
+    end
+
     # Drop an Elixir line comment while preserving the string literals
     # (and their quotes) the route regexes depend on — unlike the
     # callee extractor's `strip_comment`, which discards quotes. A `#`
