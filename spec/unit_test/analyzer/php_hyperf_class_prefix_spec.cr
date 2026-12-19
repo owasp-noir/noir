@@ -12,6 +12,21 @@ ensure
 end
 
 describe Analyzer::Php::Hyperf do
+  it "ignores procedural route calls inside PHP strings" do
+    hyperf_attribute_routes(<<-PHP).should eq(["GET /real"])
+      <?php
+      $example = "Router::get('/ghost', handler)";
+      Router::get('/real', handler);
+      PHP
+  end
+
+  it "ignores mapping attributes inside PHP strings" do
+    hyperf_attribute_routes(<<-PHP).should be_empty
+      <?php
+      $example = "#[GetMapping(path: '/ghost')]";
+      PHP
+  end
+
   it "keeps a controller prefix across a docblock and final modifier" do
     hyperf_attribute_routes(<<-PHP).should eq(["GET /api/ping"])
       <?php
