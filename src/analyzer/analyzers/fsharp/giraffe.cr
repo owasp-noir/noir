@@ -180,24 +180,9 @@ module Analyzer::Fsharp
           raw_prefix = sub_match[2]
           opener = sub_match[3]
           match_end = sub_match.end(0)
-          if match_end
-            open_abs = match_end - 1
-            close_pos = opener == "(" ? find_matching_paren(cleaned_chars, open_abs) : find_matching_bracket(cleaned_chars, open_abs)
-            if close_pos
-              translated_prefix, prefix_params = if combinator == "subRoutef"
-                                                   translate_routef(raw_prefix)
-                                                 else
-                                                   {raw_prefix, [] of Param}
-                                                 end
-              scope_stack << {
-                prefix:  translated_prefix,
-                end_pos: close_pos,
-                params:  prefix_params,
-                methods: nil,
-              }
-              i = match_end
-              next
-            end
+          if match_end && push_subroute_scope(scope_stack, cleaned_chars, combinator, raw_prefix, opener, match_end)
+            i = match_end
+            next
           end
         end
 
@@ -417,6 +402,27 @@ module Analyzer::Fsharp
         return m if m
       end
       nil
+    end
+
+    private def push_subroute_scope(scope_stack : Array(SubRouteScope), chars : Array(Char),
+                                    combinator : String, raw_prefix : String, opener : String,
+                                    match_end : Int32) : Bool
+      open_abs = match_end - 1
+      close_pos = opener == "(" ? find_matching_paren(chars, open_abs) : find_matching_bracket(chars, open_abs)
+      return false unless close_pos
+
+      translated_prefix, prefix_params = if combinator == "subRoutef"
+                                           translate_routef(raw_prefix)
+                                         else
+                                           {raw_prefix, [] of Param}
+                                         end
+      scope_stack << {
+        prefix:  translated_prefix,
+        end_pos: close_pos,
+        params:  prefix_params,
+        methods: nil,
+      }
+      true
     end
 
     # Distinguishes a Giraffe Endpoint-Routing `GET [...]` wrapper from
