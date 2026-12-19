@@ -362,6 +362,42 @@ describe "Phoenix route macro module scopes" do
 end
 
 describe "Phoenix channel topic resolution" do
+  it "keeps same-named channels isolated by Mix project" do
+    endpoints = scan_phoenix_channels({
+      "alpha/mix.exs" => "defmodule Alpha.MixProject do\nend\n",
+      "alpha/lib/socket.ex" => <<-ELIXIR,
+        defmodule Alpha.Socket do
+          use Phoenix.Socket
+          channel "alpha:*", RoomChannel
+        end
+        ELIXIR
+      "alpha/lib/room_channel.ex" => <<-ELIXIR,
+        defmodule App.RoomChannel do
+          use Phoenix.Channel
+          def handle_in("from_alpha", _payload, socket), do: {:noreply, socket}
+        end
+        ELIXIR
+      "beta/mix.exs" => "defmodule Beta.MixProject do\nend\n",
+      "beta/lib/socket.ex" => <<-ELIXIR,
+        defmodule Beta.Socket do
+          use Phoenix.Socket
+          channel "beta:*", RoomChannel
+        end
+        ELIXIR
+      "beta/lib/room_channel.ex" => <<-ELIXIR,
+        defmodule App.RoomChannel do
+          use Phoenix.Channel
+          def handle_in("from_beta", _payload, socket), do: {:noreply, socket}
+        end
+        ELIXIR
+    })
+
+    endpoints.should eq([
+      "ws://alpha:*/from_alpha",
+      "ws://beta:*/from_beta",
+    ])
+  end
+
   it "ignores channel-like declarations outside socket modules" do
     endpoints = scan_phoenix_channels({
       "lib/router.ex" => <<-ELIXIR,

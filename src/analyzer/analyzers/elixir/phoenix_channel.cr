@@ -1,6 +1,7 @@
 require "../../../models/analyzer"
 require "../../engines/elixir_engine"
 require "../../../utils/line_comment"
+require "../../../utils/path_scope"
 
 module Analyzer::Elixir
   # Surfaces Phoenix Channels real-time attack surface as `ws://`
@@ -16,6 +17,8 @@ module Analyzer::Elixir
   # different source files, so gather both before joining them by module name.
   class PhoenixChannel < Analyzer
     analyzer_for "elixir_phoenix_channel"
+
+    alias TopicKey = Tuple(String, String)
 
     # `channel "room:*", RoomChannel` / `channel "room:" <> _, MyApp.RoomChannel`
     # and the `mix format` paren form `channel("room:*", RoomChannel)`, which
@@ -36,6 +39,8 @@ module Analyzer::Elixir
     CHANNEL_USE          = /^\s*use\s*\(?\s*Phoenix\.Channel\b|^\s*use\s*\(?\s*[A-Z][\w.]*\s*,\s*:channel\b/
     CHANNEL_USE_EVIDENCE = /\buse\s*\(?\s*(?:Phoenix\.Channel\b|[A-Z][\w.]*\s*,\s*:channel\b)/
     SOCKET_USE_EVIDENCE  = /^[ \t]*use\s*\(?\s*(?:Phoenix\.Socket\b|[A-Z][\w.]*\s*,\s*:socket\b)/m
+
+    @mix_dirs = [] of String
 
     private class ModuleState
       getter full_name : String
@@ -61,7 +66,11 @@ module Analyzer::Elixir
     end
 
     def analyze
-      topics = Hash(String, Array(String)).new { |hash, module_name| hash[module_name] = [] of String }
+      @mix_dirs = get_files_by_basename("mix.exs")
+        .map { |file| Noir::PathScope.normalize_root(File.dirname(file)) }
+        .uniq!
+        .sort_by!(&.size)
+      topics = Hash(TopicKey, Array(String)).new { |hash, key| hash[key] = [] of String }
       modules = [] of ChannelModule
 
       files = get_files_by_extension(".ex").reject { |path| ElixirEngine.test_path?(base_relative_path(path)) }
@@ -69,7 +78,8 @@ module Analyzer::Elixir
       # A file's topic mappings and channel modules are independent, so parse
       # them concurrently and merge in source-file order for stable results.
       per_file = ordered_parallel_analyze(files) do |path|
-        file_topics = Hash(String, Array(String)).new { |hash, module_name| hash[module_name] = [] of String }
+        root = mix_project_root(path)
+        file_topics = Hash(TopicKey, Array(String)).new { |hash, key| hash[key] = [] of String }
         file_modules = [] of ChannelModule
         content = read_file_content(path)
         if content.includes?("channel")
@@ -81,13 +91,13 @@ module Analyzer::Elixir
           if source.matches?(SOCKET_USE_EVIDENCE)
             source.scan(CHANNEL_DECL) do |m|
               topic = m[2]? ? "#{m[1]}*" : m[1]
-              declared_topics = file_topics[m[3]]
+              declared_topics = file_topics[{root, m[3]}]
               declared_topics << topic unless declared_topics.includes?(topic)
             end
           end
         end
         if content.matches?(CHANNEL_USE_EVIDENCE)
-          collect_modules(content, path, file_modules)
+          collect_modules(content, path, root, file_modules)
         end
         {file_topics, file_modules}
       rescue e
@@ -96,8 +106,8 @@ module Analyzer::Elixir
       end
 
       per_file.each do |file_topics, file_modules|
-        file_topics.each do |declared, file_topics|
-          topics[declared].concat(file_topics.reject { |topic| topics[declared].includes?(topic) })
+        file_topics.each do |key, file_topics|
+          topics[key].concat(file_topics.reject { |topic| topics[key].includes?(topic) })
         end
         modules.concat(file_modules)
       end
@@ -108,6 +118,7 @@ module Analyzer::Elixir
 
     private record ChannelModule,
       full_name : String,
+      mix_root : String,
       events : Array(Tuple(String, Int32)),
       path : String,
       line : Int32
@@ -153,7 +164,15 @@ module Analyzer::Elixir
       source.to_s
     end
 
-    private def collect_modules(content : String, path : String, modules : Array(ChannelModule))
+    private def mix_project_root(path : String) : String
+      expanded = Noir::PathScope.expand(path)
+      @mix_dirs.each do |dir|
+        return dir if Noir::PathScope.under_normalized_root?(expanded, dir)
+      end
+      configured_base_for(path)
+    end
+
+    private def collect_modules(content : String, path : String, mix_root : String, modules : Array(ChannelModule))
       lines = content.lines
       module_stack = [] of ModuleState
       collected = [] of ChannelModule
@@ -194,14 +213,14 @@ module Analyzer::Elixir
         while (current = module_stack.last?) && depth < current.depth
           module_stack.pop
           if current.channel?
-            collected << ChannelModule.new(current.full_name, current.events, current.path, current.line)
+            collected << ChannelModule.new(current.full_name, mix_root, current.events, current.path, current.line)
           end
         end
       end
 
       module_stack.each do |current|
         if current.channel?
-          collected << ChannelModule.new(current.full_name, current.events, current.path, current.line)
+          collected << ChannelModule.new(current.full_name, mix_root, current.events, current.path, current.line)
         end
       end
       collected.sort_by!(&.line)
@@ -212,44 +231,48 @@ module Analyzer::Elixir
     # full name, else one that is a dotted suffix of it (an `alias`ed
     # `Channels.RoomChannel` or bare `RoomChannel`). A suffix must identify
     # exactly one scanned module; otherwise the topic is ambiguous.
-    private def mapped_topics(modules : Array(ChannelModule), topics : Hash(String, Array(String))) : Hash(String, Array(String))
-      module_names = Set(String).new
-      suffixes = Hash(String, Array(String)).new { |hash, suffix| hash[suffix] = [] of String }
+    private def mapped_topics(modules : Array(ChannelModule), topics : Hash(TopicKey, Array(String))) : Hash(TopicKey, Array(String))
+      module_names = Hash(String, Set(String)).new { |hash, root| hash[root] = Set(String).new }
+      suffixes = Hash(TopicKey, Array(String)).new { |hash, key| hash[key] = [] of String }
       modules.each do |mod|
-        module_names << mod.full_name
+        module_names[mod.mix_root] << mod.full_name
         suffix = ""
         mod.full_name.split('.').reverse_each do |segment|
           suffix = suffix.empty? ? segment : "#{segment}.#{suffix}"
-          suffixes[suffix] << mod.full_name
+          matches = suffixes[{mod.mix_root, suffix}]
+          matches << mod.full_name unless matches.includes?(mod.full_name)
         end
       end
 
-      resolved = Hash(String, Array(String)).new { |hash, name| hash[name] = [] of String }
-      candidates = Hash(String, Array(String)).new { |hash, name| hash[name] = [] of String }
-      topics.each do |declared, declared_topics|
-        if module_names.includes?(declared)
-          resolved[declared].concat(declared_topics.reject { |topic| resolved[declared].includes?(topic) })
+      resolved = Hash(TopicKey, Array(String)).new { |hash, key| hash[key] = [] of String }
+      candidates = Hash(TopicKey, Array(String)).new { |hash, key| hash[key] = [] of String }
+      topics.each do |key, declared_topics|
+        root = key[0]
+        declared = key[1]
+        if module_names[root].includes?(declared)
+          resolved[key].concat(declared_topics.reject { |topic| resolved[key].includes?(topic) })
           next
         end
 
-        matches = suffixes[declared]?
+        matches = suffixes[{root, declared}]?
         next unless matches && matches.size == 1
-        candidate_topics = candidates[matches.first] ||= [] of String
+        candidate_key = {root, matches.first}
+        candidate_topics = candidates[candidate_key] ||= [] of String
         candidate_topics.concat(declared_topics.reject { |topic| candidate_topics.includes?(topic) })
       end
 
-      candidates.each do |module_name, matched_topics|
-        if matched_topics.size == 1 && !resolved.has_key?(module_name)
-          resolved[module_name] = matched_topics
+      candidates.each do |module_key, matched_topics|
+        if matched_topics.size == 1 && !resolved.has_key?(module_key)
+          resolved[module_key] = matched_topics
         elsif !matched_topics.empty?
-          resolved_topics = resolved[module_name] ||= [] of String
+          resolved_topics = resolved[module_key] ||= [] of String
           resolved_topics.concat(matched_topics.reject { |topic| resolved_topics.includes?(topic) })
         end
       end
       resolved
     end
 
-    private def emit(modules : Array(ChannelModule), topics : Hash(String, Array(String)))
+    private def emit(modules : Array(ChannelModule), topics : Hash(TopicKey, Array(String)))
       topics_by_module = mapped_topics(modules, topics)
       modules.each do |mod|
         # Skip modules no socket maps to a topic: the `*_web.ex` macro module
@@ -257,7 +280,7 @@ module Analyzer::Elixir
         # *definition*), orphan channels, helper modules a mapped channel
         # delegates to (`Channel.Shared`) and `use Phoenix.Channel` samples in
         # docs. A topic invented from the module name can never be joined.
-        next unless mapped = topics_by_module[mod.full_name]?
+        next unless mapped = topics_by_module[{mod.mix_root, mod.full_name}]?
 
         if mod.events.empty?
           mapped.each { |topic| @result << build_endpoint("ws://#{topic}", mod.path, mod.line) }
