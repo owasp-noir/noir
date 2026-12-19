@@ -182,7 +182,7 @@ module Analyzer::Rust
           endpoint = Endpoint.new(full_path, verb.upcase, details)
           Noir::URLPath.add_params(endpoint, full_path, *PATH_SLOTS)
 
-          if handler_name && (handler_function = function_index[handler_name.split("::").last]?)
+          if handler_name && !handler_name.includes?("::") && (handler_function = function_index[handler_name]?)
             endpoint.handler = local_handler(handler_name, function_index, source, path)
             extract_function_params(handler_function, source, endpoint)
             attach_handler_callees(handler_function, source, path, endpoint) if include_callee
