@@ -1316,7 +1316,7 @@ module Analyzer::Python
     # scanned module names it either (`app.MOUNTS["/x"] = ...`).
     protected def python_module_table(path : ::String, lines : Array(::String), name : ::String) : ::String?
       word = /\b#{name}\b/
-      others = get_files_by_extension(".py").reject(path)
+      others = python_source_files.reject(path)
       return if others.any? { |other| (content = read_file_content(other)).includes?(name) && content.matches?(word) }
       Noir::PythonLiteralTable.module_binding(lines, name)
     end
