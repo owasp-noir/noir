@@ -695,10 +695,7 @@ module Analyzer::Go
     # see `TreeSitterGoRouteExtractor#extract_string_exports`. A name two
     # files define differently is left out. Pass the result as `string_seed`.
     def go_string_seed : Hash(String, String)
-      sources = cached_go_sources.values.select do |content|
-        content.matches?(Noir::TreeSitterGoRouteExtractor::WRAPPER_SIGNATURE) ||
-          content.matches?(Noir::TreeSitterGoRouteExtractor::EXPORTED_STRING_CONST)
-      end
+      sources = cached_go_sources.values.select(&.matches?(GO_STRING_SEED_SOURCE_RE))
       exports = Noir::WorkerThreads.map(sources) do |source|
         Noir::TreeSitterGoRouteExtractor.extract_string_exports(source)
       end
@@ -1284,6 +1281,7 @@ module Analyzer::Go
     end
 
     GO_HTTP_ROUTE_CALL_RE = /\.(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|QUERY|Get|Post|Put|Delete|Patch|Head|Options|Query|ANY|Any|All)\s*\(/
+    GO_STRING_SEED_SOURCE_RE = /(?:\bfunc\b[^\n{]*\(\s*\w+\s+string\s*\)\s*string\s*\{|^\s*(?:const\s+)?[A-Z]\w*\s*(?:string\s*)?=\s*["`])/m
 
     # Crystal recompiles an interpolated regex literal on every evaluation
     # (a full PCRE2 JIT compile); the per-framework extra route methods are
