@@ -8,6 +8,9 @@ require "../../utils/c_comments"
 
 module Analyzer::Swift
   abstract class SwiftEngine < FileScanEngine
+    @package_manifest_dirs : Set(String)?
+    @package_manifest_dirs_mutex = Mutex.new
+
     # Maximum number of lines to look ahead for function parameters
     LOOKAHEAD_LIMIT = 20
 
@@ -42,14 +45,21 @@ module Analyzer::Swift
     end
 
     # A `Benchmarks/` directory directly beside a `Package.swift` below the
-    # scan base: a nested package's own package-benchmark targets. Only paths
-    # holding a `/Benchmarks/` segment pay for the lookup.
+    # scan base: a nested package's own package-benchmark targets. Build the
+    # manifest directory index once because `scan_accepts?` runs concurrently
+    # and can be called again by Hummingbird's project-wide pre-pass.
     private def package_benchmark_path?(path : String, relative : String) : Bool
       index = relative.byte_index("/Benchmarks/")
       return false unless index
 
       package_dir = path.byte_slice(0, path.bytesize - relative.bytesize + index)
-      get_files_by_basename("Package.swift").any? { |manifest| File.dirname(manifest) == package_dir }
+      package_manifest_dirs.includes?(package_dir)
+    end
+
+    private def package_manifest_dirs : Set(String)
+      @package_manifest_dirs_mutex.synchronize do
+        @package_manifest_dirs ||= get_files_by_basename("Package.swift").map { |manifest| File.dirname(manifest) }.to_set
+      end
     end
 
     # SwiftPM parks resolved dependency sources under `.build/` (and Xcode
