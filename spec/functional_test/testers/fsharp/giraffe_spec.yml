@@ -1,6 +1,6 @@
 # Routes without an explicit method filter fall back to GET/POST/PUT/DELETE/PATCH.
 fixture: fixtures/fsharp/giraffe/
-counts: {techs: 1, endpoints: 57}
+counts: {techs: 1, endpoints: 58}
 endpoints:
   # `route "/" >=> text "home"` — no method filter on the line.
   - url: "/"
@@ -178,6 +178,9 @@ endpoints:
     method: "GET"
   # `route Urls.home` resolves against the `let home = "/home"` binding.
   - url: "/home"
+    method: "GET"
+  # Private module bindings are still valid route constants in their scope.
+  - url: "/private-dashboard"
     method: "GET"
   # `routef "/products/%i"` typed param, scoped to GET.
   - url: "/products/:int"

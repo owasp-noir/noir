@@ -9,6 +9,8 @@ module Urls =
     let home    = "/home"
     let profile = "/profile"
 
+let private privateDashboard = "/private-dashboard"
+
 let apiApp =
     choose [
         // `VERB >=> choose [...]` — the canonical idiom where a verb
@@ -18,6 +20,7 @@ let apiApp =
             choose [
                 route "/products" >=> listProducts
                 route Urls.home    >=> showHome
+                route privateDashboard >=> showPrivateDashboard
                 routef "/products/%i" showProduct
                 routeCif "/search/%s" searchHandler
                 routeCix "/legacy(/?)" legacyHandler
