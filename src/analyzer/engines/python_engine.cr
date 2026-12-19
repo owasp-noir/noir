@@ -79,6 +79,7 @@ module Analyzer::Python
     @python_module_table_cache = Hash(Tuple(String, String), String?).new
     @python_module_table_checked = Set(Tuple(String, String)).new
     @python_module_code_cache = Hash(String, Array(String)).new
+    @python_source_line_cache = Hash(String, Tuple(Array(String), Array(Bool))).new
 
     # Deepest directory above `path` holding a Python project marker, else its scan base
     # — the app a file belongs to in a monorepo.
@@ -102,6 +103,13 @@ module Analyzer::Python
     protected def python_source_files : Array(String)
       @python_source_file_cache ||= get_files_by_extension(".py").reject do |path|
         base_relative_path(path).includes?("/site-packages/") || python_test_path?(path)
+      end
+    end
+
+    private def python_source_lines(path : ::String, content : ::String) : Tuple(Array(::String), Array(Bool))
+      @python_source_line_cache[path] ||= begin
+        lines = content.lines
+        {lines, Helper.docstring_line_flags(lines)}
       end
     end
 
@@ -1328,8 +1336,7 @@ module Analyzer::Python
         content = read_file_content(other)
         next false unless content.matches?(name_re)
 
-        other_lines = content.lines
-        docstrings = Helper.docstring_line_flags(other_lines)
+        other_lines, docstrings = python_source_lines(other, content)
         bound = !Noir::PythonCallBindings.bindings(other_lines, name, nil, docstrings).empty?
         bound ||= other_lines.each_with_index.any? do |line, index|
           !docstrings[index]? && Noir::PythonCallBindings.code(line).matches?(global_binding_re)
@@ -1365,8 +1372,8 @@ module Analyzer::Python
       python_source_files.each do |file|
         content = read_file_content(file)
         next unless content.includes?(name)
-        lines = content.lines
-        found = Noir::PythonCallBindings.call_sites(lines, name, Helper.docstring_line_flags(lines)) || return
+        lines, docstrings = python_source_lines(file, content)
+        found = Noir::PythonCallBindings.call_sites(lines, name, docstrings) || return
         found.each { |site| sites << {file, lines, site} }
       end
       sites
