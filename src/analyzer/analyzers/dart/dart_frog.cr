@@ -293,12 +293,13 @@ module Analyzer::Dart
     end
 
     private def on_request_body(cleaned : String) : String?
-      match = on_request_function(cleaned)
-      return unless match
-      open_paren = (match.end(0) || 0) - 1
-      close_paren = Helper.find_matching_paren(cleaned, open_paren)
-      return unless close_paren
-      start_byte = cleaned.char_index_to_byte_index(close_paren + 1)
+      start_byte = if match = on_request_function(cleaned)
+                     open_paren = (match.end(0) || 0) - 1
+                     close_paren = Helper.find_matching_paren(cleaned, open_paren)
+                     close_paren ? cleaned.char_index_to_byte_index(close_paren + 1) : nil
+                   elsif match = on_request_assignment(cleaned)
+                     cleaned.char_index_to_byte_index(match.end(0) || 0)
+                   end
       return unless start_byte
       Noir::DartCalleeExtractor.extract_body_after(cleaned, start_byte).try(&.[0])
     end

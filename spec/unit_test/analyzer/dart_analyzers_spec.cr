@@ -261,6 +261,25 @@ describe Analyzer::Dart::Angel3 do
 end
 
 describe Analyzer::Dart::DartFrog do
+  it "scopes assigned onRequest handlers separately from helper functions" do
+    source = <<-DART
+      final onRequest = (RequestContext context) async => Response.json(
+        body: {'q': context.request.uri.queryParameters['q']},
+      );
+      Future<Response> helper(RequestContext context) async {
+        final method = HttpMethod.delete;
+        context.request.json();
+        return Response(statusCode: 500);
+      }
+      DART
+
+    endpoints, _ = scan_dart({"routes/search.dart" => source}, analyzer: Analyzer::Dart::DartFrog)
+    endpoints.map(&.method).should eq(["GET", "POST", "PUT", "DELETE", "PATCH"])
+    endpoints.each do |endpoint|
+      endpoint.params.map { |param| {param.name, param.param_type} }.should eq([{"q", "query"}])
+    end
+  end
+
   it "limits methods and request inputs to the onRequest handler" do
     source = <<-DART
       import 'package:dart_frog/dart_frog.dart';
