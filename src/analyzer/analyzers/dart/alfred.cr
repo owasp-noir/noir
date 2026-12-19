@@ -91,7 +91,7 @@ module Analyzer::Dart
     # each. Operates on a comment-stripped copy so offsets in the original
     # line up byte-for-byte.
     private def scan_file(content : String, path : String, include_callee : Bool) : Array(Endpoint)
-      cleaned = Noir::CComments.strip(content)
+      cleaned = Noir::DartComments.strip(content)
       lines = Helper::LineIndex.new(content)
       bindings = router_bindings(cleaned)
       return [] of Endpoint if bindings.empty?

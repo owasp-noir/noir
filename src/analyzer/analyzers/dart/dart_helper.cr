@@ -1,7 +1,7 @@
 require "../../../utils/path_scope"
 require "../../../utils/top_level_split"
-require "../../../utils/c_comments"
 require "../../../utils/char_offsets"
+require "../../../miniparsers/dart_comments"
 require "../../../miniparsers/dart_callee_extractor"
 
 module Analyzer::Dart

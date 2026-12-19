@@ -50,7 +50,7 @@ module Analyzer::Dart
         content = read_file_content(path)
         # Strip comments once and share the cleaned copy between the RPC
         # scan and the web-route scan.
-        cleaned = strip_dart_comments(content)
+        cleaned = Noir::DartComments.strip(content)
         process_file(path, content, cleaned, include_callee)
         collect_web_routes(path, content, cleaned, include_callee, route_classes, registrations)
       end
@@ -438,78 +438,6 @@ module Analyzer::Dart
 
       return if depth != 0
       {chars[body_start...i].join, body_start}
-    end
-
-    private def strip_dart_comments(text : String) : String
-      result = String::Builder.new
-      i = 0
-      chars = text.chars
-      in_string = false
-      string_quote = '\0'
-
-      while i < chars.size
-        c = chars[i]
-
-        if in_string
-          if c == '\\' && i + 1 < chars.size
-            result << c
-            result << chars[i + 1]
-            i += 2
-            next
-          elsif c == string_quote
-            in_string = false
-          end
-          result << c
-          i += 1
-          next
-        end
-
-        if c == '"' || c == '\''
-          in_string = true
-          string_quote = c
-          result << c
-          i += 1
-          next
-        end
-
-        if i + 1 < chars.size && c == '/' && chars[i + 1] == '/'
-          result << ' '
-          result << ' '
-          i += 2
-          while i < chars.size && chars[i] != '\n'
-            result << ' '
-            i += 1
-          end
-          if i < chars.size
-            result << chars[i]
-            i += 1
-          end
-          next
-        end
-
-        if i + 1 < chars.size && c == '/' && chars[i + 1] == '*'
-          result << ' '
-          result << ' '
-          i += 2
-          # Scan to EOF; the old `i + 1 < chars.size` bound left the final char
-          # of an UNTERMINATED block comment un-blanked (leaked as live code).
-          while i < chars.size && !(chars[i] == '*' && i + 1 < chars.size && chars[i + 1] == '/')
-            result << (chars[i] == '\n' ? '\n' : ' ')
-            i += 1
-          end
-          if i + 1 < chars.size
-            result << ' '
-            result << ' '
-            i += 2
-          end
-          next
-        end
-
-        result << c
-        i += 1
-      end
-
-      result.to_s
     end
   end
 end

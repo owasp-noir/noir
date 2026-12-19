@@ -73,7 +73,7 @@ module Analyzer::Dart
     end
 
     private def scan_file(content : String, path : String, include_callee : Bool) : Array(Endpoint)
-      cleaned = Noir::CComments.strip(content)
+      cleaned = Noir::DartComments.strip(content)
       lines = cleaned.lines
       offsets = line_offsets(content)
       endpoints = [] of Endpoint

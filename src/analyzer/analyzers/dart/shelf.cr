@@ -132,7 +132,7 @@ module Analyzer::Dart
                           path : String,
                           include_callee : Bool) : Hash(String, RouterInfo)
       result = {} of String => RouterInfo
-      cleaned = Noir::CComments.strip(content, leak_unterminated_tail: true)
+      cleaned = Noir::DartComments.strip(content)
       co = Noir::CharOffsets.new(cleaned)
       fco = include_callee ? (cleaned.same?(content) ? co : Noir::CharOffsets.new(content)) : nil
       classes = class_ranges(cleaned, co)

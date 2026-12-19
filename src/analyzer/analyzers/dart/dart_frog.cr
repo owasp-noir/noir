@@ -92,7 +92,7 @@ module Analyzer::Dart
           # Only files exporting an `onRequest` handler are Dart Frog
           # routes; skip a Flutter client's `routes/` UI files and any
           # other non-route `.dart` that happens to live under `routes/`.
-          cleaned = Noir::CComments.strip(content)
+          cleaned = Noir::DartComments.strip(content)
           next unless handler = cleaned.match(ON_REQUEST_HANDLER_REGEX)
           line = Noir::DartCalleeExtractor.line_number_for(cleaned, handler.byte_begin(0))
 
