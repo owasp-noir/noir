@@ -12,7 +12,7 @@ module Analyzer::CSharp
       include_callee = callees_needed?
       # Every project in the scan can carry its own App_Start/RouteConfig.cs.
       CodeLocator.instance.all(Noir::LocatorKeys::CS_APINET_MVC_ROUTECONFIG).uniq.each do |route_config_path|
-        analyze_route_config(route_config_path) if File.exists?(route_config_path)
+        analyze_route_config(route_config_path)
       end
 
       # Analyze controller files for action methods and parameters
@@ -118,8 +118,6 @@ module Analyzer::CSharp
 
     private def analyze_controller_file(file : String, bases : Hash(String, Array(String)), core_project : Bool,
                                         include_callee : Bool)
-      return unless File.exists?(file)
-
       content = read_file_content(file)
       # MVC actions may return any serializable value (for example `string`);
       # `Result` is only a common return-type spelling, not a discovery marker.
