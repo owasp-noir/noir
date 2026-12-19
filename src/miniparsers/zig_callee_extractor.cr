@@ -223,7 +223,7 @@ module Noir::ZigCalleeExtractor
     # in (spaces stay spaces, newlines and length are preserved so line
     # math is unaffected). Fast-path skip when the body has no markers.
     body = strip_non_code(body)
-    starts = line_starts(body.chars)
+    starts = nil.as(Array(Int32)?)
 
     body.scan(CALL_REGEX) do |match|
       raw = match[1]
@@ -233,7 +233,8 @@ module Noir::ZigCalleeExtractor
       next if seen.includes?(name)
 
       seen << name
-      entries << {name, file_path, start_line + line_at(starts, offset) - 1}
+      line_index = starts ||= line_starts(body.chars)
+      entries << {name, file_path, start_line + line_at(line_index, offset) - 1}
     end
 
     entries
