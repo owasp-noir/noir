@@ -273,8 +273,127 @@ module Noir
     def decode_string_literal(raw : String) : String
       return raw unless raw.starts_with?('"') && raw.ends_with?('"') && raw.size >= 2
 
-      inner = raw[1...raw.size - 1]
-      inner.gsub(/\\(.)/, "\\1")
+      String.build do |decoded|
+        i = 1
+        limit = raw.bytesize - 1
+        while i < limit
+          char = raw.byte_at(i).unsafe_chr
+          unless char == '\\'
+            decoded.write_byte(raw.byte_at(i))
+            i += 1
+            next
+          end
+
+          next_index = i + 1
+          if next_index >= limit
+            decoded.write_byte(raw.byte_at(i))
+            break
+          end
+
+          escaped = raw.byte_at(next_index).unsafe_chr
+          case escaped
+          when 't'
+            decoded << '\t'
+            i += 2
+          when 'r'
+            decoded << '\r'
+            i += 2
+          when 'n'
+            decoded << '\n'
+            i += 2
+          when 'b'
+            decoded << '\b'
+            i += 2
+          when 'f'
+            decoded << '\f'
+            i += 2
+          when '"', '\\'
+            decoded << escaped
+            i += 2
+          when 'u'
+            if escape = unicode_escape(raw, next_index + 1, limit)
+              codepoint, after_escape = escape
+              if high_surrogate?(codepoint) && (low_escape = following_unicode_escape(raw, after_escape, limit)) && low_surrogate?(low_escape[0])
+                combined = 0x10000 + ((codepoint - 0xD800) << 10) + (low_escape[0] - 0xDC00)
+                decoded << combined.chr
+                i = low_escape[1]
+              elsif valid_scalar?(codepoint)
+                decoded << codepoint.chr
+                i = after_escape
+              else
+                decoded.write_byte(raw.byte_at(i))
+                i += 1
+              end
+            else
+              decoded.write_byte(raw.byte_at(i))
+              i += 1
+            end
+          when '0'..'7'
+            octal_end = next_index
+            value = 0
+            digits = 0
+            while octal_end < limit && digits < 3
+              digit = raw.byte_at(octal_end).unsafe_chr
+              break unless digit >= '0' && digit <= '7'
+              value = value * 8 + digit.ord - '0'.ord
+              octal_end += 1
+              digits += 1
+            end
+            if value <= 0xFF
+              decoded << value.chr
+              i = octal_end
+            else
+              decoded.write_byte(raw.byte_at(i))
+              i += 1
+            end
+          else
+            # Keep unknown escapes intact. Invalid source should not silently
+            # change a route while the analyzer is trying to recover from it.
+            decoded.write_byte(raw.byte_at(i))
+            i += 1
+          end
+        end
+      end
+    end
+
+    private def unicode_escape(source : String, start : Int32, limit : Int32) : Tuple(Int32, Int32)?
+      return if start + 4 > limit
+
+      value = 0
+      4.times do |offset|
+        digit = hex_digit(source.byte_at(start + offset).unsafe_chr)
+        return unless digit
+        value = value * 16 + digit
+      end
+      {value, start + 4}
+    end
+
+    private def following_unicode_escape(source : String, index : Int32, limit : Int32) : Tuple(Int32, Int32)?
+      return if index + 6 > limit
+      return unless source.byte_at(index).unsafe_chr == '\\' && source.byte_at(index + 1).unsafe_chr == 'u'
+
+      unicode_escape(source, index + 2, limit)
+    end
+
+    private def hex_digit(char : Char) : Int32?
+      case char
+      when '0'..'9' then char.ord - '0'.ord
+      when 'a'..'f' then char.ord - 'a'.ord + 10
+      when 'A'..'F' then char.ord - 'A'.ord + 10
+      else               nil
+      end
+    end
+
+    private def high_surrogate?(codepoint : Int32) : Bool
+      codepoint >= 0xD800 && codepoint <= 0xDBFF
+    end
+
+    private def low_surrogate?(codepoint : Int32) : Bool
+      codepoint >= 0xDC00 && codepoint <= 0xDFFF
+    end
+
+    private def valid_scalar?(codepoint : Int32) : Bool
+      codepoint <= 0x10FFFF && !high_surrogate?(codepoint) && !low_surrogate?(codepoint)
     end
 
     def base_symbol(symbol : String) : String

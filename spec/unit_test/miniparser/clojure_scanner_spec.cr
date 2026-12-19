@@ -73,6 +73,25 @@ describe Noir::ClojureScanner do
     end
   end
 
+  describe "decode_string_literal" do
+    it "decodes the supported Clojure string escapes" do
+      Noir::ClojureScanner.decode_string_literal(%q("line\n\t\r\b\f"))
+        .should eq("line\n\t\r\b\f")
+      Noir::ClojureScanner.decode_string_literal(%q("slash\\quote\"end"))
+        .should eq("slash\\quote\"end")
+    end
+
+    it "decodes unicode and octal escapes, including surrogate pairs" do
+      Noir::ClojureScanner.decode_string_literal(%q("/api/\\u002fitem")).should eq("/api//item")
+      Noir::ClojureScanner.decode_string_literal(%q("\\141\\377")).should eq("a\u00FF")
+      Noir::ClojureScanner.decode_string_literal(%q("\\uD83D\\uDE80")).should eq("🚀")
+    end
+
+    it "does not reinterpret escaped backslashes or unknown escapes" do
+      Noir::ClojureScanner.decode_string_literal(%q("\\\\u002f \\q")).should eq("\\u002f \\q")
+    end
+  end
+
   describe "skip_ws_and_comments" do
     it "skips `#_` discarded forms, stacked ones included" do
       source = %q(#_(GET "/x") #_ #_ [a] "s" #_#?(:clj y) #_sym live)
