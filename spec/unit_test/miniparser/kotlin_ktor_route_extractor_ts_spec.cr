@@ -564,6 +564,37 @@ describe Noir::TreeSitterKotlinKtorRouteExtractor do
       routes.map(&.path).should eq(["/alpha/items", "/beta/items"])
     end
 
+    it "resolves imported parent resources even when simple names collide" do
+      alpha_root = <<-KT
+        package com.alpha
+        @Resource("/alpha")
+        class Root
+        KT
+      beta_root = <<-KT
+        package com.beta
+        @Resource("/beta")
+        class Root
+        KT
+      child = <<-KT
+        package com.api
+        import com.alpha.Root
+
+        @Resource("/items")
+        class ItemList(val root: Root)
+        KT
+      routes_source = <<-KT
+        package com.api
+        fun Route.routes() { get<ItemList> { } }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha_root) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta_root) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(child)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      routes = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(routes_source, resource_paths: paths)
+      routes.map(&.path).should eq(["/alpha/items"])
+    end
+
     it "resolves an imported simple name when resource classes collide across packages" do
       alpha = <<-KT
         package com.alpha

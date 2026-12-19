@@ -171,10 +171,11 @@ module Noir
       getter lexical_name : String
       getter package_name : String
       getter qualified_name : String
+      getter imported_types : Hash(String, String)
       getter own_path : String
       getter ctor_params : Array(ResourceParam)
 
-      def initialize(@simple_name, @lexical_name, @package_name, @qualified_name, @own_path, @ctor_params)
+      def initialize(@simple_name, @lexical_name, @package_name, @qualified_name, @imported_types, @own_path, @ctor_params)
       end
     end
 
@@ -309,7 +310,22 @@ module Noir
       result = [] of RawResource
       Noir::TreeSitter.parse_kotlin(source) do |root|
         package_name = TreeSitterKotlinParameterExtractor.extract_package_name_from(root, source)
-        collect_resource_classes(root, source, "", package_name, result, 0)
+        imported_types = Hash(String, String).new
+        ambiguous_imports = Set(String).new
+        TreeSitterKotlinParameterExtractor.extract_imports_from(root, source).each do |import|
+          next if import.wildcard?
+          name = import.path.split('.').last
+          next if ambiguous_imports.includes?(name)
+          if existing = imported_types[name]?
+            unless existing == import.path
+              imported_types.delete(name)
+              ambiguous_imports << name
+            end
+          else
+            imported_types[name] = import.path
+          end
+        end
+        collect_resource_classes(root, source, "", package_name, imported_types, result, 0)
       end
       result
     end
@@ -384,6 +400,9 @@ module Noir
         next if param.type_name == r.simple_name
         lexical_parent = r.lexical_name.rpartition('.')[0]
         qualified_candidates = [] of String
+        if imported_type = r.imported_types[param.type_name]?
+          qualified_candidates << imported_type
+        end
         qualified_candidates << "#{r.package_name}.#{lexical_parent}.#{param.type_name}" unless lexical_parent.empty? || r.package_name.empty?
         qualified_candidates << "#{r.package_name}.#{param.type_name}" unless r.package_name.empty?
         parent = qualified_candidates.compact_map { |key| by_qualified[key]? }.first? || by_simple[param.type_name]?
@@ -449,13 +468,14 @@ module Noir
                                          source : String,
                                          lexical_prefix : String,
                                          package_name : String,
+                                         imported_types : Hash(String, String),
                                          sink : Array(RawResource),
                                          depth : Int32)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       ty = Noir::TreeSitter.node_type(node)
 
       if ty == "class_declaration" || ty == "object_declaration"
-        add_resource_class(node, source, lexical_prefix, package_name, sink, depth, nil)
+        add_resource_class(node, source, lexical_prefix, package_name, imported_types, sink, depth, nil)
         return
       end
 
@@ -471,7 +491,7 @@ module Noir
       Noir::TreeSitter.each_named_child(node) do |child|
         cty = Noir::TreeSitter.node_type(child)
         if cty == "class_declaration" || cty == "object_declaration"
-          add_resource_class(child, source, lexical_prefix, package_name, sink, depth + 1, pending)
+          add_resource_class(child, source, lexical_prefix, package_name, imported_types, sink, depth + 1, pending)
           pending = nil
         elsif dp = detached_resource_path(child, source)
           pending = dp
@@ -479,7 +499,7 @@ module Noir
           # transparent — keep the carried path
         else
           pending = nil
-          collect_resource_classes(child, source, lexical_prefix, package_name, sink, depth + 1)
+          collect_resource_classes(child, source, lexical_prefix, package_name, imported_types, sink, depth + 1)
         end
       end
     end
@@ -491,6 +511,7 @@ module Noir
                                    source : String,
                                    lexical_prefix : String,
                                    package_name : String,
+                                   imported_types : Hash(String, String),
                                    sink : Array(RawResource),
                                    depth : Int32,
                                    fallback_path : String?)
@@ -500,10 +521,10 @@ module Noir
       lexical = lexical_prefix.empty? ? name : "#{lexical_prefix}.#{name}"
       if own = (resource_annotation_path(node, source) || fallback_path)
         qualified = package_name.empty? ? lexical : "#{package_name}.#{lexical}"
-        sink << RawResource.new(name, lexical, package_name, qualified, own, ctor_params(node, source))
+        sink << RawResource.new(name, lexical, package_name, qualified, imported_types, own, ctor_params(node, source))
       end
       if body = resource_class_body(node)
-        collect_resource_classes(body, source, lexical, package_name, sink, depth + 1)
+        collect_resource_classes(body, source, lexical, package_name, imported_types, sink, depth + 1)
       end
     end
 
