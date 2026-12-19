@@ -16,13 +16,13 @@ require "./rust_cfg"
 module Noir::RustStructFields
   record Shape, fields : Array(String), flattened : Array(String)
 
-  RENAME_ALL_RE = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename_all\s*=\s*"?([^",)\s]+)"?/
+  RENAME_ALL_RE             = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename_all\s*=\s*"?([^",)\s]+)"?/
   RENAME_ALL_DESERIALIZE_RE = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename_all\s*\((?:[^()]|\([^()]*\))*\bdeserialize\s*=\s*"([^"]+)"/
-  RENAME_RE     = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename\s*=\s*"([^"]+)"/
-  RENAME_DESERIALIZE_RE = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename\s*\((?:[^()]|\([^()]*\))*\bdeserialize\s*=\s*"([^"]+)"/
-  FORM_NAME_RE  = /\bfield\s*\((?:[^()]|\([^()]*\))*\bname\s*=\s*(?:uncased\s*\(\s*)?"([^"]+)"/
-  OMIT_RE       = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\b(?:skip|skip_deserializing)\b(?!\s*=)/
-  FLATTEN_RE    = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\bflatten\b(?!\s*=)/
+  RENAME_RE                 = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename\s*=\s*"([^"]+)"/
+  RENAME_DESERIALIZE_RE     = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename\s*\((?:[^()]|\([^()]*\))*\bdeserialize\s*=\s*"([^"]+)"/
+  FORM_NAME_RE              = /\bfield\s*\((?:[^()]|\([^()]*\))*\bname\s*=\s*(?:uncased\s*\(\s*)?"([^"]+)"/
+  OMIT_RE                   = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\b(?:skip|skip_deserializing)\b(?!\s*=)/
+  FLATTEN_RE                = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\bflatten\b(?!\s*=)/
 
   # `{struct_name => Shape}` of the top-level structs; first definition wins.
   def self.parse(source : String) : Hash(String, Shape)

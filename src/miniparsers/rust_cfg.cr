@@ -91,10 +91,10 @@ module Noir::RustCfg
     private def evaluate_call(name : String, arguments : Array(Possibility)) : Possibility
       case name
       when "all"
-        {can_be_true: arguments.all? { |arg| arg[:can_be_true] },
+        {can_be_true:  arguments.all? { |arg| arg[:can_be_true] },
          can_be_false: arguments.any? { |arg| arg[:can_be_false] }}
       when "any"
-        {can_be_true: arguments.any? { |arg| arg[:can_be_true] },
+        {can_be_true:  arguments.any? { |arg| arg[:can_be_true] },
          can_be_false: arguments.all? { |arg| arg[:can_be_false] }}
       when "not"
         return unknown unless arguments.size == 1
@@ -200,7 +200,7 @@ module Noir::RustCfg
         else
           case byte
           when '"'.ord then quoted = true
-          when '('.ord  then depth += 1
+          when '('.ord then depth += 1
           when ')'.ord
             break if depth == 0
             depth -= 1

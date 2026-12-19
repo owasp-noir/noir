@@ -1225,8 +1225,8 @@ module Analyzer::Rust
 
       Noir::TreeSitter.parse_rust(source) do |root|
         function = if line
-                     top_level_fn_at(root, line).try do |candidate|
-                       candidate unless RustEngine.inside_test_region?(candidate, test_regions)
+                     top_level_fn_at(root, line).try do |function_node|
+                       function_node unless RustEngine.inside_test_region?(function_node, test_regions)
                      end
                    else
                      build_function_index(root, source, test_regions)[function_name]?
