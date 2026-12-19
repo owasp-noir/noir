@@ -376,9 +376,9 @@ class NoirRunner
   # what `noir query` filters. A route the status-code probe dropped from
   # this side is dropped from the old one too, or it would read as removed
   # although the code still has it.
-  def diff(diff_app) : OutputBuilderDiff::Result
+  def diff(diff_app, impact : OutputBuilderDiff::ConsumerImpact? = nil) : OutputBuilderDiff::Result
     old_endpoints = diff_app.endpoints.reject { |endpoint| @status_excluded.includes?({endpoint.url, endpoint.method}) }
-    OutputBuilderDiff.new(@options).diff(@endpoints, old_endpoints)
+    OutputBuilderDiff.new(@options).diff(@endpoints, old_endpoints, impact)
   end
 
   # Renders the diff in the requested format and returns it, so the caller
