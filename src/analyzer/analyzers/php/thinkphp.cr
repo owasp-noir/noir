@@ -8,6 +8,16 @@ module Analyzer::Php
 
     private record RouteGroup, prefix : String, body : String, body_start : Int32, body_end : Int32
 
+    # ThinkPHP only reads conventional route files and controller classes.
+    # Keep unrelated PHP files out of the ordered worker scan rather than
+    # asking `analyze_file` to reject them one by one.
+    protected def php_source_files : Array(String)
+      get_files_by_extension(".php").select do |path|
+        relative = base_relative_path(path)
+        relative.includes?("route/") || File.basename(path) == "route.php" || relative.includes?("controller/")
+      end
+    end
+
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       return endpoints unless path.ends_with?(".php")
