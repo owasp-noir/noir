@@ -501,7 +501,6 @@ module Noir
       when '0'..'9' then char.ord - '0'.ord
       when 'a'..'f' then char.ord - 'a'.ord + 10
       when 'A'..'F' then char.ord - 'A'.ord + 10
-      else               nil
       end
     end
 
