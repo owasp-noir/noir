@@ -4,6 +4,7 @@ require "../models/access"
 require "../models/request_schema_diff"
 require "./toml_serializer"
 require "./markdown_cell"
+require "../cli/catalog"
 require "sarif"
 
 require "json"
@@ -159,6 +160,24 @@ class OutputBuilderDiff < OutputBuilder
       "auth-removed"   => result[:changes].count(&.auth_removed?),
       "access-widened" => result[:changes].count { |change| !change.access_widened.empty? },
     }
+  end
+
+  # The `-f` values a diff renders. `plain` is the text diff.
+  FORMATS = Noir::CLI::Catalog::DIFF_FORMATS
+
+  # Renders `result` as `format`, or returns false for a format a diff does
+  # not implement and writes nothing.
+  def render(result : Result, format : String) : Bool
+    case format
+    when "plain"          then print result
+    when "json"           then print_json result
+    when "yaml"           then print_yaml result
+    when "toml"           then print_toml result
+    when "markdown-table" then print_markdown result
+    when "sarif"          then print_sarif result
+    else                       return false
+    end
+    true
   end
 
   def print(result : Result)

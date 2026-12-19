@@ -18,6 +18,7 @@ module Noir::CLI::Catalog
   INSPECT_FORMATS = %w[jsonl json text]
   CHECK_FORMATS   = %w[text json]
   COMPARE_FORMATS = %w[text json]
+  DIFF_FORMATS    = %w[plain json yaml toml markdown-table sarif]
   LIST_SUBJECTS   = %w[techs taggers formats]
   CACHE_ACTIONS   = %w[info clear purge]
   CONFIG_ACTIONS  = %w[show edit init path]

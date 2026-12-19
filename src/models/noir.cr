@@ -390,24 +390,13 @@ class NoirRunner
     builder.analyzer_failures = analyzer_failures + diff_app.analyzer_failures
     result = diff(diff_app)
 
-    case options["format"]
-    when "yaml"
-      builder.print_yaml result
-    when "json"
-      builder.print_json result
-    when "toml"
-      builder.print_toml result
-    when "markdown-table"
-      builder.print_markdown result
-    when "sarif"
-      builder.print_sarif result
-    else
-      # Diff mode implements only the formats above. Any other explicit
-      # format (only-url, curl, oas3, …) was silently rendered as the
+    fmt = options["format"].to_s
+    unless builder.render(result, fmt)
+      # Diff mode implements only `OutputBuilderDiff::FORMATS`. Any other
+      # explicit format (only-url, curl, oas3, …) was silently rendered as the
       # decorated text diff, corrupting automation pipelines that expected the
       # requested format.
-      fmt = options["format"].to_s
-      unless fmt.empty? || fmt == "plain"
+      unless fmt.empty?
         # Straight to STDERR rather than through `@logger.warning`, which
         # `--no-log` silences wholesale — and `--no-log` is exactly the run
         # that needs to hear this. `noir scan new --diff-path old -f oas3
@@ -417,7 +406,7 @@ class NoirRunner
         # the result stream itself belongs with the `--concurrency` clamp
         # and the other always-visible CliValidation warnings, not with the
         # progress log.
-        STDERR.puts "WARNING: diff mode does not support -f #{fmt}; showing the text diff instead. Supported diff formats: plain, json, yaml, toml, markdown-table, sarif.".colorize(:yellow)
+        STDERR.puts "WARNING: diff mode does not support -f #{fmt}; showing the text diff instead. Supported diff formats: #{OutputBuilderDiff::FORMATS.join(", ")}.".colorize(:yellow)
       end
       builder.print result
     end
