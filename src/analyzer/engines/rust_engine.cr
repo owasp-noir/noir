@@ -599,19 +599,27 @@ module Analyzer::Rust
       nil
     end
 
-    # `function_name => function_item` over the whole tree, first
-    # definition winning.
+    # `function_name => function_item` for unambiguous names. Selecting the
+    # first bare-name match across inline modules can attach another handler's
+    # params and callees to a route, so duplicate names are omitted.
     protected def build_function_index(root : LibTreeSitter::TSNode,
                                        source : String,
                                        test_regions : Array(Tuple(Int32, Int32)) = [] of Tuple(Int32, Int32)) : Hash(String, LibTreeSitter::TSNode)
       index = {} of String => LibTreeSitter::TSNode
+      ambiguous = Set(String).new
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
         next if RustEngine.inside_test_region?(node, test_regions)
         name_node = Noir::TreeSitter.field(node, "name")
         next unless name_node
         name = Noir::TreeSitter.node_text(name_node, source)
-        index[name] = node unless index.has_key?(name)
+        next if ambiguous.includes?(name)
+        if index.has_key?(name)
+          index.delete(name)
+          ambiguous << name
+        else
+          index[name] = node
+        end
       end
       index
     end
