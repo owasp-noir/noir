@@ -124,8 +124,13 @@ module Analyzer::Cpp
         end
         methods << "GET" if methods.empty?
 
-        route_callees = include_callee ? callees_for_route(source, path, search_start) : [] of Noir::CppCalleeExtractor::Entry
-        route_params = params_for_route(source, search_start)
+        handler_block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, search_start, next_route_offset(source, search_start))
+        route_params = handler_block ? collect_params_from_block(handler_block[0]) : [] of Param
+        route_callees = if include_callee && handler_block
+                          Noir::CppCalleeExtractor.callees_for_body(handler_block[0], path, handler_block[1])
+                        else
+                          [] of Noir::CppCalleeExtractor::Entry
+                        end
 
         methods.uniq.each do |method|
           endpoint = Endpoint.new(normalized_path, method, path_params.dup, details)
@@ -143,22 +148,6 @@ module Analyzer::Cpp
         break if found
       end
       found
-    end
-
-    private def callees_for_route(source : String, path : String, search_start : Int32) : Array(Noir::CppCalleeExtractor::Entry)
-      block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, search_start, next_route_offset(source, search_start))
-      return [] of Noir::CppCalleeExtractor::Entry unless block
-
-      body, start_line = block
-      Noir::CppCalleeExtractor.callees_for_body(body, path, start_line)
-    end
-
-    private def params_for_route(source : String, search_start : Int32) : Array(Param)
-      block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, search_start, next_route_offset(source, search_start))
-      return [] of Param unless block
-
-      body, _ = block
-      collect_params_from_block(body)
     end
 
     private def next_route_offset(source : String, search_start : Int32) : Int32
