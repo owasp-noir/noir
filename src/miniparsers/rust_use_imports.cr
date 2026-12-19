@@ -40,7 +40,7 @@ module Noir::RustUseImports
 
   STR_TYPE_RE = /\A&(?:'static)?str\z/
 
-  CFG_TEST_RE  = /\A#\[\s*cfg\s*\(\s*test\s*\)\s*\]\z/
+  CFG_TEST_RE  = /\A#\[\s*cfg\s*\(\s*(?:test|all\s*\((?:[^()\]]|\([^()]*\))*?(?<![\w"])test(?![\w"])(?:[^()\]]|\([^()]*\))*\))\s*\)\s*\]\z/
   PATH_ATTR_RE = /\A#\[\s*path\s*=\s*"([^"]+)"\s*\]\z/
 
   def self.parse(source : String) : Imports
