@@ -125,9 +125,36 @@ module Noir::RustCfg
     end
 
     private def skip_space
-      while byte = peek
-        break unless byte <= ' '.ord
-        @index += 1
+      loop do
+        while byte = peek
+          break if byte > ' '.ord
+          @index += 1
+        end
+
+        if peek == '/'.ord && @bytes[@index + 1]? == '/'.ord
+          @index += 2
+          while byte = peek
+            break if byte == '\n'.ord
+            @index += 1
+          end
+        elsif peek == '/'.ord && @bytes[@index + 1]? == '*'.ord
+          @index += 2
+          depth = 1
+          while @index + 1 < @bytes.size && depth > 0
+            if @bytes[@index] == '/'.ord && @bytes[@index + 1] == '*'.ord
+              depth += 1
+              @index += 2
+            elsif @bytes[@index] == '*'.ord && @bytes[@index + 1] == '/'.ord
+              depth -= 1
+              @index += 2
+            else
+              @index += 1
+            end
+          end
+          @index = @bytes.size if depth > 0
+        else
+          break
+        end
       end
     end
 
