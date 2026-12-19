@@ -174,6 +174,8 @@ module Analyzer::Go
     @cached_go_sources : Hash(String, String)?
     @go_modules : Array(Tuple(String, String))?
     @go_modules_mutex = Mutex.new
+    @import_path_by_dir = Hash(String, String?).new
+    @import_path_by_dir_mutex = Mutex.new
 
     # Conventional test-only trees that `go build` still compiles when
     # they are ordinary packages: `test/`, `tests/`, `e2e/`.
@@ -1845,21 +1847,30 @@ module Analyzer::Go
 
     private def import_path_for_dir(dir : String, modules : Array(Tuple(String, String))) : String?
       expanded_dir = Noir::PathScope.expand(dir)
-      modules.each do |module_path, module_dir|
-        next unless expanded_dir == module_dir || expanded_dir.starts_with?("#{module_dir}/")
+      @import_path_by_dir_mutex.synchronize do
+        if @import_path_by_dir.has_key?(expanded_dir)
+          @import_path_by_dir[expanded_dir]
+        else
+          import_path = nil.as(String?)
+          modules.each do |module_path, module_dir|
+            next unless expanded_dir == module_dir || expanded_dir.starts_with?("#{module_dir}/")
 
-        rel = expanded_dir[module_dir.size..].lstrip("/")
-        return rel.empty? ? module_path : "#{module_path}/#{rel}"
+            rel = expanded_dir[module_dir.size..].lstrip("/")
+            import_path = rel.empty? ? module_path : "#{module_path}/#{rel}"
+            break
+          end
+
+          # No go.mod covers this directory. Older trees (and GOPATH-era
+          # checkouts) still import packages by their full path
+          # (`"github.com/acme/app/controllers"`) while the sources sit at
+          # `<scan base>/controllers`. Without a module path, cross-package
+          # builder calls (`controllers.RegisterX(api.Group("/products"))`)
+          # cannot be tied to the package that declares the builder, and the
+          # routes come out unprefixed.
+          import_path ||= modless_import_index[expanded_dir]?
+          @import_path_by_dir[expanded_dir] = import_path
+        end
       end
-
-      # No go.mod covers this directory. Older trees (and GOPATH-era
-      # checkouts) still import packages by their full path
-      # (`"github.com/acme/app/controllers"`) while the sources sit at
-      # `<scan base>/controllers`. Without a module path, cross-package
-      # builder calls (`controllers.RegisterX(api.Group("/products"))`)
-      # cannot be tied to the package that declares the builder, and the
-      # routes come out unprefixed.
-      modless_import_index[expanded_dir]?
     end
 
     # `{expanded dir => import path}` for packages no go.mod covers.
