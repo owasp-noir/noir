@@ -134,4 +134,15 @@ describe Noir::RustRoutesMacro do
 
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.handler).should eq ["list"]
   end
+
+  it "reads raw string route keys with embedded comment markers" do
+    source = <<-RUST
+      #[routes::routes(routes(
+          r#"/proxy/http://service.test/items"# => get(forward),
+      ))]
+      struct ProxyApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/proxy/http://service.test/items"]
+  end
 end

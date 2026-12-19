@@ -25,7 +25,7 @@ module Noir::RustRoutesMacro
   MAX_INVOCATION = 500_000
   VERBS          = %w[get post put patch delete head options]
   RULES          = Noir::TopLevelSplit::Rules.new(quotes: "\"")
-  ENTRY_RE       = /\A"([^"]*)"\s*=>\s*(.+)\z/m
+  ENTRY_ARROW_RE = /\A=>\s*(.+)\z/m
   CALL_RE        = /\A(\w+)\s*\(\s*([\w:]+)\s*\)\z/
   MACRO_RE       = /macro_rules!\s+(\w+)/
   MOD_VAR_RE     = /\bmod\s+\$(\w+)/
@@ -228,9 +228,8 @@ module Noir::RustRoutesMacro
   end
 
   private def self.parse_entry(text : String, line : Int32, entries : Array(Entry), modules : Set(String) = Set(String).new)
-    em = ENTRY_RE.match(text) || return
-    path = em[1]
-    rhs = em[2].strip
+    key = parse_entry_key(text) || return
+    path, rhs = key
     items = rhs.starts_with?('[') && rhs.ends_with?(']') ? Noir::TopLevelSplit.split(rhs[1...-1], ',', RULES) : [rhs]
     items.each do |item|
       cm = CALL_RE.match(strip_comments(item).strip) || next
@@ -243,6 +242,57 @@ module Noir::RustRoutesMacro
         entries << Entry.new(path, verb.upcase, arg, nil, line, arg.includes?("::") && modules.includes?(arg.split("::")[0]))
       end
     end
+  end
+
+  # `"/path" => ...` and Rust raw string keys (`r##"/path"## => ...`).
+  # The latter may contain quotes and comment markers without escapes.
+  private def self.parse_entry_key(text : String) : Tuple(String, String)?
+    chars = text.chars
+    return if chars.empty?
+
+    if chars[0] == '"'
+      i = 1
+      while i < chars.size
+        if chars[i] == '\\'
+          i += 2
+        elsif chars[i] == '"'
+          path = chars[1...i].join
+          tail = chars[(i + 1)..].join.strip
+          rhs = ENTRY_ARROW_RE.match(tail).try(&.[1]) || return
+          return {path, rhs.strip}
+        else
+          i += 1
+        end
+      end
+      return
+    end
+
+    return unless chars[0] == 'r'
+    i = 1
+    hashes = 0
+    while chars[i]? == '#'
+      hashes += 1
+      i += 1
+    end
+    return unless chars[i]? == '"'
+    content_start = i + 1
+    i = content_start
+    while i < chars.size
+      if chars[i] == '"'
+        closing_hashes = 0
+        while closing_hashes < hashes && chars[i + closing_hashes + 1]? == '#'
+          closing_hashes += 1
+        end
+        if closing_hashes == hashes
+          path = chars[content_start...i].join
+          tail = chars[(i + 1 + hashes)..].join.strip
+          rhs = ENTRY_ARROW_RE.match(tail).try(&.[1]) || return
+          return {path, rhs.strip}
+        end
+      end
+      i += 1
+    end
+    nil
   end
 
   private def self.strip_comments(text : String) : String
