@@ -178,8 +178,7 @@ module Analyzer::Zig
         body_cache[view_path] = bodies
       end
 
-      resolved_bodies = bodies.not_nil!
-      if body = resolved_bodies[action]?
+      if body = bodies[action]?
         return callee_cache[cache_key] = Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line])
       end
       callee_cache[cache_key] = [] of Noir::ZigCalleeExtractor::Entry
