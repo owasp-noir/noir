@@ -108,7 +108,7 @@ module Analyzer::Rust
             endpoint = Endpoint.new(normalized, method, details)
             extract_path_params(route_path, endpoint)
 
-            if handler_function = function_index[handler_name.split("::").last]?
+            if !handler_name.includes?("::") && (handler_function = function_index[handler_name]?)
               endpoint.handler = local_handler(handler_name, function_index, source, path)
               scan_function(handler_function, source, endpoint)
               attach_handler_callees(handler_function, source, path, endpoint) if include_callee
