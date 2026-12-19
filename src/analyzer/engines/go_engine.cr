@@ -287,9 +287,8 @@ module Analyzer::Go
       relevant_by_dir = Hash(String, Array(String)).new
       files_by_dir.each do |dir, paths|
         relevant_by_dir[dir] = if import_marker
-                                 markers = import_markers(import_marker)
                                  paths.select do |p|
-                                   (c = file_contents[p]?) && (markers.any? { |marker| c.includes?(marker) } || group_decl_file?(c, group_method, string_seed, group_call, group_seed_call))
+                                   (c = file_contents[p]?) && (framework_import?(c, import_marker) || group_decl_file?(c, group_method, string_seed, group_call, group_seed_call))
                                  end
                                else
                                  paths
@@ -1321,19 +1320,21 @@ module Analyzer::Go
       @import_marker_regexes[key] ||= Regex.union(import_markers(import_marker))
     end
 
+    private def framework_import?(content : String, import_marker : String | Array(String)) : Bool
+      return false unless content_matches?(content, import_marker_regex(import_marker))
+      markers = import_markers(import_marker)
+      Noir::GoCalleeExtractor.extract_import_aliases(content).each_value.any? do |import_path|
+        markers.any? { |marker| import_path == marker || import_path.starts_with?("#{marker}/") }
+      end
+    end
+
     # Per-package directories that import a target framework. Some real
     # projects hide the concrete framework type behind a local interface, so
     # the file that calls `router.GET(...)` may not import Gin/Echo itself.
     def framework_package_dirs(file_contents : Hash(String, String), import_marker : String | Array(String)) : Set(String)
       dirs = Set(String).new
-      marker = import_marker_regex(import_marker)
-      markers = import_markers(import_marker)
       file_contents.each do |path, content|
-        next unless content_matches?(content, marker)
-        imports = Noir::GoCalleeExtractor.extract_import_aliases(content)
-        if imports.each_value.any? { |import_path| markers.any? { |item| import_path == item || import_path.starts_with?("#{item}/") } }
-          dirs << File.dirname(path)
-        end
+        dirs << File.dirname(path) if framework_import?(content, import_marker)
       end
       dirs
     end
@@ -1400,10 +1401,10 @@ module Analyzer::Go
     def framework_route_source_candidate?(content : String,
                                           dir : String,
                                           framework_dirs : Set(String),
-                                          _import_marker : String | Array(String),
+                                          import_marker : String | Array(String),
                                           extra_methods : Array(String),
                                           verb_calls : Bool = true) : Bool
-      return false unless framework_dirs.includes?(dir)
+      return false unless framework_dirs.includes?(dir) || framework_import?(content, import_marker)
       go_route_source_candidate?(content, extra_methods, verb_calls)
     end
 
