@@ -33,7 +33,8 @@ module Analyzer::Javascript
                              {} of String => Array(Noir::JSCalleeExtractor::Entry)
                            end
         parser_endpoints = Noir::JSRouteExtractor.extract_routes(path, content, @is_debug,
-          include_callees: include_callee, route_callees: callees_by_route, on_routes: true)
+          include_callees: include_callee, comments_stripped: true,
+          route_callees: callees_by_route, on_routes: true)
         parser_endpoints.each do |endpoint|
           Noir::URLPath.add_params(endpoint, endpoint.url, Noir::URLPath::COLON_WORD)
           result << endpoint

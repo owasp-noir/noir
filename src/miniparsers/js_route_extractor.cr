@@ -76,6 +76,7 @@ module Noir
                             debug : Bool = false,
                             *,
                             include_callees : Bool = false,
+                            comments_stripped : Bool = false,
                             route_callees : Hash(String, Array(JSCalleeExtractor::Entry))? = nil,
                             unwrap_guards : Bool = false,
                             resolve_mount_prefixes : Bool = false,
@@ -123,7 +124,7 @@ module Noir
         # Handler bodies are read with regexes below (`req.header('x')`,
         # `this.route('GET', '/p')`), so a comment inside a call would hide
         # the literal. Blanking keeps every line and column.
-        content = strip_js_comments(content)
+        content = strip_js_comments(content) unless comments_stripped
         # `${BASE_URL}/items` or `BASE_URL + '/items'`, `BASE_URL` imported
         # from `./config`.
         constants = content.includes?("${") || content.includes?('+') || content.matches?(MEMBER_PATH_ARG_RE, options: Noir::TextFile::MATCH_OPTIONS) ? file_string_constants(file_path, content, resolve_mount_prefixes || on_routes) : nil
