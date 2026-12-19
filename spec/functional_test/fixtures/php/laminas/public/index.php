@@ -19,3 +19,8 @@ $app->delete('/api/users/{id:\d+}', function (ServerRequestInterface $request) {
     $force = $request->getQueryParams()['force'];
     return $force;
 });
+
+$routeExamples = [
+    '$app->get("/ghost-laminas", Handler::class);',
+    '$app->route("/ghost-route", Handler::class, ["POST"]);',
+];
