@@ -21,7 +21,7 @@ module Analyzer::Elixir
 
     # `query do` / `query name: "RootQuery" do` / `mutation(name: "M") do`,
     # matched on the string-stripped line (the name is read off the raw one).
-    ROOT_OPEN = /^\s*(query|mutation|subscription)\s*(?:\(\s*name:\s*["'][^"']+["']\s*\)|name:\s*["'][^"']+["'])?\s*do\s*$/
+    ROOT_OPEN = /^\s*(query|mutation|subscription)\s*(?:\((?=[^)]*\bname:\s*["'])[^)]*\)|name:\s*["'][^"']+["'])?\s*do\s*$/
     # `extend object(:query) do` / `extend object :mutation do`.
     EXTEND_ROOT = /^\s*extend\s+object\s*\(?\s*:(query|mutation|subscription)\s*\)?\s*do\s*$/
     OBJECT_OPEN = /^\s*object\s*\(?\s*:(\w+)\b.*\bdo\s*$/

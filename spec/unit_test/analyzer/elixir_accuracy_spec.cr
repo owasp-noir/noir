@@ -131,7 +131,7 @@ describe "Absinthe custom root names" do
       "lib/schema.ex" => <<-ELIXIR,
         defmodule App.Schema do
           use Absinthe.Schema
-          query(name: "RootQuery") do
+          query(description: "The root query", name: "RootQuery") do
             field :health, :string
           end
         end
