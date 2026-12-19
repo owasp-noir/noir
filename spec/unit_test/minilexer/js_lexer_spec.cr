@@ -116,6 +116,16 @@ describe Noir::JSLexer do
       tokens.map(&.type).should eq([:identifier, :identifier, :identifier])
     end
 
+    it "reads the same words and offsets on ASCII and multibyte input" do
+      ["/* a */", "/* 文 */"].each do |prefix|
+        code = "#{prefix} const $value_2 = 0xFe; FooBar"
+        tokens = Noir::JSLexer.new(code).tokenize
+        words = tokens.select(&.type.in?(:identifier, :keyword, :number))
+        words.map(&.value).should eq(%w[const $value_2 0xFe FooBar])
+        words.map(&.position).should eq([8, 14, 25, 31])
+      end
+    end
+
     it "tokenizes single line comments" do
       lexer = Noir::JSLexer.new("// this is a comment\nvar x")
       tokens = lexer.tokenize
