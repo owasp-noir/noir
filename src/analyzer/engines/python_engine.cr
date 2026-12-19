@@ -1320,9 +1320,9 @@ module Analyzer::Python
       key = {path, name}
       return @python_module_table_cache[key]? if @python_module_table_checked.includes?(key)
 
-      others = python_source_files.reject(path)
       global_binding_re = /\A\s*global\s+[^#]*\b#{Regex.escape(name)}\b/
-      conflict = others.any? do |other|
+      conflict = python_source_files.any? do |other|
+        next false if other == path
         content = read_file_content(other)
         next false unless content.includes?(name)
 
