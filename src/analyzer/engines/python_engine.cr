@@ -80,6 +80,9 @@ module Analyzer::Python
     @python_module_table_checked = Set(Tuple(String, String)).new
     @python_module_code_cache = Hash(String, Array(String)).new
     @python_source_line_cache = Hash(String, Tuple(Array(String), Array(Bool))).new
+    @python_call_sites_cache = Hash(String, Array(Tuple(String, Array(String), Noir::PythonCallBindings::Site))).new
+    @python_call_sites_checked = Set(String).new
+    @python_call_sites_failed = Set(String).new
 
     # Deepest directory above `path` holding a Python project marker, else its scan base
     # — the app a file belongs to in a monorepo.
@@ -1368,15 +1371,24 @@ module Analyzer::Python
     # {file, lines, site}. Nil when any line names it other than as one
     # call (`Noir::PythonCallBindings.call_sites`).
     protected def python_call_sites(name : ::String) : Array(Tuple(::String, Array(::String), Noir::PythonCallBindings::Site))?
+      return if @python_call_sites_failed.includes?(name)
+      return @python_call_sites_cache[name]? if @python_call_sites_checked.includes?(name)
+
       sites = [] of Tuple(::String, Array(::String), Noir::PythonCallBindings::Site)
       name_re = /\b#{Regex.escape(name)}\b/
       python_source_files.each do |file|
         content = read_file_content(file)
         next unless content.matches?(name_re)
         lines, docstrings = python_source_lines(file, content)
-        found = Noir::PythonCallBindings.call_sites(lines, name, docstrings) || return
+        found = Noir::PythonCallBindings.call_sites(lines, name, docstrings) || begin
+          @python_call_sites_checked << name
+          @python_call_sites_failed << name
+          return
+        end
         found.each { |site| sites << {file, lines, site} }
       end
+      @python_call_sites_checked << name
+      @python_call_sites_cache[name] = sites
       sites
     end
 
