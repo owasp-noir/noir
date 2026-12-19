@@ -50,9 +50,10 @@ module Analyzer::Kotlin
       %r{/src/[^/]*Test/},
     )
 
-    TEST_SOURCES            = Noir::FileRole::Convention.new(:test, path: TEST_PATH_RE, name: /Tests?\.kt\z/)
-    JAVA_TYPE_REFERENCE_RE  = /\b([A-Z][A-Za-z0-9_]*)\./
-    POTENTIAL_KTOR_ROUTE_RE = Regex.union("routing", "io.ktor.server.routing", "Route.")
+    TEST_SOURCES               = Noir::FileRole::Convention.new(:test, path: TEST_PATH_RE, name: /Tests?\.kt\z/)
+    JAVA_TYPE_REFERENCE_RE     = /\b([A-Z][A-Za-z0-9_]*)\./
+    POTENTIAL_KTOR_ROUTE_RE    = Regex.union("routing", "io.ktor.server.routing", "Route.")
+    KOTLIN_TYPE_DECLARATION_RE = /\b(?:class|object)\b/
 
     def self.test_path?(relative_path : String) : Bool
       Noir::FileRole.classify(relative_path, TEST_SOURCES).test?
@@ -99,6 +100,14 @@ module Analyzer::Kotlin
     def self.potential_ktor_route_file?(content : String) : Bool
       return false unless content.matches?(POTENTIAL_KTOR_ROUTE_RE)
       Noir::KotlinSourceMask.visible(content).matches?(POTENTIAL_KTOR_ROUTE_RE)
+    end
+
+    # Ktor resolves request body properties from class/object declarations.
+    # Ignore declarations shown only in examples before retaining or parsing
+    # the source in that secondary index.
+    def self.potential_type_declaration_file?(content : String) : Bool
+      return false unless content.matches?(KOTLIN_TYPE_DECLARATION_RE)
+      Noir::KotlinSourceMask.visible(content).matches?(KOTLIN_TYPE_DECLARATION_RE)
     end
   end
 end

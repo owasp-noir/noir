@@ -31,12 +31,12 @@ module Analyzer::Kotlin
         # `@Resource` classes may live in a shared module separate from
         # the route files (Ktor KMP `commonMain`), so collect them across
         # the whole configured base before composing type-safe-route paths.
-        if content.includes?("@Resource")
+        if content.includes?("@Resource") && Noir::KotlinSourceMask.visible(content).includes?("@Resource")
           raw_resources_by_base[base].concat(Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(content))
         end
         route_sources << {path, base, content} if KotlinEngine.potential_ktor_route_file?(content)
         # The later model lookup only matches class/object declarations.
-        model_sources_by_base[base] << content if content.includes?("class") || content.includes?("object")
+        model_sources_by_base[base] << content if KotlinEngine.potential_type_declaration_file?(content)
       end
       KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
         next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))

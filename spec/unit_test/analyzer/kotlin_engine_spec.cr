@@ -46,4 +46,10 @@ describe Analyzer::Kotlin::KotlinEngine do
     Analyzer::Kotlin::KotlinEngine.potential_ktor_route_file?("val docs = \"Route.get('/x')\"").should be_false
     Analyzer::Kotlin::KotlinEngine.potential_ktor_route_file?("import io.ktor.server.routing.get").should be_true
   end
+
+  it "skips Kotlin model candidates found only in comments and strings" do
+    Analyzer::Kotlin::KotlinEngine.potential_type_declaration_file?("// data class User(val name: String)").should be_false
+    Analyzer::Kotlin::KotlinEngine.potential_type_declaration_file?("val docs = \"class User\"").should be_false
+    Analyzer::Kotlin::KotlinEngine.potential_type_declaration_file?("data class User(val name: String)").should be_true
+  end
 end
