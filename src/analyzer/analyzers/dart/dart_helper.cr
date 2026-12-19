@@ -280,9 +280,9 @@ module Analyzer::Dart
       source.scan(HEADER_VALUE_REGEX) { |m| add.call(m[1], "header") if code_match?(source_chars, code_chars, m) }
       source.scan(HEADER_INDEX_REGEX) { |m| add.call(m[1], "header") if code_match?(source_chars, code_chars, m) }
 
-      query_aliases = [] of String
+      query_aliases = Set(String).new
       source.scan(QUERY_ALIAS_REGEX) { |m| query_aliases << m[1] if code_match?(source_chars, code_chars, m) }
-      json_aliases = [] of String
+      json_aliases = Set(String).new
       source.scan(JSON_ALIAS_REGEX) { |m| json_aliases << m[1] if code_match?(source_chars, code_chars, m) }
       json_keys = false
       unless query_aliases.empty? && json_aliases.empty?

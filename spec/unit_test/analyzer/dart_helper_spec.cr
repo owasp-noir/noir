@@ -70,6 +70,16 @@ describe Analyzer::Dart::Helper do
       params = Analyzer::Dart::Helper.request_params(source).map { |param| {param.name, param.param_type} }
       params.should eq([{"id", "query"}, {"x-token", "header"}])
     end
+
+    it "resolves indexed reads against many query aliases" do
+      source = String.build do |io|
+        400.times { |index| io << "final query#{index} = request.url.queryParameters;\n" }
+        io << "query399['page'];\nquery0['sort'];\n"
+      end
+
+      params = Analyzer::Dart::Helper.request_params(source).map { |param| {param.name, param.param_type} }
+      params.should eq([{"page", "query"}, {"sort", "query"}])
+    end
   end
 
   describe ".find_matching_paren" do
