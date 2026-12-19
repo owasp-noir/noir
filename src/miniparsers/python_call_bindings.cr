@@ -153,6 +153,8 @@ module Noir::PythonCallBindings
   # ignore helper names mentioned in defaults, messages, and documentation;
   # otherwise an ordinary string reference invalidates a real call graph.
   private def self.code_without_strings(line : String) : String
+    return code(line) unless line.includes?('"') || line.includes?('\'')
+
     bytes = line.to_slice
     builder = String::Builder.new
     copied_to = 0
