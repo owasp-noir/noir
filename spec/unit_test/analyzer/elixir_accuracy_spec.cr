@@ -272,4 +272,24 @@ describe "Phoenix channel topic resolution" do
 
     endpoints.should eq(["ws://room:*/ping"])
   end
+
+  it "preserves every topic mapped to one channel" do
+    endpoints = scan_phoenix_channels({
+      "lib/socket.ex" => <<-ELIXIR,
+        defmodule App.Socket do
+          use Phoenix.Socket
+          channel "room:*", App.RoomChannel
+          channel "lobby:*", App.RoomChannel
+        end
+        ELIXIR
+      "lib/room_channel.ex" => <<-ELIXIR,
+        defmodule App.RoomChannel do
+          use Phoenix.Channel
+          def handle_in("ping", _payload, socket), do: {:noreply, socket}
+        end
+        ELIXIR
+    })
+
+    endpoints.should eq(["ws://lobby:*/ping", "ws://room:*/ping"])
+  end
 end

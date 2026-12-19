@@ -60,7 +60,7 @@ module Analyzer::Elixir
     end
 
     def analyze
-      topics = {} of String => String # channel module (as declared) => topic pattern
+      topics = Hash(String, Array(String)).new { |hash, module| hash[module] = [] of String }
       modules = [] of ChannelModule
 
       files = get_files_by_extension(".ex").reject { |path| ElixirEngine.test_path?(base_relative_path(path)) }
@@ -68,7 +68,7 @@ module Analyzer::Elixir
       # A file's topic mappings and channel modules are independent, so parse
       # them concurrently and merge in source-file order for stable results.
       per_file = ordered_parallel_analyze(files) do |path|
-        file_topics = {} of String => String
+        file_topics = Hash(String, Array(String)).new { |hash, module| hash[module] = [] of String }
         file_modules = [] of ChannelModule
         content = read_file_content(path)
         if content.includes?("channel")
@@ -79,7 +79,8 @@ module Analyzer::Elixir
                    end
           source.scan(CHANNEL_DECL) do |m|
             topic = m[2]? ? "#{m[1]}*" : m[1]
-            file_topics[m[3]] = topic
+            declared_topics = file_topics[m[3]]
+            declared_topics << topic unless declared_topics.includes?(topic)
           end
         end
         if content.matches?(CHANNEL_USE_EVIDENCE)
@@ -92,7 +93,9 @@ module Analyzer::Elixir
       end
 
       per_file.each do |file_topics, file_modules|
-        file_topics.each { |declared, topic| topics[declared] = topic }
+        file_topics.each do |declared, file_topics|
+          topics[declared].concat(file_topics.reject { |topic| topics[declared].includes?(topic) })
+        end
         modules.concat(file_modules)
       end
 
@@ -206,7 +209,7 @@ module Analyzer::Elixir
     # full name, else one that is a dotted suffix of it (an `alias`ed
     # `Channels.RoomChannel` or bare `RoomChannel`). A suffix must identify
     # exactly one scanned module; otherwise the topic is ambiguous.
-    private def mapped_topics(modules : Array(ChannelModule), topics : Hash(String, String)) : Hash(String, String)
+    private def mapped_topics(modules : Array(ChannelModule), topics : Hash(String, Array(String))) : Hash(String, Array(String))
       module_names = modules.map(&.full_name).to_set
       suffixes = Hash(String, Array(String)).new { |hash, suffix| hash[suffix] = [] of String }
       modules.each do |mod|
@@ -216,28 +219,32 @@ module Analyzer::Elixir
         end
       end
 
-      resolved = {} of String => String
+      resolved = Hash(String, Array(String)).new { |hash, name| hash[name] = [] of String }
       candidates = Hash(String, Array(String)).new { |hash, name| hash[name] = [] of String }
-      topics.each do |declared, topic|
+      topics.each do |declared, declared_topics|
         if module_names.includes?(declared)
-          resolved[declared] = topic
+          resolved[declared].concat(declared_topics.reject { |topic| resolved[declared].includes?(topic) })
           next
         end
 
         matches = suffixes[declared]?
         next unless matches && matches.size == 1
-        (candidates[matches.first] ||= [] of String) << topic
+        candidate_topics = candidates[matches.first] ||= [] of String
+        candidate_topics.concat(declared_topics.reject { |topic| candidate_topics.includes?(topic) })
       end
 
       candidates.each do |module_name, matched_topics|
         if matched_topics.size == 1 && !resolved.has_key?(module_name)
-          resolved[module_name] = matched_topics.first
+          resolved[module_name] = matched_topics
+        elsif !matched_topics.empty?
+          resolved_topics = resolved[module_name] ||= [] of String
+          resolved_topics.concat(matched_topics.reject { |topic| resolved_topics.includes?(topic) })
         end
       end
       resolved
     end
 
-    private def emit(modules : Array(ChannelModule), topics : Hash(String, String))
+    private def emit(modules : Array(ChannelModule), topics : Hash(String, Array(String)))
       topics_by_module = mapped_topics(modules, topics)
       modules.each do |mod|
         # Skip modules no socket maps to a topic: the `*_web.ex` macro module
@@ -245,15 +252,17 @@ module Analyzer::Elixir
         # *definition*), orphan channels, helper modules a mapped channel
         # delegates to (`Channel.Shared`) and `use Phoenix.Channel` samples in
         # docs. A topic invented from the module name can never be joined.
-        next unless topic = topics_by_module[mod.full_name]?
+        next unless mapped = topics_by_module[mod.full_name]?
 
         if mod.events.empty?
-          @result << build_endpoint("ws://#{topic}", mod.path, mod.line)
+          mapped.each { |topic| @result << build_endpoint("ws://#{topic}", mod.path, mod.line) }
           next
         end
 
-        mod.events.each do |event, line|
-          @result << build_endpoint("ws://#{topic}/#{event}", mod.path, line)
+        mapped.each do |topic|
+          mod.events.each do |event, line|
+            @result << build_endpoint("ws://#{topic}/#{event}", mod.path, line)
+          end
         end
       end
     end
