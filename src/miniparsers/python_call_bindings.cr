@@ -110,10 +110,11 @@ module Noir::PythonCallBindings
     call_re = /(?<![\w.])((?:[A-Za-z_]\w*\.)*#{Regex.escape(name)})\s*\(/
     def_re = /\A\s*(?:async\s+)?def\s+#{Regex.escape(name)}\s*\(/
     sites = [] of Site
+    quote = 0_u8
+    triple = false
     lines.each_with_index do |line, i|
+      text, quote, triple = code_without_strings(line, quote, triple)
       next if docstrings[i]?
-      next unless line.includes?(name)
-      text = code_without_strings(line)
       next unless text.matches?(word)
       if text.matches?(/\A\s*(?:from|import)\s/)
         return if text.matches?(/\b#{Regex.escape(name)}\s+as\b/)
@@ -153,49 +154,60 @@ module Noir::PythonCallBindings
   # `line` with comments and quoted values removed. Call-site counting must
   # ignore helper names mentioned in defaults, messages, and documentation;
   # otherwise an ordinary string reference invalidates a real call graph.
-  private def self.code_without_strings(line : String) : String
-    return code(line) unless line.includes?('"') || line.includes?('\'')
+  private def self.code_without_strings(line : String, quote : UInt8, triple : Bool) : Tuple(String, UInt8, Bool)
+    if quote == 0_u8 && !line.includes?('"') && !line.includes?('\'')
+      return {code(line), quote, triple}
+    end
 
     bytes = line.to_slice
     builder = String::Builder.new
     copied_to = 0
     i = 0
+    escaped = false
+    builder << ' ' if quote != 0_u8
     while i < bytes.size
       byte = bytes[i]
-      if byte == '#'.ord
+      if quote != 0_u8
+        if escaped
+          escaped = false
+        elsif byte == '\\'.ord
+          escaped = true
+        elsif triple
+          if byte == quote && i + 2 < bytes.size && bytes[i + 1] == quote && bytes[i + 2] == quote
+            quote = 0_u8
+            triple = false
+            i += 3
+            copied_to = i
+            next
+          end
+        elsif byte == quote
+          quote = 0_u8
+          i += 1
+          copied_to = i
+          next
+        end
+        i += 1
+      elsif byte == '#'.ord
         builder.write(bytes[copied_to, i - copied_to])
-        return builder.to_s
+        return {builder.to_s, quote, triple}
       elsif byte == '"'.ord || byte == '\''.ord
         builder.write(bytes[copied_to, i - copied_to])
+        builder << ' '
         quote = byte
         triple = i + 2 < bytes.size && bytes[i + 1] == byte && bytes[i + 2] == byte
         i += triple ? 3 : 1
-        while i < bytes.size
-          if bytes[i] == '\\'.ord
-            i += 2
-          elsif bytes[i] == quote
-            if triple
-              if i + 2 < bytes.size && bytes[i + 1] == quote && bytes[i + 2] == quote
-                i += 3
-                break
-              end
-              i += 1
-            else
-              i += 1
-              break
-            end
-          else
-            i += 1
-          end
-        end
-        builder << ' '
         copied_to = i
       else
         i += 1
       end
     end
-    builder.write(bytes[copied_to, bytes.size - copied_to])
-    builder.to_s
+    if quote == 0_u8
+      builder.write(bytes[copied_to, bytes.size - copied_to])
+    end
+    continued = escaped
+    escaped = false
+    quote = 0_u8 if !triple && !continued
+    {builder.to_s, quote, triple}
   end
 
   private def self.indent(line : String) : Int32
