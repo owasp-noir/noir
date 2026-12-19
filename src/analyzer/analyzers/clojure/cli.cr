@@ -35,61 +35,58 @@ module Analyzer::Clojure
 
     def analyze
       endpoints = {} of String => Endpoint
-      [".clj", ".cljs", ".cljc"].each do |ext|
-        get_files_by_extension(ext).each do |path|
-          next if file_role(path, Noir::FileRole::CLI_TEST).test?
-          next unless File.exists?(path)
-          begin
-            content = read_file_content(path)
-            next unless content.matches?(MARKERS)
-            root_url = "cli://#{cli_binary_name(path)}"
-            emit_env = !content.matches?(WEB_RE)
-            environ_env_ok = content.matches?(ENVIRON_REFER_ENV)
-            current_url = root_url
+      get_files_by_extensions(Noir::ClojureScanner::CLOJURE_EXTENSIONS).each do |path|
+        next if file_role(path, Noir::FileRole::CLI_TEST).test?
+        begin
+          content = read_file_content(path)
+          next unless content.matches?(MARKERS)
+          root_url = "cli://#{cli_binary_name(path)}"
+          emit_env = !content.matches?(WEB_RE)
+          environ_env_ok = content.matches?(ENVIRON_REFER_ENV)
+          current_url = root_url
 
-            # babashka.cli dispatch tables are parsed structurally (brace
-            # extents), not via a line-ordered sticky cursor: map literals are
-            # unordered, so `:spec` can precede its own `:cmds` sibling, and a
-            # stale cursor would misattribute options to the wrong (or a
-            # previous) subcommand. Each `:spec` map's options are only ever
-            # attributed to the `:cmds` entry that structurally encloses it.
-            if content.includes?("babashka.cli")
-              collect_babashka_dispatch(content, root_url, path, endpoints)
-            end
-
-            content.each_line.with_index do |line, index|
-              line_no = index + 1
-              if m = line.match(MATIC_COMMAND)
-                current_url = "#{root_url}/#{m[1]}"
-                fetch_endpoint(endpoints, current_url, path, line_no)
-              end
-              # tools.cli option vectors: ["-p" "--port PORT" ...]. `scan` so
-              # several vectors on one line (and the long-only form) all surface.
-              if line.matches?(TOOLS_CLI_SPEC)
-                line.scan(TOOLS_CLI_LONG) { |lm| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(lm[1], "", "flag")) }
-              end
-              if m = line.match(MATIC_OPTION)
-                fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
-              end
-              if m = line.match(NTH_ARGS)
-                fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
-              end
-              if emit_env
-                line.scan(GET_ENV) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
-                # environ.core: (env :database-url) reads DATABASE_URL (env var,
-                # system property, or .lein-env) — surface the conventional
-                # upper-snake env var name it resolves to. Only once we've
-                # confirmed `env` is actually environ.core's var (environ_env_ok),
-                # never for an aliased require or an unrelated `env` binding.
-                if environ_env_ok
-                  line.scan(ENVIRON_ENV) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1].upcase.gsub('-', '_'), "", "env")) }
-                end
-              end
-            end
-          rescue e
-            logger.debug "Error analyzing #{path}: #{e}"
-            next
+          # babashka.cli dispatch tables are parsed structurally (brace
+          # extents), not via a line-ordered sticky cursor: map literals are
+          # unordered, so `:spec` can precede its own `:cmds` sibling, and a
+          # stale cursor would misattribute options to the wrong (or a
+          # previous) subcommand. Each `:spec` map's options are only ever
+          # attributed to the `:cmds` entry that structurally encloses it.
+          if content.includes?("babashka.cli")
+            collect_babashka_dispatch(content, root_url, path, endpoints)
           end
+
+          content.each_line.with_index do |line, index|
+            line_no = index + 1
+            if m = line.match(MATIC_COMMAND)
+              current_url = "#{root_url}/#{m[1]}"
+              fetch_endpoint(endpoints, current_url, path, line_no)
+            end
+            # tools.cli option vectors: ["-p" "--port PORT" ...]. `scan` so
+            # several vectors on one line (and the long-only form) all surface.
+            if line.matches?(TOOLS_CLI_SPEC)
+              line.scan(TOOLS_CLI_LONG) { |lm| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(lm[1], "", "flag")) }
+            end
+            if m = line.match(MATIC_OPTION)
+              fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
+            end
+            if m = line.match(NTH_ARGS)
+              fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
+            end
+            if emit_env
+              line.scan(GET_ENV) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
+              # environ.core: (env :database-url) reads DATABASE_URL (env var,
+              # system property, or .lein-env) — surface the conventional
+              # upper-snake env var name it resolves to. Only once we've
+              # confirmed `env` is actually environ.core's var (environ_env_ok),
+              # never for an aliased require or an unrelated `env` binding.
+              if environ_env_ok
+                line.scan(ENVIRON_ENV) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1].upcase.gsub('-', '_'), "", "env")) }
+              end
+            end
+          end
+        rescue e
+          logger.debug "Error analyzing #{path}: #{e}"
+          next
         end
       end
       @result.concat(cli_endpoints(endpoints))

@@ -191,7 +191,7 @@ module Noir
       start_line + source.to_slice[0, index].count('\n'.ord.to_u8)
     end
 
-    CLOJURE_EXTENSIONS = {".clj", ".cljc", ".cljs"}
+    CLOJURE_EXTENSIONS = [".clj", ".cljc", ".cljs"]
 
     def clojure_file?(path : String) : Bool
       CLOJURE_EXTENSIONS.any? { |ext| path.ends_with?(ext) }
