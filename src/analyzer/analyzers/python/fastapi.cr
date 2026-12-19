@@ -719,8 +719,8 @@ module Analyzer::Python
                                                   project_roots : Array(::String)) : Set(Tuple(::String, ::String))
       handed = Set(Tuple(::String, ::String)).new
       helpers = Hash(::String, Array(Tuple(Int32, ::String))).new
-      sources = python_source_files.map { |path| {path, read_file_content(path)} }
-      sources.each do |_, source|
+      python_source_files.each do |path|
+        source = read_file_content(path)
         next unless source.includes?("include_router")
         lines = source.split("\n")
         lines.each_with_index do |line, idx|
@@ -747,7 +747,8 @@ module Analyzer::Python
       end
       return handed if helpers.empty?
       call_re = /(?<![\w.])(?:[A-Za-z_]\w*\.)?(#{helpers.keys.map { |name| Regex.escape(name) }.join('|')})\s*\(/
-      sources.each do |path, source|
+      python_source_files.each do |path|
+        source = read_file_content(path)
         next unless source.matches?(call_re)
         import_modules : Hash(::String, Tuple(::String, Int32))? = nil
         lines = source.split("\n")
