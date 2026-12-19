@@ -26,6 +26,12 @@ pub fn main() !void {
     var v1 = admin.group("/v1", .{});
     v1.get("/ping", v1Ping, .{});
 
+    // A reused group variable keeps the prefix active at each registration.
+    var changing = router.group("/before", .{});
+    changing.get("/first", health, .{});
+    changing = router.group("/after", .{});
+    changing.get("/second", health, .{});
+
     // Routes registered from a helper module that doesn't import httpz.
     api.items.registerItems(router);
 
