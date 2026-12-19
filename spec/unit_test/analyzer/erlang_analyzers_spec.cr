@@ -131,7 +131,7 @@ describe "Analyzer::Erlang::Cowboy" do
     files = {
       "apps/a/src/a_app.erl" => <<-ERL,
         -module(a_app).
-        start() -> cowboy_router:compile([{'_', [{'_', toppage_h, []}]}]).
+        start() -> cowboy_router:compile([{'_', [{'_', toppage_h, []}, {"/deep", target_handler, []}]}]).
         ERL
       "apps/a/src/toppage_h.erl" => <<-ERL,
         -module(toppage_h).
@@ -148,6 +148,14 @@ describe "Analyzer::Erlang::Cowboy" do
         -behaviour(cowboy_rest).
         init(Req, S) -> {cowboy_rest, Req, S}.
         ERL
+      "apps/a/src/nested/target_handler.erl" => <<-ERL,
+        -module(target_handler).
+        allowed_methods(Req, State) -> {[<<"GET">>], Req, State}.
+        ERL
+      "apps/a/src-old/target_handler.erl" => <<-ERL,
+        -module(target_handler).
+        allowed_methods(Req, State) -> {[<<"POST">>], Req, State}.
+        ERL
     }
 
     with_erlang_fixture(files) do |options|
@@ -158,6 +166,8 @@ describe "Analyzer::Erlang::Cowboy" do
       b_ep = eps.find! { |e| e.url == "/b" }
       b_ep.method.should eq("GET")
       b_ep.params.should be_empty
+
+      eps.find! { |e| e.url == "/deep" }.method.should eq("GET")
     end
   end
 
