@@ -14,25 +14,22 @@ module Analyzer::Python
     # included for frameworks whose class-based-view dispatch is duck-typed
     # (Flask/Quart/Sanic call `getattr(self, request.method.lower())`, so a
     # `def query(self):` method genuinely serves QUERY requests).
-    HTTP_METHODS = ["get", "post", "put", "patch", "delete", "head", "options", "trace", "query"]
+    HTTP_METHODS = ["get", "post", "put", "patch", "delete", "head", "options", "trace", "connect", "query"]
 
-    # `HTTP_METHODS` minus `query`. Analyzers pattern-match a bare method
-    # name against source text in more than one shape — a `def <verb>(...)`
-    # head inside a confirmed handler class, or a verb token appearing
-    # anywhere in a decorator's raw text — and for two reasons a match on
-    # `query` there is not reliable evidence of QUERY support:
-    #
-    #   * The framework dispatches via an explicit method allowlist rather
-    #     than duck-typing (Django's `http_method_names`, Tornado's
-    #     `SUPPORTED_METHODS`), so a same-named helper method — a common
-    #     name for search/filter logic — is genuinely inert, not a route.
-    #   * The match is a bare-word scan of arbitrary decorator text, where
-    #     `query` routinely appears as an unrelated parameter name (e.g.
-    #     DRF-spectacular's `OpenApiParameter("query", ...)`).
-    #
-    # Shared here so each consuming analyzer doesn't redefine the same
-    # subtraction with its own copy of the justification.
+    # `connect` is a standard method for explicit route declarations.
+    # Class based view inference uses a narrower list below.
+
+    # `HTTP_METHODS` minus `query`. Decorator scans match bare method names
+    # against arbitrary decorator text, where `query` routinely appears as
+    # a parameter name (e.g. DRF-spectacular's
+    # `OpenApiParameter("query", ...)`) rather than a verb. Class method
+    # inference uses `HTTP_CLASS_VIEW_METHODS` instead.
     HTTP_METHODS_EXCLUDING_QUERY = HTTP_METHODS - ["query"]
+
+    # Django and Tornado dispatch class based views through their own
+    # explicit method allowlists. `connect` is a valid route method, but
+    # neither framework treats a `connect()` handler as one by default.
+    HTTP_CLASS_VIEW_METHODS = HTTP_METHODS - ["query", "connect"]
     # Indentation size in spaces; different sizes can cause analysis issues
     INDENTATION_SIZE = 4
     # Regex for valid Python variable names

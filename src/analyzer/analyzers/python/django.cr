@@ -112,15 +112,15 @@ module Analyzer::Python
 
     # `def get(...)` / `async def post(...)` method heads in class-based
     # views. Precompiled — an interpolated literal would be recompiled on
-    # every line of every CBV class body. Uses `HTTP_METHODS_EXCLUDING_QUERY`
+    # every line of every CBV class body. Uses `HTTP_CLASS_VIEW_METHODS`
     # (see `PythonEngine`): Django's CBV dispatch (`View.dispatch`) looks up
     # `request.method.lower()` against the class's `http_method_names`
-    # allowlist, which does not include `query` upstream — unlike Flask's
-    # duck-typed `getattr(self, request.method.lower())` dispatch, a
-    # `def query(self):` method is genuinely inert unless a view manually
-    # widens that allowlist, so matching it here would report a phantom
-    # route.
-    REGEX_CBV_METHOD_DEF = /\s+(?:async\s+)?def\s+(#{HTTP_METHODS_EXCLUDING_QUERY.join("|")})\s*\(/
+    # allowlist, which includes neither `query` nor `connect` upstream —
+    # unlike Flask's duck-typed `getattr(self, request.method.lower())`
+    # dispatch, those same-named methods are genuinely inert unless a view
+    # manually widens that allowlist, so matching them here would report a
+    # phantom route.
+    REGEX_CBV_METHOD_DEF = /\s+(?:async\s+)?def\s+(#{HTTP_CLASS_VIEW_METHODS.join("|")})\s*\(/
 
     # HTTP_METHODS is a fixed table (from PythonEngine), so the
     # decorator-stack scan and the `request.method == "..."` scan below
