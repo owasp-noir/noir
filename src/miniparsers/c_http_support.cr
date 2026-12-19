@@ -51,6 +51,7 @@ module Noir::CHttpSupport
     @defines : Hash(String, String)? = nil
     @newlines : Array(Int32)? = nil
     @function_index : Hash(String, Tuple(Int32, Int32, Int32))? = nil
+    @statement_boundaries : Array(Int32)? = nil
     @bodies : Hash(String, Tuple(String, Int32)?)? = nil
 
     def initialize(@source : String)
@@ -84,6 +85,19 @@ module Noir::CHttpSupport
 
     def bodies : Hash(String, Tuple(String, Int32)?)
       @bodies ||= {} of String => Tuple(String, Int32)?
+    end
+
+    # Byte offset after the preceding code-level `{`, `}`, or `;`. The same
+    # handler may contain many URI comparisons, so index boundaries once
+    # instead of walking backward from every comparison.
+    def statement_start_before(byte_offset : Int32) : Int32
+      boundaries = @statement_boundaries ||= begin
+        starts = [0]
+        CHttpSupport.each_code_match(@source, /[{};]/) { |match| starts << match.byte_end(0) }
+        starts
+      end
+      index = boundaries.bsearch_index { |start| start > byte_offset } || boundaries.size
+      boundaries[index - 1]? || 0
     end
   end
 
@@ -460,7 +474,7 @@ module Noir::CHttpSupport
     source = unit.source
     delim_pos, delim_char = find_next_code_char_any(source, '{', ';', close)
     cond_stop = delim_pos || source.bytesize
-    cond_start = statement_start_before(source, call_start)
+    cond_start = unit.statement_start_before(call_start)
     prefix = source.byte_slice(cond_start, call_start - cond_start)
     # Skip non-branch value assignments and ternary expressions such as
     # `flags = mg_strcmp(hm->uri, mg_str("/")) == 0 ? MG_FS_DIR : ...;`.
@@ -500,35 +514,6 @@ module Noir::CHttpSupport
     end
 
     {nil, '\0'}
-  end
-
-  # Byte offset right after the previous statement boundary (`{`, `}`, `;`)
-  # outside string literals before `call_start`.
-  private def statement_start_before(source : String, call_start : Int32) : Int32
-    start = call_start - 1
-    in_string = false
-    ptr = source.to_unsafe
-    while start >= 0
-      char = ptr[start].unsafe_chr
-      if char == '"' && !escaped_quote?(source, start)
-        in_string = !in_string
-      elsif !in_string && char.in?('{', '}', ';')
-        break
-      end
-      start -= 1
-    end
-    start + 1
-  end
-
-  private def escaped_quote?(source : String, quote_idx : Int32) : Bool
-    backslashes = 0
-    j = quote_idx - 1
-    ptr = source.to_unsafe
-    while j >= 0 && ptr[j] == '\\'.ord.to_u8
-      backslashes += 1
-      j -= 1
-    end
-    backslashes.odd?
   end
 
   # The `{ ... }` branch guarded by the URI test, or the single statement
