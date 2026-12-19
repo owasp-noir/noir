@@ -63,6 +63,7 @@ module Noir
       "webSocketRaw" => "GET",
       "sse"          => "GET",
     }
+    RESOURCE_IMPORT_ALIAS_RE = /(?m)^[ \t]*import[ \t]+([A-Za-z_][A-Za-z0-9_.]*)[ \t]+as[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*$/
 
     # Pass-through DSL calls — descend into their lambda body without
     # changing the path prefix. `routing` is the entry point;
@@ -242,6 +243,10 @@ module Noir
                                       resources : Hash(String, ResolvedResource)) : Hash(String, ResolvedResource)
       aliases = Hash(String, ResolvedResource).new
       ambiguous = Set(String).new
+      aliases_by_path = Hash(String, String).new
+      Noir::KotlinSourceMask.visible(source).scan(RESOURCE_IMPORT_ALIAS_RE) do |match|
+        aliases_by_path[match[1]] = match[2]
+      end
       TreeSitterKotlinParameterExtractor.extract_imports_from(root, source).each do |import|
         if import.wildcard?
           prefix = "#{import.path}."
@@ -254,7 +259,8 @@ module Noir
         else
           resource = resources[import.path]?
           next unless resource
-          add_resource_import_alias(aliases, ambiguous, import.path.split('.').last, resource)
+          name = aliases_by_path[import.path]? || import.path.split('.').last
+          add_resource_import_alias(aliases, ambiguous, name, resource)
         end
       end
 

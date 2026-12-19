@@ -642,6 +642,39 @@ describe Noir::TreeSitterKotlinKtorRouteExtractor do
       beta_result.map(&.path).should eq(["/beta"])
     end
 
+    it "resolves Kotlin import aliases for colliding resource types" do
+      alpha = <<-KT
+        package com.alpha
+        @Resource("/alpha")
+        class ItemList
+        KT
+      beta = <<-KT
+        package com.beta
+        @Resource("/beta")
+        class ItemList
+        KT
+      alpha_routes = <<-KT
+        package api.alpha
+        import com.alpha.ItemList as AlphaItems
+
+        fun Route.routes() { get<AlphaItems> { } }
+        KT
+      beta_routes = <<-KT
+        package api.beta
+        import com.beta.ItemList as BetaItems
+
+        fun Route.routes() { get<BetaItems> { } }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      alpha_result = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(alpha_routes, resource_paths: paths)
+      beta_result = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(beta_routes, resource_paths: paths)
+      alpha_result.map(&.path).should eq(["/alpha"])
+      beta_result.map(&.path).should eq(["/beta"])
+    end
+
     it "skips an unresolved type-safe route instead of emitting the bare prefix" do
       source = <<-KT
         fun Application.module() {
