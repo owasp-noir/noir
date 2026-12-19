@@ -855,13 +855,21 @@ module Analyzer::Specification
     # Convert them once to keep membership checks constant-time.
     protected def string_set(node : JSON::Any?) : Set(String)
       values = Set(String).new
-      node.try(&.as_a?).try(&.each) { |entry| values << name if name = entry.as_s? }
+      if entries = node.try(&.as_a?)
+        entries.each do |entry|
+          values << value if value = entry.as_s?
+        end
+      end
       values
     end
 
     protected def string_set(node : YAML::Any?) : Set(String)
       values = Set(String).new
-      node.try(&.as_a?).try(&.each) { |entry| values << name if name = entry.as_s? }
+      if entries = node.try(&.as_a?)
+        entries.each do |entry|
+          values << value if value = entry.as_s?
+        end
+      end
       values
     end
 
