@@ -286,7 +286,7 @@ module Analyzer::Zig
       end
 
       matches.sort_by! { |match| match[0] }
-      matches.map { |match| match[1] }.uniq
+      matches.map { |match| match[1] }.uniq!
     end
 
     private def methods_from_context(offset : Int32, contexts : Array(MethodContext)) : Array(String)
