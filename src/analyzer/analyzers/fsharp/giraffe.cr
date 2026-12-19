@@ -135,10 +135,13 @@ module Analyzer::Fsharp
         end
 
         byte_i = byte_offsets[i]
+        first_char = cleaned_chars[i]
 
         # subRoute / subRouteCi / subRoutef "/prefix" (handler)
         # or the Giraffe 6+ Endpoint Routing form: `subRoute "/prefix" [ ... ]`.
-        sub_match = SUB_ROUTE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        sub_match = if first_char == 's'
+                      SUB_ROUTE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                    end
         if sub_match
           combinator = sub_match[1]
           raw_prefix = sub_match[2]
@@ -171,7 +174,15 @@ module Analyzer::Fsharp
         # without it every nested route falls back to the full method
         # set. `\s` spans the line break in the common multi-line layout
         # where the verb sits on its own line above `choose [`.
-        verb_choose_match = VERB_CHOOSE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        verb_start = case first_char
+                     when 'G', 'P', 'U', 'D', 'H', 'O'
+                       true
+                     else
+                       false
+                     end
+        verb_choose_match = if verb_start
+                              VERB_CHOOSE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                            end
         if verb_choose_match && verb_list_method_context?(cleaned, i)
           verb = verb_choose_match[1]
           match_end = verb_choose_match.end(0)
@@ -195,7 +206,9 @@ module Analyzer::Fsharp
         # The verb token wraps a list of routes. When this form is used,
         # the embedded `route` lines do not carry the verb on their own
         # line, so we push a method-only scope until the matching `]`.
-        verb_list_match = VERB_LIST_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        verb_list_match = if verb_start
+                            VERB_LIST_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                          end
         if verb_list_match && verb_list_method_context?(cleaned, i)
           verb = verb_list_match[1]
           match_end = verb_list_match.end(0)
@@ -219,7 +232,9 @@ module Analyzer::Fsharp
         # bound to a record's properties. `{name}` placeholders become
         # `:name` path params. The pattern may also carry trailing regex
         # (e.g. `(/?)`), which is reported verbatim.
-        bind_match = ROUTE_BIND_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        bind_match = if first_char == 'r'
+                       ROUTE_BIND_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                     end
         if bind_match && token_boundary?(cleaned, i)
           path_pattern = bind_match[1]
           match_end = bind_match.end(0)
@@ -230,7 +245,9 @@ module Analyzer::Fsharp
 
         # routef / routeCif "/users/%i/%s" — typed format parameters
         # (routeCif is the case-insensitive variant of routef).
-        routef_match = ROUTEF_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        routef_match = if first_char == 'r'
+                         ROUTEF_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                       end
         if routef_match && token_boundary?(cleaned, i)
           path_pattern = routef_match[1]
           match_end = routef_match.end(0)
@@ -243,7 +260,9 @@ module Analyzer::Fsharp
         # routex / routeCix / routexp (path reported verbatim). The
         # `routeStartsWith*` prefix guards are intentionally excluded —
         # they filter without defining a complete endpoint.
-        route_match = ROUTE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        route_match = if first_char == 'r'
+                        ROUTE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                      end
         if route_match && token_boundary?(cleaned, i)
           path_pattern = route_match[1]
           match_end = route_match.end(0)
@@ -257,7 +276,9 @@ module Analyzer::Fsharp
         # where `let index = "/"`. Resolve it against file-level `let`
         # bindings; if the name is unknown, skip without emitting (no
         # phantom endpoint).
-        route_const_match = ROUTE_CONST_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+        route_const_match = if first_char == 'r'
+                              ROUTE_CONST_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                            end
         if route_const_match && token_boundary?(cleaned, i)
           ident = route_const_match[1]
           match_end = route_const_match.end(0)
