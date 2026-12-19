@@ -202,6 +202,7 @@ module Analyzer::Specification
       return @json_discriminator_index_by_doc[key] if @json_discriminator_index_by_doc.has_key?(key)
 
       index = {} of String => Array(String)
+      seen_children = {} of String => Set(String)
       schemas = doc.root["components"]?.try(&.["schemas"]?).try(&.as_h?)
       if schemas
         schemas.each do |name, schema|
@@ -212,8 +213,10 @@ module Analyzer::Specification
             next unless part.as_h?
             parent_ref = part["$ref"]?.try(&.as_s?)
             next unless parent_ref
-            children = index[schema_ref_key(doc, parent_ref)] ||= [] of String
-            children << child_ref unless children.includes?(child_ref)
+            parent_key = schema_ref_key(doc, parent_ref)
+            known_children = seen_children[parent_key] ||= Set(String).new
+            next unless known_children.add?(child_ref)
+            (index[parent_key] ||= [] of String) << child_ref
           end
         end
       end
@@ -239,6 +242,7 @@ module Analyzer::Specification
       return @yaml_discriminator_index_by_doc[key] if @yaml_discriminator_index_by_doc.has_key?(key)
 
       index = {} of String => Array(String)
+      seen_children = {} of String => Set(String)
       schemas = doc.root[YAML::Any.new("components")]?.try(&.[YAML::Any.new("schemas")]?).try(&.as_h?)
       if schemas
         schemas.each do |name, schema|
@@ -248,8 +252,10 @@ module Analyzer::Specification
           parts.each do |part|
             parent_ref = part.as_h?.try(&.[YAML::Any.new("$ref")]?).try(&.as_s?)
             next unless parent_ref
-            children = index[schema_ref_key(doc, parent_ref)] ||= [] of String
-            children << child_ref unless children.includes?(child_ref)
+            parent_key = schema_ref_key(doc, parent_ref)
+            known_children = seen_children[parent_key] ||= Set(String).new
+            next unless known_children.add?(child_ref)
+            (index[parent_key] ||= [] of String) << child_ref
           end
         end
       end
