@@ -1,6 +1,9 @@
 require "../../../models/analyzer"
+require "../../../miniparsers/java_route_extractor_ts"
 require "../../../miniparsers/kotlin_ktor_route_extractor_ts"
 require "../../../miniparsers/kotlin_parameter_extractor_ts"
+require "../../engines/java_engine"
+require "../../engines/kotlin_constant_index"
 require "../../engines/kotlin_engine"
 
 module Analyzer::Kotlin
@@ -12,23 +15,18 @@ module Analyzer::Kotlin
       kotlin_files = get_files_by_extension(".kt").select do |path|
         !KotlinEngine.test_path?(base_relative_path(path))
       end
+      kotlin_sources = [] of Tuple(String, String, String)
       route_sources = [] of {String, String, String}
       model_sources_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
-      string_constants_by_base = Hash(String, Hash(String, String)).new do |hash, key|
-        hash[key] = Hash(String, String).new
-      end
+      project_constants = ConstantIndex.new
       raw_resources_by_base = Hash(String, Array(Noir::TreeSitterKotlinKtorRouteExtractor::RawResource)).new do |hash, key|
         hash[key] = [] of Noir::TreeSitterKotlinKtorRouteExtractor::RawResource
       end
       kotlin_files.each do |path|
         base = configured_base_for(path)
-        string_constants = string_constants_by_base[base]
         content = read_file_content(path)
-        Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content).each do |name, value|
-          next unless fully_qualified_constant?(name)
-
-          string_constants[name] ||= value
-        end
+        kotlin_sources << {path, base, content}
+        project_constants.add(base, content, Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content))
 
         # `@Resource` classes may live in a shared module separate from
         # the route files (Ktor KMP `commonMain`), so collect them across
@@ -40,6 +38,13 @@ module Analyzer::Kotlin
         # The later model lookup only matches class/object declarations.
         model_sources_by_base[base] << content if content.includes?("class") || content.includes?("object")
       end
+      KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
+        next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))
+        content = read_file_content(path)
+        next unless content.matches?(Analyzer::Java::JavaEngine::JAVA_STRING_CONSTANT_RE)
+        project_constants.add_qualified(configured_base_for(path), Noir::TreeSitterJavaRouteExtractor.extract_string_constants(content))
+      end
+      project_constants.finalize
 
       resource_paths_by_base = Hash(String, Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource)).new
       raw_resources_by_base.each do |base, raw_resources|
@@ -50,11 +55,17 @@ module Analyzer::Kotlin
         hash[key] = [] of MountPrefixes::Source
       end
       route_sources.each do |path, base, content|
-        string_constants = string_constants_by_base[base]? || Hash(String, String).new
+        string_constants = project_constants.constants_for(base)
         resource_paths = resource_paths_by_base[base]? || Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource).new
         module_root = Noir::PathScope.marker_root(path, base, {"/src/main/kotlin/", "/src/"}) || File.dirname(path)
         parsed_by_base[base] << MountPrefixes::Source.new(path, module_root,
-          Noir::TreeSitterKotlinKtorRouteExtractor.extract_file_routes(content, string_constants, resource_paths, include_callees: include_callee))
+          Noir::TreeSitterKotlinKtorRouteExtractor.extract_file_routes(
+            content, string_constants, resource_paths,
+            include_callees: include_callee,
+            local_constants: project_constants.for_source(
+              base, content, Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content)
+            )
+          ))
       end
 
       parsed_by_base.each do |base, files|
@@ -359,12 +370,6 @@ module Analyzer::Kotlin
 
     private def mounted(route : Noir::TreeSitterKotlinKtorRouteExtractor::Route, prefix : String) : Noir::TreeSitterKotlinKtorRouteExtractor::Route
       prefix.empty? ? route : route.with_path(MountPrefixes.join(prefix, route.path))
-    end
-
-    # `Routes.ITEM` or `com.example.Routes.ITEM`; a bare name collides
-    # across files too often to share.
-    private def fully_qualified_constant?(name : String) : Bool
-      name.includes?('.')
     end
 
     # The parameter name inside one Ktor placeholder. Ktor spells the

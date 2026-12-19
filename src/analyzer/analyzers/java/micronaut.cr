@@ -210,12 +210,12 @@ module Analyzer::Java
 
       resource_dirs_for(project_root).each do |dir|
         properties_path = File.join(dir, "application.properties")
-        values.merge!(read_properties(properties_path)) if File.exists?(properties_path)
+        values.merge!(read_properties(properties_path)) if CodeLocator.instance.source_file?(properties_path)
 
         yml_path = File.join(dir, "application.yml")
         yaml_path = File.join(dir, "application.yaml")
-        merge_yaml_path_config(values, yml_path) if File.exists?(yml_path)
-        merge_yaml_path_config(values, yaml_path) if File.exists?(yaml_path)
+        merge_yaml_path_config(values, yml_path) if CodeLocator.instance.source_file?(yml_path)
+        merge_yaml_path_config(values, yaml_path) if CodeLocator.instance.source_file?(yaml_path)
       end
 
       MicronautPathConfig.new(

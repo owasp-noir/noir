@@ -210,12 +210,12 @@ module Analyzer::Java
       resources = File.join(project_root, "src/main/resources")
 
       properties_path = File.join(resources, "application.properties")
-      values.merge!(read_properties(properties_path)) if File.exists?(properties_path)
+      values.merge!(read_properties(properties_path)) if CodeLocator.instance.source_file?(properties_path)
 
       yml_path = File.join(resources, "application.yml")
       yaml_path = File.join(resources, "application.yaml")
-      merge_yaml_path_config(values, yml_path) if File.exists?(yml_path)
-      merge_yaml_path_config(values, yaml_path) if File.exists?(yaml_path)
+      merge_yaml_path_config(values, yml_path) if CodeLocator.instance.source_file?(yml_path)
+      merge_yaml_path_config(values, yaml_path) if CodeLocator.instance.source_file?(yaml_path)
 
       QuarkusPathConfig.new(
         normalize_optional_path(values["quarkus.http.root-path"]?),
