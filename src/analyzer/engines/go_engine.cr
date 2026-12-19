@@ -180,7 +180,7 @@ module Analyzer::Go
     @import_path_by_dir = Hash(String, String?).new
     @import_path_by_dir_mutex = Mutex.new
 
-    GO_RECEIVER_DECLARATION_RE = /\bfunc\s*\(/
+    GO_RECEIVER_DECLARATION_RE = /\bfunc\s*\(\s*[^)]+\)\s*(?!func\b)[\p{L}_][\p{L}\p{Nd}_]*\s*\(/
 
     # Conventional test-only trees that `go build` still compiles when
     # they are ordinary packages: `test/`, `tests/`, `e2e/`.
@@ -1557,8 +1557,9 @@ module Analyzer::Go
     def collect_package_controller_methods(file_contents : Hash(String, String)) : Hash(String, Hash(String, Array(String)))
       result = Hash(String, Hash(String, Array(String))).new
       # Cheap gate: a file with controller methods must contain a method
-      # receiver. The regex accepts Go's optional whitespace after `func`,
-      # so both formatted and compact declarations are found. The parses run
+      # receiver. The regex accepts Go's optional whitespace after `func`
+      # and requires the receiver's method name, so compact declarations
+      # are found without admitting ordinary function literals. The parses run
       # on the worker threads; the merge below stays in file order.
       receivers = file_contents.keys.select { |path| content_matches?(file_contents[path], GO_RECEIVER_DECLARATION_RE) }
       parsed = prefetch_sources(receivers, file_contents) do |_path, content|
