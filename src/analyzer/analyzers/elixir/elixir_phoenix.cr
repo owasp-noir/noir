@@ -708,7 +708,8 @@ module Analyzer::Elixir
         next unless content.includes?("defmacro")
 
         lines = content.lines
-        module_name = nil.as(String?)
+        module_stack = [] of Tuple(String, Int32)
+        depth = 0
         in_triple_double = false
         in_triple_single = false
         local = [] of Tuple(String, RouteMacro)
@@ -732,12 +733,19 @@ module Analyzer::Elixir
             next
           end
 
-          if module_name.nil? && (module_match = line.match(/^\s*defmodule\s+([A-Z]\w*(?:\.[A-Z]\w*)*)\s+do\b/))
-            module_name = module_match[1]
+          if module_match = line.match(/^\s*defmodule\s+([A-Z]\w*(?:\.[A-Z]\w*)*)\s+do\b/)
+            depth += elixir_block_depth_delta(line)
+            module_stack << {module_match[1], depth}
+            index += 1
+            next
           end
           stripped = line.strip
 
           unless stripped.starts_with?("defmacro ")
+            depth += elixir_block_depth_delta(line)
+            while (mod = module_stack.last?) && depth < mod[1]
+              module_stack.pop
+            end
             index += 1
             next
           end
@@ -754,6 +762,7 @@ module Analyzer::Elixir
           default_bindings = Hash(String, String).new
           update_elixir_string_bindings(default_bindings, signature)
           body_lines.each { |body_line| update_elixir_string_bindings(default_bindings, body_line) }
+          module_name = module_stack.last?.try(&.[0])
           route_macro = RouteMacro.new(
             name,
             module_name,
@@ -765,7 +774,11 @@ module Analyzer::Elixir
           local << {name, route_macro}
           local << {"#{module_name}.#{name}", route_macro} if module_name
 
+          (index..macro_end).each { |line_index| depth += elixir_block_depth_delta(lines[line_index]) }
           index = macro_end + 1
+          while (mod = module_stack.last?) && depth < mod[1]
+            module_stack.pop
+          end
         end
 
         local.empty? ? nil : local

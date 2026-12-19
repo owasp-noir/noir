@@ -196,6 +196,38 @@ describe "Phoenix route macro comments" do
   end
 end
 
+describe "Phoenix route macro module scopes" do
+  it "keeps qualified macros attached to their defining modules in one file" do
+    routes = scan_phoenix_routes({
+      "lib/app_web/router_macros.ex" => <<-ELIXIR,
+        defmodule App.OneMacros do
+          defmacro routes do
+            quote do
+              get "/one", OneController, :index
+            end
+          end
+        end
+
+        defmodule App.TwoMacros do
+          defmacro routes do
+            quote do
+              get "/two", TwoController, :index
+            end
+          end
+        end
+        ELIXIR
+      "lib/app_web/router.ex" => <<-ELIXIR,
+        defmodule App.Router do
+          use AppWeb, :router
+          App.TwoMacros.routes()
+        end
+        ELIXIR
+    })
+
+    routes.should eq(["GET /two"])
+  end
+end
+
 describe "Phoenix channel topic resolution" do
   it "does not map one short channel name to multiple modules" do
     endpoints = scan_phoenix_channels({
