@@ -22,16 +22,14 @@ module Analyzer::Fsharp
 
     FALLBACK_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH"]
 
+    METHOD_FILTER_RE = /\b(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*>=>/
+
     # Crystal recompiles an interpolated regex literal on every evaluation
     # (a full PCRE2 JIT compile). Both the stop-line matcher and the
     # per-verb window probes interpolate only fixed patterns, so
     # precompile them once at load time.
     ROUTE_COMBINATOR      = /(?:route(?:Bind|Ci[fx]?|xp?|f)?|subRoute(?:Ci|f)?)\b/
     ROUTE_HANDLER_STOP_RE = /\A(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b.*\b#{ROUTE_COMBINATOR}|#{ROUTE_COMBINATOR})/
-    METHOD_WORD_PATTERNS  = HTTP_METHODS.map do |m|
-      {m, /\b#{m}\b/}
-    end
-
     # Combinator matchers for the main scan loop below. `\G` (rather than
     # `\A`) anchors each match to the exact byte offset passed to
     # `Regex#match_at_byte_index`, mirroring what `\A` did against a
@@ -655,8 +653,14 @@ module Analyzer::Fsharp
       end
 
       window = collected.to_s
-      methods = METHOD_WORD_PATTERNS.select { |_, pattern| window.match(pattern) }.map { |m, _| m }
-      methods.first?
+      method = nil
+      window.scan(METHOD_FILTER_RE) do |match|
+        method_start = match.begin(1)
+        next unless method_start && token_boundary?(window, method_start)
+
+        method = match[1]
+      end
+      method
     end
 
     # Returns the index just past the string literal that opens at `open_idx`
