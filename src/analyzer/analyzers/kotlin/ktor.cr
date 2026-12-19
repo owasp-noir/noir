@@ -1,6 +1,8 @@
 require "../../../models/analyzer"
+require "../../../miniparsers/java_route_extractor_ts"
 require "../../../miniparsers/kotlin_ktor_route_extractor_ts"
 require "../../../miniparsers/kotlin_parameter_extractor_ts"
+require "../../engines/java_engine"
 require "../../engines/kotlin_constant_index"
 require "../../engines/kotlin_engine"
 
@@ -13,6 +15,7 @@ module Analyzer::Kotlin
       kotlin_files = get_files_by_extension(".kt").select do |path|
         !KotlinEngine.test_path?(base_relative_path(path))
       end
+      kotlin_sources = [] of Tuple(String, String, String)
       route_sources = [] of {String, String, String}
       model_sources_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
       project_constants = ConstantIndex.new
@@ -22,6 +25,7 @@ module Analyzer::Kotlin
       kotlin_files.each do |path|
         base = configured_base_for(path)
         content = read_file_content(path)
+        kotlin_sources << {path, base, content}
         project_constants.add(base, content, Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content))
 
         # `@Resource` classes may live in a shared module separate from
@@ -33,6 +37,12 @@ module Analyzer::Kotlin
         route_sources << {path, base, content} if potential_ktor_route_file?(content)
         # The later model lookup only matches class/object declarations.
         model_sources_by_base[base] << content if content.includes?("class") || content.includes?("object")
+      end
+      KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
+        next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))
+        content = read_file_content(path)
+        next unless content.matches?(Analyzer::Java::JavaEngine::JAVA_STRING_CONSTANT_RE)
+        project_constants.add_qualified(configured_base_for(path), Noir::TreeSitterJavaRouteExtractor.extract_string_constants(content))
       end
       project_constants.finalize
 

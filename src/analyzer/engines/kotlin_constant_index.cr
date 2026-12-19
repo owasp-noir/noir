@@ -58,6 +58,17 @@ module Analyzer::Kotlin
       end
     end
 
+    # Java constants are already qualified by their declaring type. Keep
+    # them in the project table so source imports and same-package type
+    # references can resolve them without treating Java declarations as
+    # Kotlin package-level constants.
+    def add_qualified(base : String, constants : Hash(String, String)) : Nil
+      candidates = @candidates_by_base[base] ||= CandidateValues.new
+      constants.each do |name, value|
+        candidates.add(name, value) if name.includes?('.')
+      end
+    end
+
     def finalize : Nil
       @candidates_by_base.each do |base, candidates|
         constants = candidates.unique
@@ -127,6 +138,13 @@ module Analyzer::Kotlin
       end
 
       package = source.match(KOTLIN_PACKAGE_RE).try(&.[1]) || ""
+      unless package.empty?
+        navigations.each do |navigation|
+          if value = project_constants["#{package}.#{navigation}"]?
+            local[navigation] ||= value
+          end
+        end
+      end
       if constants = package_constants[package]?
         navigations.each do |navigation|
           if value = constants[navigation]?

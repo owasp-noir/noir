@@ -1,5 +1,7 @@
 require "../../../models/analyzer"
+require "../../../miniparsers/java_route_extractor_ts"
 require "../../../miniparsers/http4k_extractor_ts"
+require "../../engines/java_engine"
 require "../../engines/kotlin_constant_index"
 require "../../engines/kotlin_engine"
 
@@ -16,6 +18,7 @@ module Analyzer::Kotlin
       end
       # Constants may live in any source file, but only files with http4k
       # routes or contract helpers need their contents in the later passes.
+      kotlin_sources = [] of Tuple(String, String, String)
       route_sources = [] of Tuple(String, String, String)
       contract_sources = [] of Tuple(String, String, String)
       project_constants = ConstantIndex.new
@@ -25,11 +28,18 @@ module Analyzer::Kotlin
       kotlin_files.each do |path|
         base = configured_base_for(path)
         content = read_file_content(path)
+        kotlin_sources << {path, base, content}
         constants = Noir::TreeSitterHttp4kExtractor.extract_string_constants(content)
         project_constants.add(base, content, constants)
         source = {path, base, content}
         route_sources << source if content.includes?(HTTP4K_MARKER)
         contract_sources << source if content.includes?("bindContract")
+      end
+      KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
+        next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))
+        content = read_file_content(path)
+        next unless content.matches?(Analyzer::Java::JavaEngine::JAVA_STRING_CONSTANT_RE)
+        project_constants.add_qualified(configured_base_for(path), Noir::TreeSitterJavaRouteExtractor.extract_string_constants(content))
       end
       project_constants.finalize
 
