@@ -24,6 +24,8 @@ let apiApp =
                 route privateDashboard >=> showPrivateDashboard
                 route literalStatus >=> showLiteralStatus
                 route Paths.fromOtherFile >=> showCrossFileRoute
+                route Paths.landing >=> showPathsLanding
+                route Views.landing >=> showViewsLanding
                 // This path is private to Paths.fs and must not resolve here.
                 route Paths.localOnlyPath >=> showInaccessibleRoute
                 routef "/products/%i" showProduct

@@ -1,6 +1,6 @@
 # Routes without an explicit method filter fall back to GET/POST/PUT/DELETE/PATCH.
 fixture: fixtures/fsharp/giraffe/
-counts: {techs: 1, endpoints: 60}
+counts: {techs: 1, endpoints: 62}
 endpoints:
   # `route "/" >=> text "home"` — no method filter on the line.
   - url: "/"
@@ -185,6 +185,10 @@ endpoints:
   - url: "/literal-status"
     method: "GET"
   - url: "/cross-file"
+    method: "GET"
+  - url: "/paths-landing"
+    method: "GET"
+  - url: "/views-landing"
     method: "GET"
   # `routef "/products/%i"` typed param, scoped to GET.
   - url: "/products/:int"
