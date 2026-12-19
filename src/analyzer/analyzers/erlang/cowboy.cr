@@ -28,9 +28,9 @@ module Analyzer::Erlang
     # always an absolute path — as a string, a binary, or an OTP 27 sigil.
     # Requiring the leading `/` right in the gate keeps every other Erlang
     # tuple out.
-    ROUTE_TUPLE_START = /\{\s*(?:"\/|<<\s*"\/|~[bBsS]?"\/|'_'\s*,)/
-    TRAIL_CALL_START  = /\btrails:trail\s*\(/
-    PATH_LITERAL      = /\A\s*(?:"((?:[^"\\]|\\.)*)"|<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bBsS]?"((?:[^"\\]|\\.)*)")\s*\z/
+    ROUTE_TUPLE_START   = /\{\s*(?:"\/|<<\s*"\/|~[bBsS]?"\/|'_'\s*,)/
+    TRAIL_CALL_START    = /\btrails:trail\s*\(/
+    PATH_LITERAL        = /\A\s*(?:"((?:[^"\\]|\\.)*)"|<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bBsS]?"((?:[^"\\]|\\.)*)")\s*\z/
     HANDLER_ATOM        = /\A[a-z][A-Za-z0-9_@]*\z/
     QUOTED_HANDLER_ATOM = /\A[a-z][A-Za-z0-9_@-]*\z/
     MODULE_DECL_REGEX   = /-\s*module\s*\(\s*(?:'([a-z][A-Za-z0-9_@-]*)'|([a-z][A-Za-z0-9_@]*))\s*\)\s*\./
@@ -52,8 +52,8 @@ module Analyzer::Erlang
     # A dispatch tuple that spans more lines than this is not a shape we
     # can read; bounding the scan also bounds the cost so a pathological
     # unclosed `{` can't scan to EOF.
-    MAX_TUPLE_LINES = 20
-    COMPILE_CALL_START = /\bcowboy_router:compile\s*\(/
+    MAX_TUPLE_LINES      = 20
+    COMPILE_CALL_START   = /\bcowboy_router:compile\s*\(/
     ROUTE_TABLE_FILENAME = /(?:\A|_)(?:routes?|router|dispatch(?:er)?)\.erl\z/
 
     HTTP_VERBS = Set{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
@@ -63,12 +63,12 @@ module Analyzer::Erlang
     # only ever serves GET and HEAD.
     STATIC_HANDLER = "cowboy_static"
 
-    ALLOWED_METHODS_REGEX         = /allowed_methods\s*\([^)]*\)\s*->\s*\{\s*\[([^\]]*)\]/
-    METHOD_BINARY_REGEX           = /(?:<<\s*"([A-Za-z]+)"\s*>>|~[bB]?"([A-Za-z]+)")/
-    REQ_METHOD_REGEX              = /cowboy_req:method\s*\(/
-    METHOD_CASE_BRANCH_REGEX      = /(?:\bof|;)\s*(?:<<\s*"([A-Z]+)"\s*>>|~[bB]?"([A-Z]+)")\s*->/
-    METHOD_FUNCTION_HEAD_REGEX    = /^[ \t]*[a-z][A-Za-z0-9_@]*\s*\(\s*(?:'([A-Z]+)'|<<\s*"([A-Z]+)"\s*>>|~[bB]?"([A-Z]+)")\s*,/m
-    COWBOY_REST_REGEX             = /(?:-(?:behaviour|behavior)\s*\(\s*cowboy_rest\s*\)|\{\s*cowboy_rest\s*,)/
+    ALLOWED_METHODS_REGEX      = /allowed_methods\s*\([^)]*\)\s*->\s*\{\s*\[([^\]]*)\]/
+    METHOD_BINARY_REGEX        = /(?:<<\s*"([A-Za-z]+)"\s*>>|~[bB]?"([A-Za-z]+)")/
+    REQ_METHOD_REGEX           = /cowboy_req:method\s*\(/
+    METHOD_CASE_BRANCH_REGEX   = /(?:\bof|;)\s*(?:<<\s*"([A-Z]+)"\s*>>|~[bB]?"([A-Z]+)")\s*->/
+    METHOD_FUNCTION_HEAD_REGEX = /^[ \t]*[a-z][A-Za-z0-9_@]*\s*\(\s*(?:'([A-Z]+)'|<<\s*"([A-Z]+)"\s*>>|~[bB]?"([A-Z]+)")\s*,/m
+    COWBOY_REST_REGEX          = /(?:-(?:behaviour|behavior)\s*\(\s*cowboy_rest\s*\)|\{\s*cowboy_rest\s*,)/
 
     BINDING_REGEX        = /cowboy_req:binding\s*\(\s*(?:'((?:[^'\\]|\\.)*)'|([a-z][A-Za-z0-9_@]*))/
     BINDINGS_MAP_MATCH   = /#\{([^}]*)\}\s*=\s*cowboy_req:bindings\s*\(/
