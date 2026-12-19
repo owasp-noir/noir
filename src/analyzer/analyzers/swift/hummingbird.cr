@@ -417,7 +417,7 @@ module Analyzer::Swift
     # and `method: HTTPRequest.Method.get`.
     private def on_methods(args_str : String) : Array(String)
       methods = [] of String
-      method_arg = swift_top_level_arguments(args_str).find { |arg| arg.matches?(/^\s*method\s*:/) }
+      method_arg = swift_top_level_arguments(args_str).find(&.matches?(/^\s*method\s*:/))
       return methods unless method_arg
 
       masked = Noir::SwiftLexer.for(method_arg).masked_source
