@@ -34,8 +34,7 @@ module Analyzer::Crystal
 
       patterns = dependencies.map { |name| shard_dependency_re(name) }
       roots = [] of String
-      all_files.each do |file|
-        next unless File.basename(file) == "shard.yml"
+      get_files_by_basename("shard.yml").each do |file|
         begin
           content = read_file_content(file)
         rescue
