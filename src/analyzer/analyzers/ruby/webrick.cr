@@ -90,8 +90,7 @@ module Analyzer::Ruby
     private def build_servlet_index : Hash(String, Hash(String, {line: Int32, body: String}))
       index = {} of String => Hash(String, {line: Int32, body: String})
 
-      all_files.each do |path|
-        next unless path.ends_with?(".rb") || path.ends_with?(".ru")
+      get_files_by_extensions(RUBY_SOURCE_EXTENSIONS).each do |path|
         next if ruby_non_production_path?(path)
 
         content = ruby_source(path)
