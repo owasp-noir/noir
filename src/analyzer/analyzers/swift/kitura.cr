@@ -9,7 +9,7 @@ module Analyzer::Swift
     # router.get("path") { ... }
     # router.post("path", handler: handler)
     # router.all("/path") { ... }
-    ROUTE_PATTERN              = /(\w+)\.(get|post|put|delete|patch|all)\(([^)]+)\)/
+    ROUTE_PATTERN              = /(\w+)\.(get|post|put|delete|patch|head|options|trace|connect|all)\s*\(/
     ROUTE_BODY_LOOKAHEAD_LIMIT = LOOKAHEAD_LIMIT
 
     # `let router = Router()` / `func boot(router: Router)` — the receivers a
@@ -21,11 +21,10 @@ module Analyzer::Swift
     ROUTER_PARAM_PATTERN  = /([A-Za-z_]\w*)\s*:\s*Router\b/
 
     # `route_definition?` runs on every scanned line (route detection, param
-    # lookahead, body-boundary checks). One precompiled `Regex.union` scan
-    # (PCRE2 JIT) replaces six naive `String#includes?` char scans; union
-    # auto-escapes each literal so it is provably equivalent to the
-    # OR-of-substrings it replaces.
-    ROUTE_CALL_RE = Regex.union(".get(", ".post(", ".put(", ".delete(", ".patch(", ".all(")
+    # lookahead, body-boundary checks). The pattern starts with a literal dot
+    # and only accepts Kitura's route methods, so unrelated service calls are
+    # rejected before route parsing.
+    ROUTE_CALL_RE = /\.(?:get|post|put|delete|patch|head|options|trace|connect|all)\s*\(/
 
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
@@ -43,12 +42,13 @@ module Analyzer::Swift
         match = masked_line.match(ROUTE_PATTERN)
         next unless match
         next unless router_receivers.includes?(match[1])
+        route_args = joined_route_arguments(masked_lines, code_lines, index, match.end(0) || 0)
+        next unless route_args
 
         begin
           # Note: 'all' matches all HTTP methods, defaulting to GET for representation
           method_str = match[2]
           method = method_str == "all" ? "GET" : method_str.upcase
-          route_args = code_lines[index][(match.begin(3) || 0)...(match.end(3) || 0)]
           route_path = parse_route_path(route_args)
 
           details = Details.new(PathInfo.new(path, index + 1))
@@ -69,6 +69,27 @@ module Analyzer::Swift
       end
 
       endpoints
+    end
+
+    # Route argument lists often span lines and may contain parentheses inside
+    # string literals. Keep scanning until the Swift lexer says the call is
+    # balanced, with a finite cap for malformed source.
+    private def joined_route_arguments(masked_lines : Array(String),
+                                       code_lines : Array(String),
+                                       line_index : Int32,
+                                       args_start : Int32) : String?
+      masked = [] of String
+      source = [] of String
+      limit = [line_index + 40, masked_lines.size].min
+
+      (line_index...limit).each do |index|
+        masked << masked_lines[index]
+        source << code_lines[index]
+        arguments = call_arguments(source.join('\n'), args_start, masked.join('\n'))
+        return arguments[0] if arguments
+      end
+
+      nil
     end
 
     # Parse route path from route arguments
