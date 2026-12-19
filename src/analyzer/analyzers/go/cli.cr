@@ -20,6 +20,7 @@ module Analyzer::Go
     analyzer_for "go_cli"
 
     include CliEndpointSupport
+    @cobra_command_pattern_cache = Hash(String, Tuple(Regex, Regex)).new
 
     # Any of these in a file means it participates in the CLI surface.
     FRAMEWORK_IMPORTS = [
@@ -80,7 +81,6 @@ module Analyzer::Go
 
     # --- cobra ---------------------------------------------------------------
     # `var x = &cobra.Command{` / `x := ...` / `x = ...` / a `Cmd: ...` field.
-    COBRA_CMD_DECL_RE = /(?:\b(var)\s+)?\b(\w+)\s*(:=|=|:)\s*&?cobra\.Command\s*\{/
     COBRA_USE_RE      = /\bUse\s*:\s*"([^"\s]+)/
     COBRA_FLAG_RE     = /(\w+)\s*\.\s*(?:Persistent)?Flags\s*\(\s*\)\s*\.\s*[A-Za-z0-9]+\s*\(\s*(?:&?[\w.]+\s*,\s*)?"([^"]+)"/
     COBRA_IMPORT_RE   = Regex.union("github.com/spf13/cobra")
@@ -96,7 +96,6 @@ module Analyzer::Go
     # `ul := &usersList{}` / `var ul = usersList{`: a variable's struct type.
     GO_VAR_TYPE_RE = /\b(\w+)\s*:?=\s*&?(\w+)\s*\{/
     # A constructor's result: `return &cobra.Command{...}` or `return cmd`.
-    COBRA_RETURN_CMD_RE = /\breturn\s+&?cobra\.Command\s*\{/
     RETURN_REF_RE       = /\breturn\s+(\w+)\s*(?:,|$)/
     CALL_ARG_RULES      = Noir::TopLevelSplit::Rules.new(empties: Noir::TopLevelSplit::Empties::DropAll)
 
@@ -343,6 +342,7 @@ module Analyzer::Go
       getter packages = {} of String => Tuple(String, String) # dir => {a path, its content}
       getter binaries = {} of String => String                # dir => binary name
       getter urls = {} of String => String                    # id => url
+      getter command_patterns = {} of String => Tuple(Regex, Regex) # path => declaration / constructor-return patterns
       getter modules : Array(Tuple(String, String))
 
       def initialize(@modules)
@@ -360,6 +360,8 @@ module Analyzer::Go
         dir = go_package_dir(path)
         tree.packages[dir] ||= {path, content}
         next unless content_matches?(content, COBRA_IMPORT_RE)
+        command_patterns = cobra_command_patterns(content) || next
+        tree.command_patterns[path] = command_patterns
 
         depths = brace_depths(lines)
         cobra_sources << {path, content, lines, calls, depths}
@@ -371,8 +373,8 @@ module Analyzer::Go
           if depths[index] == 0 && (fm = line.match(GO_FUNC_RE))
             func_name = constructor_key(fm[1]?, fm[2])
           end
-          m = line.match(COBRA_CMD_DECL_RE)
-          returned = !m && line.matches?(COBRA_RETURN_CMD_RE)
+          m = line.match(command_patterns[0])
+          returned = !m && line.matches?(command_patterns[1])
           next unless m || returned
           id = "#{path}:#{index}"
           decls[index] = id
@@ -403,6 +405,22 @@ module Analyzer::Go
       tree.parents.each { |child, parent| (tree.parents_by_dir[tree.dirs[child]] ||= [] of Tuple(String, String)) << {child, parent} }
       tree.executed.each { |id| (tree.executed_by_dir[tree.dirs[id]] ||= [] of String) << id }
       tree
+    end
+
+    private def cobra_command_patterns(content : String) : Tuple(Regex, Regex)?
+      aliases = Noir::GoCalleeExtractor.extract_import_aliases(content).compact_map do |name, path|
+        name if path == "github.com/spf13/cobra"
+      end.sort!
+      return if aliases.empty?
+
+      key = aliases.join('\0')
+      @cobra_command_pattern_cache.put_if_absent(key) do
+        package_names = aliases.map { |name| Regex.escape(name) }.join("|")
+        command_type = "(?:#{package_names})\\.Command"
+        declaration = Regex.new("(?:\\b(var)\\s+)?\\b(\\w+)\\s*(:=|=|:)\\s*&?#{command_type}\\s*\\{")
+        returned = Regex.new("\\breturn\\s+&?#{command_type}\\s*\\{")
+        {declaration, returned}
+      end
     end
 
     # A method constructor is keyed by its receiver type (`usersList.Command`):
@@ -461,6 +479,7 @@ module Analyzer::Go
       constructors = tree.constructors[dir]
       decls = tree.decl_lines[path]
       flags = tree.flag_lines[path] = {} of Int32 => String
+      command_decl_pattern = tree.command_patterns[path][0]
       locals = {} of String => Array(Tuple(String, Int32)) # var => [{id, scope depth}], innermost last
       var_types = {} of String => String                   # var => struct type, for method constructors
       aliases = [] of Hash(String, String)                 # parsed on the first `pkg.Var` reference
@@ -492,7 +511,7 @@ module Analyzer::Go
         locals.each_value { |stack| stack.reject! { |(_id, scope)| scope > depth } } if depth < previous_depth
         previous_depth = depth
 
-        if (id = decls[index]?) && depth > 0 && (m = lines[index].match(COBRA_CMD_DECL_RE))
+        if (id = decls[index]?) && depth > 0 && (m = lines[index].match(command_decl_pattern))
           (locals[m[2]] ||= [] of Tuple(String, Int32)) << {id, depth} if m[3] != "=" || m[1]?
         end
 
