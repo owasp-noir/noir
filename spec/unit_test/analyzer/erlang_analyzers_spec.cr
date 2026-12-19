@@ -72,6 +72,14 @@ describe "Analyzer::Erlang::Helper" do
     masked.should contain("baz() -> ok.")
     masked.should contain("after() -> ok.")
   end
+
+  it "keeps the production branch of -ifndef(TEST)" do
+    src = "-ifndef(TEST).\nproduction() -> ok.\n-else.\ntest_only() -> ok.\n-endif.\n"
+    masked = Analyzer::Erlang::Helper.mask_ifdef_test(src)
+    masked.lines.size.should eq(src.lines.size)
+    masked.should contain("production() -> ok.")
+    masked.should_not contain("test_only()")
+  end
 end
 
 describe "Analyzer::Erlang::Cowboy" do
