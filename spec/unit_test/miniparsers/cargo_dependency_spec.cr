@@ -57,6 +57,21 @@ describe Noir::CargoDependency do
       Noir::CargoDependency.declares_package_dependency?(package, "axum", workspace).should be_false
     end
 
+    it "resolves target-specific workspace dependency aliases" do
+      workspace = <<-TOML
+        [workspace.dependencies]
+        http = { package = "actix-web", version = "4" }
+        TOML
+      package = <<-TOML
+        [package]
+        name = "server"
+        [target.'cfg(unix)'.dependencies]
+        http.workspace = true
+        TOML
+
+      Noir::CargoDependency.declares_package_dependency?(package, "actix-web", workspace).should be_true
+    end
+
     it "does not find a crate that is not declared" do
       Noir::CargoDependency.declares?(MANIFEST, "nothing").should be_false
     end
