@@ -137,34 +137,35 @@ module Analyzer::Ruby
     def analyze
       endpoints = {} of String => Endpoint
 
-      base_paths.each do |current_base_path|
-        get_files_by_extension(".rb").each do |path|
-          next unless path_under_root?(path, current_base_path)
-          next if RubyEngine.ruby_test_path?(path)
+      get_files_by_extension(".rb").each do |path|
+        # A file may be under multiple configured bases (for example when a
+        # parent and one of its child directories are both selected). Process
+        # it once instead of repeating the full CLI parse for each base.
+        next unless base_paths.any? { |base| path_under_root?(path, base) }
+        next if RubyEngine.ruby_test_path?(path)
 
-          begin
-            content = ruby_source(path)
-            next unless content_matches?(content, CLI_EVIDENCE_RE)
+        begin
+          content = ruby_source(path)
+          next unless content_matches?(content, CLI_EVIDENCE_RE)
 
-            # Commented-out options (`# opts.on("--old")`) and env reads are
-            # not part of the program; read code only.
-            lines = content.lines.map { |line| Noir::RubyCalleeExtractor.strip_comment(line, preserve_strings: true) }
-            content = lines.join('\n')
-            next unless cli_evidence?(content)
+          # Commented-out options (`# opts.on("--old")`) and env reads are
+          # not part of the program; read code only.
+          lines = content.lines.map { |line| Noir::RubyCalleeExtractor.strip_comment(line, preserve_strings: true) }
+          content = lines.join('\n')
+          next unless cli_evidence?(content)
 
-            binary = ruby_binary_name(content, path)
-            root_url = "cli://#{binary}"
-            thor = content_matches?(content, THOR_SUBCLASS)
-            clamp = content_matches?(content, CLAMP_SUBCLASS)
-            dry_cli = content_matches?(content, DRY_CLI_MARKER)
-            optimist = content_matches?(content, OPTIMIST_CALL)
-            emit_env = !ruby_code_matches?(content, WEB_FRAMEWORK_RE)
+          binary = ruby_binary_name(content, path)
+          root_url = "cli://#{binary}"
+          thor = content_matches?(content, THOR_SUBCLASS)
+          clamp = content_matches?(content, CLAMP_SUBCLASS)
+          dry_cli = content_matches?(content, DRY_CLI_MARKER)
+          optimist = content_matches?(content, OPTIMIST_CALL)
+          emit_env = !ruby_code_matches?(content, WEB_FRAMEWORK_RE)
 
-            scan(lines, path, root_url, endpoints, thor, emit_env, clamp, dry_cli, optimist)
-          rescue e
-            logger.debug "Error analyzing #{path}: #{e}"
-            next
-          end
+          scan(lines, path, root_url, endpoints, thor, emit_env, clamp, dry_cli, optimist)
+        rescue e
+          logger.debug "Error analyzing #{path}: #{e}"
+          next
         end
       end
 
