@@ -102,12 +102,13 @@ module Analyzer::Python
 
     private def collect_instances(path : ::String, source : ::String, instances : Hash(::String, NinjaInstance)) : Nil
       lines = source.split("\n")
+      in_docstring = Helper.docstring_line_flags(lines)
       base = python_base_path_for(path)
 
       # Sub-pass A: instance declarations.
       local_vars = Hash(::String, Int32).new
-      lines.each do |line|
-        next if line.lstrip.starts_with?("#")
+      lines.each_with_index do |line, index|
+        next if in_docstring[index] || line.lstrip.starts_with?("#")
         if m = line.match(NINJA_API_DECL_RE)
           local_vars[m[1]] = KIND_API
         elsif m = line.match(NINJA_ROUTER_DECL_RE)
@@ -126,7 +127,7 @@ module Analyzer::Python
       # Sub-pass B: `add_router(...)` edges and route decorators.
       lines.each_with_index do |line, index|
         stripped = line.lstrip
-        next if stripped.starts_with?("#")
+        next if in_docstring[index] || stripped.starts_with?("#")
 
         if line.includes?(".add_router")
           logical = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, index, line) : line
