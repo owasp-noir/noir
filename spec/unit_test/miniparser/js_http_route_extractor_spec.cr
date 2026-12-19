@@ -259,6 +259,21 @@ describe Noir::JSHttpRouteExtractor do
       endpoints.first.params.map(&.name).should eq(["id"])
     end
 
+    it "resolves URLPattern template paths through local constants" do
+      code = <<-JS
+        const API_ROOT = '/api';
+        const userPattern = new URLPattern({ pathname: `${API_ROOT}/users/:id` });
+        const http = require('http');
+        http.createServer((req, res) => {
+          if (userPattern.test(req.url)) res.end('user');
+        });
+        JS
+
+      endpoints = Noir::JSHttpRouteExtractor.extract("server.js", code)
+      endpoints.map { |endpoint| {endpoint.method, endpoint.url} }.should eq([{"GET", "/api/users/:id"}])
+      endpoints.first.params.map(&.name).should eq(["id"])
+    end
+
     it "resolves URLPattern paths through imported string constants" do
       dir = File.tempname("noir-urlpattern-import")
       Dir.mkdir_p(dir)

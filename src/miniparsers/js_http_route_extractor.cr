@@ -392,7 +392,9 @@ module Noir
 
       constants = JSRouteExtractor.file_string_constants(file_path, content)
       content.scan(URL_PATTERN_DECL) do |match|
-        path = normalize_path(match[3])
+        resolved = JSRouteExtractor.resolve_template(match[3], constants)
+        next if resolved.includes?("${")
+        path = normalize_path(resolved)
         patterns[match[1]] = path unless path.empty?
       end
       content.scan(URL_PATTERN_CONST_DECL) do |match|
