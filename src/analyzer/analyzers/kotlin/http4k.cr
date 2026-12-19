@@ -4,6 +4,7 @@ require "../../../miniparsers/http4k_extractor_ts"
 require "../../engines/java_engine"
 require "../../engines/kotlin_constant_index"
 require "../../engines/kotlin_engine"
+require "../../../miniparsers/kotlin_source_mask"
 require "../../../utils/path_scope"
 
 module Analyzer::Kotlin
@@ -32,9 +33,12 @@ module Analyzer::Kotlin
         kotlin_sources << {path, base, content}
         constants = Noir::TreeSitterHttp4kExtractor.extract_string_constants(content)
         project_constants.add(base, content, constants)
-        source = {path, base, content}
-        route_sources << source if content.includes?(HTTP4K_MARKER)
-        contract_sources << source if content.includes?("bindContract")
+        if content.includes?(HTTP4K_MARKER) || content.includes?("bindContract")
+          code = Noir::KotlinSourceMask.visible(content)
+          source = {path, base, content}
+          route_sources << source if code.includes?(HTTP4K_MARKER)
+          contract_sources << source if code.includes?("bindContract")
+        end
       end
       KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
         next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))
