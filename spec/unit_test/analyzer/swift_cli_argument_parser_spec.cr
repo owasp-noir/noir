@@ -37,6 +37,7 @@ describe "swift_cli ArgumentParser names" do
       import ArgumentParser
 
       struct Tool: ParsableCommand {
+          static let note = "commandName: "wrong-tool""
           static let configuration = CommandConfiguration(
               commandName: "tool",
               subcommands: [ExportItems.self]
