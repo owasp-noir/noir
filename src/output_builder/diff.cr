@@ -291,8 +291,9 @@ class OutputBuilderDiff < OutputBuilder
     result.merge(errors: analyzer_failures)
   end
 
-  def print_json(result : Result)
-    ob_puts document(result).to_json
+  def print_json(result : Result, impact : ConsumerImpact? = nil)
+    report = document(result)
+    ob_puts impact ? report.merge(consumer_impact: impact.routes).to_json : report.to_json
   end
 
   def print_yaml(result : Result)
@@ -330,7 +331,7 @@ class OutputBuilderDiff < OutputBuilder
   # A pull-request comment: counts first, then the lost-auth routes, then
   # one table per section. Every cell is repo-derived text, so each goes
   # through the same escaping `-f markdown-table` uses.
-  def print_markdown(result : Result)
+  def print_markdown(result : Result, impact : ConsumerImpact? = nil)
     auth_removed = result[:changed].zip(result[:changes]).select { |(_, change)| change.auth_removed? }
     widened = result[:changed].zip(result[:changes]).reject { |(_, change)| change.access_widened.empty? }
 
@@ -420,6 +421,44 @@ class OutputBuilderDiff < OutputBuilder
         ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_change(change)} | #{markdown_location(endpoint)} |"
       end
     end
+
+    print_impact(impact.routes) if impact
+  end
+
+  private def print_impact(routes : Array(ConsumerImpact::Route))
+    return if routes.empty?
+    ob_puts ""
+    ob_puts "### Candidate callers"
+    ob_puts ""
+    ob_puts "These direct calls matched in the baseline. Check whether each caller already sends the required fields."
+    ob_puts ""
+    ob_puts "| Provider | Change | Caller project | Candidate caller | Call site | Match |"
+    ob_puts "| -------- | ------ | -------------- | ---------------- | --------- | ----- |"
+    routes.each do |route|
+      provider = service_route(route.provider)
+      project = route.provider.project
+      provider = "#{project} · #{provider}" unless project.empty?
+      prefix = "| #{impact_cell(provider)} | #{route.change} |"
+      if route.candidate_callers.empty?
+        message = route.evidence == "unavailable" ? "Baseline service links unavailable" : "No matching callers"
+        ob_puts "#{prefix} - | #{message} | - | - |"
+      end
+      route.candidate_callers.each do |caller_project, edges|
+        edges.each do |edge|
+          site = edge.path.try { |path| edge.line ? "#{path}:#{edge.line}" : path }
+          ob_puts "#{prefix} #{impact_cell(caller_project)} | #{impact_cell(service_route(edge.endpoint))} | #{site ? impact_cell(site) : "-"} | #{impact_cell(edge.matched_by)} |"
+        end
+      end
+    end
+  end
+
+  private def service_route(endpoint : ServiceEndpoint) : String
+    route = "#{endpoint.method} #{endpoint.url}"
+    endpoint.variant ? "#{route} [#{endpoint.variant}]" : route
+  end
+
+  private def impact_cell(value : String) : String
+    markdown_code_span(sanitize_code_span_cell(value))
   end
 
   private def markdown_endpoint(endpoint : Endpoint) : String

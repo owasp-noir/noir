@@ -356,6 +356,7 @@ class ConfigInitializer
       "tagger_rules_path"            => YAML::Any.new([] of YAML::Any),
       "diff"                         => YAML::Any.new(""),
       "diff_ref"                     => YAML::Any.new(""),
+      "diff_impact"                  => YAML::Any.new(false),
       "fail_on"                      => YAML::Any.new(""),
       "passive_scan"                 => YAML::Any.new(false),
       "passive_scan_path"            => YAML::Any.new([] of YAML::Any),
@@ -526,6 +527,9 @@ class ConfigInitializer
       # A git revision to diff against instead of a directory (--diff-ref)
       # e.g "main", "origin/main", "HEAD~1"
       diff_ref: "#{options["diff_ref"]}"
+
+      # Include candidate callers in JSON and Markdown diffs (--diff-impact)
+      diff_impact: #{options["diff_impact"]}
 
       # Exit 3 when the diff has any of these (--fail-on)
       # e.g "added,auth-removed" (#{Noir::DiffGate::CATEGORIES.join(", ")})
