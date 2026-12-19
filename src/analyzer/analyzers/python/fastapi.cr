@@ -402,10 +402,15 @@ module Analyzer::Python
       uses = Hash(::String, Array(Tuple(::String, Router))).new
       python_source_files.each do |path|
         source = read_file_content(path)
-        next unless source.includes?('@')
+        lines = source.split("\n")
+        docstrings = Helper.docstring_line_flags(lines)
+        code = lines.map_with_index do |line, index|
+          docstrings[index] ? "" : strip_python_comment(line)
+        end.join("\n")
+        next unless code.includes?('@')
         local = include_router_map[path]?
         names = Set(::String).new
-        source.scan(IMPORTED_DECORATOR_RE) { |m| names << m[1] unless local.try(&.has_key?(m[1])) }
+        code.scan(IMPORTED_DECORATOR_RE) { |m| names << m[1] unless local.try(&.has_key?(m[1])) }
         next if names.empty?
         import_modules = find_fastapi_imported_modules(fastapi_base_path_for(path, project_roots), path, source)
         names.each do |name|
