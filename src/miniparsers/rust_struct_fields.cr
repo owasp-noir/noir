@@ -17,7 +17,9 @@ module Noir::RustStructFields
   record Shape, fields : Array(String), flattened : Array(String)
 
   RENAME_ALL_RE = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename_all\s*=\s*"?([^",)\s]+)"?/
+  RENAME_ALL_DESERIALIZE_RE = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename_all\s*\((?:[^()]|\([^()]*\))*\bdeserialize\s*=\s*"([^"]+)"/
   RENAME_RE     = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename\s*=\s*"([^"]+)"/
+  RENAME_DESERIALIZE_RE = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename\s*\((?:[^()]|\([^()]*\))*\bdeserialize\s*=\s*"([^"]+)"/
   FORM_NAME_RE  = /\bfield\s*\((?:[^()]|\([^()]*\))*\bname\s*=\s*(?:uncased\s*\(\s*)?"([^"]+)"/
   OMIT_RE       = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\b(?:skip|skip_deserializing)\b(?!\s*=)/
   FLATTEN_RE    = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\bflatten\b(?!\s*=)/
@@ -56,7 +58,9 @@ module Noir::RustStructFields
                              source : String) : Shape?
     body = Noir::TreeSitter.field(struct_node, "body")
     return unless body && Noir::TreeSitter.node_type(body) == "field_declaration_list"
-    rename_all = container_attrs.compact_map { |a| a.match(RENAME_ALL_RE).try(&.[1]) }.first?
+    rename_all = container_attrs.compact_map do |a|
+      (a.match(RENAME_ALL_DESERIALIZE_RE) || a.match(RENAME_ALL_RE)).try(&.[1])
+    end.first?
 
     fields = [] of String
     flattened = [] of String
@@ -73,7 +77,9 @@ module Noir::RustStructFields
             flattened << Noir::TreeSitter.node_text(type, source)
           end
         elsif (name_node = Noir::TreeSitter.field(child, "name")) && attrs.none?(&.matches?(OMIT_RE))
-          explicit = attrs.compact_map { |a| (a.match(RENAME_RE) || a.match(FORM_NAME_RE)).try(&.[1]) }.first?
+          explicit = attrs.compact_map do |a|
+            (a.match(RENAME_DESERIALIZE_RE) || a.match(RENAME_RE) || a.match(FORM_NAME_RE)).try(&.[1])
+          end.first?
           fields << (explicit || recase(Noir::TreeSitter.node_text(name_node, source).lchop("r#"), rename_all))
         end
         attrs.clear
