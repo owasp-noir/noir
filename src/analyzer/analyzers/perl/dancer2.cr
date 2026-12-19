@@ -43,6 +43,7 @@ module Analyzer::Perl
     PREFIX_RESET_RE = /^\s*prefix\s+(?:undef|''|""|'\/'|"\/")\s*;/
     PREFIX_PROC_RE  = /^\s*prefix\s+(['"])([^'"]*)\1\s*;/
     CODEREF_RE      = /=>\s*\\&\s*([A-Za-z_]\w*)/
+    ROUTE_MARKER_RE = /\b(?:get|post|put|patch|options|del|any)\b/
 
     private struct RouteHit
       property url, methods, line_index, char_offset, handler_name
@@ -82,6 +83,8 @@ module Analyzer::Perl
     end
 
     def analyze_content(content : String, file_path : String, include_callee : Bool) : Array(Endpoint)
+      return [] of Endpoint unless content.matches?(ROUTE_MARKER_RE)
+
       raw_lines = content.lines
       pod_blanked = sanitize_perl_lines(raw_lines).map { |line| PerlEngine.strip_line_comment(line) }
       code_lines = code_only_lines(pod_blanked)
