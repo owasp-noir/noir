@@ -1265,10 +1265,7 @@ module Analyzer::Python
       exact_name_re = Regex.new("^\\s*name\\s*=\\s*[r]?['\"]#{escaped_label}['\"]")
       tail_name_re = Regex.new("^\\s*name\\s*=\\s*[r]?['\"][^'\"]*\\.#{escaped_label}['\"]")
 
-      candidates = all_files.select do |file|
-        next false unless file.ends_with?(".py")
-        next false if base_relative_path(file).includes?("/site-packages/")
-        next false if PythonEngine.python_test_path?(file, base_path_for(file))
+      candidates = python_source_files.select do |file|
         base = File.basename(file)
         base == "apps.py" || base == "config.py"
       end
