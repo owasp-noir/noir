@@ -25,6 +25,7 @@ module Analyzer::Go
     @urfave_pattern_cache = Hash(String, Tuple(Regex, Regex, Regex)).new
     @kingpin_pattern_cache = Hash(String, Regex).new
     @viper_pattern_cache = Hash(String, Regex).new
+    @flag_pattern_cache = Hash(String, Tuple(Regex, Regex, Regex, Regex, Regex)).new
 
     # Any of these in a file means it participates in the CLI surface.
     FRAMEWORK_IMPORTS = [
@@ -54,11 +55,11 @@ module Analyzer::Go
     # whitespace in it can appear in the stripped text only if it already
     # appears, unchanged, in the raw text. Every branch of `cli_evidence?`
     # requires one of these literals verbatim (`FLAG_IMPORT_RE` is the
-    # literal `"flag"`; `OS_ARG_INDEX_RE` needs an adjacent `os.Args`), so
+    # literal `"flag"`; aliased argv reads contain `.Args`), so
     # a file that misses all of them cannot pass `cli_evidence?` after the
     # strip either. Files that do match still go through the full,
     # comment-aware gate below.
-    RAW_CLI_EVIDENCE_RE = Regex.union(FRAMEWORK_IMPORTS + [%("flag"), "os.Args"])
+    RAW_CLI_EVIDENCE_RE = Regex.union(FRAMEWORK_IMPORTS + [%("flag"), "`flag`", "os.Args", ".Args"])
 
     # Per-framework matchers for the scan dispatch below, which asks the
     # same questions again once `cli_evidence?` has let a file through.
@@ -66,17 +67,12 @@ module Analyzer::Go
     KINGPIN_IMPORT_RE    = Regex.union("github.com/alecthomas/kingpin", "gopkg.in/alecthomas/kingpin.v2")
     MITCHELLH_IMPORT_RE  = Regex.union("github.com/mitchellh/cli")
     STRUCT_TAG_IMPORT_RE = Regex.union("alexflint/go-arg", "jessevdk/go-flags")
-    FLAG_IMPORT_RE       = /"flag"/
-    FLAG_PARSE_RE        = /flag\.Parse\(/
+    FLAG_IMPORT_RE       = Regex.union(%("flag"), "`flag`")
     OS_ARGS_RE           = /os\.Args/
 
     # --- builtin flag / argv -------------------------------------------------
     # The flag name is always the FIRST quoted string in the call: the `*Var`
     # forms put the destination pointer (unquoted) first, then the name.
-    BUILTIN_FLAG_RE     = /\bflag\.(?:String|Int|Int64|Uint|Uint64|Bool|Float64|Duration)(?:Var)?\s*\(\s*(?:&?[\w.]+\s*,\s*)?"([^"]+)"/
-    BUILTIN_FLAG_VAR_RE = /\bflag\.Var\s*\(\s*&?[\w.]+\s*,\s*"([^"]+)"/
-    BUILTIN_ARG_RE      = /\bflag\.Arg\s*\(\s*(\d+)\s*\)/
-    BUILTIN_ARGS_RE     = /\bflag\.Args\s*\(\s*\)/
     OS_ARG_INDEX_RE     = /\bos\.Args\s*\[\s*(\d+)\s*\]/
 
     # --- env -----------------------------------------------------------------
@@ -207,6 +203,7 @@ module Analyzer::Go
         binary = cobra_package_binary(cobra, go_package_dir(path))
         root_url = "cli://#{binary}"
         framework_cli = content.matches?(FRAMEWORK_IMPORTS_RE)
+        flag_matchers = content_matches?(content, FLAG_IMPORT_RE) ? flag_patterns(content) : nil
         pflag_matcher = content_matches?(content, PFLAG_IMPORT_RE) ? pflag_pattern(content) : nil
         urfave_matchers = content_matches?(content, URFAVE_IMPORT_RE) ? urfave_patterns(content) : nil
         viper_matcher = content_matches?(content, VIPER_IMPORT_RE) ? viper_bindenv_pattern(content) : nil
@@ -218,7 +215,7 @@ module Analyzer::Go
         has_cli_parse = cli_parse_point?(content)
 
         scan_lines(calls, path, binary, root_url, endpoints, cobra,
-          emit_stdlib, has_cli_parse, pflag_matcher, urfave_matchers, viper_matcher)
+          emit_stdlib, has_cli_parse, flag_matchers, pflag_matcher, urfave_matchers, viper_matcher)
         scan_struct_tags(content, path, root_url, endpoints)
 
         if content_matches?(content, KONG_IMPORT_RE)
@@ -269,9 +266,10 @@ module Analyzer::Go
     # uses the stdlib flag package / os.Args directly.
     private def cli_evidence?(content : String) : Bool
       return true if content_matches?(content, FRAMEWORK_IMPORTS_RE)
-      return true if content_matches?(content, FLAG_IMPORT_RE) &&
-                     (content_matches?(content, BUILTIN_FLAG_RE) || content_matches?(content, FLAG_PARSE_RE) ||
-                     content_matches?(content, BUILTIN_ARG_RE) || content_matches?(content, BUILTIN_ARGS_RE))
+      if content_matches?(content, FLAG_IMPORT_RE) && (patterns = flag_patterns(content))
+        return true if patterns[0].matches?(content) || patterns[1].matches?(content) ||
+                       patterns[2].matches?(content) || patterns[3].matches?(content) || patterns[4].matches?(content)
+      end
       content_matches?(content, OS_ARG_INDEX_RE)
     end
 
@@ -297,7 +295,11 @@ module Analyzer::Go
       # below, which would double-attribute (or mis-scope) those reads.
       return true if content_matches?(content, CLI_PARSE_POINT_RE)
       return true if content_matches?(content, OS_ARG_INDEX_RE)
-      content_matches?(content, OS_ARGS_RE)
+      return true if content_matches?(content, OS_ARGS_RE)
+      if content_matches?(content, FLAG_IMPORT_RE) && (patterns = flag_patterns(content))
+        return true if patterns[4].matches?(content)
+      end
+      false
     end
 
     # A Go module can hold many commands — `cmd/foo`, `services/bar/cmd` —
@@ -424,6 +426,26 @@ module Analyzer::Go
         declaration = Regex.new("(?:\\b(var)\\s+)?\\b(\\w+)\\s*(:=|=|:)\\s*&?#{command_type}\\s*\\{")
         returned = Regex.new("\\breturn\\s+&?#{command_type}\\s*\\{")
         {declaration, returned}
+      end
+    end
+
+    private def flag_patterns(content : String) : Tuple(Regex, Regex, Regex, Regex, Regex)?
+      aliases = Noir::GoCalleeExtractor.extract_import_aliases(content).compact_map do |name, path|
+        name if path == "flag"
+      end.sort!
+      return if aliases.empty?
+
+      key = aliases.join('\0')
+      @flag_pattern_cache.put_if_absent(key) do
+        package_names = aliases.map { |name| Regex.escape(name) }.join("|")
+        package = "\\b(?:#{package_names})\\."
+        {
+          Regex.new("#{package}(?:String|Int|Int64|Uint|Uint64|Bool|Float64|Duration)(?:Var)?\\s*\\(\\s*(?:&?[\\w.]+\\s*,\\s*)?\"([^\"]+)\""),
+          Regex.new("#{package}Var\\s*\\(\\s*&?[\\w.]+\\s*,\\s*\"([^\"]+)\""),
+          Regex.new("#{package}Arg\\s*\\(\\s*(\\d+)\\s*\\)"),
+          Regex.new("#{package}Args\\s*\\(\\s*\\)"),
+          Regex.new("#{package}Parse\\s*\\("),
+        }
       end
     end
 
@@ -707,6 +729,7 @@ module Analyzer::Go
                            root_url : String, endpoints : Hash(String, Endpoint),
                            cobra : CobraTree,
                            emit_stdlib : Bool, has_cli_parse : Bool,
+                           flag_matchers : Tuple(Regex, Regex, Regex, Regex, Regex)?,
                            pflag_pattern : Regex?,
                            urfave_patterns : Tuple(Regex, Regex, Regex)?,
                            viper_pattern : Regex?)
@@ -775,25 +798,29 @@ module Analyzer::Go
         # an HTTP server that merely uses the flag package for config doesn't
         # surface as a CLI (a real CLI framework lifts the gate).
         if emit_stdlib
-          if m = line.match(BUILTIN_FLAG_RE)
-            root = fetch_endpoint(endpoints, root_url, path, line_no)
-            root.push_param(Param.new(m[1], "", "flag"))
-          end
-          if m = line.match(BUILTIN_FLAG_VAR_RE)
-            root = fetch_endpoint(endpoints, root_url, path, line_no)
-            root.push_param(Param.new(m[1], "", "flag"))
+          if flag_matchers
+            if m = line.match(flag_matchers[0])
+              root = fetch_endpoint(endpoints, root_url, path, line_no)
+              root.push_param(Param.new(m[1], "", "flag"))
+            end
+            if m = line.match(flag_matchers[1])
+              root = fetch_endpoint(endpoints, root_url, path, line_no)
+              root.push_param(Param.new(m[1], "", "flag"))
+            end
+            if m = line.match(flag_matchers[2])
+              unless m[1] == "0"
+                root = fetch_endpoint(endpoints, root_url, path, line_no)
+                root.push_param(Param.new("arg#{m[1]}", "", "argument"))
+              end
+            end
+            if line.matches?(flag_matchers[3])
+              root = fetch_endpoint(endpoints, root_url, path, line_no)
+              root.push_param(Param.new("args", "", "argument"))
+            end
           end
           if pflag_pattern && (m = line.match(pflag_pattern))
             root = fetch_endpoint(endpoints, root_url, path, line_no)
             root.push_param(Param.new(m[1], "", "flag"))
-          end
-          if m = line.match(BUILTIN_ARG_RE)
-            root = fetch_endpoint(endpoints, root_url, path, line_no)
-            root.push_param(Param.new("arg#{m[1]}", "", "argument"))
-          end
-          if line.matches?(BUILTIN_ARGS_RE)
-            root = fetch_endpoint(endpoints, root_url, path, line_no)
-            root.push_param(Param.new("args", "", "argument"))
           end
           if m = line.match(OS_ARG_INDEX_RE)
             # os.Args[0] is the program name, not an input argument.
