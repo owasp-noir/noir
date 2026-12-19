@@ -5,6 +5,14 @@ import picocli.CommandLine.Parameters
 import java.util.concurrent.Callable
 import kotlin.system.exitProcess
 
+private val usage = """
+    @Command(name = "phantom")
+    class Phantom : Callable<Int> {
+        @Option(names = ["--ghost"]) val ghost: String
+        val token = System.getenv("LITERAL_TOKEN")
+    }
+"""
+
 @Command(name = "tool", mixinStandardHelpOptions = true, subcommands = [Serve::class])
 class Tool : Callable<Int> {
     @Option(names = ["-v", "--verbose"], description = ["enable verbose logging"])
