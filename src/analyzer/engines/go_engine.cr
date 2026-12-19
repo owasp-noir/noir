@@ -172,6 +172,8 @@ module Analyzer::Go
   abstract class GoEngine < Analyzer
     include GoRouteDetails
     @cached_go_sources : Hash(String, String)?
+    @go_modules : Array(Tuple(String, String))?
+    @go_modules_mutex = Mutex.new
 
     # Conventional test-only trees that `go build` still compiles when
     # they are ordinary packages: `test/`, `tests/`, `e2e/`.
@@ -1803,31 +1805,35 @@ module Analyzer::Go
     end
 
     private def collect_go_modules : Array(Tuple(String, String))
-      modules = [] of Tuple(String, String)
-      # Basename index instead of a full `file_map` walk: this runs once
-      # per Go analyzer, and on a monorepo the `.go` module files are a
-      # handful of entries out of tens of thousands. No `File.directory?`
-      # either — the detector only registers regular files.
-      get_files_by_basename("go.mod").each do |path|
-        # Scan-base-relative: a `vendor` directory *above* the base is
-        # not this project's vendor tree, and matching it dropped the
-        # module map (and with it 13 of the fixture tree's 276
-        # endpoints) for any checkout that lived under one.
-        next if base_relative_path(path).includes?("/vendor/")
+      @go_modules_mutex.synchronize do
+        @go_modules ||= begin
+          modules = [] of Tuple(String, String)
+          # Basename index instead of a full `file_map` walk: a monorepo's
+          # `.go` module files are a handful of entries out of tens of
+          # thousands. No `File.directory?` either — the detector only
+          # registers regular files.
+          get_files_by_basename("go.mod").each do |path|
+            # Scan-base-relative: a `vendor` directory *above* the base is
+            # not this project's vendor tree, and matching it dropped the
+            # module map (and with it 13 of the fixture tree's 276
+            # endpoints) for any checkout that lived under one.
+            next if base_relative_path(path).includes?("/vendor/")
 
-        begin
-          content = read_file_content(path)
-        rescue IO::Error
-          next
+            begin
+              content = read_file_content(path)
+            rescue IO::Error
+              next
+            end
+
+            match = content.match(/^\s*module\s+(\S+)/m)
+            next unless match
+            modules << {match[1], Noir::PathScope.expand(File.dirname(path))}
+          end
+
+          modules.sort_by! { |(_module_path, dir)| -dir.size }
+          modules
         end
-
-        match = content.match(/^\s*module\s+(\S+)/m)
-        next unless match
-        modules << {match[1], Noir::PathScope.expand(File.dirname(path))}
       end
-
-      modules.sort_by! { |(_module_path, dir)| -dir.size }
-      modules
     end
 
     private def import_path_for_dir(dir : String, modules : Array(Tuple(String, String))) : String?
