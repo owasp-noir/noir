@@ -4,6 +4,7 @@ require "../../../src/models/code_locator"
 require "../../../src/utils/http_symbols"
 require "../../../src/analyzer/analyzers/dart/alfred"
 require "../../../src/analyzer/analyzers/dart/angel3"
+require "../../../src/analyzer/analyzers/dart/cli"
 require "../../../src/analyzer/analyzers/dart/get_server"
 require "../../../src/analyzer/analyzers/dart/http"
 require "../../../src/analyzer/analyzers/dart/serverpod"
@@ -184,6 +185,28 @@ describe Analyzer::Dart::Serverpod do
 
     endpoints, _ = scan_dart({"lib/server.dart" => source}, analyzer: Analyzer::Dart::Serverpod)
     endpoints.map(&.url).should eq(["/health"])
+  end
+end
+
+describe Analyzer::Dart::Cli do
+  it "ignores command options and arguments inside string examples" do
+    source = <<-DART
+      import 'package:args/args.dart';
+      final docs = '''
+        parser.addOption('fake');
+        args[3];
+        Platform.environment['FAKE'];
+      ''';
+      void main(List<String> args) {
+        final parser = ArgParser();
+        parser.addOption('real');
+        print(args[0]);
+      }
+      DART
+
+    endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Cli)
+    endpoints.size.should eq(1)
+    endpoints.first.params.map { |param| {param.name, param.param_type} }.should eq([{"real", "flag"}, {"arg0", "argument"}])
   end
 end
 
