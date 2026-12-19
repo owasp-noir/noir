@@ -51,12 +51,30 @@ module Noir::CrystalCalleeExtractor
     quote = nil.as(UInt8?)
     triple_quoted = false
     escaped = false
+    percent_open = nil.as(UInt8?)
+    percent_close = nil.as(UInt8?)
+    percent_depth = 0
+    percent_escaped = false
     offset = 0
 
     while offset < byte_offset
       byte = content.byte_at(offset)
 
-      if quote
+      if percent_close
+        if percent_escaped
+          percent_escaped = false
+        elsif byte == '\\'.ord
+          percent_escaped = true
+        elsif percent_open && byte == percent_open
+          percent_depth += 1
+        elsif byte == percent_close
+          percent_depth -= 1
+          if percent_depth == 0
+            percent_open = nil
+            percent_close = nil
+          end
+        end
+      elsif quote
         if escaped
           escaped = false
         elsif byte == '\\'.ord
@@ -76,12 +94,35 @@ module Noir::CrystalCalleeExtractor
         next
       elsif byte == '"'.ord || byte == '\''.ord
         quote = byte
+      elsif byte == '%'.ord
+        delimiter_offset = offset + 1
+        if delimiter_offset < byte_offset && content.byte_at(delimiter_offset).in?('q'.ord, 'Q'.ord, 'w'.ord, 'i'.ord, 'r'.ord, 'x'.ord)
+          delimiter_offset += 1
+        end
+        if delimiter_offset < byte_offset
+          opener = content.byte_at(delimiter_offset)
+          closer = case opener
+                   when '('.ord          then ')'.ord.to_u8
+                   when '['.ord          then ']'.ord.to_u8
+                   when '{'.ord          then '}'.ord.to_u8
+                   when '<'.ord          then '>'.ord.to_u8
+                   when '/'.ord, '|'.ord then opener
+                   else                       nil
+                   end
+          if closer
+            percent_open = opener if opener != closer
+            percent_close = closer
+            percent_depth = 1
+            offset = delimiter_offset + 1
+            next
+          end
+        end
       end
 
       offset += 1
     end
 
-    quote.nil?
+    quote.nil? && percent_close.nil?
   end
 
   private def heredoc_terminator?(stripped : String, delim : String) : Bool
