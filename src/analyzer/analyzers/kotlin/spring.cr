@@ -398,6 +398,11 @@ module Analyzer::Kotlin
         method_candidate = collect_methods && content.includes?("fun") && content.matches?(CLASS_OR_OBJECT_RE)
         next unless interface_candidate || method_candidate
 
+        code = Noir::KotlinSourceMask.visible(content)
+        interface_candidate = (code.includes?("interface") || code.includes?("abstract")) && kotlin_spring_mapping_route_file?(code)
+        method_candidate = collect_methods && code.includes?("fun") && code.matches?(CLASS_OR_OBJECT_RE)
+        next unless interface_candidate || method_candidate
+
         Noir::TreeSitter.parse_kotlin(content) do |root|
           package_name = Noir::TreeSitterKotlinParameterExtractor.extract_package_name_from(root, content)
 
