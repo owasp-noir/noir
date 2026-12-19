@@ -333,7 +333,7 @@ describe Analyzer::Dart::Alfred do
 
     endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Alfred)
     endpoints.size.should eq(80)
-    endpoints.map(&.url).sort!.should eq((0...80).map { |index| "/route#{index}" })
+    endpoints.map(&.url).sort!.should eq((0...80).map { |index| "/route#{index}" }.sort!)
   end
 end
 
@@ -431,7 +431,7 @@ describe Analyzer::Dart::DartFrog do
     endpoints, _ = scan_dart({"routes/status.dart" => source}, analyzer: Analyzer::Dart::DartFrog)
 
     endpoints.map(&.method).should eq(["GET", "POST", "PUT", "DELETE", "PATCH"])
-    endpoints.each(&.protocol.should(be_nil))
+    endpoints.each(&.protocol.should(eq("http")))
   end
 
   it "reads query, header and body inputs from the onRequest file" do
