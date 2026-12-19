@@ -61,7 +61,7 @@ module Analyzer::Elixir
     # Custom route macros collected in the first pass are checked by name
     # separately in `may_contain_phoenix_routes?`.
     PHOENIX_ROUTE_EVIDENCE_RE = /
-      \b(?:get|post|put|patch|delete|options|head|match|resources|scope|socket|live|live_dashboard|forward)
+      \b(?:get|post|put|patch|delete|options|head|match|resources?|scope|socket|live|live_dashboard|forward)
       \s*(?:\(\s*)?(?:["']|unquote\b|:)
       |\bdefmacro\s+
     /x
@@ -72,7 +72,7 @@ module Analyzer::Elixir
     # the router module's own macro (`current_module` lookup) or an explicit
     # `Mod.get(...)` may override it.
     ROUTER_DSL_NAMES = STANDARD_ROUTE_METHODS.keys.to_set + Set{
-      "match", "resources", "scope", "socket", "live", "live_dashboard",
+      "match", "resource", "resources", "scope", "socket", "live", "live_dashboard",
       "forward", "pipe_through", "pipeline", "plug",
     }
 
@@ -237,12 +237,12 @@ module Analyzer::Elixir
           next
         end
 
-        # The `resources` macro can span several lines (options such as
+        # Singular and plural resource macros can span several lines (options such as
         # `only:`/`except:` are often wrapped onto continuation lines)
         # and can open a `do` block that nests child resources under a
         # `/:parent_id` member segment. Both need the whole logical
         # statement, so assemble it before extracting routes.
-        if line.includes?("resources") && line.matches?(/(?:^|[^.\w])resources\s*(?:\(\s*)?["']/)
+        if line.includes?("resource") && line.matches?(/(?:^|[^.\w])resources?\s*(?:\(\s*)?["']/)
           statement, consumed = assemble_statement(lines, index)
           res_endpoints, nested_prefix = resources_from_statement(statement, scope_prefix, scope_module, base, string_bindings)
           res_endpoints.each do |endpoint|
@@ -920,7 +920,7 @@ module Analyzer::Elixir
         scope_prefix = Noir::URLPath.join(outer_scope_prefix, current_scope_prefix(scope_stack))
         scope_module = combine_scope_modules(outer_scope_module, current_scope_module(scope_stack))
 
-        if line.includes?("resources") && line.matches?(/(?:^|[^.\w])resources\s*(?:\(\s*)?["']/)
+        if line.includes?("resource") && line.matches?(/(?:^|[^.\w])resources?\s*(?:\(\s*)?["']/)
           statement, consumed = assemble_statement(route_macro.body_lines, index)
           res_endpoints, nested_prefix = resources_from_statement(statement, scope_prefix, scope_module, base, bindings)
           res_endpoints.each do |endpoint|
@@ -1321,12 +1321,12 @@ module Analyzer::Elixir
                                          string_bindings : Hash(String, String)) : Tuple(Array(Endpoint), String?)
       endpoints = Array(Endpoint).new
 
-      match = statement.match(/(?:^|[^.\w])resources\s*(?:\(\s*)?['"]([^'"]+)['"]\s*,\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|unquote\(\s*\w+\s*\))/)
+      match = statement.match(/(?:^|[^.\w])(resources?)\s*(?:\(\s*)?['"]([^'"]+)['"]\s*,\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|unquote\(\s*\w+\s*\))/)
       return {endpoints, nil} unless match
 
-      resource_path = match[1]
+      resource_path = match[2]
       base_path = scoped_route_path(scope_prefix, resource_path)
-      controller = resolve_unquoted_ref(match[2], string_bindings)
+      controller = resolve_unquoted_ref(match[3], string_bindings)
       # `only:`/`except:` may sit behind other options (`as:`, `param:`,
       # `name:`), so scan the whole statement rather than anchoring them
       # to the controller argument.
@@ -1337,7 +1337,7 @@ module Analyzer::Elixir
       # without an id) drops the `/:id` member segment and omits `:index`
       # from the default action set. A `param:` option renames the member
       # capture (`param: "tenant_id"` → `/tenants/:tenant_id`).
-      singleton = statement.matches?(/\bsingleton:\s*true\b/)
+      singleton = match[1] == "resource" || statement.matches?(/\bsingleton:\s*true\b/)
       param_name = statement.match(/\bparam:\s*["']?(\w+)["']?/).try(&.[1]) || "id"
       member = singleton ? base_path : "#{base_path}/:#{param_name}"
 

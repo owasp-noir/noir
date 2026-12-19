@@ -2,6 +2,7 @@ require "../../spec_helper"
 require "file_utils"
 require "../../../src/models/code_locator"
 require "../../../src/analyzer/analyzers/elixir/absinthe"
+require "../../../src/analyzer/analyzers/elixir/elixir_phoenix"
 
 private def scan_absinthe_projects(files : Hash(String, String)) : Array(String)
   temp_dir = File.tempname("absinthe_projects")
@@ -15,6 +16,23 @@ private def scan_absinthe_projects(files : Hash(String, String)) : Array(String)
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(temp_dir)])
   Analyzer::Elixir::Absinthe.new(options).analyze.map(&.url).sort!
+ensure
+  CodeLocator.instance.clear_all
+  FileUtils.rm_rf(temp_dir) if temp_dir
+end
+
+private def scan_phoenix_routes(files : Hash(String, String)) : Array(String)
+  temp_dir = File.tempname("phoenix_routes")
+  CodeLocator.instance.clear_all
+  files.each do |name, content|
+    path = File.join(temp_dir, name)
+    Dir.mkdir_p(File.dirname(path))
+    File.write(path, content)
+    CodeLocator.instance.register_file(path, content)
+  end
+  options = create_test_options
+  options["base"] = YAML::Any.new([YAML::Any.new(temp_dir)])
+  Analyzer::Elixir::Phoenix.new(options).analyze.map { |endpoint| "#{endpoint.method} #{endpoint.url}" }.sort!
 ensure
   CodeLocator.instance.clear_all
   FileUtils.rm_rf(temp_dir) if temp_dir
@@ -62,6 +80,29 @@ describe "Absinthe Mix project namespaces" do
     endpoints.should eq([
       "/graphql#Query.alphaOnly",
       "/graphql#Query.betaOnly",
+    ])
+  end
+end
+
+describe "Phoenix singular resources" do
+  it "emits singleton REST routes without an id segment" do
+    routes = scan_phoenix_routes({
+      "lib/app_web/router.ex" => <<-ELIXIR,
+        defmodule AppWeb.Router do
+          use AppWeb, :router
+          resource "/session", SessionController
+        end
+        ELIXIR
+    })
+
+    routes.should eq([
+      "DELETE /session",
+      "GET /session",
+      "GET /session/edit",
+      "GET /session/new",
+      "PATCH /session",
+      "POST /session",
+      "PUT /session",
     ])
   end
 end
