@@ -1053,7 +1053,27 @@ module Analyzer::Javascript
           stripped = stripped[(close + 2)..].lstrip
         end
       end
-      stripped.starts_with?(%("use server")) || stripped.starts_with?(%('use server'))
+
+      directive_size = if stripped.starts_with?(%("use server")) || stripped.starts_with?(%('use server'))
+                         12
+                       else
+                         return false
+                       end
+      tail = stripped[directive_size..]
+      loop do
+        tail = tail.lstrip(" \t\r")
+        if tail.starts_with?("//")
+          newline = tail.index('\n')
+          tail = newline ? tail[newline..] : ""
+        elsif tail.starts_with?("/*")
+          close = tail.index("*/") || return false
+          tail = tail[(close + 2)..]
+        else
+          break
+        end
+      end
+      tail = tail.lstrip(" \t\r")
+      tail.empty? || tail.starts_with?(";") || tail.starts_with?("\n")
     end
 
     private def normalize_url(url : String, keep_index : Bool = false) : String
