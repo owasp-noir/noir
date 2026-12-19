@@ -65,10 +65,11 @@ module Analyzer::Elixir
 
       files = get_files_by_extension(".ex").reject { |path| ElixirEngine.test_path?(base_relative_path(path)) }
 
-      # Gather socket mappings and channel modules in one pass. The content
-      # cache made the former second read cheap, but iterating and looking up
-      # every source file twice still added work to each Elixir scan.
-      files.each do |path|
+      # A file's topic mappings and channel modules are independent, so parse
+      # them concurrently and merge in source-file order for stable results.
+      per_file = ordered_parallel_analyze(files) do |path|
+        file_topics = {} of String => String
+        file_modules = [] of ChannelModule
         content = read_file_content(path)
         if content.includes?("channel")
           source = if content.includes?("\"\"\"") || content.includes?("'''")
@@ -76,14 +77,20 @@ module Analyzer::Elixir
                    else
                      content
                    end
-          source.scan(CHANNEL_DECL) { |m| topics[m[2]] = m[1] }
+          source.scan(CHANNEL_DECL) { |m| file_topics[m[2]] = m[1] }
         end
         if content.matches?(CHANNEL_USE_EVIDENCE)
-          collect_modules(content, path, modules)
+          collect_modules(content, path, file_modules)
         end
+        {file_topics, file_modules}
       rescue e
         logger.debug "Error analyzing Phoenix channel source #{path}: #{e}"
-        next
+        nil
+      end
+
+      per_file.each do |file_topics, file_modules|
+        file_topics.each { |declared, topic| topics[declared] = topic }
+        modules.concat(file_modules)
       end
 
       emit(modules, topics)
