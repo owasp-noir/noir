@@ -384,7 +384,6 @@ module Analyzer::Kotlin
 
         Noir::TreeSitter.parse_kotlin(content) do |root|
           package_name = Noir::TreeSitterKotlinParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
 
           if interface_candidate
             Noir::TreeSitterKotlinRouteExtractor.extract_interface_routes_from(
@@ -806,10 +805,7 @@ module Analyzer::Kotlin
       # 4 + 2N. Same shape as the Java Spring analyzer's
       # parse-once pipeline.
       Noir::TreeSitter.parse_kotlin(content) do |root|
-        # Skip files without a package declaration — legacy filter that
-        # avoids scanning test stubs / throwaway snippets.
         package_name = Noir::TreeSitterKotlinParameterExtractor.extract_package_name_from(root, content)
-        next if package_name.empty?
         imports = Noir::TreeSitterKotlinParameterExtractor.extract_imports_from(root, content)
 
         project_root = project_root_for(path)

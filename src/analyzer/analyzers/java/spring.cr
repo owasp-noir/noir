@@ -202,10 +202,7 @@ module Analyzer::Java
           # detection, route discovery, consumes lookup, and
           # parameter walks all consume `root`.
           Noir::TreeSitter.parse_java(content) do |root|
-            # Skip files without a package declaration — legacy filter
-            # that avoids scanning test stubs / throwaway snippets.
             package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
-            next if package_name.empty?
 
             index_spring_annotations(root, content, path)
             dto_index = with_jackson_defaults(dto_builder.build_for_with_root(path, content, root), path)
@@ -615,7 +612,6 @@ module Analyzer::Java
 
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
 
           visible_meta_mappings = visible_meta_annotation_mappings(path, content, package_name, meta_annotation_index)
           constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, java_project_constants(path))
