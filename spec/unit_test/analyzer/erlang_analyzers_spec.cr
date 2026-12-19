@@ -285,6 +285,19 @@ describe "Analyzer::Erlang::Cowboy" do
 end
 
 describe "Analyzer::Erlang::Elli" do
+  it "ignores lookalike handler files whose only Elli text is in a module name" do
+    files = {
+      "src/not_elli.erl" => <<-ERL,
+        -module(not_elli).
+        handle('GET', [<<"fake">>], Req) -> {ok, [], Req}.
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      Analyzer::Erlang::Elli.new(options).analyze.should be_empty
+    end
+  end
+
   it "finds a delegated route function when dispatcher calls are nested" do
     files = {
       "src/nested_elli.erl" => <<-ERL,

@@ -25,6 +25,7 @@ module Analyzer::Erlang
     CLAUSE_HEAD_REGEX = /\A\s*([a-z][A-Za-z0-9_@]*)\s*\(\s*(?:'([A-Za-z]+)'|<<\s*"([A-Za-z]+)"\s*>>|~[bB]?"([A-Za-z]+)"|([A-Z_][A-Za-z0-9_]*))\s*,\s*\[/
     HANDLE_CALL_START = /\bhandle\s*\(/
     ROUTE_CALL_START  = /\A\s*([a-z][A-Za-z0-9_@]*)\s*\(/
+    ELLI_MARKER_REGEX = /\b(?:elli_handler\b|elli_request\s*:)/
     NEXT_FUNC_HEAD    = /\A[a-z][A-Za-z0-9_@]*\s*\(/
     NEXT_HANDLE_LINE  = /\A\s*handle\s*\(/
     MAX_HEAD_LINES    = 10
@@ -64,7 +65,10 @@ module Analyzer::Erlang
       return endpoints unless content.includes?("elli")
       return endpoints unless content.matches?(/\bhandle\s*\(/)
 
-      process_file(path, Helper.mask_ifdef_test(Helper.strip_erlang_comments(content)), endpoints)
+      cleaned = Helper.mask_ifdef_test(Helper.strip_erlang_comments(content))
+      return endpoints unless cleaned.matches?(ELLI_MARKER_REGEX)
+
+      process_file(path, cleaned, endpoints)
       endpoints
     end
 
