@@ -102,6 +102,8 @@ module Noir::CrystalCalleeExtractor
 
   private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
     line.scan(RECEIVER_CALL_REGEX) do |match|
+      next unless code_position?(line, match.begin(0))
+
       name = match[1]
       next if skip_callee?(name)
 
@@ -109,6 +111,8 @@ module Noir::CrystalCalleeExtractor
     end
 
     line.scan(BARE_CALL_REGEX) do |match|
+      next unless code_position?(line, match.begin(0))
+
       name = match[1]
       next if skip_callee?(name)
 
