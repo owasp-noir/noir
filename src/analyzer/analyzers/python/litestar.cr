@@ -88,8 +88,9 @@ module Analyzer::Python
         source = read_file_content(path)
         next unless source.includes?("litestar")
 
-        collect_dependency_keys(path, source)
-        collect_router_edges(path, current_base_path, source, routers, edges)
+        lines = litestar_code_lines(source)
+        collect_dependency_keys(path, source, lines)
+        collect_router_edges(path, current_base_path, source, lines, routers, edges)
       end
       children = edges.map(&.[2]).to_set
       routers.each { |router| @handler_prefixes[router] = [""] unless children.includes?(router) }
@@ -111,15 +112,7 @@ module Analyzer::Python
     private def analyze_file(path : ::String,
                              source : ::String,
                              definition_base_path : ::String)
-      lines = source.split("\n")
-      docstrings = Helper.docstring_line_flags(lines)
-      lines = lines.map_with_index do |line, index|
-        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
-          ""
-        else
-          strip_python_comment(line)
-        end
-      end
+      lines = litestar_code_lines(source)
       controller_prefixes = collect_controller_prefixes(lines)
 
       lines.each_with_index do |line, line_index|
@@ -260,19 +253,10 @@ module Analyzer::Python
     # {router, router path, entry} per `route_handlers` entry. An entry is
     # resolved to where it is declared: a local name, a name imported from
     # another module, `module.name`, or an inline `Router(...)`.
-    private def collect_router_edges(path : ::String, base_path : ::String, source : ::String,
+    private def collect_router_edges(path : ::String, base_path : ::String, source : ::String, lines : Array(::String),
                                      routers : Set(::String), edges : Array(Tuple(::String, ::String, ::String))) : Nil
       return unless source.includes?("Router") || source.includes?("Litestar")
-      lines = source.split("\n")
-      docstrings = Helper.docstring_line_flags(lines)
-      code_lines = lines.map_with_index do |line, index|
-        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
-          ""
-        else
-          strip_python_comment(line)
-        end
-      end
-      code = code_lines.join("\n")
+      code = lines.join("\n")
       return unless code.includes?("Router") || code.includes?("Litestar")
       symbols = nil
       call_end = -1
@@ -430,18 +414,9 @@ module Analyzer::Python
       nil
     end
 
-    private def collect_dependency_keys(path : ::String, source : ::String) : Nil
+    private def collect_dependency_keys(path : ::String, source : ::String, code_lines : Array(::String)) : Nil
       return unless source.includes?("Provide") || source.includes?("dependencies")
       keys = Set(::String).new
-      lines = source.split("\n")
-      docstrings = Helper.docstring_line_flags(lines)
-      code_lines = lines.map_with_index do |line, index|
-        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
-          ""
-        else
-          strip_python_comment(line)
-        end
-      end
       code = code_lines.join("\n")
       code.scan(PROVIDE_KEY_RE) { |m| keys << m[1] }
       code_lines.each_with_index do |line, index|
@@ -451,6 +426,18 @@ module Analyzer::Python
       return if keys.empty?
       @dependency_keys[path] = keys
       @app_dependency_keys.concat(keys) if code.matches?(LITESTAR_APP_RE)
+    end
+
+    private def litestar_code_lines(source : ::String) : Array(::String)
+      lines = source.split("\n")
+      docstrings = Helper.docstring_line_flags(lines)
+      lines.map_with_index do |line, index|
+        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+          ""
+        else
+          strip_python_comment(line)
+        end
+      end
     end
 
     private def dependency_key?(path : ::String, name : ::String) : Bool
