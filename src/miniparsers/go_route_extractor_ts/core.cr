@@ -579,11 +579,38 @@ module Noir
     # Whether `source` binds `name` anywhere (see `each_binding`).
     private def binds_name?(name : String, source : String) : Bool
       return false unless source.includes?(name)
-      found = false
-      Noir::TreeSitter.parse_go(source) do |root|
-        each_binding(name, root, source) { found = true }
+      binding_names(source).includes?(name)
+    end
+
+    # `mark_unbound_static` may ask about several route receivers across the
+    # same package. Cache each source's binding names once so those lookups
+    # do not parse every sibling file for every static registration.
+    @@binding_names_memo = Hash(UInt64, Set(String)).new
+    @@binding_names_mutex = Mutex.new
+    Noir::ExtractionResultCache.register_clearer { @@binding_names_mutex.synchronize { @@binding_names_memo.clear } }
+
+    private def binding_names(source : String) : Set(String)
+      key = Noir::ExtractionResultCache.key(source, "go_route_binding_names")
+      Noir::ExtractionResultCache.fetch(@@binding_names_memo, key, @@binding_names_mutex) do
+        names = Set(String).new
+        Noir::TreeSitter.parse_go(source) do |root|
+          Noir::TreeSitter.walk(root) do |node|
+            list = case Noir::TreeSitter.node_type(node)
+                   when "short_var_declaration", "assignment_statement"
+                     Noir::TreeSitter.field(node, "left")
+                   when "var_spec"
+                     Noir::TreeSitter.field(node, "value") ? node : nil
+                   when "parameter_declaration"
+                     node
+                   end
+            next unless list
+            Noir::TreeSitter.each_named_child(list) do |child|
+              names << Noir::TreeSitter.node_text(child, source) if Noir::TreeSitter.node_type(child) == "identifier"
+            end
+          end
+        end
+        names
       end
-      found
     end
 
     # Each node under `root` that binds `name`: `name := ...`, `name = ...`,
