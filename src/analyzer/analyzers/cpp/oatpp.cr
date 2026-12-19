@@ -22,8 +22,7 @@ module Analyzer::Cpp
 
     HTTP_VERBS = Set{"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
 
-    ENDPOINT_REGEX       = /\bENDPOINT\s*\(/
-    ENDPOINT_ASYNC_REGEX = /\bENDPOINT_ASYNC\s*\(/
+    ENDPOINT_CALL_RE = /\b(ENDPOINT_ASYNC|ENDPOINT)\s*\(/
     PATH_PARAM_REGEX     = /\{([^{}\/]+)\}/
 
     # Precompiled unions for analyze_file's two per-file evidence gates, so
@@ -57,12 +56,8 @@ module Analyzer::Cpp
 
       source = Noir::CppCalleeExtractor.strip_comments(source)
 
-      each_macro(source, ENDPOINT_REGEX) do |args, close_paren, call_start|
-        emit_endpoint(path, source, args, close_paren, call_start, include_callee, async: false)
-      end
-
-      each_macro(source, ENDPOINT_ASYNC_REGEX) do |args, close_paren, call_start|
-        emit_endpoint(path, source, args, close_paren, call_start, include_callee, async: true)
+      each_macro(source) do |args, close_paren, call_start, async|
+        emit_endpoint(path, source, args, close_paren, call_start, include_callee, async: async)
       end
     end
 
@@ -97,16 +92,15 @@ module Analyzer::Cpp
       result << endpoint
     end
 
-    private def each_macro(source : String, regex : Regex, &block : Array(String), Int32, Int32 ->)
-      Noir::CppCalleeExtractor.each_code_match(source, regex) do |match|
+    private def each_macro(source : String, &block : Array(String), Int32, Int32, Bool ->)
+      Noir::CppCalleeExtractor.each_code_match(source, ENDPOINT_CALL_RE) do |match|
         call_start = match.byte_begin(0)
-        open_paren = Noir::CppCalleeExtractor.find_next_code_char(source, '(', call_start)
-        next unless open_paren
+        open_paren = match.byte_end(0) - 1
         close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')')
         next unless close_paren
 
         args = split_top_level_args(source.byte_slice(open_paren + 1, close_paren - open_paren - 1))
-        block.call(args, close_paren, call_start)
+        block.call(args, close_paren, call_start, match[1] == "ENDPOINT_ASYNC")
       end
     end
 
