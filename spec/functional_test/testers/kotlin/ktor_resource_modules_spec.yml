@@ -1,0 +1,7 @@
+fixture: fixtures/kotlin/ktor_resource_modules/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/service-a"
+    method: "GET"
+  - url: "/service-b"
+    method: "GET"

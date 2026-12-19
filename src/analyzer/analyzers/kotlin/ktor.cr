@@ -19,8 +19,8 @@ module Analyzer::Kotlin
       route_sources = [] of {String, String, String}
       model_sources_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
       project_constants = ConstantIndex.new
-      raw_resources_by_base = Hash(String, Array(Noir::TreeSitterKotlinKtorRouteExtractor::RawResource)).new do |hash, key|
-        hash[key] = [] of Noir::TreeSitterKotlinKtorRouteExtractor::RawResource
+      raw_resources_by_base = Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})).new do |hash, key|
+        hash[key] = [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
       end
       kotlin_files.each do |path|
         base = configured_base_for(path)
@@ -30,9 +30,12 @@ module Analyzer::Kotlin
 
         # `@Resource` classes may live in a shared module separate from
         # the route files (Ktor KMP `commonMain`), so collect them across
-        # the whole configured base before composing type-safe-route paths.
+        # the configured base before composing type-safe-route paths.
         if content.includes?("@Resource") && Noir::KotlinSourceMask.visible(content).includes?("@Resource")
-          raw_resources_by_base[base].concat(Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(content))
+          module_root = module_root_for(path, base)
+          Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(content).each do |resource|
+            raw_resources_by_base[base] << {resource, module_root}
+          end
         end
         route_sources << {path, base, content} if KotlinEngine.potential_ktor_route_file?(content)
         # The later model lookup only matches class/object declarations.
@@ -46,9 +49,14 @@ module Analyzer::Kotlin
       end
       project_constants.finalize
 
-      resource_paths_by_base = Hash(String, Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource)).new
-      raw_resources_by_base.each do |base, raw_resources|
-        resource_paths_by_base[base] = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resources(raw_resources)
+      resource_paths_by_module = Hash(Tuple(String, String), Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource)).new
+      route_sources.each do |path, base, _content|
+        module_root = module_root_for(path, base)
+        key = {base, module_root}
+        next if resource_paths_by_module.has_key?(key)
+        entries = raw_resources_by_base[base]? || [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
+        resources = resources_for_module(entries, module_root)
+        resource_paths_by_module[key] = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resources(resources)
       end
 
       parsed_by_base = Hash(String, Array(MountPrefixes::Source)).new do |hash, key|
@@ -56,8 +64,8 @@ module Analyzer::Kotlin
       end
       route_sources.each do |path, base, content|
         string_constants = project_constants.constants_for(base)
-        resource_paths = resource_paths_by_base[base]? || Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource).new
-        module_root = Noir::PathScope.marker_root(path, base, {"/src/main/kotlin/", "/src/"}) || File.dirname(path)
+        module_root = module_root_for(path, base)
+        resource_paths = resource_paths_by_module[{base, module_root}]? || Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource).new
         parsed_by_base[base] << MountPrefixes::Source.new(path, module_root,
           Noir::TreeSitterKotlinKtorRouteExtractor.extract_file_routes(
             content, string_constants, resource_paths,
@@ -84,6 +92,34 @@ module Analyzer::Kotlin
 
       Fiber.yield
       @result
+    end
+
+    private def module_root_for(path : String, base : String) : String
+      Noir::PathScope.marker_root(path, base, {"/src/main/kotlin/", "/src/"}) || File.dirname(path)
+    end
+
+    # Prefer resources declared inside the route module. A uniquely declared
+    # resource from another module remains visible for shared KMP/common code;
+    # duplicate external declarations are left unresolved instead of picking
+    # whichever source happened to be visited first.
+    private def resources_for_module(
+      entries : Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}),
+      module_root : String,
+    ) : Array(Noir::TreeSitterKotlinKtorRouteExtractor::RawResource)
+      by_name = Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})).new do |hash, key|
+        hash[key] = [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
+      end
+      entries.each { |entry| by_name[entry[0].qualified_name] << entry }
+      selected = [] of Noir::TreeSitterKotlinKtorRouteExtractor::RawResource
+      by_name.each_value do |candidates|
+        local = candidates.select { |_, root| root == module_root }
+        if local.empty?
+          next unless candidates.map(&.[1]).uniq.size == 1
+          local = candidates
+        end
+        local.each { |resource, _root| selected << resource }
+      end
+      selected
     end
 
     # A route declared in `fun Route.userRoutes()` lives under every prefix
