@@ -53,22 +53,32 @@ module Analyzer::Dart
       test_path?(path, base_path_for(path, base_paths))
     end
 
-    # Pull the contents of a leading single/double-quoted string literal
-    # from an argument expression, honouring backslash escapes. Returns
-    # nil when the expression doesn't start with a string literal.
+    # Pull the contents of a leading Dart string literal from an argument
+    # expression, including raw and triple-quoted forms. Returns nil when
+    # the expression doesn't start with a string literal.
     def extract_string_literal(text : String) : String?
       stripped = text.strip
       return if stripped.empty?
-      quote = stripped[0]
+      chars = stripped.chars
+      raw = (chars[0] == 'r' || chars[0] == 'R') && (chars[1]? == '"' || chars[1]? == '\'')
+      quote_index = raw ? 1 : 0
+      quote = chars[quote_index]?
       return unless quote == '"' || quote == '\''
-      i = 1
-      while i < stripped.size
-        c = stripped[i]
-        if c == '\\' && i + 1 < stripped.size
+      triple = chars[quote_index + 1]? == quote && chars[quote_index + 2]? == quote
+      delimiter_size = triple ? 3 : 1
+      content_start = quote_index + delimiter_size
+      i = content_start
+      while i < chars.size
+        c = chars[i]
+        if !raw && c == '\\' && i + 1 < chars.size
           i += 2
           next
         end
-        return stripped[1...i] if c == quote
+        if triple
+          return chars[content_start...i].join if c == quote && chars[i + 1]? == quote && chars[i + 2]? == quote
+        elsif c == quote
+          return chars[content_start...i].join
+        end
         i += 1
       end
       nil

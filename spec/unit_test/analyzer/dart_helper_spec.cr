@@ -32,6 +32,11 @@ describe Analyzer::Dart::Helper do
       Analyzer::Dart::Helper.extract_string_literal(%(  "/index.html"  )).should eq("/index.html")
     end
 
+    it "reads raw and triple-quoted literals" do
+      Analyzer::Dart::Helper.extract_string_literal(%(r'/raw/path')).should eq("/raw/path")
+      Analyzer::Dart::Helper.extract_string_literal(%(R"""/triple/path""")).should eq("/triple/path")
+    end
+
     it "returns nil for non-literal expressions" do
       Analyzer::Dart::Helper.extract_string_literal("RouteRoot()").should be_nil
     end
