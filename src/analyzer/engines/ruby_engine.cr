@@ -379,15 +379,19 @@ module Analyzer::Ruby
 
     # String#lines omits line-feed bytes, while source-position helpers use
     # byte offsets into the original buffer. Keep offsets aligned across
-    # lines, including CRLF input whose line entries retain the carriage
-    # return byte.
+    # LF and CRLF input, both of which String#lines removes from each entry.
     protected def ruby_line_offsets(source : String, lines : Array(String)) : Array(Int32)
       offsets = [] of Int32
       offset = 0
       lines.each do |line|
         offsets << offset
         offset += line.bytesize
-        offset += 1 if offset < source.bytesize && source.byte_at(offset) == '\n'.ord
+        if offset < source.bytesize && source.byte_at(offset) == '\r'.ord
+          offset += 1
+          offset += 1 if offset < source.bytesize && source.byte_at(offset) == '\n'.ord
+        elsif offset < source.bytesize && source.byte_at(offset) == '\n'.ord
+          offset += 1
+        end
       end
       offsets
     end
