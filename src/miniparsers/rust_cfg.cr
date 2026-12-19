@@ -132,30 +132,38 @@ module Noir::RustCfg
         end
 
         if peek == '/'.ord && @bytes[@index + 1]? == '/'.ord
-          @index += 2
-          while byte = peek
-            break if byte == '\n'.ord
-            @index += 1
-          end
+          skip_line_comment
         elsif peek == '/'.ord && @bytes[@index + 1]? == '*'.ord
-          @index += 2
-          depth = 1
-          while @index + 1 < @bytes.size && depth > 0
-            if @bytes[@index] == '/'.ord && @bytes[@index + 1] == '*'.ord
-              depth += 1
-              @index += 2
-            elsif @bytes[@index] == '*'.ord && @bytes[@index + 1] == '/'.ord
-              depth -= 1
-              @index += 2
-            else
-              @index += 1
-            end
-          end
-          @index = @bytes.size if depth > 0
+          skip_block_comment
         else
           break
         end
       end
+    end
+
+    private def skip_line_comment
+      @index += 2
+      while byte = peek
+        break if byte == '\n'.ord
+        @index += 1
+      end
+    end
+
+    private def skip_block_comment
+      @index += 2
+      depth = 1
+      while @index + 1 < @bytes.size && depth > 0
+        if @bytes[@index] == '/'.ord && @bytes[@index + 1] == '*'.ord
+          depth += 1
+          @index += 2
+        elsif @bytes[@index] == '*'.ord && @bytes[@index + 1] == '/'.ord
+          depth -= 1
+          @index += 2
+        else
+          @index += 1
+        end
+      end
+      @index = @bytes.size if depth > 0
     end
 
     private def consume(char : Char) : Bool
@@ -171,6 +179,16 @@ module Noir::RustCfg
       quoted = false
       escaped = false
       while byte = peek
+        unless quoted
+          if byte == '/'.ord && @bytes[@index + 1]? == '/'.ord
+            skip_line_comment
+            next
+          elsif byte == '/'.ord && @bytes[@index + 1]? == '*'.ord
+            skip_block_comment
+            next
+          end
+        end
+
         if quoted
           if escaped
             escaped = false
