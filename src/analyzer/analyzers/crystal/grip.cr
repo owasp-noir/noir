@@ -205,7 +205,7 @@ module Analyzer::Crystal
       # `context.fetch_*`; bail before the six includes? probes.
       return Param.new("", "", "") unless content.includes?("context.fetch_")
 
-      if content.includes?("context.fetch_path_params")
+      if crystal_code_marker?(content, "context.fetch_path_params[")
         # Extract parameter name from context.fetch_path_params["param_name"]
         if match = content.match(/context\.fetch_path_params\["(.+?)"\]/)
           param_name = match[1]
@@ -213,35 +213,35 @@ module Analyzer::Crystal
         end
       end
 
-      if content.includes?("context.fetch_query_params")
+      if crystal_code_marker?(content, "context.fetch_query_params[")
         if match = content.match(/context\.fetch_query_params\["(.+?)"\]/)
           param_name = match[1]
           return Param.new(param_name, "", "query")
         end
       end
 
-      if content.includes?("context.fetch_form_params")
+      if crystal_code_marker?(content, "context.fetch_form_params[")
         if match = content.match(/context\.fetch_form_params\["(.+?)"\]/)
           param_name = match[1]
           return Param.new(param_name, "", "form")
         end
       end
 
-      if content.includes?("context.fetch_json_params")
+      if crystal_code_marker?(content, "context.fetch_json_params[")
         if match = content.match(/context\.fetch_json_params\["(.+?)"\]/)
           param_name = match[1]
           return Param.new(param_name, "", "json")
         end
       end
 
-      if content.includes?("context.fetch_headers")
+      if crystal_code_marker?(content, "context.fetch_headers[")
         if match = content.match(/context\.fetch_headers\["(.+?)"\]/)
           param_name = match[1]
           return Param.new(param_name, "", "header")
         end
       end
 
-      if content.includes?("context.fetch_cookies")
+      if crystal_code_marker?(content, "context.fetch_cookies[")
         if match = content.match(/context\.fetch_cookies\["(.+?)"\]/)
           param_name = match[1]
           return Param.new(param_name, "", "cookie")

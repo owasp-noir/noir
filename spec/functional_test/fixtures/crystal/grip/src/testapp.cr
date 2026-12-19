@@ -92,3 +92,4 @@ app.run
 
 # Route syntax inside a normal string is documentation, not a route.
 ROUTE_DOC = "Example: get '/quoted-grip-ghost'"
+PARAM_DOC = "context.fetch_query_params[\"ghost\"]"

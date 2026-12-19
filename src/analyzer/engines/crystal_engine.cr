@@ -663,6 +663,17 @@ module Analyzer::Crystal
       Noir::CrystalCalleeExtractor.code_position?(content, byte_offset)
     end
 
+    # Parameter readers use quoted keys, but the accessor itself must be
+    # executable code rather than text inside a string literal.
+    protected def crystal_code_marker?(content : String, marker : String) : Bool
+      offset = 0
+      while position = content.index(marker, offset)
+        return true if crystal_code_position?(content, position)
+        offset = position + marker.bytesize
+      end
+      false
+    end
+
     # Match the first `verb "/path"` / `verb("/path")` on a comment-stripped
     # line. Quote gate skips the PCRE2 scan on lines with no string
     # literal. Returns an empty endpoint when nothing matches.
