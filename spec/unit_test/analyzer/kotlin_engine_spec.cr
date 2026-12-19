@@ -27,4 +27,17 @@ describe Analyzer::Kotlin::KotlinEngine do
       Analyzer::Kotlin::KotlinEngine.test_path?(path).should be_false
     end
   end
+
+  it "ignores Java type references in comments and Kotlin string literals" do
+    source = <<-KOTLIN
+      package demo
+      // CommentClient.ROUTES
+      object Routes {
+        val docs = """DocumentedClient.ROUTES"""
+        val route = Service.ROUTES
+      }
+      KOTLIN
+
+    Analyzer::Kotlin::KotlinEngine.referenced_java_type_names(source).should eq(Set{"Service"})
+  end
 end
