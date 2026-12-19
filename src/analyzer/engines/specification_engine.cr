@@ -857,7 +857,9 @@ module Analyzer::Specification
       values = Set(String).new
       if entries = node.try(&.as_a?)
         entries.each do |entry|
-          values << value if value = entry.as_s?
+          if value = entry.as_s?
+            values << value
+          end
         end
       end
       values
@@ -867,7 +869,9 @@ module Analyzer::Specification
       values = Set(String).new
       if entries = node.try(&.as_a?)
         entries.each do |entry|
-          values << value if value = entry.as_s?
+          if value = entry.as_s?
+            values << value
+          end
         end
       end
       values
