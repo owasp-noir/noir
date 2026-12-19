@@ -209,6 +209,7 @@ module Analyzer::Erlang
         end
       end
 
+      compile_range_idx = 0
       line_no = 0
       line_byte_offset = 0
 
@@ -219,7 +220,13 @@ module Analyzer::Erlang
           while m = ROUTE_TUPLE_START.match(line, offset)
             byte_start = line_byte_offset + m.byte_begin(0)
             if tuple = balanced_span(cleaned, byte_start, '{', '}', MAX_TUPLE_LINES)
-              compiled = route_table_file || compile_ranges.any? { |range| byte_start > range[0] && byte_start < range[1] }
+              while compile_range_idx < compile_ranges.size && byte_start > compile_ranges[compile_range_idx][1]
+                compile_range_idx += 1
+              end
+              compiled = route_table_file
+              if !compiled && (range = compile_ranges[compile_range_idx]?)
+                compiled = byte_start > range[0] && byte_start < range[1]
+              end
               entries << RawRouteEntry.new(line_no, tuple, false, compiled)
             end
             offset = m.begin(0) + 1
