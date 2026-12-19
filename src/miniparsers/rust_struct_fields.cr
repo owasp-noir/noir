@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./rust_cfg"
 
 # Wire names of a Rust source's named-field structs, the way serde and
 # Rocket's `FromForm` read them (deserr's `#[deserr(rename_all = camelCase)]`
@@ -40,7 +41,8 @@ module Noir::RustStructFields
       when "line_comment", "block_comment"
         next
       when "struct_item"
-        if (name = Noir::TreeSitter.field(child, "name")) && (shape = fields_of(child, attrs, source))
+        test_only = attrs.any? { |attr| RustCfg.test_only_attribute?(attr) }
+        if !test_only && (name = Noir::TreeSitter.field(child, "name")) && (shape = fields_of(child, attrs, source))
           structs[Noir::TreeSitter.node_text(name, source)] ||= shape
         end
         attrs.clear
@@ -64,7 +66,9 @@ module Noir::RustStructFields
       when "attribute_item"
         attrs << Noir::TreeSitter.node_text(child, source)
       when "field_declaration"
-        if attrs.any?(&.matches?(FLATTEN_RE))
+        if attrs.any? { |attr| RustCfg.test_only_attribute?(attr) }
+          # The field does not exist in production builds.
+        elsif attrs.any?(&.matches?(FLATTEN_RE))
           if attrs.none?(&.matches?(OMIT_RE)) && (type = Noir::TreeSitter.field(child, "type"))
             flattened << Noir::TreeSitter.node_text(type, source)
           end
