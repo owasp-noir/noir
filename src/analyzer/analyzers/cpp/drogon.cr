@@ -30,7 +30,7 @@ module Analyzer::Cpp
     # may follow a type (`std::vector<internal::HttpConstraint>{Patch}`).
     METHOD_BLOCK = /\{([^{}]*\b(?:Get|Post|Put|Delete|Patch|Head|Options)\b[^{}]*)\}/
 
-    REGEX_REGISTER_HANDLER = /app\(\)\s*\.?\s*registerHandler(?:ViaRegex)?\s*\(\s*"([^"]+)"/
+    REGEX_REGISTER_HANDLER = /app\(\)\s*\.?\s*(registerHandler(?:ViaRegex)?)\s*\(/
 
     # Crystal recompiles an interpolated regex literal on every evaluation
     # (a full PCRE2 JIT compile). The macro set is fixed, so precompile its
@@ -99,28 +99,25 @@ module Analyzer::Cpp
       # Each call's scans stop at the next call, so an unclosed `(` costs one
       # call's worth of text rather than the rest of the file.
       matches = [] of Regex::MatchData
-      content.scan(REGEX_REGISTER_HANDLER) { |match| matches << match }
+      Noir::CppCalleeExtractor.each_code_match(content, REGEX_REGISTER_HANDLER) { |match| matches << match }
       line_number = 1
       line_pos = 0
 
       matches.each_with_index do |match, match_index|
-        raw_route = match[1]
-        via_regex = (match[0].includes?("registerHandlerViaRegex"))
-        clean_path, path_params, query_params = normalize_drogon_path(raw_route, via_regex)
-
         match_start = match.byte_begin(0)
         limit = matches[match_index + 1]?.try(&.byte_begin(0)) || content.bytesize
-        # The match starts at `app()`; skip to registerHandler's own `(`.
-        call_name = content.byte_index("registerHandler", match_start) || match_start
-        open_paren = Noir::CppCalleeExtractor.find_next_code_char(content, '(', call_name, limit)
-        close_paren = open_paren && Noir::CppCalleeExtractor.find_matching_delimiter(content, open_paren, '(', ')', limit)
+        open_paren = match.byte_end(0) - 1
+        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(content, open_paren, '(', ')', limit)
         call_end = close_paren || limit
 
-        args = if open_paren && close_paren
+        args = if close_paren
                  split_top_level_args(content.byte_slice(open_paren + 1, close_paren - open_paren - 1))
                else
                  [] of String
                end
+        raw_route = unquote(args.first? || "") || next
+        via_regex = match[1].includes?("ViaRegex")
+        clean_path, path_params, query_params = normalize_drogon_path(raw_route, via_regex)
         method_list = args.skip(2).reverse_each.compact_map do |arg|
           arg.match(METHOD_BLOCK)
         end.first?
