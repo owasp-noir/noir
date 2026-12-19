@@ -72,6 +72,7 @@ module Analyzer::Asp
     # opposite guard.
     POST_METHOD_RE  = /request\s*\.\s*servervariables\s*(?:\.\s*item\s*)?\(\s*"request_method"\s*\)\s*=\s*"post"/i
     CONTINUATION_RE = /_[ \t]*\r?\n/
+    HTML_COMMENT_RE = /<!--[\s\S]*?-->/
 
     # Fragments that are included rather than requested. The include
     # graph below is the real filter; these catch the conventional cases
@@ -337,9 +338,12 @@ module Analyzer::Asp
     # the dominant Classic ASP shape where one URL renders on GET and
     # handles the submission on POST.
     private def self_posting_form?(raw : String, path : String) : Bool
-      basename = File.basename(path).downcase
+      return false unless raw.matches?(FORM_TAG_RE)
 
-      raw.scan(FORM_TAG_RE) do |match|
+      basename = File.basename(path).downcase
+      markup = raw.gsub(HTML_COMMENT_RE, " ")
+
+      markup.scan(FORM_TAG_RE) do |match|
         action = match[1].match(FORM_ACTION_RE)
         # No action attribute at all posts to the current URL.
         return true unless action
