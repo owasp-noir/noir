@@ -10,6 +10,7 @@ module Urls =
     let profile = "/profile"
 
 let private privateDashboard = "/private-dashboard"
+let [<Literal>] literalStatus = "/literal-status"
 
 let apiApp =
     choose [
@@ -21,6 +22,7 @@ let apiApp =
                 route "/products" >=> listProducts
                 route Urls.home    >=> showHome
                 route privateDashboard >=> showPrivateDashboard
+                route literalStatus >=> showLiteralStatus
                 routef "/products/%i" showProduct
                 routeCif "/search/%s" searchHandler
                 routeCix "/legacy(/?)" legacyHandler
