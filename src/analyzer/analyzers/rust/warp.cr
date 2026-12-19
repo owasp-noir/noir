@@ -857,7 +857,7 @@ module Analyzer::Rust
       module_parts = parts[0...-1]
 
       candidate_module_paths(current_path, module_parts).each do |candidate|
-        next unless File.exists?(candidate)
+        candidate = walked_path?(candidate) || next
 
         if entries = cached_external_handler_callees(candidate, function_name)
           attach_rust_callees(endpoint, entries)
