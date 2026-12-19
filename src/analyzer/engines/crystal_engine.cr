@@ -93,9 +93,9 @@ module Analyzer::Crystal
       expanded_path = Noir::PathScope.expand(path)
 
       base_paths.any? do |root|
-        next false unless path_under_root?(expanded_path, root)
+        next false unless expanded_under_root?(expanded_path, root)
 
-        expanded_root = Noir::PathScope.expand(root)
+        expanded_root = expanded_root_for(root)
         expanded_root = expanded_root.rstrip('/') unless expanded_root == "/"
         relative = expanded_path[expanded_root.size..]?.try(&.lchop('/')) || ""
         relative.starts_with?("spec/")
