@@ -61,8 +61,8 @@ module Analyzer::Erlang
       endpoints = [] of Endpoint
       content = read_file_content(path)
       # Every Elli handler implements `handle/2` and references `elli`.
-      return endpoints unless content.matches?(/\bhandle\s*\(/)
       return endpoints unless content.includes?("elli")
+      return endpoints unless content.matches?(/\bhandle\s*\(/)
 
       process_file(path, Helper.mask_ifdef_test(Helper.strip_erlang_comments(content)), endpoints)
       endpoints
