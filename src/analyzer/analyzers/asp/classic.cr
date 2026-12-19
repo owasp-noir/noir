@@ -360,6 +360,8 @@ module Analyzer::Asp
         next if target.matches?(EXTERNAL_FORM_ACTION_RE)
 
         target_path = target.split('?').first.split('#').first
+        return true if target_path.empty?
+
         current_path = web_root_path(path, WEBROOT_MARKERS)
         resolved_path = target_path.starts_with?('/') ? target_path : File.join(File.dirname(current_path), target_path)
         return true if expected_paths.includes?(Noir::PathScope.expand(resolved_path).downcase)
