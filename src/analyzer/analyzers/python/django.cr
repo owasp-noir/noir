@@ -23,6 +23,7 @@ module Analyzer::Python
     @url_lists_in_progress = Set(Tuple(String, String)).new
     @django_app_config_path_cache = Hash(::String, ::String).new
     @django_app_config_candidates : Array(::String)?
+    @django_settings_files : Array(::String)?
     @visited_app_config_paths = Set(::String).new
 
     # Regular expressions for extracting Django URL configurations
@@ -3081,8 +3082,9 @@ module Analyzer::Python
     private def settings_string_values : Hash(::String, Set(::String))
       @settings_strings[@django_base_path] ||= begin
         values = Hash(::String, Set(::String)).new
-        python_source_files.each do |file|
-          next unless django_settings_path?(file) && path_under_root?(file, @django_base_path)
+        settings_files = @django_settings_files ||= python_source_files.select { |file| django_settings_path?(file) }
+        settings_files.each do |file|
+          next unless path_under_root?(file, @django_base_path)
           read_file_content(file).scan(/^([A-Z][A-Z0-9_]*)\s*=\s*[rf]?['"]([\w.]+)['"]\s*$/m) do |m|
             (values[m[1]] ||= Set(::String).new) << m[2]
           end
