@@ -127,7 +127,7 @@ describe Noir::RustRoutesMacro do
   it "skips nested block comments between route tokens" do
     source = <<-RUST
       #[routes::routes(routes(
-          "/items" /* outer /* nested */ comment */ => get(list),
+          "/items" /* ) outer /* ( nested */ comment */ => get(list),
       ))]
       struct ItemsApi;
       RUST

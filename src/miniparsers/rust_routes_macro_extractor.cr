@@ -291,7 +291,7 @@ module Noir::RustRoutesMacro
   end
 
   # Index of the `)` closing the `(` at `open`; skips string literals and
-  # `//` comments.
+  # Rust line and nested block comments.
   private def self.matching_paren(text : String, open : Int32) : Int32?
     matching_delim(text.chars, open, '(', ')')
   end
@@ -312,6 +312,21 @@ module Noir::RustRoutesMacro
         while i < size && chars[i] != '\n'
           i += 1
         end
+      elsif c == '/' && i + 1 < size && chars[i + 1] == '*'
+        i += 2
+        comment_depth = 1
+        while i < size && comment_depth > 0
+          if chars[i] == '/' && i + 1 < size && chars[i + 1] == '*'
+            comment_depth += 1
+            i += 2
+          elsif chars[i] == '*' && i + 1 < size && chars[i + 1] == '/'
+            comment_depth -= 1
+            i += 2
+          else
+            i += 1
+          end
+        end
+        next
       elsif c == opener
         depth += 1
       elsif c == closer
