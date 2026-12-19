@@ -47,8 +47,11 @@ module Analyzer::C
           body = Noir::CHttpSupport.handler_body(unit, handler)
           endpoints.concat Noir::CHttpSupport.handler_route(unit, path, url, line, body, include_callee)
         else
-          class_bodies ||= index_class_bodies(unit)
-          bodies = class_bodies.not_nil!
+          bodies = class_bodies
+          unless bodies
+            bodies = index_class_bodies(unit)
+            class_bodies = bodies
+          end
           body = handler.try { |h| handler_class_body(source, h.strip.lchop('&').lchop('*').strip, bodies) }
           methods = [] of String
           body[0].scan(HANDLE_METHOD_RE) { |m| methods << m[1].upcase } if body
