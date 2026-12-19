@@ -1,4 +1,5 @@
 require "../utils/top_level_split"
+require "../utils/line_comment"
 require "./python_literal_table"
 
 # Python names bound around one statement, read as text: the `def` or
@@ -7,10 +8,11 @@ require "./python_literal_table"
 # arguments each passes. Everything returns nil unless the reading is
 # certain.
 module Noir::PythonCallBindings
-  DEF_RE    = /\A\s*(?:async\s+)?def\s/
-  FOR_RE    = /\A\s*for\s/
-  SCOPE_RE  = /\A\s*(?:(?:async\s+)?def|class)\s/
-  LEAVES_RE = /\A\s*(?:break|continue|return|raise|yield)\b/
+  DEF_RE           = /\A\s*(?:async\s+)?def\s/
+  FOR_RE           = /\A\s*for\s/
+  SCOPE_RE         = /\A\s*(?:(?:async\s+)?def|class)\s/
+  STRING_PREFIX_RE = /\A(?:[rRuUfFbB]|[rR][fF]|[fF][rR]|[rR][bB]|[bB][rR])\z/
+  LEAVES_RE        = /\A\s*(?:break|continue|return|raise|yield)\b/
   # A statement that can leave a loop, also after an inline `if x:` / `;`.
   EXITS_RE = /(?:\A\s*|[:;]\s*)(?:break|continue|return|raise|yield)\b/
   NAME_RE  = /\A[A-Za-z_]\w*\z/
@@ -39,6 +41,21 @@ module Noir::PythonCallBindings
     (0...lines.size).select do |i|
       lines[i].includes?(name) && !docstrings[i]? && code(lines[i]).matches?(binds) && enclosing_scope(lines, i, docstrings) == scope
     end
+  end
+
+  # Whether another module mutates a module-level table through an imported
+  # module attribute or a subscripted name, e.g. `main_app.ROUTES["/x"] = ...`.
+  def self.attribute_rebinding?(lines : Array(String), name : String) : Bool
+    escaped_name = Regex.escape(name)
+    attribute = /\b(?:[A-Za-z_]\w*\.)+#{escaped_name}\s*(?:[-+*\/%@&|^]|\/\/|\*\*|>>|<<)?=(?!=)/
+    subscript = /\b(?:[A-Za-z_]\w*\.)*#{escaped_name}(?:\s*\[[^\]]*\])+\s*(?:[-+*\/%@&|^]|\/\/|\*\*|>>|<<)?=(?!=)/
+    quote = 0_u8
+    triple = false
+    lines.each do |line|
+      text, quote, triple = code_without_strings(line, quote, triple)
+      return true if text.matches?(attribute) || text.matches?(subscript)
+    end
+    false
   end
 
   # A statement that (re)binds one of `names`.
@@ -109,9 +126,11 @@ module Noir::PythonCallBindings
     call_re = /(?<![\w.])((?:[A-Za-z_]\w*\.)*#{Regex.escape(name)})\s*\(/
     def_re = /\A\s*(?:async\s+)?def\s+#{Regex.escape(name)}\s*\(/
     sites = [] of Site
+    quote = 0_u8
+    triple = false
     lines.each_with_index do |line, i|
-      text = code(line)
-      next if !text.matches?(word) || docstrings[i]?
+      text, quote, triple = code_without_strings(line, quote, triple)
+      next unless text.matches?(word)
       if text.matches?(/\A\s*(?:from|import)\s/)
         return if text.matches?(/\b#{Regex.escape(name)}\s+as\b/)
         next
@@ -144,21 +163,71 @@ module Noir::PythonCallBindings
 
   # `line` without a trailing `#` comment.
   def self.code(line : String) : String
-    quote : Char? = nil
+    Noir::LineComment.strip(line, '#')
+  end
+
+  # `line` with comments and quoted values removed. Call-site counting must
+  # ignore helper names mentioned in defaults, messages, and documentation;
+  # otherwise an ordinary string reference invalidates a real call graph.
+  private def self.code_without_strings(line : String, quote : UInt8, triple : Bool) : Tuple(String, UInt8, Bool)
+    if quote == 0_u8 && !line.includes?('"') && !line.includes?('\'')
+      return {code(line), quote, triple}
+    end
+
+    bytes = line.to_slice
+    builder = String::Builder.new
+    copied_to = 0
+    i = 0
     escaped = false
-    line.each_char_with_index do |ch, i|
-      if escaped
-        escaped = false
-      elsif quote
-        escaped = ch == '\\'
-        quote = nil if ch == quote
-      elsif ch == '\'' || ch == '"'
-        quote = ch
-      elsif ch == '#'
-        return line[0, i]
+    builder << ' ' if quote != 0_u8
+    while i < bytes.size
+      byte = bytes[i]
+      if quote != 0_u8
+        if escaped
+          escaped = false
+        elsif byte == '\\'.ord
+          escaped = true
+        elsif triple
+          if byte == quote && i + 2 < bytes.size && bytes[i + 1] == quote && bytes[i + 2] == quote
+            quote = 0_u8
+            triple = false
+            i += 3
+            copied_to = i
+            next
+          end
+        elsif byte == quote
+          quote = 0_u8
+          i += 1
+          copied_to = i
+          next
+        end
+        i += 1
+      elsif byte == '#'.ord
+        builder.write(bytes[copied_to, i - copied_to])
+        return {builder.to_s, quote, triple}
+      elsif byte == '"'.ord || byte == '\''.ord
+        prefix_start = i
+        while prefix_start > copied_to && i - prefix_start < 2 && bytes[prefix_start - 1].unsafe_chr.ascii_letter?
+          prefix_start -= 1
+        end
+        prefix = line.byte_slice(prefix_start, i - prefix_start)
+        code_end = !prefix.empty? && prefix.matches?(STRING_PREFIX_RE) ? prefix_start : i
+        builder.write(bytes[copied_to, code_end - copied_to])
+        builder << ' '
+        quote = byte
+        triple = i + 2 < bytes.size && bytes[i + 1] == byte && bytes[i + 2] == byte
+        i += triple ? 3 : 1
+        copied_to = i
+      else
+        i += 1
       end
     end
-    line
+    if quote == 0_u8
+      builder.write(bytes[copied_to, bytes.size - copied_to])
+    end
+    continued = escaped
+    quote = 0_u8 if !triple && !continued
+    {builder.to_s, quote, triple}
   end
 
   private def self.indent(line : String) : Int32

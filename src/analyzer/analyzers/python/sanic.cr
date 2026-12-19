@@ -755,6 +755,7 @@ module Analyzer::Python
 
       # Parse the codeblock for request parameter usage
       json_variable_names = [] of String
+      seen_params = Set(Tuple(String, String)).new
 
       # First pass: identify JSON variable assignments
       codeblock_lines.each do |code_line|
@@ -772,15 +773,13 @@ module Analyzer::Python
             # Extract parameter access patterns
             code_line.scan(param_regex) do |match|
               param_name = match[1]
-              param = Param.new(param_name, "", param_type)
-              params << param unless params.any? { |p| p.name == param_name && p.param_type == param_type }
+              params << Param.new(param_name, "", param_type) if seen_params.add?({param_name, param_type})
             end
 
             # Handle bracket notation: request.args['param']
             code_line.scan(bracket_regex) do |match|
               param_name = match[1]
-              param = Param.new(param_name, "", param_type)
-              params << param unless params.any? { |p| p.name == param_name && p.param_type == param_type }
+              params << Param.new(param_name, "", param_type) if seen_params.add?({param_name, param_type})
             end
           end
         end
@@ -794,15 +793,13 @@ module Analyzer::Python
           # Look for patterns like: json_var['param_name']
           code_line.scan(bracket_regex) do |match|
             param_name = match[1]
-            param = Param.new(param_name, "", "json")
-            params << param unless params.any? { |p| p.name == param_name && p.param_type == "json" }
+            params << Param.new(param_name, "", "json") if seen_params.add?({param_name, "json"})
           end
 
           # Look for patterns like: json_var.get('param_name')
           code_line.scan(get_regex) do |match|
             param_name = match[1]
-            param = Param.new(param_name, "", "json")
-            params << param unless params.any? { |p| p.name == param_name && p.param_type == "json" }
+            params << Param.new(param_name, "", "json") if seen_params.add?({param_name, "json"})
           end
         end
       end

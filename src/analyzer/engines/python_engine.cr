@@ -74,16 +74,36 @@ module Analyzer::Python
     end
 
     PROJECT_MARKERS = %w[pyproject.toml setup.py setup.cfg manage.py requirements.txt Pipfile]
-    @python_project_dirs : Array(String)?
+    @python_project_dirs : Set(String)?
     @python_source_file_cache : Array(String)?
+    @python_module_table_cache = Hash(Tuple(String, String), String?).new
+    @python_module_table_checked = Set(Tuple(String, String)).new
+    @python_module_code_cache = Hash(String, Array(String)).new
+    @python_source_line_cache = Hash(String, Tuple(Array(String), Array(Bool))).new
+    @python_call_sites_cache = Hash(String, Array(Tuple(String, Array(String), Noir::PythonCallBindings::Site))).new
+    @python_call_sites_checked = Set(String).new
+    @python_call_sites_failed = Set(String).new
 
     # Deepest directory above `path` holding a Python project marker, else its scan base
     # — the app a file belongs to in a monorepo.
     protected def python_project_root(path : String) : String
-      dirs = @python_project_dirs ||= PROJECT_MARKERS.flat_map { |m| get_files_by_basename(m) }
-        .map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }.uniq!
-      expanded = Noir::PathScope.expand(path)
-      dirs.select { |dir| Noir::PathScope.under_normalized_root?(expanded, dir) }.max_by?(&.size) || configured_base_for(path)
+      dirs = @python_project_dirs ||= begin
+        roots = Set(String).new
+        PROJECT_MARKERS.each do |marker|
+          get_files_by_basename(marker).each do |file|
+            roots << Noir::PathScope.normalize_root(File.dirname(file))
+          end
+        end
+        roots
+      end
+      dir = File.dirname(Noir::PathScope.expand(path))
+      loop do
+        return dir if dirs.includes?(dir)
+        parent = File.dirname(dir)
+        break if parent == dir
+        dir = parent
+      end
+      configured_base_for(path)
     end
 
     # Production `.py` sources from the extension index: drops
@@ -93,6 +113,13 @@ module Analyzer::Python
     protected def python_source_files : Array(String)
       @python_source_file_cache ||= get_files_by_extension(".py").reject do |path|
         base_relative_path(path).includes?("/site-packages/") || python_test_path?(path)
+      end
+    end
+
+    private def python_source_lines(path : ::String, content : ::String) : Tuple(Array(::String), Array(Bool))
+      @python_source_line_cache[path] ||= begin
+        lines = content.lines
+        {lines, Helper.docstring_line_flags(lines)}
       end
     end
 
@@ -1309,24 +1336,67 @@ module Analyzer::Python
     # to, per `Noir::PythonLiteralTable.module_binding`, when no other
     # scanned module names it either (`app.MOUNTS["/x"] = ...`).
     protected def python_module_table(path : ::String, lines : Array(::String), name : ::String) : ::String?
-      word = /\b#{name}\b/
-      others = get_files_by_extension(".py").reject(path)
-      return if others.any? { |other| (content = read_file_content(other)).includes?(name) && content.matches?(word) }
-      Noir::PythonLiteralTable.module_binding(lines, name)
+      key = {path, name}
+      return @python_module_table_cache[key]? if @python_module_table_checked.includes?(key)
+
+      name_re = /\b#{Regex.escape(name)}\b/
+      global_binding_re = /\A\s*global\s+[^#]*\b#{Regex.escape(name)}\b/
+      conflict = python_source_files.any? do |other|
+        next false if other == path
+        content = read_file_content(other)
+        next false unless content.matches?(name_re)
+
+        other_lines, docstrings = python_source_lines(other, content)
+        bound = !Noir::PythonCallBindings.bindings(other_lines, name, nil, docstrings).empty?
+        bound ||= Noir::PythonCallBindings.attribute_rebinding?(other_lines, name)
+        bound ||= other_lines.each_with_index.any? do |line, index|
+          !docstrings[index]? && Noir::PythonCallBindings.code(line).matches?(global_binding_re)
+        end
+        bound
+      end
+      module_lines = conflict ? [] of ::String : python_module_code_lines(path, lines)
+      table = conflict ? nil : Noir::PythonLiteralTable.module_binding(module_lines, name)
+      @python_module_table_checked << key
+      @python_module_table_cache[key] = table
+      table
+    end
+
+    private def python_module_code_lines(path : ::String, lines : Array(::String)) : Array(::String)
+      @python_module_code_cache[path] ||= begin
+        docstrings = Helper.docstring_line_flags(lines)
+        lines.map_with_index do |line, index|
+          trimmed = line.lstrip
+          if docstrings[index]? || trimmed.starts_with?("\"\"\"") || trimmed.starts_with?("'''")
+            ""
+          else
+            Helper.strip_python_comment(line)
+          end
+        end
+      end
     end
 
     # The `def` and calls of the function `name` in every scanned source, as
     # {file, lines, site}. Nil when any line names it other than as one
     # call (`Noir::PythonCallBindings.call_sites`).
     protected def python_call_sites(name : ::String) : Array(Tuple(::String, Array(::String), Noir::PythonCallBindings::Site))?
+      return if @python_call_sites_failed.includes?(name)
+      return @python_call_sites_cache[name]? if @python_call_sites_checked.includes?(name)
+
       sites = [] of Tuple(::String, Array(::String), Noir::PythonCallBindings::Site)
+      name_re = /\b#{Regex.escape(name)}\b/
       python_source_files.each do |file|
         content = read_file_content(file)
-        next unless content.includes?(name)
-        lines = content.lines
-        found = Noir::PythonCallBindings.call_sites(lines, name, Helper.docstring_line_flags(lines)) || return
+        next unless content.matches?(name_re)
+        lines, docstrings = python_source_lines(file, content)
+        found = Noir::PythonCallBindings.call_sites(lines, name, docstrings) || begin
+          @python_call_sites_checked << name
+          @python_call_sites_failed << name
+          return
+        end
         found.each { |site| sites << {file, lines, site} }
       end
+      @python_call_sites_checked << name
+      @python_call_sites_cache[name] = sites
       sites
     end
 

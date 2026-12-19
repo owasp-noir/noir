@@ -21,7 +21,13 @@ module Noir
         # Carry the decorator line's paren depth forward so the walk
         # doesn't bail when it lands inside a multi-line decorator
         # call like `@app.route(\n  "/x",\n  methods=[...]\n)`.
-        paren_depth = lines[line_index]? ? line_paren_delta(lines[line_index]) : 0
+        quote : Char? = nil
+        triple = false
+        escaped = false
+        paren_depth = 0
+        if line = lines[line_index]?
+          paren_depth, quote, triple, escaped = line_paren_delta(line, quote, triple, escaped)
+        end
         i = line_index + 1
         while i < lines.size
           line = lines[i]
@@ -33,14 +39,16 @@ module Noir
           # continuation line is legal — accept it without checking
           # the @/#/blank rule.
           if paren_depth > 0
-            paren_depth += line_paren_delta(line)
+            delta, quote, triple, escaped = line_paren_delta(line, quote, triple, escaped)
+            paren_depth += delta
             i += 1
             next
           end
           # A comment between the decorator and the def is legal Python;
           # skip it along with blank lines and chained decorators.
           if stripped.starts_with?("@") || stripped.starts_with?("#") || stripped.empty?
-            paren_depth += line_paren_delta(line)
+            delta, quote, triple, escaped = line_paren_delta(line, quote, triple, escaped)
+            paren_depth += delta
             i += 1
             next
           end
@@ -59,38 +67,51 @@ module Noir
       line_index
     end
 
-    # Net `(` − `)` count for a single line, ignoring parens inside
-    # single- or double-quoted strings on the same line and comments
-    # starting with `#`. Used by `find_def_line` to walk through
-    # multi-line decorator headers without breaking the loop on
-    # continuation tokens.
-    private def line_paren_delta(line : String) : Int32
+    # Net `(` − `)` count for one line, ignoring quoted strings and comments.
+    # The quote state carries triple-quoted strings and explicit line
+    # continuations across decorator lines.
+    private def line_paren_delta(line : String, quote : Char?, triple : Bool, escaped : Bool) : Tuple(Int32, Char?, Bool, Bool)
       depth = 0
-      in_quote = nil
-      escaped = false
-      line.each_char do |ch|
-        if in_quote
-          if escaped
-            escaped = false
-          elsif ch == '\\'
+      bytes = line.to_slice
+      i = 0
+      while i < bytes.size
+        ch = bytes[i].unsafe_chr
+        if escaped
+          escaped = false
+        elsif quote
+          if ch == '\\'
             escaped = true
-          elsif ch == in_quote
-            in_quote = nil
+          elsif triple
+            if ch == quote && bytes[i + 1]? == bytes[i] && bytes[i + 2]? == bytes[i]
+              quote = nil
+              triple = false
+              i += 2
+            end
+          elsif ch == quote
+            quote = nil
           end
-          next
-        end
-        case ch
-        when '\'', '"'
-          in_quote = ch
-        when '#'
+        elsif ch == '#'
           break
-        when '('
+        elsif ch == '\'' || ch == '"'
+          quote = ch
+          if bytes[i + 1]? == bytes[i] && bytes[i + 2]? == bytes[i]
+            triple = true
+            i += 2
+          end
+        elsif ch == '('
           depth += 1
-        when ')'
+        elsif ch == ')'
           depth -= 1
         end
+        i += 1
       end
-      depth
+      # A regular string may continue onto the next physical line only when
+      # its final backslash escapes the newline. The backslash consumes the
+      # newline itself; it must not also escape the first character next line.
+      continued = escaped
+      escaped = false
+      quote = nil unless triple || continued
+      {depth, quote, triple, escaped}
     end
   end
 end

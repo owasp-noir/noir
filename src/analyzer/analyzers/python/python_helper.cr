@@ -38,27 +38,32 @@ module Analyzer::Python
     def docstring_line_flags(lines : Array(::String)) : Array(Bool)
       flags = Array(Bool).new(lines.size, false)
       in_triple = false
-      triple_char = '\0'
+      triple_char = 0_u8
       lines.each_with_index do |line, idx|
         flags[idx] = in_triple
         i = 0
-        # `chars`, not `line[i]`: `String#[](Int)` walks from the start of
-        # the string on every call once the content is not single-byte.
-        chars = line.chars
-        size = chars.size
+        # Python's lexical punctuation is ASCII, so scan the UTF-8 bytes
+        # directly instead of allocating a Char array for every source line.
+        bytes = line.to_slice
+        size = bytes.size
         while i < size
-          c = chars[i]
+          c = bytes[i]
           if in_triple
-            if c == triple_char && i + 2 < size && chars[i + 1] == triple_char && chars[i + 2] == triple_char
+            if c == '\\'.ord
+              # A quote escaped inside a triple-quoted string is content,
+              # even when it begins a delimiter-shaped run.
+              i += 2
+              next
+            elsif c == triple_char && i + 2 < size && bytes[i + 1] == triple_char && bytes[i + 2] == triple_char
               in_triple = false
               i += 3
               next
             end
             i += 1
-          elsif c == '#'
+          elsif c == '#'.ord
             break # comment runs to end of line
-          elsif c == '"' || c == '\''
-            if i + 2 < size && chars[i + 1] == c && chars[i + 2] == c
+          elsif c == '"'.ord || c == '\''.ord
+            if i + 2 < size && bytes[i + 1] == c && bytes[i + 2] == c
               in_triple = true
               triple_char = c
               i += 3
@@ -70,11 +75,11 @@ module Analyzer::Python
             # quote from an escaped BACKSLASH followed by a quote.
             i += 1
             while i < size
-              if chars[i] == '\\'
+              if bytes[i] == '\\'.ord
                 i += 2
                 next
               end
-              break if chars[i] == c
+              break if bytes[i] == c
               i += 1
             end
             i += 1
@@ -86,7 +91,7 @@ module Analyzer::Python
       flags
     end
 
-    PYTHON_STRING_PIECE_RE = /\A\s*[rf]?(?:'([^']*)'|"([^"]*)")/
+    PYTHON_STRING_PIECE_RE = /\A\s*(?:[rR][fF]|[fF][rR]|[rRfFuU])?(?:"""((?:\\.|[^\\])*?)"""|'''((?:\\.|[^\\])*?)'''|'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")/
 
     # The leading string literal of `expression`, with Python's implicit
     # concatenation joined (`r"^a/" r"b/"` is one pattern) and a
@@ -103,13 +108,15 @@ module Analyzer::Python
         rest = rest[1..].lstrip
         parens += 1
       end
-      value = nil
+      value = String::Builder.new
+      found_literal = false
       while piece = rest.match(PYTHON_STRING_PIECE_RE)
-        interpolated ||= piece[0].lstrip.starts_with?('f') && piece[0].matches?(/(?<!\{)\{(?!\{)/)
-        value = "#{value}#{piece[1]? || piece[2]}"
+        interpolated ||= piece[0].lstrip.matches?(/\A(?:f|rf|fr)/i) && piece[0].matches?(/(?<!\{)\{(?!\{)/)
+        value << (piece[1]? || piece[2]? || piece[3]? || piece[4]? || "")
+        found_literal = true
         rest = rest[piece[0].size..]
       end
-      return {nil, false} unless value
+      return {nil, false} unless found_literal
       # Every opened `(` must close right after the literals; anything else
       # (`("a", b)`, `("a" % x)`) is not a plain string.
       parens.times do
@@ -117,7 +124,7 @@ module Analyzer::Python
         return {nil, false} unless rest.starts_with?(')')
         rest = rest[1..]
       end
-      {value, interpolated || !rest.blank?}
+      {value.to_s, interpolated || !rest.blank?}
     end
 
     # `alias=` renames a parameter on the wire. Every Pydantic-backed Python
@@ -128,22 +135,74 @@ module Analyzer::Python
     # to, so reporting it hands the next stage (cURL, OpenAPI, a DAST
     # import) a header or field the target rejects.
     #
-    # Pydantic v2 splits the input side out as `validation_alias`, which
-    # wins over a plain `alias` when both are present, so it is tried first.
-    # `\b` keeps `\balias` from matching the tail of `validation_alias`.
-    VALIDATION_ALIAS_RE = /\bvalidation_alias\s*=\s*(?:"([^"]*)"|'([^']*)')/
-    ALIAS_RE            = /\balias\s*=\s*(?:"([^"]*)"|'([^']*)')/
-
     # Callers gate on having seen a real parameter-class call first, so a
     # default that merely contains the text `alias=` (`mode: str =
-    # "alias=1"`) never reaches here.
+    # "alias=1"`) never reaches here. This scanner also skips quoted values
+    # and comments so an alias mention inside `description="..."` is ignored.
     def declared_alias(declaration : ::String) : ::String?
-      {VALIDATION_ALIAS_RE, ALIAS_RE}.each do |pattern|
-        next unless match = declaration.match(pattern)
-        name = match[1]? || match[2]?
-        return name if name && !name.empty?
+      return unless declaration.includes?("alias")
+
+      alias_name = nil
+      validation_name = nil
+      quote = 0_u8
+      triple = false
+      escaped = false
+      bytes = declaration.to_slice
+      i = 0
+      while i < bytes.size
+        byte = bytes[i]
+        if quote != 0_u8
+          if escaped
+            escaped = false
+          elsif byte == '\\'.ord
+            escaped = true
+          elsif triple
+            if byte == quote && bytes[i + 1]? == byte && bytes[i + 2]? == byte
+              quote = 0_u8
+              triple = false
+              i += 2
+            end
+          elsif byte == quote
+            quote = 0_u8
+          end
+        elsif byte == '#'.ord
+          break
+        elsif byte == '"'.ord || byte == '\''.ord
+          quote = byte
+          if bytes[i + 1]? == byte && bytes[i + 2]? == byte
+            triple = true
+            i += 2
+          end
+        elsif byte.unsafe_chr.ascii_letter? || byte == '_'.ord
+          start = i
+          i += 1
+          while i < bytes.size && (bytes[i].unsafe_chr.ascii_alphanumeric? || bytes[i] == '_'.ord)
+            i += 1
+          end
+          token = declaration.byte_slice(start, i - start)
+          if token == "alias" || token == "validation_alias"
+            value_start = i
+            while value_start < bytes.size && bytes[value_start].unsafe_chr.ascii_whitespace?
+              value_start += 1
+            end
+            if bytes[value_start]? == '='.ord
+              if piece = PYTHON_STRING_PIECE_RE.match(declaration.byte_slice(value_start + 1))
+                value, dynamic = python_string_with_status(piece[0])
+                if value && !dynamic && !value.empty?
+                  if token == "validation_alias"
+                    validation_name ||= value
+                  else
+                    alias_name ||= value
+                  end
+                end
+              end
+            end
+          end
+          next
+        end
+        i += 1
       end
-      nil
+      validation_name || alias_name
     end
   end
 end
