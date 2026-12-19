@@ -127,11 +127,11 @@ module Noir
     }
 
     # `const NAME = new URLPattern({ pathname: "/p" })` or `new URLPattern("/p")`.
-    URL_PATTERN_DECL = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*(?:\{\s*pathname\s*:\s*)?(['"`])(\/[^'"`]*)\2/
-    URL_PATTERN_CONST_DECL = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*\{\s*pathname\s*:\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\b/
-    JS_IDENTIFIER_PATTERN = /(?<![\w$.])[A-Za-z_$][\w$]*(?![\w$])/
+    URL_PATTERN_DECL           = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*(?:\{\s*pathname\s*:\s*)?(['"`])(\/[^'"`]*)\2/
+    URL_PATTERN_CONST_DECL     = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*\{\s*pathname\s*:\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\b/
+    JS_IDENTIFIER_PATTERN      = /(?<![\w$.])[A-Za-z_$][\w$]*(?![\w$])/
     JS_EXEC_ALIAS_TEST_PATTERN = /(?<![!.])(?<![\w$])[A-Za-z_$][\w$]*(?![\w$])/
-    URL_PATTERN_CALL_SUFFIX = /\A\s*\.\s*(?:test|exec)\s*\(/
+    URL_PATTERN_CALL_SUFFIX    = /\A\s*\.\s*(?:test|exec)\s*\(/
 
     def self.extract(file_path : String, content : String, debug : Bool = false) : Array(Endpoint)
       return [] of Endpoint unless source_file?(file_path)
