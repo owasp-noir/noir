@@ -78,4 +78,18 @@ describe Noir::FsharpCalleeExtractor do
       {"ctx.BindJsonAsync", 63},
     ])
   end
+
+  it "ignores calls inside multiline verbatim strings" do
+    body = <<-FSHARP
+      let ignored = @"
+        Ignored.multilineVerbatim()
+      "
+      Real.call()
+      FSHARP
+
+    callees = Noir::FsharpCalleeExtractor.callees_for_body(body, "Program.fs", 70)
+    callees.map { |name, _, line| {name, line} }.should eq([
+      {"Real.call", 73},
+    ])
+  end
 end
