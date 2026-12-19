@@ -260,18 +260,19 @@ module Analyzer::Rust
       # quickly instead of allocating the byte-preserving code view.
       return regions unless source.matches?(cfg_attr_pattern)
       code = rust_code_view(source)
+      code_bytes = code.to_slice
       code.scan(cfg_attr_pattern) do |match|
         # Byte offset: the scan below and tree-sitter's ranges are both in
         # bytes, and `begin` counts chars, so non-ASCII text above the
         # attribute shifted the region back over production code.
         attr_start = match.byte_begin
         open_paren = attr_start + match[0].bytesize - 1
-        close_paren = find_cfg_close_paren(code.to_slice, open_paren) || next
+        close_paren = find_cfg_close_paren(code_bytes, open_paren) || next
         attr_end = close_paren + 1
-        while attr_end < bytes.size && bytes[attr_end] <= ' '.ord
+        while attr_end < code_bytes.size && code_bytes[attr_end] <= ' '.ord
           attr_end += 1
         end
-        next unless attr_end < bytes.size && bytes[attr_end] == ']'.ord
+        next unless attr_end < code_bytes.size && code_bytes[attr_end] == ']'.ord
         next unless Noir::RustCfg.test_only_attribute?(source.byte_slice(attr_start, attr_end - attr_start + 1))
         # An inner `#![cfg(test)]` gates its containing module or block. Find
         # that enclosing block instead of the first nested function body.
