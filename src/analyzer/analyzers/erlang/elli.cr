@@ -23,7 +23,8 @@ module Analyzer::Erlang
     # The 2-arity `handle(Req, _Args)` dispatcher carries no path, so the
     # head must bind a list in slot 2 to count as a route.
     CLAUSE_HEAD_REGEX = /\A\s*([a-z][A-Za-z0-9_@]*)\s*\(\s*(?:'([A-Za-z]+)'|<<\s*"([A-Za-z]+)"\s*>>|~[bB]?"([A-Za-z]+)"|([A-Z_][A-Za-z0-9_]*))\s*,\s*\[/
-    DELEGATE_REGEX    = /handle\s*\([^)]*\)\s*->\s*([a-z][A-Za-z0-9_@]*)\s*\([^)]*(?:#req\.method|elli_request:method)/m
+    HANDLE_CALL_START = /\bhandle\s*\(/
+    ROUTE_CALL_START  = /\A\s*([a-z][A-Za-z0-9_@]*)\s*\(/
     NEXT_FUNC_HEAD    = /\A[a-z][A-Za-z0-9_@]*\s*\(/
     NEXT_HANDLE_LINE  = /\A\s*handle\s*\(/
     MAX_HEAD_LINES    = 10
@@ -68,11 +69,7 @@ module Analyzer::Erlang
     end
 
     private def process_file(path : String, content : String, endpoints : Array(Endpoint))
-      route_fn = if dm = content.match(DELEGATE_REGEX)
-                   dm[1]
-                 else
-                   "handle"
-                 end
+      route_fn = delegated_route_function(content) || "handle"
       lines = content.lines
 
       lines.each_with_index do |line, idx|
@@ -100,6 +97,91 @@ module Analyzer::Erlang
         details = Details.new(PathInfo.new(path, idx + 1))
         endpoints << Endpoint.new(url, method, params, details)
       end
+    end
+
+    # Resolve the helper called by a handle dispatcher. Erlang calls can nest
+    # inside the argument list (`route(elli_request:method(Req), ...)`), so a
+    # `[^)]*` regex stops at the first inner call and misses the route clauses.
+    private def delegated_route_function(content : String) : String?
+      offset = 0
+      while match = HANDLE_CALL_START.match(content, offset)
+        open_idx = match.byte_end(0) - 1
+        close_idx = balanced_call_end(content, open_idx)
+        unless close_idx
+          offset = match.byte_end(0)
+          next
+        end
+
+        arrow_idx = content.index("->", close_idx + 1)
+        unless arrow_idx
+          offset = close_idx + 1
+          next
+        end
+
+        between = content.byte_slice(close_idx + 1, arrow_idx - close_idx - 1)
+        unless between.strip.empty? || between.lstrip.starts_with?("when ")
+          offset = close_idx + 1
+          next
+        end
+
+        body_start = arrow_idx + 2
+        body = content.byte_slice(body_start, content.bytesize - body_start)
+        if call = ROUTE_CALL_START.match(body)
+          target_open = body_start + call.byte_end(0) - 1
+          if target_close = balanced_call_end(content, target_open)
+            target = content.byte_slice(target_open, target_close - target_open + 1)
+            if target.includes?("#req.method") || target.includes?("elli_request:method")
+              return call[1]
+            end
+          end
+        end
+
+        offset = close_idx + 1
+      end
+      nil
+    end
+
+    # Return the byte offset of a call's closing parenthesis, ignoring nested
+    # calls and delimiters inside Erlang strings, quoted atoms, or `$` chars.
+    private def balanced_call_end(text : String, open_idx : Int32) : Int32?
+      bytes = text.to_slice
+      return unless open_idx >= 0 && open_idx < bytes.size && bytes[open_idx] == '('.ord
+
+      depth = 0
+      i = open_idx
+      while i < bytes.size
+        byte = bytes[i]
+        if byte == '$'.ord && i + 1 < bytes.size
+          next_byte = bytes[i + 1]
+          i += 2
+          i += 1 if next_byte == '\\'.ord && i < bytes.size
+          next
+        end
+
+        if byte == '"'.ord || byte == '\''.ord
+          quote = byte
+          i += 1
+          while i < bytes.size
+            current = bytes[i]
+            if current == '\\'.ord && i + 1 < bytes.size
+              i += 2
+              next
+            end
+            i += 1
+            break if current == quote
+          end
+          next
+        end
+
+        if byte == '('.ord
+          depth += 1
+        elsif byte == ')'.ord
+          depth -= 1
+          return i if depth == 0
+        end
+        i += 1
+      end
+      nil
     end
 
     # Reads the `[...]` path list starting at `open_col` on `lines[start_idx]`,
