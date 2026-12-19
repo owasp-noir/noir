@@ -64,6 +64,7 @@ module Analyzer::Python
       documents = [] of LoadedDocument
       python_source_files.each do |path|
         source = fetch_file_content(path)
+        next unless source.includes?("connexion") && source.includes?(".add_api(")
         lines = source.split("\n")
         docstrings = Helper.docstring_line_flags(lines)
         code = lines.map_with_index do |line, index|
