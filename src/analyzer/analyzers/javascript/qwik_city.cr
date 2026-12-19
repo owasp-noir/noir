@@ -51,7 +51,9 @@ module Analyzer::Javascript
         # Comments blanked in place (line numbers kept), so a commented-out
         # export is not a route.
         content = begin
-          Noir::JSRouteExtractor.strip_js_comments(read_file_content(path))
+          source = read_file_content(path)
+          next unless source.includes?("export")
+          Noir::JSRouteExtractor.strip_js_comments(source)
         rescue e
           logger.debug "Error reading #{path}: #{e.message}"
           next
