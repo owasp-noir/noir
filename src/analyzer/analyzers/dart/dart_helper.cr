@@ -250,23 +250,31 @@ module Analyzer::Dart
     FORM_BODY_REGEX   = /\.formData\s*\(\s*\)/
     INDEX_READ_REGEX  = /(?<![\w$.])([A-Za-z_]\w*)\s*\[\s*r?["']([^"']+?)["']\s*\]/
 
-    # Query, header and body inputs a handler body reads. `body` should be
-    # comment-stripped. A body read whose keys can't be seen becomes one
-    # `body` param, as in the dart:io analyzer.
+    # Query, header and body inputs a handler body reads. Comments and
+    # literals are masked before deciding whether a regex match is code,
+    # while the comment-stripped source retains quoted parameter names.
+    # A body read whose keys can't be seen becomes one `body` param.
     def request_params(body : String) : Array(Param)
+      source = Noir::DartComments.strip(body)
+      source_chars = source.chars
+      code_chars = Noir::DartComments.strip(source, mask_literals: true).chars
       params = [] of Param
       add = ->(name : String, type : String) do
         params << Param.new(name, "", type) unless params.any? { |p| p.name == name && p.param_type == type }
       end
-      body.scan(QUERY_PARAM_REGEX) { |m| add.call(m[1], "query") }
-      body.scan(HEADER_VALUE_REGEX) { |m| add.call(m[1], "header") }
-      body.scan(HEADER_INDEX_REGEX) { |m| add.call(m[1], "header") }
+      source.scan(QUERY_PARAM_REGEX) { |m| add.call(m[1], "query") if code_match?(source_chars, code_chars, m) }
+      source.scan(HEADER_VALUE_REGEX) { |m| add.call(m[1], "header") if code_match?(source_chars, code_chars, m) }
+      source.scan(HEADER_INDEX_REGEX) { |m| add.call(m[1], "header") if code_match?(source_chars, code_chars, m) }
 
-      query_aliases = body.scan(QUERY_ALIAS_REGEX).map(&.[1])
-      json_aliases = body.scan(JSON_ALIAS_REGEX).map(&.[1])
+      query_aliases = [] of String
+      source.scan(QUERY_ALIAS_REGEX) { |m| query_aliases << m[1] if code_match?(source_chars, code_chars, m) }
+      json_aliases = [] of String
+      source.scan(JSON_ALIAS_REGEX) { |m| json_aliases << m[1] if code_match?(source_chars, code_chars, m) }
       json_keys = false
       unless query_aliases.empty? && json_aliases.empty?
-        body.scan(INDEX_READ_REGEX) do |m|
+        source.scan(INDEX_READ_REGEX) do |m|
+          next unless code_match?(source_chars, code_chars, m)
+
           if query_aliases.includes?(m[1])
             add.call(m[2], "query")
           elsif json_aliases.includes?(m[1])
@@ -275,9 +283,18 @@ module Analyzer::Dart
           end
         end
       end
-      add.call("body", "json") if !json_keys && body.matches?(JSON_BODY_REGEX)
-      add.call("body", "form") if body.matches?(FORM_BODY_REGEX)
+      source.scan(JSON_BODY_REGEX) do |m|
+        add.call("body", "json") if !json_keys && code_match?(source_chars, code_chars, m)
+      end
+      source.scan(FORM_BODY_REGEX) { |m| add.call("body", "form") if code_match?(source_chars, code_chars, m) }
       params
+    end
+
+    private def code_match?(source : Array(Char), code : Array(Char), match : Regex::MatchData) : Bool
+      index = match.begin(0)
+      return false unless index
+
+      source[index]? == code[index]?
     end
 
     # Build an endpoint from an already-normalized URL, promoting every
