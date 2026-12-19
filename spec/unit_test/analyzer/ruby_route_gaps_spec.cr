@@ -223,6 +223,26 @@ describe "Ruby route gaps" do
     endpoints.select(&.url.starts_with?("ws://")).map(&.url).should eq(["ws://cable/AdminChannel/refresh"])
   end
 
+  it "does not treat a quoted Grape marker as proof that a file declares Grape routes" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => %(source "https://rubygems.org"\ngem "grape"\n),
+      "api.rb"  => <<-RUBY,
+        class API < Grape::API
+          get "/real" do
+          end
+        end
+        RUBY
+      "helper.rb" => <<-RUBY,
+        marker = "Grape::API"
+        get "/not-a-route" do
+        end
+        RUBY
+    })
+
+    find_ep(endpoints, "GET", "/real")
+    endpoints.map(&.url).should_not contain("/not-a-route")
+  end
+
   it "merges a Rails action's helper params in the order the helpers are defined" do
     endpoints = scan_ruby_tree({
       "Gemfile"                               => RAILS_GEMFILE,

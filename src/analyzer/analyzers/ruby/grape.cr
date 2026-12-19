@@ -298,7 +298,12 @@ module Analyzer::Ruby
     GRAPE_API_MARKER_RE = Regex.union("Grape::API")
 
     private def grape_api_file?(content : String, grape_classes : Set(String)) : Bool
-      return true if content_matches?(content, GRAPE_API_MARKER_RE)
+      if content_matches?(content, GRAPE_API_MARKER_RE)
+        code = content.each_line.map do |raw_line|
+          Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
+        end.join('\n')
+        return true if ruby_code_matches?(code, GRAPE_API_MARKER_RE)
+      end
       # With no Grape classes anywhere in the project, the per-line membership
       # loop below can only ever miss, so skip it. This is the common case when
       # the whole-tree scan runs over a non-Grape repo (e.g. a Rails app, where
