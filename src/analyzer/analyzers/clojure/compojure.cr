@@ -120,11 +120,15 @@ module Analyzer::Clojure
           symbol, after_symbol = Noir::ClojureScanner.read_symbol(source, symbol_start, form_end)
           case Noir::ClojureScanner.base_symbol(symbol)
           when "defroutes"
-            name_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_symbol, form_end)
-            name, body_start = Noir::ClojureScanner.read_symbol(source, name_start, form_end)
-            @defroutes[name] ||= RoutesDef.new(path, source, body_start, form_end, line_index, aliases) unless name.empty?
+            if compojure_form?(symbol, aliases)
+              name_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_symbol, form_end)
+              name, body_start = Noir::ClojureScanner.read_symbol(source, name_start, form_end)
+              @defroutes[name] ||= RoutesDef.new(path, source, body_start, form_end, line_index, aliases) unless name.empty?
+            end
           when "context"
-            each_context_symbol(source, after_symbol, form_end) { |name| context_refs[name] += 1 }
+            if compojure_form?(symbol, aliases)
+              each_context_symbol(source, after_symbol, form_end) { |name| context_refs[name] += 1 }
+            end
           end
           unless Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
             index_forms(source, after_symbol, form_end, path, context_refs, line_index, aliases)
@@ -222,12 +226,20 @@ module Analyzer::Clojure
     end
 
     private def compojure_aliases(source : String) : Set(String)
-      aliases = Set{"compojure.core", "compojure.api.sweet"}
+      aliases = Set{"compojure.core", "compojure.api.sweet", "compojure.api.resource"}
       code = Noir::ClojureScanner.mask_code(source)
-      code.scan(/\[(compojure\.(?:core|api\.sweet))\s+:as\s+([A-Za-z_][\w.\-]*)/) do |match|
+      code.scan(/\[(compojure\.(?:core|api\.sweet|api\.resource))\s+:as\s+([A-Za-z_][\w.\-]*)/) do |match|
         aliases << match[2]
       end
       aliases
+    end
+
+    private def compojure_form?(symbol : String, aliases : Set(String)) : Bool
+      if slash = symbol.rindex('/')
+        aliases.includes?(symbol[0...slash])
+      else
+        true
+      end
     end
 
     private def route_method_for(symbol : String, base : String, aliases : Set(String)) : String?
@@ -266,20 +278,28 @@ module Analyzer::Clojure
               scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases)
             end
           when "context"
-            context_path, _ = route_path_literal(source, after_symbol, form_end)
-            context_path = normalize_route_path(context_path) if context_path
-            next_prefix = context_path ? Noir::URLPath.absolute_join(prefix, context_path) : prefix
-            scan_forms(source, after_symbol, form_end, next_prefix, path, include_callee, line_index, aliases)
-            # `(context "/users" [] user-routes)` mounts a `defroutes` by name.
-            each_context_symbol(source, after_symbol, form_end) do |name|
-              next unless (mounted = @defroutes[name]?) && @expanding.add?(name)
-              scan_forms(mounted.source, mounted.body_start, mounted.form_end, next_prefix, mounted.path, include_callee, mounted.line_index, mounted.aliases)
-              @expanding.delete(name)
+            if compojure_form?(symbol, aliases)
+              context_path, _ = route_path_literal(source, after_symbol, form_end)
+              context_path = normalize_route_path(context_path) if context_path
+              next_prefix = context_path ? Noir::URLPath.absolute_join(prefix, context_path) : prefix
+              scan_forms(source, after_symbol, form_end, next_prefix, path, include_callee, line_index, aliases)
+              # `(context "/users" [] user-routes)` mounts a `defroutes` by name.
+              each_context_symbol(source, after_symbol, form_end) do |name|
+                next unless (mounted = @defroutes[name]?) && @expanding.add?(name)
+                scan_forms(mounted.source, mounted.body_start, mounted.form_end, next_prefix, mounted.path, include_callee, mounted.line_index, mounted.aliases)
+                @expanding.delete(name)
+              end
+            else
+              scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases)
             end
           when "defroutes"
-            name_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_symbol, form_end)
-            name, _ = Noir::ClojureScanner.read_symbol(source, name_start, form_end)
-            scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases) unless @context_only.includes?(name)
+            if compojure_form?(symbol, aliases)
+              name_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_symbol, form_end)
+              name, _ = Noir::ClojureScanner.read_symbol(source, name_start, form_end)
+              scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases) unless @context_only.includes?(name)
+            else
+              scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases)
+            end
           when "routes"
             scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases)
           when "resource"
@@ -287,7 +307,7 @@ module Analyzer::Clojure
             # binds method handlers to the enclosing context path rather than
             # a route string. Falls back to plain recursion when the argument
             # is not a resource map (e.g. `(resource db Schema)`).
-            unless add_resource(source, after_symbol, form_end, prefix, path, include_callee, line_index)
+            unless compojure_form?(symbol, aliases) && add_resource(source, after_symbol, form_end, prefix, path, include_callee, line_index)
               scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases)
             end
           else
