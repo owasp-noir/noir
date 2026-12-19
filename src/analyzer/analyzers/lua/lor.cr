@@ -192,10 +192,13 @@ module Analyzer::Lua
 
     private def unique_suffix_match(candidates : Array(String)?, fragment : String) : String?
       return unless candidates
-      matches = candidates.select do |path|
-        path == fragment || path.ends_with?("/#{fragment}")
+      match : String? = nil
+      candidates.each do |path|
+        next unless path == fragment || path.ends_with?("/#{fragment}")
+        return if match
+        match = path
       end
-      matches.size == 1 ? matches[0] : nil
+      match
     end
 
     # Cross-file mount edges, composed transitively. A route file `T` mounted
