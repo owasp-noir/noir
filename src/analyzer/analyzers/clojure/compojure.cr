@@ -45,30 +45,31 @@ module Analyzer::Clojure
     COMPOJURE_SOURCE_RE = Regex.union("compojure.core", "compojure.api", "defroutes", "(context")
 
     # A `(defroutes name ...)` body, mountable by `(context "/p" [] name)`.
-    record RoutesDef, path : String, source : String, body_start : Int32, form_end : Int32
+    record RoutesDef, path : String, source : String, body_start : Int32, form_end : Int32,
+      line_index : Noir::ClojureScanner::LineIndex, aliases : Set(String)
 
     @defroutes = {} of String => RoutesDef
     # Defroutes reached only through a `context`: not served at the root.
     @context_only = Set(String).new
     @expanding = Set(String).new
-    @compojure_aliases = Set(String).new
 
     def analyze
       include_callee = callees_needed?
-      sources = [] of Tuple(String, String)
+      sources = [] of Tuple(String, String, Noir::ClojureScanner::LineIndex, Set(String))
       get_files_by_extensions(Noir::ClojureScanner::CLOJURE_EXTENSIONS).each do |path|
         next if Noir::ClojureScanner.test_path?(base_relative_path(path))
 
         content = read_file_content(path)
         next unless compojure_source?(content)
-        @compojure_aliases = compojure_aliases(content)
+        aliases = compojure_aliases(content)
+        line_index = Noir::ClojureScanner::LineIndex.new(content)
 
-        sources << {path, content}
+        sources << {path, content, line_index, aliases}
       end
 
       index_mounted_routes(sources)
-      sources.each do |path, content|
-        scan_forms(content, 0, content.bytesize, "", path, include_callee)
+      sources.each do |path, content, line_index, aliases|
+        scan_forms(content, 0, content.bytesize, "", path, include_callee, line_index, aliases)
       end
 
       Fiber.yield
@@ -78,10 +79,10 @@ module Analyzer::Clojure
     # Index every `defroutes` and count how often each is mounted by a
     # `context`. One that appears nowhere else (outside `ns` forms) is
     # context-only.
-    private def index_mounted_routes(sources : Array(Tuple(String, String)))
+    private def index_mounted_routes(sources : Array(Tuple(String, String, Noir::ClojureScanner::LineIndex, Set(String))))
       context_refs = Hash(String, Int32).new(0)
-      sources.each do |path, content|
-        index_forms(content, 0, content.bytesize, path, context_refs)
+      sources.each do |path, content, line_index, aliases|
+        index_forms(content, 0, content.bytesize, path, context_refs, line_index, aliases)
       end
 
       route_names = context_refs.keys.select { |name| @defroutes.has_key?(name) }.to_set
@@ -97,7 +98,9 @@ module Analyzer::Clojure
       end
     end
 
-    private def index_forms(source : String, start_index : Int32, end_index : Int32, path : String, context_refs : Hash(String, Int32))
+    private def index_forms(source : String, start_index : Int32, end_index : Int32, path : String,
+                            context_refs : Hash(String, Int32), line_index : Noir::ClojureScanner::LineIndex,
+                            aliases : Set(String))
       i = start_index
       while i < end_index
         case source.byte_at(i).unsafe_chr
@@ -119,12 +122,12 @@ module Analyzer::Clojure
           when "defroutes"
             name_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_symbol, form_end)
             name, body_start = Noir::ClojureScanner.read_symbol(source, name_start, form_end)
-            @defroutes[name] ||= RoutesDef.new(path, source, body_start, form_end) unless name.empty?
+            @defroutes[name] ||= RoutesDef.new(path, source, body_start, form_end, line_index, aliases) unless name.empty?
           when "context"
             each_context_symbol(source, after_symbol, form_end) { |name| context_refs[name] += 1 }
           end
           unless Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
-            index_forms(source, after_symbol, form_end, path, context_refs)
+            index_forms(source, after_symbol, form_end, path, context_refs, line_index, aliases)
           end
           i = form_end + 1
         else
@@ -152,9 +155,9 @@ module Analyzer::Clojure
     # Count references to the known route names in one pass per source file.
     # Comments, strings, `#_`, quote forms and ns declarations do not refer to
     # a live route. Var quotes (`#'routes`) still do.
-    private def symbol_occurrences(sources : Array(Tuple(String, String)), names : Set(String)) : Hash(String, Int32)
+    private def symbol_occurrences(sources : Array(Tuple(String, String, Noir::ClojureScanner::LineIndex, Set(String))), names : Set(String)) : Hash(String, Int32)
       counts = Hash(String, Int32).new(0)
-      sources.each do |_, content|
+      sources.each do |_, content, _, _|
         i = 0
         limit = content.bytesize
         while i < limit
@@ -227,15 +230,16 @@ module Analyzer::Clojure
       aliases
     end
 
-    private def route_method_for(symbol : String, base : String) : String?
+    private def route_method_for(symbol : String, base : String, aliases : Set(String)) : String?
       if slash = symbol.rindex('/')
         namespace = symbol[0...slash]
-        return unless @compojure_aliases.includes?(namespace)
+        return unless aliases.includes?(namespace)
       end
       ROUTE_METHODS[base]?
     end
 
-    private def scan_forms(source : String, start_index : Int32, end_index : Int32, prefix : String, path : String, include_callee : Bool)
+    private def scan_forms(source : String, start_index : Int32, end_index : Int32, prefix : String, path : String,
+                           include_callee : Bool, line_index : Noir::ClojureScanner::LineIndex, aliases : Set(String))
       i = start_index
       while i < end_index
         case source.byte_at(i).unsafe_chr
@@ -259,38 +263,38 @@ module Analyzer::Clojure
           case base
           when "comment", "quote"
             unless Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
-              scan_forms(source, after_symbol, form_end, prefix, path, include_callee)
+              scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases)
             end
           when "context"
             context_path, _ = route_path_literal(source, after_symbol, form_end)
             context_path = normalize_route_path(context_path) if context_path
             next_prefix = context_path ? Noir::URLPath.absolute_join(prefix, context_path) : prefix
-            scan_forms(source, after_symbol, form_end, next_prefix, path, include_callee)
+            scan_forms(source, after_symbol, form_end, next_prefix, path, include_callee, line_index, aliases)
             # `(context "/users" [] user-routes)` mounts a `defroutes` by name.
             each_context_symbol(source, after_symbol, form_end) do |name|
               next unless (mounted = @defroutes[name]?) && @expanding.add?(name)
-              scan_forms(mounted.source, mounted.body_start, mounted.form_end, next_prefix, mounted.path, include_callee)
+              scan_forms(mounted.source, mounted.body_start, mounted.form_end, next_prefix, mounted.path, include_callee, mounted.line_index, mounted.aliases)
               @expanding.delete(name)
             end
           when "defroutes"
             name_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_symbol, form_end)
             name, _ = Noir::ClojureScanner.read_symbol(source, name_start, form_end)
-            scan_forms(source, after_symbol, form_end, prefix, path, include_callee) unless @context_only.includes?(name)
+            scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases) unless @context_only.includes?(name)
           when "routes"
-            scan_forms(source, after_symbol, form_end, prefix, path, include_callee)
+            scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases)
           when "resource"
             # compojure.api.resource: `(resource {:get {...} :post {...}})`
             # binds method handlers to the enclosing context path rather than
             # a route string. Falls back to plain recursion when the argument
             # is not a resource map (e.g. `(resource db Schema)`).
-            unless add_resource(source, after_symbol, form_end, prefix, path, include_callee)
-              scan_forms(source, after_symbol, form_end, prefix, path, include_callee)
+            unless add_resource(source, after_symbol, form_end, prefix, path, include_callee, line_index)
+              scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases)
             end
           else
-            if route_method = route_method_for(symbol, base)
-              add_route(source, i, after_symbol, form_end, prefix, path, route_method, include_callee)
+            if route_method = route_method_for(symbol, base, aliases)
+              add_route(source, i, after_symbol, form_end, prefix, path, route_method, include_callee, line_index)
             else
-              scan_forms(source, after_symbol, form_end, prefix, path, include_callee)
+              scan_forms(source, after_symbol, form_end, prefix, path, include_callee, line_index, aliases)
             end
           end
 
@@ -302,13 +306,14 @@ module Analyzer::Clojure
     end
 
     private def add_route(source : String, form_start : Int32, args_start : Int32, form_end : Int32,
-                          prefix : String, path : String, method : String, include_callee : Bool)
+                          prefix : String, path : String, method : String, include_callee : Bool,
+                          line_index : Noir::ClojureScanner::LineIndex)
       raw_route_path, path_end = route_path_literal(source, args_start, form_end)
       return unless raw_route_path
       route_path = normalize_route_path(raw_route_path)
 
       full_path = Noir::URLPath.absolute_join(prefix, route_path)
-      endpoint = Endpoint.new(full_path, method, Details.new(PathInfo.new(path, Noir::ClojureScanner.line_number_for(source, form_start))))
+      endpoint = Endpoint.new(full_path, method, Details.new(PathInfo.new(path, Noir::ClojureScanner.line_number_for(source, form_start, line_index: line_index))))
 
       path_param_names = Noir::ClojureScanner.extract_path_param_names(route_path)
       path_param_names.each do |name|
@@ -325,17 +330,18 @@ module Analyzer::Clojure
       # directives in the body rather than the binding vector.
       extract_restructuring_params(source, route_body_start(source, path_end + 1, form_end), form_end, endpoint)
 
-      attach_route_callees(endpoint, source, path_end + 1, form_end, path) if include_callee
+      attach_route_callees(endpoint, source, path_end + 1, form_end, path, line_index) if include_callee
 
       @result << endpoint
     end
 
-    private def attach_route_callees(endpoint : Endpoint, source : String, args_start : Int32, form_end : Int32, path : String)
+    private def attach_route_callees(endpoint : Endpoint, source : String, args_start : Int32, form_end : Int32,
+                                     path : String, line_index : Noir::ClojureScanner::LineIndex)
       body_start = route_body_start(source, args_start, form_end)
       return if body_start >= form_end
 
       body = source.byte_slice(body_start, form_end - body_start)
-      start_line = Noir::ClojureScanner.line_number_for(source, body_start)
+      start_line = Noir::ClojureScanner.line_number_for(source, body_start, line_index: line_index)
       callees = Noir::ClojureCalleeExtractor.callees_for_body(body, path, start_line)
       Noir::ClojureCalleeExtractor.attach_to(endpoint, callees)
     end
@@ -435,7 +441,8 @@ module Analyzer::Clojure
     # ordinary recursion. Each method value is itself a map that may carry a
     # `:handler`; a top-level `:handler` (no method key) serves every method.
     private def add_resource(source : String, args_start : Int32, form_end : Int32,
-                             prefix : String, path : String, include_callee : Bool) : Bool
+                             prefix : String, path : String, include_callee : Bool,
+                             line_index : Noir::ClojureScanner::LineIndex) : Bool
       i = Noir::ClojureScanner.skip_ws_and_comments(source, args_start, form_end)
       # An optional `^metadata` form may precede the resource map
       # (`(resource ^:foo {...})`); skip the metadata and its value.
@@ -457,27 +464,28 @@ module Analyzer::Clojure
         if method = RESOURCE_METHODS[key]?
           method_found = true
           handler_range = resource_value_range(source, value_start, value_end, ":handler") || data_handler
-          emit_resource_endpoint(source, key_pos, route_path, method, path, include_callee, handler_range)
+          emit_resource_endpoint(source, key_pos, route_path, method, path, include_callee, line_index, handler_range)
         end
       end
 
       if !method_found && (dh = data_handler)
-        emit_resource_endpoint(source, dh[0], route_path, "ANY", path, include_callee, dh)
+        emit_resource_endpoint(source, dh[0], route_path, "ANY", path, include_callee, line_index, dh)
       end
 
       true
     end
 
     private def emit_resource_endpoint(source : String, offset : Int32, route_path : String, method : String,
-                                       path : String, include_callee : Bool, handler_range : Tuple(Int32, Int32)?)
-      endpoint = Endpoint.new(route_path, method, Details.new(PathInfo.new(path, Noir::ClojureScanner.line_number_for(source, offset))))
+                                       path : String, include_callee : Bool, line_index : Noir::ClojureScanner::LineIndex,
+                                       handler_range : Tuple(Int32, Int32)?)
+      endpoint = Endpoint.new(route_path, method, Details.new(PathInfo.new(path, Noir::ClojureScanner.line_number_for(source, offset, line_index: line_index))))
       Noir::ClojureScanner.extract_path_param_names(route_path).each do |name|
         endpoint.push_param(Param.new(name, "", "path"))
       end
 
       if include_callee && handler_range
         body = source.byte_slice(handler_range[0], handler_range[1] - handler_range[0])
-        start_line = Noir::ClojureScanner.line_number_for(source, handler_range[0])
+        start_line = Noir::ClojureScanner.line_number_for(source, handler_range[0], line_index: line_index)
         Noir::ClojureCalleeExtractor.attach_to(endpoint,
           Noir::ClojureCalleeExtractor.callees_for_body(body, path, start_line))
       end
