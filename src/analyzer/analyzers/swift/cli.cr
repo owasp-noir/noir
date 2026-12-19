@@ -17,11 +17,12 @@ module Analyzer::Swift
 
     include CliEndpointSupport
 
-    PARSABLE_STRUCT = /\b(?:struct|enum|class)\s+(\w+)\s*:\s*[^\{]*\b(?:Async)?ParsableCommand\b/
-    COMMAND_NAME    = /\bcommandName:\s*"([^"]+)"/
-    SUBCOMMANDS_KEY = /\bsubcommands:/
-    OPTION_FLAG     = /@(?:Option|Flag)\b/
-    ARGUMENT_WRAP   = /@Argument\b/
+    PARSABLE_STRUCT  = /\b(?:struct|enum|class)\s+(\w+)\s*:\s*[^\{]*\b(?:Async)?ParsableCommand\b/
+    COMMAND_NAME     = /\bcommandName\s*:\s*"([^"]+)"/
+    COMMAND_NAME_KEY = /\bcommandName\s*:/
+    SUBCOMMANDS_KEY  = /\bsubcommands:/
+    OPTION_FLAG      = /@(?:Option|Flag)\b/
+    ARGUMENT_WRAP    = /@Argument\b/
     # `name: .customLong("x")` or the first one in `name: [.short, .customLong("x")]`.
     CUSTOM_LONG      = /name:\s*(?:\[[^\]]*?)?\.(?:customLong|long)\s*\(\s*"([^"]+)"/
     CUSTOM_LONG_CALL = /\.(?:customLong|long)\s*\(/
@@ -75,7 +76,7 @@ module Analyzer::Swift
       fallback : String? = nil
       masked_lines.each_with_index do |line, i|
         next unless sm = line.match(PARSABLE_STRUCT)
-        name = command_name_after(code_lines, i) || sm[1].downcase
+        name = command_name_after(code_lines, masked_lines, i) || sm[1].downcase
         # The first ParsableCommand is the binary unless a later one is the
         # explicit root (declares `subcommands:`).
         fallback ||= name
@@ -88,10 +89,15 @@ module Analyzer::Swift
 
     # commandName from a CommandConfiguration that may open a few lines below
     # the struct declaration.
-    private def command_name_after(lines : Array(String), start : Int32) : String?
+    private def command_name_after(lines : Array(String), masked_lines : Array(String), start : Int32) : String?
       (start...Math.min(start + 15, lines.size)).each do |j|
-        if m = lines[j].match(COMMAND_NAME)
-          return m[1]
+        masked_line = masked_lines[j]?
+        next unless masked_line
+        next unless key = masked_line.match(COMMAND_NAME_KEY)
+        key_start = key.begin(0) || 0
+
+        lines[j].scan(COMMAND_NAME) do |match|
+          return match[1] if match.begin(0) == key_start
         end
       end
       nil
@@ -110,7 +116,7 @@ module Analyzer::Swift
         if sm = masked.match(PARSABLE_STRUCT)
           # Unnamed, the binary keeps its lowercased type name; a subcommand
           # takes ArgumentParser's default, the kebab-cased type name.
-          explicit = command_name_after(code_lines, index)
+          explicit = command_name_after(code_lines, masked_lines, index)
           current_url = (explicit || sm[1].downcase) == binary ? root_url : "#{root_url}/#{explicit || camel_to_kebab(sm[1])}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
