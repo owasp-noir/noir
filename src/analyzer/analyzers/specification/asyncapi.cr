@@ -115,8 +115,8 @@ module Analyzer::Specification
           if addr = resolved["address"]?.try(&.as_s?)
             return addr
           end
+          return channel_name_from_ref(ref) if resolved.as_h? && ref.starts_with?("#/channels/")
         end
-        return ref.split('/').last
       end
       if addr = channel_ref["address"]?.try(&.as_s?)
         return addr
@@ -306,8 +306,8 @@ module Analyzer::Specification
                 return addr
               end
             end
+            return channel_name_from_ref(ref) if resolved.as_h? && ref.starts_with?("#/channels/")
           end
-          return ref.split('/').last
         end
       end
       if addr_node = channel_ref[YAML::Any.new("address")]?
@@ -429,6 +429,13 @@ module Analyzer::Specification
       channel.scan(/\{([A-Za-z_][A-Za-z0-9_]*)\}/) do |match|
         add_param(params, match[1], "path", required: true)
       end
+    end
+
+    private def channel_name_from_ref(ref : String) : String
+      _, pointer = split_ref(ref)
+      segments = pointer.split('/')
+      return "" unless segments.size == 3 && segments[1] == "channels"
+      segments[2].gsub("~1", "/").gsub("~0", "~")
     end
 
     private def push_endpoint(channel : String, method : String, params : Array(Param), protocol : String?, details : Details)
