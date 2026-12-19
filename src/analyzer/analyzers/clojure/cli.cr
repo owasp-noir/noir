@@ -18,8 +18,6 @@ module Analyzer::Clojure
     MATIC_OPTION   = /:option\s+"([A-Za-z0-9][\w-]*)"/
     NTH_ARGS       = /\(\s*nth\s+(?:\*command-line-args\*|args)\s+(\d+)/
     GET_ENV        = /\(\s*System\/getenv\s+"([^"]+)"/
-    # Whole `:cmds [...]` vector (may hold several segments, e.g. `["docker" "start"]`).
-    BB_CMDS = /:cmds\s+\[([^\]]*)\]/
     # `env` bound bare from environ.core: `(:require [environ.core :refer [env]])`.
     # Never trust an alias (`:as environ`) or an unrelated local/param named `env`.
     ENVIRON_REFER_ENV = /environ\.core\s*:refer\s*\[[^\]]*\benv\b/
@@ -54,7 +52,7 @@ module Analyzer::Clojure
           # previous) subcommand. Each `:spec` map's options are only ever
           # attributed to the `:cmds` entry that structurally encloses it.
           if code.includes?("babashka.cli")
-            collect_babashka_dispatch(source_lines, root_url, path, endpoints)
+            collect_babashka_dispatch(source_lines, code, root_url, path, endpoints)
           end
 
           source_lines.each_line.with_index do |line, index|
@@ -108,15 +106,18 @@ module Analyzer::Clojure
     # Finds every babashka.cli dispatch-table entry (`{:cmds [...] :spec {...}}`)
     # by brace extent rather than line order, then attributes each `:spec`
     # map's options only to the entry that structurally contains it.
-    private def collect_babashka_dispatch(content : String, root_url : String, path : String,
+    private def collect_babashka_dispatch(content : String, code : String, root_url : String, path : String,
                                           endpoints : Hash(String, Endpoint)) : Nil
       pairs = brace_pairs(content)
 
       entries = [] of {Int32, Int32, String}
-      content.scan(BB_CMDS) do |m|
+      code.scan(/:cmds\s+\[/) do |m|
         match_start = m.byte_begin(0)
-        match_end = m.byte_end(0)
-        segments = m[1].scan(/"([^"\\]*)"/).map { |sm| sm[1] }
+        vector_open = m.byte_end(0) - 1
+        vector_close = Noir::ClojureScanner.find_matching_delimiter(content, vector_open, '[', ']', content.bytesize)
+        next if vector_close <= vector_open
+        match_end = vector_close + 1
+        segments = command_segments(content, vector_open + 1, vector_close)
         next if segments.empty?
         enclosing = pairs.select { |(o, c)| o <= match_start && c >= match_end }.min_by? { |(o, c)| c - o }
         next unless enclosing
@@ -130,15 +131,29 @@ module Analyzer::Clojure
         fetch_endpoint(endpoints, "#{root_url}/#{segments}", path, Noir::ClojureScanner.line_number_for(content, o))
       end
 
-      content.scan(/:spec\s*(\{)/) do |m|
+      code.scan(/:spec\s*(\{)/) do |m|
         spec_open = m.byte_begin(1)
         spec_close = Noir::ClojureScanner.find_matching_delimiter(content, spec_open, '{', '}', content.bytesize)
+        next if spec_close <= spec_open
         owner = entries.find { |(o, c, _)| o <= spec_open && spec_close <= c }
         target_url = owner ? "#{root_url}/#{owner[2]}" : root_url
         spec_options(content, spec_open, spec_close).each do |(opt_name, key_pos)|
           fetch_endpoint(endpoints, target_url, path, Noir::ClojureScanner.line_number_for(content, key_pos)).push_param(Param.new(opt_name, "", "flag"))
         end
       end
+    end
+
+    private def command_segments(content : String, start : Int32, limit : Int32) : Array(String)
+      segments = [] of String
+      i = Noir::ClojureScanner.skip_ws_and_comments(content, start, limit)
+      while i < limit
+        token, after = Noir::ClojureScanner.read_form_token(content, i, limit)
+        break if token.empty?
+        segments << Noir::ClojureScanner.decode_string_literal(token) if token.starts_with?('"')
+        break if after <= i
+        i = Noir::ClojureScanner.skip_ws_and_comments(content, after, limit)
+      end
+      segments
     end
 
     # Direct (depth-1) `:key {...}` children of a `:spec` map — i.e. the
