@@ -122,13 +122,15 @@ module Analyzer::Python
         rest = rest[1..].lstrip
         parens += 1
       end
-      value = nil
+      value = String::Builder.new
+      found_literal = false
       while piece = rest.match(PYTHON_STRING_PIECE_RE)
         interpolated ||= piece[0].lstrip.starts_with?('f') && piece[0].matches?(/(?<!\{)\{(?!\{)/)
-        value = "#{value}#{piece[1]? || piece[2]}"
+        value << (piece[1]? || piece[2]? || "")
+        found_literal = true
         rest = rest[piece[0].size..]
       end
-      return {nil, false} unless value
+      return {nil, false} unless found_literal
       # Every opened `(` must close right after the literals; anything else
       # (`("a", b)`, `("a" % x)`) is not a plain string.
       parens.times do
@@ -136,7 +138,7 @@ module Analyzer::Python
         return {nil, false} unless rest.starts_with?(')')
         rest = rest[1..]
       end
-      {value, interpolated || !rest.blank?}
+      {value.to_s, interpolated || !rest.blank?}
     end
 
     # `alias=` renames a parameter on the wire. Every Pydantic-backed Python
