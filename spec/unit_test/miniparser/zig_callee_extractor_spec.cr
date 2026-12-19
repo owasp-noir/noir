@@ -77,6 +77,14 @@ describe Noir::ZigCalleeExtractor do
     info[:start_line].should eq(4)
   end
 
+  it "indexes functions declared with quoted identifiers" do
+    source = "fn @\"error\"() void {\n    handleError();\n}"
+
+    bodies = Noir::ZigCalleeExtractor.function_bodies(source, "main.zig")
+    bodies.has_key?("@\"error\"").should be_true
+    bodies["@\"error\""][:body].should contain("handleError")
+  end
+
   it "maps character offsets to lines using newline indexes" do
     source = "한글\nbeta\n"
     starts = Noir::ZigCalleeExtractor.line_starts(source.chars)

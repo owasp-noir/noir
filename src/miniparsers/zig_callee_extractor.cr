@@ -135,7 +135,7 @@ module Noir::ZigCalleeExtractor
   # `(?:pub )? (modifiers)* fn name (` — captures the function name. The
   # `extern "C"` calling-convention string is already blanked by
   # `strip_non_code`, so only the keyword spacing has to be tolerated.
-  FUNCTION_REGEX = /(?<![A-Za-z0-9_.])fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/
+  FUNCTION_REGEX = /(?<![A-Za-z0-9_.])fn\s+(?:([A-Za-z_][A-Za-z0-9_]*)|@"([^"]+)")\s*\(/
 
   # ---- public entry points (String overloads) -----------------------------
 
@@ -211,7 +211,7 @@ module Noir::ZigCalleeExtractor
     table = [] of FunctionInfo
 
     stripped_str.scan(FUNCTION_REGEX) do |match|
-      name = match[1]
+      name = match[1]? || "@\"#{match[2]}\""
       paren = match.end(0)
       next if paren.nil?
       open_paren = paren - 1
@@ -347,6 +347,16 @@ module Noir::ZigCalleeExtractor
 
       # Double-quoted string literal: `"…"` with `\"` escapes.
       if c == '"'
+        if i > 0 && chars[i - 1] == '@'
+          if identifier_close = plain_quoted_identifier_close(chars, i)
+            while i <= identifier_close
+              out << chars[i]
+              i += 1
+            end
+            next
+          end
+        end
+
         out << ' '
         i += 1
         while i < n && chars[i] != '"'
@@ -371,6 +381,22 @@ module Noir::ZigCalleeExtractor
     end
 
     out
+  end
+
+  # Zig also uses `@"name"` for identifiers that would otherwise be a
+  # keyword. Preserve plain identifier contents so function indexing can
+  # resolve them; ordinary string literals remain blanked as before.
+  private def plain_quoted_identifier_close(chars : Array(Char), quote : Int32) : Int32?
+    index = quote + 1
+    return if index >= chars.size || !(chars[index].ascii_letter? || chars[index] == '_')
+
+    index += 1
+    while index < chars.size && (chars[index].ascii_alphanumeric? || chars[index] == '_')
+      index += 1
+    end
+
+    return if index >= chars.size
+    chars[index] == '"' ? index : nil
   end
 
   def strip_comments(chars : Array(Char)) : Array(Char)
