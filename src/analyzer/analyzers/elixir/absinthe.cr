@@ -139,11 +139,24 @@ module Analyzer::Elixir
       current = nil.as(Tuple(Block, Int32)?)
       scopes = [] of Tuple(String, Int32)
       depth = 0
+      in_triple_double = false
+      in_triple_single = false
 
       content.each_line.with_index do |raw, index|
         # Comments and string literals stripped; the few string-valued
         # options (`name: "…"`, scope and forward paths) are read off `raw`.
-        line = Noir::ElixirCalleeExtractor.strip_comment(raw)
+        comment_stripped = Noir::ElixirCalleeExtractor.strip_comment(raw)
+        if comment_stripped.includes?("\"\"\"")
+          comment_stripped.scan("\"\"\"") { in_triple_double = !in_triple_double }
+          next
+        end
+        if comment_stripped.includes?("'''")
+          comment_stripped.scan("'''") { in_triple_single = !in_triple_single }
+          next
+        end
+        next if in_triple_double || in_triple_single
+
+        line = comment_stripped
 
         if current
           block, body_depth = current

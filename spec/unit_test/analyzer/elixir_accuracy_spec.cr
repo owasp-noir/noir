@@ -102,6 +102,29 @@ describe "Absinthe Mix project namespaces" do
   end
 end
 
+describe "Absinthe documentation accuracy" do
+  it "ignores field examples and block delimiters inside heredocs" do
+    endpoints = scan_absinthe_projects({
+      "lib/schema.ex" => <<-ELIXIR,
+        defmodule App.Schema do
+          use Absinthe.Schema
+
+          query do
+            @desc """
+            field :ghost, :string do
+              resolve fn _, _ -> {:ok, "ignored"} end
+            end
+            """
+            field :health, :string
+          end
+        end
+        ELIXIR
+    })
+
+    endpoints.should eq(["/graphql#Query.health"])
+  end
+end
+
 describe "Phoenix singular resources" do
   it "emits singleton REST routes without an id segment" do
     routes = scan_phoenix_routes({
