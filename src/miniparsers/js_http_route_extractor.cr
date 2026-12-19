@@ -53,24 +53,39 @@ module Noir
       end
 
       def values_at(offset : Int32) : Array(String)
+        values = [] of String
+        seen = Set(String).new
+        matching_regions(offset).each do |region|
+          region.values.each { |value| values << value if seen.add?(value) }
+        end
+        values
+      end
+
+      def matching_regions(offset : Int32) : Array(Region)
         limit = @regions.bsearch_index { |region, _| region.start_pos > offset } || @regions.size
-        matches = [] of Tuple(Int32, Array(String))
+        matches = [] of Tuple(Int32, Region)
         index = limit - 1
         while index >= 0 && @prefix_max_end[index] >= offset
           region, order = @regions[index]
-          matches << {order, region.values} if offset <= region.end_pos
+          matches << {order, region} if offset <= region.end_pos
           index -= 1
         end
 
-        values = [] of String
-        seen = Set(String).new
         matches.sort_by!(&.[0])
-        matches.each do |_, region_values|
-          region_values.each do |value|
-            values << value if seen.add?(value)
-          end
-        end
-        values
+        matches.map(&.[1])
+      end
+    end
+
+    private class HitOffsetIndex
+      @offsets : Array(Int32)
+
+      def initialize(hits : Array(ValueHit))
+        @offsets = hits.map(&.offset).sort!
+      end
+
+      def any_between?(start_pos : Int32, end_pos : Int32) : Bool
+        index = @offsets.bsearch_index { |offset| offset >= start_pos } || return false
+        @offsets[index] <= end_pos
       end
     end
 
@@ -715,11 +730,12 @@ module Noir
 
       method_region_index = RegionIndex.new(method_regions)
       path_region_index = RegionIndex.new(path_regions)
+      method_hit_index = HitOffsetIndex.new(method_hits)
 
       path_hits.each do |hit|
         scoped_methods = method_region_index.values_at(hit.offset)
         if scoped_methods.empty?
-          next if method_hit_inside_path_region?(path_regions, method_hits, hit)
+          next if method_hit_inside_path_region?(path_region_index, method_hit_index, hit)
 
           scoped_methods = ["GET"]
         end
@@ -1030,14 +1046,11 @@ module Noir
       end
     end
 
-    private def self.method_hit_inside_path_region?(path_regions : Array(Region), method_hits : Array(ValueHit), path_hit : ValueHit) : Bool
-      return false if path_regions.empty? || method_hits.empty?
-
-      path_regions.any? do |region|
-        next false unless region.start_pos <= path_hit.offset && path_hit.offset <= region.end_pos
+    private def self.method_hit_inside_path_region?(path_regions : RegionIndex, method_hits : HitOffsetIndex, path_hit : ValueHit) : Bool
+      path_regions.matching_regions(path_hit.offset).any? do |region|
         next false unless path_hit.values.any? { |path| region.values.includes?(path) }
 
-        method_hits.any? { |method_hit| region.start_pos <= method_hit.offset && method_hit.offset <= region.end_pos }
+        method_hits.any_between?(region.start_pos, region.end_pos)
       end
     end
 

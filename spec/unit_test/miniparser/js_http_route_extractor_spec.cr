@@ -138,6 +138,24 @@ describe Noir::JSHttpRouteExtractor do
       elapsed.should be < 10.seconds
     end
 
+    it "scopes many method checks to their matching path cases" do
+      count = 5000
+      cases = String.build do |io|
+        count.times do |index|
+          method = index.even? ? "GET" : "POST"
+          io << "case '/r#{index}': if (req.method === '#{method}') { res.end('ok'); } break;\n"
+        end
+      end
+      content = "const http = require('http');\nhttp.createServer((req, res) => {\n  const url = new URL(req.url);\n  switch (url.pathname) {\n#{cases}  }\n});\n"
+
+      endpoints = [] of Endpoint
+      elapsed = Time.measure { endpoints = Noir::JSHttpRouteExtractor.extract("server.js", content) }
+
+      endpoints.size.should eq(count)
+      endpoints.find! { |endpoint| endpoint.url == "/r4999" }.method.should eq("POST")
+      elapsed.should be < 10.seconds
+    end
+
     it "finds a named handler declared with a non-ASCII type annotation" do
       # The handler offset was computed as `match.begin(0) + match[0].bytesize`,
       # mixing a char index with a byte length. Any multi-byte character in
