@@ -38,7 +38,6 @@ module Analyzer::Lua
       endpoints = {} of String => Endpoint
       get_files_by_extension(".lua").each do |path|
         next if file_role(path, Noir::FileRole::CLI_SPEC).test?
-        next unless File.exists?(path)
         begin
           content = read_file_content(path)
           next unless content.matches?(MARKERS)
