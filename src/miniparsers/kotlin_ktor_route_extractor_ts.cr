@@ -168,10 +168,12 @@ module Noir
     struct RawResource
       getter simple_name : String
       getter lexical_name : String
+      getter package_name : String
+      getter qualified_name : String
       getter own_path : String
       getter ctor_params : Array(ResourceParam)
 
-      def initialize(@simple_name, @lexical_name, @own_path, @ctor_params)
+      def initialize(@simple_name, @lexical_name, @package_name, @qualified_name, @own_path, @ctor_params)
       end
     end
 
@@ -248,7 +250,8 @@ module Noir
     def extract_resource_classes(source : String) : Array(RawResource)
       result = [] of RawResource
       Noir::TreeSitter.parse_kotlin(source) do |root|
-        collect_resource_classes(root, source, "", result, 0)
+        package_name = TreeSitterKotlinParameterExtractor.extract_package_name_from(root, source)
+        collect_resource_classes(root, source, "", package_name, result, 0)
       end
       result
     end
@@ -256,28 +259,38 @@ module Noir
     # Resolve each raw resource to its full URL path and query parameters.
     # The parent is the first primary-constructor property whose type is
     # itself a resource (`root: Root` → `/api`); the child path joins onto it.
-    # Returns a map keyed by BOTH the dotted lexical name (`Articles.New`)
-    # and the bare simple name (`TagsResource`) so `get<...>` references
-    # resolve either way.
+    # Results include fully-qualified keys, plus unqualified aliases only
+    # when those names identify one resource across the configured base.
     def compose_resources(raws : Array(RawResource)) : Hash(String, ResolvedResource)
       by_simple = Hash(String, RawResource).new
       ambiguous_simple = Set(String).new
+      by_qualified = Hash(String, RawResource).new
+      ambiguous_qualified = Set(String).new
       raws.each do |resource|
-        next if ambiguous_simple.includes?(resource.simple_name)
-        if by_simple.has_key?(resource.simple_name)
-          by_simple.delete(resource.simple_name)
-          ambiguous_simple << resource.simple_name
-        else
-          by_simple[resource.simple_name] = resource
+        unless ambiguous_simple.includes?(resource.simple_name)
+          if by_simple.has_key?(resource.simple_name)
+            by_simple.delete(resource.simple_name)
+            ambiguous_simple << resource.simple_name
+          else
+            by_simple[resource.simple_name] = resource
+          end
+        end
+        unless ambiguous_qualified.includes?(resource.qualified_name)
+          if by_qualified.has_key?(resource.qualified_name)
+            by_qualified.delete(resource.qualified_name)
+            ambiguous_qualified << resource.qualified_name
+          else
+            by_qualified[resource.qualified_name] = resource
+          end
         end
       end
 
       result = Hash(String, ResolvedResource).new
       ambiguous_keys = Set(String).new
       raws.each do |r|
-        resolved = compose_resource(r, by_simple, ambiguous_simple, Set(String).new, 0)
+        resolved = compose_resource(r, by_simple, ambiguous_simple, by_qualified, ambiguous_qualified, Set(String).new, 0)
         next if resolved.path.empty?
-        [r.lexical_name, r.simple_name].uniq.each do |key|
+        [r.qualified_name, r.lexical_name, r.simple_name].uniq.each do |key|
           next if ambiguous_keys.includes?(key)
           if result.has_key?(key)
             result.delete(key)
@@ -297,23 +310,31 @@ module Noir
     private def compose_resource(r : RawResource,
                                  by_simple : Hash(String, RawResource),
                                  ambiguous_simple : Set(String),
+                                 by_qualified : Hash(String, RawResource),
+                                 ambiguous_qualified : Set(String),
                                  visiting : Set(String),
                                  depth : Int32) : ResolvedResource
-      if depth > Noir::TreeSitter::MAX_AST_DEPTH || visiting.includes?(r.lexical_name)
+      if depth > Noir::TreeSitter::MAX_AST_DEPTH || visiting.includes?(r.qualified_name)
         return ResolvedResource.new(r.own_path, query_params_for_resource(r, r.own_path, nil))
       end
-      visiting.add(r.lexical_name)
+      visiting.add(r.qualified_name)
 
       parent_resolved : ResolvedResource? = nil
       parent_param_name : String? = nil
 
       r.ctor_params.each do |param|
         next if param.type_name == r.simple_name
-        if parent = by_simple[param.type_name]?
-          parent_resolved = compose_resource(parent, by_simple, ambiguous_simple, visiting, depth + 1)
+        lexical_parent = r.lexical_name.rpartition('.')[0]
+        qualified_candidates = [] of String
+        qualified_candidates << "#{r.package_name}.#{lexical_parent}.#{param.type_name}" unless lexical_parent.empty? || r.package_name.empty?
+        qualified_candidates << "#{r.package_name}.#{param.type_name}" unless r.package_name.empty?
+        parent = qualified_candidates.compact_map { |key| by_qualified[key]? }.first? || by_simple[param.type_name]?
+        ambiguous_parent = qualified_candidates.any? { |key| ambiguous_qualified.includes?(key) }
+        if parent
+          parent_resolved = compose_resource(parent, by_simple, ambiguous_simple, by_qualified, ambiguous_qualified, visiting, depth + 1)
           parent_param_name = param.name
           break
-        elsif ambiguous_simple.includes?(param.type_name)
+        elsif ambiguous_parent || ambiguous_simple.includes?(param.type_name)
           # Keep the child path when the parent type name identifies more
           # than one resource, and do not report the parent as a query input.
           parent_param_name = param.name
@@ -321,7 +342,7 @@ module Noir
         end
       end
 
-      visiting.delete(r.lexical_name)
+      visiting.delete(r.qualified_name)
 
       full_path = if pr = parent_resolved
                     pr.path.empty? ? r.own_path : route_scope_join(pr.path, r.own_path)
@@ -369,13 +390,14 @@ module Noir
     private def collect_resource_classes(node : LibTreeSitter::TSNode,
                                          source : String,
                                          lexical_prefix : String,
+                                         package_name : String,
                                          sink : Array(RawResource),
                                          depth : Int32)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       ty = Noir::TreeSitter.node_type(node)
 
       if ty == "class_declaration" || ty == "object_declaration"
-        add_resource_class(node, source, lexical_prefix, sink, depth, nil)
+        add_resource_class(node, source, lexical_prefix, package_name, sink, depth, nil)
         return
       end
 
@@ -391,7 +413,7 @@ module Noir
       Noir::TreeSitter.each_named_child(node) do |child|
         cty = Noir::TreeSitter.node_type(child)
         if cty == "class_declaration" || cty == "object_declaration"
-          add_resource_class(child, source, lexical_prefix, sink, depth + 1, pending)
+          add_resource_class(child, source, lexical_prefix, package_name, sink, depth + 1, pending)
           pending = nil
         elsif dp = detached_resource_path(child, source)
           pending = dp
@@ -399,7 +421,7 @@ module Noir
           # transparent — keep the carried path
         else
           pending = nil
-          collect_resource_classes(child, source, lexical_prefix, sink, depth + 1)
+          collect_resource_classes(child, source, lexical_prefix, package_name, sink, depth + 1)
         end
       end
     end
@@ -410,6 +432,7 @@ module Noir
     private def add_resource_class(node : LibTreeSitter::TSNode,
                                    source : String,
                                    lexical_prefix : String,
+                                   package_name : String,
                                    sink : Array(RawResource),
                                    depth : Int32,
                                    fallback_path : String?)
@@ -418,10 +441,11 @@ module Noir
       return if name.empty?
       lexical = lexical_prefix.empty? ? name : "#{lexical_prefix}.#{name}"
       if own = (resource_annotation_path(node, source) || fallback_path)
-        sink << RawResource.new(name, lexical, own, ctor_params(node, source))
+        qualified = package_name.empty? ? lexical : "#{package_name}.#{lexical}"
+        sink << RawResource.new(name, lexical, package_name, qualified, own, ctor_params(node, source))
       end
       if body = resource_class_body(node)
-        collect_resource_classes(body, source, lexical, sink, depth + 1)
+        collect_resource_classes(body, source, lexical, package_name, sink, depth + 1)
       end
     end
 

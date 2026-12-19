@@ -531,6 +531,39 @@ describe Noir::TreeSitterKotlinKtorRouteExtractor do
       route.not_nil!.query_params.should eq(["limit"])
     end
 
+    it "resolves same-named resources through package-qualified types" do
+      alpha = <<-KT
+        package com.alpha
+
+        @Resource("/alpha")
+        class Root
+
+        @Resource("/items")
+        data class ItemList(val root: Root)
+        KT
+      beta = <<-KT
+        package com.beta
+
+        @Resource("/beta")
+        class Root
+
+        @Resource("/items")
+        data class ItemList(val root: Root)
+        KT
+      routes_source = <<-KT
+        fun Route.alphaRoutes() {
+            get<com.alpha.ItemList> { }
+            get<com.beta.ItemList> { }
+        }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      routes = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(routes_source, resource_paths: paths)
+      routes.map(&.path).should eq(["/alpha/items", "/beta/items"])
+    end
+
     it "skips an unresolved type-safe route instead of emitting the bare prefix" do
       source = <<-KT
         fun Application.module() {
