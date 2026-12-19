@@ -50,11 +50,10 @@ module Analyzer::Go
       # Mux's HandleFunc/Methods chain stores `route.line` on the
       # HandleFunc call_expression itself, so the row-keyed callee
       # lookup matches it cleanly.
-      package_function_bodies = lazy_package_bodies(file_contents)
+      package_bodies = lazy_package_bodies(file_contents)
       # Mux handlers are almost always method values (`as.Campaigns`) or
       # wrapped method values (`mid.Use(as.Users, ...)`); resolve them to
       # their method bodies so callees/ai-context aren't empty.
-      package_method_bodies = lazy_package_bodies(file_contents)
       framework_dirs = framework_package_dirs(file_contents, IMPORT_MARKER)
       # Route and static-file parses of every candidate file, on the worker
       # threads; the pass below consumes them (see `prefetch_route_sources`).
@@ -88,8 +87,8 @@ module Analyzer::Go
 
         # Resolve 1-hop callees for every route (see Gin).
         route_offsets = ts_routes.map(&.offset).to_set
-        external_fns = ts_function_bodies_for_directory(package_function_bodies, dir)
-        external_methods = ts_controller_method_bodies_for_directory(package_method_bodies, dir)
+        external_fns = ts_function_bodies_for_directory(package_bodies, dir)
+        external_methods = ts_controller_method_bodies_for_directory(package_bodies, dir)
         callees_by_route = Noir::GoCalleeExtractor.callees_for_routes_if(callees_needed?, content, path, route_offsets, external_fns, external_methods)
         # Every mux handler is a stdlib one: read it as net/http's are.
         params_by_route = Noir::GoRequestParamExtractor.params_for_routes(content, ts_routes, named_scope.bodies.functions_for(dir), named_scope.bodies.methods_for(dir),
