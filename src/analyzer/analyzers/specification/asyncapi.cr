@@ -66,6 +66,7 @@ module Analyzer::Specification
         next unless channel_h = channel_obj.as_h?
         OPERATIONS_2X.each do |op|
           next unless op_obj = channel_h[op]?
+          next unless op_obj.as_h?
           params = [] of Param
           collect_channel_path_params(channel_name.to_s, params)
           if message = op_obj["message"]?
@@ -254,6 +255,7 @@ module Analyzer::Specification
         next unless channel_h = channel_obj.as_h?
         OPERATIONS_2X.each do |op|
           next unless op_obj = channel_h[YAML::Any.new(op)]?
+          next unless op_obj.as_h?
           params = [] of Param
           collect_channel_path_params(channel_name.to_s, params)
           if message_node = op_obj[YAML::Any.new("message")]?
