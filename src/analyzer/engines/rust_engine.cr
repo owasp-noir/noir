@@ -100,7 +100,7 @@ module Analyzer::Rust
         # A virtual workspace can declare shared dependencies, but it is not
         # a crate and must not make every source beneath it analyzer-owned.
         next unless package_directories.includes?(manifest.root)
-        next unless dependencies.any? { |name| Noir::CargoDependency.declares?(manifest.content, name) }
+        next unless dependencies.any? { |name| Noir::CargoDependency.declares_package_dependency?(manifest.content, name) }
         roots << manifest.root
       end
       roots

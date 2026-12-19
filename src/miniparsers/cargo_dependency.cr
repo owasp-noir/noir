@@ -26,6 +26,24 @@ module Noir
       false
     end
 
+    # Whether a package actually depends on this crate at runtime. A
+    # workspace-level declaration alone is only an available version; a
+    # package must reference it from its own `[dependencies]` table.
+    def declares_package_dependency?(manifest : String, name : String) : Bool
+      return false unless manifest.includes?(name) || manifest.includes?('\\')
+
+      root = parse_manifest(manifest)
+      return true if declares_in?(root["dependencies"]?, name)
+
+      targets = root["target"]?.try(&.as_h?)
+      return false unless targets
+      targets.any? do |_, target|
+        declares_in?(target.as_h?.try(&.["dependencies"]?), name)
+      end
+    rescue TOML::ParseException
+      false
+    end
+
     private def parse_manifest(manifest : String) : TOML::Table
       TOML.parse(manifest)
     rescue e : TOML::ParseException
