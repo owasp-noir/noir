@@ -49,7 +49,7 @@ module Analyzer::Rust
       include_callee = callees_needed?
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        function_index = build_function_index(root, source)
+        function_index = build_function_index(root, source, test_regions)
         seen = Set(Int32).new
         # A composition root like `warp::path("api").and(backend(config))`
         # mounts a sibling filter-returning fn under a path prefix. Collect
@@ -879,9 +879,10 @@ module Analyzer::Rust
                                                function_name : String) : Array(Noir::RustCalleeExtractor::Entry)?
       source = read_file_content(candidate)
       entries = nil.as(Array(Noir::RustCalleeExtractor::Entry)?)
+      test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        index = build_function_index(root, source)
+        index = build_function_index(root, source, test_regions)
         if function = index[function_name]?
           body = Noir::TreeSitter.field(function, "body")
           entries = body ? Noir::RustCalleeExtractorTS.callees_in_body(body, source, candidate) : [] of Noir::RustCalleeExtractor::Entry

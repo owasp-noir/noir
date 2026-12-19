@@ -485,10 +485,13 @@ module Analyzer::Rust
 
     # `function_name => function_item` over the whole tree, first
     # definition winning.
-    protected def build_function_index(root : LibTreeSitter::TSNode, source : String) : Hash(String, LibTreeSitter::TSNode)
+    protected def build_function_index(root : LibTreeSitter::TSNode,
+                                       source : String,
+                                       test_regions : Array(Tuple(Int32, Int32)) = [] of Tuple(Int32, Int32)) : Hash(String, LibTreeSitter::TSNode)
       index = {} of String => LibTreeSitter::TSNode
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
+        next if RustEngine.inside_test_region?(node, test_regions)
         name_node = Noir::TreeSitter.field(node, "name")
         next unless name_node
         name = Noir::TreeSitter.node_text(name_node, source)

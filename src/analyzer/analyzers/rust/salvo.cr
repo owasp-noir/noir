@@ -125,7 +125,7 @@ module Analyzer::Rust
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        function_index = build_function_index(root, source)
+        function_index = build_function_index(root, source, test_regions)
         # Byte ranges of each fn so a route node can be mapped back to the
         # builder fn that encloses it (for cross-fn external prefixing).
         fn_ranges = build_fn_ranges(root, source)
