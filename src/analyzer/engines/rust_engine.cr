@@ -256,9 +256,10 @@ module Analyzer::Rust
       regions = [] of Tuple(Int32, Int32)
       bytes = source.to_slice
       cfg_attr_pattern = /\#\s*!?\s*\[\s*cfg\s*\(/
-      # Most source files have no cfg attributes. Let PCRE2 reject those
-      # quickly instead of allocating the byte-preserving code view.
-      return regions unless source.matches?(cfg_attr_pattern)
+      # Most source files have no cfg attributes. Fast substring checks avoid
+      # allocating the byte-preserving code view without requiring comments
+      # between Rust attribute tokens to match this prefilter.
+      return regions unless source.includes?('#') && source.includes?("cfg")
       code = rust_code_view(source)
       code_bytes = code.to_slice
       code.scan(cfg_attr_pattern) do |match|
