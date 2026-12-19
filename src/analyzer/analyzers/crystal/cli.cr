@@ -149,7 +149,7 @@ module Analyzer::Crystal
           current_url = "#{root_url}/#{m[1]}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
-        if m = line.match(ADM_SUB)
+        if (m = line.match(ADM_SUB)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
           sub = "#{root_url}/#{m[1]}"
           fetch_endpoint(endpoints, sub, path, line_no)
         end
