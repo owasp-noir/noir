@@ -49,6 +49,7 @@ module Noir
     end
 
     private def httptest_server_call?(function : LibTreeSitter::TSNode, source : String, aliases : Set(String)) : Bool
+      found = false
       Noir::TreeSitter.walk(function) do |node|
         next unless Noir::TreeSitter.node_type(node) == "call_expression"
         callee = Noir::TreeSitter.field(node, "function") || next
@@ -66,9 +67,9 @@ module Noir
                    next
                  end
 
-        return true if HTTPTEST_SERVER_METHODS.includes?(method)
+        found = true if HTTPTEST_SERVER_METHODS.includes?(method)
       end
-      false
+      found
     end
 
     # Extracts routes registered directly against the Go standard library
