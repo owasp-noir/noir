@@ -35,7 +35,8 @@ module Analyzer::Clojure
         next unless ring_source?(content)
 
         seen = Set(String).new
-        walk_forms(content, 0, content.bytesize, path, seen, nil)
+        line_index = Noir::ClojureScanner::LineIndex.new(content)
+        walk_forms(content, 0, content.bytesize, path, seen, line_index, nil)
       end
 
       Fiber.yield
@@ -77,7 +78,7 @@ module Analyzer::Clojure
     # `(= :method (:request-method ...))` so each branch carries its own
     # method instead of bleeding across `cond` clauses.
     private def walk_forms(source : String, start_index : Int32, end_index : Int32,
-                           path : String, seen : Set(String), and_method : String?)
+                           path : String, seen : Set(String), line_index : Noir::ClojureScanner::LineIndex, and_method : String?)
       i = start_index
       while i < end_index
         case source.byte_at(i).unsafe_chr
@@ -103,23 +104,23 @@ module Analyzer::Clojure
           case base
           when "comment", "quote"
             unless Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
-              walk_forms(source, after_symbol, form_end, path, seen, and_method)
+              walk_forms(source, after_symbol, form_end, path, seen, line_index, and_method)
             end
           when "and"
             inner_method = scan_method_in(source, after_symbol, form_end)
-            walk_forms(source, after_symbol, form_end, path, seen, inner_method)
+            walk_forms(source, after_symbol, form_end, path, seen, line_index, inner_method)
           when "="
             if route = uri_equality_route(source, after_symbol, form_end)
               method = and_method || "GET"
-              emit_endpoint(source, path, i, method, route, seen)
+              emit_endpoint(source, path, i, method, route, seen, line_index)
             else
-              walk_forms(source, after_symbol, form_end, path, seen, and_method)
+              walk_forms(source, after_symbol, form_end, path, seen, line_index, and_method)
             end
           when "case", "condp"
-            extract_uri_case_dispatch(source, base, after_symbol, form_end, path, seen)
-            walk_forms(source, after_symbol, form_end, path, seen, and_method)
+            extract_uri_case_dispatch(source, base, after_symbol, form_end, path, seen, line_index)
+            walk_forms(source, after_symbol, form_end, path, seen, line_index, and_method)
           else
-            walk_forms(source, after_symbol, form_end, path, seen, and_method)
+            walk_forms(source, after_symbol, form_end, path, seen, line_index, and_method)
           end
 
           i = form_end + 1
@@ -128,7 +129,7 @@ module Analyzer::Clojure
           if form_end > i
             if dispatch = vector_dispatch(source, i, form_end)
               method, route = dispatch
-              emit_endpoint(source, path, i, method, route, seen)
+              emit_endpoint(source, path, i, method, route, seen, line_index)
               i = form_end + 1
             else
               i += 1
@@ -150,7 +151,7 @@ module Analyzer::Clojure
     # in *key position* that is a `/`-rooted string literal — or a list of them
     # `("/a" "/b")` for fall-through — becomes a GET endpoint.
     private def extract_uri_case_dispatch(source : String, base : String, start : Int32, limit : Int32,
-                                          path : String, seen : Set(String))
+                                          path : String, seen : Set(String), line_index : Noir::ClojureScanner::LineIndex)
       i = Noir::ClojureScanner.skip_ws_and_comments(source, start, limit, commas: false)
 
       if base == "condp"
@@ -162,14 +163,14 @@ module Analyzer::Clojure
       dispatch, after_dispatch = read_form_token(source, i, limit)
       return unless uri_accessor?(dispatch)
 
-      emit_string_clause_keys(source, after_dispatch, limit, path, seen)
+      emit_string_clause_keys(source, after_dispatch, limit, path, seen, line_index)
     end
 
     # Walk `key value key value … [default]` clauses, emitting an endpoint for
     # every key-position `/`-rooted string. Values (handler forms) are skipped
     # so a handler that happens to return a `/`-string is never a route.
     private def emit_string_clause_keys(source : String, start : Int32, limit : Int32,
-                                        path : String, seen : Set(String))
+                                        path : String, seen : Set(String), line_index : Noir::ClojureScanner::LineIndex)
       i = Noir::ClojureScanner.skip_ws_and_comments(source, start, limit, commas: false)
       is_key = true
       while i < limit
@@ -179,10 +180,10 @@ module Analyzer::Clojure
         if is_key
           if token.starts_with?('"')
             route = Noir::ClojureScanner.decode_string_literal(token)
-            emit_endpoint(source, path, i, "GET", route, seen) if route.starts_with?('/')
+            emit_endpoint(source, path, i, "GET", route, seen, line_index) if route.starts_with?('/')
           elsif token.starts_with?('(')
             # Fall-through list of keys: `("/a" "/b")` — each string is a route.
-            emit_list_string_keys(source, i + 1, Noir::ClojureScanner.find_matching_delimiter(source, i, '(', ')', limit), path, seen)
+            emit_list_string_keys(source, i + 1, Noir::ClojureScanner.find_matching_delimiter(source, i, '(', ')', limit), path, seen, line_index)
           end
         end
 
@@ -191,14 +192,14 @@ module Analyzer::Clojure
       end
     end
 
-    private def emit_list_string_keys(source : String, start : Int32, limit : Int32, path : String, seen : Set(String))
+    private def emit_list_string_keys(source : String, start : Int32, limit : Int32, path : String, seen : Set(String), line_index : Noir::ClojureScanner::LineIndex)
       i = Noir::ClojureScanner.skip_ws_and_comments(source, start, limit, commas: false)
       while i < limit
         token, after = read_form_token(source, i, limit)
         break if token.empty?
         if token.starts_with?('"')
           route = Noir::ClojureScanner.decode_string_literal(token)
-          emit_endpoint(source, path, i, "GET", route, seen) if route.starts_with?('/')
+          emit_endpoint(source, path, i, "GET", route, seen, line_index) if route.starts_with?('/')
         end
         i = after
       end
@@ -328,13 +329,14 @@ module Analyzer::Clojure
       end
     end
 
-    private def emit_endpoint(content : String, path : String, offset : Int32, method : String, route : String, seen : Set(String))
+    private def emit_endpoint(content : String, path : String, offset : Int32, method : String, route : String,
+                              seen : Set(String), line_index : Noir::ClojureScanner::LineIndex)
       return unless route.starts_with?('/')
       key = "#{method} #{route}"
       return if seen.includes?(key)
       seen << key
 
-      line = Noir::ClojureScanner.line_number_for(content, offset)
+      line = Noir::ClojureScanner.line_number_for(content, offset, line_index: line_index)
       endpoint = Endpoint.new(route, method, Details.new(PathInfo.new(path, line)))
 
       Noir::ClojureScanner.extract_path_param_names(route).each do |name|
