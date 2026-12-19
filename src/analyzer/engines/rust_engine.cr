@@ -255,7 +255,7 @@ module Analyzer::Rust
     def self.collect_cfg_test_regions(source : String) : Array(Tuple(Int32, Int32))
       regions = [] of Tuple(Int32, Int32)
       bytes = source.to_slice
-      cfg_attr_pattern = /\#\s*\[\s*cfg\s*\(/
+      cfg_attr_pattern = /\#\s*!?\s*\[\s*cfg\s*\(/
       # Most source files have no cfg attributes. Let PCRE2 reject those
       # quickly instead of allocating the byte-preserving code view.
       return regions unless source.matches?(cfg_attr_pattern)
@@ -273,7 +273,18 @@ module Analyzer::Rust
         end
         next unless attr_end < bytes.size && bytes[attr_end] == ']'.ord
         next unless Noir::RustCfg.test_only_attribute?(source.byte_slice(attr_start, attr_end - attr_start + 1))
-        brace_idx = find_block_open_brace(bytes, attr_start + 1)
+        # An inner `#![cfg(test)]` gates its containing module or block. Find
+        # that enclosing block instead of the first nested function body.
+        brace_idx = if match[0].includes?('!')
+                      find_enclosing_open_brace(bytes, attr_start)
+                    else
+                      find_block_open_brace(bytes, attr_start + 1)
+                    end
+        if match[0].includes?('!') && brace_idx.nil?
+          # A crate-level inner cfg gates the remainder of the source file.
+          regions << {attr_start, bytes.size}
+          next
+        end
         next unless brace_idx
         close_idx = find_matching_close_brace(bytes, brace_idx)
         next unless close_idx
@@ -307,6 +318,37 @@ module Analyzer::Rust
         i += 1
       end
       nil
+    end
+
+    private def self.find_enclosing_open_brace(bytes : Slice(UInt8), before : Int32) : Int32?
+      stack = [] of Int32
+      i = 0
+      while i < before
+        c = bytes[i]
+        case c
+        when '"'.ord  then i = skip_string_literal(bytes, i)
+        when '\''.ord then i = skip_char_or_lifetime(bytes, i)
+        when 'r'.ord, 'b'.ord
+          i = try_skip_raw_string(bytes, i) || i + 1
+        when '/'.ord
+          if i + 1 < before && bytes[i + 1] == '/'.ord
+            i = skip_line_comment(bytes, i)
+          elsif i + 1 < before && bytes[i + 1] == '*'.ord
+            i = skip_block_comment(bytes, i)
+          else
+            i += 1
+          end
+        when '{'.ord
+          stack << i
+          i += 1
+        when '}'.ord
+          stack.pop?
+          i += 1
+        else
+          i += 1
+        end
+      end
+      stack.last?
     end
 
     # Keep byte offsets stable while blanking comments and literals. The cfg
