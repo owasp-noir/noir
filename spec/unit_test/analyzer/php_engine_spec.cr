@@ -77,7 +77,9 @@ describe Analyzer::Php::PhpEngine do
 
     match = PhpEngineSpecHarness.new(create_test_options).executable_match(content, /\$router->get\s*\(\s*['"][^'"]+['"]\s*,/)
     match.should_not be_nil
-    match.should contain("'/real'")
+    if found = match
+      found.should contain("'/real'")
+    end
   end
 
   # Pre-fix, PHP double-quoted-string interpolation leaked the
