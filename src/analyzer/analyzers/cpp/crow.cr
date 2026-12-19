@@ -1,25 +1,21 @@
 require "../../../models/analyzer"
 require "../../../miniparsers/cpp_callee_extractor"
+require "../../../utils/top_level_split"
 require "../../engines/c_engine"
 
 module Analyzer::Cpp
   class Crow < Analyzer
     analyzer_for "cpp_crow"
+    alias RouteMatch = Tuple(Int32, Int32, Symbol, String?, String?)
 
     CPP_EXTENSIONS = [".cpp", ".cc", ".cxx", ".h", ".hpp", ".hxx"]
-    # CROW_ROUTE(app, "/path") — the app identifier and route literal.
-    ROUTE_REGEX = /CROW_ROUTE\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*"([^"]*)"\s*\)/
-    # CROW_BP_ROUTE(bp, "/path") — blueprint-scoped route registration.
-    # Group 1 = blueprint identifier, group 2 = route literal.
-    BP_ROUTE_REGEX = /CROW_BP_ROUTE\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*"([^"]*)"\s*\)/
+    # Route calls are parsed with balanced delimiters so multiline calls and
+    # adjacent/raw string literals work as C++ allows them to.
+    ROUTE_CALL_RE = /\b(CROW_BP_ROUTE|CROW_ROUTE|CROW_WEBSOCKET_ROUTE)\s*\(|\.\s*(route_dynamic)\s*\(/
     # crow::Blueprint name("prefix", ...) — first string arg is the URL prefix.
     BLUEPRINT_DECL_REGEX = /(?:crow::)?Blueprint\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*"([^"]*)"/
     # parent.register_blueprint(child) — nests `child` under `parent`'s prefix.
     BP_NEST_REGEX = /([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*register_blueprint\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)/
-    # app.route_dynamic("/path") — runtime string route (no compile-time macro).
-    ROUTE_DYNAMIC_REGEX = /\.\s*route_dynamic\s*\(\s*"([^"]*)"\s*\)/
-    # CROW_WEBSOCKET_ROUTE(app, "/path") — websocket upgrade endpoint.
-    WEBSOCKET_REGEX = /CROW_WEBSOCKET_ROUTE\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*"([^"]*)"\s*\)/
     # .methods("POST"_method, "GET"_method) clause.
     METHODS_REGEX     = /\.methods\s*\(([^)]*)\)/
     METHOD_TOKEN      = /"([A-Za-z]+)"_method/
@@ -69,15 +65,30 @@ module Analyzer::Cpp
       line_offsets = line_index.line_starts
       bp_prefixes = source.includes?("CROW_BP_ROUTE") ? blueprint_prefixes(source) : nil
 
-      route_matches = [] of Tuple(Int32, Symbol, Regex::MatchData)
-      Noir::CppCalleeExtractor.each_code_match(source, BP_ROUTE_REGEX) { |match| route_matches << {match.byte_begin(0), :blueprint, match} }
-      Noir::CppCalleeExtractor.each_code_match(source, ROUTE_REGEX) { |match| route_matches << {match.byte_begin(0), :route, match} }
-      Noir::CppCalleeExtractor.each_code_match(source, ROUTE_DYNAMIC_REGEX) { |match| route_matches << {match.byte_begin(0), :dynamic, match} }
-      Noir::CppCalleeExtractor.each_code_match(source, WEBSOCKET_REGEX) { |match| route_matches << {match.byte_begin(0), :websocket, match} }
+      route_matches = [] of RouteMatch
+      Noir::CppCalleeExtractor.each_code_match(source, ROUTE_CALL_RE) do |match|
+        open_paren = match.byte_end(0) - 1
+        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')') || next
+        args = Noir::TopLevelSplit.split(source.byte_slice(open_paren + 1, close_paren - open_paren - 1), ',', Noir::TopLevelSplit::Rules::CPP)
+        route_call = match[1]? || match[2]? || next
+        kind, route_arg, blueprint_name = case route_call
+                                          when "CROW_BP_ROUTE"
+                                            {:blueprint, 1, args[0]?.try(&.strip)}
+                                          when "CROW_ROUTE"
+                                            {:route, 1, nil}
+                                          when "CROW_WEBSOCKET_ROUTE"
+                                            {:websocket, 1, nil}
+                                          else
+                                            {:dynamic, 0, nil}
+                                          end
+        raw_path = Noir::CppCalleeExtractor.string_literal_value(args[route_arg]?)
+        route_matches << {match.byte_begin(0), close_paren + 1, kind, raw_path, blueprint_name}
+      end
       route_matches.sort_by!(&.[0])
 
       route_matches.each_with_index do |route_info, route_index|
-        route_offset, kind, route_match = route_info
+        route_offset, route_end, kind, raw_path, blueprint_name = route_info
+        next unless raw_path
         index = (line_offsets.bsearch_index { |offset| offset > route_offset } || line_offsets.size) - 1
         next unless lines[index]?
 
@@ -85,15 +96,16 @@ module Analyzer::Cpp
                      when :blueprint
                        # Blueprint routes are registered as `'/' + prefix + rule`,
                        # where the prefix walks up any register_blueprint chain.
-                       join_blueprint_prefix(bp_prefixes.try &.[route_match[1]]?, route_match[2])
+                       prefix = blueprint_name.try { |name| bp_prefixes.try &.[name]? }
+                       join_blueprint_prefix(prefix, raw_path)
                      else
-                       route_match[1]
+                       raw_path
                      end
         websocket = kind == :websocket
 
         normalized_path, path_params = normalize_path(route_path)
         details = Details.new(PathInfo.new(path, index + 1))
-        search_start = route_offset + route_match[0].bytesize
+        search_start = route_end
 
         # The websocket handler is a chain of `.onopen/.onmessage/...` lambdas
         # rather than a single request handler, so we register the upgrade
@@ -107,7 +119,6 @@ module Analyzer::Cpp
 
         # `.methods(...)` may sit on the same line as the route or on one of the
         # following continuation lines before the handler lambda.
-        route_end = search_start
         last_route_byte = Math.max(route_end - 1, 0)
         end_line = (line_offsets.bsearch_index { |offset| offset > last_route_byte } || line_offsets.size) - 1
         window_end = line_offsets[end_line + 1]? || source.bytesize
@@ -121,7 +132,9 @@ module Analyzer::Cpp
         search_window = source.byte_slice(route_offset, window_end - route_offset)
 
         methods = [] of String
-        if methods_match = search_window.match(METHODS_REGEX)
+        methods_match = nil.as(Regex::MatchData?)
+        Noir::CppCalleeExtractor.each_code_match(search_window, METHODS_REGEX) { |match| methods_match = match }
+        if methods_match
           methods = parse_methods(methods_match[1])
         end
         methods << "GET" if methods.empty?
@@ -146,10 +159,7 @@ module Analyzer::Cpp
 
     private def route_line?(line : String) : Bool
       found = false
-      {ROUTE_REGEX, BP_ROUTE_REGEX, ROUTE_DYNAMIC_REGEX, WEBSOCKET_REGEX}.each do |regex|
-        Noir::CppCalleeExtractor.each_code_match(line, regex) { found = true }
-        break if found
-      end
+      Noir::CppCalleeExtractor.each_code_match(line, ROUTE_CALL_RE) { found = true }
       found
     end
 
