@@ -42,7 +42,7 @@ module Analyzer::Swift
         match = masked_line.match(ROUTE_PATTERN)
         next unless match
         next unless router_receivers.includes?(match[1])
-        route_args = joined_route_arguments(masked_lines, code_lines, index, match.end(0) || 0)
+        route_args = joined_call_arguments(masked_lines, code_lines, index, match.end(0) || 0)
         next unless route_args
 
         begin
@@ -77,10 +77,10 @@ module Analyzer::Swift
     # Route argument lists often span lines and may contain parentheses inside
     # string literals. Keep scanning until the Swift lexer says the call is
     # balanced, with a finite cap for malformed source.
-    private def joined_route_arguments(masked_lines : Array(String),
-                                       code_lines : Array(String),
-                                       line_index : Int32,
-                                       args_start : Int32) : String?
+    private def joined_call_arguments(masked_lines : Array(String),
+                                      code_lines : Array(String),
+                                      line_index : Int32,
+                                      args_start : Int32) : String?
       masked = [] of String
       source = [] of String
       limit = [line_index + 40, masked_lines.size].min
