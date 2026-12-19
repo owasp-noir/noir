@@ -81,12 +81,15 @@ module Analyzer::Zig
         next if branch.nil?
 
         condition = slice(chars, branch[:cond_start], branch[:cond_end])
-        method = method_from_condition(condition, method_vars) || method_from_context(offset, method_contexts) || "ANY"
-        key = "#{method} #{hit[:url]}"
-        next if seen.includes?(key)
-        seen << key
+        methods = methods_from_condition(condition, method_vars)
+        methods << (method_from_context(offset, method_contexts) || "ANY") if methods.empty?
+        methods.each do |method|
+          key = "#{method} #{hit[:url]}"
+          next if seen.includes?(key)
+          seen << key
 
-        emit_range(path, text, text_chars, chars, line_starts, hit[:offset], hit[:url], method, branch[:body_open] + 1, branch[:body_close], include_callee)
+          emit_range(path, text, text_chars, chars, line_starts, hit[:offset], hit[:url], method, branch[:body_open] + 1, branch[:body_close], include_callee)
+        end
       end
 
       collect_target_switch_routes(text, text_chars, stripped, chars, target_vars).each do |route|
@@ -171,8 +174,10 @@ module Analyzer::Zig
         switch_close = Noir::ZigCalleeExtractor.find_matching(chars, switch_open, '{', '}')
         next if switch_close.nil?
 
+        prong_depths = switch_body_depths(chars, switch_open, switch_close)
         switch_body = slice(text_chars, switch_open + 1, switch_close)
         switch_body.scan(TARGET_PRONG_RE) do |pm|
+          next unless (prong_depths[pm.begin(0) || 0]? || 1) == 0
           url = unescape_string(pm[1])
           next unless url.starts_with?("/")
 
@@ -228,7 +233,7 @@ module Analyzer::Zig
 
       if_blocks.each do |block|
         condition = slice(chars, block[:cond_start], block[:cond_end])
-        if method = method_from_condition(condition, method_vars)
+        methods_from_condition(condition, method_vars).each do |method|
           contexts << {method: method, body_open: block[:body_open], body_close: block[:body_close]}
         end
       end
@@ -240,8 +245,10 @@ module Analyzer::Zig
         switch_close = Noir::ZigCalleeExtractor.find_matching(chars, switch_open, '{', '}')
         next if switch_close.nil?
 
+        prong_depths = switch_body_depths(chars, switch_open, switch_close)
         switch_body = slice(chars, switch_open + 1, switch_close)
         switch_body.scan(SWITCH_PRONG_RE) do |pm|
+          next unless (prong_depths[pm.begin(0) || 0]? || 1) == 0
           body_open = switch_open + 1 + (pm.end(0) || 0) - 1
           body_close = Noir::ZigCalleeExtractor.find_matching(chars, body_open, '{', '}')
           next if body_close.nil?
@@ -252,18 +259,20 @@ module Analyzer::Zig
       contexts
     end
 
-    private def method_from_condition(condition : String, method_vars : Set(String)) : String?
+    private def methods_from_condition(condition : String, method_vars : Set(String)) : Array(String)
+      matches = [] of Tuple(Int32, String)
       condition.scan(METHOD_EQUALS_RE) do |m|
         next unless method_expr?(m[1], method_vars)
-        return normalize_method(m[2])
+        matches << {m.begin(0) || 0, normalize_method(m[2])}
       end
 
       condition.scan(METHOD_REVERSED_RE) do |m|
         next unless method_expr?(m[2], method_vars)
-        return normalize_method(m[1])
+        matches << {m.begin(0) || 0, normalize_method(m[1])}
       end
 
-      nil
+      matches.sort_by! { |match| match[0] }
+      matches.map { |match| match[1] }.uniq
     end
 
     private def method_from_context(offset : Int32, contexts : Array(MethodContext)) : String?
@@ -368,6 +377,23 @@ module Analyzer::Zig
       end
 
       switch_close
+    end
+
+    private def switch_body_depths(chars : Array(Char), switch_open : Int32, switch_close : Int32) : Array(Int32)
+      depths = Array(Int32).new(switch_close - switch_open - 1)
+      depth = 0
+      i = switch_open + 1
+      while i < switch_close
+        depths << depth
+        case chars[i]
+        when '{'
+          depth += 1
+        when '}'
+          depth -= 1 if depth > 0
+        end
+        i += 1
+      end
+      depths
     end
 
     private def unescape_string(value : String) : String
