@@ -950,7 +950,10 @@ module Analyzer::Specification
         raw if raw.is_a?(ParamSchema::Scalar)
       end
       children = properties.try do |props|
-        required = schema["required"]?.try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String
+        required = Set(String).new
+        if entries = schema["required"]?.try(&.as_a?)
+          entries.each { |entry| required << name if name = entry.as_s? }
+        end
         params = [] of Param
         props.each do |name, property|
           next if read_only_property?(property)
