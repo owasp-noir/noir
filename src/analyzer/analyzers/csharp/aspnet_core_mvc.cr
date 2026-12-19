@@ -173,7 +173,7 @@ module Analyzer::CSharp
         params << Param.new(key, "", "json") if key && !key.empty?
       end
 
-      params.uniq(&.name)
+      params.uniq { |param| {param.name, param.param_type} }
     end
 
     # Conventional routes are declared wherever the app registers them:
