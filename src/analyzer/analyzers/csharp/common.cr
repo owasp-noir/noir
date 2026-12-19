@@ -1143,7 +1143,7 @@ module Analyzer::CSharp::Common
   private def type_block(type_name : String) : Tuple(String, String?)?
     files = csharp_type_files[type_name]?
     return unless files && files.size == 1
-    lexer = Noir::CSharpLexer.new(read_file_content(files.first))
+    lexer = csharp_code(files.first)
     lines = lexer.code_lines
     decl_regex = /\b(?:class|record|struct)\s+#{Regex.escape(type_name)}\b/
     def_idx = lines.index(&.matches?(decl_regex)) || return
