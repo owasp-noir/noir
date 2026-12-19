@@ -2,6 +2,7 @@ require "../models/output_builder"
 require "../models/endpoint"
 require "../models/access"
 require "../models/request_schema_diff"
+require "../ai_context/service_graph"
 require "./toml_serializer"
 require "./markdown_cell"
 require "sarif"
@@ -81,9 +82,39 @@ class OutputBuilderDiff < OutputBuilder
 
   alias Result = NamedTuple(added: Array(Endpoint), removed: Array(Endpoint), changed: Array(Endpoint), changes: Array(Change))
 
+  # Collect baseline identities while the diff still has both endpoints.
+  # Keeping these observations outside Result leaves every gate unchanged.
+  class ConsumerImpact
+    record Route, provider : ServiceEndpoint, change : String, evidence : String,
+      candidate_callers : Hash(String, Array(ServiceEdge)) do
+      include JSON::Serializable
+    end
+
+    @index : NoirAIContext::ServiceGraph::CallerIndex
+    @routes = Hash(ServiceEndpoint, Route).new
+
+    def initialize(baseline : Array(Endpoint), *, evaluated : Bool)
+      @index = NoirAIContext::ServiceGraph::CallerIndex.new(baseline, evaluated: evaluated)
+    end
+
+    def add(endpoint : Endpoint, change : String)
+      return if endpoint.internal || endpoint.non_http?
+      provider = NoirAIContext::ServiceGraph.reference(endpoint)
+      @routes.put_if_absent(provider) do
+        edges = @index[provider]
+        groups = (edges || [] of ServiceEdge).group_by(&.endpoint.project)
+        Route.new(provider, change, edges ? "evaluated" : "unavailable", groups)
+      end
+    end
+
+    def routes : Array(Route)
+      @routes.values
+    end
+  end
+
   private alias RouteIdentity = {String, String, {String, String?, String?, String?}}
 
-  def diff(new_endpoints : Array(Endpoint), old_endpoints : Array(Endpoint)) : Result
+  def diff(new_endpoints : Array(Endpoint), old_endpoints : Array(Endpoint), impact : ConsumerImpact? = nil) : Result
     added = [] of Endpoint
     changed = [] of Endpoint
     removed = [] of Endpoint
@@ -102,6 +133,7 @@ class OutputBuilderDiff < OutputBuilder
         unless change.empty?
           changed << new_endpoint
           changes << change
+          impact.try(&.add(matching_old_endpoint, "breaking")) if change.breaking?
         end
       else
         added << new_endpoint
@@ -109,7 +141,9 @@ class OutputBuilderDiff < OutputBuilder
     end
 
     old_endpoints.each do |old_endpoint|
-      removed << old_endpoint unless new_index.has_key?(route_identity(old_endpoint))
+      next if new_index.has_key?(route_identity(old_endpoint))
+      removed << old_endpoint
+      impact.try(&.add(old_endpoint, "removed"))
     end
 
     {added: added, removed: removed, changed: changed, changes: changes}
