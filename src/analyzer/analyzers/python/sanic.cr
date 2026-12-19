@@ -67,86 +67,81 @@ module Analyzer::Python
       blueprint_group_prefixes = Hash(::String, ::String).new # member bp -> group url_prefix
       blueprint_versions = Hash(::String, ::String).new       # bp -> version
 
-      # Iterate through all Python files in all base paths. Pulls from
-      # the detector-built file_map so subtree pruning and --exclude-path
-      # apply to this pass too.
-      python_files = python_source_files
-      base_paths.each do |current_base_path|
-        python_files.each do |path|
-          next unless path_under_root?(path, current_base_path)
-          @logger.debug "Analyzing #{path}"
+      # Visit each production source once with its owning base for import
+      # resolution, including scans with overlapping configured roots.
+      each_python_source do |path, current_base_path|
+        @logger.debug "Analyzing #{path}"
 
-          # Prefer the detector-cached content over a fresh disk read;
-          # falls back to File.read (same encoding: utf-8, invalid: :skip)
-          # when the file wasn't cached.
-          file_content = fetch_file_content(path)
-          next unless file_content.includes?("sanic")
-          lines = fetch_file_lines(path)
-          scan_source = lines.join('\n')
-          next unless scan_source.includes?("sanic")
-          api_instances = Hash(::String, ::String).new
-          path_api_instances[path] = api_instances
+        # Prefer the detector-cached content over a fresh disk read;
+        # falls back to File.read (same encoding: utf-8, invalid: :skip)
+        # when the file wasn't cached.
+        file_content = fetch_file_content(path)
+        next unless file_content.includes?("sanic")
+        lines = fetch_file_lines(path)
+        scan_source = lines.join('\n')
+        next unless scan_source.includes?("sanic")
+        api_instances = Hash(::String, ::String).new
+        path_api_instances[path] = api_instances
 
-          # Tree-sitter pre-pass: one parse for decorations + blueprints
-          # (was two full parses of the same buffer).
-          ts_decorations, ts_blueprints = Noir::TreeSitterPythonRouteExtractor.extract_decorations_and_blueprints(
-            file_content, ["sanic"], extra_attributes: {"websocket" => "GET"}
-          )
-          ts_blueprints.each do |bp|
-            blueprint_prefixes[bp.name] ||= bp.prefix
-            api_instances[bp.name] ||= bp.prefix
+        # Tree-sitter pre-pass: one parse for decorations + blueprints
+        # (was two full parses of the same buffer).
+        ts_decorations, ts_blueprints = Noir::TreeSitterPythonRouteExtractor.extract_decorations_and_blueprints(
+          file_content, ["sanic"], extra_attributes: {"websocket" => "GET"}
+        )
+        ts_blueprints.each do |bp|
+          blueprint_prefixes[bp.name] ||= bp.prefix
+          api_instances[bp.name] ||= bp.prefix
+        end
+        collect_blueprint_registrations(scan_source, blueprint_registration_prefixes, current_base_path)
+        collect_blueprint_groups_and_versions(scan_source, blueprint_group_prefixes, blueprint_versions)
+        ts_decorations.each do |decoration|
+          methods_literal = decoration.methods.map { |m| "'#{m}'" }.join(",")
+          extra_params = "methods=[#{methods_literal}]"
+          router_info = Tuple(Int32, ::String, ::String, ::String, ::String).new(decoration.decorator_line, path, decoration.path, extra_params, decoration.attribute_name)
+          @routes[decoration.router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, ::String)
+          @routes[decoration.router_name] << router_info
+        end
+
+        lines.each_with_index do |original_line, line_index|
+          line = original_line.gsub(" ", "") # remove spaces for easier regex matching
+
+          # Identify Sanic instance assignments (tree-sitter extractor
+          # doesn't cover this shape yet).
+          sanic_match = line.includes?("Sanic(") ? line.match(SANIC_INSTANCE_RE) : nil
+          if sanic_match
+            sanic_instance_name = sanic_match[1]
+            api_instances[sanic_instance_name] ||= ""
+            sanic_instances[sanic_instance_name] ||= ""
           end
-          collect_blueprint_registrations(scan_source, blueprint_registration_prefixes, current_base_path)
-          collect_blueprint_groups_and_versions(scan_source, blueprint_group_prefixes, blueprint_versions)
-          ts_decorations.each do |decoration|
-            methods_literal = decoration.methods.map { |m| "'#{m}'" }.join(",")
-            extra_params = "methods=[#{methods_literal}]"
-            router_info = Tuple(Int32, ::String, ::String, ::String, ::String).new(decoration.decorator_line, path, decoration.path, extra_params, decoration.attribute_name)
-            @routes[decoration.router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, ::String)
-            @routes[decoration.router_name] << router_info
+
+          if line.includes?(".add_route(")
+            effective_line = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(lines, line_index, original_line) : original_line
+            if class_route_info = parse_programmatic_class_route(effective_line)
+              router_name, route_path, class_name, extra_params = class_route_info
+              @programmatic_class_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, ::String)
+              @programmatic_class_routes[router_name] << {line_index, path, route_path, extra_params, class_name}
+            elsif route_info = parse_programmatic_route(effective_line)
+              router_name, route_path, handler_name, extra_params = route_info
+              @programmatic_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, ::String)
+              @programmatic_routes[router_name] << {line_index, path, route_path, extra_params, handler_name}
+            end
           end
 
-          lines.each_with_index do |original_line, line_index|
-            line = original_line.gsub(" ", "") # remove spaces for easier regex matching
-
-            # Identify Sanic instance assignments (tree-sitter extractor
-            # doesn't cover this shape yet).
-            sanic_match = line.includes?("Sanic(") ? line.match(SANIC_INSTANCE_RE) : nil
-            if sanic_match
-              sanic_instance_name = sanic_match[1]
-              api_instances[sanic_instance_name] ||= ""
-              sanic_instances[sanic_instance_name] ||= ""
+          if line.includes?(".add_websocket_route(")
+            effective_line = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(lines, line_index, original_line) : original_line
+            if route_info = parse_programmatic_websocket_route(effective_line)
+              router_name, route_path, handler_name, extra_params = route_info
+              @programmatic_websocket_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, ::String)
+              @programmatic_websocket_routes[router_name] << {line_index, path, route_path, extra_params, handler_name}
             end
+          end
 
-            if line.includes?(".add_route(")
-              effective_line = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(lines, line_index, original_line) : original_line
-              if class_route_info = parse_programmatic_class_route(effective_line)
-                router_name, route_path, class_name, extra_params = class_route_info
-                @programmatic_class_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, ::String)
-                @programmatic_class_routes[router_name] << {line_index, path, route_path, extra_params, class_name}
-              elsif route_info = parse_programmatic_route(effective_line)
-                router_name, route_path, handler_name, extra_params = route_info
-                @programmatic_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, ::String)
-                @programmatic_routes[router_name] << {line_index, path, route_path, extra_params, handler_name}
-              end
-            end
-
-            if line.includes?(".add_websocket_route(")
-              effective_line = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(lines, line_index, original_line) : original_line
-              if route_info = parse_programmatic_websocket_route(effective_line)
-                router_name, route_path, handler_name, extra_params = route_info
-                @programmatic_websocket_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, ::String)
-                @programmatic_websocket_routes[router_name] << {line_index, path, route_path, extra_params, handler_name}
-              end
-            end
-
-            if line.includes?(".static(")
-              effective_line = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(lines, line_index, original_line) : original_line
-              if static_route_info = parse_static_route(effective_line)
-                router_name, static_path = static_route_info
-                @static_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String)
-                @static_routes[router_name] << {line_index, path, static_path}
-              end
+          if line.includes?(".static(")
+            effective_line = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(lines, line_index, original_line) : original_line
+            if static_route_info = parse_static_route(effective_line)
+              router_name, static_path = static_route_info
+              @static_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String)
+              @static_routes[router_name] << {line_index, path, static_path}
             end
           end
         end
