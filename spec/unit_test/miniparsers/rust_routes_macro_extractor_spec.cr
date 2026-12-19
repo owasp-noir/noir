@@ -249,8 +249,8 @@ describe Noir::RustRoutesMacro do
   end
 
   it "decodes Rust escapes in ordinary route keys" do
-    source = <<-RUST
-      #[routes::routes(routes("/users/\\x7bid\\x7d" => get(show)))]
+    source = <<-'RUST'
+      #[routes::routes(routes("/users/\x7bid\x7d" => get(show)))]
       struct UsersApi;
       RUST
 
