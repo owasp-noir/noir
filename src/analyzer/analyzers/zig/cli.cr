@@ -33,7 +33,6 @@ module Analyzer::Zig
     # an inline anonymous struct literal, the call site itself) and every
     # top-level field becomes a flag.
     ARGS_IMPORT_ALIAS_RE = /\b(?:pub\s+)?const\s+(\w+)\s*=\s*@import\s*\(\s*"args"\s*\)/
-    ARGS_FIELD_RE        = /^\s*([A-Za-z_]\w*)\s*:/
 
     # yazap: `App.init(...)`, `app.rootCommand()`, `app.createCommand("name", ...)`
     # and `<receiver>.addArg(Arg.positional/booleanOption/singleValueOption(...))`.
@@ -234,25 +233,57 @@ module Analyzer::Zig
     # (e.g. `pub const shorthands = .{...}`) never contribute a field.
     private def zig_args_struct_fields(lines : Array(String), start_index : Int32) : Array(String)
       fields = [] of String
-      depth = 0
-      seen_open = false
-      index = start_index
-      while index < lines.size
-        line = lines[index]
-        line.each_char do |ch|
-          if ch == '{'
-            depth += 1
-            seen_open = true
-          elsif ch == '}'
-            depth -= 1
+      return fields if start_index < 0 || start_index >= lines.size
+
+      source = lines[start_index..].join("\n")
+      chars = source.chars
+      open = chars.index('{')
+      return fields unless open
+      close = Noir::ZigCalleeExtractor.find_matching(chars, open, '{', '}')
+      return fields unless close
+
+      curly_depth = 1
+      paren_depth = 0
+      bracket_depth = 0
+      index = open + 1
+      while index < close
+        case chars[index]
+        when '{'
+          curly_depth += 1
+        when '}'
+          curly_depth -= 1
+        when '('
+          paren_depth += 1
+        when ')'
+          paren_depth -= 1 if paren_depth > 0
+        when '['
+          bracket_depth += 1
+        when ']'
+          bracket_depth -= 1 if bracket_depth > 0
+        end
+
+        if curly_depth == 1 && paren_depth == 0 && bracket_depth == 0 && (chars[index].ascii_letter? || chars[index] == '_')
+          previous = index - 1
+          while previous >= 0 && chars[previous].whitespace?
+            previous -= 1
+          end
+          if previous >= open && (chars[previous] == '{' || chars[previous] == ',')
+            finish = index + 1
+            while finish < close && (chars[finish].ascii_alphanumeric? || chars[finish] == '_')
+              finish += 1
+            end
+            colon = finish
+            while colon < close && chars[colon].whitespace?
+              colon += 1
+            end
+            if colon < close && chars[colon] == ':'
+              fields << chars[index...finish].join
+              index = finish
+              next
+            end
           end
         end
-        if seen_open && depth == 1 && (m = line.match(ARGS_FIELD_RE))
-          fields << m[1]
-        end
-        break if seen_open && depth <= 0
         index += 1
-        break if index - start_index > 200 # safety bound for malformed input
       end
       fields
     end
