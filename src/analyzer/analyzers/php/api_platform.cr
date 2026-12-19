@@ -160,7 +160,11 @@ module Analyzer::Php
     private def imports(content : String) : Tuple(Set(String), Set(String))
       imported = Set(String).new
       aliases = Set(String).new
+      lexer = Noir::PhpLexer.new(content)
+      offsets = Noir::CharOffsets.new(content)
       content.scan(IMPORT_RE) do |m|
+        next unless lexer.in_code?(offsets.char(m.byte_begin(0)))
+
         if name = m[1]?
           imported << name
         elsif group = m[2]?
