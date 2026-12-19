@@ -3,6 +3,7 @@ require "../../spec_helper"
 require "../../../src/models/code_locator"
 require "../../../src/utils/http_symbols"
 require "../../../src/analyzer/analyzers/dart/alfred"
+require "../../../src/analyzer/analyzers/dart/angel3"
 require "../../../src/analyzer/analyzers/dart/get_server"
 require "../../../src/analyzer/analyzers/dart/shelf"
 require "../../../src/analyzer/analyzers/dart/dart_frog"
@@ -149,6 +150,24 @@ describe Analyzer::Dart::Alfred do
 
     endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Alfred)
     endpoints.map(&.url).should eq(["/first/second/third/fourth/leaf"])
+  end
+end
+
+describe Analyzer::Dart::Angel3 do
+  it "ignores router bindings and calls inside multiline strings" do
+    source = <<-DART
+      import 'package:angel3_framework/angel3_framework.dart';
+      final app = Angel();
+      final docs = '''
+        final fake = Angel();
+        app.get('/fake', (req, res) => 'example');
+        fake.post('/also-fake', (req, res) => 'example');
+      ''';
+      app.get('/real', (req, res) => 'ready');
+      DART
+
+    endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Angel3)
+    endpoints.map(&.url).should eq(["/real"])
   end
 end
 

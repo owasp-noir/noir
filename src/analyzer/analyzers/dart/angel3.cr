@@ -96,8 +96,9 @@ module Analyzer::Dart
 
     private def scan_file(content : String, path : String, include_callee : Bool) : Array(Endpoint)
       cleaned = Noir::DartComments.strip(content)
-      groups = collect_groups(cleaned)
-      top_vars = angel_router_vars(cleaned)
+      code = Noir::DartComments.strip(cleaned, mask_literals: true)
+      groups = collect_groups(cleaned, code)
+      top_vars = angel_router_vars(code)
       group_params = groups.map(&.[:param]).to_set
       return [] of Endpoint if top_vars.empty? && groups.empty?
 
@@ -105,7 +106,7 @@ module Analyzer::Dart
       endpoints = [] of Endpoint
       seen = Set({String, String}).new
 
-      cleaned.scan(CALL_REGEX) do |m|
+      code.scan(CALL_REGEX) do |m|
         var = m[1]
         method = m[2]
         next unless relevant_method?(method)
@@ -155,13 +156,13 @@ module Analyzer::Dart
     ANGEL_ASSIGN_REGEX = /(?:^|[;{}=(,\s])(?:final|var|const|late)\s+(?:Angel\s+)?([A-Za-z_]\w*)\s*=\s*(?:await\s+)?Angel\s*\(/
     ANGEL_TYPED_REGEX  = /(?:^|[;{}(,])\s*Angel\s+([A-Za-z_]\w*)/
 
-    private def angel_router_vars(cleaned : String) : Set(String)
+    private def angel_router_vars(code : String) : Set(String)
       vars = Set(String).new
-      cleaned.scan(ANGEL_ASSIGN_REGEX) do |m|
+      code.scan(ANGEL_ASSIGN_REGEX) do |m|
         name = m[1]
         vars << name unless name.empty?
       end
-      cleaned.scan(ANGEL_TYPED_REGEX) do |m|
+      code.scan(ANGEL_TYPED_REGEX) do |m|
         name = m[1]
         vars << name unless name.empty?
       end
@@ -172,9 +173,9 @@ module Analyzer::Dart
 
     GROUP_REGEX = /\.group\s*\(/
 
-    private def collect_groups(cleaned : String) : Array(Group)
+    private def collect_groups(cleaned : String, code : String) : Array(Group)
       raw = [] of RawGroup
-      cleaned.scan(GROUP_REGEX) do |m|
+      code.scan(GROUP_REGEX) do |m|
         call = m.begin(0)
         open_paren = (m.end(0) || 0) - 1
         next unless call
