@@ -85,6 +85,7 @@ module Analyzer::Javascript
     # Config directory => its `basePath`, which prefixes every route below it.
     @next_base_paths = {} of String => String
     @project_roots = [] of String
+    @project_root_index = Set(String).new
     # Config directories that set `pageExtensions`: which files are pages
     # there is not the default, so no page is reported below them.
     @custom_page_extension_dirs = Set(String).new
@@ -94,6 +95,7 @@ module Analyzer::Javascript
       mutex = Mutex.new
       include_callee = callees_needed?
       project_roots = @project_roots = discover_js_project_roots(["\"next\""], CONFIG_BASENAMES)
+      @project_root_index = project_roots.to_set
       @next_base_paths = collect_base_paths
       config_routes = collect_config_routes
 
@@ -308,9 +310,16 @@ module Analyzer::Javascript
     # shape, and the caller falls back to the first marker in the path.
     private def project_router_relative(path : String, router_dir : String) : String?
       expanded = Noir::PathScope.expand(path)
-      root = @project_roots.select { |r| Noir::PathScope.under_normalized_root?(expanded, r) }.max_by?(&.size) || return
-      relative = Noir::PathScope.base_relative(expanded, root)
-      relative.lchop?("/#{router_dir}/") || relative.lchop?("/src/#{router_dir}/")
+      dir = File.dirname(expanded)
+      loop do
+        if @project_root_index.includes?(dir)
+          relative = Noir::PathScope.base_relative(expanded, dir)
+          return relative.lchop?("/#{router_dir}/") || relative.lchop?("/src/#{router_dir}/")
+        end
+        parent = File.dirname(dir)
+        return if parent == dir
+        dir = parent
+      end
     end
 
     private def analyze_pages_router_file(path : String, result : Array(Endpoint), mutex : Mutex, include_callee : Bool)
