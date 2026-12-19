@@ -31,6 +31,10 @@ module Analyzer::Python
     # as `path` params, matching Bottle / FastAPI conventions.
 
     HTTP_METHOD_NAMES = %w[get post put delete patch head options]
+    AIOHTTP_SOURCE_MARKERS_RE = Regex.union(
+      ["aiohttp", "RouteTableDef", "web.", ".add_route(", ".add_routes(", ".add_static(", ".add_view("] +
+        HTTP_METHOD_NAMES.map { |method| ".add_#{method}(" }
+    )
 
     # The route-discovery patterns below interpolate only the
     # PYTHON_VAR_NAME_REGEX/DOT_NATION constants and this fixed method
@@ -455,19 +459,9 @@ module Analyzer::Python
     private def aiohttp_relevant_source?(source : ::String) : Bool
       return false if source.matches?(COMPETING_FRAMEWORK_IMPORT_RE) && !aiohttp_server_import?(source)
 
-      source.includes?("aiohttp") ||
-        source.includes?("RouteTableDef") ||
-        source.includes?("web.") ||
-        HTTP_METHOD_NAMES.any? { |method| source.includes?(".add_#{method}(") } ||
-        # The trailing `(` matters. Without it this also fired on Django
-        # Ninja's `api.add_router("/events/", …)`, which contains `.add_route`
-        # as a substring — that let the whole aiohttp pass loose on a
-        # django-ninja module and read its `@api.get(…)` decorators as aiohttp
-        # routes.
-        source.includes?(".add_route(") ||
-        source.includes?(".add_routes(") ||
-        source.includes?(".add_static(") ||
-        source.includes?(".add_view(")
+      # The trailing `(` on `.add_route(` prevents Django Ninja's
+      # `api.add_router("/events/", …)` from triggering this gate.
+      content_matches?(source, AIOHTTP_SOURCE_MARKERS_RE)
     end
 
     private def expand_aiohttp_methods(method : ::String) : Array(::String)
