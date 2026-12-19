@@ -61,8 +61,8 @@ class Application
 
     property environment : String = ENV["ENVIRONMENT"]? || "PRODUCTION"
 
-    scope "/api" do
-      scope "/v1" do
+    scope "/api/" do
+      scope "/v1/" do
         get "/", IndexController
         get "/:id", IndexController, as: :index
         post "/items", IndexController, as: :create

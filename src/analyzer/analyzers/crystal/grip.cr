@@ -1,4 +1,5 @@
 require "../../engines/crystal_engine"
+require "../../../utils/url_path"
 
 module Analyzer::Crystal
   class Grip < CrystalEngine
@@ -254,7 +255,7 @@ module Analyzer::Crystal
       # Quote gate first — no string literal means no route path.
       return Endpoint.new("", "") unless content.includes?('"') || content.includes?("'")
 
-      scope_prefix = scopes.join("")
+      scope_prefix = scopes.reduce("") { |prefix, scope| Noir::URLPath.join(prefix, scope) }
 
       # Match HTTP method calls: get "/path", Controller
       content.scan(GRIP_ROUTE_RE) do |match|
@@ -263,7 +264,7 @@ module Analyzer::Crystal
         path = normalize_crystal_interpolation(match[2])
         next unless valid_crystal_route_path?(path)
 
-        full_path = scope_prefix + path
+        full_path = Noir::URLPath.join(scope_prefix, path)
         next unless valid_crystal_route_path?(full_path)
 
         return Endpoint.new(full_path, match[1].upcase)
@@ -275,7 +276,7 @@ module Analyzer::Crystal
     def line_to_websocket(content : String, scopes : Array(String)) : Endpoint
       return Endpoint.new("", "") unless content.includes?("ws") && (content.includes?('"') || content.includes?("'"))
 
-      scope_prefix = scopes.join("")
+      scope_prefix = scopes.reduce("") { |prefix, scope| Noir::URLPath.join(prefix, scope) }
 
       content.scan(WS_ROUTE_RE) do |match|
         next unless crystal_code_position?(content, match.begin(0))
@@ -283,7 +284,7 @@ module Analyzer::Crystal
         path = normalize_crystal_interpolation(match[1])
         next unless valid_crystal_route_path?(path)
 
-        full_path = scope_prefix + path
+        full_path = Noir::URLPath.join(scope_prefix, path)
         next unless valid_crystal_route_path?(full_path)
 
         endpoint = Endpoint.new(full_path, "GET")
