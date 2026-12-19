@@ -190,8 +190,7 @@ module Analyzer::Perl
     end
 
     private def mojolicious_code_line?(line : String) : Bool
-      return false unless mojolicious_file?(line)
-      mojolicious_file?(PerlEngine.strip_line_comment(line))
+      MOJO_MARKERS.any? { |marker| line.includes?(marker) }
     end
 
     def line_to_endpoints(line : String) : Array(Endpoint)
