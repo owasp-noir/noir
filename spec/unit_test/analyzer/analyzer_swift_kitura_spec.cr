@@ -118,4 +118,30 @@ describe "swift kitura analyzer" do
     File.delete(temp_file) if temp_file && File.exists?(temp_file)
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
+
+  it "reads route calls with nested path punctuation and multiline arguments" do
+    instance = Analyzer::Swift::Kitura.new(create_test_options)
+
+    temp_dir = File.tempname("swift_kitura_multiline_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Kitura
+
+      let router = Router()
+      router.get("/items/(active,archived)") { request, response, next in next() }
+      router.post(
+          "/users/:id",
+          handler: createUser
+      )
+      SWIFT
+
+    pairs = instance.analyze_file(temp_file).map { |e| {e.method, e.url} }
+    pairs.should contain({"GET", "/items/(active,archived)"})
+    pairs.should contain({"POST", "/users/:id"})
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
 end
