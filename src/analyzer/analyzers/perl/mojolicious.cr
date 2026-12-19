@@ -281,8 +281,10 @@ module Analyzer::Perl
                 result << Endpoint.new(full, verb)
               end
             else
-              # `route` without `via` defaults to any method; treat as GET
-              result << Endpoint.new(full, "GET")
+              # `route` without `via` has no method constraint, like `any`.
+              methods_for_any(nil).each do |verb|
+                result << Endpoint.new(full, verb)
+              end
             end
           end
         end
