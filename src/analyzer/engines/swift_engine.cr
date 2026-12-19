@@ -3,6 +3,7 @@ require "../../models/analyzer"
 require "./file_scan_engine"
 require "../../miniparsers/swift_callee_extractor"
 require "../../minilexers/swift_lexer"
+require "../../utils/top_level_split"
 require "../../utils/c_comments"
 
 module Analyzer::Swift
@@ -11,6 +12,17 @@ module Analyzer::Swift
     LOOKAHEAD_LIMIT = 20
 
     FUNCTION_SIGNATURE_PATTERN = /\bfunc\s+([A-Za-z_]\w*)\s*\(/
+
+    SWIFT_ARGUMENTS = Noir::TopLevelSplit::Rules.new(
+      nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Bracket |
+            Noir::TopLevelSplit::Nest::Brace | Noir::TopLevelSplit::Nest::Angle,
+      quotes: "\"",
+      escape: Noir::TopLevelSplit::Escape::InQuotes,
+      strip: true,
+      empties: Noir::TopLevelSplit::Empties::DropTrailing,
+      per_kind: true,
+      clamp: true,
+    )
 
     # `Tests/...` directory + `*Tests.swift` filename: the rigid Swift
     # Package Manager / XCTest conventions for test sources. The
@@ -76,6 +88,19 @@ module Analyzer::Swift
 
     protected def normalize_path(path : String) : String
       Noir::URLPath.normalize(path, collapse: true)
+    end
+
+    # Split an argument list without treating commas in Swift strings,
+    # comments, nested expressions or generic arguments as route separators.
+    # The lexer preserves character positions, so spans found in its masked
+    # view map directly back to the original source.
+    protected def swift_top_level_arguments(source : String) : Array(String)
+      masked = Noir::SwiftLexer.for(source).masked_source
+      spans = Noir::TopLevelSplit.split_spans(masked, ',', SWIFT_ARGUMENTS)
+      chars = source.chars
+      spans.map do |masked_part, start|
+        chars[start, masked_part.size].join
+      end
     end
 
     protected def scan_accepts?(path : String) : Bool
