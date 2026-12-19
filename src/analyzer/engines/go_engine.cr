@@ -32,15 +32,20 @@ module Analyzer::Go
       # match: the base name is not part of `relative`. `integration/` is
       # not in the set: it is a common production package.
       return true if GoEngine.go_test_dir?(relative)
+
+      absolute = nil.as(String?)
+      root = nil.as(String?)
+      root_checked = false
       unless go_test_module_roots.empty?
         absolute = go_slash_path(Noir::PathScope.expand(path))
         root = go_module_roots.find { |dir| absolute.starts_with?(dir) }
+        root_checked = true
         return true if root && go_test_module_roots.includes?(root)
       end
       return false unless GoEngine.go_test_file?(relative)
       return true if relative.ends_with?("_test.go")
-      absolute = go_slash_path(Noir::PathScope.expand(path))
-      root = go_module_roots.find { |dir| absolute.starts_with?(dir) }
+      absolute ||= go_slash_path(Noir::PathScope.expand(path))
+      root = go_module_roots.find { |dir| absolute.starts_with?(dir) } unless root_checked
       # The module root lies inside the scan base (its go.mod is a scanned
       # file), so the module-relative path is a suffix of `relative`.
       root ? GoEngine.go_test_file?(absolute[root.size - 1..]) : true
