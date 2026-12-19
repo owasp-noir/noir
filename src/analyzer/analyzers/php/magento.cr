@@ -48,6 +48,15 @@ module Analyzer::Php
       get_files_by_extension(".php") + get_files_by_extension(".xml")
     end
 
+    # The scan phase only analyzes Web API route XML and PHP controllers.
+    # `routes.xml` and `module.xml` are already read from basename indexes in
+    # the two map-building passes above, so dispatching every XML file is
+    # unnecessary.
+    protected def scan_target_files : Array(String)
+      controllers = get_files_by_extension(".php").select { |path| path.includes?("/Controller/") }
+      (controllers + get_files_by_basename("webapi.xml")).uniq!.sort!
+    end
+
     def analyze
       @module_names = build_module_name_map
       @front_names = build_front_name_map
