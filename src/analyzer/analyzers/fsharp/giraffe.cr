@@ -80,7 +80,8 @@ module Analyzer::Fsharp
     def analyze
       include_callee = callees_needed?
       all_files.each do |path|
-        next unless path.ends_with?(".fs") || path.ends_with?(".fsx")
+        source_path = path.downcase
+        next unless source_path.ends_with?(".fs") || source_path.ends_with?(".fsx")
         # Skip .NET test conventions: `/tests/` and `/test/`
         # parent dirs, and `*Tests.fs` filenames. Giraffe's own
         # `tests/Giraffe.Tests/*.fs` accounts for ~218 phantom
