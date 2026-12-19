@@ -9,6 +9,23 @@ module Noir::RustCfg
     Parser.new(text).test_only_attribute?
   end
 
+  # The region list returned by RustEngine is sorted and non-overlapping.
+  # Binary search keeps CFG filtering inexpensive in large AST walks.
+  def self.region_contains_byte?(byte : Int32, regions : Array(Tuple(Int32, Int32))) : Bool
+    low = 0
+    high = regions.size
+    while low < high
+      middle = (low + high) // 2
+      if regions[middle][0] <= byte
+        low = middle + 1
+      else
+        high = middle
+      end
+    end
+    index = low - 1
+    index >= 0 && byte < regions[index][1]
+  end
+
   private class Parser
     def initialize(source : String)
       @bytes = source.to_slice

@@ -2,6 +2,7 @@ require "./entry_point_syntax"
 require "./mcp_sdk_capability"
 require "./rust_struct_fields"
 require "./rust_use_imports"
+require "./rust_cfg"
 
 module Noir::RustMcpExtractor
   extend self
@@ -52,7 +53,7 @@ module Noir::RustMcpExtractor
   private def inside_test_region?(node : Node, regions : Array(Tuple(Int32, Int32))) : Bool
     return false if regions.empty?
     start_byte = LibTreeSitter.ts_node_start_byte(node).to_i
-    regions.any? { |start, finish| start_byte >= start && start_byte < finish }
+    RustCfg.region_contains_byte?(start_byte, regions)
   end
 
   private def method_capability(method : Node, attributes : Array(Node), source : String,

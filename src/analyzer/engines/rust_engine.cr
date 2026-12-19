@@ -393,18 +393,7 @@ module Analyzer::Rust
     end
 
     def self.test_region_contains_byte?(byte : Int32, regions : Array(Tuple(Int32, Int32))) : Bool
-      low = 0
-      high = regions.size
-      while low < high
-        middle = (low + high) // 2
-        if regions[middle][0] <= byte
-          low = middle + 1
-        else
-          high = middle
-        end
-      end
-      index = low - 1
-      index >= 0 && byte < regions[index][1]
+      Noir::RustCfg.region_contains_byte?(byte, regions)
     end
 
     # Returns nil when the item ends at a top-level `;` before any `{`
