@@ -351,7 +351,9 @@ module Analyzer::Erlang
       url, path_params = Helper.parse_cowboy_path(path_match)
 
       methods = info ? info.methods : [] of String
-      methods = [STATIC_HANDLER == handler ? "GET" : "ANY"] if methods.empty?
+      if methods.empty?
+        methods = handler == STATIC_HANDLER ? ["GET", "HEAD"] : ["ANY"]
+      end
 
       methods.each do |method|
         params = path_params.dup

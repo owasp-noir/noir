@@ -1,5 +1,5 @@
 fixture: fixtures/erlang/cowboy/
-counts: {techs: 1, endpoints: 11}
+counts: {techs: 1, endpoints: 12}
 endpoints:
   # No allowed_methods/2 and no cowboy_req:method/1 match, so the verb
   # stays unresolved.
@@ -54,3 +54,5 @@ endpoints:
   # cowboy_static with the [...] wildcard segment.
   - url: "/static/*"
     method: "GET"
+  - url: "/static/*"
+    method: "HEAD"
