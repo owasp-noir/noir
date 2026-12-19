@@ -134,7 +134,10 @@ module Analyzer::Swift
         existing_path_params.add(p.name) if p.param_type == "path"
       end
 
-      (route_index...[route_index + 1 + LOOKAHEAD_LIMIT, lines.size].min).each do |i|
+      # Stop at the matched closure's closing brace or at the next route /
+      # function boundary. A fixed line cap silently lost params from longer
+      # handlers and is unnecessary once these structural stops are used.
+      (route_index...lines.size).each do |i|
         line = lines[i]
         code = code_lines[i]
 
