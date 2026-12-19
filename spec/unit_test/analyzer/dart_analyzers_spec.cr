@@ -5,6 +5,7 @@ require "../../../src/utils/http_symbols"
 require "../../../src/analyzer/analyzers/dart/alfred"
 require "../../../src/analyzer/analyzers/dart/angel3"
 require "../../../src/analyzer/analyzers/dart/get_server"
+require "../../../src/analyzer/analyzers/dart/http"
 require "../../../src/analyzer/analyzers/dart/shelf"
 require "../../../src/analyzer/analyzers/dart/dart_frog"
 
@@ -118,6 +119,26 @@ describe Analyzer::Dart::GetServer do
 
     endpoints, _ = scan_dart({"lib/routes.dart" => source}, analyzer: Analyzer::Dart::GetServer)
     endpoints.map(&.url).uniq!.should eq(["/v0/1/2/3/4/5/6/7/8"])
+  end
+end
+
+describe Analyzer::Dart::Http do
+  it "ignores dart:io route patterns inside string literals" do
+    source = <<-DART
+      import 'dart:io';
+      Future<void> main() async {
+        final server = await HttpServer.bind('127.0.0.1', 8080);
+        final example = "request.uri.path == '/fake'; request.method == 'POST';";
+        await for (final request in server) {
+          if (request.uri.path == '/real' && request.method == 'GET') {
+            request.response.close();
+          }
+        }
+      }
+      DART
+
+    endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Http)
+    endpoints.map { |endpoint| {endpoint.url, endpoint.method} }.should eq([{"/real", "GET"}])
   end
 end
 
