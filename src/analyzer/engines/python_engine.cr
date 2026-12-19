@@ -1315,9 +1315,21 @@ module Analyzer::Python
     # to, per `Noir::PythonLiteralTable.module_binding`, when no other
     # scanned module names it either (`app.MOUNTS["/x"] = ...`).
     protected def python_module_table(path : ::String, lines : Array(::String), name : ::String) : ::String?
-      word = /\b#{name}\b/
       others = python_source_files.reject(path)
-      return if others.any? { |other| (content = read_file_content(other)).includes?(name) && content.matches?(word) }
+      global_binding_re = /\A\s*global\s+[^#]*\b#{Regex.escape(name)}\b/
+      conflict = others.any? do |other|
+        content = read_file_content(other)
+        next false unless content.includes?(name)
+
+        other_lines = content.lines
+        docstrings = Helper.docstring_line_flags(other_lines)
+        bound = !Noir::PythonCallBindings.bindings(other_lines, name, nil, docstrings).empty?
+        bound ||= other_lines.each_with_index.any? do |line, index|
+          !docstrings[index]? && Noir::PythonCallBindings.code(line).matches?(global_binding_re)
+        end
+        bound
+      end
+      return if conflict
       Noir::PythonLiteralTable.module_binding(lines, name)
     end
 
