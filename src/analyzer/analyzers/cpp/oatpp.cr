@@ -98,8 +98,8 @@ module Analyzer::Cpp
     end
 
     private def each_macro(source : String, regex : Regex, &block : Array(String), Int32, Int32 ->)
-      source.scan(regex) do |match|
-        call_start = source.char_index_to_byte_index(match.begin(0) || 0) || 0
+      Noir::CppCalleeExtractor.each_code_match(source, regex) do |match|
+        call_start = match.byte_begin(0)
         open_paren = Noir::CppCalleeExtractor.find_next_code_char(source, '(', call_start)
         next unless open_paren
         close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')')
