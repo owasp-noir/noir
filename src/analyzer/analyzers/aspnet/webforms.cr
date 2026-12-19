@@ -55,6 +55,7 @@ module Analyzer::Aspnet
 
     CS_REQUEST_ALIAS_RE = /\b(?:var|[\w.<>?\[\]]+)\s+(\w+)\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|\r?\n|\z)/
     VB_REQUEST_ALIAS_RE = /\b(?:Dim|Private|Public|Friend)\s+(\w+)(?:\s+As\s+[\w.]+)?\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|:|\r?\n|\z)/i
+    REQUEST_READ_CANDIDATE_RE = /\b(?:QueryString|Form|ServerVariables|Params|Cookies|Headers)\s*[\(\[]|\bRequest\s*[\(\[]/i
 
     # `Params` / `Cookies` / `Headers` are ordinary member names — mail
     # messages, HTTP clients and parsers all expose them — so these must
@@ -340,9 +341,13 @@ module Analyzer::Aspnet
       return if raw.empty?
 
       content = strip_comments(scan_path, raw)
-      aliases = request_aliases(scan_path, content)
+      csharp_lexer = if File.extname(scan_path).downcase == ".cs" && content.matches?(REQUEST_READ_CANDIDATE_RE)
+                       Noir::CSharpLexer.new(content)
+                     end
+      aliases = request_aliases(scan_path, content, csharp_lexer)
 
       content.scan(ALIASED_COLLECTION_RE) do |match|
+        next unless csharp_source_match?(csharp_lexer, content, match)
         next unless aliases.includes?(match[1].downcase)
         name = match[3]
         next if skip_field?(name)
@@ -351,6 +356,7 @@ module Analyzer::Aspnet
       end
 
       content.scan(REQUEST_COLLECTION_RE) do |match|
+        next unless csharp_source_match?(csharp_lexer, content, match)
         name = match[2]
         next if skip_field?(name)
 
@@ -358,6 +364,7 @@ module Analyzer::Aspnet
       end
 
       content.scan(BARE_REQUEST_RE) do |match|
+        next unless csharp_source_match?(csharp_lexer, content, match)
         name = match[1]
         next if skip_field?(name)
 
@@ -367,11 +374,26 @@ module Analyzer::Aspnet
       logger.debug "Error scanning #{path}: #{e}"
     end
 
-    private def request_aliases(path : String, content : String) : Set(String)
+    private def request_aliases(path : String, content : String, lexer : Noir::CSharpLexer?) : Set(String)
       aliases = Set{"request"}
       pattern = File.extname(path).downcase == ".vb" ? VB_REQUEST_ALIAS_RE : CS_REQUEST_ALIAS_RE
-      content.scan(pattern) { |match| aliases.add(match[1].downcase) }
+      content.scan(pattern) do |match|
+        next unless csharp_source_match?(lexer, content, match)
+        aliases.add(match[1].downcase)
+      end
       aliases
+    end
+
+    private def csharp_source_match?(lexer : Noir::CSharpLexer?, content : String, match : Regex::MatchData) : Bool
+      return true unless lexer
+
+      position = match.begin(0) || 0
+      return true if lexer.in_code?(position)
+
+      span = lexer.spans.find { |(kind, start, finish)| kind == :string && start <= position && position < finish } || return false
+      literal = content[span[1]...span[2]]
+      quote = literal.index('"') || return false
+      literal[0...quote].includes?('$')
     end
 
     private def record_collection_read(collection : String, name : String, buckets : ParamBuckets)
