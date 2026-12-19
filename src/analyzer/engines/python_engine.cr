@@ -76,6 +76,8 @@ module Analyzer::Python
     PROJECT_MARKERS = %w[pyproject.toml setup.py setup.cfg manage.py requirements.txt Pipfile]
     @python_project_dirs : Set(String)?
     @python_source_file_cache : Array(String)?
+    @python_module_table_cache = Hash(Tuple(String, String), String?).new
+    @python_module_table_checked = Set(Tuple(String, String)).new
 
     # Deepest directory above `path` holding a Python project marker, else its scan base
     # — the app a file belongs to in a monorepo.
@@ -1315,6 +1317,9 @@ module Analyzer::Python
     # to, per `Noir::PythonLiteralTable.module_binding`, when no other
     # scanned module names it either (`app.MOUNTS["/x"] = ...`).
     protected def python_module_table(path : ::String, lines : Array(::String), name : ::String) : ::String?
+      key = {path, name}
+      return @python_module_table_cache[key]? if @python_module_table_checked.includes?(key)
+
       others = python_source_files.reject(path)
       global_binding_re = /\A\s*global\s+[^#]*\b#{Regex.escape(name)}\b/
       conflict = others.any? do |other|
@@ -1329,8 +1334,10 @@ module Analyzer::Python
         end
         bound
       end
-      return if conflict
-      Noir::PythonLiteralTable.module_binding(lines, name)
+      table = conflict ? nil : Noir::PythonLiteralTable.module_binding(lines, name)
+      @python_module_table_checked << key
+      @python_module_table_cache[key] = table
+      table
     end
 
     # The `def` and calls of the function `name` in every scanned source, as
