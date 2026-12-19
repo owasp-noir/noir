@@ -128,6 +128,8 @@ module Noir
 
     # `const NAME = new URLPattern({ pathname: "/p" })` or `new URLPattern("/p")`.
     URL_PATTERN_DECL = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*(?:\{\s*pathname\s*:\s*)?(['"`])(\/[^'"`]*)\2/
+    JS_IDENTIFIER_PATTERN = /(?<![\w$.])[A-Za-z_$][\w$]*(?![\w$])/
+    URL_PATTERN_CALL_SUFFIX = /\A\s*\.\s*(?:test|exec)\s*\(/
 
     def self.extract(file_path : String, content : String, debug : Bool = false) : Array(Endpoint)
       return [] of Endpoint unless source_file?(file_path)
@@ -655,13 +657,10 @@ module Noir
       # block; an alias only ever tested negated (`if (!m) return 404`)
       # anchors the route at the `exec` call instead.
       exec_aliases = [] of Tuple(String, String, Int32) # alias, path, declaration offset
-      url_patterns.each do |name, path|
-        exec_re = memo_ref_regex("u-exec", name) do |ref_re|
-          /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*#{ref_re}\s*\.\s*exec\s*\(/
-        end
-        handler.body.scan(exec_re) do |match|
-          exec_aliases << {match[1], path, match.begin(0)}
-        end
+      handler.body.scan(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\s*\.\s*exec\s*\(/) do |match|
+        next unless match.size > 2
+        path = url_patterns[match[2]]?
+        exec_aliases << {match[1], path, match.begin(0)} if path
       end
       exec_aliases.sort_by!(&.[2])
       tested_aliases = Set(Int32).new
@@ -669,11 +668,15 @@ module Noir
       scan_if_conditions(handler.body) do |condition, offset, block_start, block_end, braced|
         methods = extract_methods(condition, refs.method_refs)
         paths = extract_paths(condition, refs.path_refs)
-        url_patterns.each do |name, path|
-          call_re = memo_ref_regex("u-call", name) do |ref_re|
-            /#{ref_re}\s*\.\s*(?:test|exec)\s*\(/
-          end
-          paths << path if condition.matches?(call_re) && !paths.includes?(path)
+        pattern_names = Set(String).new
+        condition.scan(JS_IDENTIFIER_PATTERN) do |match|
+          name = match[0]
+          next unless pattern_names.add?(name)
+          path = url_patterns[name]?
+          next unless path
+          tail_start = match.byte_end(0)
+          tail = condition.byte_slice(tail_start, condition.bytesize - tail_start)
+          paths << path if tail.matches?(URL_PATTERN_CALL_SUFFIX) && !paths.includes?(path)
         end
         # Two blocks may each declare `const match = X.exec(...)`; a condition
         # reads the latest declaration of that name before it.
