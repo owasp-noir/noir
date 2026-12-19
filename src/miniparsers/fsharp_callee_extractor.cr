@@ -127,6 +127,16 @@ module Noir::FsharpCalleeExtractor
       elsif triple_string_delimiter?(chars, index)
         triple_string = true
         index += 2
+      elsif char == '\''
+        if finish = char_literal_close(chars, index)
+          while index <= finish
+            stripped << ' '
+            index += 1
+          end
+          index -= 1
+        else
+          stripped << char
+        end
       elsif (char == '$' && chars[index + 1]? == '@' && chars[index + 2]? == '"') ||
             (char == '@' && chars[index + 1]? == '$' && chars[index + 2]? == '"')
         verbatim_string = true
@@ -161,6 +171,26 @@ module Noir::FsharpCalleeExtractor
 
   private def triple_string_delimiter?(chars : Array(Char), index : Int32) : Bool
     chars[index]? == '"' && chars[index + 1]? == '"' && chars[index + 2]? == '"'
+  end
+
+  private def char_literal_close(chars : Array(Char), index : Int32) : Int32?
+    if index > 0
+      previous = chars[index - 1]
+      return if previous.alphanumeric? || previous == '_' || previous == '\'' || previous == '<'
+    end
+    return if index + 1 >= chars.size
+
+    if chars[index + 1] == '\\'
+      cursor = index + 2
+      limit = index + 10
+      while cursor < chars.size && cursor <= limit
+        return cursor if chars[cursor] == '\''
+        cursor += 1
+      end
+      nil
+    else
+      index + 2 if index + 2 < chars.size && chars[index + 2] == '\''
+    end
   end
 
   private def trailing_backslash_continuation?(chars : Array(Char)) : Bool

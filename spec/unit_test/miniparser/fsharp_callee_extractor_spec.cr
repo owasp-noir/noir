@@ -106,4 +106,17 @@ describe Noir::FsharpCalleeExtractor do
       {"Real.call", 83},
     ])
   end
+
+  it "keeps calls after character literals" do
+    body = <<-FSHARP
+      let delimiter = '"'; Real.afterCharacterLiteral()
+      let slash = '\\'; Real.afterEscapedCharacter()
+      FSHARP
+
+    callees = Noir::FsharpCalleeExtractor.callees_for_body(body, "Program.fs", 90)
+    callees.map { |name, _, line| {name, line} }.should eq([
+      {"Real.afterCharacterLiteral", 90},
+      {"Real.afterEscapedCharacter", 91},
+    ])
+  end
 end
