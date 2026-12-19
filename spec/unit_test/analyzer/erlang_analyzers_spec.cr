@@ -319,6 +319,7 @@ describe "Analyzer::Erlang::Cowboy" do
         -module(api_test).
         test_routes() -> cowboy_router:compile([{'_', [{"/test-only", test_handler, []}]}]).
         ERL
+      "src/test_api.erl" => "-module(test_api). routes() -> cowboy_router:compile([{'_', [{\"/prefix-test\", test_handler, []}]}]).",
       "src/test_handler.erl" => "-module(test_handler). init(Req, State) -> {ok, Req, State}.",
     }
 
