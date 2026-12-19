@@ -157,10 +157,12 @@ module Analyzer::Cpp
                     line.includes?("path_params") ||
                     line.includes?("body")
 
-        line.scan(QUERY_ACCESSORS) { |m| add_param(params, Param.new(m[1], "", "query")) }
-        line.scan(HEADER_ACCESSORS) { |m| add_param(params, Param.new(m[1], "", "header")) }
-        line.scan(PATH_PARAM_ACCESS) { |m| add_param(params, Param.new(m[1], "", "path")) }
-        add_param(params, Param.new("body", "", "json")) if line.matches?(BODY_ACCESS)
+        Noir::CppCalleeExtractor.each_code_match(line, QUERY_ACCESSORS) { |m| add_param(params, Param.new(m[1], "", "query")) }
+        Noir::CppCalleeExtractor.each_code_match(line, HEADER_ACCESSORS) { |m| add_param(params, Param.new(m[1], "", "header")) }
+        Noir::CppCalleeExtractor.each_code_match(line, PATH_PARAM_ACCESS) { |m| add_param(params, Param.new(m[1], "", "path")) }
+        body_access = false
+        Noir::CppCalleeExtractor.each_code_match(line, BODY_ACCESS) { body_access = true }
+        add_param(params, Param.new("body", "", "json")) if body_access
       end
       params
     end

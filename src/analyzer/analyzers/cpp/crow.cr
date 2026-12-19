@@ -245,16 +245,18 @@ module Analyzer::Cpp
 
     private def collect_params(line : String) : Array(Param)
       params = [] of Param
-      line.scan(URL_PARAM_GET) do |m|
+      Noir::CppCalleeExtractor.each_code_match(line, URL_PARAM_GET) do |m|
         params << Param.new(m[1], "", "query")
       end
-      line.scan(HEADER_VALUE) do |m|
+      Noir::CppCalleeExtractor.each_code_match(line, HEADER_VALUE) do |m|
         params << Param.new(m[1], "", "header")
       end
-      line.scan(COOKIE_GET) do |m|
+      Noir::CppCalleeExtractor.each_code_match(line, COOKIE_GET) do |m|
         params << Param.new(m[1], "", "cookie")
       end
-      if line.match(BODY_ACCESS)
+      body_access = false
+      Noir::CppCalleeExtractor.each_code_match(line, BODY_ACCESS) { body_access = true }
+      if body_access
         params << Param.new("body", "", "json")
       end
       params

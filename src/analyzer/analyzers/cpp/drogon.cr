@@ -51,6 +51,13 @@ module Analyzer::Cpp
     # positively, once negated) on the same line buffer; precompile it once
     # instead of repeating the two-way includes? OR each time.
     JSON_ACCESS_RE = Regex.union("->getJsonObject(", "->getJsonValue(")
+    PARAM_ACCESSORS = {
+      /->\s*getParameter\s*\(\s*"([^"]+)"/,
+      /->\s*getOptionalParameter\s*<[^>]*>\s*\(\s*"([^"]+)"/,
+      /->\s*getHeader\s*\(\s*"([^"]+)"/,
+      /->\s*getCookie\s*\(\s*"([^"]+)"/,
+    }
+    BODY_ACCESS_RE = /->\s*(body|getBody)\s*\(\s*\)/
 
     def analyze
       include_callee = callees_needed?
@@ -590,27 +597,22 @@ module Analyzer::Cpp
       lines.each do |line|
         next unless line.includes?("->")
 
-        if match = line.match(/->\s*getParameter\s*\(\s*"([^"]+)"/)
-          add_unique_param(params, Param.new(match[1], "", "query"))
+        PARAM_ACCESSORS.each_with_index do |regex, index|
+          Noir::CppCalleeExtractor.each_code_match(line, regex) do |match|
+            param_type = index < 2 ? "query" : (index == 2 ? "header" : "cookie")
+            add_unique_param(params, Param.new(match[1], "", param_type))
+          end
         end
 
-        if match = line.match(/->\s*getOptionalParameter\s*<[^>]*>\s*\(\s*"([^"]+)"/)
-          add_unique_param(params, Param.new(match[1], "", "query"))
-        end
-
-        if match = line.match(/->\s*getHeader\s*\(\s*"([^"]+)"/)
-          add_unique_param(params, Param.new(match[1], "", "header"))
-        end
-
-        if match = line.match(/->\s*getCookie\s*\(\s*"([^"]+)"/)
-          add_unique_param(params, Param.new(match[1], "", "cookie"))
-        end
-
-        if line.matches?(JSON_ACCESS_RE)
+        json_access = false
+        Noir::CppCalleeExtractor.each_code_match(line, JSON_ACCESS_RE) { json_access = true }
+        if json_access
           add_unique_param(params, Param.new("body", "", "json"))
         end
 
-        if line.matches?(/->\s*(body|getBody)\s*\(\s*\)/) && !line.matches?(JSON_ACCESS_RE)
+        body_access = false
+        Noir::CppCalleeExtractor.each_code_match(line, BODY_ACCESS_RE) { body_access = true }
+        if body_access && !json_access
           add_unique_param(params, Param.new("body", "", "body"))
         end
       end
