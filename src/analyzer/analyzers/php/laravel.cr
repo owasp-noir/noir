@@ -95,6 +95,16 @@ module Analyzer::Php
     @route_file_middleware = {} of String => Array(String)
     @middleware_guards = {} of String => MiddlewareGuards
 
+    # Laravel's scan work is confined to route files, route providers,
+    # bootstrap routing, and controller files. Let the inherited file scan
+    # and the route-wiring prepass share this narrower source set.
+    protected def php_source_files : Array(String)
+      get_files_by_extension(".php").select do |path|
+        laravel_route_file?(path) || laravel_service_provider?(path) ||
+          path.ends_with?("/bootstrap/app.php") || path.includes?("/app/Http/Controllers/")
+      end
+    end
+
     def analyze
       @route_file_prefixes = route_file_prefixes
       @middleware_guards = collect_middleware_guards
