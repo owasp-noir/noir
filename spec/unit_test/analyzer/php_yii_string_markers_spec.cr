@@ -14,11 +14,11 @@ end
 
 describe Analyzer::Php::Yii do
   it "does not treat strings as console controller declarations" do
-    endpoints = yii_controller_endpoints(<<-PHP)
+    endpoints = yii_controller_endpoints(<<-'PHP')
       <?php
-      class StatusController extends \\yii\\web\\Controller {
+      class StatusController extends \yii\web\Controller {
           public function actionPing() {
-              $message = 'extends \\yii\\console\\Controller';
+              $message = 'extends \yii\console\Controller';
           }
       }
       PHP
@@ -27,9 +27,9 @@ describe Analyzer::Php::Yii do
   end
 
   it "does not infer REST routes from class text inside strings" do
-    yii_controller_endpoints(<<-PHP).should be_empty
+    yii_controller_endpoints(<<-'PHP').should be_empty
       <?php
-      $example = 'class FakeController extends \\yii\\rest\\Controller {}';
+      $example = 'class FakeController extends \yii\rest\Controller {}';
       PHP
   end
 end

@@ -42,11 +42,11 @@ module Analyzer::Php
     # The result pass maps only Blade pages. Route mount declarations are
     # collected separately from PHP source files in `analyze` below.
     protected def scan_target_files : Array(String)
-      get_files_by_extension(".php").select { |path| path.ends_with?(".blade.php") }
+      get_files_by_extension(".php").select(&.ends_with?(".blade.php"))
     end
 
     def analyze
-      sources = get_files_by_extension(".php").reject { |path| path.ends_with?(".blade.php") }
+      sources = get_files_by_extension(".php").reject(&.ends_with?(".blade.php"))
       found = ordered_scan_files(sources) do |path|
         next if path.ends_with?(".blade.php")
         content = read_file_content(path)

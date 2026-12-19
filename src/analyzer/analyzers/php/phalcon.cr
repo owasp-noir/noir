@@ -275,15 +275,12 @@ module Analyzer::Php
       pos = 0
       while m = next_php_code_match(offsets, lexer, ADD_VERB_REGEX, pos)
         receiver = m[1]
-        unless route_receiver?(receiver)
-          pos = offsets.end(m)
-          next
+        if route_receiver?(receiver)
+          method = m[2].upcase
+          full_path = build_full_path(prefix_for(prefixes, receiver), normalize_phalcon_route_path(m[3]))
+          params = extract_brace_path_params(full_path)
+          endpoints << Endpoint.new(full_path, method, params, details.dup)
         end
-
-        method = m[2].upcase
-        full_path = build_full_path(prefix_for(prefixes, receiver), normalize_phalcon_route_path(m[3]))
-        params = extract_brace_path_params(full_path)
-        endpoints << Endpoint.new(full_path, method, params, details.dup)
         pos = offsets.end(m)
       end
 

@@ -6,10 +6,10 @@ describe Analyzer::Php::Livewire do
     locator = CodeLocator.instance
     locator.clear_all
     locator.register_file("/repo/composer.json", "{}")
-    locator.register_file("/repo/app/Livewire/EditPost.php", <<-PHP)
+    locator.register_file("/repo/app/Livewire/EditPost.php", <<-'PHP')
       <?php
-      namespace App\\Livewire;
-      use Livewire\\Component;
+      namespace App\Livewire;
+      use Livewire\Component;
       class EditPost extends Component {
           public function save() {}
       }

@@ -103,15 +103,13 @@ module Analyzer::Php
       while match = offsets.match(pattern, offset)
         match_end = offsets.end(match)
         open_pos = match_end - 1
-        unless lexer.in_code?(open_pos)
-          offset = match_end
-          next
-        end
-
-        close_pos = lexer.matching_delimiter(open_pos)
-        if close_pos
-          blocks << {offsets.slice(open_pos + 1, close_pos), offsets.line(open_pos)}
-          offset = close_pos + 1
+        if lexer.in_code?(open_pos)
+          if close_pos = lexer.matching_delimiter(open_pos)
+            blocks << {offsets.slice(open_pos + 1, close_pos), offsets.line(open_pos)}
+            offset = close_pos + 1
+          else
+            offset = match_end
+          end
         else
           offset = match_end
         end

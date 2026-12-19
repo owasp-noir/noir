@@ -43,8 +43,8 @@ module Analyzer::Php
 
     # Drupal routing lives in YAML; `#[Route]` controllers are `.php`.
     protected def php_source_files : Array(String)
-      yaml_routes = get_files_by_extension(".yml").select { |path| path.ends_with?(".routing.yml") } +
-                    get_files_by_extension(".yaml").select { |path| path.ends_with?(".routing.yaml") }
+      yaml_routes = get_files_by_extension(".yml").select(&.ends_with?(".routing.yml")) +
+                    get_files_by_extension(".yaml").select(&.ends_with?(".routing.yaml"))
       yaml_routes + get_files_by_extension(".php")
     end
 

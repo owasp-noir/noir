@@ -105,14 +105,9 @@ module Analyzer::Php
       lexer = Noir::PhpLexer.new(content)
       offset = 0
 
-      while class_match = offsets.match(class_regex, offset)
+      while class_match = next_php_code_match(offsets, lexer, class_regex, offset)
         class_start = offsets.begin(class_match)
         match_end = offsets.end(class_match)
-        unless lexer.in_code?(class_start)
-          offset = match_end
-          next
-        end
-
         brace_pos = match_end - 1
         class_end = lexer.matching_delimiter(brace_pos)
         if class_end

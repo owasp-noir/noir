@@ -53,7 +53,7 @@ module Analyzer::Php
     # the two map-building passes above, so dispatching every XML file is
     # unnecessary.
     protected def scan_target_files : Array(String)
-      controllers = get_files_by_extension(".php").select { |path| path.includes?("/Controller/") }
+      controllers = get_files_by_extension(".php").select(&.includes?("/Controller/"))
       (controllers + get_files_by_basename("webapi.xml")).uniq!.sort!
     end
 

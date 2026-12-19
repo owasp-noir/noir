@@ -5,7 +5,7 @@ describe Analyzer::Php::Cli do
   it "ignores CLI evidence that appears only inside a PHP string" do
     locator = CodeLocator.instance
     locator.clear_all
-    locator.register_file("/repo/index.php", <<-'PHP')
+    locator.register_file("/repo/index.php", <<-PHP)
       <?php
       $documentation = "getopt('ab')";
       PHP
@@ -18,7 +18,7 @@ describe Analyzer::Php::Cli do
   it "ignores request-shaped input reads inside PHP strings" do
     locator = CodeLocator.instance
     locator.clear_all
-    locator.register_file("/repo/command.php", <<-'PHP')
+    locator.register_file("/repo/command.php", <<-PHP)
       <?php
       getopt('a');
       $documentation = "$argv[2] getenv('SECRET') $_ENV['TOKEN']";
@@ -34,7 +34,7 @@ describe Analyzer::Php::Cli do
   it "ignores chained command names inside PHP heredocs" do
     locator = CodeLocator.instance
     locator.clear_all
-    locator.register_file("/repo/command.php", <<-'PHP')
+    locator.register_file("/repo/command.php", <<-PHP)
       <?php
       getopt('a');
       $documentation = <<<'DOC'
@@ -66,7 +66,7 @@ describe Analyzer::Php::Cli do
   it "ignores Artisan signatures inside PHP strings" do
     locator = CodeLocator.instance
     locator.clear_all
-    locator.register_file("/repo/app/Console/PublishCommand.php", <<-'PHP')
+    locator.register_file("/repo/app/Console/PublishCommand.php", <<-PHP)
       <?php
       class PublishCommand extends Command {
           protected $signature = 'publish {post}';
@@ -84,7 +84,7 @@ describe Analyzer::Php::Cli do
   it "ignores WP-CLI registrations inside PHP strings" do
     locator = CodeLocator.instance
     locator.clear_all
-    locator.register_file("/repo/commands/PublishCommand.php", <<-'PHP')
+    locator.register_file("/repo/commands/PublishCommand.php", <<-PHP)
       <?php
       $documentation = "WP_CLI::add_command('ghost', 'PublishCommand')";
       class PublishCommand extends WP_CLI_Command {
