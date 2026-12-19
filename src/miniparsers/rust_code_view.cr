@@ -1,7 +1,7 @@
 # Lexical view of Rust source with comments and string literals masked while
 # preserving character offsets and line breaks for source-oriented scanners.
 module Noir::RustCodeView
-  def self.mask_non_code(source : String) : String
+  def self.mask_comments_and_strings(source : String) : String
     chars = source.chars
     masked = chars.dup
     mask = ->(from : Int32, to : Int32) do
@@ -31,7 +31,9 @@ module Noir::RustCodeView
       elsif chars[i] == '/' && chars[i + 1]? == '/'
         start = i
         i += 2
-        i += 1 while i < chars.size && chars[i] != '\n'
+        while i < chars.size && chars[i] != '\n'
+          i += 1
+        end
         mask.call(start, i)
       elsif chars[i] == '/' && chars[i + 1]? == '*'
         start = i
@@ -94,7 +96,9 @@ module Noir::RustCodeView
       when 'u'
         if chars[i + 1]? == '{'
           i += 2
-          i += 1 while i < chars.size && chars[i] != '}'
+          while i < chars.size && chars[i] != '}'
+            i += 1
+          end
           i += 1 if chars[i]? == '}'
         else
           i += 1

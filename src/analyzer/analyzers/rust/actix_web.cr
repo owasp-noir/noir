@@ -693,7 +693,7 @@ module Analyzer::Rust
 
     private def import_aliases(source : String) : Hash(String, String)
       aliases = {} of String => String
-      code = Noir::RustCodeView.mask_non_code(source)
+      code = Noir::RustCodeView.mask_comments_and_strings(source)
       code.scan(/\buse\s+([^;{}]+?)\s+as\s+([A-Za-z_]\w*)\s*;/) do |m|
         aliases[m[2]] = m[1].strip
       end
@@ -706,7 +706,7 @@ module Analyzer::Rust
 
     private def import_glob_contexts(source : String) : Array(String)
       contexts = [] of String
-      code = Noir::RustCodeView.mask_non_code(source)
+      code = Noir::RustCodeView.mask_comments_and_strings(source)
       code.scan(/([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)::\*/) do |m|
         context = m[1]
         contexts << context unless contexts.includes?(context)

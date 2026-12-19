@@ -58,8 +58,14 @@ module Noir::RustRoutesMacro
       body = args[(r_open + 1)...r_close]
       entries = [] of Entry
       split_route_spans(body).each do |part, off|
-        line = base_line + body[0, off.clamp(0, body.size)].count('\n')
-        text = strip_comments(part).strip
+        clean = strip_comments(part)
+        leading_newlines = 0
+        clean.each_char do |char|
+          break unless char.whitespace?
+          leading_newlines += 1 if char == '\n'
+        end
+        line = base_line + body[0, off.clamp(0, body.size)].count('\n') + leading_newlines
+        text = clean.strip
         if text.starts_with?("$(")
           expand_repetition(text, source, code, macro_definitions, attr_open, line, entries)
         else
@@ -314,7 +320,9 @@ module Noir::RustRoutesMacro
         end
       elsif c == '/' && chars[i + 1]? == '/'
         i += 2
-        i += 1 while i < chars.size && chars[i] != '\n'
+        while i < chars.size && chars[i] != '\n'
+          i += 1
+        end
         next
       elsif c == '/' && chars[i + 1]? == '*'
         i += 2
@@ -404,13 +412,13 @@ module Noir::RustRoutesMacro
         ""
       else
         case escape
-        when "n" then "\n"
-        when "r" then "\r"
-        when "t" then "\t"
-        when "0" then "\0"
+        when "n"  then "\n"
+        when "r"  then "\r"
+        when "t"  then "\t"
+        when "0"  then "\0"
         when "\\" then "\\"
         when "\"" then "\""
-        when "'" then "'"
+        when "'"  then "'"
         else
           hex = escape.starts_with?("x") ? escape[1..] : escape[2...-1].gsub("_", "")
           code = hex.to_i?(16)
@@ -429,7 +437,7 @@ module Noir::RustRoutesMacro
   # Mask comments and string literals without changing character offsets, so
   # attribute discovery never treats examples or documentation as Rust code.
   private def self.rust_code_view(source : String) : String
-    Noir::RustCodeView.mask_non_code(source)
+    Noir::RustCodeView.mask_comments_and_strings(source)
   end
 
   private def self.strip_comments(text : String) : String
@@ -457,7 +465,9 @@ module Noir::RustRoutesMacro
           output << chars[start...i].join
         elsif chars[i] == '/' && chars[i + 1]? == '/'
           i += 2
-          i += 1 while i < chars.size && chars[i] != '\n'
+          while i < chars.size && chars[i] != '\n'
+            i += 1
+          end
         elsif chars[i] == '/' && chars[i + 1]? == '*'
           i += 2
           depth = 1
@@ -579,7 +589,9 @@ module Noir::RustRoutesMacro
       when 'u'
         if chars[i + 1]? == '{'
           i += 2
-          i += 1 while i < chars.size && chars[i] != '}'
+          while i < chars.size && chars[i] != '}'
+            i += 1
+          end
           return unless chars[i]? == '}'
           i += 1
         else
