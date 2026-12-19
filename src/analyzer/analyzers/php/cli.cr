@@ -136,8 +136,11 @@ module Analyzer::Php
     # `->setName(...)` names the command when the fluent chain starts at
     # `$this`, including a call in between (`->setDescription()->setName()`).
     # Another object's chain (`$entry->setName()`) does not.
-    private def chained_set_name(lines : Array(String), index : Int32) : String?
-      return unless name = lines[index].match(CHAINED_SET_NAME).try(&.[1])
+    private def chained_set_name(lines : Array(String), index : Int32, lexer : Noir::PhpLexer,
+                                 offsets : Noir::CharOffsets, line_start_byte : Int32) : String?
+      match = lines[index].match(CHAINED_SET_NAME)
+      return unless match && executable_at?(lexer, offsets, line_start_byte, match)
+      name = match[1]
       cursor = index - 1
       while cursor >= 0 && index - cursor <= 16
         line = lines[cursor].strip
@@ -212,7 +215,8 @@ module Analyzer::Php
         attribute_name = line.match(AS_COMMAND_OPEN).try do |m|
           as_command_name(lines, index) if executable_at?(lexer, offsets, line_start_byte, m)
         end
-        if name = set_name || chained_set_name(lines, index) || default_name || attribute_name
+        chained_name = chained_set_name(lines, index, lexer, offsets, line_start_byte)
+        if name = set_name || chained_name || default_name || attribute_name
           current_url = "#{root_url}/#{name}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end

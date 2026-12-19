@@ -31,6 +31,25 @@ describe Analyzer::Php::Cli do
     CodeLocator.instance.clear_all
   end
 
+  it "ignores chained command names inside PHP heredocs" do
+    locator = CodeLocator.instance
+    locator.clear_all
+    locator.register_file("/repo/command.php", <<-'PHP')
+      <?php
+      getopt('a');
+      $documentation = <<<'DOC'
+      $this
+      ->setName('ghost')
+      DOC;
+      PHP
+
+    endpoints = Analyzer::Php::Cli.new(create_test_options).analyze
+    endpoints.map(&.url).should eq(["cli://repo"])
+    endpoints.first.params.map(&.name).should eq(["a"])
+  ensure
+    CodeLocator.instance.clear_all
+  end
+
   it "keeps executable positions aligned in CRLF files" do
     locator = CodeLocator.instance
     locator.clear_all

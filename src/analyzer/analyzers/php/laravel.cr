@@ -101,7 +101,8 @@ module Analyzer::Php
     protected def php_source_files : Array(String)
       get_files_by_extension(".php").select do |path|
         laravel_route_file?(path) || laravel_service_provider?(path) ||
-          path.ends_with?("/bootstrap/app.php") || path.includes?("/app/Http/Controllers/")
+          path.ends_with?("/bootstrap/app.php") || path.ends_with?("/app/Http/Kernel.php") ||
+          path.includes?("/app/Http/Controllers/")
       end
     end
 
