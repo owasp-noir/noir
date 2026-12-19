@@ -61,3 +61,4 @@ routes
 
 HEREDOC_TEXT = "Example marker: <<-missing_terminator"
 get "/after-string-marker", ApplicationController, :index
+PARAM_DOC = "params.query[\"ghost\"]"

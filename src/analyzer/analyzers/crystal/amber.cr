@@ -287,6 +287,10 @@ module Analyzer::Crystal
                                           content.includes?("request.") ||
                                           content.includes?("context.request")
 
+      markers = ["params[", "params.query[", "params.json[", "params.body[",
+                 "request.headers[", "request.cookies[", "context.request.headers["]
+      return Param.new("", "", "") unless markers.any? { |marker| crystal_code_marker?(content, marker) }
+
       # Amber uses params object for accessing parameters
       if content.includes? "params["
         param = content.split("params[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
