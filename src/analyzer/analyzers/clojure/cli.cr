@@ -12,7 +12,6 @@ module Analyzer::Clojure
 
     include CliEndpointSupport
 
-    TOOLS_CLI_LONG = /"--([A-Za-z0-9][\w-]*)/
     TOOLS_CLI_SPEC = /\[\s*(?:(?:"-[A-Za-z0-9]"|nil)\s+)?"--/
     MATIC_COMMAND  = /:command\s+"([^"]+)"/
     MATIC_OPTION   = /:option\s+"([A-Za-z0-9][\w-]*)"/
@@ -63,13 +62,13 @@ module Analyzer::Clojure
             end
             # tools.cli option vectors: ["-p" "--port PORT" ...]. `scan` so
             # several vectors on one line (and the long-only form) all surface.
-            if m = line.match(TOOLS_CLI_SPEC)
-              vector_ranges = active_vector_ranges(code_line)
-              line.scan(TOOLS_CLI_LONG) do |lm|
-                if active_vector_contains?(vector_ranges, lm.byte_begin(0))
-                  fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(lm[1], "", "flag"))
-                end
+            line.scan(TOOLS_CLI_SPEC) do |match|
+              option_name = nil.as(String?)
+              if active_code_at?(code_line, match.byte_begin(0))
+                vector_end = Noir::ClojureScanner.find_matching_delimiter(line, match.byte_begin(0), '[', ']', line.bytesize)
+                option_name = tools_cli_option_name(line, match.byte_begin(0), vector_end) if vector_end > match.byte_begin(0)
               end
+              fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(option_name, "", "flag")) if option_name
             end
             if (m = line.match(MATIC_OPTION)) && active_code_at?(code_line, m.byte_begin(0))
               fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
@@ -121,26 +120,16 @@ module Analyzer::Clojure
       !code_line.byte_at(offset).unsafe_chr.whitespace?
     end
 
-    private def active_vector_ranges(code_line : String) : Array(Tuple(Int32, Int32))
-      ranges = [] of Tuple(Int32, Int32)
-      stack = [] of Int32
-      i = 0
-      while i < code_line.bytesize
-        case code_line.byte_at(i).unsafe_chr
-        when '['
-          stack << i
-        when ']'
-          if open = stack.pop?
-            ranges << {open, i}
-          end
-        end
-        i += 1
+    private def tools_cli_option_name(source : String, vector_open : Int32, vector_end : Int32) : String?
+      first, after_first = Noir::ClojureScanner.read_form_token(source, vector_open + 1, vector_end)
+      return if first.empty?
+      option = first
+      if first == "nil" || (first.starts_with?("\"-") && !first.starts_with?("\"--"))
+        option, _ = Noir::ClojureScanner.read_form_token(source, after_first, vector_end)
       end
-      ranges
-    end
-
-    private def active_vector_contains?(ranges : Array(Tuple(Int32, Int32)), offset : Int32) : Bool
-      ranges.any? { |(open, close)| open < offset && offset < close }
+      return unless option.starts_with?('"')
+      literal = Noir::ClojureScanner.decode_string_literal(option)
+      literal.match(/\A--([A-Za-z0-9][\w-]*)/).try(&.[1])
     end
 
     # Finds every babashka.cli dispatch-table entry (`{:cmds [...] :spec {...}}`)
