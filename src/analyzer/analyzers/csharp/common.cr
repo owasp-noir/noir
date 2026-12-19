@@ -96,7 +96,7 @@ module Analyzer::CSharp::Common
   # *route* value `organizationId`; the C# identifier is only the local name.
   # Reporting the identifier invents a parameter the client cannot send and
   # hides the one it must.
-  EXPLICIT_BINDING_NAME_RE = /\[From(?:Query|Route|Body|Header|Form|Cookie)\s*\(\s*(?:[A-Za-z]+\s*(?:=|:)\s*)?@?"([^"]+)"/
+  EXPLICIT_BINDING_NAME_RE   = /\[From(?:Query|Route|Body|Header|Form|Cookie)\s*\(\s*(?:[A-Za-z]+\s*(?:=|:)\s*)?@?"([^"]+)"/
   EXPLICIT_BINDING_NAMEOF_RE = /\[From(?:Query|Route|Body|Header|Form|Cookie)\s*\(\s*(?:Name\s*(?:=|:)\s*)?nameof\s*\(\s*(?:[\w.]+\.)?(\w+)\s*\)/
 
   def self.explicit_binding_name(param_def : String) : String?

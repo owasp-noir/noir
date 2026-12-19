@@ -50,7 +50,7 @@ module Analyzer::Cpp
     # extract_params's per-line JSON-body-access check is used twice (once
     # positively, once negated) on the same line buffer; precompile it once
     # instead of repeating the two-way includes? OR each time.
-    JSON_ACCESS_RE = Regex.union("->getJsonObject(", "->getJsonValue(")
+    JSON_ACCESS_RE  = Regex.union("->getJsonObject(", "->getJsonValue(")
     PARAM_ACCESSORS = {
       /->\s*getParameter\s*\(\s*"([^"]+)"/,
       /->\s*getOptionalParameter\s*<[^>]*>\s*\(\s*"([^"]+)"/,
@@ -98,7 +98,7 @@ module Analyzer::Cpp
     end
 
     private def extract_register_handler_endpoints(path : String, content : String, include_callee : Bool,
-                                                  line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Endpoint)
+                                                   line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Endpoint)
       endpoints = [] of Endpoint
 
       # For each registerHandler("/path") call, the method list `{Get, Post}`

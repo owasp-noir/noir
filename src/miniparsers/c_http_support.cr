@@ -162,7 +162,7 @@ module Noir::CHttpSupport
 
   # Yields each match of `regex` in `source` whose start offset is outside
   # string and char literals, in a single forward cursor pass (O(N) total).
-  def each_code_match(source : String, regex : Regex, & : Regex::MatchData ->) : Nil
+  def each_code_match(source : String, regex : Regex, &block : Regex::MatchData ->) : Nil
     CppCalleeExtractor.each_code_match(source, regex, &block)
   end
 

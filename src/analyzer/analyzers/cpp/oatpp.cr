@@ -23,7 +23,7 @@ module Analyzer::Cpp
     HTTP_VERBS = Set{"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
 
     ENDPOINT_CALL_RE = /\b(ENDPOINT_ASYNC|ENDPOINT)\s*\(/
-    PATH_PARAM_REGEX     = /\{([^{}\/]+)\}/
+    PATH_PARAM_REGEX = /\{([^{}\/]+)\}/
 
     # Precompiled unions for analyze_file's two per-file evidence gates, so
     # each costs a single PCRE2 match instead of up to two naive substring
