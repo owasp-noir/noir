@@ -56,32 +56,44 @@ module Analyzer::Clojure
             collect_babashka_dispatch(source_lines, code, root_url, path, line_index, endpoints)
           end
 
-          source_lines.each_line.with_index do |line, index|
+          source_lines.each_line.zip(code.each_line).with_index do |(line, code_line), index|
             line_no = index + 1
-            if m = line.match(MATIC_COMMAND)
+            if (m = line.match(MATIC_COMMAND)) && active_code_at?(code_line, m.byte_begin(0))
               current_url = "#{root_url}/#{m[1]}"
               fetch_endpoint(endpoints, current_url, path, line_no)
             end
             # tools.cli option vectors: ["-p" "--port PORT" ...]. `scan` so
             # several vectors on one line (and the long-only form) all surface.
-            if line.matches?(TOOLS_CLI_SPEC)
-              line.scan(TOOLS_CLI_LONG) { |lm| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(lm[1], "", "flag")) }
+            if m = line.match(TOOLS_CLI_SPEC)
+              line.scan(TOOLS_CLI_LONG) do |lm|
+                if active_vector_contains?(code_line, lm.byte_begin(0))
+                  fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(lm[1], "", "flag"))
+                end
+              end
             end
-            if m = line.match(MATIC_OPTION)
+            if (m = line.match(MATIC_OPTION)) && active_code_at?(code_line, m.byte_begin(0))
               fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
             end
-            if m = line.match(NTH_ARGS)
+            if (m = line.match(NTH_ARGS)) && active_code_at?(code_line, m.byte_begin(0))
               fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
             end
             if emit_env
-              line.scan(GET_ENV) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
+              line.scan(GET_ENV) do |em|
+                if active_code_at?(code_line, em.byte_begin(0))
+                  fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
+                end
+              end
               # environ.core: (env :database-url) reads DATABASE_URL (env var,
               # system property, or .lein-env) — surface the conventional
               # upper-snake env var name it resolves to. Only once we've
               # confirmed `env` is actually environ.core's var (environ_env_ok),
               # never for an aliased require or an unrelated `env` binding.
               if environ_env_ok
-                line.scan(ENVIRON_ENV) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1].upcase.gsub('-', '_'), "", "env")) }
+                line.scan(ENVIRON_ENV) do |em|
+                  if active_code_at?(code_line, em.byte_begin(0))
+                    fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1].upcase.gsub('-', '_'), "", "env"))
+                  end
+                end
               end
             end
           end
@@ -102,6 +114,28 @@ module Analyzer::Clojure
         end
       end
       stem
+    end
+
+    private def active_code_at?(code_line : String, offset : Int32) : Bool
+      return false unless 0 <= offset < code_line.bytesize
+      !code_line.byte_at(offset).unsafe_chr.whitespace?
+    end
+
+    private def active_vector_contains?(code_line : String, offset : Int32) : Bool
+      stack = [] of Int32
+      i = 0
+      while i < code_line.bytesize
+        case code_line.byte_at(i).unsafe_chr
+        when '['
+          stack << i
+        when ']'
+          if open = stack.pop?
+            return true if open < offset && offset < i
+          end
+        end
+        i += 1
+      end
+      false
     end
 
     # Finds every babashka.cli dispatch-table entry (`{:cmds [...] :spec {...}}`)
