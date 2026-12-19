@@ -140,7 +140,7 @@ module Analyzer::Perl
                                code_lines : Array(String),
                                offsets : Array(Int32)) : Array(RouteHit)
       routes = [] of RouteHit
-      prefix_stack = [] of Tuple(Int32, String)
+      prefix_stack = [] of Tuple(Int32, String, String)
       proc_prefix = ""
       depth = 0
 
@@ -149,9 +149,15 @@ module Analyzer::Perl
         unless stripped.empty? || stripped.starts_with?('#')
           if stripped.includes?("prefix")
             if block = line.match(PREFIX_BLOCK_RE)
-              prefix_stack << {depth, join_url(current_prefix(proc_prefix, prefix_stack), normalize_prefix(block[2]))}
+              segment = normalize_prefix(block[2])
+              prefix_stack << {depth, segment, join_url(current_prefix(proc_prefix, prefix_stack), segment)}
             elsif line.matches?(PREFIX_RESET_RE)
               proc_prefix = ""
+              cumulative = proc_prefix
+              prefix_stack.each_with_index do |entry, entry_index|
+                cumulative = join_url(cumulative, entry[1])
+                prefix_stack[entry_index] = {entry[0], entry[1], cumulative}
+              end
             elsif (proc = line.match(PREFIX_PROC_RE)) && prefix_stack.empty?
               proc_prefix = normalize_prefix(proc[2])
             else
@@ -176,8 +182,8 @@ module Analyzer::Perl
       routes
     end
 
-    private def current_prefix(proc_prefix : String, prefix_stack : Array(Tuple(Int32, String))) : String
-      prefix_stack.last?.try(&.[1]) || proc_prefix
+    private def current_prefix(proc_prefix : String, prefix_stack : Array(Tuple(Int32, String, String))) : String
+      prefix_stack.last?.try(&.[2]) || proc_prefix
     end
 
     private def line_to_routes(line : String, index : Int32, offset : Int32, prefix : String) : Array(RouteHit)
