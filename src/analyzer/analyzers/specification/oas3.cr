@@ -299,8 +299,8 @@ module Analyzer::Specification
         return
       end
 
-      name = param_obj["name"]?.try(&.to_s) || ""
-      location = param_obj["in"]?.try(&.to_s) || ""
+      name = param_obj["name"]?.try(&.as_s?) || ""
+      location = param_obj["in"]?.try(&.as_s?) || ""
       return if name.empty?
       case location
       when "path"
@@ -329,8 +329,8 @@ module Analyzer::Specification
         return
       end
 
-      name = param_obj[YAML::Any.new("name")]?.try(&.to_s) || ""
-      location = param_obj[YAML::Any.new("in")]?.try(&.to_s) || ""
+      name = param_obj[YAML::Any.new("name")]?.try(&.as_s?) || ""
+      location = param_obj[YAML::Any.new("in")]?.try(&.as_s?) || ""
       return if name.empty?
       case location
       when "path"
