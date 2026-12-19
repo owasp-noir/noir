@@ -1,6 +1,6 @@
 (ns demo.core
   (:require [io.pedestal.http :as http]
-            [io.pedestal.http.route :as route]
+            [io.pedestal.http.route :as routes :refer [get]]
             [io.pedestal.http.route.definition :refer [defroutes]]
             [io.pedestal.http.route.definition.table :as table]
             [clj-http.client :as client]
@@ -12,7 +12,8 @@
 (defn call-upstream [_request]
   (log/trace "writing event to stream")
   (client/post "http://localhost:8888/api" {:body "x"})
-  (client/get "https://example.com/health" {}))
+  (client/get "https://example.com/health" {})
+  (client/get "/client-path" {}))
 
 (defn home-page [_request] {:status 200 :body "home"})
 (defn list-users [_request] {:status 200 :body "users"})
@@ -60,8 +61,9 @@
                :verbs {:delete delete-job}}]})
 
 (def helper-routes
-  [(route/get "/health" [] health-handler)
-   (route/post "/api/orders" [] create-order)])
+  [(routes/get "/health" [] health-handler)
+   (routes/post "/api/orders" [] create-order)
+   (get "/referred-health" [] health-handler)])
 
 (def query-verb-routes
   (table/table-routes
@@ -78,7 +80,7 @@
   [{:path "/verbose-parent"
     :children [{:path "/child"
                 :verbs {:get verbose-child-handler}}
-               (route/get "/health" [] verbose-helper-handler)]}])
+               (routes/get "/health" [] verbose-helper-handler)]}])
 
 (def constrained-child-routes
   [["/search"

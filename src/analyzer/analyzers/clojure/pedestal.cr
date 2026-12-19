@@ -39,7 +39,11 @@ module Analyzer::Clojure
     # `String#matches?` (PCRE2 JIT) replaces five naive `String#includes?`
     # char scans with a single pass; `Regex.union` auto-escapes each literal,
     # so it is provably equivalent to the OR-of-substrings it replaces.
-    PEDESTAL_SOURCE_RE = Regex.union("io.pedestal", "pedestal.service", "pedestal.route", "defroutes", "table-routes")
+    PEDESTAL_SOURCE_RE     = Regex.union("io.pedestal", "pedestal.service", "pedestal.route", "defroutes", "table-routes")
+    ROUTE_HELPER_NAMESPACE = "io.pedestal.http.route"
+
+    @route_helper_aliases = Set(String).new
+    @route_helper_refs = Set(String).new
 
     def analyze
       include_callee = callees_needed?
@@ -48,6 +52,7 @@ module Analyzer::Clojure
 
         content = read_file_content(path)
         next unless pedestal_source?(content)
+        @route_helper_aliases, @route_helper_refs = route_helper_imports(content)
 
         # Per-file dedup (the key has no path component); a shared set across
         # files drops legitimate same-method+route endpoints (and their params)
@@ -222,8 +227,117 @@ module Analyzer::Clojure
     end
 
     private def helper_method(symbol : String, base : String) : String?
-      return unless symbol.includes?("/")
+      if slash = symbol.rindex('/')
+        namespace = symbol[0...slash]
+        return unless namespace == ROUTE_HELPER_NAMESPACE || @route_helper_aliases.includes?(namespace)
+      else
+        return unless @route_helper_refs.includes?(base)
+      end
       HELPER_METHODS[base]?
+    end
+
+    private def route_helper_imports(source : String) : Tuple(Set(String), Set(String))
+      aliases = Set(String).new
+      refs = Set(String).new
+      i = 0
+      limit = source.bytesize
+      while i < limit
+        i = Noir::ClojureScanner.skip_ws_and_comments(source, i, limit)
+        break if i >= limit
+
+        if source.byte_at(i).unsafe_chr == '('
+          form_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '(', ')', limit)
+          break if form_end <= i
+
+          symbol_start = Noir::ClojureScanner.skip_ws_and_comments(source, i + 1, form_end)
+          symbol, after_symbol = Noir::ClojureScanner.read_symbol(source, symbol_start, form_end)
+          if {"ns", "clojure.core/ns"}.includes?(symbol) || {"require", "clojure.core/require"}.includes?(symbol)
+            scan_route_libspecs(source, after_symbol, form_end, aliases, refs)
+          end
+          i = form_end + 1
+        else
+          i = Noir::ClojureScanner.end_of_form(source, i, limit)
+        end
+      end
+
+      {aliases, refs}
+    end
+
+    private def scan_route_libspecs(source : String, start : Int32, limit : Int32,
+                                    aliases : Set(String), refs : Set(String))
+      i = start
+      while i < limit
+        case source.byte_at(i).unsafe_chr
+        when ';'
+          i = Noir::ClojureScanner.skip_comment(source, i, limit)
+        when '"'
+          i = Noir::ClojureScanner.skip_string(source, i, limit) + 1
+        when '\\'
+          i = Noir::ClojureScanner.skip_char_literal(source, i, limit) + 1
+        when '['
+          vector_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '[', ']', limit)
+          break if vector_end <= i
+          scan_route_libspec(source, i + 1, vector_end, aliases, refs)
+          i = vector_end + 1
+        else
+          i += 1
+        end
+      end
+    end
+
+    private def scan_route_libspec(source : String, start : Int32, limit : Int32,
+                                   aliases : Set(String), refs : Set(String))
+      namespace_start = Noir::ClojureScanner.skip_ws_and_comments(source, start, limit)
+      namespace, after_namespace = Noir::ClojureScanner.read_symbol(source, namespace_start, limit)
+      return unless namespace == ROUTE_HELPER_NAMESPACE
+
+      i = after_namespace
+      while i < limit
+        i = Noir::ClojureScanner.skip_ws_and_comments(source, i, limit)
+        break if i >= limit
+        option, after_option = Noir::ClojureScanner.read_symbol(source, i, limit)
+        if option.empty?
+          i = end_of_value(source, i, limit)
+          next
+        end
+
+        value_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_option, limit)
+        break if value_start >= limit
+        case option
+        when ":as"
+          alias_name, after_alias = Noir::ClojureScanner.read_symbol(source, value_start, limit)
+          aliases << alias_name unless alias_name.empty?
+          i = after_alias
+        when ":refer"
+          if source.byte_at(value_start).unsafe_chr == '['
+            vector_end = Noir::ClojureScanner.find_matching_delimiter(source, value_start, '[', ']', limit)
+            break if vector_end <= value_start
+            scan_route_helper_refs(source, value_start + 1, vector_end, refs)
+            i = vector_end + 1
+          else
+            token, after_token = Noir::ClojureScanner.read_symbol(source, value_start, limit)
+            if token == ":all"
+              HELPER_METHODS.each_key { |name| refs << name }
+              i = after_token
+            else
+              i = end_of_value(source, value_start, limit)
+            end
+          end
+        else
+          i = end_of_value(source, value_start, limit)
+        end
+      end
+    end
+
+    private def scan_route_helper_refs(source : String, start : Int32, limit : Int32, refs : Set(String))
+      i = start
+      while i < limit
+        i = Noir::ClojureScanner.skip_ws_and_comments(source, i, limit)
+        break if i >= limit
+        symbol, after_symbol = Noir::ClojureScanner.read_symbol(source, i, limit)
+        refs << symbol if HELPER_METHODS.has_key?(symbol)
+        i = after_symbol > i ? after_symbol : i + 1
+      end
     end
 
     private def process_table_routes_call(source : String, start : Int32, limit : Int32,

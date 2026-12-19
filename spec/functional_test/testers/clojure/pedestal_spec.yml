@@ -1,5 +1,5 @@
 fixture: fixtures/clojure/pedestal/
-counts: {techs: 1, endpoints: 21}
+counts: {techs: 1, endpoints: 22}
 endpoints:
   - url: "/"
     method: "GET"
@@ -44,6 +44,8 @@ endpoints:
     params:
       - {name: "id", type: "path"}
   - url: "/health"
+    method: "GET"
+  - url: "/referred-health"
     method: "GET"
   - url: "/api/orders"
     method: "POST"
