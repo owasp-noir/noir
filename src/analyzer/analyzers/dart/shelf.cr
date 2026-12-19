@@ -138,11 +138,11 @@ module Analyzer::Dart
       source_chars = co.chars
       fco = include_callee ? (cleaned.same?(content) ? co : Noir::CharOffsets.new(content)) : nil
       classes = class_ranges(cleaned, source_chars, code_chars, co)
-      defs = function_defs(cleaned, source_chars, code_chars)
+      defs = function_defs(cleaned, source_chars, code_chars, co)
 
       decls = [] of RouterDecl
       cleaned.scan(/(?:^|[;{}=(,\s])(?:final|var|const|late)\s+(?:[A-Za-z_][\w<>,\s\?]*\s+)?([A-Za-z_]\w*)\s*=\s*Router\s*\(\s*\)/) do |match|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, match.begin(1))
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(match, 1))
 
         var_name = match[1]
         next if var_name.empty?
@@ -218,7 +218,7 @@ module Analyzer::Dart
       prefixes = route_prefixes(cleaned, source_chars, code_chars, co, classes)
 
       cleaned.scan(ROUTE_ANNOTATION_REGEX) do |m|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(0))
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(m))
 
         match_begin = co.begin(m)
         open_paren = co.end(m) - 1
@@ -265,7 +265,7 @@ module Analyzer::Dart
                                classes : Array(ClassRange)) : Hash(String, String)
       prefixes = {} of String => String
       cleaned.scan(ROUTE_PREFIX_REGEX) do |m|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(0))
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(m))
 
         match_begin = co.begin(m)
         open_paren = co.end(m) - 1
@@ -353,7 +353,7 @@ module Analyzer::Dart
                              co : Noir::CharOffsets) : Array(ClassRange)
       ranges = [] of ClassRange
       cleaned.scan(CLASS_HEADER_REGEX) do |m|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(1))
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(m, 1))
 
         name = m[1]
         # DartCalleeExtractor scans/returns BYTE offsets; convert byte->char
@@ -447,7 +447,7 @@ module Analyzer::Dart
       # Group 1: a `this.` qualifier; group 2: any other `x.` qualifier.
       pattern = @direct_call_regexes[var_name] ||= /(?:(\bthis\s*\.\s*)|(\.\s*)|(?<![\w$.]))#{Regex.escape(var_name)}\s*\.\s*([a-zA-Z_]\w*)\s*\(/
       cleaned.scan(pattern) do |m|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(3))
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(m, 3))
 
         method = m[3]
         next unless relevant_method?(method)
@@ -527,10 +527,13 @@ module Analyzer::Dart
     # reference is a lookup, not a rescan.
     FUNCTION_DEF_REGEX = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\([^(){};]*\)\s*(?:async\*?|sync\*)?\s*(?:\{|=>)/
 
-    private def function_defs(cleaned : String, source_chars : Array(Char), code_chars : Array(Char)) : Hash(String, Int32)
+    private def function_defs(cleaned : String,
+                              source_chars : Array(Char),
+                              code_chars : Array(Char),
+                              co : Noir::CharOffsets) : Hash(String, Int32)
       defs = {} of String => Int32
       cleaned.scan(FUNCTION_DEF_REGEX) do |m|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(1))
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(m, 1))
 
         defs[m[1]] = m.byte_begin(0) unless defs.has_key?(m[1])
       end
