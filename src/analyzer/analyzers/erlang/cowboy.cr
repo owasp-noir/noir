@@ -109,7 +109,7 @@ module Analyzer::Erlang
         content = read_file_content(path)
         # Cheap reject before the comment strip: a file with neither a
         # `{"/…` / `{<<"/…` tuple nor a `trails:trail(` call can't hold routes.
-        has_tuple = content.matches?(ROUTE_TUPLE_START)
+        has_tuple = content.includes?('{') && content.matches?(ROUTE_TUPLE_START)
         has_trail = content.includes?("trails:trail") && content.matches?(TRAIL_CALL_START)
         next unless has_tuple || has_trail
 
@@ -191,7 +191,7 @@ module Analyzer::Erlang
 
       cleaned.each_line(chomp: false) do |line|
         line_no += 1
-        if has_tuple && line.includes?('{') && line.matches?(ROUTE_TUPLE_START)
+        if has_tuple && line.includes?('{')
           offset = 0
           while m = ROUTE_TUPLE_START.match(line, offset)
             byte_start = line_byte_offset + m.byte_begin(0)
