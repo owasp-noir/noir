@@ -229,6 +229,15 @@ describe Noir::RustRoutesMacro do
     Noir::RustRoutesMacro.extract(source).flat_map(&.entries.map(&.path)).should eq ["/real"]
   end
 
+  it "does not let character literals hide following route attributes" do
+    source = <<-RUST
+      let quote = '"';
+      #[routes::routes(routes("/visible" => get(show)))]
+      struct VisibleApi;
+      RUST
+    Noir::RustRoutesMacro.extract(source).flat_map(&.entries.map(&.path)).should eq ["/visible"]
+  end
+
   it "allows comments between route attributes and their owner" do
     source = <<-RUST
       #[routes::routes(routes("/real" => get(real)))]
