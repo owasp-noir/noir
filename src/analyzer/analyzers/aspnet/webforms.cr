@@ -35,11 +35,11 @@ module Analyzer::Aspnet
 
     # Directives span multiple physical lines in real projects, so the
     # whole `<%@ ... %>` block is captured rather than the first line.
-    PAGE_DIRECTIVE_RE     = /<%@\s*(?:Page|Control|Master|WebHandler|WebService)\b([\s\S]*?)%>/i
-    REGISTER_DIRECTIVE_RE = /<%@\s*Register\b([\s\S]*?)%>/i
-    DIRECTIVE_ATTR_RE     = /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/
-    VB_STRING_RE          = /"(?:[^"]|"")*"/
-    HTML_COMMENT_RE       = /<!--[\s\S]*?-->/
+    PAGE_DIRECTIVE_RE      = /<%@\s*(?:Page|Control|Master|WebHandler|WebService)\b([\s\S]*?)%>/i
+    REGISTER_DIRECTIVE_RE  = /<%@\s*Register\b([\s\S]*?)%>/i
+    DIRECTIVE_ATTR_RE      = /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/
+    VB_STRING_RE           = /"(?:[^"]|"")*"/
+    HTML_COMMENT_RE        = /<!--[\s\S]*?-->/
     INLINE_SERVER_BLOCK_RE = /<%(?!@|--)([\s\S]*?)%>/
     SERVER_SCRIPT_RE       = /<script\b[^>]*\brunat\s*=\s*["']?server["']?[^>]*>([\s\S]*?)<\/script>/i
 
@@ -54,8 +54,8 @@ module Analyzer::Aspnet
     # treating arbitrary objects' similarly named members as request input.
     ALIASED_COLLECTION_RE = /\b(\w+)\s*\.\s*(QueryString|Form|ServerVariables)\s*[\(\[]\s*"([^"]*)"\s*[\)\]]/i
 
-    CS_REQUEST_ALIAS_RE = /\b(?:var|[\w.<>?\[\]]+)\s+(\w+)\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|\r?\n|\z)/
-    VB_REQUEST_ALIAS_RE = /\b(?:Dim|Private|Public|Friend)\s+(\w+)(?:\s+As\s+[\w.]+)?\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|:|\r?\n|\z)/i
+    CS_REQUEST_ALIAS_RE       = /\b(?:var|[\w.<>?\[\]]+)\s+(\w+)\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|\r?\n|\z)/
+    VB_REQUEST_ALIAS_RE       = /\b(?:Dim|Private|Public|Friend)\s+(\w+)(?:\s+As\s+[\w.]+)?\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|:|\r?\n|\z)/i
     REQUEST_READ_CANDIDATE_RE = /\b(?:QueryString|Form|ServerVariables|Params|Cookies|Headers)\s*[\(\[]|\bRequest\s*[\(\[]/i
 
     # `Params` / `Cookies` / `Headers` are ordinary member names — mail
@@ -109,7 +109,7 @@ module Analyzer::Aspnet
     # Class declarations, used only to resolve services whose code lives
     # away from the handler file.
     CLASS_DEFINITION_RE = /(?:^|\s)(?:(?:partial|public|friend|internal|private|protected|static|abstract|sealed|shared|mustinherit|notinheritable)\s+)*class\s+(\w+)/i
-    VB_REM_LINE_RE     = /^[ \t]*rem\b[^\r\n]*/im
+    VB_REM_LINE_RE      = /^[ \t]*rem\b[^\r\n]*/im
 
     SERVICE_EXTENSIONS = [".asmx", ".ashx"]
 
@@ -347,7 +347,7 @@ module Analyzer::Aspnet
       content = csharp_source ? raw : strip_comments(scan_path, raw)
       content = content.gsub(VB_REM_LINE_RE, " ") if vb_source
       offsets = Noir::CharOffsets.new(content) if csharp_source || vb_source
-      vb_spans = vb_source ? vb_string_spans(content, offsets.not_nil!) : nil
+      vb_spans = vb_string_spans(content, offsets) if vb_source && offsets
       csharp_lexer = if csharp_source && content.matches?(REQUEST_READ_CANDIDATE_RE)
                        Noir::CSharpLexer.new(content)
                      end
