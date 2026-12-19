@@ -36,7 +36,7 @@ module Analyzer::Aspnet
     # whole `<%@ ... %>` block is captured rather than the first line.
     PAGE_DIRECTIVE_RE     = /<%@\s*(?:Page|Control|Master|WebHandler|WebService)\b([\s\S]*?)%>/i
     REGISTER_DIRECTIVE_RE = /<%@\s*Register\b([\s\S]*?)%>/i
-    DIRECTIVE_ATTR_RE     = /([\w:.-]+)\s*=\s*"([^"]*)"/
+    DIRECTIVE_ATTR_RE     = /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/
     VB_STRING_RE          = /"(?:[^"]|"")*"/
     HTML_COMMENT_RE       = /<!--[\s\S]*?-->/
     INLINE_SERVER_BLOCK_RE = /<%(?!@)([\s\S]*?)%>/
@@ -566,7 +566,8 @@ module Analyzer::Aspnet
     private def directive_attributes(raw : String) : Hash(String, String)
       attributes = {} of String => String
       raw.scan(DIRECTIVE_ATTR_RE) do |match|
-        attributes[match[1].downcase] = match[2]
+        value = match[2]? || match[3]?
+        attributes[match[1].downcase] = value if value
       end
       attributes
     end
