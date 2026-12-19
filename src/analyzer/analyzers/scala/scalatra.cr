@@ -75,7 +75,8 @@ module Analyzer::Scala
       mount_prefix = single_mount_prefix(code_lines)
 
       lines.each_with_index do |_line, index|
-        stripped_line = (code_lines[index]? || "").strip
+        code_line = code_lines[index]? || ""
+        stripped_line = code_line.strip
         structural_line = masked_lines[index]? || ""
 
         # Match Scalatra route definitions: get("/path") { ... }
@@ -83,7 +84,7 @@ module Analyzer::Scala
           # Match: get("/users/:id") { ... } and get("/users", operation(...)) { ... }
           # Ensure it's not a method call on an object (e.g., cookies.get)
           next unless stripped_line.includes?(method)
-          stripped_line.scan(route_pattern) do |route_match|
+          code_line.scan(route_pattern) do |route_match|
             route_path = route_match[1]
             # Only process if it looks like a URL path (starts with /)
             next unless route_path.starts_with?("/")
