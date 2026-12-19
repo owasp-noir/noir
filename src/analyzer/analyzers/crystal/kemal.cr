@@ -194,15 +194,17 @@ module Analyzer::Crystal
 
       lines.each_with_index do |line, index|
         bind_router_name(line, routers)
+        code_line = Noir::CrystalCalleeExtractor.strip_comment(line)
 
         # Collect public folder / serve_static info (used by post-pass)
-        if line.matches?(SERVE_STATIC_DISABLED_RE)
+        if (static_match = code_line.match(SERVE_STATIC_DISABLED_RE)) &&
+           crystal_code_position?(code_line, static_match.begin(0))
           @static_disabled_bases << file_base
         end
 
-        if line.includes?("public_folder")
+        if crystal_code_marker?(code_line, "public_folder")
           begin
-            split = line.split("public_folder")
+            split = code_line.split("public_folder")
 
             if split.size > 1
               match_data = split[1].match(/[=\(]\s*['"]?(.*?)['"]?\s*[\),]/)

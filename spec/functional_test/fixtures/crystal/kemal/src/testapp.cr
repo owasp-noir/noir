@@ -82,3 +82,5 @@ Kemal.run
 # Route-shaped documentation after real routes must stay inert.
 ROUTE_DOC  = "Example: use get '/quoted-ghost' do to serve a page"
 ROUTER_DOC = "Example: api.get '/router-quoted-ghost' do"
+PUBLIC_DOC = "public_folder \"ghost_public\""
+STATIC_DOC = "serve_static false"
