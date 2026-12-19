@@ -238,6 +238,28 @@ describe "Analyzer::Erlang::Cowboy" do
 end
 
 describe "Analyzer::Erlang::Elli" do
+  it "finds a delegated route function when dispatcher calls are nested" do
+    files = {
+      "src/nested_elli.erl" => <<-ERL,
+        -module(nested_elli).
+        handle(Req, Args) ->
+            route(elli_request:method(Req), elli_request:path(Req), Req, Args).
+        route('GET', [<<"nested">>, ItemId], Req, _Args) ->
+            _ = elli_request:get_arg(<<"q">>, Req),
+            {ok, [], ItemId}.
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      eps = Analyzer::Erlang::Elli.new(options).analyze
+      eps.size.should eq(1)
+      eps[0].url.should eq("/nested/:item_id")
+      eps[0].params.map { |param| {param.name, param.param_type} }.should eq([
+        {"item_id", "path"}, {"q", "query"},
+      ])
+    end
+  end
+
   it "handles multi-line heads, custom dispatcher names, binary vars, OTP 27 sigils, and stops at clause end" do
     files = {
       "src/my_elli.erl" => <<-ERL,
