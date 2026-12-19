@@ -47,6 +47,7 @@ module Analyzer::Dart
       page_arg: String?,
       file: String,
       line: Int32)
+    alias ConstClass = NamedTuple(name: String, start: Int32, finish: Int32)
 
     def analyze
       include_callee = callees_needed?
@@ -100,12 +101,17 @@ module Analyzer::Dart
     # left untouched.
     private def resolve_interpolation(value : String, const_map : Hash(String, String)) : String
       result = value.gsub(INTERP_BRACE) do
-        key = $~[1].strip.split('.').last
+        key = constant_key($~[1], const_map)
         const_map[key]? || $~[0]
       end
       result.gsub(INTERP_BARE) do
-        const_map[$~[1]]? || $~[0]
+        const_map[constant_key($~[1], const_map)]? || $~[0]
       end
+    end
+
+    private def constant_key(reference : String, const_map : Hash(String, String)) : String
+      stripped = reference.strip
+      const_map.has_key?(stripped) ? stripped : stripped.split('.').last
     end
 
     # Resolve constant-to-constant interpolation to a fixpoint (a few
@@ -146,7 +152,7 @@ module Analyzer::Dart
       stack << key
       active << key
       result = value.gsub(INTERP_BRACE) do |match|
-        dependency = match[1].strip.split('.').last
+        dependency = constant_key(match[1], constants)
         constants.has_key?(dependency) ? resolve_const_value(dependency, constants, resolved, stack, active, cyclic) : match[0]
       end
       result = result.gsub(INTERP_BARE) do |match|
@@ -164,12 +170,14 @@ module Analyzer::Dart
     # `static const NAME = '/path'` (and plain `const NAME = '/path'`)
     # path constants, keyed by the bare constant name. Only string-literal
     # values are kept — those are the route paths referenced by `GetPage`.
-    CONST_REGEX = /\bconst\s+(?:String\s+)?([A-Za-z_]\w*)\s*=\s*(['"])/
+    CLASS_CONST_REGEX = /\bclass\s+([A-Za-z_]\w*)\b/
+    CONST_REGEX       = /\bconst\s+(?:String\s+)?([A-Za-z_]\w*)\s*=\s*(['"])/
 
     private def collect_constants(cleaned : String) : Hash(String, String)
       consts = {} of String => String
       source = cleaned.chars
       code = Noir::DartComments.strip(cleaned, mask_literals: true).chars
+      classes = const_class_ranges(cleaned, source, code)
       cleaned.scan(CONST_REGEX) do |m|
         next unless Noir::DartComments.code_at?(source, code, m.begin(0))
 
@@ -178,9 +186,42 @@ module Analyzer::Dart
         next unless quote_pos
         literal = Helper.extract_string_literal(cleaned[quote_pos..])
         next unless literal
+        if owner = enclosing_const_class(classes, m.begin(0))
+          consts["#{owner}.#{name}"] = literal
+        end
         consts[name] = literal
       end
       consts
+    end
+
+    private def const_class_ranges(cleaned : String, source : Array(Char), code : Array(Char)) : Array(ConstClass)
+      offsets = Noir::CharOffsets.new(cleaned)
+      classes = [] of ConstClass
+      cleaned.scan(CLASS_CONST_REGEX) do |match|
+        next unless Noir::DartComments.code_at?(source, code, match.begin(1))
+        header_end = match.byte_end(0)
+        open_brace = Noir::DartCalleeExtractor.find_next_code_char(cleaned, '{', header_end)
+        next unless open_brace
+        close_brace = Noir::DartCalleeExtractor.find_matching_delimiter(cleaned, open_brace, '{', '}')
+        next unless close_brace
+
+        classes << {name: match[1], start: offsets.begin(match), finish: offsets.char(close_brace)}
+      end
+      classes
+    end
+
+    private def enclosing_const_class(classes : Array(ConstClass), offset : Int32) : String?
+      owner = nil.as(String?)
+      size = Int32::MAX
+      classes.each do |range|
+        next unless offset >= range[:start] && offset <= range[:finish]
+        range_size = range[:finish] - range[:start]
+        if range_size < size
+          owner = range[:name]
+          size = range_size
+        end
+      end
+      owner
     end
 
     GET_PAGE_REGEX = /\bGetPage\s*\(/
@@ -247,7 +288,7 @@ module Analyzer::Dart
       # Reference to a path constant (`Routes.HOME` / `HOME`): resolve by
       # the bare constant name.
       return unless stripped.matches?(/\A[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\z/)
-      key = stripped.split('.').last
+      key = constant_key(stripped, const_map)
       value = const_map[key]?
       value ? Noir::URLPath.normalize(value, Noir::URLPath::COLON_IDENT) : nil
     end

@@ -136,6 +136,24 @@ describe Analyzer::Dart::GetServer do
     endpoints, _ = scan_dart({"lib/routes.dart" => source}, analyzer: Analyzer::Dart::GetServer)
     endpoints.map(&.url).uniq!.should eq(["/v0/1/2/3/4/5/6/7/8"])
   end
+
+  it "resolves same-named constants by their declaring class" do
+    source = <<-DART
+      class UserRoutes {
+        static const String HOME = '/users';
+      }
+      class AdminRoutes {
+        static const String HOME = '/admin';
+      }
+      final pages = [
+        GetPage(name: UserRoutes.HOME, page: () => UserPage()),
+        GetPage(name: AdminRoutes.HOME, page: () => AdminPage()),
+      ];
+      DART
+
+    endpoints, _ = scan_dart({"lib/routes.dart" => source}, analyzer: Analyzer::Dart::GetServer)
+    endpoints.map(&.url).uniq!.should eq(["/users", "/admin"])
+  end
 end
 
 describe Analyzer::Dart::Http do
