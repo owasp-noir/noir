@@ -77,7 +77,7 @@ module Analyzer::Clojure
     end
 
     private def pedestal_source?(content : String) : Bool
-      content.matches?(PEDESTAL_SOURCE_RE)
+      Noir::ClojureScanner.mask_code(content).matches?(PEDESTAL_SOURCE_RE)
     end
 
     private def active_route_vars(source : String) : Set(String)
