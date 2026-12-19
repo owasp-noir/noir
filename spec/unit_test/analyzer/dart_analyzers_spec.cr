@@ -173,6 +173,18 @@ describe Analyzer::Dart::Serverpod do
     endpoints, _ = scan_dart({"lib/src/endpoints/example.dart" => source}, analyzer: Analyzer::Dart::Serverpod)
     endpoints.map(&.url).should eq(["/real/ping"])
   end
+
+  it "resolves const route instances registered with addRoute" do
+    source = <<-DART
+      class HealthRoute extends Route {}
+      void configure(Serverpod pod) {
+        pod.webServer.addRoute(const HealthRoute(), '/health');
+      }
+      DART
+
+    endpoints, _ = scan_dart({"lib/server.dart" => source}, analyzer: Analyzer::Dart::Serverpod)
+    endpoints.map(&.url).should eq(["/health"])
+  end
 end
 
 describe Analyzer::Dart::Alfred do

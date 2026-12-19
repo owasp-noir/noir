@@ -135,6 +135,7 @@ module Analyzer::Dart
 
     private def registered_class_name(arg : String) : String?
       stripped = arg.strip
+      stripped = stripped.sub(/\A(?:const|new)\s+/, "")
       m = stripped.match(/\A([A-Z][A-Za-z0-9_]*)/)
       return unless m
       name = m[1]
