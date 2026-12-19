@@ -34,6 +34,46 @@ module Noir
       end
     end
 
+    # Regions are queried at many route offsets. Sort once by start and keep
+    # prefix maximum ends so ordinary, non-overlapping switch cases stop after
+    # the matching case instead of rescanning every earlier case.
+    private class RegionIndex
+      @regions : Array(Tuple(Region, Int32))
+      @prefix_max_end : Array(Int32)
+
+      def initialize(regions : Array(Region))
+        @regions = regions.each_with_index.map { |region, index| {region, index} }
+        @regions.sort_by! { |region, index| {region.start_pos, index} }
+        @prefix_max_end = [] of Int32
+        max_end = -1
+        @regions.each do |region, _|
+          max_end = Math.max(max_end, region.end_pos)
+          @prefix_max_end << max_end
+        end
+      end
+
+      def values_at(offset : Int32) : Array(String)
+        limit = @regions.bsearch_index { |region, _| region.start_pos > offset } || @regions.size
+        matches = [] of Tuple(Int32, Array(String))
+        index = limit - 1
+        while index >= 0 && @prefix_max_end[index] >= offset
+          region, order = @regions[index]
+          matches << {order, region.values} if offset <= region.end_pos
+          index -= 1
+        end
+
+        values = [] of String
+        seen = Set(String).new
+        matches.sort_by!(&.[0])
+        matches.each do |_, region_values|
+          region_values.each do |value|
+            values << value if seen.add?(value)
+          end
+        end
+        values
+      end
+    end
+
     struct ValueHit
       getter values : Array(String)
       getter offset : Int32
@@ -673,8 +713,11 @@ module Noir
         path_regions << Region.new([path], offset, handler.body.size)
       end
 
+      method_region_index = RegionIndex.new(method_regions)
+      path_region_index = RegionIndex.new(path_regions)
+
       path_hits.each do |hit|
-        scoped_methods = values_for_offset(method_regions, hit.offset)
+        scoped_methods = method_region_index.values_at(hit.offset)
         if scoped_methods.empty?
           next if method_hit_inside_path_region?(path_regions, method_hits, hit)
 
@@ -687,7 +730,7 @@ module Noir
       end
 
       method_hits.each do |hit|
-        scoped_paths = values_for_offset(path_regions, hit.offset)
+        scoped_paths = path_region_index.values_at(hit.offset)
         scoped_paths.each do |path|
           hit.values.each { |method| routes << RouteHit.new(method, path, hit.offset, hit.scope_start_pos, hit.scope_end_pos, hit.unbraced?) }
         end
@@ -985,16 +1028,6 @@ module Noir
       else
         "\\b#{Regex.escape(ref)}\\b"
       end
-    end
-
-    private def self.values_for_offset(regions : Array(Region), offset : Int32) : Array(String)
-      values = [] of String
-      regions.each do |region|
-        next unless region.start_pos <= offset && offset <= region.end_pos
-
-        region.values.each { |value| values << value unless values.includes?(value) }
-      end
-      values
     end
 
     private def self.method_hit_inside_path_region?(path_regions : Array(Region), method_hits : Array(ValueHit), path_hit : ValueHit) : Bool
