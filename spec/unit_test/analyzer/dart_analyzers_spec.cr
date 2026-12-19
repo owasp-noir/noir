@@ -92,6 +92,52 @@ describe Analyzer::Dart::Shelf do
 end
 
 describe Analyzer::Dart::DartFrog do
+  it "limits methods and request inputs to the onRequest handler" do
+    source = <<-DART
+      import 'package:dart_frog/dart_frog.dart';
+
+      Future<Response> onRequest(RequestContext context) async {
+        final lang = context.request.uri.queryParameters['lang'];
+        return Response.json(body: {'lang': lang});
+      }
+
+      Future<Response> helper(RequestContext context) async {
+        context.request.uri.queryParameters['helper'];
+        context.request.json();
+        final other = HttpMethod.delete;
+        return Response(statusCode: 500);
+      }
+      DART
+    endpoints, _ = scan_dart({"routes/index.dart" => source}, analyzer: Analyzer::Dart::DartFrog)
+
+    endpoints.map(&.method).should eq(["GET", "POST", "PUT", "DELETE", "PATCH"])
+    endpoints.each do |endpoint|
+      endpoint.params.map { |param| {param.name, param.param_type} }.should eq([{"lang", "query"}])
+    end
+  end
+
+  it "ignores a handler and websocket examples inside string literals" do
+    source = <<-DART
+      final docs = '''
+        Future<Response> onRequest(RequestContext context) async => webSocketHandler(fake);
+        HttpMethod.delete;
+      ''';
+      DART
+    endpoints, _ = scan_dart({"routes/docs.dart" => source}, analyzer: Analyzer::Dart::DartFrog)
+    endpoints.should be_empty
+  end
+
+  it "does not let a websocket example override a normal request handler" do
+    source = <<-DART
+      final docs = 'webSocketHandler(handler)';
+      Future<Response> onRequest(RequestContext context) async => Response.ok('ready');
+      DART
+    endpoints, _ = scan_dart({"routes/status.dart" => source}, analyzer: Analyzer::Dart::DartFrog)
+
+    endpoints.map(&.method).should eq(["GET", "POST", "PUT", "DELETE", "PATCH"])
+    endpoints.each(&.protocol.should(be_nil))
+  end
+
   it "reads query, header and body inputs from the onRequest file" do
     source = <<-DART
       import 'package:dart_frog/dart_frog.dart';
