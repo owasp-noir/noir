@@ -318,7 +318,7 @@ module Analyzer::Fsharp
     # captured — concatenations and computed paths are ignored.
     private def collect_string_constants(text : String) : Hash(String, String)
       consts = {} of String => String
-      text.scan(/\blet\s+(?:(?:mutable|rec|inline|private|internal)\s+)*([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^=\n]+)?=\s*"((?:[^"\\]|\\.)*)"/) do |m|
+      text.scan(/\blet\s+(?:\[\s*<[^>\n]+>\]\s*)?(?:(?:mutable|rec|inline|private|internal)\s+)*([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^=\n]+)?=\s*"((?:[^"\\]|\\.)*)"/) do |m|
         name = m[1]
         next if consts.has_key?(name)
         consts[name] = m[2]
