@@ -9,6 +9,12 @@ require "../../ext/tree_sitter/tree_sitter"
 
 module Analyzer::Rust
   abstract class RustEngine < FileScanEngine
+    record CargoManifest, path : String, root : String, content : String
+    record CargoManifestIndex,
+      manifests : Array(CargoManifest),
+      directories : Hash(String, Bool),
+      package_directories : Set(String)
+
     # Lower-case verb names the route macros and builders are spelled with.
     HTTP_VERBS = Set{"get", "post", "put", "delete", "patch", "head", "options"}
 
@@ -76,16 +82,9 @@ module Analyzer::Rust
       return [] of String if dependencies.empty?
 
       roots = [] of String
-      all_files.each do |file|
-        next unless File.basename(file) == "Cargo.toml"
-        begin
-          content = read_file_content(file)
-        rescue
-          next
-        end
-        next unless dependencies.any? { |name| Noir::CargoDependency.declares?(content, name) }
-        root = Noir::PathScope.normalize_root(File.dirname(file))
-        roots << root unless roots.includes?(root)
+      cargo_manifest_index.manifests.each do |manifest|
+        next unless dependencies.any? { |name| Noir::CargoDependency.declares?(manifest.content, name) }
+        roots << manifest.root unless roots.includes?(manifest.root)
       end
       roots
     end
@@ -118,44 +117,43 @@ module Analyzer::Rust
     # Normalized directory of every scanned `Cargo.toml` => whether it
     # declares a `[workspace]`.
     private def cargo_manifest_dirs : Hash(String, Bool)
-      @cargo_manifest_dirs_mutex.synchronize do
-        @cargo_manifest_dirs ||= begin
-          dirs = {} of String => Bool
-          all_files.each do |file|
-            next unless File.basename(file) == "Cargo.toml"
-            content = read_file_content(file) rescue ""
-            dirs[Noir::PathScope.normalize_root(File.dirname(file))] = content.matches?(CARGO_WORKSPACE_RE)
-          end
-          dirs
-        end
-      end
+      cargo_manifest_index.directories
     end
-
-    @cargo_manifest_dirs : Hash(String, Bool)?
-    @cargo_manifest_dirs_mutex = Mutex.new
 
     # Directories of the manifests that declare a `[package]`: a virtual
     # `[workspace]`-only manifest is not a crate, so it never owns a file.
     private def cargo_package_dirs : Set(String)
-      @cargo_package_dirs_mutex.synchronize do
-        @cargo_package_dirs ||= begin
-          dirs = Set(String).new
-          all_files.each do |file|
-            next unless File.basename(file) == "Cargo.toml"
-            content = read_file_content(file) rescue ""
-            dirs << Noir::PathScope.normalize_root(File.dirname(file)) if content.matches?(CARGO_PACKAGE_RE)
-          end
-          dirs
-        end
-      end
+      cargo_manifest_index.package_directories
     end
-
-    @cargo_package_dirs : Set(String)?
-    @cargo_package_dirs_mutex = Mutex.new
 
     CARGO_PACKAGE_RE = /(?m)^\s*\[package\]/
 
     CARGO_WORKSPACE_RE = /(?m)^\s*\[workspace\]/
+
+    # Crate gating, workspace scoping and module resolution all need Cargo
+    # metadata. Keep one immutable snapshot so they don't each enumerate and
+    # read the same manifests independently.
+    private def cargo_manifest_index : CargoManifestIndex
+      @cargo_manifest_index_mutex.synchronize do
+        @cargo_manifest_index ||= begin
+          manifests = [] of CargoManifest
+          directories = {} of String => Bool
+          package_directories = Set(String).new
+          all_files.each do |file|
+            next unless File.basename(file) == "Cargo.toml"
+            root = Noir::PathScope.normalize_root(File.dirname(file))
+            content = read_file_content(file) rescue ""
+            manifests << CargoManifest.new(file, root, content)
+            directories[root] = content.matches?(CARGO_WORKSPACE_RE)
+            package_directories << root if content.matches?(CARGO_PACKAGE_RE)
+          end
+          CargoManifestIndex.new(manifests, directories, package_directories)
+        end
+      end
+    end
+
+    @cargo_manifest_index : CargoManifestIndex?
+    @cargo_manifest_index_mutex = Mutex.new
 
     # A file belongs to the crate of its nearest `Cargo.toml`, so it is shown
     # to the analyzer only when that crate depends on the framework. Counting
@@ -1082,10 +1080,9 @@ module Analyzer::Rust
       end
       files = rust_rs_files
       roots = {} of String => String
-      all_files.each do |manifest|
-        next unless File.basename(manifest) == "Cargo.toml"
-        content = read_file_content(manifest) rescue next
-        dir = Noir::PathScope.normalize_root(File.dirname(manifest))
+      cargo_manifest_index.manifests.each do |manifest|
+        content = manifest.content
+        dir = manifest.root
         section = ""
         names = [] of String
         lib_path = nil.as(String?)
@@ -1103,7 +1100,7 @@ module Analyzer::Rust
         root = lib_path.try { |p| files[Noir::PathScope.expand(File.join(dir, p))]? } ||
                files[File.join(dir, "src", "lib.rs")]? || files[File.join(dir, "src", "main.rs")]?
         next unless root
-        scope = crate_scope_for(manifest)
+        scope = crate_scope_for(manifest.path)
         names.uniq.each { |name| roots["#{scope}\0#{name}"] ||= root }
       end
       result = {roots, roots.values.map { |f| Noir::PathScope.expand(f) }.to_set}
