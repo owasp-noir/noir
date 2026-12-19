@@ -97,9 +97,10 @@ module Analyzer::CSharp::Common
   # Reporting the identifier invents a parameter the client cannot send and
   # hides the one it must.
   EXPLICIT_BINDING_NAME_RE = /\[From(?:Query|Route|Body|Header|Form|Cookie)\s*\(\s*(?:[A-Za-z]+\s*(?:=|:)\s*)?@?"([^"]+)"/
+  EXPLICIT_BINDING_NAMEOF_RE = /\[From(?:Query|Route|Body|Header|Form|Cookie)\s*\(\s*(?:Name\s*(?:=|:)\s*)?nameof\s*\(\s*(?:[\w.]+\.)?(\w+)\s*\)/
 
   def self.explicit_binding_name(param_def : String) : String?
-    EXPLICIT_BINDING_NAME_RE.match(param_def).try(&.[1])
+    EXPLICIT_BINDING_NAME_RE.match(param_def).try(&.[1]) || EXPLICIT_BINDING_NAMEOF_RE.match(param_def).try(&.[1])
   end
 
   BINDING_ATTRIBUTES = {

@@ -975,7 +975,10 @@ module Analyzer::CSharp
         # `[FromRoute(Name = "organizationId")] Guid sponsoringOrgId` binds
         # the route value `organizationId`; the identifier is only the
         # local name.
-        explicit_name = binding.try(&.args.first?).try(&.literal) if param_type
+        explicit_name = binding.try do |attribute|
+          name_arg = attribute.args.find { |arg| arg.property == "Name" || arg.name == "Name" } || attribute.positional.first?
+          name_arg.try { |arg| arg.literal || csharp_string_value(arg.text, file) }
+        end if param_type
         unbound, binder_key = custom_binding(param.attributes.map { |attr| "[#{attr.text}]" }.join(' '))
         next if unbound
         explicit_name ||= binder_key
