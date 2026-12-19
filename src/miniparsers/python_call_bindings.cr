@@ -11,6 +11,7 @@ module Noir::PythonCallBindings
   DEF_RE    = /\A\s*(?:async\s+)?def\s/
   FOR_RE    = /\A\s*for\s/
   SCOPE_RE  = /\A\s*(?:(?:async\s+)?def|class)\s/
+  STRING_PREFIX_RE = /\A(?:[rRuUfFbB]|[rR][fF]|[fF][rR]|[rR][bB]|[bB][rR])\z/
   LEAVES_RE = /\A\s*(?:break|continue|return|raise|yield)\b/
   # A statement that can leave a loop, also after an inline `if x:` / `;`.
   EXITS_RE = /(?:\A\s*|[:;]\s*)(?:break|continue|return|raise|yield)\b/
@@ -190,7 +191,13 @@ module Noir::PythonCallBindings
         builder.write(bytes[copied_to, i - copied_to])
         return {builder.to_s, quote, triple}
       elsif byte == '"'.ord || byte == '\''.ord
-        builder.write(bytes[copied_to, i - copied_to])
+        prefix_start = i
+        while prefix_start > copied_to && i - prefix_start < 2 && bytes[prefix_start - 1].unsafe_chr.ascii_letter?
+          prefix_start -= 1
+        end
+        prefix = line.byte_slice(prefix_start, i - prefix_start)
+        code_end = !prefix.empty? && prefix.matches?(STRING_PREFIX_RE) ? prefix_start : i
+        builder.write(bytes[copied_to, code_end - copied_to])
         builder << ' '
         quote = byte
         triple = i + 2 < bytes.size && bytes[i + 1] == byte && bytes[i + 2] == byte
