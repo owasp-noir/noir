@@ -246,7 +246,33 @@ module Noir::RustRoutesMacro
   end
 
   private def self.strip_comments(text : String) : String
-    text.gsub(%r{//[^\n]*}, "")
+    chars = text.chars
+    String.build do |output|
+      i = 0
+      while i < chars.size
+        if chars[i] == '"'
+          start = i
+          i += 1
+          while i < chars.size
+            if chars[i] == '\\'
+              i += 2
+            elsif chars[i] == '"'
+              i += 1
+              break
+            else
+              i += 1
+            end
+          end
+          output << chars[start...i].join
+        elsif chars[i] == '/' && chars[i + 1]? == '/'
+          i += 2
+          i += 1 while i < chars.size && chars[i] != '\n'
+        else
+          output << chars[i]
+          i += 1
+        end
+      end
+    end
   end
 
   # Index of the `)` closing the `(` at `open`; skips string literals and

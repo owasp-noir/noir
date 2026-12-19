@@ -112,4 +112,15 @@ describe Noir::RustRoutesMacro do
   it "ignores an attribute with no struct" do
     Noir::RustRoutesMacro.extract("#[derive(Debug)]\nstruct A;\n#[routes::routes(routes(\"/a\" => get(a)))]\nfn f() {}").should be_empty
   end
+
+  it "preserves URL separators inside route path strings" do
+    source = <<-RUST
+      #[routes::routes(routes(
+          "/proxy/http://service.test/items" => get(forward),
+      ))]
+      struct ProxyApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/proxy/http://service.test/items"]
+  end
 end
