@@ -1,4 +1,3 @@
-require "../../../utils/line_comment"
 # `Analyzer` must be the class before this file opens it as a namespace.
 require "../../../models/analyzer"
 
@@ -18,7 +17,27 @@ module Analyzer::Python
     # Per-line like `python_delimiter_delta`: a line inside a multi-line
     # triple-quoted string is not recognised as such.
     def strip_python_comment(line : ::String) : ::String
-      Noir::LineComment.strip(line, '#')
+      return line unless line.includes?('#')
+
+      quote = 0_u8
+      escaped = false
+      bytes = line.to_slice
+      bytes.each_with_index do |byte, index|
+        if quote != 0_u8
+          if escaped
+            escaped = false
+          elsif byte == '\\'.ord
+            escaped = true
+          elsif byte == quote
+            quote = 0_u8
+          end
+        elsif byte == '"'.ord || byte == '\''.ord
+          quote = byte
+        elsif byte == '#'.ord
+          return line.byte_slice(0, index)
+        end
+      end
+      line
     end
 
     def normalized_join(prefix : ::String, path : ::String) : ::String
