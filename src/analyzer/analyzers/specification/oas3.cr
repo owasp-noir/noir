@@ -6,6 +6,10 @@ module Analyzer::Specification
   class Oas3 < SpecificationEngine
     analyzer_for "oas3"
 
+    # Normal scans derive path fields in the optimizer. The pre-merge
+    # contract also needs each declared path parameter's schema.
+    @request_contract = false
+
     # `query` is the OpenAPI 3.2 Path Item operation key for RFC 10008's
     # QUERY method; the detector accepts every 3.x document, so a spec
     # declaring it must not have the operation silently skipped.
@@ -257,6 +261,10 @@ module Analyzer::Specification
       location = param_obj["in"]?.try(&.to_s) || ""
       return if name.empty?
       case location
+      when "path"
+        if @request_contract
+          add_param(params, name, "path", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "path") }, required: true)
+        end
       when "query"
         add_param(params, name, "query", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "query") }, required: param_obj["required"]?.try(&.as_bool?) || false)
       when "header"
@@ -283,6 +291,10 @@ module Analyzer::Specification
       location = param_obj[YAML::Any.new("in")]?.try(&.to_s) || ""
       return if name.empty?
       case location
+      when "path"
+        if @request_contract
+          add_param(params, name, "path", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "path") }, required: true)
+        end
       when "query"
         add_param(params, name, "query", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "query") }, required: param_obj["required"]?.try(&.as_bool?) || false)
       when "header"
@@ -433,39 +445,40 @@ module Analyzer::Specification
     end
 
     def analyze
-      each_spec_file_with_details(Noir::LocatorKeys::OAS3_JSON) do |oas3_json, details|
-        content = read_file_content(oas3_json)
-        json_obj = parse_json_lenient(content)
-
-        base_path = @url
-        begin
-          base_path = get_base_path json_obj["servers"]
-        rescue e
-          @logger.debug "Exception of #{oas3_json}/servers"
-          @logger.debug_sub e
-        end
-
-        process_paths_json(SpecDoc.new(json_obj, oas3_json), base_path, details,
-          Noir::SpecLineIndex.json(content, "paths"))
+      each_spec_file(Noir::LocatorKeys::OAS3_JSON) do |path|
+        content = read_file_content(path)
+        process_document(path, content, parse_json_lenient(content))
       end
-
-      each_spec_file_with_details(Noir::LocatorKeys::OAS3_YAML) do |oas3_yaml, details|
-        content = read_file_content(oas3_yaml)
-        yaml_obj = parse_spec_yaml(content)
-
-        base_path = @url
-        begin
-          base_path = get_base_path yaml_obj["servers"]
-        rescue e
-          @logger.debug "Exception of #{oas3_yaml}/servers"
-          @logger.debug_sub e
-        end
-
-        process_paths_yaml(SpecDoc.new(yaml_obj, oas3_yaml), base_path, details,
-          Noir::SpecLineIndex.yaml(content, "paths"))
+      each_spec_file(Noir::LocatorKeys::OAS3_YAML) do |path|
+        content = read_file_content(path)
+        process_document(path, content, parse_spec_yaml(content))
       end
-
       @result
+    end
+
+    # An explicit document bypasses discovery and the scan-wide document list.
+    def analyze_contract(path : String, content : String, root : JSON::Any | YAML::Any)
+      @request_contract = true
+      process_document(path, content, root)
+      @result
+    end
+
+    private def process_document(path, content, root : JSON::Any)
+      process_paths_json(SpecDoc.new(root, path), document_base(root, path), Details.new(PathInfo.new(path)),
+        Noir::SpecLineIndex.json(content, "paths"))
+    end
+
+    private def process_document(path, content, root : YAML::Any)
+      process_paths_yaml(SpecDoc.new(root, path), document_base(root, path), Details.new(PathInfo.new(path)),
+        Noir::SpecLineIndex.yaml(content, "paths"))
+    end
+
+    private def document_base(root, path)
+      get_base_path(root["servers"])
+    rescue e
+      @logger.debug "Exception of #{path}/servers"
+      @logger.debug_sub e
+      @url
     end
 
     # OpenAPI 3.1+ permits a document containing only components or webhooks.

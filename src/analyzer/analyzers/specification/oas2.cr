@@ -5,6 +5,10 @@ module Analyzer::Specification
   class Oas2 < SpecificationEngine
     analyzer_for "oas2"
 
+    # Normal scans derive path fields in the optimizer. The pre-merge
+    # contract also needs each declared path parameter's schema.
+    @request_contract = false
+
     HTTP_METHODS = {"get", "post", "put", "delete", "patch", "options", "head", "trace"}
 
     # Walks a body schema and emits a Param per top-level property.
@@ -127,6 +131,8 @@ module Analyzer::Specification
       else
         return if name.empty?
         case location
+        when "path"
+          add_param(params, name, "path", schema: request_schema(doc, param_obj, "path"), required: true) if @request_contract
         when "query"
           add_param(params, name, "query", schema: request_schema(doc, param_obj, "query"), required: param_obj["required"]?.try(&.as_bool?) || false)
         when "header"
@@ -160,6 +166,8 @@ module Analyzer::Specification
       else
         return if name.empty?
         case location
+        when "path"
+          add_param(params, name, "path", schema: request_schema(doc, param_obj, "path"), required: true) if @request_contract
         when "query"
           add_param(params, name, "query", schema: request_schema(doc, param_obj, "query"), required: param_obj["required"]?.try(&.as_bool?) || false)
         when "header"
@@ -252,20 +260,25 @@ module Analyzer::Specification
 
     def analyze
       each_spec_file(Noir::LocatorKeys::SWAGGER_JSON) do |path|
-        process_json(path)
+        content = read_file_content(path)
+        process_document(path, content, parse_json_lenient(content))
       end
-
       each_spec_file(Noir::LocatorKeys::SWAGGER_YAML) do |path|
-        process_yaml(path)
+        content = read_file_content(path)
+        process_document(path, content, parse_spec_yaml(content))
       end
-
       @result
     end
 
-    private def process_json(swagger_json : String)
+    # An explicit document bypasses discovery and the scan-wide document list.
+    def analyze_contract(path : String, content : String, root : JSON::Any | YAML::Any)
+      @request_contract = true
+      process_document(path, content, root)
+      @result
+    end
+
+    private def process_document(swagger_json : String, content : String, json_obj : JSON::Any)
       details = Details.new(PathInfo.new(swagger_json))
-      content = read_file_content(swagger_json)
-      json_obj = parse_json_lenient(content)
       line_index = Noir::SpecLineIndex.json(content, "paths")
       base_path = ""
       begin
@@ -338,10 +351,8 @@ module Analyzer::Specification
       end
     end
 
-    private def process_yaml(swagger_yaml : String)
+    private def process_document(swagger_yaml : String, content : String, yaml_obj : YAML::Any)
       details = Details.new(PathInfo.new(swagger_yaml))
-      content = read_file_content(swagger_yaml)
-      yaml_obj = parse_spec_yaml(content)
       line_index = Noir::SpecLineIndex.yaml(content, "paths")
       base_path = ""
       begin
@@ -353,7 +364,7 @@ module Analyzer::Specification
         @logger.debug_sub e
       end
 
-      # See `process_json` on why the document-level declarations keep reading
+      # See the JSON overload on why the document-level declarations keep reading
       # from the entry document.
       doc = SpecDoc.new(yaml_obj, swagger_yaml)
       schemes = security_schemes_yaml(yaml_obj)
@@ -363,7 +374,7 @@ module Analyzer::Specification
         paths = openapi_paths(doc)
         paths.each do |path, path_obj|
           path_item, item_doc = resolve_path_item_yaml(doc, path_obj)
-          # See `process_json`: a Path Item that is not a mapping must not
+          # See the JSON overload: a Path Item that is not a mapping must not
           # take the paths after it down with it.
           next unless path_item_h = path_item.as_h?
 

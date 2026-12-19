@@ -585,6 +585,10 @@ module Analyzer::Specification
     YAML11_BOOL_NAME = /^([ \t]*(?:-[ \t]+)*name[ \t]*:[ \t]+)(yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF)([ \t\r]*(?:#[^\n]*)?)$/m
 
     protected def parse_spec_yaml(content : String) : YAML::Any
+      SpecificationEngine.parse_spec_yaml(content)
+    end
+
+    def self.parse_spec_yaml(content : String) : YAML::Any
       parse_yaml(content.gsub(YAML11_BOOL_KEY, %(\\1"\\2"\\3)).gsub(YAML11_BOOL_NAME, %(\\1"\\2"\\3)))
     end
 
