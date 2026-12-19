@@ -273,6 +273,21 @@ describe Analyzer::Dart::Alfred do
     endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Alfred)
     endpoints.map(&.url).should eq(["/first/second/third/fourth/leaf"])
   end
+
+  it "scans route calls from many router variables in one pass" do
+    source = String.build do |io|
+      io << "import 'package:alfred/alfred.dart';\n"
+      80.times do |index|
+        io << "final app#{index} = Alfred();\n"
+        io << "app#{index}.get('/route#{index}', (req, res) => 'ok');\n"
+      end
+      io << "final cache = <String, String>{};\ncache.get('unrelated');\n"
+    end
+
+    endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Alfred)
+    endpoints.size.should eq(80)
+    endpoints.map(&.url).sort!.should eq((0...80).map { |index| "/route#{index}" })
+  end
 end
 
 describe Analyzer::Dart::Angel3 do

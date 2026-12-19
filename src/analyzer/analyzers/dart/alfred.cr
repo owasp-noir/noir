@@ -25,9 +25,8 @@ module Analyzer::Dart
   class Alfred < Analyzer
     analyzer_for "dart_alfred"
 
-    # Crystal recompiles an interpolated regex literal on every evaluation
-    # (a full PCRE2 JIT compile); the router-variable matcher interpolates
-    # a discovered name that repeats across files, so memoize it per name.
+    # Combined receiver matchers repeat across files, so cache by receiver
+    # set to avoid recompiling the interpolated regex for each scan.
     @call_regexes = Hash(String, Regex).new
 
     HTTP_METHOD_MAP = {
@@ -103,9 +102,7 @@ module Analyzer::Dart
       # Direct verb calls on a router variable (`app.get('/x', h)`); the
       # variable's prefix is empty for the top-level `Alfred` instance and
       # the composed base for a `route()`-assigned child router.
-      bindings.each_key do |var_name|
-        scan_calls(cleaned, code, var_name, bindings, content, lines, path, include_callee, endpoints, seen)
-      end
+      scan_calls(cleaned, code, bindings, content, lines, path, include_callee, endpoints, seen)
 
       # Cascade-nested routes: `app.route('/base')..get('sub', h)..post(...)`.
       scan_route_cascades(cleaned, code, bindings, content, lines, path, include_callee, endpoints, seen)
@@ -188,7 +185,6 @@ module Analyzer::Dart
     # and other non-verb members are filtered by `relevant_method?`.
     private def scan_calls(cleaned : String,
                            code : String,
-                           var_name : String,
                            bindings : Bindings,
                            content : String,
                            lines : Helper::LineIndex,
@@ -196,9 +192,14 @@ module Analyzer::Dart
                            include_callee : Bool,
                            endpoints : Array(Endpoint),
                            seen : Set({String, String}))
-      pattern = @call_regexes[var_name] ||= /(?<![\w$])#{Regex.escape(var_name)}\s*\.\s*([a-zA-Z]+)\s*\(/
+      names = bindings.keys.sort_by! { |name| -name.size }
+      return if names.empty?
+      key = names.join("\0")
+      alternatives = names.map { |name| Regex.escape(name) }.join('|')
+      pattern = @call_regexes[key] ||= /(?<![\w$])(#{alternatives})\s*\.\s*([a-zA-Z]+)\s*\(/
       code.scan(pattern) do |m|
-        method = m[1]
+        var_name = m[1]
+        method = m[2]
         next unless relevant_method?(method)
         prefix = prefix_at(bindings, var_name, m.begin(0))
         next unless prefix
