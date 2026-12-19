@@ -267,6 +267,21 @@ module Noir::RustRoutesMacro
         elsif chars[i] == '/' && chars[i + 1]? == '/'
           i += 2
           i += 1 while i < chars.size && chars[i] != '\n'
+        elsif chars[i] == '/' && chars[i + 1]? == '*'
+          i += 2
+          depth = 1
+          while i < chars.size && depth > 0
+            if chars[i] == '/' && chars[i + 1]? == '*'
+              depth += 1
+              i += 2
+            elsif chars[i] == '*' && chars[i + 1]? == '/'
+              depth -= 1
+              i += 2
+            else
+              output << '\n' if chars[i] == '\n'
+              i += 1
+            end
+          end
         else
           output << chars[i]
           i += 1

@@ -123,4 +123,15 @@ describe Noir::RustRoutesMacro do
 
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/proxy/http://service.test/items"]
   end
+
+  it "skips nested block comments between route tokens" do
+    source = <<-RUST
+      #[routes::routes(routes(
+          "/items" /* outer /* nested */ comment */ => get(list),
+      ))]
+      struct ItemsApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.handler).should eq ["list"]
+  end
 end
