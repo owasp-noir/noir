@@ -108,7 +108,7 @@ module Noir
     # first keeps the tree-sitter parse for the files that can actually
     # match.
     NET_HTTP_HANDLE_MARKER_RE = Regex.union("Handle")
-    HTTPTEST_SERVER_METHODS  = {"NewServer", "NewUnstartedServer", "NewTLSServer"}
+    HTTPTEST_SERVER_METHODS   = {"NewServer", "NewUnstartedServer", "NewTLSServer"}
     # A function that serves its mux with `httptest.NewServer` builds a
     # mock for a test (gitea's `models/unittest/mock_http.go`, outside any
     # `_test.go` file): its registrations are never routes of the program.

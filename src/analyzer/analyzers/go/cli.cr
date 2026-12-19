@@ -76,15 +76,15 @@ module Analyzer::Go
     # forms put the destination pointer (unquoted) first, then the name.
 
     # --- env -----------------------------------------------------------------
-    VIPER_IMPORT_RE  = Regex.union("github.com/spf13/viper")
+    VIPER_IMPORT_RE = Regex.union("github.com/spf13/viper")
 
     # --- cobra ---------------------------------------------------------------
     # `var x = &cobra.Command{` / `x := ...` / `x = ...` / a `Cmd: ...` field.
-    COBRA_USE_RE      = /\bUse\s*:\s*"([^"\s]+)/
-    COBRA_FLAG_RE     = /(\w+)\s*\.\s*(?:Persistent)?Flags\s*\(\s*\)\s*\.\s*[A-Za-z0-9]+\s*\(\s*(?:&?[\w.]+\s*,\s*)?"([^"]+)"/
-    COBRA_IMPORT_RE   = Regex.union("github.com/spf13/cobra")
-    COBRA_ADD_CMD_RE  = /\b(\w+)\s*\.\s*AddCommand\s*\(/
-    COBRA_EXECUTE_RE  = /\b(\w+)\s*\.\s*Execute(?:C|Context|ContextC)?\s*\(/
+    COBRA_USE_RE     = /\bUse\s*:\s*"([^"\s]+)/
+    COBRA_FLAG_RE    = /(\w+)\s*\.\s*(?:Persistent)?Flags\s*\(\s*\)\s*\.\s*[A-Za-z0-9]+\s*\(\s*(?:&?[\w.]+\s*,\s*)?"([^"]+)"/
+    COBRA_IMPORT_RE  = Regex.union("github.com/spf13/cobra")
+    COBRA_ADD_CMD_RE = /\b(\w+)\s*\.\s*AddCommand\s*\(/
+    COBRA_EXECUTE_RE = /\b(\w+)\s*\.\s*Execute(?:C|Context|ContextC)?\s*\(/
     # An `AddCommand` argument naming a command: `serveCmd` or `serve.Cmd`.
     # A call (`newServeCmd()`) names none.
     GO_REF_RE       = /\A(?:(\w+)\s*\.\s*)?(\w+)\z/
@@ -95,8 +95,8 @@ module Analyzer::Go
     # `ul := &usersList{}` / `var ul = usersList{`: a variable's struct type.
     GO_VAR_TYPE_RE = /\b(\w+)\s*:?=\s*&?(\w+)\s*\{/
     # A constructor's result: `return &cobra.Command{...}` or `return cmd`.
-    RETURN_REF_RE       = /\breturn\s+(\w+)\s*(?:,|$)/
-    CALL_ARG_RULES      = Noir::TopLevelSplit::Rules.new(empties: Noir::TopLevelSplit::Empties::DropAll)
+    RETURN_REF_RE  = /\breturn\s+(\w+)\s*(?:,|$)/
+    CALL_ARG_RULES = Noir::TopLevelSplit::Rules.new(empties: Noir::TopLevelSplit::Empties::DropAll)
 
     # --- pflag (when used without cobra) -------------------------------------
     PFLAG_IMPORT_RE = Regex.union("github.com/spf13/pflag")
@@ -347,11 +347,11 @@ module Analyzer::Go
       getter constructors = {} of String => Hash(String, String)           # dir => `name` / `Recv.name` => returned id
       getter parents_by_dir = {} of String => Array(Tuple(String, String)) # child's dir => {child, parent}
       getter executed_by_dir = {} of String => Array(String)
-      getter decl_lines = {} of String => Hash(Int32, String) # path => line index => declared id
-      getter flag_lines = {} of String => Hash(Int32, String) # path => line index => flag receiver id
-      getter packages = {} of String => Tuple(String, String) # dir => {a path, its content}
-      getter binaries = {} of String => String                # dir => binary name
-      getter urls = {} of String => String                    # id => url
+      getter decl_lines = {} of String => Hash(Int32, String)       # path => line index => declared id
+      getter flag_lines = {} of String => Hash(Int32, String)       # path => line index => flag receiver id
+      getter packages = {} of String => Tuple(String, String)       # dir => {a path, its content}
+      getter binaries = {} of String => String                      # dir => binary name
+      getter urls = {} of String => String                          # id => url
       getter command_patterns = {} of String => Tuple(Regex, Regex) # path => declaration / constructor-return patterns
       getter modules : Array(Tuple(String, String))
 
