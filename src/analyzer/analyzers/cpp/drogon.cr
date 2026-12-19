@@ -36,14 +36,8 @@ module Analyzer::Cpp
     # (a full PCRE2 JIT compile). The macro set is fixed, so precompile its
     # matchers once; the method/class matchers interpolate discovered names
     # and are memoized per name instead.
-    MACRO_CALL_PATTERNS = {
-      "METHOD_ADD"            => /\bMETHOD_ADD\s*\(/,
-      "ADD_METHOD_TO"         => /\bADD_METHOD_TO\s*\(/,
-      "ADD_METHOD_VIA_REGEX"  => /\bADD_METHOD_VIA_REGEX\s*\(/,
-      "PATH_ADD"              => /\bPATH_ADD\s*\(/,
-      "WS_PATH_ADD"           => /\bWS_PATH_ADD\s*\(/,
-      "WS_ADD_PATH_VIA_REGEX" => /\bWS_ADD_PATH_VIA_REGEX\s*\(/,
-    }
+    alias MacroCall = Tuple(Array(String), Int32)
+    MACRO_CALL_RE = /\b(METHOD_ADD|ADD_METHOD_TO|ADD_METHOD_VIA_REGEX|PATH_ADD|WS_PATH_ADD|WS_ADD_PATH_VIA_REGEX)\s*\(/
     @method_def_regexes = Hash(String, Regex).new
     @class_decl_regexes = Hash(String, Regex).new
 
@@ -163,9 +157,10 @@ module Analyzer::Cpp
     private def extract_macro_endpoints(path : String, content : String, include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
       scopes = controller_scopes(content)
+      calls = indexed_macro_calls(content)
 
       # METHOD_ADD: path is relative to the controller class path prefix.
-      each_macro_call(content, "METHOD_ADD") do |args, call_start|
+      each_macro_call(calls, "METHOD_ADD") do |args, call_start|
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
@@ -175,7 +170,7 @@ module Analyzer::Cpp
       end
 
       # ADD_METHOD_TO: absolute path.
-      each_macro_call(content, "ADD_METHOD_TO") do |args, call_start|
+      each_macro_call(calls, "ADD_METHOD_TO") do |args, call_start|
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
@@ -184,7 +179,7 @@ module Analyzer::Cpp
       end
 
       # ADD_METHOD_VIA_REGEX: absolute regex path.
-      each_macro_call(content, "ADD_METHOD_VIA_REGEX") do |args, call_start|
+      each_macro_call(calls, "ADD_METHOD_VIA_REGEX") do |args, call_start|
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
@@ -193,7 +188,7 @@ module Analyzer::Cpp
       end
 
       # Every PATH_ADD on an HttpSimpleController dispatches to its request handler.
-      each_macro_call(content, "PATH_ADD") do |args, call_start|
+      each_macro_call(calls, "PATH_ADD") do |args, call_start|
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
@@ -202,7 +197,7 @@ module Analyzer::Cpp
       end
 
       # WS_PATH_ADD: WebSocketController, absolute path, upgrade is an HTTP GET.
-      each_macro_call(content, "WS_PATH_ADD") do |args, call_start|
+      each_macro_call(calls, "WS_PATH_ADD") do |args, call_start|
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
@@ -211,7 +206,7 @@ module Analyzer::Cpp
       end
 
       # WS_ADD_PATH_VIA_REGEX: WebSocketController, absolute regex path.
-      each_macro_call(content, "WS_ADD_PATH_VIA_REGEX") do |args, call_start|
+      each_macro_call(calls, "WS_ADD_PATH_VIA_REGEX") do |args, call_start|
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
@@ -256,17 +251,21 @@ module Analyzer::Cpp
       end
     end
 
-    private def each_macro_call(content : String, macro_name : String, &block : Array(String), Int32 ->)
-      macro_regex = MACRO_CALL_PATTERNS[macro_name]? || /\b#{macro_name}\s*\(/
-      content.scan(macro_regex) do |match|
-        call_start = (content.char_index_to_byte_index(match.begin(0) || 0)) || 0
-        open_paren = Noir::CppCalleeExtractor.find_next_code_char(content, '(', call_start)
-        next unless open_paren
-
-        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(content, open_paren, '(', ')')
-        next unless close_paren
-
+    private def indexed_macro_calls(content : String) : Hash(String, Array(MacroCall))
+      calls = Hash(String, Array(MacroCall)).new
+      Noir::CppCalleeExtractor.each_code_match(content, MACRO_CALL_RE) do |match|
+        call_start = match.byte_begin(0)
+        open_paren = match.byte_end(0) - 1
+        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(content, open_paren, '(', ')') || next
         args = split_top_level_args(content.byte_slice(open_paren + 1, close_paren - open_paren - 1))
+        (calls[match[1]] ||= [] of MacroCall) << {args, call_start}
+      end
+      calls
+    end
+
+    private def each_macro_call(calls : Hash(String, Array(MacroCall)), macro_name : String,
+                                &block : Array(String), Int32 ->)
+      calls[macro_name]?.try &.each do |args, call_start|
         block.call(args, call_start)
       end
     end
