@@ -9,10 +9,11 @@ module Analyzer::Specification
 
     include OpenAPIContract
 
-    # `query` is the OpenAPI 3.2 Path Item operation key for RFC 10008's
-    # QUERY method; the detector accepts every 3.x document, so a spec
-    # declaring it must not have the operation silently skipped.
-    HTTP_METHODS = {"get", "post", "put", "delete", "patch", "options", "head", "trace", "query"}
+    HTTP_METHODS = {"get", "post", "put", "delete", "patch", "options", "head", "trace"}
+
+    private def supports_oas32?(version : String?) : Bool
+      !!version.try { |value| value == "3.2" || value.starts_with?("3.2.") }
+    end
 
     # A server entry that is not a mapping (`servers: ["bad", {url: /api}]`)
     # contributes nothing; it must not cost the entries after it.
@@ -227,7 +228,7 @@ module Analyzer::Specification
 
     # Standard Path Item operations, plus OAS 3.2 `additionalOperations`, of
     # a JSON or YAML path item.
-    private def each_path_operation(path_item : Hash, &)
+    private def each_path_operation(path_item : Hash, oas32 : Bool, &)
       path_item.each do |method, method_obj|
         key = method.to_s
         if key.downcase == "additionaloperations"
@@ -235,7 +236,7 @@ module Analyzer::Specification
           ops.each do |name, op|
             yield name.to_s, op
           end
-        elsif HTTP_METHODS.includes?(key.downcase)
+        elsif HTTP_METHODS.includes?(key.downcase) || (oas32 && key.downcase == "query")
           yield key, method_obj
         end
       end
@@ -471,6 +472,7 @@ module Analyzer::Specification
       schemes = security_schemes_json(doc)
       defined_schemes = defined_security_schemes(doc.root["components"]?.try(&.as_h?).try(&.["securitySchemes"]?))
       global_security = doc.root["security"]?
+      oas32 = supports_oas32?(doc.root["openapi"]?.try(&.as_s?))
       return if optional_paths_absent?(doc.root)
       paths = openapi_paths(doc)
       paths.each do |path, path_obj|
@@ -494,7 +496,7 @@ module Analyzer::Specification
 
         path_base = scoped_base_path(path_item_h["servers"]?, base_path)
 
-        each_path_operation(path_item_h) do |method, method_obj|
+        each_path_operation(path_item_h, oas32) do |method, method_obj|
           # The operation's own params live in the file a `$ref` names.
           method_obj, op_doc = resolve_path_item_json(item_doc, method_obj)
           params = path_level_params.dup
@@ -542,6 +544,7 @@ module Analyzer::Specification
       schemes = security_schemes_yaml(doc)
       defined_schemes = defined_security_schemes(doc.root[YAML::Any.new("components")]?.try(&.as_h?).try(&.[YAML::Any.new("securitySchemes")]?))
       global_security = doc.root[YAML::Any.new("security")]?
+      oas32 = supports_oas32?(doc.root[YAML::Any.new("openapi")]?.try(&.as_s?))
       return if optional_paths_absent?(doc.root)
       paths = openapi_paths(doc)
       paths.each do |path, path_obj|
@@ -564,7 +567,7 @@ module Analyzer::Specification
 
         path_base = scoped_base_path(path_item_h[YAML::Any.new("servers")]?, base_path)
 
-        each_path_operation(path_item_h) do |method, method_obj|
+        each_path_operation(path_item_h, oas32) do |method, method_obj|
           # The operation's own params live in the file a `$ref` names.
           method_obj, op_doc = resolve_path_item_yaml(item_doc, method_obj)
           params = path_level_params.dup
