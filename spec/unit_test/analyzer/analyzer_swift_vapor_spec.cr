@@ -16,6 +16,31 @@ describe "swift vapor analyzer" do
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
 
+  it "finds request params after long route handlers" do
+    instance = Analyzer::Swift::Vapor.new(create_test_options)
+    temp_dir = File.tempname("swift_vapor_late_param_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+    padding = (1..25).map { |index| "let value#{index} = #{index}" }.join('\n')
+
+    File.write(temp_file, <<-SWIFT)
+      import Vapor
+
+      func routes(_ app: Application) throws {
+          app.get("late") { req in
+              #{padding}
+              let value = req.query["late"]
+              return "ok"
+          }
+      }
+      SWIFT
+
+    instance.analyze_file(temp_file).first.not_nil!.params.map(&.name).should eq(["late"])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
   it "tracks grouped route prefixes and named handlers" do
     options = create_test_options
     options["include_callee"] = YAML::Any.new(true)
