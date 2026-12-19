@@ -46,7 +46,8 @@ module Noir::CrystalCalleeExtractor
     end
   end
 
-  # True when a byte offset is outside a quoted string on this line.
+  # True when a byte offset is executable code, including a Crystal string
+  # interpolation, rather than literal string or percent-string content.
   def code_position?(content : String, byte_offset : Int32) : Bool
     quote = nil.as(UInt8?)
     triple_quoted = false
@@ -55,6 +56,8 @@ module Noir::CrystalCalleeExtractor
     percent_close = nil.as(UInt8?)
     percent_depth = 0
     percent_escaped = false
+    interpolation_depths = [] of Int32
+    outer_strings = [] of NamedTuple(quote: UInt8, triple_quoted: Bool)
     offset = 0
 
     while offset < byte_offset
@@ -83,6 +86,13 @@ module Noir::CrystalCalleeExtractor
           quote = nil
           triple_quoted = false
           offset += 3
+          next
+        elsif quote == '"'.ord && byte == '#'.ord && offset + 1 < byte_offset && content.byte_at(offset + 1) == '{'.ord
+          outer_strings << {quote: quote, triple_quoted: triple_quoted}
+          quote = nil
+          triple_quoted = false
+          interpolation_depths << 1
+          offset += 2
           next
         elsif !triple_quoted && byte == quote
           quote = nil
@@ -116,6 +126,16 @@ module Noir::CrystalCalleeExtractor
             offset = delimiter_offset + 1
             next
           end
+        end
+      elsif !interpolation_depths.empty? && byte == '{'.ord
+        interpolation_depths[-1] += 1
+      elsif !interpolation_depths.empty? && byte == '}'.ord
+        interpolation_depths[-1] -= 1
+        if interpolation_depths.last == 0
+          interpolation_depths.pop
+          outer_string = outer_strings.pop
+          quote = outer_string[:quote]
+          triple_quoted = outer_string[:triple_quoted]
         end
       end
 

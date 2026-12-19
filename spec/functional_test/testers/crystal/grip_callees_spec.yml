@@ -8,6 +8,7 @@ endpoints:
     method: "GET"
     callees:
       - {name: "HomeService.build", line: 7}
+      - {name: "TemplateRenderer.render", line: 8}
       - {name: "context.json", line: 9}
   - url: "/api/:id"
     method: "GET"
@@ -34,6 +35,7 @@ endpoints:
     method: "GET"
     callees:
       - {name: "HomeService.build", line: 7}
+      - {name: "TemplateRenderer.render", line: 8}
       - {name: "context.json", line: 9}
   - url: "/chat"
     method: "GET"
