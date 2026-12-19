@@ -42,7 +42,7 @@ module Noir
       @prefix_max_end : Array(Int32)
 
       def initialize(regions : Array(Region))
-        @regions = regions.each_with_index.map { |region, index| {region, index} }
+        @regions = regions.each_with_index.map { |region, index| {region, index} }.to_a
         @regions.sort_by! { |region, index| {region.start_pos, index} }
         @prefix_max_end = [] of Int32
         max_end = -1
@@ -62,7 +62,7 @@ module Noir
       end
 
       def matching_regions(offset : Int32) : Array(Region)
-        limit = @regions.bsearch_index { |region, _| region.start_pos > offset } || @regions.size
+        limit = @regions.bsearch_index { |entry| entry[0].start_pos > offset } || @regions.size
         matches = [] of Tuple(Int32, Region)
         index = limit - 1
         while index >= 0 && @prefix_max_end[index] >= offset
