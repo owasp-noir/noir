@@ -171,6 +171,29 @@ describe "Phoenix route macro comments" do
 
     routes.should eq(["GET /real"])
   end
+
+  it "ignores route macros shown only in module documentation" do
+    routes = scan_phoenix_routes({
+      "lib/app_web/router_macros.ex" => <<-ELIXIR,
+        defmodule AppWeb.RouterMacros do
+          @moduledoc """
+          defmacro __using__(_opts) do
+            quote do
+              get "/ghost", GhostController, :show
+            end
+          end
+          """
+        end
+        ELIXIR
+      "lib/app_web/router.ex" => <<-ELIXIR,
+        defmodule AppWeb.Router do
+          use AppWeb.RouterMacros
+        end
+        ELIXIR
+    })
+
+    routes.should be_empty
+  end
 end
 
 describe "Phoenix channel topic resolution" do

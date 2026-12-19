@@ -707,13 +707,34 @@ module Analyzer::Elixir
         # substring gate before line-splitting and signature assembly.
         next unless content.includes?("defmacro")
 
-        module_name = extract_module_name(content)
         lines = content.lines
+        module_name = nil.as(String?)
+        in_triple_double = false
+        in_triple_single = false
         local = [] of Tuple(String, RouteMacro)
 
         index = 0
         while index < lines.size
           line = lines[index]
+
+          if line.includes?("\"\"\"")
+            line.scan("\"\"\"") { in_triple_double = !in_triple_double }
+            index += 1
+            next
+          end
+          if line.includes?("'''")
+            line.scan("'''") { in_triple_single = !in_triple_single }
+            index += 1
+            next
+          end
+          if in_triple_double || in_triple_single
+            index += 1
+            next
+          end
+
+          if module_name.nil? && (module_match = line.match(/^\s*defmodule\s+([A-Z]\w*(?:\.[A-Z]\w*)*)\s+do\b/))
+            module_name = module_match[1]
+          end
           stripped = line.strip
 
           unless stripped.starts_with?("defmacro ")
