@@ -428,8 +428,9 @@ module Analyzer::Specification
     # channel keys and 3.x `address` values. Preserve those variables as path
     # parameters even when the Channel Object omits its parameter metadata.
     private def collect_channel_path_params(channel : String, params : Array(Param)) : Nil
-      channel.scan(/\{([A-Za-z_][A-Za-z0-9_]*)\}/) do |match|
-        add_param(params, match[1], "path", required: true)
+      channel.scan(/\{([^{}]+)\}/) do |match|
+        name = match[1]
+        add_param(params, name, "path", required: true) unless name.empty?
       end
     end
 
