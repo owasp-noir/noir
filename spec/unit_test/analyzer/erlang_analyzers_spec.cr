@@ -235,6 +235,19 @@ describe "Analyzer::Erlang::Cowboy" do
       eps.select { |ep| ep.url == "/accepted" }.map(&.method).should eq(["GET", "HEAD", "OPTIONS"])
     end
   end
+
+  it "resolves Cowboy handlers when route constraints use a macro" do
+    files = {
+      "src/router.erl" => "routes() -> [{\"/macro\", ?ROUTE_CONSTRAINTS, macro_handler, []}].",
+      "src/macro_handler.erl" => "-module(macro_handler). allowed_methods(Req, State) -> {[<<\"POST\">>], Req, State}.",
+    }
+
+    with_erlang_fixture(files) do |options|
+      Analyzer::Erlang::Cowboy.new(options).analyze.map { |ep| {ep.url, ep.method} }.should eq([
+        {"/macro", "POST"},
+      ])
+    end
+  end
 end
 
 describe "Analyzer::Erlang::Elli" do

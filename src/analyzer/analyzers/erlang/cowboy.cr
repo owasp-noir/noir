@@ -312,14 +312,9 @@ module Analyzer::Erlang
       path_match = is_catchall ? "/[...]" : extract_path_literal(elements[0])
       return unless path_match
 
-      # `{PathMatch, Constraints, Handler, State}` puts a (possibly
-      # empty) constraints list in slot 1; the 3-tuple and `trails:trail`
-      # put the handler in slot 1.
-      handler_raw = if !is_trail && elements.size == 4 && elements[1].strip.starts_with?('[')
-                      elements[2]
-                    else
-                      elements[1]
-                    end
+      # `{PathMatch, Constraints, Handler, State}` always puts the handler
+      # in slot 2, even when constraints are supplied through a macro.
+      handler_raw = !is_trail && elements.size == 4 ? elements[2] : elements[1]
       handler = normalize_handler(handler_raw, current_module)
       return unless handler
 
