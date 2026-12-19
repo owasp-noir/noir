@@ -53,6 +53,7 @@ module Analyzer::Erlang
     # can read; bounding the scan also bounds the cost so a pathological
     # unclosed `{` can't scan to EOF.
     MAX_TUPLE_LINES = 20
+    COMPILE_CALL_START = /\bcowboy_router:compile\s*\(/
 
     HTTP_VERBS = Set{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
 
@@ -91,7 +92,7 @@ module Analyzer::Erlang
     BODY_VERBS = Set{"POST", "PUT", "PATCH", "ANY"}
 
     record HandlerInfo, methods : Array(String), params : Array(Param)
-    private record RawRouteEntry, line : Int32, span : String, is_trail : Bool
+    private record RawRouteEntry, line : Int32, span : String, is_trail : Bool, is_compiled : Bool
     private record FileRoutes, path : String, current_module : String?, cleaned : String, entries : Array(RawRouteEntry)
 
     @handler_cache = {} of String => HandlerInfo?
@@ -122,7 +123,7 @@ module Analyzer::Erlang
 
       file_results.each do |file_routes|
         file_routes.entries.each do |raw|
-          emit_route(file_routes.path, raw.line, raw.span, raw.is_trail, file_routes.current_module, module_index)
+          emit_route(file_routes.path, raw.line, raw.span, raw.is_trail, raw.is_compiled, file_routes.current_module, module_index)
         end
       end
 
@@ -193,6 +194,16 @@ module Analyzer::Erlang
                          File.basename(path, ".erl")
                        end
       entries = [] of RawRouteEntry
+      compile_ranges = [] of Tuple(Int32, Int32)
+      compile_offset = 0
+      while m = COMPILE_CALL_START.match(cleaned, compile_offset)
+        open_idx = m.byte_end(0) - 1
+        if span = balanced_span(cleaned, open_idx, '(', ')')
+          compile_ranges << {open_idx, open_idx + span.bytesize - 1}
+        end
+        compile_offset = m.end(0)
+      end
+
       line_no = 0
       line_byte_offset = 0
 
@@ -203,7 +214,8 @@ module Analyzer::Erlang
           while m = ROUTE_TUPLE_START.match(line, offset)
             byte_start = line_byte_offset + m.byte_begin(0)
             if tuple = balanced_span(cleaned, byte_start, '{', '}', MAX_TUPLE_LINES)
-              entries << RawRouteEntry.new(line_no, tuple, false)
+              compiled = compile_ranges.any? { |range| byte_start > range[0] && byte_start < range[1] }
+              entries << RawRouteEntry.new(line_no, tuple, false, compiled)
             end
             offset = m.begin(0) + 1
           end
@@ -214,7 +226,7 @@ module Analyzer::Erlang
           while m = TRAIL_CALL_START.match(line, offset)
             byte_start = line_byte_offset + m.byte_end(0) - 1
             if call = balanced_span(cleaned, byte_start, '(', ')', MAX_TUPLE_LINES)
-              entries << RawRouteEntry.new(line_no, call, true)
+              entries << RawRouteEntry.new(line_no, call, true, false)
             end
             offset = m.end(0)
           end
@@ -298,6 +310,7 @@ module Analyzer::Erlang
                            line : Int32,
                            span : String,
                            is_trail : Bool,
+                           is_compiled : Bool,
                            current_module : String?,
                            module_index : Hash(Tuple(String, String), Array(String)))
       # `{Path, handler, State} || {Path, State} <- Routes` builds the
@@ -328,6 +341,7 @@ module Analyzer::Erlang
 
       info = handler_info(handler, path, module_index)
       return if info.nil? && NON_HANDLER_ATOMS.includes?(handler)
+      return if info.nil? && !is_compiled && !is_trail
       # A catch-all `{'_', Handler, State}` tuple is only emitted when the
       # handler resolves to a real module in the codebase (or `cowboy_static`),
       # preventing false positives on unrelated wildcard 3-tuples.
