@@ -88,3 +88,19 @@ FunctionalTester.new("fixtures/clojure/cli_test_paths/", {
   :techs     => 1,
   :endpoints => 0,
 }, [] of Endpoint).perform_tests
+
+# Comments and documentation strings are not active dependency references or
+# CLI markers and must not make a source file look like a command-line app.
+FunctionalTester.new("fixtures/clojure/cli_markers_fp/", {
+  :techs     => 0,
+  :endpoints => 0,
+}, [] of Endpoint).perform_tests
+
+# A commented option spec is not an active command-line flag.
+commented_option_endpoints = [
+  build.call("cli://tool", [Param.new("active", "", "flag")]),
+]
+FunctionalTester.new("fixtures/clojure/cli_commented_options/", {
+  :techs     => 1,
+  :endpoints => 1,
+}, commented_option_endpoints).perform_tests
