@@ -22,11 +22,10 @@ module Analyzer::Go
       # we build the file_contents hash via a dedicated helper rather
       # than piggy-backing on `collect_package_groups_ts`.
       file_contents = read_package_file_contents
-      package_function_bodies = lazy_package_bodies(file_contents)
+      package_bodies = lazy_package_bodies(file_contents)
       # Goyave handlers are controller method values (`ctrl.Index`,
       # `ctrl.Show`); resolve them to their method bodies so callees and
       # ai-context aren't empty.
-      package_method_bodies = lazy_package_bodies(file_contents)
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
         content = file_contents[path]?
@@ -55,8 +54,8 @@ module Analyzer::Go
 
         # Resolve 1-hop callees for every route (see Gin).
         route_offsets = ts_routes.map(&.offset).to_set
-        external_fns = ts_function_bodies_for_directory(package_function_bodies, File.dirname(path))
-        external_methods = ts_controller_method_bodies_for_directory(package_method_bodies, File.dirname(path))
+        external_fns = ts_function_bodies_for_directory(package_bodies, File.dirname(path))
+        external_methods = ts_controller_method_bodies_for_directory(package_bodies, File.dirname(path))
         callees_by_route = Noir::GoCalleeExtractor.callees_for_routes_if(callees_needed?, content, path, route_offsets, external_fns, external_methods)
 
         # `router.Static(&fs, "/prefix", false)` — the first
