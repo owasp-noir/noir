@@ -417,8 +417,12 @@ module Analyzer::Swift
     # and `method: HTTPRequest.Method.get`.
     private def on_methods(args_str : String) : Array(String)
       methods = [] of String
-      if marker = args_str.index("method:")
-        rest = args_str[(marker + 7)..]
+      method_arg = swift_top_level_arguments(args_str).find { |arg| arg.matches?(/^\s*method\s*:/) }
+      return methods unless method_arg
+
+      masked = Noir::SwiftLexer.for(method_arg).masked_source
+      if marker = masked.match(/\bmethod\s*:/)
+        rest = masked[(marker.end(0) || 0)..]
         rest.scan(/\.([A-Za-z]+)/) do |m|
           token = m[1].upcase
           methods << token if HTTP_METHODS.includes?(token.downcase) || token == "OPTIONS" || token == "TRACE" || token == "CONNECT"
