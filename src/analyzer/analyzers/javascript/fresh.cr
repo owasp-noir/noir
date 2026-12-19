@@ -143,6 +143,7 @@ module Analyzer::Javascript
           logger.debug "Error reading #{path}: #{e.message}"
           next
         end
+        next unless content.includes?("export")
 
         is_page = PAGE_EXTENSIONS.any? { |ext| path.ends_with?(ext) }
         table = Noir::JSHandlerTable.for(content, path, callees_needed?)

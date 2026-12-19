@@ -76,6 +76,7 @@ module Noir
                             debug : Bool = false,
                             *,
                             include_callees : Bool = false,
+                            comments_stripped : Bool = false,
                             route_callees : Hash(String, Array(JSCalleeExtractor::Entry))? = nil,
                             unwrap_guards : Bool = false,
                             resolve_mount_prefixes : Bool = false,
@@ -95,7 +96,7 @@ module Noir
         # of these — UI components, fixtures, helpers, third-party JS
         # bundles — so a large frontend tree doesn't pay parser cost
         # for files that can't host an endpoint.
-        return [] of Endpoint unless route_call_candidate?(content) || (on_routes && content.matches?(ON_ROUTE_CALL_PATTERN, options: Noir::TextFile::MATCH_OPTIONS))
+        return [] of Endpoint unless route_call_candidate?(content, on_routes: on_routes)
         # Skip minified/bundled assets (webpack/rollup/esbuild output,
         # `*.min.js`, generated single-line blobs). They never define
         # hand-written routes, and tokenizing a multi-megabyte bundle is
@@ -123,7 +124,7 @@ module Noir
         # Handler bodies are read with regexes below (`req.header('x')`,
         # `this.route('GET', '/p')`), so a comment inside a call would hide
         # the literal. Blanking keeps every line and column.
-        content = strip_js_comments(content)
+        content = strip_js_comments(content) unless comments_stripped
         # `${BASE_URL}/items` or `BASE_URL + '/items'`, `BASE_URL` imported
         # from `./config`.
         constants = content.includes?("${") || content.includes?('+') || content.matches?(MEMBER_PATH_ARG_RE, options: Noir::TextFile::MATCH_OPTIONS) ? file_string_constants(file_path, content, resolve_mount_prefixes || on_routes) : nil
@@ -557,9 +558,11 @@ module Noir
     # `app.get(ROUTES.users, …)`: a path read off an object constant.
     MEMBER_PATH_ARG_RE = /\.\s*(?:get|post|put|delete|del|patch|options|head|all|query)\s*\(\s*[A-Za-z_$][\w$]*\s*\.\s*[A-Za-z_$]/i
 
-    def self.route_call_candidate?(content : String) : Bool
-      content.matches?(BRACKET_ROUTE_CALL_PATTERN, options: Noir::TextFile::MATCH_OPTIONS) ||
-        content.matches?(FLEXIBLE_ROUTE_CALL_PATTERN, options: Noir::TextFile::MATCH_OPTIONS)
+    def self.route_call_candidate?(content : String, *, on_routes : Bool = false) : Bool
+      return true if content.matches?(BRACKET_ROUTE_CALL_PATTERN, options: Noir::TextFile::MATCH_OPTIONS) ||
+                     content.matches?(FLEXIBLE_ROUTE_CALL_PATTERN, options: Noir::TextFile::MATCH_OPTIONS)
+
+      on_routes && content.matches?(ON_ROUTE_CALL_PATTERN, options: Noir::TextFile::MATCH_OPTIONS)
     end
 
     # Byte length above which a single source line is considered "long".

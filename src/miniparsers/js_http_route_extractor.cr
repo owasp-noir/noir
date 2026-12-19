@@ -14,7 +14,7 @@ module Noir
       "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "QUERY",
     }
 
-    SOURCE_EXTENSIONS = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".tsx"]
+    SOURCE_EXTENSIONS = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]
 
     struct Handler
       getter request_name : String
@@ -31,6 +31,61 @@ module Noir
       getter end_pos : Int32
 
       def initialize(@values : Array(String), @start_pos : Int32, @end_pos : Int32)
+      end
+    end
+
+    # Regions are queried at many route offsets. Sort once by start and keep
+    # prefix maximum ends so ordinary, non-overlapping switch cases stop after
+    # the matching case instead of rescanning every earlier case.
+    private class RegionIndex
+      @regions : Array(Tuple(Region, Int32))
+      @prefix_max_end : Array(Int32)
+
+      def initialize(regions : Array(Region))
+        @regions = regions.each_with_index.map { |region, index| {region, index} }.to_a
+        @regions.sort_by! { |region, index| {region.start_pos, index} }
+        @prefix_max_end = [] of Int32
+        max_end = -1
+        @regions.each do |region, _|
+          max_end = Math.max(max_end, region.end_pos)
+          @prefix_max_end << max_end
+        end
+      end
+
+      def values_at(offset : Int32) : Array(String)
+        values = [] of String
+        seen = Set(String).new
+        matching_regions(offset).each do |region|
+          region.values.each { |value| values << value if seen.add?(value) }
+        end
+        values
+      end
+
+      def matching_regions(offset : Int32) : Array(Region)
+        limit = @regions.bsearch_index { |entry| entry[0].start_pos > offset } || @regions.size
+        matches = [] of Tuple(Int32, Region)
+        index = limit - 1
+        while index >= 0 && @prefix_max_end[index] >= offset
+          region, order = @regions[index]
+          matches << {order, region} if offset <= region.end_pos
+          index -= 1
+        end
+
+        matches.sort_by!(&.[0])
+        matches.map(&.[1])
+      end
+    end
+
+    private class HitOffsetIndex
+      @offsets : Array(Int32)
+
+      def initialize(hits : Array(ValueHit))
+        @offsets = hits.map(&.offset).sort!
+      end
+
+      def any_between?(start_pos : Int32, end_pos : Int32) : Bool
+        index = @offsets.bsearch_index { |offset| offset >= start_pos } || return false
+        @offsets[index] <= end_pos
       end
     end
 
@@ -70,9 +125,14 @@ module Noir
       "Bun"  => /\bBun\s*\.\s*serve\s*\(/,
       "Deno" => /\bDeno\s*\.\s*serve\s*\(/,
     }
+    BUN_TEST_IMPORT = /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]bun:test['"]/
 
     # `const NAME = new URLPattern({ pathname: "/p" })` or `new URLPattern("/p")`.
-    URL_PATTERN_DECL = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*(?:\{\s*pathname\s*:\s*)?(['"`])(\/[^'"`]*)\2/
+    URL_PATTERN_DECL           = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*(?:\{\s*[^{}]*?\bpathname\s*:\s*)?(['"`])([^'"`]+)\2/
+    URL_PATTERN_CONST_DECL     = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*\{\s*[^{}]*?\bpathname\s*:\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\b/
+    JS_IDENTIFIER_PATTERN      = /(?<![\w$.])[A-Za-z_$][\w$]*(?![\w$])/
+    JS_EXEC_ALIAS_TEST_PATTERN = /(?<![!.])(?<![\w$])[A-Za-z_$][\w$]*(?![\w$])/
+    URL_PATTERN_CALL_SUFFIX    = /\A\s*\.\s*(?:test|exec)\s*\(/
 
     def self.extract(file_path : String, content : String, debug : Bool = false) : Array(Endpoint)
       return [] of Endpoint unless source_file?(file_path)
@@ -82,7 +142,7 @@ module Noir
 
       src = CharOffsets.new(stripped)
       named_handlers = collect_named_handlers(src)
-      url_patterns = collect_url_patterns(stripped)
+      url_patterns = collect_url_patterns(file_path, stripped)
       newlines = newline_positions(stripped)
       endpoints = [] of Endpoint
       seen = Set(Tuple(String, String)).new
@@ -110,15 +170,16 @@ module Noir
     # map is read key by key.
     def self.extract_runtime_serve(file_path : String, content : String, runtime : String, debug : Bool = false) : Array(Endpoint)
       return [] of Endpoint unless source_file?(file_path)
-      return [] of Endpoint unless content.includes?("#{runtime}.serve") || content.matches?(RUNTIME_SERVE_CALLS[runtime])
-      return [] of Endpoint if runtime == "Bun" && content.includes?("bun:test")
+      return [] of Endpoint unless content.includes?("#{runtime}.serve") ||
+                                   (content.includes?(runtime) && content.matches?(RUNTIME_SERVE_CALLS[runtime]))
       stripped = prepared_source(file_path, content, "#{runtime}.serve", debug)
       return [] of Endpoint unless stripped
+      return [] of Endpoint if runtime == "Bun" && stripped.matches?(BUN_TEST_IMPORT)
       stripped = mask_deno_tests(stripped) if runtime == "Deno" && stripped.matches?(/\bDeno\s*\.\s*test\s*\(/)
 
       src = CharOffsets.new(stripped)
       named_handlers = collect_named_handlers(src)
-      url_patterns = collect_url_patterns(stripped)
+      url_patterns = collect_url_patterns(file_path, stripped)
       newlines = newline_positions(stripped)
       endpoints = [] of Endpoint
       seen = Set(Tuple(String, String)).new
@@ -327,12 +388,20 @@ module Noir
       src.end(match) - 1 if match
     end
 
-    private def self.collect_url_patterns(content : String) : Hash(String, String)
+    private def self.collect_url_patterns(file_path : String, content : String) : Hash(String, String)
       patterns = {} of String => String
       return patterns unless content.includes?("URLPattern")
 
+      constants = JSRouteExtractor.file_string_constants(file_path, content)
       content.scan(URL_PATTERN_DECL) do |match|
-        path = normalize_path(match[3])
+        resolved = JSRouteExtractor.resolve_template(match[3], constants)
+        next if resolved.includes?("${")
+        path = normalize_path(resolved)
+        patterns[match[1]] = path unless path.empty?
+      end
+      content.scan(URL_PATTERN_CONST_DECL) do |match|
+        next unless raw_path = constants[match[2]]?
+        path = normalize_path(raw_path)
         patterns[match[1]] = path unless path.empty?
       end
       patterns
@@ -600,35 +669,44 @@ module Noir
       # block; an alias only ever tested negated (`if (!m) return 404`)
       # anchors the route at the `exec` call instead.
       exec_aliases = [] of Tuple(String, String, Int32) # alias, path, declaration offset
-      url_patterns.each do |name, path|
-        exec_re = memo_ref_regex("u-exec", name) do |ref_re|
-          /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*#{ref_re}\s*\.\s*exec\s*\(/
-        end
-        handler.body.scan(exec_re) do |match|
-          exec_aliases << {match[1], path, match.begin(0)}
-        end
+      handler.body.scan(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\s*\.\s*exec\s*\(/) do |match|
+        next unless match.size > 2
+        path = url_patterns[match[2]]?
+        exec_aliases << {match[1], path, match.begin(0)} if path
       end
       exec_aliases.sort_by!(&.[2])
       tested_aliases = Set(Int32).new
+      exec_alias_index = 0
+      latest_exec_aliases = {} of String => Tuple(String, String, Int32)
 
       scan_if_conditions(handler.body) do |condition, offset, block_start, block_end, braced|
+        while exec_alias_index < exec_aliases.size && exec_aliases[exec_alias_index][2] < offset
+          declaration = exec_aliases[exec_alias_index]
+          latest_exec_aliases[declaration[0]] = declaration
+          exec_alias_index += 1
+        end
+
         methods = extract_methods(condition, refs.method_refs)
         paths = extract_paths(condition, refs.path_refs)
-        url_patterns.each do |name, path|
-          call_re = memo_ref_regex("u-call", name) do |ref_re|
-            /#{ref_re}\s*\.\s*(?:test|exec)\s*\(/
-          end
-          paths << path if condition.matches?(call_re) && !paths.includes?(path)
+        pattern_names = Set(String).new
+        condition.scan(JS_IDENTIFIER_PATTERN) do |match|
+          name = match[0]
+          next unless pattern_names.add?(name)
+          path = url_patterns[name]?
+          next unless path
+          tail_start = match.byte_end(0)
+          tail = condition.byte_slice(tail_start, condition.bytesize - tail_start)
+          paths << path if tail.matches?(URL_PATTERN_CALL_SUFFIX) && !paths.includes?(path)
         end
-        # Two blocks may each declare `const match = X.exec(...)`; a condition
-        # reads the latest declaration of that name before it.
-        exec_aliases.map(&.[0]).uniq!.each do |alias_name|
-          decl = exec_aliases.reverse.find { |(name, _, decl_offset)| name == alias_name && decl_offset < offset }
+        # Inspect identifiers in the condition and resolve each against the
+        # latest preceding exec declaration. Rebuilding all alias names and
+        # searching declarations backwards per condition was quadratic.
+        condition_aliases = Set(String).new
+        condition.scan(JS_EXEC_ALIAS_TEST_PATTERN) do |match|
+          alias_name = match[0]
+          next unless condition_aliases.add?(alias_name)
+          decl = latest_exec_aliases[alias_name]?
           next unless decl
-          alias_re = memo_ref_regex("u-alias", alias_name) do |ref_re|
-            /(?<![!.])#{ref_re}/
-          end
-          next unless condition.matches?(alias_re)
           tested_aliases << decl[2]
           paths << decl[1] unless paths.includes?(decl[1])
         end
@@ -673,10 +751,14 @@ module Noir
         path_regions << Region.new([path], offset, handler.body.size)
       end
 
+      method_region_index = RegionIndex.new(method_regions)
+      path_region_index = RegionIndex.new(path_regions)
+      method_hit_index = HitOffsetIndex.new(method_hits)
+
       path_hits.each do |hit|
-        scoped_methods = values_for_offset(method_regions, hit.offset)
+        scoped_methods = method_region_index.values_at(hit.offset)
         if scoped_methods.empty?
-          next if method_hit_inside_path_region?(path_regions, method_hits, hit)
+          next if method_hit_inside_path_region?(path_region_index, method_hit_index, hit)
 
           scoped_methods = ["GET"]
         end
@@ -687,7 +769,7 @@ module Noir
       end
 
       method_hits.each do |hit|
-        scoped_paths = values_for_offset(path_regions, hit.offset)
+        scoped_paths = path_region_index.values_at(hit.offset)
         scoped_paths.each do |path|
           hit.values.each { |method| routes << RouteHit.new(method, path, hit.offset, hit.scope_start_pos, hit.scope_end_pos, hit.unbraced?) }
         end
@@ -702,23 +784,41 @@ module Noir
       parsed_url_objects = Set(String).new
 
       req_ref = Regex.escape(request_name)
+      method_alias_re = memo_ref_regex("req-method", request_name) do |_|
+        /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{req_ref}\s*\.\s*method\b/
+      end
+      url_alias_re = memo_ref_regex("req-url", request_name) do |_|
+        /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{req_ref}\s*\.\s*url\b/
+      end
+      new_url_alias_re = memo_ref_regex("req-new-url", request_name) do |_|
+        /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*new\s+URL\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)/
+      end
+      parsed_url_alias_re = memo_ref_regex("req-url-parse", request_name) do |_|
+        /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*(?:url|URL)\s*\.\s*parse\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)/
+      end
+      direct_pathname_alias_re = memo_ref_regex("req-new-url-pathname", request_name) do |_|
+        /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*new\s+URL\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)\s*\.\s*pathname\b/
+      end
+      request_destructure_re = memo_ref_regex("req-destructure", request_name) do |_|
+        /(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*#{req_ref}\b/
+      end
 
-      body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{req_ref}\s*\.\s*method\b/) do |match|
+      body.scan(method_alias_re) do |match|
         method_refs << match[1] if match.size > 1
       end
 
-      body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{req_ref}\s*\.\s*url\b/) do |match|
+      body.scan(url_alias_re) do |match|
         path_refs << match[1] if match.size > 1
       end
 
-      body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*new\s+URL\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)/) do |match|
+      body.scan(new_url_alias_re) do |match|
         if match.size > 1
           parsed_url_objects.add(match[1])
           path_refs << "#{match[1]}.pathname"
         end
       end
 
-      body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*(?:url|URL)\s*\.\s*parse\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)/) do |match|
+      body.scan(parsed_url_alias_re) do |match|
         if match.size > 1
           parsed_url_objects.add(match[1])
           path_refs << "#{match[1]}.pathname"
@@ -726,12 +826,15 @@ module Noir
       end
 
       parsed_url_objects.each do |object_name|
-        body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{Regex.escape(object_name)}\s*\.\s*pathname\b/) do |match|
+        pathname_alias_re = memo_ref_regex("url-pathname", object_name) do |_|
+          /(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*#{Regex.escape(object_name)}\s*\.\s*pathname\b/
+        end
+        body.scan(pathname_alias_re) do |match|
           path_refs << match[1] if match.size > 1
         end
       end
 
-      body.scan(/(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*new\s+URL\s*\([^)]*#{req_ref}\s*\.\s*url[^)]*\)\s*\.\s*pathname\b/) do |match|
+      body.scan(direct_pathname_alias_re) do |match|
         path_refs << match[1] if match.size > 1
       end
 
@@ -746,7 +849,7 @@ module Noir
         end
       end
 
-      body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*#{req_ref}\b/) do |match|
+      body.scan(request_destructure_re) do |match|
         next unless match.size > 1
         match[1].split(",").each do |raw_part|
           source_name, local_name = destructured_pair(raw_part)
@@ -987,22 +1090,11 @@ module Noir
       end
     end
 
-    private def self.values_for_offset(regions : Array(Region), offset : Int32) : Array(String)
-      values = [] of String
-      regions.each do |region|
-        next unless region.start_pos <= offset && offset <= region.end_pos
-
-        region.values.each { |value| values << value unless values.includes?(value) }
-      end
-      values
-    end
-
-    private def self.method_hit_inside_path_region?(path_regions : Array(Region), method_hits : Array(ValueHit), path_hit : ValueHit) : Bool
-      path_regions.any? do |region|
-        next false unless region.start_pos <= path_hit.offset && path_hit.offset <= region.end_pos
+    private def self.method_hit_inside_path_region?(path_regions : RegionIndex, method_hits : HitOffsetIndex, path_hit : ValueHit) : Bool
+      path_regions.matching_regions(path_hit.offset).any? do |region|
         next false unless path_hit.values.any? { |path| region.values.includes?(path) }
 
-        method_hits.any? { |method_hit| region.start_pos <= method_hit.offset && method_hit.offset <= region.end_pos }
+        method_hits.any_between?(region.start_pos, region.end_pos)
       end
     end
 

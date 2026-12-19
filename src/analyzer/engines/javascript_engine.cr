@@ -83,8 +83,10 @@ module Analyzer::Javascript
     protected def file_route_endpoint(url : String, verb : String, path : String, line : Int32 = 1) : Endpoint
       endpoint = Endpoint.new(url, verb)
       endpoint.details = Details.new(PathInfo.new(path, line))
-      url.scan(/\{(\w+)\}/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "path"))
+      if url.includes?('{') && url.includes?('}')
+        url.scan(/\{(\w+)\}/) do |match|
+          endpoint.push_param(Param.new(match[1], "", "path"))
+        end
       end
       endpoint
     end
@@ -181,8 +183,14 @@ module Analyzer::Javascript
     # `catch_all` adds the fallback verbs that have no export of their own.
     protected def detect_api_methods(content : String, catch_all : String? = nil) : Array(String)
       explicit = explicit_api_methods(content)
-      return FALLBACK_API_METHODS if explicit.empty?
-      return explicit unless catch_all && exports_handler?(content, catch_all)
+      catch_all_exported = if catch_all
+                             exports_handler?(content, catch_all) ||
+                               (catch_all == "fallback" && exports_handler?(content, "ALL"))
+                           else
+                             false
+                           end
+      return [] of String if explicit.empty? && !catch_all_exported
+      return explicit unless catch_all_exported
       explicit + (FALLBACK_API_METHODS - explicit)
     end
 
@@ -228,7 +236,7 @@ module Analyzer::Javascript
     # The base of the closest config directory above `path`, prepended to
     # `url`; the root route of a based app is the bare base.
     protected def with_config_base(url : String, path : String, bases : Hash(String, String)) : String
-      return url if bases.values.all?(&.empty?)
+      return url if bases.empty?
       dir = File.dirname(Noir::PathScope.expand(path))
       loop do
         if base = bases[dir]?
@@ -302,7 +310,7 @@ module Analyzer::Javascript
         normalized = static_path.dup
         normalized["source"] = source_path if include_site
         normalized["file_path"] = resolve_static_file_path(source_path, normalized["file_path"])
-        static_dirs << normalized unless static_dirs.any? { |s| s["static_path"] == normalized["static_path"] && s["file_path"] == normalized["file_path"] }
+        static_dirs << normalized
       end
     end
 
@@ -319,8 +327,11 @@ module Analyzer::Javascript
       # instead of `result.any?` per file, which went quadratic on large
       # asset trees.
       seen_get = result.compact_map { |e| e.url if e.method == "GET" }.to_set
+      seen_dirs = Set(Tuple(String, String)).new
 
       static_dirs.each do |dir|
+        next unless seen_dirs.add?({dir["static_path"], dir["file_path"]})
+
         root = Noir::PathScope.normalize_root(dir["file_path"])
         static_path = dir["static_path"]
         static_path = static_path[0..-2] if static_path.ends_with?("/") && static_path != "/"
