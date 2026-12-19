@@ -335,6 +335,8 @@ module Noir
         case source.byte_at(i).unsafe_chr
         when ';'
           i = skip_comment(source, i, limit)
+        when '\\'
+          i = skip_char_literal(source, i, limit) + 1
         when '"'
           literal_end = skip_string(source, i, limit)
           return {decode_string_literal(source.byte_slice(i, literal_end - i + 1)), literal_end}

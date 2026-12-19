@@ -131,6 +131,18 @@ describe Noir::ClojureScanner do
     end
   end
 
+  describe "first_string_literal" do
+    it "skips quote character literals before looking for a route string" do
+      source = "\\\" \"/live\""
+      Noir::ClojureScanner.first_string_literal(source, 0, source.bytesize)[0].should eq("/live")
+    end
+
+    it "does not treat a quote character literal as a string literal" do
+      source = "\\\""
+      Noir::ClojureScanner.first_string_literal(source, 0, source.bytesize)[0].should be_nil
+    end
+  end
+
   describe "decode_string_literal" do
     it "decodes the supported Clojure string escapes" do
       Noir::ClojureScanner.decode_string_literal(%q("line\n\t\r\b\f"))
