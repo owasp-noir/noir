@@ -63,7 +63,6 @@ module Analyzer::Rust
     @configure_fn_prefix : Array(ConfigureEntry)? = nil
     @configure_targets = {} of String => Array(ConfigureEntry)
     @global_function_index : Array(GlobalFunctionEntry)? = nil
-    @project_import_aliases : Hash(String, String)? = nil
 
     # `#[routes::routes(...)]` tables (Meilisearch): table owner => the full
     # prefixes it is mounted at, composed through `sub(Owner)` entries.
@@ -75,7 +74,6 @@ module Analyzer::Rust
       @configure_fn_prefix = build_configure_fn_prefix
       @cross_file_scope_regs = build_cross_file_scope_registrations
       @global_function_index = nil
-      @project_import_aliases = nil
       super
     end
 
@@ -569,7 +567,7 @@ module Analyzer::Rust
         src = read_file_content(fpath)
         next unless src.includes?(".configure(")
         begin
-          aliases = project_import_aliases.merge(import_aliases(src))
+          aliases = import_aliases(src)
           test_regions = RustEngine.collect_cfg_test_regions(src)
           Noir::TreeSitter.parse_rust(src) do |root|
             scope_prefixes = collect_scope_prefixes(root, src, fpath, test_regions)
@@ -711,23 +709,6 @@ module Analyzer::Rust
         contexts << context unless contexts.includes?(context)
       end
       contexts
-    end
-
-    private def project_import_aliases : Hash(String, String)
-      if cached = @project_import_aliases
-        return cached
-      end
-
-      aliases = {} of String => String
-      all_files.each do |fpath|
-        next unless File.exists?(fpath) && File.extname(fpath) == ".rs"
-        next if RustEngine.test_path?(base_relative_path(fpath))
-        read_file_content(fpath).scan(/\bpub\s+use\s+([^;{}]+?)\s+as\s+([A-Za-z_]\w*)\s*;/) do |m|
-          aliases[m[2]] = m[1].strip
-        end
-      end
-      @project_import_aliases = aliases
-      aliases
     end
 
     private def expand_import_alias(ref : String, aliases : Hash(String, String)) : String
