@@ -135,6 +135,21 @@ describe Analyzer::Dart::Alfred do
     endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Alfred)
     endpoints.map(&.url).should eq(["/real"])
   end
+
+  it "resolves deeply chained route prefixes when declarations are forward" do
+    source = <<-DART
+      import 'package:alfred/alfred.dart';
+      final app = Alfred();
+      final fourth = third.route('/fourth');
+      final third = second.route('/third');
+      final second = first.route('/second');
+      final first = app.route('/first');
+      fourth.get('/leaf', (req, res) => 'ready');
+      DART
+
+    endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Alfred)
+    endpoints.map(&.url).should eq(["/first/second/third/fourth/leaf"])
+  end
 end
 
 describe Analyzer::Dart::DartFrog do

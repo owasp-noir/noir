@@ -141,10 +141,10 @@ module Analyzer::Dart
         bind(bindings, m[1], m.begin(0), "")
       end
 
-      # Resolve `var r = <router>.route('/base')` assignments. A few passes
-      # settle chained assignments (`r2 = r.route('/x')`).
+      # Resolve `var r = <router>.route('/base')` assignments until all
+      # reachable aliases settle; forward references can be several hops deep.
       resolved = Set(Int32).new
-      3.times do
+      loop do
         added = false
         code.scan(ROUTE_ASSIGN_REGEX) do |m|
           name = m[1]
