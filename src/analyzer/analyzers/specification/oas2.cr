@@ -1,13 +1,12 @@
 require "../../engines/specification_engine"
+require "../../engines/openapi_contract"
 require "../../../utils/yaml"
 
 module Analyzer::Specification
   class Oas2 < SpecificationEngine
     analyzer_for "oas2"
 
-    # Normal scans derive path fields in the optimizer. The pre-merge
-    # contract also needs each declared path parameter's schema.
-    @request_contract = false
+    include OpenAPIContract
 
     HTTP_METHODS = {"get", "post", "put", "delete", "patch", "options", "head", "trace"}
 
@@ -270,13 +269,6 @@ module Analyzer::Specification
       @result
     end
 
-    # An explicit document bypasses discovery and the scan-wide document list.
-    def analyze_contract(path : String, content : String, root : JSON::Any | YAML::Any)
-      @request_contract = true
-      process_document(path, content, root)
-      @result
-    end
-
     private def process_document(swagger_json : String, content : String, json_obj : JSON::Any)
       details = Details.new(PathInfo.new(swagger_json))
       line_index = Noir::SpecLineIndex.json(content, "paths")
@@ -326,9 +318,11 @@ module Analyzer::Specification
             end
 
             if method_params = method_obj["parameters"]?.try(&.as_a?)
+              operation_params = @request_contract ? [] of Param : params
               method_params.each do |param_obj|
-                extract_param_json(op_doc, param_obj, consumes, params)
+                extract_param_json(op_doc, param_obj, consumes, operation_params)
               end
+              override_inherited_params(params, operation_params) if @request_contract
             end
 
             effective_security = global_security
@@ -400,9 +394,11 @@ module Analyzer::Specification
 
             if method_params_node = method_obj[YAML::Any.new("parameters")]?
               if method_params = method_params_node.as_a?
+                operation_params = @request_contract ? [] of Param : params
                 method_params.each do |param_obj|
-                  extract_param_yaml(op_doc, param_obj, consumes, params)
+                  extract_param_yaml(op_doc, param_obj, consumes, operation_params)
                 end
+                override_inherited_params(params, operation_params) if @request_contract
               end
             end
 

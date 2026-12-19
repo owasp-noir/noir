@@ -1,4 +1,5 @@
 require "../../engines/specification_engine"
+require "../../engines/openapi_contract"
 require "../../../utils/yaml"
 require "uri"
 
@@ -6,9 +7,7 @@ module Analyzer::Specification
   class Oas3 < SpecificationEngine
     analyzer_for "oas3"
 
-    # Normal scans derive path fields in the optimizer. The pre-merge
-    # contract also needs each declared path parameter's schema.
-    @request_contract = false
+    include OpenAPIContract
 
     # `query` is the OpenAPI 3.2 Path Item operation key for RFC 10008's
     # QUERY method; the detector accepts every 3.x document, so a spec
@@ -304,19 +303,6 @@ module Analyzer::Specification
       end
     end
 
-    # OpenAPI identifies a parameter by its name and location. An operation's
-    # declaration replaces the matching path-level one, including its schema
-    # and required flag; add_param's normal dedupe retains the first value.
-    private def override_inherited_params(params : Array(Param), operation_params : Array(Param))
-      operation_params.each do |param|
-        if index = params.index(param)
-          params[index] = param
-        else
-          params << param
-        end
-      end
-    end
-
     # Builds `scheme name => Param` from `components.securitySchemes`. An
     # `apiKey` scheme is a concrete request parameter (header/query/cookie);
     # token schemes (`http` bearer/basic, `oauth2`, `openIdConnect`) ride on the
@@ -453,13 +439,6 @@ module Analyzer::Specification
         content = read_file_content(path)
         process_document(path, content, parse_spec_yaml(content))
       end
-      @result
-    end
-
-    # An explicit document bypasses discovery and the scan-wide document list.
-    def analyze_contract(path : String, content : String, root : JSON::Any | YAML::Any)
-      @request_contract = true
-      process_document(path, content, root)
       @result
     end
 

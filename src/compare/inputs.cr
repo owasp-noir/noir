@@ -37,7 +37,8 @@ module Noir::Compare
         raise InvalidInput.new(reason)
       end
       content = locator.read_source(path) || raise InvalidInput.new("cannot read document as text")
-      root = if File.extname(path).downcase == ".json" || content.lstrip.starts_with?('{')
+      extension = File.extname(path).downcase
+      root = if extension == ".json" || (!extension.in?(".yaml", ".yml") && content.lstrip.starts_with?('{'))
                JSON.parse(content)
              else
                Analyzer::Specification::SpecificationEngine.parse_spec_yaml(content)
@@ -45,12 +46,12 @@ module Noir::Compare
       settings = options(File.dirname(File.expand_path(path)))
       coverage = OpenAPICoverage.new
       routes = if root.as_h? && root["openapi"]?.try(&.to_s.matches?(/\A3\.\d+\.\d+\z/))
-                 validate_paths(root, Analyzer::Specification::Oas3::HTTP_METHODS)
+                 validate_paths(root, swagger: false)
                  oas3 = Analyzer::Specification::Oas3.new(settings)
                  oas3.openapi_coverage = coverage
                  oas3.analyze_contract(path, content, root)
                elsif root.as_h? && root["swagger"]?.try(&.to_s) == "2.0"
-                 validate_paths(root, Analyzer::Specification::Oas2::HTTP_METHODS)
+                 validate_paths(root, swagger: true)
                  oas2 = Analyzer::Specification::Oas2.new(settings)
                  oas2.openapi_coverage = coverage
                  oas2.analyze_contract(path, content, root)
@@ -69,7 +70,8 @@ module Noir::Compare
 
     # The scan analyzers deliberately tolerate malformed entries. An explicit
     # contract must not turn a skipped operation into a code-only route.
-    private def validate_paths(root, methods)
+    private def validate_paths(root, *, swagger : Bool)
+      methods = swagger ? Analyzer::Specification::Oas2::HTTP_METHODS : Analyzer::Specification::Oas3::HTTP_METHODS
       paths = root["paths"]?.try(&.as_h?) || raise InvalidInput.new("expected a paths mapping")
       paths.each do |key, item|
         path = key.to_s
@@ -77,14 +79,14 @@ module Noir::Compare
         unless path.starts_with?('/') && item.as_h?
           raise InvalidInput.new("invalid path item #{path.inspect}")
         end
-        validate_parameters(item, path)
+        validate_parameters(item, path, swagger)
         item.as_h.each do |method, operation|
           name = method.to_s
           next if name.starts_with?("x-") || name.in?("$ref", "servers", "parameters", "summary", "description")
-          if name == "additionalOperations" && root["openapi"]?
-            operation.as_h.each { |verb, op| validate_parameters(op, "#{verb} #{path}") }
+          if name == "additionalOperations" && !swagger
+            operation.as_h.each { |verb, op| validate_parameters(op, "#{verb} #{path}", false) }
           elsif methods.includes?(name.downcase)
-            validate_parameters(operation, "#{name} #{path}")
+            validate_parameters(operation, "#{name} #{path}", swagger)
           else
             raise InvalidInput.new("unknown operation #{name} on #{path}")
           end
@@ -92,10 +94,24 @@ module Noir::Compare
       end
     end
 
-    private def validate_parameters(item, label)
+    private def valid_parameter?(param, swagger)
+      return false unless param.as_h?
+      if ref = param["$ref"]?
+        return !ref.as_s?.to_s.blank?
+      end
+      return false if param["name"]?.try(&.as_s?).to_s.blank?
+      if required = param["required"]?
+        return false if required.as_bool?.nil?
+      end
+      location = param["in"]?.try(&.as_s?)
+      return param["required"]?.try(&.as_bool?) == true if location == "path"
+      swagger ? location.in?("query", "header", "body", "formData") : location.in?("query", "header", "cookie")
+    end
+
+    private def validate_parameters(item, label, swagger)
       raise InvalidInput.new("expected a mapping for #{label}") unless item.as_h?
       if params = item["parameters"]?
-        unless params.as_a?.try(&.all? { |p| p.as_h? && (p["$ref"]? || (p["name"]? && p["in"]?)) })
+        unless params.as_a?.try(&.all? { |p| valid_parameter?(p, swagger) })
           raise InvalidInput.new("invalid parameters for #{label}")
         end
       end
