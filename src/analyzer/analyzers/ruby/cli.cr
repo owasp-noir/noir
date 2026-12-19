@@ -58,7 +58,7 @@ module Analyzer::Ruby
     # builtin argv / env.
     # ARGV supports both indexed reads and the common shift/fetch forms.
     # The latter are positional inputs too, but were previously invisible.
-    ARGV_ARGUMENT_READ = /\bARGV\s*(?:\[\s*(\d+)\s*\]|\.fetch\s*\(\s*(\d+)|\.(?:shift|pop|first|last)\b)/
+    ARGV_ARGUMENT_READ = /\bARGV\s*(?:\[\s*(\d+|[a-z_]\w*)\s*\]|\.fetch\s*\(\s*(\d+|[a-z_]\w*)|\.(?:shift|pop|first|last)\b)/
     # A plain `ENV["X"] = v` sets the variable for children; it is not
     # input. `==`, `=~` and `||=` (default-if-unset) still read it.
     ENV_INDEX = /\bENV\s*\[\s*["']([^"']+)["']\s*\](?!\s*=(?![=~>]))/
@@ -364,7 +364,8 @@ module Analyzer::Ruby
         if m = line.match(ARGV_ARGUMENT_READ)
           if ruby_code_position?(line, m.begin(0))
             index = m[1]? || m[2]? || "0"
-            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{index}", "", "argument"))
+            name = index.matches?(/\A\d+\z/) ? "arg#{index}" : "arg"
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(name, "", "argument"))
           end
         end
 

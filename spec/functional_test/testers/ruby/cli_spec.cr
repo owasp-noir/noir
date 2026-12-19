@@ -45,6 +45,7 @@ argv_endpoints = [
   build.call("cli://argv_app", [
     Param.new("arg0", "", "argument"),
     Param.new("arg1", "", "argument"),
+    Param.new("arg", "", "argument"),
   ]),
 ]
 
