@@ -29,4 +29,6 @@ api.namespace "/api" do
 end
 mount "/v1", api
 
+get "/docs", Routes::Documentation, :index
+
 Kemal.run

@@ -1,5 +1,5 @@
 fixture: fixtures/crystal/kemal_callees/
-counts: {techs: 1, endpoints: 5}
+counts: {techs: 1, endpoints: 6}
 options:
   include_callee: true
   only_techs: "crystal_kemal"
@@ -33,3 +33,7 @@ endpoints:
       - {name: "env.params.url", line: 25}
       - {name: "UserLookup.find", line: 26}
       - {name: "UserPresenter.render", line: 27}
+  - url: "/docs"
+    method: "GET"
+    callees:
+      - {name: "RealService.fetch", line: 4}

@@ -447,7 +447,7 @@ module Analyzer::Crystal
         # the cheap extension gate so non-Crystal paths never hit the
         # lexer. Prefer `get_files_by_extension(".cr")` at the call site.
         next unless path.ends_with?(".cr")
-        next if crystal_dependency_path?(path)
+        next unless scan_accepts?(path)
         begin
           # Cache-first: detector already warmed CodeLocator for most
           # .cr files. `read_file_content` prefers the cache and falls
