@@ -143,9 +143,9 @@ module Analyzer::Elixir
       in_triple_single = false
 
       content.each_line.with_index do |raw, index|
-        # Comments and string literals stripped; the few string-valued
+        # Keep quoted delimiters visible while removing comments, so the
         # options (`name: "…"`, scope and forward paths) are read off `raw`.
-        comment_stripped = Noir::ElixirCalleeExtractor.strip_comment(raw)
+        comment_stripped = Noir::LineComment.strip(raw, '#')
         if comment_stripped.includes?("\"\"\"")
           comment_stripped.scan("\"\"\"") { in_triple_double = !in_triple_double }
           next
@@ -156,7 +156,7 @@ module Analyzer::Elixir
         end
         next if in_triple_double || in_triple_single
 
-        line = comment_stripped
+        line = Noir::ElixirCalleeExtractor.strip_comment(comment_stripped)
 
         if current
           block, body_depth = current
