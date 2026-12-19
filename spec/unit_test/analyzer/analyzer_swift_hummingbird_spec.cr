@@ -199,4 +199,31 @@ describe "swift hummingbird analyzer" do
     File.delete(temp_file) if temp_file && File.exists?(temp_file)
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
+
+  it "ignores request reads inside string literals" do
+    instance = Analyzer::Swift::Hummingbird.new(create_test_options)
+
+    temp_dir = File.tempname("swift_hummingbird_string_param_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Hummingbird
+
+      func routes(_ router: Router<BasicRequestContext>) {
+          router.get("search") { request, context in
+              let example = "request.uri.queryParameters.get(\\"fake\\")"
+              let real = request.uri.queryParameters.get("real")
+              return "ok"
+          }
+      }
+      SWIFT
+
+    endpoint = instance.analyze_file(temp_file).first
+    endpoint.should_not be_nil
+    endpoint.not_nil!.params.map(&.name).should eq(["real"])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
 end
