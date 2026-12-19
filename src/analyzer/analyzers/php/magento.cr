@@ -112,8 +112,7 @@ module Analyzer::Php
     private def build_front_name_map : Hash(String, String)
       map = {} of String => String
 
-      get_files_by_extension(".xml").each do |path|
-        next unless File.basename(path) == "routes.xml"
+      get_files_by_basename("routes.xml").each do |path|
         next if PhpEngine.test_path?(base_relative_path(path))
 
         area = area_for_routes_path(path)
