@@ -720,7 +720,7 @@ module Analyzer::CSharp::Common
   private def local_string_value(name : String, file : String, before : String, depth : Int32) : String?
     start, params = enclosing_member(before)
     return if params.try(&.matches?(/\b#{Regex.escape(name)}\s*(?:=[^,]*)?(?:,|\z)/))
-    local = /\b(?:var|string)\s+#{Regex.escape(name)}\s*=\s*([^;]+);/
+    local = /\b(?:(?:const\s+)?(?:string|String|System\.String)|var)\s+#{Regex.escape(name)}\s*=\s*([^;]+);/
     last = nil
     before[start..].scan(local) { |m| last = m }
     if m = last
