@@ -402,6 +402,7 @@ module Analyzer::Python
       uses = Hash(::String, Array(Tuple(::String, Router))).new
       python_source_files.each do |path|
         source = read_file_content(path)
+        next unless source.includes?('@')
         lines = source.split("\n")
         docstrings = Helper.docstring_line_flags(lines)
         code = lines.map_with_index do |line, index|
