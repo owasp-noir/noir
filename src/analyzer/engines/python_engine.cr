@@ -1348,6 +1348,7 @@ module Analyzer::Python
 
         other_lines, docstrings = python_source_lines(other, content)
         bound = !Noir::PythonCallBindings.bindings(other_lines, name, nil, docstrings).empty?
+        bound ||= Noir::PythonCallBindings.attribute_rebinding?(other_lines, name)
         bound ||= other_lines.each_with_index.any? do |line, index|
           !docstrings[index]? && Noir::PythonCallBindings.code(line).matches?(global_binding_re)
         end

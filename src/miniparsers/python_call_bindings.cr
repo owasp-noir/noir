@@ -43,6 +43,21 @@ module Noir::PythonCallBindings
     end
   end
 
+  # Whether another module mutates a module-level table through an imported
+  # module attribute or a subscripted name, e.g. `main_app.ROUTES["/x"] = ...`.
+  def self.attribute_rebinding?(lines : Array(String), name : String) : Bool
+    escaped_name = Regex.escape(name)
+    attribute = /\b(?:[A-Za-z_]\w*\.)+#{escaped_name}\s*(?:[-+*\/%@&|^]|\/\/|\*\*|>>|<<)?=(?!=)/
+    subscript = /\b(?:[A-Za-z_]\w*\.)*#{escaped_name}(?:\s*\[[^\]]*\])+\s*(?:[-+*\/%@&|^]|\/\/|\*\*|>>|<<)?=(?!=)/
+    quote = 0_u8
+    triple = false
+    lines.each do |line|
+      text, quote, triple = code_without_strings(line, quote, triple)
+      return true if text.matches?(attribute) || text.matches?(subscript)
+    end
+    false
+  end
+
   # A statement that (re)binds one of `names`.
   def self.binding_regex(names : Array(String)) : Regex
     alt = names.map { |name| Regex.escape(name) }.join('|')
