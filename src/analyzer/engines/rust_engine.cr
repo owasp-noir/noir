@@ -96,11 +96,14 @@ module Analyzer::Rust
 
       roots = Set(String).new
       package_directories = cargo_package_dirs
+      workspace_manifests = manifests.to_h { |candidate| {candidate.root, candidate} }
       manifests.each do |manifest|
         # A virtual workspace can declare shared dependencies, but it is not
         # a crate and must not make every source beneath it analyzer-owned.
         next unless package_directories.includes?(manifest.root)
-        next unless dependencies.any? { |name| Noir::CargoDependency.declares_package_dependency?(manifest.content, name) }
+        scope = crate_scope_for(manifest.path)
+        workspace = cargo_manifest_dirs[scope]? == true ? workspace_manifests[scope]?.try(&.content) : nil
+        next unless dependencies.any? { |name| Noir::CargoDependency.declares_package_dependency?(manifest.content, name, workspace) }
         roots << manifest.root
       end
       roots

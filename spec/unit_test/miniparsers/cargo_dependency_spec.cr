@@ -41,6 +41,22 @@ describe Noir::CargoDependency do
       Noir::CargoDependency.declares?(MANIFEST, "tide").should be_true
     end
 
+    it "resolves renamed dependencies inherited from workspace dependencies" do
+      workspace = <<-TOML
+        [workspace.dependencies]
+        web = { package = "actix-web", version = "4" }
+        TOML
+      package = <<-TOML
+        [package]
+        name = "server"
+        [dependencies]
+        web.workspace = true
+        TOML
+
+      Noir::CargoDependency.declares_package_dependency?(package, "actix-web", workspace).should be_true
+      Noir::CargoDependency.declares_package_dependency?(package, "axum", workspace).should be_false
+    end
+
     it "does not find a crate that is not declared" do
       Noir::CargoDependency.declares?(MANIFEST, "nothing").should be_false
     end
