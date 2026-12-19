@@ -688,7 +688,7 @@ module Analyzer::Python
         source_lines = memoized_file_content(file_path).split("\n")
         docstring_lines = Helper.docstring_line_flags(source_lines)
         source_lines.map_with_index do |line, index|
-          if docstring_lines[index]?
+          if docstring_lines[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
             ""
           elsif line.includes?('#')
             strip_python_comment(line)
