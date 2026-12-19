@@ -37,6 +37,9 @@ module Analyzer::Aspnet
     REGISTER_DIRECTIVE_RE = /<%@\s*Register\b([\s\S]*?)%>/i
     DIRECTIVE_ATTR_RE     = /([\w:.-]+)\s*=\s*"([^"]*)"/
     VB_STRING_RE          = /"(?:[^"]|"")*"/
+    HTML_COMMENT_RE       = /<!--[\s\S]*?-->/
+    INLINE_SERVER_BLOCK_RE = /<%(?!@)([\s\S]*?)%>/
+    SERVER_SCRIPT_RE       = /<script\b[^>]*\brunat\s*=\s*["']?server["']?[^>]*>([\s\S]*?)<\/script>/i
 
     # Collection reads, in both indexer syntaxes. In every pattern below
     # the closing delimiter must follow the literal immediately:
@@ -167,14 +170,18 @@ module Analyzer::Aspnet
     # Whether this source proves the page it belongs to handles a POST.
     private def post_target?(path : String) : Bool
       content = read_file_content(path)
+      code_path = path
       if markup?(path)
-        return true if content.matches?(SERVER_FORM_RE)
-        return true if content.matches?(CONTENT_PAGE_RE)
+        markup = content.gsub(HTML_COMMENT_RE, " ")
+        return true if markup.matches?(SERVER_FORM_RE)
+        return true if markup.matches?(CONTENT_PAGE_RE)
+        code_path = vb_markup?(markup) ? "#{path}.vb" : "#{path}.cs"
+        content = markup_server_code(markup)
       end
 
       return false unless content.matches?(POST_HANDLING_RE)
 
-      code = case File.extname(path).downcase
+      code = case File.extname(code_path).downcase
              when ".cs"
                Noir::CSharpLexer.new(content).masked_source
              when ".vb"
@@ -320,7 +327,16 @@ module Analyzer::Aspnet
     end
 
     private def scan_source(path : String, buckets : ParamBuckets)
-      content = strip_comments(path, read_file_content(path))
+      raw = read_file_content(path)
+      scan_path = path
+      if markup?(path)
+        raw = raw.gsub(HTML_COMMENT_RE, " ")
+        scan_path = vb_markup?(raw) ? "#{path}.vb" : "#{path}.cs"
+        raw = markup_server_code(raw)
+      end
+      return if raw.empty?
+
+      content = strip_comments(scan_path, raw)
 
       {ALIASED_COLLECTION_RE, REQUEST_COLLECTION_RE}.each do |pattern|
         content.scan(pattern) do |match|
@@ -514,6 +530,17 @@ module Analyzer::Aspnet
         attributes[match[1].downcase] = match[2]
       end
       attributes
+    end
+
+    private def markup_server_code(markup : String) : String
+      blocks = [] of String
+      markup.scan(INLINE_SERVER_BLOCK_RE) { |match| blocks << match[1] }
+      markup.scan(SERVER_SCRIPT_RE) { |match| blocks << match[1] }
+      blocks.join("\n")
+    end
+
+    private def vb_markup?(content : String) : Bool
+      content.matches?(/<%@\s*(?:Page|Control|Master|WebHandler|WebService)\b[^%]*\bLanguage\s*=\s*["']?VB(?:Script)?["']?/i)
     end
 
     # Line comments only. A real lexer buys ~1% precision here: across the
