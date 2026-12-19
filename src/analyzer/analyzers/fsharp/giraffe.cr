@@ -23,6 +23,8 @@ module Analyzer::Fsharp
     FALLBACK_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH"]
 
     METHOD_FILTER_RE = /\b(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*>=>/
+    ROOT_MODULE_RE   = /^\s*module\s+([A-Za-z_][A-Za-z0-9_'.]*)\s*\z/
+    NESTED_MODULE_RE = /^\s*module\s+[A-Za-z_][A-Za-z0-9_'.]*\s*=/
 
     # Crystal recompiles an interpolated regex literal on every evaluation
     # (a full PCRE2 JIT compile). Both the stop-line matcher and the
@@ -314,7 +316,8 @@ module Analyzer::Fsharp
           ident = route_const_match[1]
           match_end = route_const_match.end(0)
           name = ident.split('.').last
-          resolved = string_constants[name]? || shared_constants[name]?
+          resolved = string_constants[ident]? || shared_constants[ident]? ||
+                     string_constants[name]? || shared_constants[name]?
           if resolved
             emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, resolved, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
           end
@@ -360,7 +363,32 @@ module Analyzer::Fsharp
           public_consts[name] = value
         end
       end
+
+      if module_name = source_module_name(text)
+        consts.to_a.each do |name, value|
+          consts["#{module_name}.#{name}"] = value
+        end
+        public_consts.to_a.each do |name, value|
+          public_consts["#{module_name}.#{name}"] = value
+        end
+      end
+
       {consts, public_consts}
+    end
+
+    # A file-level module gives unambiguous names to its constants across
+    # source files. Files with nested modules are left to the bare-name
+    # fallback until their lexical module scopes can be resolved safely.
+    private def source_module_name(text : String) : String?
+      root_name = nil
+      text.each_line do |line|
+        return if NESTED_MODULE_RE.matches?(line)
+        if match = ROOT_MODULE_RE.match(line)
+          return if root_name
+          root_name = match[1]
+        end
+      end
+      root_name
     end
 
     # True when `offset` begins a fresh token, i.e. the preceding char is
