@@ -253,10 +253,7 @@ module Analyzer::Python
     private def extract_endpoints_from_orphan_urlconfs : Array(Endpoint)
       endpoints = [] of Endpoint
 
-      candidates = all_files.select do |file|
-        next false unless file.ends_with?(".py")
-        next false if base_relative_path(file).includes?("/site-packages/")
-        next false if PythonEngine.python_test_path?(file, base_path_for(file))
+      candidates = python_source_files.select do |file|
         File.basename(file) == "urls.py" || file.includes?("/urls/")
       end
 
@@ -267,7 +264,7 @@ module Analyzer::Python
 
       # Dotted include() targets (`include("app.sub.urls")`) and
       # `from app.sub import urls` resolve against the scan root.
-      # Dedup by canonical (expanded) path. `all_files` entries and the
+      # Dedup by canonical (expanded) path. Source-index entries and the
       # paths `extract_endpoints` records when it follows an `include()`
       # can spell the same file differently (`./` prefix, trailing or
       # doubled slashes) depending on how the base path was passed, so a
