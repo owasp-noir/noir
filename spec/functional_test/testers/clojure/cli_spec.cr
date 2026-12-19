@@ -81,3 +81,10 @@ environ_alias_endpoints = [
   ]),
 ]
 FunctionalTester.new("fixtures/clojure/cli_environ_alias_fp/", {:techs => 1, :endpoints => environ_alias_endpoints.size}, environ_alias_endpoints).perform_tests
+
+# Clojure route and CLI analyzers both exclude `perf-test/` trees; benchmark
+# option declarations must not become an application's command-line surface.
+FunctionalTester.new("fixtures/clojure/cli_test_paths/", {
+  :techs     => 1,
+  :endpoints => 0,
+}, [] of Endpoint).perform_tests
