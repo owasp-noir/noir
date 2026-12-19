@@ -96,8 +96,9 @@ module Analyzer::Php
           next unless raw.matches?(CLI_HINT_RE)
           # Commented-out options and env reads are not code. Robo's
           # `@command` tag lives in a docblock, so it alone reads the raw text.
-          content = Noir::PhpCalleeExtractor.strip_comments(raw)
-          code = Noir::PhpLexer.new(content).masked.join
+          lexer = Noir::PhpLexer.new(raw)
+          content = lexer.without_comments(keep_docblocks: false)
+          code = lexer.masked.join
           next unless cli_evidence?(code)
 
           binary = php_binary_name(path)
