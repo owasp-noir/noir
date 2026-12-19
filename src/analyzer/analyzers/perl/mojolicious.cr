@@ -164,7 +164,7 @@ module Analyzer::Perl
     private def index_controller_callees : ControllerCalleeIndex
       callees = ControllerCalleeIndex.new
 
-      all_files.each do |path|
+      scan_target_files.each do |path|
         ext = File.extname(path)
         next unless ext == ".pl" || ext == ".pm" || ext == ".psgi" || ext == ".t"
         next if perl_test_path?(path, ext)
