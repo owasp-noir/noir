@@ -75,7 +75,8 @@ module Analyzer::Cpp
       Noir::CppCalleeExtractor.each_code_match(source, WEBSOCKET_REGEX) { |match| route_matches << {match.byte_begin(0), :websocket, match} }
       route_matches.sort_by!(&.[0])
 
-      route_matches.each do |route_offset, kind, route_match|
+      route_matches.each_with_index do |route_info, route_index|
+        route_offset, kind, route_match = route_info
         index = (line_offsets.bsearch_index { |offset| offset > route_offset } || line_offsets.size) - 1
         next unless lines[index]?
 
@@ -124,7 +125,8 @@ module Analyzer::Cpp
         end
         methods << "GET" if methods.empty?
 
-        handler_block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, search_start, next_route_offset(source, search_start))
+        route_limit = route_matches[route_index + 1]?.try(&.[0]) || source.bytesize
+        handler_block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, search_start, route_limit)
         route_params = handler_block ? collect_params_from_block(handler_block[0]) : [] of Param
         route_callees = if include_callee && handler_block
                           Noir::CppCalleeExtractor.callees_for_body(handler_block[0], path, handler_block[1])
@@ -148,18 +150,6 @@ module Analyzer::Cpp
         break if found
       end
       found
-    end
-
-    private def next_route_offset(source : String, search_start : Int32) : Int32
-      # search_start is a byte offset; use byte_index so the returned limit stays
-      # in byte space (consistent with the byte-based lambda extractor).
-      offsets = [
-        source.byte_index("CROW_ROUTE", search_start),
-        source.byte_index("CROW_BP_ROUTE", search_start),
-        source.byte_index("CROW_WEBSOCKET_ROUTE", search_start),
-        source.byte_index("route_dynamic", search_start),
-      ].compact
-      offsets.min? || source.bytesize
     end
 
     private def line_start_offsets(source : String) : Array(Int32)
