@@ -30,7 +30,7 @@ module Analyzer::Erlang
     MAX_HEAD_LINES    = 10
 
     BINARY_SEGMENT     = /\A(?:<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bB]?"((?:[^"\\]|\\.)*)")\z/
-    BINARY_VAR_SEGMENT = /\A<<\s*([A-Z][A-Za-z0-9_]*)\s*(?::[^\/,>]+)?\/binary\s*>>\z/
+    BINARY_VAR_SEGMENT = /\A<<\s*([A-Z][A-Za-z0-9_]*)\s*(?::[^\/,>]+)?\/(?:binary|bytes)\s*>>\z/
     VARIABLE           = /\A[A-Z][A-Za-z0-9_]*\z/
 
     PATH_SPLIT_RULES = Noir::TopLevelSplit::Rules.new(

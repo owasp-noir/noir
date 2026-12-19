@@ -266,15 +266,21 @@ describe "Analyzer::Erlang::Elli" do
         -module(underscore_elli).
         handle(Req, Args) -> route(elli_request:method(Req), elli_request:path(Req), Req, Args).
         route('GET', [<<"users">>, _IgnoredId], Req, _Args) ->
-            {ok, [], Req}.
+            {ok, [], Req};
+        route('POST', [<<"orders">>, <<OrderId/bytes>>], Req, _Args) ->
+            {ok, [], OrderId}.
         ERL
     }
 
     with_erlang_fixture(files) do |options|
       eps = Analyzer::Erlang::Elli.new(options).analyze
-      eps.size.should eq(1)
+      eps.size.should eq(2)
       eps[0].url.should eq("/users/:ignored_id")
       eps[0].params.map { |param| {param.name, param.param_type} }.should eq([{"ignored_id", "path"}])
+
+      bytes_ep = eps.find! { |ep| ep.method == "POST" }
+      bytes_ep.url.should eq("/orders/:order_id")
+      bytes_ep.params.map { |param| {param.name, param.param_type} }.should eq([{"order_id", "path"}])
     end
   end
 
