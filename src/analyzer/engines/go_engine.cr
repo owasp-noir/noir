@@ -171,6 +171,7 @@ module Analyzer::Go
 
   abstract class GoEngine < Analyzer
     include GoRouteDetails
+    @cached_go_sources : Hash(String, String)?
 
     # Conventional test-only trees that `go build` still compiles when
     # they are ordinary packages: `test/`, `tests/`, `e2e/`.
