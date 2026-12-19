@@ -173,6 +173,15 @@ describe Noir::RustRoutesMacro do
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/api/\")/items"]
   end
 
+  it "does not split raw route strings at embedded commas" do
+    source = <<-RUST
+      #[routes::routes(routes(r#"/quoted/"comma,segment"# => get(show)))]
+      struct Api;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/quoted/\"comma,segment"]
+  end
+
   it "ignores route attributes inside source strings and comments" do
     source = <<-RUST
       let sample = r#"#[routes::routes(routes("/string" => get(fake)))]

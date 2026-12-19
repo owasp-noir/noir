@@ -52,7 +52,7 @@ module Noir::RustRoutesMacro
       base_line = source[0, attr_open + 1 + r_open + 1].count('\n') + 1
       body = args[(r_open + 1)...r_close]
       entries = [] of Entry
-      Noir::TopLevelSplit.split_spans(body, ',', RULES).each do |part, off|
+      split_route_spans(body).each do |part, off|
         line = base_line + body[0, off.clamp(0, body.size)].count('\n')
         text = strip_comments(part).strip
         if text.starts_with?("$(")
@@ -250,6 +250,71 @@ module Noir::RustRoutesMacro
         entries << Entry.new(path, verb.upcase, arg, nil, line, arg.includes?("::") && modules.includes?(arg.split("::")[0]))
       end
     end
+  end
+
+  # Route entries are Rust fragments, so a generic quoted-string splitter
+  # mistakes quotes inside raw strings for their terminator. Keep offsets in
+  # character units, matching the rest of this extractor.
+  private def self.split_route_spans(text : String) : Array(Tuple(String, Int32))
+    chars = text.chars
+    spans = [] of Tuple(String, Int32)
+    stack = [] of Char
+    start = 0
+    i = 0
+    while i < chars.size
+      c = chars[i]
+      if raw_end = raw_string_end(chars, i)
+        i = raw_end
+        next
+      elsif c == '"'
+        i += 1
+        while i < chars.size
+          if chars[i] == '\\'
+            i += 2
+          elsif chars[i] == '"'
+            i += 1
+            break
+          else
+            i += 1
+          end
+        end
+        next
+      elsif c == '\''
+        if literal_end = char_literal_end(chars, i)
+          i = literal_end
+          next
+        end
+      elsif c == '/' && chars[i + 1]? == '/'
+        i += 2
+        i += 1 while i < chars.size && chars[i] != '\n'
+        next
+      elsif c == '/' && chars[i + 1]? == '*'
+        i += 2
+        depth = 1
+        while i < chars.size && depth > 0
+          if chars[i] == '/' && chars[i + 1]? == '*'
+            depth += 1
+            i += 2
+          elsif chars[i] == '*' && chars[i + 1]? == '/'
+            depth -= 1
+            i += 2
+          else
+            i += 1
+          end
+        end
+        next
+      elsif c.in?('(', '[', '{')
+        stack << (c == '(' ? ')' : c == '[' ? ']' : '}')
+      elsif c.in?(')', ']', '}')
+        stack.pop if stack.last? == c
+      elsif c == ',' && stack.empty?
+        spans << {chars[start...i].join, start}
+        start = i + 1
+      end
+      i += 1
+    end
+    spans << {chars[start..].join, start}
+    spans
   end
 
   # `"/path" => ...` and Rust raw string keys (`r##"/path"## => ...`).
