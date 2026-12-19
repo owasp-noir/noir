@@ -1,5 +1,6 @@
 require "./entry_point_syntax"
 require "./mcp_sdk_capability"
+require "./kotlin_source_mask"
 
 module Noir::KotlinMcpExtractor
   extend self
@@ -9,6 +10,14 @@ module Noir::KotlinMcpExtractor
 
   SDK   = "io.modelcontextprotocol.kotlin.sdk"
   KINDS = {"addTool" => "tool", "addPrompt" => "prompt", "addResource" => "resource", "addResourceTemplate" => "resource"}
+
+  # Skip non-MCP Kotlin files before building a tree-sitter tree. The SDK
+  # package must be imported in executable source; examples and comments are
+  # not evidence that this file registers capabilities.
+  def potential_source?(source : String) : Bool
+    marker = "import #{SDK}."
+    source.includes?(marker) && Noir::KotlinSourceMask.visible(source).includes?(marker)
+  end
 
   def extract(source : String) : Array(McpSdkCapability)
     entries = [] of McpSdkCapability
