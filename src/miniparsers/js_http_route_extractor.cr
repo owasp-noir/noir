@@ -170,7 +170,8 @@ module Noir
     # map is read key by key.
     def self.extract_runtime_serve(file_path : String, content : String, runtime : String, debug : Bool = false) : Array(Endpoint)
       return [] of Endpoint unless source_file?(file_path)
-      return [] of Endpoint unless content.includes?("#{runtime}.serve") || content.matches?(RUNTIME_SERVE_CALLS[runtime])
+      return [] of Endpoint unless content.includes?("#{runtime}.serve") ||
+                                   (content.includes?(runtime) && content.matches?(RUNTIME_SERVE_CALLS[runtime]))
       stripped = prepared_source(file_path, content, "#{runtime}.serve", debug)
       return [] of Endpoint unless stripped
       return [] of Endpoint if runtime == "Bun" && stripped.matches?(BUN_TEST_IMPORT)
