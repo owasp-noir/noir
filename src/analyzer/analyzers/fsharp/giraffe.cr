@@ -400,7 +400,11 @@ module Analyzer::Fsharp
     private def collect_string_constants(text : String) : Tuple(Hash(String, String), Hash(String, String))
       consts = {} of String => String
       public_consts = {} of String => String
+      code_only = mask_fsharp_strings(text.chars)
       text.scan(/\blet\s+(?:\[\s*<[^>\n]+>\]\s*)?((?:(?:mutable|rec|inline|private|internal)\s+)*)([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^=\n]+)?=\s*"((?:[^"\\]|\\.)*)"/) do |m|
+        start = m.begin(0)
+        next unless start && code_only[start]? == 'l'
+
         modifiers = m[1]
         name = m[2]
         value = m[3]
@@ -410,7 +414,7 @@ module Analyzer::Fsharp
         end
       end
 
-      if module_name = source_module_name(text)
+      if module_name = source_module_name(code_only)
         consts.to_a.each do |name, value|
           consts["#{module_name}.#{name}"] = value
         end
