@@ -128,7 +128,7 @@ module Noir
     BUN_TEST_IMPORT = /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]bun:test['"]/
 
     # `const NAME = new URLPattern({ pathname: "/p" })` or `new URLPattern("/p")`.
-    URL_PATTERN_DECL           = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*(?:\{\s*[^{}]*?\bpathname\s*:\s*)?(['"`])(\/[^'"`]*)\2/
+    URL_PATTERN_DECL           = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*(?:\{\s*[^{}]*?\bpathname\s*:\s*)?(['"`])([^'"`]+)\2/
     URL_PATTERN_CONST_DECL     = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*\{\s*[^{}]*?\bpathname\s*:\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\b/
     JS_IDENTIFIER_PATTERN      = /(?<![\w$.])[A-Za-z_$][\w$]*(?![\w$])/
     JS_EXEC_ALIAS_TEST_PATTERN = /(?<![!.])(?<![\w$])[A-Za-z_$][\w$]*(?![\w$])/
