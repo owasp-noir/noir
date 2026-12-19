@@ -17,7 +17,7 @@ module Analyzer::Kotlin
       end
       kotlin_sources = [] of Tuple(String, String, String)
       route_sources = [] of {String, String, String}
-      model_sources_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
+      model_sources_by_base = Hash(String, Array({String, String})).new { |hash, base| hash[base] = [] of {String, String} }
       project_constants = ConstantIndex.new
       raw_resources_by_base = Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})).new do |hash, key|
         hash[key] = [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
@@ -39,7 +39,9 @@ module Analyzer::Kotlin
         end
         route_sources << {path, base, content} if KotlinEngine.potential_ktor_route_file?(content)
         # The later model lookup only matches class/object declarations.
-        model_sources_by_base[base] << content if KotlinEngine.potential_type_declaration_file?(content)
+        if KotlinEngine.potential_type_declaration_file?(content)
+          model_sources_by_base[base] << {module_root_for(path, base), content}
+        end
       end
       KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
         next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))
@@ -78,11 +80,15 @@ module Analyzer::Kotlin
 
       parsed_by_base.each do |base, files|
         prefixes = MountPrefixes.new(files)
-        body_fields = receive_type_fields(files, model_sources_by_base[base]? || [] of String)
+        model_sources = model_sources_by_base[base]? || [] of {String, String}
+        body_fields_by_module = files.group_by(&.module_root).to_h do |module_root, module_files|
+          candidates = model_sources_for_module(model_sources, module_root, module_files)
+          {module_root, receive_type_fields(module_files, candidates)}
+        end
         files.each do |source|
           source.file.routes.each_with_index do |route, index|
             prefixes.for_route(source, index).each do |prefix, guard|
-              endpoint = build_endpoint(mounted(route, prefix), source.path, body_fields)
+              endpoint = build_endpoint(mounted(route, prefix), source.path, body_fields_by_module[source.module_root])
               endpoint.add_tag(Tag.new("auth", "Protected by #{guard}", "ktor_auth")) if guard
               @result << endpoint
             end
@@ -120,6 +126,35 @@ module Analyzer::Kotlin
         local.each { |resource, _root| selected << resource }
       end
       selected
+    end
+
+    # For each received DTO name, prefer declarations in the route module. A
+    # single external module can provide a shared model; duplicate external
+    # definitions stay unresolved so one service's fields never leak into
+    # another service's request body.
+    private def model_sources_for_module(
+      entries : Array({String, String}),
+      module_root : String,
+      files : Array(MountPrefixes::Source),
+    ) : Array(String)
+      names = files.flat_map do |source|
+        source.file.routes.compact_map { |route| route.body_type.try(&.model_key) }
+      end.to_set
+      return [] of String if names.empty?
+
+      leaves = names.map { |name| Regex.escape(name.split('.').last) }.uniq
+      selected = Set(String).new
+      leaves.each do |leaf|
+        declaration = /\b(?:class|object)\s+#{leaf}\b/
+        candidates = entries.select { |_, content| content.matches?(declaration) }
+        local = candidates.select { |root, _| root == module_root }
+        if local.empty?
+          next unless candidates.map(&.[0]).uniq.size == 1
+          local = candidates
+        end
+        local.each { |_, content| selected << content }
+      end
+      selected.to_a
     end
 
     # A route declared in `fun Route.userRoutes()` lives under every prefix
