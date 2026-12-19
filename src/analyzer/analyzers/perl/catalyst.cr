@@ -59,7 +59,7 @@ module Analyzer::Perl
         # One sanitize + one config collect per file. Previously
         # `collect_actions` re-sanitized and re-parsed configs for the
         # action walk, then the outer call did both again for composition.
-        lines = sanitize_perl_lines(content.lines)
+        lines = sanitize_perl_lines(content.lines).map { |line| PerlEngine.strip_line_comment(line) }
         collect_actions_and_configs(content, lines, path)
       end
       per_file.each do |file_actions, file_configs|
@@ -79,7 +79,7 @@ module Analyzer::Perl
     end
 
     def analyze_content(content : String, file_path : String) : Array(Endpoint)
-      lines = sanitize_perl_lines(content.lines)
+      lines = sanitize_perl_lines(content.lines).map { |line| PerlEngine.strip_line_comment(line) }
       actions, configs = collect_actions_and_configs(content, lines, file_path)
       analyze_actions(compose_actions(actions, configs))
     end
