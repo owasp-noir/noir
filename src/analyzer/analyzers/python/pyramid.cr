@@ -64,7 +64,6 @@ module Analyzer::Python
       route_map = RouteMap.new
 
       each_python_source do |path, current_base_path|
-
         content = read_file_content(path)
         next unless content.includes?("pyramid") || content.includes?(".add_route") || content.includes?(".add_static_view")
 
