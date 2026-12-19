@@ -243,18 +243,18 @@ module Noir
       aliases = Hash(String, ResolvedResource).new
       ambiguous = Set(String).new
       TreeSitterKotlinParameterExtractor.extract_imports_from(root, source).each do |import|
-        next if import.wildcard?
-        resource = resources[import.path]?
-        next unless resource
-        name = import.path.split('.').last
-        next if ambiguous.includes?(name)
-        if existing = aliases[name]?
-          unless existing == resource
-            aliases.delete(name)
-            ambiguous << name
+        if import.wildcard?
+          prefix = "#{import.path}."
+          resources.each do |key, resource|
+            next unless key.starts_with?(prefix)
+            suffix = key[prefix.size..]
+            add_resource_import_alias(aliases, ambiguous, suffix, resource)
+            add_resource_import_alias(aliases, ambiguous, suffix.split('.').last, resource)
           end
         else
-          aliases[name] = resource
+          resource = resources[import.path]?
+          next unless resource
+          add_resource_import_alias(aliases, ambiguous, import.path.split('.').last, resource)
         end
       end
 
@@ -268,6 +268,21 @@ module Noir
         end
       end
       resolved
+    end
+
+    private def add_resource_import_alias(aliases : Hash(String, ResolvedResource),
+                                          ambiguous : Set(String),
+                                          name : String,
+                                          resource : ResolvedResource)
+      return if ambiguous.includes?(name)
+      if existing = aliases[name]?
+        unless existing == resource
+          aliases.delete(name)
+          ambiguous << name
+        end
+      else
+        aliases[name] = resource
+      end
     end
 
     # `Type.NAME`, `pkg.Type.NAME` and bare names, with `"$OTHER/x"` and
