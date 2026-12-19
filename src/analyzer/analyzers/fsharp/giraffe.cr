@@ -457,7 +457,9 @@ module Analyzer::Fsharp
     end
 
     private def current_prefix(scope_stack : Array(SubRouteScope)) : String
-      scope_stack.map { |s| s[:prefix] }.join("")
+      String.build do |io|
+        scope_stack.each { |scope| io << scope[:prefix] }
+      end
     end
 
     private def current_prefix_params(scope_stack : Array(SubRouteScope)) : Array(Param)
