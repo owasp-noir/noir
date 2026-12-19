@@ -358,40 +358,40 @@ module Noir::CHttpSupport
   def methods_in(text : String) : Array(String)
     return [] of String unless text.includes?("method") || text.includes?("MHD_HTTP_METHOD_")
     methods = [] of String
-    text.scan(METHOD_RE) { |m| methods << (m[1]? || m[2]? || m[3]).upcase }
+    each_code_match(text, METHOD_RE) { |m| methods << (m[1]? || m[2]? || m[3]).upcase }
     methods.uniq
   end
 
   def params_in(text : String, unit : Unit? = nil) : Array(Param)
     params = [] of Param
     if text.includes?("mg_")
-      text.scan(VAR_RE) { |m| params << Param.new(m[2], "", m[1].matches?(/body|post/i) ? "form" : "query") }
+      each_code_match(text, VAR_RE) { |m| params << Param.new(m[2], "", m[1].matches?(/body|post/i) ? "form" : "query") }
       if text.includes?("mg_json_get")
-        text.scan(NAMED_RE[3][0]) { |m| params << Param.new(m[1], "", "json") }
+        each_code_match(text, NAMED_RE[3][0]) { |m| params << Param.new(m[1], "", "json") }
       end
     end
     if text.includes?("getParam")
-      text.scan(NAMED_RE[0][0]) { |m| params << Param.new(m[1], "", "query") }
+      each_code_match(text, NAMED_RE[0][0]) { |m| params << Param.new(m[1], "", "query") }
     end
     if text.includes?("Header") || text.includes?("header")
-      text.scan(NAMED_RE[1][0]) { |m| params << Param.new(m[1], "", "header") }
+      each_code_match(text, NAMED_RE[1][0]) { |m| params << Param.new(m[1], "", "header") }
     end
     if text.includes?("Cookie") || text.includes?("cookie")
-      text.scan(NAMED_RE[2][0]) { |m| params << Param.new(m[1], "", "cookie") }
+      each_code_match(text, NAMED_RE[2][0]) { |m| params << Param.new(m[1], "", "cookie") }
     end
     if text.includes?("cJSON_GetObjectItem")
-      text.scan(NAMED_RE[4][0]) { |m| params << Param.new(m[1], "", "json") }
+      each_code_match(text, NAMED_RE[4][0]) { |m| params << Param.new(m[1], "", "json") }
     end
     if text.includes?("MHD_lookup_connection_value")
-      text.scan(MHD_VALUE_RE) do |m|
+      each_code_match(text, MHD_VALUE_RE) do |m|
         param_name = resolve_mhd_param_name(m[2], unit)
         params << Param.new(param_name, "", MHD_KINDS[m[1]]) if param_name && !param_name.empty?
       end
     end
     if unit && text.includes?("MHD_create_post_processor")
-      text.scan(MHD_POST_PROC_RE) do |m|
+      each_code_match(text, MHD_POST_PROC_RE) do |m|
         if cb = body_of(unit, m[1])
-          cb[0].scan(MHD_POST_KEY_RE) do |km|
+          each_code_match(cb[0], MHD_POST_KEY_RE) do |km|
             key_name = km[1]? || km[2]?
             params << Param.new(key_name, "", "form") if key_name && !key_name.empty?
           end
@@ -420,7 +420,7 @@ module Noir::CHttpSupport
   def with_callees(unit : Unit, body : String) : String
     return body unless body.includes?('(')
     names = Set(String).new
-    body.scan(CALL_RE) { |m| names << m[1] }
+    each_code_match(body, CALL_RE) { |m| names << m[1] }
     extra = nil.as(Array(String)?)
     names.each do |name|
       next if name.starts_with?("mg_") || name.starts_with?("MHD_") || CppCalleeExtractor::RESERVED.includes?(name)
