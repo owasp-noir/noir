@@ -38,7 +38,7 @@ module Analyzer::Python
 
     # Verbs exposed as `@api.<verb>(...)` decorators. `api_operation`
     # (an explicit method list) is handled separately.
-    HTTP_DECORATOR_METHODS = %w[get post put patch delete head options]
+    HTTP_DECORATOR_METHODS  = %w[get post put patch delete head options]
     NINJA_SOURCE_MARKERS_RE = Regex.union("NinjaAPI", "Router")
 
     # Scalar annotations that, absent an explicit marker (`Query(...)`,

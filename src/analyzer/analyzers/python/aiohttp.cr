@@ -30,10 +30,10 @@ module Analyzer::Python
     # Path parameters use `{name}` in the route string and are recorded
     # as `path` params, matching Bottle / FastAPI conventions.
 
-    HTTP_METHOD_NAMES = %w[get post put delete patch head options]
+    HTTP_METHOD_NAMES         = %w[get post put delete patch head options]
     AIOHTTP_SOURCE_MARKERS_RE = Regex.union(
       ["aiohttp", "RouteTableDef", "web.", ".add_route(", ".add_routes(", ".add_static(", ".add_view("] +
-        HTTP_METHOD_NAMES.map { |method| ".add_#{method}(" }
+      HTTP_METHOD_NAMES.map { |method| ".add_#{method}(" }
     )
 
     # The route-discovery patterns below interpolate only the
