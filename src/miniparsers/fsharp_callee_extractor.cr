@@ -5,11 +5,12 @@ module Noir::FsharpCalleeExtractor
   extend self
   include Noir::CalleeExtractorBase
 
-  alias StripState = NamedTuple(block_comment_depth: Int32, triple_string: Bool)
+  alias StripState = NamedTuple(block_comment_depth: Int32, triple_string: Bool, verbatim_string: Bool)
 
   INITIAL_STATE = {
     block_comment_depth: 0,
     triple_string:       false,
+    verbatim_string:     false,
   }
 
   RESERVED = Set{
@@ -87,6 +88,7 @@ module Noir::FsharpCalleeExtractor
     chars = line.chars
     block_comment_depth = state[:block_comment_depth]
     triple_string = state[:triple_string]
+    verbatim_string = state[:verbatim_string]
     index = 0
     stripped = String::Builder.new
 
@@ -101,6 +103,14 @@ module Noir::FsharpCalleeExtractor
           block_comment_depth -= 1
           index += 1
         end
+      elsif verbatim_string
+        if char == '"'
+          if chars[index + 1]? == '"'
+            index += 1
+          else
+            verbatim_string = false
+          end
+        end
       elsif triple_string
         if triple_string_delimiter?(chars, index)
           triple_string = false
@@ -109,13 +119,18 @@ module Noir::FsharpCalleeExtractor
       elsif triple_string_delimiter?(chars, index)
         triple_string = true
         index += 2
+      elsif (char == '$' && chars[index + 1]? == '@' && chars[index + 2]? == '"') ||
+            (char == '@' && chars[index + 1]? == '$' && chars[index + 2]? == '"')
+        verbatim_string = true
+        index += 2
       elsif char == '/' && chars[index + 1]? == '/'
         break
       elsif char == '(' && chars[index + 1]? == '*'
         block_comment_depth += 1
         index += 1
       elsif char == '@' && chars[index + 1]? == '"'
-        index = skip_verbatim_string(chars, index + 1)
+        verbatim_string = true
+        index += 1
       elsif char == '"'
         index = skip_string(chars, index)
       else
@@ -125,7 +140,12 @@ module Noir::FsharpCalleeExtractor
       index += 1
     end
 
-    {stripped.to_s, {block_comment_depth: block_comment_depth, triple_string: triple_string}}
+    next_state = {
+      block_comment_depth: block_comment_depth,
+      triple_string:       triple_string,
+      verbatim_string:     verbatim_string,
+    }
+    {stripped.to_s, next_state}
   end
 
   private def triple_string_delimiter?(chars : Array(Char), index : Int32) : Bool
@@ -143,22 +163,6 @@ module Noir::FsharpCalleeExtractor
       elsif char == '\\'
         escaping = true
       elsif char == '"'
-        return i
-      end
-      i += 1
-    end
-
-    chars.size - 1
-  end
-
-  private def skip_verbatim_string(chars : Array(Char), index : Int32) : Int32
-    i = index + 1
-    while i < chars.size
-      if chars[i] == '"'
-        if chars[i + 1]? == '"'
-          i += 2
-          next
-        end
         return i
       end
       i += 1
