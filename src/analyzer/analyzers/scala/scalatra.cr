@@ -10,9 +10,9 @@ module Analyzer::Scala
     # (a full PCRE2 JIT compile), and this matcher used to be rebuilt for
     # every verb on every line — precompile the fixed set once at load time.
     ROUTE_PATTERNS = HTTP_METHODS.map do |method|
-      {method, /(?<![.\w])#{method}\s*\(\s*"([^"]+)"/}
+      {method, /(?<![.\w])#{method}\s*\(\s*s?"([^"]+)"/}
     end
-    ROUTE_CANDIDATE_RE = /(?<![.\w])(?:get|post|put|delete|patch|head|options)\s*\(\s*"/
+    ROUTE_CANDIDATE_RE = /(?<![.\w])(?:get|post|put|delete|patch|head|options)\s*\(\s*s?"/
 
     # One precompiled `Regex.union` scan replaces the three `includes?`
     # calls gating the `class`/`object`/`trait` declaration scan in
@@ -85,7 +85,7 @@ module Analyzer::Scala
           # Ensure it's not a method call on an object (e.g., cookies.get)
           next unless stripped_line.includes?(method)
           code_line.scan(route_pattern) do |route_match|
-            route_path = route_match[1]
+            route_path = normalize_scala_route_interpolations(route_match[1])
             # Only process if it looks like a URL path (starts with /)
             next unless route_path.starts_with?("/")
 
