@@ -83,7 +83,7 @@ module Analyzer::Perl
 
     def analyze_content(content : String, file_path : String, include_callee : Bool) : Array(Endpoint)
       raw_lines = content.lines
-      pod_blanked = sanitize_perl_lines(raw_lines)
+      pod_blanked = sanitize_perl_lines(raw_lines).map { |line| PerlEngine.strip_line_comment(line) }
       code_lines = code_only_lines(pod_blanked)
       offsets = line_offsets(content)
 
