@@ -111,7 +111,7 @@ module Analyzer::Php
           offsets = Noir::CharOffsets.new(content)
 
           scan(lines, path, root_url, endpoints, emit_env, lexer, offsets)
-          scan_artisan(lines, path, root_url, endpoints) if has_artisan
+          scan_artisan(lines, path, root_url, endpoints, lexer, offsets) if has_artisan
           scan_robo(raw.lines, path, root_url, endpoints) if has_robo
           scan_wp_cli(lines, path, root_url, endpoints) if has_wp
         rescue e
@@ -268,12 +268,17 @@ module Analyzer::Php
     # be stripped before any of the `=`/`?`/`*` modifier handling, or the
     # extracted name ends up containing the whole description string.
     private def scan_artisan(lines : Array(String), path : String, root_url : String,
-                             endpoints : Hash(String, Endpoint))
+                             endpoints : Hash(String, Endpoint), lexer : Noir::PhpLexer,
+                             offsets : Noir::CharOffsets)
+      line_start_byte = 0
       lines.each_with_index do |line, index|
         line_no = index + 1
-        next unless m = line.match(ARTISAN_SIGNATURE)
+        m = line.match(ARTISAN_SIGNATURE)
+        if m && executable_at?(lexer, offsets, line_start_byte, m)
+          parse_artisan_signature(m[2], path, root_url, endpoints, line_no)
+        end
 
-        parse_artisan_signature(m[2], path, root_url, endpoints, line_no)
+        line_start_byte += line.bytesize + 1 if index < lines.size - 1
       end
     end
 

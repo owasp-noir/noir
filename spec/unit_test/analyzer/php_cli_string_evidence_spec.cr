@@ -30,4 +30,22 @@ describe Analyzer::Php::Cli do
   ensure
     CodeLocator.instance.clear_all
   end
+
+  it "ignores Artisan signatures inside PHP strings" do
+    locator = CodeLocator.instance
+    locator.clear_all
+    locator.register_file("/repo/app/Console/PublishCommand.php", <<-'PHP')
+      <?php
+      class PublishCommand extends Command {
+          protected $signature = 'publish {post}';
+          private $documentation = "protected $signature = 'ghost {secret}'";
+      }
+      PHP
+
+    endpoints = Analyzer::Php::Cli.new(create_test_options).analyze
+    endpoints.map(&.url).should eq(["cli://Console/publish"])
+    endpoints.first.params.map(&.name).should eq(["post"])
+  ensure
+    CodeLocator.instance.clear_all
+  end
 end
