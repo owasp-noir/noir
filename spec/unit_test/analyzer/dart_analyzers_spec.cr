@@ -106,6 +106,17 @@ describe Analyzer::Dart::GetServer do
     endpoints, _ = scan_dart({"lib/routes.dart" => source}, analyzer: Analyzer::Dart::GetServer)
     endpoints.map(&.url).uniq!.should eq(["/real"])
   end
+
+  it "resolves path constant chains beyond five references" do
+    source = String.build do |io|
+      io << "const String PATH0 = '/v0';\n"
+      1.upto(8) { |index| io << "const String PATH#{index} = '$PATH#{index - 1}/#{index}';\n" }
+      io << "final pages = [GetPage(name: PATH8, page: () => Page())];\n"
+    end
+
+    endpoints, _ = scan_dart({"lib/routes.dart" => source}, analyzer: Analyzer::Dart::GetServer)
+    endpoints.map(&.url).uniq!.should eq(["/v0/1/2/3/4/5/6/7/8"])
+  end
 end
 
 describe Analyzer::Dart::DartFrog do

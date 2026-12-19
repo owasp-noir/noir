@@ -109,21 +109,56 @@ module Analyzer::Dart
     end
 
     # Resolve constant-to-constant interpolation to a fixpoint (a few
-    # passes settle chains like `B = '$A/x'`, `C = '$B/y'`). Capped so an
-    # unresolved/cyclic reference can't loop forever.
+    # links may separate a referenced constant from its definition. Resolve
+    # the dependency graph once; cycles are left as their original literals.
     private def resolve_const_interpolations(const_map : Hash(String, String))
-      5.times do
-        changed = false
-        const_map.each do |key, value|
-          next unless value.includes?('$')
-          resolved = resolve_interpolation(value, const_map)
-          if resolved != value
-            const_map[key] = resolved
-            changed = true
-          end
-        end
-        break unless changed
+      constants = const_map.dup
+      resolved = {} of String => String
+      stack = [] of String
+      active = Set(String).new
+      cyclic = Set(String).new
+
+      constants.each_key do |key|
+        resolve_const_value(key, constants, resolved, stack, active, cyclic)
       end
+
+      const_map.clear
+      resolved.each { |key, value| const_map[key] = value }
+    end
+
+    private def resolve_const_value(key : String,
+                                    constants : Hash(String, String),
+                                    resolved : Hash(String, String),
+                                    stack : Array(String),
+                                    active : Set(String),
+                                    cyclic : Set(String)) : String
+      return resolved[key] if resolved.has_key?(key)
+
+      if active.includes?(key)
+        cycle_start = stack.index!(key)
+        stack[cycle_start..].each { |member| cyclic << member }
+        return constants[key]
+      end
+
+      value = constants[key]?
+      return "" unless value
+
+      stack << key
+      active << key
+      result = value.gsub(INTERP_BRACE) do |match|
+        dependency = match[1].strip.split('.').last
+        constants.has_key?(dependency) ? resolve_const_value(dependency, constants, resolved, stack, active, cyclic) : match[0]
+      end
+      result = result.gsub(INTERP_BARE) do |match|
+        dependency = match[1]
+        constants.has_key?(dependency) ? resolve_const_value(dependency, constants, resolved, stack, active, cyclic) : match[0]
+      end
+      stack.pop
+      active.delete(key)
+
+      result = value if cyclic.includes?(key)
+      resolved[key] = result
+      result
     end
 
     # `static const NAME = '/path'` (and plain `const NAME = '/path'`)
