@@ -45,3 +45,9 @@ pub fn main() !void {
     });
     try listener.listen();
 }
+
+test "router registrations are not app routes" {
+    var testRouter = zap.Router.init(std.testing.allocator, .{});
+    defer testRouter.deinit();
+    try testRouter.handle_func_unbound("/test-only", ping);
+}

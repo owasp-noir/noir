@@ -161,11 +161,12 @@ module Analyzer::Zig
       stripped = prepared[:non_code]
       code_chars = prepared[:non_code_chars]
       line_starts = prepared[:line_starts]
+      test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
       all_fns = Noir::ZigCalleeExtractor.function_table_from(code_chars, path, line_starts)
 
       explicit = explicit_struct_regions(stripped, code_chars)
       emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, include_callee)
-      emit_router_routes(path, comment_stripped, code_chars, line_starts, all_fns, include_callee)
+      emit_router_routes(path, comment_stripped, code_chars, line_starts, all_fns, test_blocks, include_callee)
     end
 
     private def explicit_struct_regions(stripped : String, chars : Array(Char)) : Array(StructRegion)
@@ -319,13 +320,14 @@ module Analyzer::Zig
     end
 
     # `router.handle_func("/p", …)` / `handle_func_unbound("/p", handler)`.
-    private def emit_router_routes(path, comment_stripped, code_chars, line_starts, all_fns, include_callee)
+    private def emit_router_routes(path, comment_stripped, code_chars, line_starts, all_fns, test_blocks, include_callee)
       # Paths are read from `comment_stripped` (string contents kept), but the
       # `(`/`)` matching must run on the string-blanked char array — a paren
       # inside a string argument would otherwise corrupt the argument span.
       # Both strips share offsets, so `close` indexes `comment_stripped` too.
       # `code_chars` is the non-code strip already produced by `prepare`.
       comment_stripped.scan(HANDLE_FUNC_RE) do |m|
+        next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
         open_paren = (m.end(0) || 0) - 1
         close = Noir::ZigCalleeExtractor.find_matching(code_chars, open_paren, '(', ')')
         next if close.nil?
