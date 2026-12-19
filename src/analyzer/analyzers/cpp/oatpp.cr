@@ -22,9 +22,8 @@ module Analyzer::Cpp
 
     HTTP_VERBS = Set{"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
 
-    ENDPOINT_REGEX       = /\bENDPOINT\s*\(/
-    ENDPOINT_ASYNC_REGEX = /\bENDPOINT_ASYNC\s*\(/
-    PATH_PARAM_REGEX     = /\{([^{}\/]+)\}/
+    ENDPOINT_CALL_RE = /\b(ENDPOINT_ASYNC|ENDPOINT)\s*\(/
+    PATH_PARAM_REGEX = /\{([^{}\/]+)\}/
 
     # Precompiled unions for analyze_file's two per-file evidence gates, so
     # each costs a single PCRE2 match instead of up to two naive substring
@@ -40,7 +39,6 @@ module Analyzer::Cpp
         files = CPP_EXTENSIONS.flat_map { |ext| locator.files_by_extension(ext) }
 
         parallel_analyze(files) do |path|
-          next unless File.exists?(path)
           next if CEngine.test_path?(base_relative_path(path))
           analyze_file(path, include_callee)
         end
@@ -57,24 +55,23 @@ module Analyzer::Cpp
       return unless source.matches?(MACRO_EVIDENCE_RE)
 
       source = Noir::CppCalleeExtractor.strip_comments(source)
+      line_index = Noir::CppCalleeExtractor::LineIndex.new(source)
 
-      each_macro(source, ENDPOINT_REGEX) do |args, close_paren, call_start|
-        emit_endpoint(path, source, args, close_paren, call_start, include_callee, async: false)
-      end
-
-      each_macro(source, ENDPOINT_ASYNC_REGEX) do |args, close_paren, call_start|
-        emit_endpoint(path, source, args, close_paren, call_start, include_callee, async: true)
+      each_macro(source) do |args, close_paren, call_start, async|
+        emit_endpoint(path, source, args, close_paren, call_start, include_callee, line_index, async: async)
       end
     end
 
-    private def emit_endpoint(path : String, source : String, args : Array(String), close_paren : Int32, call_start : Int32, include_callee : Bool, async : Bool)
+    private def emit_endpoint(path : String, source : String, args : Array(String), close_paren : Int32,
+                              call_start : Int32, include_callee : Bool,
+                              line_index : Noir::CppCalleeExtractor::LineIndex, async : Bool)
       verb = parse_verb(args[0]?)
       return unless verb
       raw_path = unquote(args[1]?)
       return unless raw_path
 
       path_params = Noir::URLPath.params(raw_path, PATH_PARAM_REGEX)
-      line_number = Noir::CppCalleeExtractor.line_number_for(source, call_start)
+      line_number = Noir::CppCalleeExtractor.line_number_for(source, call_start, line_index)
       details = Details.new(PathInfo.new(path, line_number))
       endpoint = Endpoint.new(raw_path, verb, path_params.dup, details)
 
@@ -89,7 +86,7 @@ module Analyzer::Cpp
       end
 
       if include_callee
-        if block = Noir::CppCalleeExtractor.extract_block_after(source, close_paren)
+        if block = Noir::CppCalleeExtractor.extract_block_after(source, close_paren, line_index: line_index)
           body, start_line = block
           Noir::CppCalleeExtractor.attach_to(endpoint, Noir::CppCalleeExtractor.callees_for_body(body, path, start_line))
         end
@@ -98,16 +95,15 @@ module Analyzer::Cpp
       result << endpoint
     end
 
-    private def each_macro(source : String, regex : Regex, &block : Array(String), Int32, Int32 ->)
-      source.scan(regex) do |match|
-        call_start = source.char_index_to_byte_index(match.begin(0) || 0) || 0
-        open_paren = Noir::CppCalleeExtractor.find_next_code_char(source, '(', call_start)
-        next unless open_paren
+    private def each_macro(source : String, &block : Array(String), Int32, Int32, Bool ->)
+      Noir::CppCalleeExtractor.each_code_match(source, ENDPOINT_CALL_RE) do |match|
+        call_start = match.byte_begin(0)
+        open_paren = match.byte_end(0) - 1
         close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')')
         next unless close_paren
 
         args = split_top_level_args(source.byte_slice(open_paren + 1, close_paren - open_paren - 1))
-        block.call(args, close_paren, call_start)
+        block.call(args, close_paren, call_start, match[1] == "ENDPOINT_ASYNC")
       end
     end
 
@@ -119,10 +115,7 @@ module Analyzer::Cpp
     end
 
     private def unquote(raw : String?) : String?
-      return unless raw
-      s = raw.strip
-      return unless s.size >= 2 && s.starts_with?('"') && s.ends_with?('"')
-      s[1...-1]
+      Noir::CppCalleeExtractor.string_literal_value(raw)
     end
 
     # Parses a single oatpp parameter macro into a Param:

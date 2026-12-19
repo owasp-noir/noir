@@ -53,7 +53,6 @@ module Analyzer::Cpp
         files = CPP_EXTENSIONS.flat_map { |ext| locator.files_by_extension(ext) }
 
         parallel_analyze(files) do |path|
-          next unless File.exists?(path)
           next if CEngine.test_path?(base_relative_path(path))
           # The vendored single-header library defines the Server/Client classes
           # themselves; never scan it for routes (avoids FPs + a big perf hit).
@@ -73,18 +72,19 @@ module Analyzer::Cpp
       return unless source.matches?(VERB_CALL_EVIDENCE_RE)
 
       source = Noir::CppCalleeExtractor.strip_comments(source)
+      line_index = Noir::CppCalleeExtractor::LineIndex.new(source)
       using_ns = source.includes?("using namespace httplib")
       servers = collect_vars(source, SERVER_DECL_QUALIFIED, using_ns ? SERVER_DECL_BARE : nil)
       return if servers.empty?
       clients = collect_vars(source, CLIENT_DECL_QUALIFIED, using_ns ? CLIENT_DECL_BARE : nil)
       servers -= clients
 
-      source.scan(ROUTE_CALL_REGEX) do |match|
+      Noir::CppCalleeExtractor.each_code_match(source, ROUTE_CALL_REGEX) do |match|
         receiver = match[1]
         next unless servers.includes?(receiver)
 
         verb = VERBS[match[2]]? || next
-        call_start = source.char_index_to_byte_index(match.begin(0) || 0) || 0
+        call_start = match.byte_begin(0)
         open_paren = Noir::CppCalleeExtractor.find_next_code_char(source, '(', call_start)
         next unless open_paren
         close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')')
@@ -99,11 +99,11 @@ module Analyzer::Cpp
                                        else
                                          Noir::URLPath.rewrite_params(raw_path, Noir::URLPath::COLON_ASCII)
                                        end
-        line_number = Noir::CppCalleeExtractor.line_number_for(source, call_start)
+        line_number = Noir::CppCalleeExtractor.line_number_for(source, call_start, line_index)
         details = Details.new(PathInfo.new(path, line_number))
         endpoint = Endpoint.new(normalized_path, verb, path_params.dup, details)
 
-        handler_block = handler_body(source, args[1]?, open_paren, close_paren)
+        handler_block = handler_body(source, args[1]?, open_paren, close_paren, line_index)
         if handler_block
           body, start_line = handler_block
           collect_params(body).each { |param| endpoint.push_param(param) }
@@ -119,24 +119,25 @@ module Analyzer::Cpp
 
     # Resolves the handler's body: the inline lambda block when present,
     # otherwise the body of the named function passed as the handler argument.
-    private def handler_body(source : String, handler_arg : String?, open_paren : Int32, close_paren : Int32) : Tuple(String, Int32)?
-      if block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, open_paren, close_paren)
+    private def handler_body(source : String, handler_arg : String?, open_paren : Int32, close_paren : Int32,
+                             line_index : Noir::CppCalleeExtractor::LineIndex) : Tuple(String, Int32)?
+      if block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, open_paren, close_paren, line_index: line_index)
         return block
       end
 
       return unless handler_arg
       name = handler_arg.strip.lchop('&').strip
       return unless name.matches?(/\A[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*\z/)
-      Noir::CppCalleeExtractor.function_body(source, name.split("::").last)
+      Noir::CppCalleeExtractor.function_body(source, name.split("::").last, line_index: line_index)
     end
 
     # Collects identifiers declared with the qualified type (always) and the
     # bare type (only when `using namespace httplib` makes it unambiguous).
     private def collect_vars(source : String, qualified : Regex, bare : Regex?) : Set(String)
       vars = Set(String).new
-      source.scan(qualified) { |m| vars << m[1] }
+      Noir::CppCalleeExtractor.each_code_match(source, qualified) { |m| vars << m[1] }
       if bare
-        source.scan(bare) { |m| vars << m[1] }
+        Noir::CppCalleeExtractor.each_code_match(source, bare) { |m| vars << m[1] }
       end
       vars
     end
@@ -144,13 +145,7 @@ module Analyzer::Cpp
     # First argument of the route call: a normal `"..."` or raw `R"(...)"`
     # string literal. Returns nil for anything else (e.g. a variable).
     private def parse_path_arg(raw : String?) : String?
-      return unless raw
-      s = raw.strip
-      if s.starts_with?("R\"") && (open = s.index('(')) && (close = s.rindex(')'))
-        return s[(open + 1)...close] if close > open
-      end
-      return s[1...-1] if s.size >= 2 && s.starts_with?('"') && s.ends_with?('"')
-      nil
+      Noir::CppCalleeExtractor.string_literal_value(raw)
     end
 
     private def collect_params(body : String) : Array(Param)
@@ -162,10 +157,12 @@ module Analyzer::Cpp
                     line.includes?("path_params") ||
                     line.includes?("body")
 
-        line.scan(QUERY_ACCESSORS) { |m| add_param(params, Param.new(m[1], "", "query")) }
-        line.scan(HEADER_ACCESSORS) { |m| add_param(params, Param.new(m[1], "", "header")) }
-        line.scan(PATH_PARAM_ACCESS) { |m| add_param(params, Param.new(m[1], "", "path")) }
-        add_param(params, Param.new("body", "", "json")) if line.matches?(BODY_ACCESS)
+        Noir::CppCalleeExtractor.each_code_match(line, QUERY_ACCESSORS) { |m| add_param(params, Param.new(m[1], "", "query")) }
+        Noir::CppCalleeExtractor.each_code_match(line, HEADER_ACCESSORS) { |m| add_param(params, Param.new(m[1], "", "header")) }
+        Noir::CppCalleeExtractor.each_code_match(line, PATH_PARAM_ACCESS) { |m| add_param(params, Param.new(m[1], "", "path")) }
+        body_access = false
+        Noir::CppCalleeExtractor.each_code_match(line, BODY_ACCESS) { body_access = true }
+        add_param(params, Param.new("body", "", "json")) if body_access
       end
       params
     end

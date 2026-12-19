@@ -51,6 +51,7 @@ module Noir::CHttpSupport
     @defines : Hash(String, String)? = nil
     @newlines : Array(Int32)? = nil
     @function_index : Hash(String, Tuple(Int32, Int32, Int32))? = nil
+    @statement_boundaries : Array(Int32)? = nil
     @bodies : Hash(String, Tuple(String, Int32)?)? = nil
 
     def initialize(@source : String)
@@ -84,6 +85,19 @@ module Noir::CHttpSupport
 
     def bodies : Hash(String, Tuple(String, Int32)?)
       @bodies ||= {} of String => Tuple(String, Int32)?
+    end
+
+    # Byte offset after the preceding code-level `{`, `}`, or `;`. The same
+    # handler may contain many URI comparisons, so index boundaries once
+    # instead of walking backward from every comparison.
+    def statement_start_before(byte_offset : Int32) : Int32
+      boundaries = @statement_boundaries ||= begin
+        starts = [0]
+        CHttpSupport.each_code_match(@source, /[{};]/) { |match| starts << match.byte_end(0) }
+        starts
+      end
+      index = boundaries.bsearch_index { |start| start > byte_offset } || boundaries.size
+      boundaries[index - 1]? || 0
     end
   end
 
@@ -148,24 +162,8 @@ module Noir::CHttpSupport
 
   # Yields each match of `regex` in `source` whose start offset is outside
   # string and char literals, in a single forward cursor pass (O(N) total).
-  def each_code_match(source : String, regex : Regex, & : Regex::MatchData ->) : Nil
-    size = source.bytesize
-    cursor = 0
-
-    source.scan(regex) do |match|
-      target = match.byte_begin(0)
-      while cursor < target
-        case source.byte_at(cursor).unsafe_chr
-        when '"'
-          cursor = CppCalleeExtractor.skip_string(source, cursor, size)
-        when '\''
-          cursor = CppCalleeExtractor.skip_char_literal(source, cursor, size)
-        end
-        cursor += 1
-      end
-      next if cursor > target
-      yield match
-    end
+  def each_code_match(source : String, regex : Regex, &block : Regex::MatchData ->) : Nil
+    CppCalleeExtractor.each_code_match(source, regex, &block)
   end
 
   # 1-based line of a byte offset; `line_number_for` recounts from the start
@@ -374,40 +372,40 @@ module Noir::CHttpSupport
   def methods_in(text : String) : Array(String)
     return [] of String unless text.includes?("method") || text.includes?("MHD_HTTP_METHOD_")
     methods = [] of String
-    text.scan(METHOD_RE) { |m| methods << (m[1]? || m[2]? || m[3]).upcase }
+    each_code_match(text, METHOD_RE) { |m| methods << (m[1]? || m[2]? || m[3]).upcase }
     methods.uniq
   end
 
   def params_in(text : String, unit : Unit? = nil) : Array(Param)
     params = [] of Param
     if text.includes?("mg_")
-      text.scan(VAR_RE) { |m| params << Param.new(m[2], "", m[1].matches?(/body|post/i) ? "form" : "query") }
+      each_code_match(text, VAR_RE) { |m| params << Param.new(m[2], "", m[1].matches?(/body|post/i) ? "form" : "query") }
       if text.includes?("mg_json_get")
-        text.scan(NAMED_RE[3][0]) { |m| params << Param.new(m[1], "", "json") }
+        each_code_match(text, NAMED_RE[3][0]) { |m| params << Param.new(m[1], "", "json") }
       end
     end
     if text.includes?("getParam")
-      text.scan(NAMED_RE[0][0]) { |m| params << Param.new(m[1], "", "query") }
+      each_code_match(text, NAMED_RE[0][0]) { |m| params << Param.new(m[1], "", "query") }
     end
     if text.includes?("Header") || text.includes?("header")
-      text.scan(NAMED_RE[1][0]) { |m| params << Param.new(m[1], "", "header") }
+      each_code_match(text, NAMED_RE[1][0]) { |m| params << Param.new(m[1], "", "header") }
     end
     if text.includes?("Cookie") || text.includes?("cookie")
-      text.scan(NAMED_RE[2][0]) { |m| params << Param.new(m[1], "", "cookie") }
+      each_code_match(text, NAMED_RE[2][0]) { |m| params << Param.new(m[1], "", "cookie") }
     end
     if text.includes?("cJSON_GetObjectItem")
-      text.scan(NAMED_RE[4][0]) { |m| params << Param.new(m[1], "", "json") }
+      each_code_match(text, NAMED_RE[4][0]) { |m| params << Param.new(m[1], "", "json") }
     end
     if text.includes?("MHD_lookup_connection_value")
-      text.scan(MHD_VALUE_RE) do |m|
+      each_code_match(text, MHD_VALUE_RE) do |m|
         param_name = resolve_mhd_param_name(m[2], unit)
         params << Param.new(param_name, "", MHD_KINDS[m[1]]) if param_name && !param_name.empty?
       end
     end
     if unit && text.includes?("MHD_create_post_processor")
-      text.scan(MHD_POST_PROC_RE) do |m|
+      each_code_match(text, MHD_POST_PROC_RE) do |m|
         if cb = body_of(unit, m[1])
-          cb[0].scan(MHD_POST_KEY_RE) do |km|
+          each_code_match(cb[0], MHD_POST_KEY_RE) do |km|
             key_name = km[1]? || km[2]?
             params << Param.new(key_name, "", "form") if key_name && !key_name.empty?
           end
@@ -436,7 +434,7 @@ module Noir::CHttpSupport
   def with_callees(unit : Unit, body : String) : String
     return body unless body.includes?('(')
     names = Set(String).new
-    body.scan(CALL_RE) { |m| names << m[1] }
+    each_code_match(body, CALL_RE) { |m| names << m[1] }
     extra = nil.as(Array(String)?)
     names.each do |name|
       next if name.starts_with?("mg_") || name.starts_with?("MHD_") || CppCalleeExtractor::RESERVED.includes?(name)
@@ -476,7 +474,7 @@ module Noir::CHttpSupport
     source = unit.source
     delim_pos, delim_char = find_next_code_char_any(source, '{', ';', close)
     cond_stop = delim_pos || source.bytesize
-    cond_start = statement_start_before(source, call_start)
+    cond_start = unit.statement_start_before(call_start)
     prefix = source.byte_slice(cond_start, call_start - cond_start)
     # Skip non-branch value assignments and ternary expressions such as
     # `flags = mg_strcmp(hm->uri, mg_str("/")) == 0 ? MG_FS_DIR : ...;`.
@@ -516,35 +514,6 @@ module Noir::CHttpSupport
     end
 
     {nil, '\0'}
-  end
-
-  # Byte offset right after the previous statement boundary (`{`, `}`, `;`)
-  # outside string literals before `call_start`.
-  private def statement_start_before(source : String, call_start : Int32) : Int32
-    start = call_start - 1
-    in_string = false
-    ptr = source.to_unsafe
-    while start >= 0
-      char = ptr[start].unsafe_chr
-      if char == '"' && !escaped_quote?(source, start)
-        in_string = !in_string
-      elsif !in_string && char.in?('{', '}', ';')
-        break
-      end
-      start -= 1
-    end
-    start + 1
-  end
-
-  private def escaped_quote?(source : String, quote_idx : Int32) : Bool
-    backslashes = 0
-    j = quote_idx - 1
-    ptr = source.to_unsafe
-    while j >= 0 && ptr[j] == '\\'.ord.to_u8
-      backslashes += 1
-      j -= 1
-    end
-    backslashes.odd?
   end
 
   # The `{ ... }` branch guarded by the URI test, or the single statement
