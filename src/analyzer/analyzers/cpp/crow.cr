@@ -68,35 +68,29 @@ module Analyzer::Cpp
       line_offsets = line_start_offsets(source)
       bp_prefixes = source.includes?("CROW_BP_ROUTE") ? blueprint_prefixes(source) : nil
 
-      lines.each_with_index do |line, index|
-        next unless line.includes?("CROW_ROUTE") ||
-                    line.includes?("CROW_BP_ROUTE") ||
-                    line.includes?("route_dynamic") ||
-                    line.includes?("CROW_WEBSOCKET_ROUTE")
+      route_matches = [] of Tuple(Int32, Symbol, Regex::MatchData)
+      source.scan(BP_ROUTE_REGEX) { |match| route_matches << {match.byte_begin(0), :blueprint, match} }
+      source.scan(ROUTE_REGEX) { |match| route_matches << {match.byte_begin(0), :route, match} }
+      source.scan(ROUTE_DYNAMIC_REGEX) { |match| route_matches << {match.byte_begin(0), :dynamic, match} }
+      source.scan(WEBSOCKET_REGEX) { |match| route_matches << {match.byte_begin(0), :websocket, match} }
+      route_matches.sort_by!(&.[0])
 
-        websocket = false
-        if bp_match = line.match(BP_ROUTE_REGEX)
-          route_match = bp_match
-          # Blueprint routes are registered as `'/' + prefix + rule`, where the
-          # prefix walks up any `register_blueprint` nesting chain.
-          route_path = join_blueprint_prefix(bp_prefixes.try &.[bp_match[1]]?, bp_match[2])
-        elsif std_match = (line.match(ROUTE_REGEX) || line.match(ROUTE_DYNAMIC_REGEX))
-          route_match = std_match
-          route_path = std_match[1]
-        elsif ws_match = line.match(WEBSOCKET_REGEX)
-          route_match = ws_match
-          route_path = ws_match[1]
-          websocket = true
-        else
-          next
-        end
+      route_matches.each do |route_offset, kind, route_match|
+        index = (line_offsets.bsearch_index { |offset| offset > route_offset } || line_offsets.size) - 1
+        next unless lines[index]?
+
+        route_path = case kind
+                     when :blueprint
+                       # Blueprint routes are registered as `'/' + prefix + rule`,
+                       # where the prefix walks up any register_blueprint chain.
+                       join_blueprint_prefix(bp_prefixes.try &.[route_match[1]]?, route_match[2])
+                     else
+                       route_match[1]
+                     end
+        websocket = kind == :websocket
 
         normalized_path, path_params = normalize_path(route_path)
         details = Details.new(PathInfo.new(path, index + 1))
-        # line_offsets is byte-based; begin(0) is a char index within the line —
-        # convert the line prefix to its byte length so route_offset is a true
-        # byte offset consistent with the byte-based extractor/search below.
-        route_offset = line_offsets[index] + line[0, (route_match.begin(0) || 0)].bytesize
         search_start = route_offset + route_match[0].bytesize
 
         # The websocket handler is a chain of `.onopen/.onmessage/...` lambdas
@@ -111,13 +105,17 @@ module Analyzer::Cpp
 
         # `.methods(...)` may sit on the same line as the route or on one of the
         # following continuation lines before the handler lambda.
-        search_window = line
+        route_end = search_start
+        end_line = (line_offsets.bsearch_index { |offset| offset > route_end } || line_offsets.size) - 1
+        window_end = line_offsets[end_line + 1]? || source.bytesize
         (1..3).each do |offset|
-          break if index + offset >= lines.size
-          next_line = lines[index + offset]
+          next_index = end_line + offset
+          break if next_index >= lines.size
+          next_line = lines[next_index]
           break if route_line?(next_line)
-          search_window += " " + next_line
+          window_end = line_offsets[next_index + 1]? || source.bytesize
         end
+        search_window = source.byte_slice(route_offset, window_end - route_offset)
 
         methods = [] of String
         if methods_match = search_window.match(METHODS_REGEX)
