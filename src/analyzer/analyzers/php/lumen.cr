@@ -40,9 +40,11 @@ module Analyzer::Php
                                        file_path : String,
                                        include_callee : Bool,
                                        base_line : Int32 = 1,
-                                       depth : Int32 = 0) : Array(Endpoint)
+                                       depth : Int32 = 0,
+                                       php_mode : Bool = false) : Array(Endpoint)
       endpoints = [] of Endpoint
-      route_groups = extract_route_groups(content)
+      lexer = Noir::PhpLexer.new(content, php_mode: php_mode)
+      route_groups = extract_route_groups(content, lexer)
       offsets = Noir::CharOffsets.new(content)
 
       # 1. Verb routes: $router->get('/path', handler)
@@ -52,7 +54,7 @@ module Analyzer::Php
         route_match = offsets.match(verb_regex, pos)
         break unless route_match
 
-        if inside_group_body?(offsets.begin(route_match), route_groups)
+        if !lexer.in_code?(offsets.begin(route_match)) || inside_group_body?(offsets.begin(route_match), route_groups)
           pos = offsets.end(route_match)
           next
         end
@@ -81,7 +83,7 @@ module Analyzer::Php
         route_match = offsets.match(add_route_regex, pos)
         break unless route_match
 
-        if inside_group_body?(offsets.begin(route_match), route_groups)
+        if !lexer.in_code?(offsets.begin(route_match)) || inside_group_body?(offsets.begin(route_match), route_groups)
           pos = offsets.end(route_match)
           next
         end
@@ -119,29 +121,37 @@ module Analyzer::Php
         route_groups.each do |group|
           new_prefix = group.prefix.empty? ? prefix : build_full_path(prefix, group.prefix)
           group_base_line = base_line + offsets.line(group.body_start) - 1
-          endpoints.concat(analyze_routes_content(group.body, new_prefix, file_path, include_callee, group_base_line, depth + 1))
+          endpoints.concat(analyze_routes_content(group.body, new_prefix, file_path, include_callee, group_base_line, depth + 1, true))
         end
       end
 
       endpoints
     end
 
-    private def extract_route_groups(content : String) : Array(RouteGroup)
+    private def extract_route_groups(content : String, lexer : Noir::PhpLexer) : Array(RouteGroup)
       groups = [] of RouteGroup
       group_regex = /\$router\s*->\s*group\s*\(/mi
+      offsets = Noir::CharOffsets.new(content)
       pos = 0
 
       loop do
-        group_match = content.match(group_regex, pos)
+        group_match = offsets.match(group_regex, pos)
         break unless group_match
 
-        info = extract_group_array_and_closure(content, group_match.end(0))
+        group_start = offsets.begin(group_match)
+        group_end = offsets.end(group_match)
+        unless lexer.in_code?(group_start)
+          pos = group_end
+          next
+        end
+
+        info = extract_group_array_and_closure(content, group_end)
         if info
           prefix, body, body_start, body_end, after = info
           groups << RouteGroup.new(prefix, body, body_start, body_end)
           pos = after
         else
-          pos = group_match.end(0)
+          pos = group_end
         end
       end
 
