@@ -47,6 +47,10 @@ describe "swift_cli ArgumentParser names" do
           @Option(name: [.customShort("n"), .customLong("itemName")],
                   help: "Item name")
           var itemName: String?
+          @Option(
+              name: .customLong("outputFile"),
+              help: "Output file")
+          var outputPath: String?
           @Flag(name: [.short, .customLong("dryRun")])
           var dryRun = false
           @Flag var includeOrderID = false
@@ -70,7 +74,7 @@ describe "swift_cli ArgumentParser names" do
     runner.analyze
     runner.endpoints.select(&.method.==("CLI")).to_h { |e| {e.url, e.params.map(&.name)} }.should eq({
       "cli://tool"              => [] of String,
-      "cli://tool/export-items" => ["itemName", "dryRun", "include-order-id"],
+      "cli://tool/export-items" => ["itemName", "outputFile", "dryRun", "include-order-id"],
     })
   ensure
     CodeLocator.instance.reset_files
