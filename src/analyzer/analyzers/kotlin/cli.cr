@@ -65,7 +65,7 @@ module Analyzer::Kotlin
           code = Noir::KotlinSourceMask.code_only(content)
           next unless code.matches?(LIBRARY_SIGNAL_RE)
 
-          binary = kotlin_binary_name(content, path)
+          binary = kotlin_binary_name(code, path)
           root_url = "cli://#{binary}"
           emit_env = !code.matches?(WEB_FRAMEWORK_RE)
           scan(code.lines, path, binary, root_url, endpoints, emit_env)
