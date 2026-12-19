@@ -327,8 +327,10 @@ module Analyzer::Elixir
       code = strip_trailing_comment(line).strip
       return if code.empty?
 
-      if match = code.match(/^@([A-Za-z_]\w*)\s+["']([^"']*)["']/)
-        bindings["@#{match[1]}"] = match[2]
+      if match = code.match(/^@([A-Za-z_]\w*)\s+(.+)$/)
+        if value = literal_string_expression(match[2])
+          bindings["@#{match[1]}"] = value
+        end
       elsif code.includes?("Keyword.get")
         if match = code.match(/^(\w+)\s*=\s*Keyword\.get\([^,]+,\s*:\w+\s*,\s*["']([^"']+)["']\s*\)/)
           key = code.match(/Keyword\.get\([^,]+,\s*:(\w+)/).try(&.[1])
@@ -337,8 +339,10 @@ module Analyzer::Elixir
           key = code.match(/Keyword\.get\([^,]+,\s*:(\w+)/).try(&.[1])
           bindings[match[1]] = key.try { |name| keyword_overrides[name]? } || match[2]
         end
-      elsif match = code.match(/^(\w+)\s*=\s*["']([^"']+)["']/)
-        bindings[match[1]] = match[2]
+      elsif match = code.match(/^(\w+)\s*=\s*(.+)$/)
+        if value = literal_string_expression(match[2])
+          bindings[match[1]] = value
+        end
       end
 
       if code.includes?("\\\\")
@@ -346,6 +350,22 @@ module Analyzer::Elixir
           bindings[default_match[1]] = default_match[2]
         end
       end
+    end
+
+    # Resolve only a complete concatenation of quoted literals. Returning
+    # nil for expressions containing variables avoids treating the first
+    # literal fragment as the whole route prefix.
+    private def literal_string_expression(expression : String) : String?
+      parts = expression.split("<>")
+      return if parts.empty?
+
+      value = String::Builder.new
+      parts.each do |part|
+        match = part.strip.match(/^["']([^"']*)["']$/)
+        return unless match
+        value << match[1]
+      end
+      value.to_s
     end
 
     private def statement_open?(buffer : String) : Bool

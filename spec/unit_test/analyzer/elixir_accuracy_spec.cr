@@ -178,7 +178,7 @@ describe "Phoenix module attribute scope paths" do
       "lib/app_web/router.ex" => <<-ELIXIR,
         defmodule AppWeb.Router do
           use AppWeb, :router
-          @api_prefix "/api"
+          @api_prefix "/api/" <> "v1"
           @admin_prefix "/admin"
 
           scope @api_prefix, AppWeb do
@@ -194,7 +194,7 @@ describe "Phoenix module attribute scope paths" do
 
     routes.should eq([
       "GET /admin/users",
-      "GET /api/health",
+      "GET /api/v1/health",
     ])
   end
 end
