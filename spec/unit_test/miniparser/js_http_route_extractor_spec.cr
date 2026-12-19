@@ -244,6 +244,20 @@ describe Noir::JSHttpRouteExtractor do
       endpoints.first.params.map(&.name).should eq(["id"])
     end
 
+    it "finds URLPattern paths after other options" do
+      code = <<-JS
+        const http = require('http');
+        const userPattern = new URLPattern({ baseURL: 'https://example.com', pathname: '/api/users/:id' });
+        http.createServer((req, res) => {
+          if (userPattern.test(req.url)) res.end('user');
+        });
+        JS
+
+      endpoints = Noir::JSHttpRouteExtractor.extract("server.js", code)
+      endpoints.map { |endpoint| {endpoint.method, endpoint.url} }.should eq([{"GET", "/api/users/:id"}])
+      endpoints.first.params.map(&.name).should eq(["id"])
+    end
+
     it "resolves URLPattern paths through object string constants" do
       code = <<-JS
         const ROUTES = { user: '/api/users/:id' };
