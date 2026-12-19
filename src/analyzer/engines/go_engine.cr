@@ -177,6 +177,8 @@ module Analyzer::Go
     @import_path_by_dir = Hash(String, String?).new
     @import_path_by_dir_mutex = Mutex.new
 
+    GO_RECEIVER_DECLARATION_RE = /\bfunc\s*\(/
+
     # Conventional test-only trees that `go build` still compiles when
     # they are ordinary packages: `test/`, `tests/`, `e2e/`.
     # Shopify/toxiproxy parks a bench router in `test/e2e/endpoint.go`
@@ -1547,16 +1549,15 @@ module Analyzer::Go
     def collect_package_controller_methods(file_contents : Hash(String, String)) : Hash(String, Hash(String, Array(String)))
       result = Hash(String, Hash(String, Array(String))).new
       # Cheap gate: a file with controller methods must contain a method
-      # receiver. gofmt always writes those as `func (recv Type) Name(`,
-      # so files without `func (` can't define controller methods and
-      # are skipped before paying for a tree-sitter parse. The parses run
+      # receiver. The regex accepts Go's optional whitespace after `func`,
+      # so both formatted and compact declarations are found. The parses run
       # on the worker threads; the merge below stays in file order.
-      receivers = file_contents.keys.select { |path| file_contents[path].includes?("func (") }
+      receivers = file_contents.keys.select { |path| content_matches?(file_contents[path], GO_RECEIVER_DECLARATION_RE) }
       parsed = prefetch_sources(receivers, file_contents) do |_path, content|
         Noir::TreeSitterGoRouteExtractor.extract_controller_methods(content)
       end
       file_contents.each do |path, content|
-        next unless content.includes?("func (")
+        next unless content_matches?(content, GO_RECEIVER_DECLARATION_RE)
         methods = parsed[path]? || Noir::TreeSitterGoRouteExtractor.extract_controller_methods(content)
         next if methods.empty?
         dir = File.dirname(path)
@@ -1585,7 +1586,7 @@ module Analyzer::Go
       result = Hash(String, Hash(String, Array(Noir::GoCalleeExtractor::FunctionBody))).new
       return result unless callees_needed?
       file_contents.each do |path, content|
-        next unless content.includes?("func (")
+        next unless content_matches?(content, GO_RECEIVER_DECLARATION_RE)
         methods = Noir::GoCalleeExtractor.collect_method_bodies(content, path)
         next if methods.empty?
         dir = File.dirname(path)
