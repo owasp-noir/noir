@@ -51,6 +51,7 @@ module Analyzer::Clojure
     # Defroutes reached only through a `context`: not served at the root.
     @context_only = Set(String).new
     @expanding = Set(String).new
+    @compojure_aliases = Set(String).new
 
     def analyze
       include_callee = callees_needed?
@@ -60,6 +61,7 @@ module Analyzer::Clojure
 
         content = read_file_content(path)
         next unless compojure_source?(content)
+        @compojure_aliases = compojure_aliases(content)
 
         sources << {path, content}
       end
@@ -216,6 +218,23 @@ module Analyzer::Clojure
       Noir::ClojureScanner.mask_code(content).matches?(COMPOJURE_SOURCE_RE)
     end
 
+    private def compojure_aliases(source : String) : Set(String)
+      aliases = Set{"compojure.core", "compojure.api.sweet"}
+      code = Noir::ClojureScanner.mask_code(source)
+      code.scan(/\[(compojure\.(?:core|api\.sweet))\s+:as\s+([A-Za-z_][\w.\-]*)/) do |match|
+        aliases << match[2]
+      end
+      aliases
+    end
+
+    private def route_method_for(symbol : String, base : String) : String?
+      if slash = symbol.rindex('/')
+        namespace = symbol[0...slash]
+        return unless @compojure_aliases.includes?(namespace)
+      end
+      ROUTE_METHODS[base]?
+    end
+
     private def scan_forms(source : String, start_index : Int32, end_index : Int32, prefix : String, path : String, include_callee : Bool)
       i = start_index
       while i < end_index
@@ -268,7 +287,7 @@ module Analyzer::Clojure
               scan_forms(source, after_symbol, form_end, prefix, path, include_callee)
             end
           else
-            if route_method = ROUTE_METHODS[base]?
+            if route_method = route_method_for(symbol, base)
               add_route(source, i, after_symbol, form_end, prefix, path, route_method, include_callee)
             else
               scan_forms(source, after_symbol, form_end, prefix, path, include_callee)
