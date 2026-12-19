@@ -322,6 +322,43 @@ describe "Phoenix route macro module scopes" do
 
     routes.should eq(["GET /two"])
   end
+
+  it "rejects ambiguous bare macro names but keeps qualified calls" do
+    routes = scan_phoenix_routes({
+      "lib/one_macros.ex" => <<-ELIXIR,
+        defmodule App.OneMacros do
+          defmacro routes do
+            quote do
+              get "/one", OneController, :index
+            end
+          end
+        end
+        ELIXIR
+      "lib/two_macros.ex" => <<-ELIXIR,
+        defmodule App.TwoMacros do
+          defmacro routes do
+            quote do
+              get "/two", TwoController, :index
+            end
+          end
+        end
+        ELIXIR
+      "lib/unqualified_router.ex" => <<-ELIXIR,
+        defmodule App.UnqualifiedRouter do
+          use AppWeb, :router
+          routes()
+        end
+        ELIXIR
+      "lib/qualified_router.ex" => <<-ELIXIR,
+        defmodule App.QualifiedRouter do
+          use AppWeb, :router
+          App.OneMacros.routes()
+        end
+        ELIXIR
+    })
+
+    routes.should eq(["GET /one"])
+  end
 end
 
 describe "Phoenix channel topic resolution" do

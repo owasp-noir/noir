@@ -16,6 +16,7 @@ module Analyzer::Elixir
     # Store mapping of route -> controller/action for parameter extraction
     @route_map : Hash(RouteMapKey, ControllerAction) = Hash(RouteMapKey, ControllerAction).new
     @route_macros : Hash(String, RouteMacro) = Hash(String, RouteMacro).new
+    @ambiguous_route_macro_names = Set(String).new
     @route_macro_names = Set(String).new
     @route_using_modules = Set(String).new
     # Plug.Router modules a `forward` can mount; the Plug analyzer emits
@@ -719,6 +720,7 @@ module Analyzer::Elixir
 
     private def collect_route_macros : Nil
       @route_macros.clear
+      @ambiguous_route_macro_names.clear
 
       files = get_files_by_extension(".ex").reject { |path| elixir_test_path?(path) }
 
@@ -813,7 +815,24 @@ module Analyzer::Elixir
         nil
       end
       per_file.each do |local|
-        local.each { |key, mc| @route_macros[key] = mc }
+        local.each do |key, route_macro|
+          if key.includes?('.')
+            @route_macros[key] = route_macro
+            next
+          end
+
+          next if @ambiguous_route_macro_names.includes?(key)
+          if existing = @route_macros[key]?
+            if existing.module_name != route_macro.module_name
+              @route_macros.delete(key)
+              @ambiguous_route_macro_names << key
+            else
+              @route_macros[key] = route_macro
+            end
+          else
+            @route_macros[key] = route_macro
+          end
+        end
       end
 
       @route_macro_names.clear
@@ -825,6 +844,7 @@ module Analyzer::Elixir
           @route_macro_names << key
         end
       end
+      @ambiguous_route_macro_names.each { |name| @route_macro_names << name }
     end
 
     private def parse_macro_param_names(signature : String) : Array(String)
