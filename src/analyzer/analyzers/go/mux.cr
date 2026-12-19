@@ -57,7 +57,7 @@ module Analyzer::Go
       framework_dirs = framework_package_dirs(file_contents, IMPORT_MARKER)
       # Route and static-file parses of every candidate file, on the worker
       # threads; the pass below consumes them (see `prefetch_route_sources`).
-      prefetched = prefetch_route_sources(file_contents, framework_dirs, IMPORT_MARKER, ROUTE_METHODS, verb_calls: false) do |path, content|
+      prefetched = prefetch_route_sources(file_contents, framework_dirs, ROUTE_METHODS, verb_calls: false) do |path, content|
         {extract_mux_routes(content, ts_groups_for_directory(package_groups, File.dirname(path)), string_seed),
          Noir::TreeSitterGoRouteExtractor.extract_mux_statics(content)}
       end
@@ -68,7 +68,7 @@ module Analyzer::Go
         content = file_contents[path]?
         next unless content
         dir = File.dirname(path)
-        next unless framework_route_source_candidate?(content, dir, framework_dirs, IMPORT_MARKER, ROUTE_METHODS, verb_calls: false)
+        next unless framework_route_source_candidate?(content, dir, framework_dirs, ROUTE_METHODS, verb_calls: false)
         lines = GoEngine.strip_comments(content).lines
         last_endpoint = Endpoint.new("", "")
 

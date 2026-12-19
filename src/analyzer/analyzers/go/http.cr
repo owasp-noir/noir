@@ -154,7 +154,7 @@ module Analyzer::Go
       file_contents.each do |path, content|
         dir = File.dirname(path)
         next unless Noir::TreeSitterGoRouteExtractor.net_http_route_source?(content)
-        if framework_route_source_candidate?(content, dir, framework_dirs, IMPORT_MARKER, ROUTE_METHODS)
+        if framework_route_source_candidate?(content, dir, framework_dirs, ROUTE_METHODS)
           route_dirs << dir
         end
       end
@@ -163,7 +163,7 @@ module Analyzer::Go
       request_bodies = Noir::GoRequestParamExtractor.lazy_package_bodies_for_dirs(file_contents, route_dirs)
       # Route parses of every candidate file, on the worker threads; the pass
       # below consumes them (see `prefetch_route_sources`).
-      prefetched = prefetch_route_sources(file_contents, framework_dirs, IMPORT_MARKER, ROUTE_METHODS) do |path, content|
+      prefetched = prefetch_route_sources(file_contents, framework_dirs, ROUTE_METHODS) do |path, content|
         dir = File.dirname(path)
         Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(
           content,
@@ -178,7 +178,7 @@ module Analyzer::Go
         content = file_contents[path]?
         next unless content
         dir = File.dirname(path)
-        next unless framework_route_source_candidate?(content, dir, framework_dirs, IMPORT_MARKER, ROUTE_METHODS)
+        next unless framework_route_source_candidate?(content, dir, framework_dirs, ROUTE_METHODS)
 
         external_fns = ts_function_bodies_for_directory(package_bodies, dir)
         external_methods = ts_controller_method_bodies_for_directory(package_bodies, dir)

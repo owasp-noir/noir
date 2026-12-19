@@ -1370,7 +1370,6 @@ module Analyzer::Go
     # and in what order, is unchanged.
     def prefetch_route_sources(file_contents : Hash(String, String),
                                framework_dirs : Set(String),
-                               import_marker : String | Array(String),
                                extra_methods : Array(String),
                                verb_calls : Bool = true,
                                &extract : String, String -> T) : Hash(String, T) forall T
@@ -1378,7 +1377,7 @@ module Analyzer::Go
         next false if go_test_path?(path)
         content = file_contents[path]?
         next false if content.nil?
-        framework_route_source_candidate?(content, File.dirname(path), framework_dirs, import_marker, extra_methods, verb_calls)
+        framework_route_source_candidate?(content, File.dirname(path), framework_dirs, extra_methods, verb_calls)
       end
       prefetch_sources(candidates, file_contents, &extract)
     end
@@ -1401,20 +1400,19 @@ module Analyzer::Go
     def framework_route_source_candidate?(content : String,
                                           dir : String,
                                           framework_dirs : Set(String),
-                                          import_marker : String | Array(String),
                                           extra_methods : Array(String),
                                           verb_calls : Bool = true) : Bool
-      return false unless framework_dirs.includes?(dir) || framework_import?(content, import_marker)
+      return false unless framework_dirs.includes?(dir)
       go_route_source_candidate?(content, extra_methods, verb_calls)
     end
 
-    def each_framework_route_file(file_contents, framework_dirs, marker, methods, &block : String, String, String ->)
+    def each_framework_route_file(file_contents, framework_dirs, methods, &block : String, String, String ->)
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
         content = file_contents[path]?
         next unless content
         dir = File.dirname(path)
-        next unless framework_route_source_candidate?(content, dir, framework_dirs, marker, methods)
+        next unless framework_route_source_candidate?(content, dir, framework_dirs, methods)
         Noir::TreeSitter.with_go_tree(content) { block.call(path, content, dir) }
       end
     end

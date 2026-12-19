@@ -38,7 +38,7 @@ module Analyzer::Go
         content = file_contents[path]?
         next unless content
         dir = File.dirname(path)
-        next unless framework_route_source_candidate?(content, dir, framework_dirs, IMPORT_MARKER, ["Handle", "Static"])
+        next unless framework_route_source_candidate?(content, dir, framework_dirs, ["Handle", "Static"])
         file_endpoints = [] of Endpoint
         file_public_dirs = [] of Hash(String, String)
         lines = GoEngine.strip_comments(content).lines

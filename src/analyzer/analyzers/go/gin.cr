@@ -44,7 +44,7 @@ module Analyzer::Go
       field_prefixes = BuilderFieldIndex.new
       builder_prefixes_by_dir = resolve_router_builder_prefixes(file_contents, package_groups, BUILDER_TYPES, uncalled, router_fields, field_prefixes)
       package_paths = file_contents.keys.group_by { |file| File.dirname(file) }
-      each_framework_route_file(file_contents, framework_dirs, IMPORT_MARKER, ["Handle", "Static"]) do |path, content, dir|
+      each_framework_route_file(file_contents, framework_dirs, ["Handle", "Static"]) do |path, content, dir|
         lines = GoEngine.strip_comments(content).lines
         last_endpoints = [] of Endpoint
 

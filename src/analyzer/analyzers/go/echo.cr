@@ -34,7 +34,7 @@ module Analyzer::Go
       resolver = Noir::GoRequestParamExtractor::Resolver.new(named_scope.bodies, file_contents, named_scope.import_dirs, "echo", named_scope.structs)
       package_paths = file_contents.keys.group_by { |file| File.dirname(file) }
       router_fields = package_router_fields(file_contents, ROUTER_TYPES, named_scope.import_dirs, package_groups)
-      each_framework_route_file(file_contents, framework_dirs, IMPORT_MARKER, ["Add", "Match", "Static", "File"]) do |path, content, dir|
+      each_framework_route_file(file_contents, framework_dirs, ["Add", "Match", "Static", "File"]) do |path, content, dir|
         lines = GoEngine.strip_comments(content).lines
         last_endpoints = [] of Endpoint
 

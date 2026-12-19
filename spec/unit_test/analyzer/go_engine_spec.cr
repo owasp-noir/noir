@@ -12,8 +12,8 @@ class GoEngineSpecHarness < Analyzer::Go::GoEngine
     group_decl_file?(content, group_method, seed, group_call, group_seed_call)
   end
 
-  def test_framework_route_source_candidate?(content : String, dir : String, dirs : Set(String), marker : String)
-    framework_route_source_candidate?(content, dir, dirs, marker, [] of String)
+  def test_framework_route_source_candidate?(content : String, dir : String, dirs : Set(String))
+    framework_route_source_candidate?(content, dir, dirs, [] of String)
   end
 end
 
@@ -116,7 +116,7 @@ describe Analyzer::Go::GoEngine do
       dirs = harness.framework_package_dirs(files, "github.com/labstack/echo")
 
       dirs.should eq(Set{ "/app" })
-      harness.test_framework_route_source_candidate?("router.GET(\"/phantom\", handler)", "/docs", dirs, "github.com/labstack/echo").should be_false
+      harness.test_framework_route_source_candidate?("router.GET(\"/phantom\", handler)", "/docs", dirs).should be_false
     end
   end
 
