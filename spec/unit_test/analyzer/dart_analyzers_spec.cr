@@ -353,6 +353,19 @@ describe Analyzer::Dart::Angel3 do
     endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Angel3)
     endpoints.map(&.url).should eq(["/real"])
   end
+
+  it "recognizes explicitly typed group router parameters" do
+    source = <<-DART
+      import 'package:angel3_framework/angel3_framework.dart';
+      final app = Angel();
+      app.group('/api', (Router router) {
+        router.get('/items', (req, res) => 'ok');
+      });
+      DART
+
+    endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Angel3)
+    endpoints.map(&.url).should eq(["/api/items"])
+  end
 end
 
 describe Analyzer::Dart::DartFrog do

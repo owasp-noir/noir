@@ -240,7 +240,7 @@ module Analyzer::Dart
     private def closure_param(arg : String) : String?
       stripped = arg.strip
       return unless stripped.starts_with?('(')
-      if m = stripped.match(/\A\(\s*([A-Za-z_]\w*)/)
+      if m = stripped.match(/\A\(\s*(?:(?:final\s+)?[A-Za-z_]\w*(?:\s*<[^>]+>)?\??\s+)?([A-Za-z_]\w*)/)
         return m[1]
       end
       nil
