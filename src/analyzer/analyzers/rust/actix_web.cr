@@ -2,6 +2,7 @@ require "../../engines/rust_engine"
 require "../../../ext/tree_sitter/tree_sitter"
 require "../../../miniparsers/rust_callee_extractor_ts"
 require "../../../miniparsers/rust_routes_macro_extractor"
+require "../../../miniparsers/rust_code_view"
 
 module Analyzer::Rust
   # actix-web analyzer (tree-sitter port). actix-web wires routes via
@@ -692,10 +693,11 @@ module Analyzer::Rust
 
     private def import_aliases(source : String) : Hash(String, String)
       aliases = {} of String => String
-      source.scan(/\buse\s+([^;{}]+?)\s+as\s+([A-Za-z_]\w*)\s*;/) do |m|
+      code = Noir::RustCodeView.mask_non_code(source)
+      code.scan(/\buse\s+([^;{}]+?)\s+as\s+([A-Za-z_]\w*)\s*;/) do |m|
         aliases[m[2]] = m[1].strip
       end
-      source.scan(/\buse\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)+)\s*;/) do |m|
+      code.scan(/\buse\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)+)\s*;/) do |m|
         ref = m[1].strip
         aliases[ref_leaf(ref)] = ref unless ref.includes?("::*")
       end
