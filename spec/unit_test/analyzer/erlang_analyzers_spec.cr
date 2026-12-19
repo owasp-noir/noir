@@ -383,19 +383,25 @@ describe "Analyzer::Erlang::Elli" do
         route('GET', [<<"users">>, _IgnoredId], Req, _Args) ->
             {ok, [], Req};
         route('POST', [<<"orders">>, <<OrderId/bytes>>], Req, _Args) ->
-            {ok, [], OrderId}.
+            {ok, [], OrderId};
+        route('PUT', [<<"attachments">>, <<_FileName/binary>>], Req, _Args) ->
+            {ok, [], Req}.
         ERL
     }
 
     with_erlang_fixture(files) do |options|
       eps = Analyzer::Erlang::Elli.new(options).analyze
-      eps.size.should eq(2)
+      eps.size.should eq(3)
       eps[0].url.should eq("/users/:ignored_id")
       eps[0].params.map { |param| {param.name, param.param_type} }.should eq([{"ignored_id", "path"}])
 
       bytes_ep = eps.find! { |ep| ep.method == "POST" }
       bytes_ep.url.should eq("/orders/:order_id")
       bytes_ep.params.map { |param| {param.name, param.param_type} }.should eq([{"order_id", "path"}])
+
+      underscore_ep = eps.find! { |ep| ep.method == "PUT" }
+      underscore_ep.url.should eq("/attachments/:file_name")
+      underscore_ep.params.map { |param| {param.name, param.param_type} }.should eq([{"file_name", "path"}])
     end
   end
 
