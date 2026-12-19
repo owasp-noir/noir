@@ -59,6 +59,17 @@ describe Analyzer::Dart::Helper do
       source = %q(final sample = "request.readAsString()";)
       Analyzer::Dart::Helper.request_params(source).should be_empty
     end
+
+    it "deduplicates repeated input reads without losing order" do
+      source = String.build do |io|
+        1200.times do
+          io << "request.url.queryParameters['id']; request.headers['x-token'];\n"
+        end
+      end
+
+      params = Analyzer::Dart::Helper.request_params(source).map { |param| {param.name, param.param_type} }
+      params.should eq([{"id", "query"}, {"x-token", "header"}])
+    end
   end
 
   describe ".find_matching_paren" do

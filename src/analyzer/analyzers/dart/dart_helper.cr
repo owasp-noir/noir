@@ -1,6 +1,7 @@
 require "../../../utils/path_scope"
 require "../../../utils/top_level_split"
 require "../../../utils/char_offsets"
+require "set"
 require "../../../miniparsers/dart_comments"
 require "../../../miniparsers/dart_callee_extractor"
 
@@ -269,8 +270,11 @@ module Analyzer::Dart
       source_chars = source.chars
       code_chars = Noir::DartComments.strip(source, mask_literals: true).chars
       params = [] of Param
+      seen = Set({String, String}).new
       add = ->(name : String, type : String) do
-        params << Param.new(name, "", type) unless params.any? { |p| p.name == name && p.param_type == type }
+        if seen.add?({name, type})
+          params << Param.new(name, "", type)
+        end
       end
       source.scan(QUERY_PARAM_REGEX) { |m| add.call(m[1], "query") if code_match?(source_chars, code_chars, m) }
       source.scan(HEADER_VALUE_REGEX) { |m| add.call(m[1], "header") if code_match?(source_chars, code_chars, m) }
