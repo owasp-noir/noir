@@ -36,7 +36,8 @@ module Analyzer::Fsharp
     # `\A`) anchors each match to the exact byte offset passed to
     # `Regex#match_at_byte_index`, mirroring what `\A` did against a
     # freshly sliced `cleaned[i..]` remainder -- but without the slice.
-    SUB_ROUTE_RE = /\G(subRoute(?:Ci|f)?)\s+"([^"]+)"\s*([\(\[])/
+    SUB_ROUTE_RE       = /\G(subRoute(?:Ci|f)?)\s+"([^"]+)"\s*([\(\[])/
+    SUB_ROUTE_CONST_RE = /\G(subRoute(?:Ci|f)?)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*([\(\[])/
     # `GET_HEAD` is Giraffe's own Endpoint-Routing combinator for
     # `[ GET; HEAD ]`; it must come first in the alternation so `GET` cannot
     # claim its prefix. `VERB_METHODS` maps a matched token to the verbs it
@@ -186,6 +187,33 @@ module Analyzer::Fsharp
           end
         end
 
+        # A path constant may also supply a mounted route prefix. If it
+        # cannot be resolved statically, skip that handler scope so child
+        # routes are not reported with a misleading relative path.
+        sub_const_match = if first_char == 's'
+                            SUB_ROUTE_CONST_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
+                          end
+        if sub_const_match && token_boundary?(cleaned, i)
+          combinator = sub_const_match[1]
+          ident = sub_const_match[2]
+          opener = sub_const_match[3]
+          match_end = sub_const_match.end(0)
+          prefix = resolve_string_constant(ident, string_constants, shared_constants)
+          if match_end && prefix
+            if push_subroute_scope(scope_stack, cleaned_chars, combinator, prefix, opener, match_end)
+              i = match_end
+              next
+            end
+          elsif match_end
+            open_abs = match_end - 1
+            close_pos = opener == "(" ? find_matching_paren(cleaned_chars, open_abs) : find_matching_bracket(cleaned_chars, open_abs)
+            if close_pos
+              i = close_pos + 1
+              next
+            end
+          end
+        end
+
         # `VERB >=> choose [ ... ]` — an HTTP verb applied to an entire
         # `choose` block. This is the canonical Giraffe idiom (e.g.
         # `GET >=> choose [ route "/" ...; route "/ping" ... ]`), and
@@ -300,9 +328,7 @@ module Analyzer::Fsharp
         if route_const_match && token_boundary?(cleaned, i)
           ident = route_const_match[1]
           match_end = route_const_match.end(0)
-          name = ident.split('.').last
-          resolved = string_constants[ident]? || shared_constants[ident]? ||
-                     string_constants[name]? || shared_constants[name]?
+          resolved = resolve_string_constant(ident, string_constants, shared_constants)
           if resolved
             emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, resolved, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
           end
@@ -359,6 +385,16 @@ module Analyzer::Fsharp
       end
 
       {consts, public_consts}
+    end
+
+    private def resolve_string_constant(ident : String, local : Hash(String, String),
+                                        shared : Hash(String, String)) : String?
+      return value if value = local[ident]?
+      return value if value = shared[ident]?
+
+      dot = ident.rindex('.')
+      name = dot ? ident[(dot + 1)..] : ident
+      local[name]? || shared[name]?
     end
 
     # A file-level module gives unambiguous names to its constants across
