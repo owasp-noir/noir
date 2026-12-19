@@ -30,25 +30,29 @@ module Analyzer::Erlang
 
       # {is a TEST conditional, current branch is TEST-only}
       frames = [] of Tuple(Bool, Bool)
+      test_only_depth = 0
       result = String::Builder.new(text.bytesize)
       text.each_line(chomp: false) do |line|
-        masked = frames.any?(&.[1])
+        masked = test_only_depth > 0
         if line.includes?('-')
           line.scan(DIRECTIVE) do |m|
             if m[1]?
               frames << {true, true}
+              test_only_depth += 1
             elsif m[2]?
               frames << {true, false}
             elsif m[3]?
               frames << {false, false}
             elsif m[4]?
               if (top = frames.last?) && top[0]
-                frames[-1] = {true, !top[1]}
+                next_test_only = !top[1]
+                test_only_depth += next_test_only ? 1 : -1
+                frames[-1] = {true, next_test_only}
               end
             else
-              frames.pop?
+              test_only_depth -= 1 if (top = frames.pop?) && top[1]
             end
-            masked ||= frames.any?(&.[1])
+            masked ||= test_only_depth > 0
           end
         end
         if masked

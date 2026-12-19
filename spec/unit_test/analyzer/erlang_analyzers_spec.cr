@@ -62,10 +62,11 @@ describe "Analyzer::Erlang::Helper" do
   end
 
   it "masks -ifdef(TEST) blocks while keeping line numbers intact" do
-    src = "-module(m).\n-ifdef(TEST).\nfoo() -> bar.\n-else.\nbaz() -> ok.\n-endif.\nafter() -> ok.\n"
+    src = "-module(m).\n-ifdef(TEST).\nfoo() -> bar.\n-if(OTHER).\nnested() -> bar.\n-endif.\n-else.\nbaz() -> ok.\n-endif.\nafter() -> ok.\n"
     masked = Analyzer::Erlang::Helper.mask_ifdef_test(src)
     masked.lines.size.should eq(src.lines.size)
     masked.should_not contain("foo()")
+    masked.should_not contain("nested()")
     masked.should contain("baz() -> ok.")
     masked.should contain("after() -> ok.")
   end
