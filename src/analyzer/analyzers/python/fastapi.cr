@@ -72,108 +72,104 @@ module Analyzer::Python
       module_level_routers = Set(Tuple(::String, ::String)).new
 
       begin
-        # Iterate through all Python files in all base paths. Pulls from
-        # the detector-built file_map so subtree pruning and
-        # --exclude-path apply to this pass too.
+        # Resolve each production source to its owning scan base once. This
+        # avoids rescanning files beneath overlapping base paths.
         python_files = python_source_files
         router_names = router_class_names(python_files)
         custom_router_names = router_names.reject(&.ends_with?("Router"))
         router_classes = router_names.map { |name| Regex.escape(name) }.join("|")
         router_ctor_re = /\b(?:fastapi\.)?(?:#{router_classes})\s*\(/
         router_instance_re = /(#{PYTHON_VAR_NAME_REGEX})(?::#{DOT_NATION})?=(?:fastapi\.)?(#{router_classes})\(/
-        base_paths.each do |current_base_path|
-          python_files.each do |path|
-            next unless path_under_root?(path, current_base_path)
-            source = read_file_content(path)
+        each_python_source do |path, current_base_path|
+          source = read_file_content(path)
 
-            # This pass only discovers FastAPI app and APIRouter instances.
-            # Resolving imports for every Python module is wasted work when
-            # it cannot declare either one. Keep project-defined router
-            # subclasses in the gate too: their names need not contain
-            # "Router" (for example, `class UserAPI(APIRouter)`).
-            custom_router_name_present = custom_router_names.any? { |name| source.includes?(name) }
-            next unless source.includes?("FastAPI") || source.includes?("Router") || custom_router_name_present
+          # This pass only discovers FastAPI app and APIRouter instances.
+          # Resolving imports for every Python module is wasted work when
+          # it cannot declare either one. Keep project-defined router
+          # subclasses in the gate too: their names need not contain
+          # "Router" (for example, `class UserAPI(APIRouter)`).
+          custom_router_name_present = custom_router_names.any? { |name| source.includes?(name) }
+          next unless source.includes?("FastAPI") || source.includes?("Router") || custom_router_name_present
 
-            import_modules = find_fastapi_imported_modules(current_base_path, path, source)
-            codelines = source.split("\n")
-            codelines.each_with_index do |original_line, index|
-              next if original_line.lstrip.starts_with?("#")
+          import_modules = find_fastapi_imported_modules(current_base_path, path, source)
+          codelines = source.split("\n")
+          codelines.each_with_index do |original_line, index|
+            next if original_line.lstrip.starts_with?("#")
 
-              line = original_line.gsub(" ", "")
-              router_constructor = line.includes?("Router(")
-              if !router_constructor && custom_router_name_present && line.includes?("=")
-                router_constructor = custom_router_names.any? { |name| line.includes?("#{name}(") }
-              end
-              effective_line = original_line
-              if original_line.includes?("=") && router_constructor && original_line.matches?(router_ctor_re)
-                effective_line = join_until_python_call_closes(codelines, index, original_line)
-                line = effective_line.gsub(" ", "")
-              end
-              match = line.includes?("FastAPI(") ? line.match(FASTAPI_INSTANCE_RE) : nil
-              parameter_app = false
-              if match.nil? && (line.includes?(":FastAPI") || line.includes?(":fastapi.FastAPI"))
-                match = line.match(FASTAPI_PARAM_RE)
-                parameter_app = !match.nil?
-              end
-              unless match.nil?
-                fastapi_instance_name = match[1]
-                if include_router_map.has_key?(path)
-                  include_router_map[path][fastapi_instance_name] ||= Router.new("")
-                else
-                  include_router_map[path] = {fastapi_instance_name => Router.new("")}
-                end
-
-                # Record every FastAPI app instance as a routing root.
-                # A single project frequently mounts several apps
-                # (`app`, `api`, `frontend` in Netflix/dispatch) and a
-                # stray `app = FastAPI()` may even live in a deep helper
-                # module — seeding prefix configuration from ALL of
-                # them (below) keeps that helper's instance from
-                # hijacking the one true base file.
-                #
-                # Don't `break` — a single file can declare both
-                # `app = FastAPI()` and one or more
-                # `router = APIRouter(prefix="/api")` instances, and the
-                # APIRouter detection further down must still run on the
-                # remaining lines.
-                app_key = {path, fastapi_instance_name}
-                # A parameter app (`lifespan(app: FastAPI)` in a top-level
-                # helper) is no project root: it must not anchor imports.
-                instances = parameter_app ? parameter_app_instances : fastapi_app_instances
-                instances << app_key unless instances.includes?(app_key)
+            line = original_line.gsub(" ", "")
+            router_constructor = line.includes?("Router(")
+            if !router_constructor && custom_router_name_present && line.includes?("=")
+              router_constructor = custom_router_names.any? { |name| line.includes?("#{name}(") }
+            end
+            effective_line = original_line
+            if original_line.includes?("=") && router_constructor && original_line.matches?(router_ctor_re)
+              effective_line = join_until_python_call_closes(codelines, index, original_line)
+              line = effective_line.gsub(" ", "")
+            end
+            match = line.includes?("FastAPI(") ? line.match(FASTAPI_INSTANCE_RE) : nil
+            parameter_app = false
+            if match.nil? && (line.includes?(":FastAPI") || line.includes?(":fastapi.FastAPI"))
+              match = line.match(FASTAPI_PARAM_RE)
+              parameter_app = !match.nil?
+            end
+            unless match.nil?
+              fastapi_instance_name = match[1]
+              if include_router_map.has_key?(path)
+                include_router_map[path][fastapi_instance_name] ||= Router.new("")
+              else
+                include_router_map[path] = {fastapi_instance_name => Router.new("")}
               end
 
-              # https://fastapi.tiangolo.com/tutorial/bigger-applications/
-              match = router_constructor && line.includes?("=") ? line.match(router_instance_re) : nil
-              unless match.nil?
-                router = Router.new("")
-                router_instance_name = match[1]
-                # `module.router` names the module-level router, so a
-                # function-local one of the same name (a factory's) does not
-                # replace its prefix.
-                module_level = !original_line.starts_with?(' ') && !original_line.starts_with?('\t')
-                next if !module_level && module_level_routers.includes?({path, router_instance_name})
-                module_level_routers << {path, router_instance_name} if module_level
-                if param_codes = effective_line.split(match[2], 2)[1]?
-                  if raw_prefix = extract_python_keyword_expression(param_codes, "prefix")
-                    router = router_prefix(raw_prefix, source, import_modules)
-                  end
-                end
-
-                if include_router_map.has_key?(path)
-                  include_router_map[path][router_instance_name] = router
-                else
-                  include_router_map[path] = {router_instance_name => router}
-                end
-              end
+              # Record every FastAPI app instance as a routing root.
+              # A single project frequently mounts several apps
+              # (`app`, `api`, `frontend` in Netflix/dispatch) and a
+              # stray `app = FastAPI()` may even live in a deep helper
+              # module — seeding prefix configuration from ALL of
+              # them (below) keeps that helper's instance from
+              # hijacking the one true base file.
+              #
+              # Don't `break` — a single file can declare both
+              # `app = FastAPI()` and one or more
+              # `router = APIRouter(prefix="/api")` instances, and the
+              # APIRouter detection further down must still run on the
+              # remaining lines.
+              app_key = {path, fastapi_instance_name}
+              # A parameter app (`lifespan(app: FastAPI)` in a top-level
+              # helper) is no project root: it must not anchor imports.
+              instances = parameter_app ? parameter_app_instances : fastapi_app_instances
+              instances << app_key unless instances.includes?(app_key)
             end
 
-            # Where a function binds the name of a module-level router
-            # again, its routes and includes belong to that local.
-            include_router_map[path]?.try &.each do |name, registered|
-              next unless module_level_routers.includes?({path, name}) && Noir::PythonFactoryCall.rebound_in_function?(source, name)
-              registered.module_scope = Noir::PythonFactoryCall.owned_ranges(codelines, 0...codelines.size, name)
+            # https://fastapi.tiangolo.com/tutorial/bigger-applications/
+            match = router_constructor && line.includes?("=") ? line.match(router_instance_re) : nil
+            unless match.nil?
+              router = Router.new("")
+              router_instance_name = match[1]
+              # `module.router` names the module-level router, so a
+              # function-local one of the same name (a factory's) does not
+              # replace its prefix.
+              module_level = !original_line.starts_with?(' ') && !original_line.starts_with?('\t')
+              next if !module_level && module_level_routers.includes?({path, router_instance_name})
+              module_level_routers << {path, router_instance_name} if module_level
+              if param_codes = effective_line.split(match[2], 2)[1]?
+                if raw_prefix = extract_python_keyword_expression(param_codes, "prefix")
+                  router = router_prefix(raw_prefix, source, import_modules)
+                end
+              end
+
+              if include_router_map.has_key?(path)
+                include_router_map[path][router_instance_name] = router
+              else
+                include_router_map[path] = {router_instance_name => router}
+              end
             end
+          end
+
+          # Where a function binds the name of a module-level router
+          # again, its routes and includes belong to that local.
+          include_router_map[path]?.try &.each do |name, registered|
+            next unless module_level_routers.includes?({path, name}) && Noir::PythonFactoryCall.rebound_in_function?(source, name)
+            registered.module_scope = Noir::PythonFactoryCall.owned_ranges(codelines, 0...codelines.size, name)
           end
         end
       rescue e : Exception
