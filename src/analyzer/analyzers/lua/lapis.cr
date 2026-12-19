@@ -245,8 +245,9 @@ module Analyzer::Lua
         url = resolve_url(app_paths[var]?, relative)
         route_offset = match.begin(0) || 0
         url_end = match.end(0) || route_offset
-        methods = match_methods(cleaned, route_offset, url_end)
-        callees = include_callee ? route_call_callees(path, content, route_offset, url_end, handler_bodies) : [] of Noir::LuaCalleeExtractor::Entry
+        limits = Noir::LuaCalleeExtractor.route_call_limits(cleaned, route_offset, url_end)
+        methods = match_methods(cleaned, route_offset, limits[0])
+        callees = include_callee ? route_call_callees(path, content, route_offset, url_end, handler_bodies, limits) : [] of Noir::LuaCalleeExtractor::Entry
         emit_endpoint(path, content, route_offset, url, methods, callees)
       end
     end
@@ -258,8 +259,7 @@ module Analyzer::Lua
     # phantom PUT/DELETE/PATCH endpoints. The alias form `r2(require ...)`
     # carries no inline verbs (they live in the required module), so it
     # correctly falls through to the full method set.
-    private def match_methods(cleaned : String, route_offset : Int32, url_end : Int32) : Array(String)
-      search_limit, _ = Noir::LuaCalleeExtractor.route_call_limits(cleaned, route_offset, url_end)
+    private def match_methods(cleaned : String, route_offset : Int32, search_limit : Int32) : Array(String)
       region = cleaned[route_offset...search_limit]? || ""
       if region.includes?("respond_to")
         verbs = scan_respond_to_verbs(region)
@@ -639,8 +639,9 @@ module Analyzer::Lua
                                    content : String,
                                    route_offset : Int32,
                                    after_url : Int32,
-                                   handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody)) : Array(Noir::LuaCalleeExtractor::Entry)
-      search_limit, body_limit = Noir::LuaCalleeExtractor.route_call_limits(content, route_offset, after_url)
+                                   handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody),
+                                   limits : Tuple(Int32, Int32)? = nil) : Array(Noir::LuaCalleeExtractor::Entry)
+      search_limit, body_limit = limits || Noir::LuaCalleeExtractor.route_call_limits(content, route_offset, after_url)
       if body = Noir::LuaCalleeExtractor.extract_function_after(content, after_url, search_limit, body_limit)
         body_text, start_line = body
         return Noir::LuaCalleeExtractor.callees_for_body(body_text, path, start_line)
