@@ -95,7 +95,7 @@ describe Noir::FsharpCalleeExtractor do
 
   it "ignores calls inside continued regular strings" do
     body = <<-FSHARP
-      let ignored = "continued \
+      let ignored = "continued \\
         Ignored.continuedString()
       "
       Real.call()
