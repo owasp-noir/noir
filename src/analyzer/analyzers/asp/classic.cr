@@ -52,6 +52,7 @@ module Analyzer::Asp
     ASSIGN_RE        = /\A\s*(?:(?:set|let)\s+)?([A-Za-z_]\w*)\s*=(?!=)\s*(.*)\z/i
     PROCEDURE_START  = /\A\s*(?:(?:public|private|default)\s+)*(?:sub|function|property\s+(?:get|let|set))\s+/i
     PROCEDURE_END    = /\A\s*end\s+(?:sub|function|property)\s*\z/i
+    REM_COMMENT_CANDIDATE_RE = /(?:\A|[:\r\n])\s*rem(?:\s|\z)/i
     JSON_KEY_RE      = /\b([A-Za-z_]\w*)\s*(?:\.\s*get\s*\(\s*"((?:""|[^"])*)"\s*\)|\.\s*([A-Za-z_]\w*)\b(?!\s*\()|\(\s*"((?:""|[^"])*)"\s*\)|\[\s*"((?:""|[^"])*)"\s*\])/i
     MEMBER_WRITE_RE  = /\A\s*(?:(?:set|let)\s+)?\z/i
     WRITE_SUFFIX_RE  = /\A\s*(?:\.\s*[A-Za-z_]\w*\s*)*=(?!=)/
@@ -450,48 +451,78 @@ module Analyzer::Asp
     # body field. A newline ends both a comment and a string: VBScript
     # literals do not span lines.
     private def strip_vbscript_comments(content : String, blank_strings : Bool = false) : String
-      return content unless content.includes?('\'') || (blank_strings && content.includes?('"'))
+      return content unless content.includes?('\'') || (blank_strings && content.includes?('"')) || content.matches?(REM_COMMENT_CANDIDATE_RE)
 
       chars = content.chars
       in_string = false
       in_comment = false
+      statement_start = true
+      index = 0
 
       String.build do |io|
-        chars.each do |char|
+        while index < chars.size
+          char = chars[index]
           if char == '\n'
             in_comment = false
             in_string = false
+            statement_start = true
             io << char
+            index += 1
             next
           end
 
           if in_comment
             io << ' '
+            index += 1
             next
           end
 
           if in_string
-            in_string = false if char == '"'
+            if char == '"'
+              in_string = false
+              statement_start = false
+            end
             if blank_strings
               char.bytesize.times { io << ' ' }
             else
               io << char
             end
+            index += 1
             next
           end
 
           case char
           when '"'
             in_string = true
+            statement_start = false
             io << (blank_strings ? ' ' : char)
           when '\''
             in_comment = true
             io << ' '
           else
-            io << char
+            if statement_start && !char.ascii_whitespace? && rem_comment_at?(chars, index)
+              in_comment = true
+              io << ' '
+            else
+              io << char
+              if char == ':'
+                statement_start = true
+              elsif !char.ascii_whitespace?
+                statement_start = false
+              end
+            end
           end
+          index += 1
         end
       end
+    end
+
+    private def rem_comment_at?(chars : Array(Char), index : Int32) : Bool
+      return false if index + 3 > chars.size
+      return false unless chars[index].downcase == 'r' && chars[index + 1].downcase == 'e' && chars[index + 2].downcase == 'm'
+
+      following = chars[index + 3]?
+      following.nil? || following.ascii_whitespace?
     end
   end
 end
