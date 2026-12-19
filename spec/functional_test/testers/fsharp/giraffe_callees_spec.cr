@@ -57,6 +57,10 @@ fallback_methods.each do |method|
   ])
 end
 
+expected_endpoints << giraffe_endpoint_with_callees("/mixed-extension", "GET", [] of Param, [
+  Callee.new("text", line: 5),
+])
+
 tester = FunctionalTester.new("fixtures/fsharp/giraffe_callees/", {
   :techs     => 1,
   :endpoints => expected_endpoints.size,
