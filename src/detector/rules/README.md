@@ -44,6 +44,7 @@ Each condition has one operator. Regex values are PCRE patterns. Use YAML single
 | `ruby_dependency` | A gem name. Paths containing Gemfile use the Gemfile helper. Other paths ending in .gemspec use the gemspec helper. |
 | `composer_dependency` | A package name or list passed to the Composer helper. Use a filename selector for the relevant manifests. |
 | `package_json_or_ts_import` | A mapping with `package` and `import` regexes for package.json and .ts files respectively. |
+| `clojure_code` | A regex matched against Clojure code after comments, strings and character literals are masked, preserving byte offsets. |
 
 Provide at least one `match` and one `no_match` example with `path` and `content`. Use a plausible near miss where possible. Positive examples also exercise dispatch. Optional `applicable` and `inapplicable` lists test the filename gate alone. Run `just spec-build`, then `./bin/noir_spec -e "detector rule examples"`.
 

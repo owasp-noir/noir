@@ -2,12 +2,14 @@ Cli:
   key: clojure_cli
   files: {extensions: [.clj, .cljs, .cljc]}
   match:
-    regex: 'clojure\.tools\.cli\b|\(\s*(?:[\w.-]+/)?parse-opts\b|\bcli-matic\b|\*command-line-args\*|\bbabashka\.cli\b'
+    clojure_code: 'clojure\.tools\.cli\b|\(\s*(?:[\w.-]+/)?parse-opts\b|\bcli-matic\b|\*command-line-args\*|\bbabashka\.cli\b'
   examples:
     match:
       - {path: 'app.clj', content: "(require '[clojure.tools.cli :as cli])"}
     no_match:
       - {path: 'app.clj', content: "(require '[clojure.string :as str])"}
+      - {path: 'app.clj', content: '; (require [clojure.tools.cli :as cli])'}
+      - {path: 'app.clj', content: '(def docs "clojure.tools.cli *command-line-args*")'}
 
 Compojure:
   key: clojure_compojure
@@ -22,12 +24,10 @@ Compojure:
           - not:
               files: {basenames: [project.clj]}
           - any:
-              - contains:
-                  - 'compojure.core'
-                  - 'compojure.api'
+              - clojure_code: 'compojure\.core|compojure\.api'
               - all:
-                  - contains: 'defroutes'
-                  - regex: '\([A-Z]+?\s+"'
+                  - clojure_code: 'defroutes'
+                  - clojure_code: '\([A-Z]+?\s+"'
   examples:
     match:
       - {path: 'project.clj', content: "(defproject demo \"0.1.0\" :dependencies [[compojure \"1.7.1\"]])"}
@@ -35,6 +35,8 @@ Compojure:
     no_match:
       - {path: 'demo.txt', content: "compojure"}
       - {path: 'project.clj', content: "(defroutes api (GET \"/\" [] \"\"))"}
+      - {path: 'app.clj', content: '; compojure.core (defroutes api)'}
+      - {path: 'app.clj', content: '(def docs "compojure.api defroutes")'}
 
 Pedestal:
   key: clojure_pedestal
@@ -53,11 +55,7 @@ Pedestal:
           - files: {extensions: [.clj, .cljs, .cljc]}
           - not:
               files: {basenames: [project.clj]}
-          - contains:
-              - 'io.pedestal.http'
-              - 'io.pedestal.connector'
-              - 'io.pedestal.route'
-              - 'io.pedestal.service'
+          - clojure_code: 'io\.pedestal\.(?:http|connector|route|service)'
   examples:
     match:
       - {path: 'project.clj', content: "(defproject demo \"0.1.0\" :dependencies [[io.pedestal/pedestal.service \"0.7.2\"]])"}
@@ -67,6 +65,8 @@ Pedestal:
       - {path: 'demo.txt', content: "io.pedestal.http"}
       - {path: 'src/demo/core.clj', content: "(ns demo.core (:require [compojure.core]))"}
       - {path: 'project.clj', content: "io.pedestal.connector"}
+      - {path: 'app.clj', content: '; io.pedestal.http.route/get'}
+      - {path: 'app.clj', content: '(def docs "io.pedestal.http.route/get")'}
 
 Reitit:
   key: clojure_reitit
@@ -85,7 +85,7 @@ Reitit:
           - files: {extensions: [.clj, .cljs, .cljc]}
           - not:
               files: {basenames: [project.clj]}
-          - contains: 'reitit.'
+          - clojure_code: 'reitit\.'
   examples:
     match:
       - {path: 'project.clj', content: "(defproject demo \"0.1.0\" :dependencies [[metosin/reitit \"0.7.2\"]])"}
@@ -95,6 +95,8 @@ Reitit:
       - {path: 'demo.txt', content: "reitit.ring"}
       - {path: 'src/demo/core.clj', content: "(ns demo.core (:require [compojure.core]))"}
       - {path: 'project.clj', content: "reitit.middleware"}
+      - {path: 'app.clj', content: '; reitit.ring'}
+      - {path: 'app.clj', content: '(def docs "reitit.ring")'}
 
 Ring:
   key: clojure_ring
@@ -119,23 +121,17 @@ Ring:
           - not:
               files: {basenames: [project.clj]}
           - not:
-              contains:
-                - 'compojure.core'
-                - 'compojure.api'
-                - 'reitit.'
+              clojure_code: 'compojure\.core|compojure\.api|reitit\.'
           - any:
-              - contains:
-                  - 'ring.adapter'
-                  - 'ring.core.protocols'
-                  - 'ring.middleware'
+              - clojure_code: 'ring\.adapter|ring\.core\.protocols|ring\.middleware'
               - all:
-                  - contains: ':request-method'
-                  - contains: ':uri'
+                  - clojure_code: ':request-method'
+                  - clojure_code: ':uri'
   examples:
     match:
       - {path: 'project.clj', content: "(defproject demo \"0.1.0\" :dependencies [[ring/ring-core \"1.12.2\"]])"}
       - {path: 'src/demo/core.clj', content: "(ns demo.core (:require [ring.adapter.jetty :as jetty]))"}
-      - {path: 'src/demo/core.clj', content: "(defn handler [req] (case [(:request-method req) (:uri req)]))"}
+      - {path: 'src/demo/core.clj', content: "; compojure.core is only a comment\n(defn handler [req] (case [(:request-method req) (:uri req)]))"}
     no_match:
       - {path: 'project.clj', content: "(defproject demo \"0.1.0\" :dependencies [[compojure \"1.7.1\"]])"}
       - {path: 'src/demo/core.clj', content: "(ns demo.core (:require [compojure.core :refer [GET]] [ring.adapter.jetty :as jetty]))"}

@@ -1,6 +1,8 @@
 (ns demo.core
   (:require [ring.adapter.jetty :as jetty]))
 
+; compojure.core appears only in this comment and must not suppress Ring.
+
 ;; `case` dispatch on [method uri] pairs — the most common Ring-only pattern.
 (defn handler [req]
   (case [(:request-method req) (:uri req)]
