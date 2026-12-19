@@ -580,11 +580,14 @@ module Analyzer::Rust
       nil
     end
 
-    # Yield `node` and every named descendant, depth-first.
-    protected def walk(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
+    # Yield `node` and every named descendant, depth-first. Keep the same
+    # bound as the routing-pair walk so deeply nested generated input cannot
+    # exhaust the fiber stack and abort the full scan.
+    protected def walk(node : LibTreeSitter::TSNode, depth : Int32 = 0, &block : LibTreeSitter::TSNode ->)
+      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       block.call(node)
       Noir::TreeSitter.each_named_child(node) do |child|
-        walk(child, &block)
+        walk(child, depth + 1, &block)
       end
     end
 
