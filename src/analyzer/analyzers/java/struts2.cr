@@ -98,7 +98,7 @@ module Analyzer::Java
       seen = Set(String).new
 
       java_files = file_list.select do |path|
-        path.ends_with?(".java") && File.exists?(path) && !JavaEngine.test_path?(base_relative_path(path))
+        path.ends_with?(".java") && !JavaEngine.test_path?(base_relative_path(path))
       end
 
       # Build a FQCN → source-path index up front so XML `<action
@@ -150,7 +150,7 @@ module Analyzer::Java
       actions.each do |action|
         next if action.class_name.empty?
         handler_path = @handler_index[{configured_base_for(config_path), action.class_name}]?
-        next unless handler_path && File.exists?(handler_path)
+        next unless handler_path
         (by_handler[handler_path] ||= [] of XmlAction) << action
       end
 
@@ -177,7 +177,6 @@ module Analyzer::Java
     private def struts_config_files(file_list : Array(String)) : Array(String)
       file_list.select do |path|
         next false unless path.ends_with?(".xml")
-        next false unless File.exists?(path)
         # Test-source Struts config (`src/test/resources/struts.xml`,
         # `src/it/...`) exercises the framework itself and never backs a
         # deployed action — gate it the same way the `.java` selection at

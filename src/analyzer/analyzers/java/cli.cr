@@ -94,7 +94,6 @@ module Analyzer::Java
 
       get_files_by_extension(".java").each do |path|
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         begin
           raw = read_file_content(path)

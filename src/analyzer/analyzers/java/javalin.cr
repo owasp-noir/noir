@@ -59,7 +59,6 @@ module Analyzer::Java
         next unless jvm_source?(path)
         kotlin = path.ends_with?(".kt")
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         content = read_file_content(path)
         next unless JAVALIN_MARKERS.any? { |m| content.includes?(m) }
