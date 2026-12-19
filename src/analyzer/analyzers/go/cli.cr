@@ -24,6 +24,7 @@ module Analyzer::Go
     @pflag_pattern_cache = Hash(String, Regex).new
     @urfave_pattern_cache = Hash(String, Tuple(Regex, Regex, Regex)).new
     @kingpin_pattern_cache = Hash(String, Regex).new
+    @viper_pattern_cache = Hash(String, Regex).new
 
     # Any of these in a file means it participates in the CLI surface.
     FRAMEWORK_IMPORTS = [
@@ -80,7 +81,7 @@ module Analyzer::Go
 
     # --- env -----------------------------------------------------------------
     OS_GETENV_RE     = /\bos\.(?:Getenv|LookupEnv)\s*\(\s*"([^"]+)"\s*\)/
-    VIPER_BINDENV_RE = /\bviper\.BindEnv\s*\(\s*"([^"]+)"(?:\s*,\s*"([^"]+)")?/
+    VIPER_IMPORT_RE  = Regex.union("github.com/spf13/viper")
 
     # --- cobra ---------------------------------------------------------------
     # `var x = &cobra.Command{` / `x := ...` / `x = ...` / a `Cmd: ...` field.
@@ -208,6 +209,7 @@ module Analyzer::Go
         framework_cli = content.matches?(FRAMEWORK_IMPORTS_RE)
         pflag_matcher = content_matches?(content, PFLAG_IMPORT_RE) ? pflag_pattern(content) : nil
         urfave_matchers = content_matches?(content, URFAVE_IMPORT_RE) ? urfave_patterns(content) : nil
+        viper_matcher = content_matches?(content, VIPER_IMPORT_RE) ? viper_bindenv_pattern(content) : nil
         # stdlib flag / os.Args / raw os.Getenv only describe a CLI surface
         # when this file isn't really an HTTP server using flags for config.
         # An explicit CLI framework (cobra/urfave/...) overrides that — a
@@ -216,7 +218,7 @@ module Analyzer::Go
         has_cli_parse = cli_parse_point?(content)
 
         scan_lines(calls, path, binary, root_url, endpoints, cobra,
-          emit_stdlib, has_cli_parse, pflag_matcher, urfave_matchers)
+          emit_stdlib, has_cli_parse, pflag_matcher, urfave_matchers, viper_matcher)
         scan_struct_tags(content, path, root_url, endpoints)
 
         if content_matches?(content, KONG_IMPORT_RE)
@@ -706,7 +708,8 @@ module Analyzer::Go
                            cobra : CobraTree,
                            emit_stdlib : Bool, has_cli_parse : Bool,
                            pflag_pattern : Regex?,
-                           urfave_patterns : Tuple(Regex, Regex, Regex)?)
+                           urfave_patterns : Tuple(Regex, Regex, Regex)?,
+                           viper_pattern : Regex?)
       urfave_cmd_url = root_url
       cobra_decls = cobra.decl_lines[path]?
       cobra_flags = cobra.flag_lines[path]?
@@ -802,7 +805,7 @@ module Analyzer::Go
         end
 
         # viper env binding is framework-bound, always trustworthy.
-        if m = line.match(VIPER_BINDENV_RE)
+        if viper_pattern && (m = line.match(viper_pattern))
           root = fetch_endpoint(endpoints, root_url, path, line_no)
           env_name = m[2]? || m[1]
           root.push_param(Param.new(env_name, "", "env"))
@@ -994,6 +997,19 @@ module Analyzer::Go
       @kingpin_pattern_cache.put_if_absent(key) do
         package_names = aliases.map { |name| Regex.escape(name) }.join("|")
         Regex.new("(\\w+)\\s*:?=\\s*(?:#{package_names})\\.New\\s*\\(")
+      end
+    end
+
+    private def viper_bindenv_pattern(content : String) : Regex?
+      aliases = Noir::GoCalleeExtractor.extract_import_aliases(content).compact_map do |name, path|
+        name if path == "github.com/spf13/viper"
+      end.sort!
+      return if aliases.empty?
+
+      key = aliases.join('\0')
+      @viper_pattern_cache.put_if_absent(key) do
+        package_names = aliases.map { |name| Regex.escape(name) }.join("|")
+        Regex.new("\\b(?:#{package_names})\\.BindEnv\\s*\\(\\s*\"([^\"]+)\"(?:\\s*,\\s*\"([^\"]+)\")?")
       end
     end
 
