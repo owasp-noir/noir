@@ -66,8 +66,8 @@ module Analyzer::Go
       resolver = Noir::GoRequestParamExtractor::Resolver.new(named_scope.bodies, file_contents, named_scope.import_dirs, structs: named_scope.structs)
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
-        content = file_contents[path]? || read_file_content(path)
+        content = file_contents[path]?
+        next unless content
         dir = File.dirname(path)
         next unless framework_route_source_candidate?(content, dir, framework_dirs, IMPORT_MARKER, ROUTE_METHODS, verb_calls: false)
         lines = GoEngine.strip_comments(content).lines
