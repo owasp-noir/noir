@@ -187,7 +187,7 @@ module Analyzer::Go
           # documented registration read as a live one. Line numbers are
           # preserved, so PathInfo stays accurate.
           raw = read_file_content(path)
-          main_package_scanned ||= raw.matches?(PACKAGE_MAIN_RE)
+          main_package_scanned ||= package_main_source?(raw)
           next unless content_matches?(raw, RAW_CLI_EVIDENCE_RE)
           content = GoEngine.strip_comments(raw)
           next unless cli_evidence?(content)
@@ -796,8 +796,15 @@ module Analyzer::Go
       scanned = @main_package_scanned
       return scanned unless scanned.nil?
       @main_package_scanned = get_files_by_extension(".go").any? do |file|
-        !go_test_path?(file) && read_file_content(file).matches?(PACKAGE_MAIN_RE)
+        !go_test_path?(file) && package_main_source?(read_file_content(file))
       end
+    end
+
+    private def package_main_source?(content : String) : Bool
+      return false unless content.matches?(PACKAGE_MAIN_RE)
+      code = GoEngine.strip_comments(content)
+      first_code_line = code.each_line.find { |line| !line.strip.empty? } || return false
+      first_code_line.matches?(/\A\s*package\s+main\b/)
     end
 
     # Parses a go-arg tag body like `--foo,env:FOO` / `-f` / `positional`.

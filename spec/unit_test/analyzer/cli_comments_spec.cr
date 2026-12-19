@@ -41,6 +41,9 @@ describe "CLI analyzers and non-code" do
     Dir.mkdir_p(File.join(lib_dir, "pkg", "cmdline"))
     File.write(File.join(lib_dir, "go.mod"), "module example.com/lib\n\ngo 1.21\n\nrequire github.com/jessevdk/go-flags v1.5.0\n")
     File.write(File.join(lib_dir, "pkg", "cmdline", "parse.go"), <<-GO)
+      /*
+      package main
+      */
       package cmdline
 
       import (
