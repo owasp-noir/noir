@@ -1191,7 +1191,11 @@ describe "noir CLI surface (built binary)" do
       dir = File.tempname("noir-diff-self-")
       Dir.mkdir(dir)
       begin
-        report, _ = saved_pair.call(DIFF_FIXTURE, FIXTURE, dir)
+        # Several handlers share GET /gate/reset and differ by request conditions.
+        spring = File.join(REPO_ROOT, "spec/functional_test/fixtures/java/spring_dedup_attribution")
+        report = File.join(dir, "spring.json")
+        run_noir(["scan", spring, "-T", "-f", "json", "-o", report] + quiet).exit_code.should eq(0)
+        JSON.parse(File.read(report))["endpoints"].as_a.count { |e| e["url"] == "/gate/reset" }.should be > 1
         result = run_noir(["diff", report, report, "--fail-on", Noir::DiffGate::CATEGORIES.join(",")] + quiet)
         result.exit_code.should eq(0)
         result.stdout.should eq("No endpoint was added, removed or changed.\n")

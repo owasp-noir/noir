@@ -54,6 +54,7 @@ module Noir::CLI::DiffCommand
     warnings(before, after, fail_on).each { |line| STDERR.puts line.colorize(:yellow) }
 
     options = ConfigInitializer.default_options
+    options["color"] = YAML::Any.new(Colorize.enabled?)
     options["format"] = YAML::Any.new(format)
     options["output"] = YAML::Any.new(output)
     options["nolog"] = YAML::Any.new(true)

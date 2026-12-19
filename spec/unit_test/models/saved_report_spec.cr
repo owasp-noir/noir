@@ -114,6 +114,12 @@ describe Noir::SavedReport do
     expect_invalid(%({"endpoints": [], "errors": [{"tech": 1}]}), "r.json: `errors[0]` should have a string `tech` and `message`")
   end
 
+  it "identifies the report and endpoint when an access clause is invalid" do
+    document = JSON.parse(saved_report_json([guarded_endpoint(true, "ADMIN")]))
+    document["endpoints"][0]["tags"][0]["requires"][0]["any_of"].as_a.clear
+    expect_invalid(document.to_json, "r.json: `endpoints[0]` an access clause needs at least one atom")
+  end
+
   it "names a missing file and a directory" do
     expect_raises(Noir::SavedReport::Invalid, "/nonexistent/noir.json: no such file") do
       Noir::SavedReport.load("/nonexistent/noir.json")

@@ -100,16 +100,33 @@ class OutputBuilderDiff < OutputBuilder
     removed = [] of Endpoint
     changes = [] of Change
 
-    # Indexed by address and origin instead of a `find` per endpoint, which made
-    # the diff quadratic — a monorepo with a few thousand endpoints on each
-    # side spent longer here than in either scan. `put_if_absent` keeps the
-    # first endpoint for a key, the one `find` used to return.
+    # Several handlers can share an address and origin (e.g. Spring params=).
+    # Reserve unchanged pairs first so an earlier edit or insertion cannot
+    # take the only match for a later handler. Pair the rest in report order.
     old_index = index_by_route(old_endpoints, origin)
     new_index = index_by_route(new_endpoints, origin)
+    matched_old = Array.new(old_endpoints.size, false)
+    unchanged = Array.new(new_endpoints.size, false)
+    new_index.each do |key, current|
+      next unless previous = old_index[key]?
+      next if current.size == 1 && previous.size == 1
+      current.each do |i|
+        match = previous.index do |j|
+          # Some changes are directional. Require agreement both ways.
+          describe_change(new_endpoints[i], old_endpoints[j]).empty? &&
+            describe_change(old_endpoints[j], new_endpoints[i]).empty?
+        end
+        next unless match
+        matched_old[previous.delete_at(match)] = true
+        unchanged[i] = true
+      end
+    end
 
-    new_endpoints.each do |new_endpoint|
-      if matching_old_endpoint = old_index[route_identity(new_endpoint, origin)]?
-        change = describe_change(new_endpoint, matching_old_endpoint)
+    new_endpoints.each_with_index do |new_endpoint, i|
+      next if unchanged[i]
+      if j = old_index[route_identity(new_endpoint, origin)]?.try(&.shift?)
+        matched_old[j] = true
+        change = describe_change(new_endpoint, old_endpoints[j])
         unless change.empty?
           changed << new_endpoint
           changes << change
@@ -119,8 +136,8 @@ class OutputBuilderDiff < OutputBuilder
       end
     end
 
-    old_endpoints.each do |old_endpoint|
-      removed << old_endpoint unless new_index.has_key?(route_identity(old_endpoint, origin))
+    old_endpoints.each_with_index do |old_endpoint, i|
+      removed << old_endpoint unless matched_old[i]
     end
 
     {added: added, removed: removed, changed: changed, changes: changes}
@@ -159,10 +176,8 @@ class OutputBuilderDiff < OutputBuilder
     {endpoint.url, endpoint.method, identity}
   end
 
-  private def index_by_route(endpoints : Array(Endpoint), origin : OriginMatch) : Hash(RouteIdentity, Endpoint)
-    index = Hash(RouteIdentity, Endpoint).new(initial_capacity: endpoints.size)
-    endpoints.each { |endpoint| index.put_if_absent(route_identity(endpoint, origin), endpoint) }
-    index
+  private def index_by_route(endpoints : Array(Endpoint), origin : OriginMatch) : Hash(RouteIdentity, Array(Int32))
+    endpoints.each_index.group_by { |i| route_identity(endpoints[i], origin) }
   end
 
   # How many findings each `--fail-on` category has in `result`.

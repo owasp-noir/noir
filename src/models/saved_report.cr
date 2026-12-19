@@ -103,7 +103,7 @@ module Noir
       end
       fields = UNVERSIONED_DEFAULTS.merge(fields) if unversioned
       Endpoint.from_json(fields.to_json)
-    rescue ex : JSON::SerializableError | JSON::ParseException | TypeCastError
+    rescue ex : JSON::SerializableError | JSON::ParseException | TypeCastError | ArgumentError
       raise Invalid.new("#{path}: `endpoints[#{index}]` #{ex.message}")
     end
 
