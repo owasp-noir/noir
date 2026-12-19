@@ -58,7 +58,8 @@ module Analyzer::Ruby
       # Action Cable mount paths without rescanning the tree per base path.
       get_files_by_extension(".rb").each do |path|
         next if RubyEngine.ruby_test_path?(path)
-        root = actioncable_root(path, roots)
+        expanded_path = CodeLocator.instance.expanded_path_for(path)
+        root = actioncable_root(expanded_path, roots)
         next unless root
 
         begin
@@ -99,10 +100,10 @@ module Analyzer::Ruby
       @result
     end
 
-    private def actioncable_root(path : String, roots : Array(String)) : String?
+    private def actioncable_root(expanded_path : String, roots : Array(String)) : String?
       best = nil.as(String?)
       roots.each do |root|
-        next unless path_under_root?(path, root)
+        next unless expanded_under_root?(expanded_path, root)
         best = root if best.nil? || root.size > best.size
       end
       best
