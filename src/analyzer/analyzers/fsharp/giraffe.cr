@@ -178,7 +178,7 @@ module Analyzer::Fsharp
         sub_chain_match = if first_char == 's'
                             SUB_ROUTE_CHAIN_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
                           end
-        if sub_chain_match
+        if sub_chain_match && token_boundary?(cleaned, i)
           match_end = sub_chain_match.end(0)
           if match_end && push_subroute_scope(scope_stack, cleaned_chars, sub_chain_match[1], sub_chain_match[2], "[", match_end)
             i = match_end
@@ -189,7 +189,7 @@ module Analyzer::Fsharp
         sub_match = if first_char == 's'
                       SUB_ROUTE_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)
                     end
-        if sub_match
+        if sub_match && token_boundary?(cleaned, i)
           combinator = sub_match[1]
           raw_prefix = sub_match[2]
           opener = sub_match[3]
