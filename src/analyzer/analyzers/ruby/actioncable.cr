@@ -21,7 +21,7 @@ module Analyzer::Ruby
     # `ActionCable::Channel::Base`). The base module `class
     # ApplicationCable::Channel < ...` carries a `::` in the subclass name,
     # so `(\w+)` never matches it — the base definition is skipped.
-    CHANNEL_CLASS = /^\s*class\s+(\w+)\s*<\s*(?:ApplicationCable::Channel|ActionCable::Channel::Base)\b/
+    CHANNEL_CLASS = /^\s*class\s+(\w+)\s*<\s*(?:::)?(?:ApplicationCable::Channel|ActionCable::Channel::Base)\b/
 
     # `mount ActionCable.server => "/cable"`.
     CABLE_MOUNT = /\bmount\s+ActionCable\.server\s*=>\s*["']([^"']+)["']/

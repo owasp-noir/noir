@@ -181,6 +181,29 @@ describe "Ruby route gaps" do
     ])
   end
 
+  it "finds Action Cable channels that inherit from an absolute base constant" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => RAILS_GEMFILE,
+      "app/channels/live_channel.rb" => <<-RUBY,
+        class LiveChannel < ::ApplicationCable::Channel
+          def ping
+          end
+        end
+        RUBY
+      "app/channels/alerts_channel.rb" => <<-RUBY,
+        class AlertsChannel < ::ActionCable::Channel::Base
+          def publish
+          end
+        end
+        RUBY
+    })
+
+    endpoints.select(&.url.starts_with?("ws://")).map(&.url).sort!.should eq([
+      "ws://cable/AlertsChannel/publish",
+      "ws://cable/LiveChannel/ping",
+    ])
+  end
+
   it "merges a Rails action's helper params in the order the helpers are defined" do
     endpoints = scan_ruby_tree({
       "Gemfile"                               => RAILS_GEMFILE,

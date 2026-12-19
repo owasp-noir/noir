@@ -2,13 +2,25 @@ ActionCable:
   key: ruby_actioncable
   files: {extensions: [.rb, .ru]}
   match:
-    regex: '<\s*ApplicationCable::Channel\b|<\s*ActionCable::Channel::Base\b|<\s*ActionCable::Connection::Base\b|\bmount\s+ActionCable\.server\b'
+    regex: '<\s*(?:::)?(?:ApplicationCable::Channel|ActionCable::Channel::Base|ActionCable::Connection::Base)\b|\bmount\s+ActionCable\.server\b'
   examples:
     match:
       - path: app/channels/chat_channel.rb
         content: |-
           class ChatChannel < ApplicationCable::Channel
             def speak(data)
+            end
+          end
+      - path: app/channels/absolute_channel.rb
+        content: |-
+          class AbsoluteChannel < ::ApplicationCable::Channel
+            def speak(data)
+            end
+          end
+      - path: app/channels/alerts_channel.rb
+        content: |-
+          class AlertsChannel < ::ActionCable::Channel::Base
+            def publish(data)
             end
           end
       - path: config/routes.rb
