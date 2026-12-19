@@ -213,7 +213,7 @@ module Analyzer::Clojure
     end
 
     private def compojure_source?(content : String) : Bool
-      content.matches?(COMPOJURE_SOURCE_RE)
+      Noir::ClojureScanner.mask_code(content).matches?(COMPOJURE_SOURCE_RE)
     end
 
     private def scan_forms(source : String, start_index : Int32, end_index : Int32, prefix : String, path : String, include_callee : Bool)
