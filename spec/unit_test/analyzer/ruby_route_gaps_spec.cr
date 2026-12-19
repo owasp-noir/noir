@@ -148,6 +148,228 @@ describe "Ruby route gaps" do
     param_names(find_ep(endpoints, "PATCH", "/products/:id"), "form").should eq(%w[sku])
   end
 
+  it "keeps Action Cable mounts scoped to their Rails app in a monorepo" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"                   => RAILS_GEMFILE,
+      "apps/one/config/routes.rb" => <<-RUBY,
+        Rails.application.routes.draw do
+          mount ActionCable.server => "/one-cable"
+        end
+        RUBY
+      "apps/one/app/channels/one_channel.rb" => <<-RUBY,
+        class OneChannel < ApplicationCable::Channel
+          def ping
+          end
+        end
+        RUBY
+      "apps/two/config/routes.rb" => <<-RUBY,
+        Rails.application.routes.draw do
+          mount ActionCable.server => "/two-cable"
+        end
+        RUBY
+      "apps/two/app/channels/two_channel.rb" => <<-RUBY,
+        class TwoChannel < ApplicationCable::Channel
+          def pong
+          end
+        end
+        RUBY
+    })
+
+    endpoints.select(&.url.starts_with?("ws://")).map(&.url).sort!.should eq([
+      "ws://one-cable/OneChannel/ping",
+      "ws://two-cable/TwoChannel/pong",
+    ])
+  end
+
+  it "finds Action Cable channels that inherit from an absolute base constant" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"                      => RAILS_GEMFILE,
+      "app/channels/live_channel.rb" => <<-RUBY,
+        class LiveChannel < ::ApplicationCable::Channel
+          def ping
+          end
+        end
+        RUBY
+      "app/channels/alerts_channel.rb" => <<-RUBY,
+        class AlertsChannel < ::ActionCable::Channel::Base
+          def publish
+          end
+        end
+        RUBY
+    })
+
+    endpoints.select(&.url.starts_with?("ws://")).map(&.url).sort!.should eq([
+      "ws://cable/AlertsChannel/publish",
+      "ws://cable/LiveChannel/ping",
+    ])
+  end
+
+  it "omits Action Cable actions made private by a visibility list" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"                       => RAILS_GEMFILE,
+      "app/channels/admin_channel.rb" => <<-RUBY,
+        class AdminChannel < ApplicationCable::Channel
+          def internal_status
+          end
+
+          def refresh
+          end
+
+          private :internal_status
+        end
+        RUBY
+    })
+
+    endpoints.select(&.url.starts_with?("ws://")).map(&.url).should eq(["ws://cable/AdminChannel/refresh"])
+  end
+
+  it "ignores Action Cable class examples inside percent strings" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"                       => RAILS_GEMFILE,
+      "app/channels/documentation.rb" => <<-RUBY,
+        documentation = %q{
+          class GhostChannel < ApplicationCable::Channel
+            def expose
+            end
+          end
+        }
+        RUBY
+    })
+
+    endpoints.select(&.url.starts_with?("ws://")).should be_empty
+  end
+
+  it "keeps real Action Cable actions after a quoted private example" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"                      => RAILS_GEMFILE,
+      "app/channels/live_channel.rb" => <<-RUBY,
+        class LiveChannel < ApplicationCable::Channel
+          documentation = %q{
+            private
+            def hidden
+            end
+          }
+
+          def refresh
+          end
+        end
+        RUBY
+    })
+
+    endpoints.select(&.url.starts_with?("ws://")).map(&.url).should eq(["ws://cable/LiveChannel/refresh"])
+  end
+
+  it "does not index WEBrick servlet examples inside percent strings" do
+    endpoints = scan_ruby_tree({
+      "app.rb" => <<-RUBY,
+        server = WEBrick::HTTPServer.new
+        documentation = %q{
+          class GhostServlet < WEBrick::HTTPServlet::AbstractServlet
+            def do_GET(req, res)
+            end
+          end
+        }
+        server.mount "/ghost", GhostServlet
+        RUBY
+    })
+
+    endpoints.should be_empty
+  end
+
+  it "does not treat a quoted Grape marker as proof that a file declares Grape routes" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => %(source "https://rubygems.org"\ngem "grape"\n),
+      "api.rb"  => <<-RUBY,
+        class API < Grape::API
+          get "/real" do
+          end
+        end
+        RUBY
+      "helper.rb" => <<-RUBY,
+        marker = "Grape::API"
+        get "/not-a-route" do
+        end
+        RUBY
+    })
+
+    find_ep(endpoints, "GET", "/real")
+    endpoints.map(&.url).should_not contain("/not-a-route")
+  end
+
+  it "joins Hanami route calls opened with a parenthesis onto the next line" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"          => %(source "https://rubygems.org"\ngem "hanami"\n),
+      "config/routes.rb" => <<-RUBY,
+        module Shop
+          class Routes < Hanami::Routes
+            get(
+              "/orders/:order_id",
+              to: "orders.show",
+            )
+          end
+        end
+        RUBY
+    })
+
+    find_ep(endpoints, "GET", "/orders/:order_id")
+  end
+
+  it "does not enter a Roda route block from a string literal" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => %(source "https://rubygems.org"\ngem "roda"\n),
+      "app.rb"  => <<-RUBY,
+        hint = "Roda route do"
+        r.get "/not-a-route" do
+        end
+        RUBY
+    })
+
+    endpoints.should be_empty
+  end
+
+  it "does not treat quoted Roda route calls as endpoints" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => %(source "https://rubygems.org"\ngem "roda"\n),
+      "app.rb"  => <<-RUBY,
+        require 'roda'
+        route do |r|
+          hint = "r.get '/quoted' do"
+          r.get '/real' do
+          end
+        end
+        RUBY
+    })
+
+    find_ep(endpoints, "GET", "/real")
+    endpoints.map(&.url).should_not contain("/quoted")
+  end
+
+  it "recognizes Sinatra routes declared with named regexp captures" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => SINATRA_GEMFILE,
+      "app.rb"  => <<-RUBY,
+        require 'sinatra'
+        route :get, %r{/posts/(?<slug>[^/]+)} do
+        end
+        RUBY
+    })
+
+    find_ep(endpoints, "GET", "/posts/:slug")
+  end
+
+  it "replaces simple unnamed regexp captures with path placeholders" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => SINATRA_GEMFILE,
+      "app.rb"  => <<-RUBY,
+        require 'sinatra'
+        route :get, %r{/legacy/([0-9]+)} do
+        end
+        RUBY
+    })
+
+    find_ep(endpoints, "GET", "/legacy/:param1")
+  end
+
   it "merges a Rails action's helper params in the order the helpers are defined" do
     endpoints = scan_ruby_tree({
       "Gemfile"                               => RAILS_GEMFILE,

@@ -129,7 +129,11 @@ module Analyzer::Ruby
           buffer = "#{buffer} #{line}"
         end
 
-        next if buffer.ends_with?(",")
+        structure = Noir::RubyCalleeExtractor.strip_comment(buffer, preserve_strings: false)
+        next if buffer.ends_with?(",") || buffer.ends_with?('\\') ||
+                structure.count('(') > structure.count(')') ||
+                structure.count('[') > structure.count(']') ||
+                structure.count('{') > structure.count('}')
         result << {buffer, buffer_index}
         buffer = ""
       end

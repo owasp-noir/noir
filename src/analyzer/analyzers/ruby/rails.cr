@@ -387,13 +387,14 @@ module Analyzer::Ruby
     private def discover_framework_roots(files : Array(String), anchor : String) : Array(String)
       suffix = anchor.starts_with?("/") ? anchor : "/#{anchor}"
       roots = [] of String
+      seen = Set(String).new
 
       files.each do |file|
         next unless file.ends_with?(suffix)
         next unless base_paths.any? { |base| path_under_root?(file, base) }
 
         root = file[0, file.size - suffix.size]
-        roots << root unless roots.includes?(root)
+        roots << root if seen.add?(root)
       end
 
       roots
@@ -1664,9 +1665,22 @@ module Analyzer::Ruby
     # One unrolled copy of a loop body: every use of a block param that is
     # certainly that param becomes its value. A nested block that rebinds
     # the same name (`|name|`) shadows it for the lines it covers.
+    MAX_LOOP_INTERPOLATION_REGEXES = 128
+
+    private def loop_interpolation_regex(names : Array(String)) : Regex
+      sorted_names = names.sort!
+      key = sorted_names.join("\0")
+      cache = (@loop_interpolation_regexes ||= Hash(String, Regex).new)
+      return cache[key] if cache.has_key?(key)
+
+      regex = Regex.new("\\#\\{\\s*(#{sorted_names.map { |name| Regex.escape(name) }.join('|')})(?:\\.(#{LOOP_VAR_METHODS.join('|')}))?\\s*\\}")
+      cache[key] = regex if cache.size < MAX_LOOP_INTERPOLATION_REGEXES
+      regex
+    end
+
     private def bind_loop_body(body : Array(RouteLine), env : Hash(String, String)) : Array(RouteLine)
       return body if env.empty?
-      interpolation = Regex.new("\\#\\{\\s*(#{env.keys.map { |k| Regex.escape(k) }.join('|')})(?:\\.(#{LOOP_VAR_METHODS.join('|')}))?\\s*\\}")
+      interpolation = loop_interpolation_regex(env.keys)
       shadows = [] of Array(String)
       rebound = Set(String).new
       body.map do |line|

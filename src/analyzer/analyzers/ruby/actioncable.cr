@@ -21,7 +21,7 @@ module Analyzer::Ruby
     # `ActionCable::Channel::Base`). The base module `class
     # ApplicationCable::Channel < ...` carries a `::` in the subclass name,
     # so `(\w+)` never matches it — the base definition is skipped.
-    CHANNEL_CLASS = /^\s*class\s+(\w+)\s*<\s*(?:ApplicationCable::Channel|ActionCable::Channel::Base)\b/
+    CHANNEL_CLASS = /^\s*class\s+(\w+)\s*<\s*(?:::)?(?:ApplicationCable::Channel|ActionCable::Channel::Base)\b/
 
     # `mount ActionCable.server => "/cable"`.
     CABLE_MOUNT = /\bmount\s+ActionCable\.server\s*=>\s*["']([^"']+)["']/
@@ -48,49 +48,65 @@ module Analyzer::Ruby
     CHANNEL_MARKER_RE     = Regex.union("Channel")
 
     def analyze
-      mount = nil.as(String?)
-      channels = [] of ChannelInfo
+      roots = base_paths + discover_framework_roots("config/routes.rb")
+      roots.uniq!
+      mounts_by_root = Hash(String, Array(String)).new { |hash, root| hash[root] = [] of String }
+      channels_by_root = Hash(String, Array(ChannelInfo)).new { |hash, root| hash[root] = [] of ChannelInfo }
 
-      base_paths.each do |current_base_path|
-        get_files_by_extension(".rb").each do |path|
-          next unless path_under_root?(path, current_base_path)
-          next if RubyEngine.ruby_test_path?(path)
+      # The file index is already scan-wide. Walk it once, then assign each
+      # source to its deepest app root so nested Rails apps keep their own
+      # Action Cable mount paths without rescanning the tree per base path.
+      get_files_by_extension(".rb").each do |path|
+        next if RubyEngine.ruby_test_path?(path)
+        expanded_path = CodeLocator.instance.expanded_path_for(path)
+        root = actioncable_root(expanded_path, roots)
+        next unless root
 
-          begin
-            content = ruby_source(path)
+        begin
+          content = ruby_source(path)
 
-            # `CABLE_MOUNT` cannot match without the literal
-            # `ActionCable.server` in the buffer, so the cheap union gate
-            # in front of it is exact — and it keeps PCRE2 from
-            # revalidating the UTF-8 of every `.rb` file in the repo.
-            if mount.nil? && content_matches?(content, CABLE_MOUNT_MARKER_RE)
-              content.each_line do |raw_line|
-                line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
-                next unless content_matches?(line, CABLE_MOUNT_MARKER_RE)
+          # `CABLE_MOUNT` cannot match without the literal
+          # `ActionCable.server` in the buffer, so the cheap union gate
+          # avoids route-regex work for unrelated Ruby files.
+          if content_matches?(content, CABLE_MOUNT_MARKER_RE)
+            content.each_line do |raw_line|
+              line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
+              next unless content_matches?(line, CABLE_MOUNT_MARKER_RE)
 
-                line.scan(CABLE_MOUNT) do |m|
-                  next unless ruby_code_position?(line, m.begin(0))
-                  mount = m[1].strip.lstrip('/')
-                  break
-                end
-                break if mount
+              line.scan(CABLE_MOUNT) do |m|
+                next unless ruby_code_position?(line, m.begin(0))
+                prefix = m[1].strip.lstrip('/')
+                mounts = mounts_by_root[root]
+                mounts << prefix unless mounts.includes?(prefix)
               end
             end
-
-            collect_channels(content, path, channels) if content_matches?(content, CHANNEL_MARKER_RE)
-          rescue e
-            logger.debug "Error analyzing #{path}: #{e}"
-            next
           end
+
+          if content_matches?(content, CHANNEL_MARKER_RE)
+            collect_channels(content, path, channels_by_root[root])
+          end
+        rescue e
+          logger.debug "Error analyzing #{path}: #{e}"
+          next
         end
       end
 
-      # Also pick up the mount from `.ru`/routes files scanned above; fall
-      # back to the framework default when a channel exists but no explicit
-      # mount was found.
-      surface_prefix = (mount || DEFAULT_MOUNT)
-      emit(channels, surface_prefix)
+      channels_by_root.each do |root, channels|
+        # Fall back to Rails' default mount when a channel has no explicit
+        # mount in its own application.
+        surface_prefixes = mounts_by_root[root].empty? ? [DEFAULT_MOUNT] : mounts_by_root[root]
+        emit(channels, surface_prefixes)
+      end
       @result
+    end
+
+    private def actioncable_root(expanded_path : String, roots : Array(String)) : String?
+      best = nil.as(String?)
+      roots.each do |root|
+        next unless expanded_under_root?(expanded_path, root)
+        best = root if best.nil? || root.size > best.size
+      end
+      best
     end
 
     private record ChannelInfo,
@@ -101,13 +117,14 @@ module Analyzer::Ruby
 
     private def collect_channels(content : String, path : String, channels : Array(ChannelInfo))
       lines = content.lines
+      offsets = ruby_line_offsets(content, lines)
       lines.each_with_index do |line, index|
         m = line.match(CHANNEL_CLASS)
-        next unless m
+        next unless m && ruby_code_position?(content, offsets[index] + m.begin(0))
 
         name = m[1]
         next if NON_CHANNEL_NAMES.includes?(name)
-        actions = extract_actions(lines, index)
+        actions = extract_actions(lines, index, content, offsets)
         channels << ChannelInfo.new(name, actions, path, index + 1)
       end
     end
@@ -116,31 +133,41 @@ module Analyzer::Ruby
     # channel class body starting at `class_line`, bounded by the matching
     # `end` at the class's indentation. Methods below a bare `private` /
     # `protected` are helpers, not actions.
-    private def extract_actions(lines : Array(String), class_line : Int32) : Array(Tuple(String, Int32))
+    private def extract_actions(lines : Array(String), class_line : Int32, content : String,
+                                offsets : Array(Int32)) : Array(Tuple(String, Int32))
       actions = [] of Tuple(String, Int32)
       seen = Set(String).new
 
       class_indent = lines[class_line][/\A\s*/].size
       is_private = false
+      private_methods = Set(String).new
 
       idx = class_line + 1
       while idx < lines.size
         line = lines[idx]
         stripped = line.strip
+        code_offset = offsets[idx] + (line.size - line.lstrip.size)
+        code_line = ruby_code_position?(content, code_offset)
 
         # Close the class body at the `end` that returns to the class's
         # own indentation.
-        if stripped == "end" && line[/\A\s*/].size <= class_indent
+        if code_line && stripped == "end" && line[/\A\s*/].size <= class_indent
           break
         end
 
-        if stripped == "private" || stripped == "protected"
+        if code_line && (stripped == "private" || stripped == "protected")
           is_private = true
-        elsif stripped == "public"
+        elsif code_line && (visibility = stripped.match(/^(?:private|protected)\s+(.+)$/))
+          visibility[1].scan(/:([a-z_]\w*[!?]?)/) do |match|
+            name = match[1]
+            private_methods << name
+            actions.reject! { |action, _| action == name }
+          end
+        elsif code_line && stripped == "public"
           is_private = false
-        elsif !is_private && (m = line.match(DEF_RE))
+        elsif code_line && !is_private && (m = line.match(DEF_RE))
           action = m[1]
-          unless NON_ACTION_METHODS.includes?(action) || seen.includes?(action)
+          unless NON_ACTION_METHODS.includes?(action) || private_methods.includes?(action) || seen.includes?(action)
             seen << action
             actions << {action, idx + 1}
           end
@@ -152,17 +179,19 @@ module Analyzer::Ruby
       actions
     end
 
-    private def emit(channels : Array(ChannelInfo), surface_prefix : String)
+    private def emit(channels : Array(ChannelInfo), surface_prefixes : Array(String))
       channels.each do |channel|
-        base = surface_prefix.empty? ? channel.name : "#{surface_prefix}/#{channel.name}"
+        surface_prefixes.each do |surface_prefix|
+          base = surface_prefix.empty? ? channel.name : "#{surface_prefix}/#{channel.name}"
 
-        if channel.actions.empty?
-          @result << build_endpoint("ws://#{base}", channel.path, channel.line)
-          next
-        end
+          if channel.actions.empty?
+            @result << build_endpoint("ws://#{base}", channel.path, channel.line)
+            next
+          end
 
-        channel.actions.each do |action, line|
-          @result << build_endpoint("ws://#{base}/#{action}", channel.path, line)
+          channel.actions.each do |action, line|
+            @result << build_endpoint("ws://#{base}/#{action}", channel.path, line)
+          end
         end
       end
     end

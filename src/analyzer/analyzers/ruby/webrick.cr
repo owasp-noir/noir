@@ -90,19 +90,20 @@ module Analyzer::Ruby
     private def build_servlet_index : Hash(String, Hash(String, {line: Int32, body: String}))
       index = {} of String => Hash(String, {line: Int32, body: String})
 
-      all_files.each do |path|
-        next unless path.ends_with?(".rb") || path.ends_with?(".ru")
+      get_files_by_extensions(RUBY_SOURCE_EXTENSIONS).each do |path|
         next if ruby_non_production_path?(path)
 
         content = ruby_source(path)
         next unless content.includes?("AbstractServlet")
 
         lines = content.lines
+        offsets = ruby_line_offsets(content, lines)
         i = 0
         while i < lines.size
           line = lines[i]
           # Match common inheritance forms
-          if m = line.match(/^\s*class\s+([A-Z][A-Za-z0-9_]*)\s*<\s*(?:(?:WEBrick::)?HTTPServlet::)?AbstractServlet\b/)
+          if (m = line.match(/^\s*class\s+([A-Z][A-Za-z0-9_]*)\s*<\s*(?:(?:WEBrick::)?HTTPServlet::)?AbstractServlet\b/)) &&
+             ruby_code_position?(content, offsets[i] + m.begin(0))
             cls = m[1]
             cls_indent = line.size - line.lstrip.size
             methods = {} of String => {line: Int32, body: String}
@@ -113,7 +114,8 @@ module Analyzer::Ruby
               if !l.strip.empty? && !l.strip.starts_with?("#") && lind <= cls_indent
                 break
               end
-              if dm = l.match(/^\s*def\s+(do_(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS))\s*\(/i)
+              if (dm = l.match(/^\s*def\s+(do_(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS))\s*\(/i)) &&
+                 ruby_code_position?(content, offsets[j] + dm.begin(0))
                 do_name = dm[1].downcase
                 # Collect method body: from this line to matching end at same-or-less indent
                 body_lines = [] of String
@@ -217,7 +219,7 @@ module Analyzer::Ruby
           cls = cls_ref.to_s.split("::").last
 
           # Skip static / internal handlers
-          next if cls.includes?("FileHandler") || cls.includes?("DefaultFileHandler") || cls.includes?("ProcHandler") || cls.includes?("CGIHandler")
+          next if cls.in?("FileHandler", "DefaultFileHandler", "ProcHandler", "CGIHandler")
 
           if servlets = servlet_index[cls]?
             servlets.each do |do_name, info|

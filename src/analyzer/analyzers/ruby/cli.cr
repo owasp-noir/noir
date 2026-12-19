@@ -56,7 +56,9 @@ module Analyzer::Ruby
     TTY_ARGUMENT_DECL = /^\s*argument\s+:?(\w+)/
 
     # builtin argv / env.
-    ARGV_INDEX = /\bARGV\s*\[\s*(\d+)\s*\]/
+    # ARGV supports both indexed reads and the common shift/fetch forms.
+    # The latter are positional inputs too, but were previously invisible.
+    ARGV_ARGUMENT_READ = /\bARGV\s*(?:\[\s*(\d+|[a-z_]\w*)\s*\]|\.fetch\s*\(\s*(\d+|[a-z_]\w*)|\.(?:shift|pop|first|last)\b)/
     # A plain `ENV["X"] = v` sets the variable for children; it is not
     # input. `==`, `=~` and `||=` (default-if-unset) still read it.
     ENV_INDEX = /\bENV\s*\[\s*["']([^"']+)["']\s*\](?!\s*=(?![=~>]))/
@@ -114,7 +116,7 @@ module Analyzer::Ruby
     # below, where each one sets its own flag.
     CLI_EVIDENCE_RE = Regex.union(
       THOR_SUBCLASS, CLI_EVIDENCE_MARKERS_RE, SLOP_CALL,
-      ARGV_INDEX, OPTIMIST_CALL, CLAMP_SUBCLASS, DRY_CLI_MARKER,
+      ARGV_ARGUMENT_READ, OPTIMIST_CALL, CLAMP_SUBCLASS, DRY_CLI_MARKER,
     )
 
     # One open `class` body in a Thor file. `private` / `protected` end at the
@@ -135,34 +137,35 @@ module Analyzer::Ruby
     def analyze
       endpoints = {} of String => Endpoint
 
-      base_paths.each do |current_base_path|
-        get_files_by_extension(".rb").each do |path|
-          next unless path_under_root?(path, current_base_path)
-          next if RubyEngine.ruby_test_path?(path)
+      get_files_by_extension(".rb").each do |path|
+        # A file may be under multiple configured bases (for example when a
+        # parent and one of its child directories are both selected). Process
+        # it once instead of repeating the full CLI parse for each base.
+        next unless base_paths.any? { |base| path_under_root?(path, base) }
+        next if RubyEngine.ruby_test_path?(path)
 
-          begin
-            content = ruby_source(path)
-            next unless content_matches?(content, CLI_EVIDENCE_RE)
+        begin
+          content = ruby_source(path)
+          next unless content_matches?(content, CLI_EVIDENCE_RE)
 
-            # Commented-out options (`# opts.on("--old")`) and env reads are
-            # not part of the program; read code only.
-            lines = content.lines.map { |line| Noir::RubyCalleeExtractor.strip_comment(line, preserve_strings: true) }
-            content = lines.join('\n')
-            next unless cli_evidence?(content)
+          # Commented-out options (`# opts.on("--old")`) and env reads are
+          # not part of the program; read code only.
+          lines = content.lines.map { |line| Noir::RubyCalleeExtractor.strip_comment(line, preserve_strings: true) }
+          content = lines.join('\n')
+          next unless cli_evidence?(content)
 
-            binary = ruby_binary_name(content, path)
-            root_url = "cli://#{binary}"
-            thor = content_matches?(content, THOR_SUBCLASS)
-            clamp = content_matches?(content, CLAMP_SUBCLASS)
-            dry_cli = content_matches?(content, DRY_CLI_MARKER)
-            optimist = content_matches?(content, OPTIMIST_CALL)
-            emit_env = !ruby_code_matches?(content, WEB_FRAMEWORK_RE)
+          binary = ruby_binary_name(content, path)
+          root_url = "cli://#{binary}"
+          thor = content_matches?(content, THOR_SUBCLASS)
+          clamp = content_matches?(content, CLAMP_SUBCLASS)
+          dry_cli = content_matches?(content, DRY_CLI_MARKER)
+          optimist = content_matches?(content, OPTIMIST_CALL)
+          emit_env = !ruby_code_matches?(content, WEB_FRAMEWORK_RE)
 
-            scan(lines, path, root_url, endpoints, thor, emit_env, clamp, dry_cli, optimist)
-          rescue e
-            logger.debug "Error analyzing #{path}: #{e}"
-            next
-          end
+          scan(lines, path, root_url, endpoints, thor, emit_env, clamp, dry_cli, optimist)
+        rescue e
+          logger.debug "Error analyzing #{path}: #{e}"
+          next
         end
       end
 
@@ -176,11 +179,11 @@ module Analyzer::Ruby
     end
 
     private def ruby_binary_name(content : String, path : String) : String
-      if m = content.match(COMMANDER_PROGRAM)
-        return m[1]
+      content.scan(COMMANDER_PROGRAM) do |m|
+        return m[1] if ruby_code_position?(content, m.begin(0))
       end
-      if m = content.match(OPTPARSE_BANNER)
-        return m[1]
+      content.scan(OPTPARSE_BANNER) do |m|
+        return m[1] if ruby_code_position?(content, m.begin(0))
       end
       stem = File.basename(path, ".rb")
       if stem == "main" || stem == "cli" || stem == "app"
@@ -343,24 +346,34 @@ module Analyzer::Ruby
           fetch_endpoint(endpoints, block_cmd_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
         end
         if m = line.match(COMMANDER_OPT)
-          fetch_endpoint(endpoints, block_cmd_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          if ruby_code_position?(line, m.begin(0))
+            fetch_endpoint(endpoints, block_cmd_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          end
         end
 
         # OptionParser + Slop options -> root.
         if m = line.match(OPTPARSE_LONG)
-          fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          if ruby_code_position?(line, m.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          end
         elsif m = line.match(OPTPARSE_SHORT)
-          fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          if ruby_code_position?(line, m.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          end
         end
         if m = line.match(SLOP_LONG)
-          fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          if ruby_code_position?(line, m.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          end
         end
 
         # builtin argv positionals (ARGV excludes the program name, so ARGV[0]
         # is a real input argument).
-        if m = line.match(ARGV_INDEX)
+        if m = line.match(ARGV_ARGUMENT_READ)
           if ruby_code_position?(line, m.begin(0))
-            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
+            index = m[1]? || m[2]? || "0"
+            name = index.matches?(/\A\d+\z/) ? "arg#{index}" : "arg"
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(name, "", "argument"))
           end
         end
 

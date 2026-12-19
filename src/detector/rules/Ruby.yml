@@ -2,13 +2,25 @@ ActionCable:
   key: ruby_actioncable
   files: {extensions: [.rb, .ru]}
   match:
-    regex: '<\s*ApplicationCable::Channel\b|<\s*ActionCable::Channel::Base\b|<\s*ActionCable::Connection::Base\b|\bmount\s+ActionCable\.server\b'
+    regex: '<\s*(?:::)?(?:ApplicationCable::Channel|ActionCable::Channel::Base|ActionCable::Connection::Base)\b|\bmount\s+ActionCable\.server\b'
   examples:
     match:
       - path: app/channels/chat_channel.rb
         content: |-
           class ChatChannel < ApplicationCable::Channel
             def speak(data)
+            end
+          end
+      - path: app/channels/absolute_channel.rb
+        content: |-
+          class AbsoluteChannel < ::ApplicationCable::Channel
+            def speak(data)
+            end
+          end
+      - path: app/channels/alerts_channel.rb
+        content: |-
+          class AlertsChannel < ::ActionCable::Channel::Base
+            def publish(data)
             end
           end
       - path: config/routes.rb
@@ -47,7 +59,7 @@ Cli:
                   - '(?m)^[^#\n]*\bSlop\.(?:parse|new)\b'
                   - '(?m)^[^#\n]*\binclude\s+TTY::Option\b'
                   - '(?m)^[^#\n]*\binclude\s+Commander::Methods\b'
-                  - '(?m)^[^#\n]*\bARGV\s*\[\s*\d+\s*\]'
+                  - '(?m)^[^#\n]*\bARGV\s*(?:\[\s*(?:\d+|[a-z_]\w*)\s*\]|\.fetch\s*\(\s*(?:\d+|[a-z_]\w*)|\.(?:shift|pop|first|last)\b)'
                   - '(?m)^[^#\n]*\bOptimist(?:::|\.)options\b'
                   - '(?m)^[^#\n]*<\s*Clamp::Command\b'
                   - '(?m)^[^#\n]*<\s*Dry::CLI::Command\b'
@@ -55,6 +67,7 @@ Cli:
   examples:
     match:
       - {path: 'Gemfile', content: "s.add_runtime_dependency('thor')"}
+      - {path: 'cli.rb', content: "config = ARGV[index]"}
     no_match:
       - {path: 'Gemfile', content: "require 'optparse_extra'"}
       - {path: 'Gemfile', content: "# gem 'thor'"}

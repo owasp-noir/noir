@@ -62,7 +62,8 @@ module Analyzer::Ruby
         structure = Noir::RubyCalleeExtractor.strip_comment(line, preserve_strings: false)
 
         unless in_route
-          if stripped_for_code =~ /\broute\s+(?:do\b|\{)/
+          if (route = stripped_for_code.match(/\broute\s+(?:do\b|\{)/)) &&
+             ruby_code_position?(stripped_for_code, route.begin(0))
             in_route = true
             depth = count_opens(structure) - count_closes(structure)
             prefix_stack.clear
@@ -100,7 +101,8 @@ module Analyzer::Ruby
                                    prefix_stack : Array(PrefixEntry),
                                    lines : Array(String),
                                    include_callee : Bool) : Int32
-      if m = line.match(/\br\.(?:on|is)\s+(.+?)\s*(?:do\b\s*(?:\|([^|]*)\|)?|\{\s*(?:\|([^|]*)\|)?)/)
+      if (m = line.match(/\br\.(?:on|is)\s+(.+?)\s*(?:do\b\s*(?:\|([^|]*)\|)?|\{\s*(?:\|([^|]*)\|)?)/)) &&
+         ruby_code_position?(line, m.begin(0))
         segments, path_params, _ = parse_on_args(m[1], m[2]? || m[3]?)
         unless segments.empty? && path_params.empty?
           prefix_stack << {depth: depth + 1, segments: segments, path_params: path_params}
@@ -108,7 +110,7 @@ module Analyzer::Ruby
         return -1
       end
 
-      if line =~ /\br\.root\b/
+      if (m = line.match(/\br\.root\b/)) && ruby_code_position?(line, m.begin(0))
         url = build_url(collect_segments(prefix_stack), nil, nil)
         url = "/" if url.empty?
         ep = build_endpoint(url, "GET", path, index)
@@ -123,7 +125,7 @@ module Analyzer::Ruby
       return -1 unless line.includes?("r.")
 
       HTTP_METHOD_MATCHERS.each do |verb|
-        if m = line.match(RODA_VERB_BLOCK[verb])
+        if (m = line.match(RODA_VERB_BLOCK[verb])) && ruby_code_position?(line, m.begin(0))
           segments, path_params, optional = parse_on_args(m[1], m[2]? || m[3]?)
           # `r.get true do` matches only the empty remaining path: the prefix.
           if !(segments.empty? && path_params.empty?) || m[1].strip == "true"
@@ -139,7 +141,7 @@ module Analyzer::Ruby
           end
         end
 
-        if m = line.match(RODA_VERB_STRING[verb])
+        if (m = line.match(RODA_VERB_STRING[verb])) && ruby_code_position?(line, m.begin(0))
           url = build_url(collect_segments(prefix_stack), m[1], nil)
           ep = build_endpoint(url, verb.upcase, path, index)
           apply_path_params(ep, prefix_stack)
@@ -148,7 +150,7 @@ module Analyzer::Ruby
           return @result.size - 1
         end
 
-        if line =~ RODA_VERB_BARE[verb]
+        if (m = line.match(RODA_VERB_BARE[verb])) && ruby_code_position?(line, m.begin(0))
           url = build_url(collect_segments(prefix_stack), nil, nil)
           url = "/" if url.empty?
           ep = build_endpoint(url, verb.upcase, path, index)
