@@ -77,6 +77,11 @@ get "/after-heredoc" do
   "still routed"
 end
 
+CONSTANT_PATH = "/constant-health"
+get CONSTANT_PATH do
+  "constant path"
+end
+
 Kemal.run
 
 # Route-shaped documentation after real routes must stay inert.

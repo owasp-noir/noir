@@ -134,6 +134,34 @@ module Analyzer::Crystal
       path.gsub(INTERPOLATION_RE) { |_| "{#{$~[1].strip}}" }
     end
 
+    # Simple absolute route constants are common in Kemal apps (`PATH =
+    # "/users"; get PATH do … end`). Keep ambiguous reassignments out of the
+    # map so a same-named constant from another class cannot redirect a route.
+    CRYSTAL_PATH_CONSTANT_RE  = /^\s*([A-Z][A-Z0-9_]*)\s*=\s*["']([^"']*)["']\s*$/
+    CRYSTAL_ROUTE_CONSTANT_RE = /(?:^|[^.\w])(get|post|put|patch|delete|options|head|ws|query|trace)\s+([A-Z][A-Z0-9_]*)\b/
+
+    protected def crystal_path_constants(lines : Array(String)) : Hash(String, String)
+      constants = {} of String => String?
+      lines.each do |line|
+        next unless line.includes?('=')
+        next unless match = Noir::CrystalCalleeExtractor.strip_comment(line).match(CRYSTAL_PATH_CONSTANT_RE)
+
+        name, value = match[1], match[2]
+        constants[name] = constants.has_key?(name) ? nil : value
+      end
+      constants.compact_map { |name, value| value ? {name, value} : nil }.to_h
+    end
+
+    protected def expand_crystal_route_constant(line : String, constants : Hash(String, String)) : String
+      return line if constants.empty?
+      match = line.match(CRYSTAL_ROUTE_CONSTANT_RE)
+      return line unless match && crystal_code_position?(line, match.begin(1))
+      path = constants[match[2]]?
+      return line unless path
+
+      "#{line[0...match.begin(2)]}\"#{path}\"#{line[match.end(2)..]}"
+    end
+
     # `<collection>.each do |a|` / `do |key, value|`, where the collection is
     # a tuple, array, `%w()` or hash literal of plain strings, or a constant
     # the same file assigns one to. Kemal apps register a closed set of

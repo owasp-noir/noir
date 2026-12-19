@@ -191,6 +191,7 @@ module Analyzer::Crystal
       param_receiver = "env"
       param_lines = crystal_param_lines(lines)
       loop_bindings = crystal_loop_bindings(lines)
+      path_constants = crystal_path_constants(lines)
 
       lines.each_with_index do |line, index|
         bind_router_name(line, routers)
@@ -246,6 +247,7 @@ module Analyzer::Crystal
         # Parse endpoint
         # `get "/x",` + `do |env|` puts the handler on the next line.
         route_line = line.rstrip.ends_with?(',') ? "#{line} #{lines[index + 1]?}" : line
+        route_line = expand_crystal_route_constant(route_line, path_constants)
         variants = loop_bindings[index]?.try(&.map { |binding| substitute_loop_vars(route_line, binding) }.uniq!) || [route_line]
         routes = variants.compact_map do |variant|
           endpoint = line_to_endpoint(variant)

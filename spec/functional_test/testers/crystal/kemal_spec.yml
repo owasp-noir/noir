@@ -1,5 +1,5 @@
 fixture: fixtures/crystal/kemal/
-counts: {techs: 1, endpoints: 11}
+counts: {techs: 1, endpoints: 12}
 endpoints:
   - url: "/"
     method: "GET"
@@ -42,6 +42,8 @@ endpoints:
   # terminator stops the masking instead of blanking the rest of the file.
   # The example `get`/`post` calls inside the heredoc must NOT appear.
   - url: "/after-heredoc"
+    method: "GET"
+  - url: "/constant-health"
     method: "GET"
   - url: "/1.html"
     method: "GET"
