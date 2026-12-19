@@ -107,7 +107,8 @@ module Analyzer::Aspnet
 
     # Class declarations, used only to resolve services whose code lives
     # away from the handler file.
-    CLASS_DEFINITION_RE = /(?:^|\s)(?:Partial\s+|partial\s+)?(?:Public\s+|Friend\s+|public\s+|internal\s+)?(?:Class|class)\s+(\w+)/
+    CLASS_DEFINITION_RE = /(?:^|\s)(?:(?:partial|public|friend|internal|private|protected|static|abstract|sealed|shared|mustinherit|notinheritable)\s+)*class\s+(\w+)/i
+    VB_REM_LINE_RE     = /^\s*rem\b[^\r\n]*/im
 
     SERVICE_EXTENSIONS = [".asmx", ".ashx"]
 
@@ -541,7 +542,14 @@ module Analyzer::Aspnet
         next unless extension == ".vb" || extension == ".cs"
         next if file.matches?(DESIGNER_FILE_RE)
 
-        read_file_content(file).scan(CLASS_DEFINITION_RE) do |match|
+        content = read_file_content(file)
+        next unless content.matches?(CLASS_DEFINITION_RE)
+        source = if extension == ".cs"
+                   Noir::CSharpLexer.new(content).masked_source
+                 else
+                   strip_comments(file, content).gsub(VB_REM_LINE_RE, " ")
+                 end
+        source.scan(CLASS_DEFINITION_RE) do |match|
           index[match[1].downcase] ||= file
         end
       rescue
