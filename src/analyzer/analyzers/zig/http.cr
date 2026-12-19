@@ -35,6 +35,7 @@ module Analyzer::Zig
     alias MethodContext = NamedTuple(method: String, body_open: Int32, body_close: Int32)
     alias RouteHit = NamedTuple(url: String, offset: Int32)
     alias RouteBlock = NamedTuple(url: String, offset: Int32, body_start: Int32, body_end: Int32)
+    alias TargetAliasScope = NamedTuple(body_open: Int32, body_close: Int32, aliases: Set(String))
 
     def analyze
       include_callee = callees_needed?
@@ -68,14 +69,18 @@ module Analyzer::Zig
       line_starts = prepared[:line_starts]
       text_chars = text.chars
       test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
-      target_vars = aliases_for(text, ".head.target")
+      functions = Noir::ZigCalleeExtractor.function_table_from(chars, path, line_starts)
+      target_alias_scopes = functions.map do |fn|
+        body = stripped[(fn[:open] + 1)...fn[:close]]? || ""
+        {body_open: fn[:open], body_close: fn[:close], aliases: aliases_for(body, ".head.target")}
+      end
       method_vars = aliases_for(text, ".head.method")
       if_blocks = collect_if_blocks(stripped, chars)
       method_contexts = collect_method_contexts(stripped, chars, if_blocks, method_vars)
       callee_cache = {} of Tuple(Int32, Int32) => Array(Noir::ZigCalleeExtractor::Entry)
       seen = Set(String).new
 
-      collect_route_hits(text, target_vars).each do |hit|
+      collect_route_hits(text, target_alias_scopes).each do |hit|
         offset = hit[:offset]
         next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
         branch = if_blocks.find { |block| offset >= block[:cond_start] && offset <= block[:cond_end] }
@@ -94,7 +99,7 @@ module Analyzer::Zig
         end
       end
 
-      collect_target_switch_routes(text, text_chars, stripped, chars, target_vars).each do |route|
+      collect_target_switch_routes(text, text_chars, stripped, chars, target_alias_scopes).each do |route|
         offset = route[:offset]
         next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
         route_method_contexts = method_contexts.select do |context|
@@ -143,38 +148,38 @@ module Analyzer::Zig
       aliases
     end
 
-    private def collect_route_hits(text : String, target_vars : Set(String)) : Array(RouteHit)
+    private def collect_route_hits(text : String, target_alias_scopes : Array(TargetAliasScope)) : Array(RouteHit)
       hits = [] of RouteHit
 
       text.scan(TARGET_EQL_RE) do |m|
-        next unless target_expr?(m[1], target_vars)
+        next unless target_expr?(m[1], target_alias_scopes, m.begin(0) || 0)
         add_route_hit(hits, m[2], m.begin(0) || 0)
       end
 
       text.scan(PATH_EQL_RE) do |m|
-        next unless target_expr?(m[2], target_vars)
+        next unless target_expr?(m[2], target_alias_scopes, m.begin(0) || 0)
         add_route_hit(hits, m[1], m.begin(0) || 0)
       end
 
       text.scan(TARGET_EQUALS_RE) do |m|
-        next unless target_expr?(m[1], target_vars)
+        next unless target_expr?(m[1], target_alias_scopes, m.begin(0) || 0)
         add_route_hit(hits, m[2], m.begin(0) || 0)
       end
 
       text.scan(PATH_EQUALS_RE) do |m|
-        next unless target_expr?(m[2], target_vars)
+        next unless target_expr?(m[2], target_alias_scopes, m.begin(0) || 0)
         add_route_hit(hits, m[1], m.begin(0) || 0)
       end
 
       hits
     end
 
-    private def collect_target_switch_routes(text : String, text_chars : Array(Char), stripped : String, chars : Array(Char), target_vars : Set(String)) : Array(RouteBlock)
+    private def collect_target_switch_routes(text : String, text_chars : Array(Char), stripped : String, chars : Array(Char), target_alias_scopes : Array(TargetAliasScope)) : Array(RouteBlock)
       routes = [] of RouteBlock
 
       stripped.scan(SWITCH_RE) do |m|
         expr = m[1]
-        next unless target_expr?(expr, target_vars)
+        next unless target_expr?(expr, target_alias_scopes, m.begin(0) || 0)
         switch_open = (m.end(0) || 0) - 1
         switch_close = Noir::ZigCalleeExtractor.find_matching(chars, switch_open, '{', '}')
         next if switch_close.nil?
@@ -312,9 +317,20 @@ module Analyzer::Zig
       @result << endpoint
     end
 
-    private def target_expr?(expr : String, target_vars : Set(String)) : Bool
+    private def target_expr?(expr : String, target_alias_scopes : Array(TargetAliasScope), offset : Int32) : Bool
       normalized = normalize_expr(expr)
-      normalized.ends_with?(".head.target") || target_vars.includes?(normalized)
+      return true if normalized.ends_with?(".head.target")
+
+      best_width = Int32::MAX
+      aliases = Set(String).new
+      target_alias_scopes.each do |scope|
+        next unless offset > scope[:body_open] && offset < scope[:body_close]
+        width = scope[:body_close] - scope[:body_open]
+        next unless width < best_width
+        best_width = width
+        aliases = scope[:aliases]
+      end
+      aliases.includes?(normalized)
     end
 
     private def method_expr?(expr : String, method_vars : Set(String)) : Bool

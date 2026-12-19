@@ -138,6 +138,12 @@ fn phantomRoute(request: *std.http.Server.Request) !void {
     try request.respond("no", .{});
 }
 
+fn unrelatedTargetCheck(target: []const u8, request: *std.http.Server.Request) !void {
+    if (std.mem.eql(u8, target, "/phantom")) {
+        try phantomRoute(request);
+    }
+}
+
 test "routes in test blocks are ignored" {
     const request = fakeRequest();
     if (std.mem.eql(u8, request.head.target, "/test-only")) {
