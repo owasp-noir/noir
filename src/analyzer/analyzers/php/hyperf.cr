@@ -101,18 +101,26 @@ module Analyzer::Php
     private def extract_class_route_prefixes(content : String) : Array(ClassRoutePrefix)
       prefixes = [] of ClassRoutePrefix
       class_regex = /\bclass\s+\w+[^{]*\{/m
+      offsets = Noir::CharOffsets.new(content)
+      lexer = Noir::PhpLexer.new(content)
       offset = 0
 
-      while class_match = content.match(class_regex, offset)
-        class_start = class_match.begin(0)
-        brace_pos = class_match.end(0) - 1
-        class_end = find_matching_php_close_brace(content, brace_pos)
+      while class_match = offsets.match(class_regex, offset)
+        class_start = offsets.begin(class_match)
+        match_end = offsets.end(class_match)
+        unless lexer.in_code?(class_start)
+          offset = match_end
+          next
+        end
+
+        brace_pos = match_end - 1
+        class_end = lexer.matching_delimiter(brace_pos)
         if class_end
           prefix = controller_prefix_before_class(content, class_start)
           prefixes << ClassRoutePrefix.new(prefix, brace_pos + 1, class_end) if prefix
           offset = class_end + 1
         else
-          offset = class_match.end(0)
+          offset = match_end
         end
       end
 

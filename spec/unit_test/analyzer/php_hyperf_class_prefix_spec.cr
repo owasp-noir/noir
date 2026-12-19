@@ -60,4 +60,10 @@ describe Analyzer::Php::Hyperf do
       }
       PHP
   end
+
+  it "keeps controller prefixes after multibyte comments" do
+    comment = "界" * 100
+    source = "<?php\n// #{comment}\n#[Controller(prefix: '/api')]\nclass PingController {\n  #[GetMapping(path: '/ping')]\n  public function ping() {}\n}"
+    hyperf_attribute_routes(source).should eq(["GET /api/ping"])
+  end
 end
