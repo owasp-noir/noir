@@ -48,19 +48,27 @@ module Analyzer::Scala
           if block = extract_scala_brace_block_with_end(code, masked, index)
             prefixes << {m[1], block[2]}
           end
-        elsif m = line.match(ROUTE_RE)
-          url = prefixes.reduce("") { |acc, entry| Noir::URLPath.join(acc, entry[0]) }
-          url = Noir::URLPath.join(url, m[2])
-          endpoint = Endpoint.new(url, m[1].upcase, Details.new(PathInfo.new(path, index + 1)))
-          url.scan(/:(\w+|\*)/) { |pm| endpoint.push_param(Param.new(pm[1], "", "path")) }
-          if block = extract_scala_brace_block(code, masked, index)
-            block[0].scan(PARAM_READ_RE) do |pm|
-              next if endpoint.params.any? { |p| p.name == pm[1] }
-              endpoint.push_param(Param.new(pm[1], "", "query"))
+        else
+          line.scan(ROUTE_RE) do |m|
+            url = prefixes.reduce("") { |acc, entry| Noir::URLPath.join(acc, entry[0]) }
+            url = Noir::URLPath.join(url, m[2])
+            endpoint = Endpoint.new(url, m[1].upcase, Details.new(PathInfo.new(path, index + 1)))
+            url.scan(/:(\w+|\*)/) { |pm| endpoint.push_param(Param.new(pm[1], "", "path")) }
+            opening = (masked[index]? || "").index('{', m.end(0) || 0)
+            block = if opening
+                      extract_scala_brace_block_with_end_at(code, masked, index, opening).try { |found| {found[0], found[1]} }
+                    else
+                      extract_scala_brace_block(code, masked, index)
+                    end
+            if block
+              block[0].scan(PARAM_READ_RE) do |pm|
+                next if endpoint.params.any? { |p| p.name == pm[1] }
+                endpoint.push_param(Param.new(pm[1], "", "query"))
+              end
+              attach_scala_callees(endpoint, Noir::ScalaCalleeExtractor.callees_for_body(block[0], path, block[1])) if callees_needed?
             end
-            attach_scala_callees(endpoint, Noir::ScalaCalleeExtractor.callees_for_body(block[0], path, block[1])) if callees_needed?
+            endpoints << endpoint
           end
-          endpoints << endpoint
         end
       end
 
