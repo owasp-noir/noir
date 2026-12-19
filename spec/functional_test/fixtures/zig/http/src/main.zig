@@ -58,6 +58,12 @@ fn route(request: *std.http.Server.Request) !void {
         try multi(request);
     }
 
+    if (request.head.method == .GET or request.head.method == .HEAD) {
+        if (std.mem.eql(u8, request.head.target, "/multi-nested")) {
+            try multi(request);
+        }
+    }
+
     switch (request.head.target) {
         "/switch-health" => {
             try switchHealth(request);

@@ -72,6 +72,7 @@ module Analyzer::Zig
       method_vars = aliases_for(text, ".head.method")
       if_blocks = collect_if_blocks(stripped, chars)
       method_contexts = collect_method_contexts(stripped, chars, if_blocks, method_vars)
+      callee_cache = {} of Tuple(Int32, Int32) => Array(Noir::ZigCalleeExtractor::Entry)
       seen = Set(String).new
 
       collect_route_hits(text, target_vars).each do |hit|
@@ -82,13 +83,14 @@ module Analyzer::Zig
 
         condition = slice(chars, branch[:cond_start], branch[:cond_end])
         methods = methods_from_condition(condition, method_vars)
-        methods << (method_from_context(offset, method_contexts) || "ANY") if methods.empty?
+        methods.concat(methods_from_context(offset, method_contexts)) if methods.empty?
+        methods << "ANY" if methods.empty?
         methods.each do |method|
           key = "#{method} #{hit[:url]}"
           next if seen.includes?(key)
           seen << key
 
-          emit_range(path, text, text_chars, chars, line_starts, hit[:offset], hit[:url], method, branch[:body_open] + 1, branch[:body_close], include_callee)
+          emit_range(path, text, text_chars, chars, line_starts, hit[:offset], hit[:url], method, branch[:body_open] + 1, branch[:body_close], callee_cache, include_callee)
         end
       end
 
@@ -100,12 +102,15 @@ module Analyzer::Zig
         end
 
         if route_method_contexts.empty?
-          method = method_from_context(offset, method_contexts) || "ANY"
-          key = "#{method} #{route[:url]}"
-          next if seen.includes?(key)
-          seen << key
+          methods = methods_from_context(offset, method_contexts)
+          methods << "ANY" if methods.empty?
+          methods.each do |method|
+            key = "#{method} #{route[:url]}"
+            next if seen.includes?(key)
+            seen << key
 
-          emit_range(path, text, text_chars, chars, line_starts, offset, route[:url], method, route[:body_start], route[:body_end], include_callee)
+            emit_range(path, text, text_chars, chars, line_starts, offset, route[:url], method, route[:body_start], route[:body_end], callee_cache, include_callee)
+          end
         else
           route_method_contexts.each do |context|
             method = context[:method]
@@ -113,7 +118,7 @@ module Analyzer::Zig
             next if seen.includes?(key)
             seen << key
 
-            emit_range(path, text, text_chars, chars, line_starts, offset, route[:url], method, context[:body_open] + 1, context[:body_close], include_callee)
+            emit_range(path, text, text_chars, chars, line_starts, offset, route[:url], method, context[:body_open] + 1, context[:body_close], callee_cache, include_callee)
           end
         end
       end
@@ -275,31 +280,32 @@ module Analyzer::Zig
       matches.map { |match| match[1] }.uniq
     end
 
-    private def method_from_context(offset : Int32, contexts : Array(MethodContext)) : String?
-      best = nil.as(MethodContext?)
-
+    private def methods_from_context(offset : Int32, contexts : Array(MethodContext)) : Array(String)
+      best_width = Int32::MAX
+      methods = [] of String
       contexts.each do |context|
         next unless offset > context[:body_open] && offset < context[:body_close]
-        if current = best
-          next unless (context[:body_close] - context[:body_open]) < (current[:body_close] - current[:body_open])
+        width = context[:body_close] - context[:body_open]
+        if width < best_width
+          best_width = width
+          methods.clear
         end
-
-        best = context
+        methods << context[:method] if width == best_width && !methods.includes?(context[:method])
       end
-
-      if selected = best
-        selected[:method]
-      end
+      methods
     end
 
-    private def emit_range(path : String, text : String, text_chars : Array(Char), chars : Array(Char), line_starts : Array(Int32), offset : Int32, url : String, method : String, body_start : Int32, body_end : Int32, include_callee : Bool)
+    private def emit_range(path : String, text : String, text_chars : Array(Char), chars : Array(Char), line_starts : Array(Int32), offset : Int32, url : String, method : String, body_start : Int32, body_end : Int32, callee_cache : Hash(Tuple(Int32, Int32), Array(Noir::ZigCalleeExtractor::Entry)), include_callee : Bool)
       line = Noir::ZigCalleeExtractor.line_at(line_starts, offset)
       endpoint = Endpoint.new(url, method, Noir::URLPath.params(url, Noir::URLPath::COLON_IDENT), Details.new(PathInfo.new(path, line)))
 
       if include_callee
-        body = slice(chars, body_start, body_end)
-        body_line = Noir::ZigCalleeExtractor.line_at(line_starts, body_start)
-        callees = Noir::ZigCalleeExtractor.callees_for_body(body, path, body_line)
+        key = {body_start, body_end}
+        callees = callee_cache[key]? || begin
+          body = slice(chars, body_start, body_end)
+          body_line = Noir::ZigCalleeExtractor.line_at(line_starts, body_start)
+          callee_cache[key] = Noir::ZigCalleeExtractor.callees_for_body(body, path, body_line)
+        end
         Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
       end
 
