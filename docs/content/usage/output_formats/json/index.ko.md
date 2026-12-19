@@ -314,9 +314,9 @@ jq -e '.schema_version == 1' report.json > /dev/null || {
 
 스키마는 엄격합니다. Noir가 쓰는 필드를 모두 나열하고 그 밖의 필드는 거부합니다. 따라서 예전 사본에 고정된 검증기는 선택 필드가 추가된 새 리포트를 거부할 수 있습니다. 스키마는 URL에서 받아 쓰거나, Noir를 올릴 때 사본도 함께 갱신하세요.
 
-`schema_version`이 없는 리포트는 버전 관리 이전의 Noir가 만든 것입니다. 들어 있는 필드는 버전 1을 따르지만, `scan_technologies`나 `coverage`처럼 이후에 추가된 필드는 없을 수 있습니다.
+`schema_version`이 없는 리포트는 버전 관리 이전의 Noir가 만든 것입니다. 들어 있는 필드는 버전 1을 따르지만, `scan_technologies`나 `coverage`처럼 이후에 추가된 필드는 없을 수 있습니다. [`noir diff`](@/usage/more_features/diff/index.ko.md#저장된-리포트-비교하기)는 이런 리포트를 버전 1로 읽고, 자신이 읽는 것보다 새로운 버전의 리포트는 거부합니다.
 
-이 스키마는 `noir scan -f json`을 다룹니다. `-f jsonl`의 각 줄은 같은 파일의 `$defs/jsonl_line`에 맞고, `schema_version`은 들어가지 않습니다. YAML과 TOML 리포트도 같은 필드를 담지만 `schema_version`은 없습니다. 비교 리포트(`--diff-path`, `--diff-ref`)는 구조가 달라 이 스키마의 대상이 아닙니다.
+이 스키마는 `noir scan -f json`을 다룹니다. `-f jsonl`의 각 줄은 같은 파일의 `$defs/jsonl_line`에 맞고, `schema_version`은 들어가지 않습니다. YAML과 TOML 리포트도 같은 필드를 담지만 `schema_version`은 없습니다. 비교 리포트(`--diff-path`, `--diff-ref`, `noir diff`)는 구조가 달라 이 스키마의 대상이 아닙니다.
 
 ## JSONL 출력
 

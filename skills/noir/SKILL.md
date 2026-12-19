@@ -154,6 +154,7 @@ all, and the verb says so.
 ```bash
 for f in $(git diff --name-only main...HEAD); do noir reach "$f" --from report.json -f text; done
 noir scan ./app --diff-ref main -f json        # added / removed / changed endpoints, with auth changes
+noir diff old.json new.json -f json            # the same diff from two saved `scan -T -f json` reports, no rescan
 noir query ./app --diff-ref main --no-guard --sink any   # filters over the added + changed endpoints only
 ```
 

@@ -35,6 +35,27 @@ Notes:
 - A base path that didn't exist at REF is scanned as empty, so everything under it shows up as added.
 - CI checkouts are often shallow (`actions/checkout` fetches one commit by default). Fetch the revision first, for example with `fetch-depth: 0`, or Noir stops with an error that says so.
 
+## Comparing saved reports
+
+If CI already keeps a `noir scan -f json` report for each release, `noir diff` compares two of them. It needs neither source tree nor a git checkout, and it runs no analyzers:
+
+```bash
+noir scan . -T -f json -o v1.json    # at the old revision
+noir scan . -T -f json -o v2.json    # at the new revision
+
+noir diff v1.json v2.json
+noir diff v1.json v2.json --fail-on removed,breaking -f markdown-table -o diff.md
+```
+
+The first report is the baseline. The result is what `noir scan --diff-path` prints for the same two scans, in the same formats (`plain`, `json`, `yaml`, `toml`, `markdown-table` and `sarif`), with the same `--fail-on` categories and exit codes. A report compared with itself has no changes.
+
+Notes:
+
+- A saved report can't be tagged afterwards. `auth-removed`, `access-widened`, and the tag and access lines of the report need both scans to run with `-T` or `--use-taggers`. Noir warns when only one report has tags from the auth taggers, and when `--fail-on` asks for one of those two categories and a report has none. You can ignore the warning if both were saved with `-T`, for example when the app has no auth.
+- Analyzer errors recorded in either report are printed as warnings naming the file. In the report's `errors`, each message starts with the path of the report it came from. `--strict` exits with `2` when either report records one, or comes from a Noir release too old to record them.
+- Only `-f json` reports are read. A JSONL stream, a diff report, or a report with a newer `schema_version` than this Noir reads stops the command with an error that says why (exit code `1`).
+- A report without `schema_version` was written by a Noir release from before [report versioning](@/usage/output_formats/json/index.md#schema-and-versioning). It's read as version 1. Fields that release didn't write read as absent, so a comparison with a newer report can show changes that come from the upgrade rather than the code, and Noir warns about it. Releases before v1.6 recorded at most the project a route came from, so their routes are matched by URL and method, plus the project when both reports name one. Compare reports written by the same Noir release when you can.
+
 ## Output
 
 ### Plain Output
