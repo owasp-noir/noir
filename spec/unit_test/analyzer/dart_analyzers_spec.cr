@@ -2,6 +2,7 @@ require "file_utils"
 require "../../spec_helper"
 require "../../../src/models/code_locator"
 require "../../../src/utils/http_symbols"
+require "../../../src/analyzer/analyzers/dart/get_server"
 require "../../../src/analyzer/analyzers/dart/shelf"
 require "../../../src/analyzer/analyzers/dart/dart_frog"
 
@@ -88,6 +89,22 @@ describe Analyzer::Dart::Shelf do
     params.call("/echo/{message}").should eq([{"message", "path"}, {"lang", "query"}, {"x-api-key", "header"}])
     params.call("/messages").should eq([{"text", "json"}])
     params.call("/raw").should eq([{"body", "json"}])
+  end
+end
+
+describe Analyzer::Dart::GetServer do
+  it "ignores GetPage and path constants in multiline string examples" do
+    source = <<-DART
+      final docs = '''
+        const String HOME = '/fake';
+        GetPage(name: HOME, page: () => FakePage());
+      ''';
+      const String HOME = '/real';
+      final pages = [GetPage(name: HOME, page: () => RealPage())];
+      DART
+
+    endpoints, _ = scan_dart({"lib/routes.dart" => source}, analyzer: Analyzer::Dart::GetServer)
+    endpoints.map(&.url).uniq!.should eq(["/real"])
   end
 end
 

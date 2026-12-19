@@ -133,7 +133,11 @@ module Analyzer::Dart
 
     private def collect_constants(cleaned : String) : Hash(String, String)
       consts = {} of String => String
+      source = cleaned.chars
+      code = Noir::DartComments.strip(cleaned, mask_literals: true).chars
       cleaned.scan(CONST_REGEX) do |m|
+        next unless Noir::DartComments.code_at?(source, code, m.begin(0))
+
         name = m[1]
         quote_pos = m.end(0).try &.- 1
         next unless quote_pos
@@ -149,7 +153,11 @@ module Analyzer::Dart
     private def collect_pages(cleaned : String, content : String, path : String) : Array(RawPage)
       pages = [] of RawPage
       lines = Helper::LineIndex.new(content)
+      source = cleaned.chars
+      code = Noir::DartComments.strip(cleaned, mask_literals: true).chars
       cleaned.scan(GET_PAGE_REGEX) do |m|
+        next unless Noir::DartComments.code_at?(source, code, m.begin(0))
+
         match_begin = m.begin(0)
         open_paren = m.end(0).try &.- 1
         next unless match_begin && open_paren
