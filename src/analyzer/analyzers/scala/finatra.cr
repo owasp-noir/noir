@@ -67,6 +67,7 @@ module Analyzer::Scala
               end
               attach_scala_callees(endpoint, Noir::ScalaCalleeExtractor.callees_for_body(block[0], path, block[1])) if callees_needed?
             end
+            endpoint.params.uniq! { |param| {param.name, param.param_type} }
             endpoints << endpoint
           end
         end
