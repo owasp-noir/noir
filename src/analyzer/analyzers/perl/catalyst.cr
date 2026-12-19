@@ -56,7 +56,7 @@ module Analyzer::Perl
         next unless catalyst_source_file?(path)
 
         content = read_file_content(path)
-        next unless content.includes?("sub")
+        next unless catalyst_relevant_source?(content)
         # One sanitize + one config collect per file. Previously
         # `collect_actions` re-sanitized and re-parsed configs for the
         # action walk, then the outer call did both again for composition.
@@ -80,7 +80,7 @@ module Analyzer::Perl
     end
 
     def analyze_content(content : String, file_path : String) : Array(Endpoint)
-      return [] of Endpoint unless content.includes?("sub")
+      return [] of Endpoint unless catalyst_relevant_source?(content)
 
       lines = sanitize_perl_lines(content.lines).map { |line| PerlEngine.strip_line_comment(line) }
       actions, configs = collect_actions_and_configs(content, lines, file_path)
@@ -770,6 +770,11 @@ module Analyzer::Perl
                           ext == ".psgi" || ext == ".t"
       return false if perl_test_path?(path, ext)
       true
+    end
+
+    private def catalyst_relevant_source?(content : String) : Bool
+      content.includes?("sub") || content.includes?("with") ||
+        content.includes?("extends") || content.includes?("__PACKAGE__->config")
     end
 
     # Line-aligned copy with strings/comments/regexes blanked (newlines kept),
