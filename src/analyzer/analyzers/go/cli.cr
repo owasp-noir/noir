@@ -179,7 +179,6 @@ module Analyzer::Go
       sources = [] of Tuple(String, String, Array(String), Array(String))
       get_files_by_extension(".go").each do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
 
         begin
           # Blank out comments before any matching: the flag/command
