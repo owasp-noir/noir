@@ -169,7 +169,7 @@ module Analyzer::Lua
     end
 
     private def app_var_alternation(app_vars : Array(String)) : String
-      app_vars.map { |v| Regex.escape(v) }.join("|")
+      app_vars.sort!.map { |v| Regex.escape(v) }.join("|")
     end
 
     # `app:get "/path"`, `app:post("/path", handler)`, etc.
