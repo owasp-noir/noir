@@ -564,6 +564,51 @@ describe Noir::TreeSitterKotlinKtorRouteExtractor do
       routes.map(&.path).should eq(["/alpha/items", "/beta/items"])
     end
 
+    it "resolves an imported simple name when resource classes collide across packages" do
+      alpha = <<-KT
+        package com.alpha
+
+        @Resource("/alpha")
+        class AlphaRoot
+
+        @Resource("/items")
+        class ItemList(val root: AlphaRoot)
+        KT
+      beta = <<-KT
+        package com.beta
+
+        @Resource("/beta")
+        class BetaRoot
+
+        @Resource("/items")
+        class ItemList(val root: BetaRoot)
+        KT
+      alpha_routes = <<-KT
+        package api.alpha
+        import com.alpha.ItemList
+
+        fun Route.routes() {
+            get<ItemList> { }
+        }
+        KT
+      beta_routes = <<-KT
+        package api.beta
+        import com.beta.ItemList
+
+        fun Route.routes() {
+            get<ItemList> { }
+        }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      alpha_result = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(alpha_routes, resource_paths: paths)
+      beta_result = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(beta_routes, resource_paths: paths)
+      alpha_result.map(&.path).should eq(["/alpha/items"])
+      beta_result.map(&.path).should eq(["/beta/items"])
+    end
+
     it "skips an unresolved type-safe route instead of emitting the bare prefix" do
       source = <<-KT
         fun Application.module() {

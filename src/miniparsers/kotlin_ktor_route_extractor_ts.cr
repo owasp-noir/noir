@@ -228,9 +228,46 @@ module Noir
       end
 
       Noir::TreeSitter.parse_kotlin(source) do |root|
-        walk(root, source, "", routes, string_constants, local_string_constants, 0, include_callees, false, resources, [] of String, file)
+        imported_resources = resources_for_imports(root, source, resources)
+        walk(root, source, "", routes, string_constants, local_string_constants, 0, include_callees, false, imported_resources, [] of String, file)
       end
       file
+    end
+
+    # A route module can import one resource type from among several modules
+    # that declare the same simple name. Add only unambiguous imported aliases
+    # to the per-file lookup table; the shared project index stays unchanged.
+    private def resources_for_imports(root : LibTreeSitter::TSNode,
+                                      source : String,
+                                      resources : Hash(String, ResolvedResource)) : Hash(String, ResolvedResource)
+      aliases = Hash(String, ResolvedResource).new
+      ambiguous = Set(String).new
+      TreeSitterKotlinParameterExtractor.extract_imports_from(root, source).each do |import|
+        next if import.wildcard?
+        resource = resources[import.path]?
+        next unless resource
+        name = import.path.split('.').last
+        next if ambiguous.includes?(name)
+        if existing = aliases[name]?
+          unless existing == resource
+            aliases.delete(name)
+            ambiguous << name
+          end
+        else
+          aliases[name] = resource
+        end
+      end
+
+      resolved = resources.dup
+      aliases.each do |name, resource|
+        if existing = resolved[name]?
+          next if existing == resource
+          resolved.delete(name)
+        else
+          resolved[name] = resource
+        end
+      end
+      resolved
     end
 
     # `Type.NAME`, `pkg.Type.NAME` and bare names, with `"$OTHER/x"` and
