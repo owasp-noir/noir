@@ -51,6 +51,12 @@ expected_endpoints << giraffe_endpoint_with_callees("/dashboard", "GET", [] of P
   Callee.new("AdminController.render", line: 46),
 ])
 
+fallback_methods.each do |method|
+  expected_endpoints << giraffe_endpoint_with_callees("/method-text", method, [] of Param, [
+    Callee.new("text", line: 52),
+  ])
+end
+
 tester = FunctionalTester.new("fixtures/fsharp/giraffe_callees/", {
   :techs     => 1,
   :endpoints => expected_endpoints.size,
@@ -103,4 +109,12 @@ it "does not stop multiline Giraffe handlers at inner list delimiters", tags: "f
   endpoint.try do |actual|
     actual.callees.map { |callee| {callee.name, callee.line} }.should eq(pipeline_callees.map { |callee| {callee.name, callee.line} })
   end
+end
+
+it "does not infer a method from unrelated preceding text", tags: "functional" do
+  methods = tester.app.endpoints
+    .select { |endpoint| endpoint.url == "/method-text" }
+    .map(&.method)
+
+  methods.should eq(fallback_methods)
 end

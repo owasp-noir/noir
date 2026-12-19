@@ -45,3 +45,8 @@ let adminApp =
     GET >=> choose [
         route Urls.dashboard >=> AdminController.render
     ]
+
+// An unrelated string can contain an HTTP verb before a route expression.
+// It must not turn the route into a method-filtered endpoint.
+let methodTextApp =
+    ("POST", route "/method-text" >=> text "plain") |> snd
