@@ -181,8 +181,9 @@ module Analyzer::Javascript
     # `catch_all` adds the fallback verbs that have no export of their own.
     protected def detect_api_methods(content : String, catch_all : String? = nil) : Array(String)
       explicit = explicit_api_methods(content)
-      return FALLBACK_API_METHODS if explicit.empty?
-      return explicit unless catch_all && exports_handler?(content, catch_all)
+      catch_all_exported = catch_all ? exports_handler?(content, catch_all) : false
+      return [] of String if explicit.empty? && !catch_all_exported
+      return explicit unless catch_all_exported
       explicit + (FALLBACK_API_METHODS - explicit)
     end
 
