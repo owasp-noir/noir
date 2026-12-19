@@ -46,13 +46,12 @@ module Analyzer::Swift
         next unless route_args
 
         begin
-          # Note: 'all' matches all HTTP methods, defaulting to GET for representation
           method_str = match[2]
-          method = method_str == "all" ? "GET" : method_str.upcase
           route_path = parse_route_path(route_args)
+          methods = method_str == "all" ? ANY_ROUTE_HTTP_METHODS : [method_str.upcase]
 
           details = Details.new(PathInfo.new(path, index + 1))
-          endpoint = Endpoint.new(route_path, method, details)
+          endpoint = Endpoint.new(route_path, methods.first, details)
 
           extract_path_params(route_path, endpoint)
           # A `handler:` route's params come from that function's body;
@@ -62,7 +61,11 @@ module Analyzer::Swift
           end
           attach_route_callees(lines, masked_lines, index, path, endpoint, handler_bodies) if include_callee
 
-          endpoints << endpoint
+          methods.each do |method|
+            expanded = endpoint
+            expanded.method = method
+            endpoints << expanded
+          end
         rescue e
           logger.debug "Error processing endpoint: #{e.message}"
         end
