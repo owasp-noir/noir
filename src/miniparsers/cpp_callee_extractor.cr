@@ -150,6 +150,57 @@ module Noir::CppCalleeExtractor
     end
   end
 
+  # A compile-time C++ string expression made from adjacent ordinary, raw, or
+  # encoding-prefixed literals. C++ concatenates adjacent literals before the
+  # macro or function receives them (`"/api/" "v1"` is one route).
+  def string_literal_value(expression : String?) : String?
+    return unless expression
+    source = expression.strip
+    size = source.bytesize
+    index = 0
+    count = 0
+    value = String::Builder.new
+
+    while index < size
+      while index < size && source.byte_at(index).unsafe_chr.ascii_whitespace?
+        index += 1
+      end
+      break if index == size
+
+      quote_pos, raw = string_quote(source, index, size) || return
+      if raw
+        delimiter = raw_string_delimiter(source, quote_pos, size) || return
+        body_start = quote_pos + delimiter.bytesize + 2
+        terminator = ")#{delimiter}\""
+        body_end = find_bytes(source, terminator, body_start, size) || return
+        value << source.byte_slice(body_start, body_end - body_start)
+        index = body_end + terminator.bytesize
+      else
+        quote_end = skip_string(source, quote_pos, size)
+        return if quote_end <= quote_pos
+        literal = source.byte_slice(quote_pos + 1, quote_end - quote_pos - 1)
+        value << literal.gsub(/\\(["'\\\/])/) { |_, escaped| escaped }
+        index = quote_end + 1
+      end
+      count += 1
+    end
+
+    value.to_s if count > 0
+  end
+
+  private def string_quote(source : String, start : Int32, limit : Int32) : Tuple(Int32, Bool)?
+    index = start
+    if index + 1 < limit && source.byte_at(index) == 'u'.ord.to_u8 && source.byte_at(index + 1) == '8'.ord.to_u8
+      index += 2
+    elsif index < limit && source.byte_at(index).unsafe_chr.in?('u', 'U', 'L')
+      index += 1
+    end
+
+    raw = index < limit && source.byte_at(index).unsafe_chr == 'R'
+    index += 1 if raw
+    return {index, raw} if index < limit && source.byte_at(index).unsafe_chr == '"'
+  end
+
   def find_matching_delimiter(source : String,
                               index : Int32,
                               open_char : Char,

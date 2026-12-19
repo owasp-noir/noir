@@ -115,10 +115,7 @@ module Analyzer::Cpp
     end
 
     private def unquote(raw : String?) : String?
-      return unless raw
-      s = raw.strip
-      return unless s.size >= 2 && s.starts_with?('"') && s.ends_with?('"')
-      s[1...-1]
+      Noir::CppCalleeExtractor.string_literal_value(raw)
     end
 
     # Parses a single oatpp parameter macro into a Param:

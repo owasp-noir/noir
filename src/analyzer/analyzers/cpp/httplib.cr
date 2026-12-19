@@ -145,13 +145,7 @@ module Analyzer::Cpp
     # First argument of the route call: a normal `"..."` or raw `R"(...)"`
     # string literal. Returns nil for anything else (e.g. a variable).
     private def parse_path_arg(raw : String?) : String?
-      return unless raw
-      s = raw.strip
-      if s.starts_with?("R\"") && (open = s.index('(')) && (close = s.rindex(')'))
-        return s[(open + 1)...close] if close > open
-      end
-      return s[1...-1] if s.size >= 2 && s.starts_with?('"') && s.ends_with?('"')
-      nil
+      Noir::CppCalleeExtractor.string_literal_value(raw)
     end
 
     private def collect_params(body : String) : Array(Param)
