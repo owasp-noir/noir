@@ -1,6 +1,6 @@
 # Routes without an explicit method filter fall back to GET/POST/PUT/DELETE/PATCH.
 fixture: fixtures/fsharp/giraffe/
-counts: {techs: 1, endpoints: 64}
+counts: {techs: 1, endpoints: 65}
 endpoints:
   # `route "/" >=> text "home"` — no method filter on the line.
   - url: "/"
@@ -172,6 +172,8 @@ endpoints:
     params:
       - {name: "petId", type: "path", value: "int"}
   - url: "/chained/child"
+    method: "GET"
+  - url: "/after-character"
     method: "GET"
   # --- Api.fs ---------------------------------------------------------------
   # `VERB >=> choose [...]` — verb scopes the whole block, so each nested

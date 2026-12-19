@@ -69,3 +69,6 @@ let chainedEndpoints =
     subRoute "/chained" >=> choose [
         GET >=> route "/child" >=> text "child"
     ]
+
+let quoteCharacter = '"'
+let routeAfterCharacter = GET >=> route "/after-character" >=> text "ok"
