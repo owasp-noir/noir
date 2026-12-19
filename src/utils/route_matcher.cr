@@ -703,30 +703,39 @@ module Noir::RouteMatcher
     anchored
   end
 
-  # Contract matching needs the ordered names as well as the shape. Keep
-  # rest and optional captures literal so they cannot become required slots.
-  def contract_template(path : String) : {String, Array(String)}
+  # The literal runs between slots are the key. A string sentinel like "{}"
+  # would collide with literal text and lose the slot correspondence.
+  def contract_template(path : String) : {Array(String), Array(String)}
     names = [] of String
-    shape = String.build do |io|
-      scan_placeholders(path) do |kind, text|
-        if kind == :one && !text.ends_with?(/(?:\?|\?\}|:path\}|=\*\*\})\z/)
-          name = if text.starts_with?('<')
-                   text[1...-1].split(':').last
-                 elsif text.starts_with?('{')
-                   text[1...-1].partition(':')[0]
-                 else
-                   text.match(/[\w-]+/).try(&.[0])
-                 end
-          if name && !name.empty?
-            names << name
-            io << "{}"
-            next
-          end
-        end
-        io << (kind == :optional ? "{#{text}}" : text)
+    literals = [] of String
+    literal = String::Builder.new
+    segment_start = true
+    scan_placeholders(path) do |kind, text|
+      if kind == :one && (name = contract_slot(text, segment_start))
+        names << name
+        literals << literal.to_s
+        literal = String::Builder.new
+      else
+        literal << (kind == :optional ? "{#{text}}" : text)
       end
+      segment_start = text == "/"
     end
-    {shape, names}
+    literals << literal.to_s
+    {literals, names}
+  end
+
+  private def contract_slot(text : String, segment_start : Bool) : String?
+    # A custom action (/books:search) and an optional or multi-segment
+    # capture must never stand in for a required single-segment slot.
+    return if text.starts_with?(':') && !segment_start
+    return if text.ends_with?(/(?:\?|\?\}|:path\}|=\*\*\})\z/)
+    if text.starts_with?('<')
+      text[1...-1].split(':').last.presence
+    elsif text.starts_with?('{')
+      text[1...-1].partition(':')[0].presence
+    else
+      text.match(/[\w-]+/).try(&.[0])
+    end
   end
 
   # Two route templates can agree without choosing a value for a typed

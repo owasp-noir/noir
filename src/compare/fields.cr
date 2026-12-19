@@ -53,8 +53,10 @@ module Noir::Compare
       end
       # Infer a move only for a single remaining occurrence on each side.
       # Otherwise report presence changes without guessing a correspondence.
-      a = code.keys.group_by(&.first)
-      b = spec.keys.group_by(&.first)
+      # Header names fold case within headers only. Compare the original
+      # spelling across locations, where query and body names are case sensitive.
+      a = code.keys.group_by { |id| code[id].name }
+      b = spec.keys.group_by { |id| spec[id].name }
       (a.keys & b.keys).sort!.each do |name|
         next unless a[name].size == 1 && b[name].size == 1
         code_id, spec_id = a[name].first, b[name].first

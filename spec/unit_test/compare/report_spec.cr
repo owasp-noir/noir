@@ -23,7 +23,7 @@ describe "OpenAPI contract comparison" do
     report.matches.should eq(Noir::Compare::Report.new(code.reverse, spec.reverse).matches)
   end
 
-  it "keeps literal segments, case, catch-alls, optional slots and verbs distinct" do
+  it "keeps literal segments, case, catch-all paths, optional slots and verbs distinct" do
     paths = %w[/a/last /A/:item /a/*rest /a/{rest:path} /a/:item? /a/{*rest} /a/<path:rest>]
     code = paths.map { |path| Endpoint.new(path, "GET") }
     code << Endpoint.new("/a/:id", "DELETE")
@@ -31,6 +31,23 @@ describe "OpenAPI contract comparison" do
     report.routes.code_only.size.should eq(code.size)
     report.routes.spec_only.size.should eq(1)
     report.routes.ambiguous.should be_empty
+  end
+
+  it "does not treat literal braces or action suffixes as interchangeable variables" do
+    code = [Endpoint.new("/orders/:id", "GET"), Endpoint.new("/books:search", "POST")]
+    spec = [Endpoint.new("/orders/{}", "GET"), Endpoint.new("/books:cancel", "POST")]
+    routes = Noir::Compare::Routes.match(code, spec)
+    routes.pairs.should be_empty
+    routes.code_only.size.should eq(2)
+    routes.spec_only.size.should eq(2)
+  end
+
+  it "keeps header matching case insensitive without losing the name of a moved field" do
+    code = [contract_param("X-Region", "header"), contract_param("X-Mode", "header")]
+    spec = [contract_param("x-region", "header"), contract_param("X-Mode", "query")]
+    changes = contract_report(code, spec).mismatched.first.differences
+    changes.map(&.changed).should eq([["location"]])
+    changes.first.code.not_nil!.name.should eq("X-Mode")
   end
 
   it "reserves all ambiguous candidates and reports them deterministically" do
