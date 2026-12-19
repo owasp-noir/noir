@@ -15,6 +15,30 @@ module NoirAIContext::ServiceGraph
     Digest::SHA256.hexdigest(conditions.to_json)
   end
 
+  # A missing key means the provider was never evaluated. An empty array
+  # means the graph covered the route but found no direct callers.
+  class CallerIndex
+    @callers = Hash(ServiceEndpoint, Array(ServiceEdge)).new
+
+    def initialize(baseline : Array(Endpoint), *, evaluated : Bool)
+      baseline.each do |endpoint|
+        next unless ServiceGraph.provider?(endpoint)
+        next if !evaluated && endpoint.called_by.empty?
+        key = ServiceGraph.reference(endpoint)
+        (@callers[key] ||= [] of ServiceEdge).concat(endpoint.called_by)
+      end
+      @callers.each_value(&.uniq!)
+    end
+
+    def [](provider : ServiceEndpoint) : Array(ServiceEdge)?
+      @callers[provider]?
+    end
+  end
+
+  def provider?(endpoint : Endpoint) : Bool
+    !endpoint.details.project.empty? && !endpoint.internal && !endpoint.non_http?
+  end
+
   def apply(endpoints : Array(Endpoint), canonical_urls : Array(String)? = nil) : Array(Endpoint)
     endpoints.each_with_index do |endpoint, index|
       endpoint.service_variant ||= variant(endpoint)
@@ -31,7 +55,7 @@ module NoirAIContext::ServiceGraph
         references[original] = ServiceEndpoint.new(original.project, original.method, canonical_urls[index], original.variant)
       end
     end
-    served = endpoints.select { |endpoint| !endpoint.details.project.empty? && !endpoint.internal && !endpoint.non_http? }
+    served = endpoints.select { |endpoint| provider?(endpoint) }
     cache = Hash({String, String, String?, Bool}, Array(Noir::RouteMatcher::Match)).new
     endpoints.each do |caller|
       caller.ai_context.try(&.sinks).try &.each do |sink|

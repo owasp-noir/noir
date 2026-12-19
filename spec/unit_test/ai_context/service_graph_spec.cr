@@ -334,3 +334,35 @@ describe NoirAIContext::ServiceGraph do
     end
   end
 end
+
+describe NoirAIContext::ServiceGraph::CallerIndex do
+  it "indexes distinct sites by provider project, method, path and variant" do
+    provider = service_endpoint("orders", "/orders")
+    provider.service_variant = "one"
+    other = service_endpoint("orders", "/orders")
+    other.service_variant = "two"
+    caller = ServiceEndpoint.new("web", "GET", "/checkout", "desktop")
+    first = ServiceEdge.new(caller, "path_exact", "app.js", 10)
+    second = ServiceEdge.new(caller, "path_exact", "app.js", 15)
+    provider.called_by.concat([first, first, second])
+    other.called_by << ServiceEdge.new(caller, "url_exact")
+    baseline = [provider, provider, other, service_endpoint("archive", "/orders")]
+    index = NoirAIContext::ServiceGraph::CallerIndex.new(baseline, evaluated: true)
+
+    index[ServiceEndpoint.new("orders", "GET", "/orders", "one")].should eq([first, second])
+    index[ServiceEndpoint.new("orders", "GET", "/orders", "two")].should eq(other.called_by)
+    index[ServiceEndpoint.new("orders", "GET", "/orders")].should be_nil
+    index[ServiceEndpoint.new("orders", "POST", "/orders", "one")].should be_nil
+    index[ServiceEndpoint.new("archive", "GET", "/orders")].should eq([] of ServiceEdge)
+    provider.called_by.size.should eq(3)
+  end
+
+  it "distinguishes missing evidence from an evaluated route without callers" do
+    provider = service_endpoint("orders", "/orders")
+    key = NoirAIContext::ServiceGraph.reference(provider)
+    NoirAIContext::ServiceGraph::CallerIndex.new([provider], evaluated: false)[key].should be_nil
+    NoirAIContext::ServiceGraph::CallerIndex.new([provider], evaluated: true)[key].should eq([] of ServiceEdge)
+    provider.internal = true
+    NoirAIContext::ServiceGraph::CallerIndex.new([provider], evaluated: true)[key].should be_nil
+  end
+end
