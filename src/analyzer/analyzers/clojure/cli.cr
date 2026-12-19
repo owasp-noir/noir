@@ -52,7 +52,8 @@ module Analyzer::Clojure
           # previous) subcommand. Each `:spec` map's options are only ever
           # attributed to the `:cmds` entry that structurally encloses it.
           if code.includes?("babashka.cli")
-            collect_babashka_dispatch(source_lines, code, root_url, path, endpoints)
+            line_index = Noir::ClojureScanner::LineIndex.new(content)
+            collect_babashka_dispatch(source_lines, code, root_url, path, line_index, endpoints)
           end
 
           source_lines.each_line.with_index do |line, index|
@@ -107,6 +108,7 @@ module Analyzer::Clojure
     # by brace extent rather than line order, then attributes each `:spec`
     # map's options only to the entry that structurally contains it.
     private def collect_babashka_dispatch(content : String, code : String, root_url : String, path : String,
+                                          line_index : Noir::ClojureScanner::LineIndex,
                                           endpoints : Hash(String, Endpoint)) : Nil
       pairs = brace_pairs(content)
 
@@ -128,7 +130,7 @@ module Analyzer::Clojure
       # A dispatch entry surfaces its `cli://root/cmd` endpoint even if its
       # `:spec` map is empty/absent (e.g. a bare `help` subcommand).
       entries.each do |(o, _, segments)|
-        fetch_endpoint(endpoints, "#{root_url}/#{segments}", path, Noir::ClojureScanner.line_number_for(content, o))
+        fetch_endpoint(endpoints, "#{root_url}/#{segments}", path, Noir::ClojureScanner.line_number_for(content, o, line_index: line_index))
       end
 
       code.scan(/:spec\s*(\{)/) do |m|
@@ -138,7 +140,7 @@ module Analyzer::Clojure
         owner = entries.find { |(o, c, _)| o <= spec_open && spec_close <= c }
         target_url = owner ? "#{root_url}/#{owner[2]}" : root_url
         spec_options(content, spec_open, spec_close).each do |(opt_name, key_pos)|
-          fetch_endpoint(endpoints, target_url, path, Noir::ClojureScanner.line_number_for(content, key_pos)).push_param(Param.new(opt_name, "", "flag"))
+          fetch_endpoint(endpoints, target_url, path, Noir::ClojureScanner.line_number_for(content, key_pos, line_index: line_index)).push_param(Param.new(opt_name, "", "flag"))
         end
       end
     end
