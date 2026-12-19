@@ -700,19 +700,17 @@ module Analyzer::Lua
     end
 
     private def string_handler_after(content : String, start_index : Int32, limit : Int32) : String?
-      cursor = skip_ws_and_commas(content, start_index)
+      chars = content.chars
+      cursor = skip_ws_and_commas(chars, start_index)
       return if cursor >= limit
 
-      string_literal_at(content, cursor)
+      string_literal_at(chars, cursor)
     end
 
     private def identifier_handler_after(content : String, start_index : Int32, limit : Int32) : String?
-      cursor = skip_ws_and_commas(content, start_index)
-      return if cursor >= limit
-      # `String#[]` re-walks from byte 0 on every call once the source
-      # contains any multi-byte char, turning this scan O(n^2); index a
-      # materialized Array(Char) instead (O(1) per access).
       chars = content.chars
+      cursor = skip_ws_and_commas(chars, start_index)
+      return if cursor >= limit
       return unless identifier_start?(chars[cursor])
 
       ident_start = cursor
@@ -753,11 +751,7 @@ module Analyzer::Lua
       nil
     end
 
-    private def skip_ws_and_commas(content : String, index : Int32) : Int32
-      # `String#[]` re-walks from byte 0 on every call once the source
-      # contains any multi-byte char, turning this scan O(n^2); index a
-      # materialized Array(Char) instead (O(1) per access).
-      chars = content.chars
+    private def skip_ws_and_commas(chars : Array(Char), index : Int32) : Int32
       cursor = index
       while cursor < chars.size && (chars[cursor].whitespace? || chars[cursor] == ',')
         cursor += 1
