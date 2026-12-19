@@ -43,6 +43,7 @@ module Analyzer::Python
 
     private def analyze_file(path : ::String, definition_base_path : ::String)
       source = read_file_content(path)
+      return unless source.includes?("falcon")
       lines = source.lines
       docstrings = Helper.docstring_line_flags(lines)
       scan_lines = lines.map_with_index do |line, index|
