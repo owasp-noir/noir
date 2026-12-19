@@ -45,8 +45,9 @@ module Analyzer::Clojure
     private def ring_source?(content : String) : Bool
       # Compojure files are handled by the Compojure analyzer; skipping them
       # avoids double extraction when both analyzers run on the same project.
-      return false if content.matches?(RING_EXCLUDE_RE)
-      content.matches?(RING_SIGNAL_RE)
+      code = Noir::ClojureScanner.mask_code(content)
+      return false if code.matches?(RING_EXCLUDE_RE)
+      code.matches?(RING_SIGNAL_RE)
     end
 
     # `case`/`condp` clauses use literal vector keys like `[:get "/users"]`.
