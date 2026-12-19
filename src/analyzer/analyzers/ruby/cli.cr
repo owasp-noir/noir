@@ -179,11 +179,11 @@ module Analyzer::Ruby
     end
 
     private def ruby_binary_name(content : String, path : String) : String
-      if m = content.match(COMMANDER_PROGRAM)
-        return m[1]
+      content.scan(COMMANDER_PROGRAM) do |m|
+        return m[1] if ruby_code_position?(content, m.begin(0))
       end
-      if m = content.match(OPTPARSE_BANNER)
-        return m[1]
+      content.scan(OPTPARSE_BANNER) do |m|
+        return m[1] if ruby_code_position?(content, m.begin(0))
       end
       stem = File.basename(path, ".rb")
       if stem == "main" || stem == "cli" || stem == "app"
