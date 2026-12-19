@@ -194,23 +194,48 @@ module Analyzer::Elixir
 
     # The topic a socket mapped to `mod`: the declared name equal to its
     # full name, else one that is a dotted suffix of it (an `alias`ed
-    # `Channels.RoomChannel` or bare `RoomChannel`). Keying by the last
-    # segment alone would merge `Client.Channel` and `Gateway.Channel`.
-    private def mapped_topic(mod : ChannelModule, topics : Hash(String, String)) : String?
-      topics[mod.full_name]? || begin
-        topics.each { |declared, topic| return topic if mod.full_name.ends_with?(".#{declared}") }
-        nil
+    # `Channels.RoomChannel` or bare `RoomChannel`). A suffix must identify
+    # exactly one scanned module; otherwise the topic is ambiguous.
+    private def mapped_topics(modules : Array(ChannelModule), topics : Hash(String, String)) : Hash(String, String)
+      module_names = modules.map(&.full_name).to_set
+      suffixes = Hash(String, Array(String)).new { |hash, suffix| hash[suffix] = [] of String }
+      modules.each do |mod|
+        segments = mod.full_name.split('.')
+        segments.each_index do |index|
+          suffixes[segments[index..].join('.')] << mod.full_name
+        end
       end
+
+      resolved = {} of String => String
+      candidates = Hash(String, Array(String)).new { |hash, name| hash[name] = [] of String }
+      topics.each do |declared, topic|
+        if module_names.includes?(declared)
+          resolved[declared] = topic
+          next
+        end
+
+        matches = suffixes[declared]?
+        next unless matches && matches.size == 1
+        (candidates[matches.first] ||= [] of String) << topic
+      end
+
+      candidates.each do |module_name, matched_topics|
+        if matched_topics.size == 1 && !resolved.has_key?(module_name)
+          resolved[module_name] = matched_topics.first
+        end
+      end
+      resolved
     end
 
     private def emit(modules : Array(ChannelModule), topics : Hash(String, String))
+      topics_by_module = mapped_topics(modules, topics)
       modules.each do |mod|
         # Skip modules no socket maps to a topic: the `*_web.ex` macro module
         # (`def channel do quote do use Phoenix.Channel …` is the behaviour
         # *definition*), orphan channels, helper modules a mapped channel
         # delegates to (`Channel.Shared`) and `use Phoenix.Channel` samples in
         # docs. A topic invented from the module name can never be joined.
-        next unless topic = mapped_topic(mod, topics)
+        next unless topic = topics_by_module[mod.full_name]?
 
         if mod.events.empty?
           @result << build_endpoint("ws://#{topic}", mod.path, mod.line)

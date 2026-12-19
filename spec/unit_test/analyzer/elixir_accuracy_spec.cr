@@ -3,6 +3,7 @@ require "file_utils"
 require "../../../src/models/code_locator"
 require "../../../src/analyzer/analyzers/elixir/absinthe"
 require "../../../src/analyzer/analyzers/elixir/elixir_phoenix"
+require "../../../src/analyzer/analyzers/elixir/phoenix_channel"
 
 private def scan_absinthe_projects(files : Hash(String, String)) : Array(String)
   temp_dir = File.tempname("absinthe_projects")
@@ -33,6 +34,23 @@ private def scan_phoenix_routes(files : Hash(String, String)) : Array(String)
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(temp_dir)])
   Analyzer::Elixir::Phoenix.new(options).analyze.map { |endpoint| "#{endpoint.method} #{endpoint.url}" }.sort!
+ensure
+  CodeLocator.instance.clear_all
+  FileUtils.rm_rf(temp_dir) if temp_dir
+end
+
+private def scan_phoenix_channels(files : Hash(String, String)) : Array(String)
+  temp_dir = File.tempname("phoenix_channels")
+  CodeLocator.instance.clear_all
+  files.each do |name, content|
+    path = File.join(temp_dir, name)
+    Dir.mkdir_p(File.dirname(path))
+    File.write(path, content)
+    CodeLocator.instance.register_file(path, content)
+  end
+  options = create_test_options
+  options["base"] = YAML::Any.new([YAML::Any.new(temp_dir)])
+  Analyzer::Elixir::PhoenixChannel.new(options).analyze.map(&.url).sort!
 ensure
   CodeLocator.instance.clear_all
   FileUtils.rm_rf(temp_dir) if temp_dir
@@ -128,5 +146,32 @@ describe "Phoenix route path validation" do
     })
 
     routes.should eq(["GET /health"])
+  end
+end
+
+describe "Phoenix channel topic resolution" do
+  it "does not map one short channel name to multiple modules" do
+    endpoints = scan_phoenix_channels({
+      "lib/socket.ex" => <<-ELIXIR,
+        defmodule App.Socket do
+          use Phoenix.Socket
+          channel "room:*", RoomChannel
+        end
+        ELIXIR
+      "lib/app_one/room_channel.ex" => <<-ELIXIR,
+        defmodule AppOne.RoomChannel do
+          use Phoenix.Channel
+          def handle_in("first", _payload, socket), do: {:noreply, socket}
+        end
+        ELIXIR
+      "lib/app_two/room_channel.ex" => <<-ELIXIR,
+        defmodule AppTwo.RoomChannel do
+          use Phoenix.Channel
+          def handle_in("second", _payload, socket), do: {:noreply, socket}
+        end
+        ELIXIR
+    })
+
+    endpoints.should be_empty
   end
 end
