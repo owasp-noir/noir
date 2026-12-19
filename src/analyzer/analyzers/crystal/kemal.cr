@@ -372,17 +372,18 @@ module Analyzer::Crystal
 
       PARAM_ACCESSORS.each do |accessor, type|
         marker = "#{receiver}.#{accessor}"
-        if content.includes?(marker)
+        if crystal_code_marker?(content, marker)
           param = content.split(marker)[1].split("]")[0].gsub("\"", "").gsub("'", "")
           return Param.new(param, "", type)
         end
       end
 
-      if content.includes?(".fetch") && (match = content.match(PARAM_FETCH_RE)) && match[1] == receiver
+      if content.includes?(".fetch") && (match = content.match(PARAM_FETCH_RE)) &&
+         match[1] == receiver && crystal_code_position?(content, match.begin(0))
         return Param.new(match[3], "", match[2] == "body" ? "form" : match[2])
       end
 
-      if content.includes? "cookies.get_raw("
+      if crystal_code_marker?(content, "cookies.get_raw(")
         param = content.split("cookies.get_raw(")[1].split(")")[0].gsub("\"", "").gsub("'", "")
         return Param.new(param, "", "cookie")
       end

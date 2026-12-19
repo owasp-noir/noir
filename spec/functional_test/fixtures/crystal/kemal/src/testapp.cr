@@ -23,6 +23,7 @@ get "/token" do
   env.params.body["client_id"].as(String)
   env.params.body["redirect_url"].as(String)
   env.params.body["grant_type"].as(String)
+  doc = "env.params.body[\"ghost\"]"
 end
 
 ws "/socket" do |socket|
