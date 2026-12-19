@@ -132,11 +132,8 @@ module Analyzer::Swift
     # SiteURL.faq.pathComponents -> /SiteURL.faq
     # ":owner", .fragment(.faviconIco) -> /:owner/.fragment(.faviconIco)
     def parse_route_path(route_args : String) : String
-      # Remove whitespace and split by comma
-      segments = route_args.split(',').map(&.strip)
-
       path_segments = [] of String
-      segments.each do |seg|
+      swift_top_level_arguments(route_args).each do |seg|
         break if seg.matches?(/^\w+\s*:/)
         next if seg.empty?
 
