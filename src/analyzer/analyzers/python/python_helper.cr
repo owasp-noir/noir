@@ -140,6 +140,8 @@ module Analyzer::Python
     # "alias=1"`) never reaches here. This scanner also skips quoted values
     # and comments so an alias mention inside `description="..."` is ignored.
     def declared_alias(declaration : ::String) : ::String?
+      return unless declaration.includes?("alias")
+
       alias_name = nil
       validation_name = nil
       quote = 0_u8
@@ -180,7 +182,9 @@ module Analyzer::Python
           token = declaration.byte_slice(start, i - start)
           if token == "alias" || token == "validation_alias"
             value_start = i
-            value_start += 1 while value_start < bytes.size && bytes[value_start].unsafe_chr.ascii_whitespace?
+            while value_start < bytes.size && bytes[value_start].unsafe_chr.ascii_whitespace?
+              value_start += 1
+            end
             if bytes[value_start]? == '='.ord
               if piece = PYTHON_STRING_PIECE_RE.match(declaration.byte_slice(value_start + 1))
                 value, dynamic = python_string_with_status(piece[0])
