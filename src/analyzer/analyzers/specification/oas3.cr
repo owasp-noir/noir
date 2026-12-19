@@ -474,6 +474,9 @@ module Analyzer::Specification
       return if optional_paths_absent?(doc.root)
       paths = openapi_paths(doc)
       paths.each do |path, path_obj|
+        # Extensions are legal members of the Paths Object, but do not
+        # describe request paths even if their value resembles an operation.
+        next unless path.starts_with?('/')
         path_item, item_doc = resolve_path_item_json(doc, path_obj)
         # A Path Item that did not resolve to a mapping — a ref to a scalar,
         # a `null` entry — costs itself and nothing else. Calling `as_h` on
@@ -542,6 +545,9 @@ module Analyzer::Specification
       return if optional_paths_absent?(doc.root)
       paths = openapi_paths(doc)
       paths.each do |path, path_obj|
+        # Extensions are legal members of the Paths Object, but do not
+        # describe request paths even if their value resembles an operation.
+        next unless path.to_s.starts_with?('/')
         path_item, item_doc = resolve_path_item_yaml(doc, path_obj)
         # See `process_paths_json`: a Path Item that is not a mapping must
         # not take the paths after it down with it.
