@@ -305,15 +305,20 @@ module Analyzer::Dart
     end
 
     private def method_switch_body(body : String) : MethodSwitch?
+      code = Noir::DartComments.strip(body, mask_literals: true)
+      source_chars = body.chars
+      code_chars = code.chars
       body.scan(METHOD_SWITCH_REGEX) do |match|
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, match.begin(0))
+
         open_paren = (match.end(0) || 0) - 1
-        close_paren = Helper.find_matching_paren(body, open_paren)
+        close_paren = Helper.find_matching_paren(code, open_paren)
         next unless close_paren
-        start_byte = body.char_index_to_byte_index(close_paren + 1)
+        start_byte = code.char_index_to_byte_index(close_paren + 1)
         next unless start_byte
-        open_brace = Noir::DartCalleeExtractor.find_next_code_char(body, '{', start_byte)
+        open_brace = Noir::DartCalleeExtractor.find_next_code_char(code, '{', start_byte)
         next unless open_brace
-        close_brace = Noir::DartCalleeExtractor.find_matching_delimiter(body, open_brace, '{', '}')
+        close_brace = Noir::DartCalleeExtractor.find_matching_delimiter(code, open_brace, '{', '}')
         next unless close_brace
         start_index = body.byte_index_to_char_index(open_brace + 1)
         end_index = body.byte_index_to_char_index(close_brace)
@@ -334,7 +339,8 @@ module Analyzer::Dart
 
     private def statement_method_branches(body : String, base_index : Int32 = 0) : Hash(String, MethodBranch)
       clauses = [] of {String, Int32, Int32}
-      body.scan(CASE_METHOD_REGEX) do |match|
+      code = Noir::DartComments.strip(body, mask_literals: true)
+      code.scan(CASE_METHOD_REGEX) do |match|
         verb = HTTP_METHOD_MAP[match[1]]?
         match_begin = match.begin(0)
         body_start = match.end(0)
@@ -347,7 +353,7 @@ module Analyzer::Dart
       clauses.each_with_index do |clause, index|
         pending << clause
         limit = index + 1 < clauses.size ? clauses[index + 1][1] : body.size
-        branch = method_clause_body(body, clause[2], limit, base_index)
+        branch = method_clause_body(body, code, clause[2], limit, base_index)
         next unless branch
         next if branch[:body].strip.empty?
 
@@ -359,7 +365,8 @@ module Analyzer::Dart
 
     private def expression_method_branches(body : String, base_index : Int32 = 0) : Hash(String, MethodBranch)
       arms = [] of {String, Int32, Int32}
-      body.scan(EXPRESSION_METHOD_REGEX) do |match|
+      code = Noir::DartComments.strip(body, mask_literals: true)
+      code.scan(EXPRESSION_METHOD_REGEX) do |match|
         verb = HTTP_METHOD_MAP[match[1]]?
         arm_begin = match.begin(0)
         arm_body_start = match.end(0)
@@ -370,7 +377,7 @@ module Analyzer::Dart
       branches = {} of String => MethodBranch
       arms.each_with_index do |arm, index|
         limit = index + 1 < arms.size ? arms[index + 1][1] : body.size
-        arm_end = Helper.first_top_level_comma(body, arm[2], limit) || limit
+        arm_end = Helper.first_top_level_comma(code, arm[2], limit) || limit
         branches[arm[0]] = {
           body:        body[arm[2]...arm_end],
           start_index: base_index + arm[2],
@@ -380,12 +387,17 @@ module Analyzer::Dart
       branches
     end
 
-    private def method_clause_body(body : String, start_index : Int32, limit : Int32, base_index : Int32 = 0) : MethodBranch?
+    private def method_clause_body(body : String,
+                                   code : String,
+                                   start_index : Int32,
+                                   limit : Int32,
+                                   base_index : Int32 = 0) : MethodBranch?
       slice = body[start_index...limit]
+      code_slice = code[start_index...limit]
       # `limit` is already the next method case. Don't stop at every `}`:
       # a handler branch may have nested `if`/closure blocks before its
       # actual handler call.
-      if match = slice.match(DEFAULT_METHOD_REGEX)
+      if match = code_slice.match(DEFAULT_METHOD_REGEX)
         cut = match.begin(0)
         return unless cut
         return {

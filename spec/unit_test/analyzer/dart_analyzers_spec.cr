@@ -464,6 +464,36 @@ describe Analyzer::Dart::DartFrog do
     params.call("POST").should eq([{"name", "json"}])
   end
 
+  it "ignores method switch cases inside multiline strings" do
+    source = <<-DART
+      Future<Response> onRequest(RequestContext context) async {
+        switch (context.request.method) {
+          case HttpMethod.get:
+            return _get(context);
+          case HttpMethod.post:
+            final docs = '''
+              case HttpMethod.get:
+                return _fake(context);
+            ''';
+            return _post(context);
+          default:
+            return Response(statusCode: 405);
+        }
+      }
+      Future<Response> _get(RequestContext context) async {
+        final page = context.request.uri.queryParameters['page'];
+        return Response.json(body: {'page': page});
+      }
+      Future<Response> _post(RequestContext context) async => Response.ok('ok');
+      DART
+
+    endpoints, _ = scan_dart({"routes/search.dart" => source}, analyzer: Analyzer::Dart::DartFrog)
+    params = ->(verb : String) { endpoints.find! { |endpoint| endpoint.method == verb }.params.map { |param| {param.name, param.param_type} } }
+    endpoints.map(&.method).sort!.should eq(["GET", "POST"])
+    params.call("GET").should eq([{"page", "query"}])
+    params.call("POST").should be_empty
+  end
+
   it "keeps request inputs on the verb-specific Dart Frog handler" do
     source = <<-DART
       import 'package:dart_frog/dart_frog.dart';
