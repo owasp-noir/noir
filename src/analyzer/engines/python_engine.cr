@@ -83,7 +83,13 @@ module Analyzer::Python
       dirs = @python_project_dirs ||= PROJECT_MARKERS.flat_map { |m| get_files_by_basename(m) }
         .map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }.uniq!
       expanded = Noir::PathScope.expand(path)
-      dirs.select { |dir| Noir::PathScope.under_normalized_root?(expanded, dir) }.max_by?(&.size) || configured_base_for(path)
+      deepest = nil
+      dirs.each do |dir|
+        next if deepest && dir.size <= deepest.size
+        next unless Noir::PathScope.under_normalized_root?(expanded, dir)
+        deepest = dir
+      end
+      deepest || configured_base_for(path)
     end
 
     # Production `.py` sources from the extension index: drops
