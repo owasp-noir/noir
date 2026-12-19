@@ -7,6 +7,7 @@ def giraffe_endpoint_with_callees(url, method, params = [] of Param, callees = [
 end
 
 fallback_methods = ["GET", "POST", "PUT", "DELETE", "PATCH"]
+sorted_fallback_methods = fallback_methods.sort
 
 profile_callees = [
   Callee.new("UserService.load", line: 19),
@@ -133,7 +134,7 @@ it "does not infer a method from unrelated preceding text", tags: "functional" d
     .map(&.method)
     .sort!
 
-  methods.should eq(fallback_methods)
+  methods.should eq(sorted_fallback_methods)
 end
 
 it "does not treat helper names containing subRoute as mounts", tags: "functional" do
@@ -146,5 +147,5 @@ it "ignores method chains inside string literals", tags: "functional" do
     .map(&.method)
     .sort!
 
-  methods.should eq(fallback_methods)
+  methods.should eq(sorted_fallback_methods)
 end
