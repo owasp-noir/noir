@@ -100,7 +100,7 @@ module Analyzer::Dart
         open_paren = (match.end(0) || 0) - 1
         close_paren = Helper.find_matching_paren(cleaned, open_paren)
         next unless close_paren
-        args = split_top_level_commas(cleaned[(open_paren + 1)...close_paren])
+        args = Helper.split_top_level_args(cleaned[(open_paren + 1)...close_paren])
         next if args.size < 2
 
         class_name = registered_class_name(args[0])
@@ -323,8 +323,16 @@ module Analyzer::Dart
 
     private def parse_method_params(params_text : String) : Array(MethodParam)
       result = [] of MethodParam
-      stripped = params_text.gsub(/[\[\]{}]/, " ")
-      split_top_level_commas(stripped).each do |raw|
+      optional_text = Noir::DartComments.strip(params_text)
+      parts = Helper.split_top_level_args(optional_text).flat_map do |raw|
+        part = raw.strip
+        if (part.starts_with?('[') && part.ends_with?(']')) || (part.starts_with?('{') && part.ends_with?('}'))
+          Helper.split_top_level_args(part[1...-1])
+        else
+          [raw]
+        end
+      end
+      parts.each do |raw|
         part = raw.strip
         next if part.empty?
         part = part.sub(/^required\s+/, "")
@@ -356,31 +364,6 @@ module Analyzer::Dart
         end
       end
       last
-    end
-
-    # Serverpod's argument lists carry Dart generics (`Future<List<Foo>>`) and
-    # call expressions, and nothing else nests: this splitter sees method
-    # signatures, never string literals, so quote handling stays off.
-    #
-    # `Nest::Paren | Nest::Angle` with `per_kind: false` is the whole of the
-    # old body's depth model — one counter incremented by `<` and `(` alike
-    # and decremented by `>` and `)`, with `[]` and `{}` inert. Those are two
-    # orthogonal choices in `Rules` (`nest` picks which characters count,
-    # `per_kind` picks how many counters exist), which is why this reads as a
-    # plain preset despite earlier surveys in this series calling the
-    # combination inexpressible.
-    SPLIT_COMMAS_RULES = Noir::TopLevelSplit::Rules.new(
-      nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Angle,
-      quotes: "",
-      escape: Noir::TopLevelSplit::Escape::None,
-      strip: false,
-      empties: Noir::TopLevelSplit::Empties::Keep,
-      per_kind: false,
-      clamp: true,
-    )
-
-    private def split_top_level_commas(text : String) : Array(String)
-      Noir::TopLevelSplit.split(text, ',', SPLIT_COMMAS_RULES)
     end
 
     private def emit_endpoint(path : String,

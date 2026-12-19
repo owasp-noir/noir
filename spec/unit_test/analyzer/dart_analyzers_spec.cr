@@ -252,6 +252,22 @@ describe Analyzer::Dart::Serverpod do
   end
 end
 
+describe Analyzer::Dart::Serverpod do
+  it "parses optional RPC parameters with commas in default values" do
+    source = <<-DART
+      class SearchEndpoint extends Endpoint {
+        Future<void> search(Session session, [String /* label */ label = 'a,b', int page = 1]) async {}
+        Future<void> update(Session session, {required String token, Map<String, String> filters = const {'term': 'a,b'}}) async {}
+      }
+      DART
+
+    endpoints, _ = scan_dart({"lib/src/endpoints/search_endpoint.dart" => source}, analyzer: Analyzer::Dart::Serverpod)
+    params = ->(method : String) { endpoints.find! { |endpoint| endpoint.url == "/search/#{method}" }.params.map { |param| {param.name, param.value, param.param_type} } }
+    params.call("search").should eq([{"label", "String", "json"}, {"page", "int", "json"}])
+    params.call("update").should eq([{"token", "String", "json"}, {"filters", "Map<String, String>", "json"}])
+  end
+end
+
 describe Analyzer::Dart::Cli do
   it "ignores command options and arguments inside string examples" do
     source = <<-DART
