@@ -1369,9 +1369,10 @@ module Analyzer::Python
     # call (`Noir::PythonCallBindings.call_sites`).
     protected def python_call_sites(name : ::String) : Array(Tuple(::String, Array(::String), Noir::PythonCallBindings::Site))?
       sites = [] of Tuple(::String, Array(::String), Noir::PythonCallBindings::Site)
+      name_re = /\b#{Regex.escape(name)}\b/
       python_source_files.each do |file|
         content = read_file_content(file)
-        next unless content.includes?(name)
+        next unless content.matches?(name_re)
         lines, docstrings = python_source_lines(file, content)
         found = Noir::PythonCallBindings.call_sites(lines, name, docstrings) || return
         found.each { |site| sites << {file, lines, site} }
