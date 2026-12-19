@@ -105,7 +105,10 @@ class Noir::GoNamedHandler
   # Test files are left out: an external `foo_test` package in the same
   # directory may reuse a handler's name.
   def self.scope(file_contents : Hash(String, String), import_dirs : Hash(String, String) = Hash(String, String).new) : Scope
-    sources = file_contents.reject { |path, _| path.ends_with?("_test.go") }
+    sources = file_contents
+    if file_contents.keys.any?(&.ends_with?("_test.go"))
+      sources = file_contents.reject { |path, _| path.ends_with?("_test.go") }
+    end
     Scope.new(Noir::GoCalleeExtractor::LazyPackageBodies.new(sources), import_dirs, Noir::GoStructFields::Index.new(sources, import_dirs))
   end
 

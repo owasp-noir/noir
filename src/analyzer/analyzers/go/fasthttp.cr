@@ -39,10 +39,9 @@ module Analyzer::Go
             # skip
           end
         end
-        package_function_bodies = Noir::GoCalleeExtractor.lazy_package_bodies_if(callees_needed?, file_contents)
+        package_bodies = Noir::GoCalleeExtractor.lazy_package_bodies_if(callees_needed?, file_contents)
         # Resolve method-value handlers (`h.Index`) to their bodies too,
         # so callees aren't empty when handlers hang off a struct.
-        package_method_bodies = Noir::GoCalleeExtractor.lazy_package_bodies_if(callees_needed?, file_contents)
 
         named_scope = Noir::GoNamedHandler.scope(file_contents)
 
@@ -50,8 +49,7 @@ module Analyzer::Go
           go_files.each do |path|
             next unless path_under_root?(path, current_base_path)
             next if go_test_path?(path)
-            if File.exists?(path)
-              content = read_file_content(path)
+            if content = file_contents[path]?
               next unless content_matches?(content, IMPORT_MARKER_RE)
               last_endpoint = Endpoint.new("", "")
 
@@ -72,8 +70,8 @@ module Analyzer::Go
 
               # Resolve 1-hop callees for every route (see Gin).
               route_offsets = ts_routes.map(&.offset).to_set
-              external_fns = Noir::GoCalleeExtractor.function_bodies_for_directory(package_function_bodies, File.dirname(path))
-              external_methods = Noir::GoCalleeExtractor.method_bodies_for_directory(package_method_bodies, File.dirname(path))
+              external_fns = Noir::GoCalleeExtractor.function_bodies_for_directory(package_bodies, File.dirname(path))
+              external_methods = Noir::GoCalleeExtractor.method_bodies_for_directory(package_bodies, File.dirname(path))
               callees_by_route = Noir::GoCalleeExtractor.callees_for_routes_if(callees_needed?, content, path, route_offsets, external_fns, external_methods)
               named = go_named_handler(content, path, ts_routes, named_scope)
 

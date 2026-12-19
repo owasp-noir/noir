@@ -138,8 +138,7 @@ module Analyzer::Go
       # extension index, same `_test.go` filter, same reads) with no
       # parses at all.
       file_contents = read_package_file_contents
-      package_function_bodies = lazy_package_bodies(file_contents)
-      package_method_bodies = lazy_package_bodies(file_contents)
+      package_bodies = lazy_package_bodies(file_contents)
       framework_dirs = framework_package_dirs(file_contents, IMPORT_MARKER)
       named_scope = named_handler_scope(file_contents)
       router_fields = package_router_fields(file_contents, {IMPORT_MARKER => ["ServeMux"]}, named_scope.import_dirs, {} of String => Hash(String, String)).fields
@@ -155,7 +154,7 @@ module Analyzer::Go
       file_contents.each do |path, content|
         dir = File.dirname(path)
         next unless Noir::TreeSitterGoRouteExtractor.net_http_route_source?(content)
-        if framework_route_source_candidate?(content, dir, framework_dirs, IMPORT_MARKER, ROUTE_METHODS)
+        if framework_route_source_candidate?(content, dir, framework_dirs, ROUTE_METHODS)
           route_dirs << dir
         end
       end
@@ -164,25 +163,25 @@ module Analyzer::Go
       request_bodies = Noir::GoRequestParamExtractor.lazy_package_bodies_for_dirs(file_contents, route_dirs)
       # Route parses of every candidate file, on the worker threads; the pass
       # below consumes them (see `prefetch_route_sources`).
-      prefetched = prefetch_route_sources(file_contents, framework_dirs, IMPORT_MARKER, ROUTE_METHODS) do |path, content|
+      prefetched = prefetch_route_sources(file_contents, framework_dirs, ROUTE_METHODS) do |path, content|
         dir = File.dirname(path)
         Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(
           content,
           external_string_values: resolver.constants(dir),
-          external_functions: ts_function_bodies_for_directory(package_function_bodies, dir),
-          external_methods: ts_controller_method_bodies_for_directory(package_method_bodies, dir),
+          external_functions: ts_function_bodies_for_directory(package_bodies, dir),
+          external_methods: ts_controller_method_bodies_for_directory(package_bodies, dir),
           router_fields: router_fields[dir]? || Set(String).new
         )
       end
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
-        content = file_contents[path]? || read_file_content(path)
+        content = file_contents[path]?
+        next unless content
         dir = File.dirname(path)
-        next unless framework_route_source_candidate?(content, dir, framework_dirs, IMPORT_MARKER, ROUTE_METHODS)
+        next unless framework_route_source_candidate?(content, dir, framework_dirs, ROUTE_METHODS)
 
-        external_fns = ts_function_bodies_for_directory(package_function_bodies, dir)
-        external_methods = ts_controller_method_bodies_for_directory(package_method_bodies, dir)
+        external_fns = ts_function_bodies_for_directory(package_bodies, dir)
+        external_methods = ts_controller_method_bodies_for_directory(package_bodies, dir)
         ts_routes = prefetched[path]? || Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(
           content,
           external_string_values: resolver.constants(dir),

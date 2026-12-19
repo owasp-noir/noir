@@ -45,8 +45,8 @@ module Analyzer::Go
 
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
-        content = read_file_content(path)
+        content = file_contents[path]?
+        next unless content
         next unless content_matches?(content, IMPORT_MARKER_RE)
         lines = GoEngine.strip_comments(content).lines
         last_endpoint = Endpoint.new("", "")

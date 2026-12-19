@@ -24,13 +24,14 @@ module Analyzer::Go
 
     def analyze
       go_files = get_files_by_extension(".go").reject { |path| go_test_path?(path) }
+      sources_by_app = Hash(String, Array(String)).new
 
       get_files_by_basename("routes").each do |routes|
         conf = File.dirname(routes)
         next unless File.basename(conf) == "conf"
 
         app_dir = "#{File.dirname(conf)}/app/"
-        sources = go_files.select(&.starts_with?(app_dir)).map { |path| read_file_content(path) }
+        sources = sources_by_app[app_dir] ||= go_files.select(&.starts_with?(app_dir)).map { |path| read_file_content(path) }
         next unless sources.any?(&.includes?(MARKER))
 
         emit_routes(routes, action_params(sources))

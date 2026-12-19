@@ -177,9 +177,9 @@ module Analyzer::Go
       endpoints = {} of String => Endpoint
 
       sources = [] of Tuple(String, String, Array(String), Array(String))
+      main_package_scanned = false
       get_files_by_extension(".go").each do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
 
         begin
           # Blank out comments before any matching: the flag/command
@@ -187,6 +187,7 @@ module Analyzer::Go
           # documented registration read as a live one. Line numbers are
           # preserved, so PathInfo stays accurate.
           raw = read_file_content(path)
+          main_package_scanned ||= package_main_source?(raw)
           next unless content_matches?(raw, RAW_CLI_EVIDENCE_RE)
           content = GoEngine.strip_comments(raw)
           next unless cli_evidence?(content)
@@ -198,6 +199,7 @@ module Analyzer::Go
           next
         end
       end
+      @main_package_scanned = main_package_scanned
 
       cobra = build_cobra_tree(sources, modules)
 
@@ -793,7 +795,16 @@ module Analyzer::Go
     private def main_package_scanned? : Bool
       scanned = @main_package_scanned
       return scanned unless scanned.nil?
-      @main_package_scanned = get_files_by_extension(".go").any? { |file| read_file_content(file).matches?(PACKAGE_MAIN_RE) }
+      @main_package_scanned = get_files_by_extension(".go").any? do |file|
+        !go_test_path?(file) && package_main_source?(read_file_content(file))
+      end
+    end
+
+    private def package_main_source?(content : String) : Bool
+      return false unless content.matches?(PACKAGE_MAIN_RE)
+      code = GoEngine.strip_comments(content)
+      first_code_line = code.each_line.find { |line| !line.strip.empty? } || return false
+      first_code_line.matches?(/\A\s*package\s+main\b/)
     end
 
     # Parses a go-arg tag body like `--foo,env:FOO` / `-f` / `positional`.

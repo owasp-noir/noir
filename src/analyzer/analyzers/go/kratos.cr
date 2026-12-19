@@ -62,8 +62,8 @@ module Analyzer::Go
 
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
-        content = file_contents[path]? || read_file_content(path)
+        content = file_contents[path]?
+        next unless content
         next unless content_matches?(content, IMPORT_MARKER)
 
         # `group_method: "Route"` resolves `r := s.Route("/prefix")` so a

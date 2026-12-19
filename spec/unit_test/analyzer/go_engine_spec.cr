@@ -5,6 +5,16 @@ class GoEngineSpecHarness < Analyzer::Go::GoEngine
   def test_add_param_to_endpoint(param : Param, endpoint : Endpoint)
     add_param_to_endpoint(param, endpoint)
   end
+
+  def test_group_decl_file?(content : String, group_method : String, seed : Hash(String, String))
+    group_call = Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(")
+    group_seed_call = Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(\\s*([\\w.]+(?:\\s*\\(\\s*\\))?)")
+    group_decl_file?(content, group_method, seed, group_call, group_seed_call)
+  end
+
+  def test_framework_route_source_candidate?(content : String, dir : String, dirs : Set(String))
+    framework_route_source_candidate?(content, dir, dirs, [] of String)
+  end
 end
 
 describe Analyzer::Go::GoEngine do
@@ -76,6 +86,37 @@ describe Analyzer::Go::GoEngine do
       harness.test_add_param_to_endpoint(param, endpoint)
 
       endpoint.params.size.should eq(0)
+    end
+  end
+
+  describe "#group_decl_file?" do
+    it "admits a group using an imported path seed" do
+      harness.test_group_decl_file?("router.Group(paths.APIBase)", "Group", {"paths.APIBase" => "/api"}).should be_true
+    end
+
+    it "matches whitespace before the group call parentheses" do
+      harness.test_group_decl_file?("router.Group (paths.APIBase)", "Group", {"paths.APIBase" => "/api"}).should be_true
+    end
+
+    it "keeps group files without a readable path out of the pre-pass" do
+      harness.test_group_decl_file?("router.Group(configured)", "Group", {"paths.APIBase" => "/api"}).should be_false
+    end
+
+    it "continues to admit literal group paths without a string seed" do
+      harness.test_group_decl_file?("router.Group(\"/api\")", "Group", Hash(String, String).new).should be_true
+    end
+  end
+
+  describe "#framework_package_dirs" do
+    it "requires a real framework import and accepts aliased versioned imports" do
+      files = {
+        "/app/main.go"     => "package main\nimport echo \"github.com/labstack/echo/v4\"\n",
+        "/docs/example.go" => "package example\n// github.com/labstack/echo/v4\nvar example = \"github.com/labstack/echo/v4\"\n",
+      }
+      dirs = harness.framework_package_dirs(files, "github.com/labstack/echo")
+
+      dirs.should eq(Set{"/app"})
+      harness.test_framework_route_source_candidate?("router.GET(\"/phantom\", handler)", "/docs", dirs).should be_false
     end
   end
 

@@ -45,12 +45,17 @@ module Analyzer::Go
       # so every path here already has one of those two extensions.
       parallel_analyze(get_files_by_extensions([".go", ".api"])) do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
-
-        content = read_file_content(path)
+        go_file = File.extname(path) == ".go"
+        content = if go_file
+                    file_contents[path]?
+                  else
+                    next unless File.exists?(path)
+                    read_file_content(path)
+                  end
+        next unless content
         # `.api` files are gozero's DSL (no Go imports);
         # only gate `.go` files on the import marker.
-        next if File.extname(path) == ".go" && !content_matches?(content, IMPORT_MARKER_RE)
+        next if go_file && !content_matches?(content, IMPORT_MARKER_RE)
         lines = GoEngine.strip_comments(content).lines
         last_endpoint = Endpoint.new("", "")
 
@@ -59,7 +64,7 @@ module Analyzer::Go
         # .api files use a non-Go DSL — keep the legacy regex.
         routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
         callees_by_route = Hash(Int32, Array(Tuple(String, String, Int32))).new
-        if File.extname(path) == ".go"
+        if go_file
           Noir::TreeSitterGoRouteExtractor.extract_routes(content).each do |r|
             next unless r.raw_path.starts_with?("/")
             routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route
@@ -99,7 +104,7 @@ module Analyzer::Go
         # dedupe instead of producing half-paths.
         api_prefix = ""
         in_server_block = false
-        api_types = File.extname(path) == ".api" ? api_request_types(content) : Hash(String, Array(Noir::GoStructFields::Field)).new
+        api_types = go_file ? Hash(String, Array(Noir::GoStructFields::Field)).new : api_request_types(content)
         named = go_named_handler(content, path, routes_by_line.values.flatten, named_scope)
 
         each_route_line(lines, routes_by_line) do |line, index, ts_hits|
@@ -108,7 +113,7 @@ module Analyzer::Go
           details = Details.new(PathInfo.new(path, index + 1))
 
           # Handle .api files (go-zero API definition files)
-          if File.extname(path) == ".api"
+          if !go_file
             stripped = line.strip
             if stripped.starts_with?("@server")
               in_server_block = true
@@ -142,7 +147,7 @@ module Analyzer::Go
           end
 
           # Handle .go files
-          if File.extname(path) == ".go"
+          if go_file
             if ts_hits
               ts_hits.each do |route|
                 details = go_route_details(route, path, content)
