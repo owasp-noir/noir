@@ -68,8 +68,6 @@ module Analyzer::Python
       # Phase 1 — collect NinjaAPI/Router instances, their operations and
       # `add_router(...)` edges.
       python_files.each do |path|
-        next if base_relative_path(path).includes?("/site-packages/")
-        next if python_test_path?(path)
         begin
           source = read_file_content(path)
         rescue
