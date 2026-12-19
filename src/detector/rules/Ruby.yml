@@ -59,7 +59,7 @@ Cli:
                   - '(?m)^[^#\n]*\bSlop\.(?:parse|new)\b'
                   - '(?m)^[^#\n]*\binclude\s+TTY::Option\b'
                   - '(?m)^[^#\n]*\binclude\s+Commander::Methods\b'
-                  - '(?m)^[^#\n]*\bARGV\s*(?:\[\s*\d+\s*\]|\.fetch\s*\(\s*\d+|\.(?:shift|pop|first|last)\b)'
+                  - '(?m)^[^#\n]*\bARGV\s*(?:\[\s*(?:\d+|[a-z_]\w*)\s*\]|\.fetch\s*\(\s*(?:\d+|[a-z_]\w*)|\.(?:shift|pop|first|last)\b)'
                   - '(?m)^[^#\n]*\bOptimist(?:::|\.)options\b'
                   - '(?m)^[^#\n]*<\s*Clamp::Command\b'
                   - '(?m)^[^#\n]*<\s*Dry::CLI::Command\b'
@@ -67,6 +67,7 @@ Cli:
   examples:
     match:
       - {path: 'Gemfile', content: "s.add_runtime_dependency('thor')"}
+      - {path: 'cli.rb', content: "config = ARGV[index]"}
     no_match:
       - {path: 'Gemfile', content: "require 'optparse_extra'"}
       - {path: 'Gemfile', content: "# gem 'thor'"}
