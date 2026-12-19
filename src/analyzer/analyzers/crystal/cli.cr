@@ -33,6 +33,7 @@ module Analyzer::Crystal
     # stdlib subcommand dispatch. `case ARGV.shift?` / `case ARGV[0]?` with
     # string `when` arms; `ARGV[0]? == "x"` / `ARGV == ["x", "--y"]` tests.
     ARGV_CASE      = /\bcase\s+ARGV(?:\.(?:shift|first)\??|\s*\[\s*0\s*\]\??)\s*$/
+    ARGV_CODE      = /\bARGV\b/
     ARGV_CASE_PEEK = /\bcase\s+ARGV(?:\s*\[|\.first\b)/
     WHEN_STRINGS   = /^\s*when\s+("[^"]*"(?:\s*,\s*"[^"]*")*)(?:\s+then\b|\s*$)/
     ARGV_SUB_EQ    = /\bARGV(?:\s*\[\s*0\s*\]\??|\.first\??)\s*[!=]=\s*"([^"]+)"/
@@ -175,7 +176,7 @@ module Analyzer::Crystal
         if m = line.match(ASSIGN)
           guards.delete(m[1])
         end
-        if executable_marker?(line, "ARGV")
+        if executable_argv?(line)
           if line.matches?(ARGV_CASE)
             cases << ArgvCase.new(targets, !line.matches?(ARGV_CASE_PEEK), line_no)
           else
@@ -203,11 +204,9 @@ module Analyzer::Crystal
       cases.reverse_each { |frame| close_case(frame, endpoints, path) }
     end
 
-    private def executable_marker?(content : String, marker : String) : Bool
-      offset = 0
-      while position = content.index(marker, offset)
-        return true if Noir::CrystalCalleeExtractor.code_position?(content, position)
-        offset = position + marker.bytesize
+    private def executable_argv?(line : String) : Bool
+      line.scan(ARGV_CODE) do |match|
+        return true if Noir::CrystalCalleeExtractor.code_position?(line, match.begin(0))
       end
       false
     end
