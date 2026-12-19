@@ -84,7 +84,17 @@ class OutputBuilderDiff < OutputBuilder
 
   private alias RouteIdentity = {String, String, {String, String?, String?, String?}}
 
-  def diff(new_endpoints : Array(Endpoint), old_endpoints : Array(Endpoint)) : Result
+  # What else a route has to agree on, besides URL and method, to be the same
+  # route on both sides. Scans record `Full`; a saved report from an older
+  # release may know the project only, or nothing.
+  enum OriginMatch
+    Full
+    Project
+    None
+  end
+
+  def diff(new_endpoints : Array(Endpoint), old_endpoints : Array(Endpoint),
+           origin : OriginMatch = OriginMatch::Full) : Result
     added = [] of Endpoint
     changed = [] of Endpoint
     removed = [] of Endpoint
@@ -94,11 +104,11 @@ class OutputBuilderDiff < OutputBuilder
     # the diff quadratic — a monorepo with a few thousand endpoints on each
     # side spent longer here than in either scan. `put_if_absent` keeps the
     # first endpoint for a key, the one `find` used to return.
-    old_index = index_by_route(old_endpoints)
-    new_index = index_by_route(new_endpoints)
+    old_index = index_by_route(old_endpoints, origin)
+    new_index = index_by_route(new_endpoints, origin)
 
     new_endpoints.each do |new_endpoint|
-      if matching_old_endpoint = old_index[route_identity(new_endpoint)]?
+      if matching_old_endpoint = old_index[route_identity(new_endpoint, origin)]?
         change = describe_change(new_endpoint, matching_old_endpoint)
         unless change.empty?
           changed << new_endpoint
@@ -110,7 +120,7 @@ class OutputBuilderDiff < OutputBuilder
     end
 
     old_endpoints.each do |old_endpoint|
-      removed << old_endpoint unless new_index.has_key?(route_identity(old_endpoint))
+      removed << old_endpoint unless new_index.has_key?(route_identity(old_endpoint, origin))
     end
 
     {added: added, removed: removed, changed: changed, changes: changes}
@@ -140,13 +150,18 @@ class OutputBuilderDiff < OutputBuilder
     )
   end
 
-  private def route_identity(endpoint : Endpoint) : RouteIdentity
-    {endpoint.url, endpoint.method, endpoint.details.origin_identity}
+  private def route_identity(endpoint : Endpoint, origin : OriginMatch) : RouteIdentity
+    identity = case origin
+               in .full?    then endpoint.details.origin_identity
+               in .project? then {endpoint.details.project, nil, nil, nil}
+               in .none?    then {"", nil, nil, nil}
+               end
+    {endpoint.url, endpoint.method, identity}
   end
 
-  private def index_by_route(endpoints : Array(Endpoint)) : Hash(RouteIdentity, Endpoint)
+  private def index_by_route(endpoints : Array(Endpoint), origin : OriginMatch) : Hash(RouteIdentity, Endpoint)
     index = Hash(RouteIdentity, Endpoint).new(initial_capacity: endpoints.size)
-    endpoints.each { |endpoint| index.put_if_absent(route_identity(endpoint), endpoint) }
+    endpoints.each { |endpoint| index.put_if_absent(route_identity(endpoint, origin), endpoint) }
     index
   end
 

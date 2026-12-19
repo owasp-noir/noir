@@ -59,6 +59,7 @@ module Noir::Completions::Fish
       complete -c noir -f -n 'not __fish_noir_scan_context'
       complete -c noir -F -n '__fish_noir_command check'
       complete -c noir -F -n '__fish_noir_command compare'
+      complete -c noir -F -n '__fish_noir_command diff'
 
       # Top-level subcommands
       #{command_completions}

@@ -21,6 +21,7 @@ module Noir::CLI::HelpCommand
     when "query"                     then QueryCommand.print_help
     when "check"                     then CheckCommand.print_help
     when "compare"                   then CompareCommand.print_help
+    when "diff"                      then DiffCommand.print_help
     when "list"                      then ListCommand.print_help
     when "cache"                     then CacheCommand.print_help
     when "doctor"                    then DoctorCommand.print_help

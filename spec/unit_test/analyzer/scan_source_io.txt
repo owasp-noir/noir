@@ -28,6 +28,7 @@ src/mobile/linker/ios.cr: !glob_under(dir, "*.xcodeproj").empty? || !glob_under(
 src/models/code_locator.cr: content = Noir::TextFile.read(path, info)
 src/models/framework_tagger.cr: Dir.children(current) rescue [] of String
 src/models/output_builder.cr: @@handles[path] ||= File.open(path, "w")
+src/models/saved_report.cr: parse(File.read(path), path)
 src/options.cr: key = Noir::TextFile.strip_utf8_bom(File.read(Path[path].expand(home: true))).strip
 src/output_builder/html.cr: template = File.read(template_path)
 src/passive_scan/rules.cr: Dir.glob("#{escape_glob_path(path)}/**/*.{yml,yaml}").sort!.each do |file|
