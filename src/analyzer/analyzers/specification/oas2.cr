@@ -284,9 +284,7 @@ module Analyzer::Specification
       line_index = Noir::SpecLineIndex.json(content, "paths")
       base_path = ""
       begin
-        unless json_obj["basePath"].to_s.empty?
-          base_path = json_obj["basePath"].to_s
-        end
+        base_path = json_obj["basePath"]?.try(&.as_s?) || ""
       rescue e
         @logger.debug "Exception of #{swagger_json}/basePath"
         @logger.debug_sub e
@@ -364,9 +362,7 @@ module Analyzer::Specification
       line_index = Noir::SpecLineIndex.yaml(content, "paths")
       base_path = ""
       begin
-        unless yaml_obj["basePath"].to_s.empty?
-          base_path = yaml_obj["basePath"].to_s
-        end
+        base_path = yaml_obj[YAML::Any.new("basePath")]?.try(&.as_s?) || ""
       rescue e
         @logger.debug "Exception of #{swagger_yaml}/basePath"
         @logger.debug_sub e
