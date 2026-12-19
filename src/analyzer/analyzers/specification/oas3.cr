@@ -270,6 +270,20 @@ module Analyzer::Specification
       nil
     end
 
+    private def parameter_schema_yaml(doc : SpecDoc(YAML::Any), param_obj : YAML::Any, location : String) : ParamSchema?
+      if schema = param_obj[YAML::Any.new("schema")]?
+        return request_schema(doc, schema, location)
+      end
+      return unless content = param_obj[YAML::Any.new("content")]?.try(&.as_h?)
+      content.each_value do |media_obj|
+        next unless media = media_obj.as_h?
+        if schema = media[YAML::Any.new("schema")]?
+          return request_schema(doc, schema, location)
+        end
+      end
+      nil
+    end
+
     # `seen` is not optional bookkeeping here: a parameter may be a `$ref` to
     # a parameter that is itself a `$ref`, and two documents that name each
     # other would otherwise recurse until the stack ran out.
@@ -321,14 +335,14 @@ module Analyzer::Specification
       case location
       when "path"
         if @request_contract
-          add_param(params, name, "path", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "path") }, required: true)
+          add_param(params, name, "path", schema: parameter_schema_yaml(doc, param_obj, "path"), required: true)
         end
       when "query"
-        add_param(params, name, "query", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "query") }, required: param_obj["required"]?.try(&.as_bool?) || false)
+        add_param(params, name, "query", schema: parameter_schema_yaml(doc, param_obj, "query"), required: param_obj["required"]?.try(&.as_bool?) || false)
       when "header"
-        add_param(params, name, "header", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "header") }, required: param_obj["required"]?.try(&.as_bool?) || false)
+        add_param(params, name, "header", schema: parameter_schema_yaml(doc, param_obj, "header"), required: param_obj["required"]?.try(&.as_bool?) || false)
       when "cookie"
-        add_param(params, name, "cookie", schema: param_obj["schema"]?.try { |s| request_schema(doc, s, "cookie") }, required: param_obj["required"]?.try(&.as_bool?) || false)
+        add_param(params, name, "cookie", schema: parameter_schema_yaml(doc, param_obj, "cookie"), required: param_obj["required"]?.try(&.as_bool?) || false)
       end
     end
 
