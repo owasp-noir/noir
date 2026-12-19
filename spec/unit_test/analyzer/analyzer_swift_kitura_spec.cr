@@ -144,4 +144,28 @@ describe "swift kitura analyzer" do
     File.delete(temp_file) if temp_file && File.exists?(temp_file)
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
+
+  it "recognizes the additional HTTP route verbs" do
+    instance = Analyzer::Swift::Kitura.new(create_test_options)
+
+    temp_dir = File.tempname("swift_kitura_http_verbs_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Kitura
+
+      let router = Router()
+      router.head("/health") { request, response, next in next() }
+      router.options("/items") { request, response, next in next() }
+      SWIFT
+
+    instance.analyze_file(temp_file).map { |e| {e.method, e.url} }.sort!.should eq([
+      {"HEAD", "/health"},
+      {"OPTIONS", "/items"},
+    ])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
 end
