@@ -346,7 +346,9 @@ module Analyzer::Ruby
           fetch_endpoint(endpoints, block_cmd_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
         end
         if m = line.match(COMMANDER_OPT)
-          fetch_endpoint(endpoints, block_cmd_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          if ruby_code_position?(line, m.begin(0))
+            fetch_endpoint(endpoints, block_cmd_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          end
         end
 
         # OptionParser + Slop options -> root.
