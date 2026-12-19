@@ -152,7 +152,9 @@ module Analyzer::CSharp
       return unless File.exists?(file)
 
       content = read_file_content(file)
-      return unless content.includes?("Controller") && content.includes?("Result")
+      # MVC actions may return any serializable value (for example `string`);
+      # `Result` is only a common return-type spelling, not a discovery marker.
+      return unless content.includes?("Controller")
 
       # Comment-blanked, so a commented-out attribute or parameter is not read.
       lexer = Noir::CSharpLexer.new(content)
