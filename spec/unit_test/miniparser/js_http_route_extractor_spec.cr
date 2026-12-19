@@ -6,6 +6,7 @@ describe Noir::JSHttpRouteExtractor do
     it "identifies JS/TS source files" do
       Noir::JSHttpRouteExtractor.source_file?("server.js").should be_true
       Noir::JSHttpRouteExtractor.source_file?("server.ts").should be_true
+      Noir::JSHttpRouteExtractor.source_file?("server.cts").should be_true
       Noir::JSHttpRouteExtractor.source_file?("README.md").should be_false
     end
   end
