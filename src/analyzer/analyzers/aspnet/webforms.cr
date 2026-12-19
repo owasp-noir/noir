@@ -182,8 +182,11 @@ module Analyzer::Aspnet
       sources = [] of String
       visited = Set(String).new
       queue = [path]
+      index = 0
 
-      while current = queue.shift?
+      while index < queue.size
+        current = queue[index]
+        index += 1
         begin
           key = Noir::PathScope.expand(current).downcase
           next unless visited.add?(key)
