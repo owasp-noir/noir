@@ -205,4 +205,14 @@ describe Noir::RustRoutesMacro do
 
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/users/{id}"]
   end
+
+  it "removes Rust string line continuations from route keys" do
+    source = String.build do |io|
+      io << "#[routes::routes(routes(\"/api/"
+      io << '\\' << '\n'
+      io << "  users\" => get(show)))]\nstruct Api;"
+    end
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/api/users"]
+  end
 end
