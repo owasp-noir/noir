@@ -36,7 +36,7 @@ module Analyzer::Zig
     PATH_OR_INIT_RE  = Regex.union(".path", ".init(")
     LITERAL_PATH_RE  = /\.path\s*=\s*"([^"]*)"/
     HANDLE_FUNC_RE   = /\.\s*handle_func(_unbound)?\s*\(/
-    IMPORT_RE        = /(?:pub\s+)?(?:const|var)\s+([A-Za-z_]\w*)\s*=\s*@import\(\s*"([^"]+\.zig)"\s*\)/
+    IMPORT_RE        = /(?:pub\s+)?(?:const|var)\s+([A-Za-z_]\w*)\s*=\s*@import\s*\(\s*"([^"]+\.zig)"\s*\)/
     ZIG_TEST_SOURCES = Noir::FileRole::Convention.new(:test,
       path: Regex.union("/test/", "/tests/", "/__tests__/", "/spec/", "/specs/"),
       lowercase_path: true,
