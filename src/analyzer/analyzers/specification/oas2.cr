@@ -336,7 +336,7 @@ module Analyzer::Specification
             apply_security(effective_security, schemes, params)
 
             op_details = operation_details(details, line_index, ["paths", path, method])
-            push_operation(base_path + path, method.upcase, params, op_details, effective_security,
+            push_operation(join_base_path(base_path, path), method.upcase, params, op_details, effective_security,
               !declares_security?(method_obj), defined_schemes)
           rescue e
             record_skipped_entry(swagger_json, "#{method.to_s.upcase} #{path}", e)
@@ -417,7 +417,7 @@ module Analyzer::Specification
             apply_security(effective_security, schemes, params)
 
             op_details = operation_details(details, line_index, ["paths", path.to_s, method.to_s])
-            push_operation(base_path + path.to_s, method.to_s.upcase, params, op_details, effective_security,
+            push_operation(join_base_path(base_path, path.to_s), method.to_s.upcase, params, op_details, effective_security,
               !declares_security?(method_obj), defined_schemes)
           rescue e
             record_skipped_entry(swagger_yaml, "#{method.to_s.upcase} #{path}", e)
