@@ -250,6 +250,34 @@ describe "swift vapor analyzer" do
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
 
+  it "ignores request reads inside strings and comments" do
+    instance = Analyzer::Swift::Vapor.new(create_test_options)
+
+    temp_dir = File.tempname("swift_vapor_fake_param_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Vapor
+
+      func routes(_ app: Application) throws {
+          app.get("params") { req in
+              let example = "req.query[\\"fake\\"]"
+              /* let commented = req.headers["X-Fake"] */
+              let real = req.query["real"]
+              return "ok"
+          }
+      }
+      SWIFT
+
+    endpoint = instance.analyze_file(temp_file).first
+    endpoint.should_not be_nil
+    endpoint.not_nil!.params.map(&.name).should eq(["real"])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
   it "reads trailing-closure verbs without parens and OPTIONS/HEAD on()" do
     instance = Analyzer::Swift::Vapor.new(create_test_options)
 
@@ -374,8 +402,8 @@ describe "swift vapor analyzer" do
     filler = Array.new(25) { |i| "let value#{i} = #{i}" }.join('\n')
 
     File.write(temp_file, "import Vapor\nfunc routes(_ app: Application) throws {\n" +
-      "  app.get(\"long\") { req in\n#{filler}\n" +
-      "    let token = req.query[\"after\"]\n    return \"ok\"\n  }\n}\n")
+                          "  app.get(\"long\") { req in\n#{filler}\n" +
+                          "    let token = req.query[\"after\"]\n    return \"ok\"\n  }\n}\n")
 
     endpoint = instance.analyze_file(temp_file).first
     endpoint.should_not be_nil
