@@ -51,10 +51,10 @@ module Analyzer::Php
       verb_regex = /\$router\s*->\s*(get|post|put|patch|delete|options|head)\s*\(\s*['"]([^'"]+)['"]\s*,/mi
       pos = 0
       loop do
-        route_match = offsets.match(verb_regex, pos)
+        route_match = next_php_code_match(offsets, lexer, verb_regex, pos)
         break unless route_match
 
-        if !lexer.in_code?(offsets.begin(route_match)) || inside_group_body?(offsets.begin(route_match), route_groups)
+        if inside_group_body?(offsets.begin(route_match), route_groups)
           pos = offsets.end(route_match)
           next
         end
@@ -80,10 +80,10 @@ module Analyzer::Php
       add_route_regex = /\$router\s*->\s*addRoute\s*\(\s*(?:\[([^\]]+)\]|['"]([^'"]+)['"])\s*,\s*['"]([^'"]+)['"]\s*,/mi
       pos = 0
       loop do
-        route_match = offsets.match(add_route_regex, pos)
+        route_match = next_php_code_match(offsets, lexer, add_route_regex, pos)
         break unless route_match
 
-        if !lexer.in_code?(offsets.begin(route_match)) || inside_group_body?(offsets.begin(route_match), route_groups)
+        if inside_group_body?(offsets.begin(route_match), route_groups)
           pos = offsets.end(route_match)
           next
         end
@@ -135,16 +135,10 @@ module Analyzer::Php
       pos = 0
 
       loop do
-        group_match = offsets.match(group_regex, pos)
+        group_match = next_php_code_match(offsets, lexer, group_regex, pos)
         break unless group_match
 
-        group_start = offsets.begin(group_match)
         group_end = offsets.end(group_match)
-        unless lexer.in_code?(group_start)
-          pos = group_end
-          next
-        end
-
         info = extract_group_array_and_closure(content, group_end)
         if info
           prefix, body, body_start, body_end, after = info

@@ -120,6 +120,22 @@ module Analyzer::Php
       Noir::PhpLexer.new(content).without_comments
     end
 
+    # First match at or after the character offset `pos` whose start is in
+    # executable PHP. Route literals have to remain visible to regexes as
+    # arguments, so masking strings wholesale would drop real routes; filter
+    # their call sites against the shared lexer instead.
+    protected def next_php_code_match(offsets : Noir::CharOffsets,
+                                      lexer : Noir::PhpLexer,
+                                      regex : Regex,
+                                      pos : Int32) : Regex::MatchData?
+      while match = offsets.match(regex, pos)
+        return match if lexer.in_code?(offsets.begin(match))
+        following = offsets.end(match)
+        pos = following > pos ? following : pos + 1
+      end
+      nil
+    end
+
     # Regex fragment for the rest of a call's argument list, up to the `)`
     # that closes it. Quoted strings are skipped whole so a `)` in one
     # (`'placeholder' => '(:num)'`) does not end the list; nested calls are

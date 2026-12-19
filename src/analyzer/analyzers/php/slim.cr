@@ -133,11 +133,7 @@ module Analyzer::Php
       offsets = Noir::CharOffsets.new(working_content)
       lexer = Noir::PhpLexer.new(working_content, php_mode: php_mode)
       pos = 0
-      while m = offsets.match(verb_regex, pos)
-        unless lexer.in_code?(offsets.begin(m))
-          pos = offsets.end(m)
-          next
-        end
+      while m = next_php_code_match(offsets, lexer, verb_regex, pos)
         after_args = offsets.end(m)
         details = Details.new(PathInfo.new(file_path, base_line + offsets.line(offsets.begin(m)) - 1))
 
@@ -165,11 +161,7 @@ module Analyzer::Php
       # 3. Multi-method map routes: $app->map(["GET","POST"], "/path", handler)
       map_regex = /(\$\w+)->map\s*\(\s*\[([^\]]+)\]\s*,\s*['"]((?:(?:[\/\[]|(?:\{\$\w+\}|\$\w+)\/)[^'"\r\n]*)?)['"]\s*,/i
       pos = 0
-      while m = offsets.match(map_regex, pos)
-        unless lexer.in_code?(offsets.begin(m))
-          pos = offsets.end(m)
-          next
-        end
+      while m = next_php_code_match(offsets, lexer, map_regex, pos)
         after_args = offsets.end(m)
         details = Details.new(PathInfo.new(file_path, base_line + offsets.line(offsets.begin(m)) - 1))
 
@@ -279,13 +271,10 @@ module Analyzer::Php
       pos = 0
       m = nil.as(Regex::MatchData?)
       match_start = 0
-      while found = offsets.match(regex, pos)
+      while found = next_php_code_match(offsets, lexer, regex, pos)
         match_start = offsets.begin(found)
-        if lexer.in_code?(match_start)
-          m = found
-          break
-        end
-        pos = offsets.end(found)
+        m = found
+        break
       end
       return unless m
 
