@@ -1325,9 +1325,16 @@ module Analyzer::Go
 
     private def framework_import?(content : String, import_marker : String | Array(String)) : Bool
       return false unless content_matches?(content, import_marker_regex(import_marker))
-      markers = import_markers(import_marker)
-      Noir::GoCalleeExtractor.extract_import_aliases(content).each_value.any? do |import_path|
-        markers.any? { |marker| import_path == marker || import_path.starts_with?("#{marker}/") }
+      imports = Noir::GoCalleeExtractor.extract_import_aliases(content)
+      if import_marker.is_a?(String)
+        prefix = "#{import_marker}/"
+        imports.each_value.any? do |import_path|
+          import_path == import_marker || import_path.starts_with?(prefix)
+        end
+      else
+        imports.each_value.any? do |import_path|
+          import_marker.any? { |marker| import_path == marker || import_path.starts_with?("#{marker}/") }
+        end
       end
     end
 
