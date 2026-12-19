@@ -353,6 +353,18 @@ describe "Analyzer::Erlang::Cowboy" do
       ])
     end
   end
+
+  it "keeps external handlers in named route table modules" do
+    files = {
+      "src/api_routes.erl" => "-module(api_routes). routes() -> [{\"/external\", dependency_handler, []}].",
+    }
+
+    with_erlang_fixture(files) do |options|
+      Analyzer::Erlang::Cowboy.new(options).analyze.map { |ep| {ep.url, ep.method} }.should eq([
+        {"/external", "ANY"},
+      ])
+    end
+  end
 end
 
 describe "Analyzer::Erlang::Elli" do

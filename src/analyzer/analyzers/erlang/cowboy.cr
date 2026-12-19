@@ -54,6 +54,7 @@ module Analyzer::Erlang
     # unclosed `{` can't scan to EOF.
     MAX_TUPLE_LINES = 20
     COMPILE_CALL_START = /\bcowboy_router:compile\s*\(/
+    ROUTE_TABLE_FILENAME = /(?:\A|_)(?:routes?|router|dispatch(?:er)?)\.erl\z/
 
     HTTP_VERBS = Set{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
 
@@ -195,6 +196,7 @@ module Analyzer::Erlang
                          File.basename(path, ".erl")
                        end
       entries = [] of RawRouteEntry
+      route_table_file = File.basename(path).matches?(ROUTE_TABLE_FILENAME)
       compile_ranges = [] of Tuple(Int32, Int32)
       if has_tuple && cleaned.includes?("cowboy_router:compile")
         compile_offset = 0
@@ -217,7 +219,7 @@ module Analyzer::Erlang
           while m = ROUTE_TUPLE_START.match(line, offset)
             byte_start = line_byte_offset + m.byte_begin(0)
             if tuple = balanced_span(cleaned, byte_start, '{', '}', MAX_TUPLE_LINES)
-              compiled = compile_ranges.any? { |range| byte_start > range[0] && byte_start < range[1] }
+              compiled = route_table_file || compile_ranges.any? { |range| byte_start > range[0] && byte_start < range[1] }
               entries << RawRouteEntry.new(line_no, tuple, false, compiled)
             end
             offset = m.begin(0) + 1
