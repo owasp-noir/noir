@@ -168,6 +168,8 @@ module Analyzer::Scala
         param_name = match[1]
         endpoint.push_param(Param.new(param_name, "", "cookie"))
       end
+
+      endpoint.params.uniq! { |param| {param.name, param.param_type} }
     end
 
     # A controller file usually declares one servlet; if exactly one class/object
