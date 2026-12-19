@@ -243,6 +243,24 @@ describe "Ruby route gaps" do
     endpoints.map(&.url).should_not contain("/not-a-route")
   end
 
+  it "joins Hanami route calls opened with a parenthesis onto the next line" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"          => %(source "https://rubygems.org"\ngem "hanami"\n),
+      "config/routes.rb" => <<-RUBY,
+        module Shop
+          class Routes < Hanami::Routes
+            get(
+              "/orders/:order_id",
+              to: "orders.show",
+            )
+          end
+        end
+        RUBY
+    })
+
+    find_ep(endpoints, "GET", "/orders/:order_id")
+  end
+
   it "merges a Rails action's helper params in the order the helpers are defined" do
     endpoints = scan_ruby_tree({
       "Gemfile"                               => RAILS_GEMFILE,
