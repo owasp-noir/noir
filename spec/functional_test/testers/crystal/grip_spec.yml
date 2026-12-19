@@ -1,5 +1,5 @@
 fixture: fixtures/crystal/grip/
-counts: {techs: 1, endpoints: 6}
+counts: {techs: 1, endpoints: 7}
 endpoints:
   - url: "/api/v1/"
     method: "GET"
@@ -16,4 +16,6 @@ endpoints:
   - url: "/health"
     method: "GET"
   - url: "/chat"
+    method: "GET"
+  - url: "/relative/child"
     method: "GET"

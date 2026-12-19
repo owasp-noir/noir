@@ -262,8 +262,6 @@ module Analyzer::Crystal
         next unless crystal_code_position?(content, match.begin(1))
 
         path = normalize_crystal_interpolation(match[2])
-        next unless valid_crystal_route_path?(path)
-
         full_path = Noir::URLPath.join(scope_prefix, path)
         next unless valid_crystal_route_path?(full_path)
 
@@ -282,8 +280,6 @@ module Analyzer::Crystal
         next unless crystal_code_position?(content, match.begin(0))
 
         path = normalize_crystal_interpolation(match[1])
-        next unless valid_crystal_route_path?(path)
-
         full_path = Noir::URLPath.join(scope_prefix, path)
         next unless valid_crystal_route_path?(full_path)
 

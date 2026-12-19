@@ -73,6 +73,10 @@ class Application
       end
     end
 
+    scope "/relative" do
+      get "child", IndexController
+    end
+
     # Comments are not routes. Pre-fix the analyzer matched raw source
     # lines, so each of these became a live endpoint and the
     # fetch_query_params below became a param on /health.
