@@ -385,13 +385,15 @@ describe "Analyzer::Erlang::Elli" do
         route('POST', [<<"orders">>, <<OrderId/bytes>>], Req, _Args) ->
             {ok, [], OrderId};
         route('PUT', [<<"attachments">>, <<_FileName/binary>>], Req, _Args) ->
-            {ok, [], Req}.
+            {ok, [], Req};
+        route('PATCH', [<<"files">>, <<"file-", FileId/binary>>], Req, _Args) ->
+            {ok, [], FileId}.
         ERL
     }
 
     with_erlang_fixture(files) do |options|
       eps = Analyzer::Erlang::Elli.new(options).analyze
-      eps.size.should eq(3)
+      eps.size.should eq(4)
       eps[0].url.should eq("/users/:ignored_id")
       eps[0].params.map { |param| {param.name, param.param_type} }.should eq([{"ignored_id", "path"}])
 
@@ -402,6 +404,10 @@ describe "Analyzer::Erlang::Elli" do
       underscore_ep = eps.find! { |ep| ep.method == "PUT" }
       underscore_ep.url.should eq("/attachments/:file_name")
       underscore_ep.params.map { |param| {param.name, param.param_type} }.should eq([{"file_name", "path"}])
+
+      prefixed_ep = eps.find! { |ep| ep.method == "PATCH" }
+      prefixed_ep.url.should eq("/files/file-:file_id")
+      prefixed_ep.params.map { |param| {param.name, param.param_type} }.should eq([{"file_id", "path"}])
     end
   end
 
