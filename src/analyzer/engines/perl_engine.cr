@@ -75,6 +75,7 @@ module Analyzer::Perl
 
     private def collect_manifest_roots(&accept : String -> Bool) : Array(String)
       roots = [] of String
+      seen = Set(String).new
       PERL_MANIFEST_BASENAMES.each do |basename|
         get_files_by_basename(basename).each do |file|
           begin
@@ -85,7 +86,7 @@ module Analyzer::Perl
           end
           next unless accept.call(content)
           root = Noir::PathScope.normalize_root(File.dirname(file))
-          roots << root unless roots.includes?(root)
+          roots << root if seen.add?(root)
         end
       end
       roots
