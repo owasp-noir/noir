@@ -81,7 +81,7 @@ module Analyzer::Zig
         next if branch.nil?
 
         condition = slice(chars, branch[:cond_start], branch[:cond_end])
-        method = method_from_condition(condition, method_vars) || method_from_context(offset, method_contexts) || "GET"
+        method = method_from_condition(condition, method_vars) || method_from_context(offset, method_contexts) || "ANY"
         key = "#{method} #{hit[:url]}"
         next if seen.includes?(key)
         seen << key
@@ -97,7 +97,7 @@ module Analyzer::Zig
         end
 
         if route_method_contexts.empty?
-          method = method_from_context(offset, method_contexts) || "GET"
+          method = method_from_context(offset, method_contexts) || "ANY"
           key = "#{method} #{route[:url]}"
           next if seen.includes?(key)
           seen << key
