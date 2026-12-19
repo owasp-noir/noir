@@ -65,7 +65,6 @@ module Analyzer::Erlang
     UPPERCASE_METHOD_BINARY_REGEX = /(?:<<\s*"([A-Z]+)"\s*>>|~[bB]?"([A-Z]+)")/
     REQ_METHOD_REGEX              = /cowboy_req:method\s*\(/
     COWBOY_REST_REGEX             = /(?:-(?:behaviour|behavior)\s*\(\s*cowboy_rest\s*\)|\{\s*cowboy_rest\s*,)/
-    CONTENT_ACCEPTED_RE           = /\bcontent_types_accepted\s*\(/
 
     BINDING_REGEX        = /cowboy_req:binding\s*\(\s*([a-z][A-Za-z0-9_@]*)/
     BINDINGS_MAP_MATCH   = /#\{([^}]*)\}\s*=\s*cowboy_req:bindings\s*\(/
@@ -423,10 +422,10 @@ module Analyzer::Erlang
       end
 
       # Cowboy REST defaults `allowed_methods/2` to GET/HEAD/OPTIONS when
-      # omitted (skip if `content_types_accepted` is defined, which suggests
-      # write methods inherited via a mixin).
-      if content.matches?(COWBOY_REST_REGEX) && !content.matches?(CONTENT_ACCEPTED_RE)
-        methods << "GET"
+      # omitted. `content_types_accepted/2` alone does not enable write verbs;
+      # applications must declare them in `allowed_methods/2`.
+      if content.matches?(COWBOY_REST_REGEX)
+        methods.concat(["GET", "HEAD", "OPTIONS"])
       end
 
       methods

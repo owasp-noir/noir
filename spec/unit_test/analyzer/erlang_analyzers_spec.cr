@@ -207,6 +207,33 @@ describe "Analyzer::Erlang::Cowboy" do
       Analyzer::Erlang::Cowboy.new(options).analyze.map { |e| {e.url, e.method} }.should eq([{"/go", "GET"}])
     end
   end
+
+  it "uses Cowboy REST default methods when allowed_methods is omitted" do
+    files = {
+      "src/router.erl" => <<-ERL,
+        routes() -> [
+          {"/plain", plain_handler, []},
+          {"/accepted", accepted_handler, []}
+        ].
+        ERL
+      "src/plain_handler.erl" => <<-ERL,
+        -module(plain_handler).
+        -behaviour(cowboy_rest).
+        init(Req, State) -> {cowboy_rest, Req, State}.
+        ERL
+      "src/accepted_handler.erl" => <<-ERL,
+        -module(accepted_handler).
+        -behaviour(cowboy_rest).
+        content_types_accepted(Req, State) -> {[{<<"application/json">>, from_json}], Req, State}.
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      eps = Analyzer::Erlang::Cowboy.new(options).analyze
+      eps.select { |ep| ep.url == "/plain" }.map(&.method).should eq(["GET", "HEAD", "OPTIONS"])
+      eps.select { |ep| ep.url == "/accepted" }.map(&.method).should eq(["GET", "HEAD", "OPTIONS"])
+    end
+  end
 end
 
 describe "Analyzer::Erlang::Elli" do
