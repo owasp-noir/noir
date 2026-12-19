@@ -384,6 +384,7 @@ module Noir::RustRoutesMacro
   end
 
   private def self.strip_comments(text : String) : String
+    return text unless text.includes?("//") || text.includes?("/*")
     chars = text.chars
     String.build do |output|
       i = 0
