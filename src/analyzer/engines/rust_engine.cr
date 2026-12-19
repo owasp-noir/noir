@@ -285,7 +285,14 @@ module Analyzer::Rust
           regions << {attr_start, bytes.size}
           next
         end
-        next unless brace_idx
+        unless brace_idx
+          # `#[cfg(test)] use ...;` and `const ... = ...;` have no body block.
+          # Capture the item through its semicolon without crossing a sibling.
+          if semicolon = find_cfg_item_semicolon(bytes, attr_start + 1)
+            regions << {attr_start, semicolon + 1}
+          end
+          next
+        end
         close_idx = find_matching_close_brace(bytes, brace_idx)
         next unless close_idx
         regions << {attr_start, close_idx + 1}
@@ -349,6 +356,42 @@ module Analyzer::Rust
         end
       end
       stack.last?
+    end
+
+    private def self.find_cfg_item_semicolon(bytes : Slice(UInt8), from : Int32) : Int32?
+      i = from
+      nesting = 0
+      while i < bytes.size
+        c = bytes[i]
+        case c
+        when '"'.ord  then i = skip_string_literal(bytes, i)
+        when '\''.ord then i = skip_char_or_lifetime(bytes, i)
+        when 'r'.ord, 'b'.ord
+          i = try_skip_raw_string(bytes, i) || i + 1
+        when '/'.ord
+          if i + 1 < bytes.size && bytes[i + 1] == '/'.ord
+            i = skip_line_comment(bytes, i)
+          elsif i + 1 < bytes.size && bytes[i + 1] == '*'.ord
+            i = skip_block_comment(bytes, i)
+          else
+            i += 1
+          end
+        when '('.ord, '['.ord
+          nesting += 1
+          i += 1
+        when ')'.ord, ']'.ord
+          nesting -= 1 if nesting > 0
+          i += 1
+        when '{'.ord, '}'.ord
+          return
+        when ';'.ord
+          return i if nesting == 0
+          i += 1
+        else
+          i += 1
+        end
+      end
+      nil
     end
 
     # Keep byte offsets stable while blanking comments and literals. The cfg
