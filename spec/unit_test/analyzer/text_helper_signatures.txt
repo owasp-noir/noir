@@ -71,8 +71,10 @@ src/analyzer/engines/cfml_engine.cr: protected def matching_delimiter(content : 
 # Split
 src/analyzer/engines/cfml_engine.cr: protected def split_arguments(raw : String) : Array(String)
 
-# clojure (0 / 3 / 0)
+# clojure (1 / 3 / 0)
 # ClojureScanner reads byte offsets and skips semicolon comments, escaped strings and backslash character literals. The CLI builds a brace-pair index. Form ends and closing-character indices have different contracts.
+# Mask
+src/miniparsers/clojure_scanner.cr: def mask_comments(source : String) : String
 # Match
 src/analyzer/analyzers/clojure/cli.cr: private def brace_pairs(content : String) : Array({Int32, Int32})
 src/miniparsers/clojure_scanner.cr: def end_of_form(source : String, index : Int32, limit : Int32) : Int32
