@@ -435,8 +435,12 @@ module Analyzer::Fsharp
 
     private def resolve_string_constant(ident : String, local : Hash(String, String),
                                         shared : Hash(String, String)) : String?
-      return value if value = local[ident]?
-      return value if value = shared[ident]?
+      if value = local[ident]?
+        return value
+      end
+      if value = shared[ident]?
+        return value
+      end
 
       dot = ident.rindex('.')
       name = dot ? ident[(dot + 1)..] : ident
