@@ -78,6 +78,7 @@ module Analyzer::Python
 
     PROJECT_MARKERS = %w[pyproject.toml setup.py setup.cfg manage.py requirements.txt Pipfile]
     @python_project_dirs : Array(String)?
+    @python_source_file_cache : Array(String)?
 
     # Deepest directory above `path` holding a Python project marker, else its scan base
     # — the app a file belongs to in a monorepo.
@@ -93,7 +94,7 @@ module Analyzer::Python
     # re-walk monorepo noise. Prefer this (or the helpers below) over
     # `get_files_by_extension(".py")` + nested `base_paths.each`.
     protected def python_source_files : Array(String)
-      get_files_by_extension(".py").reject do |path|
+      @python_source_file_cache ||= get_files_by_extension(".py").reject do |path|
         base_relative_path(path).includes?("/site-packages/") || python_test_path?(path)
       end
     end
