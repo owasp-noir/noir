@@ -211,45 +211,54 @@ module Analyzer::Swift
         existing_path_params.add(p.name) if p.param_type == "path"
       end
 
-      body[0].each_line do |line|
-        extract_params_from_line(line, endpoint, existing_path_params)
+      body_lines = body[0].lines
+      body_code_lines = Noir::SwiftLexer.for(body[0]).masked_lines
+      body_lines.each_with_index do |line, index|
+        extract_params_from_line(line, body_code_lines[index]? || line, endpoint, existing_path_params)
       end
       true
     end
 
-    private def extract_params_from_line(line : String, endpoint : Endpoint, existing_path_params : Set(String))
+    private def extract_params_from_line(line : String,
+                                         masked_line : String,
+                                         endpoint : Endpoint,
+                                         existing_path_params : Set(String))
       # Extract query parameters from request.queryParameters
-      if line.includes?("request.queryParameters[")
+      if masked_line.includes?("request.queryParameters[")
         line.scan(/request\.queryParameters\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.queryParameters")
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
       end
 
       # Extract body parameters from request.body or try? request.read
-      if line.includes?("request.body") || line.includes?("request.read")
+      if masked_line.includes?("request.body") || masked_line.includes?("request.read")
         endpoint.push_param(Param.new("body", "", "json"))
       end
 
       # Extract headers from request.headers
-      if line.includes?("request.headers[")
+      if masked_line.includes?("request.headers[")
         line.scan(/request\.headers\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.headers")
           header_name = match[1]
           endpoint.push_param(Param.new(header_name, "", "header"))
         end
       end
 
       # Extract cookies from request.cookies
-      if line.includes?("request.cookies[")
+      if masked_line.includes?("request.cookies[")
         line.scan(/request\.cookies\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.cookies")
           cookie_name = match[1]
           endpoint.push_param(Param.new(cookie_name, "", "cookie"))
         end
       end
 
       # Extract path parameters from request.parameters
-      if line.includes?("request.parameters[")
+      if masked_line.includes?("request.parameters[")
         line.scan(/request\.parameters\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.parameters")
           param_name = match[1]
           if !existing_path_params.includes?(param_name)
             endpoint.push_param(Param.new(param_name, "", "path"))

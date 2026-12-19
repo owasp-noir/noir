@@ -450,49 +450,59 @@ module Analyzer::Swift
         existing_path_params.add(p.name) if p.param_type == "path"
       end
 
-      body[0].each_line do |line|
-        extract_params_from_line(line, endpoint, existing_path_params)
+      body_lines = body[0].lines
+      body_code_lines = Noir::SwiftLexer.for(body[0]).masked_lines
+      body_lines.each_with_index do |line, index|
+        extract_params_from_line(line, body_code_lines[index]? || line, endpoint, existing_path_params)
       end
       true
     end
 
-    private def extract_params_from_line(line : String, endpoint : Endpoint, existing_path_params : Set(String))
+    private def extract_params_from_line(line : String,
+                                         masked_line : String,
+                                         endpoint : Endpoint,
+                                         existing_path_params : Set(String))
       # Extract query parameters from req.query
-      if line.includes?("req.query[") || line.includes?("req.query.get(")
+      if masked_line.includes?("req.query[") || masked_line.includes?("req.query.get(")
         line.scan(/req\.query\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "req.query")
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
         line.scan(/req\.query\.get\(["']([^"']+)["']\)/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "req.query")
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
       end
 
       # Extract body parameters from req.content.decode
-      if line.includes?("req.content.decode(") || line.includes?("try req.content.decode")
+      if masked_line.includes?("req.content.decode(") || masked_line.includes?("try req.content.decode")
         endpoint.push_param(Param.new("body", "", "json"))
       end
 
       # Extract headers from req.headers
-      if line.includes?("req.headers[")
+      if masked_line.includes?("req.headers[")
         line.scan(/req\.headers\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "req.headers")
           header_name = match[1]
           endpoint.push_param(Param.new(header_name, "", "header"))
         end
       end
 
       # Extract cookies from req.cookies
-      if line.includes?("req.cookies[")
+      if masked_line.includes?("req.cookies[")
         line.scan(/req\.cookies\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "req.cookies")
           cookie_name = match[1]
           endpoint.push_param(Param.new(cookie_name, "", "cookie"))
         end
       end
 
       # Extract path parameters from req.parameters.get
-      if line.includes?("req.parameters.get(")
+      if masked_line.includes?("req.parameters.get(")
         line.scan(/req\.parameters\.get\(["']([^"']+)["']\)/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "req.parameters")
           param_name = match[1]
           if !existing_path_params.includes?(param_name)
             endpoint.push_param(Param.new(param_name, "", "path"))
