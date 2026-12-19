@@ -28,6 +28,19 @@ module Analyzer::Php
 
     RESOURCE_CALL_RE = /\$routes->(resource|presenter)\s*\(\s*['"]([^'"]+)['"](#{CALL_ARGS_TAIL})/mi
 
+    # CI route declarations only live in these two conventional filenames.
+    # The inherited PHP engine otherwise submits every source file to this
+    # adapter, even though `analyze_file` immediately rejects all but these
+    # paths.
+    protected def scan_target_files : Array(String)
+      candidates = get_files_by_basename("Routes.php") + get_files_by_basename("routes.php")
+      candidates.reject! do |path|
+        !path.includes?("Config/Routes.php") && !path.ends_with?("application/config/routes.php")
+      end
+      candidates.uniq!
+      candidates.sort!
+    end
+
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
 
