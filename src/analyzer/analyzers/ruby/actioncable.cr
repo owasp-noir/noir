@@ -48,48 +48,64 @@ module Analyzer::Ruby
     CHANNEL_MARKER_RE     = Regex.union("Channel")
 
     def analyze
-      mounts = [] of String
-      channels = [] of ChannelInfo
+      roots = base_paths + discover_framework_roots("config/routes.rb")
+      roots.uniq!
+      mounts_by_root = Hash(String, Array(String)).new { |hash, root| hash[root] = [] of String }
+      channels_by_root = Hash(String, Array(ChannelInfo)).new { |hash, root| hash[root] = [] of ChannelInfo }
 
-      base_paths.each do |current_base_path|
-        get_files_by_extension(".rb").each do |path|
-          next unless path_under_root?(path, current_base_path)
-          next if RubyEngine.ruby_test_path?(path)
+      # The file index is already scan-wide. Walk it once, then assign each
+      # source to its deepest app root so nested Rails apps keep their own
+      # Action Cable mount paths without rescanning the tree per base path.
+      get_files_by_extension(".rb").each do |path|
+        next if RubyEngine.ruby_test_path?(path)
+        root = actioncable_root(path, roots)
+        next unless root
 
-          begin
-            content = ruby_source(path)
+        begin
+          content = ruby_source(path)
 
-            # `CABLE_MOUNT` cannot match without the literal
-            # `ActionCable.server` in the buffer, so the cheap union gate
-            # in front of it is exact — and it keeps PCRE2 from
-            # revalidating the UTF-8 of every `.rb` file in the repo.
-            if content_matches?(content, CABLE_MOUNT_MARKER_RE)
-              content.each_line do |raw_line|
-                line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
-                next unless content_matches?(line, CABLE_MOUNT_MARKER_RE)
+          # `CABLE_MOUNT` cannot match without the literal
+          # `ActionCable.server` in the buffer, so the cheap union gate
+          # avoids route-regex work for unrelated Ruby files.
+          if content_matches?(content, CABLE_MOUNT_MARKER_RE)
+            content.each_line do |raw_line|
+              line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
+              next unless content_matches?(line, CABLE_MOUNT_MARKER_RE)
 
-                line.scan(CABLE_MOUNT) do |m|
-                  next unless ruby_code_position?(line, m.begin(0))
-                  prefix = m[1].strip.lstrip('/')
-                  mounts << prefix unless mounts.includes?(prefix)
-                end
+              line.scan(CABLE_MOUNT) do |m|
+                next unless ruby_code_position?(line, m.begin(0))
+                prefix = m[1].strip.lstrip('/')
+                mounts = mounts_by_root[root]
+                mounts << prefix unless mounts.includes?(prefix)
               end
             end
-
-            collect_channels(content, path, channels) if content_matches?(content, CHANNEL_MARKER_RE)
-          rescue e
-            logger.debug "Error analyzing #{path}: #{e}"
-            next
           end
+
+          if content_matches?(content, CHANNEL_MARKER_RE)
+            collect_channels(content, path, channels_by_root[root])
+          end
+        rescue e
+          logger.debug "Error analyzing #{path}: #{e}"
+          next
         end
       end
 
-      # Also pick up the mount from `.ru`/routes files scanned above; fall
-      # back to the framework default when a channel exists but no explicit
-      # mount was found.
-      surface_prefixes = mounts.empty? ? [DEFAULT_MOUNT] : mounts
-      emit(channels, surface_prefixes)
+      channels_by_root.each do |root, channels|
+        # Fall back to Rails' default mount when a channel has no explicit
+        # mount in its own application.
+        surface_prefixes = mounts_by_root[root].empty? ? [DEFAULT_MOUNT] : mounts_by_root[root]
+        emit(channels, surface_prefixes)
+      end
       @result
+    end
+
+    private def actioncable_root(path : String, roots : Array(String)) : String?
+      best = nil.as(String?)
+      roots.each do |root|
+        next unless path_under_root?(path, root)
+        best = root if best.nil? || root.size > best.size
+      end
+      best
     end
 
     private record ChannelInfo,

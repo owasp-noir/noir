@@ -148,6 +148,39 @@ describe "Ruby route gaps" do
     param_names(find_ep(endpoints, "PATCH", "/products/:id"), "form").should eq(%w[sku])
   end
 
+  it "keeps Action Cable mounts scoped to their Rails app in a monorepo" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => RAILS_GEMFILE,
+      "apps/one/config/routes.rb" => <<-RUBY,
+        Rails.application.routes.draw do
+          mount ActionCable.server => "/one-cable"
+        end
+        RUBY
+      "apps/one/app/channels/one_channel.rb" => <<-RUBY,
+        class OneChannel < ApplicationCable::Channel
+          def ping
+          end
+        end
+        RUBY
+      "apps/two/config/routes.rb" => <<-RUBY,
+        Rails.application.routes.draw do
+          mount ActionCable.server => "/two-cable"
+        end
+        RUBY
+      "apps/two/app/channels/two_channel.rb" => <<-RUBY,
+        class TwoChannel < ApplicationCable::Channel
+          def pong
+          end
+        end
+        RUBY
+    })
+
+    endpoints.select(&.url.starts_with?("ws://")).map(&.url).sort!.should eq([
+      "ws://one-cable/OneChannel/ping",
+      "ws://two-cable/TwoChannel/pong",
+    ])
+  end
+
   it "merges a Rails action's helper params in the order the helpers are defined" do
     endpoints = scan_ruby_tree({
       "Gemfile"                               => RAILS_GEMFILE,
