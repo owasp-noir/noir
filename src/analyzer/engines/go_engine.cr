@@ -249,6 +249,10 @@ module Analyzer::Go
       package_groups = Hash(String, Hash(String, String)).new
       files_by_dir = Hash(String, Array(String)).new
       file_contents = Hash(String, String).new
+      group_call = Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(")
+      group_seed_call = if string_seed && !string_seed.empty?
+                          Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(\\s*([\\w.]+(?:\\s*\\(\\s*\\))?)")
+                        end
 
       get_files_by_extension(".go").each do |path|
         next if go_test_path?(path)
@@ -270,7 +274,7 @@ module Analyzer::Go
         relevant_by_dir[dir] = if import_marker
                                  markers = import_markers(import_marker)
                                  paths.select do |p|
-                                   (c = file_contents[p]?) && (markers.any? { |marker| c.includes?(marker) } || group_decl_file?(c, group_method))
+                                   (c = file_contents[p]?) && (markers.any? { |marker| c.includes?(marker) } || group_decl_file?(c, group_method, string_seed, group_call, group_seed_call))
                                  end
                                else
                                  paths
@@ -404,9 +408,21 @@ module Analyzer::Go
     # not required to be adjacent, so a group split across lines still
     # counts. `.Group(fn)` middleware wrappers have no path literal and
     # stay out. This only admits the file to the group pre-pass.
-    private def group_decl_file?(content : String, group_method : String) : Bool
-      return false unless content.includes?(".#{group_method}(")
-      content.includes?("\"/") || content.includes?("`/")
+    private def group_decl_file?(content : String, group_method : String, string_seed : Hash(String, String)?, group_call : Regex, group_seed_call : Regex?) : Bool
+      return false unless content.includes?(".#{group_method}")
+      return false unless group_call.matches?(content)
+      return true if content.includes?("\"/") || content.includes?("`/")
+
+      # A wiring file may import a path constant instead of spelling its
+      # value here: `v1 := router.Group(api.APIBase)`. Admit only a group
+      # whose first argument resolves to a known path seed, so mixed Go
+      # packages still avoid parsing files that merely call `.Group(...)`.
+      seed = string_seed || return false
+      return false if seed.empty?
+      call = group_seed_call || return false
+      content.scan(call).any? do |match|
+        seed[match[1].gsub(/\s+/, "")]?.try(&.starts_with?('/')) || false
+      end
     end
 
     # Returns the cross-file group map for the given directory, or an
