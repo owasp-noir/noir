@@ -293,6 +293,10 @@ module Analyzer::Specification
       begin
         paths = openapi_paths(doc)
         paths.each do |path, path_obj|
+          # The Paths Object also permits specification extensions (`x-*`).
+          # They are metadata, even when their value happens to look like a
+          # Path Item; only slash-prefixed keys identify request paths.
+          next unless path.starts_with?('/')
           path_item, item_doc = resolve_path_item_json(doc, path_obj)
           # A Path Item that did not resolve to a mapping costs itself and
           # nothing else: `as_h` on it would raise past this loop and take
@@ -367,6 +371,10 @@ module Analyzer::Specification
       begin
         paths = openapi_paths(doc)
         paths.each do |path, path_obj|
+          # The Paths Object also permits specification extensions (`x-*`).
+          # They are metadata, even when their value happens to look like a
+          # Path Item; only slash-prefixed keys identify request paths.
+          next unless path.to_s.starts_with?('/')
           path_item, item_doc = resolve_path_item_yaml(doc, path_obj)
           # See the JSON overload: a Path Item that is not a mapping must not
           # take the paths after it down with it.
