@@ -129,6 +129,7 @@ module Noir
     # `const NAME = new URLPattern({ pathname: "/p" })` or `new URLPattern("/p")`.
     URL_PATTERN_DECL = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*(?:\{\s*pathname\s*:\s*)?(['"`])(\/[^'"`]*)\2/
     JS_IDENTIFIER_PATTERN = /(?<![\w$.])[A-Za-z_$][\w$]*(?![\w$])/
+    JS_EXEC_ALIAS_TEST_PATTERN = /(?<![!.])(?<![\w$])[A-Za-z_$][\w$]*(?![\w$])/
     URL_PATTERN_CALL_SUFFIX = /\A\s*\.\s*(?:test|exec)\s*\(/
 
     def self.extract(file_path : String, content : String, debug : Bool = false) : Array(Endpoint)
@@ -664,8 +665,16 @@ module Noir
       end
       exec_aliases.sort_by!(&.[2])
       tested_aliases = Set(Int32).new
+      exec_alias_index = 0
+      latest_exec_aliases = {} of String => Tuple(String, String, Int32)
 
       scan_if_conditions(handler.body) do |condition, offset, block_start, block_end, braced|
+        while exec_alias_index < exec_aliases.size && exec_aliases[exec_alias_index][2] < offset
+          declaration = exec_aliases[exec_alias_index]
+          latest_exec_aliases[declaration[0]] = declaration
+          exec_alias_index += 1
+        end
+
         methods = extract_methods(condition, refs.method_refs)
         paths = extract_paths(condition, refs.path_refs)
         pattern_names = Set(String).new
@@ -678,15 +687,15 @@ module Noir
           tail = condition.byte_slice(tail_start, condition.bytesize - tail_start)
           paths << path if tail.matches?(URL_PATTERN_CALL_SUFFIX) && !paths.includes?(path)
         end
-        # Two blocks may each declare `const match = X.exec(...)`; a condition
-        # reads the latest declaration of that name before it.
-        exec_aliases.map(&.[0]).uniq!.each do |alias_name|
-          decl = exec_aliases.reverse.find { |(name, _, decl_offset)| name == alias_name && decl_offset < offset }
+        # Inspect identifiers in the condition and resolve each against the
+        # latest preceding exec declaration. Rebuilding all alias names and
+        # searching declarations backwards per condition was quadratic.
+        condition_aliases = Set(String).new
+        condition.scan(JS_EXEC_ALIAS_TEST_PATTERN) do |match|
+          alias_name = match[0]
+          next unless condition_aliases.add?(alias_name)
+          decl = latest_exec_aliases[alias_name]?
           next unless decl
-          alias_re = memo_ref_regex("u-alias", alias_name) do |ref_re|
-            /(?<![!.])#{ref_re}/
-          end
-          next unless condition.matches?(alias_re)
           tested_aliases << decl[2]
           paths << decl[1] unless paths.includes?(decl[1])
         end

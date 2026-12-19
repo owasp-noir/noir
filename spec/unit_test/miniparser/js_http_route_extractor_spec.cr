@@ -174,6 +174,25 @@ describe Noir::JSHttpRouteExtractor do
       elapsed.should be < 10.seconds
     end
 
+    it "scales URLPattern exec aliases across many branches" do
+      count = 5000
+      routes = String.build do |io|
+        count.times do |index|
+          io << "const pattern#{index} = new URLPattern({ pathname: '/r#{index}' });\n"
+          io << "const match#{index} = pattern#{index}.exec(req.url);\n"
+          io << "if (match#{index}) { res.end('ok'); }\n"
+        end
+      end
+      content = "const http = require('http');\nhttp.createServer((req, res) => {\n#{routes}});\n"
+
+      endpoints = [] of Endpoint
+      elapsed = Time.measure { endpoints = Noir::JSHttpRouteExtractor.extract("server.js", content) }
+
+      endpoints.size.should eq(count)
+      endpoints.last.url.should eq("/r#{count - 1}")
+      elapsed.should be < 10.seconds
+    end
+
     it "finds a named handler declared with a non-ASCII type annotation" do
       # The handler offset was computed as `match.begin(0) + match[0].bytesize`,
       # mixing a char index with a byte length. Any multi-byte character in
