@@ -124,6 +124,18 @@ describe Noir::ZigCalleeExtractor do
     Noir::ZigCalleeExtractor.in_test_block?(30, nested).should be_true
   end
 
+  it "indexes many test blocks in a single brace pass" do
+    source = String.build do |io|
+      200.times do |index|
+        io << "test \"case#{index}\" { run(); }\n"
+      end
+    end
+
+    ranges = Noir::ZigCalleeExtractor.test_block_ranges(source)
+    ranges.size.should eq(200)
+    ranges.all? { |range| Noir::ZigCalleeExtractor.in_test_block?(range.start + 1, ranges) }.should be_true
+  end
+
   it "skips anonymous struct return types when locating the body brace" do
     source = <<-ZIG
       fn make() struct { x: u32 } {

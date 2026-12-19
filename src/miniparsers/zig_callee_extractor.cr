@@ -75,14 +75,34 @@ module Noir::ZigCalleeExtractor
 
   def test_block_ranges(stripped : String) : Array(TestBlockRange)
     chars = stripped.chars
-    ranges = [] of TestBlockRange
-    max_stop = 0
+    openers = [] of Tuple(Int32, Int32)
+    test_opens = Set(Int32).new
     stripped.scan(TEST_BLOCK_RE) do |m|
       brace = (m.end(0) || 0) - 1
-      close = find_matching(chars, brace, '{', '}')
+      start = m.begin(0) || 0
+      openers << {start, brace}
+      test_opens << brace
+    end
+
+    closes = {} of Int32 => Int32
+    stack = [] of Int32
+    chars.each_with_index do |char, index|
+      if char == '{'
+        stack << index
+      elsif char == '}'
+        if open = stack.pop?
+          closes[open] = index if test_opens.includes?(open)
+        end
+      end
+    end
+
+    ranges = [] of TestBlockRange
+    max_stop = 0
+    openers.each do |start, brace|
+      close = closes[brace]?
       next if close.nil?
       max_stop = close if close > max_stop
-      ranges << TestBlockRange.new(m.begin(0) || 0, close, max_stop)
+      ranges << TestBlockRange.new(start, close, max_stop)
     end
     ranges
   end
