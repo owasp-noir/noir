@@ -71,6 +71,56 @@ module Noir
       last
     end
 
+    # Return a same-byte-length source view with comments replaced by spaces,
+    # while retaining string literals for callers that need their values (for
+    # example option/path extraction). Newlines and offsets remain unchanged.
+    def mask_comments(source : String) : String
+      mask_source(source, mask_strings: false)
+    end
+
+    # Return a same-byte-length view containing only code. Comments, strings
+    # and character literals become spaces, preserving newlines and offsets
+    # for source-wide marker checks.
+    def mask_code(source : String) : String
+      mask_source(source, mask_strings: true)
+    end
+
+    private def mask_source(source : String, mask_strings : Bool) : String
+      String.build do |masked|
+        i = 0
+        limit = source.bytesize
+        while i < limit
+          char = source.byte_at(i).unsafe_chr
+          if char == ';'
+            last = skip_comment(source, i, limit)
+            while i < last
+              masked.write_byte(source.byte_at(i) == '\n'.ord.to_u8 ? '\n'.ord.to_u8 : ' '.ord.to_u8)
+              i += 1
+            end
+          elsif char == '"' && mask_strings
+            last = skip_string(source, i, limit) + 1
+            while i < last
+              masked.write_byte(source.byte_at(i) == '\n'.ord.to_u8 ? '\n'.ord.to_u8 : ' '.ord.to_u8)
+              i += 1
+            end
+          elsif char == '\\' && mask_strings
+            last = skip_char_literal(source, i, limit) + 1
+            while i < last
+              masked.write_byte(source.byte_at(i) == '\n'.ord.to_u8 ? '\n'.ord.to_u8 : ' '.ord.to_u8)
+              i += 1
+            end
+          elsif char == '"'
+            last = skip_string(source, i, limit) + 1
+            masked.write(source.to_slice[i, last - i])
+            i = last
+          else
+            masked.write_byte(source.byte_at(i))
+            i += 1
+          end
+        end
+      end
+    end
+
     # Advance past whitespace, `;` comments and `#_` discarded forms (the
     # reader drops the next form entirely, so `#_(GET "/x" ...)` is not code).
     # Clojure reads commas as whitespace; pass `commas: false` to stop on them.
