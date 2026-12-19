@@ -1312,6 +1312,7 @@ module Analyzer::Go
     # passes a single `IMPORT_MARKER` constant, so the cardinality here is
     # one entry; the Hash just keeps the memo honest if that changes.
     @import_marker_regexes = Hash(String, Regex).new
+    @route_matcher_mutex = Mutex.new
 
     # An analyzer may name more than one import path when a framework is
     # shipped under several of them — a maintained hard fork exposing the
@@ -1324,7 +1325,9 @@ module Analyzer::Go
     # constant itself as the memo key rather than allocating a joined one.
     private def import_marker_regex(import_marker : String | Array(String)) : Regex
       key = import_marker.is_a?(String) ? import_marker : import_marker.join('\n')
-      @import_marker_regexes[key] ||= Regex.union(import_markers(import_marker))
+      @route_matcher_mutex.synchronize do
+        @import_marker_regexes[key] ||= Regex.union(import_markers(import_marker))
+      end
     end
 
     private def framework_import?(content : String, import_marker : String | Array(String)) : Bool
@@ -1366,7 +1369,9 @@ module Analyzer::Go
       return true if verb_calls && content_matches?(content, GO_HTTP_ROUTE_CALL_RE)
       extra_methods.any? do |method|
         # A chain broken after the dot (`router.\n  Methods(m).\n  Handler(h)`).
-        method_regex = @extra_method_regexes[method] ||= /\.\s*#{Regex.escape(method)}\s*\(/
+        method_regex = @route_matcher_mutex.synchronize do
+          @extra_method_regexes[method] ||= /\.\s*#{Regex.escape(method)}\s*\(/
+        end
         content_matches?(content, method_regex)
       end
     end
