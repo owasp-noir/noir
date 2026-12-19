@@ -4,17 +4,17 @@ import picocli.CommandLine.Option
 import picocli.CommandLine.Parameters
 import java.util.concurrent.Callable
 
-@Command(name = "multitool")
+@Command(name = "multitool", subcommands = [ServeCommand::class])
 class MultiTool : Callable<Int> {
     override fun call(): Int = 0
 }
 
 // Wrapped command annotation, plus annotation-and-property on the same line.
 @Command(
-    name = "serve",
-    description = ["start the server"]
+    description = ["description with an unmatched closing parenthesis )"],
+    name = "serve"
 )
-class Serve : Callable<Int> {
+class ServeCommand : Callable<Int> {
     @Option(names = ["-p", "--port"]) var port: Int = 8080
     @Parameters(index = "0") lateinit var target: String
     override fun call(): Int = 0

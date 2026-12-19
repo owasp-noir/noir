@@ -63,12 +63,13 @@ module Analyzer::Kotlin
         begin
           content = read_file_content(path)
           code = Noir::KotlinSourceMask.code_only(content)
+          structure = Noir::KotlinSourceMask.visible(content)
           next unless code.matches?(LIBRARY_SIGNAL_RE)
 
           binary = kotlin_binary_name(code, path)
           root_url = "cli://#{binary}"
           emit_env = !code.matches?(WEB_FRAMEWORK_RE)
-          scan(code.lines, path, binary, root_url, endpoints, emit_env)
+          scan(code.lines, structure.lines, path, binary, root_url, endpoints, emit_env)
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
           next
@@ -86,7 +87,7 @@ module Analyzer::Kotlin
       File.basename(path, ".kt")
     end
 
-    private def scan(lines : Array(String), path : String, binary : String,
+    private def scan(lines : Array(String), structure_lines : Array(String), path : String, binary : String,
                      root_url : String, endpoints : Hash(String, Endpoint), emit_env : Bool)
       current_url = root_url
 
@@ -181,13 +182,13 @@ module Analyzer::Kotlin
         # multi-line) annotation body; the property may sit inline on the same
         # line or on the next one.
         if line.matches?(PICOCLI_COMMAND_START)
-          body = picocli_join_body(lines, index)
+          body = picocli_join_body(lines, structure_lines, index)
           pending_picocli_command_name = body.match(PICOCLI_NAME).try(&.[1])
           awaiting_picocli_command = true
           picocli_command_wait = 0
         end
         if m = line.match(PICOCLI_OPTION_START)
-          long = option_long(picocli_join_body(lines, index))
+          long = option_long(picocli_join_body(lines, structure_lines, index))
           if pm = line[m.end..].match(PICOCLI_PROPERTY)
             fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(long || camel_to_kebab(pm[1]), "", "flag"))
           else
@@ -216,17 +217,18 @@ module Analyzer::Kotlin
     # Joins a picocli annotation body starting at the `(` on `lines[start]`
     # through the matching `)`, so a `@Command(` whose `name = "..."` wraps
     # onto a later line is still captured. Bounded to a few lines.
-    private def picocli_join_body(lines : Array(String), start : Int32) : String
+    private def picocli_join_body(lines : Array(String), structure_lines : Array(String), start : Int32) : String
       text = String::Builder.new
       depth = 0
       started = false
       li = start
       while li < lines.size && li - start <= 10
-        lines[li].each_char do |ch|
-          if ch == '('
+        lines[li].each_char_with_index do |ch, char_index|
+          structural_char = structure_lines[li][char_index]?
+          if structural_char == '('
             depth += 1
             started = true
-          elsif ch == ')'
+          elsif structural_char == ')'
             depth -= 1
             return text.to_s if started && depth == 0
           else
