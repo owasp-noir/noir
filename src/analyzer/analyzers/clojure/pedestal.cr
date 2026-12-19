@@ -43,8 +43,7 @@ module Analyzer::Clojure
 
     def analyze
       include_callee = callees_needed?
-      all_files.each do |path|
-        next unless Noir::ClojureScanner.clojure_file?(path)
+      get_files_by_extensions(Noir::ClojureScanner::CLOJURE_EXTENSIONS).each do |path|
         next if Noir::ClojureScanner.test_path?(base_relative_path(path))
 
         content = read_file_content(path)
