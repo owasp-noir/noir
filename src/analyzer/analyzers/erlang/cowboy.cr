@@ -473,6 +473,8 @@ module Analyzer::Erlang
     end
 
     private def handler_params(content : String) : Array(Param)
+      return [] of Param unless content.includes?("cowboy_req:")
+
       params = [] of Param
       seen = Set(Tuple(String, String)).new
 
