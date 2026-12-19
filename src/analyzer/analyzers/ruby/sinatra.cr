@@ -198,6 +198,11 @@ module Analyzer::Ruby
       if path.nil? && (regex = leading.match(SINATRA_ROUTE_REGEX))
         regex_path = regex[1].gsub("\\/", "/")
         regex_path = regex_path.gsub(/\(\?<([a-z_]\w*)>[^)]*\)/) { |_, capture| ":#{capture[1]}" }
+        capture_index = 0
+        regex_path = regex_path.gsub(/\((?!\?)[^()]*\)/) do
+          capture_index += 1
+          ":param#{capture_index}"
+        end
         path = regex_path if regex_path.starts_with?('/')
         verb_source = leading[0, regex.begin(0) || 0]
       end
