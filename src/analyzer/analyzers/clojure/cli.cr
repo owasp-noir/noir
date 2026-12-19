@@ -37,13 +37,12 @@ module Analyzer::Clojure
         next if Noir::ClojureScanner.test_path?(base_relative_path(path))
         begin
           content = read_file_content(path)
-          code = Noir::ClojureScanner.mask_code(content)
+          source_lines, code = Noir::ClojureScanner.mask_views(content)
           next unless code.matches?(MARKERS)
           root_url = "cli://#{cli_binary_name(path)}"
           emit_env = !code.matches?(WEB_RE)
           environ_env_ok = code.matches?(ENVIRON_REFER_ENV)
           current_url = root_url
-          source_lines = Noir::ClojureScanner.mask_comments(content)
 
           # babashka.cli dispatch tables are parsed structurally (brace
           # extents), not via a line-ordered sticky cursor: map literals are

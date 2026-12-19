@@ -85,6 +85,47 @@ module Noir
       mask_source(source, mask_strings: true)
     end
 
+    # Build both views in one lexical pass for analyzers that need executable
+    # markers and comment-free literal values on the same file.
+    def mask_views(source : String) : Tuple(String, String)
+      comment_view = IO::Memory.new
+      code_view = IO::Memory.new
+      i = 0
+      limit = source.bytesize
+      while i < limit
+        char = source.byte_at(i).unsafe_chr
+        if char == ';'
+          last = skip_comment(source, i, limit)
+          write_masked(comment_view, source, i, last)
+          write_masked(code_view, source, i, last)
+          i = last
+        elsif char == '"'
+          last = skip_string(source, i, limit) + 1
+          comment_view.write(source.to_slice[i, last - i])
+          write_masked(code_view, source, i, last)
+          i = last
+        elsif char == '\\'
+          last = skip_char_literal(source, i, limit) + 1
+          comment_view.write(source.to_slice[i, last - i])
+          write_masked(code_view, source, i, last)
+          i = last
+        else
+          comment_view.write_byte(source.byte_at(i))
+          code_view.write_byte(source.byte_at(i))
+          i += 1
+        end
+      end
+      {String.new(comment_view.to_slice), String.new(code_view.to_slice)}
+    end
+
+    private def write_masked(output : IO::Memory, source : String, start : Int32, limit : Int32) : Nil
+      i = start
+      while i < limit
+        output.write_byte(source.byte_at(i) == '\n'.ord.to_u8 ? '\n'.ord.to_u8 : ' '.ord.to_u8)
+        i += 1
+      end
+    end
+
     private def mask_source(source : String, mask_strings : Bool) : String
       String.build do |masked|
         i = 0
