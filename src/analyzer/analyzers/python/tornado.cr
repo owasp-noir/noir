@@ -52,7 +52,7 @@ module Analyzer::Python
         # Goes through this analyzer's own `memoized_file_content` (see
         # below), which delegates to the base `read_file_content` and so
         # prefers the detector-cached content over a fresh disk read.
-        lines = memoized_file_content(path).lines
+        lines = read_file_lines(path)
         # A `urls.py` holding only the route table imports handler
         # classes, never `tornado`: read its handler lists alone and keep
         # the tuples whose handler is defined in a Tornado module.
@@ -61,17 +61,7 @@ module Analyzer::Python
         api_instances = Hash(::String, ::String).new
         path_api_instances[path] = api_instances
 
-        # Tornado's own source documents routing with
-        # `.. code-block:: python` examples inside module/class
-        # docstrings — routing.py literally shows
-        # `Application([(r"/app1/handler", Handler)])`. Those are not
-        # real routes. Flag every line that begins inside a
-        # triple-quoted string so the route-detection entry points
-        # below skip them.
-        docstring_line = Helper.docstring_line_flags(lines)
-
         lines.each_with_index do |line, line_index|
-          next if docstring_line[line_index]
           line = line.gsub(" ", "") # remove spaces for easier regex matching
 
           if tornado_free
@@ -431,7 +421,7 @@ module Analyzer::Python
     private def pattern_consts(file_path : ::String) : Hash(::String, ::String)
       @pattern_consts_cache[file_path] ||= begin
         consts = Hash(::String, ::String).new
-        memoized_file_content(file_path).each_line do |line|
+        read_file_lines(file_path).each do |line|
           next unless line.includes?('=') && (m = line.match(MODULE_PATTERN_CONST_RE))
           consts[m[1]] ||= m[3]
         end
@@ -694,7 +684,19 @@ module Analyzer::Python
     end
 
     private def read_file_lines(file_path : ::String) : Array(::String)
-      @file_lines_cache[file_path] ||= memoized_file_content(file_path).split("\n")
+      @file_lines_cache[file_path] ||= begin
+        source_lines = memoized_file_content(file_path).split("\n")
+        docstring_lines = Helper.docstring_line_flags(source_lines)
+        source_lines.map_with_index do |line, index|
+          if docstring_lines[index]?
+            ""
+          elsif line.includes?('#')
+            strip_python_comment(line)
+          else
+            line
+          end
+        end
+      end
     end
 
     # First line each class is defined on, per file.
