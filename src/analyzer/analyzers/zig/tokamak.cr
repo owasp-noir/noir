@@ -213,13 +213,14 @@ module Analyzer::Zig
       # Routes declared inside `test { … }` blocks are unit-test fixtures (e.g.
       # tokamak's own client tests register `.get("/ping", …)`), not endpoints.
       test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
+      callee_cache = {} of String => Array(Noir::ZigCalleeExtractor::Entry)
 
-      emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, include_callee)
+      emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, callee_cache, include_callee)
       emit_controller_routes(path, content, text, stripped, line_starts, code_chars, mounts, test_blocks, include_callee)
     end
 
     # Inline `tk.Route` array routes (.get/.post/.group/…).
-    private def emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, include_callee)
+    private def emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, callee_cache, include_callee)
       events = collect_events(text, code_chars)
       stack = [] of GroupFrame
 
@@ -236,7 +237,7 @@ module Analyzer::Zig
         prefix = stack.reduce("") { |acc, frame| Noir::URLPath.join(acc, frame.prefix) }
         url = join_route(prefix, ev[:path])
         name = ev[:handler].includes?('.') ? ev[:handler].split('.').last : ev[:handler]
-        callees = include_callee ? body_callees(bodies, name, path) : [] of Noir::ZigCalleeExtractor::Entry
+        callees = include_callee ? body_callees(bodies, name, path, callee_cache) : [] of Noir::ZigCalleeExtractor::Entry
         emit(path, line_starts, ev[:off], url, ev[:method], callees)
       end
     end
@@ -341,9 +342,9 @@ module Analyzer::Zig
       events.sort_by { |ev| ev[:off] }
     end
 
-    private def body_callees(bodies, name, path) : Array(Noir::ZigCalleeExtractor::Entry)
+    private def body_callees(bodies, name, path, callee_cache) : Array(Noir::ZigCalleeExtractor::Entry)
       if body = bodies[name]?
-        return Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line])
+        return callee_cache[name] ||= Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line])
       end
       [] of Noir::ZigCalleeExtractor::Entry
     end
