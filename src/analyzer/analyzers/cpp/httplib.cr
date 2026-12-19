@@ -78,12 +78,12 @@ module Analyzer::Cpp
       clients = collect_vars(source, CLIENT_DECL_QUALIFIED, using_ns ? CLIENT_DECL_BARE : nil)
       servers -= clients
 
-      source.scan(ROUTE_CALL_REGEX) do |match|
+      Noir::CppCalleeExtractor.each_code_match(source, ROUTE_CALL_REGEX) do |match|
         receiver = match[1]
         next unless servers.includes?(receiver)
 
         verb = VERBS[match[2]]? || next
-        call_start = source.char_index_to_byte_index(match.begin(0) || 0) || 0
+        call_start = match.byte_begin(0)
         open_paren = Noir::CppCalleeExtractor.find_next_code_char(source, '(', call_start)
         next unless open_paren
         close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')')
@@ -133,9 +133,9 @@ module Analyzer::Cpp
     # bare type (only when `using namespace httplib` makes it unambiguous).
     private def collect_vars(source : String, qualified : Regex, bare : Regex?) : Set(String)
       vars = Set(String).new
-      source.scan(qualified) { |m| vars << m[1] }
+      Noir::CppCalleeExtractor.each_code_match(source, qualified) { |m| vars << m[1] }
       if bare
-        source.scan(bare) { |m| vars << m[1] }
+        Noir::CppCalleeExtractor.each_code_match(source, bare) { |m| vars << m[1] }
       end
       vars
     end
