@@ -37,4 +37,7 @@ let apiApp =
             route "/products" >=> createProduct
             routeBind<Customer> "/customers/{customerId}/orders/{orderId}" handleOrder
         ]
+        subRoute Paths.apiPrefix (choose [
+            GET >=> route "/prefixed" >=> showPrefixed
+        ])
     ]
