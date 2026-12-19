@@ -64,15 +64,19 @@ module Analyzer::Elixir
       @mix_dirs = get_files_by_basename("mix.exs").map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }
       per_file = ordered_file_scan { |path| collect(path) }
 
-      # All schemas share an object namespace. For duplicate object identifiers, the later file
-      # wins.
-      objects = {} of String => Block
+      # Schemas in the same Mix project share an object namespace. Projects
+      # scanned together can declare the same identifier independently.
+      objects_by_root = Hash(String, Hash(String, Block)).new do |hash, root|
+        hash[root] = {} of String => Block
+      end
       per_file.each do |facts|
+        objects = objects_by_root[facts.root]
         facts.blocks.each { |block| objects[block.key] = block unless block.root }
       end
 
       # Each app's mount, adapter and root names on their own.
-      per_file.group_by(&.root).each_value do |group|
+      per_file.group_by(&.root).each do |root, group|
+        objects = objects_by_root[root]
         mount = group.compact_map(&.mount).first? || Analyzer::Specification::GraphqlSdlParser::DEFAULT_GRAPHQL_PATH
         # `adapter: Absinthe.Adapter.Passthrough` / `Underscore` on the plug
         # (or `Absinthe.run`) keep the schema's snake_case names on the wire.

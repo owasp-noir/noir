@@ -1,0 +1,67 @@
+require "../../spec_helper"
+require "file_utils"
+require "../../../src/models/code_locator"
+require "../../../src/analyzer/analyzers/elixir/absinthe"
+
+private def scan_absinthe_projects(files : Hash(String, String)) : Array(String)
+  temp_dir = File.tempname("absinthe_projects")
+  CodeLocator.instance.clear_all
+  files.each do |name, content|
+    path = File.join(temp_dir, name)
+    Dir.mkdir_p(File.dirname(path))
+    File.write(path, content)
+    CodeLocator.instance.register_file(path, content)
+  end
+  options = create_test_options
+  options["base"] = YAML::Any.new([YAML::Any.new(temp_dir)])
+  Analyzer::Elixir::Absinthe.new(options).analyze.map(&.url).sort!
+ensure
+  CodeLocator.instance.clear_all
+  FileUtils.rm_rf(temp_dir) if temp_dir
+end
+
+describe "Absinthe Mix project namespaces" do
+  it "resolves same-named imported objects within their own project" do
+    endpoints = scan_absinthe_projects({
+      "alpha/mix.exs" => "defmodule Alpha.MixProject do\nend\n",
+      "alpha/lib/schema.ex" => <<-ELIXIR,
+        defmodule Alpha.Schema do
+          use Absinthe.Schema
+          query do
+            import_fields :shared
+          end
+        end
+        ELIXIR
+      "alpha/lib/shared.ex" => <<-ELIXIR,
+        defmodule Alpha.Shared do
+          use Absinthe.Schema.Notation
+          object :shared do
+            field :alpha_only, :string
+          end
+        end
+        ELIXIR
+      "beta/mix.exs" => "defmodule Beta.MixProject do\nend\n",
+      "beta/lib/schema.ex" => <<-ELIXIR,
+        defmodule Beta.Schema do
+          use Absinthe.Schema
+          query do
+            import_fields :shared
+          end
+        end
+        ELIXIR
+      "beta/lib/shared.ex" => <<-ELIXIR,
+        defmodule Beta.Shared do
+          use Absinthe.Schema.Notation
+          object :shared do
+            field :beta_only, :string
+          end
+        end
+        ELIXIR
+    })
+
+    endpoints.should eq([
+      "/graphql#Query.alphaOnly",
+      "/graphql#Query.betaOnly",
+    ])
+  end
+end
