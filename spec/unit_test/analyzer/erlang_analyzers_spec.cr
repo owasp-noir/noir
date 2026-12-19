@@ -292,6 +292,21 @@ describe "Analyzer::Erlang::Cowboy" do
       Analyzer::Erlang::Cowboy.new(options).analyze.should be_empty
     end
   end
+
+  it "keeps compiled routes whose handlers come from dependencies" do
+    files = {
+      "src/app.erl" => <<-ERL,
+        -module(app).
+        start() -> cowboy_router:compile([{'_', [{"/external", dependency_handler, []}]}]).
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      Analyzer::Erlang::Cowboy.new(options).analyze.map { |ep| {ep.url, ep.method} }.should eq([
+        {"/external", "ANY"},
+      ])
+    end
+  end
 end
 
 describe "Analyzer::Erlang::Elli" do
