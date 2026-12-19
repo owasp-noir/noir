@@ -19,9 +19,10 @@ module Noir
     # package it declares them in. Over-reading (a declaration in a comment)
     # only makes a name ambiguous, never resolved.
     def annotation_declarations(source : String) : Tuple(String, Array(String))
+      code = Noir::KotlinSourceMask.visible(source)
       names = [] of String
-      source.scan(ANNOTATION_DECLARATION_RE) { |match| names << match[1] }
-      {source.match(COMPOSED_PACKAGE_RE).try(&.[1]) || "", names}
+      code.scan(ANNOTATION_DECLARATION_RE) { |match| names << match[1] }
+      {code.match(COMPOSED_PACKAGE_RE).try(&.[1]) || "", names}
     end
 
     # The composed mappings one file sees. `candidates` holds the names
@@ -30,12 +31,13 @@ module Noir
     # does: an explicit import, then the file's own package, then a star
     # import. A use that resolves to no single mapping applies none.
     def meta_mappings_for_source(source : String, mappings : MetaMappings, candidates : MetaCandidates) : MetaMappings
-      used = candidates.keys.select { |name| source.includes?("@#{name}") || source.includes?(".#{name}") }
+      code = Noir::KotlinSourceMask.visible(source)
+      used = candidates.keys.select { |name| code.includes?("@#{name}") || code.includes?(".#{name}") }
       return mappings if used.empty?
       view = mappings.dup
-      package = source.match(COMPOSED_PACKAGE_RE).try(&.[1]) || ""
+      package = code.match(COMPOSED_PACKAGE_RE).try(&.[1]) || ""
       used.each do |name|
-        if mapping = resolve_meta_candidate(source, name, package, candidates[name])
+        if mapping = resolve_meta_candidate(code, name, package, candidates[name])
           view[name] = mapping
         end
       end
