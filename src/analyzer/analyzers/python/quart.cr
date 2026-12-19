@@ -50,91 +50,87 @@ module Analyzer::Python
       path_api_instances = state.path_api_instances
       register_blueprint = state.register_blueprint
 
-      python_files = python_source_files
-      base_paths.each do |current_base_path|
-        state.app_instances[{current_base_path, "app"}] ||= ""
-        python_files.each do |path|
-          next unless path_under_root?(path, current_base_path)
-          @logger.debug "Analyzing #{path}"
+      base_paths.each { |base| state.app_instances[{base, "app"}] ||= "" }
+      each_python_source do |path, current_base_path|
+        @logger.debug "Analyzing #{path}"
 
-          file_content = fetch_file_content(path)
-          next unless file_content.includes?("quart") || quart_blueprint_module?(path, file_content)
-          lines = fetch_file_lines(path)
+        file_content = fetch_file_content(path)
+        next unless file_content.includes?("quart") || quart_blueprint_module?(path, file_content)
+        lines = fetch_file_lines(path)
 
-          api_instances = Hash(::String, ::String).new
-          path_api_instances[path] = api_instances
-          view_assignments = Hash(::String, ::String).new
+        api_instances = Hash(::String, ::String).new
+        path_api_instances[path] = api_instances
+        view_assignments = Hash(::String, ::String).new
 
-          # Tree-sitter pre-pass: one parse yields decorations + blueprints
-          # (previously two full parses of the same buffer).
-          ts_decorations, ts_blueprints = Noir::TreeSitterPythonRouteExtractor.extract_decorations_and_blueprints(
-            file_content, ["quart"], nil, WEBSOCKET_ATTRIBUTES
+        # Tree-sitter pre-pass: one parse yields decorations + blueprints
+        # (previously two full parses of the same buffer).
+        ts_decorations, ts_blueprints = Noir::TreeSitterPythonRouteExtractor.extract_decorations_and_blueprints(
+          file_content, ["quart"], nil, WEBSOCKET_ATTRIBUTES
+        )
+        ts_decorations.each do |decoration|
+          is_ws = decoration.attribute_name == "websocket"
+          methods_literal = decoration.methods.map { |m| "'#{m}'" }.join(",")
+          extra_params = "methods=[#{methods_literal}]"
+          router_info = Tuple(Int32, ::String, ::String, ::String, Bool).new(
+            decoration.decorator_line, path, decoration.path, extra_params, is_ws
           )
-          ts_decorations.each do |decoration|
-            is_ws = decoration.attribute_name == "websocket"
-            methods_literal = decoration.methods.map { |m| "'#{m}'" }.join(",")
-            extra_params = "methods=[#{methods_literal}]"
-            router_info = Tuple(Int32, ::String, ::String, ::String, Bool).new(
-              decoration.decorator_line, path, decoration.path, extra_params, is_ws
-            )
-            @routes[decoration.router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, Bool)
-            @routes[decoration.router_name] << router_info
+          @routes[decoration.router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, Bool)
+          @routes[decoration.router_name] << router_info
+        end
+
+        ts_blueprints.each do |bp|
+          state.blueprint_prefixes[{current_base_path, bp.name}] ||= bp.prefix
+          api_instances[bp.name] ||= bp.prefix
+        end
+
+        lines.each_with_index do |original_line, line_index|
+          next if original_line.lstrip.starts_with?("#")
+          line = original_line.gsub(" ", "")
+
+          # Identify Quart instance assignments: `app = Quart(__name__)`
+          quart_match = line.match QUART_INSTANCE_RE
+          if quart_match
+            quart_instance_name = quart_match[1]
+            api_instances[quart_instance_name] ||= ""
+            state.app_instances[{current_base_path, quart_instance_name}] ||= ""
           end
 
-          ts_blueprints.each do |bp|
-            state.blueprint_prefixes[{current_base_path, bp.name}] ||= bp.prefix
-            api_instances[bp.name] ||= bp.prefix
+          if view_assign_match = line.match(VIEW_ASSIGN_RE)
+            view_assignments[view_assign_match[1]] = view_assign_match[2]
           end
 
-          lines.each_with_index do |original_line, line_index|
-            next if original_line.lstrip.starts_with?("#")
-            line = original_line.gsub(" ", "")
+          if line.includes?(".add_url_rule(")
+            effective_line = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(lines, line_index, original_line) : original_line
+            effective_line.scan(ADD_URL_RULE_SCAN_RE) do |rule_match|
+              next if rule_match.size < 3
+              router_name = rule_match[1]
+              args = rule_match[2]
+              route_path = extract_add_url_rule_path(args)
+              next if route_path.empty?
 
-            # Identify Quart instance assignments: `app = Quart(__name__)`
-            quart_match = line.match QUART_INSTANCE_RE
-            if quart_match
-              quart_instance_name = quart_match[1]
-              api_instances[quart_instance_name] ||= ""
-              state.app_instances[{current_base_path, quart_instance_name}] ||= ""
-            end
+              class_name = extract_method_view_class(args, view_assignments)
+              methods = extract_add_url_rule_methods(args)
+              if class_name.empty?
+                function_name = extract_add_url_rule_function_name(args)
+                next if function_name.empty?
 
-            if view_assign_match = line.match(VIEW_ASSIGN_RE)
-              view_assignments[view_assign_match[1]] = view_assign_match[2]
-            end
-
-            if line.includes?(".add_url_rule(")
-              effective_line = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(lines, line_index, original_line) : original_line
-              effective_line.scan(ADD_URL_RULE_SCAN_RE) do |rule_match|
-                next if rule_match.size < 3
-                router_name = rule_match[1]
-                args = rule_match[2]
-                route_path = extract_add_url_rule_path(args)
-                next if route_path.empty?
-
-                class_name = extract_method_view_class(args, view_assignments)
-                methods = extract_add_url_rule_methods(args)
-                if class_name.empty?
-                  function_name = extract_add_url_rule_function_name(args)
-                  next if function_name.empty?
-
-                  route_info = Tuple(Int32, ::String, ::String, ::String, Array(::String)).new(
-                    line_index, path, route_path, function_name, methods
-                  )
-                  @function_view_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, Array(::String))
-                  @function_view_routes[router_name] << route_info
-                else
-                  route_info = Tuple(Int32, ::String, ::String, ::String, Array(::String)).new(
-                    line_index, path, route_path, class_name, methods
-                  )
-                  @method_view_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, Array(::String))
-                  @method_view_routes[router_name] << route_info
-                end
+                route_info = Tuple(Int32, ::String, ::String, ::String, Array(::String)).new(
+                  line_index, path, route_path, function_name, methods
+                )
+                @function_view_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, Array(::String))
+                @function_view_routes[router_name] << route_info
+              else
+                route_info = Tuple(Int32, ::String, ::String, ::String, Array(::String)).new(
+                  line_index, path, route_path, class_name, methods
+                )
+                @method_view_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, Array(::String))
+                @method_view_routes[router_name] << route_info
               end
             end
-
-            record_family_blueprint_registration(path, current_base_path, lines, api_instances,
-              state, line_index, original_line, line)
           end
+
+          record_family_blueprint_registration(path, current_base_path, lines, api_instances,
+            state, line_index, original_line, line)
         end
       end
 
