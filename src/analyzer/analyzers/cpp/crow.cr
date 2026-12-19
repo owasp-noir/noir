@@ -106,7 +106,8 @@ module Analyzer::Cpp
         # `.methods(...)` may sit on the same line as the route or on one of the
         # following continuation lines before the handler lambda.
         route_end = search_start
-        end_line = (line_offsets.bsearch_index { |offset| offset > route_end } || line_offsets.size) - 1
+        last_route_byte = Math.max(route_end - 1, 0)
+        end_line = (line_offsets.bsearch_index { |offset| offset > last_route_byte } || line_offsets.size) - 1
         window_end = line_offsets[end_line + 1]? || source.bytesize
         (1..3).each do |offset|
           next_index = end_line + offset
