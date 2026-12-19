@@ -16,7 +16,7 @@ module Analyzer::C
 
     REGISTER_RE      = /\b(mg_set_request_handler|mg_set_websocket_handler(?:_with_subprotocols)?|addHandler|addWebSocketHandler)\s*\(/
     HANDLE_METHOD_RE = /\bhandle(Get|Post|Put|Delete|Patch|Head|Options)\s*\(/
-    ALL_METHODS      = %w[GET POST PUT DELETE PATCH]
+    ALL_METHODS      = %w[GET POST PUT DELETE PATCH HEAD OPTIONS]
 
     def analyze_file(path : String) : Array(Endpoint)
       content = read_file_content(path)
