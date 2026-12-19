@@ -68,7 +68,12 @@ module Analyzer::Python
         while i < size
           c = bytes[i]
           if in_triple
-            if c == triple_char && i + 2 < size && bytes[i + 1] == triple_char && bytes[i + 2] == triple_char
+            if c == '\\'.ord
+              # A quote escaped inside a triple-quoted string is content,
+              # even when it begins a delimiter-shaped run.
+              i += 2
+              next
+            elsif c == triple_char && i + 2 < size && bytes[i + 1] == triple_char && bytes[i + 2] == triple_char
               in_triple = false
               i += 3
               next
