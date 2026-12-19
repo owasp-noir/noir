@@ -36,62 +36,55 @@ module Analyzer::Python
     @json_var_regex_cache = Hash(::String, Tuple(Regex, Regex)).new
 
     def analyze
-      python_files = python_source_files
-      base_paths.each do |current_base_path|
-        router_prefixes = Hash(::String, ::String).new
-        # `app` is the canonical Robyn instance name — accept it implicitly
-        # so a fresh fixture without an explicit prefix registration still
-        # surfaces routes.
-        router_prefixes["app"] = ""
-        python_files.each do |path|
-          next unless path_under_root?(path, current_base_path)
+      router_prefixes_by_base = Hash(::String, Hash(::String, ::String)).new
+      each_python_source do |path, current_base_path|
+        router_prefixes = router_prefixes_by_base[current_base_path] ||= {"app" => ""}
 
-          # Prefer the detector-cached content over a fresh disk read;
-          # falls back to File.read (same encoding: utf-8, invalid: :skip)
-          # when the file wasn't cached.
-          file_content = read_file_content(path)
-          next unless file_content.includes?("robyn")
-          lines = file_content.lines
+        # Prefer the detector-cached content over a fresh disk read;
+        # falls back to File.read (same encoding: utf-8, invalid: :skip)
+        # when the file wasn't cached.
+        file_content = read_file_content(path)
+        next unless file_content.includes?("robyn")
+        lines = file_content.lines
 
-          # Capture `name = Robyn(__file__)` and `name = SubRouter(__file__, "/prefix")`
-          # so prefix composition can resolve via include_router below.
-          collect_router_assignments(lines, router_prefixes)
+        # Capture `name = Robyn(__file__)` and `name = SubRouter(__file__, "/prefix")`
+        # so prefix composition can resolve via include_router below.
+        collect_router_assignments(lines, router_prefixes)
 
-          # `app.include_router(sub_router)` — propagate the SubRouter's
-          # prefix without rewriting the original entry; the SubRouter
-          # already owns its prefix.
-          scan_include_routers(lines, router_prefixes)
+        # `app.include_router(sub_router)` — propagate the SubRouter's
+        # prefix without rewriting the original entry; the SubRouter
+        # already owns its prefix.
+        scan_include_routers(lines, router_prefixes)
 
-          # Decorator-driven routes via tree-sitter (handles multi-line
-          # decorator headers cleanly).
-          Noir::TreeSitterPythonRouteExtractor.extract_decorations(file_content, nil, WEBSOCKET_ATTRIBUTES).each do |deco|
-            next unless router_prefixes.has_key?(deco.router_name)
-            attr = deco.attribute_name.downcase
-            next unless attr.in?(HTTP_METHOD_DECORATORS) || attr == "websocket"
+        # Decorator-driven routes via tree-sitter (handles multi-line
+        # decorator headers cleanly).
+        Noir::TreeSitterPythonRouteExtractor.extract_decorations(file_content, nil, WEBSOCKET_ATTRIBUTES).each do |deco|
+          next unless router_prefixes.has_key?(deco.router_name)
+          attr = deco.attribute_name.downcase
+          next unless attr.in?(HTTP_METHOD_DECORATORS) || attr == "websocket"
 
-            http_method = attr == "websocket" ? "GET" : attr.upcase
-            prefix = router_prefixes[deco.router_name]
-            route_path = Noir::URLPath.normalize(deco.path, Noir::URLPath::COLON_SEGMENT_ASCII, rooted: false)
-            full_path = Noir::URLPath.join(prefix, route_path, :chomp_prefix)
+          http_method = attr == "websocket" ? "GET" : attr.upcase
+          prefix = router_prefixes[deco.router_name]
+          route_path = Noir::URLPath.normalize(deco.path, Noir::URLPath::COLON_SEGMENT_ASCII, rooted: false)
+          full_path = Noir::URLPath.join(prefix, route_path, :chomp_prefix)
 
-            params = [] of Param
-            # `:name` and `{name}` segments are path params.
-            full_path.scan(/\{([A-Za-z_][A-Za-z0-9_]*)\}/) do |m|
-              params << Param.new(m[1], "", "path")
-            end
-
-            def_index = deco.def_line >= 0 ? deco.def_line : Noir::PythonRouteExtractor.find_def_line(lines, deco.decorator_line)
-            if def_index >= 0 && def_index < lines.size
-              handler_body = extract_function_body(lines, def_index)
-              extract_body_params(handler_body).each { |p| params << p }
-            end
-
-            details = Details.new(PathInfo.new(path, deco.decorator_line + 1))
-            endpoint = Endpoint.new(full_path, http_method, params, details)
-            endpoint.protocol = "ws" if attr == "websocket"
-            endpoint.handler = handler_at(lines, def_index, path) if def_index >= 0
-            result << endpoint
+          params = [] of Param
+          # `:name` and `{name}` segments are path params.
+          full_path.scan(/\{([A-Za-z_][A-Za-z0-9_]*)\}/) do |m|
+            params << Param.new(m[1], "", "path")
           end
+
+          def_index = deco.def_line >= 0 ? deco.def_line : Noir::PythonRouteExtractor.find_def_line(lines, deco.decorator_line)
+          if def_index >= 0 && def_index < lines.size
+            handler_body = extract_function_body(lines, def_index)
+            extract_body_params(handler_body).each { |p| params << p }
+          end
+
+          details = Details.new(PathInfo.new(path, deco.decorator_line + 1))
+          endpoint = Endpoint.new(full_path, http_method, params, details)
+          endpoint.protocol = "ws" if attr == "websocket"
+          endpoint.handler = handler_at(lines, def_index, path) if def_index >= 0
+          result << endpoint
         end
       end
 
