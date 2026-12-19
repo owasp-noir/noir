@@ -10,7 +10,7 @@ module Analyzer::Erlang
     # for `rebar3 ct`/`eunit`, never served. Takes the scan-base-relative
     # path so a checkout under a `test/` ancestor is not wiped; the suffix
     # rules still catch a scan whose base is the test directory itself.
-    REBAR_TEST = Noir::FileRole::Convention.new(:test, path: %r{/test/}, name: /(?:_SUITE|_tests?|^test_)\.erl\z/)
+    REBAR_TEST = Noir::FileRole::Convention.new(:test, path: %r{/test/}, name: /(?:\Atest_.*|_(?:SUITE|tests?))\.erl\z/)
 
     # A preprocessor directive that opens a form: at the start of a line or
     # right after the `.` ending the previous form, so several directives on
