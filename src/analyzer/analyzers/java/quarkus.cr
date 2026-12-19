@@ -59,7 +59,6 @@ module Analyzer::Java
       file_list.each do |path|
         next unless jvm_source?(path)
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
         next unless quarkus_roots.includes?(project_root_for(path))
 
         content = read_file_content(path)
@@ -72,7 +71,6 @@ module Analyzer::Java
 
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
 
           imports = Noir::TreeSitterJavaParameterExtractor.extract_imports_from(root, content)
           dto_index = dto_builder.build_for_with_root(path, content, root)
@@ -132,7 +130,6 @@ module Analyzer::Java
         manifest = QUARKUS_MANIFESTS.includes?(File.basename(path))
         next unless manifest || jvm_source?(path)
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         content = read_file_content(path)
         next unless QUARKUS_MARKERS.any? { |marker| content.includes?(marker) }
@@ -148,7 +145,6 @@ module Analyzer::Java
       file_list.each do |path|
         next unless jvm_source?(path)
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
         next unless quarkus_roots.includes?(project_root_for(path))
 
         content = read_file_content(path)
@@ -162,7 +158,6 @@ module Analyzer::Java
 
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
           project_root = project_root_for(path)
           key = {project_root, package_name}
           next if base_paths.has_key?(key)
@@ -200,7 +195,6 @@ module Analyzer::Java
       file_list.each do |path|
         next unless jvm_source?(path)
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
         project_roots << project_root_for(path)
       end
 

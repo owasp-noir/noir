@@ -98,7 +98,6 @@ module Analyzer::Java
       file_list.each do |path|
         next unless path.ends_with?(".#{JAVA_EXTENSION}")
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
         project_root = JavaEngine.project_root_for(path, configured_base_for(path))
         next unless dropwizard_roots.includes?(project_root)
 
@@ -119,7 +118,6 @@ module Analyzer::Java
 
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
 
           imports = Noir::TreeSitterJavaParameterExtractor.extract_imports_from(root, content)
           dto_index = dto_builder.build_for_with_root(path, content, root)
@@ -170,7 +168,6 @@ module Analyzer::Java
       file_list.each do |path|
         next unless path.ends_with?(".#{JAVA_EXTENSION}")
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         content = read_file_content(path)
         roots << JavaEngine.project_root_for(path, configured_base_for(path)) if content.matches?(DROPWIZARD_BOOTSTRAP_MARKER_RE)

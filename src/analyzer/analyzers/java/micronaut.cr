@@ -72,7 +72,6 @@ module Analyzer::Java
       file_list.each do |path|
         next unless jvm_source?(path)
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         content = read_file_content(path)
         next unless MICRONAUT_MARKERS.any? { |marker| content.includes?(marker) }
@@ -86,7 +85,6 @@ module Analyzer::Java
         imports = java_imports(content)
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
 
           dto_index = dto_builder.build_for_with_root(path, content, root)
           project_constants = java_project_constants(path)
@@ -139,14 +137,12 @@ module Analyzer::Java
       file_list.each do |path|
         next unless path.ends_with?(".java")
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         content = read_file_content(path)
         next unless MICRONAUT_MARKERS.any? { |marker| content.includes?(marker) }
 
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
 
           dto_index = dto_builder.build_for_with_root(path, content, root)
           project_constants = java_project_constants(path)
@@ -199,7 +195,6 @@ module Analyzer::Java
       file_list.each do |path|
         next unless jvm_source?(path)
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
         project_roots << JavaEngine.project_root_for(path, configured_base_for(path))
       end
 

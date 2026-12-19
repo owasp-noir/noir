@@ -38,7 +38,6 @@ module Analyzer::Java
       file_list.each do |path|
         next unless jvm_source?(path)
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
         next if derivative_project_roots.includes?(project_root_for(path))
 
         content = read_file_content(path)
@@ -60,7 +59,6 @@ module Analyzer::Java
 
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
 
           imports = Noir::TreeSitterJavaParameterExtractor.extract_imports_from(root, content)
           dto_index = dto_builder.build_for_with_root(path, content, root)
@@ -116,7 +114,6 @@ module Analyzer::Java
       file_list.each do |path|
         next unless jvm_source?(path)
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         content = read_file_content(path)
         if content_matches?(content, SERVLET_CONTAINER_RE) && content_matches?(content, ADD_SERVLET_RE)
@@ -142,7 +139,6 @@ module Analyzer::Java
 
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
-          next if package_name.empty?
           project_root = project_root_for(path)
           key = {project_root, package_name}
           next if base_paths.has_key?(key)
@@ -151,7 +147,7 @@ module Analyzer::Java
             base_paths[key] = base_path
             Noir::TreeSitterJaxRsExtractor.extract_class_names_from(root, content).each do |class_name|
               add_application_package(application_packages, class_name, key)
-              add_application_package(application_packages, "#{package_name}.#{class_name}", key)
+              add_application_package(application_packages, "#{package_name}.#{class_name}", key) unless package_name.empty?
             end
           end
         end
@@ -256,7 +252,6 @@ module Analyzer::Java
       file_list.each do |path|
         next unless jvm_source?(path) || DERIVATIVE_MANIFEST_BASENAMES.includes?(File.basename(path))
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         content = read_file_content(path)
         roots << project_root_for(path) if claimed_by_derivative?(content)
@@ -296,7 +291,6 @@ module Analyzer::Java
       file_list.each do |path|
         next if JavaEngine.test_path?(base_relative_path(path))
         next unless File.basename(path) == "web.xml"
-        next unless File.exists?(path)
 
         begin
           project_root = project_root_for(path)
