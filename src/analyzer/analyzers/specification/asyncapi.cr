@@ -67,6 +67,7 @@ module Analyzer::Specification
         OPERATIONS_2X.each do |op|
           next unless op_obj = channel_h[op]?
           params = [] of Param
+          collect_channel_path_params(channel_name.to_s, params)
           if message = op_obj["message"]?
             collect_message_payload_json(root, message, params)
           end
@@ -95,6 +96,7 @@ module Analyzer::Specification
         next if channel_path.empty?
 
         params = [] of Param
+        collect_channel_path_params(channel_path, params)
         channel = resolved_channel_json(root, channel_ref)
         collect_v3_messages_json(root, op_h, channel, params)
         collect_ws_query_json(root, channel, params)
@@ -253,6 +255,7 @@ module Analyzer::Specification
         OPERATIONS_2X.each do |op|
           next unless op_obj = channel_h[YAML::Any.new(op)]?
           params = [] of Param
+          collect_channel_path_params(channel_name.to_s, params)
           if message_node = op_obj[YAML::Any.new("message")]?
             collect_message_payload_yaml(root, message_node, params)
           end
@@ -282,6 +285,7 @@ module Analyzer::Specification
         next if channel_path.empty?
 
         params = [] of Param
+        collect_channel_path_params(channel_path, params)
         channel = resolved_channel_yaml(root, channel_ref)
         collect_v3_messages_yaml(root, op_h, channel, params)
         collect_ws_query_yaml(root, channel, params)
@@ -415,6 +419,15 @@ module Analyzer::Specification
     end
 
     # --- shared ---------------------------------------------------------
+
+    # AsyncAPI channel addresses use `{name}` placeholders in both 2.x
+    # channel keys and 3.x `address` values. Preserve those variables as path
+    # parameters even when the Channel Object omits its parameter metadata.
+    private def collect_channel_path_params(channel : String, params : Array(Param)) : Nil
+      channel.scan(/\{([A-Za-z_][A-Za-z0-9_]*)\}/) do |match|
+        add_param(params, match[1], "path", required: true)
+      end
+    end
 
     private def push_endpoint(channel : String, method : String, params : Array(Param), protocol : String?, details : Details)
       endpoint = if params.empty?
