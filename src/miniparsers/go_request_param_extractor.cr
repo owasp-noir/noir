@@ -220,7 +220,7 @@ module Noir::GoRequestParamExtractor
 
   # A read off the parsed query string: stdlib `URL.Query()` or echo's
   # `QueryParams()` (both `url.Values`), by `.Get("x")` or `["x"]`.
-  QUERY_READ_RE = /\.(?:URL\s*\.\s*Query|QueryParams)\s*\(\s*\)\s*(?:\.\s*Get\s*\(\s*["`]([^"`]+)["`]|\[\s*["`]([^"`]+)["`]\s*\])/
+  QUERY_READ_RE = /\.(?:URL\s*\.\s*Query|QueryParams)\s*\(\s*\)\s*(?:\.\s*Get\s*\(\s*["`]([^"`]+)["`]|\[\s*["`]([^"`]+)["`]\s*\](?!\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|&\^=)))/
 
   def query_params(text : String) : Array(Param)
     text.scan(QUERY_READ_RE).map { |m| Param.new(m[1]? || m[2], "", "query") }
