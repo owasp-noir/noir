@@ -220,8 +220,7 @@ module Analyzer::Swift
     private def extract_params_from_line(line : String, endpoint : Endpoint, existing_path_params : Set(String))
       # Extract query parameters from request.queryParameters
       if line.includes?("request.queryParameters[")
-        match = line.match(/request\.queryParameters\[["']([^"']+)["']\]/)
-        if match
+        line.scan(/request\.queryParameters\[["']([^"']+)["']\]/) do |match|
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
@@ -234,8 +233,7 @@ module Analyzer::Swift
 
       # Extract headers from request.headers
       if line.includes?("request.headers[")
-        match = line.match(/request\.headers\[["']([^"']+)["']\]/)
-        if match
+        line.scan(/request\.headers\[["']([^"']+)["']\]/) do |match|
           header_name = match[1]
           endpoint.push_param(Param.new(header_name, "", "header"))
         end
@@ -243,8 +241,7 @@ module Analyzer::Swift
 
       # Extract cookies from request.cookies
       if line.includes?("request.cookies[")
-        match = line.match(/request\.cookies\[["']([^"']+)["']\]/)
-        if match
+        line.scan(/request\.cookies\[["']([^"']+)["']\]/) do |match|
           cookie_name = match[1]
           endpoint.push_param(Param.new(cookie_name, "", "cookie"))
         end
@@ -252,8 +249,7 @@ module Analyzer::Swift
 
       # Extract path parameters from request.parameters
       if line.includes?("request.parameters[")
-        match = line.match(/request\.parameters\[["']([^"']+)["']\]/)
-        if match
+        line.scan(/request\.parameters\[["']([^"']+)["']\]/) do |match|
           param_name = match[1]
           if !existing_path_params.includes?(param_name)
             endpoint.push_param(Param.new(param_name, "", "path"))
