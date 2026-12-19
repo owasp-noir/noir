@@ -1229,7 +1229,16 @@ module Analyzer::Elixir
       options = inline ? tail[0, inline.begin(0)] : tail
       path_option = options.match(SCOPE_PATH_KW_RE)
       value = if keyword_only
-                path_option.try { |option| option[1]? || option[2]? } || ""
+                if path_option
+                  if attribute = path_option[2]?
+                    unquote = true
+                    attribute
+                  else
+                    path_option[1]? || ""
+                  end
+                else
+                  ""
+                end
               else
                 match[2]
               end
