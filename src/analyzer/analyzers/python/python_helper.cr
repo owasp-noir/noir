@@ -105,7 +105,7 @@ module Analyzer::Python
       flags
     end
 
-    PYTHON_STRING_PIECE_RE = /\A\s*[rf]?(?:'([^']*)'|"([^"]*)")/
+    PYTHON_STRING_PIECE_RE = /\A\s*(?:[rR][fF]|[fF][rR]|[rRfFuU])?(?:'([^']*)'|"([^"]*)")/
 
     # The leading string literal of `expression`, with Python's implicit
     # concatenation joined (`r"^a/" r"b/"` is one pattern) and a
@@ -125,7 +125,7 @@ module Analyzer::Python
       value = String::Builder.new
       found_literal = false
       while piece = rest.match(PYTHON_STRING_PIECE_RE)
-        interpolated ||= piece[0].lstrip.starts_with?('f') && piece[0].matches?(/(?<!\{)\{(?!\{)/)
+        interpolated ||= piece[0].lstrip.matches?(/\A(?:f|rf|fr)/i) && piece[0].matches?(/(?<!\{)\{(?!\{)/)
         value << (piece[1]? || piece[2]? || "")
         found_literal = true
         rest = rest[piece[0].size..]
