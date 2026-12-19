@@ -1,0 +1,11 @@
+fixture: fixtures/kotlin/http4k_contract_modules/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "/api-a/api-docs"
+    method: "GET"
+  - url: "/api-a/health-a"
+    method: "GET"
+  - url: "/api-b/api-docs"
+    method: "GET"
+  - url: "/api-b/health-b"
+    method: "GET"
