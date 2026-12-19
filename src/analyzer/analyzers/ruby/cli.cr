@@ -56,7 +56,9 @@ module Analyzer::Ruby
     TTY_ARGUMENT_DECL = /^\s*argument\s+:?(\w+)/
 
     # builtin argv / env.
-    ARGV_INDEX = /\bARGV\s*\[\s*(\d+)\s*\]/
+    # ARGV supports both indexed reads and the common shift/fetch forms.
+    # The latter are positional inputs too, but were previously invisible.
+    ARGV_ARGUMENT_READ = /\bARGV\s*(?:\[\s*(\d+)\s*\]|\.fetch\s*\(\s*(\d+)|\.(?:shift|pop|first|last)\b)/
     # A plain `ENV["X"] = v` sets the variable for children; it is not
     # input. `==`, `=~` and `||=` (default-if-unset) still read it.
     ENV_INDEX = /\bENV\s*\[\s*["']([^"']+)["']\s*\](?!\s*=(?![=~>]))/
@@ -114,7 +116,7 @@ module Analyzer::Ruby
     # below, where each one sets its own flag.
     CLI_EVIDENCE_RE = Regex.union(
       THOR_SUBCLASS, CLI_EVIDENCE_MARKERS_RE, SLOP_CALL,
-      ARGV_INDEX, OPTIMIST_CALL, CLAMP_SUBCLASS, DRY_CLI_MARKER,
+      ARGV_ARGUMENT_READ, OPTIMIST_CALL, CLAMP_SUBCLASS, DRY_CLI_MARKER,
     )
 
     # One open `class` body in a Thor file. `private` / `protected` end at the
@@ -358,9 +360,10 @@ module Analyzer::Ruby
 
         # builtin argv positionals (ARGV excludes the program name, so ARGV[0]
         # is a real input argument).
-        if m = line.match(ARGV_INDEX)
+        if m = line.match(ARGV_ARGUMENT_READ)
           if ruby_code_position?(line, m.begin(0))
-            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
+            index = m[1]? || m[2]? || "0"
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{index}", "", "argument"))
           end
         end
 

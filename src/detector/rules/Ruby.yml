@@ -59,7 +59,7 @@ Cli:
                   - '(?m)^[^#\n]*\bSlop\.(?:parse|new)\b'
                   - '(?m)^[^#\n]*\binclude\s+TTY::Option\b'
                   - '(?m)^[^#\n]*\binclude\s+Commander::Methods\b'
-                  - '(?m)^[^#\n]*\bARGV\s*\[\s*\d+\s*\]'
+                  - '(?m)^[^#\n]*\bARGV\s*(?:\[\s*\d+\s*\]|\.fetch\s*\(\s*\d+|\.(?:shift|pop|first|last)\b)'
                   - '(?m)^[^#\n]*\bOptimist(?:::|\.)options\b'
                   - '(?m)^[^#\n]*<\s*Clamp::Command\b'
                   - '(?m)^[^#\n]*<\s*Dry::CLI::Command\b'

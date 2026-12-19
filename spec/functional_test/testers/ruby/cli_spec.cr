@@ -40,6 +40,19 @@ FunctionalTester.new("fixtures/ruby/cli_optparse/", {
   :endpoints => optparse_endpoints.size,
 }, optparse_endpoints).perform_tests
 
+# --- Raw ARGV positional reads ---------------------------------------------
+argv_endpoints = [
+  build.call("cli://argv_app", [
+    Param.new("arg0", "", "argument"),
+    Param.new("arg1", "", "argument"),
+  ]),
+]
+
+FunctionalTester.new("fixtures/ruby/cli_argv/", {
+  :techs     => 1,
+  :endpoints => argv_endpoints.size,
+}, argv_endpoints).perform_tests
+
 # --- Optimist (flat `opt` declarations + ENV) ------------------------------
 optimist_endpoints = [
   build.call("cli://optimist_app", [
