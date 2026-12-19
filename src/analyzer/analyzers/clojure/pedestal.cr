@@ -44,6 +44,7 @@ module Analyzer::Clojure
 
     @route_helper_aliases = Set(String).new
     @route_helper_refs = Set(String).new
+    @current_line_index : Noir::ClojureScanner::LineIndex?
 
     def analyze
       include_callee = callees_needed?
@@ -52,6 +53,7 @@ module Analyzer::Clojure
 
         content = read_file_content(path)
         next unless pedestal_source?(content)
+        @current_line_index = Noir::ClojureScanner::LineIndex.new(content)
         @route_helper_aliases, @route_helper_refs = route_helper_imports(content)
 
         # Per-file dedup (the key has no path component); a shared set across
@@ -627,7 +629,7 @@ module Analyzer::Clojure
       return if seen.includes?(key)
       seen << key
 
-      endpoint = Endpoint.new(route_path, method, Details.new(PathInfo.new(path, Noir::ClojureScanner.line_number_for(source, offset))))
+      endpoint = Endpoint.new(route_path, method, Details.new(PathInfo.new(path, source_line_number(source, offset))))
       Noir::URLPath.names(route_path, Noir::URLPath::COLON_OR_STAR_HYPHEN).uniq!.each do |name|
         add_param_once(endpoint, name, "path")
       end
@@ -663,14 +665,22 @@ module Analyzer::Clojure
 
       if token.starts_with?('(')
         body = source.byte_slice(value_start, value_end - value_start)
-        line = Noir::ClojureScanner.line_number_for(source, value_start)
+        line = source_line_number(source, value_start)
         Noir::ClojureCalleeExtractor.attach_to(endpoint, Noir::ClojureCalleeExtractor.callees_for_body(body, path, line))
       elsif handler_name = Noir::ClojureScanner.normalized_handler_symbol(token)
         if callees = function_callees[handler_name]?
           Noir::ClojureCalleeExtractor.attach_to(endpoint, callees)
         else
-          endpoint.push_callee(Callee.new(handler_name, path: path, line: Noir::ClojureScanner.line_number_for(source, value_start)))
+          endpoint.push_callee(Callee.new(handler_name, path: path, line: source_line_number(source, value_start)))
         end
+      end
+    end
+
+    private def source_line_number(source : String, offset : Int32) : Int32
+      if line_index = @current_line_index
+        line_index.line(offset)
+      else
+        Noir::ClojureScanner.line_number_for(source, offset)
       end
     end
 
