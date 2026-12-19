@@ -112,10 +112,11 @@ module Analyzer::Specification
         # Try to read `address` from the referenced channel, else
         # use the last path segment as the channel key.
         if resolved = resolve_ref_json(root, ref)
+          return "" unless resolved.as_h?
           if addr = resolved["address"]?.try(&.as_s?)
             return addr
           end
-          return channel_name_from_ref(ref) if resolved.as_h? && ref.starts_with?("#/channels/")
+          return channel_name_from_ref(ref) if ref.starts_with?("#/channels/")
         end
       end
       if addr = channel_ref["address"]?.try(&.as_s?)
@@ -301,12 +302,13 @@ module Analyzer::Specification
       if ref_node = channel_ref[YAML::Any.new("$ref")]?
         if ref = ref_node.as_s?
           if resolved = resolve_ref_yaml(root, ref)
+            return "" unless resolved.as_h?
             if addr_node = resolved[YAML::Any.new("address")]?
               if addr = addr_node.as_s?
                 return addr
               end
             end
-            return channel_name_from_ref(ref) if resolved.as_h? && ref.starts_with?("#/channels/")
+            return channel_name_from_ref(ref) if ref.starts_with?("#/channels/")
           end
         end
       end
