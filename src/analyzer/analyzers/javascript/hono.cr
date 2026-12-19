@@ -23,6 +23,10 @@ module Analyzer::Javascript
         result = [] of Endpoint
         static_dirs = [] of Hash(String, String)
         source = read_file_content(path)
+        route_candidate = Noir::JSRouteExtractor.route_call_candidate?(source, on_routes: true)
+        contract_candidate = Noir::TSContractExtractor.hono_candidate?(source)
+        next {result, static_dirs, nil} unless route_candidate || contract_candidate
+
         content = Noir::JSRouteExtractor.strip_js_comments(source)
         next if Noir::JSRouteExtractor.other_shared_extractor_framework?(content, :hono)
         include_callee = callees_needed?
