@@ -22,6 +22,7 @@ module Analyzer::Go
     include CliEndpointSupport
     @cobra_command_pattern_cache = Hash(String, Tuple(Regex, Regex)).new
     @pflag_pattern_cache = Hash(String, Regex).new
+    @urfave_pattern_cache = Hash(String, Tuple(Regex, Regex, Regex)).new
 
     # Any of these in a file means it participates in the CLI surface.
     FRAMEWORK_IMPORTS = [
@@ -104,9 +105,7 @@ module Analyzer::Go
     PFLAG_IMPORT_RE = Regex.union("github.com/spf13/pflag")
 
     # --- urfave/cli ----------------------------------------------------------
-    URFAVE_APP_RE     = /(?:&)?cli\.App\s*\{/
-    URFAVE_CMD_RE     = /(?:&)?cli\.Command\s*\{/
-    URFAVE_FLAG_RE    = /(?:&)?cli\.[A-Za-z0-9]*Flag\s*\{/
+    URFAVE_IMPORT_RE  = Regex.union("github.com/urfave/cli")
     URFAVE_NAME_RE    = /\bName\s*:\s*"([^"]+)"/
     URFAVE_ENVVARS_RE = /\bEnvVars\s*:\s*\[\]string\s*\{([^}]*)\}/
     URFAVE_ENVVAR_RE  = /\bEnvVar\s*:\s*"([^"]+)"/
@@ -208,6 +207,7 @@ module Analyzer::Go
         root_url = "cli://#{binary}"
         framework_cli = content.matches?(FRAMEWORK_IMPORTS_RE)
         pflag_matcher = content_matches?(content, PFLAG_IMPORT_RE) ? pflag_pattern(content) : nil
+        urfave_matchers = content_matches?(content, URFAVE_IMPORT_RE) ? urfave_patterns(content) : nil
         # stdlib flag / os.Args / raw os.Getenv only describe a CLI surface
         # when this file isn't really an HTTP server using flags for config.
         # An explicit CLI framework (cobra/urfave/...) overrides that — a
@@ -216,7 +216,7 @@ module Analyzer::Go
         has_cli_parse = cli_parse_point?(content)
 
         scan_lines(calls, path, binary, root_url, endpoints, cobra,
-          emit_stdlib, has_cli_parse, pflag_matcher)
+          emit_stdlib, has_cli_parse, pflag_matcher, urfave_matchers)
         scan_struct_tags(content, path, root_url, endpoints)
 
         if content_matches?(content, KONG_IMPORT_RE)
@@ -435,6 +435,24 @@ module Analyzer::Go
       @pflag_pattern_cache.put_if_absent(key) do
         package_names = aliases.map { |name| Regex.escape(name) }.join("|")
         Regex.new("\\b(?:#{package_names})\\.(?:String|Int|Int64|Uint|Bool|Float64|Duration|StringSlice|StringArray)(?:Var)?(?:P)?\\s*\\(\\s*(?:&?[\\w.]+\\s*,\\s*)?\"([^\"]+)\"")
+      end
+    end
+
+    private def urfave_patterns(content : String) : Tuple(Regex, Regex, Regex)?
+      aliases = Noir::GoCalleeExtractor.extract_import_aliases(content).compact_map do |name, path|
+        name if path == "github.com/urfave/cli" || path.starts_with?("github.com/urfave/cli/")
+      end.sort!
+      return if aliases.empty?
+
+      key = aliases.join('\0')
+      @urfave_pattern_cache.put_if_absent(key) do
+        package_names = aliases.map { |name| Regex.escape(name) }.join("|")
+        package = "\\b(?:#{package_names})\\."
+        {
+          Regex.new("#{package}App\\s*\\{"),
+          Regex.new("#{package}Command\\s*\\{"),
+          Regex.new("#{package}[A-Za-z0-9]*Flag\\s*\\{"),
+        }
       end
     end
 
@@ -687,7 +705,8 @@ module Analyzer::Go
                            root_url : String, endpoints : Hash(String, Endpoint),
                            cobra : CobraTree,
                            emit_stdlib : Bool, has_cli_parse : Bool,
-                           pflag_pattern : Regex?)
+                           pflag_pattern : Regex?,
+                           urfave_patterns : Tuple(Regex, Regex, Regex)?)
       urfave_cmd_url = root_url
       cobra_decls = cobra.decl_lines[path]?
       cobra_flags = cobra.flag_lines[path]?
@@ -711,12 +730,14 @@ module Analyzer::Go
         end
 
         # urfave inline state machine.
-        if line.matches?(URFAVE_APP_RE)
-          urfave_pending = :app
-        elsif line.matches?(URFAVE_CMD_RE)
-          urfave_pending = :command
-        elsif line.matches?(URFAVE_FLAG_RE)
-          urfave_pending = :flag
+        if patterns = urfave_patterns
+          if line.matches?(patterns[0])
+            urfave_pending = :app
+          elsif line.matches?(patterns[1])
+            urfave_pending = :command
+          elsif line.matches?(patterns[2])
+            urfave_pending = :flag
+          end
         end
         if (nm = line.match(URFAVE_NAME_RE)) && urfave_pending
           case urfave_pending
