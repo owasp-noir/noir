@@ -148,6 +148,30 @@ describe "swift hummingbird analyzer" do
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
 
+  it "expands every .on method without reading methods from path text" do
+    instance = Analyzer::Swift::Hummingbird.new(create_test_options)
+
+    temp_dir = File.tempname("swift_hummingbird_on_methods_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Hummingbird
+
+      func routes(_ router: Router<BasicRequestContext>) {
+          router.on("/.DELETE", method: [.GET, .POST]) { _, _ in .ok }
+      }
+      SWIFT
+
+    instance.analyze_file(temp_file).map { |e| {e.method, e.url} }.sort!.should eq([
+      {"GET", "/.DELETE"},
+      {"POST", "/.DELETE"},
+    ])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
   it "keeps comments with quotes out of route arguments" do
     instance = Analyzer::Swift::Hummingbird.new(create_test_options)
 
