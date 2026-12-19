@@ -102,6 +102,23 @@ describe Noir::JSHttpRouteExtractor do
       names.call("POST").should eq(["tenant", "x-idempotency-key", "x-trace"])
     end
 
+    it "scales path-only branches without searching irrelevant regions" do
+      count = 5000
+      branches = String.build do |io|
+        count.times do |index|
+          io << "if (url.pathname === '/r#{index}') { res.end('ok'); }\n"
+        end
+      end
+      content = "const http = require('http');\nhttp.createServer((req, res) => {\n  const url = new URL(req.url);\n#{branches}});\n"
+
+      endpoints = [] of Endpoint
+      elapsed = Time.measure { endpoints = Noir::JSHttpRouteExtractor.extract("server.js", content) }
+
+      endpoints.size.should eq(count)
+      endpoints.last.url.should eq("/r#{count - 1}")
+      elapsed.should be < 5.seconds
+    end
+
     it "finds a named handler declared with a non-ASCII type annotation" do
       # The handler offset was computed as `match.begin(0) + match[0].bytesize`,
       # mixing a char index with a byte length. Any multi-byte character in

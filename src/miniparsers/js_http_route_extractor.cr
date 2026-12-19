@@ -998,6 +998,8 @@ module Noir
     end
 
     private def self.method_hit_inside_path_region?(path_regions : Array(Region), method_hits : Array(ValueHit), path_hit : ValueHit) : Bool
+      return false if path_regions.empty? || method_hits.empty?
+
       path_regions.any? do |region|
         next false unless region.start_pos <= path_hit.offset && path_hit.offset <= region.end_pos
         next false unless path_hit.values.any? { |path| region.values.includes?(path) }
