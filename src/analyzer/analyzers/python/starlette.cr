@@ -432,7 +432,15 @@ module Analyzer::Python
       each_python_source do |path, base_path|
         source = read_file_content(path)
         next unless source.includes?("Mount") && source.includes?("starlette")
-        lines = source.split("\n")
+        source_lines = source.split("\n")
+        docstrings = Helper.docstring_line_flags(source_lines)
+        lines = source_lines.map_with_index do |line, index|
+          if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+            ""
+          else
+            strip_python_comment(line)
+          end
+        end
         ranges = build_route_list_ranges(lines).merge(build_inline_route_list_ranges(lines))
         local_apps = build_app_route_lists(lines)
         symbols = nil
