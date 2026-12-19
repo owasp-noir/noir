@@ -756,8 +756,7 @@ module Analyzer::Rust
     private def build_str_consts : Hash(ScopedNameKey, String)
       consts = {} of ScopedNameKey => String
       pattern = /(?:const|static)\s+([A-Z_][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]*)"/
-      all_files.each do |fpath|
-        next unless File.exists?(fpath) && File.extname(fpath) == ".rs"
+      get_files_by_extension(".rs").each do |fpath|
         next if RustEngine.test_path?(base_relative_path(fpath))
         base = crate_scope_for(fpath)
         src = read_file_content(fpath)
