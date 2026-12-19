@@ -256,6 +256,9 @@ module Analyzer::Rust
       regions = [] of Tuple(Int32, Int32)
       bytes = source.to_slice
       cfg_attr_pattern = /\#\s*\[\s*cfg\s*\(/
+      # Most source files have no cfg attributes. Let PCRE2 reject those
+      # quickly instead of allocating the byte-preserving code view.
+      return regions unless source.matches?(cfg_attr_pattern)
       code = rust_code_view(source)
       code.scan(cfg_attr_pattern) do |match|
         # Byte offset: the scan below and tree-sitter's ranges are both in
