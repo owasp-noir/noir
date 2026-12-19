@@ -2,6 +2,7 @@ require "file_utils"
 require "../../spec_helper"
 require "../../../src/models/code_locator"
 require "../../../src/utils/http_symbols"
+require "../../../src/analyzer/analyzers/dart/alfred"
 require "../../../src/analyzer/analyzers/dart/get_server"
 require "../../../src/analyzer/analyzers/dart/shelf"
 require "../../../src/analyzer/analyzers/dart/dart_frog"
@@ -116,6 +117,23 @@ describe Analyzer::Dart::GetServer do
 
     endpoints, _ = scan_dart({"lib/routes.dart" => source}, analyzer: Analyzer::Dart::GetServer)
     endpoints.map(&.url).uniq!.should eq(["/v0/1/2/3/4/5/6/7/8"])
+  end
+end
+
+describe Analyzer::Dart::Alfred do
+  it "ignores router bindings and calls inside multiline strings" do
+    source = <<-DART
+      import 'package:alfred/alfred.dart';
+      final app = Alfred();
+      final docs = '''
+        final fake = Alfred();
+        app.get('/fake', (req, res) => 'example');
+      ''';
+      app.get('/real', (req, res) => 'ready');
+      DART
+
+    endpoints, _ = scan_dart({"bin/server.dart" => source}, analyzer: Analyzer::Dart::Alfred)
+    endpoints.map(&.url).should eq(["/real"])
   end
 end
 

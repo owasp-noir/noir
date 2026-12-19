@@ -92,8 +92,9 @@ module Analyzer::Dart
     # line up byte-for-byte.
     private def scan_file(content : String, path : String, include_callee : Bool) : Array(Endpoint)
       cleaned = Noir::DartComments.strip(content)
+      code = Noir::DartComments.strip(cleaned, mask_literals: true)
       lines = Helper::LineIndex.new(content)
-      bindings = router_bindings(cleaned)
+      bindings = router_bindings(cleaned, code)
       return [] of Endpoint if bindings.empty?
 
       endpoints = [] of Endpoint
@@ -103,11 +104,11 @@ module Analyzer::Dart
       # variable's prefix is empty for the top-level `Alfred` instance and
       # the composed base for a `route()`-assigned child router.
       bindings.each_key do |var_name|
-        scan_calls(cleaned, var_name, bindings, content, lines, path, include_callee, endpoints, seen)
+        scan_calls(cleaned, code, var_name, bindings, content, lines, path, include_callee, endpoints, seen)
       end
 
       # Cascade-nested routes: `app.route('/base')..get('sub', h)..post(...)`.
-      scan_route_cascades(cleaned, bindings, content, lines, path, include_callee, endpoints, seen)
+      scan_route_cascades(cleaned, code, bindings, content, lines, path, include_callee, endpoints, seen)
 
       endpoints
     end
@@ -131,12 +132,12 @@ module Analyzer::Dart
     # in each), so a use resolves against its nearest preceding binding.
     alias Bindings = Hash(String, Array({Int32, String}))
 
-    private def router_bindings(cleaned : String) : Bindings
+    private def router_bindings(cleaned : String, code : String) : Bindings
       bindings = Bindings.new
-      cleaned.scan(ALFRED_ASSIGN_REGEX) do |m|
+      code.scan(ALFRED_ASSIGN_REGEX) do |m|
         bind(bindings, m[1], m.begin(0), "")
       end
-      cleaned.scan(ALFRED_TYPED_REGEX) do |m|
+      code.scan(ALFRED_TYPED_REGEX) do |m|
         bind(bindings, m[1], m.begin(0), "")
       end
 
@@ -145,7 +146,7 @@ module Analyzer::Dart
       resolved = Set(Int32).new
       3.times do
         added = false
-        cleaned.scan(ROUTE_ASSIGN_REGEX) do |m|
+        code.scan(ROUTE_ASSIGN_REGEX) do |m|
           name = m[1]
           recv = m[2]
           pos = m.begin(0)
@@ -186,6 +187,7 @@ module Analyzer::Dart
     # Direct `app.get('/x', h)` verb calls on the router variable. `route`
     # and other non-verb members are filtered by `relevant_method?`.
     private def scan_calls(cleaned : String,
+                           code : String,
                            var_name : String,
                            bindings : Bindings,
                            content : String,
@@ -195,7 +197,7 @@ module Analyzer::Dart
                            endpoints : Array(Endpoint),
                            seen : Set({String, String}))
       pattern = @call_regexes[var_name] ||= /(?<![\w$])#{Regex.escape(var_name)}\s*\.\s*([a-zA-Z]+)\s*\(/
-      cleaned.scan(pattern) do |m|
+      code.scan(pattern) do |m|
         method = m[1]
         next unless relevant_method?(method)
         prefix = prefix_at(bindings, var_name, m.begin(0))
@@ -214,6 +216,7 @@ module Analyzer::Dart
     ROUTE_CALL_REGEX = /(?<![\w$.])([A-Za-z_]\w*)\s*\.\s*route\s*\(/
 
     private def scan_route_cascades(cleaned : String,
+                                    code : String,
                                     bindings : Bindings,
                                     content : String,
                                     lines : Helper::LineIndex,
@@ -221,7 +224,7 @@ module Analyzer::Dart
                                     include_callee : Bool,
                                     endpoints : Array(Endpoint),
                                     seen : Set({String, String}))
-      cleaned.scan(ROUTE_CALL_REGEX) do |m|
+      code.scan(ROUTE_CALL_REGEX) do |m|
         rvar = m[1]
         base = prefix_at(bindings, rvar, m.begin(0))
         next unless base
@@ -234,7 +237,7 @@ module Analyzer::Dart
         next unless sub
 
         base_prefix = Noir::URLPath.join(base, sub, :require_seam)
-        scan_chain(cleaned, close_paren + 1, base_prefix, content, lines, path, include_callee, endpoints, seen)
+        scan_chain(cleaned, code, close_paren + 1, base_prefix, content, lines, path, include_callee, endpoints, seen)
       end
     end
 
@@ -244,6 +247,7 @@ module Analyzer::Dart
     # deeper base, while a cascade `..route('/x')` is discarded (its result
     # isn't the chain's value). The walk stops at the statement terminator.
     private def scan_chain(cleaned : String,
+                           code : String,
                            start : Int32,
                            base_prefix : String,
                            content : String,
@@ -252,13 +256,13 @@ module Analyzer::Dart
                            include_callee : Bool,
                            endpoints : Array(Endpoint),
                            seen : Set({String, String}))
-      stmt_end = find_statement_end(cleaned, start)
+      stmt_end = find_statement_end(code.chars, start)
       prefix = base_prefix
       i = start
       # `String#[]` re-walks from byte 0 on every call once the source
       # contains any multi-byte char, turning this scan O(n^2); index a
       # materialized Array(Char) instead (O(1) per access).
-      chars = cleaned.chars
+      chars = code.chars
 
       while i < stmt_end
         while i < stmt_end && chars[i].whitespace?
