@@ -15,3 +15,7 @@ pub fn @"POST /widgets"(db: *Db, data: Widget) !Widget {
 pub fn @"GET /widgets/:id"(db: *Db, id: u32) !Widget {
     return findWidget(db, id);
 }
+
+pub fn @"GET /widgets/typed"() error{NotFound}!void {
+    try store.fetch();
+}

@@ -218,7 +218,7 @@ module Noir::ZigCalleeExtractor
       close_paren = find_matching(stripped, open_paren, '(', ')')
       next if close_paren.nil?
 
-      brace = next_body_brace(stripped, close_paren + 1)
+      brace = function_body_open(stripped, close_paren + 1)
       next if brace.nil?
       close_brace = find_matching(stripped, brace, '{', '}')
       next if close_brace.nil?
@@ -472,7 +472,9 @@ module Noir::ZigCalleeExtractor
   # The first `{` at or after `from` that opens a function body. An anonymous
   # struct/enum/union/error return type can carry its own `{` before the body
   # brace; skip past it so we land on the real body opener.
-  private def next_body_brace(chars : Array(Char), from : Int32) : Int32?
+  # The first `{` after a function signature that starts its body, skipping
+  # anonymous struct/enum/union/error return types.
+  def function_body_open(chars : Array(Char), from : Int32) : Int32?
     i = from
     n = chars.size
     while i < n

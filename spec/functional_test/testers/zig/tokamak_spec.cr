@@ -26,6 +26,7 @@ expected_endpoints << tokamak_endpoint("/api/v1/items/:id", "DELETE", id_param, 
 expected_endpoints << tokamak_endpoint("/api/widgets", "GET", [] of Param, [Callee.new("listWidgets")])
 expected_endpoints << tokamak_endpoint("/api/widgets", "POST", [] of Param, [Callee.new("createWidget")])
 expected_endpoints << tokamak_endpoint("/api/widgets/:id", "GET", id_param, [Callee.new("findWidget")])
+expected_endpoints << tokamak_endpoint("/api/widgets/typed", "GET", [] of Param, [Callee.new("store.fetch")])
 
 # Qualified struct mounts (`.router(resources.Public/.Private)`): the
 # `pub const @"METHOD /path"` route bindings inherit only the `/admin` prefix

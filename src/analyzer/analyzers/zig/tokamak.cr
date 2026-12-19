@@ -357,7 +357,7 @@ module Analyzer::Zig
       return [] of Noir::ZigCalleeExtractor::Entry if paren.nil?
       close_paren = Noir::ZigCalleeExtractor.find_matching(chars, paren, '(', ')')
       return [] of Noir::ZigCalleeExtractor::Entry if close_paren.nil?
-      brace = index_of(chars, close_paren + 1, '{')
+      brace = Noir::ZigCalleeExtractor.function_body_open(chars, close_paren + 1)
       return [] of Noir::ZigCalleeExtractor::Entry if brace.nil?
       close_brace = Noir::ZigCalleeExtractor.find_matching(chars, brace, '{', '}')
       return [] of Noir::ZigCalleeExtractor::Entry if close_brace.nil?
