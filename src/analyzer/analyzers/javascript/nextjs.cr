@@ -266,7 +266,7 @@ module Analyzer::Javascript
 
     # `basePath` of the closest `next.config.*` above `path`.
     private def base_path_for(path : String) : String
-      return "" if @next_base_paths.values.all?(&.empty?)
+      return "" if @next_base_paths.empty?
       config_dir_for(path).try { |dir| @next_base_paths[dir] } || ""
     end
 
