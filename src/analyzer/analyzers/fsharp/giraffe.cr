@@ -158,6 +158,16 @@ module Analyzer::Fsharp
           scope_stack.pop
         end
 
+        # A double quote inside a character literal (for example `'"'`) is
+        # not the start of a string. Skip the whole char token so it cannot
+        # hide route combinators that follow it.
+        if cleaned_chars[i] == '\''
+          if char_end = fsharp_char_literal_close(cleaned_chars, i)
+            i = char_end + 1
+            next
+          end
+        end
+
         # No route combinator begins with a quote, so a string literal reached
         # here is not part of one. Jump past it in a single step — walking it
         # character by character (each re-slicing `cleaned[i..]`) is O(n²) and
