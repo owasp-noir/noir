@@ -302,7 +302,7 @@ module Analyzer::Javascript
         normalized = static_path.dup
         normalized["source"] = source_path if include_site
         normalized["file_path"] = resolve_static_file_path(source_path, normalized["file_path"])
-        static_dirs << normalized unless static_dirs.any? { |s| s["static_path"] == normalized["static_path"] && s["file_path"] == normalized["file_path"] }
+        static_dirs << normalized
       end
     end
 
@@ -319,8 +319,11 @@ module Analyzer::Javascript
       # instead of `result.any?` per file, which went quadratic on large
       # asset trees.
       seen_get = result.compact_map { |e| e.url if e.method == "GET" }.to_set
+      seen_dirs = Set(Tuple(String, String)).new
 
       static_dirs.each do |dir|
+        next unless seen_dirs.add?({dir["static_path"], dir["file_path"]})
+
         root = Noir::PathScope.normalize_root(dir["file_path"])
         static_path = dir["static_path"]
         static_path = static_path[0..-2] if static_path.ends_with?("/") && static_path != "/"

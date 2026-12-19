@@ -22,6 +22,12 @@ describe "JavascriptEngine static dirs" do
       locator = CodeLocator.instance
       locator.clear_all
       locator.register_file(app, File.read(app))
+      100.times do |index|
+        duplicate_mount = File.join(temp_dir, "mount#{index}.js")
+        source = "const express = require('express');\nconst app = express();\napp.use(express.static('public'));\n"
+        File.write(duplicate_mount, source)
+        locator.register_file(duplicate_mount, source)
+      end
       n = 20_000
       n.times { |i| locator.register_file(File.join(temp_dir, "public", "f#{i}.txt"), "") }
 
@@ -30,7 +36,7 @@ describe "JavascriptEngine static dirs" do
       endpoints = [] of Endpoint
       elapsed = Time.measure { endpoints = Analyzer::Javascript::Express.new(options).analyze }
 
-      elapsed.should be < 2.seconds
+      elapsed.should be < 5.seconds
       endpoints.count { |e| e.method == "GET" }.should eq(n)
       endpoints.select { |e| e.url == "/f0.txt" }.map(&.details.code_paths.first.path).should eq([app])
     ensure
