@@ -6,6 +6,7 @@ require "./commands/trace"
 require "./commands/reach"
 require "./commands/query"
 require "./commands/check"
+require "./commands/compare"
 require "./commands/list"
 require "./commands/cache"
 require "./commands/doctor"
@@ -134,6 +135,7 @@ module Noir::CLI::Router
     when "reach"      then ReachCommand.run(args)
     when "query"      then QueryCommand.run(args)
     when "check"      then CheckCommand.run(args)
+    when "compare"    then CompareCommand.run(strip_global_flags(args))
     when "list"       then ListCommand.run(strip_global_flags(args))
     when "cache"      then CacheCommand.run(strip_global_flags(args))
     when "doctor"     then DoctorCommand.run(strip_global_flags(args))

@@ -17,6 +17,7 @@ module Noir::CLI::Catalog
   LIST_FORMATS    = %w[text json yaml]
   INSPECT_FORMATS = %w[jsonl json text]
   CHECK_FORMATS   = %w[text json]
+  COMPARE_FORMATS = %w[text json]
   LIST_SUBJECTS   = %w[techs taggers formats]
   CACHE_ACTIONS   = %w[info clear purge]
   CONFIG_ACTIONS  = %w[show edit init path]
@@ -51,6 +52,7 @@ module Noir::CLI::Catalog
     Command.new("reach", "QUERY", "List the endpoints that touch a source file", args: "<FILE[:LINE]> [PATHS...]"),
     Command.new("query", "QUERY", "Search the attack surface with AND-ed filters", args: "[FILTERS] [PATHS...]"),
     Command.new("check", "QUERY", "Check API routes against a YAML policy", args: "--policy FILE [PATHS...]"),
+    Command.new("compare", "QUERY", "Compare HTTP requests with an OpenAPI document", args: "PATH --spec FILE"),
     Command.new("list", "MANAGEMENT", "Enumerate built-in catalogs", LIST_SUBJECTS),
     Command.new("cache", "MANAGEMENT", "Manage the on-disk LLM response cache", CACHE_ACTIONS),
     Command.new("doctor", "MANAGEMENT", "Check the local Noir setup without making changes", args: "[--help]"),

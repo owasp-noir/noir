@@ -1,0 +1,8 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title":"Other","version":"1"},
+  "paths": {
+    "/other": {"get": {"responses":{"200":{"description":"OK"}}}},
+    "/ready": {"get": {"parameters":[{"name":"extra","in":"query","schema":{"type":"string"}}], "responses":{"200":{"description":"OK"}}}}
+  }
+}

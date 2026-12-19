@@ -93,6 +93,26 @@ describe "noir CLI surface (built binary)" do
     next
   end
 
+  describe "noir compare" do
+    root = File.join(REPO_ROOT, "spec/functional_test/fixtures/compare")
+
+    it "emits just one JSON report with a selected document and supports help" do
+      result = run_noir(["compare", root, "--spec=#{root}/selected.yaml", "-f", "json"])
+      result.exit_code.should eq(0)
+      JSON.parse(result.stdout)["summary"]["mismatched"].should eq(1)
+      run_noir(%w[help compare]).stdout.should contain("noir compare ./src --spec openapi.yaml")
+    end
+
+    it "rejects missing and malformed documents without reporting undocumented routes" do
+      ["missing.yaml", "app.py"].each do |filename|
+        result = run_noir(["compare", root, "--spec", File.join(root, filename), "-f", "json"])
+        result.exit_code.should eq(2)
+        result.stderr.should contain(filename)
+        result.stdout.should be_empty
+      end
+    end
+  end
+
   describe "noir check" do
     root = File.join(REPO_ROOT, "spec/functional_test/fixtures/policy")
     command = ["check", "--policy", File.join(root, "policy.yml")]
