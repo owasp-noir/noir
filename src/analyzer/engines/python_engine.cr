@@ -78,6 +78,7 @@ module Analyzer::Python
     @python_source_file_cache : Array(String)?
     @python_module_table_cache = Hash(Tuple(String, String), String?).new
     @python_module_table_checked = Set(Tuple(String, String)).new
+    @python_module_code_cache = Hash(String, Array(String)).new
 
     # Deepest directory above `path` holding a Python project marker, else its scan base
     # — the app a file belongs to in a monorepo.
@@ -1334,21 +1335,23 @@ module Analyzer::Python
         end
         bound
       end
-      module_lines = conflict ? [] of ::String : python_module_code_lines(lines)
+      module_lines = conflict ? [] of ::String : python_module_code_lines(path, lines)
       table = conflict ? nil : Noir::PythonLiteralTable.module_binding(module_lines, name)
       @python_module_table_checked << key
       @python_module_table_cache[key] = table
       table
     end
 
-    private def python_module_code_lines(lines : Array(::String)) : Array(::String)
-      docstrings = Helper.docstring_line_flags(lines)
-      lines.map_with_index do |line, index|
-        trimmed = line.lstrip
-        if docstrings[index]? || trimmed.starts_with?("\"\"\"") || trimmed.starts_with?("'''")
-          ""
-        else
-          Helper.strip_python_comment(line)
+    private def python_module_code_lines(path : ::String, lines : Array(::String)) : Array(::String)
+      @python_module_code_cache[path] ||= begin
+        docstrings = Helper.docstring_line_flags(lines)
+        lines.map_with_index do |line, index|
+          trimmed = line.lstrip
+          if docstrings[index]? || trimmed.starts_with?("\"\"\"") || trimmed.starts_with?("'''")
+            ""
+          else
+            Helper.strip_python_comment(line)
+          end
         end
       end
     end
