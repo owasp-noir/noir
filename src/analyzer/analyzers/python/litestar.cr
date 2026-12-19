@@ -13,7 +13,7 @@ module Analyzer::Python
     # decorators (the listener/stream class-based WS handlers), which
     # take a positional path just like `@websocket` — without the
     # variants every listener/stream endpoint was silently dropped.
-    DECORATOR_REGEX = /@(get|post|put|patch|delete|head|options|route|websocket(?:_listener|_stream)?)\s*\((#{PYTHON_CALL_ARGS})/
+    DECORATOR_REGEX = /^[ \t]*@(get|post|put|patch|delete|head|options|route|websocket(?:_listener|_stream)?)\s*\((#{PYTHON_CALL_ARGS})/
     # Path literal inside a decorator. Litestar accepts both a positional
     # path and an explicit `path=` keyword argument. List forms
     # (`@get(["/a", "/b"])`, `@get(path=["/a", "/b"])`) and omitted paths
@@ -112,6 +112,14 @@ module Analyzer::Python
                              source : ::String,
                              definition_base_path : ::String)
       lines = source.split("\n")
+      docstrings = Helper.docstring_line_flags(lines)
+      lines = lines.map_with_index do |line, index|
+        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+          ""
+        else
+          strip_python_comment(line)
+        end
+      end
       controller_prefixes = collect_controller_prefixes(lines)
 
       lines.each_with_index do |line, line_index|
