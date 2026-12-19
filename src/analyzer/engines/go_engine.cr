@@ -18,6 +18,7 @@ module Analyzer::Go
     @go_test_module_roots : Set(String)?
     @go_module_root_by_dir = Hash(String, String?).new
     @go_module_root_mutex = Mutex.new
+    @go_test_module_roots_mutex = Mutex.new
 
     # `module github.com/acme/app/tests`: a module named for a test tree is
     # built by the test run only. Infisical's integration-test module keeps
@@ -78,14 +79,16 @@ module Analyzer::Go
     # in the scan. A scan started at such a module keeps it: that is the
     # project being asked about.
     private def go_test_module_roots : Set(String)
-      @go_test_module_roots ||= get_files_by_basename("go.mod").compact_map do |go_mod|
-        next if base_relative_path(go_mod) == "/go.mod"
-        name = read_file_content(go_mod).match(GO_MODULE_LINE_RE).try(&.[1]) || next
-        next unless GO_TEST_MODULE_NAMES.includes?(name.split('/').last)
-        go_slash_path(Noir::PathScope.expand(File.dirname(go_mod))).rstrip('/') + "/"
-      rescue File::Error | IO::Error
-        nil
-      end.to_set
+      @go_test_module_roots_mutex.synchronize do
+        @go_test_module_roots ||= get_files_by_basename("go.mod").compact_map do |go_mod|
+          next if base_relative_path(go_mod) == "/go.mod"
+          name = read_file_content(go_mod).match(GO_MODULE_LINE_RE).try(&.[1]) || next
+          next unless GO_TEST_MODULE_NAMES.includes?(name.split('/').last)
+          go_slash_path(Noir::PathScope.expand(File.dirname(go_mod))).rstrip('/') + "/"
+        rescue File::Error | IO::Error
+          nil
+        end.to_set
+      end
     end
 
     private def go_slash_path(path : String) : String
