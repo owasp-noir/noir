@@ -62,9 +62,12 @@ module Analyzer::Kotlin
 
         begin
           content = read_file_content(path)
+          # A cheap raw prefilter avoids building a mask for ordinary Kotlin
+          # files. Comment-only hits are rejected by the code-only check.
+          next unless content.matches?(LIBRARY_SIGNAL_RE)
           code = Noir::KotlinSourceMask.code_only(content)
-          structure = Noir::KotlinSourceMask.visible(content)
           next unless code.matches?(LIBRARY_SIGNAL_RE)
+          structure = Noir::KotlinSourceMask.visible(content)
 
           binary = kotlin_binary_name(code, path)
           root_url = "cli://#{binary}"
