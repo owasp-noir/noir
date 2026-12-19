@@ -68,23 +68,42 @@ module Noir::ZigCalleeExtractor
   # self-tests — never runtime endpoints.
   TEST_BLOCK_RE = /(?:^|[^A-Za-z0-9_.])test\s*(?:"(?:[^"\\]|\\.)*"\s*)?\{/
 
-  # Byte ranges of test blocks, brace-matched on the string-blanked source so a
+  # Character ranges of test blocks, brace-matched on the string-blanked source so a
   # `{`/`}` inside a literal can't throw the matching off. `in_test_block?`
   # then lets an analyzer drop a route whose registration sits inside one.
-  def test_block_ranges(stripped : String) : Array(Tuple(Int32, Int32))
+  record TestBlockRange, start : Int32, stop : Int32, max_stop : Int32
+
+  def test_block_ranges(stripped : String) : Array(TestBlockRange)
     chars = stripped.chars
-    ranges = [] of Tuple(Int32, Int32)
+    ranges = [] of TestBlockRange
+    max_stop = 0
     stripped.scan(TEST_BLOCK_RE) do |m|
       brace = (m.end(0) || 0) - 1
       close = find_matching(chars, brace, '{', '}')
       next if close.nil?
-      ranges << {m.begin(0) || 0, close}
+      max_stop = close if close > max_stop
+      ranges << TestBlockRange.new(m.begin(0) || 0, close, max_stop)
     end
     ranges
   end
 
-  def in_test_block?(offset : Int32, ranges : Array(Tuple(Int32, Int32))) : Bool
-    ranges.any? { |r| offset > r[0] && offset < r[1] }
+  # The ranges are emitted in source order. A prefix maximum end keeps nested
+  # ranges correct while allowing each route event to check membership in
+  # O(log n) instead of walking every test block.
+  def in_test_block?(offset : Int32, ranges : Array(TestBlockRange)) : Bool
+    low = 0
+    high = ranges.size
+    while low < high
+      middle = (low + high) // 2
+      if ranges[middle].start < offset
+        low = middle + 1
+      else
+        high = middle
+      end
+    end
+
+    index = low - 1
+    index >= 0 && ranges[index].max_stop > offset
   end
 
   # A call expression: an optional `@` (builtin) + identifier, then any number

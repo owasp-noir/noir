@@ -92,6 +92,30 @@ describe Noir::ZigCalleeExtractor do
     stripped.should_not contain("route")
   end
 
+  it "checks test-block ranges without scanning every range" do
+    source = <<-ZIG
+      test "one" {
+        runOne();
+      }
+      test "two" {
+        runTwo();
+      }
+      ZIG
+
+    ranges = Noir::ZigCalleeExtractor.test_block_ranges(source)
+    ranges.size.should eq(2)
+    first = ranges.first
+    Noir::ZigCalleeExtractor.in_test_block?(first.start + 1, ranges).should be_true
+    Noir::ZigCalleeExtractor.in_test_block?(first.stop, ranges).should be_false
+    Noir::ZigCalleeExtractor.in_test_block?(0, [] of Noir::ZigCalleeExtractor::TestBlockRange).should be_false
+
+    nested = [
+      Noir::ZigCalleeExtractor::TestBlockRange.new(1, 40, 40),
+      Noir::ZigCalleeExtractor::TestBlockRange.new(10, 20, 40),
+    ]
+    Noir::ZigCalleeExtractor.in_test_block?(30, nested).should be_true
+  end
+
   it "skips anonymous struct return types when locating the body brace" do
     source = <<-ZIG
       fn make() struct { x: u32 } {
