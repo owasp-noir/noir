@@ -320,6 +320,14 @@ module Analyzer::Python
     end
 
     private def extract_request_params(body_lines : Array(::String), http_method : ::String) : Array(Param)
+      docstrings = Helper.docstring_line_flags(body_lines)
+      body_lines = body_lines.map_with_index do |line, index|
+        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+          ""
+        else
+          strip_python_comment(line)
+        end
+      end
       params = [] of Param
       seen = Set(::String).new
       media_vars = [] of ::String
