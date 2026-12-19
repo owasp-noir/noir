@@ -46,15 +46,18 @@ module Analyzer::Perl
     protected def path_under_perl_roots?(path : String) : Bool
       return true if cpan_dependencies.empty?
 
-      framework_roots = perl_framework_roots
-      expanded = Noir::PathScope.expand(path)
-      return true if framework_roots.any? { |root| Noir::PathScope.under_normalized_root?(expanded, root) }
+      membership = @perl_path_membership ||= {} of String => Bool
+      return membership[path] if membership.has_key?(path)
 
-      perl_manifest_roots.none? { |root| Noir::PathScope.under_normalized_root?(expanded, root) }
+      expanded = Noir::PathScope.expand(path)
+      accepted = perl_framework_roots.any? { |root| Noir::PathScope.under_normalized_root?(expanded, root) } ||
+                 perl_manifest_roots.none? { |root| Noir::PathScope.under_normalized_root?(expanded, root) }
+      membership[path] = accepted
     end
 
     @perl_manifest_roots : Array(String)?
     @perl_framework_roots : Array(String)?
+    @perl_path_membership : Hash(String, Bool)?
 
     # Directories holding any Perl dependency manifest.
     private def perl_manifest_roots : Array(String)
