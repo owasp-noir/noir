@@ -40,6 +40,7 @@ describe "Analyzer::Erlang::Helper" do
       D = $",
       E = $',
       F = $\\n, % after escape
+      G = "escaped \"% stays", % trailing comment
       ok.
       ERL
 
@@ -50,6 +51,7 @@ describe "Analyzer::Erlang::Helper" do
     stripped.should contain("C = $%,")
     stripped.should contain(%q(D = $",))
     stripped.should contain("E = $',")
+    stripped.should contain("G = \"escaped \\\"% stays\", ")
     stripped.should_not contain("header comment")
     stripped.should_not contain("trailing comment")
     stripped.should_not contain("after escape")
