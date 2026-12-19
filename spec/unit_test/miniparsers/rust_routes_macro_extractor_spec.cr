@@ -106,6 +106,22 @@ describe Noir::RustRoutesMacro do
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/real"]
   end
 
+  it "keeps commas inside raw string macro arguments" do
+    source = <<-RUST
+      macro_rules! mk {
+          ($({route: $r:literal, attr: $a:ident},)*) => {
+              #[routes::routes(routes(
+                  $( $r => get($a::get) ),*
+              ))]
+              pub struct Api;
+          };
+      }
+      mk!({route: r#"/quoted/"comma,segment"#, attr: raw},);
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/quoted/\"comma,segment"]
+  end
+
   it "does not mark a handler of an unrelated module as macro-generated" do
     source = <<-RUST
       macro_rules! mk {

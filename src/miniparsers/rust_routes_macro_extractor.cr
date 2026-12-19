@@ -94,7 +94,7 @@ module Noir::RustRoutesMacro
       close = matching_paren(itail, 0) || next
       args = itail[1...close]
       next unless shape_accepts?(shape, args, args.rstrip.ends_with?(','))
-      Noir::TopLevelSplit.split(args, ',', RULES).each do |rec|
+      split_route_spans(args).each do |rec, _|
         rec = rec.strip
         next if rec.empty?
         values = parse_record(rec, shape.keys) || next
@@ -191,6 +191,12 @@ module Noir::RustRoutesMacro
       stop = nil
       while i < chars.size
         c = chars[i]
+        if !quote
+          if raw_end = raw_string_end(chars, i)
+            i = raw_end
+            next
+          end
+        end
         if !quote && c == '\''
           if literal_end = char_literal_end(chars, i)
             i = literal_end
