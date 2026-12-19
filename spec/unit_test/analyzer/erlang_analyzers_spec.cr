@@ -305,6 +305,20 @@ describe "Analyzer::Erlang::Cowboy" do
     end
   end
 
+  it "skips Erlang EUnit modules with the singular test suffix" do
+    files = {
+      "src/api_test.erl" => <<-ERL,
+        -module(api_test).
+        test_routes() -> cowboy_router:compile([{'_', [{"/test-only", test_handler, []}]}]).
+        ERL
+      "src/test_handler.erl" => "-module(test_handler). init(Req, State) -> {ok, Req, State}.",
+    }
+
+    with_erlang_fixture(files) do |options|
+      Analyzer::Erlang::Cowboy.new(options).analyze.should be_empty
+    end
+  end
+
   it "resolves methods when cowboy_req:method is assigned before the case" do
     files = {
       "src/router.erl" => "routes() -> [{\"/alias\", method_alias, []}].",
