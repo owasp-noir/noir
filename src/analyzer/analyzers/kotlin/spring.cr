@@ -3,6 +3,7 @@ require "../../engines/spring_annotation_support"
 require "../../../miniparsers/kotlin_route_extractor_ts"
 require "../../../miniparsers/kotlin_parameter_extractor_ts"
 require "../../../miniparsers/kotlin_callee_extractor"
+require "../../../miniparsers/kotlin_source_mask"
 require "../../engines/java_engine"
 require "../../engines/kotlin_engine"
 require "../../../utils/utils.cr"
@@ -74,8 +75,21 @@ module Analyzer::Kotlin
     FUNCTIONAL_ROUTER_MARKER_RE = /(?:coRouter|\brouter[ \t]*\{|RouterFunctions)/
     CONTROLLER_ANNOTATION_RE    = Regex.union("RestController", "Controller")
     CLASS_OR_OBJECT_RE          = Regex.union("class", "object")
-    JVM_SOURCE_IDENTIFIER_RE    = /\b([A-Za-z_][A-Za-z0-9_]*)\b/
-    SIMPLE_IDENTIFIER_RE        = /\A[A-Za-z_][A-Za-z0-9_]*\z/
+    SPRING_ROUTE_MARKER_RE      = Regex.union(
+      [SPRING_MAPPING_ANNOTATION_RE, STOMP_ROUTE_MARKER_RE, GRAPHQL_ROUTE_MARKER_RE,
+       FUNCTIONAL_ROUTER_MARKER_RE, CONTROLLER_ANNOTATION_RE, "PredicateSpec.", ".path("] of Regex | String
+    )
+    JVM_SOURCE_IDENTIFIER_RE = /\b([A-Za-z_][A-Za-z0-9_]*)\b/
+    SIMPLE_IDENTIFIER_RE     = /\A[A-Za-z_][A-Za-z0-9_]*\z/
+
+    def self.spring_route_marker_in_code?(content : String) : Bool
+      content.matches?(SPRING_ROUTE_MARKER_RE)
+    end
+
+    def self.source_has_route_marker?(content : String) : Bool
+      return false unless spring_route_marker_in_code?(content)
+      spring_route_marker_in_code?(Noir::KotlinSourceMask.visible(content))
+    end
 
     private struct SpringInterfaceRouteEntry
       getter route : SpringRoute
@@ -600,12 +614,14 @@ module Analyzer::Kotlin
     end
 
     private def kotlin_spring_route_candidate_file?(content : String) : Bool
-      kotlin_spring_mapping_route_file?(content) ||
-        stomp_route_file?(content) ||
-        graphql_route_file?(content) ||
-        kotlin_functional_router_file?(content) ||
-        spring_gateway_route_file?(content) ||
-        spring_controller_interface_candidate_file?(content)
+      dynamic_candidate = @meta_mappings.each_key.any? { |name| content.includes?("@#{name}") } ||
+                          @meta_candidates.each_key.any? { |name| content.includes?("@#{name}") }
+      return false unless self.class.spring_route_marker_in_code?(content) || dynamic_candidate
+
+      code = Noir::KotlinSourceMask.visible(content)
+      self.class.spring_route_marker_in_code?(code) ||
+        @meta_mappings.each_key.any? { |name| code.includes?("@#{name}") } ||
+        @meta_candidates.each_key.any? { |name| code.includes?("@#{name}") }
     end
 
     private def collect_meta_mappings(file_list : Array(String),

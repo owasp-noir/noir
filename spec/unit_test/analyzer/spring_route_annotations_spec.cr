@@ -121,3 +121,11 @@ describe "Spring route annotation evidence" do
     end
   end
 end
+
+describe "Analyzer::Kotlin::Spring.source_has_route_marker?" do
+  it "rejects route names that appear only in comments or literals" do
+    Analyzer::Kotlin::Spring.source_has_route_marker?("// @GetMapping(\"/fake\")").should be_false
+    Analyzer::Kotlin::Spring.source_has_route_marker?("val doc = \"\"\"@GetMapping(\"/fake\")\"\"\"").should be_false
+    Analyzer::Kotlin::Spring.source_has_route_marker?("@GetMapping(\"/live\") fun live() = \"\"").should be_true
+  end
+end
