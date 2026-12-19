@@ -67,7 +67,7 @@ module Analyzer::Clojure
       trailing = Noir::ClojureScanner.skip_ws_and_comments(source, route_end + 1, end_index)
       return unless trailing == end_index
 
-      route = decode_string(source.byte_slice(route_start + 1, route_end - route_start - 1))
+      route = Noir::ClojureScanner.decode_string_literal(source.byte_slice(route_start, route_end - route_start + 1))
       {method, route}
     end
 
@@ -325,10 +325,6 @@ module Analyzer::Clojure
         sym, after = Noir::ClojureScanner.read_symbol(source, i, end_index, commas: false)
         {sym, Noir::ClojureScanner.skip_ws_and_comments(source, after, end_index, commas: false)}
       end
-    end
-
-    private def decode_string(raw : String) : String
-      raw.gsub(/\\(.)/, "\\1")
     end
 
     private def emit_endpoint(content : String, path : String, offset : Int32, method : String, route : String, seen : Set(String))
