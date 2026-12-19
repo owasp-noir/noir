@@ -23,6 +23,7 @@ module Analyzer::Go
     @cobra_command_pattern_cache = Hash(String, Tuple(Regex, Regex)).new
     @pflag_pattern_cache = Hash(String, Regex).new
     @urfave_pattern_cache = Hash(String, Tuple(Regex, Regex, Regex)).new
+    @kingpin_pattern_cache = Hash(String, Regex).new
 
     # Any of these in a file means it participates in the CLI surface.
     FRAMEWORK_IMPORTS = [
@@ -145,7 +146,6 @@ module Analyzer::Go
     # (or `sub := cmd.Command(...)` for nesting) maps a new receiver var onto
     # a command URL, and `.Flag(...)`/`.Arg(...)` calls on a *known* receiver
     # attribute a param to that command — never to a sticky "current" command.
-    KINGPIN_NEW_RE     = /(\w+)\s*:?=\s*kingpin\.New\s*\(/
     KINGPIN_COMMAND_RE = /(\w+)\s*:?=\s*(\w+)\s*\.\s*Command\s*\(\s*"([^"]+)"/
     KINGPIN_FLAG_RE    = /(\w+)\s*\.\s*Flag\s*\(\s*"([^"]+)"\s*,/
     KINGPIN_ARG_RE     = /(\w+)\s*\.\s*Arg\s*\(\s*"([^"]+)"\s*,/
@@ -224,7 +224,7 @@ module Analyzer::Go
         end
 
         if content_matches?(content, KINGPIN_IMPORT_RE)
-          scan_kingpin(calls, path, endpoints, kingpin_cmd_urls(calls, root_url))
+          scan_kingpin(calls, path, endpoints, kingpin_cmd_urls(calls, root_url, content))
         end
 
         if content_matches?(content, MITCHELLH_IMPORT_RE)
@@ -984,10 +984,24 @@ module Analyzer::Go
     # chain (the root `app` plus every `Command(...)`-declared subcommand)
     # onto its command URL. Built as two forward passes so a subcommand can
     # itself parent a nested subcommand declared further down the file.
-    private def kingpin_cmd_urls(lines : Array(String), root_url : String) : Hash(String, String)
+    private def kingpin_new_pattern(content : String) : Regex?
+      aliases = Noir::GoCalleeExtractor.extract_import_aliases(content).compact_map do |name, path|
+        name if path == "github.com/alecthomas/kingpin" || path == "gopkg.in/alecthomas/kingpin.v2"
+      end.sort!
+      return if aliases.empty?
+
+      key = aliases.join('\0')
+      @kingpin_pattern_cache.put_if_absent(key) do
+        package_names = aliases.map { |name| Regex.escape(name) }.join("|")
+        Regex.new("(\\w+)\\s*:?=\\s*(?:#{package_names})\\.New\\s*\\(")
+      end
+    end
+
+    private def kingpin_cmd_urls(lines : Array(String), root_url : String, content : String) : Hash(String, String)
       urls = {} of String => String
+      new_pattern = kingpin_new_pattern(content)
       lines.each do |line|
-        if m = line.match(KINGPIN_NEW_RE)
+        if new_pattern && (m = line.match(new_pattern))
           urls[m[1]] = root_url
         end
       end
