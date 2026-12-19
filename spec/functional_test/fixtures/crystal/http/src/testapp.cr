@@ -47,6 +47,12 @@ server = HTTP::Server.new do |context|
   doc = "context.request.query_params[\"ghost\"]"
 end
 
+# A path-like string inside a case expression does not make it an HTTP route.
+case "request.path"
+when "/quoted-case-ghost"
+  puts "documentation"
+end
+
 # Unrelated case (e.g. status/enum handling) that happens to contain a path-like literal.
 # The analyzer's indent-tracked `case ...request.path` scope must ignore `when` here
 # so we don't emit a false-positive endpoint for "/not-a-real-route".
