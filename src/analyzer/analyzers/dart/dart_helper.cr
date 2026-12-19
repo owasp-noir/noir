@@ -112,10 +112,14 @@ module Analyzer::Dart
 
     # Char index of the first comma at paren/brace/bracket depth zero
     # between `start` and `limit`, or nil when the call has a single
-    # argument.
-    def first_top_level_comma(text : String, start : Int32, limit : Int32) : Int32?
+    # argument. Pass `offsets` when scanning repeated calls in one source;
+    # otherwise the char-to-byte lookup can revisit the file prefix each time.
+    def first_top_level_comma(text : String,
+                              start : Int32,
+                              limit : Int32,
+                              offsets : Noir::CharOffsets? = nil) : Int32?
       depth = 0
-      each_code_char(text, start, limit) do |c, i|
+      each_code_char(text, start, limit, offsets) do |c, i|
         case c
         when '(', '{', '['
           depth += 1

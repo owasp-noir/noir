@@ -512,7 +512,7 @@ module Analyzer::Dart
       else
         verbs = method == "all" ? ANY_ROUTE_HTTP_METHODS : [HTTP_METHOD_MAP[method]?].compact
         return if verbs.empty?
-        handler_start = Helper.first_top_level_comma(co.content, open_paren + 1, close_paren).try { |comma| comma + 1 }
+        handler_start = Helper.first_top_level_comma(co.content, open_paren + 1, close_paren, co).try { |comma| comma + 1 }
         callees = fco && args.size >= 2 && handler_start ? handler_callees(args[1], fco, handler_start, close_paren, path, line) : [] of Noir::DartCalleeExtractor::Entry
         params = args.size >= 2 && handler_start ? handler_params(args[1], co, handler_start, close_paren, defs) : [] of Param
         verbs.each do |verb|
