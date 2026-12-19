@@ -189,12 +189,11 @@ module Analyzer::Specification
     private def implicit_subtype_refs_json(doc : SpecDoc(JSON::Any), base_ref : String, mapped : Array(String)) : Array(String)
       refs = [] of String
       return refs unless schemas = doc.root["components"]?.try(&.["schemas"]?).try(&.as_h?)
-      base = schema_pointer(base_ref)
-      return refs if base.empty?
+      return refs if schema_ref_key(doc, base_ref).ends_with?("\u0000")
       schemas.each do |name, schema|
-        ref = "#/components/schemas/#{name}"
-        next if mapped.any? { |item| schema_pointer(item) == schema_pointer(ref) }
-        next unless json_allof_refs?(schema, base)
+        ref = "#/components/schemas/#{schema_ref_name(name.to_s)}"
+        next if mapped.any? { |item| schema_ref_key(doc, item) == schema_ref_key(doc, ref) }
+        next unless json_allof_refs?(doc, schema, base_ref)
         refs << ref
       end
       refs
@@ -203,37 +202,49 @@ module Analyzer::Specification
     private def implicit_subtype_refs_yaml(doc : SpecDoc(YAML::Any), base_ref : String, mapped : Array(String)) : Array(String)
       refs = [] of String
       return refs unless schemas = doc.root[YAML::Any.new("components")]?.try(&.[YAML::Any.new("schemas")]?).try(&.as_h?)
-      base = schema_pointer(base_ref)
-      return refs if base.empty?
+      return refs if schema_ref_key(doc, base_ref).ends_with?("\u0000")
       schemas.each do |name, schema|
-        ref = "#/components/schemas/#{name}"
-        next if mapped.any? { |item| schema_pointer(item) == schema_pointer(ref) }
-        next unless yaml_allof_refs?(schema, base)
+        ref = "#/components/schemas/#{schema_ref_name(name.to_s)}"
+        next if mapped.any? { |item| schema_ref_key(doc, item) == schema_ref_key(doc, ref) }
+        next unless yaml_allof_refs?(doc, schema, base_ref)
         refs << ref
       end
       refs
     end
 
-    private def json_allof_refs?(schema : JSON::Any, base_pointer : String) : Bool
+    private def json_allof_refs?(doc : SpecDoc(JSON::Any), schema : JSON::Any, base_ref : String) : Bool
       return false unless parts = schema["allOf"]?.try(&.as_a?)
       parts.any? do |part|
         next false unless part.as_h?
         ref = part["$ref"]?.try(&.as_s?)
-        ref ? schema_pointer(ref) == base_pointer : false
+        ref ? schema_ref_key(doc, ref) == schema_ref_key(doc, base_ref) : false
       end
     end
 
-    private def yaml_allof_refs?(schema : YAML::Any, base_pointer : String) : Bool
+    private def yaml_allof_refs?(doc : SpecDoc(YAML::Any), schema : YAML::Any, base_ref : String) : Bool
       return false unless parts = schema[YAML::Any.new("allOf")]?.try(&.as_a?)
       parts.any? do |part|
         ref = part.as_h?.try(&.[YAML::Any.new("$ref")]?).try(&.as_s?)
-        ref ? schema_pointer(ref) == base_pointer : false
+        ref ? schema_ref_key(doc, ref) == schema_ref_key(doc, base_ref) : false
       end
     end
 
-    private def schema_pointer(ref : String) : String
-      _, pointer = split_ref(ref)
-      pointer
+    # Preserve the source document when comparing discriminator refs: two
+    # files may both define `#/components/schemas/Base` independently.
+    private def schema_ref_key(doc : SpecDoc, ref : String) : String
+      file, pointer = split_ref(ref)
+      source = if file.empty?
+                 File.expand_path(doc.path)
+               elsif file.matches?(REMOTE_REF)
+                 file
+               else
+                 File.expand_path(file, File.dirname(doc.path))
+               end
+      "#{source}\u0000#{pointer}"
+    end
+
+    private def schema_ref_name(name : String) : String
+      name.gsub("~", "~0").gsub("/", "~1")
     end
 
     # Standard Path Item operations, plus OAS 3.2 `additionalOperations`, of
