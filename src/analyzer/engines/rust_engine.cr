@@ -68,23 +68,23 @@ module Analyzer::Rust
     # and also empty when the scan has no matching manifest at all — in which
     # case `path_under_crate_roots?` waves everything through, so a source
     # tree checked out without its manifest keeps working exactly as before.
-    private def crate_roots : Array(String)
+    private def crate_roots : Set(String)
       @crate_roots_mutex.synchronize do
         @crate_roots ||= compute_crate_roots
       end
     end
 
-    @crate_roots : Array(String)?
+    @crate_roots : Set(String)?
     @crate_roots_mutex = Mutex.new
 
-    private def compute_crate_roots : Array(String)
+    private def compute_crate_roots : Set(String)
       dependencies = crate_dependencies
-      return [] of String if dependencies.empty?
+      return Set(String).new if dependencies.empty?
 
-      roots = [] of String
+      roots = Set(String).new
       cargo_manifest_index.manifests.each do |manifest|
         next unless dependencies.any? { |name| Noir::CargoDependency.declares?(manifest.content, name) }
-        roots << manifest.root unless roots.includes?(manifest.root)
+        roots << manifest.root
       end
       roots
     end
@@ -160,7 +160,7 @@ module Analyzer::Rust
     # every file under a dependent crate's directory read a workspace root's
     # whole tree (`lib/**` of qdrant: 18 MB parsed for a 1 MB actix crate)
     # because the root package lists the dependency.
-    private def path_under_crate_roots?(path : String, roots : Array(String)) : Bool
+    private def path_under_crate_roots?(path : String, roots : Set(String)) : Bool
       return true if roots.empty?
 
       expanded = Noir::PathScope.expand(path)
