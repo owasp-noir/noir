@@ -87,8 +87,15 @@ module Analyzer::Python
     # Deepest directory above `path` holding a Python project marker, else its scan base
     # — the app a file belongs to in a monorepo.
     protected def python_project_root(path : String) : String
-      dirs = @python_project_dirs ||= PROJECT_MARKERS.flat_map { |m| get_files_by_basename(m) }
-        .map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }.to_set
+      dirs = @python_project_dirs ||= begin
+        roots = Set(String).new
+        PROJECT_MARKERS.each do |marker|
+          get_files_by_basename(marker).each do |file|
+            roots << Noir::PathScope.normalize_root(File.dirname(file))
+          end
+        end
+        roots
+      end
       dir = File.dirname(Noir::PathScope.expand(path))
       loop do
         return dir if dirs.includes?(dir)
