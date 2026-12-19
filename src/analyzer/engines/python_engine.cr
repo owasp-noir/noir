@@ -1334,10 +1334,23 @@ module Analyzer::Python
         end
         bound
       end
-      table = conflict ? nil : Noir::PythonLiteralTable.module_binding(lines, name)
+      module_lines = conflict ? [] of ::String : python_module_code_lines(lines)
+      table = conflict ? nil : Noir::PythonLiteralTable.module_binding(module_lines, name)
       @python_module_table_checked << key
       @python_module_table_cache[key] = table
       table
+    end
+
+    private def python_module_code_lines(lines : Array(::String)) : Array(::String)
+      docstrings = Helper.docstring_line_flags(lines)
+      lines.map_with_index do |line, index|
+        trimmed = line.lstrip
+        if docstrings[index]? || trimmed.starts_with?("\"\"\"") || trimmed.starts_with?("'''")
+          ""
+        else
+          Helper.strip_python_comment(line)
+        end
+      end
     end
 
     # The `def` and calls of the function `name` in every scanned source, as
