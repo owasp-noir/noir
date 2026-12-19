@@ -20,10 +20,18 @@ module Analyzer::Specification::OpenAPIContract
   # declaration replaces the matching path-level one, including its schema
   # and required flag; add_param's normal dedupe retains the first value.
   private def override_inherited_params(params : Array(Param), operation_params : Array(Param))
+    indices = {} of Tuple(String, String) => Int32
+    params.each_with_index do |param, index|
+      key = parameter_identity(param.name, param.param_type)
+      indices[key] = index unless indices.has_key?(key)
+    end
+
     operation_params.each do |param|
-      if index = params.index(param)
+      key = parameter_identity(param.name, param.param_type)
+      if index = indices[key]?
         params[index] = param
       else
+        indices[key] = params.size
         params << param
       end
     end

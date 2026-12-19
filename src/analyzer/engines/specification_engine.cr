@@ -84,6 +84,8 @@ module Analyzer::Specification
     # costs one failed read rather than one per occurrence.
     @external_json_docs = {} of String => SpecDoc(JSON::Any)?
     @external_yaml_docs = {} of String => SpecDoc(YAML::Any)?
+    @request_schema_json_cache = {} of String => ParamSchema?
+    @request_schema_yaml_cache = {} of String => ParamSchema?
     @reported_refs = Set(String).new
     @real_ref_bases : Array(String)? = nil
 
@@ -849,6 +851,32 @@ module Analyzer::Specification
       arr.compact_map(&.as_s?).reject(&.empty?)
     end
 
+    # Required-property lists are queried for every property in a schema.
+    # Convert them once to keep membership checks constant-time.
+    protected def string_set(node : JSON::Any?) : Set(String)
+      values = Set(String).new
+      if entries = node.try(&.as_a?)
+        entries.each do |entry|
+          if value = entry.as_s?
+            values << value
+          end
+        end
+      end
+      values
+    end
+
+    protected def string_set(node : YAML::Any?) : Set(String)
+      values = Set(String).new
+      if entries = node.try(&.as_a?)
+        entries.each do |entry|
+          if value = entry.as_s?
+            values << value
+          end
+        end
+      end
+      values
+    end
+
     # Lines of every match of `re`, by capture-1 value, in document order, in
     # one pass. `JSON::Any` keeps no positions, so array-shaped configs (Ocelot
     # `Routes[]`, KrakenD `endpoints[]`) find a route's line by its own value;
@@ -909,8 +937,16 @@ module Analyzer::Specification
     # `Endpoint` exists.
     protected def push_param_once(params : Array(Param), param : Param) : Nil
       return if param.name.empty?
-      return if params.any? { |existing| existing.name == param.name && existing.param_type == param.param_type }
+      identity = parameter_identity(param.name, param.param_type)
+      return if params.any? { |existing| parameter_identity(existing.name, existing.param_type) == identity }
       params << param
+    end
+
+    # HTTP header field names are case-insensitive, unlike query, cookie and
+    # body property names. Use the same identity for extraction and OAS
+    # parameter overrides while preserving the first spelling for output.
+    protected def parameter_identity(name : String, param_type : String) : Tuple(String, String)
+      {param_type == "header" ? name.downcase : name, param_type}
     end
 
     # Appends a valueless `Param` unless an equal one is already present.
@@ -925,7 +961,8 @@ module Analyzer::Specification
       param = Param.new(name, "", param_type)
       param.schema = schema
       param.required = required
-      if index = params.index(param)
+      identity = parameter_identity(name, param_type)
+      if index = params.index { |existing| parameter_identity(existing.name, existing.param_type) == identity }
         existing = params[index]
         existing.schema ||= schema
         existing.required = required if existing.required.nil?
@@ -938,8 +975,7 @@ module Analyzer::Specification
     protected def request_schema(doc : SpecDoc(T), schema : T, location : String, depth : Int32 = 0) : ParamSchema? forall T
       return if depth > 8 || schema.as_h?.nil?
       if ref = schema["$ref"]?.try(&.as_s?)
-        return unless resolved = resolve_request_schema(doc, ref)
-        return request_schema(resolved[1], resolved[0], location, depth + 1)
+        return request_schema_ref(doc, ref, location, depth)
       end
       properties = schema["properties"]?.try(&.as_h?)
       type = schema["type"]?.try(&.as_s?) || ("object" if properties)
@@ -950,7 +986,7 @@ module Analyzer::Specification
         raw if raw.is_a?(ParamSchema::Scalar)
       end
       children = properties.try do |props|
-        required = schema["required"]?.try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String
+        required = string_set(schema["required"]?)
         params = [] of Param
         props.each do |name, property|
           next if read_only_property?(property)
@@ -959,6 +995,23 @@ module Analyzer::Specification
         params
       end
       ParamSchema.new(type, enum_values: values, properties: children, items: items)
+    end
+
+    # Reused component schemas are common across operations. Memoize only
+    # `$ref` roots, leaving inline schemas cheap and avoiding repeated tree
+    # construction for shared request models.
+    private def request_schema_ref(doc : SpecDoc(JSON::Any), ref : String, location : String, depth : Int32) : ParamSchema?
+      key = "#{File.expand_path(doc.path)}\u0000#{ref}\u0000#{location}\u0000#{depth}"
+      return @request_schema_json_cache[key] if @request_schema_json_cache.has_key?(key)
+      resolved = resolve_request_schema(doc, ref)
+      @request_schema_json_cache[key] = resolved ? request_schema(resolved[1], resolved[0], location, depth + 1) : nil
+    end
+
+    private def request_schema_ref(doc : SpecDoc(YAML::Any), ref : String, location : String, depth : Int32) : ParamSchema?
+      key = "#{File.expand_path(doc.path)}\u0000#{ref}\u0000#{location}\u0000#{depth}"
+      return @request_schema_yaml_cache[key] if @request_schema_yaml_cache.has_key?(key)
+      resolved = resolve_request_schema(doc, ref)
+      @request_schema_yaml_cache[key] = resolved ? request_schema(resolved[1], resolved[0], location, depth + 1) : nil
     end
 
     private def resolve_request_schema(doc : SpecDoc(JSON::Any), ref : String)

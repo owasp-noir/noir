@@ -66,7 +66,11 @@ module Analyzer::Specification
         next unless channel_h = channel_obj.as_h?
         OPERATIONS_2X.each do |op|
           next unless op_obj = channel_h[op]?
+          next unless op_obj.as_h?
           params = [] of Param
+          Noir::URLPath.each_name(channel_name.to_s, Noir::URLPath::BRACE_WORD) do |name|
+            add_param(params, name, "path", required: true)
+          end
           if message = op_obj["message"]?
             collect_message_payload_json(root, message, params)
           end
@@ -87,7 +91,7 @@ module Analyzer::Specification
         method = case action
                  when "send"    then "SEND"
                  when "receive" then "RECEIVE"
-                 else                action.upcase
+                 else                next
                  end
 
         channel_ref = op_h["channel"]?
@@ -95,6 +99,9 @@ module Analyzer::Specification
         next if channel_path.empty?
 
         params = [] of Param
+        Noir::URLPath.each_name(channel_path, Noir::URLPath::BRACE_WORD) do |name|
+          add_param(params, name, "path", required: true)
+        end
         channel = resolved_channel_json(root, channel_ref)
         collect_v3_messages_json(root, op_h, channel, params)
         collect_ws_query_json(root, channel, params)
@@ -109,11 +116,12 @@ module Analyzer::Specification
         # Try to read `address` from the referenced channel, else
         # use the last path segment as the channel key.
         if resolved = resolve_ref_json(root, ref)
+          return "" unless resolved.as_h?
           if addr = resolved["address"]?.try(&.as_s?)
             return addr
           end
+          return channel_name_from_ref(ref) if ref.starts_with?("#/channels/")
         end
-        return ref.split('/').last
       end
       if addr = channel_ref["address"]?.try(&.as_s?)
         return addr
@@ -252,7 +260,11 @@ module Analyzer::Specification
         next unless channel_h = channel_obj.as_h?
         OPERATIONS_2X.each do |op|
           next unless op_obj = channel_h[YAML::Any.new(op)]?
+          next unless op_obj.as_h?
           params = [] of Param
+          Noir::URLPath.each_name(channel_name.to_s, Noir::URLPath::BRACE_WORD) do |name|
+            add_param(params, name, "path", required: true)
+          end
           if message_node = op_obj[YAML::Any.new("message")]?
             collect_message_payload_yaml(root, message_node, params)
           end
@@ -274,7 +286,7 @@ module Analyzer::Specification
         method = case action
                  when "send"    then "SEND"
                  when "receive" then "RECEIVE"
-                 else                action.upcase
+                 else                next
                  end
 
         channel_ref = op_h[YAML::Any.new("channel")]?
@@ -282,6 +294,9 @@ module Analyzer::Specification
         next if channel_path.empty?
 
         params = [] of Param
+        Noir::URLPath.each_name(channel_path, Noir::URLPath::BRACE_WORD) do |name|
+          add_param(params, name, "path", required: true)
+        end
         channel = resolved_channel_yaml(root, channel_ref)
         collect_v3_messages_yaml(root, op_h, channel, params)
         collect_ws_query_yaml(root, channel, params)
@@ -295,13 +310,14 @@ module Analyzer::Specification
       if ref_node = channel_ref[YAML::Any.new("$ref")]?
         if ref = ref_node.as_s?
           if resolved = resolve_ref_yaml(root, ref)
+            return "" unless resolved.as_h?
             if addr_node = resolved[YAML::Any.new("address")]?
               if addr = addr_node.as_s?
                 return addr
               end
             end
+            return channel_name_from_ref(ref) if ref.starts_with?("#/channels/")
           end
-          return ref.split('/').last
         end
       end
       if addr_node = channel_ref[YAML::Any.new("address")]?
@@ -415,6 +431,13 @@ module Analyzer::Specification
     end
 
     # --- shared ---------------------------------------------------------
+
+    private def channel_name_from_ref(ref : String) : String
+      _, pointer = split_ref(ref)
+      segments = pointer.split('/')
+      return "" unless segments.size == 3 && segments[1] == "channels"
+      segments[2].gsub("~1", "/").gsub("~0", "~")
+    end
 
     private def push_endpoint(channel : String, method : String, params : Array(Param), protocol : String?, details : Details)
       endpoint = if params.empty?
