@@ -1258,6 +1258,7 @@ module Analyzer::Elixir
       # cheap substring so the common `get "/…"` lines skip the rest.
       if line.includes?("socket")
         line.scan(/(?:^|[^.\w])socket\s*(?:\(\s*)?['"](.+?)['"]\s*,\s*(.+?)\s*/) do |match|
+          next unless absolute_route_path?(match[1])
           tmp = Endpoint.new(scoped_route_path(scope_prefix, match[1]), "GET")
           tmp.protocol = "ws"
           endpoints << tmp
@@ -1266,11 +1267,13 @@ module Analyzer::Elixir
 
       if line.includes?("live")
         line.scan(/(?:^|[^.\w])live\s*(?:\(\s*)?['"](.+?)['"]\s*,\s*(.+?)\s*/) do |match|
+          next unless absolute_route_path?(match[1])
           endpoints << Endpoint.new(scoped_route_path(scope_prefix, match[1]), "GET")
         end
 
         if line.includes?("live_dashboard")
           line.scan(/(?:^|[^.\w])live_dashboard\s*(?:\(\s*)?['"](.+?)['"]/) do |match|
+            next unless absolute_route_path?(match[1])
             endpoints << Endpoint.new(scoped_route_path(scope_prefix, match[1]), "GET")
           end
         end
@@ -1278,6 +1281,7 @@ module Analyzer::Elixir
 
       if line.includes?("forward")
         line.scan(/(?:^|[^.\w])forward\s*(?:\(\s*)?['"](.+?)['"](?:\s*,\s*(?:to:\s*)?([A-Z]\w*(?:\.[A-Z]\w*)*))?/) do |match|
+          next unless absolute_route_path?(match[1])
           next if (target = match[2]?) && resolve_plug_router(target, scope_module, @plug_routers)
           endpoints << Endpoint.new(forward_mount_url(scoped_route_path(scope_prefix, match[1])), "ANY")
         end
@@ -1285,29 +1289,37 @@ module Analyzer::Elixir
 
       if line.includes?("match")
         if via_match = line.match(/(?:^|[^.\w])match\s*(?:\(\s*)?['"]([^'"]+)['"]\s*,\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*,\s*:(\w+[!?]?)[^\]]*via:\s*\[([^\]]+)\]/)
-          path = scoped_route_path(scope_prefix, via_match[1])
-          controller = scoped_controller(scope_module, via_match[2])
-          controller_action = via_match[3]
-          via_match[4].scan(/:(\w+)/) do |method_match|
-            http_method = method_match[1].upcase
-            @route_map[route_map_key(base, http_method, path)] = ControllerAction.new(controller, controller_action)
-            endpoints << Endpoint.new(path, http_method)
+          if absolute_route_path?(via_match[1])
+            path = scoped_route_path(scope_prefix, via_match[1])
+            controller = scoped_controller(scope_module, via_match[2])
+            controller_action = via_match[3]
+            via_match[4].scan(/:(\w+)/) do |method_match|
+              http_method = method_match[1].upcase
+              @route_map[route_map_key(base, http_method, path)] = ControllerAction.new(controller, controller_action)
+              endpoints << Endpoint.new(path, http_method)
+            end
           end
         end
 
         if match = line.match(/(?:^|[^.\w])match\s*(?:\(\s*)?:(\w+|\*)\s*,\s*['"]([^'"]+)['"]\s*,\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|unquote\(\s*\w+\s*\))\s*,\s*:(\w+[!?]?)/)
-          http_methods = match_route_methods(match[1])
-          path = scoped_route_path(scope_prefix, match[2])
-          controller_action = match[4]
-          controller = resolve_unquoted_ref(match[3], string_bindings)
-          http_methods.each do |http_method|
-            @route_map[route_map_key(base, http_method, path)] = ControllerAction.new(scoped_controller(scope_module, controller), controller_action) if controller
-            endpoints << Endpoint.new(path, http_method)
+          if absolute_route_path?(match[2])
+            http_methods = match_route_methods(match[1])
+            path = scoped_route_path(scope_prefix, match[2])
+            controller_action = match[4]
+            controller = resolve_unquoted_ref(match[3], string_bindings)
+            http_methods.each do |http_method|
+              @route_map[route_map_key(base, http_method, path)] = ControllerAction.new(scoped_controller(scope_module, controller), controller_action) if controller
+              endpoints << Endpoint.new(path, http_method)
+            end
           end
         end
       end
 
       endpoints
+    end
+
+    private def absolute_route_path?(path : String) : Bool
+      path.starts_with?('/')
     end
 
     # Expand a (possibly multi-line) `resources` macro into the REST
@@ -1325,6 +1337,7 @@ module Analyzer::Elixir
       return {endpoints, nil} unless match
 
       resource_path = match[2]
+      return {endpoints, nil} unless absolute_route_path?(resource_path)
       base_path = scoped_route_path(scope_prefix, resource_path)
       controller = resolve_unquoted_ref(match[3], string_bindings)
       # `only:`/`except:` may sit behind other options (`as:`, `param:`,
@@ -1438,6 +1451,7 @@ module Analyzer::Elixir
       return unless line.includes?(route_macro)
       pattern = STANDARD_ROUTE_PATTERNS[route_macro]
       line.scan(pattern) do |match|
+        next unless absolute_route_path?(match[1])
         full_path = scoped_route_path(scope_prefix, match[1])
         endpoint = Endpoint.new(full_path, http_method)
         if (controller = resolve_unquoted_ref(match[2], string_bindings)) && (action = match[3]?)

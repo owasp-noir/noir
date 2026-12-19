@@ -106,3 +106,27 @@ describe "Phoenix singular resources" do
     ])
   end
 end
+
+describe "Phoenix route path validation" do
+  it "ignores route-like calls without absolute paths across the DSL" do
+    routes = scan_phoenix_routes({
+      "lib/app_web/router.ex" => <<-ELIXIR,
+        defmodule AppWeb.Router do
+          use AppWeb, :router
+          get "users", UserController, :index
+          socket "users", UserSocket
+          live "dashboard", DashboardLive
+          live_dashboard "admin"
+          forward "mailbox", MailboxPlug
+          match "status", StatusController, :show, via: [:get]
+          match :get, "status", StatusController, :show
+          resource "session", SessionController
+          resources "users", UserController
+          get "/health", HealthController, :show
+        end
+        ELIXIR
+    })
+
+    routes.should eq(["GET /health"])
+  end
+end
