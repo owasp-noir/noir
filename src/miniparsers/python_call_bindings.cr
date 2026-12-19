@@ -111,8 +111,9 @@ module Noir::PythonCallBindings
     def_re = /\A\s*(?:async\s+)?def\s+#{Regex.escape(name)}\s*\(/
     sites = [] of Site
     lines.each_with_index do |line, i|
-      text = code(line)
-      next if !text.matches?(word) || docstrings[i]?
+      next if docstrings[i]?
+      text = code_without_strings(line)
+      next unless text.matches?(word)
       if text.matches?(/\A\s*(?:from|import)\s/)
         return if text.matches?(/\b#{Regex.escape(name)}\s+as\b/)
         next
@@ -146,6 +147,52 @@ module Noir::PythonCallBindings
   # `line` without a trailing `#` comment.
   def self.code(line : String) : String
     Noir::LineComment.strip(line, '#')
+  end
+
+  # `line` with comments and quoted values removed. Call-site counting must
+  # ignore helper names mentioned in defaults, messages, and documentation;
+  # otherwise an ordinary string reference invalidates a real call graph.
+  private def self.code_without_strings(line : String) : String
+    bytes = line.to_slice
+    builder = String::Builder.new
+    copied_to = 0
+    i = 0
+    while i < bytes.size
+      byte = bytes[i]
+      if byte == '#'.ord
+        builder.write(bytes[copied_to, i - copied_to])
+        return builder.to_s
+      elsif byte == '"'.ord || byte == '\''.ord
+        builder.write(bytes[copied_to, i - copied_to])
+        quote = byte
+        triple = i + 2 < bytes.size && bytes[i + 1] == byte && bytes[i + 2] == byte
+        i += triple ? 3 : 1
+        while i < bytes.size
+          if bytes[i] == '\\'.ord
+            i += 2
+          elsif bytes[i] == quote
+            if triple
+              if i + 2 < bytes.size && bytes[i + 1] == quote && bytes[i + 2] == quote
+                i += 3
+                break
+              end
+              i += 1
+            else
+              i += 1
+              break
+            end
+          else
+            i += 1
+          end
+        end
+        builder << ' '
+        copied_to = i
+      else
+        i += 1
+      end
+    end
+    builder.write(bytes[copied_to, bytes.size - copied_to])
+    builder.to_s
   end
 
   private def self.indent(line : String) : Int32
