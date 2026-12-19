@@ -61,6 +61,12 @@ expected_endpoints << giraffe_endpoint_with_callees("/mixed-extension", "GET", [
   Callee.new("text", line: 5),
 ])
 
+fallback_methods.each do |method|
+  expected_endpoints << giraffe_endpoint_with_callees("/method-chain-string", method, [] of Param, [
+    Callee.new("text", line: 60),
+  ])
+end
+
 tester = FunctionalTester.new("fixtures/fsharp/giraffe_callees/", {
   :techs     => 1,
   :endpoints => expected_endpoints.size,
@@ -125,4 +131,12 @@ end
 
 it "does not treat helper names containing subRoute as mounts", tags: "functional" do
   tester.app.endpoints.any? { |endpoint| endpoint.url == "/helper/child" }.should be_false
+end
+
+it "ignores method chains inside string literals", tags: "functional" do
+  methods = tester.app.endpoints
+    .select { |endpoint| endpoint.url == "/method-chain-string" }
+    .map(&.method)
+
+  methods.should eq(fallback_methods)
 end

@@ -55,3 +55,6 @@ let helper_subRoute prefix handler = handler
 
 let unrelatedSubRouteApp =
     helper_subRoute "/helper" (route "/child" >=> text "not mounted")
+
+let stringMethodApp =
+    ("POST >=>", route "/method-chain-string" >=> text "plain") |> snd
