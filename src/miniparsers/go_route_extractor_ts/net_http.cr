@@ -1,16 +1,16 @@
 # Part of Noir::TreeSitterGoRouteExtractor: net/http ServeMux registrations.
 module Noir
   module TreeSitterGoRouteExtractor
-    # Local collection of net/http import aliases (supports default "http",
-    # aliased `h "net/http"`, etc). Mirrors the logic in GoCalleeExtractor
-    # but kept private here to avoid widening any public surface and to stay
-    # isolated from other miniparsers.
+    # Collects net/http and httptest aliases in one pass. The net/http package
+    # supports its default name and aliases; httptest also supports dot imports
+    # for identifying test-server calls.
     # `root` is passed in so the caller's parse is reused: this used to
     # open its own `parse_go` and its only caller then opened a second
     # one over the same buffer, i.e. two full tree-sitter parses per
     # candidate `.go` file.
-    private def collect_http_aliases(root : LibTreeSitter::TSNode, source : String) : Set(String)
+    private def collect_http_aliases(root : LibTreeSitter::TSNode, source : String) : Tuple(Set(String), Set(String))
       aliases = Set(String).new
+      httptest_aliases = Set(String).new
       Noir::TreeSitter.walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "import_spec"
 
@@ -26,21 +26,50 @@ module Noir
           end
         end
 
-        next unless path = import_path
-        next unless path == "net/http"
-        name = alias_name || "http"
-        next if name.empty? || name == "_" || name == "."
-        aliases << name
+        case import_path
+        when "net/http"
+          name = alias_name || "http"
+          next if name.empty? || name == "_" || name == "."
+          aliases << name
+        when "net/http/httptest"
+          name = alias_name || (Noir::TreeSitter.node_text(node, source).lstrip.starts_with?('.') ? "." : "httptest")
+          next if name == "_"
+          httptest_aliases << (name == "." ? "" : name)
+        end
       end
       if aliases.empty? && source.includes?("net/http")
         aliases << "http"
       end
-      aliases
+      {aliases, httptest_aliases}
     end
 
     private def unquote_like(text : String) : String
       return text[1...-1] if text.size >= 2 && ((text.starts_with?("\"") && text.ends_with?("\"")) || (text.starts_with?("`") && text.ends_with?("`")))
       text
+    end
+
+    private def httptest_server_call?(function : LibTreeSitter::TSNode, source : String, aliases : Set(String)) : Bool
+      found = false
+      Noir::TreeSitter.walk(function) do |node|
+        next unless Noir::TreeSitter.node_type(node) == "call_expression"
+        callee = Noir::TreeSitter.field(node, "function") || next
+
+        method = case Noir::TreeSitter.node_type(callee)
+                 when "selector_expression"
+                   operand = Noir::TreeSitter.field(callee, "operand") || next
+                   next unless aliases.includes?(Noir::TreeSitter.node_text(operand, source))
+                   field = Noir::TreeSitter.field(callee, "field") || next
+                   Noir::TreeSitter.node_text(field, source)
+                 when "identifier"
+                   next unless aliases.includes?("")
+                   Noir::TreeSitter.node_text(callee, source)
+                 else
+                   next
+                 end
+
+        found = true if HTTPTEST_SERVER_METHODS.includes?(method)
+      end
+      found
     end
 
     # Extracts routes registered directly against the Go standard library
@@ -79,14 +108,13 @@ module Noir
     # first keeps the tree-sitter parse for the files that can actually
     # match.
     NET_HTTP_HANDLE_MARKER_RE = Regex.union("Handle")
+    HTTPTEST_SERVER_METHODS   = {"NewServer", "NewUnstartedServer", "NewTLSServer"}
     # A function that serves its mux with `httptest.NewServer` builds a
     # mock for a test (gitea's `models/unittest/mock_http.go`, outside any
     # `_test.go` file): its registrations are never routes of the program.
     # `httptest.NewRecorder` is not a server; production code may use it.
     # The mux lookup stays within its function. A mux returned to a caller that serves it with
     # httptest still contributes routes.
-    HTTPTEST_SERVER = /\bhttptest\s*\.\s*New(?:Unstarted|TLS)?Server\s*\(/
-
     NET_HTTP_HOST_RE = /\A[A-Za-z0-9](?:[A-Za-z0-9.\-]*[A-Za-z0-9])?(?::\d+)?\z/
 
     # Necessary condition for `extract_net_http_routes` to return
@@ -105,7 +133,7 @@ module Noir
       return routes unless net_http_route_source?(source)
 
       Noir::TreeSitter.parse_go(source) do |root|
-        http_aliases = collect_http_aliases(root, source)
+        http_aliases, httptest_aliases = collect_http_aliases(root, source)
         next if http_aliases.empty?
 
         string_values = collect_string_values(root, source)
@@ -122,7 +150,7 @@ module Noir
         local_functions = Hash(String, LibTreeSitter::TSNode).new
         local_methods = Hash(String, LibTreeSitter::TSNode).new
         mock_rows = [] of Range(Int32, Int32)
-        check_mocks = source.includes?("httptest")
+        check_mocks = !httptest_aliases.empty? && HTTPTEST_SERVER_METHODS.any? { |method| source.includes?(method) }
         Noir::TreeSitter.each_named_child(root) do |child|
           case Noir::TreeSitter.node_type(child)
           when "function_declaration"
@@ -136,8 +164,7 @@ module Noir
           else
             next
           end
-          if check_mocks && (text = Noir::TreeSitter.node_text(child, source)).matches?(HTTPTEST_SERVER) &&
-             Noir::CComments.strip(text, raw_quotes: "`").matches?(HTTPTEST_SERVER)
+          if check_mocks && httptest_server_call?(child, source, httptest_aliases)
             mock_rows << (Noir::TreeSitter.node_start_row(child)..Noir::TreeSitter.node_end_row(child))
           end
         end

@@ -493,9 +493,11 @@ module Analyzer::Go
     # Directory of the scanned package `file_path` imports as `alias_name`.
     private def import_dir(file_path : String, alias_name : String, file_contents_cache : Hash(String, String)) : String?
       return if @import_dirs.empty?
-      aliases = @import_aliases_cache[file_path]? || begin
-        content = file_contents_cache[file_path]? || read_file_content(file_path)
-        @import_aliases_cache[file_path] = Noir::GoCalleeExtractor.extract_import_aliases(content)
+      aliases = @mutex.synchronize do
+        @import_aliases_cache[file_path] ||= begin
+          content = file_contents_cache[file_path]? || read_file_content(file_path)
+          Noir::GoCalleeExtractor.extract_import_aliases(content)
+        end
       end
       import_path = aliases[alias_name]?
       return unless import_path
@@ -514,15 +516,17 @@ module Analyzer::Go
                                       package_files : Hash(String, Array(String)),
                                       file_contents_cache : Hash(String, String)) : Tuple(String, String)?
       dir = qualifier.empty? ? File.dirname(from_file) : (import_dir(from_file, qualifier, file_contents_cache) || return)
-      index = @router_helper_files[dir] ||= begin
-        found = Hash(String, String).new
-        package_files[dir]?.try &.each do |path|
-          next if go_test_path?(path)
-          file_contents_cache[path]?.try &.scan(ROUTER_HELPER_DECL_RE) do |m|
-            found[m[1]] ||= path if m[2].matches?(ROUTER_PARAM_RE)
+      index = @mutex.synchronize do
+        @router_helper_files[dir] ||= begin
+          found = Hash(String, String).new
+          package_files[dir]?.try &.each do |path|
+            next if go_test_path?(path)
+            file_contents_cache[path]?.try &.scan(ROUTER_HELPER_DECL_RE) do |m|
+              found[m[1]] ||= path if m[2].matches?(ROUTER_PARAM_RE)
+            end
           end
+          found
         end
-        found
       end
       path = index[name]? || return
       return if path == from_file

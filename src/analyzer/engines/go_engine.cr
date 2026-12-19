@@ -18,6 +18,7 @@ module Analyzer::Go
     @go_test_module_roots : Set(String)?
     @go_module_root_by_dir = Hash(String, String?).new
     @go_module_root_mutex = Mutex.new
+    @go_test_module_roots_mutex = Mutex.new
 
     # `module github.com/acme/app/tests`: a module named for a test tree is
     # built by the test run only. Infisical's integration-test module keeps
@@ -78,14 +79,16 @@ module Analyzer::Go
     # in the scan. A scan started at such a module keeps it: that is the
     # project being asked about.
     private def go_test_module_roots : Set(String)
-      @go_test_module_roots ||= get_files_by_basename("go.mod").compact_map do |go_mod|
-        next if base_relative_path(go_mod) == "/go.mod"
-        name = read_file_content(go_mod).match(GO_MODULE_LINE_RE).try(&.[1]) || next
-        next unless GO_TEST_MODULE_NAMES.includes?(name.split('/').last)
-        go_slash_path(Noir::PathScope.expand(File.dirname(go_mod))).rstrip('/') + "/"
-      rescue File::Error | IO::Error
-        nil
-      end.to_set
+      @go_test_module_roots_mutex.synchronize do
+        @go_test_module_roots ||= get_files_by_basename("go.mod").compact_map do |go_mod|
+          next if base_relative_path(go_mod) == "/go.mod"
+          name = read_file_content(go_mod).match(GO_MODULE_LINE_RE).try(&.[1]) || next
+          next unless GO_TEST_MODULE_NAMES.includes?(name.split('/').last)
+          go_slash_path(Noir::PathScope.expand(File.dirname(go_mod))).rstrip('/') + "/"
+        rescue File::Error | IO::Error
+          nil
+        end.to_set
+      end
     end
 
     private def go_slash_path(path : String) : String
@@ -172,6 +175,12 @@ module Analyzer::Go
   abstract class GoEngine < Analyzer
     include GoRouteDetails
     @cached_go_sources : Hash(String, String)?
+    @go_modules : Array(Tuple(String, String))?
+    @go_modules_mutex = Mutex.new
+    @import_path_by_dir = Hash(String, String?).new
+    @import_path_by_dir_mutex = Mutex.new
+
+    GO_RECEIVER_DECLARATION_RE = /\bfunc\s*\(\s*[^)]+\)\s*(?!func\b)[\p{L}_][\p{L}\p{Nd}_]*\s*\(/
 
     # Conventional test-only trees that `go build` still compiles when
     # they are ordinary packages: `test/`, `tests/`, `e2e/`.
@@ -1306,6 +1315,7 @@ module Analyzer::Go
     # passes a single `IMPORT_MARKER` constant, so the cardinality here is
     # one entry; the Hash just keeps the memo honest if that changes.
     @import_marker_regexes = Hash(String, Regex).new
+    @route_matcher_mutex = Mutex.new
 
     # An analyzer may name more than one import path when a framework is
     # shipped under several of them — a maintained hard fork exposing the
@@ -1318,14 +1328,23 @@ module Analyzer::Go
     # constant itself as the memo key rather than allocating a joined one.
     private def import_marker_regex(import_marker : String | Array(String)) : Regex
       key = import_marker.is_a?(String) ? import_marker : import_marker.join('\n')
-      @import_marker_regexes[key] ||= Regex.union(import_markers(import_marker))
+      @route_matcher_mutex.synchronize do
+        @import_marker_regexes[key] ||= Regex.union(import_markers(import_marker))
+      end
     end
 
     private def framework_import?(content : String, import_marker : String | Array(String)) : Bool
       return false unless content_matches?(content, import_marker_regex(import_marker))
-      markers = import_markers(import_marker)
-      Noir::GoCalleeExtractor.extract_import_aliases(content).each_value.any? do |import_path|
-        markers.any? { |marker| import_path == marker || import_path.starts_with?("#{marker}/") }
+      imports = Noir::GoCalleeExtractor.extract_import_aliases(content)
+      if import_marker.is_a?(String)
+        prefix = "#{import_marker}/"
+        imports.each_value.any? do |import_path|
+          import_path == import_marker || import_path.starts_with?(prefix)
+        end
+      else
+        imports.each_value.any? do |import_path|
+          import_marker.any? { |marker| import_path == marker || import_path.starts_with?("#{marker}/") }
+        end
       end
     end
 
@@ -1353,7 +1372,9 @@ module Analyzer::Go
       return true if verb_calls && content_matches?(content, GO_HTTP_ROUTE_CALL_RE)
       extra_methods.any? do |method|
         # A chain broken after the dot (`router.\n  Methods(m).\n  Handler(h)`).
-        method_regex = @extra_method_regexes[method] ||= /\.\s*#{Regex.escape(method)}\s*\(/
+        method_regex = @route_matcher_mutex.synchronize do
+          @extra_method_regexes[method] ||= /\.\s*#{Regex.escape(method)}\s*\(/
+        end
         content_matches?(content, method_regex)
       end
     end
@@ -1536,16 +1557,16 @@ module Analyzer::Go
     def collect_package_controller_methods(file_contents : Hash(String, String)) : Hash(String, Hash(String, Array(String)))
       result = Hash(String, Hash(String, Array(String))).new
       # Cheap gate: a file with controller methods must contain a method
-      # receiver. gofmt always writes those as `func (recv Type) Name(`,
-      # so files without `func (` can't define controller methods and
-      # are skipped before paying for a tree-sitter parse. The parses run
+      # receiver. The regex accepts Go's optional whitespace after `func`
+      # and requires the receiver's method name, so compact declarations
+      # are found without admitting ordinary function literals. The parses run
       # on the worker threads; the merge below stays in file order.
-      receivers = file_contents.keys.select { |path| file_contents[path].includes?("func (") }
+      receivers = file_contents.keys.select { |path| content_matches?(file_contents[path], GO_RECEIVER_DECLARATION_RE) }
       parsed = prefetch_sources(receivers, file_contents) do |_path, content|
         Noir::TreeSitterGoRouteExtractor.extract_controller_methods(content)
       end
       file_contents.each do |path, content|
-        next unless content.includes?("func (")
+        next unless content_matches?(content, GO_RECEIVER_DECLARATION_RE)
         methods = parsed[path]? || Noir::TreeSitterGoRouteExtractor.extract_controller_methods(content)
         next if methods.empty?
         dir = File.dirname(path)
@@ -1574,7 +1595,7 @@ module Analyzer::Go
       result = Hash(String, Hash(String, Array(Noir::GoCalleeExtractor::FunctionBody))).new
       return result unless callees_needed?
       file_contents.each do |path, content|
-        next unless content.includes?("func (")
+        next unless content_matches?(content, GO_RECEIVER_DECLARATION_RE)
         methods = Noir::GoCalleeExtractor.collect_method_bodies(content, path)
         next if methods.empty?
         dir = File.dirname(path)
@@ -1803,50 +1824,63 @@ module Analyzer::Go
     end
 
     private def collect_go_modules : Array(Tuple(String, String))
-      modules = [] of Tuple(String, String)
-      # Basename index instead of a full `file_map` walk: this runs once
-      # per Go analyzer, and on a monorepo the `.go` module files are a
-      # handful of entries out of tens of thousands. No `File.directory?`
-      # either — the detector only registers regular files.
-      get_files_by_basename("go.mod").each do |path|
-        # Scan-base-relative: a `vendor` directory *above* the base is
-        # not this project's vendor tree, and matching it dropped the
-        # module map (and with it 13 of the fixture tree's 276
-        # endpoints) for any checkout that lived under one.
-        next if base_relative_path(path).includes?("/vendor/")
+      @go_modules_mutex.synchronize do
+        @go_modules ||= begin
+          modules = [] of Tuple(String, String)
+          # Basename index instead of a full `file_map` walk: a monorepo's
+          # `.go` module files are a handful of entries out of tens of
+          # thousands. No `File.directory?` either — the detector only
+          # registers regular files.
+          get_files_by_basename("go.mod").each do |path|
+            # Scan-base-relative: a `vendor` directory *above* the base is
+            # not this project's vendor tree, and matching it dropped the
+            # module map (and with it 13 of the fixture tree's 276
+            # endpoints) for any checkout that lived under one.
+            next if base_relative_path(path).includes?("/vendor/")
 
-        begin
-          content = read_file_content(path)
-        rescue IO::Error
-          next
+            begin
+              content = read_file_content(path)
+            rescue IO::Error
+              next
+            end
+
+            match = content.match(/^\s*module\s+(\S+)/m)
+            next unless match
+            modules << {match[1], Noir::PathScope.expand(File.dirname(path))}
+          end
+
+          modules.sort_by! { |(_module_path, dir)| -dir.size }
+          modules
         end
-
-        match = content.match(/^\s*module\s+(\S+)/m)
-        next unless match
-        modules << {match[1], Noir::PathScope.expand(File.dirname(path))}
       end
-
-      modules.sort_by! { |(_module_path, dir)| -dir.size }
-      modules
     end
 
     private def import_path_for_dir(dir : String, modules : Array(Tuple(String, String))) : String?
       expanded_dir = Noir::PathScope.expand(dir)
-      modules.each do |module_path, module_dir|
-        next unless expanded_dir == module_dir || expanded_dir.starts_with?("#{module_dir}/")
+      @import_path_by_dir_mutex.synchronize do
+        if @import_path_by_dir.has_key?(expanded_dir)
+          @import_path_by_dir[expanded_dir]
+        else
+          import_path = nil.as(String?)
+          modules.each do |module_path, module_dir|
+            next unless expanded_dir == module_dir || expanded_dir.starts_with?("#{module_dir}/")
 
-        rel = expanded_dir[module_dir.size..].lstrip("/")
-        return rel.empty? ? module_path : "#{module_path}/#{rel}"
+            rel = expanded_dir[module_dir.size..].lstrip("/")
+            import_path = rel.empty? ? module_path : "#{module_path}/#{rel}"
+            break
+          end
+
+          # No go.mod covers this directory. Older trees (and GOPATH-era
+          # checkouts) still import packages by their full path
+          # (`"github.com/acme/app/controllers"`) while the sources sit at
+          # `<scan base>/controllers`. Without a module path, cross-package
+          # builder calls (`controllers.RegisterX(api.Group("/products"))`)
+          # cannot be tied to the package that declares the builder, and the
+          # routes come out unprefixed.
+          import_path ||= modless_import_index[expanded_dir]?
+          @import_path_by_dir[expanded_dir] = import_path
+        end
       end
-
-      # No go.mod covers this directory. Older trees (and GOPATH-era
-      # checkouts) still import packages by their full path
-      # (`"github.com/acme/app/controllers"`) while the sources sit at
-      # `<scan base>/controllers`. Without a module path, cross-package
-      # builder calls (`controllers.RegisterX(api.Group("/products"))`)
-      # cannot be tied to the package that declares the builder, and the
-      # routes come out unprefixed.
-      modless_import_index[expanded_dir]?
     end
 
     # `{expanded dir => import path}` for packages no go.mod covers.

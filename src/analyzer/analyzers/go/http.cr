@@ -35,22 +35,25 @@ module Analyzer::Go
     # written.
     # A mux passed through more than one helper before mounting is treated as a root mux.
     @mux_param_prefixes = Hash(String, Array(String?)).new
+    @mux_param_prefix_mutex = Mutex.new
 
     private def mux_param_prefixes(function : String, index : Int32, file_contents : Hash(String, String)) : Array(String?)
-      @mux_param_prefixes.put_if_absent("#{function}/#{index}") do
-        prefixes = [] of String?
-        call = /(?<![\w])#{Regex.escape(function)}\s*\(/
-        file_contents.each_value do |content|
-          next unless content.includes?(function)
-          lines = content.lines
-          lines.each_with_index do |line, row|
-            next if line.lstrip.starts_with?("func ") || line.lstrip.starts_with?("//")
-            next unless m = line.match(call)
-            arg = call_argument(lines[row, 6].join('\n')[m.end..], index) || next
-            prefixes << (arg.matches?(/\A\w+\z/) ? caller_mount_prefix(lines, row, arg) : "")
+      @mux_param_prefix_mutex.synchronize do
+        @mux_param_prefixes.put_if_absent("#{function}/#{index}") do
+          prefixes = [] of String?
+          call = /(?<![\w])#{Regex.escape(function)}\s*\(/
+          file_contents.each_value do |content|
+            next unless content.includes?(function)
+            lines = content.lines
+            lines.each_with_index do |line, row|
+              next if line.lstrip.starts_with?("func ") || line.lstrip.starts_with?("//")
+              next unless m = line.match(call)
+              arg = call_argument(lines[row, 6].join('\n')[m.end..], index) || next
+              prefixes << (arg.matches?(/\A\w+\z/) ? caller_mount_prefix(lines, row, arg) : "")
+            end
           end
+          prefixes.empty? ? [""] of String? : prefixes.uniq
         end
-        prefixes.empty? ? [""] of String? : prefixes.uniq
       end
     end
 

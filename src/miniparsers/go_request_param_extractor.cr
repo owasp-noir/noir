@@ -210,12 +210,22 @@ module Noir::GoRequestParamExtractor
   # `req`, gin's `c.Request`, echo's `c.Request()`. `Header.Get("X")`,
   # `Header.Values("X")` and `Header["X"]`; not a `Header["X"] = v` write,
   # nor `w.Header().Get` (the response's own headers).
-  HEADER_READ_RE = /\.Header\s*(?:\.\s*(?:Get|Values)\s*\(\s*["`]([^"`]+)["`]|\[\s*["`]([^"`]+)["`]\s*\](?!\s*=[^=]))/
+  HEADER_READ_RE          = /\.Header\s*(?:\.\s*(?:Get|Values)\s*\(\s*["`]([^"`]+)["`]|\[\s*["`]([^"`]+)["`]\s*\])/
+  MAP_INDEX_ASSIGNMENT_RE = /\A\s*(?:<<=|>>=|&\^=|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|=(?:[^=]|$))/
+
+  private def map_index_write?(text : String, match_end : Int32) : Bool
+    text[match_end..].matches?(MAP_INDEX_ASSIGNMENT_RE)
+  end
 
   # Every header `text` reads, as `header` params. Shared by the Go
   # adapters whose handlers see a `*http.Request`.
   def header_params(text : String) : Array(Param)
-    text.scan(HEADER_READ_RE).map { |m| Param.new(m[1]? || m[2], "", "header") }
+    params = [] of Param
+    text.scan(HEADER_READ_RE) do |m|
+      next if m[2]? && map_index_write?(text, m.end(0))
+      params << Param.new(m[1]? || m[2], "", "header")
+    end
+    params
   end
 
   # A read off the parsed query string: stdlib `URL.Query()` or echo's
@@ -223,7 +233,12 @@ module Noir::GoRequestParamExtractor
   QUERY_READ_RE = /\.(?:URL\s*\.\s*Query|QueryParams)\s*\(\s*\)\s*(?:\.\s*Get\s*\(\s*["`]([^"`]+)["`]|\[\s*["`]([^"`]+)["`]\s*\])/
 
   def query_params(text : String) : Array(Param)
-    text.scan(QUERY_READ_RE).map { |m| Param.new(m[1]? || m[2], "", "query") }
+    params = [] of Param
+    text.scan(QUERY_READ_RE) do |m|
+      next if m[2]? && map_index_write?(text, m.end(0))
+      params << Param.new(m[1]? || m[2], "", "query")
+    end
+    params
   end
 
   # Function and method tables restricted to `dirs`, behind the `func ` /
@@ -1076,6 +1091,7 @@ module Noir::GoRequestParamExtractor
     return header_params(text) unless requests
     params = [] of Param
     text.scan(HEADER_READ_RE) do |m|
+      next if m[2]? && map_index_write?(text, m.end(0))
       head = text[0, m.begin]
       receiver = head.match(/([A-Za-z_]\w*)(?:\s*\(\s*\))?\s*\z/).try(&.[1]) || next
       next unless requests.includes?(receiver) || receiver == "Request"
