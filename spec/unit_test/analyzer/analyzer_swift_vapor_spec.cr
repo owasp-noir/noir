@@ -129,6 +129,13 @@ describe "swift vapor analyzer" do
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
 
+  it "preserves commas in nested and generic route arguments" do
+    instance = Analyzer::Swift::Vapor.new(create_test_options)
+
+    instance.parse_route_path("\"items\", .fragment(Foo<Bar, Baz>.value), \":id\"")
+      .should eq("/items/.fragment(Foo<Bar, Baz>.value)/:id")
+  end
+
   it "composes chained grouped() calls and verbs called on a group expression" do
     instance = Analyzer::Swift::Vapor.new(create_test_options)
 
