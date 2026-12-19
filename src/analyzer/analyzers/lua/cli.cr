@@ -102,7 +102,7 @@ module Analyzer::Lua
             if line.includes?("argument") && (m = line.match(ARGUMENT)) && var_urls.has_key?(m[1])
               fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(m[2], "", "argument"))
             end
-            if m = line.match(ARG_IDX)
+            if line.includes?("arg") && line.includes?('[') && (m = line.match(ARG_IDX))
               fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
             end
             if line.includes?("cliargs") && (m = line.match(CLIARGS_CTOR))
@@ -117,7 +117,7 @@ module Analyzer::Lua
             if line.includes?("add_flag") && (m = line.match(CLIARGS_FLAG)) && var_urls.has_key?(m[1])
               fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(cliargs_opt_long(m[2]), "", "flag"))
             end
-            if emit_env
+            if emit_env && line.includes?("getenv")
               line.scan(GET_ENV) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
             end
           end
