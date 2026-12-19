@@ -61,7 +61,10 @@ module Analyzer::Elixir
     @mix_dirs = [] of String
 
     def analyze
-      @mix_dirs = get_files_by_basename("mix.exs").map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }
+      @mix_dirs = get_files_by_basename("mix.exs")
+        .map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }
+        .uniq!
+        .sort_by!(&.size)
       per_file = ordered_file_scan { |path| collect(path) }
 
       # Schemas in the same Mix project share an object namespace. Projects
@@ -102,7 +105,10 @@ module Analyzer::Elixir
     # umbrella's apps share its root, side-by-side projects do not.
     private def mix_project_root(path : String) : String
       expanded = Noir::PathScope.expand(path)
-      @mix_dirs.select { |dir| Noir::PathScope.under_normalized_root?(expanded, dir) }.min_by?(&.size) || configured_base_for(path)
+      @mix_dirs.each do |dir|
+        return dir if Noir::PathScope.under_normalized_root?(expanded, dir)
+      end
+      configured_base_for(path)
     end
 
     # Collection replaces the per-file walk; `analyze` drives everything.
