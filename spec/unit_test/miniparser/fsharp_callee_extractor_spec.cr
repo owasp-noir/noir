@@ -92,4 +92,18 @@ describe Noir::FsharpCalleeExtractor do
       {"Real.call", 73},
     ])
   end
+
+  it "ignores calls inside continued regular strings" do
+    body = <<-FSHARP
+      let ignored = "continued \
+        Ignored.continuedString()
+      "
+      Real.call()
+      FSHARP
+
+    callees = Noir::FsharpCalleeExtractor.callees_for_body(body, "Program.fs", 80)
+    callees.map { |name, _, line| {name, line} }.should eq([
+      {"Real.call", 83},
+    ])
+  end
 end
