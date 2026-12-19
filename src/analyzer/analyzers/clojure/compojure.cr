@@ -228,10 +228,44 @@ module Analyzer::Clojure
     private def compojure_aliases(source : String) : Set(String)
       aliases = Set{"compojure.core", "compojure.api.sweet", "compojure.api.resource"}
       code = Noir::ClojureScanner.mask_code(source)
-      code.scan(/\[(compojure\.(?:core|api\.sweet|api\.resource))\s+:as\s+([A-Za-z_][\w.\-]*)/) do |match|
-        aliases << match[2]
+      i = 0
+      limit = code.bytesize
+      while i < limit
+        if code.byte_at(i).unsafe_chr == '['
+          vector_end = Noir::ClojureScanner.find_matching_delimiter(code, i, '[', ']', limit)
+          if vector_end > i
+            namespace_start = Noir::ClojureScanner.skip_ws_and_comments(code, i + 1, vector_end)
+            namespace, after_namespace = Noir::ClojureScanner.read_symbol(code, namespace_start, vector_end)
+            if aliases.includes?(namespace)
+              scan_compojure_libspec_options(code, after_namespace, vector_end, aliases)
+            end
+            i = vector_end + 1
+          else
+            i += 1
+          end
+        else
+          i += 1
+        end
       end
       aliases
+    end
+
+    private def scan_compojure_libspec_options(source : String, start : Int32, limit : Int32, aliases : Set(String))
+      i = start
+      while i < limit
+        i = Noir::ClojureScanner.skip_ws_and_comments(source, i, limit)
+        break if i >= limit
+        option, after_option = Noir::ClojureScanner.read_symbol(source, i, limit)
+        value_start = Noir::ClojureScanner.skip_ws_and_comments(source, after_option, limit)
+        break if value_start >= limit
+        if option == ":as"
+          alias_name, after_alias = Noir::ClojureScanner.read_symbol(source, value_start, limit)
+          aliases << alias_name unless alias_name.empty?
+          i = after_alias
+        else
+          i = resource_end_of_value(source, value_start, limit)
+        end
+      end
     end
 
     private def compojure_form?(symbol : String, aliases : Set(String)) : Bool
