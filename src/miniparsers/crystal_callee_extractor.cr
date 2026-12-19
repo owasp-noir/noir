@@ -117,7 +117,6 @@ module Noir::CrystalCalleeExtractor
                    when '{'.ord          then '}'.ord.to_u8
                    when '<'.ord          then '>'.ord.to_u8
                    when '/'.ord, '|'.ord then opener
-                   else                       nil
                    end
           if closer
             percent_open = opener if opener != closer
