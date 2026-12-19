@@ -22,6 +22,7 @@ module Analyzer::Python
     @visited_url_lists = Set(Tuple(String, String, String)).new
     @url_lists_in_progress = Set(Tuple(String, String)).new
     @django_app_config_path_cache = Hash(::String, ::String).new
+    @django_app_config_candidates : Array(::String)?
     @visited_app_config_paths = Set(::String).new
 
     # Regular expressions for extracting Django URL configurations
@@ -1265,11 +1266,12 @@ module Analyzer::Python
       exact_name_re = Regex.new("^\\s*name\\s*=\\s*[r]?['\"]#{escaped_label}['\"]")
       tail_name_re = Regex.new("^\\s*name\\s*=\\s*[r]?['\"][^'\"]*\\.#{escaped_label}['\"]")
 
-      candidates = python_source_files.select do |file|
-        base = File.basename(file)
-        base == "apps.py" || base == "config.py"
+      candidates = @django_app_config_candidates ||= begin
+        python_source_files.select do |file|
+          base = File.basename(file)
+          base == "apps.py" || base == "config.py"
+        end.sort_by! { |file| {file.ends_with?("/config.py") ? 0 : 1, file.count('/'), file} }
       end
-      candidates.sort_by! { |file| {file.ends_with?("/config.py") ? 0 : 1, file.count('/'), file} }
 
       candidates.each do |file|
         begin
