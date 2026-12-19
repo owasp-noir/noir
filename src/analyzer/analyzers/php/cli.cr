@@ -45,6 +45,7 @@ module Analyzer::Php
     # Symfony-Console-flavored mini-grammar Artisan parses itself:
     # `name {arg} {arg? : desc} {arg=default} {--flag} {--flag=default : desc}`.
     ARTISAN_SIGNATURE = /protected\s+(?:static\s+)?\$signature\s*=\s*(['"])((?:\\.|(?!\1).)*)\1/
+    ARTISAN_SIGNATURE_DECL = /protected\s+(?:static\s+)?\$signature\s*=/
     ARTISAN_TOKEN     = /\{\s*([^{}]*?)\s*\}/
 
     # Robo (consolidation/Robo task runner): a `@command <name>` docblock
@@ -97,13 +98,14 @@ module Analyzer::Php
           # `@command` tag lives in a docblock, so it alone reads the raw text.
           content = Noir::PhpCalleeExtractor.strip_comments(raw)
           next unless cli_evidence?(content)
+          code = Noir::PhpLexer.new(content).masked.join
 
           binary = php_binary_name(path)
           root_url = "cli://#{binary}"
-          emit_env = !content.matches?(WEB_FRAMEWORK_RE)
-          has_artisan = content.matches?(ARTISAN_SIGNATURE)
-          has_robo = content.matches?(ROBO_MARKER)
-          has_wp = content.matches?(WP_MARKER)
+          emit_env = !code.matches?(WEB_FRAMEWORK_RE)
+          has_artisan = code.matches?(ARTISAN_SIGNATURE_DECL)
+          has_robo = code.matches?(ROBO_MARKER)
+          has_wp = code.matches?(WP_MARKER)
           lines = content.lines
 
           scan(lines, path, root_url, endpoints, emit_env)
@@ -121,11 +123,12 @@ module Analyzer::Php
     end
 
     private def cli_evidence?(content : String) : Bool
-      content.includes?("Symfony\\Component\\Console") || content.matches?(/\bextends\s+Command\b/) ||
-        content.matches?(AS_COMMAND_OPEN) || content.matches?(GETOPT) || content.matches?(ARGV_INDEX) ||
-        content.includes?("League\\CLImate") || content.includes?("Minicli\\") ||
-        content.matches?(ARTISAN_SIGNATURE) || content.matches?(ROBO_MARKER) ||
-        content.matches?(WP_ADD_COMMAND) || content.matches?(/extends\s+WP_CLI_Command\b/)
+      code = Noir::PhpLexer.new(content).masked.join
+      code.includes?("Symfony\\Component\\Console") || code.matches?(/\bextends\s+Command\b/) ||
+        code.matches?(AS_COMMAND_OPEN) || code.matches?(/\bgetopt\s*\(/) || code.matches?(/\$argv\s*\[/) ||
+        code.includes?("League\\CLImate") || code.includes?("Minicli\\") ||
+        code.matches?(ARTISAN_SIGNATURE_DECL) || code.matches?(ROBO_MARKER) ||
+        code.matches?(WP_MARKER) || code.matches?(/extends\s+WP_CLI_Command\b/)
     end
 
     # `->setName(...)` names the command when the fluent chain starts at
