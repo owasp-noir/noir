@@ -65,7 +65,8 @@ module Analyzer::Cpp
       # documentation snippets are not picked up as real endpoints.
       source = Noir::CppCalleeExtractor.strip_comments(source)
       lines = source.split("\n")
-      line_offsets = line_start_offsets(source)
+      line_index = Noir::CppCalleeExtractor::LineIndex.new(source)
+      line_offsets = line_index.line_starts
       bp_prefixes = source.includes?("CROW_BP_ROUTE") ? blueprint_prefixes(source) : nil
 
       route_matches = [] of Tuple(Int32, Symbol, Regex::MatchData)
@@ -126,7 +127,7 @@ module Analyzer::Cpp
         methods << "GET" if methods.empty?
 
         route_limit = route_matches[route_index + 1]?.try(&.[0]) || source.bytesize
-        handler_block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, search_start, route_limit)
+        handler_block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, search_start, route_limit, line_index: line_index)
         route_params = handler_block ? collect_params_from_block(handler_block[0]) : [] of Param
         route_callees = if include_callee && handler_block
                           Noir::CppCalleeExtractor.callees_for_body(handler_block[0], path, handler_block[1])
@@ -150,18 +151,6 @@ module Analyzer::Cpp
         break if found
       end
       found
-    end
-
-    private def line_start_offsets(source : String) : Array(Int32)
-      offsets = [0]
-      ptr = source.to_unsafe
-      bytesize = source.bytesize
-      index = 0
-      while index < bytesize
-        offsets << index + 1 if ptr[index] == 10
-        index += 1
-      end
-      offsets
     end
 
     # Builds the effective URL prefix for every blueprint declared in `source`,

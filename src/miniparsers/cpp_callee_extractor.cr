@@ -32,6 +32,24 @@ module Noir::CppCalleeExtractor
   MEMBER_CALL_REGEX = /([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:->|\.)\s*[A-Za-z_][A-Za-z0-9_]*)+)\s*(?:<[^;\n{}]*>)?\s*\(/
   BARE_CALL_REGEX   = /(?<![A-Za-z0-9_:.>])([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^;\n{}]*>)?\s*\(/
 
+  # A per-file byte-offset index for endpoint and handler locations. Recounting
+  # newlines from byte zero for every route costs O(file_size × route_count).
+  class LineIndex
+    getter line_starts : Array(Int32)
+
+    def initialize(source : String)
+      @line_starts = [0]
+      source.each_byte.with_index do |byte, index|
+        @line_starts << index + 1 if byte == '\n'.ord.to_u8
+      end
+    end
+
+    def line_number(byte_offset : Int32) : Int32
+      return 1 if byte_offset <= 0
+      @line_starts.bsearch_index { |start| start > byte_offset } || @line_starts.size
+    end
+  end
+
   def callees_for_body(body : String, file_path : String, start_line : Int32) : Array(Entry)
     entries = [] of Entry
     in_block_comment = false
@@ -45,7 +63,8 @@ module Noir::CppCalleeExtractor
     entries.uniq
   end
 
-  def extract_block_after(source : String, start_index : Int32, limit : Int32 = source.bytesize) : Tuple(String, Int32)?
+  def extract_block_after(source : String, start_index : Int32, limit : Int32 = source.bytesize,
+                          *, line_index : LineIndex? = nil) : Tuple(String, Int32)?
     open_index = find_next_code_char(source, '{', start_index, limit)
     return unless open_index
 
@@ -54,10 +73,11 @@ module Noir::CppCalleeExtractor
 
     # open_index/close_index are BYTE offsets (the scanners use byte_at); slice
     # by bytes — char-indexing here corrupts/crashes on multi-byte UTF-8 source.
-    {source.byte_slice(open_index + 1, close_index - open_index - 1), line_number_for(source, open_index)}
+    {source.byte_slice(open_index + 1, close_index - open_index - 1), line_number_for(source, open_index, line_index)}
   end
 
-  def extract_lambda_block_after(source : String, start_index : Int32, limit : Int32 = source.bytesize) : Tuple(String, Int32)?
+  def extract_lambda_block_after(source : String, start_index : Int32, limit : Int32 = source.bytesize,
+                                 *, line_index : LineIndex? = nil) : Tuple(String, Int32)?
     open_index = find_next_code_char(source, '{', start_index, limit)
     return unless open_index
     return if find_next_code_char(source, ';', start_index, open_index)
@@ -66,7 +86,7 @@ module Noir::CppCalleeExtractor
     close_index = find_matching_delimiter(source, open_index, '{', '}', limit)
     return unless close_index
 
-    {source.byte_slice(open_index + 1, close_index - open_index - 1), line_number_for(source, open_index)}
+    {source.byte_slice(open_index + 1, close_index - open_index - 1), line_number_for(source, open_index, line_index)}
   end
 
   def find_next_code_char(source : String, target : Char, start_index : Int32, limit : Int32 = source.bytesize) : Int32?
@@ -167,7 +187,7 @@ module Noir::CppCalleeExtractor
   # Body of the first definition of free function `name` in `source` (not a
   # call site, member call or prototype) as `{body, line}`. Run it on
   # comment-stripped source: a commented-out definition would otherwise win.
-  def function_body(source : String, name : String) : Tuple(String, Int32)?
+  def function_body(source : String, name : String, *, line_index : LineIndex? = nil) : Tuple(String, Int32)?
     return if name.empty?
     offset = 0
     while start = source.byte_index(name, offset)
@@ -195,7 +215,7 @@ module Noir::CppCalleeExtractor
       next unless body_open && definition_tail?(source.byte_slice(close_paren + 1, body_open - close_paren - 1))
       body_close = find_matching_delimiter(source, body_open, '{', '}')
       next unless body_close
-      return {source.byte_slice(body_open + 1, body_close - body_open - 1), line_number_for(source, body_open)}
+      return {source.byte_slice(body_open + 1, body_close - body_open - 1), line_number_for(source, body_open, line_index)}
     end
 
     nil
@@ -215,7 +235,8 @@ module Noir::CppCalleeExtractor
     true
   end
 
-  def line_number_for(source : String, index : Int32) : Int32
+  def line_number_for(source : String, index : Int32, line_index : LineIndex? = nil) : Int32
+    return line_index.line_number(index) if line_index
     1 + source.to_slice[0, index].count('\n'.ord.to_u8)
   end
 
