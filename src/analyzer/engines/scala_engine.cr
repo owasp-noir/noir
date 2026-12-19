@@ -6,6 +6,8 @@ require "./file_scan_engine"
 
 module Analyzer::Scala
   abstract class ScalaEngine < FileScanEngine
+    SCALA_ROUTE_INTERPOLATION_RE = /\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/
+
     # `.scala` sources from the extension index, minus common test source sets
     # (Specs/Suites build throwaway route tables nothing serves). Subclasses
     # that need a custom scan shape can override `analyze` and call this
@@ -96,6 +98,14 @@ module Analyzer::Scala
     # comment inside `parameter(/* x */ "q")` cannot hide the literal.
     protected def scala_code_text(lexer : Noir::ScalaLexer) : String
       lexer.code.join
+    end
+
+    # Route interpolations that name a single variable are path parameters,
+    # not literal `$` segments. Keep the route syntax used by each adapter.
+    protected def normalize_scala_route_interpolations(route : String) : String
+      route.gsub(SCALA_ROUTE_INTERPOLATION_RE) do |_, match|
+        ":#{match[1]? || match[2]}"
+      end
     end
 
     private def body_after_scala_opening_brace(code_lines : Array(String),
