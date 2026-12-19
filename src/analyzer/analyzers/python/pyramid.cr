@@ -63,88 +63,79 @@ module Analyzer::Python
     def analyze
       route_map = RouteMap.new
 
-      python_files = python_source_files
-      base_paths.each do |current_base_path|
-        python_files.each do |path|
-          next unless path_under_root?(path, current_base_path)
+      each_python_source do |path, current_base_path|
 
-          content = read_file_content(path)
-          next unless content.includes?("pyramid") || content.includes?(".add_route") || content.includes?(".add_static_view")
+        content = read_file_content(path)
+        next unless content.includes?("pyramid") || content.includes?(".add_route") || content.includes?(".add_static_view")
 
-          extract_route_declarations(content, path, route_map, current_base_path)
-          extract_static_views(content, path)
-        end
+        extract_route_declarations(content, path, route_map, current_base_path)
+        extract_static_views(content, path)
       end
 
-      base_paths.each do |current_base_path|
-        python_files.each do |path|
-          next unless path_under_root?(path, current_base_path)
-          next if base_relative_path(path).includes?("/site-packages/")
-          next if python_test_path?(path)
-          @logger.debug "Analyzing #{path}"
+      each_python_source do |path, current_base_path|
+        @logger.debug "Analyzing #{path}"
 
-          content = read_file_content(path)
-          next unless content.includes?("pyramid") || content.includes?(".add_view")
+        content = read_file_content(path)
+        next unless content.includes?("pyramid") || content.includes?(".add_view")
 
-          lines = content.lines
-          in_docstring = Helper.docstring_line_flags(lines)
-          lines.each_with_index do |line, line_index|
-            next if line.lstrip.starts_with?('#') || in_docstring[line_index]? ||
-                    line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+        lines = content.lines
+        in_docstring = Helper.docstring_line_flags(lines)
+        lines.each_with_index do |line, line_index|
+          next if line.lstrip.starts_with?('#') || in_docstring[line_index]? ||
+                  line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
 
-            # @view_config(route_name="name", request_method="GET")
-            if vc = match_view_config(lines, line_index)
-              route_name, methods = vc
-              route_name ||= class_view_defaults_route_name(lines, line_index)
-              next if route_name.nil?
-              route_key = {current_base_path, route_name}
-              next unless route_map.has_key?(route_key)
-              route_path, _, route_methods = route_map[route_key]
-              methods = route_methods if methods.empty?
-              methods = ["GET"] if methods.empty?
+          # @view_config(route_name="name", request_method="GET")
+          if vc = match_view_config(lines, line_index)
+            route_name, methods = vc
+            route_name ||= class_view_defaults_route_name(lines, line_index)
+            next if route_name.nil?
+            route_key = {current_base_path, route_name}
+            next unless route_map.has_key?(route_key)
+            route_path, _, route_methods = route_map[route_key]
+            methods = route_methods if methods.empty?
+            methods = ["GET"] if methods.empty?
 
-              def_index = find_def_line(lines, line_index)
-              next if def_index.nil?
+            def_index = find_def_line(lines, line_index)
+            next if def_index.nil?
 
-              body = extract_function_body(lines, def_index)
-              emit_endpoints(path, line_index, route_path, methods, body, def_index,
-                definition_base_path: current_base_path, source: content)
+            body = extract_function_body(lines, def_index)
+            emit_endpoints(path, line_index, route_path, methods, body, def_index,
+              definition_base_path: current_base_path, source: content)
+          end
+
+          # config.add_view(view_func, route_name="name", request_method="POST")
+          # Coalesce continuation lines so the args regex picks up
+          # multi-line add_view calls (the path/method kwargs live
+          # on continuation lines in fixtures wrapped to column
+          # limits).
+          add_view_line = if line.includes?(".add_view") && python_paren_delta(line) > 0
+                            join_until_python_call_closes(lines, line_index, line)
+                          else
+                            line
+                          end
+          if av = add_view_line.match(/\.add_view\s*\((.+)\)/)
+            args = av[1]
+            rn_match = args.match(/route_name\s*=\s*[rf]?['"]([^'"]+)['"]/)
+            next if rn_match.nil?
+            route_name = rn_match[1]
+            route_key = {current_base_path, route_name}
+            next unless route_map.has_key?(route_key)
+            route_path, _, route_methods = route_map[route_key]
+
+            methods = extract_methods_from_args(args)
+            methods = route_methods if methods.empty?
+            methods = ["GET"] if methods.empty?
+
+            view_func_name = extract_view_func(args)
+            body = ""
+            view_def_index : Int32? = nil
+            if view_func_name && !view_func_name.empty?
+              view_def_index = find_function_def(lines, view_func_name)
+              body = extract_function_body(lines, view_def_index) unless view_def_index.nil?
             end
 
-            # config.add_view(view_func, route_name="name", request_method="POST")
-            # Coalesce continuation lines so the args regex picks up
-            # multi-line add_view calls (the path/method kwargs live
-            # on continuation lines in fixtures wrapped to column
-            # limits).
-            add_view_line = if line.includes?(".add_view") && python_paren_delta(line) > 0
-                              join_until_python_call_closes(lines, line_index, line)
-                            else
-                              line
-                            end
-            if av = add_view_line.match(/\.add_view\s*\((.+)\)/)
-              args = av[1]
-              rn_match = args.match(/route_name\s*=\s*[rf]?['"]([^'"]+)['"]/)
-              next if rn_match.nil?
-              route_name = rn_match[1]
-              route_key = {current_base_path, route_name}
-              next unless route_map.has_key?(route_key)
-              route_path, _, route_methods = route_map[route_key]
-
-              methods = extract_methods_from_args(args)
-              methods = route_methods if methods.empty?
-              methods = ["GET"] if methods.empty?
-
-              view_func_name = extract_view_func(args)
-              body = ""
-              view_def_index : Int32? = nil
-              if view_func_name && !view_func_name.empty?
-                view_def_index = find_function_def(lines, view_func_name)
-                body = extract_function_body(lines, view_def_index) unless view_def_index.nil?
-              end
-
-              emit_endpoints(path, line_index, route_path, methods, body, view_def_index,
-                definition_base_path: current_base_path, source: content)
-            end
+            emit_endpoints(path, line_index, route_path, methods, body, view_def_index,
+              definition_base_path: current_base_path, source: content)
           end
         end
       end
