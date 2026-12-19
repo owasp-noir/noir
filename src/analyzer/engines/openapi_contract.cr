@@ -22,12 +22,12 @@ module Analyzer::Specification::OpenAPIContract
   private def override_inherited_params(params : Array(Param), operation_params : Array(Param))
     indices = {} of Tuple(String, String) => Int32
     params.each_with_index do |param, index|
-      key = {param.name, param.param_type}
+      key = parameter_identity(param.name, param.param_type)
       indices[key] = index unless indices.has_key?(key)
     end
 
     operation_params.each do |param|
-      key = {param.name, param.param_type}
+      key = parameter_identity(param.name, param.param_type)
       if index = indices[key]?
         params[index] = param
       else

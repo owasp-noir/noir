@@ -915,6 +915,13 @@ module Analyzer::Specification
       params << param
     end
 
+    # HTTP header field names are case-insensitive, unlike query, cookie and
+    # body property names. Use the same identity for extraction and OAS
+    # parameter overrides while preserving the first spelling for output.
+    protected def parameter_identity(name : String, param_type : String) : Tuple(String, String)
+      {param_type == "header" ? name.downcase : name, param_type}
+    end
+
     # Appends a valueless `Param` unless an equal one is already present.
     #
     # Schema walks reach the same property twice whenever a document
@@ -927,7 +934,8 @@ module Analyzer::Specification
       param = Param.new(name, "", param_type)
       param.schema = schema
       param.required = required
-      if index = params.index(param)
+      identity = parameter_identity(name, param_type)
+      if index = params.index { |existing| parameter_identity(existing.name, existing.param_type) == identity }
         existing = params[index]
         existing.schema ||= schema
         existing.required = required if existing.required.nil?
