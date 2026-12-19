@@ -1060,20 +1060,35 @@ module Analyzer::Javascript
                          return false
                        end
       tail = stripped[directive_size..]
+      line_break_seen = false
       loop do
-        tail = tail.lstrip(" \t\r")
+        while !tail.empty? && tail[0].whitespace?
+          line_break_seen ||= tail[0] == '\n' || tail[0] == '\r'
+          tail = tail[1..]
+        end
         if tail.starts_with?("//")
           newline = tail.index('\n')
-          tail = newline ? tail[newline..] : ""
+          if newline
+            line_break_seen = true
+            tail = tail[(newline + 1)..]
+          else
+            tail = ""
+          end
         elsif tail.starts_with?("/*")
           close = tail.index("*/") || return false
+          line_break_seen ||= tail[0...(close + 2)].includes?('\n')
           tail = tail[(close + 2)..]
         else
           break
         end
       end
-      tail = tail.lstrip(" \t\r")
-      tail.empty? || tail.starts_with?(";") || tail.starts_with?("\n")
+      return true if tail.empty? || tail.starts_with?(";")
+      return false unless line_break_seen
+      return true if tail.starts_with?("++") || tail.starts_with?("--")
+      return false if tail[0].in?('.', '?', '(', '[', '`', '+', '-', '*', '/', '%', '&', '|', '^', '=', '!', '<', '>')
+      return false if tail.matches?(/\A(?:in|instanceof|as|satisfies)\b/)
+
+      true
     end
 
     private def normalize_url(url : String, keep_index : Bool = false) : String
