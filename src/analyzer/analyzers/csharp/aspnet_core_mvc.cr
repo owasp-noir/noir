@@ -150,6 +150,7 @@ module Analyzer::CSharp
       header_regex = /Request\.Headers\["([^"]+)"\]/
       cookie_regex = /Request\.Cookies\["([^"]+)"\]/
       form_regex = /Request\.Form\["([^"]+)"\]/
+      collection_lookup_regex = /Request\s*\.\s*(Query|Headers|Cookies|Form)\s*\.\s*(?:TryGetValue|GetValueOrDefault)\s*\(\s*"([^"]+)"/
       json_property_regex = /GetProperty\s*\(\s*"([^"]+)"\s*\)/
 
       block.scan(query_regex) do |match|
@@ -167,6 +168,18 @@ module Analyzer::CSharp
       block.scan(form_regex) do |match|
         key = match[1]? || match[0]
         params << Param.new(key, "", "form") if key && !key.empty?
+      end
+      if block.includes?("TryGetValue") || block.includes?("GetValueOrDefault")
+        block.scan(collection_lookup_regex) do |match|
+          key = match[2]
+          param_type = case match[1]
+                       when "Query"  then "query"
+                       when "Headers" then "header"
+                       when "Cookies" then "cookie"
+                       else "form"
+                       end
+          params << Param.new(key, "", param_type) unless key.empty?
+        end
       end
       block.scan(json_property_regex) do |match|
         key = match[1]? || match[0]
