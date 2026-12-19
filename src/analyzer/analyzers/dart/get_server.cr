@@ -153,13 +153,13 @@ module Analyzer::Dart
 
       stack << key
       active << key
-      result = value.gsub(INTERP_BRACE) do |match|
-        dependency = constant_key(match[1], constants)
-        constants.has_key?(dependency) ? resolve_const_value(dependency, constants, resolved, stack, active, cyclic) : match[0]
+      result = value.gsub(INTERP_BRACE) do |_|
+        dependency = constant_key($~[1], constants)
+        constants.has_key?(dependency) ? resolve_const_value(dependency, constants, resolved, stack, active, cyclic) : $~[0]
       end
-      result = result.gsub(INTERP_BARE) do |match|
-        dependency = match[1]
-        constants.has_key?(dependency) ? resolve_const_value(dependency, constants, resolved, stack, active, cyclic) : match[0]
+      result = result.gsub(INTERP_BARE) do |_|
+        dependency = $~[1]
+        constants.has_key?(dependency) ? resolve_const_value(dependency, constants, resolved, stack, active, cyclic) : $~[0]
       end
       stack.pop
       active.delete(key)
