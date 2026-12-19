@@ -104,7 +104,7 @@ module Analyzer::Scala
     # not literal `$` segments. Keep the route syntax used by each adapter.
     protected def normalize_scala_route_interpolations(route : String) : String
       route.gsub(SCALA_ROUTE_INTERPOLATION_RE) do |_, match|
-        ":#{match[1]? || match[2]}"
+        ":#{match[1]? || match[2]? || ""}"
       end
     end
 
