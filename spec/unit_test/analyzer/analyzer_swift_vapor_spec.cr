@@ -384,4 +384,44 @@ describe "swift vapor analyzer" do
     File.delete(temp_file) if temp_file && File.exists?(temp_file)
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
+
+  it "resolves qualified named handlers with duplicate method names" do
+    instance = Analyzer::Swift::Vapor.new(create_test_options)
+
+    temp_dir = File.tempname("swift_vapor_qualified_handlers_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Vapor
+
+      struct UserController {
+          static func show(req: Request) throws -> String {
+              let id = req.query["user"]
+              return "ok"
+          }
+      }
+
+      struct AdminController {
+          static func show(req: Request) throws -> String {
+              let token = req.headers["X-Admin"]
+              return "ok"
+          }
+      }
+
+      func routes(_ app: Application) throws {
+          app.get("users", use: UserController.show)
+          app.get("admin", use: AdminController.show)
+      }
+      SWIFT
+
+    params = instance.analyze_file(temp_file).to_h do |endpoint|
+      {endpoint.url, endpoint.params.map { |p| {p.name, p.param_type} }}
+    end
+    params["/users"].should eq([{"user", "query"}])
+    params["/admin"].should eq([{"X-Admin", "header"}])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
 end
