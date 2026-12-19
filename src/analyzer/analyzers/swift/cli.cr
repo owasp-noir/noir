@@ -41,12 +41,17 @@ module Analyzer::Swift
 
         begin
           content = read_file_content(path)
-          next unless cli_evidence?(content)
+          lexer = Noir::SwiftLexer.for(content)
+          lines = content.lines
+          code_lines = lexer.code_lines
+          masked_lines = lexer.masked_lines
+          masked = lexer.masked_source
+          next unless cli_evidence?(masked)
 
-          binary = swift_binary_name(content, path)
+          binary = swift_binary_name(masked_lines, code_lines, path)
           root_url = "cli://#{binary}"
-          emit_env = !content.matches?(WEB_FRAMEWORK_RE)
-          scan(content.lines, path, binary, root_url, endpoints, emit_env)
+          emit_env = !masked.matches?(WEB_FRAMEWORK_RE)
+          scan(lines, code_lines, masked_lines, path, binary, root_url, endpoints, emit_env)
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
           next
@@ -57,25 +62,24 @@ module Analyzer::Swift
       @result
     end
 
-    private def cli_evidence?(content : String) : Bool
-      content.includes?("import ArgumentParser") || content.matches?(PARSABLE_STRUCT) ||
-        content.matches?(OPTION_FLAG) || content.matches?(ARGUMENT_WRAP) ||
-        content.matches?(/\bCommandLine\.arguments\b/)
+    private def cli_evidence?(masked : String) : Bool
+      masked.includes?("import ArgumentParser") || masked.matches?(PARSABLE_STRUCT) ||
+        masked.matches?(OPTION_FLAG) || masked.matches?(ARGUMENT_WRAP) ||
+        masked.matches?(/\bCommandLine\.arguments\b/)
     end
 
     # The root command is the ParsableCommand whose configuration declares
     # `subcommands:`; its commandName (or struct name) is the binary.
-    private def swift_binary_name(content : String, path : String) : String
-      lines = content.lines
+    private def swift_binary_name(masked_lines : Array(String), code_lines : Array(String), path : String) : String
       fallback : String? = nil
-      lines.each_with_index do |line, i|
+      masked_lines.each_with_index do |line, i|
         next unless sm = line.match(PARSABLE_STRUCT)
-        name = command_name_after(lines, i) || sm[1].downcase
+        name = command_name_after(code_lines, i) || sm[1].downcase
         # The first ParsableCommand is the binary unless a later one is the
         # explicit root (declares `subcommands:`).
         fallback ||= name
-        (i...Math.min(i + 20, lines.size)).each do |j|
-          return name if lines[j].matches?(SUBCOMMANDS_KEY)
+        (i...Math.min(i + 20, masked_lines.size)).each do |j|
+          return name if masked_lines[j].matches?(SUBCOMMANDS_KEY)
         end
       end
       fallback || File.basename(path, ".swift")
@@ -92,36 +96,33 @@ module Analyzer::Swift
       nil
     end
 
-    private def scan(lines : Array(String), path : String, binary : String,
+    private def scan(lines : Array(String), code_lines : Array(String), masked_lines : Array(String), path : String, binary : String,
                      root_url : String, endpoints : Hash(String, Endpoint), emit_env : Bool)
       current_url = root_url
       pending : Symbol? = nil # :flag | :argument awaiting the var name
       pending_custom : String? = nil
-      # Strings and comments blanked: a wrapper spelled in prose
-      # (`print("@Flag var …")`, a `"""` help text) is not a declaration.
-      masked = Noir::SwiftLexer.for(lines.join('\n')).masked_lines
-
       lines.each_with_index do |line, index|
         line_no = index + 1
+        code = code_lines[index]? || line
+        masked = masked_lines[index]? || line
 
-        if sm = line.match(PARSABLE_STRUCT)
+        if sm = masked.match(PARSABLE_STRUCT)
           # Unnamed, the binary keeps its lowercased type name; a subcommand
           # takes ArgumentParser's default, the kebab-cased type name.
-          explicit = command_name_after(lines, index)
+          explicit = command_name_after(code_lines, index)
           current_url = (explicit || sm[1].downcase) == binary ? root_url : "#{root_url}/#{explicit || camel_to_kebab(sm[1])}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
 
-        code = masked[index]? || line
-        if code.matches?(OPTION_FLAG)
+        if masked.matches?(OPTION_FLAG)
           pending = :flag
-          pending_custom = line.match(CUSTOM_LONG).try(&.[1])
-        elsif code.matches?(ARGUMENT_WRAP)
+          pending_custom = code.match(CUSTOM_LONG).try(&.[1])
+        elsif masked.matches?(ARGUMENT_WRAP)
           pending = :argument
           pending_custom = nil
         end
 
-        if pending && (vm = code.match(VAR_DECL))
+        if pending && (vm = masked.match(VAR_DECL))
           name = pending_custom || camel_to_kebab(vm[1])
           type = pending == :flag ? "flag" : "argument"
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(name, "", type))
@@ -130,20 +131,32 @@ module Analyzer::Swift
         end
 
         if emit_env
-          line.scan(PROC_ENV) do |em|
+          code.scan(PROC_ENV) do |em|
+            receiver = em[0].split('[').first.rstrip
+            next unless call_in_code?(code, masked, em, receiver)
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
-          line.scan(GETENV) do |em|
+          code.scan(GETENV) do |em|
+            receiver = em[0].split('(').first.rstrip
+            next unless call_in_code?(code, masked, em, receiver)
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
         end
 
-        if m = line.match(ARGS_IDX)
+        code.scan(ARGS_IDX) do |m|
+          receiver = m[0].split('[').first.rstrip
+          next unless call_in_code?(code, masked, m, receiver)
           unless m[1] == "0"
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
           end
         end
       end
+    end
+
+    private def call_in_code?(line : String, masked_line : String, match : Regex::MatchData, receiver : String) : Bool
+      start = match.begin(0) || 0
+      finish = start + receiver.size
+      line[start...finish] == masked_line[start...finish]
     end
 
     # ArgumentParser's default spelling of a property or command type name:
