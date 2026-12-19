@@ -96,6 +96,13 @@ module Analyzer::Kotlin
       Noir::KotlinSourceMask.visible(content).matches?(FUNCTIONAL_ROUTER_MARKER_RE)
     end
 
+    def self.companion_object_names(content : String) : Array(String)
+      return [] of String unless content.includes?("companion")
+      names = [] of String
+      Noir::KotlinSourceMask.visible(content).scan(COMPANION_NAME_RE) { |match| names << match[1] }
+      names
+    end
+
     private struct SpringInterfaceRouteEntry
       getter route : SpringRoute
       getter path : String
@@ -201,7 +208,7 @@ module Analyzer::Kotlin
         functional_router_seen ||= kotlin_functional_router_file?(content)
         constants = Noir::TreeSitterKotlinRouteExtractor.extract_string_constants(content)
         local_string_constants[path] = constants
-        content.scan(COMPANION_NAME_RE) { |match| @companion_names << match[1] } if content.includes?("companion")
+        self.class.companion_object_names(content).each { |name| @companion_names << name }
         base_constants = string_constants_by_base[configured_base_for(path)]
         constants.each do |name, value|
           base_constants[name] ||= value

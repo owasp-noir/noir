@@ -137,3 +137,11 @@ describe "Analyzer::Kotlin::Spring.potential_functional_router_file?" do
     Analyzer::Kotlin::Spring.potential_functional_router_file?("import org.springframework.web.reactive.function.server.coRouter").should be_true
   end
 end
+
+describe "Analyzer::Kotlin::Spring.companion_object_names" do
+  it "ignores named companion objects shown only in comments and strings" do
+    Analyzer::Kotlin::Spring.companion_object_names("// companion object Fake").should be_empty
+    Analyzer::Kotlin::Spring.companion_object_names("val docs = \"companion object Fake\"").should be_empty
+    Analyzer::Kotlin::Spring.companion_object_names("class Holder { companion object Named } ").should eq(["Named"])
+  end
+end
