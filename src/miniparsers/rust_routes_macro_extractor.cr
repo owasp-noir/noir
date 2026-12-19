@@ -56,7 +56,7 @@ module Noir::RustRoutesMacro
         line = base_line + body[0, off.clamp(0, body.size)].count('\n')
         text = strip_comments(part).strip
         if text.starts_with?("$(")
-          expand_repetition(text, source, attr_open, line, entries)
+          expand_repetition(text, source, code, attr_open, line, entries)
         else
           parse_entry(text, line, entries)
         end
@@ -77,9 +77,9 @@ module Noir::RustRoutesMacro
   # template. Not a macro expander: only brace records of the enclosing
   # macro's own invocations; an arm shaped otherwise expands nothing.
   # Matcher fragments are read as text, and only `{}` record delimiters are recognized.
-  private def self.expand_repetition(text : String, source : String, attr_open : Int32, line : Int32, entries : Array(Entry))
+  private def self.expand_repetition(text : String, source : String, code : String, attr_open : Int32, line : Int32, entries : Array(Entry))
     template = text[2...-1]? || return
-    m = source[0, attr_open].scan(MACRO_RE).last? || return
+    m = code[0, attr_open].scan(MACRO_RE).last? || return
     start = m.begin(0)
     macro_text = source[start, MAX_INVOCATION]
     arm = enclosing_arm(macro_text, m[0].size, attr_open - start) || return
@@ -87,7 +87,7 @@ module Noir::RustRoutesMacro
     mod_vars = macro_text.scan(MOD_VAR_RE).map(&.[1])
     pos = 0
     inv = Regex.new("(?<![\\w])#{Regex.escape(m[1])}!\\s*\\(")
-    while im = inv.match(source, pos)
+    while im = inv.match(code, pos)
       open = im.end(0) - 1
       pos = open + 1
       itail = source[open, MAX_INVOCATION]

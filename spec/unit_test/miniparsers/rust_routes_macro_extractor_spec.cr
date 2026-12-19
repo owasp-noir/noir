@@ -89,6 +89,23 @@ describe Noir::RustRoutesMacro do
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/b1", "/b2"]
   end
 
+  it "does not expand macro invocations inside raw strings" do
+    source = <<-RUST
+      macro_rules! mk {
+          ($({route: $r:literal, attr: $a:ident},)*) => {
+              #[routes::routes(routes(
+                  $( $r => get($a::get) ),*
+              ))]
+              pub struct Api;
+          };
+      }
+      let docs = r#"mk!({route: "/ghost", attr: ghost},);"#;
+      mk!({route: "/real", attr: real},);
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/real"]
+  end
+
   it "does not mark a handler of an unrelated module as macro-generated" do
     source = <<-RUST
       macro_rules! mk {
