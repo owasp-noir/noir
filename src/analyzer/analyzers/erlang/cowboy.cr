@@ -31,8 +31,9 @@ module Analyzer::Erlang
     ROUTE_TUPLE_START = /\{\s*(?:"\/|<<\s*"\/|~[bBsS]?"\/|'_'\s*,)/
     TRAIL_CALL_START  = /\btrails:trail\s*\(/
     PATH_LITERAL      = /\A\s*(?:"((?:[^"\\]|\\.)*)"|<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bBsS]?"((?:[^"\\]|\\.)*)")\s*\z/
-    HANDLER_ATOM      = /\A[a-z][A-Za-z0-9_@]*\z/
-    MODULE_DECL_REGEX = /-\s*module\s*\(\s*'?([a-z][A-Za-z0-9_@]*)'?\s*\)\s*\./
+    HANDLER_ATOM        = /\A[a-z][A-Za-z0-9_@]*\z/
+    QUOTED_HANDLER_ATOM = /\A[a-z][A-Za-z0-9_@-]*\z/
+    MODULE_DECL_REGEX   = /-\s*module\s*\(\s*(?:'([a-z][A-Za-z0-9_@-]*)'|([a-z][A-Za-z0-9_@]*))\s*\)\s*\./
 
     # Common Erlang atoms that frequently occupy slot 2 of non-route 3-tuples
     # (e.g. `{"/etc/hosts", ok, Data}`, `{<<"/api">>, error, Reason}`) and are
@@ -180,7 +181,7 @@ module Analyzer::Erlang
     private def extract_file_routes(path : String, content : String, has_tuple : Bool, has_trail : Bool) : FileRoutes
       cleaned = Helper.mask_ifdef_test(Helper.strip_erlang_comments(content))
       current_module = if m = cleaned.match(MODULE_DECL_REGEX)
-                         m[1]
+                         m[1]? || m[2]?
                        elsif path.ends_with?(".erl")
                          File.basename(path, ".erl")
                        end
@@ -363,8 +364,13 @@ module Analyzer::Erlang
         candidate = inner[0].strip
       end
       return current_module if candidate == "?MODULE"
-      candidate = candidate.strip('\'')
-      return unless candidate.matches?(HANDLER_ATOM)
+      quoted = candidate.starts_with?('\'') && candidate.ends_with?('\'')
+      if quoted
+        candidate = candidate[1...-1]
+        return unless candidate.matches?(QUOTED_HANDLER_ATOM)
+      else
+        return unless candidate.matches?(HANDLER_ATOM)
+      end
       candidate
     end
 
