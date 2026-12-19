@@ -477,7 +477,7 @@ module Analyzer::Asp
           end
 
           if in_comment
-            io << ' '
+            char.bytesize.times { io << ' ' }
             index += 1
             next
           end
@@ -503,7 +503,7 @@ module Analyzer::Asp
             io << (blank_strings ? ' ' : char)
           when '\''
             in_comment = true
-            io << ' '
+            char.bytesize.times { io << ' ' }
           else
             if statement_start && !char.ascii_whitespace? && rem_comment_at?(chars, index)
               in_comment = true

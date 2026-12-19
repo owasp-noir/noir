@@ -1,5 +1,6 @@
 require "../../../models/analyzer"
 require "../../../minilexers/csharp_lexer"
+require "../../../utils/char_offsets"
 require "../../../utils/top_level_split"
 require "../../../utils/utils.cr"
 
@@ -39,7 +40,7 @@ module Analyzer::Aspnet
     DIRECTIVE_ATTR_RE     = /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/
     VB_STRING_RE          = /"(?:[^"]|"")*"/
     HTML_COMMENT_RE       = /<!--[\s\S]*?-->/
-    INLINE_SERVER_BLOCK_RE = /<%(?!@)([\s\S]*?)%>/
+    INLINE_SERVER_BLOCK_RE = /<%(?!@|--)([\s\S]*?)%>/
     SERVER_SCRIPT_RE       = /<script\b[^>]*\brunat\s*=\s*["']?server["']?[^>]*>([\s\S]*?)<\/script>/i
 
     # Collection reads, in both indexer syntaxes. In every pattern below
@@ -108,7 +109,7 @@ module Analyzer::Aspnet
     # Class declarations, used only to resolve services whose code lives
     # away from the handler file.
     CLASS_DEFINITION_RE = /(?:^|\s)(?:(?:partial|public|friend|internal|private|protected|static|abstract|sealed|shared|mustinherit|notinheritable)\s+)*class\s+(\w+)/i
-    VB_REM_LINE_RE     = /^\s*rem\b[^\r\n]*/im
+    VB_REM_LINE_RE     = /^[ \t]*rem\b[^\r\n]*/im
 
     SERVICE_EXTENSIONS = [".asmx", ".ashx"]
 
@@ -190,7 +191,7 @@ module Analyzer::Aspnet
              when ".cs"
                Noir::CSharpLexer.new(content).masked_source
              when ".vb"
-               strip_comments(code_path, content).gsub(VB_STRING_RE, " ")
+               strip_comments(code_path, content).gsub(VB_REM_LINE_RE, " ").gsub(VB_STRING_RE, " ")
              else
                content
              end
@@ -342,14 +343,18 @@ module Analyzer::Aspnet
       return if raw.empty?
 
       csharp_source = File.extname(scan_path).downcase == ".cs"
+      vb_source = File.extname(scan_path).downcase == ".vb"
       content = csharp_source ? raw : strip_comments(scan_path, raw)
+      content = content.gsub(VB_REM_LINE_RE, " ") if vb_source
+      offsets = Noir::CharOffsets.new(content) if csharp_source || vb_source
+      vb_spans = vb_source ? vb_string_spans(content, offsets.not_nil!) : nil
       csharp_lexer = if csharp_source && content.matches?(REQUEST_READ_CANDIDATE_RE)
                        Noir::CSharpLexer.new(content)
                      end
-      aliases = request_aliases(scan_path, content, csharp_lexer)
+      aliases = request_aliases(scan_path, content, csharp_lexer, offsets, vb_spans)
 
       content.scan(ALIASED_COLLECTION_RE) do |match|
-        next unless csharp_source_match?(csharp_lexer, content, match)
+        next unless source_match?(csharp_lexer, offsets, vb_spans, match)
         next unless aliases.includes?(match[1].downcase)
         name = match[3]
         next if skip_field?(name)
@@ -358,7 +363,7 @@ module Analyzer::Aspnet
       end
 
       content.scan(REQUEST_COLLECTION_RE) do |match|
-        next unless csharp_source_match?(csharp_lexer, content, match)
+        next unless source_match?(csharp_lexer, offsets, vb_spans, match)
         name = match[2]
         next if skip_field?(name)
 
@@ -366,7 +371,7 @@ module Analyzer::Aspnet
       end
 
       content.scan(BARE_REQUEST_RE) do |match|
-        next unless csharp_source_match?(csharp_lexer, content, match)
+        next unless source_match?(csharp_lexer, offsets, vb_spans, match)
         name = match[1]
         next if skip_field?(name)
 
@@ -376,26 +381,58 @@ module Analyzer::Aspnet
       logger.debug "Error scanning #{path}: #{e}"
     end
 
-    private def request_aliases(path : String, content : String, lexer : Noir::CSharpLexer?) : Set(String)
+    private def request_aliases(path : String, content : String, lexer : Noir::CSharpLexer?,
+                                offsets : Noir::CharOffsets?, vb_spans : Array(Tuple(Int32, Int32))?) : Set(String)
       aliases = Set{"request"}
       pattern = File.extname(path).downcase == ".vb" ? VB_REQUEST_ALIAS_RE : CS_REQUEST_ALIAS_RE
       content.scan(pattern) do |match|
-        next unless csharp_source_match?(lexer, content, match)
+        next unless source_match?(lexer, offsets, vb_spans, match)
         aliases.add(match[1].downcase)
       end
       aliases
     end
 
-    private def csharp_source_match?(lexer : Noir::CSharpLexer?, content : String, match : Regex::MatchData) : Bool
-      return true unless lexer
+    private def source_match?(lexer : Noir::CSharpLexer?, offsets : Noir::CharOffsets?,
+                              vb_spans : Array(Tuple(Int32, Int32))?, match : Regex::MatchData) : Bool
+      byte_position = match.byte_begin(0)
+      char_position = offsets.try(&.char(byte_position)) || byte_position
 
-      position = match.begin(0) || 0
-      return true if lexer.in_code?(position)
+      if lexer
+        char_offsets = offsets || return false
+        span = csharp_span_at(lexer.spans, char_position) || return true
+        return false unless span[0] == :string
 
-      span = lexer.spans.find { |(kind, start, finish)| kind == :string && start <= position && position < finish } || return false
-      literal = content[span[1]...span[2]]
-      quote = literal.index('"') || return false
-      literal[0...quote].includes?('$')
+        literal = char_offsets.slice(span[1], span[2])
+        quote = literal.index('"') || return false
+        return literal[0...quote].includes?('$')
+      end
+
+      return true unless vb_spans
+
+      vb_spans.none? { |(start, finish)| start <= char_position && char_position < finish }
+    end
+
+    private def csharp_span_at(spans : Array(Tuple(Symbol, Int32, Int32)), position : Int32) : Tuple(Symbol, Int32, Int32)?
+      low = 0
+      high = spans.size
+      while low < high
+        middle = (low + high) // 2
+        span = spans[middle]
+        if position < span[1]
+          high = middle
+        elsif position >= span[2]
+          low = middle + 1
+        else
+          return span
+        end
+      end
+      nil
+    end
+
+    private def vb_string_spans(content : String, offsets : Noir::CharOffsets) : Array(Tuple(Int32, Int32))
+      content.scan(VB_STRING_RE).map do |match|
+        {offsets.char(match.byte_begin(0)), offsets.char(match.byte_end(0))}
+      end
     end
 
     private def record_collection_read(collection : String, name : String, buckets : ParamBuckets)
