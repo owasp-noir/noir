@@ -137,7 +137,7 @@ module Analyzer::Fsharp
       # O(n) on non-ASCII source (one em-dash defeats single-byte optimization),
       # so the per-character work below — and the literal skip — would be O(n²).
       cleaned_chars = cleaned.chars
-      method_text = mask_fsharp_strings(cleaned_chars)
+      method_text = Noir::FsharpCalleeExtractor.mask_strings(cleaned_chars)
       # Byte offset of every char position (plus one past the end), computed
       # once in O(n). Lets the loop below hand `Regex#match_at_byte_index` a
       # ready byte offset for the *current* position instead of re-slicing
@@ -162,7 +162,7 @@ module Analyzer::Fsharp
         # not the start of a string. Skip the whole char token so it cannot
         # hide route combinators that follow it.
         if cleaned_chars[i] == '\''
-          if char_end = fsharp_char_literal_close(cleaned_chars, i)
+          if char_end = Noir::FsharpCalleeExtractor.char_literal_close(cleaned_chars, i)
             i = char_end + 1
             next
           end
@@ -173,7 +173,7 @@ module Analyzer::Fsharp
         # character by character (each re-slicing `cleaned[i..]`) is O(n²) and
         # hangs the scan on a multi-kilobyte literal.
         if cleaned_chars[i] == '"'
-          i = skip_string_literal(cleaned_chars, i)
+          i = Noir::FsharpCalleeExtractor.skip_string_literal(cleaned_chars, i)
           next
         end
 
@@ -406,7 +406,7 @@ module Analyzer::Fsharp
     private def collect_string_constants(text : String) : Tuple(Hash(String, String), Hash(String, String))
       consts = {} of String => String
       public_consts = {} of String => String
-      code_only = mask_fsharp_strings(text.chars)
+      code_only = Noir::FsharpCalleeExtractor.mask_strings(text.chars)
       text.scan(/(?:\[\s*<[^>\n]+>\]\s*)?(\blet)\s+(?:\[\s*<[^>\n]+>\]\s*)?((?:(?:mutable|rec|inline|private|internal)\s+)*)([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^=\n]+)?=\s*(@?)"((?:\\.|[^"\\]|"")*)"/) do |m|
         let_start = m.begin(1)
         next unless let_start && code_only[let_start]? == 'l'
@@ -632,7 +632,7 @@ module Analyzer::Fsharp
     # Scans the shared `Array(Char)` threaded down from `route_handler_body`
     # (via `route_pattern_end`) — see the O(n²) rationale there.
     private def find_string_end(chars : Array(Char), quote_index : Int32) : Int32?
-      string_end = skip_string_literal(chars, quote_index)
+      string_end = Noir::FsharpCalleeExtractor.skip_string_literal(chars, quote_index)
       return if string_end <= quote_index || chars[string_end - 1]? != '"'
 
       string_end - 1
@@ -837,104 +837,12 @@ module Analyzer::Fsharp
       method
     end
 
-    # Masks string literals while preserving character positions and newlines.
-    # Method-filter detection uses this view so text such as `"POST >=>"`
-    # cannot assign a verb to a route that follows it.
-    private def mask_fsharp_strings(chars : Array(Char)) : String
-      result = String::Builder.new
-      index = 0
-
-      while index < chars.size
-        if chars[index] == '\''
-          if finish = fsharp_char_literal_close(chars, index)
-            while index <= finish
-              result << ' '
-              index += 1
-            end
-          else
-            result << chars[index]
-            index += 1
-          end
-        elsif chars[index] == '"'
-          finish = skip_string_literal(chars, index)
-          while index < finish
-            result << (chars[index] == '\n' ? '\n' : ' ')
-            index += 1
-          end
-        else
-          result << chars[index]
-          index += 1
-        end
-      end
-
-      result.to_s
-    end
-
-    # Returns the index just past the string literal that opens at `open_idx`
-    # (which must be a `"`). Handles triple-quoted, verbatim, and ordinary
-    # backslash-escaped strings; an unterminated literal returns the end of text.
-    # Scans over an `Array(Char)` so each access is O(1) — integer `String#[]`
-    # would be O(n) on non-ASCII source, making the skip itself O(n²).
-    private def skip_string_literal(chars : Array(Char), open_idx : Int32) : Int32
-      size = chars.size
-      verbatim = (open_idx > 0 && chars[open_idx - 1] == '@') ||
-                 (open_idx > 1 && chars[open_idx - 1] == '$' && chars[open_idx - 2] == '@')
-      if !verbatim && open_idx + 2 < size && chars[open_idx + 1] == '"' && chars[open_idx + 2] == '"'
-        j = open_idx + 3
-        while j + 2 < size
-          break if chars[j] == '"' && chars[j + 1] == '"' && chars[j + 2] == '"'
-          j += 1
-        end
-        return j + 2 < size ? j + 3 : size
-      end
-
-      j = open_idx + 1
-      while j < size
-        c = chars[j]
-        if verbatim && c == '"' && chars[j + 1]? == '"'
-          j += 2
-          next
-        elsif !verbatim && c == '\\'
-          j += 2
-          next
-        elsif c == '"'
-          return j + 1
-        end
-        j += 1
-      end
-      size
-    end
-
     private def find_matching_paren(chars : Array(Char), open_idx : Int32) : Int32?
       find_matching_delimiter(chars, open_idx, '(', ')')
     end
 
     private def find_matching_bracket(chars : Array(Char), open_idx : Int32) : Int32?
       find_matching_delimiter(chars, open_idx, '[', ']')
-    end
-
-    # Returns the index of the closing quote if chars[i] opens a genuine F#
-    # char literal ('c', '\n', '\\', 'A', '\x41', ...); nil if the apostrophe is
-    # a generic type param (`<'T>`) or a tick identifier (`route'`), which must
-    # NOT be treated as a string delimiter.
-    private def fsharp_char_literal_close(chars : Array(Char), i : Int32) : Int32?
-      if i > 0
-        prev = chars[i - 1]
-        return if prev.alphanumeric? || prev == '_' || prev == '\'' || prev == '<'
-      end
-      return if i + 1 >= chars.size
-
-      if chars[i + 1] == '\\'
-        j = i + 2
-        limit = i + 10
-        while j < chars.size && j <= limit
-          return j if chars[j] == '\''
-          j += 1
-        end
-        nil
-      else
-        (i + 2 < chars.size && chars[i + 2] == '\'') ? i + 2 : nil
-      end
     end
 
     # Scans the file's `Array(Char)`, materialized once per file by
@@ -953,12 +861,12 @@ module Analyzer::Fsharp
         # An apostrophe is usually a generic param (<'T>) or a tick identifier
         # (route'), not a string. Only skip it when it opens a real char literal.
         if c == '\''
-          i = (close = fsharp_char_literal_close(chars, i)) ? close + 1 : i + 1
+          i = (close = Noir::FsharpCalleeExtractor.char_literal_close(chars, i)) ? close + 1 : i + 1
           next
         end
 
         if c == '"'
-          i = skip_string_literal(chars, i)
+          i = Noir::FsharpCalleeExtractor.skip_string_literal(chars, i)
           next
         end
 
@@ -1058,7 +966,7 @@ module Analyzer::Fsharp
         # a string — passing it through verbatim keeps later comments strippable.
         # Only a genuine char literal is copied as an opaque unit.
         if c == '\''
-          if close = fsharp_char_literal_close(chars, i)
+          if close = Noir::FsharpCalleeExtractor.char_literal_close(chars, i)
             (i..close).each { |k| result << chars[k] }
             i = close + 1
           else

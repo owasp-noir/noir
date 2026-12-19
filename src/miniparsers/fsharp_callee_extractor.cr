@@ -49,6 +49,70 @@ module Noir::FsharpCalleeExtractor
     entries.uniq
   end
 
+  # Masks F# string and character literals while preserving character
+  # positions and newlines for route scanners that work with source offsets.
+  def mask_strings(chars : Array(Char)) : String
+    result = String::Builder.new
+    index = 0
+
+    while index < chars.size
+      if chars[index] == '\''
+        if finish = char_literal_close(chars, index)
+          while index <= finish
+            result << ' '
+            index += 1
+          end
+        else
+          result << chars[index]
+          index += 1
+        end
+      elsif chars[index] == '"'
+        finish = skip_string_literal(chars, index)
+        while index < finish
+          result << (chars[index] == '\n' ? '\n' : ' ')
+          index += 1
+        end
+      else
+        result << chars[index]
+        index += 1
+      end
+    end
+
+    result.to_s
+  end
+
+  # Returns the index just past the F# string literal at `open_idx`.
+  # Supports regular, triple-quoted and verbatim string forms.
+  def skip_string_literal(chars : Array(Char), open_idx : Int32) : Int32
+    size = chars.size
+    verbatim = (open_idx > 0 && chars[open_idx - 1] == '@') ||
+               (open_idx > 1 && chars[open_idx - 1] == '$' && chars[open_idx - 2] == '@')
+    if !verbatim && open_idx + 2 < size && chars[open_idx + 1] == '"' && chars[open_idx + 2] == '"'
+      j = open_idx + 3
+      while j + 2 < size
+        break if chars[j] == '"' && chars[j + 1] == '"' && chars[j + 2] == '"'
+        j += 1
+      end
+      return j + 2 < size ? j + 3 : size
+    end
+
+    j = open_idx + 1
+    while j < size
+      c = chars[j]
+      if verbatim && c == '"' && chars[j + 1]? == '"'
+        j += 2
+        next
+      elsif !verbatim && c == '\\'
+        j += 2
+        next
+      elsif c == '"'
+        return j + 1
+      end
+      j += 1
+    end
+    size
+  end
+
   private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
     candidates = [] of Tuple(Int32, String)
 
@@ -173,7 +237,7 @@ module Noir::FsharpCalleeExtractor
     chars[index]? == '"' && chars[index + 1]? == '"' && chars[index + 2]? == '"'
   end
 
-  private def char_literal_close(chars : Array(Char), index : Int32) : Int32?
+  def char_literal_close(chars : Array(Char), index : Int32) : Int32?
     if index > 0
       previous = chars[index - 1]
       return if previous.alphanumeric? || previous == '_' || previous == '\'' || previous == '<'
