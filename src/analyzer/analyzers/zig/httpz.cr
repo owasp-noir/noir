@@ -69,6 +69,7 @@ module Analyzer::Zig
                else
                  {} of String => Noir::ZigCalleeExtractor::FunctionBody
                end
+      callee_cache = {} of String => Array(Noir::ZigCalleeExtractor::Entry)
 
       events = [] of NamedTuple(kind: Symbol, off: Int32, receiver: String, name: String, prefix: String, method: String, route: String, handler: String)
       text.scan(GROUP_RE) do |m|
@@ -94,11 +95,11 @@ module Analyzer::Zig
         next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
         prefix = group_prefixes[event[:receiver]]? || ""
         url = Noir::URLPath.join(prefix, event[:route])
-        emit(path, line_starts, offset, url, event[:method], event[:handler], bodies, include_callee)
+        emit(path, line_starts, offset, url, event[:method], event[:handler], bodies, callee_cache, include_callee)
       end
     end
 
-    private def emit(path, line_starts, offset, url, method, handler, bodies, include_callee)
+    private def emit(path, line_starts, offset, url, method, handler, bodies, callee_cache, include_callee)
       params = Noir::URLPath.params(url, Noir::URLPath::COLON_IDENT)
       line = Noir::ZigCalleeExtractor.line_at(line_starts, offset)
       details = Details.new(PathInfo.new(path, line))
@@ -107,7 +108,7 @@ module Analyzer::Zig
       if include_callee
         name = handler.includes?('.') ? handler.split('.').last : handler
         if body = bodies[name]?
-          callees = Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line])
+          callees = callee_cache[name]? || (callee_cache[name] = Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line]))
           Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
         end
       end
