@@ -79,12 +79,13 @@ module Analyzer::Cpp
       # Blank out comments first so commented-out routes and documentation
       # examples (e.g. `/** ADD_METHOD_TO(...) */`) are never mistaken for code.
       content = Noir::CppCalleeExtractor.strip_comments(content)
+      line_index = Noir::CppCalleeExtractor::LineIndex.new(content)
 
       extract_register_handler_endpoints(path, content, include_callee).each do |endpoint|
         @result << endpoint
       end
 
-      extract_macro_endpoints(path, content, include_callee).each do |endpoint|
+      extract_macro_endpoints(path, content, include_callee, line_index).each do |endpoint|
         @result << endpoint
       end
     end
@@ -151,7 +152,8 @@ module Analyzer::Cpp
     #   ADD_METHOD_TO(Ctrl::fn, "/path", Get)     — absolute path
     #   ADD_METHOD_VIA_REGEX(Ctrl::fn, "/re", Get)— absolute regex path
     #   PATH_ADD("/path", Get)                    — HttpSimpleController, absolute path
-    private def extract_macro_endpoints(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+    private def extract_macro_endpoints(path : String, content : String, include_callee : Bool,
+                                        line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Endpoint)
       endpoints = [] of Endpoint
       scopes = controller_scopes(content)
       calls = indexed_macro_calls(content)
@@ -163,7 +165,7 @@ module Analyzer::Cpp
         next unless raw_path
         body = extract_method_body(content, normalize_handler_target(args[0]))
         full = join_controller_path(controller_scope_at(scopes, call_start).try(&.[2]), raw_path)
-        add_macro_endpoints(endpoints, path, content, full, args[2..], body, include_callee, call_start)
+        add_macro_endpoints(endpoints, path, content, full, args[2..], body, include_callee, call_start, line_index)
       end
 
       # ADD_METHOD_TO: absolute path.
@@ -172,7 +174,7 @@ module Analyzer::Cpp
         raw_path = unquote(args[1])
         next unless raw_path
         body = extract_method_body(content, normalize_handler_target(args[0]))
-        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start)
+        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start, line_index)
       end
 
       # ADD_METHOD_VIA_REGEX: absolute regex path.
@@ -181,7 +183,7 @@ module Analyzer::Cpp
         raw_path = unquote(args[1])
         next unless raw_path
         body = extract_method_body(content, normalize_handler_target(args[0]))
-        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start, via_regex: true)
+        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start, line_index, via_regex: true)
       end
 
       # Every PATH_ADD on an HttpSimpleController dispatches to its request handler.
@@ -190,7 +192,7 @@ module Analyzer::Cpp
         raw_path = unquote(args[0])
         next unless raw_path
         body = controller_handler_body(content, controller_scope_at(scopes, call_start), "asyncHandleHttpRequest")
-        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start)
+        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, line_index)
       end
 
       # WS_PATH_ADD: WebSocketController, absolute path, upgrade is an HTTP GET.
@@ -199,7 +201,7 @@ module Analyzer::Cpp
         raw_path = unquote(args[0])
         next unless raw_path
         body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection")
-        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, protocol: "ws")
+        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, line_index, protocol: "ws")
       end
 
       # WS_ADD_PATH_VIA_REGEX: WebSocketController, absolute regex path.
@@ -208,7 +210,7 @@ module Analyzer::Cpp
         raw_path = unquote(args[0])
         next unless raw_path
         body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection")
-        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, via_regex: true, protocol: "ws")
+        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, line_index, via_regex: true, protocol: "ws")
       end
 
       endpoints
@@ -222,11 +224,12 @@ module Analyzer::Cpp
                                     handler_body : Tuple(String, Int32)?,
                                     include_callee : Bool,
                                     call_start : Int32,
+                                    line_index : Noir::CppCalleeExtractor::LineIndex,
                                     via_regex : Bool = false,
                                     protocol : String = "http")
       clean_path, path_params, query_params = normalize_drogon_path(raw_path, via_regex)
       methods = parse_methods(method_args.reject(&.lstrip.starts_with?('"')).join(","))
-      line_number = Noir::CppCalleeExtractor.line_number_for(content, call_start)
+      line_number = Noir::CppCalleeExtractor.line_number_for(content, call_start, line_index)
 
       handler_params = [] of Param
       handler_callees = [] of Noir::CppCalleeExtractor::Entry
