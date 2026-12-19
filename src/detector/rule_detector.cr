@@ -1,6 +1,7 @@
 require "../models/detector"
 require "../utils/json"
 require "../minilexers/js_lexer"
+require "../miniparsers/clojure_scanner"
 require "../miniparsers/cargo_dependency"
 
 module Noir::DetectorRules
@@ -114,6 +115,10 @@ module Noir::DetectorRules
     when "contains"
       markers = Regex.union(strings(value))
       ->(d : Detector, _p : String, s : String) { d.content_matches?(s, markers) }
+    when "clojure_code"
+      patterns = strings(value).map { |source| Regex.new(source) }
+      pattern = patterns.size == 1 ? patterns.first : Regex.union(patterns)
+      ->(d : Detector, _p : String, s : String) { d.content_matches?(Noir::ClojureScanner.mask_code(s), pattern) }
     when "json_path"
       levels = value.as_a.map { |level| strings(level) }
       raise ArgumentError.new("empty JSON path") if levels.empty?
