@@ -14,7 +14,8 @@ module Analyzer::Rust
     protected def analyze_file(path : String) : Array(Endpoint)
       source = read_file_content(path)
       return [] of Endpoint unless source.includes?("rmcp")
-      Noir::RustMcpExtractor.extract(source).map do |entry|
+      test_regions = RustEngine.collect_cfg_test_regions(source)
+      Noir::RustMcpExtractor.extract(source, test_regions).map do |entry|
         params = entry.params.map { |name| Param.new(name, "", "json") }
         mcp_endpoint(entry.kind, entry.name, path, entry.line, params: params, server_fallback: entry.server, uri: entry.uri,
           name_resolved: entry.resolved)
