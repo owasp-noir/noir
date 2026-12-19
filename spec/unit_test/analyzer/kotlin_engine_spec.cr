@@ -40,4 +40,10 @@ describe Analyzer::Kotlin::KotlinEngine do
 
     Analyzer::Kotlin::KotlinEngine.referenced_java_type_names(source).should eq(Set{"Service"})
   end
+
+  it "skips Ktor routing markers found only in comments and strings" do
+    Analyzer::Kotlin::KotlinEngine.potential_ktor_route_file?("// routing { get(\"/x\") { } }").should be_false
+    Analyzer::Kotlin::KotlinEngine.potential_ktor_route_file?("val docs = \"Route.get('/x')\"").should be_false
+    Analyzer::Kotlin::KotlinEngine.potential_ktor_route_file?("import io.ktor.server.routing.get").should be_true
+  end
 end

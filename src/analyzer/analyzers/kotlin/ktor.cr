@@ -34,7 +34,7 @@ module Analyzer::Kotlin
         if content.includes?("@Resource")
           raw_resources_by_base[base].concat(Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(content))
         end
-        route_sources << {path, base, content} if potential_ktor_route_file?(content)
+        route_sources << {path, base, content} if KotlinEngine.potential_ktor_route_file?(content)
         # The later model lookup only matches class/object declarations.
         model_sources_by_base[base] << content if content.includes?("class") || content.includes?("object")
       end
@@ -84,15 +84,6 @@ module Analyzer::Kotlin
 
       Fiber.yield
       @result
-    end
-
-    # One precompiled `Regex.union` scan (PCRE2 JIT, auto-escapes each
-    # literal) replaces the three OR-ed `String#includes?` passes over the
-    # same buffer — this gate runs once per Kotlin file in the scan.
-    POTENTIAL_KTOR_ROUTE_RE = Regex.union("routing", "io.ktor.server.routing", "Route.")
-
-    private def potential_ktor_route_file?(content : String) : Bool
-      content.matches?(POTENTIAL_KTOR_ROUTE_RE)
     end
 
     # A route declared in `fun Route.userRoutes()` lives under every prefix

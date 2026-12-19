@@ -50,8 +50,9 @@ module Analyzer::Kotlin
       %r{/src/[^/]*Test/},
     )
 
-    TEST_SOURCES           = Noir::FileRole::Convention.new(:test, path: TEST_PATH_RE, name: /Tests?\.kt\z/)
-    JAVA_TYPE_REFERENCE_RE = /\b([A-Z][A-Za-z0-9_]*)\./
+    TEST_SOURCES            = Noir::FileRole::Convention.new(:test, path: TEST_PATH_RE, name: /Tests?\.kt\z/)
+    JAVA_TYPE_REFERENCE_RE  = /\b([A-Z][A-Za-z0-9_]*)\./
+    POTENTIAL_KTOR_ROUTE_RE = Regex.union("routing", "io.ktor.server.routing", "Route.")
 
     def self.test_path?(relative_path : String) : Bool
       Noir::FileRole.classify(relative_path, TEST_SOURCES).test?
@@ -90,6 +91,14 @@ module Analyzer::Kotlin
         names << match[1]
       end
       names
+    end
+
+    # Ktor route extraction parses full Kotlin trees, so keep comment and
+    # string examples out of its prefilter while preserving a cheap rejection
+    # for files that contain no route marker at all.
+    def self.potential_ktor_route_file?(content : String) : Bool
+      return false unless content.matches?(POTENTIAL_KTOR_ROUTE_RE)
+      Noir::KotlinSourceMask.visible(content).matches?(POTENTIAL_KTOR_ROUTE_RE)
     end
   end
 end
