@@ -109,11 +109,12 @@ module Analyzer::Php
           has_wp = code.matches?(WP_MARKER)
           lines = content.lines
           offsets = Noir::CharOffsets.new(content)
+          line_starts = line_start_bytes(content)
 
-          scan(lines, path, root_url, endpoints, emit_env, lexer, offsets)
-          scan_artisan(lines, path, root_url, endpoints, lexer, offsets) if has_artisan
+          scan(lines, path, root_url, endpoints, emit_env, lexer, offsets, line_starts)
+          scan_artisan(lines, path, root_url, endpoints, lexer, offsets, line_starts) if has_artisan
           scan_robo(raw.lines, path, root_url, endpoints) if has_robo
-          scan_wp_cli(lines, path, root_url, endpoints, lexer, offsets) if has_wp
+          scan_wp_cli(lines, path, root_url, endpoints, lexer, offsets, line_starts) if has_wp
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
           next
@@ -197,12 +198,13 @@ module Analyzer::Php
 
     private def scan(lines : Array(String), path : String, root_url : String,
                      endpoints : Hash(String, Endpoint), emit_env : Bool,
-                     lexer : Noir::PhpLexer, offsets : Noir::CharOffsets)
+                     lexer : Noir::PhpLexer, offsets : Noir::CharOffsets,
+                     line_starts : Array(Int32))
       current_url = root_url
-      line_start_byte = 0
 
       lines.each_with_index do |line, index|
         line_no = index + 1
+        line_start_byte = line_starts[index]
 
         # Symfony command name (setName / $defaultName / #[AsCommand]).
         set_name = line.match(SET_NAME).try { |m| m[1] if executable_at?(lexer, offsets, line_start_byte, m) }
@@ -252,13 +254,20 @@ module Analyzer::Php
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
         end
-        line_start_byte += line.bytesize + 1 if index < lines.size - 1
       end
     end
 
     private def executable_at?(lexer : Noir::PhpLexer, offsets : Noir::CharOffsets,
                                line_start_byte : Int32, match : Regex::MatchData) : Bool
       lexer.in_code?(offsets.char(line_start_byte + match.byte_begin(0)))
+    end
+
+    private def line_start_bytes(content : String) : Array(Int32)
+      starts = [0]
+      content.to_slice.each_with_index do |byte, index|
+        starts << index + 1 if byte == '\n'.ord.to_u8
+      end
+      starts
     end
 
     # Laravel Artisan `protected $signature = '...'` mini-grammar. The
@@ -269,16 +278,13 @@ module Analyzer::Php
     # extracted name ends up containing the whole description string.
     private def scan_artisan(lines : Array(String), path : String, root_url : String,
                              endpoints : Hash(String, Endpoint), lexer : Noir::PhpLexer,
-                             offsets : Noir::CharOffsets)
-      line_start_byte = 0
+                             offsets : Noir::CharOffsets, line_starts : Array(Int32))
       lines.each_with_index do |line, index|
         line_no = index + 1
         m = line.match(ARTISAN_SIGNATURE)
-        if m && executable_at?(lexer, offsets, line_start_byte, m)
+        if m && executable_at?(lexer, offsets, line_starts[index], m)
           parse_artisan_signature(m[2], path, root_url, endpoints, line_no)
         end
-
-        line_start_byte += line.bytesize + 1 if index < lines.size - 1
       end
     end
 
@@ -354,15 +360,15 @@ module Analyzer::Php
     # never from unrelated methods elsewhere in the same class.
     private def scan_wp_cli(lines : Array(String), path : String, root_url : String,
                             endpoints : Hash(String, Endpoint), lexer : Noir::PhpLexer,
-                            offsets : Noir::CharOffsets)
+                            offsets : Noir::CharOffsets, line_starts : Array(Int32))
       registrations = [] of {String, String, Int32}
       class_params = Hash(String, Array(Param)).new
 
       current_class : String? = nil
       index = 0
-      line_start_byte = 0
       while index < lines.size
         line = lines[index]
+        line_start_byte = line_starts[index]
 
         if m = line.match(WP_CLASS_LINE).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
           current_class = m[1]
@@ -377,9 +383,6 @@ module Analyzer::Php
             body_line.scan(WP_ASSOC_ARG_BRACKET) { |am| params << Param.new(am[1], "", "flag") }
             body_line.scan(WP_FLAG_VALUE) { |am| params << Param.new(am[1], "", "flag") }
           end
-          (index...index + consumed).each do |line_index|
-            line_start_byte += lines[line_index].bytesize + 1 if line_index < lines.size - 1
-          end
           index += consumed
           next
         end
@@ -388,7 +391,6 @@ module Analyzer::Php
           registrations << {m[2], m[3], index + 1}
         end
 
-        line_start_byte += line.bytesize + 1 if index < lines.size - 1
         index += 1
       end
 

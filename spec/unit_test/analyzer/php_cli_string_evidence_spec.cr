@@ -31,6 +31,19 @@ describe Analyzer::Php::Cli do
     CodeLocator.instance.clear_all
   end
 
+  it "keeps executable positions aligned in CRLF files" do
+    locator = CodeLocator.instance
+    locator.clear_all
+    content = "<?php\r\ngetopt('a');\r\n\"$argv[2]\";\r\n"
+    locator.register_file("/repo/command.php", content)
+
+    endpoints = Analyzer::Php::Cli.new(create_test_options).analyze
+    endpoints.size.should eq(1)
+    endpoints.first.params.map(&.name).should eq(["a"])
+  ensure
+    CodeLocator.instance.clear_all
+  end
+
   it "ignores Artisan signatures inside PHP strings" do
     locator = CodeLocator.instance
     locator.clear_all
