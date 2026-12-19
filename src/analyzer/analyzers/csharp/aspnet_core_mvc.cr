@@ -173,10 +173,10 @@ module Analyzer::CSharp
         block.scan(collection_lookup_regex) do |match|
           key = match[2]
           param_type = case match[1]
-                       when "Query"  then "query"
+                       when "Query"   then "query"
                        when "Headers" then "header"
                        when "Cookies" then "cookie"
-                       else "form"
+                       else                "form"
                        end
           params << Param.new(key, "", param_type) unless key.empty?
         end
