@@ -26,7 +26,12 @@ module Analyzer::Javascript
         content = Noir::JSRouteExtractor.strip_js_comments(source)
         next if Noir::JSRouteExtractor.other_shared_extractor_framework?(content, :hono)
         include_callee = callees_needed?
-        callees_by_route = include_callee ? Noir::JSCalleeExtractor.callees_for_routes(content, path) : {} of String => Array(Noir::JSCalleeExtractor::Entry)
+        route_candidate = Noir::JSRouteExtractor.route_call_candidate?(content, on_routes: true)
+        callees_by_route = if include_callee && route_candidate
+                             Noir::JSCalleeExtractor.callees_for_routes(content, path)
+                           else
+                             {} of String => Array(Noir::JSCalleeExtractor::Entry)
+                           end
         parser_endpoints = Noir::JSRouteExtractor.extract_routes(path, content, @is_debug,
           include_callees: include_callee, route_callees: callees_by_route, on_routes: true)
         parser_endpoints.each do |endpoint|
