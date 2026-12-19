@@ -105,8 +105,9 @@ module Noir::LuaCalleeExtractor
   # ends at `after_url`: both are the call's closing `)` when it has one,
   # otherwise the end of the URL's line and the end of the source.
   def route_call_limits(content : String, route_offset : Int32, after_url : Int32) : Tuple(Int32, Int32)
-    if open_paren = first_open_paren_before(content, route_offset, after_url)
-      if close_paren = find_matching_delimiter(content, open_paren, '(', ')')
+    chars = content.chars
+    if open_paren = first_open_paren_before(chars, route_offset, after_url)
+      if close_paren = find_matching_delimiter(chars, open_paren, '(', ')')
         return {close_paren, close_paren}
       end
     end
@@ -115,11 +116,7 @@ module Noir::LuaCalleeExtractor
     {line_end, content.size}
   end
 
-  private def first_open_paren_before(content : String, start_index : Int32, end_index : Int32) : Int32?
-    # `String#[]` re-walks from byte 0 on every call once the source
-    # contains any multi-byte char, turning this scan O(n^2); index a
-    # materialized Array(Char) instead (O(1) per access).
-    chars = content.chars
+  private def first_open_paren_before(chars : Array(Char), start_index : Int32, end_index : Int32) : Int32?
     cursor = start_index
     while cursor < end_index && cursor < chars.size
       return cursor if chars[cursor] == '('
