@@ -70,6 +70,8 @@ module Analyzer::Rust
     @global_handler_info : Hash(ScopedNameKey, HandlerInfo)? = nil
 
     record HandlerInfo,
+      path : String,
+      line : Int32,
       callees : Array(Noir::RustCalleeExtractor::Entry),
       params : Array(Param)
 
@@ -85,6 +87,7 @@ module Analyzer::Rust
     # files that actually carry a `#[handler]` so plain modules cost nothing.
     private def build_global_handler_info : Hash(ScopedNameKey, HandlerInfo)
       info = {} of ScopedNameKey => HandlerInfo
+      ambiguous = Set(ScopedNameKey).new
       accepted_rust_files.each do |fpath|
         base = crate_scope_for(fpath)
         src = read_file_content(fpath)
@@ -97,14 +100,19 @@ module Analyzer::Rust
               next if RustEngine.inside_test_region?(n, test_regions)
               name_node = Noir::TreeSitter.field(n, "name")
               next unless name_node
-              name = Noir::TreeSitter.node_text(name_node, src)
+              name = Noir::TreeSitter.node_text(name_node, src).lchop("r#")
               key = {base, name}
-              next if info.has_key?(key)
+              next if ambiguous.includes?(key)
+              if info.has_key?(key)
+                info.delete(key)
+                ambiguous << key
+                next
+              end
               tmp = Endpoint.new("", "")
               extract_function_params(n, src, tmp)
               body = Noir::TreeSitter.field(n, "body")
               callees = body ? Noir::RustCalleeExtractorTS.callees_in_body(body, src, fpath) : [] of Noir::RustCalleeExtractor::Entry
-              info[key] = HandlerInfo.new(callees, tmp.params)
+              info[key] = HandlerInfo.new(fpath, Noir::TreeSitter.node_start_row(name_node) + 1, callees, tmp.params)
             end
           end
         rescue e
@@ -112,6 +120,21 @@ module Analyzer::Rust
         end
       end
       info
+    end
+
+    # A leaf-name index can enrich only unique handlers. Qualified references
+    # must resolve to the same definition before borrowing the cached context.
+    private def global_handler_info_for(handler_name : String, path : String) : HandlerInfo?
+      index = @global_handler_info || return
+      base = crate_scope_for(path)
+      if target = resolve_rust_fn(handler_name, path)
+        file, name, line = target
+        info = index[{base, name}]? || return
+        return info if info.path == file && info.line == line
+      elsif !handler_name.includes?("::")
+        return index[{base, handler_name}]?
+      end
+      nil
     end
 
     def analyze_file(path : String) : Array(Endpoint)
@@ -210,12 +233,11 @@ module Analyzer::Rust
           Noir::URLPath.add_params(endpoint, full_path, *PATH_SLOTS)
 
           if handler_name
-            leaf = handler_name.split("::").last
-            if handler_function = function_index[leaf]?
+            if !handler_name.includes?("::") && (handler_function = function_index[handler_name]?)
               endpoint.handler = local_handler(handler_name, function_index, original_source, path)
               extract_function_params(handler_function, original_source, endpoint)
               attach_handler_callees(handler_function, original_source, path, endpoint) if include_callee
-            elsif info = @global_handler_info.try(&.[{crate_scope_for(path), leaf}]?)
+            elsif info = global_handler_info_for(handler_name, path)
               # The handler lives in another file (`routes/x.rs` references a
               # `#[handler]` in `handler/x.rs`). Its params + callees were
               # precomputed in the cross-file index.
