@@ -79,44 +79,40 @@ module Analyzer::Go
     # `connect.NewXxxHandler(XxxProcedure, ...)` constructor.
     private def discover_connect_go_endpoints(seen_urls : Set(String), file_contents : Hash(String, String))
       file_contents.each do |path, content|
-        begin
-          next unless content_matches?(content, IMPORT_MARKER_RE)
-          next unless content_matches?(content, PROCEDURE_MARKER_RE)
+        next unless content_matches?(content, IMPORT_MARKER_RE)
+        next unless content_matches?(content, PROCEDURE_MARKER_RE)
 
-          kinds = {} of String => String
-          content.scan(HANDLER_KIND_REGEX) do |m|
-            kinds[m[2]] = m[1]
-          end
-
-          content.each_line.with_index do |line, index|
-            if m = line.match(PROCEDURE_REGEX)
-              const_name = m[1]
-              url = m[2]
-              next if seen_urls.includes?(url)
-              seen_urls << url
-
-              details = Details.new(PathInfo.new(path, index + 1))
-              endpoint = Endpoint.new(url, "POST", details)
-              endpoint.protocol = "connect"
-              endpoint.add_tag(Tag.new("content-type", CONNECT_CONTENT_TYPES, "connect_rpc_analyzer"))
-
-              if kind = kinds[const_name]?
-                streaming_desc = case kind
-                                 when "ClientStream" then "client-streaming"
-                                 when "ServerStream" then "server-streaming"
-                                 when "BidiStream"   then "client-streaming, server-streaming"
-                                 end
-                endpoint.add_tag(Tag.new("streaming", streaming_desc, "connect_rpc_analyzer")) if streaming_desc
-              end
-
-              @result << endpoint
-            end
-          end
-        rescue File::NotFoundError
-          @logger.debug "connect.go not found during analysis, skipping: #{path}"
-        rescue e
-          @logger.debug "ConnectRpc connect.go parse error for #{path}: #{e.message}"
+        kinds = {} of String => String
+        content.scan(HANDLER_KIND_REGEX) do |m|
+          kinds[m[2]] = m[1]
         end
+
+        content.each_line.with_index do |line, index|
+          if m = line.match(PROCEDURE_REGEX)
+            const_name = m[1]
+            url = m[2]
+            next if seen_urls.includes?(url)
+            seen_urls << url
+
+            details = Details.new(PathInfo.new(path, index + 1))
+            endpoint = Endpoint.new(url, "POST", details)
+            endpoint.protocol = "connect"
+            endpoint.add_tag(Tag.new("content-type", CONNECT_CONTENT_TYPES, "connect_rpc_analyzer"))
+
+            if kind = kinds[const_name]?
+              streaming_desc = case kind
+                               when "ClientStream" then "client-streaming"
+                               when "ServerStream" then "server-streaming"
+                               when "BidiStream"   then "client-streaming, server-streaming"
+                               end
+              endpoint.add_tag(Tag.new("streaming", streaming_desc, "connect_rpc_analyzer")) if streaming_desc
+            end
+
+            @result << endpoint
+          end
+        end
+      rescue e
+        @logger.debug "ConnectRpc connect.go parse error for #{path}: #{e.message}"
       end
     end
 
