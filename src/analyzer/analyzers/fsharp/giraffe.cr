@@ -101,8 +101,8 @@ module Analyzer::Fsharp
 
         content = read_file_content(path)
         cleaned = strip_fsharp_comments(content)
-        constants = collect_string_constants(cleaned)
-        constants.each do |name, value|
+        constants, public_constants = collect_string_constants(cleaned)
+        public_constants.each do |name, value|
           if existing = shared_constants[name]?
             if existing != value
               shared_constants.delete(name)
@@ -112,7 +112,12 @@ module Analyzer::Fsharp
             shared_constants[name] = value
           end
         end
-        source_files << {path: path, content: content, cleaned: cleaned, constants: constants}
+        source_files << {
+          path: path,
+          content: content,
+          cleaned: cleaned,
+          constants: constants,
+        }
       end
 
       source_files.each do |source|
@@ -340,16 +345,22 @@ module Analyzer::Fsharp
     # Collects `let NAME = "VALUE"` string bindings so routes that
     # reference a path constant (`route Urls.index`) can be resolved.
     # Keyed by the bare binding name (last segment of any qualifier);
-    # the first definition wins. Only direct string literals are
-    # captured — concatenations and computed paths are ignored.
-    private def collect_string_constants(text : String) : Hash(String, String)
+    # the first definition wins. Private bindings are returned only in
+    # the file-local table. Only direct string literals are captured —
+    # concatenations and computed paths are ignored.
+    private def collect_string_constants(text : String) : Tuple(Hash(String, String), Hash(String, String))
       consts = {} of String => String
-      text.scan(/\blet\s+(?:\[\s*<[^>\n]+>\]\s*)?(?:(?:mutable|rec|inline|private|internal)\s+)*([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^=\n]+)?=\s*"((?:[^"\\]|\\.)*)"/) do |m|
-        name = m[1]
-        next if consts.has_key?(name)
-        consts[name] = m[2]
+      public_consts = {} of String => String
+      text.scan(/\blet\s+(?:\[\s*<[^>\n]+>\]\s*)?((?:(?:mutable|rec|inline|private|internal)\s+)*)([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^=\n]+)?=\s*"((?:[^"\\]|\\.)*)"/) do |m|
+        modifiers = m[1]
+        name = m[2]
+        value = m[3]
+        consts[name] = value unless consts.has_key?(name)
+        if !modifiers.includes?("private") && !public_consts.has_key?(name)
+          public_consts[name] = value
+        end
       end
-      consts
+      {consts, public_consts}
     end
 
     # True when `offset` begins a fresh token, i.e. the preceding char is
