@@ -16,6 +16,8 @@ module Analyzer::Elixir
     # Store mapping of route -> controller/action for parameter extraction
     @route_map : Hash(RouteMapKey, ControllerAction) = Hash(RouteMapKey, ControllerAction).new
     @route_macros : Hash(String, RouteMacro) = Hash(String, RouteMacro).new
+    @route_macro_names = Set(String).new
+    @route_using_modules = Set(String).new
     # Plug.Router modules a `forward` can mount; the Plug analyzer emits
     # their routes under the forward path, so the forward is not a route.
     @plug_routers = {} of String => String
@@ -65,6 +67,8 @@ module Analyzer::Elixir
       \s*(?:\(\s*)?(?:["']|unquote\b|:)
       |\bdefmacro\s+
     /x
+    ROUTE_MACRO_NAME_RE = /[A-Za-z_]\w*[!?]?/
+    ROUTE_MACRO_USE_RE  = /\buse\s+([A-Z]\w*(?:\.[A-Z]\w*)*)/
 
     # Phoenix's own router DSL. A bare call to one of these is the built-in
     # macro, even when some other module in the tree defines a `defmacro`
@@ -425,15 +429,11 @@ module Analyzer::Elixir
     private def may_contain_phoenix_routes?(content : String) : Bool
       return true if content.matches?(PHOENIX_ROUTE_EVIDENCE_RE)
 
-      @route_macros.each_key do |key|
-        if key.ends_with?(".__using__")
-          mod = key[0, key.size - ".__using__".size]
-          return true if content.includes?("use #{mod}")
-        else
-          # Bare macro name only; FQ keys duplicate the same body.
-          next if key.includes?('.')
-          return true if content.includes?(key)
-        end
+      content.scan(ROUTE_MACRO_NAME_RE) do |match|
+        return true if @route_macro_names.includes?(match[0])
+      end
+      content.scan(ROUTE_MACRO_USE_RE) do |match|
+        return true if @route_using_modules.includes?(match[1])
       end
 
       false
@@ -788,6 +788,16 @@ module Analyzer::Elixir
       end
       per_file.each do |local|
         local.each { |key, mc| @route_macros[key] = mc }
+      end
+
+      @route_macro_names.clear
+      @route_using_modules.clear
+      @route_macros.each_key do |key|
+        if key.ends_with?(".__using__")
+          @route_using_modules << key[0, key.size - ".__using__".size]
+        elsif !key.includes?('.')
+          @route_macro_names << key
+        end
       end
     end
 
