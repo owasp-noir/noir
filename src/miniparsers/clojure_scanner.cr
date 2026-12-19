@@ -485,8 +485,24 @@ module Noir
     # `:name` segments of a route path, in order (duplicates kept).
     def extract_path_param_names(route_path : String) : Array(String)
       names = [] of String
-      route_path.scan(/:([A-Za-z_][\w\-]*)/) do |match|
-        names << match[1]
+      i = 0
+      limit = route_path.bytesize
+      while i < limit
+        if route_path.byte_at(i).unsafe_chr == ':' && i + 1 < limit
+          first = route_path.byte_at(i + 1).unsafe_chr
+          if first.ascii_letter? || first == '_'
+            start = i + 1
+            i = start + 1
+            while i < limit
+              char = route_path.byte_at(i).unsafe_chr
+              break unless char.ascii_alphanumeric? || char == '_' || char == '-'
+              i += 1
+            end
+            names << route_path.byte_slice(start, i - start)
+            next
+          end
+        end
+        i += 1
       end
       names
     end

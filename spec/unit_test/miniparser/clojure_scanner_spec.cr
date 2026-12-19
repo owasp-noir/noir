@@ -60,6 +60,13 @@ describe Noir::ClojureScanner do
     end
   end
 
+  describe "extract_path_param_names" do
+    it "scans Clojure route params without regex matching" do
+      Noir::ClojureScanner.extract_path_param_names("/users/:id/:item-id/:id").should eq(["id", "item-id", "id"])
+      Noir::ClojureScanner.extract_path_param_names("/id/:1x/:_ok/::double").should eq(["_ok", "double"])
+    end
+  end
+
   describe "skip_char_literal" do
     it "reads a single-character literal, reader-significant characters included" do
       read_char_literal("\\a rest").should eq("\\a")
