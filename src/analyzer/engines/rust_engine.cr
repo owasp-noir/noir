@@ -4,11 +4,18 @@ require "../../miniparsers/rust_callee_extractor"
 require "../../miniparsers/rust_callee_extractor_ts"
 require "../../miniparsers/rust_struct_fields"
 require "../../miniparsers/rust_use_imports"
+require "../../miniparsers/rust_cfg"
 require "../../miniparsers/cargo_dependency"
 require "../../ext/tree_sitter/tree_sitter"
 
 module Analyzer::Rust
   abstract class RustEngine < FileScanEngine
+    record CargoManifest, path : String, root : String, content : String
+    record CargoManifestIndex,
+      manifests : Array(CargoManifest),
+      directories : Hash(String, Bool),
+      package_directories : Set(String)
+
     # Lower-case verb names the route macros and builders are spelled with.
     HTTP_VERBS = Set{"get", "post", "put", "delete", "patch", "head", "options"}
 
@@ -32,7 +39,8 @@ module Analyzer::Rust
 
     protected def scan_accepts?(path : String) : Bool
       return false if RustEngine.test_path?(base_relative_path(path))
-      path_under_crate_roots?(path, crate_roots)
+      return true unless roots = crate_roots
+      path_under_crate_roots?(path, roots)
     end
 
     # Rust analyzers with project-wide route indexes must use the same file
@@ -57,32 +65,43 @@ module Analyzer::Rust
       [] of String
     end
 
-    # Directories holding a `Cargo.toml` that depends on one of
-    # `crate_dependencies`. Empty when the analyzer declares no dependencies,
-    # and also empty when the scan has no matching manifest at all — in which
-    # case `path_under_crate_roots?` waves everything through, so a source
-    # tree checked out without its manifest keeps working exactly as before.
-    private def crate_roots : Array(String)
-      @crate_roots ||= compute_crate_roots
+    # Directories holding a package `Cargo.toml` that depends on one of
+    # `crate_dependencies`. `nil` means there is no gate (the analyzer has no
+    # framework dependencies, or this is a source-only checkout without Cargo
+    # metadata); an empty set means manifests exist but no package uses this
+    # framework, so the analyzer should accept no Rust files.
+    private def crate_roots : Set(String)?
+      @crate_roots_mutex.synchronize do
+        unless @crate_roots_computed
+          @crate_roots = compute_crate_roots
+          @crate_roots_computed = true
+        end
+        @crate_roots
+      end
     end
 
-    @crate_roots : Array(String)?
+    @crate_roots : Set(String)?
+    @crate_roots_computed = false
+    @crate_roots_mutex = Mutex.new
 
-    private def compute_crate_roots : Array(String)
+    private def compute_crate_roots : Set(String)?
       dependencies = crate_dependencies
-      return [] of String if dependencies.empty?
+      return if dependencies.empty?
 
-      roots = [] of String
-      all_files.each do |file|
-        next unless File.basename(file) == "Cargo.toml"
-        begin
-          content = read_file_content(file)
-        rescue
-          next
-        end
-        next unless dependencies.any? { |name| Noir::CargoDependency.declares?(content, name) }
-        root = Noir::PathScope.normalize_root(File.dirname(file))
-        roots << root unless roots.includes?(root)
+      manifests = cargo_manifest_index.manifests
+      # Preserve scans of source-only checkouts that have no Cargo metadata.
+      # With manifests present, an empty set means the framework dependency
+      # was not declared anywhere and this analyzer should not claim those files.
+      return if manifests.empty?
+
+      roots = Set(String).new
+      package_directories = cargo_package_dirs
+      manifests.each do |manifest|
+        # A virtual workspace can declare shared dependencies, but it is not
+        # a crate and must not make every source beneath it analyzer-owned.
+        next unless package_directories.includes?(manifest.root)
+        next unless dependencies.any? { |name| Noir::CargoDependency.declares_package_dependency?(manifest.content, name) }
+        roots << manifest.root
       end
       roots
     end
@@ -115,56 +134,64 @@ module Analyzer::Rust
     # Normalized directory of every scanned `Cargo.toml` => whether it
     # declares a `[workspace]`.
     private def cargo_manifest_dirs : Hash(String, Bool)
-      @cargo_manifest_dirs ||= begin
-        dirs = {} of String => Bool
-        all_files.each do |file|
-          next unless File.basename(file) == "Cargo.toml"
-          content = read_file_content(file) rescue ""
-          dirs[Noir::PathScope.normalize_root(File.dirname(file))] = content.matches?(CARGO_WORKSPACE_RE)
-        end
-        dirs
-      end
+      cargo_manifest_index.directories
     end
-
-    @cargo_manifest_dirs : Hash(String, Bool)?
 
     # Directories of the manifests that declare a `[package]`: a virtual
     # `[workspace]`-only manifest is not a crate, so it never owns a file.
     private def cargo_package_dirs : Set(String)
-      @cargo_package_dirs ||= begin
-        dirs = Set(String).new
-        all_files.each do |file|
-          next unless File.basename(file) == "Cargo.toml"
-          content = read_file_content(file) rescue ""
-          dirs << Noir::PathScope.normalize_root(File.dirname(file)) if content.matches?(CARGO_PACKAGE_RE)
-        end
-        dirs
-      end
+      cargo_manifest_index.package_directories
     end
-
-    @cargo_package_dirs : Set(String)?
 
     CARGO_PACKAGE_RE = /(?m)^\s*\[package\]/
 
     CARGO_WORKSPACE_RE = /(?m)^\s*\[workspace\]/
+
+    # Crate gating, workspace scoping and module resolution all need Cargo
+    # metadata. Keep one immutable snapshot so they don't each enumerate and
+    # read the same manifests independently.
+    private def cargo_manifest_index : CargoManifestIndex
+      @cargo_manifest_index_mutex.synchronize do
+        @cargo_manifest_index ||= begin
+          manifests = [] of CargoManifest
+          directories = {} of String => Bool
+          package_directories = Set(String).new
+          all_files.each do |file|
+            next unless File.basename(file) == "Cargo.toml"
+            root = Noir::PathScope.normalize_root(File.dirname(file))
+            content = read_file_content(file) rescue ""
+            manifests << CargoManifest.new(file, root, content)
+            directories[root] = content.matches?(CARGO_WORKSPACE_RE)
+            package_directories << root if content.matches?(CARGO_PACKAGE_RE)
+          end
+          CargoManifestIndex.new(manifests, directories, package_directories)
+        end
+      end
+    end
+
+    @cargo_manifest_index : CargoManifestIndex?
+    @cargo_manifest_index_mutex = Mutex.new
 
     # A file belongs to the crate of its nearest `Cargo.toml`, so it is shown
     # to the analyzer only when that crate depends on the framework. Counting
     # every file under a dependent crate's directory read a workspace root's
     # whole tree (`lib/**` of qdrant: 18 MB parsed for a 1 MB actix crate)
     # because the root package lists the dependency.
-    private def path_under_crate_roots?(path : String, roots : Array(String)) : Bool
-      return true if roots.empty?
+    private def path_under_crate_roots?(path : String, roots : Set(String)) : Bool
+      return false if roots.empty?
 
       expanded = Noir::PathScope.expand(path)
       dir = File.dirname(expanded)
-      owner = (@crate_owner_memo[dir] ||= nearest_manifest_dir(dir))
+      owner = @crate_owner_memo_mutex.synchronize do
+        @crate_owner_memo[dir] ||= nearest_manifest_dir(dir)
+      end
       return roots.includes?(owner) unless owner.empty?
 
       roots.any? { |root| Noir::PathScope.under_normalized_root?(expanded, root) }
     end
 
     @crate_owner_memo = Hash(String, String).new
+    @crate_owner_memo_mutex = Mutex.new
 
     # The closest ancestor (or `dir` itself) holding a scanned `Cargo.toml`;
     # empty when there is none.
@@ -228,27 +255,190 @@ module Analyzer::Rust
     def self.collect_cfg_test_regions(source : String) : Array(Tuple(Int32, Int32))
       regions = [] of Tuple(Int32, Int32)
       bytes = source.to_slice
-      # `cfg(test)`, or `cfg(all(.., test, ..))` with `test` a direct operand
-      # of `all` (inside `not(..)` / `any(..)` it does not gate to tests).
-      pattern = /\#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\((?:[^()\]]|\([^()]*\))*?(?<![\w"])test(?![\w"])(?:[^()\]]|\([^()]*\))*\))\s*\)\s*\]/
-      source.scan(pattern) do |match|
+      cfg_attr_pattern = /\#\s*!?\s*\[\s*cfg\s*\(/
+      # Most source files have no cfg attributes. Fast substring checks avoid
+      # allocating the byte-preserving code view without requiring comments
+      # between Rust attribute tokens to match this prefilter.
+      return regions unless source.includes?('#') && source.includes?("cfg")
+      code = rust_code_view(source)
+      code_bytes = code.to_slice
+      code.scan(cfg_attr_pattern) do |match|
         # Byte offset: the scan below and tree-sitter's ranges are both in
         # bytes, and `begin` counts chars, so non-ASCII text above the
         # attribute shifted the region back over production code.
         attr_start = match.byte_begin
-        brace_idx = find_block_open_brace(bytes, attr_start + 1)
-        next unless brace_idx
+        open_paren = attr_start + match[0].bytesize - 1
+        close_paren = find_cfg_close_paren(code_bytes, open_paren) || next
+        attr_end = close_paren + 1
+        while attr_end < code_bytes.size && code_bytes[attr_end] <= ' '.ord
+          attr_end += 1
+        end
+        next unless attr_end < code_bytes.size && code_bytes[attr_end] == ']'.ord
+        next unless Noir::RustCfg.test_only_attribute?(source.byte_slice(attr_start, attr_end - attr_start + 1))
+        # An inner `#![cfg(test)]` gates its containing module or block. Find
+        # that enclosing block instead of the first nested function body.
+        brace_idx = if match[0].includes?('!')
+                      find_enclosing_open_brace(bytes, attr_start)
+                    else
+                      find_block_open_brace(bytes, attr_start + 1)
+                    end
+        if match[0].includes?('!') && brace_idx.nil?
+          # A crate-level inner cfg gates the remainder of the source file.
+          regions << {attr_start, bytes.size}
+          next
+        end
+        unless brace_idx
+          # `#[cfg(test)] use ...;` and `const ... = ...;` have no body block.
+          # Capture the item through its semicolon without crossing a sibling.
+          if semicolon = find_cfg_item_semicolon(bytes, attr_start + 1)
+            regions << {attr_start, semicolon + 1}
+          end
+          next
+        end
         close_idx = find_matching_close_brace(bytes, brace_idx)
         next unless close_idx
         regions << {attr_start, close_idx + 1}
       end
-      regions
+      # Nested test-only items produce overlapping byte ranges. Coalesce
+      # them once so membership checks can use binary search in hot AST walks.
+      merged = [] of Tuple(Int32, Int32)
+      regions.each do |region|
+        if last = merged.last?
+          if region[0] <= last[1]
+            merged[-1] = {last[0], last[1] > region[1] ? last[1] : region[1]}
+            next
+          end
+        end
+        merged << region
+      end
+      merged
+    end
+
+    private def self.find_cfg_close_paren(bytes : Slice(UInt8), open_idx : Int32) : Int32?
+      depth = 1
+      i = open_idx + 1
+      while i < bytes.size
+        case bytes[i]
+        when '('.ord then depth += 1
+        when ')'.ord
+          depth -= 1
+          return i if depth == 0
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def self.find_enclosing_open_brace(bytes : Slice(UInt8), before : Int32) : Int32?
+      stack = [] of Int32
+      i = 0
+      while i < before
+        c = bytes[i]
+        case c
+        when '"'.ord  then i = skip_string_literal(bytes, i)
+        when '\''.ord then i = skip_char_or_lifetime(bytes, i)
+        when 'r'.ord, 'b'.ord
+          i = try_skip_raw_string(bytes, i) || i + 1
+        when '/'.ord
+          if i + 1 < before && bytes[i + 1] == '/'.ord
+            i = skip_line_comment(bytes, i)
+          elsif i + 1 < before && bytes[i + 1] == '*'.ord
+            i = skip_block_comment(bytes, i)
+          else
+            i += 1
+          end
+        when '{'.ord
+          stack << i
+          i += 1
+        when '}'.ord
+          stack.pop?
+          i += 1
+        else
+          i += 1
+        end
+      end
+      stack.last?
+    end
+
+    private def self.find_cfg_item_semicolon(bytes : Slice(UInt8), from : Int32) : Int32?
+      i = from
+      nesting = 0
+      while i < bytes.size
+        c = bytes[i]
+        case c
+        when '"'.ord  then i = skip_string_literal(bytes, i)
+        when '\''.ord then i = skip_char_or_lifetime(bytes, i)
+        when 'r'.ord, 'b'.ord
+          i = try_skip_raw_string(bytes, i) || i + 1
+        when '/'.ord
+          if i + 1 < bytes.size && bytes[i + 1] == '/'.ord
+            i = skip_line_comment(bytes, i)
+          elsif i + 1 < bytes.size && bytes[i + 1] == '*'.ord
+            i = skip_block_comment(bytes, i)
+          else
+            i += 1
+          end
+        when '('.ord, '['.ord
+          nesting += 1
+          i += 1
+        when ')'.ord, ']'.ord
+          nesting -= 1 if nesting > 0
+          i += 1
+        when '{'.ord, '}'.ord
+          return
+        when ';'.ord
+          return i if nesting == 0
+          i += 1
+        else
+          i += 1
+        end
+      end
+      nil
+    end
+
+    # Keep byte offsets stable while blanking comments and literals. The cfg
+    # regex then sees attributes in Rust code, not examples in docs, comments,
+    # or route strings.
+    private def self.rust_code_view(source : String) : String
+      bytes = source.to_slice
+      String.build do |io|
+        i = 0
+        while i < bytes.size
+          c = bytes[i]
+          finish =
+            if c == '"'.ord
+              skip_string_literal(bytes, i)
+            elsif c == '\''.ord
+              skip_char_or_lifetime(bytes, i)
+            elsif c == '/'.ord && i + 1 < bytes.size && bytes[i + 1] == '/'.ord
+              skip_line_comment(bytes, i)
+            elsif c == '/'.ord && i + 1 < bytes.size && bytes[i + 1] == '*'.ord
+              skip_block_comment(bytes, i)
+            elsif c == 'r'.ord || c == 'b'.ord
+              try_skip_raw_string(bytes, i)
+            end
+
+          if finish && finish > i
+            while i < finish
+              io.write_byte(bytes[i] == '\n'.ord ? '\n'.ord.to_u8 : ' '.ord.to_u8)
+              i += 1
+            end
+          else
+            io.write_byte(c)
+            i += 1
+          end
+        end
+      end
     end
 
     def self.inside_test_region?(node : LibTreeSitter::TSNode, regions : Array(Tuple(Int32, Int32))) : Bool
       return false if regions.empty?
       start_byte = LibTreeSitter.ts_node_start_byte(node).to_i
-      regions.any? { |s, e| start_byte >= s && start_byte < e }
+      test_region_contains_byte?(start_byte, regions)
+    end
+
+    def self.test_region_contains_byte?(byte : Int32, regions : Array(Tuple(Int32, Int32))) : Bool
+      Noir::RustCfg.region_contains_byte?(byte, regions)
     end
 
     # Returns nil when the item ends at a top-level `;` before any `{`
@@ -404,9 +594,18 @@ module Analyzer::Rust
 
     private def self.skip_block_comment(bytes : Slice(UInt8), from : Int32) : Int32
       i = from + 2
+      depth = 1
       while i + 1 < bytes.size
-        return i + 2 if bytes[i] == '*'.ord && bytes[i + 1] == '/'.ord
-        i += 1
+        if bytes[i] == '/'.ord && bytes[i + 1] == '*'.ord
+          depth += 1
+          i += 2
+        elsif bytes[i] == '*'.ord && bytes[i + 1] == '/'.ord
+          depth -= 1
+          i += 2
+          return i if depth == 0
+        else
+          i += 1
+        end
       end
       bytes.size
     end
@@ -457,11 +656,14 @@ module Analyzer::Rust
       nil
     end
 
-    # Yield `node` and every named descendant, depth-first.
-    protected def walk(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
+    # Yield `node` and every named descendant, depth-first. Keep the same
+    # bound as the routing-pair walk so deeply nested generated input cannot
+    # exhaust the fiber stack and abort the full scan.
+    protected def walk(node : LibTreeSitter::TSNode, depth : Int32 = 0, &block : LibTreeSitter::TSNode ->)
+      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       block.call(node)
       Noir::TreeSitter.each_named_child(node) do |child|
-        walk(child, &block)
+        walk(child, depth + 1, &block)
       end
     end
 
@@ -473,16 +675,27 @@ module Analyzer::Rust
       nil
     end
 
-    # `function_name => function_item` over the whole tree, first
-    # definition winning.
-    protected def build_function_index(root : LibTreeSitter::TSNode, source : String) : Hash(String, LibTreeSitter::TSNode)
+    # `function_name => function_item` for unambiguous names. Selecting the
+    # first bare-name match across inline modules can attach another handler's
+    # params and callees to a route, so duplicate names are omitted.
+    protected def build_function_index(root : LibTreeSitter::TSNode,
+                                       source : String,
+                                       test_regions : Array(Tuple(Int32, Int32)) = [] of Tuple(Int32, Int32)) : Hash(String, LibTreeSitter::TSNode)
       index = {} of String => LibTreeSitter::TSNode
+      ambiguous = Set(String).new
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
+        next if RustEngine.inside_test_region?(node, test_regions)
         name_node = Noir::TreeSitter.field(node, "name")
         next unless name_node
         name = Noir::TreeSitter.node_text(name_node, source)
-        index[name] = node unless index.has_key?(name)
+        next if ambiguous.includes?(name)
+        if index.has_key?(name)
+          index.delete(name)
+          ambiguous << name
+        else
+          index[name] = node
+        end
       end
       index
     end
@@ -1070,10 +1283,9 @@ module Analyzer::Rust
       end
       files = rust_rs_files
       roots = {} of String => String
-      all_files.each do |manifest|
-        next unless File.basename(manifest) == "Cargo.toml"
-        content = read_file_content(manifest) rescue next
-        dir = Noir::PathScope.normalize_root(File.dirname(manifest))
+      cargo_manifest_index.manifests.each do |manifest|
+        content = manifest.content
+        dir = manifest.root
         section = ""
         names = [] of String
         lib_path = nil.as(String?)
@@ -1091,7 +1303,7 @@ module Analyzer::Rust
         root = lib_path.try { |p| files[Noir::PathScope.expand(File.join(dir, p))]? } ||
                files[File.join(dir, "src", "lib.rs")]? || files[File.join(dir, "src", "main.rs")]?
         next unless root
-        scope = crate_scope_for(manifest)
+        scope = crate_scope_for(manifest.path)
         names.uniq.each { |name| roots["#{scope}\0#{name}"] ||= root }
       end
       result = {roots, roots.values.map { |f| Noir::PathScope.expand(f) }.to_set}

@@ -73,7 +73,7 @@ module Analyzer::Rust
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        function_index = build_function_index(root, source)
+        function_index = build_function_index(root, source, test_regions)
         nest_ranges = collect_route_nest_ranges(root, source, path, function_index)
         # Enclosing nest ranges, innermost last, as `{end, composed prefix}`.
         # `walk` is pre-order, so node start bytes never decrease and a

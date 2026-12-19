@@ -229,6 +229,7 @@ module Analyzer::Rust
 
         begin
           content = read_file_content(path)
+          content = strip_cfg_test_regions(content)
           next unless cli_evidence?(content)
           rs_sources << {path, content, content.lines}
         rescue e
@@ -258,6 +259,24 @@ module Analyzer::Rust
         content.matches?(/\buse\s+(?:clap|structopt|argh|bpaf|pico_args|getopts)\b|\b(?:clap|structopt|argh|bpaf|pico_args|getopts)::/) ||
         content.matches?(ENV_ARGS_RE) ||
         (content.includes?("clap") && content.matches?(BUILDER_NEW))
+    end
+
+    private def strip_cfg_test_regions(source : String) : String
+      regions = RustEngine.collect_cfg_test_regions(source)
+      return source if regions.empty?
+
+      String.build do |masked|
+        cursor = 0
+        regions.each do |start_byte, end_byte|
+          next if start_byte < cursor
+          masked << source.byte_slice(cursor, start_byte - cursor)
+          source.byte_slice(start_byte, end_byte - start_byte).each_char do |char|
+            masked << (char == '\n' ? '\n' : ' ')
+          end
+          cursor = end_byte
+        end
+        masked << source.byte_slice(cursor, source.bytesize - cursor)
+      end
     end
 
     private def rust_binary_name(cargo : Array(Tuple(String, String)), path : String) : String

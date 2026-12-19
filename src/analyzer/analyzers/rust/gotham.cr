@@ -37,7 +37,7 @@ module Analyzer::Rust
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        function_index = build_function_index(root, source)
+        function_index = build_function_index(root, source, test_regions)
         walk_with_prefix(root, source, "", path, function_index, include_callee, endpoints, test_regions)
       end
 

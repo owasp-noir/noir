@@ -2,6 +2,7 @@ require "./entry_point_syntax"
 require "./mcp_sdk_capability"
 require "./rust_struct_fields"
 require "./rust_use_imports"
+require "./rust_cfg"
 
 module Noir::RustMcpExtractor
   extend self
@@ -9,7 +10,8 @@ module Noir::RustMcpExtractor
   alias TS = Noir::TreeSitter
   alias Node = LibTreeSitter::TSNode
 
-  def extract(source : String) : Array(McpSdkCapability)
+  def extract(source : String,
+              test_regions : Array(Tuple(Int32, Int32)) = [] of Tuple(Int32, Int32)) : Array(McpSdkCapability)
     capabilities = [] of McpSdkCapability
     imports = RustUseImports.parse(source)
     return capabilities unless imports.names.values.any?(&.starts_with?("rmcp::")) ||
@@ -22,6 +24,11 @@ module Noir::RustMcpExtractor
         trait = AST.field_text(node, "trait", source)
         attributes = [] of Node
         TS.each_named_child(body) do |member|
+          if inside_test_region?(member, test_regions)
+            attributes.clear
+            next
+          end
+
           case TS.node_type(member)
           when "attribute_item"
             attributes << member
@@ -41,6 +48,12 @@ module Noir::RustMcpExtractor
       end
     end
     capabilities.uniq
+  end
+
+  private def inside_test_region?(node : Node, regions : Array(Tuple(Int32, Int32))) : Bool
+    return false if regions.empty?
+    start_byte = LibTreeSitter.ts_node_start_byte(node).to_i
+    RustCfg.region_contains_byte?(start_byte, regions)
   end
 
   private def method_capability(method : Node, attributes : Array(Node), source : String,

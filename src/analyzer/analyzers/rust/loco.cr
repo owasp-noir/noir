@@ -83,7 +83,7 @@ module Analyzer::Rust
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        function_index = build_function_index(root, source)
+        function_index = build_function_index(root, source, test_regions)
 
         # Modern Loco registers routes explicitly via the builder:
         #   pub fn routes() -> Routes {

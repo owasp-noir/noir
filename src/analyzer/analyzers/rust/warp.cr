@@ -47,18 +47,20 @@ module Analyzer::Rust
       endpoints = [] of Endpoint
       source = read_file_content(path)
       include_callee = callees_needed?
+      test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        function_index = build_function_index(root, source)
+        function_index = build_function_index(root, source, test_regions)
         seen = Set(Int32).new
         # A composition root like `warp::path("api").and(backend(config))`
         # mounts a sibling filter-returning fn under a path prefix. Collect
         # those `{fn => prefix}` edges (and the fns that bear routes) so the
         # mounted fn's own routes pick up the prefix instead of emitting at
         # the root, and the prefix-only stub isn't emitted as a bare route.
-        mounts = collect_warp_mounts(root, source)
+        mounts = collect_warp_mounts(root, source, test_regions)
 
         walk(root) do |node|
+          next if RustEngine.inside_test_region?(node, test_regions)
           # Two route-bearing positions: a `let route = warp::path(...)`
           # binding, and a filter-returning helper
           # `fn list() -> impl Filter { warp::path!(...).and(...) }`
@@ -139,13 +141,16 @@ module Analyzer::Rust
     # route-bearing fn (`backend`). Build `{fn => [prefix]}` (mount_prefix)
     # plus the set of route-bearing fns and every fn's byte range so the
     # emit pass can prepend the prefix to the mounted fn's own routes.
-    private def collect_warp_mounts(root : LibTreeSitter::TSNode, source : String)
+    private def collect_warp_mounts(root : LibTreeSitter::TSNode,
+                                    source : String,
+                                    test_regions : Array(Tuple(Int32, Int32)))
       fn_ranges = [] of Tuple(String, Int32, Int32)
       route_fns = Set(String).new
       fn_calls = Hash(String, Set(String)).new
 
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
+        next if RustEngine.inside_test_region?(node, test_regions)
         name_node = Noir::TreeSitter.field(node, "name")
         next unless name_node
         name = Noir::TreeSitter.node_text(name_node, source)
@@ -165,6 +170,7 @@ module Analyzer::Rust
           calls = (fn_calls[name] ||= Set(String).new)
           walk(body) do |c|
             next unless Noir::TreeSitter.node_type(c) == "call_expression"
+            next if RustEngine.inside_test_region?(c, test_regions)
             f = Noir::TreeSitter.field(c, "function")
             calls << Noir::TreeSitter.node_text(f, source) if f && Noir::TreeSitter.node_type(f) == "identifier"
           end
@@ -184,6 +190,7 @@ module Analyzer::Rust
 
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "call_expression"
+        next if RustEngine.inside_test_region?(node, test_regions)
         next unless warp_field_name(node, source) == "and"
         arg_fn = warp_mount_arg_fn(node, source)
         next unless arg_fn && route_fns.includes?(arg_fn)
@@ -214,6 +221,7 @@ module Analyzer::Rust
       # names are scoped to their enclosing fn.
       lets = {} of String => LibTreeSitter::TSNode
       walk(root) do |node|
+        next if RustEngine.inside_test_region?(node, test_regions)
         next unless name = let_binding_name(node, source)
         next unless value = Noir::TreeSitter.field(node, "value")
         key = let_key(node, name, fn_ranges)
@@ -224,6 +232,7 @@ module Analyzer::Rust
       unless lets.empty?
         walk(root) do |node|
           next unless Noir::TreeSitter.node_type(node) == "call_expression"
+          next if RustEngine.inside_test_region?(node, test_regions)
           next unless warp_field_name(node, source) == "and"
           recv = warp_receiver(node)
           next unless recv
@@ -879,9 +888,10 @@ module Analyzer::Rust
                                                function_name : String) : Array(Noir::RustCalleeExtractor::Entry)?
       source = read_file_content(candidate)
       entries = nil.as(Array(Noir::RustCalleeExtractor::Entry)?)
+      test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        index = build_function_index(root, source)
+        index = build_function_index(root, source, test_regions)
         if function = index[function_name]?
           body = Noir::TreeSitter.field(function, "body")
           entries = body ? Noir::RustCalleeExtractorTS.callees_in_body(body, source, candidate) : [] of Noir::RustCalleeExtractor::Entry
