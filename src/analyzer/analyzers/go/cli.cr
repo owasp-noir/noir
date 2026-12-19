@@ -1039,7 +1039,12 @@ module Analyzer::Go
     # itself parent a nested subcommand declared further down the file.
     private def kingpin_new_pattern(content : String) : Regex?
       aliases = Noir::GoCalleeExtractor.extract_import_aliases(content).compact_map do |name, path|
-        name if path == "github.com/alecthomas/kingpin" || path == "gopkg.in/alecthomas/kingpin.v2"
+        if path == "github.com/alecthomas/kingpin" || path == "gopkg.in/alecthomas/kingpin.v2"
+          # The default Go package name for gopkg.in's .v2 module is still
+          # `kingpin`; the import-path fallback would otherwise yield
+          # `kingpin.v2`, which is not a valid selector.
+          name == "kingpin.v2" ? "kingpin" : name
+        end
       end.sort!
       return if aliases.empty?
 
