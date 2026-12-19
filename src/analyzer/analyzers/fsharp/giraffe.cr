@@ -114,9 +114,9 @@ module Analyzer::Fsharp
           end
         end
         source_files << {
-          path: path,
-          content: content,
-          cleaned: cleaned,
+          path:      path,
+          content:   content,
+          cleaned:   cleaned,
           constants: constants,
         }
       end
