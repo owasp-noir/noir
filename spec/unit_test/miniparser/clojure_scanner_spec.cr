@@ -9,6 +9,29 @@ private def read_char_literal(source : String) : String
 end
 
 describe Noir::ClojureScanner do
+  describe "source masks" do
+    it "masks comments while retaining strings and line offsets" do
+      source = "(GET \"/live\") ; GET \"/comment\"\n(GET \"/next\")"
+      masked = Noir::ClojureScanner.mask_comments(source)
+      masked.bytesize.should eq(source.bytesize)
+      masked.lines.size.should eq(source.lines.size)
+      masked.should contain("\"/live\"")
+      masked.should_not contain("/comment")
+      masked.should contain("(GET \"/next\")")
+    end
+
+    it "masks strings and character literals without changing offsets" do
+      source = "(GET \"/literal\") \\; ; comment\n(GET \"/live\")"
+      masked = Noir::ClojureScanner.mask_code(source)
+      masked.bytesize.should eq(source.bytesize)
+      masked.lines.size.should eq(source.lines.size)
+      masked.should_not contain("/literal")
+      masked.should_not contain("/live")
+      masked.should_not contain("comment")
+      masked.count('\n').should eq(source.count('\n'))
+    end
+  end
+
   describe "skip_char_literal" do
     it "reads a single-character literal, reader-significant characters included" do
       read_char_literal("\\a rest").should eq("\\a")
@@ -82,13 +105,13 @@ describe Noir::ClojureScanner do
     end
 
     it "decodes unicode and octal escapes, including surrogate pairs" do
-      Noir::ClojureScanner.decode_string_literal(%q("/api/\\u002fitem")).should eq("/api//item")
-      Noir::ClojureScanner.decode_string_literal(%q("\\141\\377")).should eq("a\u00FF")
-      Noir::ClojureScanner.decode_string_literal(%q("\\uD83D\\uDE80")).should eq("🚀")
+      Noir::ClojureScanner.decode_string_literal(%q("/api/\u002fitem")).should eq("/api//item")
+      Noir::ClojureScanner.decode_string_literal(%q("\141\377")).should eq("a\u00FF")
+      Noir::ClojureScanner.decode_string_literal(%q("\uD83D\uDE80")).should eq("🚀")
     end
 
     it "does not reinterpret escaped backslashes or unknown escapes" do
-      Noir::ClojureScanner.decode_string_literal(%q("\\\\u002f \\q")).should eq("\\u002f \\q")
+      Noir::ClojureScanner.decode_string_literal(%q("\\u002f \q")).should eq("\\u002f \\q")
     end
   end
 
