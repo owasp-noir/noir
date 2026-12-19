@@ -79,6 +79,15 @@ end
 
 server.mount '/api/items', ApiServlet
 
+# A custom servlet whose name contains FileHandler is still dynamic.
+class CustomFileHandler < WEBrick::HTTPServlet::AbstractServlet
+  def do_GET(req, res)
+    res.body = 'download'
+  end
+end
+
+server.mount '/downloads', CustomFileHandler
+
 # Static must be ignored by analyzer
 server.mount '/static', WEBrick::HTTPServlet::FileHandler, '/var/www'
 

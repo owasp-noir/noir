@@ -217,7 +217,7 @@ module Analyzer::Ruby
           cls = cls_ref.to_s.split("::").last
 
           # Skip static / internal handlers
-          next if cls.includes?("FileHandler") || cls.includes?("DefaultFileHandler") || cls.includes?("ProcHandler") || cls.includes?("CGIHandler")
+          next if cls.in?("FileHandler", "DefaultFileHandler", "ProcHandler", "CGIHandler")
 
           if servlets = servlet_index[cls]?
             servlets.each do |do_name, info|

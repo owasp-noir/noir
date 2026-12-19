@@ -17,6 +17,7 @@ expected_endpoints = [
     Param.new("Content-Type", "", "header"),
   ]),
   Endpoint.new("/health", "GET"),
+  Endpoint.new("/downloads", "GET"),
   Endpoint.new("/api/items", "GET", [
     Param.new("id", "", "query"),
     Param.new("X-Auth", "", "header"),
