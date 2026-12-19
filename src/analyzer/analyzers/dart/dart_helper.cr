@@ -291,10 +291,7 @@ module Analyzer::Dart
     end
 
     private def code_match?(source : Array(Char), code : Array(Char), match : Regex::MatchData) : Bool
-      index = match.begin(0)
-      return false unless index
-
-      source[index]? == code[index]?
+      Noir::DartComments.code_at?(source, code, match.begin(0))
     end
 
     # Build an endpoint from an already-normalized URL, promoting every

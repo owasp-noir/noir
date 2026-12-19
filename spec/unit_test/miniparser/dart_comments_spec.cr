@@ -38,4 +38,15 @@ describe Noir::DartComments do
     masked.should contain("run")
     masked.should contain("real")
   end
+
+  it "distinguishes code tokens from matching text in strings" do
+    source = "final sample = 'run()'; run();"
+    code = Noir::DartComments.strip(source, mask_literals: true)
+    source_chars = source.chars
+    code_chars = code.chars
+    matches = [] of Int32
+    source.scan(/run\(\)/) { |match| matches << match.begin(0).not_nil! }
+
+    matches.map { |index| Noir::DartComments.code_at?(source_chars, code_chars, index) }.should eq([false, true])
+  end
 end

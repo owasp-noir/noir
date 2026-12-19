@@ -41,6 +41,15 @@ module Noir::DartComments
     result.to_s
   end
 
+  # Regex matches keep the character offsets of `strip`, so compare the
+  # original and masked character arrays at the token start to discard
+  # matches that originated inside a string literal.
+  def self.code_at?(source : Array(Char), code : Array(Char), index : Int32?) : Bool
+    return false unless index
+
+    source[index]? == code[index]?
+  end
+
   private def self.append_block_comment(result : String::Builder, chars : Array(Char), start : Int32) : Int32
     depth = 1
     i = start + 2
