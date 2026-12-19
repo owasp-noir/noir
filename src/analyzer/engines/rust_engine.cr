@@ -4,6 +4,7 @@ require "../../miniparsers/rust_callee_extractor"
 require "../../miniparsers/rust_callee_extractor_ts"
 require "../../miniparsers/rust_struct_fields"
 require "../../miniparsers/rust_use_imports"
+require "../../miniparsers/rust_cfg"
 require "../../miniparsers/cargo_dependency"
 require "../../ext/tree_sitter/tree_sitter"
 
@@ -238,14 +239,21 @@ module Analyzer::Rust
     def self.collect_cfg_test_regions(source : String) : Array(Tuple(Int32, Int32))
       regions = [] of Tuple(Int32, Int32)
       bytes = source.to_slice
-      # `cfg(test)`, or `cfg(all(.., test, ..))` with `test` a direct operand
-      # of `all` (inside `not(..)` / `any(..)` it does not gate to tests).
-      pattern = /\#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\((?:[^()\]]|\([^()]*\))*?(?<![\w"])test(?![\w"])(?:[^()\]]|\([^()]*\))*\))\s*\)\s*\]/
-      rust_code_view(source).scan(pattern) do |match|
+      cfg_attr_pattern = /\#\s*\[\s*cfg\s*\(/
+      code = rust_code_view(source)
+      code.scan(cfg_attr_pattern) do |match|
         # Byte offset: the scan below and tree-sitter's ranges are both in
         # bytes, and `begin` counts chars, so non-ASCII text above the
         # attribute shifted the region back over production code.
         attr_start = match.byte_begin
+        open_paren = attr_start + match[0].bytesize - 1
+        close_paren = find_cfg_close_paren(code.to_slice, open_paren) || next
+        attr_end = close_paren + 1
+        while attr_end < bytes.size && bytes[attr_end] <= ' '.ord
+          attr_end += 1
+        end
+        next unless attr_end < bytes.size && bytes[attr_end] == ']'.ord
+        next unless Noir::RustCfg.test_only_attribute?(source.byte_slice(attr_start, attr_end - attr_start + 1))
         brace_idx = find_block_open_brace(bytes, attr_start + 1)
         next unless brace_idx
         close_idx = find_matching_close_brace(bytes, brace_idx)
@@ -265,6 +273,21 @@ module Analyzer::Rust
         merged << region
       end
       merged
+    end
+
+    private def self.find_cfg_close_paren(bytes : Slice(UInt8), open_idx : Int32) : Int32?
+      depth = 1
+      i = open_idx + 1
+      while i < bytes.size
+        case bytes[i]
+        when '('.ord then depth += 1
+        when ')'.ord
+          depth -= 1
+          return i if depth == 0
+        end
+        i += 1
+      end
+      nil
     end
 
     # Keep byte offsets stable while blanking comments and literals. The cfg
