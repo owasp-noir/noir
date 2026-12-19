@@ -221,13 +221,10 @@ module Noir::DartCalleeExtractor
 
   private def skip_string(source : String, index : Int32, limit : Int32, raw : Bool = false) : Int32
     quote = source.byte_at(index).unsafe_chr
-    if index + 2 < limit &&
-       source.byte_at(index + 1).unsafe_chr == quote &&
-       source.byte_at(index + 2).unsafe_chr == quote
-      return skip_triple_string(source, index, quote, limit)
-    end
-
-    i = index + 1
+    triple = index + 2 < limit &&
+             source.byte_at(index + 1).unsafe_chr == quote &&
+             source.byte_at(index + 2).unsafe_chr == quote
+    i = index + (triple ? 3 : 1)
     escaping = false
     while i < limit
       char = source.byte_at(i).unsafe_chr
@@ -235,7 +232,11 @@ module Noir::DartCalleeExtractor
         escaping = false
       elsif !raw && char == '\\'
         escaping = true
-      elsif char == quote
+      elsif !raw && char == '$' && i + 1 < limit && source.byte_at(i + 1).unsafe_chr == '{'
+        i = skip_interpolation(source, i + 2, limit)
+      elsif triple && char == quote && i + 2 < limit && source.byte_at(i + 1).unsafe_chr == quote && source.byte_at(i + 2).unsafe_chr == quote
+        return i + 2
+      elsif !triple && char == quote
         return i
       end
       i += 1
@@ -244,13 +245,30 @@ module Noir::DartCalleeExtractor
     limit - 1
   end
 
-  private def skip_triple_string(source : String, index : Int32, quote : Char, limit : Int32) : Int32
-    i = index + 3
-    while i + 2 < limit
-      if source.byte_at(i).unsafe_chr == quote &&
-         source.byte_at(i + 1).unsafe_chr == quote &&
-         source.byte_at(i + 2).unsafe_chr == quote
-        return i + 2
+  private def skip_interpolation(source : String, start : Int32, limit : Int32) : Int32
+    depth = 1
+    i = start
+    while i < limit
+      char = source.byte_at(i).unsafe_chr
+      if raw_string_prefix?(source, i, limit)
+        i = skip_string(source, i + 1, limit, raw: true)
+      else
+        case char
+        when '"', '\''
+          i = skip_string(source, i, limit)
+        when '/'
+          next_char = i + 1 < limit ? source.byte_at(i + 1).unsafe_chr : '\0'
+          if next_char == '/'
+            i = skip_line_comment(source, i, limit)
+          elsif next_char == '*'
+            i = skip_block_comment(source, i, limit)
+          end
+        when '{'
+          depth += 1
+        when '}'
+          depth -= 1
+          return i if depth == 0
+        end
       end
       i += 1
     end
