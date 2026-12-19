@@ -443,7 +443,7 @@ module Analyzer::Clojure
       end
 
       if !method_found && (dh = data_handler)
-        emit_resource_endpoint(source, dh[0], route_path, "GET", path, include_callee, dh)
+        emit_resource_endpoint(source, dh[0], route_path, "ANY", path, include_callee, dh)
       end
 
       true

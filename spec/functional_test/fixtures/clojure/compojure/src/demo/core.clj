@@ -74,7 +74,7 @@
     (resource
       {:get {:handler (fn [_] "one")}}))
 
-  ; A bare `:handler` resource (no method key) serves every method → GET.
+  ; A bare `:handler` resource (no method key) serves every method → ANY.
   (context "/health-check" []
     (resource
       {:handler (fn [_] "ok")}))
