@@ -259,25 +259,16 @@ module Analyzer::Go
     def collect_package_groups_ts(group_method : String = "Group", import_marker : (String | Array(String))? = nil, string_seed : Hash(String, String)? = nil) : Tuple(Hash(String, Hash(String, String)), Hash(String, String))
       package_groups = Hash(String, Hash(String, String)).new
       files_by_dir = Hash(String, Array(String)).new
-      file_contents = Hash(String, String).new
+      file_contents = cached_go_sources.dup
       group_call = Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(")
       group_seed_call = if string_seed && !string_seed.empty?
                           Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(\\s*([\\w.]+(?:\\s*\\(\\s*\\))?)")
                         end
 
-      get_files_by_extension(".go").each do |path|
-        next if go_test_path?(path)
+      file_contents.each_key do |path|
         dir = File.dirname(path)
         files_by_dir[dir] ||= [] of String
         files_by_dir[dir] << path
-      end
-
-      files_by_dir.each do |_dir, paths|
-        paths.each do |path|
-          file_contents[path] = read_file_content(path)
-        rescue IO::Error
-          # skip
-        end
       end
 
       relevant_by_dir = Hash(String, Array(String)).new
@@ -704,13 +695,9 @@ module Analyzer::Go
     # see `TreeSitterGoRouteExtractor#extract_string_exports`. A name two
     # files define differently is left out. Pass the result as `string_seed`.
     def go_string_seed : Hash(String, String)
-      sources = get_files_by_extension(".go").compact_map do |path|
-        next if go_test_path?(path)
-        content = read_file_content(path)
-        content if content.matches?(Noir::TreeSitterGoRouteExtractor::WRAPPER_SIGNATURE) ||
-                   content.matches?(Noir::TreeSitterGoRouteExtractor::EXPORTED_STRING_CONST)
-      rescue IO::Error
-        nil
+      sources = cached_go_sources.values.select do |content|
+        content.matches?(Noir::TreeSitterGoRouteExtractor::WRAPPER_SIGNATURE) ||
+          content.matches?(Noir::TreeSitterGoRouteExtractor::EXPORTED_STRING_CONST)
       end
       exports = Noir::WorkerThreads.map(sources) do |source|
         Noir::TreeSitterGoRouteExtractor.extract_string_exports(source)
@@ -1596,16 +1583,24 @@ module Analyzer::Go
     # `collect_package_groups_ts` but still need the file_contents hash
     # as input to `collect_package_function_bodies`.
     def read_package_file_contents : Hash(String, String)
-      file_contents = Hash(String, String).new
-      get_files_by_extension(".go").each do |path|
-        next if go_test_path?(path)
-        begin
-          file_contents[path] = read_file_content(path)
-        rescue IO::Error
-          # skip
+      cached_go_sources.dup
+    end
+
+    # Reuse each analyzer instance's Go reads across the string-seed and
+    # package-group pre-passes.
+    private def cached_go_sources : Hash(String, String)
+      @cached_go_sources ||= begin
+        sources = Hash(String, String).new
+        get_files_by_extension(".go").each do |path|
+          next if go_test_path?(path)
+          begin
+            sources[path] = read_file_content(path)
+          rescue IO::Error
+            # skip
+          end
         end
+        sources
       end
-      file_contents
     end
 
     # --- Adapter helpers (shared across Go framework adapters) ----------
