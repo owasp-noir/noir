@@ -299,6 +299,8 @@ module Analyzer::Python
       endpoints
     end
 
+    CHANNELS_SOURCE_MARKERS_RE = Regex.union("URLRouter", "websocket_urlpatterns")
+
     # Django Channels: the lists handed to `URLRouter(...)` (normally the
     # `"websocket"` branch of a `ProtocolTypeRouter`) are WebSocket routes,
     # separate from `urlpatterns`. Roots are `URLRouter` calls that are not a
@@ -310,7 +312,7 @@ module Analyzer::Python
       sources = [] of Tuple(::String, ::String)
       python_source_files.each do |file|
         content = read_file_content(file) rescue next
-        sources << {file, channels_code(content)} if content.includes?("URLRouter") || content.includes?("websocket_urlpatterns")
+        sources << {file, channels_code(content)} if content_matches?(content, CHANNELS_SOURCE_MARKERS_RE)
       end
       return endpoints if sources.empty?
 
