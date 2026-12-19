@@ -67,11 +67,9 @@ module Noir
       line_index
     end
 
-    # Net `(` − `)` count for a single line, ignoring parens inside
-    # single- or double-quoted strings on the same line and comments
-    # starting with `#`. Used by `find_def_line` to walk through
-    # multi-line decorator headers without breaking the loop on
-    # continuation tokens.
+    # Net `(` − `)` count for one line, ignoring quoted strings and comments.
+    # The quote state carries triple-quoted strings and explicit line
+    # continuations across decorator lines.
     private def line_paren_delta(line : String, quote : Char?, triple : Bool, escaped : Bool) : Tuple(Int32, Char?, Bool, Bool)
       depth = 0
       bytes = line.to_slice
