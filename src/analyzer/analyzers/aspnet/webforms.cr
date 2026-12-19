@@ -1,4 +1,5 @@
 require "../../../models/analyzer"
+require "../../../minilexers/csharp_lexer"
 require "../../../utils/utils.cr"
 
 module Analyzer::Aspnet
@@ -35,6 +36,7 @@ module Analyzer::Aspnet
     PAGE_DIRECTIVE_RE     = /<%@\s*(?:Page|Control|Master|WebHandler|WebService)\b([\s\S]*?)%>/i
     REGISTER_DIRECTIVE_RE = /<%@\s*Register\b([\s\S]*?)%>/i
     DIRECTIVE_ATTR_RE     = /([\w:.-]+)\s*=\s*"([^"]*)"/
+    VB_STRING_RE          = /"(?:[^"]|"")*"/
 
     # Collection reads, in both indexer syntaxes. In every pattern below
     # the closing delimiter must follow the literal immediately:
@@ -170,7 +172,17 @@ module Analyzer::Aspnet
         return true if content.matches?(CONTENT_PAGE_RE)
       end
 
-      content.matches?(POST_HANDLING_RE)
+      return false unless content.matches?(POST_HANDLING_RE)
+
+      code = case File.extname(path).downcase
+             when ".cs"
+               Noir::CSharpLexer.new(content).masked_source
+             when ".vb"
+               strip_comments(path, content).gsub(VB_STRING_RE, " ")
+             else
+               content
+             end
+      code.matches?(POST_HANDLING_RE)
     rescue e
       logger.debug "Error checking post handling in #{path}: #{e}"
       false
