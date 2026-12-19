@@ -83,8 +83,10 @@ module Analyzer::Javascript
     protected def file_route_endpoint(url : String, verb : String, path : String, line : Int32 = 1) : Endpoint
       endpoint = Endpoint.new(url, verb)
       endpoint.details = Details.new(PathInfo.new(path, line))
-      url.scan(/\{(\w+)\}/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "path"))
+      if url.includes?('{') && url.includes?('}')
+        url.scan(/\{(\w+)\}/) do |match|
+          endpoint.push_param(Param.new(match[1], "", "path"))
+        end
       end
       endpoint
     end
