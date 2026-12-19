@@ -15,7 +15,7 @@ module Analyzer::Swift
     LOOKAHEAD_LIMIT = 20
 
     FUNCTION_SIGNATURE_PATTERN = /\bfunc\s+([A-Za-z_]\w*)\s*\(/
-    HANDLER_TYPE_PATTERN     = /\b(?:class|struct|enum|extension)\s+([A-Za-z_]\w*)/
+    HANDLER_TYPE_PATTERN       = /\b(?:class|struct|enum|extension)\s+([A-Za-z_]\w*)/
 
     SWIFT_ARGUMENTS = Noir::TopLevelSplit::Rules.new(
       nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Bracket |
