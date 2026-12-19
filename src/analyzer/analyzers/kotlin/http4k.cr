@@ -4,6 +4,7 @@ require "../../../miniparsers/http4k_extractor_ts"
 require "../../engines/java_engine"
 require "../../engines/kotlin_constant_index"
 require "../../engines/kotlin_engine"
+require "../../../utils/path_scope"
 
 module Analyzer::Kotlin
   class Http4k < Analyzer
@@ -56,31 +57,45 @@ module Analyzer::Kotlin
         end
       end
 
-      routes_by_base = Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Route, String})).new do |hash, key|
-        hash[key] = [] of {Noir::TreeSitterHttp4kExtractor::Route, String}
+      routes_by_base = Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Route, String, String})).new do |hash, key|
+        hash[key] = [] of {Noir::TreeSitterHttp4kExtractor::Route, String, String}
       end
-      mounts_by_base = Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Mount)).new do |hash, key|
-        hash[key] = [] of Noir::TreeSitterHttp4kExtractor::Mount
+      mounts_by_base = Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Mount, String})).new do |hash, key|
+        hash[key] = [] of {Noir::TreeSitterHttp4kExtractor::Mount, String}
       end
       route_sources.each do |path, base, content|
+        module_root = Noir::PathScope.marker_root(path, base, {"/src/main/kotlin/", "/src/"}) || File.dirname(path)
         string_constants = project_constants.constants_for(base)
         local_constants = project_constants.for_source(
           base, content, Noir::TreeSitterHttp4kExtractor.extract_string_constants(content)
         )
         contract_routes = contract_routes_by_base[base]? || Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Route)).new
+        local_mounts = [] of Noir::TreeSitterHttp4kExtractor::Mount
         Noir::TreeSitterHttp4kExtractor.extract_routes(
           content, string_constants, include_callees: include_callee, contract_routes: contract_routes,
-          mounts: mounts_by_base[base], local_constants: local_constants
+          mounts: local_mounts, local_constants: local_constants
         ).each do |route|
-          routes_by_base[base] << {route, path}
+          routes_by_base[base] << {route, path, module_root}
         end
+        local_mounts.each { |mount| mounts_by_base[base] << {mount, module_root} }
       end
 
       routes_by_base.each do |base, routes|
-        sites = mounts_by_base[base].group_by(&.name)
-        memo = Hash(String, Array(String)).new
-        routes.each do |route, path|
-          prefixes = route.owner.try { |owner| mount_prefixes(owner, sites, memo, Set(String).new, 0) } || [""]
+        sites = Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Mount, String})).new
+        mounts_by_base[base].each do |mount, module_root|
+          (sites[mount.name] ||= [] of {Noir::TreeSitterHttp4kExtractor::Mount, String}) << {mount, module_root}
+        end
+        route_modules = Hash(String, Set(String)).new
+        routes.each do |route, _path, module_root|
+          if owner = route.owner
+            (route_modules[owner] ||= Set(String).new) << module_root
+          end
+        end
+        memo = Hash(Tuple(String, String), Array(String)).new
+        routes.each do |route, path, module_root|
+          prefixes = route.owner.try do |owner|
+            mount_prefixes(owner, module_root, sites, route_modules, memo, Set(Tuple(String, String)).new, 0)
+          end || [""]
           prefixes.each do |prefix|
             @result << build_endpoint(prefix.empty? ? route : route.with_path(mounted_path(prefix, route.path)), path)
           end
@@ -97,24 +112,37 @@ module Analyzer::Kotlin
     # Every prefix the router declared as `name` is served under: one per
     # `"/p" bind name` site, under the prefixes of the router holding that
     # site. Unmounted, on a cycle or past the caps, it keeps its own URLs.
-    # Mounts match router names across the scan base, so same-named declarations can collide.
+    # If the name is declared in several modules, local mounts win; a unique
+    # cross-module mount remains usable for shared routing libraries.
     private def mount_prefixes(name : String,
-                               sites : Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Mount)),
-                               memo : Hash(String, Array(String)),
-                               visiting : Set(String),
+                               module_root : String,
+                               sites : Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Mount, String})),
+                               route_modules : Hash(String, Set(String)),
+                               memo : Hash(Tuple(String, String), Array(String)),
+                               visiting : Set(Tuple(String, String)),
                                depth : Int32) : Array(String)
-      if cached = memo[name]?
+      node = {name, module_root}
+      if cached = memo[node]?
         return cached
       end
       root = [""]
       found = sites[name]?
-      return root unless found && depth < MAX_MOUNT_DEPTH && visiting.add?(name)
-      prefixes = found.flat_map do |site|
-        outer = site.owner.try { |owner| mount_prefixes(owner, sites, memo, visiting, depth + 1) } || root
-        outer.map { |head| head.empty? ? site.prefix : Noir::URLPath.join_trimmed(head, site.prefix) }
+      return root unless found && depth < MAX_MOUNT_DEPTH && visiting.add?(node)
+      selected = found
+      if modules = route_modules[name]?
+        if modules.size > 1
+          local = found.select { |_, root| root == module_root }
+          selected = local unless local.empty?
+        end
+      end
+      prefixes = selected.flat_map do |mount, site_root|
+        outer = mount.owner.try do |owner|
+          mount_prefixes(owner, site_root, sites, route_modules, memo, visiting, depth + 1)
+        end || root
+        outer.map { |head| head.empty? ? mount.prefix : Noir::URLPath.join_trimmed(head, mount.prefix) }
       end.uniq!
-      visiting.delete(name)
-      memo[name] = prefixes.size > MAX_MOUNT_PREFIXES ? root : prefixes
+      visiting.delete(node)
+      memo[node] = prefixes.size > MAX_MOUNT_PREFIXES ? root : prefixes
     end
 
     # `"/users" bind userRoutes` with `"/" bind GET` inside serves `/users`.
