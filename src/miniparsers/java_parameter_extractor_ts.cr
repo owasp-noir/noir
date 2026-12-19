@@ -1748,7 +1748,7 @@ module Noir
       # Seed the shared caches for the current file from the
       # already-parsed root so this and any concurrent analyzer's
       # `related_files` loop reuses it.
-      current_fields, current_supers = cached_file(path) || begin
+      cached_file(path) || begin
         fields = TreeSitterJavaParameterExtractor.extract_class_fields_from(root, content)
         supers = TreeSitterJavaParameterExtractor.extract_class_supertypes_from(root, content)
         cache_file(path, fields, supers)
