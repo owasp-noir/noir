@@ -1,6 +1,12 @@
 require "../../spec_helper"
 require "../../../src/analyzer/analyzers/php/cakephp"
 
+class CakePHPScanSpecHarness < Analyzer::Php::CakePHP
+  def candidates : Array(String)
+    scan_target_files
+  end
+end
+
 private def cake_routes_in(content : String) : Array(Endpoint)
   root = File.tempname("cakephp_hyperf_literal")
   path = File.join(root, "config", "routes.php")
@@ -14,6 +20,19 @@ ensure
 end
 
 describe Analyzer::Php::CakePHP do
+  it "scans only PHP route config files" do
+    locator = CodeLocator.instance
+    locator.clear_all
+    route_config = "/repo/config/routes.php"
+    locator.register_file(route_config, "<?php")
+    locator.register_file("/repo/src/Controller/routes.php", "<?php")
+    locator.register_file("/repo/config/routes.php.twig", "<?php")
+
+    CakePHPScanSpecHarness.new(create_test_options).candidates.should eq([route_config])
+  ensure
+    CodeLocator.instance.clear_all
+  end
+
   it "keeps CakePHP routes when a string mentions Hyperf" do
     found = cake_routes_in(<<-'PHP')
       <?php

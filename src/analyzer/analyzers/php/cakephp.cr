@@ -6,6 +6,14 @@ module Analyzer::Php
 
     @method_def_regexes = Hash(String, Regex).new
 
+    # CakePHP route declarations come from `config/routes.php`; the inherited
+    # PHP engine would otherwise dispatch every PHP file to this adapter.
+    protected def scan_target_files : Array(String)
+      get_files_by_basename("routes.php")
+        .select { |path| path.includes?("config/routes.php") && path.ends_with?(".php") }
+        .sort!
+    end
+
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
 
