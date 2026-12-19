@@ -156,8 +156,7 @@ module Analyzer::Rust
           manifests = [] of CargoManifest
           directories = {} of String => Bool
           package_directories = Set(String).new
-          all_files.each do |file|
-            next unless File.basename(file) == "Cargo.toml"
+          get_files_by_basename("Cargo.toml").each do |file|
             root = Noir::PathScope.normalize_root(File.dirname(file))
             content = read_file_content(file) rescue ""
             manifests << CargoManifest.new(file, root, content)
