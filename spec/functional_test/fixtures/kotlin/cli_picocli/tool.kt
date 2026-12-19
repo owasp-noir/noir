@@ -19,6 +19,12 @@ class Tool : Callable<Int> {
     }
 }
 
+// @Command(name = "phantom")
+// class Phantom : Callable<Int> {
+//     @Option(names = ["--ghost"]) val ghost: String
+//     val token = System.getenv("COMMENT_TOKEN")
+// }
+
 @Command(name = "serve")
 class Serve : Callable<Int> {
     @Option(names = ["-p", "--port"], description = ["port to listen on"])

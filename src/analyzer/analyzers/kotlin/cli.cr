@@ -1,4 +1,5 @@
 require "../../../models/analyzer"
+require "../../../miniparsers/kotlin_source_mask"
 require "../../engines/kotlin_engine"
 require "../../engines/cli_endpoint_support"
 
@@ -61,12 +62,13 @@ module Analyzer::Kotlin
 
         begin
           content = read_file_content(path)
-          next unless content.matches?(LIBRARY_SIGNAL_RE)
+          code = Noir::KotlinSourceMask.code_only(content)
+          next unless code.matches?(LIBRARY_SIGNAL_RE)
 
           binary = kotlin_binary_name(content, path)
           root_url = "cli://#{binary}"
-          emit_env = !content.matches?(WEB_FRAMEWORK_RE)
-          scan(content.lines, path, binary, root_url, endpoints, emit_env)
+          emit_env = !code.matches?(WEB_FRAMEWORK_RE)
+          scan(code.lines, path, binary, root_url, endpoints, emit_env)
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
           next
