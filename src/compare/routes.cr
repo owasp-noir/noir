@@ -11,7 +11,7 @@ module Noir::Compare
   end
 
   # No mutable field or enum array is shared with the optimizer or a caller.
-  record Declaration, route : Route, params : Array(Param), shape : String, names : Array(String) do
+  record Declaration, route : Route, params : Array(Param), shape : Array(String), names : Array(String) do
     def self.from(endpoint : Endpoint)
       path = URLPath.route_pattern(RouteMatcher.request_path(endpoint.url))
       shape, names = RouteMatcher.contract_template(path)
@@ -42,8 +42,8 @@ module Noir::Compare
       left = declarations(code)
       right = declarations(spec)
       # Reserve exact matches globally before pairing the remaining templates.
-      pair(left, right, result, exact: true)
-      pair(left, right, result, exact: false)
+      pair(left, right, result) { |d| {d.route.method, d.route.path} }
+      pair(left, right, result) { |d| {d.route.method, d.shape} }
       result.code_only.concat(left.map(&.route))
       result.spec_only.concat(right.map(&.route))
       result
@@ -55,8 +55,7 @@ module Noir::Compare
       end
     end
 
-    private def pair(left, right, result, *, exact)
-      key = ->(d : Declaration) { {d.route.method, exact ? d.route.path : d.shape} }
+    private def pair(left, right, result, &key : Declaration -> T) forall T
       code = left.group_by(&key)
       spec = right.group_by(&key)
       common = (code.keys & spec.keys).to_set
