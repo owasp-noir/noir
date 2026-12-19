@@ -295,8 +295,11 @@ module Analyzer::Ruby
         content = ruby_source(path)
         next unless content.includes?("Padrino.mount")
 
-        content.each_line do |line|
+        content.each_line do |raw_line|
+          line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
+          next unless line.includes?("Padrino.mount")
           next unless m = line.match(MOUNT_LINE_RE)
+          next unless ruby_code_position?(line, m.begin(0))
 
           name = m[1].strip
           prefix = normalize_padrino_mount_prefix(m[3])
@@ -323,16 +326,21 @@ module Analyzer::Ruby
     private def file_mount_prefix(content : String, mount_prefixes : Hash(String, String)) : String
       return "" if mount_prefixes.empty?
 
-      if m = content.match(CLASS_APP_RE)
-        prefix = lookup_mount_prefix(mount_prefixes, m[1])
-        return prefix unless prefix.empty?
+      controller_prefix = ""
+      content.each_line do |raw_line|
+        line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
+        if (m = line.match(CLASS_APP_RE)) && ruby_code_position?(line, m.begin(0))
+          prefix = lookup_mount_prefix(mount_prefixes, m[1])
+          return prefix unless prefix.empty?
+        end
+
+        if controller_prefix.empty? && (m = line.match(/([\w:]+)\s*\.\s*controllers?\b/)) &&
+           ruby_code_position?(line, m.begin(0))
+          controller_prefix = lookup_mount_prefix(mount_prefixes, m[1])
+        end
       end
 
-      if m = content.match(/([\w:]+)\s*\.\s*controllers?\b/)
-        return lookup_mount_prefix(mount_prefixes, m[1])
-      end
-
-      ""
+      controller_prefix
     end
 
     private def lookup_mount_prefix(mount_prefixes : Hash(String, String), key : String) : String

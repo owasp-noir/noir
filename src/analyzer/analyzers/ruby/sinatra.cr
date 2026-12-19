@@ -150,7 +150,12 @@ module Analyzer::Ruby
             maps.pop
           end
         end
-        content.scan(RACK_URLMAP_RE) do |um|
+        urlmap_source = content.lines.map do |raw_line|
+          Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
+        end.join("\n")
+        urlmap_source.scan(RACK_URLMAP_RE) do |um|
+          next unless ruby_code_position?(urlmap_source, um.begin(0))
+
           um[1].scan(RACK_URLMAP_PAIR) do |pair|
             prefix = sinatra_prefixed_path([] of NamedTuple(depth: Int32, path: String), pair[1])
             mounts << RackMount.new(root, pair[2].split("::").last, prefix) unless prefix == "/"

@@ -93,7 +93,6 @@ module Analyzer::Ruby
       all_files.each do |path|
         next unless path.ends_with?(".rb") || path.ends_with?(".ru")
         next if ruby_non_production_path?(path)
-        next unless File.exists?(path)
 
         content = ruby_source(path)
         next unless content.includes?("AbstractServlet")
@@ -169,7 +168,8 @@ module Analyzer::Ruby
 
         # mount_proc "PATH" [ , proc ] do |req,res| ... end
         # Support both mount_proc("..") and mount_proc ".." (no parens, common in examples)
-        if m = stripped.match(/\.mount_proc\s*\(?\s*['"]([^'"]+)['"]/)
+        if (m = stripped.match(/\.mount_proc\s*\(?\s*['"]([^'"]+)['"]/)) &&
+           ruby_code_position?(stripped, m.begin(0))
           raw_path = m[1]
           mount_path = Noir::URLPath.normalize(Noir::URLPath.brace_interpolation(raw_path), trim: true)
           # Try to grab the block body for verbs + params + callees
@@ -209,7 +209,8 @@ module Analyzer::Ruby
 
         # mount "PATH", ServletClass [, *opts]
         # Support mount ".." , Cls   and mount("..", Cls)
-        if m = stripped.match(/\.mount\s*\(?\s*['"]([^'"]+)['"]\s*,\s*([A-Z][A-Za-z0-9_:]*)/)
+        if (m = stripped.match(/\.mount\s*\(?\s*['"]([^'"]+)['"]\s*,\s*([A-Z][A-Za-z0-9_:]*)/)) &&
+           ruby_code_position?(stripped, m.begin(0))
           raw_path = m[1]
           mount_path = Noir::URLPath.normalize(Noir::URLPath.brace_interpolation(raw_path), trim: true)
           cls_ref = m[2]
@@ -264,6 +265,7 @@ module Analyzer::Ruby
 
       # query: req.query['name'] or request.query["name"]
       clean.scan(/(?:req|request)\.query\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |m|
+        next unless ruby_code_position?(clean, m.begin(0))
         name = m[1].strip
         next if name.empty? || seen.includes?("query:#{name}")
         params << Param.new(name, "", "query")
@@ -272,12 +274,14 @@ module Analyzer::Ruby
 
       # header via req['X-Foo'] or req["x-foo"] (common) or req.header['x']
       clean.scan(/(?:req|request)\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |m|
+        next unless ruby_code_position?(clean, m.begin(0))
         name = m[1].strip
         next if name.empty? || seen.includes?("header:#{name}")
         params << Param.new(name, "", "header")
         seen << "header:#{name}"
       end
       clean.scan(/(?:req|request)\.header\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |m|
+        next unless ruby_code_position?(clean, m.begin(0))
         name = m[1].strip
         next if name.empty? || seen.includes?("header:#{name}")
         params << Param.new(name, "", "header")
@@ -285,6 +289,7 @@ module Analyzer::Ruby
       end
 
       clean.scan(COOKIE_BLOCK_RE) do |cookie_block|
+        next unless ruby_code_position?(clean, cookie_block.begin(0))
         cookie_block[3].scan(COOKIE_NAME_RE) do |m|
           binding = m["binding"]? || m["reverse_binding"]
           next unless binding == cookie_block[2]
@@ -299,6 +304,7 @@ module Analyzer::Ruby
       if ["POST", "PUT", "PATCH"].includes?(verb)
         # direct: parse_query( req.body ) [ 'k' ] or .get  (allow optional Foo::Bar. prefix)
         clean.scan(/(?:[A-Za-z0-9_:.]+)?parse_query\s*\([^)]*(?:\.body|req\.body|request\.body|body)[^)]*\)\s*\[\s*['"]([^'"]+)['"]/) do |m|
+          next unless ruby_code_position?(clean, m.begin(0))
           name = m[1].strip
           next if name.empty? || seen.includes?("form:#{name}")
           params << Param.new(name, "", "form")
@@ -308,10 +314,12 @@ module Analyzer::Ruby
         # assigned: p = [Prefix.]parse_query(req.body); p['k']
         form_vars = [] of String
         clean.scan(/([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:[A-Za-z0-9_:.]+)?parse_query\s*\([^)]*(?:body|req|request)[^)]*\)/) do |m|
+          next unless ruby_code_position?(clean, m.begin(0))
           form_vars << m[1] unless form_vars.includes?(m[1])
         end
         form_vars.each do |var|
           clean.scan(var_subscript_regex(var)) do |mm|
+            next unless ruby_code_position?(clean, mm.begin(0))
             name = mm[1].strip
             next if name.empty? || seen.includes?("form:#{name}")
             params << Param.new(name, "", "form")
@@ -322,10 +330,12 @@ module Analyzer::Ruby
         # json on body (allow JSON:: or prefix.)
         json_vars = [] of String
         clean.scan(/([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:[A-Za-z0-9_:.]+)?(JSON|json)\.parse\s*\([^)]*(?:body|req|request)[^)]*\)/) do |m|
+          next unless ruby_code_position?(clean, m.begin(0))
           json_vars << m[1] unless json_vars.includes?(m[1])
         end
         json_vars.each do |var|
           clean.scan(var_subscript_regex(var)) do |mm|
+            next unless ruby_code_position?(clean, mm.begin(0))
             name = mm[1].strip
             next if name.empty? || seen.includes?("json:#{name}")
             params << Param.new(name, "", "json")
@@ -334,6 +344,7 @@ module Analyzer::Ruby
         end
         # direct (prefix.)json.parse(...)['k']
         clean.scan(/(?:[A-Za-z0-9_:.]+)?(JSON|json)\.parse\s*\([^)]*(?:body|req|request)[^)]*\)\s*\[\s*['"]([^'"]+)['"]/) do |m|
+          next unless ruby_code_position?(clean, m.begin(0))
           name = m[2]? || m[1]?
           next if name.nil? || name.empty? || seen.includes?("json:#{name}")
           params << Param.new(name, "", "json")

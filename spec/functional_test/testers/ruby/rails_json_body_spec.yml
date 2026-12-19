@@ -6,3 +6,4 @@ endpoints:
     params:
       - {name: "secret", type: "json"}
       - {name: "orderId", type: "json"}
+      - {name: "customer", type: "json"}

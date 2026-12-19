@@ -41,7 +41,7 @@ module Analyzer::Ruby
     NULL_TRUE_RE    = /\Anull:\s*true\z/
 
     # Rails: `post "/graphql", to: "graphql#execute"` (or the `=>` form).
-    MOUNT_RE = /["']([^"'\s]+)["']\s*(?:,\s*to:\s*|=>\s*)["'][\w\/]*graphql#\w+["']/
+    MOUNT_RE = /^\s*(?:get|post|put|patch|delete|match)\s*\(?\s*["']([^"'\s]+)["']\s*(?:,\s*to:\s*|=>\s*)["'][\w\/]*graphql#\w+["']/
 
     ROOT_KINDS     = {"query" => "Query", "mutation" => "Mutation", "subscription" => "Subscription"}
     FALLBACK_ROOTS = {
@@ -188,7 +188,16 @@ module Analyzer::Ruby
         i += 1
       end
 
-      mount = content.includes?("graphql#") ? content.match(MOUNT_RE).try(&.[1]) : nil
+      mount = nil.as(String?)
+      if content.includes?("graphql#")
+        content.each_line do |raw_line|
+          line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
+          if match = line.match(MOUNT_RE)
+            mount = match[1]
+            break
+          end
+        end
+      end
       return if units.empty? && mount.nil?
       {units, mount}
     end
