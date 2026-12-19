@@ -173,6 +173,10 @@ module Analyzer::Crystal
                                           content.includes?("request.") ||
                                           content.includes?("cookies")
 
+      markers = ["params.from_query[", "params.from_json[", "params.from_form_data[",
+                 "params.get(", "request.headers[", "cookies.get(", "cookies["]
+      return Param.new("", "", "") unless markers.any? { |marker| crystal_code_marker?(content, marker) }
+
       if content.includes? "params.from_query[\""
         param = content.split("params.from_query[\"")[1].split("\"]")[0].gsub("\"", "").gsub("'", "")
         return Param.new(param, "", "query")

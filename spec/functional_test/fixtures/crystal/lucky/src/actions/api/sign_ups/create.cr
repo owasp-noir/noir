@@ -6,6 +6,7 @@ class Api::SignUps::Create < ApiAction
     cookies.get("name1")
     cookies["name2"]
     cookies.get_raw("name3")
+    doc = "cookies[\"ghost\"]"
 
     json({token: UserToken.generate(user)})
   end
