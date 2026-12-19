@@ -79,9 +79,11 @@ module Analyzer::Python
           # Prefer the detector-cached content over a fresh disk read;
           # falls back to File.read (same encoding: utf-8, invalid: :skip)
           # when the file wasn't cached.
-          file_content = read_file_content(path)
-          lines = file_content.lines
-          next unless lines.any?(&.includes?("sanic"))
+          file_content = fetch_file_content(path)
+          next unless file_content.includes?("sanic")
+          lines = fetch_file_lines(path)
+          scan_source = lines.join('\n')
+          next unless scan_source.includes?("sanic")
           api_instances = Hash(::String, ::String).new
           path_api_instances[path] = api_instances
 
@@ -94,8 +96,8 @@ module Analyzer::Python
             blueprint_prefixes[bp.name] ||= bp.prefix
             api_instances[bp.name] ||= bp.prefix
           end
-          collect_blueprint_registrations(file_content, blueprint_registration_prefixes, current_base_path)
-          collect_blueprint_groups_and_versions(file_content, blueprint_group_prefixes, blueprint_versions)
+          collect_blueprint_registrations(scan_source, blueprint_registration_prefixes, current_base_path)
+          collect_blueprint_groups_and_versions(scan_source, blueprint_group_prefixes, blueprint_versions)
           ts_decorations.each do |decoration|
             methods_literal = decoration.methods.map { |m| "'#{m}'" }.join(",")
             extra_params = "methods=[#{methods_literal}]"
@@ -716,10 +718,23 @@ module Analyzer::Python
 
     @file_lines_cache = Hash(::String, Array(::String)).new
 
-    # Split once per file: the per-route loops re-split the whole file for
-    # every route otherwise, quadratic in a file holding many routes.
+    # Split, strip comments and blank docstrings once per file. The route and
+    # handler scans share these lines, so prose examples cannot become routes
+    # or request parameters and multi-route files avoid repeated splitting.
     private def fetch_file_lines(path : ::String) : Array(::String)
-      @file_lines_cache[path] ||= fetch_file_content(path).lines
+      @file_lines_cache[path] ||= begin
+        source_lines = fetch_file_content(path).lines
+        docstring_lines = Helper.docstring_line_flags(source_lines)
+        source_lines.map_with_index do |line, index|
+          if docstring_lines[index]?
+            ""
+          elsif line.includes?('#')
+            strip_python_comment(line)
+          else
+            line
+          end
+        end
+      end
     end
 
     private def extract_params_from_decorator(path : ::String, lines : Array(::String), line_index : Int32, direction : Symbol = :down) : Tuple(Array(Param), Int32)
