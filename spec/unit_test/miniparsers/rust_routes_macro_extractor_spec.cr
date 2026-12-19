@@ -155,6 +155,20 @@ describe Noir::RustRoutesMacro do
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/api/\")/items"]
   end
 
+  it "ignores route attributes inside source strings and comments" do
+    source = <<-RUST
+      let sample = r#"#[routes::routes(routes("/string" => get(fake)))]
+      pub struct StringApi;"#;
+      /* #[routes::routes(routes("/block" => get(fake)))]
+         pub struct BlockApi; */
+      // #[routes::routes(routes("/line" => get(fake)))]
+      #[routes::routes(routes("/real" => get(real)))]
+      struct RealApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source).flat_map(&.entries.map(&.path)).should eq ["/real"]
+  end
+
   it "decodes Rust escapes in ordinary route keys" do
     source = <<-RUST
       #[routes::routes(routes("/users/\\x7bid\\x7d" => get(show)))]

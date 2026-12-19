@@ -34,8 +34,9 @@ module Noir::RustRoutesMacro
 
   def self.extract(source : String) : Array(Table)
     tables = [] of Table
+    code = rust_code_view(source)
     pos = 0
-    while m = ATTR_RE.match(source, pos)
+    while m = ATTR_RE.match(code, pos)
       attr_open = m.end(0) - 1
       # `MAX_ATTR` bounds the cost of character indexing on non-ASCII attributes.
       tail = source[attr_open, MAX_ATTR]
@@ -319,6 +320,61 @@ module Noir::RustRoutesMacro
         end
       end
     end
+  end
+
+  # Mask comments and string literals without changing character offsets, so
+  # attribute discovery never treats examples or documentation as Rust code.
+  private def self.rust_code_view(source : String) : String
+    chars = source.chars
+    masked = chars.dup
+    mask = ->(from : Int32, to : Int32) do
+      (from...to).each { |index| masked[index] = ' ' unless chars[index].in?('\n', '\r') }
+    end
+    i = 0
+    while i < chars.size
+      if raw_end = raw_string_end(chars, i)
+        mask.call(i, raw_end)
+        i = raw_end
+      elsif chars[i] == '"'
+        start = i
+        i += 1
+        while i < chars.size
+          if chars[i] == '\\'
+            i += 2
+          elsif chars[i] == '"'
+            i += 1
+            break
+          else
+            i += 1
+          end
+        end
+        mask.call(start, i)
+      elsif chars[i] == '/' && chars[i + 1]? == '/'
+        start = i
+        i += 2
+        i += 1 while i < chars.size && chars[i] != '\n'
+        mask.call(start, i)
+      elsif chars[i] == '/' && chars[i + 1]? == '*'
+        start = i
+        i += 2
+        depth = 1
+        while i < chars.size && depth > 0
+          if chars[i] == '/' && chars[i + 1]? == '*'
+            depth += 1
+            i += 2
+          elsif chars[i] == '*' && chars[i + 1]? == '/'
+            depth -= 1
+            i += 2
+          else
+            i += 1
+          end
+        end
+        mask.call(start, i)
+      else
+        i += 1
+      end
+    end
+    masked.join
   end
 
   private def self.strip_comments(text : String) : String
