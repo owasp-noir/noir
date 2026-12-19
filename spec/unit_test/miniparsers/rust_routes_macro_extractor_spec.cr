@@ -146,6 +146,15 @@ describe Noir::RustRoutesMacro do
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/proxy/http://service.test/items"]
   end
 
+  it "does not treat delimiters inside raw route strings as macro delimiters" do
+    source = <<-RUST
+      #[routes::routes(routes(r#"/api/")/items"# => get(show)))]
+      struct Api;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/api/\")/items"]
+  end
+
   it "decodes Rust escapes in ordinary route keys" do
     source = <<-RUST
       #[routes::routes(routes("/users/\\x7bid\\x7d" => get(show)))]

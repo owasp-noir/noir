@@ -326,7 +326,10 @@ module Noir::RustRoutesMacro
     String.build do |output|
       i = 0
       while i < chars.size
-        if chars[i] == '"'
+        if raw_end = raw_string_end(chars, i)
+          output << chars[i...raw_end].join
+          i = raw_end
+        elsif chars[i] == '"'
           start = i
           i += 1
           while i < chars.size
@@ -379,6 +382,12 @@ module Noir::RustRoutesMacro
     size = chars.size
     while i < size
       c = chars[i]
+      unless in_str
+        if raw_end = raw_string_end(chars, i)
+          i = raw_end
+          next
+        end
+      end
       if in_str
         i += 1 if c == '\\'
         in_str = false if c == '"'
@@ -412,5 +421,32 @@ module Noir::RustRoutesMacro
       i += 1
     end
     nil
+  end
+
+  # End offset of an `r#"…"#` / `br#"…"#` literal at `start`, retaining
+  # the raw string's quote delimiters and allowing quotes in its contents.
+  private def self.raw_string_end(chars : Array(Char), start : Int32) : Int32?
+    i = start
+    i += 1 if chars[i]? == 'b' && chars[i + 1]? == 'r'
+    return unless chars[i]? == 'r'
+    i += 1
+    hashes = 0
+    while chars[i]? == '#'
+      hashes += 1
+      i += 1
+    end
+    return unless chars[i]? == '"'
+    i += 1
+    while i < chars.size
+      if chars[i] == '"'
+        closing_hashes = 0
+        while closing_hashes < hashes && chars[i + closing_hashes + 1]? == '#'
+          closing_hashes += 1
+        end
+        return i + 1 + hashes if closing_hashes == hashes
+      end
+      i += 1
+    end
+    chars.size
   end
 end
