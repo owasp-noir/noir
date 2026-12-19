@@ -168,4 +168,35 @@ describe "swift hummingbird analyzer" do
     File.delete(temp_file) if temp_file && File.exists?(temp_file)
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
+
+  it "collects multiple params of each kind from a single line" do
+    instance = Analyzer::Swift::Hummingbird.new(create_test_options)
+
+    temp_dir = File.tempname("swift_hummingbird_multiple_params_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Hummingbird
+
+      func routes(_ router: Router<BasicRequestContext>) {
+          router.get("search") { request, context in
+              let q = request.uri.queryParameters.get("q"); let page = request.uri.queryParameters.get("page")
+              let a = request.headers["X-A"]; let b = request.headers["X-B"]
+              let id = context.parameters.get("id"); let slug = context.parameters.get("slug")
+              return "ok"
+          }
+      }
+      SWIFT
+
+    endpoint = instance.analyze_file(temp_file).first
+    endpoint.should_not be_nil
+    endpoint.not_nil!.params.map { |p| {p.name, p.param_type} }.sort!.should eq([
+      {"X-A", "header"}, {"X-B", "header"}, {"id", "path"},
+      {"page", "query"}, {"q", "query"}, {"slug", "path"},
+    ])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
 end
