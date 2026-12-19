@@ -131,13 +131,14 @@ module Analyzer::Crystal
           end
         end
 
-        if line.matches?(SERVE_STATIC_DISABLED_RE)
+        if (static_match = stripped.match(SERVE_STATIC_DISABLED_RE)) &&
+           crystal_code_position?(stripped, static_match.begin(0))
           @static_disabled_bases << file_base
         end
 
-        if line.includes?("public_folder")
+        if crystal_code_marker?(stripped, "public_folder")
           begin
-            split = line.split("public_folder")
+            split = stripped.split("public_folder")
 
             if split.size > 1
               # Extract path more carefully handling quotes and spaces
