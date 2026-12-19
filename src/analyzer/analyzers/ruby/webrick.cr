@@ -97,11 +97,18 @@ module Analyzer::Ruby
         next unless content.includes?("AbstractServlet")
 
         lines = content.lines
+        offsets = [] of Int32
+        offset = 0
+        lines.each do |line|
+          offsets << offset
+          offset += line.bytesize
+        end
         i = 0
         while i < lines.size
           line = lines[i]
           # Match common inheritance forms
-          if m = line.match(/^\s*class\s+([A-Z][A-Za-z0-9_]*)\s*<\s*(?:(?:WEBrick::)?HTTPServlet::)?AbstractServlet\b/)
+          if (m = line.match(/^\s*class\s+([A-Z][A-Za-z0-9_]*)\s*<\s*(?:(?:WEBrick::)?HTTPServlet::)?AbstractServlet\b/)) &&
+             ruby_code_position?(content, offsets[i] + m.begin(0))
             cls = m[1]
             cls_indent = line.size - line.lstrip.size
             methods = {} of String => {line: Int32, body: String}
@@ -112,7 +119,8 @@ module Analyzer::Ruby
               if !l.strip.empty? && !l.strip.starts_with?("#") && lind <= cls_indent
                 break
               end
-              if dm = l.match(/^\s*def\s+(do_(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS))\s*\(/i)
+              if (dm = l.match(/^\s*def\s+(do_(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS))\s*\(/i)) &&
+                 ruby_code_position?(content, offsets[j] + dm.begin(0))
                 do_name = dm[1].downcase
                 # Collect method body: from this line to matching end at same-or-less indent
                 body_lines = [] of String

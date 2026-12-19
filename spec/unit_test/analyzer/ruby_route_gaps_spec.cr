@@ -259,6 +259,23 @@ describe "Ruby route gaps" do
     endpoints.select(&.url.starts_with?("ws://")).map(&.url).should eq(["ws://cable/LiveChannel/refresh"])
   end
 
+  it "does not index WEBrick servlet examples inside percent strings" do
+    endpoints = scan_ruby_tree({
+      "app.rb" => <<-RUBY,
+        server = WEBrick::HTTPServer.new
+        documentation = %q{
+          class GhostServlet < WEBrick::HTTPServlet::AbstractServlet
+            def do_GET(req, res)
+            end
+          end
+        }
+        server.mount "/ghost", GhostServlet
+        RUBY
+    })
+
+    endpoints.should be_empty
+  end
+
   it "does not treat a quoted Grape marker as proof that a file declares Grape routes" do
     endpoints = scan_ruby_tree({
       "Gemfile" => %(source "https://rubygems.org"\ngem "grape"\n),
