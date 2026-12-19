@@ -55,20 +55,23 @@ module Analyzer::Cpp
       return unless source.matches?(MACRO_EVIDENCE_RE)
 
       source = Noir::CppCalleeExtractor.strip_comments(source)
+      line_index = Noir::CppCalleeExtractor::LineIndex.new(source)
 
       each_macro(source) do |args, close_paren, call_start, async|
-        emit_endpoint(path, source, args, close_paren, call_start, include_callee, async: async)
+        emit_endpoint(path, source, args, close_paren, call_start, include_callee, line_index, async: async)
       end
     end
 
-    private def emit_endpoint(path : String, source : String, args : Array(String), close_paren : Int32, call_start : Int32, include_callee : Bool, async : Bool)
+    private def emit_endpoint(path : String, source : String, args : Array(String), close_paren : Int32,
+                              call_start : Int32, include_callee : Bool,
+                              line_index : Noir::CppCalleeExtractor::LineIndex, async : Bool)
       verb = parse_verb(args[0]?)
       return unless verb
       raw_path = unquote(args[1]?)
       return unless raw_path
 
       path_params = Noir::URLPath.params(raw_path, PATH_PARAM_REGEX)
-      line_number = Noir::CppCalleeExtractor.line_number_for(source, call_start)
+      line_number = Noir::CppCalleeExtractor.line_number_for(source, call_start, line_index)
       details = Details.new(PathInfo.new(path, line_number))
       endpoint = Endpoint.new(raw_path, verb, path_params.dup, details)
 
@@ -83,7 +86,7 @@ module Analyzer::Cpp
       end
 
       if include_callee
-        if block = Noir::CppCalleeExtractor.extract_block_after(source, close_paren)
+        if block = Noir::CppCalleeExtractor.extract_block_after(source, close_paren, line_index: line_index)
           body, start_line = block
           Noir::CppCalleeExtractor.attach_to(endpoint, Noir::CppCalleeExtractor.callees_for_body(body, path, start_line))
         end

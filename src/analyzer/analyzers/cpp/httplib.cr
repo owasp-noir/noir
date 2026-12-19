@@ -72,6 +72,7 @@ module Analyzer::Cpp
       return unless source.matches?(VERB_CALL_EVIDENCE_RE)
 
       source = Noir::CppCalleeExtractor.strip_comments(source)
+      line_index = Noir::CppCalleeExtractor::LineIndex.new(source)
       using_ns = source.includes?("using namespace httplib")
       servers = collect_vars(source, SERVER_DECL_QUALIFIED, using_ns ? SERVER_DECL_BARE : nil)
       return if servers.empty?
@@ -98,11 +99,11 @@ module Analyzer::Cpp
                                        else
                                          Noir::URLPath.rewrite_params(raw_path, Noir::URLPath::COLON_ASCII)
                                        end
-        line_number = Noir::CppCalleeExtractor.line_number_for(source, call_start)
+        line_number = Noir::CppCalleeExtractor.line_number_for(source, call_start, line_index)
         details = Details.new(PathInfo.new(path, line_number))
         endpoint = Endpoint.new(normalized_path, verb, path_params.dup, details)
 
-        handler_block = handler_body(source, args[1]?, open_paren, close_paren)
+        handler_block = handler_body(source, args[1]?, open_paren, close_paren, line_index)
         if handler_block
           body, start_line = handler_block
           collect_params(body).each { |param| endpoint.push_param(param) }
@@ -118,15 +119,16 @@ module Analyzer::Cpp
 
     # Resolves the handler's body: the inline lambda block when present,
     # otherwise the body of the named function passed as the handler argument.
-    private def handler_body(source : String, handler_arg : String?, open_paren : Int32, close_paren : Int32) : Tuple(String, Int32)?
-      if block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, open_paren, close_paren)
+    private def handler_body(source : String, handler_arg : String?, open_paren : Int32, close_paren : Int32,
+                             line_index : Noir::CppCalleeExtractor::LineIndex) : Tuple(String, Int32)?
+      if block = Noir::CppCalleeExtractor.extract_lambda_block_after(source, open_paren, close_paren, line_index: line_index)
         return block
       end
 
       return unless handler_arg
       name = handler_arg.strip.lchop('&').strip
       return unless name.matches?(/\A[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*\z/)
-      Noir::CppCalleeExtractor.function_body(source, name.split("::").last)
+      Noir::CppCalleeExtractor.function_body(source, name.split("::").last, line_index: line_index)
     end
 
     # Collects identifiers declared with the qualified type (always) and the
