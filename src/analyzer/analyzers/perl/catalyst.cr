@@ -111,10 +111,11 @@ module Analyzer::Perl
         methods = methods_for_action(action, method_handlers)
         methods.each do |method|
           params = [] of Param
-          Noir::URLPath.params(path, Noir::URLPath::COLON_OR_STAR_ASCII).each { |param| push_unique_param(params, param) }
-          extract_params_from_body(action.body, method).each { |param| push_unique_param(params, param) }
+          seen_params = Set(Tuple(String, String)).new
+          Noir::URLPath.params(path, Noir::URLPath::COLON_OR_STAR_ASCII).each { |param| push_unique_param(params, param, seen_params) }
+          extract_params_from_body(action.body, method).each { |param| push_unique_param(params, param, seen_params) }
           if handler = method_handlers[method]?
-            extract_params_from_body(handler.body, method).each { |param| push_unique_param(params, param) }
+            extract_params_from_body(handler.body, method).each { |param| push_unique_param(params, param, seen_params) }
           end
 
           endpoint = Endpoint.new(path, method, params)
@@ -655,9 +656,9 @@ module Analyzer::Perl
       methods
     end
 
-    private def push_unique_param(params : Array(Param), param : Param)
+    private def push_unique_param(params : Array(Param), param : Param, seen : Set(Tuple(String, String)))
       return if param.name.empty?
-      return if params.any? { |existing| existing.name == param.name && existing.param_type == param.param_type }
+      return unless seen.add?({param.name, param.param_type})
       params << param
     end
 
