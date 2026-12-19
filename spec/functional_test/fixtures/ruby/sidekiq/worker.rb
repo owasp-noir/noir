@@ -18,4 +18,14 @@ class UnrelatedWorker
   end
 end
 
+class ReportJobBase
+  include Sidekiq::Job
+  sidekiq_options queue: :reports
+end
+
+class ReportJob < ReportJobBase
+  def perform(report_id)
+  end
+end
+
 Sidekiq::Cron::Job.create(name: 'scheduled', cron: '0 * * * *', class: 'CleanupWorker')

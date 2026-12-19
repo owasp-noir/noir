@@ -1,5 +1,5 @@
 fixture: fixtures/ruby/sidekiq/
-counts: {techs: 1, endpoints: 2}
+counts: {techs: 1, endpoints: 3}
 endpoints:
   - url: "sidekiq:///inventory"
     method: SUBSCRIBE
@@ -12,3 +12,8 @@ endpoints:
     protocol: sidekiq
     params:
       - {name: older_than, type: json}
+  - url: "sidekiq:///reports"
+    method: SUBSCRIBE
+    protocol: sidekiq
+    params:
+      - {name: report_id, type: json}
