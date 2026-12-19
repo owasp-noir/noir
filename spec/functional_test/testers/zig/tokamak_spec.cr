@@ -39,6 +39,7 @@ expected_endpoints << tokamak_endpoint("/admin/sessions/:id", "DELETE", id_param
 # The root handler collapses to `/svc` (no trailing slash).
 expected_endpoints << tokamak_endpoint("/svc", "GET", [] of Param, [Callee.new("ping")])
 expected_endpoints << tokamak_endpoint("/svc/sync", "POST", [] of Param, [Callee.new("worker.run")])
+expected_endpoints << tokamak_endpoint("/admin/audit", "GET", [] of Param, [Callee.new("audit.read")])
 
 FunctionalTester.new("fixtures/zig/tokamak/", {
   :techs     => 1,

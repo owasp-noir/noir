@@ -98,15 +98,17 @@ module Analyzer::Zig
       content.matches?(ROUTE_FILE_RE)
     end
 
-    # alias identifier => absolute file it `@import`s.
-    private def build_alias_map(files : Array(String)) : Hash(String, String)
-      map = {} of String => String
+    # Importer path + alias => absolute file it `@import`s. Zig aliases are
+    # file-local, so a project-wide name map lets one module's `widgets`
+    # import redirect another module's `.router(widgets)` mount.
+    private def build_alias_map(files : Array(String)) : Hash(Tuple(String, String), String)
+      map = {} of Tuple(String, String) => String
       files.each do |path|
         content = read_file_content(path)
         next unless content.includes?("@import")
         dir = File.dirname(path)
         Noir::ZigCalleeExtractor.strip_comments(content).scan(IMPORT_RE) do |m|
-          map[m[1]] = Noir::PathScope.expand(File.join(dir, m[2]))
+          map[{Noir::PathScope.expand(path), m[1]}] = Noir::PathScope.expand(File.join(dir, m[2]))
         end
       end
       map
@@ -114,7 +116,7 @@ module Analyzer::Zig
 
     # controller file => the `.router(...)` mounts that target it (prefix +
     # optional struct scope).
-    private def build_router_mounts(files : Array(String), alias_to_file : Hash(String, String)) : Hash(String, Array(RouterMount))
+    private def build_router_mounts(files : Array(String), alias_to_file : Hash(Tuple(String, String), String)) : Hash(String, Array(RouterMount))
       mounts = Hash(String, Array(RouterMount)).new
       files.each do |path|
         content = read_file_content(path)
@@ -178,13 +180,13 @@ module Analyzer::Zig
     #     struct declared inside it → file-scoped to that struct.
     #   * `.router(api)` — `api` is a `const api = struct { … }` declared in the
     #     current file → same-file mount scoped to that struct.
-    private def resolve_router_target(target : String, alias_to_file : Hash(String, String), current_file : String, local_structs : Array(String)) : Tuple(String, String?)?
+    private def resolve_router_target(target : String, alias_to_file : Hash(Tuple(String, String), String), current_file : String, local_structs : Array(String)) : Tuple(String, String?)?
       segments = target.split('.')
-      if file = alias_to_file[segments.last]?
+      if file = alias_to_file[{current_file, segments.last}]?
         return {file, nil}
       end
       if segments.size > 1
-        if file = alias_to_file[segments.first]?
+        if file = alias_to_file[{current_file, segments.first}]?
           return {file, segments[1]}
         end
       end
