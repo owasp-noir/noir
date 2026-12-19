@@ -74,22 +74,22 @@ module Analyzer::Python
     end
 
     PROJECT_MARKERS = %w[pyproject.toml setup.py setup.cfg manage.py requirements.txt Pipfile]
-    @python_project_dirs : Array(String)?
+    @python_project_dirs : Set(String)?
     @python_source_file_cache : Array(String)?
 
     # Deepest directory above `path` holding a Python project marker, else its scan base
     # — the app a file belongs to in a monorepo.
     protected def python_project_root(path : String) : String
       dirs = @python_project_dirs ||= PROJECT_MARKERS.flat_map { |m| get_files_by_basename(m) }
-        .map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }.uniq!
-      expanded = Noir::PathScope.expand(path)
-      deepest = nil
-      dirs.each do |dir|
-        next if deepest && dir.size <= deepest.size
-        next unless Noir::PathScope.under_normalized_root?(expanded, dir)
-        deepest = dir
+        .map { |f| Noir::PathScope.normalize_root(File.dirname(f)) }.to_set
+      dir = File.dirname(Noir::PathScope.expand(path))
+      loop do
+        return dir if dirs.includes?(dir)
+        parent = File.dirname(dir)
+        break if parent == dir
+        dir = parent
       end
-      deepest || configured_base_for(path)
+      configured_base_for(path)
     end
 
     # Production `.py` sources from the extension index: drops
