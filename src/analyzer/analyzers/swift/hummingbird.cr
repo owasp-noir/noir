@@ -24,6 +24,10 @@ module Analyzer::Swift
     ROUTER_PARAM_PATTERN = /([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:Router|RouterGroup|RouterMethods)\b/
     # Type declarations whose body can host a RouteCollection handler.
     TYPE_DECL_PATTERN = /\b(?:struct|class|extension|actor|enum)\s+([A-Za-z_]\w*)/
+    # Scan each member call once, then keep only route-registration methods.
+    # The earlier method-by-method string search did O(lines × methods) work
+    # in projects with many RouteCollection handlers.
+    CONTROLLER_CALL_RE = /\.\s*([A-Za-z_]\w*)\s*\(/
     alias ScopedPrefixKey = Tuple(String, String)
 
     # `route_definition?` runs on every scanned line (route detection, param
@@ -785,31 +789,27 @@ module Analyzer::Swift
       stripped_lines = strip_code_lines(original_lines)
 
       merge_logical_lines(stripped_lines, original_lines) do |stripped, original|
-        method_set.each do |func_name|
-          search_from = 0
-          while marker = stripped.index(".#{func_name}", search_from)
-            search_from = marker + func_name.size + 1
-            # Require the call to be exactly `.<func>(` — guards against
-            # partial matches like `.addRoutesLater(`.
-            open = stripped.index('(', marker)
-            next unless open && stripped[(marker + 1)...open].strip == func_name
+        stripped.scan(CONTROLLER_CALL_RE) do |call|
+          func_name = call[1]
+          next unless method_set.includes?(func_name)
 
-            args = call_arguments(original, open + 1, stripped)
-            next unless args
+          marker = call.begin(0) || 0
+          args_start = call.end(0) || 0
+          args = call_arguments(original, args_start, stripped)
+          next unless args
 
-            args_str = args[0]
-            before = original[0...marker]
+          args_str = args[0]
+          before = original[0...marker]
 
-            prefix = at_path_prefix(args_str) || labeled_group_prefix(args_str) || chain_group_prefix(before)
+          prefix = at_path_prefix(args_str) || labeled_group_prefix(args_str) || chain_group_prefix(before)
 
-            controller = positional_controller_type(args_str, assignments, base) ||
-                         resolve_type(receiver_before(before), assignments, base)
+          controller = positional_controller_type(args_str, assignments, base) ||
+                       resolve_type(receiver_before(before), assignments, base)
 
-            if controller
-              @controller_prefix_by_type[{base, controller}] ||= prefix
-            end
-            @controller_prefix_by_func[{base, func_name}] ||= prefix
+          if controller
+            @controller_prefix_by_type[{base, controller}] ||= prefix
           end
+          @controller_prefix_by_func[{base, func_name}] ||= prefix
         end
       end
     end
