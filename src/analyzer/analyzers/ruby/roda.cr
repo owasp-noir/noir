@@ -62,7 +62,8 @@ module Analyzer::Ruby
         structure = Noir::RubyCalleeExtractor.strip_comment(line, preserve_strings: false)
 
         unless in_route
-          if stripped_for_code =~ /\broute\s+(?:do\b|\{)/
+          if (route = stripped_for_code.match(/\broute\s+(?:do\b|\{)/)) &&
+             ruby_code_position?(stripped_for_code, route.begin(0))
             in_route = true
             depth = count_opens(structure) - count_closes(structure)
             prefix_stack.clear

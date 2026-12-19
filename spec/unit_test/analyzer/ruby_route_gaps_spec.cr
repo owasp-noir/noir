@@ -261,6 +261,19 @@ describe "Ruby route gaps" do
     find_ep(endpoints, "GET", "/orders/:order_id")
   end
 
+  it "does not enter a Roda route block from a string literal" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => %(source "https://rubygems.org"\ngem "roda"\n),
+      "app.rb"  => <<-RUBY,
+        hint = "Roda route do"
+        r.get "/not-a-route" do
+        end
+        RUBY
+    })
+
+    endpoints.should be_empty
+  end
+
   it "merges a Rails action's helper params in the order the helpers are defined" do
     endpoints = scan_ruby_tree({
       "Gemfile"                               => RAILS_GEMFILE,
