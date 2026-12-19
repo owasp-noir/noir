@@ -296,7 +296,7 @@ module Analyzer::Lua
       # `String#[]` re-walks from byte 0 on multi-byte content, so a
       # per-route `cleaned.chars` would be O(n^2) on route-dense files.
       cleaned_chars : Array(Char)? = nil
-      content_chars = include_callee ? content.chars : [] of Char
+      content_chars : Array(Char)? = nil
       cleaned.scan(TABLE_ROUTE_RE) do |match|
         url = match[2]
         next unless url.starts_with?("/")
@@ -306,7 +306,12 @@ module Analyzer::Lua
         chars = (cleaned_chars ||= cleaned.chars)
         next if non_handler_literal?(chars, skip_ws_chars(chars, after_assignment))
         methods = table_route_methods(chars, after_assignment) || FALLBACK_METHODS
-        callees = include_callee ? table_route_callees(path, content_chars, after_assignment, handler_bodies) : [] of Noir::LuaCalleeExtractor::Entry
+        callees = if include_callee
+                    source_chars = content_chars ||= content.chars
+                    table_route_callees(path, source_chars, after_assignment, handler_bodies)
+                  else
+                    [] of Noir::LuaCalleeExtractor::Entry
+                  end
         emit_endpoint(path, content, route_offset, url, methods, callees)
       end
     end
