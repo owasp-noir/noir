@@ -21,6 +21,7 @@ module Analyzer::Go
 
     include CliEndpointSupport
     @cobra_command_pattern_cache = Hash(String, Tuple(Regex, Regex)).new
+    @pflag_pattern_cache = Hash(String, Regex).new
 
     # Any of these in a file means it participates in the CLI surface.
     FRAMEWORK_IMPORTS = [
@@ -100,7 +101,7 @@ module Analyzer::Go
     CALL_ARG_RULES      = Noir::TopLevelSplit::Rules.new(empties: Noir::TopLevelSplit::Empties::DropAll)
 
     # --- pflag (when used without cobra) -------------------------------------
-    PFLAG_RE = /\bpflag\.(?:String|Int|Int64|Uint|Bool|Float64|Duration|StringSlice|StringArray)(?:Var)?(?:P)?\s*\(\s*(?:&?[\w.]+\s*,\s*)?"([^"]+)"/
+    PFLAG_IMPORT_RE = Regex.union("github.com/spf13/pflag")
 
     # --- urfave/cli ----------------------------------------------------------
     URFAVE_APP_RE     = /(?:&)?cli\.App\s*\{/
@@ -206,6 +207,7 @@ module Analyzer::Go
         binary = cobra_package_binary(cobra, go_package_dir(path))
         root_url = "cli://#{binary}"
         framework_cli = content.matches?(FRAMEWORK_IMPORTS_RE)
+        pflag_matcher = content_matches?(content, PFLAG_IMPORT_RE) ? pflag_pattern(content) : nil
         # stdlib flag / os.Args / raw os.Getenv only describe a CLI surface
         # when this file isn't really an HTTP server using flags for config.
         # An explicit CLI framework (cobra/urfave/...) overrides that — a
@@ -214,7 +216,7 @@ module Analyzer::Go
         has_cli_parse = cli_parse_point?(content)
 
         scan_lines(calls, path, binary, root_url, endpoints, cobra,
-          emit_stdlib, has_cli_parse)
+          emit_stdlib, has_cli_parse, pflag_matcher)
         scan_struct_tags(content, path, root_url, endpoints)
 
         if content_matches?(content, KONG_IMPORT_RE)
@@ -420,6 +422,19 @@ module Analyzer::Go
         declaration = Regex.new("(?:\\b(var)\\s+)?\\b(\\w+)\\s*(:=|=|:)\\s*&?#{command_type}\\s*\\{")
         returned = Regex.new("\\breturn\\s+&?#{command_type}\\s*\\{")
         {declaration, returned}
+      end
+    end
+
+    private def pflag_pattern(content : String) : Regex?
+      aliases = Noir::GoCalleeExtractor.extract_import_aliases(content).compact_map do |name, path|
+        name if path == "github.com/spf13/pflag"
+      end.sort!
+      return if aliases.empty?
+
+      key = aliases.join('\0')
+      @pflag_pattern_cache.put_if_absent(key) do
+        package_names = aliases.map { |name| Regex.escape(name) }.join("|")
+        Regex.new("\\b(?:#{package_names})\\.(?:String|Int|Int64|Uint|Bool|Float64|Duration|StringSlice|StringArray)(?:Var)?(?:P)?\\s*\\(\\s*(?:&?[\\w.]+\\s*,\\s*)?\"([^\"]+)\"")
       end
     end
 
@@ -671,7 +686,8 @@ module Analyzer::Go
     private def scan_lines(lines : Array(String), path : String, binary : String,
                            root_url : String, endpoints : Hash(String, Endpoint),
                            cobra : CobraTree,
-                           emit_stdlib : Bool, has_cli_parse : Bool)
+                           emit_stdlib : Bool, has_cli_parse : Bool,
+                           pflag_pattern : Regex?)
       urfave_cmd_url = root_url
       cobra_decls = cobra.decl_lines[path]?
       cobra_flags = cobra.flag_lines[path]?
@@ -743,7 +759,7 @@ module Analyzer::Go
             root = fetch_endpoint(endpoints, root_url, path, line_no)
             root.push_param(Param.new(m[1], "", "flag"))
           end
-          if m = line.match(PFLAG_RE)
+          if pflag_pattern && (m = line.match(pflag_pattern))
             root = fetch_endpoint(endpoints, root_url, path, line_no)
             root.push_param(Param.new(m[1], "", "flag"))
           end
