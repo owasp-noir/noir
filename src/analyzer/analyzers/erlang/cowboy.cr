@@ -168,14 +168,21 @@ module Analyzer::Erlang
     end
 
     private def common_dir_prefix_len(a : String, b : String) : Int32
-      a_parts = a.split('/')
-      b_parts = b.split('/')
-      limit = Math.min(a_parts.size, b_parts.size)
+      a_bytes = a.to_slice
+      b_bytes = b.to_slice
+      limit = Math.min(a_bytes.size, b_bytes.size)
       i = 0
-      while i < limit && a_parts[i] == b_parts[i]
+      common_dirs = 0
+      while i < limit && a_bytes[i] == b_bytes[i]
+        common_dirs += 1 if a_bytes[i] == '/'.ord
         i += 1
       end
-      i
+      if i == a_bytes.size && (i == b_bytes.size || b_bytes[i] == '/'.ord)
+        common_dirs += 1
+      elsif i == b_bytes.size && a_bytes[i] == '/'.ord
+        common_dirs += 1
+      end
+      common_dirs
     end
 
     private def extract_file_routes(path : String, content : String, has_tuple : Bool, has_trail : Bool) : FileRoutes
