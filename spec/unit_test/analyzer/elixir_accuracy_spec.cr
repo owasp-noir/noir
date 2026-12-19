@@ -125,6 +125,23 @@ describe "Absinthe documentation accuracy" do
   end
 end
 
+describe "Absinthe custom root names" do
+  it "recognizes named root blocks with parenthesized options" do
+    endpoints = scan_absinthe_projects({
+      "lib/schema.ex" => <<-ELIXIR,
+        defmodule App.Schema do
+          use Absinthe.Schema
+          query(name: "RootQuery") do
+            field :health, :string
+          end
+        end
+        ELIXIR
+    })
+
+    endpoints.should eq(["/graphql#RootQuery.health"])
+  end
+end
+
 describe "Phoenix singular resources" do
   it "emits singleton REST routes without an id segment" do
     routes = scan_phoenix_routes({
