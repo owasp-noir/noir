@@ -73,6 +73,7 @@ module Analyzer::Zig
           prepared = Noir::ZigCalleeExtractor.prepare(content)
           code = prepared[:non_code]
           comment_stripped = prepared[:comments]
+          line_starts = prepared[:line_starts]
           imports = Set(String).new
           code.scan(IMPORT_CALL_RE) do |m|
             offset = m.begin(0) || 0
@@ -98,7 +99,7 @@ module Analyzer::Zig
           fetch_endpoint(endpoints, root_url, path, 1) if has_strong_marker
 
           args_alias = has_args_import ? zig_args_alias(code, comment_stripped) : nil
-          scan_zig_args(code, code_lines, path, root_url, endpoints, args_alias) if args_alias
+          scan_zig_args(code, line_starts, code_lines, path, root_url, endpoints, args_alias) if args_alias
           yazap_cmd_urls = {} of String => String
 
           raw_lines.each_with_index do |line, index|
@@ -193,7 +194,7 @@ module Analyzer::Zig
     # name+type) instead of keeping only the first match, so a file with
     # more than one legitimate parse call doesn't silently drop fields from
     # the others.
-    private def scan_zig_args(code : String, lines : Array(String), path : String, root_url : String,
+    private def scan_zig_args(code : String, line_starts : Array(Int32), lines : Array(String), path : String, root_url : String,
                               endpoints : Hash(String, Endpoint), alias_name : String)
       named_re = Regex.new("\\b#{Regex.escape(alias_name)}\\.(?:parseForCurrentProcess|parse)\\s*\\(\\s*([A-Za-z_]\\w*)\\s*[,)]")
       inline_re = Regex.new("\\b#{Regex.escape(alias_name)}\\.(?:parseForCurrentProcess|parse)\\s*\\(\\s*struct\\s*\\{")
@@ -203,13 +204,13 @@ module Analyzer::Zig
         next unless struct_start
         fields = zig_args_struct_fields(lines, struct_start)
         next if fields.empty?
-        line_no = code[0...(m.begin(0) || 0)].count('\n') + 1
+        line_no = Noir::ZigCalleeExtractor.line_at(line_starts, m.begin(0) || 0)
         ep = fetch_endpoint(endpoints, root_url, path, line_no)
         fields.each { |f| ep.push_param(Param.new(f, "", "flag")) }
       end
 
       code.scan(inline_re) do |m|
-        line_no = code[0...(m.begin(0) || 0)].count('\n') + 1
+        line_no = Noir::ZigCalleeExtractor.line_at(line_starts, m.begin(0) || 0)
         fields = zig_args_struct_fields(lines, line_no - 1)
         next if fields.empty?
         ep = fetch_endpoint(endpoints, root_url, path, line_no)
