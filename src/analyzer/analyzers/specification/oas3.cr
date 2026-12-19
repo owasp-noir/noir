@@ -15,6 +15,7 @@ module Analyzer::Specification
     # document's direct allOf parent index once rather than rescanning every
     # component for each request body.
     @json_discriminator_index_by_doc = {} of String => Hash(String, Array(String))
+    @yaml_discriminator_index_by_doc = {} of String => Hash(String, Array(String))
 
     private def supports_oas32?(version : String?) : Bool
       !!version.try { |value| value == "3.2" || value.starts_with?("3.2.") }
@@ -229,24 +230,37 @@ module Analyzer::Specification
 
     private def implicit_subtype_refs_yaml(doc : SpecDoc(YAML::Any), base_ref : String, mapped : Array(String)) : Array(String)
       refs = [] of String
-      return refs unless schemas = doc.root[YAML::Any.new("components")]?.try(&.[YAML::Any.new("schemas")]?).try(&.as_h?)
       return refs if schema_ref_pointer(base_ref).empty?
       mapped_keys = mapped.map { |ref| schema_ref_key(doc, ref) }.to_set
-      schemas.each do |name, schema|
-        ref = "#/components/schemas/#{schema_ref_name(name.to_s)}"
+      subtypes = yaml_discriminator_index(doc)[schema_ref_key(doc, base_ref)]?
+      return refs unless subtypes
+      subtypes.each do |ref|
         next if mapped_keys.includes?(schema_ref_key(doc, ref))
-        next unless yaml_allof_refs?(doc, schema, base_ref)
         refs << ref
       end
       refs
     end
 
-    private def yaml_allof_refs?(doc : SpecDoc(YAML::Any), schema : YAML::Any, base_ref : String) : Bool
-      return false unless parts = schema[YAML::Any.new("allOf")]?.try(&.as_a?)
-      parts.any? do |part|
-        ref = part.as_h?.try(&.[YAML::Any.new("$ref")]?).try(&.as_s?)
-        ref ? schema_ref_key(doc, ref) == schema_ref_key(doc, base_ref) : false
+    private def yaml_discriminator_index(doc : SpecDoc(YAML::Any)) : Hash(String, Array(String))
+      key = File.expand_path(doc.path)
+      return @yaml_discriminator_index_by_doc[key] if @yaml_discriminator_index_by_doc.has_key?(key)
+
+      index = {} of String => Array(String)
+      schemas = doc.root[YAML::Any.new("components")]?.try(&.[YAML::Any.new("schemas")]?).try(&.as_h?)
+      if schemas
+        schemas.each do |name, schema|
+          child_ref = "#/components/schemas/#{schema_ref_name(name.to_s)}"
+          next unless parts = schema[YAML::Any.new("allOf")]?.try(&.as_a?)
+          parts.each do |part|
+            parent_ref = part.as_h?.try(&.[YAML::Any.new("$ref")]?).try(&.as_s?)
+            next unless parent_ref
+            children = index[schema_ref_key(doc, parent_ref)] ||= [] of String
+            children << child_ref unless children.includes?(child_ref)
+          end
+        end
       end
+
+      @yaml_discriminator_index_by_doc[key] = index
     end
 
     # Preserve the source document when comparing discriminator refs: two
