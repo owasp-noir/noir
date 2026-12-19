@@ -88,7 +88,7 @@ module Analyzer::Specification
         method = case action
                  when "send"    then "SEND"
                  when "receive" then "RECEIVE"
-                 else                action.upcase
+                 else                next
                  end
 
         channel_ref = op_h["channel"]?
@@ -277,7 +277,7 @@ module Analyzer::Specification
         method = case action
                  when "send"    then "SEND"
                  when "receive" then "RECEIVE"
-                 else                action.upcase
+                 else                next
                  end
 
         channel_ref = op_h[YAML::Any.new("channel")]?
