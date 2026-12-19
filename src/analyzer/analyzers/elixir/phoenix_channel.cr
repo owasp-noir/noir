@@ -35,6 +35,7 @@ module Analyzer::Elixir
     # A channel module opts into the behaviour with one of these.
     CHANNEL_USE          = /^\s*use\s*\(?\s*Phoenix\.Channel\b|^\s*use\s*\(?\s*[A-Z][\w.]*\s*,\s*:channel\b/
     CHANNEL_USE_EVIDENCE = /\buse\s*\(?\s*(?:Phoenix\.Channel\b|[A-Z][\w.]*\s*,\s*:channel\b)/
+    SOCKET_USE_EVIDENCE  = /^[ \t]*use\s*\(?\s*(?:Phoenix\.Socket\b|[A-Z][\w.]*\s*,\s*:socket\b)/m
 
     private class ModuleState
       getter full_name : String
@@ -77,10 +78,12 @@ module Analyzer::Elixir
                    else
                      content
                    end
-          source.scan(CHANNEL_DECL) do |m|
-            topic = m[2]? ? "#{m[1]}*" : m[1]
-            declared_topics = file_topics[m[3]]
-            declared_topics << topic unless declared_topics.includes?(topic)
+          if source.matches?(SOCKET_USE_EVIDENCE)
+            source.scan(CHANNEL_DECL) do |m|
+              topic = m[2]? ? "#{m[1]}*" : m[1]
+              declared_topics = file_topics[m[3]]
+              declared_topics << topic unless declared_topics.includes?(topic)
+            end
           end
         end
         if content.matches?(CHANNEL_USE_EVIDENCE)

@@ -279,6 +279,25 @@ describe "Phoenix route macro module scopes" do
 end
 
 describe "Phoenix channel topic resolution" do
+  it "ignores channel-like declarations outside socket modules" do
+    endpoints = scan_phoenix_channels({
+      "lib/router.ex" => <<-ELIXIR,
+        defmodule App.Router do
+          def channel(topic, module), do: {topic, module}
+          channel "room:*", App.RoomChannel
+        end
+        ELIXIR
+      "lib/room_channel.ex" => <<-ELIXIR,
+        defmodule App.RoomChannel do
+          use Phoenix.Channel
+          def handle_in("ping", _payload, socket), do: {:noreply, socket}
+        end
+        ELIXIR
+    })
+
+    endpoints.should be_empty
+  end
+
   it "does not map one short channel name to multiple modules" do
     endpoints = scan_phoenix_channels({
       "lib/socket.ex" => <<-ELIXIR,
