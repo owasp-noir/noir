@@ -114,7 +114,6 @@ module Noir::PythonCallBindings
     triple = false
     lines.each_with_index do |line, i|
       text, quote, triple = code_without_strings(line, quote, triple)
-      next if docstrings[i]?
       next unless text.matches?(word)
       if text.matches?(/\A\s*(?:from|import)\s/)
         return if text.matches?(/\b#{Regex.escape(name)}\s+as\b/)
