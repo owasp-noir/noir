@@ -593,7 +593,8 @@ module Analyzer::Kotlin
         index = Hash(String, Tuple(Int32, String)).new
         sources.each do |file|
           identifiers = Set(String).new
-          read_file_content(file).scan(JVM_SOURCE_IDENTIFIER_RE) { |match| identifiers << match[1] }
+          source = Noir::KotlinSourceMask.visible(read_file_content(file))
+          source.scan(JVM_SOURCE_IDENTIFIER_RE) { |match| identifiers << match[1] }
           identifiers.each do |identifier|
             if entry = index[identifier]?
               index[identifier] = {entry[0] + 1, entry[1]}
