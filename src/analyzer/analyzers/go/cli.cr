@@ -266,12 +266,12 @@ module Analyzer::Go
     # uses the stdlib flag package / os.Args directly.
     private def cli_evidence?(content : String) : Bool
       return true if content_matches?(content, FRAMEWORK_IMPORTS_RE)
-      if content_matches?(content, FLAG_IMPORT_RE) && (patterns = flag_patterns(content))
-        return true if patterns[0].matches?(content) || patterns[1].matches?(content) ||
-                       patterns[2].matches?(content) || patterns[3].matches?(content) || patterns[4].matches?(content)
+      if content_matches?(content, FLAG_IMPORT_RE) && (flag_matches = flag_patterns(content))
+        return true if flag_matches[0].matches?(content) || flag_matches[1].matches?(content) ||
+                       flag_matches[2].matches?(content) || flag_matches[3].matches?(content) || flag_matches[4].matches?(content)
       end
-      if content_matches?(content, OS_IMPORT_RE) && (patterns = os_patterns(content))
-        return true if patterns[1].matches?(content)
+      if content_matches?(content, OS_IMPORT_RE) && (os_matches = os_patterns(content))
+        return true if os_matches[1].matches?(content)
       end
       false
     end
@@ -297,11 +297,11 @@ module Analyzer::Go
       # deliberately don't opt into the raw root-level os.Getenv fallback
       # below, which would double-attribute (or mis-scope) those reads.
       return true if content_matches?(content, CLI_PARSE_POINT_RE)
-      if content_matches?(content, OS_IMPORT_RE) && (patterns = os_patterns(content))
-        return true if patterns[1].matches?(content) || patterns[2].matches?(content)
+      if content_matches?(content, OS_IMPORT_RE) && (os_matches = os_patterns(content))
+        return true if os_matches[1].matches?(content) || os_matches[2].matches?(content)
       end
-      if content_matches?(content, FLAG_IMPORT_RE) && (patterns = flag_patterns(content))
-        return true if patterns[4].matches?(content)
+      if content_matches?(content, FLAG_IMPORT_RE) && (flag_matches = flag_patterns(content))
+        return true if flag_matches[4].matches?(content)
       end
       false
     end
