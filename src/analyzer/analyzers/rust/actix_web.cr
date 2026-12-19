@@ -706,7 +706,8 @@ module Analyzer::Rust
 
     private def import_glob_contexts(source : String) : Array(String)
       contexts = [] of String
-      source.scan(/([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)::\*/) do |m|
+      code = Noir::RustCodeView.mask_non_code(source)
+      code.scan(/([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)::\*/) do |m|
         context = m[1]
         contexts << context unless contexts.includes?(context)
       end
