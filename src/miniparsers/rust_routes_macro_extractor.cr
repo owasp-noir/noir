@@ -191,6 +191,12 @@ module Noir::RustRoutesMacro
       stop = nil
       while i < chars.size
         c = chars[i]
+        if !quote && c == '\''
+          if literal_end = char_literal_end(chars, i)
+            i = literal_end
+            next
+          end
+        end
         if quote
           i += 1 if c == '\\'
           quote = false if c == '"'
@@ -443,6 +449,12 @@ module Noir::RustRoutesMacro
           i = raw_end
           next
         end
+        if c == '\''
+          if literal_end = char_literal_end(chars, i)
+            i = literal_end
+            next
+          end
+        end
       end
       if in_str
         i += 1 if c == '\\'
@@ -504,5 +516,33 @@ module Noir::RustRoutesMacro
       i += 1
     end
     chars.size
+  end
+
+  # End offset of a Rust character literal. A lifetime such as `'static` has
+  # no closing quote at this position and is left to the regular scanner.
+  private def self.char_literal_end(chars : Array(Char), start : Int32) : Int32?
+    return unless chars[start]? == '\''
+    i = start + 1
+    if chars[i]? == '\\'
+      i += 1
+      case chars[i]?
+      when 'u'
+        if chars[i + 1]? == '{'
+          i += 2
+          i += 1 while i < chars.size && chars[i] != '}'
+          return unless chars[i]? == '}'
+          i += 1
+        else
+          i += 4
+        end
+      when 'x'
+        i += 3
+      else
+        i += 1
+      end
+    else
+      i += 1
+    end
+    chars[i]? == '\'' ? i + 1 : nil
   end
 end

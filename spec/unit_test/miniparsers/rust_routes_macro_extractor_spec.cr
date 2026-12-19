@@ -63,10 +63,11 @@ describe Noir::RustRoutesMacro do
       mk!(
           {route: "/arrow", value_type: fn(u32) -> u32, extra: 1, attr: aa},
           {route: "/map", value_type: HashMap<String, u32>, extra: 1 < 2, attr: bb},
+          {route: "/char", value_type: u8, extra: ')', attr: cc},
           {route: "/last", value_type: u8, extra: 3, attr: cc},
       );
       RUST
-    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/arrow", "/map", "/last"]
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/arrow", "/map", "/char", "/last"]
   end
 
   it "expands only invocations the table's own arm accepts" do
