@@ -213,12 +213,14 @@ module Analyzer::Elixir
     # `Channels.RoomChannel` or bare `RoomChannel`). A suffix must identify
     # exactly one scanned module; otherwise the topic is ambiguous.
     private def mapped_topics(modules : Array(ChannelModule), topics : Hash(String, Array(String))) : Hash(String, Array(String))
-      module_names = modules.map(&.full_name).to_set
+      module_names = Set(String).new
       suffixes = Hash(String, Array(String)).new { |hash, suffix| hash[suffix] = [] of String }
       modules.each do |mod|
-        segments = mod.full_name.split('.')
-        segments.each_index do |index|
-          suffixes[segments[index..].join('.')] << mod.full_name
+        module_names << mod.full_name
+        suffix = ""
+        mod.full_name.split('.').reverse_each do |segment|
+          suffix = suffix.empty? ? segment : "#{segment}.#{suffix}"
+          suffixes[suffix] << mod.full_name
         end
       end
 
