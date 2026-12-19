@@ -303,6 +303,26 @@ describe "Analyzer::Erlang::Cowboy" do
     end
   end
 
+  it "resolves methods when cowboy_req:method is assigned before the case" do
+    files = {
+      "src/router.erl" => "routes() -> [{\"/alias\", method_alias, []}].",
+      "src/method_alias.erl" => <<-ERL,
+        -module(method_alias).
+        init(Req, State) ->
+          Method = cowboy_req:method(Req),
+          case Method of
+            <<"DELETE">> -> {ok, Req, State}
+          end.
+        ERL
+    }
+
+    with_erlang_fixture(files) do |options|
+      Analyzer::Erlang::Cowboy.new(options).analyze.map { |ep| {ep.url, ep.method} }.should eq([
+        {"/alias", "DELETE"},
+      ])
+    end
+  end
+
   it "keeps compiled routes whose handlers come from dependencies" do
     files = {
       "src/app.erl" => <<-ERL,
