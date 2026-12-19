@@ -45,16 +45,18 @@ module Analyzer::Php
                                        include_callee : Bool,
                                        base_line : Int32 = 1,
                                        depth : Int32 = 0,
-                                       controller_ns : String? = "") : Array(Endpoint)
+                                       controller_ns : String? = "",
+                                       php_mode : Bool = false) : Array(Endpoint)
       endpoints = [] of Endpoint
       offsets = Noir::CharOffsets.new(content)
+      lexer = Noir::PhpLexer.new(content, php_mode: php_mode)
       # Line of a route matched at byte offset `byte`.
       line_at = ->(byte : Int32) { base_line + offsets.line(offsets.char(byte)) - 1 }
 
       # `scope()`/`prefix()`/`plugin()` each open a nested RouteBuilder whose
       # routes inherit a URL prefix. Extract their bodies first so the verb
       # scans below don't emit nested routes a second time without the prefix.
-      scopes = extract_scopes(content)
+      scopes = extract_scopes(content, offsets, lexer)
 
       # 1. Connect routes. Capture the whole statement (up to the terminating
       # `;`) so the chained method restriction is visible. Modern CakePHP pins
@@ -64,9 +66,9 @@ module Analyzer::Php
       # endpoints into GET false positives (and dropping the verbs they
       # actually answer).
       pos = 0
-      while route_match = CONNECT_REGEX.match_at_byte_index(content, pos)
-        if inside_scope_body?(route_match.byte_begin(0), scopes)
-          pos = route_match.byte_end(0)
+      while route_match = next_php_code_match(offsets, lexer, CONNECT_REGEX, pos)
+        if inside_scope_body?(offsets.byte(offsets.begin(route_match)), scopes)
+          pos = offsets.end(route_match)
           next
         end
 
@@ -77,7 +79,7 @@ module Analyzer::Php
         full_path = build_full_path(prefix, route_path)
         target = extract_controller_action_target(options_str)
         methods = extract_connect_methods(statement)
-        details = Details.new(PathInfo.new(file_path, line_at.call(route_match.byte_begin(0))))
+        details = Details.new(PathInfo.new(file_path, line_at.call(offsets.byte(offsets.begin(route_match)))))
 
         methods.each do |method|
           params = extract_route_params(full_path)
@@ -85,15 +87,15 @@ module Analyzer::Php
           attach_route_target_callees(endpoint, target, file_path) if include_callee
           endpoints << endpoint
         end
-        pos = route_match.byte_end(0)
+        pos = offsets.end(route_match)
       end
 
       # 2. HTTP verb shortcuts: $routes->get/post/..., Router::get/...
       VERB_REGEXES.each do |method, pattern|
         pos = 0
-        while route_match = pattern.match_at_byte_index(content, pos)
-          if inside_scope_body?(route_match.byte_begin(0), scopes)
-            pos = route_match.byte_end(0)
+        while route_match = next_php_code_match(offsets, lexer, pattern, pos)
+          if inside_scope_body?(offsets.byte(offsets.begin(route_match)), scopes)
+            pos = offsets.end(route_match)
             next
           end
 
@@ -101,38 +103,38 @@ module Analyzer::Php
           full_path = build_full_path(prefix, route_path)
           params = extract_route_params(full_path)
           target = extract_controller_action_target(route_match[3]?)
-          details = Details.new(PathInfo.new(file_path, line_at.call(route_match.byte_begin(0))))
+          details = Details.new(PathInfo.new(file_path, line_at.call(offsets.byte(offsets.begin(route_match)))))
           endpoint = Endpoint.new(full_path, method, params, details)
           attach_route_target_callees(endpoint, target, file_path) if include_callee
           endpoints << endpoint
-          pos = route_match.byte_end(0)
+          pos = offsets.end(route_match)
         end
       end
 
       # 3. Resource routes
       pos = 0
-      while route_match = RESOURCE_REGEX.match_at_byte_index(content, pos)
-        if inside_scope_body?(route_match.byte_begin(0), scopes)
-          pos = route_match.byte_end(0)
+      while route_match = next_php_code_match(offsets, lexer, RESOURCE_REGEX, pos)
+        if inside_scope_body?(offsets.byte(offsets.begin(route_match)), scopes)
+          pos = offsets.end(route_match)
           next
         end
 
         resource_name = route_match[2]
         args = route_match[3]
         full_resource_path = build_full_path(prefix, resource_url_name(resource_name, args))
-        details = Details.new(PathInfo.new(file_path, line_at.call(route_match.byte_begin(0))))
+        details = Details.new(PathInfo.new(file_path, line_at.call(offsets.byte(offsets.begin(route_match)))))
         endpoints.concat(create_resource_endpoints(full_resource_path, file_path, details, include_callee, resource_name, args))
-        pos = route_match.byte_end(0)
+        pos = offsets.end(route_match)
       end
 
       # 4. `fallbacks()` on this builder.
       pos = 0
-      while route_match = FALLBACKS_REGEX.match_at_byte_index(content, pos)
-        unless inside_scope_body?(route_match.byte_begin(0), scopes)
+      while route_match = next_php_code_match(offsets, lexer, FALLBACKS_REGEX, pos)
+        unless inside_scope_body?(offsets.byte(offsets.begin(route_match)), scopes)
           endpoints.concat(fallback_endpoints(prefix, file_path, controller_ns, include_callee)) if controller_ns
           break
         end
-        pos = route_match.byte_end(0)
+        pos = offsets.end(route_match)
       end
 
       # 5. Recurse into each scope/prefix/plugin body with its prefix applied.
@@ -152,7 +154,7 @@ module Analyzer::Php
                      else
                        controller_ns
                      end
-          endpoints.concat(analyze_routes_content(scope.body, new_prefix, file_path, include_callee, line_at.call(scope.body_start), depth + 1, scope_ns))
+          endpoints.concat(analyze_routes_content(scope.body, new_prefix, file_path, include_callee, line_at.call(scope.body_start), depth + 1, scope_ns, true))
         end
       end
 
@@ -181,13 +183,13 @@ module Analyzer::Php
     # past each matched body means nested scopes are not captured here — they
     # surface when `analyze_routes_content` recurses into the body — so a route
     # is never emitted twice.
-    private def extract_scopes(content : String) : Array(Scope)
+    private def extract_scopes(content : String, offsets : Noir::CharOffsets, lexer : Noir::PhpLexer) : Array(Scope)
       scopes = [] of Scope
       pos = 0
 
-      while open_match = content.match(SCOPE_OPEN_REGEX, pos)
+      while open_match = next_php_code_match(offsets, lexer, SCOPE_OPEN_REGEX, pos)
         method = open_match[1].downcase
-        info = parse_scope_call(content, open_match.end(0), method)
+        info = parse_scope_call(content, offsets.end(open_match), method)
         if info
           name, prefix, body, body_start, body_end = info
           # Stored as BYTE offsets: the per-route scans compare them with
@@ -196,7 +198,7 @@ module Analyzer::Php
             content.char_index_to_byte_index(body_end) || content.bytesize)
           pos = body_end + 1
         else
-          pos = open_match.end(0)
+          pos = offsets.end(open_match)
         end
       end
 
