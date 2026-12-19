@@ -198,7 +198,7 @@ module Analyzer::Elixir
 
         # Bindings only change on assignments / `\\` defaults — skip the
         # multi-regex update on every other line of a large router.
-        if line.includes?('=') || line.includes?("\\\\")
+        if line.includes?('=') || line.includes?("\\\\") || line.lstrip.starts_with?("@")
           update_elixir_string_bindings(string_bindings, line)
         end
 
@@ -322,12 +322,14 @@ module Analyzer::Elixir
                                               keyword_overrides : Hash(String, String)) : Nil
       # Callers already cheap-gate on `=` / `\\`; still bail when the
       # stripped line has neither so nested macro expansion stays cheap.
-      return unless line.includes?('=') || line.includes?("\\\\")
+      return unless line.includes?('=') || line.includes?("\\\\") || line.lstrip.starts_with?("@")
 
       code = strip_trailing_comment(line).strip
       return if code.empty?
 
-      if code.includes?("Keyword.get")
+      if match = code.match(/^@([A-Za-z_]\w*)\s+["']([^"']*)["']/)
+        bindings["@#{match[1]}"] = match[2]
+      elsif code.includes?("Keyword.get")
         if match = code.match(/^(\w+)\s*=\s*Keyword\.get\([^,]+,\s*:\w+\s*,\s*["']([^"']+)["']\s*\)/)
           key = code.match(/Keyword\.get\([^,]+,\s*:(\w+)/).try(&.[1])
           bindings[match[1]] = key.try { |name| keyword_overrides[name]? } || match[2]
@@ -932,7 +934,7 @@ module Analyzer::Elixir
           next
         end
 
-        if line.includes?('=') || line.includes?("\\\\")
+        if line.includes?('=') || line.includes?("\\\\") || line.lstrip.starts_with?("@")
           update_elixir_string_bindings(bindings, line, invocation.keyword_args)
         end
 
@@ -1168,9 +1170,10 @@ module Analyzer::Elixir
     # keyword list (`scope "/x", as: :y do`), hence the `(?![a-z_]\w*:)`.
     SCOPE_LITERAL_RE = /^(\s*)scope\s*(?:\(\s*)?["']([^"']+)["'](?:\s*,\s*(?![a-z_]\w*:)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?/
     SCOPE_UNQUOTE_RE = /^(\s*)scope\s*(?:\(\s*)?unquote\(\s*(\w+)\s*\)(?:\s*,\s*(?![a-z_]\w*:)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?/
+    SCOPE_ATTRIBUTE_RE = /^(\s*)scope\s*(?:\(\s*)?(@[A-Za-z_]\w*)(?:\s*,\s*(?![a-z_]\w*:)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?/
     # `scope path: "/api", alias: App do` / `scope alias: App do`: options only.
     SCOPE_KEYWORD_RE  = /^(\s*)scope\s*(?:\(\s*)?(?=[a-z_]\w*:\s)/
-    SCOPE_PATH_KW_RE  = /\bpath:\s*["']([^"']*)["']/
+    SCOPE_PATH_KW_RE  = /\bpath:\s*(?:["']([^"']*)["']|(@[A-Za-z_]\w*))/
     SCOPE_ALIAS_KW_RE = /\balias:\s*([A-Z]\w*(?:\.[A-Za-z_]\w*)*)/
     SCOPE_INLINE_RE   = /(?:^|[\s,(])do:\s*(.+)$/
 
@@ -1189,6 +1192,10 @@ module Analyzer::Elixir
         match = line.match(SCOPE_UNQUOTE_RE)
         unquote = true if match
       end
+      unless match
+        match = line.match(SCOPE_ATTRIBUTE_RE)
+        unquote = true if match
+      end
       keyword_only = false
       unless match
         match = line.match(SCOPE_KEYWORD_RE)
@@ -1200,7 +1207,8 @@ module Analyzer::Elixir
       inline = tail.match(SCOPE_INLINE_RE)
       inline_body = inline.try(&.[1])
       options = inline ? tail[0, inline.begin(0)] : tail
-      value = keyword_only ? (options.match(SCOPE_PATH_KW_RE).try(&.[1]) || "") : match[2]
+      path_option = options.match(SCOPE_PATH_KW_RE)
+      value = keyword_only ? (path_option.try(&.[1]) || path_option.try(&.[2]) || "") : match[2]
       module_prefix = (keyword_only ? nil : match[3]?) || options.match(SCOPE_ALIAS_KW_RE).try(&.[1]) || ""
       {indent: match[1].size, value: value, unquote: unquote, module_prefix: module_prefix, inline_body: inline_body}
     end

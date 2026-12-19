@@ -149,6 +149,33 @@ describe "Phoenix route path validation" do
   end
 end
 
+describe "Phoenix module attribute scope paths" do
+  it "resolves attributes in positional and keyword scope paths" do
+    routes = scan_phoenix_routes({
+      "lib/app_web/router.ex" => <<-ELIXIR,
+        defmodule AppWeb.Router do
+          use AppWeb, :router
+          @api_prefix "/api"
+          @admin_prefix "/admin"
+
+          scope @api_prefix, AppWeb do
+            get "/health", HealthController, :show
+          end
+
+          scope path: @admin_prefix, alias: AppWeb do
+            get "/users", UserController, :index
+          end
+        end
+        ELIXIR
+    })
+
+    routes.should eq([
+      "GET /admin/users",
+      "GET /api/health",
+    ])
+  end
+end
+
 describe "Phoenix route macro comments" do
   it "does not expand route examples from trailing comments" do
     routes = scan_phoenix_routes({
