@@ -168,7 +168,7 @@ module Analyzer::Zig
       callee_cache = {} of Int32 => Array(Noir::ZigCalleeExtractor::Entry)
 
       explicit = explicit_struct_regions(stripped, code_chars)
-      emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, functions_by_name, callee_cache, include_callee)
+      emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, functions_by_name, callee_cache, test_blocks, include_callee)
       emit_router_routes(path, comment_stripped, code_chars, line_starts, functions_by_name, test_blocks, callee_cache, include_callee)
     end
 
@@ -184,14 +184,14 @@ module Analyzer::Zig
       regions
     end
 
-    private def emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, functions_by_name, callee_cache, include_callee)
+    private def emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, functions_by_name, callee_cache, test_blocks, include_callee)
       # Explicit `const X = struct { … }` endpoints.
       explicit.each do |region|
         verbs = verb_methods_in(all_fns, region.start, region.stop) do |off|
           innermost_region(explicit, off) == region
         end
         api_verbs = endpoint_api_verbs(comment_stripped, code_chars) do |off|
-          off > region.start && off < region.stop && innermost_region(explicit, off) == region
+          off > region.start && off < region.stop && innermost_region(explicit, off) == region && !Noir::ZigCalleeExtractor.in_test_block?(off, test_blocks)
         end
         next if verbs.empty? && api_verbs.empty?
         paths = resolve_paths(region.name, path, comment_stripped, region.start, region.stop, bindings)
@@ -208,7 +208,7 @@ module Analyzer::Zig
           VERBS.includes?(f[:name]) && innermost_region(explicit, f[:open]).nil?
         end
         api_verbs = endpoint_api_verbs(comment_stripped, code_chars) do |off|
-          innermost_region(explicit, off).nil?
+          innermost_region(explicit, off).nil? && !Noir::ZigCalleeExtractor.in_test_block?(off, test_blocks)
         end
         unless verbs.empty? && api_verbs.empty?
           paths = resolve_paths(name, path, comment_stripped, 0, content.size, bindings)
