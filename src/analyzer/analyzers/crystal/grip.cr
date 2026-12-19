@@ -261,7 +261,11 @@ module Analyzer::Crystal
         next unless crystal_code_position?(content, match.begin(1))
 
         path = normalize_crystal_interpolation(match[2])
+        next unless valid_crystal_route_path?(path)
+
         full_path = scope_prefix + path
+        next unless valid_crystal_route_path?(full_path)
+
         return Endpoint.new(full_path, match[1].upcase)
       end
 
@@ -277,7 +281,11 @@ module Analyzer::Crystal
         next unless crystal_code_position?(content, match.begin(0))
 
         path = normalize_crystal_interpolation(match[1])
+        next unless valid_crystal_route_path?(path)
+
         full_path = scope_prefix + path
+        next unless valid_crystal_route_path?(full_path)
+
         endpoint = Endpoint.new(full_path, "GET")
         endpoint.protocol = "ws"
         return endpoint

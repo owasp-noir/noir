@@ -82,6 +82,8 @@ class Application
     get "/health", IndexController # a trailing comment must not break a real route
     # legacy: context.fetch_query_params["debug"] used to be read here
     ws "/chat", ChatController
+    get "health", IndexController # relative text is not a mounted route path
+    ws "chat", ChatController
   end
 end
 
