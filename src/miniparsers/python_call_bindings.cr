@@ -1,4 +1,5 @@
 require "../utils/top_level_split"
+require "../utils/line_comment"
 require "./python_literal_table"
 
 # Python names bound around one statement, read as text: the `def` or
@@ -144,21 +145,7 @@ module Noir::PythonCallBindings
 
   # `line` without a trailing `#` comment.
   def self.code(line : String) : String
-    quote : Char? = nil
-    escaped = false
-    line.each_char_with_index do |ch, i|
-      if escaped
-        escaped = false
-      elsif quote
-        escaped = ch == '\\'
-        quote = nil if ch == quote
-      elsif ch == '\'' || ch == '"'
-        quote = ch
-      elsif ch == '#'
-        return line[0, i]
-      end
-    end
-    line
+    Noir::LineComment.strip(line, '#')
   end
 
   private def self.indent(line : String) : Int32
