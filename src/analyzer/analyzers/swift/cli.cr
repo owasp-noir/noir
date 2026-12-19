@@ -23,8 +23,9 @@ module Analyzer::Swift
     OPTION_FLAG     = /@(?:Option|Flag)\b/
     ARGUMENT_WRAP   = /@Argument\b/
     # `name: .customLong("x")` or the first one in `name: [.short, .customLong("x")]`.
-    CUSTOM_LONG = /name:\s*(?:\[[^\]]*?)?\.(?:customLong|long)\s*\(\s*"([^"]+)"/
-    VAR_DECL    = /\bvar\s+(\w+)/
+    CUSTOM_LONG      = /name:\s*(?:\[[^\]]*?)?\.(?:customLong|long)\s*\(\s*"([^"]+)"/
+    CUSTOM_LONG_CALL = /\.(?:customLong|long)\s*\(/
+    VAR_DECL         = /\bvar\s+(\w+)/
 
     GETENV   = /\bgetenv\s*\(\s*"([^"]+)"/
     PROC_ENV = /ProcessInfo(?:\.processInfo|\(\))?\.environment\s*\[\s*"([^"]+)"\s*\]/
@@ -116,10 +117,14 @@ module Analyzer::Swift
 
         if masked.matches?(OPTION_FLAG)
           pending = :flag
-          pending_custom = code.match(CUSTOM_LONG).try(&.[1])
+          pending_custom = nil
         elsif masked.matches?(ARGUMENT_WRAP)
           pending = :argument
           pending_custom = nil
+        end
+
+        if pending == :flag && masked.matches?(CUSTOM_LONG_CALL)
+          pending_custom ||= code.match(CUSTOM_LONG).try(&.[1])
         end
 
         if pending && (vm = masked.match(VAR_DECL))
