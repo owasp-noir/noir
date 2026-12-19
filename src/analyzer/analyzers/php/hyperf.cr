@@ -52,6 +52,7 @@ module Analyzer::Php
 
       offset = 0
       attribute_regex = /#\[\s*(GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping|OptionsMapping|HeadMapping|RequestMapping)\s*\(([^)]*)\)\s*\]/m
+      lexer = Noir::PhpLexer.new(content)
 
       while m = content.match(attribute_regex, offset)
         attr_text = m[0]
@@ -61,6 +62,7 @@ module Analyzer::Php
         attr_start = content.index(attr_text, offset)
         break unless attr_start
         offset = attr_start + attr_text.size
+        next unless lexer.in_code?(attr_start)
 
         next if attribute_applies_to_class?(content, offset)
 
@@ -99,18 +101,21 @@ module Analyzer::Php
     private def extract_class_route_prefixes(content : String) : Array(ClassRoutePrefix)
       prefixes = [] of ClassRoutePrefix
       class_regex = /\bclass\s+\w+[^{]*\{/m
+      offsets = Noir::CharOffsets.new(content)
+      lexer = Noir::PhpLexer.new(content)
       offset = 0
 
-      while class_match = content.match(class_regex, offset)
-        class_start = class_match.begin(0)
-        brace_pos = class_match.end(0) - 1
-        class_end = find_matching_php_close_brace(content, brace_pos)
+      while class_match = next_php_code_match(offsets, lexer, class_regex, offset)
+        class_start = offsets.begin(class_match)
+        match_end = offsets.end(class_match)
+        brace_pos = match_end - 1
+        class_end = lexer.matching_delimiter(brace_pos)
         if class_end
           prefix = controller_prefix_before_class(content, class_start)
           prefixes << ClassRoutePrefix.new(prefix, brace_pos + 1, class_end) if prefix
           offset = class_end + 1
         else
-          offset = class_match.end(0)
+          offset = match_end
         end
       end
 
@@ -235,7 +240,8 @@ module Analyzer::Php
     private def analyze_procedural_routes(content : String,
                                           prefix : String,
                                           file_path : String,
-                                          include_callee : Bool) : Array(Endpoint)
+                                          include_callee : Bool,
+                                          php_mode : Bool = false) : Array(Endpoint)
       endpoints = [] of Endpoint
       details = Details.new(PathInfo.new(file_path))
 
@@ -243,13 +249,13 @@ module Analyzer::Php
 
       # 1. Expand Router::addGroup('/prefix', function () { ... }) recursively.
       loop do
-        info = find_group_call(working_content)
+        info = find_group_call(working_content, php_mode)
         break unless info
 
         match_start, after_open_brace, body_end, close_end, group_prefix = info
         group_body = working_content[after_open_brace...body_end]
         new_prefix = build_full_path(prefix, group_prefix)
-        endpoints.concat(analyze_procedural_routes(group_body, new_prefix, file_path, include_callee))
+        endpoints.concat(analyze_procedural_routes(group_body, new_prefix, file_path, include_callee, true))
 
         replacement = "\n" * working_content[match_start...close_end].count('\n')
         working_content = working_content[0...match_start] + replacement + working_content[close_end..]
@@ -257,7 +263,11 @@ module Analyzer::Php
 
       # 2. Router::get/post/...('/path', handler)
       verb_regex = /\bRouter::(get|post|put|patch|delete|options|head)\s*\(\s*['"]([^'"]+)['"]\s*,/i
+      lexer = Noir::PhpLexer.new(working_content, php_mode: php_mode)
+      offsets = Noir::CharOffsets.new(working_content)
       working_content.scan(verb_regex) do |m|
+        next unless lexer.in_code?(offsets.char(m.byte_begin(0)))
+
         method = m[1].upcase
         route_path = m[2]
         full_path = build_full_path(prefix, route_path)
@@ -270,6 +280,8 @@ module Analyzer::Php
       #    the closing `]` / `}` or first comma for the string form.
       add_route_regex = /\bRouter::addRoute\s*\(\s*((?:\[[^\]]*\]|\{[^}]*\}|['"][^'"]*['"]))\s*,\s*['"]([^'"]+)['"]\s*,/i
       working_content.scan(add_route_regex) do |m|
+        next unless lexer.in_code?(offsets.char(m.byte_begin(0)))
+
         methods = extract_add_route_methods(m[1])
         next if methods.empty?
 
@@ -305,31 +317,38 @@ module Analyzer::Php
     end
 
     # Locate the first `Router::addGroup("/prefix", function() { ... })` call.
-    private def find_group_call(content : String) : Tuple(Int32, Int32, Int32, Int32, String)?
+    private def find_group_call(content : String, php_mode : Bool = false) : Tuple(Int32, Int32, Int32, Int32, String)?
       regex = /\bRouter::addGroup\s*\(\s*['"]([^'"]+)['"]\s*,\s*(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/i
-      m = content.match(regex)
-      return unless m
+      offsets = Noir::CharOffsets.new(content)
+      lexer = Noir::PhpLexer.new(content, php_mode: php_mode)
+      pos = 0
+      loop do
+        m = offsets.match(regex, pos)
+        return unless m
+        match_start = offsets.begin(m)
+        unless lexer.in_code?(match_start)
+          pos = offsets.end(m)
+          next
+        end
 
-      match_text = m[0]
-      match_start = content.index(match_text)
-      return unless match_start
+        brace_pos = offsets.end(m) - 1
+        body_end = find_matching_php_close_brace(content, brace_pos)
+        unless body_end
+          pos = offsets.end(m)
+          next
+        end
 
-      brace_pos = match_start + match_text.size - 1
-      body_end = find_matching_php_close_brace(content, brace_pos)
-      return unless body_end
-
-      close_end = body_end + 1
-      while close_end < content.size && content[close_end].ascii_whitespace?
-        close_end += 1
-      end
-      if close_end < content.size && content[close_end] == ')'
-        close_end += 1
-        if close_end < content.size && content[close_end] == ';'
+        close_end = body_end + 1
+        while close_end < content.size && content[close_end].ascii_whitespace?
           close_end += 1
         end
-      end
+        if close_end < content.size && content[close_end] == ')'
+          close_end += 1
+          close_end += 1 if close_end < content.size && content[close_end] == ';'
+        end
 
-      {match_start, brace_pos + 1, body_end, close_end, m[1]}
+        return {match_start, brace_pos + 1, body_end, close_end, m[1]}
+      end
     end
 
     # --- Callees + method body param extraction -------------------------------

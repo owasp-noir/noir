@@ -21,6 +21,14 @@ module Analyzer::Php
     GROUP_PREFIXES = {"main" => "", "public" => "", "api" => "/api"}
     ROUTE_FIELD_RE = /['"](path|method)['"]\s*=>\s*['"]([^'"]+)['"]/
 
+    # Mautic declares routes only in bundle `Config/config.php` files; avoid
+    # dispatching every PHP file to this array parser.
+    protected def scan_target_files : Array(String)
+      get_files_by_basename("config.php")
+        .select { |path| path.includes?("Config/config.php") && path.ends_with?(".php") }
+        .sort!
+    end
+
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       return endpoints unless path.includes?("Config/config.php") && path.ends_with?(".php")

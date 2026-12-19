@@ -65,6 +65,11 @@ return static function (RouteBuilder $routes) {
     Router::scope('/legacy', function (RouteBuilder $routes) {
         $routes->get('/ping', ['controller' => 'Legacy', 'action' => 'ping']);
     });
+
+$routeExamples = [
+    '$routes->get("/ghost-cake", ["controller" => "Fake", "action" => "show"]);',
+    '$routes->scope("/ghost-scope", function () { $routes->get("/inside", ["controller" => "Fake"]); });',
+];
 };
 // $routes->connect('/dead-line', ['controller' => 'Pages', 'action' => 'x']);
 /* Router::connect('/dead-block', ['controller' => 'Pages']); */

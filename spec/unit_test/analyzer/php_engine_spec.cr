@@ -25,6 +25,13 @@ class PhpEngineSpecHarness < Analyzer::Php::PhpEngine
   def request_params(body : String) : Array(Param)
     illuminate_request_params(body)
   end
+
+  def executable_match(content : String, pattern : Regex) : String?
+    offsets = Noir::CharOffsets.new(content)
+    lexer = Noir::PhpLexer.new(content)
+    match = next_php_code_match(offsets, lexer, pattern, 0)
+    match.try { |found| offsets.slice(offsets.begin(found), offsets.end(found)) }
+  end
 end
 
 describe Analyzer::Php::PhpEngine do
@@ -54,6 +61,24 @@ describe Analyzer::Php::PhpEngine do
       start_line.should eq(5)
       body.should contain("$this->json")
       body.should_not contain("class DemoController")
+    end
+  end
+
+  it "skips route-shaped strings and heredocs when locating executable PHP matches" do
+    content = <<-PHP
+      <?php
+      $label = "méthode";
+      $literal = '$router->get("/from-string", "Fake@show");';
+      $doc = <<<'ROUTES'
+      $router->get("/from-heredoc", "Fake@show");
+      ROUTES;
+      $router->get('/real', 'Real@show');
+      PHP
+
+    match = PhpEngineSpecHarness.new(create_test_options).executable_match(content, /\$router->get\s*\(\s*['"][^'"]+['"]\s*,/)
+    match.should_not be_nil
+    if found = match
+      found.should contain("'/real'")
     end
   end
 

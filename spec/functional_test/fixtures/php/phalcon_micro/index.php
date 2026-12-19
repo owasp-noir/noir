@@ -39,5 +39,12 @@ $invoices->post('/add', 'add');
 $app->mount($invoices);
 
 $app->run();
+$routeExamples = [
+    '$app->setPrefix("/ghost-prefix");',
+    '$app->get("/ghost-phalcon", function () {});',
+    '$app->map("/ghost-map", "handler")->via(["GET"]);',
+    '$router->addGet("/ghost-add", "Products::list");',
+    '$router->add("/ghost-generic", "Products::list");',
+];
 // $app->get('/dead-line', function () {});
 /* $app->post('/dead-block', function () {}); */

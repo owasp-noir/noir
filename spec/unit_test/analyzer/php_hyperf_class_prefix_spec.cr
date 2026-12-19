@@ -12,6 +12,27 @@ ensure
 end
 
 describe Analyzer::Php::Hyperf do
+  it "ignores procedural route calls inside PHP strings" do
+    hyperf_attribute_routes(<<-PHP).should eq(["GET /real"])
+      <?php
+      $example = "Router::get('/ghost', handler)";
+      Router::get('/real', handler);
+      PHP
+  end
+
+  it "ignores mapping attributes inside PHP strings" do
+    hyperf_attribute_routes(<<-PHP).should be_empty
+      <?php
+      $example = "#[GetMapping(path: '/ghost')]";
+      PHP
+  end
+
+  it "keeps character offsets when mapping text follows Unicode literals" do
+    prefix = "界" * 100
+    source = "<?php\n$example = \"#{prefix} #[GetMapping(path: '/ghost')]\";"
+    hyperf_attribute_routes(source).should be_empty
+  end
+
   it "keeps a controller prefix across a docblock and final modifier" do
     hyperf_attribute_routes(<<-PHP).should eq(["GET /api/ping"])
       <?php
@@ -38,5 +59,11 @@ describe Analyzer::Php::Hyperf do
           public function status() {}
       }
       PHP
+  end
+
+  it "keeps controller prefixes after multibyte comments" do
+    comment = "界" * 100
+    source = "<?php\n// #{comment}\n#[Controller(prefix: '/api')]\nclass PingController {\n  #[GetMapping(path: '/ping')]\n  public function ping() {}\n}"
+    hyperf_attribute_routes(source).should eq(["GET /api/ping"])
   end
 end

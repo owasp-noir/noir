@@ -45,5 +45,10 @@ $router->addRoute(['GET', 'POST'], '/login', function () {
     $email = $request->input('email');
     return response()->json(['email' => $email]);
 });
+
+$routeExamples = [
+    '$router->get("/ghost-string", "A@b");',
+    '$router->group(["prefix" => "/ghost-group"], function () { $router->get("/inside", "A@b"); });',
+];
 // $router->get('/dead-line', 'A@b');
 /* $router->post('/dead-block', 'A@b'); */

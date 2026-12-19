@@ -28,6 +28,19 @@ module Analyzer::Php
 
     RESOURCE_CALL_RE = /\$routes->(resource|presenter)\s*\(\s*['"]([^'"]+)['"](#{CALL_ARGS_TAIL})/mi
 
+    # CI route declarations only live in these two conventional filenames.
+    # The inherited PHP engine otherwise submits every source file to this
+    # adapter, even though `analyze_file` immediately rejects all but these
+    # paths.
+    protected def scan_target_files : Array(String)
+      candidates = get_files_by_basename("Routes.php") + get_files_by_basename("routes.php")
+      candidates.reject! do |path|
+        !path.includes?("Config/Routes.php") && !path.ends_with?("application/config/routes.php")
+      end
+      candidates.uniq!
+      candidates.sort!
+    end
+
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
 
@@ -66,7 +79,8 @@ module Analyzer::Php
                                        controller_namespace : String,
                                        depth : Int32,
                                        limit : DepthLimit,
-                                       base_line : Int32) : Array(Endpoint)
+                                       base_line : Int32,
+                                       php_mode : Bool = false) : Array(Endpoint)
       endpoints = [] of Endpoint
 
       working_content = content
@@ -77,24 +91,26 @@ module Analyzer::Php
       # of brace nesting, so inner routes lost the group prefix entirely.
       group_header = /\$routes->group\s*\(\s*['"]([^'"]+)['"]\s*(?:,\s*(\[(?:[^\[\]]|\[[^\[\]]*\])*\]))?\s*,\s*(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/mi
       loop do
-        match = working_content.match(group_header)
+        offsets = Noir::CharOffsets.new(working_content)
+        lexer = Noir::PhpLexer.new(working_content, php_mode: php_mode)
+        match = next_php_code_match(offsets, lexer, group_header, 0)
         break unless match
-        start = match.begin(0) || 0
-        brace_pos = start + match[0].size - 1 # index of the opening '{'
-        close = find_matching_php_close_brace(working_content, brace_pos)
+        start = offsets.begin(match)
+        brace_pos = offsets.end(match) - 1 # index of the opening '{'
+        close = lexer.matching_delimiter(brace_pos)
         unless close
           # Unbalanced/truncated source: drop just the header to avoid looping.
-          working_content = blank_span(working_content, start, start + match[0].size)
+          working_content = blank_span(working_content, start, offsets.end(match))
           next
         end
         group_prefix = normalize_route(match[1])
         group_options = match[2]?
-        group_content = working_content[(brace_pos + 1)...close]
+        group_content = offsets.slice(brace_pos + 1, close)
         group_namespace = extract_group_namespace(group_options) || controller_namespace
         new_prefix = build_full_path(prefix, group_prefix)
         if depth < MAX_GROUP_DEPTH
           group_line = base_line + newline_count_before(working_content, brace_pos)
-          endpoints.concat(analyze_routes_content(group_content, new_prefix, file_path, include_callee, group_namespace, depth + 1, limit, group_line))
+          endpoints.concat(analyze_routes_content(group_content, new_prefix, file_path, include_callee, group_namespace, depth + 1, limit, group_line, true))
         else
           limit.hit = true
         end
@@ -106,19 +122,21 @@ module Analyzer::Php
       # 2. Environment routes: $routes->environment('env', function($routes) { ... }) — preserve prefix
       env_header = /\$routes->environment\s*\(\s*['"][^'"]+['"]\s*,\s*(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/mi
       loop do
-        match = working_content.match(env_header)
+        offsets = Noir::CharOffsets.new(working_content)
+        lexer = Noir::PhpLexer.new(working_content, php_mode: php_mode)
+        match = next_php_code_match(offsets, lexer, env_header, 0)
         break unless match
-        start = match.begin(0) || 0
-        brace_pos = start + match[0].size - 1
-        close = find_matching_php_close_brace(working_content, brace_pos)
+        start = offsets.begin(match)
+        brace_pos = offsets.end(match) - 1
+        close = lexer.matching_delimiter(brace_pos)
         unless close
-          working_content = blank_span(working_content, start, start + match[0].size)
+          working_content = blank_span(working_content, start, offsets.end(match))
           next
         end
-        env_content = working_content[(brace_pos + 1)...close]
+        env_content = offsets.slice(brace_pos + 1, close)
         if depth < MAX_GROUP_DEPTH
           env_line = base_line + newline_count_before(working_content, brace_pos)
-          endpoints.concat(analyze_routes_content(env_content, prefix, file_path, include_callee, controller_namespace, depth + 1, limit, env_line))
+          endpoints.concat(analyze_routes_content(env_content, prefix, file_path, include_callee, controller_namespace, depth + 1, limit, env_line, true))
         else
           limit.hit = true
         end
@@ -126,10 +144,12 @@ module Analyzer::Php
       end
 
       offsets = Noir::CharOffsets.new(working_content)
+      lexer = Noir::PhpLexer.new(working_content, php_mode: php_mode)
 
       # 3. HTTP verb routes: $routes->get/post/put/patch/delete/options/head('path', ...)
       verb_pattern = /\$routes->(get|post|put|patch|delete|options|head)\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*(.*?))?\s*\)/mi
-      working_content.scan(verb_pattern).each do |match|
+      pos = 0
+      while match = next_php_code_match(offsets, lexer, verb_pattern, pos)
         method = match[1].upcase
         route_path = match[2]
         handler = extract_ci4_handler(match[3]?)
@@ -138,11 +158,13 @@ module Analyzer::Php
         endpoint = Endpoint.new(full_path, method, params, route_details(file_path, offsets, match, base_line))
         attach_route_target_callees(endpoint, handler, file_path, controller_namespace) if include_callee
         endpoints << endpoint
+        pos = offsets.end(match)
       end
 
       # 4. $routes->match(['get','post'], 'path', ...)
       match_pattern = /\$routes->match\s*\(\s*\[([^\]]+)\]\s*,\s*['"]([^'"]+)['"](?:\s*,\s*(.*?))?\s*\)/mi
-      working_content.scan(match_pattern).each do |match|
+      pos = 0
+      while match = next_php_code_match(offsets, lexer, match_pattern, pos)
         methods = extract_methods_from_array(match[1])
         route_path = match[2]
         handler = extract_ci4_handler(match[3]?)
@@ -154,11 +176,13 @@ module Analyzer::Php
           attach_route_target_callees(endpoint, handler, file_path, controller_namespace) if include_callee
           endpoints << endpoint
         end
+        pos = offsets.end(match)
       end
 
       # 5. $routes->add('path', ...) — any HTTP verb
       add_pattern = /\$routes->add\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*(.*?))?\s*\)/mi
-      working_content.scan(add_pattern).each do |match|
+      pos = 0
+      while match = next_php_code_match(offsets, lexer, add_pattern, pos)
         route_path = match[1]
         handler = extract_ci4_handler(match[2]?)
         full_path = build_full_path(prefix, normalize_route(route_path))
@@ -169,12 +193,14 @@ module Analyzer::Php
           attach_route_target_callees(endpoint, handler, file_path, controller_namespace) if include_callee
           endpoints << endpoint
         end
+        pos = offsets.end(match)
       end
 
       # 6. $routes->resource('photos', [...]) — RESTful API resource, and
       # $routes->presenter('photos', [...]) — controller-style HTML resource.
       # Both honour `only` / `except` in their options array.
-      working_content.scan(RESOURCE_CALL_RE) do |match|
+      pos = 0
+      while match = next_php_code_match(offsets, lexer, RESOURCE_CALL_RE, pos)
         args = match[3]
         full_resource_path = build_full_path(prefix, normalize_route(match[2]))
         details = route_details(file_path, offsets, match, base_line)
@@ -184,6 +210,7 @@ module Analyzer::Php
                                create_presenter_endpoints(full_resource_path, details, args)
                              end
         endpoints.concat(resource_endpoints)
+        pos = offsets.end(match)
       end
 
       endpoints
@@ -300,20 +327,28 @@ module Analyzer::Php
     private def analyze_ci3_routes(content : String, file_path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       offsets = Noir::CharOffsets.new(content)
+      lexer = Noir::PhpLexer.new(content)
+      pattern = /\$route\s*\[\s*['"]([^'"]+)['"]\s*\](?:\s*\[\s*['"]([^'"]+)['"]\s*\])?\s*=\s*['"]([^'"]+)['"]/mi
+      pos = 0
 
-      content.scan(/\$route\s*\[\s*['"]([^'"]+)['"]\s*\](?:\s*\[\s*['"]([^'"]+)['"]\s*\])?\s*=\s*['"]([^'"]+)['"]/mi).each do |match|
+      while match = next_php_code_match(offsets, lexer, pattern, pos)
+        pos = offsets.end(match)
         route_path = match[1]
         method_qualifier = match[2]?
 
         # Skip CI3 reserved config keys
-        next if route_path == "default_controller" || route_path == "404_override" ||
-                route_path == "translate_uri_dashes"
+        if route_path == "default_controller" || route_path == "404_override" ||
+           route_path == "translate_uri_dashes"
+          next
+        end
 
         # CLI routes and other second keys do not accept HTTP requests.
         # Bare $route['x'] = '...' matches any HTTP verb.
         methods = if method_qualifier
                     method = method_qualifier.upcase
-                    next unless ANY_ROUTE_HTTP_METHODS.includes?(method)
+                    unless ANY_ROUTE_HTTP_METHODS.includes?(method)
+                      next
+                    end
                     [method]
                   else
                     ANY_ROUTE_HTTP_METHODS

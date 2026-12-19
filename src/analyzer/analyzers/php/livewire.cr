@@ -86,9 +86,14 @@ module Analyzer::Php
       endpoints = [] of Endpoint
       content = read_file_content(path)
 
-      if content.includes?("setUpdateRoute") && (m = php_code(content).match(UPDATE_ROUTE_RE))
-        root = composer_project_root(path)
-        @update_path_lock.synchronize { @update_paths[root] = "/" + m[1].lstrip('/') }
+      if content.includes?("setUpdateRoute")
+        code = php_code(content)
+        offsets = Noir::CharOffsets.new(code)
+        lexer = Noir::PhpLexer.new(code)
+        if m = next_php_code_match(offsets, lexer, UPDATE_ROUTE_RE, 0)
+          root = composer_project_root(path)
+          @update_path_lock.synchronize { @update_paths[root] = "/" + m[1].lstrip('/') }
+        end
       end
       imports = content.matches?(IMPORT_RE)
       subclass_re = @subclass_re.try { |re| re if content.matches?(re) }

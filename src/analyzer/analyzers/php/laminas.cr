@@ -95,16 +95,23 @@ module Analyzer::Php
     # Each `'routes' => [...]` interior with the line it starts on.
     private def route_blocks(content : String) : Array(Tuple(String, Int32))
       blocks = [] of Tuple(String, Int32)
+      offsets = Noir::CharOffsets.new(content)
+      lexer = Noir::PhpLexer.new(content)
+      pattern = /['"]routes['"]\s*=>\s*(?:\[|array\s*\()/i
       offset = 0
 
-      while match = content.match(/['"]routes['"]\s*=>\s*(?:\[|array\s*\()/i, offset)
-        open_pos = match[0].ends_with?("[") ? match.end(0) - 1 : match.end(0) - 1
-        close_pos = find_matching_delimiter(content, open_pos)
-        if close_pos
-          blocks << {content[(open_pos + 1)...close_pos], line_number_for_index(content, open_pos)}
-          offset = close_pos + 1
+      while match = offsets.match(pattern, offset)
+        match_end = offsets.end(match)
+        open_pos = match_end - 1
+        if lexer.in_code?(open_pos)
+          if close_pos = lexer.matching_delimiter(open_pos)
+            blocks << {offsets.slice(open_pos + 1, close_pos), offsets.line(open_pos)}
+            offset = close_pos + 1
+          else
+            offset = match_end
+          end
         else
-          offset = match.end(0)
+          offset = match_end
         end
       end
 
@@ -206,8 +213,9 @@ module Analyzer::Php
       # (e.g. CakePHP controllers in cakesandbox, koel request objects).
       verb_regex = /(\$\w+|\$this->\w+)->(get|post|put|patch|delete|options|head|any)\s*\(\s*(['"])([^'"\r\n]*?)\3\s*,/im
       offsets = Noir::CharOffsets.new(working_content)
+      lexer = Noir::PhpLexer.new(working_content)
       pos = 0
-      while match = offsets.match(verb_regex, pos)
+      while match = next_php_code_match(offsets, lexer, verb_regex, pos)
         route_path = normalize_laminas_route_path(match[4])
         details = Details.new(PathInfo.new(path, offsets.line(offsets.begin(match))))
         methods = match[2].downcase == "any" ? ANY_ROUTE_HTTP_METHODS : [match[2].upcase]
@@ -232,7 +240,7 @@ module Analyzer::Php
       # 7-method phantom route (koel request objects).
       route_regex = /(\$\w+|\$this->\w+)->route\s*\(\s*(['"])([^'"\r\n]*?)\2\s*,/im
       pos = 0
-      while match = offsets.match(route_regex, pos)
+      while match = next_php_code_match(offsets, lexer, route_regex, pos)
         # Byte offsets from here: the `(` is inside the match itself.
         call_open = working_content.byte_index('('.ord.to_u8, match.byte_begin(0))
         break unless call_open

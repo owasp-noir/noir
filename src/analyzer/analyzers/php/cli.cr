@@ -44,8 +44,9 @@ module Analyzer::Php
     # Laravel Artisan: `protected $signature = '...'`. The value is the
     # Symfony-Console-flavored mini-grammar Artisan parses itself:
     # `name {arg} {arg? : desc} {arg=default} {--flag} {--flag=default : desc}`.
-    ARTISAN_SIGNATURE = /protected\s+(?:static\s+)?\$signature\s*=\s*(['"])((?:\\.|(?!\1).)*)\1/
-    ARTISAN_TOKEN     = /\{\s*([^{}]*?)\s*\}/
+    ARTISAN_SIGNATURE      = /protected\s+(?:static\s+)?\$signature\s*=\s*(['"])((?:\\.|(?!\1).)*)\1/
+    ARTISAN_SIGNATURE_DECL = /protected\s+(?:static\s+)?\$signature\s*=/
+    ARTISAN_TOKEN          = /\{\s*([^{}]*?)\s*\}/
 
     # Robo (consolidation/Robo task runner): a `@command <name>` docblock
     # tag binds to the *very next* method signature only — never sticky.
@@ -95,21 +96,25 @@ module Analyzer::Php
           next unless raw.matches?(CLI_HINT_RE)
           # Commented-out options and env reads are not code. Robo's
           # `@command` tag lives in a docblock, so it alone reads the raw text.
-          content = Noir::PhpCalleeExtractor.strip_comments(raw)
-          next unless cli_evidence?(content)
+          lexer = Noir::PhpLexer.new(raw)
+          content = lexer.without_comments(keep_docblocks: false)
+          code = lexer.masked.join
+          next unless cli_evidence?(code)
 
           binary = php_binary_name(path)
           root_url = "cli://#{binary}"
-          emit_env = !content.matches?(WEB_FRAMEWORK_RE)
-          has_artisan = content.matches?(ARTISAN_SIGNATURE)
-          has_robo = content.matches?(ROBO_MARKER)
-          has_wp = content.matches?(WP_MARKER)
+          emit_env = !code.matches?(WEB_FRAMEWORK_RE)
+          has_artisan = code.matches?(ARTISAN_SIGNATURE_DECL)
+          has_robo = code.matches?(ROBO_MARKER)
+          has_wp = code.matches?(WP_MARKER)
           lines = content.lines
+          offsets = Noir::CharOffsets.new(content)
+          line_starts = line_start_bytes(content)
 
-          scan(lines, path, root_url, endpoints, emit_env)
-          scan_artisan(lines, path, root_url, endpoints) if has_artisan
+          scan(lines, path, root_url, endpoints, emit_env, lexer, offsets, line_starts)
+          scan_artisan(lines, path, root_url, endpoints, lexer, offsets, line_starts) if has_artisan
           scan_robo(raw.lines, path, root_url, endpoints) if has_robo
-          scan_wp_cli(lines, path, root_url, endpoints) if has_wp
+          scan_wp_cli(lines, path, root_url, endpoints, lexer, offsets, line_starts) if has_wp
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
           next
@@ -120,19 +125,22 @@ module Analyzer::Php
       @result
     end
 
-    private def cli_evidence?(content : String) : Bool
-      content.includes?("Symfony\\Component\\Console") || content.matches?(/\bextends\s+Command\b/) ||
-        content.matches?(AS_COMMAND_OPEN) || content.matches?(GETOPT) || content.matches?(ARGV_INDEX) ||
-        content.includes?("League\\CLImate") || content.includes?("Minicli\\") ||
-        content.matches?(ARTISAN_SIGNATURE) || content.matches?(ROBO_MARKER) ||
-        content.matches?(WP_ADD_COMMAND) || content.matches?(/extends\s+WP_CLI_Command\b/)
+    private def cli_evidence?(code : String) : Bool
+      code.includes?("Symfony\\Component\\Console") || code.matches?(/\bextends\s+Command\b/) ||
+        code.matches?(AS_COMMAND_OPEN) || code.matches?(/\bgetopt\s*\(/) || code.matches?(/\$argv\s*\[/) ||
+        code.includes?("League\\CLImate") || code.includes?("Minicli\\") ||
+        code.matches?(ARTISAN_SIGNATURE_DECL) || code.matches?(ROBO_MARKER) ||
+        code.matches?(WP_MARKER) || code.matches?(/extends\s+WP_CLI_Command\b/)
     end
 
     # `->setName(...)` names the command when the fluent chain starts at
     # `$this`, including a call in between (`->setDescription()->setName()`).
     # Another object's chain (`$entry->setName()`) does not.
-    private def chained_set_name(lines : Array(String), index : Int32) : String?
-      return unless name = lines[index].match(CHAINED_SET_NAME).try(&.[1])
+    private def chained_set_name(lines : Array(String), index : Int32, lexer : Noir::PhpLexer,
+                                 offsets : Noir::CharOffsets, line_start_byte : Int32) : String?
+      match = lines[index].match(CHAINED_SET_NAME)
+      return unless match && executable_at?(lexer, offsets, line_start_byte, match)
+      name = match[1]
       cursor = index - 1
       while cursor >= 0 && index - cursor <= 16
         line = lines[cursor].strip
@@ -192,28 +200,38 @@ module Analyzer::Php
     end
 
     private def scan(lines : Array(String), path : String, root_url : String,
-                     endpoints : Hash(String, Endpoint), emit_env : Bool)
+                     endpoints : Hash(String, Endpoint), emit_env : Bool,
+                     lexer : Noir::PhpLexer, offsets : Noir::CharOffsets,
+                     line_starts : Array(Int32))
       current_url = root_url
 
       lines.each_with_index do |line, index|
         line_no = index + 1
+        line_start_byte = line_starts[index]
 
         # Symfony command name (setName / $defaultName / #[AsCommand]).
-        if name = line.match(SET_NAME).try(&.[1]) || chained_set_name(lines, index) ||
-                  line.match(DEFAULT_NAME).try(&.[1]) || as_command_name(lines, index)
+        set_name = line.match(SET_NAME).try { |m| m[1] if executable_at?(lexer, offsets, line_start_byte, m) }
+        default_name = line.match(DEFAULT_NAME).try { |m| m[1] if executable_at?(lexer, offsets, line_start_byte, m) }
+        attribute_name = line.match(AS_COMMAND_OPEN).try do |m|
+          as_command_name(lines, index) if executable_at?(lexer, offsets, line_start_byte, m)
+        end
+        chained_name = chained_set_name(lines, index, lexer, offsets, line_start_byte)
+        if name = set_name || chained_name || default_name || attribute_name
           current_url = "#{root_url}/#{name}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
 
         line.scan(OPTION_ACCESS) do |option_match|
+          next unless executable_at?(lexer, offsets, line_start_byte, option_match)
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(option_match[1], "", "flag"))
         end
         line.scan(ARGUMENT_ACCESS) do |argument_match|
+          next unless executable_at?(lexer, offsets, line_start_byte, argument_match)
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(argument_match[1], "", "argument"))
         end
 
         # builtin getopt: short spec + optional long-opt array (root flags).
-        if m = line.match(GETOPT)
+        if m = line.match(GETOPT).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
           parse_getopt_short(m[2], fetch_endpoint(endpoints, root_url, path, line_no))
           if longs = m[3]?
             longs.scan(/['"]([^'"]+)['"]/) do |lm|
@@ -223,6 +241,7 @@ module Analyzer::Php
         end
 
         line.scan(ARGV_INDEX) do |arg_match|
+          next unless executable_at?(lexer, offsets, line_start_byte, arg_match)
           # $argv[0] is the script name, not input.
           unless arg_match[1] == "0"
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{arg_match[1]}", "", "argument"))
@@ -231,13 +250,28 @@ module Analyzer::Php
 
         if emit_env
           line.scan(ENV_BRACKET) do |em|
+            next unless executable_at?(lexer, offsets, line_start_byte, em)
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
           line.scan(GETENV) do |em|
+            next unless executable_at?(lexer, offsets, line_start_byte, em)
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
         end
       end
+    end
+
+    private def executable_at?(lexer : Noir::PhpLexer, offsets : Noir::CharOffsets,
+                               line_start_byte : Int32, match : Regex::MatchData) : Bool
+      lexer.in_code?(offsets.char(line_start_byte + match.byte_begin(0)))
+    end
+
+    private def line_start_bytes(content : String) : Array(Int32)
+      starts = [0]
+      content.to_slice.each_with_index do |byte, index|
+        starts << index + 1 if byte == '\n'.ord.to_u8
+      end
+      starts
     end
 
     # Laravel Artisan `protected $signature = '...'` mini-grammar. The
@@ -247,12 +281,14 @@ module Analyzer::Php
     # be stripped before any of the `=`/`?`/`*` modifier handling, or the
     # extracted name ends up containing the whole description string.
     private def scan_artisan(lines : Array(String), path : String, root_url : String,
-                             endpoints : Hash(String, Endpoint))
+                             endpoints : Hash(String, Endpoint), lexer : Noir::PhpLexer,
+                             offsets : Noir::CharOffsets, line_starts : Array(Int32))
       lines.each_with_index do |line, index|
         line_no = index + 1
-        next unless m = line.match(ARTISAN_SIGNATURE)
-
-        parse_artisan_signature(m[2], path, root_url, endpoints, line_no)
+        m = line.match(ARTISAN_SIGNATURE)
+        if m && executable_at?(lexer, offsets, line_starts[index], m)
+          parse_artisan_signature(m[2], path, root_url, endpoints, line_no)
+        end
       end
     end
 
@@ -327,7 +363,8 @@ module Analyzer::Php
     # is the conventional `($args, $assoc_args)` callback signature —
     # never from unrelated methods elsewhere in the same class.
     private def scan_wp_cli(lines : Array(String), path : String, root_url : String,
-                            endpoints : Hash(String, Endpoint))
+                            endpoints : Hash(String, Endpoint), lexer : Noir::PhpLexer,
+                            offsets : Noir::CharOffsets, line_starts : Array(Int32))
       registrations = [] of {String, String, Int32}
       class_params = Hash(String, Array(Param)).new
 
@@ -335,12 +372,14 @@ module Analyzer::Php
       index = 0
       while index < lines.size
         line = lines[index]
+        line_start_byte = line_starts[index]
 
-        if m = line.match(WP_CLASS_LINE)
+        if m = line.match(WP_CLASS_LINE).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
           current_class = m[1]
         end
 
-        if (cls = current_class) && line.match(WP_METHOD_LINE)
+        method_match = line.match(WP_METHOD_LINE).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
+        if (cls = current_class) && method_match
           body, consumed = extract_brace_body(lines, index)
           params = class_params[cls] ||= [] of Param
           body.each_line do |body_line|
@@ -352,7 +391,7 @@ module Analyzer::Php
           next
         end
 
-        if m = line.match(WP_ADD_COMMAND)
+        if m = line.match(WP_ADD_COMMAND).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
           registrations << {m[2], m[3], index + 1}
         end
 

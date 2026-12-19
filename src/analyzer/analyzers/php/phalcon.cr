@@ -39,12 +39,14 @@ module Analyzer::Php
       return endpoints unless phalcon_relevant?(content) || extends_phalcon_controller_base?(path, content)
       content = php_code(content)
 
-      prefixes = extract_prefixes(content)
+      offsets = Noir::CharOffsets.new(content)
+      lexer = Noir::PhpLexer.new(content)
+      prefixes = extract_prefixes(content, offsets, lexer)
 
-      endpoints.concat(analyze_verb_routes(content, prefixes, path, include_callee))
-      endpoints.concat(analyze_map_routes(content, prefixes, path, include_callee))
-      endpoints.concat(analyze_add_verb_routes(content, prefixes, path))
-      endpoints.concat(analyze_generic_add_routes(content, prefixes, path))
+      endpoints.concat(analyze_verb_routes(content, offsets, lexer, prefixes, path, include_callee))
+      endpoints.concat(analyze_map_routes(content, offsets, lexer, prefixes, path, include_callee))
+      endpoints.concat(analyze_add_verb_routes(content, offsets, lexer, prefixes, path))
+      endpoints.concat(analyze_generic_add_routes(content, offsets, lexer, prefixes, path))
       endpoints.concat(analyze_annotation_routes(path, content, include_callee))
       endpoints.concat(analyze_convention_routes(path, content, include_callee))
 
@@ -128,10 +130,13 @@ module Analyzer::Php
     # Collection` (Micro route groups) and `Phalcon\Mvc\Router\Group` (MVC
     # router groups) — same call shape, different consumer. Track it once
     # per variable name rather than telling the two apart.
-    private def extract_prefixes(content : String) : Hash(String, String)
+    private def extract_prefixes(content : String, offsets : Noir::CharOffsets, lexer : Noir::PhpLexer) : Hash(String, String)
       prefixes = {} of String => String
-      content.scan(/\$(\w+)\s*->\s*setPrefix\s*\(\s*['"]([^'"\r\n]*)['"]\s*\)/i) do |m|
+      pattern = /\$(\w+)\s*->\s*setPrefix\s*\(\s*['"]([^'"\r\n]*)['"]\s*\)/i
+      pos = 0
+      while m = next_php_code_match(offsets, lexer, pattern, pos)
         prefixes[m[1]] ||= m[2]
+        pos = offsets.end(m)
       end
       prefixes
     end
@@ -167,12 +172,17 @@ module Analyzer::Php
     #    $invoices->post('/add', 'add');
     VERB_REGEX = /\$(\w+)->(get|post|put|patch|delete|options|head)\s*\(\s*['"]([^'"\r\n]+)['"]\s*,/i
 
-    private def analyze_verb_routes(content : String, prefixes : Hash(String, String), path : String, include_callee : Bool) : Array(Endpoint)
+    private def analyze_verb_routes(content : String,
+                                    offsets : Noir::CharOffsets,
+                                    lexer : Noir::PhpLexer,
+                                    prefixes : Hash(String, String),
+                                    path : String,
+                                    include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
       details = Details.new(PathInfo.new(path))
 
-      pos = 0
-      while m = VERB_REGEX.match_at_byte_index(content, pos)
+      byte_pos = 0
+      while m = next_php_code_match(offsets, lexer, VERB_REGEX, offsets.char(byte_pos))
         after_args = m.byte_end(0)
         receiver = m[1]
         handler_body, next_pos, body_start_line = extract_handler_body_with_end(content, after_args)
@@ -190,7 +200,7 @@ module Analyzer::Php
           endpoints << endpoint
         end
 
-        pos = next_pos
+        byte_pos = next_pos
       end
 
       endpoints
@@ -203,12 +213,17 @@ module Analyzer::Php
     # string/callable-array, with no body to bound) doesn't otherwise give us.
     MAP_CALL_RE = /\$(\w+)->map\s*\(/i
 
-    private def analyze_map_routes(content : String, prefixes : Hash(String, String), path : String, include_callee : Bool) : Array(Endpoint)
+    private def analyze_map_routes(content : String,
+                                   offsets : Noir::CharOffsets,
+                                   lexer : Noir::PhpLexer,
+                                   prefixes : Hash(String, String),
+                                   path : String,
+                                   include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
       details = Details.new(PathInfo.new(path))
 
-      pos = 0
-      while m = MAP_CALL_RE.match_at_byte_index(content, pos)
+      byte_pos = 0
+      while m = next_php_code_match(offsets, lexer, MAP_CALL_RE, offsets.char(byte_pos))
         open_paren = m.byte_end(0) - 1
         call_close = find_matching_close_paren(content, open_paren)
 
@@ -237,9 +252,9 @@ module Analyzer::Php
             end
           end
 
-          pos = call_close + 1
+          byte_pos = call_close + 1
         else
-          pos = m.byte_end(0)
+          byte_pos = m.byte_end(0)
         end
       end
 
@@ -249,18 +264,24 @@ module Analyzer::Php
     # 3. MVC Router explicit-verb helpers: $router->addGet('/path', 'Products::edit');
     ADD_VERB_REGEX = /\$(\w+)->add(Get|Post|Put|Patch|Delete|Options|Head)\s*\(\s*['"]([^'"\r\n]+)['"]/i
 
-    private def analyze_add_verb_routes(content : String, prefixes : Hash(String, String), path : String) : Array(Endpoint)
+    private def analyze_add_verb_routes(content : String,
+                                        offsets : Noir::CharOffsets,
+                                        lexer : Noir::PhpLexer,
+                                        prefixes : Hash(String, String),
+                                        path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       details = Details.new(PathInfo.new(path))
 
-      content.scan(ADD_VERB_REGEX) do |m|
+      pos = 0
+      while m = next_php_code_match(offsets, lexer, ADD_VERB_REGEX, pos)
         receiver = m[1]
-        next unless route_receiver?(receiver)
-
-        method = m[2].upcase
-        full_path = build_full_path(prefix_for(prefixes, receiver), normalize_phalcon_route_path(m[3]))
-        params = extract_brace_path_params(full_path)
-        endpoints << Endpoint.new(full_path, method, params, details.dup)
+        if route_receiver?(receiver)
+          method = m[2].upcase
+          full_path = build_full_path(prefix_for(prefixes, receiver), normalize_phalcon_route_path(m[3]))
+          params = extract_brace_path_params(full_path)
+          endpoints << Endpoint.new(full_path, method, params, details.dup)
+        end
+        pos = offsets.end(m)
       end
 
       endpoints
@@ -275,12 +296,16 @@ module Analyzer::Php
     # nothing for it than to mis-report it as an unrestricted GET route).
     ADD_REGEX = /\$(\w+)->add(?!Get|Post|Put|Patch|Delete|Options|Head|Purge)\s*\(/i
 
-    private def analyze_generic_add_routes(content : String, prefixes : Hash(String, String), path : String) : Array(Endpoint)
+    private def analyze_generic_add_routes(content : String,
+                                           offsets : Noir::CharOffsets,
+                                           lexer : Noir::PhpLexer,
+                                           prefixes : Hash(String, String),
+                                           path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       details = Details.new(PathInfo.new(path))
 
-      pos = 0
-      while m = ADD_REGEX.match_at_byte_index(content, pos)
+      byte_pos = 0
+      while m = next_php_code_match(offsets, lexer, ADD_REGEX, offsets.char(byte_pos))
         open_paren = m.byte_end(0) - 1
         call_close = find_matching_close_paren(content, open_paren)
 
@@ -308,9 +333,9 @@ module Analyzer::Php
             end
           end
 
-          pos = call_close + 1
+          byte_pos = call_close + 1
         else
-          pos = m.byte_end(0)
+          byte_pos = m.byte_end(0)
         end
       end
 

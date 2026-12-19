@@ -5,6 +5,17 @@ use Laminas\Router\Http\Literal;
 use Laminas\Router\Http\Method;
 use Laminas\Router\Http\Segment;
 
+$example = <<<'CONFIG'
+'router' => [
+    'routes' => [
+        'ghost' => [
+            'type' => 'Literal::class',
+            'options' => ['route' => '/ghost-config'],
+        ],
+    ],
+];
+CONFIG;
+
 return [
     'router' => [
         'routes' => [
