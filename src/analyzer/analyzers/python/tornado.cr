@@ -45,85 +45,79 @@ module Analyzer::Python
       tornado_app_instances["app"] ||= "" # Common tornado app instance name
       path_api_instances = Hash(::String, Hash(::String, ::String)).new
 
-      # Iterate through all Python files in all base paths. Pulls from
-      # the detector-built file_map so subtree pruning and --exclude-path
-      # apply to this pass too.
       python_files = python_source_files
-      base_paths.each do |current_base_path|
-        python_files.each do |path|
-          next unless path_under_root?(path, current_base_path)
-          @logger.debug "Analyzing #{path}"
+      python_files.each do |path|
+        @logger.debug "Analyzing #{path}"
 
-          # Goes through this analyzer's own `memoized_file_content` (see
-          # below), which delegates to the base `read_file_content` and so
-          # prefers the detector-cached content over a fresh disk read.
-          lines = memoized_file_content(path).lines
-          # A `urls.py` holding only the route table imports handler
-          # classes, never `tornado`: read its handler lists alone and keep
-          # the tuples whose handler is defined in a Tornado module.
-          tornado_free = !lines.any?(&.includes?("tornado"))
-          next if tornado_free && !lines.any? { |l| tornado_handler_list_line?(l) }
-          api_instances = Hash(::String, ::String).new
-          path_api_instances[path] = api_instances
+        # Goes through this analyzer's own `memoized_file_content` (see
+        # below), which delegates to the base `read_file_content` and so
+        # prefers the detector-cached content over a fresh disk read.
+        lines = memoized_file_content(path).lines
+        # A `urls.py` holding only the route table imports handler
+        # classes, never `tornado`: read its handler lists alone and keep
+        # the tuples whose handler is defined in a Tornado module.
+        tornado_free = !lines.any?(&.includes?("tornado"))
+        next if tornado_free && !lines.any? { |l| tornado_handler_list_line?(l) }
+        api_instances = Hash(::String, ::String).new
+        path_api_instances[path] = api_instances
 
-          # Tornado's own source documents routing with
-          # `.. code-block:: python` examples inside module/class
-          # docstrings — routing.py literally shows
-          # `Application([(r"/app1/handler", Handler)])`. Those are not
-          # real routes. Flag every line that begins inside a
-          # triple-quoted string so the route-detection entry points
-          # below skip them.
-          docstring_line = Helper.docstring_line_flags(lines)
+        # Tornado's own source documents routing with
+        # `.. code-block:: python` examples inside module/class
+        # docstrings — routing.py literally shows
+        # `Application([(r"/app1/handler", Handler)])`. Those are not
+        # real routes. Flag every line that begins inside a
+        # triple-quoted string so the route-detection entry points
+        # below skip them.
+        docstring_line = Helper.docstring_line_flags(lines)
 
-          lines.each_with_index do |line, line_index|
-            next if docstring_line[line_index]
-            line = line.gsub(" ", "") # remove spaces for easier regex matching
+        lines.each_with_index do |line, line_index|
+          next if docstring_line[line_index]
+          line = line.gsub(" ", "") # remove spaces for easier regex matching
 
-            if tornado_free
-              extract_routes_from_lines(lines, line_index, path) if tornado_handler_list_line?(line)
-              next
-            end
-
-            # Identify Tornado Application instance assignments
-            app_match = line.includes?("Application(") ? line.match(APP_INSTANCE_RE) : nil
-            if app_match
-              app_instance_name = app_match[1]
-              api_instances[app_instance_name] ||= ""
-              tornado_app_instances[app_instance_name] ||= ""
-            end
-
-            # Look for URL routing patterns in tornado.web.Application
-            # Pattern: [(r"/path", HandlerClass), ...]
-            if line.includes?("Application(") || line.includes?("Application([")
-              # Extract URL patterns from this and following lines
-              extract_url_patterns_from_application(lines, line_index, path, api_instances)
-            end
-
-            # Tornado apps commonly attach routes after Application()
-            # construction via app.add_handlers(host_pattern, handlers).
-            if line.includes?(".add_handlers(")
-              extract_url_patterns_from_add_handlers(lines, line_index, path)
-            end
-
-            # Module-level handler lists registered from ELSEWHERE.
-            # Large Tornado apps (jupyterhub, jupyter-server, the
-            # tornado demos) define routes as a top-level
-            # `default_handlers = [(r"/api/x", XHandler), ...]` /
-            # `handlers = [...]` / `url_patterns = [...]` and aggregate
-            # the list in a different module, so there's no local
-            # `Application(...)` to anchor on — the entire API was
-            # missed (jupyterhub: 66 handler tuples → 0). Detect the
-            # assignment by its conventional name and extract its
-            # tuples directly; the handler-class gate in
-            # `extract_routes_from_lines` keeps non-route lists out.
-            list_match = line.includes?("=[") ? line.match(HANDLER_LIST_RE) : nil
-            if list_match && tornado_handler_list_name?(list_match[1])
-              extract_routes_from_lines(lines, line_index, path)
-            end
-          end
           if tornado_free
-            @routes[path]?.try &.select! { |route| tornado_module_handler?(path, route[3]) }
+            extract_routes_from_lines(lines, line_index, path) if tornado_handler_list_line?(line)
+            next
           end
+
+          # Identify Tornado Application instance assignments
+          app_match = line.includes?("Application(") ? line.match(APP_INSTANCE_RE) : nil
+          if app_match
+            app_instance_name = app_match[1]
+            api_instances[app_instance_name] ||= ""
+            tornado_app_instances[app_instance_name] ||= ""
+          end
+
+          # Look for URL routing patterns in tornado.web.Application
+          # Pattern: [(r"/path", HandlerClass), ...]
+          if line.includes?("Application(") || line.includes?("Application([")
+            # Extract URL patterns from this and following lines
+            extract_url_patterns_from_application(lines, line_index, path, api_instances)
+          end
+
+          # Tornado apps commonly attach routes after Application()
+          # construction via app.add_handlers(host_pattern, handlers).
+          if line.includes?(".add_handlers(")
+            extract_url_patterns_from_add_handlers(lines, line_index, path)
+          end
+
+          # Module-level handler lists registered from ELSEWHERE.
+          # Large Tornado apps (jupyterhub, jupyter-server, the
+          # tornado demos) define routes as a top-level
+          # `default_handlers = [(r"/api/x", XHandler), ...]` /
+          # `handlers = [...]` / `url_patterns = [...]` and aggregate
+          # the list in a different module, so there's no local
+          # `Application(...)` to anchor on — the entire API was
+          # missed (jupyterhub: 66 handler tuples → 0). Detect the
+          # assignment by its conventional name and extract its
+          # tuples directly; the handler-class gate in
+          # `extract_routes_from_lines` keeps non-route lists out.
+          list_match = line.includes?("=[") ? line.match(HANDLER_LIST_RE) : nil
+          if list_match && tornado_handler_list_name?(list_match[1])
+            extract_routes_from_lines(lines, line_index, path)
+          end
+        end
+        if tornado_free
+          @routes[path]?.try &.select! { |route| tornado_module_handler?(path, route[3]) }
         end
       end
 
