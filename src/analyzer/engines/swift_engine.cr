@@ -141,17 +141,28 @@ module Analyzer::Swift
         # Outside the closure a `func` or another route starts unrelated
         # code; inside it, `req.parameters.get(` is a param read.
         if i > route_index && brace_count <= 0
-          break if code.matches?(FUNCTION_SIGNATURE_PATTERN) || route_definition?(line)
+          break if code.matches?(FUNCTION_SIGNATURE_PATTERN) || route_definition?(code)
         end
 
         brace_count += code.count('{')
         seen_opening_brace = true if brace_count > 0
         brace_count -= code.count('}')
 
-        extract_params_from_line(line, endpoint, existing_path_params)
+        extract_params_from_line(line, code, endpoint, existing_path_params)
 
         break if seen_opening_brace && brace_count <= 0
       end
+    end
+
+    # Keep matches anchored to executable Swift code while parameter keys are
+    # read from the original line. The lexer keeps both views column-aligned.
+    protected def swift_call_in_code?(line : String,
+                                      masked_line : String,
+                                      match : Regex::MatchData,
+                                      receiver : String) : Bool
+      start = match.begin(0) || 0
+      finish = start + receiver.size
+      line[start...finish] == masked_line[start...finish]
     end
 
     private def call_arguments(line : String, args_start : Int32, masked_line : String? = nil) : Tuple(String, Int32)?
