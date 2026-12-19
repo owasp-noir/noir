@@ -53,7 +53,8 @@ module Analyzer::Clojure
         next unless reitit_source?(content)
 
         function_callees = include_callee ? Noir::ClojureCalleeExtractor.function_callees(content, path) : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)).new
-        walk_forms(content, 0, content.bytesize, "", path, include_callee, function_callees)
+        line_index = Noir::ClojureScanner::LineIndex.new(content)
+        walk_forms(content, 0, content.bytesize, "", path, include_callee, function_callees, line_index)
       end
 
       Fiber.yield
@@ -77,7 +78,8 @@ module Analyzer::Clojure
                            prefix : String,
                            path : String,
                            include_callee : Bool,
-                           function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)))
+                           function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)),
+                           line_index : Noir::ClojureScanner::LineIndex)
       i = start
       while i < limit
         c = source.byte_at(i).unsafe_chr
@@ -95,19 +97,19 @@ module Analyzer::Clojure
           break if form_end <= i
           symbol, _ = Noir::ClojureScanner.read_symbol(source, Noir::ClojureScanner.skip_ws_and_comments(source, i + 1, form_end), form_end)
           unless Noir::ClojureScanner.comment_form?(symbol) || Noir::ClojureScanner.quote_form?(symbol)
-            walk_forms(source, i + 1, form_end, prefix, path, include_callee, function_callees)
+            walk_forms(source, i + 1, form_end, prefix, path, include_callee, function_callees, line_index)
           end
           i = form_end + 1
         when '['
           vec_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '[', ']', limit)
           break if vec_end <= i
-          handled = try_process_routes(source, i, vec_end, prefix, path, include_callee, function_callees)
-          walk_forms(source, i + 1, vec_end, prefix, path, include_callee, function_callees) unless handled
+          handled = try_process_routes(source, i, vec_end, prefix, path, include_callee, function_callees, line_index)
+          walk_forms(source, i + 1, vec_end, prefix, path, include_callee, function_callees, line_index) unless handled
           i = vec_end + 1
         when '{'
           map_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '{', '}', limit)
           break if map_end <= i
-          walk_forms(source, i + 1, map_end, prefix, path, include_callee, function_callees)
+          walk_forms(source, i + 1, map_end, prefix, path, include_callee, function_callees, line_index)
           i = map_end + 1
         else
           i += 1
@@ -121,7 +123,8 @@ module Analyzer::Clojure
                                    prefix : String,
                                    path : String,
                                    include_callee : Bool,
-                                   function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry))) : Bool
+                                   function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)),
+                                   line_index : Noir::ClojureScanner::LineIndex) : Bool
       inner_start = vec_start + 1
       i = Noir::ClojureScanner.skip_ws_and_comments(source, inner_start, vec_end)
       return false if i >= vec_end
@@ -133,7 +136,7 @@ module Analyzer::Clojure
         return false if str_end <= i
         route_path = Noir::ClojureScanner.decode_string_literal(source.byte_slice(i, str_end - i + 1))
         return false unless route_path.starts_with?("/")
-        process_route_vec(source, vec_start, vec_end, prefix, path, include_callee, function_callees)
+        process_route_vec(source, vec_start, vec_end, prefix, path, include_callee, function_callees, line_index)
         true
       when '['
         # List of routes: [["/a" ...] ["/b" ...]]
@@ -146,7 +149,7 @@ module Analyzer::Clojure
         return false if str_end <= j
         peek = Noir::ClojureScanner.decode_string_literal(source.byte_slice(j, str_end - j + 1))
         return false unless peek.starts_with?("/")
-        process_route_list(source, inner_start, vec_end, prefix, path, include_callee, function_callees)
+        process_route_list(source, inner_start, vec_end, prefix, path, include_callee, function_callees, line_index)
         true
       else
         false
@@ -159,7 +162,8 @@ module Analyzer::Clojure
                                    prefix : String,
                                    path : String,
                                    include_callee : Bool,
-                                   function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)))
+                                   function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)),
+                                   line_index : Noir::ClojureScanner::LineIndex)
       i = start
       while i < limit
         i = Noir::ClojureScanner.skip_ws_and_comments(source, i, limit)
@@ -168,7 +172,7 @@ module Analyzer::Clojure
         if c == '['
           vec_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '[', ']', limit)
           break if vec_end <= i
-          process_route_vec(source, i, vec_end, prefix, path, include_callee, function_callees)
+          process_route_vec(source, i, vec_end, prefix, path, include_callee, function_callees, line_index)
           i = vec_end + 1
         else
           i = end_of_value(source, i, limit)
@@ -182,7 +186,8 @@ module Analyzer::Clojure
                                   prefix : String,
                                   path : String,
                                   include_callee : Bool,
-                                  function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)))
+                                  function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)),
+                                  line_index : Noir::ClojureScanner::LineIndex)
       i = Noir::ClojureScanner.skip_ws_and_comments(source, vec_start + 1, vec_end)
       return if i >= vec_end
       return unless source.byte_at(i).unsafe_chr == '"'
@@ -202,10 +207,10 @@ module Analyzer::Clojure
       if bare_route_handler?(token)
         handler_start = Noir::ClojureScanner.skip_ws_and_comments(source, str_end + 1, vec_end)
         handler_end = end_of_value(source, handler_start, vec_end)
-        emit_endpoint(source, handler_start, handler_start, handler_end, new_prefix, "ANY", path, include_callee, function_callees, nil)
+        emit_endpoint(source, handler_start, handler_start, handler_end, new_prefix, "ANY", path, include_callee, function_callees, line_index, nil)
       end
 
-      walk_route_body(source, str_end + 1, vec_end, new_prefix, path, include_callee, function_callees)
+      walk_route_body(source, str_end + 1, vec_end, new_prefix, path, include_callee, function_callees, line_index)
     end
 
     # A bare route handler in the data position is an inline `(fn …)`/`(partial
@@ -223,7 +228,8 @@ module Analyzer::Clojure
                                 prefix : String,
                                 path : String,
                                 include_callee : Bool,
-                                function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)))
+                                function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)),
+                                line_index : Noir::ClojureScanner::LineIndex)
       i = start
       while i < limit
         i = Noir::ClojureScanner.skip_ws_and_comments(source, i, limit)
@@ -233,12 +239,12 @@ module Analyzer::Clojure
         when '{'
           map_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '{', '}', limit)
           break if map_end <= i
-          process_route_data_map(source, i + 1, map_end, prefix, path, include_callee, function_callees)
+          process_route_data_map(source, i + 1, map_end, prefix, path, include_callee, function_callees, line_index)
           i = map_end + 1
         when '['
           vec_end = Noir::ClojureScanner.find_matching_delimiter(source, i, '[', ']', limit)
           break if vec_end <= i
-          process_route_vec(source, i, vec_end, prefix, path, include_callee, function_callees)
+          process_route_vec(source, i, vec_end, prefix, path, include_callee, function_callees, line_index)
           i = vec_end + 1
         else
           i = end_of_value(source, i, limit)
@@ -252,7 +258,8 @@ module Analyzer::Clojure
                                        route_path : String,
                                        path : String,
                                        include_callee : Bool,
-                                       function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)))
+                                       function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)),
+                                       line_index : Noir::ClojureScanner::LineIndex)
       # A route-data-level `:handler` (sibling to the method keys) is the
       # handler reitit uses for any method without its own. Locate it first so
       # method endpoints can fall back to it and so a method-less `:handler`
@@ -277,7 +284,7 @@ module Analyzer::Clojure
 
         if method_name = HTTP_METHODS[key]?
           method_found = true
-          emit_endpoint(source, key_start, v_start, val_end, route_path, method_name, path, include_callee, function_callees, data_handler)
+          emit_endpoint(source, key_start, v_start, val_end, route_path, method_name, path, include_callee, function_callees, line_index, data_handler)
         end
 
         i = val_end
@@ -286,7 +293,7 @@ module Analyzer::Clojure
       # `["/path" {:handler h}]` (no method key) responds to every method.
       # Emit a single ANY endpoint so the route is not dropped entirely.
       if !method_found && (dh = data_handler)
-        emit_endpoint(source, dh[0], dh[0], dh[1], route_path, "ANY", path, include_callee, function_callees, nil)
+        emit_endpoint(source, dh[0], dh[0], dh[1], route_path, "ANY", path, include_callee, function_callees, line_index, nil)
       end
     end
 
@@ -320,8 +327,9 @@ module Analyzer::Clojure
                               path : String,
                               include_callee : Bool,
                               function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)),
+                              line_index : Noir::ClojureScanner::LineIndex,
                               data_handler : Tuple(Int32, Int32)? = nil)
-      endpoint = Endpoint.new(route_path, method, Details.new(PathInfo.new(path, Noir::ClojureScanner.line_number_for(source, key_pos))))
+      endpoint = Endpoint.new(route_path, method, Details.new(PathInfo.new(path, Noir::ClojureScanner.line_number_for(source, key_pos, line_index: line_index))))
 
       Noir::ClojureScanner.extract_path_param_names(route_path).each do |name|
         endpoint.push_param(Param.new(name, "", "path"))
@@ -334,7 +342,7 @@ module Analyzer::Clojure
         end
       end
 
-      attach_method_callees(endpoint, source, v_start, v_end, path, function_callees, data_handler) if include_callee
+      attach_method_callees(endpoint, source, v_start, v_end, path, function_callees, line_index, data_handler) if include_callee
 
       @result << endpoint
     end
@@ -345,20 +353,21 @@ module Analyzer::Clojure
                                       v_end : Int32,
                                       path : String,
                                       function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)),
+                                      line_index : Noir::ClojureScanner::LineIndex,
                                       data_handler : Tuple(Int32, Int32)? = nil)
       return if v_start >= v_end
 
       if source.byte_at(v_start).unsafe_chr == '{'
         map_end = Noir::ClojureScanner.find_matching_delimiter(source, v_start, '{', '}', v_end)
         return unless map_end > v_start
-        attached = attach_handler_map_callees(source, v_start + 1, map_end, endpoint, path, function_callees)
+        attached = attach_handler_map_callees(source, v_start + 1, map_end, endpoint, path, function_callees, line_index)
         # `{:get {:parameters ...}}` carries no method-level handler; fall back
         # to the route-data `:handler` reitit would dispatch to.
         if !attached && (dh = data_handler)
-          attach_handler_value(endpoint, source, dh[0], dh[1], path, function_callees)
+          attach_handler_value(endpoint, source, dh[0], dh[1], path, function_callees, line_index)
         end
       else
-        attach_handler_value(endpoint, source, v_start, v_end, path, function_callees)
+        attach_handler_value(endpoint, source, v_start, v_end, path, function_callees, line_index)
       end
     end
 
@@ -367,7 +376,8 @@ module Analyzer::Clojure
                                            limit : Int32,
                                            endpoint : Endpoint,
                                            path : String,
-                                           function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry))) : Bool
+                                           function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)),
+                                           line_index : Noir::ClojureScanner::LineIndex) : Bool
       attached = false
       i = start
       while i < limit
@@ -384,7 +394,7 @@ module Analyzer::Clojure
         val_end = end_of_value(source, v_start, limit)
 
         if key == ":handler"
-          attach_handler_value(endpoint, source, v_start, val_end, path, function_callees)
+          attach_handler_value(endpoint, source, v_start, val_end, path, function_callees, line_index)
           attached = true
         end
         i = val_end
@@ -397,19 +407,20 @@ module Analyzer::Clojure
                                      value_start : Int32,
                                      value_end : Int32,
                                      path : String,
-                                     function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)))
+                                     function_callees : Hash(String, Array(Noir::ClojureCalleeExtractor::Entry)),
+                                     line_index : Noir::ClojureScanner::LineIndex)
       token, _ = Noir::ClojureScanner.read_form_token(source, value_start, value_end, commas: false)
       return if token.empty?
 
       if token.starts_with?('(')
         body = source.byte_slice(value_start, value_end - value_start)
-        line = Noir::ClojureScanner.line_number_for(source, value_start)
+        line = Noir::ClojureScanner.line_number_for(source, value_start, line_index: line_index)
         Noir::ClojureCalleeExtractor.attach_to(endpoint, Noir::ClojureCalleeExtractor.callees_for_body(body, path, line))
       elsif handler_name = Noir::ClojureScanner.normalized_handler_symbol(token)
         if callees = function_callees[handler_name]?
           Noir::ClojureCalleeExtractor.attach_to(endpoint, callees)
         else
-          endpoint.push_callee(Callee.new(handler_name, path: path, line: Noir::ClojureScanner.line_number_for(source, value_start)))
+          endpoint.push_callee(Callee.new(handler_name, path: path, line: Noir::ClojureScanner.line_number_for(source, value_start, line_index: line_index)))
         end
       end
     end
