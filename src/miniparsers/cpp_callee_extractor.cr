@@ -96,6 +96,40 @@ module Noir::CppCalleeExtractor
     nil
   end
 
+  # Yields matches whose start lies in code, not inside a string, character
+  # literal, or comment. Match and source offsets remain byte-based. This
+  # allows route scanners to preserve literal arguments while ignoring route-
+  # shaped examples embedded in raw strings and documentation.
+  def each_code_match(source : String, regex : Regex, & : Regex::MatchData ->) : Nil
+    size = source.bytesize
+    cursor = 0
+
+    source.scan(regex) do |match|
+      target = match.byte_begin(0)
+      while cursor < target
+        case source.byte_at(cursor).unsafe_chr
+        when '"'
+          cursor = skip_string(source, cursor, size) + 1
+        when '\''
+          cursor = skip_char_literal(source, cursor, size) + 1
+        when '/'
+          next_char = cursor + 1 < size ? source.byte_at(cursor + 1).unsafe_chr : '\0'
+          if next_char == '/'
+            cursor = skip_line_comment(source, cursor, size) + 1
+          elsif next_char == '*'
+            cursor = skip_block_comment(source, cursor, size) + 1
+          else
+            cursor += 1
+          end
+        else
+          cursor += 1
+        end
+      end
+      next if cursor > target
+      yield match
+    end
+  end
+
   def find_matching_delimiter(source : String,
                               index : Int32,
                               open_char : Char,
