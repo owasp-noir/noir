@@ -1228,7 +1228,11 @@ module Analyzer::Elixir
       inline_body = inline.try(&.[1])
       options = inline ? tail[0, inline.begin(0)] : tail
       path_option = options.match(SCOPE_PATH_KW_RE)
-      value = keyword_only ? (path_option.try(&.[1]) || path_option.try(&.[2]) || "") : match[2]
+      value = if keyword_only
+                path_option.try { |option| option[1]? || option[2]? } || ""
+              else
+                match[2]
+              end
       module_prefix = (keyword_only ? nil : match[3]?) || options.match(SCOPE_ALIAS_KW_RE).try(&.[1]) || ""
       {indent: match[1].size, value: value, unquote: unquote, module_prefix: module_prefix, inline_body: inline_body}
     end
