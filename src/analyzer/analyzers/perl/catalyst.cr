@@ -56,6 +56,7 @@ module Analyzer::Perl
         next unless catalyst_source_file?(path)
 
         content = read_file_content(path)
+        next unless content.includes?("sub")
         # One sanitize + one config collect per file. Previously
         # `collect_actions` re-sanitized and re-parsed configs for the
         # action walk, then the outer call did both again for composition.
@@ -79,6 +80,8 @@ module Analyzer::Perl
     end
 
     def analyze_content(content : String, file_path : String) : Array(Endpoint)
+      return [] of Endpoint unless content.includes?("sub")
+
       lines = sanitize_perl_lines(content.lines).map { |line| PerlEngine.strip_line_comment(line) }
       actions, configs = collect_actions_and_configs(content, lines, file_path)
       analyze_actions(compose_actions(actions, configs))
