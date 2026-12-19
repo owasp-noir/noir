@@ -24,9 +24,9 @@ endpoints:
       - {name: "q", type: "query"}
       - {name: "page", type: "query"}
   - url: "/api/status"
-    method: "GET"
+    method: "ANY"
   - url: "/api/dashboard"
-    method: "GET"
+    method: "ANY"
   - url: "/api/orders"
     method: "GET"
     params:

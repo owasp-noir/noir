@@ -28,6 +28,6 @@ endpoints:
     callees:
       - {name: "get-item"}
   - url: "/api/health"
-    method: "GET"
+    method: "ANY"
     callees:
       - {name: "health-check"}

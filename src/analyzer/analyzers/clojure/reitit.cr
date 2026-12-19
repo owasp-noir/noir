@@ -195,14 +195,14 @@ module Analyzer::Clojure
 
       # `["/path" handler]` — a bare handler (symbol / `#'var` / inline
       # `(fn …)`) in the data position is reitit shorthand for
-      # `{:handler handler}` and responds to any method. Emit a GET endpoint so
+      # `{:handler handler}` and responds to any method. Emit an ANY endpoint so
       # the route is not dropped; a map / child-vector in that position is left
       # to walk_route_body.
       token, _ = Noir::ClojureScanner.read_form_token(source, str_end + 1, vec_end, commas: false)
       if bare_route_handler?(token)
         handler_start = Noir::ClojureScanner.skip_ws_and_comments(source, str_end + 1, vec_end)
         handler_end = end_of_value(source, handler_start, vec_end)
-        emit_endpoint(source, handler_start, handler_start, handler_end, new_prefix, "GET", path, include_callee, function_callees, nil)
+        emit_endpoint(source, handler_start, handler_start, handler_end, new_prefix, "ANY", path, include_callee, function_callees, nil)
       end
 
       walk_route_body(source, str_end + 1, vec_end, new_prefix, path, include_callee, function_callees)
@@ -284,9 +284,9 @@ module Analyzer::Clojure
       end
 
       # `["/path" {:handler h}]` (no method key) responds to every method.
-      # Emit a single GET endpoint so the route is not dropped entirely.
+      # Emit a single ANY endpoint so the route is not dropped entirely.
       if !method_found && (dh = data_handler)
-        emit_endpoint(source, dh[0], dh[0], dh[1], route_path, "GET", path, include_callee, function_callees, nil)
+        emit_endpoint(source, dh[0], dh[0], dh[1], route_path, "ANY", path, include_callee, function_callees, nil)
       end
     end
 

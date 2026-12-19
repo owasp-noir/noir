@@ -26,7 +26,7 @@
     {:get {:parameters {:path {:id int?}}}
      :handler get-item}]
 
-   ; Bare `:handler` (no method) — emit a GET endpoint with its callee.
+   ; Bare `:handler` (no method) — emit an ANY endpoint with its callee.
    ["/health"
     {:handler health-check}]])
 

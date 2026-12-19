@@ -27,12 +27,12 @@
                                 :page int?}}
            :handler search}}]
 
-   ; Bare `:handler` (no method key) responds to every method — emit GET.
+   ; Bare `:handler` (no method key) responds to every method — emit ANY.
    ["/status"
     {:handler status-handler}]
 
    ; Bare handler in the data position — `["/path" handler]` is reitit
-   ; shorthand for `{:handler handler}`; emit a GET endpoint.
+   ; shorthand for `{:handler handler}`; emit an ANY endpoint.
    ["/dashboard" dashboard-handler]
 
    ; Schema map with a wrapped optional key — `(schema/optional-key :limit)`
