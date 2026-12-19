@@ -31,6 +31,7 @@ module Analyzer::Erlang
     MAX_HEAD_LINES    = 10
 
     BINARY_SEGMENT     = /\A(?:<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bB]?"((?:[^"\\]|\\.)*)")\z/
+    BINARY_PREFIX_VAR_SEGMENT = /\A<<\s*"((?:[^"\\]|\\.)*)"\s*,\s*([A-Z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)\s*(?::[^\/,>]+)?\/(?:binary|bytes)\s*>>\z/
     BINARY_VAR_SEGMENT = /\A<<\s*([A-Z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)\s*(?::[^\/,>]+)?\/(?:binary|bytes)\s*>>\z/
     VARIABLE           = /\A[A-Z][A-Za-z0-9_]*\z/
 
@@ -261,6 +262,17 @@ module Analyzer::Erlang
             rendered << "*"
           else
             rendered << ":#{name}"
+            params << Param.new(name, "", "path") if seen.add?(name)
+          end
+          next
+        end
+
+        if m = segment.match(BINARY_PREFIX_VAR_SEGMENT)
+          name = m[2].lstrip('_').underscore
+          if name.empty?
+            rendered << m[1]
+          else
+            rendered << "#{m[1]}:#{name}"
             params << Param.new(name, "", "path") if seen.add?(name)
           end
           next
