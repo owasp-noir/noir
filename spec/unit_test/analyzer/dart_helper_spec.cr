@@ -32,8 +32,53 @@ describe Analyzer::Dart::Helper do
       Analyzer::Dart::Helper.extract_string_literal(%(  "/index.html"  )).should eq("/index.html")
     end
 
+    it "reads raw and triple-quoted literals" do
+      Analyzer::Dart::Helper.extract_string_literal(%(r'/raw/path')).should eq("/raw/path")
+      Analyzer::Dart::Helper.extract_string_literal(%(R"""/triple/path""")).should eq("/triple/path")
+    end
+
     it "returns nil for non-literal expressions" do
       Analyzer::Dart::Helper.extract_string_literal("RouteRoot()").should be_nil
+    end
+  end
+
+  describe ".request_params" do
+    it "ignores request-shaped examples in strings and nested comments" do
+      source = <<-DART
+        final example = '''request.uri.queryParameters['fake'];''';
+        /* outer /* request.headers['nested']; */ comment */
+        final lang = request.uri.queryParameters['lang'];
+        final token = request.headers['x-api-key'];
+        DART
+
+      params = Analyzer::Dart::Helper.request_params(source).map { |param| {param.name, param.param_type} }
+      params.should eq([{"lang", "query"}, {"x-api-key", "header"}])
+    end
+
+    it "does not infer a body read from a string literal" do
+      source = %q(final sample = "request.readAsString()";)
+      Analyzer::Dart::Helper.request_params(source).should be_empty
+    end
+
+    it "deduplicates repeated input reads without losing order" do
+      source = String.build do |io|
+        1200.times do
+          io << "request.url.queryParameters['id']; request.headers['x-token'];\n"
+        end
+      end
+
+      params = Analyzer::Dart::Helper.request_params(source).map { |param| {param.name, param.param_type} }
+      params.should eq([{"id", "query"}, {"x-token", "header"}])
+    end
+
+    it "resolves indexed reads against many query aliases" do
+      source = String.build do |io|
+        400.times { |index| io << "final query#{index} = request.url.queryParameters;\n" }
+        io << "query399['page'];\nquery0['sort'];\n"
+      end
+
+      params = Analyzer::Dart::Helper.request_params(source).map { |param| {param.name, param.param_type} }
+      params.should eq([{"page", "query"}, {"sort", "query"}])
     end
   end
 

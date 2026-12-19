@@ -47,6 +47,32 @@ describe Noir::DartCalleeExtractor do
     ])
   end
 
+  it "handles nested Dart block comments before scanning calls" do
+    body = <<-DART
+      /* outer
+         /* nested Fake.call(); */
+         Still.comment();
+      */
+      Real.call();
+      DART
+
+    Noir::DartCalleeExtractor.callees_for_body(body, "route.dart", 1).map(&.[0]).should eq(["Real.call"])
+  end
+
+  it "skips nested interpolation strings when locating code delimiters" do
+    sources = [
+      %q(final message = "${format("${value}")}"; void handler() {}),
+      %q(final message = '''${format("${value}")}'''; void handler() {}),
+    ]
+
+    sources.each do |source|
+      expected_open = source.rindex!('{')
+      expected_close = source.rindex!('}')
+      Noir::DartCalleeExtractor.find_next_code_char(source, '{', 0).should eq(expected_open)
+      Noir::DartCalleeExtractor.find_matching_delimiter(source, expected_open, '{', '}').should eq(expected_close)
+    end
+  end
+
   it "does not report local function declarations as calls" do
     body = <<-DART
       String normalize(String input) => input.trim();

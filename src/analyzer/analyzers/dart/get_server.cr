@@ -47,6 +47,7 @@ module Analyzer::Dart
       page_arg: String?,
       file: String,
       line: Int32)
+    alias ConstClass = NamedTuple(name: String, start: Int32, finish: Int32)
 
     def analyze
       include_callee = callees_needed?
@@ -70,7 +71,7 @@ module Analyzer::Dart
             next
           end
 
-          cleaned = Noir::CComments.strip(content)
+          cleaned = Noir::DartComments.strip(content)
           local_consts = collect_constants(cleaned)
           local_pages = collect_pages(cleaned, content, path)
           next if local_consts.empty? && local_pages.empty?
@@ -100,48 +101,129 @@ module Analyzer::Dart
     # left untouched.
     private def resolve_interpolation(value : String, const_map : Hash(String, String)) : String
       result = value.gsub(INTERP_BRACE) do
-        key = $~[1].strip.split('.').last
+        key = constant_key($~[1], const_map)
         const_map[key]? || $~[0]
       end
       result.gsub(INTERP_BARE) do
-        const_map[$~[1]]? || $~[0]
+        const_map[constant_key($~[1], const_map)]? || $~[0]
       end
     end
 
+    private def constant_key(reference : String, const_map : Hash(String, String)) : String
+      # Keep qualified references qualified: falling back from a missing
+      # `MissingRoutes.HOME` to an unrelated bare `HOME` creates a bogus
+      # route when another class happens to use that constant name.
+      reference.strip
+    end
+
     # Resolve constant-to-constant interpolation to a fixpoint (a few
-    # passes settle chains like `B = '$A/x'`, `C = '$B/y'`). Capped so an
-    # unresolved/cyclic reference can't loop forever.
+    # links may separate a referenced constant from its definition. Resolve
+    # the dependency graph once; cycles are left as their original literals.
     private def resolve_const_interpolations(const_map : Hash(String, String))
-      5.times do
-        changed = false
-        const_map.each do |key, value|
-          next unless value.includes?('$')
-          resolved = resolve_interpolation(value, const_map)
-          if resolved != value
-            const_map[key] = resolved
-            changed = true
-          end
-        end
-        break unless changed
+      constants = const_map.dup
+      resolved = {} of String => String
+      stack = [] of String
+      active = Set(String).new
+      cyclic = Set(String).new
+
+      constants.each_key do |key|
+        resolve_const_value(key, constants, resolved, stack, active, cyclic)
       end
+
+      const_map.clear
+      resolved.each { |key, value| const_map[key] = value }
+    end
+
+    private def resolve_const_value(key : String,
+                                    constants : Hash(String, String),
+                                    resolved : Hash(String, String),
+                                    stack : Array(String),
+                                    active : Set(String),
+                                    cyclic : Set(String)) : String
+      return resolved[key] if resolved.has_key?(key)
+
+      if active.includes?(key)
+        cycle_start = stack.index!(key)
+        stack[cycle_start..].each { |member| cyclic << member }
+        return constants[key]
+      end
+
+      value = constants[key]?
+      return "" unless value
+
+      stack << key
+      active << key
+      result = value.gsub(INTERP_BRACE) do |_|
+        dependency = constant_key($~[1], constants)
+        constants.has_key?(dependency) ? resolve_const_value(dependency, constants, resolved, stack, active, cyclic) : $~[0]
+      end
+      result = result.gsub(INTERP_BARE) do |_|
+        dependency = $~[1]
+        constants.has_key?(dependency) ? resolve_const_value(dependency, constants, resolved, stack, active, cyclic) : $~[0]
+      end
+      stack.pop
+      active.delete(key)
+
+      result = value if cyclic.includes?(key)
+      resolved[key] = result
+      result
     end
 
     # `static const NAME = '/path'` (and plain `const NAME = '/path'`)
     # path constants, keyed by the bare constant name. Only string-literal
     # values are kept — those are the route paths referenced by `GetPage`.
-    CONST_REGEX = /\bconst\s+(?:String\s+)?([A-Za-z_]\w*)\s*=\s*(['"])/
+    CLASS_CONST_REGEX = /\bclass\s+([A-Za-z_]\w*)\b/
+    CONST_REGEX       = /\bconst\s+(?:String\s+)?([A-Za-z_]\w*)\s*=\s*(['"])/
 
     private def collect_constants(cleaned : String) : Hash(String, String)
       consts = {} of String => String
+      source = cleaned.chars
+      code = Noir::DartComments.strip(cleaned, mask_literals: true).chars
+      classes = const_class_ranges(cleaned, source, code)
       cleaned.scan(CONST_REGEX) do |m|
+        next unless Noir::DartComments.code_at?(source, code, m.begin(0))
+
         name = m[1]
         quote_pos = m.end(0).try &.- 1
         next unless quote_pos
         literal = Helper.extract_string_literal(cleaned[quote_pos..])
         next unless literal
+        if owner = enclosing_const_class(classes, m.begin(0))
+          consts["#{owner}.#{name}"] = literal
+        end
         consts[name] = literal
       end
       consts
+    end
+
+    private def const_class_ranges(cleaned : String, source : Array(Char), code : Array(Char)) : Array(ConstClass)
+      offsets = Noir::CharOffsets.new(cleaned)
+      classes = [] of ConstClass
+      cleaned.scan(CLASS_CONST_REGEX) do |match|
+        next unless Noir::DartComments.code_at?(source, code, match.begin(1))
+        header_end = match.byte_end(0)
+        open_brace = Noir::DartCalleeExtractor.find_next_code_char(cleaned, '{', header_end)
+        next unless open_brace
+        close_brace = Noir::DartCalleeExtractor.find_matching_delimiter(cleaned, open_brace, '{', '}')
+        next unless close_brace
+
+        classes << {name: match[1], start: offsets.begin(match), finish: offsets.char(close_brace)}
+      end
+      classes
+    end
+
+    private def enclosing_const_class(classes : Array(ConstClass), offset : Int32) : String?
+      owner = nil.as(String?)
+      size = Int32::MAX
+      classes.each do |range|
+        next unless offset >= range[:start] && offset <= range[:finish]
+        range_size = range[:finish] - range[:start]
+        if range_size < size
+          owner = range[:name]
+          size = range_size
+        end
+      end
+      owner
     end
 
     GET_PAGE_REGEX = /\bGetPage\s*\(/
@@ -149,7 +231,11 @@ module Analyzer::Dart
     private def collect_pages(cleaned : String, content : String, path : String) : Array(RawPage)
       pages = [] of RawPage
       lines = Helper::LineIndex.new(content)
+      source = cleaned.chars
+      code = Noir::DartComments.strip(cleaned, mask_literals: true).chars
       cleaned.scan(GET_PAGE_REGEX) do |m|
+        next unless Noir::DartComments.code_at?(source, code, m.begin(0))
+
         match_begin = m.begin(0)
         open_paren = m.end(0).try &.- 1
         next unless match_begin && open_paren
@@ -204,7 +290,7 @@ module Analyzer::Dart
       # Reference to a path constant (`Routes.HOME` / `HOME`): resolve by
       # the bare constant name.
       return unless stripped.matches?(/\A[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\z/)
-      key = stripped.split('.').last
+      key = constant_key(stripped, const_map)
       value = const_map[key]?
       value ? Noir::URLPath.normalize(value, Noir::URLPath::COLON_IDENT) : nil
     end

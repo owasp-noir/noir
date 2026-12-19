@@ -1,7 +1,8 @@
 require "../../../utils/path_scope"
 require "../../../utils/top_level_split"
-require "../../../utils/c_comments"
 require "../../../utils/char_offsets"
+require "set"
+require "../../../miniparsers/dart_comments"
 require "../../../miniparsers/dart_callee_extractor"
 
 module Analyzer::Dart
@@ -53,22 +54,32 @@ module Analyzer::Dart
       test_path?(path, base_path_for(path, base_paths))
     end
 
-    # Pull the contents of a leading single/double-quoted string literal
-    # from an argument expression, honouring backslash escapes. Returns
-    # nil when the expression doesn't start with a string literal.
+    # Pull the contents of a leading Dart string literal from an argument
+    # expression, including raw and triple-quoted forms. Returns nil when
+    # the expression doesn't start with a string literal.
     def extract_string_literal(text : String) : String?
       stripped = text.strip
       return if stripped.empty?
-      quote = stripped[0]
+      chars = stripped.chars
+      raw = (chars[0] == 'r' || chars[0] == 'R') && (chars[1]? == '"' || chars[1]? == '\'')
+      quote_index = raw ? 1 : 0
+      quote = chars[quote_index]?
       return unless quote == '"' || quote == '\''
-      i = 1
-      while i < stripped.size
-        c = stripped[i]
-        if c == '\\' && i + 1 < stripped.size
+      triple = chars[quote_index + 1]? == quote && chars[quote_index + 2]? == quote
+      delimiter_size = triple ? 3 : 1
+      content_start = quote_index + delimiter_size
+      i = content_start
+      while i < chars.size
+        c = chars[i]
+        if !raw && c == '\\' && i + 1 < chars.size
           i += 2
           next
         end
-        return stripped[1...i] if c == quote
+        if triple
+          return chars[content_start...i].join if c == quote && chars[i + 1]? == quote && chars[i + 2]? == quote
+        elsif c == quote
+          return chars[content_start...i].join
+        end
         i += 1
       end
       nil
@@ -101,10 +112,14 @@ module Analyzer::Dart
 
     # Char index of the first comma at paren/brace/bracket depth zero
     # between `start` and `limit`, or nil when the call has a single
-    # argument.
-    def first_top_level_comma(text : String, start : Int32, limit : Int32) : Int32?
+    # argument. Pass `offsets` when scanning repeated calls in one source;
+    # otherwise the char-to-byte lookup can revisit the file prefix each time.
+    def first_top_level_comma(text : String,
+                              start : Int32,
+                              limit : Int32,
+                              offsets : Noir::CharOffsets? = nil) : Int32?
       depth = 0
-      each_code_char(text, start, limit) do |c, i|
+      each_code_char(text, start, limit, offsets) do |c, i|
         case c
         when '(', '{', '['
           depth += 1
@@ -250,23 +265,34 @@ module Analyzer::Dart
     FORM_BODY_REGEX   = /\.formData\s*\(\s*\)/
     INDEX_READ_REGEX  = /(?<![\w$.])([A-Za-z_]\w*)\s*\[\s*r?["']([^"']+?)["']\s*\]/
 
-    # Query, header and body inputs a handler body reads. `body` should be
-    # comment-stripped. A body read whose keys can't be seen becomes one
-    # `body` param, as in the dart:io analyzer.
+    # Query, header and body inputs a handler body reads. Comments and
+    # literals are masked before deciding whether a regex match is code,
+    # while the comment-stripped source retains quoted parameter names.
+    # A body read whose keys can't be seen becomes one `body` param.
     def request_params(body : String) : Array(Param)
+      source = Noir::DartComments.strip(body)
+      source_chars = source.chars
+      code_chars = Noir::DartComments.strip(source, mask_literals: true).chars
       params = [] of Param
+      seen = Set({String, String}).new
       add = ->(name : String, type : String) do
-        params << Param.new(name, "", type) unless params.any? { |p| p.name == name && p.param_type == type }
+        if seen.add?({name, type})
+          params << Param.new(name, "", type)
+        end
       end
-      body.scan(QUERY_PARAM_REGEX) { |m| add.call(m[1], "query") }
-      body.scan(HEADER_VALUE_REGEX) { |m| add.call(m[1], "header") }
-      body.scan(HEADER_INDEX_REGEX) { |m| add.call(m[1], "header") }
+      source.scan(QUERY_PARAM_REGEX) { |m| add.call(m[1], "query") if code_match?(source_chars, code_chars, m) }
+      source.scan(HEADER_VALUE_REGEX) { |m| add.call(m[1], "header") if code_match?(source_chars, code_chars, m) }
+      source.scan(HEADER_INDEX_REGEX) { |m| add.call(m[1], "header") if code_match?(source_chars, code_chars, m) }
 
-      query_aliases = body.scan(QUERY_ALIAS_REGEX).map(&.[1])
-      json_aliases = body.scan(JSON_ALIAS_REGEX).map(&.[1])
+      query_aliases = Set(String).new
+      source.scan(QUERY_ALIAS_REGEX) { |m| query_aliases << m[1] if code_match?(source_chars, code_chars, m) }
+      json_aliases = Set(String).new
+      source.scan(JSON_ALIAS_REGEX) { |m| json_aliases << m[1] if code_match?(source_chars, code_chars, m) }
       json_keys = false
       unless query_aliases.empty? && json_aliases.empty?
-        body.scan(INDEX_READ_REGEX) do |m|
+        source.scan(INDEX_READ_REGEX) do |m|
+          next unless code_match?(source_chars, code_chars, m)
+
           if query_aliases.includes?(m[1])
             add.call(m[2], "query")
           elsif json_aliases.includes?(m[1])
@@ -275,9 +301,15 @@ module Analyzer::Dart
           end
         end
       end
-      add.call("body", "json") if !json_keys && body.matches?(JSON_BODY_REGEX)
-      add.call("body", "form") if body.matches?(FORM_BODY_REGEX)
+      source.scan(JSON_BODY_REGEX) do |m|
+        add.call("body", "json") if !json_keys && code_match?(source_chars, code_chars, m)
+      end
+      source.scan(FORM_BODY_REGEX) { |m| add.call("body", "form") if code_match?(source_chars, code_chars, m) }
       params
+    end
+
+    private def code_match?(source : Array(Char), code : Array(Char), match : Regex::MatchData) : Bool
+      Noir::DartComments.code_at?(source, code, match.begin(0))
     end
 
     # Build an endpoint from an already-normalized URL, promoting every

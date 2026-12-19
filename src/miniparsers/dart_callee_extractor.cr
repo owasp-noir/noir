@@ -1,18 +1,12 @@
 require "../models/endpoint"
 require "./callee_extractor_base"
+require "./dart_comments"
 
 module Noir::DartCalleeExtractor
   extend self
   include Noir::CalleeExtractorBase
 
   alias BodyInfo = Tuple(String, Int32, Int32)
-  alias StripState = NamedTuple(block_comment: Bool, triple_quote: Char)
-
-  INITIAL_STATE = {
-    block_comment: false,
-    triple_quote:  '\0',
-  }
-
   RESERVED = Set{
     "abstract", "as", "assert", "async", "await", "break", "case",
     "catch", "class", "const", "continue", "covariant", "default",
@@ -32,11 +26,13 @@ module Noir::DartCalleeExtractor
 
   def callees_for_body(body : String, file_path : String, start_line : Int32) : Array(Entry)
     entries = [] of Entry
-    state = INITIAL_STATE
+    # One Dart-aware lexical pass covers the whole body. Processing lines
+    # independently used to lose nested-comment state and made every line
+    # allocate its own character array.
+    code = Noir::DartComments.strip(body, mask_literals: true)
 
-    body.each_line.with_index do |line, index|
-      stripped, state = strip_non_code_with_state(line, state)
-      scan_line(stripped, file_path, start_line + index, entries)
+    code.each_line.with_index do |line, index|
+      scan_line(line, file_path, start_line + index, entries)
     end
 
     entries.uniq
@@ -208,64 +204,6 @@ module Noir::DartCalleeExtractor
     nil
   end
 
-  private def strip_non_code_with_state(line : String, state : StripState) : Tuple(String, StripState)
-    chars = line.chars
-    block_comment = state[:block_comment]
-    triple_quote = state[:triple_quote]
-    index = 0
-    stripped = String::Builder.new
-
-    while index < chars.size
-      char = chars[index]
-
-      if block_comment
-        if char == '*' && chars[index + 1]? == '/'
-          block_comment = false
-          index += 1
-        end
-      elsif triple_quote != '\0'
-        if triple_delimiter?(chars, index, triple_quote)
-          triple_quote = '\0'
-          index += 2
-        end
-      elsif raw_string_prefix?(chars, index)
-        quote = chars[index + 1]
-        if triple_delimiter?(chars, index + 1, quote)
-          index = skip_triple_string(chars, index + 1, quote)
-        else
-          index = skip_quoted_string(chars, index + 1, quote, raw: true)
-        end
-      elsif char == '"' || char == '\''
-        if triple_delimiter?(chars, index, char)
-          triple_quote = char
-          index += 2
-        else
-          index = skip_quoted_string(chars, index, char)
-        end
-      elsif char == '/' && chars[index + 1]? == '/'
-        break
-      elsif char == '/' && chars[index + 1]? == '*'
-        block_comment = true
-        index += 1
-      else
-        stripped << char
-      end
-
-      index += 1
-    end
-
-    {stripped.to_s, {block_comment: block_comment, triple_quote: triple_quote}}
-  end
-
-  private def raw_string_prefix?(chars : Array(Char), index : Int32) : Bool
-    return false unless chars[index]? == 'r'
-    quote = chars[index + 1]?
-    return false unless quote == '"' || quote == '\''
-    return true if index == 0
-
-    !identifier_char?(chars[index - 1])
-  end
-
   private def raw_string_prefix?(source : String, index : Int32, limit : Int32) : Bool
     return false unless source.byte_at(index).unsafe_chr == 'r'
     return false unless index + 1 < limit
@@ -281,49 +219,12 @@ module Noir::DartCalleeExtractor
     char.alphanumeric? || char == '_'
   end
 
-  private def triple_delimiter?(chars : Array(Char), index : Int32, quote : Char) : Bool
-    chars[index]? == quote && chars[index + 1]? == quote && chars[index + 2]? == quote
-  end
-
-  private def skip_quoted_string(chars : Array(Char), index : Int32, quote : Char, raw : Bool = false) : Int32
-    i = index + 1
-    escaping = false
-
-    while i < chars.size
-      char = chars[i]
-      if !raw && escaping
-        escaping = false
-      elsif !raw && char == '\\'
-        escaping = true
-      elsif char == quote
-        return i
-      end
-      i += 1
-    end
-
-    chars.size - 1
-  end
-
-  private def skip_triple_string(chars : Array(Char), index : Int32, quote : Char) : Int32
-    i = index + 3
-    while i < chars.size
-      return i + 2 if triple_delimiter?(chars, i, quote)
-
-      i += 1
-    end
-
-    chars.size - 1
-  end
-
   private def skip_string(source : String, index : Int32, limit : Int32, raw : Bool = false) : Int32
     quote = source.byte_at(index).unsafe_chr
-    if index + 2 < limit &&
-       source.byte_at(index + 1).unsafe_chr == quote &&
-       source.byte_at(index + 2).unsafe_chr == quote
-      return skip_triple_string(source, index, quote, limit)
-    end
-
-    i = index + 1
+    triple = index + 2 < limit &&
+             source.byte_at(index + 1).unsafe_chr == quote &&
+             source.byte_at(index + 2).unsafe_chr == quote
+    i = index + (triple ? 3 : 1)
     escaping = false
     while i < limit
       char = source.byte_at(i).unsafe_chr
@@ -331,7 +232,11 @@ module Noir::DartCalleeExtractor
         escaping = false
       elsif !raw && char == '\\'
         escaping = true
-      elsif char == quote
+      elsif !raw && char == '$' && i + 1 < limit && source.byte_at(i + 1).unsafe_chr == '{'
+        i = skip_interpolation(source, i + 2, limit)
+      elsif triple && char == quote && i + 2 < limit && source.byte_at(i + 1).unsafe_chr == quote && source.byte_at(i + 2).unsafe_chr == quote
+        return i + 2
+      elsif !triple && char == quote
         return i
       end
       i += 1
@@ -340,13 +245,30 @@ module Noir::DartCalleeExtractor
     limit - 1
   end
 
-  private def skip_triple_string(source : String, index : Int32, quote : Char, limit : Int32) : Int32
-    i = index + 3
-    while i + 2 < limit
-      if source.byte_at(i).unsafe_chr == quote &&
-         source.byte_at(i + 1).unsafe_chr == quote &&
-         source.byte_at(i + 2).unsafe_chr == quote
-        return i + 2
+  private def skip_interpolation(source : String, start : Int32, limit : Int32) : Int32
+    depth = 1
+    i = start
+    while i < limit
+      char = source.byte_at(i).unsafe_chr
+      if raw_string_prefix?(source, i, limit)
+        i = skip_string(source, i + 1, limit, raw: true)
+      else
+        case char
+        when '"', '\''
+          i = skip_string(source, i, limit)
+        when '/'
+          next_char = i + 1 < limit ? source.byte_at(i + 1).unsafe_chr : '\0'
+          if next_char == '/'
+            i = skip_line_comment(source, i, limit)
+          elsif next_char == '*'
+            i = skip_block_comment(source, i, limit)
+          end
+        when '{'
+          depth += 1
+        when '}'
+          depth -= 1
+          return i if depth == 0
+        end
       end
       i += 1
     end
@@ -356,11 +278,18 @@ module Noir::DartCalleeExtractor
 
   private def skip_block_comment(source : String, index : Int32, limit : Int32) : Int32
     i = index + 2
+    depth = 1
     while i + 1 < limit
-      return i + 1 if source.byte_at(i).unsafe_chr == '*' &&
-                      source.byte_at(i + 1).unsafe_chr == '/'
-
-      i += 1
+      if source.byte_at(i).unsafe_chr == '/' && source.byte_at(i + 1).unsafe_chr == '*'
+        depth += 1
+        i += 2
+      elsif source.byte_at(i).unsafe_chr == '*' && source.byte_at(i + 1).unsafe_chr == '/'
+        depth -= 1
+        return i + 1 if depth == 0
+        i += 2
+      else
+        i += 1
+      end
     end
 
     limit - 1

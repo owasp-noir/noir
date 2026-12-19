@@ -50,9 +50,11 @@ module Analyzer::Dart
         content = read_file_content(path)
         # Strip comments once and share the cleaned copy between the RPC
         # scan and the web-route scan.
-        cleaned = strip_dart_comments(content)
-        process_file(path, content, cleaned, include_callee)
-        collect_web_routes(path, content, cleaned, include_callee, route_classes, registrations)
+        cleaned = Noir::DartComments.strip(content)
+        source_chars = cleaned.chars
+        code_chars = Noir::DartComments.strip(cleaned, mask_literals: true).chars
+        process_file(path, content, cleaned, source_chars, code_chars, include_callee)
+        collect_web_routes(path, content, cleaned, source_chars, code_chars, include_callee, route_classes, registrations)
       end
 
       emit_web_routes(route_classes, registrations)
@@ -68,17 +70,21 @@ module Analyzer::Dart
     private def collect_web_routes(path : String,
                                    content : String,
                                    cleaned : String,
+                                   source_chars : Array(Char),
+                                   code_chars : Array(Char),
                                    include_callee : Bool,
                                    route_classes : Hash(RouteClassKey, RouteClass),
                                    registrations : Array(Registration))
       base_path = configured_base_for(path)
       cleaned.scan(/class\s+([A-Z][A-Za-z0-9_]*)(?:\s*<[^>]*>)?\s+extends\s+(?:Widget|Component)?Route\b/) do |match|
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, match.begin(1))
+
         class_name = match[1]
         match_end = match.end(0)
         match_start = match.begin(0)
         next unless match_end && match_start
 
-        body_info = extract_braced_block(cleaned, match_end)
+        body_info = extract_braced_block(source_chars, code_chars, match_end)
         next unless body_info
         body, body_start = body_info
 
@@ -89,10 +95,12 @@ module Analyzer::Dart
       end
 
       cleaned.scan(/\baddRoute\s*\(/) do |match|
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, match.begin(0))
+
         open_paren = (match.end(0) || 0) - 1
         close_paren = Helper.find_matching_paren(cleaned, open_paren)
         next unless close_paren
-        args = split_top_level_commas(cleaned[(open_paren + 1)...close_paren])
+        args = Helper.split_top_level_args(cleaned[(open_paren + 1)...close_paren])
         next if args.size < 2
 
         class_name = registered_class_name(args[0])
@@ -107,17 +115,30 @@ module Analyzer::Dart
     # `Route` defaults to GET when the set is omitted.
     private def web_route_methods(body : String) : Array(String)
       verbs = [] of String
-      if m = body.match(/methods\s*:\s*\{([^}]*)\}/)
-        m[1].scan(/Method\.([a-z]+)/) do |mm|
+      specified = false
+      source_chars = body.chars
+      code_chars = Noir::DartComments.strip(body, mask_literals: true).chars
+      body.scan(/methods\s*:\s*\{([^}]*)\}/) do |m|
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(0))
+        specified = true
+
+        method_set = m[1]
+        set_source_chars = method_set.chars
+        set_code_chars = Noir::DartComments.strip(method_set, mask_literals: true).chars
+        method_set.scan(/Method\.([a-z]+)/) do |mm|
+          next unless Noir::DartComments.code_at?(set_source_chars, set_code_chars, mm.begin(0))
+
           verb = WEB_METHOD_MAP[mm[1]]?
           verbs << verb if verb
         end
       end
-      verbs.empty? ? ["GET"] : verbs.uniq
+      return [] of String if specified && verbs.empty?
+      specified ? verbs.uniq : ["GET"]
     end
 
     private def registered_class_name(arg : String) : String?
       stripped = arg.strip
+      stripped = stripped.sub(/\A(?:const|new)\s+/, "")
       m = stripped.match(/\A([A-Z][A-Za-z0-9_]*)/)
       return unless m
       name = m[1]
@@ -130,7 +151,15 @@ module Analyzer::Dart
                                     class_body : String,
                                     class_body_start : Int32,
                                     file_content : String) : Array(Noir::DartCalleeExtractor::Entry)
-      m = class_body.match(/\b(?:handleCall|build)\s*\(/)
+      source_chars = class_body.chars
+      code_chars = Noir::DartComments.strip(class_body, mask_literals: true).chars
+      m = nil.as(Regex::MatchData?)
+      class_body.scan(/\b(?:handleCall|build)\s*\(/) do |match|
+        if Noir::DartComments.code_at?(source_chars, code_chars, match.begin(0))
+          m = match
+          break
+        end
+      end
       return [] of Noir::DartCalleeExtractor::Entry unless m
       open_paren = (m.end(0) || 0) - 1
       close_paren = Helper.find_matching_paren(class_body, open_paren)
@@ -165,15 +194,22 @@ module Analyzer::Dart
       end
     end
 
-    private def process_file(path : String, content : String, cleaned : String, include_callee : Bool)
+    private def process_file(path : String,
+                             content : String,
+                             cleaned : String,
+                             source_chars : Array(Char),
+                             code_chars : Array(Char),
+                             include_callee : Bool)
       lines = Helper::LineIndex.new(content)
       cleaned.scan(/class\s+([A-Z][A-Za-z0-9_]*)(?:\s*<[^>]*>)?\s+extends\s+(?:StreamingEndpoint|Endpoint)\b/) do |match|
+        next unless Noir::DartComments.code_at?(source_chars, code_chars, match.begin(1))
+
         class_name = match[1]
         match_end = match.end(0)
         match_start = match.begin(0)
         next unless match_end && match_start
 
-        body_info = extract_braced_block(cleaned, match_end)
+        body_info = extract_braced_block(source_chars, code_chars, match_end)
         next unless body_info
 
         body, body_start = body_info
@@ -199,34 +235,16 @@ module Analyzer::Dart
                                    fallback_line : Int32,
                                    include_callee : Bool)
       depth = 0
-      in_string = false
-      string_quote = '\0'
       i = 0
-      # Index once: slicing the remaining suffix at every `(` copies work
-      # proportional to the remaining class body, and rebuilding `chars` in
-      # `method_name_before` repeated a full pass for each endpoint method.
       offsets = Noir::CharOffsets.new(body)
-      chars = offsets.chars
+      code = Noir::DartComments.strip(body, mask_literals: true)
+      code_offsets = Noir::CharOffsets.new(code)
+      chars = code_offsets.chars
 
       while i < chars.size
         c = chars[i]
 
-        if in_string
-          if c == '\\' && i + 1 < chars.size
-            i += 2
-            next
-          end
-          in_string = false if c == string_quote
-          i += 1
-          next
-        end
-
         case c
-        when '"', '\''
-          in_string = true
-          string_quote = c
-          i += 1
-          next
         when '{'
           depth += 1
           i += 1
@@ -243,7 +261,7 @@ module Analyzer::Dart
           if session_parameter?(chars, i + 1)
             method_name = method_name_before(chars, i)
             if method_name && !method_name.empty? && !method_name.starts_with?("_")
-              close_paren = Helper.find_matching_paren(body, i, offsets)
+              close_paren = Helper.find_matching_paren(code, i, code_offsets)
               if close_paren
                 params_text = offsets.slice(i + 1, close_paren)
                 params = parse_method_params(params_text)
@@ -305,8 +323,16 @@ module Analyzer::Dart
 
     private def parse_method_params(params_text : String) : Array(MethodParam)
       result = [] of MethodParam
-      stripped = params_text.gsub(/[\[\]{}]/, " ")
-      split_top_level_commas(stripped).each do |raw|
+      optional_text = Noir::DartComments.strip(params_text)
+      parts = Helper.split_top_level_args(optional_text).flat_map do |raw|
+        part = raw.strip
+        if (part.starts_with?('[') && part.ends_with?(']')) || (part.starts_with?('{') && part.ends_with?('}'))
+          Helper.split_top_level_args(part[1...-1])
+        else
+          [raw]
+        end
+      end
+      parts.each do |raw|
         part = raw.strip
         next if part.empty?
         part = part.sub(/^required\s+/, "")
@@ -340,31 +366,6 @@ module Analyzer::Dart
       last
     end
 
-    # Serverpod's argument lists carry Dart generics (`Future<List<Foo>>`) and
-    # call expressions, and nothing else nests: this splitter sees method
-    # signatures, never string literals, so quote handling stays off.
-    #
-    # `Nest::Paren | Nest::Angle` with `per_kind: false` is the whole of the
-    # old body's depth model — one counter incremented by `<` and `(` alike
-    # and decremented by `>` and `)`, with `[]` and `{}` inert. Those are two
-    # orthogonal choices in `Rules` (`nest` picks which characters count,
-    # `per_kind` picks how many counters exist), which is why this reads as a
-    # plain preset despite earlier surveys in this series calling the
-    # combination inexpressible.
-    SPLIT_COMMAS_RULES = Noir::TopLevelSplit::Rules.new(
-      nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Angle,
-      quotes: "",
-      escape: Noir::TopLevelSplit::Escape::None,
-      strip: false,
-      empties: Noir::TopLevelSplit::Empties::Keep,
-      per_kind: false,
-      clamp: true,
-    )
-
-    private def split_top_level_commas(text : String) : Array(String)
-      Noir::TopLevelSplit.split(text, ',', SPLIT_COMMAS_RULES)
-    end
-
     private def emit_endpoint(path : String,
                               endpoint_name : String,
                               method_name : String,
@@ -395,8 +396,10 @@ module Analyzer::Dart
       Noir::DartCalleeExtractor.callees_for_body(body, path, start_line)
     end
 
-    private def extract_braced_block(text : String, start : Int32) : Tuple(String, Int32)?
-      chars = text.chars
+    private def extract_braced_block(source_chars : Array(Char),
+                                     code_chars : Array(Char),
+                                     start : Int32) : Tuple(String, Int32)?
+      chars = code_chars
       i = start
       while i < chars.size && chars[i] != '{'
         i += 1
@@ -406,25 +409,10 @@ module Analyzer::Dart
       body_start = i + 1
       depth = 1
       i += 1
-      in_string = false
-      string_quote = '\0'
 
       while i < chars.size && depth > 0
         c = chars[i]
-        if in_string
-          if c == '\\' && i + 1 < chars.size
-            i += 2
-            next
-          end
-          in_string = false if c == string_quote
-          i += 1
-          next
-        end
-
         case c
-        when '"', '\''
-          in_string = true
-          string_quote = c
         when '{'
           depth += 1
         when '}'
@@ -437,79 +425,7 @@ module Analyzer::Dart
       end
 
       return if depth != 0
-      {chars[body_start...i].join, body_start}
-    end
-
-    private def strip_dart_comments(text : String) : String
-      result = String::Builder.new
-      i = 0
-      chars = text.chars
-      in_string = false
-      string_quote = '\0'
-
-      while i < chars.size
-        c = chars[i]
-
-        if in_string
-          if c == '\\' && i + 1 < chars.size
-            result << c
-            result << chars[i + 1]
-            i += 2
-            next
-          elsif c == string_quote
-            in_string = false
-          end
-          result << c
-          i += 1
-          next
-        end
-
-        if c == '"' || c == '\''
-          in_string = true
-          string_quote = c
-          result << c
-          i += 1
-          next
-        end
-
-        if i + 1 < chars.size && c == '/' && chars[i + 1] == '/'
-          result << ' '
-          result << ' '
-          i += 2
-          while i < chars.size && chars[i] != '\n'
-            result << ' '
-            i += 1
-          end
-          if i < chars.size
-            result << chars[i]
-            i += 1
-          end
-          next
-        end
-
-        if i + 1 < chars.size && c == '/' && chars[i + 1] == '*'
-          result << ' '
-          result << ' '
-          i += 2
-          # Scan to EOF; the old `i + 1 < chars.size` bound left the final char
-          # of an UNTERMINATED block comment un-blanked (leaked as live code).
-          while i < chars.size && !(chars[i] == '*' && i + 1 < chars.size && chars[i + 1] == '/')
-            result << (chars[i] == '\n' ? '\n' : ' ')
-            i += 1
-          end
-          if i + 1 < chars.size
-            result << ' '
-            result << ' '
-            i += 2
-          end
-          next
-        end
-
-        result << c
-        i += 1
-      end
-
-      result.to_s
+      {source_chars[body_start...i].join, body_start}
     end
   end
 end

@@ -10,7 +10,7 @@ module Analyzer::Dart
   class Http < Analyzer
     analyzer_for "dart_http"
 
-    DART_IO_IMPORT_RE = /^\s*import\s+['"]dart:io['"]/m
+    DART_IO_IMPORT_RE = /^\s*(import)\s+['"]dart:io['"]/m
     HTTP_METHODS      = "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE"
 
     METHOD_COMPARE_RE   = /\b([A-Za-z_]\w*)\s*\.\s*method\s*==\s*r?["'](#{HTTP_METHODS})["']/
@@ -18,8 +18,8 @@ module Analyzer::Dart
     PATH_COMPARE_RE     = /\b([A-Za-z_]\w*)\s*\.\s*uri\s*\.\s*path\s*==\s*r?["']([^"']+?)["']/
     REVERSE_PATH_RE     = /r?["']([^"']+?)["']\s*==\s*\b([A-Za-z_]\w*)\s*\.\s*uri\s*\.\s*path/
     PATH_STARTS_WITH_RE = /\b([A-Za-z_]\w*)\s*\.\s*uri\s*\.\s*path\s*\.\s*startsWith\s*\(\s*r?["']([^"']+?)["']/
-    PATH_CASE_RE        = /(?:^|[^\w.])case\s+r?["']([^"']+?)["']\s*:/
-    METHOD_CASE_RE      = /(?:^|[^\w.])case\s+r?["'](#{HTTP_METHODS})["']\s*:/
+    PATH_CASE_RE        = /(?:^|[^\w.])(case)\s+r?["']([^"']+?)["']\s*:/
+    METHOD_CASE_RE      = /(?:^|[^\w.])(case)\s+r?["'](#{HTTP_METHODS})["']\s*:/
     SWITCH_PATH_RE      = /\bswitch\s*\([^\)]*\.\s*uri\s*\.\s*path\s*\)/
     SWITCH_METHOD_RE    = /\bswitch\s*\([^\)]*\.\s*method\s*\)/
     COOKIE_NAME_RE      = /\.cookies\b.*?\.name\s*==\s*r?["']([^"']+?)["']/
@@ -68,13 +68,21 @@ module Analyzer::Dart
     end
 
     private def http_file?(content : String) : Bool
-      return false unless content.match(DART_IO_IMPORT_RE)
-      content.matches?(HTTP_SURFACE_RE)
+      cleaned = Noir::DartComments.strip(content)
+      source = cleaned.chars
+      code = Noir::DartComments.strip(cleaned, mask_literals: true)
+      code_chars = code.chars
+      imported = false
+      cleaned.scan(DART_IO_IMPORT_RE) do |match|
+        imported = true if Noir::DartComments.code_at?(source, code_chars, match.begin(1))
+      end
+      imported && code.matches?(HTTP_SURFACE_RE)
     end
 
     private def scan_file(content : String, path : String, include_callee : Bool) : Array(Endpoint)
-      cleaned = Noir::CComments.strip(content)
+      cleaned = Noir::DartComments.strip(content)
       lines = cleaned.lines
+      code_lines = Noir::DartComments.strip(cleaned, mask_literals: true).lines
       offsets = line_offsets(content)
       endpoints = [] of Endpoint
       seen = Set(String).new
@@ -86,7 +94,10 @@ module Analyzer::Dart
       brace_depth = 0
 
       lines.each_with_index do |line, index|
-        scan_depth = brace_depth - leading_closing_braces(line)
+        code_line = code_lines[index]? || line
+        source_chars = line.chars
+        code_chars = code_line.chars
+        scan_depth = brace_depth - leading_closing_braces(code_line)
         scan_depth = 0 if scan_depth < 0
 
         pop_contexts(method_contexts, scan_depth)
@@ -95,23 +106,23 @@ module Analyzer::Dart
         pop_switches(method_switches, scan_depth)
         pop_switches(path_switches, scan_depth)
 
-        guard_method = method_from_line(line)
-        case_method = method_case_from_line(line, !method_switches.empty?)
+        guard_method = method_from_line(line, source_chars, code_chars)
+        case_method = method_case_from_line(line, source_chars, code_chars, !method_switches.empty?)
         replace_method_switch_context(method_contexts, method_switches.last[:depth], case_method) if case_method && !method_switches.empty?
 
-        case_paths = path_cases_from_line(line, !path_switches.empty?)
+        case_paths = path_cases_from_line(line, source_chars, code_chars, !path_switches.empty?)
         replace_path_switch_context(path_contexts, path_switches.last[:depth], case_paths) if !case_paths.empty? && !path_switches.empty?
 
         line_method = guard_method || case_method
         current_method = line_method || method_contexts.last?.try &.[:method]
         current_path = path_contexts.last?.try &.[:path]
-        paths = paths_from_line(line, !path_switches.empty?)
-        next_depth = brace_depth + brace_delta(line)
+        paths = paths_from_line(line, source_chars, code_chars, !path_switches.empty?)
+        next_depth = brace_depth + brace_delta(code_line)
         next_depth = 0 if next_depth < 0
         scoped_path_with_inner_methods = current_method.nil? &&
                                          !paths.empty? &&
-                                         opens_scope?(line, scan_depth, next_depth) &&
-                                         block_contains_method?(lines, index, next_depth)
+                                         opens_scope?(code_line, scan_depth, next_depth) &&
+                                         block_contains_method?(lines, code_lines, index, next_depth)
 
         routes = [] of Tuple(String, String)
         if current_path && line_method
@@ -139,10 +150,10 @@ module Analyzer::Dart
           new_endpoints << endpoint
         end
 
-        line_params = params_from_line(line)
+        line_params = params_from_line(line, source_chars, code_chars)
         attach_or_defer_params(line_params, new_endpoints, route_contexts, method_contexts, path_contexts)
 
-        if opens_scope?(line, scan_depth, next_depth)
+        if opens_scope?(code_line, scan_depth, next_depth)
           if guard_method
             method_contexts << {method: guard_method, depth: next_depth, params: [] of Param, switch_case: false}
           end
@@ -153,10 +164,10 @@ module Analyzer::Dart
           if !new_endpoints.empty?
             route_contexts << {endpoints: new_endpoints, depth: next_depth}
           end
-          if line.matches?(SWITCH_METHOD_RE)
+          if code_line.matches?(SWITCH_METHOD_RE)
             method_switches << {depth: next_depth}
           end
-          if line.matches?(SWITCH_PATH_RE)
+          if code_line.matches?(SWITCH_PATH_RE)
             path_switches << {depth: next_depth}
           end
         end
@@ -167,68 +178,72 @@ module Analyzer::Dart
       endpoints
     end
 
-    private def method_from_line(line : String) : String?
-      if match = line.match(METHOD_COMPARE_RE)
-        return match[2]
+    private def method_from_line(line : String, source : Array(Char), code : Array(Char)) : String?
+      line.scan(METHOD_COMPARE_RE) do |match|
+        return match[2] if code_match?(source, code, match, 1)
       end
-      if match = line.match(REVERSE_METHOD_RE)
-        return match[1]
+      line.scan(REVERSE_METHOD_RE) do |match|
+        return match[1] if code_match?(source, code, match, 2)
       end
       nil
     end
 
-    private def method_case_from_line(line : String, in_method_switch : Bool) : String?
+    private def method_case_from_line(line : String, source : Array(Char), code : Array(Char), in_method_switch : Bool) : String?
       return unless in_method_switch
-      if match = line.match(METHOD_CASE_RE)
-        return match[1]
+      line.scan(METHOD_CASE_RE) do |match|
+        return match[2] if code_match?(source, code, match, 1)
       end
       nil
     end
 
-    private def paths_from_line(line : String, in_path_switch : Bool) : Array(String)
+    private def paths_from_line(line : String, source : Array(Char), code : Array(Char), in_path_switch : Bool) : Array(String)
       paths = [] of String
 
       line.scan(PATH_COMPARE_RE) do |match|
-        paths << match[2]
+        paths << match[2] if code_match?(source, code, match, 1)
       end
       line.scan(REVERSE_PATH_RE) do |match|
-        paths << match[1]
+        paths << match[1] if code_match?(source, code, match, 2)
       end
       line.scan(PATH_STARTS_WITH_RE) do |match|
-        paths << match[2]
+        paths << match[2] if code_match?(source, code, match, 1)
       end
       if in_path_switch
         line.scan(PATH_CASE_RE) do |match|
-          paths << match[1]
+          paths << match[2] if code_match?(source, code, match, 1)
         end
       end
 
       paths.uniq
     end
 
-    private def path_cases_from_line(line : String, in_path_switch : Bool) : Array(String)
+    private def path_cases_from_line(line : String, source : Array(Char), code : Array(Char), in_path_switch : Bool) : Array(String)
       paths = [] of String
       return paths unless in_path_switch
 
       line.scan(PATH_CASE_RE) do |match|
-        paths << match[1]
+        paths << match[2] if code_match?(source, code, match, 1)
       end
 
       paths.uniq
     end
 
-    private def block_contains_method?(lines : Array(String), start_index : Int32, context_depth : Int32) : Bool
+    private def block_contains_method?(source_lines : Array(String), code_lines : Array(String), start_index : Int32, context_depth : Int32) : Bool
       depth = context_depth
       index = start_index + 1
 
-      while index < lines.size
-        line = lines[index]
-        scan_depth = depth - leading_closing_braces(line)
+      while index < source_lines.size
+        line = source_lines[index]
+        code_line = code_lines[index]? || line
+        source_chars = line.chars
+        code_chars = code_line.chars
+        scan_depth = depth - leading_closing_braces(code_line)
         scan_depth = 0 if scan_depth < 0
         return false if scan_depth < context_depth
-        return true if method_from_line(line) || line.matches?(SWITCH_METHOD_RE) || line.matches?(METHOD_CASE_RE)
+        return true if method_from_line(line, source_chars, code_chars) ||
+                       code_line.matches?(SWITCH_METHOD_RE)
 
-        depth += brace_delta(line)
+        depth += brace_delta(code_line)
         depth = 0 if depth < 0
         index += 1
       end
@@ -236,25 +251,29 @@ module Analyzer::Dart
       false
     end
 
-    private def params_from_line(line : String) : Array(Param)
+    private def params_from_line(line : String, source : Array(Char), code : Array(Char)) : Array(Param)
       params = [] of Param
       line.scan(Helper::QUERY_PARAM_REGEX) do |match|
-        append_param(params, Param.new(match[1], "", "query"))
+        append_param(params, Param.new(match[1], "", "query")) if code_match?(source, code, match)
       end
       line.scan(Helper::HEADER_VALUE_REGEX) do |match|
-        append_param(params, Param.new(match[1], "", "header"))
+        append_param(params, Param.new(match[1], "", "header")) if code_match?(source, code, match)
       end
       line.scan(Helper::HEADER_INDEX_REGEX) do |match|
-        append_param(params, Param.new(match[1], "", "header"))
+        append_param(params, Param.new(match[1], "", "header")) if code_match?(source, code, match)
       end
       line.scan(COOKIE_NAME_RE) do |match|
-        append_param(params, Param.new(match[1], "", "cookie"))
+        append_param(params, Param.new(match[1], "", "cookie")) if code_match?(source, code, match)
       end
-      if line.matches?(BODY_READ_RE)
-        append_param(params, Param.new("body", "", "json"))
+      line.scan(BODY_READ_RE) do |match|
+        append_param(params, Param.new("body", "", "json")) if code_match?(source, code, match)
       end
 
       params
+    end
+
+    private def code_match?(source : Array(Char), code : Array(Char), match : Regex::MatchData, capture : Int32 = 0) : Bool
+      Noir::DartComments.code_at?(source, code, match.begin(capture))
     end
 
     private def append_param(params : Array(Param), param : Param)
