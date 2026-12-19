@@ -48,4 +48,25 @@ describe Analyzer::Php::Cli do
   ensure
     CodeLocator.instance.clear_all
   end
+
+  it "ignores WP-CLI registrations inside PHP strings" do
+    locator = CodeLocator.instance
+    locator.clear_all
+    locator.register_file("/repo/commands/PublishCommand.php", <<-'PHP')
+      <?php
+      $documentation = "WP_CLI::add_command('ghost', 'PublishCommand')";
+      class PublishCommand extends WP_CLI_Command {
+          public function __invoke($args, $assoc_args) {
+              $id = $args[1];
+          }
+      }
+      WP_CLI::add_command('publish', 'PublishCommand');
+      PHP
+
+    endpoints = Analyzer::Php::Cli.new(create_test_options).analyze
+    endpoints.map(&.url).should eq(["cli://commands/publish"])
+    endpoints.first.params.map(&.name).should eq(["arg1"])
+  ensure
+    CodeLocator.instance.clear_all
+  end
 end

@@ -113,7 +113,7 @@ module Analyzer::Php
           scan(lines, path, root_url, endpoints, emit_env, lexer, offsets)
           scan_artisan(lines, path, root_url, endpoints, lexer, offsets) if has_artisan
           scan_robo(raw.lines, path, root_url, endpoints) if has_robo
-          scan_wp_cli(lines, path, root_url, endpoints) if has_wp
+          scan_wp_cli(lines, path, root_url, endpoints, lexer, offsets) if has_wp
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
           next
@@ -353,20 +353,23 @@ module Analyzer::Php
     # is the conventional `($args, $assoc_args)` callback signature —
     # never from unrelated methods elsewhere in the same class.
     private def scan_wp_cli(lines : Array(String), path : String, root_url : String,
-                            endpoints : Hash(String, Endpoint))
+                            endpoints : Hash(String, Endpoint), lexer : Noir::PhpLexer,
+                            offsets : Noir::CharOffsets)
       registrations = [] of {String, String, Int32}
       class_params = Hash(String, Array(Param)).new
 
       current_class : String? = nil
       index = 0
+      line_start_byte = 0
       while index < lines.size
         line = lines[index]
 
-        if m = line.match(WP_CLASS_LINE)
+        if m = line.match(WP_CLASS_LINE).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
           current_class = m[1]
         end
 
-        if (cls = current_class) && line.match(WP_METHOD_LINE)
+        method_match = line.match(WP_METHOD_LINE).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
+        if (cls = current_class) && method_match
           body, consumed = extract_brace_body(lines, index)
           params = class_params[cls] ||= [] of Param
           body.each_line do |body_line|
@@ -374,14 +377,18 @@ module Analyzer::Php
             body_line.scan(WP_ASSOC_ARG_BRACKET) { |am| params << Param.new(am[1], "", "flag") }
             body_line.scan(WP_FLAG_VALUE) { |am| params << Param.new(am[1], "", "flag") }
           end
+          (index...index + consumed).each do |line_index|
+            line_start_byte += lines[line_index].bytesize + 1 if line_index < lines.size - 1
+          end
           index += consumed
           next
         end
 
-        if m = line.match(WP_ADD_COMMAND)
+        if m = line.match(WP_ADD_COMMAND).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
           registrations << {m[2], m[3], index + 1}
         end
 
+        line_start_byte += line.bytesize + 1 if index < lines.size - 1
         index += 1
       end
 
