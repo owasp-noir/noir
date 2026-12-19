@@ -361,6 +361,7 @@ module Analyzer::Ruby
     protected def discover_framework_roots(anchor : String) : Array(String)
       suffix = anchor.starts_with?("/") ? anchor : "/#{anchor}"
       roots = [] of String
+      seen = Set(String).new
 
       # Framework anchors are rare. Narrow the registered file list by its
       # basename index before checking suffix and scan-root membership; the
@@ -370,7 +371,7 @@ module Analyzer::Ruby
         next unless base_paths.any? { |base| path_under_root?(file, base) }
 
         root = file[0, file.size - suffix.size]
-        roots << root unless roots.includes?(root)
+        roots << root if seen.add?(root)
       end
 
       roots
