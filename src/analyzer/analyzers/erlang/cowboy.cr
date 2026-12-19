@@ -63,8 +63,8 @@ module Analyzer::Erlang
 
     ALLOWED_METHODS_REGEX         = /allowed_methods\s*\([^)]*\)\s*->\s*\{\s*\[([^\]]*)\]/
     METHOD_BINARY_REGEX           = /(?:<<\s*"([A-Za-z]+)"\s*>>|~[bB]?"([A-Za-z]+)")/
-    UPPERCASE_METHOD_BINARY_REGEX = /(?:<<\s*"([A-Z]+)"\s*>>|~[bB]?"([A-Z]+)")/
     REQ_METHOD_REGEX              = /cowboy_req:method\s*\(/
+    METHOD_CASE_BRANCH_REGEX      = /(?:\bof|;)\s*(?:<<\s*"([A-Z]+)"\s*>>|~[bB]?"([A-Z]+)")\s*->/
     COWBOY_REST_REGEX             = /(?:-(?:behaviour|behavior)\s*\(\s*cowboy_rest\s*\)|\{\s*cowboy_rest\s*,)/
 
     BINDING_REGEX        = /cowboy_req:binding\s*\(\s*(?:'((?:[^'\\]|\\.)*)'|([a-z][A-Za-z0-9_@]*))/
@@ -412,10 +412,9 @@ module Analyzer::Erlang
 
       # A plain handler branches on `cowboy_req:method/1` instead. Cowboy
       # always returns uppercase HTTP verb binaries (`<<"GET">>`), so require
-      # uppercase to avoid matching lowercase strings like `<<"head">>` or
-      # `<<"options">>` in HTML/JSON payloads.
+      # clause heads rather than every uppercase binary in a JSON response.
       if content.matches?(REQ_METHOD_REGEX)
-        content.scan(UPPERCASE_METHOD_BINARY_REGEX) do |binary|
+        content.scan(METHOD_CASE_BRANCH_REGEX) do |binary|
           verb = binary[1]? || binary[2]?
           methods << verb if verb && HTTP_VERBS.includes?(verb) && seen.add?(verb)
         end

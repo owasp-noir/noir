@@ -179,7 +179,7 @@ describe "Analyzer::Erlang::Cowboy" do
         init(Req, S) ->
             case cowboy_req:method(Req) of
                 <<"POST">> ->
-                    Payload = #{<<"head">> => <<"options">>, <<"delete">> => true},
+                    Payload = #{<<"OPTIONS">> => <<"DELETE">>, <<"head">> => <<"options">>},
                     {ok, cowboy_req:reply(200, #{}, Payload, Req), S}
             end.
         -ifdef(TEST).
