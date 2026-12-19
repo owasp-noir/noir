@@ -802,14 +802,13 @@ module Analyzer::Fsharp
     # declared on a previous line still attaches to the route.
     private def find_method_for_route(text : String, route_pos : Int32) : String?
       cursor = route_pos
-      collected = String::Builder.new
+      collected_lines = [] of String
 
       loop do
         line_start_raw = cursor > 0 ? text.rindex('\n', cursor - 1) : nil
         line_start = line_start_raw ? line_start_raw + 1 : 0
         line = text[line_start...cursor]
-        collected << line
-        collected << ' '
+        collected_lines << line
 
         break if line_start == 0
 
@@ -826,7 +825,12 @@ module Analyzer::Fsharp
         end
       end
 
-      window = collected.to_s
+      window = String.build do |io|
+        collected_lines.reverse_each do |line|
+          io << line
+          io << ' '
+        end
+      end
       method = nil
       window.scan(METHOD_FILTER_RE) do |match|
         method_start = match.begin(1)

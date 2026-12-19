@@ -131,6 +131,7 @@ it "does not infer a method from unrelated preceding text", tags: "functional" d
   methods = tester.app.endpoints
     .select { |endpoint| endpoint.url == "/method-text" }
     .map(&.method)
+    .sort
 
   methods.should eq(fallback_methods)
 end
@@ -143,6 +144,7 @@ it "ignores method chains inside string literals", tags: "functional" do
   methods = tester.app.endpoints
     .select { |endpoint| endpoint.url == "/method-chain-string" }
     .map(&.method)
+    .sort
 
   methods.should eq(fallback_methods)
 end
