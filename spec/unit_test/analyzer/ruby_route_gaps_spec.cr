@@ -223,6 +223,22 @@ describe "Ruby route gaps" do
     endpoints.select(&.url.starts_with?("ws://")).map(&.url).should eq(["ws://cable/AdminChannel/refresh"])
   end
 
+  it "ignores Action Cable class examples inside percent strings" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"                       => RAILS_GEMFILE,
+      "app/channels/documentation.rb" => <<-RUBY,
+        documentation = %q{
+          class GhostChannel < ApplicationCable::Channel
+            def expose
+            end
+          end
+        }
+        RUBY
+    })
+
+    endpoints.select(&.url.starts_with?("ws://")).should be_empty
+  end
+
   it "does not treat a quoted Grape marker as proof that a file declares Grape routes" do
     endpoints = scan_ruby_tree({
       "Gemfile" => %(source "https://rubygems.org"\ngem "grape"\n),
