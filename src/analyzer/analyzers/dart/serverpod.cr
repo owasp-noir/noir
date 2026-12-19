@@ -115,10 +115,12 @@ module Analyzer::Dart
     # `Route` defaults to GET when the set is omitted.
     private def web_route_methods(body : String) : Array(String)
       verbs = [] of String
+      specified = false
       source_chars = body.chars
       code_chars = Noir::DartComments.strip(body, mask_literals: true).chars
       body.scan(/methods\s*:\s*\{([^}]*)\}/) do |m|
         next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(0))
+        specified = true
 
         method_set = m[1]
         set_source_chars = method_set.chars
@@ -130,7 +132,8 @@ module Analyzer::Dart
           verbs << verb if verb
         end
       end
-      verbs.empty? ? ["GET"] : verbs.uniq
+      return [] of String if specified && verbs.empty?
+      specified ? verbs.uniq : ["GET"]
     end
 
     private def registered_class_name(arg : String) : String?

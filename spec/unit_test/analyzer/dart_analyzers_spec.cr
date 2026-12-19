@@ -234,6 +234,22 @@ describe Analyzer::Dart::Serverpod do
     endpoints, _ = scan_dart({"lib/server.dart" => source}, analyzer: Analyzer::Dart::Serverpod)
     endpoints.map(&.url).should eq(["/health"])
   end
+
+  it "defaults web routes to GET only when method configuration is omitted" do
+    source = <<-DART
+      class DefaultRoute extends Route {}
+      class EmptyMethodsRoute extends Route {
+        EmptyMethodsRoute() : super(methods: {});
+      }
+      void configure(Serverpod pod) {
+        pod.webServer.addRoute(DefaultRoute(), '/default');
+        pod.webServer.addRoute(EmptyMethodsRoute(), '/disabled');
+      }
+      DART
+
+    endpoints, _ = scan_dart({"lib/server.dart" => source}, analyzer: Analyzer::Dart::Serverpod)
+    endpoints.map { |endpoint| {endpoint.url, endpoint.method} }.should eq([{"/default", "GET"}])
+  end
 end
 
 describe Analyzer::Dart::Cli do
