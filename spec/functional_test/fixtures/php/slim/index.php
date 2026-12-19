@@ -7,6 +7,11 @@ require __DIR__ . '/vendor/autoload.php';
 
 $app = AppFactory::create();
 
+$routeExamples = [
+    '$app->get("/ghost-string", fn () => null);',
+    '$app->group("/ghost-group", function ($group) { $group->get("/inside", Handler::class); });',
+];
+
 $app->get('/', function (Request $request, Response $response) {
     $response->getBody()->write('Hello');
     return $response;

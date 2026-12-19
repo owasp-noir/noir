@@ -86,7 +86,8 @@ module Analyzer::Php
                                        file_path : String,
                                        include_callee : Bool,
                                        base_line : Int32 = 1,
-                                       depth : Int32 = 0) : Array(Endpoint)
+                                       depth : Int32 = 0,
+                                       php_mode : Bool = false) : Array(Endpoint)
       endpoints = [] of Endpoint
 
       working_content = content
@@ -95,7 +96,7 @@ module Analyzer::Php
       #    Removing each group body from working_content prevents the verb pass
       #    below from double-counting its nested routes.
       loop do
-        info = find_group_call(working_content)
+        info = find_group_call(working_content, php_mode)
         break unless info
 
         match_start, after_open_brace, body_end, close_end, group_prefix = info
@@ -103,7 +104,7 @@ module Analyzer::Php
         if depth < ROUTE_GROUP_MAX_DEPTH
           group_base_line = base_line + newline_count_before(working_content, after_open_brace)
           new_prefix = build_full_path(prefix, group_prefix)
-          endpoints.concat(analyze_routes_content(group_body, new_prefix, file_path, include_callee, group_base_line, depth + 1))
+          endpoints.concat(analyze_routes_content(group_body, new_prefix, file_path, include_callee, group_base_line, depth + 1, true))
         else
           record_route_group_depth_skip(file_path)
         end
@@ -130,8 +131,13 @@ module Analyzer::Php
       # route.
       verb_regex = /(\$\w+)->(get|post|put|patch|delete|options|head|any)\s*\(\s*['"]((?:(?:[\/\[]|(?:\{\$\w+\}|\$\w+)\/)[^'"\r\n]*)?)['"]\s*,/i
       offsets = Noir::CharOffsets.new(working_content)
+      lexer = Noir::PhpLexer.new(working_content, php_mode: php_mode)
       pos = 0
       while m = offsets.match(verb_regex, pos)
+        unless lexer.in_code?(offsets.begin(m))
+          pos = offsets.end(m)
+          next
+        end
         after_args = offsets.end(m)
         details = Details.new(PathInfo.new(file_path, base_line + offsets.line(offsets.begin(m)) - 1))
 
@@ -160,6 +166,10 @@ module Analyzer::Php
       map_regex = /(\$\w+)->map\s*\(\s*\[([^\]]+)\]\s*,\s*['"]((?:(?:[\/\[]|(?:\{\$\w+\}|\$\w+)\/)[^'"\r\n]*)?)['"]\s*,/i
       pos = 0
       while m = offsets.match(map_regex, pos)
+        unless lexer.in_code?(offsets.begin(m))
+          pos = offsets.end(m)
+          next
+        end
         after_args = offsets.end(m)
         details = Details.new(PathInfo.new(file_path, base_line + offsets.line(offsets.begin(m)) - 1))
 
@@ -262,19 +272,27 @@ module Analyzer::Php
 
     # Locate the first `$var->group("/prefix", function(...) { ... })` call
     # in the given content and return its span + extracted prefix.
-    private def find_group_call(content : String) : Tuple(Int32, Int32, Int32, Int32, String)?
+    private def find_group_call(content : String, php_mode : Bool) : Tuple(Int32, Int32, Int32, Int32, String)?
       regex = /(\$\w+)->group\s*\(\s*['"]([^'"]*)['"]\s*,\s*(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/i
-      m = content.match(regex)
+      offsets = Noir::CharOffsets.new(content)
+      lexer = Noir::PhpLexer.new(content, php_mode: php_mode)
+      pos = 0
+      m = nil.as(Regex::MatchData?)
+      match_start = 0
+      while found = offsets.match(regex, pos)
+        match_start = offsets.begin(found)
+        if lexer.in_code?(match_start)
+          m = found
+          break
+        end
+        pos = offsets.end(found)
+      end
       return unless m
 
-      match_text = m[0]
-      match_start = content.index(match_text)
-      return unless match_start
-
-      brace_pos = match_start + match_text.size - 1
-      close_byte = find_matching_close_brace(content, content.char_index_to_byte_index(brace_pos) || content.bytesize)
+      brace_pos = offsets.end(m) - 1
+      close_byte = find_matching_close_brace(content, m.byte_end(0) - 1)
       return unless close_byte
-      body_end = content.byte_index_to_char_index(close_byte) || content.size
+      body_end = offsets.char(close_byte)
 
       # Consume the closing `)` (and optional `;`) that terminates the group call.
       close_end = body_end + 1
