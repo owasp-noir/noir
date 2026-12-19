@@ -425,8 +425,6 @@ module Analyzer::Python
 
     private def resolve_mount_prefixes(python_files : Array(::String), instances : Hash(::String, NinjaInstance)) : Nil
       python_files.each do |path|
-        next if base_relative_path(path).includes?("/site-packages/")
-        next if python_test_path?(path)
         begin
           source = read_file_content(path)
         rescue
