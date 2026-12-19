@@ -84,11 +84,11 @@ module Analyzer::Lua
 
           content.each_line.with_index do |line, index|
             line_no = index + 1
-            if m = line.match(ARGPARSE_CTOR)
+            if line.includes?("argparse") && (m = line.match(ARGPARSE_CTOR))
               var_urls[m[1]] = root_url
               argparse_urls[m[1]] = root_url
             end
-            if (m = line.match(SUBCOMMAND)) && (parent_url = argparse_urls[m[2]]?)
+            if line.includes?("command") && (m = line.match(SUBCOMMAND)) && (parent_url = argparse_urls[m[2]]?)
               url = "#{parent_url}/#{m[3]}"
               if child = m[1]?
                 var_urls[child] = url
@@ -96,10 +96,10 @@ module Analyzer::Lua
               end
               fetch_endpoint(endpoints, url, path, line_no)
             end
-            if (m = line.match(OPTION)) && var_urls.has_key?(m[1])
+            if (line.includes?("option") || line.includes?("flag")) && (m = line.match(OPTION)) && var_urls.has_key?(m[1])
               fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(opt_long(m[2]), "", "flag"))
             end
-            if (m = line.match(ARGUMENT)) && var_urls.has_key?(m[1])
+            if line.includes?("argument") && (m = line.match(ARGUMENT)) && var_urls.has_key?(m[1])
               fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(m[2], "", "argument"))
             end
             if m = line.match(ARG_IDX)
