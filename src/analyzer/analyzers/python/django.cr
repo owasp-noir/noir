@@ -453,28 +453,15 @@ module Analyzer::Python
       # outside an `ensure` and caught only `IO::Error`, so a non-IO failure
       # in a worker killed the worker and hung the whole scan once every
       # worker was gone.
-      parallel_analyze(all_files) do |file|
-        # No `File.directory?` — `all_files` is `file_map`, which
-        # holds regular files only.
-        next if base_relative_path(file).includes?("/site-packages/")
+      # The Python source index has already dropped site-packages and
+      # conventional test files, so the pool only visits candidate sources.
+      parallel_analyze(python_source_files) do |file|
         # `django_settings_path?` is pure string work and rejects
         # all but a handful of files, so it runs before
-        # `base_path_for` / `python_test_path?`. Every gate here
-        # is a pure predicate and all of them must pass, so the
-        # order is free to favour the cheapest, most selective
-        # one — previously each of the tens of thousands of
-        # non-settings files paid the base-path resolution first.
+        # `base_path_for`. Previously each of the tens of thousands of
+        # non-settings Python files paid the base-path resolution first.
         next unless django_settings_path?(file)
-        # Skip Python test files: each Django test app under
-        # `tests/<feature>/` carries its own `ROOT_URLCONF`
-        # the analyzer would otherwise treat as a real Django
-        # project root. Django's own repo contributes ~720
-        # such phantom endpoints. Standard test conventions
-        # (`tests/` dir, `tests.py`, `test_*.py`, `*_test.py`)
-        # are unambiguous in Python codebases.
         current_base_path = base_path_for(file)
-        next if PythonEngine.python_test_path?(file, current_base_path)
-        next unless file.ends_with? ".py"
 
         content = read_file_content(file)
         content.each_line do |line|
