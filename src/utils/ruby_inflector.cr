@@ -13,6 +13,11 @@ module Noir
       "movies" => "movie", "zombies" => "zombie",
     }
 
+    PLURAL_IRREGULARS = {
+      "person" => "people", "man" => "men", "child" => "children",
+      "movie" => "movies", "zombie" => "zombies",
+    }
+
     def self.singularize(name : String) : String
       return name if name.matches?(UNCOUNTABLE_TAIL)
       return name if name.matches?(/(?:status|bus|virus)\z/)
@@ -29,6 +34,7 @@ module Noir
     # (`project` -> `projects`, `policy` -> `policies`, `box` -> `boxes`).
     def self.pluralize(name : String) : String
       return name if name.matches?(UNCOUNTABLE_TAIL)
+      PLURAL_IRREGULARS.each { |singular, plural| return name.rchop(singular) + plural if name.ends_with?(singular) }
       return "#{name.rchop('y')}ies" if name.matches?(/(?:[^aeiouy]|qu)y\z/)
       return "#{name}zes" if name.ends_with?("quiz")
       return "#{name}es" if name.matches?(/(?:s|x|z|ch|sh)\z/)

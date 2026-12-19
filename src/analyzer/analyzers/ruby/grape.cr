@@ -45,7 +45,9 @@ module Analyzer::Ruby
 
     # `%w[a b].each do |x|`, `[:a, :b].each do |x|` and
     # `{ "a" => 1, "b" => 2 }.each do |x, y|` over a literal receiver.
-    GRAPE_LOOP_OPENER = /^\s*(%[wi][\[\(\{][^\]\)\}]*[\]\)\}]|\[[^\]]*\]|\{.*\})\s*\.each(?:_with_index)?\s+do\s*\|\s*([a-z_]\w*)[^|]*\|\s*$/
+    GRAPE_LOOP_OPENER           = /^\s*(%[wi][\[\(\{][^\]\)\}]*[\]\)\}]|\[[^\]]*\]|\{.*\})\s*\.each(?:_with_index)?\s+do\s*\|\s*([a-z_]\w*)[^|]*\|\s*$/
+    GRAPE_LOOP_INTERPOLATION_RE = /\#\{\s*([a-z_]\w*)(?:\.(pluralize|to_s|to_sym))?\s*\}/
+    GRAPE_LOOP_PREFIX_RE        = /^(\s*(?:resource|resources|namespace|group|segment)\s+)([a-z_]\w*)(?:\.(pluralize|to_s|to_sym))?\b/
     # Unrolling is multiplicative and noir scans untrusted repos, so it is
     # bounded (real Grape loops are a handful of literals, one level deep).
     MAX_LOOP_DEPTH     =      2
@@ -493,16 +495,22 @@ module Analyzer::Ruby
           # subscript like `headers[key]` (where `key` is a local) was
           # mis-captured as a literal header named `key`.
           line.scan(/\bparams\[\s*(?::([\w-]+)|['"]([\w-]+)['"])\s*\]/) do |match|
+            next unless ruby_code_position?(line, match.begin(0))
+
             name = (match[1]? || match[2]?).to_s
             next if name.empty?
             last_endpoints.each { |le| push_grape_param(le, Param.new(name, "", "query")) }
           end
           line.scan(/\bheaders\[\s*(?::([\w-]+)|['"]([\w-]+)['"])\s*\]/) do |match|
+            next unless ruby_code_position?(line, match.begin(0))
+
             name = (match[1]? || match[2]?).to_s
             next if name.empty?
             last_endpoints.each { |le| push_grape_param(le, Param.new(name, "", "header")) }
           end
           line.scan(/\bcookies\[\s*(?::([\w-]+)|['"]([\w-]+)['"])\s*\]/) do |match|
+            next unless ruby_code_position?(line, match.begin(0))
+
             name = (match[1]? || match[2]?).to_s
             next if name.empty?
             last_endpoints.each { |le| push_grape_param(le, Param.new(name, "", "cookie")) }
@@ -717,15 +725,19 @@ module Analyzer::Ruby
         end
 
         expanded = expand_grape_loops(body, depth + 1)
-        var = Regex.escape(m[2])
-        interpolated = Regex.new("\\#\\{\\s*#{var}(?:\\.(pluralize|to_s|to_sym))?\\s*\\}")
-        bare = Regex.new("^(\\s*(?:resource|resources|namespace|group|segment)\\s+)#{var}(?:\\.(pluralize|to_s|to_sym))?\\b")
+        loop_var = m[2]
         values.each do |value|
           break if result.size > MAX_LOOP_OUTPUT
           plural = Noir::RubyInflector.pluralize(value)
           expanded.each do |(line, origin)|
-            line = line.gsub(interpolated) { |_, md| md[1]? == "pluralize" ? plural : value }
-            line = line.sub(bare) { |_, md| "#{md[1]}'#{md[2]? == "pluralize" ? plural : value}'" }
+            line = line.gsub(GRAPE_LOOP_INTERPOLATION_RE) do |original, md|
+              next original unless md[1] == loop_var
+              md[2]? == "pluralize" ? plural : value
+            end
+            line = line.sub(GRAPE_LOOP_PREFIX_RE) do |original, md|
+              next original unless md[2] == loop_var
+              "#{md[1]}'#{md[3]? == "pluralize" ? plural : value}'"
+            end
             result << {line, origin}
           end
         end
