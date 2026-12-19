@@ -110,7 +110,7 @@ module Analyzer::Perl
       return endpoints unless mojolicious_file?(content)
 
       raw_lines = content.lines
-      sanitized_lines = sanitize_perl_lines(raw_lines)
+      sanitized_lines = sanitize_perl_lines(raw_lines).map { |line| PerlEngine.strip_line_comment(line) }
       return endpoints unless sanitized_lines.any? { |line| mojolicious_code_line?(line) }
       offsets = line_offsets(content)
       last_endpoint : Endpoint? = nil
