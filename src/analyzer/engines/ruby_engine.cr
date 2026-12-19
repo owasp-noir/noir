@@ -156,21 +156,28 @@ module Analyzer::Ruby
     HANAMI_ROUTER_RE = /Hanami::Rout|Hanami\.app\b|Hanami\.routes\b/
 
     protected def rails_router_source?(source : String) : Bool
-      source.matches?(RAILS_ROUTER_RE)
+      ruby_router_marker?(source, RAILS_ROUTER_RE)
     end
 
     protected def hanami_router_source?(source : String) : Bool
-      source.matches?(HANAMI_ROUTER_RE)
+      ruby_router_marker?(source, HANAMI_ROUTER_RE)
+    end
+
+    private def ruby_router_marker?(source : String, matcher : Regex) : Bool
+      source.each_line.any? do |raw_line|
+        line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
+        line.scan(matcher).any? { |match| ruby_code_position?(line, match.begin(0)) }
+      end
     end
 
     protected def rails_router_file?(path : String) : Bool
-      rails_router_source?(read_file_content(path))
+      rails_router_source?(ruby_source(path))
     rescue
       false
     end
 
     protected def hanami_router_file?(path : String) : Bool
-      hanami_router_source?(read_file_content(path))
+      hanami_router_source?(ruby_source(path))
     rescue
       false
     end
@@ -204,20 +211,59 @@ module Analyzer::Ruby
       return false if offset >= source.bytesize
 
       quote = 0_u8
+      interpolation_quote = 0_u8
       escaped = false
       interpolation_depth = -1
+      interpolation_returns_to_percent = false
+      interpolation_percent_close = 0_u8
+      interpolation_percent_open = 0_u8
+      interpolation_percent_depth = 0
+      interpolation_percent_interpolates = false
+      percent_close = 0_u8
+      percent_open = 0_u8
+      percent_depth = 0
+      percent_interpolates = false
       index = 0
 
       while index < offset
         byte = source.byte_at(index)
-        if quote != 0
+        if percent_close != 0
           if escaped
             escaped = false
           elsif byte == '\\'.ord
             escaped = true
-          elsif quote == '"'.ord && interpolation_depth < 0 &&
+          elsif percent_interpolates && byte == '#'.ord && index + 1 < offset && source.byte_at(index + 1) == '{'.ord
+            interpolation_returns_to_percent = true
+            interpolation_percent_close = percent_close
+            interpolation_percent_open = percent_open
+            interpolation_percent_depth = percent_depth
+            interpolation_percent_interpolates = percent_interpolates
+            percent_close = 0_u8
+            percent_open = 0_u8
+            percent_depth = 0
+            percent_interpolates = false
+            interpolation_depth = 0
+            index += 1
+          elsif percent_open != 0 && byte == percent_open
+            percent_depth += 1
+          elsif byte == percent_close
+            if percent_open != 0 && percent_depth > 0
+              percent_depth -= 1
+            else
+              percent_close = 0_u8
+              percent_open = 0_u8
+              percent_interpolates = false
+            end
+          end
+        elsif quote != 0
+          if escaped
+            escaped = false
+          elsif byte == '\\'.ord
+            escaped = true
+          elsif (quote == '"'.ord || quote == '`'.ord) && interpolation_depth < 0 &&
                 byte == '#'.ord && index + 1 < offset &&
                 source.byte_at(index + 1) == '{'.ord
+            interpolation_quote = quote
             quote = 0_u8
             interpolation_depth = 0
             index += 1
@@ -232,18 +278,67 @@ module Analyzer::Ruby
           elsif byte == '}'.ord
             if interpolation_depth == 0
               interpolation_depth = -1
-              quote = '"'.ord.to_u8
+              if interpolation_returns_to_percent
+                quote = 0_u8
+                percent_close = interpolation_percent_close
+                percent_open = interpolation_percent_open
+                percent_depth = interpolation_percent_depth
+                percent_interpolates = interpolation_percent_interpolates
+                interpolation_returns_to_percent = false
+              else
+                quote = interpolation_quote
+              end
             else
               interpolation_depth -= 1
             end
           end
         elsif byte == '"'.ord || byte == '\''.ord || byte == '`'.ord
           quote = byte
+        elsif byte == '%'.ord && (literal = ruby_percent_literal_at(source, index))
+          percent_open, percent_close, percent_interpolates = literal
+          percent_depth = 0
+          index += 1
+          index += 1 if index < offset && source.byte_at(index).in?('q'.ord, 'Q'.ord, 'w'.ord, 'W'.ord, 'i'.ord, 'I'.ord, 'x'.ord, 'r'.ord, 's'.ord)
         end
         index += 1
       end
 
-      quote == 0
+      quote == 0 && percent_close == 0
+    end
+
+    private def ruby_percent_literal_at(source : String, index : Int32) : Tuple(UInt8, UInt8, Bool)?
+      cursor = index + 1
+      return unless cursor < source.bytesize
+
+      kind = source.byte_at(cursor)
+      typed = kind.in?('q'.ord, 'Q'.ord, 'w'.ord, 'W'.ord, 'i'.ord, 'I'.ord, 'x'.ord, 'r'.ord, 's'.ord)
+      cursor += 1 if typed
+      return unless cursor < source.bytesize
+
+      opening = source.byte_at(cursor)
+      opening_char = opening.unsafe_chr
+      return if opening_char.ascii_whitespace? || opening_char.alphanumeric? || opening_char == '_'
+
+      closing = case opening
+                when '('.ord then ')'.ord
+                when '['.ord then ']'.ord
+                when '{'.ord then '}'.ord
+                when '<'.ord then '>'.ord
+                else              opening
+                end
+      interpolates = !typed || kind.in?('Q'.ord, 'W'.ord, 'I'.ord, 'x'.ord, 'r'.ord)
+      {opening.to_u8, closing.to_u8, interpolates}
+    end
+
+    # Check a precompiled matcher against Ruby code, ignoring hits in string
+    # literals. Callers that need comment handling should pass comment-stripped
+    # source; scanning one line at a time also preserves line-anchored regexes.
+    protected def ruby_code_matches?(source : String, matcher : Regex) : Bool
+      return false unless content_matches?(source, matcher)
+
+      source.each_line.any? do |line|
+        line.scan(matcher).any? { |match| ruby_code_position?(line, match.begin(0)) }
+      end
     end
 
     # Ruby's `"#{expr}"` interpolation in a route literal — e.g.
@@ -253,7 +348,8 @@ module Analyzer::Ruby
     # the path-parameter extractor can register the placeholder
     # name. Same shape as the Python f-string fix.
     private def normalize_ruby_interpolation(path : String) : String
-      path.gsub(/\#\{([^}]+)\}/) { |_| "{#{$~[1].strip}}" }
+      path = path.gsub(/\#\{([^}]+)\}/) { |_| "{#{$~[1].strip}}" }
+      path.gsub(/\#[@$]([A-Za-z_]\w*)/) { |_| "{#{$~[1]}}" }
     end
 
     # Locate the directories that host a known framework anchor file
@@ -266,7 +362,10 @@ module Analyzer::Ruby
       suffix = anchor.starts_with?("/") ? anchor : "/#{anchor}"
       roots = [] of String
 
-      all_files.each do |file|
+      # Framework anchors are rare. Narrow the registered file list by its
+      # basename index before checking suffix and scan-root membership; the
+      # previous walk inspected every file for each Ruby framework analyzer.
+      get_files_by_basename(File.basename(anchor)).each do |file|
         next unless file.ends_with?(suffix)
         next unless base_paths.any? { |base| path_under_root?(file, base) }
 
@@ -310,12 +409,13 @@ module Analyzer::Ruby
       scan_files(get_files_by_extensions(RUBY_SOURCE_EXTENSIONS), &block)
     end
 
-    JSON_BODY_ASSIGN_RE  = /(?<![\w.@$])([a-z_]\w*)\s*(\|\|=|=(?![=~>]))/
-    JSON_BODY_RAW_RE     = /\Arequest\.body\.read\b(?:\(\s*\))?/
-    JSON_BODY_PARSE_RE   = /(?<![\w.:])(?:::)?JSON\.parse!?\s*(\()\s*(request\.body\.read\b(?:\(\s*\))?|[a-z_]\w*)\s*(?=[,)])/
-    JSON_BODY_KEY_RE     = /\A\s*(?:\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]|\.(?:fetch|dig)\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])\s*(?=[,)]))/
-    JSON_BODY_RHS_END_RE = /\A\s*(?:\z|[})]|\b(?:end|if|unless)\b)/
-    JSON_BODY_STATEMENTS = Noir::TopLevelSplit::Rules.new
+    JSON_BODY_ASSIGN_RE     = /(?<![\w.@$])([a-z_]\w*)\s*(\|\|=|=(?![=~>]))/
+    JSON_BODY_PARSED_VAR_RE = /(?<![\w.@$])([a-z_]\w*)\b/
+    JSON_BODY_RAW_RE        = /\Arequest\.body\.read\b(?:\(\s*\))?/
+    JSON_BODY_PARSE_RE      = /(?<![\w.:])(?:::)?JSON\.parse!?\s*(\()\s*(request\.body\.read\b(?:\(\s*\))?|[a-z_]\w*)\s*(?=[,)])/
+    JSON_BODY_KEY_RE        = /\A\s*(?:\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]|\.(?:fetch|dig)\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])\s*(?=[,)]))/
+    JSON_BODY_RHS_END_RE    = /\A\s*(?:\z|[})]|\b(?:end|if|unless)\b)/
+    JSON_BODY_STATEMENTS    = Noir::TopLevelSplit::Rules.new
 
     protected def ruby_json_body_params(line : String, body : RubyJsonBody) : Array(Param)
       params = [] of Param
@@ -329,10 +429,19 @@ module Analyzer::Ruby
 
         # Read existing parsed values before updating an assignment so
         # `data = data["customer"]` still reads the old data object.
-        body.parsed.each do |var|
-          next unless masked.includes?(var)
-          masked.scan(/(?<![\w.@$])#{Regex.escape(var)}\b/) do |match|
-            add_ruby_json_key(params, statement[match.end(0)..])
+        if body.parsed.any? { |var| statement.includes?(var) }
+          references = Hash(String, Array(Int32)).new
+          statement.scan(JSON_BODY_PARSED_VAR_RE) do |match|
+            next unless ruby_code_position?(statement, match.begin(0))
+
+            name = match[1]
+            next unless body.parsed.includes?(name)
+            (references[name] ||= [] of Int32) << match.end(0)
+          end
+          body.parsed.each do |var|
+            if offsets = references[var]?
+              offsets.each { |offset| add_ruby_json_key(params, statement[offset..]) }
+            end
           end
         end
 
@@ -374,7 +483,13 @@ module Analyzer::Ruby
     # through this instead of `read_file_content`.
     protected def ruby_source(path : String) : String
       content = read_file_content(path)
-      RubyEngine.non_code_hint?(path, content) ? RubyEngine.mask_hinted(content) : content
+      return content unless RubyEngine.non_code_hint?(path, content)
+
+      cached = @@non_code_hints_mutex.synchronize { @@masked_sources[path]? }
+      return cached if cached
+
+      masked = RubyEngine.mask_hinted(content)
+      @@non_code_hints_mutex.synchronize { @@masked_sources[path] ||= masked }
     end
 
     EVAL_CALL_RE          = /(?:\b|_)eval\b/
@@ -384,13 +499,18 @@ module Analyzer::Ruby
     # once per file for every Ruby analyzer. Each of them (Rails, Grape,
     # Sinatra, the CLI, ActionCable, GraphQL, …) used to run this
     # whole-file regex on every `.rb` file again; on gitlab it was the
-    # largest single cost of the analysis phase. Only the answer is kept,
-    # so the cache costs a Bool per file, not a masked copy.
+    # largest single cost of the analysis phase. The hint cache stays a Bool
+    # for every file; only files that need masking retain their masked source,
+    # shared by the Ruby analyzers for the duration of the scan.
     @@non_code_hints = Hash(String, Bool).new
+    @@masked_sources = Hash(String, String).new
     @@non_code_hints_mutex = Mutex.new
 
     Noir::ExtractionResultCache.register_clearer do
-      @@non_code_hints_mutex.synchronize { @@non_code_hints.clear }
+      @@non_code_hints_mutex.synchronize do
+        @@non_code_hints.clear
+        @@masked_sources.clear
+      end
     end
 
     def self.non_code_hint?(path : String, content : String) : Bool

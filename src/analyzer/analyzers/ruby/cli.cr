@@ -142,7 +142,7 @@ module Analyzer::Ruby
 
           begin
             content = ruby_source(path)
-            next unless cli_evidence?(content)
+            next unless content_matches?(content, CLI_EVIDENCE_RE)
 
             # Commented-out options (`# opts.on("--old")`) and env reads are
             # not part of the program; read code only.
@@ -156,7 +156,7 @@ module Analyzer::Ruby
             clamp = content_matches?(content, CLAMP_SUBCLASS)
             dry_cli = content_matches?(content, DRY_CLI_MARKER)
             optimist = content_matches?(content, OPTIMIST_CALL)
-            emit_env = !content_matches?(content, WEB_FRAMEWORK_RE)
+            emit_env = !ruby_code_matches?(content, WEB_FRAMEWORK_RE)
 
             scan(lines, path, root_url, endpoints, thor, emit_env, clamp, dry_cli, optimist)
           rescue e
@@ -172,7 +172,7 @@ module Analyzer::Ruby
     end
 
     private def cli_evidence?(content : String) : Bool
-      content_matches?(content, CLI_EVIDENCE_RE)
+      ruby_code_matches?(content, CLI_EVIDENCE_RE)
     end
 
     private def ruby_binary_name(content : String, path : String) : String
@@ -359,15 +359,19 @@ module Analyzer::Ruby
         # builtin argv positionals (ARGV excludes the program name, so ARGV[0]
         # is a real input argument).
         if m = line.match(ARGV_INDEX)
-          fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
+          if ruby_code_position?(line, m.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
+          end
         end
 
         # env reads -> root (gated to non-web files).
         if emit_env
           line.scan(ENV_INDEX) do |env_match|
+            next unless ruby_code_position?(line, env_match.begin(0))
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(env_match[1], "", "env"))
           end
           line.scan(ENV_FETCH) do |env_match|
+            next unless ruby_code_position?(line, env_match.begin(0))
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(env_match[1], "", "env"))
           end
         end

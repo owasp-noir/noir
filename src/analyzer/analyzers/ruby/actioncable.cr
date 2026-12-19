@@ -63,8 +63,18 @@ module Analyzer::Ruby
             # `ActionCable.server` in the buffer, so the cheap union gate
             # in front of it is exact — and it keeps PCRE2 from
             # revalidating the UTF-8 of every `.rb` file in the repo.
-            if mount.nil? && content_matches?(content, CABLE_MOUNT_MARKER_RE) && (m = content.match(CABLE_MOUNT))
-              mount = m[1].strip.lstrip('/')
+            if mount.nil? && content_matches?(content, CABLE_MOUNT_MARKER_RE)
+              content.each_line do |raw_line|
+                line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
+                next unless content_matches?(line, CABLE_MOUNT_MARKER_RE)
+
+                line.scan(CABLE_MOUNT) do |m|
+                  next unless ruby_code_position?(line, m.begin(0))
+                  mount = m[1].strip.lstrip('/')
+                  break
+                end
+                break if mount
+              end
             end
 
             collect_channels(content, path, channels) if content_matches?(content, CHANNEL_MARKER_RE)

@@ -44,16 +44,40 @@ describe "Ruby route gaps" do
         require 'sinatra'
         get '/search' do
           hint = "params[:debug] params.fetch(:secret) request.env['HTTP_ROLE'] headers['X-Role'] cookies[:session]"
+          quoted = %q(params[:percent_debug])
+          quoted = %Q{params[:percent_debug_again]}
           label = "#{params[:filter]}"
+          label = %Q{#{params[:percent_live]}}
+          shell = `echo #{params[:shell]} #{params[:other]}`
           params['q']
+        end
+        get "#@path_prefix/items" do
         end
         RUBY
     })
 
     search = find_ep(endpoints, "GET", "/search")
-    param_names(search, "query").should eq(["filter", "q"])
+    param_names(search, "query").should eq(["filter", "other", "percent_live", "q", "shell"])
     param_names(search, "header").should be_empty
     param_names(search, "cookie").should be_empty
+    find_ep(endpoints, "GET", "/{path_prefix}/items")
+  end
+
+  it "does not let quoted framework markers hide Sinatra routes" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => SINATRA_GEMFILE,
+      "app.rb"  => <<-RUBY,
+        require 'sinatra'
+        hint = "Rails.application.routes.draw"
+        quoted_hint = %q{Hanami::Routes}
+        get '/search' do
+          params[:q]
+        end
+        RUBY
+    })
+
+    search = find_ep(endpoints, "GET", "/search")
+    param_names(search, "query").should eq(["q"])
   end
 
   it "does not treat accessor-shaped strings as Padrino request params" do
@@ -64,6 +88,27 @@ describe "Ruby route gaps" do
         class SearchApp < Padrino::Application
           get '/search' do
             hint = "params[:debug] params.fetch(:secret) request.env['HTTP_ROLE'] headers['X-Role'] cookies[:session]"
+            label = "#{params[:filter]}"
+            params['q']
+          end
+        end
+        RUBY
+    })
+
+    search = find_ep(endpoints, "GET", "/search")
+    param_names(search, "query").should eq(["filter", "q"])
+    param_names(search, "header").should be_empty
+    param_names(search, "cookie").should be_empty
+  end
+
+  it "does not treat accessor-shaped strings as Rails request params" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"                              => RAILS_GEMFILE,
+      "config/routes.rb"                     => "Rails.application.routes.draw do\n  get '/search', to: 'search#index'\nend\n",
+      "app/controllers/search_controller.rb" => <<-'RUBY',
+        class SearchController < ApplicationController
+          def index
+            hint = "params[:debug] params.fetch(:secret) request.headers['X-Role'] request.env['HTTP_ROLE'] cookies[:session]"
             label = "#{params[:filter]}"
             params['q']
           end

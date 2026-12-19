@@ -6,6 +6,8 @@ post '/webhook' do
   data = JSON.parse(request.body.read)
   secret = data['secret']
   order_id = data['orderId']
+  label = "#{data[:customer]}"
+  hint = "data[:fake]"
 end
 
 # The body read into a variable first, parsed with symbol keys. Only the

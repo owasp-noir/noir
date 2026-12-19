@@ -3,6 +3,7 @@ module Testapp
     module Books
       class Show < Testapp::Action
         def handle(request, response)
+          hint = "request.params[:debug] params['debug'] request.headers['X-Fake'] request.cookies['fake']"
           # Headers
           authorization = request.headers['Authorization']
           

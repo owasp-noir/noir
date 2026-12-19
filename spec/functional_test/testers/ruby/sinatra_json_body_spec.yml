@@ -7,6 +7,7 @@ endpoints:
     params:
       - {name: "secret", type: "json"}
       - {name: "orderId", type: "json"}
+      - {name: "customer", type: "json"}
   # One hop through `raw = request.body.read`, symbol keys, `fetch` and
   # `dig` (first level only), next to an ordinary `params` read.
   - url: "/orders"
