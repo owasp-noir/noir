@@ -59,10 +59,14 @@ module Analyzer::Specification
       end
 
       if props = schema["properties"]?.try(&.as_h?)
+        required_names = Set(String).new
+        if entries = schema["required"]?.try(&.as_a?)
+          entries.each { |entry| required_names << name if name = entry.as_s? }
+        end
         props.each do |name, prop|
           next if read_only_property?(prop)
           add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),
-            required: schema["required"]?.try(&.as_a?).try(&.any? { |entry| entry.as_s? == name.to_s }) || false)
+            required: required_names.includes?(name.to_s))
         end
       end
 
