@@ -251,6 +251,7 @@ module Analyzer::Lua
       infos.each do |info|
         info.mounts.each do |prefix, mount_var|
           next if info.requires.has_key?(mount_var) # cross-file: handled above
+          next unless info.route_vars.includes?(mount_var)
           map = result[info.path] ||= {} of String => String
           map[mount_var] = prefix unless map.has_key?(mount_var)
         end
