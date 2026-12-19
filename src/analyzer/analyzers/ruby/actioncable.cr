@@ -129,7 +129,7 @@ module Analyzer::Ruby
 
         name = m[1]
         next if NON_CHANNEL_NAMES.includes?(name)
-        actions = extract_actions(lines, index)
+        actions = extract_actions(lines, index, content, offsets)
         channels << ChannelInfo.new(name, actions, path, index + 1)
       end
     end
@@ -138,7 +138,8 @@ module Analyzer::Ruby
     # channel class body starting at `class_line`, bounded by the matching
     # `end` at the class's indentation. Methods below a bare `private` /
     # `protected` are helpers, not actions.
-    private def extract_actions(lines : Array(String), class_line : Int32) : Array(Tuple(String, Int32))
+    private def extract_actions(lines : Array(String), class_line : Int32, content : String,
+                                offsets : Array(Int32)) : Array(Tuple(String, Int32))
       actions = [] of Tuple(String, Int32)
       seen = Set(String).new
 
@@ -150,24 +151,26 @@ module Analyzer::Ruby
       while idx < lines.size
         line = lines[idx]
         stripped = line.strip
+        code_offset = offsets[idx] + (line.size - line.lstrip.size)
+        code_line = ruby_code_position?(content, code_offset)
 
         # Close the class body at the `end` that returns to the class's
         # own indentation.
-        if stripped == "end" && line[/\A\s*/].size <= class_indent
+        if code_line && stripped == "end" && line[/\A\s*/].size <= class_indent
           break
         end
 
-        if stripped == "private" || stripped == "protected"
+        if code_line && (stripped == "private" || stripped == "protected")
           is_private = true
-        elsif visibility = stripped.match(/^(?:private|protected)\s+(.+)$/)
+        elsif code_line && (visibility = stripped.match(/^(?:private|protected)\s+(.+)$/))
           visibility[1].scan(/:([a-z_]\w*[!?]?)/) do |match|
             name = match[1]
             private_methods << name
             actions.reject! { |action, _| action == name }
           end
-        elsif stripped == "public"
+        elsif code_line && stripped == "public"
           is_private = false
-        elsif !is_private && (m = line.match(DEF_RE))
+        elsif code_line && !is_private && (m = line.match(DEF_RE))
           action = m[1]
           unless NON_ACTION_METHODS.includes?(action) || private_methods.includes?(action) || seen.includes?(action)
             seen << action

@@ -239,6 +239,26 @@ describe "Ruby route gaps" do
     endpoints.select(&.url.starts_with?("ws://")).should be_empty
   end
 
+  it "keeps real Action Cable actions after a quoted private example" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"                      => RAILS_GEMFILE,
+      "app/channels/live_channel.rb" => <<-RUBY,
+        class LiveChannel < ApplicationCable::Channel
+          documentation = %q{
+            private
+            def hidden
+            end
+          }
+
+          def refresh
+          end
+        end
+        RUBY
+    })
+
+    endpoints.select(&.url.starts_with?("ws://")).map(&.url).should eq(["ws://cable/LiveChannel/refresh"])
+  end
+
   it "does not treat a quoted Grape marker as proof that a file declares Grape routes" do
     endpoints = scan_ruby_tree({
       "Gemfile" => %(source "https://rubygems.org"\ngem "grape"\n),
