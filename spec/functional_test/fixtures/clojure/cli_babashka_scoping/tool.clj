@@ -7,6 +7,8 @@
 (defn stop-cmd [{:keys [opts]}]
   (println "stopping docker container" (:force opts)))
 
+(def docs ":cmds [\"ghost\"] :spec {:ghost {:coerce :string}}")
+
 ;; Map literals are unordered — this entry's :spec deliberately precedes its
 ;; :cmds sibling, and :cmds itself has two segments ("docker" "start").
 (def table
