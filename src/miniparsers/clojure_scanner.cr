@@ -242,8 +242,31 @@ module Noir
 
     # Line number of a byte offset, counted from `start_line` (1-based by
     # default, matching a whole-file offset).
-    def line_number_for(source : String, index : Int32, start_line : Int32 = 1) : Int32
+    def line_number_for(source : String, index : Int32, start_line : Int32 = 1, line_index : LineIndex? = nil) : Int32
+      return line_index.line(index, start_line) if line_index
       start_line + source.to_slice[0, index].count('\n'.ord.to_u8)
+    end
+
+    # Per-file newline index for repeated byte-offset to line lookups. Building
+    # it costs one linear pass; each lookup uses binary search instead of
+    # recounting every preceding newline.
+    class LineIndex
+      def initialize(source : String)
+        @source_size = source.bytesize
+        @newlines = [] of Int32
+        bytes = source.to_slice
+        i = 0
+        while newline = bytes.index('\n'.ord.to_u8, i)
+          @newlines << newline
+          i = newline + 1
+        end
+      end
+
+      def line(index : Int32, start_line : Int32 = 1) : Int32
+        offset = index.clamp(0, @source_size)
+        newline_index = @newlines.bsearch_index { |newline| newline >= offset } || @newlines.size
+        start_line + newline_index
+      end
     end
 
     CLOJURE_EXTENSIONS = [".clj", ".cljc", ".cljs"]
