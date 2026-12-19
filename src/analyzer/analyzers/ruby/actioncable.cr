@@ -48,7 +48,7 @@ module Analyzer::Ruby
     CHANNEL_MARKER_RE     = Regex.union("Channel")
 
     def analyze
-      mount = nil.as(String?)
+      mounts = [] of String
       channels = [] of ChannelInfo
 
       base_paths.each do |current_base_path|
@@ -63,17 +63,16 @@ module Analyzer::Ruby
             # `ActionCable.server` in the buffer, so the cheap union gate
             # in front of it is exact — and it keeps PCRE2 from
             # revalidating the UTF-8 of every `.rb` file in the repo.
-            if mount.nil? && content_matches?(content, CABLE_MOUNT_MARKER_RE)
+            if content_matches?(content, CABLE_MOUNT_MARKER_RE)
               content.each_line do |raw_line|
                 line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
                 next unless content_matches?(line, CABLE_MOUNT_MARKER_RE)
 
                 line.scan(CABLE_MOUNT) do |m|
                   next unless ruby_code_position?(line, m.begin(0))
-                  mount = m[1].strip.lstrip('/')
-                  break
+                  prefix = m[1].strip.lstrip('/')
+                  mounts << prefix unless mounts.includes?(prefix)
                 end
-                break if mount
               end
             end
 
@@ -88,8 +87,8 @@ module Analyzer::Ruby
       # Also pick up the mount from `.ru`/routes files scanned above; fall
       # back to the framework default when a channel exists but no explicit
       # mount was found.
-      surface_prefix = (mount || DEFAULT_MOUNT)
-      emit(channels, surface_prefix)
+      surface_prefixes = mounts.empty? ? [DEFAULT_MOUNT] : mounts
+      emit(channels, surface_prefixes)
       @result
     end
 
@@ -152,17 +151,19 @@ module Analyzer::Ruby
       actions
     end
 
-    private def emit(channels : Array(ChannelInfo), surface_prefix : String)
+    private def emit(channels : Array(ChannelInfo), surface_prefixes : Array(String))
       channels.each do |channel|
-        base = surface_prefix.empty? ? channel.name : "#{surface_prefix}/#{channel.name}"
+        surface_prefixes.each do |surface_prefix|
+          base = surface_prefix.empty? ? channel.name : "#{surface_prefix}/#{channel.name}"
 
-        if channel.actions.empty?
-          @result << build_endpoint("ws://#{base}", channel.path, channel.line)
-          next
-        end
+          if channel.actions.empty?
+            @result << build_endpoint("ws://#{base}", channel.path, channel.line)
+            next
+          end
 
-        channel.actions.each do |action, line|
-          @result << build_endpoint("ws://#{base}/#{action}", channel.path, line)
+          channel.actions.each do |action, line|
+            @result << build_endpoint("ws://#{base}/#{action}", channel.path, line)
+          end
         end
       end
     end
