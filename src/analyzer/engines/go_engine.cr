@@ -1293,7 +1293,7 @@ module Analyzer::Go
       end
     end
 
-    GO_HTTP_ROUTE_CALL_RE = /\.(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|QUERY|Get|Post|Put|Delete|Patch|Head|Options|Query|ANY|Any|All)\s*\(/
+    GO_HTTP_ROUTE_CALL_RE    = /\.(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|QUERY|Get|Post|Put|Delete|Patch|Head|Options|Query|ANY|Any|All)\s*\(/
     GO_STRING_SEED_SOURCE_RE = /(?:\bfunc\b[^\n{]*\(\s*\w+\s+string\s*\)\s*string\s*\{|^\s*(?:const\s+)?[A-Z]\w*\s*(?:string\s*)?=\s*["`])/m
 
     # Crystal recompiles an interpolated regex literal on every evaluation

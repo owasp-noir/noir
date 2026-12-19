@@ -110,12 +110,12 @@ describe Analyzer::Go::GoEngine do
   describe "#framework_package_dirs" do
     it "requires a real framework import and accepts aliased versioned imports" do
       files = {
-        "/app/main.go"    => "package main\nimport echo \"github.com/labstack/echo/v4\"\n",
+        "/app/main.go"     => "package main\nimport echo \"github.com/labstack/echo/v4\"\n",
         "/docs/example.go" => "package example\n// github.com/labstack/echo/v4\nvar example = \"github.com/labstack/echo/v4\"\n",
       }
       dirs = harness.framework_package_dirs(files, "github.com/labstack/echo")
 
-      dirs.should eq(Set{ "/app" })
+      dirs.should eq(Set{"/app"})
       harness.test_framework_route_source_candidate?("router.GET(\"/phantom\", handler)", "/docs", dirs).should be_false
     end
   end
