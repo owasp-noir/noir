@@ -8,11 +8,11 @@ require "./python_literal_table"
 # arguments each passes. Everything returns nil unless the reading is
 # certain.
 module Noir::PythonCallBindings
-  DEF_RE    = /\A\s*(?:async\s+)?def\s/
-  FOR_RE    = /\A\s*for\s/
-  SCOPE_RE  = /\A\s*(?:(?:async\s+)?def|class)\s/
+  DEF_RE           = /\A\s*(?:async\s+)?def\s/
+  FOR_RE           = /\A\s*for\s/
+  SCOPE_RE         = /\A\s*(?:(?:async\s+)?def|class)\s/
   STRING_PREFIX_RE = /\A(?:[rRuUfFbB]|[rR][fF]|[fF][rR]|[rR][bB]|[bB][rR])\z/
-  LEAVES_RE = /\A\s*(?:break|continue|return|raise|yield)\b/
+  LEAVES_RE        = /\A\s*(?:break|continue|return|raise|yield)\b/
   # A statement that can leave a loop, also after an inline `if x:` / `;`.
   EXITS_RE = /(?:\A\s*|[:;]\s*)(?:break|continue|return|raise|yield)\b/
   NAME_RE  = /\A[A-Za-z_]\w*\z/
@@ -211,7 +211,6 @@ module Noir::PythonCallBindings
       builder.write(bytes[copied_to, bytes.size - copied_to])
     end
     continued = escaped
-    escaped = false
     quote = 0_u8 if !triple && !continued
     {builder.to_s, quote, triple}
   end
