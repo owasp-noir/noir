@@ -39,8 +39,15 @@ module Analyzer::Php
 
     @mounts = [] of Mount
 
+    # The result pass maps only Blade pages. Route mount declarations are
+    # collected separately from PHP source files in `analyze` below.
+    protected def scan_target_files : Array(String)
+      get_files_by_extension(".php").select { |path| path.ends_with?(".blade.php") }
+    end
+
     def analyze
-      found = ordered_file_scan do |path|
+      sources = get_files_by_extension(".php").reject { |path| path.ends_with?(".blade.php") }
+      found = ordered_scan_files(sources) do |path|
         next if path.ends_with?(".blade.php")
         content = read_file_content(path)
         mounts_in(path, content) if content.includes?("Folio::")
