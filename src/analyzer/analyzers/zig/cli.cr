@@ -68,7 +68,6 @@ module Analyzer::Zig
       endpoints = {} of String => Endpoint
       get_files_by_extension(".zig").each do |path|
         next if file_role(path, CLI_DIRECTORY, CLI_TEST_MARKER).test?
-        next unless File.exists?(path)
         begin
           content = read_file_content(path)
           next unless content.matches?(MARKERS)
