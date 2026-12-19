@@ -61,7 +61,7 @@ module Analyzer::Elixir
     end
 
     def analyze
-      topics = Hash(String, Array(String)).new { |hash, module| hash[module] = [] of String }
+      topics = Hash(String, Array(String)).new { |hash, module_name| hash[module_name] = [] of String }
       modules = [] of ChannelModule
 
       files = get_files_by_extension(".ex").reject { |path| ElixirEngine.test_path?(base_relative_path(path)) }
@@ -69,7 +69,7 @@ module Analyzer::Elixir
       # A file's topic mappings and channel modules are independent, so parse
       # them concurrently and merge in source-file order for stable results.
       per_file = ordered_parallel_analyze(files) do |path|
-        file_topics = Hash(String, Array(String)).new { |hash, module| hash[module] = [] of String }
+        file_topics = Hash(String, Array(String)).new { |hash, module_name| hash[module_name] = [] of String }
         file_modules = [] of ChannelModule
         content = read_file_content(path)
         if content.includes?("channel")
