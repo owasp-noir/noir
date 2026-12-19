@@ -177,7 +177,14 @@ module Noir::CppCalleeExtractor
         index = body_end + terminator.bytesize
       else
         quote_end = skip_string(source, quote_pos, size)
-        return if quote_end <= quote_pos
+        return unless quote_end > quote_pos && quote_end < size && source.byte_at(quote_end).unsafe_chr == '"'
+        backslashes = 0
+        escape_index = quote_end - 1
+        while escape_index > quote_pos && source.byte_at(escape_index).unsafe_chr == '\\'
+          backslashes += 1
+          escape_index -= 1
+        end
+        return if backslashes.odd?
         literal = source.byte_slice(quote_pos + 1, quote_end - quote_pos - 1)
         value << literal.gsub(/\\(["'\\\/])/) { |_, escaped| escaped }
         index = quote_end + 1
