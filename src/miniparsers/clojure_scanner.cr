@@ -103,11 +103,16 @@ module Noir
               masked.write_byte(source.byte_at(i) == '\n'.ord.to_u8 ? '\n'.ord.to_u8 : ' '.ord.to_u8)
               i += 1
             end
-          elsif char == '\\' && mask_strings
+          elsif char == '\\'
             last = skip_char_literal(source, i, limit) + 1
-            while i < last
-              masked.write_byte(source.byte_at(i) == '\n'.ord.to_u8 ? '\n'.ord.to_u8 : ' '.ord.to_u8)
-              i += 1
+            if mask_strings
+              while i < last
+                masked.write_byte(source.byte_at(i) == '\n'.ord.to_u8 ? '\n'.ord.to_u8 : ' '.ord.to_u8)
+                i += 1
+              end
+            else
+              masked.write(source.to_slice[i, last - i])
+              i = last
             end
           elsif char == '"'
             last = skip_string(source, i, limit) + 1
