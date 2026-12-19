@@ -47,6 +47,7 @@ module Analyzer::Dart
     # the child-router parameter name, and the char range of its closure
     # body (where calls on `param` are scoped to this group).
     alias Group = NamedTuple(prefix: String, param: String, range_start: Int32, range_end: Int32)
+    alias GroupIndex = Hash(String, Array(Group))
     # Raw group before prefix composition (also carries the call offset so
     # the enclosing group can be resolved).
     alias RawGroup = NamedTuple(own: String, param: String, range_start: Int32, range_end: Int32, call: Int32)
@@ -97,9 +98,9 @@ module Analyzer::Dart
     private def scan_file(content : String, path : String, include_callee : Bool) : Array(Endpoint)
       cleaned = Noir::DartComments.strip(content)
       code = Noir::DartComments.strip(cleaned, mask_literals: true)
-      groups = collect_groups(cleaned, code)
+      groups = index_groups(collect_groups(cleaned, code))
       top_vars = angel_router_vars(code)
-      group_params = groups.map(&.[:param]).to_set
+      group_params = groups.keys.to_set
       return [] of Endpoint if top_vars.empty? && groups.empty?
 
       lines = Helper::LineIndex.new(content)
@@ -130,19 +131,12 @@ module Analyzer::Dart
     # The composed prefix a route on `var` at `offset` should carry:
     # the innermost enclosing `group` whose closure parameter is `var`,
     # else "" when `var` is a top-level `Angel` instance.
-    private def prefix_for(var : String, offset : Int32, groups : Array(Group), top_vars : Set(String)) : String?
-      best = nil.as(Group?)
-      best_size = Int32::MAX
-      groups.each do |g|
-        next unless g[:param] == var
-        next unless offset >= g[:range_start] && offset <= g[:range_end]
-        size = g[:range_end] - g[:range_start]
-        if size < best_size
-          best = g
-          best_size = size
+    private def prefix_for(var : String, offset : Int32, groups : GroupIndex, top_vars : Set(String)) : String?
+      if candidates = groups[var]?
+        if group = candidates.find { |entry| offset >= entry[:range_start] && offset <= entry[:range_end] }
+          return group[:prefix]
         end
       end
-      return best[:prefix] if best
       return "" if top_vars.includes?(var)
       nil
     end
@@ -167,6 +161,17 @@ module Analyzer::Dart
         vars << name unless name.empty?
       end
       vars
+    end
+
+    private def index_groups(groups : Array(Group)) : GroupIndex
+      indexed = GroupIndex.new
+      groups.each do |group|
+        (indexed[group[:param]] ||= [] of Group) << group
+      end
+      indexed.each_value do |entries|
+        entries.sort_by! { |group| group[:range_end] - group[:range_start] }
+      end
+      indexed
     end
 
     # ---------- group() prefix composition ----------
