@@ -316,6 +316,7 @@ module Analyzer::Php
 
     private def analyze_controller(path : String, content : String, lexer : Noir::PhpLexer, include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
+      code = lexer.masked.join
 
       controller_name = extract_controller_name(path, content)
       return endpoints if controller_name.empty?
@@ -327,17 +328,17 @@ module Analyzer::Php
       # framework repo's `framework/console/controllers/*` parks 25
       # phantom HTTP endpoints when they're really `yii migrate up`
       # style invocations.
-      return endpoints if console_controller?(content)
+      return endpoints if console_controller?(code)
 
       # Detect REST (ActiveController / rest\Controller) — exposes standard CRUD verbs.
       # Match both fully-qualified names and `use`-imported short names.
-      is_rest = content.match(/extends\s+\\?yii\\rest\\(?:Active)?Controller/) ||
-                (content.match(/use\s+yii\\rest\\(?:Active)?Controller\s*;/) &&
-                 content.match(/extends\s+(?:Active)?Controller\b/))
+      is_rest = code.match(/extends\s+\\?yii\\rest\\(?:Active)?Controller/) ||
+                (code.match(/use\s+yii\\rest\\(?:Active)?Controller\s*;/) &&
+                 code.match(/extends\s+(?:Active)?Controller\b/))
       offsets = Noir::CharOffsets.new(content)
       if is_rest
         # The actions are inherited: report the class declaration's line.
-        class_line = content.match(/\bclass\s+\w+/).try { |m| offsets.line(offsets.begin(m)) }
+        class_line = code.match(/\bclass\s+\w+/).try { |m| offsets.line(offsets.begin(m)) }
         REST_ACTIONS.each do |action, methods|
           route_path = "/#{controller_name}/#{action}"
           methods.each do |method|
