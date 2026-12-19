@@ -372,6 +372,10 @@ module Analyzer::CSharp::Common
   JSON_PROPERTY_NAME_RE = /\bJsonPropertyName(?:Attribute)?\s*\(\s*"([^"]+)"/
 
   @csharp_type_files : Hash(String, Array(String))? = nil
+  # MVC can ask for the same controller's local request model once per action.
+  # Cache that declaration walk by its file slice, as well as the cross-file
+  # type lookups cached below.
+  @local_type_member_defs_cache = Hash(Tuple(String, String, Int32, Int32), TypeMembers).new
   # Project root ("" outside any `.csproj`) => namespaces its `global using`s import.
   @csharp_global_usings = Hash(String, Array(String)).new
   @csharp_project_roots = [] of String
@@ -405,7 +409,10 @@ module Analyzer::CSharp::Common
         relative = line - line_offset
         relative if 0 <= relative < lines.size
       end
-      if decl = member_defs_in(type_name, lines, masked_lines, decl_lines: local_declarations)
+      cache_key = {type_name, file, line_offset, lines.size}
+      decl = @local_type_member_defs_cache[cache_key]? || member_defs_in(type_name, lines, masked_lines, decl_lines: local_declarations)
+      if decl
+        @local_type_member_defs_cache[cache_key] = decl
         return with_inherited_members(decl, file)
       end
     end
