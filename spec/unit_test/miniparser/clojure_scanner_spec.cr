@@ -11,11 +11,12 @@ end
 describe Noir::ClojureScanner do
   describe "source masks" do
     it "masks comments while retaining strings and line offsets" do
-      source = "(GET \"/live\") ; GET \"/comment\"\n(GET \"/next\")"
+      source = "(GET \"/live\") \\; ; GET \"/comment\"\n(GET \"/next\")"
       masked = Noir::ClojureScanner.mask_comments(source)
       masked.bytesize.should eq(source.bytesize)
       masked.lines.size.should eq(source.lines.size)
       masked.should contain("\"/live\"")
+      masked.should contain("\\;")
       masked.should_not contain("/comment")
       masked.should contain("(GET \"/next\")")
     end
