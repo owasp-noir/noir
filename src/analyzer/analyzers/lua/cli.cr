@@ -53,7 +53,7 @@ module Analyzer::Lua
           # `menu:add_option(...)` that happens to sit in the same file).
           cliargs_vars = Set(String).new
           content.each_line do |line|
-            if m = line.match(CLIARGS_CTOR)
+            if line.includes?("cliargs") && (m = line.match(CLIARGS_CTOR))
               cliargs_vars << m[1]
             end
           end
@@ -105,16 +105,16 @@ module Analyzer::Lua
             if m = line.match(ARG_IDX)
               fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
             end
-            if m = line.match(CLIARGS_CTOR)
+            if line.includes?("cliargs") && (m = line.match(CLIARGS_CTOR))
               var_urls[m[1]] = root_url
             end
-            if (m = line.match(CLIARGS_ARG)) && var_urls.has_key?(m[1])
+            if line.includes?("add_argument") && (m = line.match(CLIARGS_ARG)) && var_urls.has_key?(m[1])
               fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(m[2], "", "argument"))
             end
-            if (m = line.match(CLIARGS_OPTION)) && var_urls.has_key?(m[1])
+            if line.includes?("add_option") && (m = line.match(CLIARGS_OPTION)) && var_urls.has_key?(m[1])
               fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(cliargs_opt_long(m[2]), "", "flag"))
             end
-            if (m = line.match(CLIARGS_FLAG)) && var_urls.has_key?(m[1])
+            if line.includes?("add_flag") && (m = line.match(CLIARGS_FLAG)) && var_urls.has_key?(m[1])
               fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(cliargs_opt_long(m[2]), "", "flag"))
             end
             if emit_env
