@@ -144,6 +144,12 @@ fn unrelatedTargetCheck(target: []const u8, request: *std.http.Server.Request) !
     }
 }
 
+fn unrelatedModeCheck(method: SomeMode, request: *std.http.Server.Request) !void {
+    if (method == .POST and std.mem.eql(u8, request.head.target, "/mode-phantom")) {
+        try phantomRoute(request);
+    }
+}
+
 test "routes in test blocks are ignored" {
     const request = fakeRequest();
     if (std.mem.eql(u8, request.head.target, "/test-only")) {

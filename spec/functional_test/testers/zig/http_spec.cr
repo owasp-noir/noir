@@ -24,6 +24,7 @@ expected_endpoints << zig_http_endpoint("/multi-nested", "HEAD", [] of Param, [C
 expected_endpoints << zig_http_endpoint("/nested-method", "GET", [] of Param, [Callee.new("nestedMethod")])
 expected_endpoints << zig_http_endpoint("/outer", "GET", [] of Param, [Callee.new("outerRoute")])
 expected_endpoints << zig_http_endpoint("/switch-health", "ANY", [] of Param, [Callee.new("switchHealth")])
+expected_endpoints << zig_http_endpoint("/mode-phantom", "ANY", [] of Param, [Callee.new("phantomRoute")])
 
 FunctionalTester.new("fixtures/zig/http/", {
   :techs     => 1,
