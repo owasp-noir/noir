@@ -10,6 +10,7 @@ endpoints = [
   build.call("cli://tool", [
     Param.new("port", "", "flag"),
     Param.new("verbose", "", "flag"),
+    Param.new("debug", "", "flag"),
     Param.new("API_TOKEN", "", "env"),
   ]),
 ]

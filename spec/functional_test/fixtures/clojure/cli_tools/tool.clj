@@ -3,7 +3,8 @@
 
 (def cli-options
   [["-p" "--port PORT" "Port number"]
-   ["-v" "--verbose"]])
+   ["-v" "--verbose"]
+   ["-d" "--debug" "The text --phantom is not an option."]])
 
 (defn -main [& args]
   (let [{:keys [options]} (parse-opts args cli-options)
