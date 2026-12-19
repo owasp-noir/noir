@@ -31,6 +31,14 @@ module Noir::CliValidation
     validate_ai_provider_pair!(options)
     validate_ai_native_tools_allowlist!(options)
     validate_fail_on!(options)
+    if any_to_bool(options["diff_impact"]?)
+      if options["diff"]?.to_s.empty? && options["diff_ref"]?.to_s.empty?
+        raise Error.new("--diff-impact needs a diff: pass --diff-ref <ref> or --diff-path <path>.")
+      end
+      unless options["format"]?.to_s.in?("json", "markdown-table")
+        raise Error.new("--diff-impact needs -f json or -f markdown-table.")
+      end
+    end
     warn_about_unused_delivery_flags(options)
     warn_about_contradictory_probe_filters(options)
   end
