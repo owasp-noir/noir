@@ -9,7 +9,7 @@ class Tool : CliktCommand() {
     val verbose by option("-v", "--verbose")
     val config by option("--config", help = "config path (see docs)", envvar = "TOOL_CONFIG")
     override fun run() {
-        val token = System.getenv("API_TOKEN")
+        val docs = """System.getenv("LITERAL_TOKEN")"""; val token = System.getenv("API_TOKEN")
     }
 }
 

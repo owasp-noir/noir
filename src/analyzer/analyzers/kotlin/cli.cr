@@ -47,8 +47,9 @@ module Analyzer::Kotlin
     PICOCLI_DECLARATION         = /^\s*(?:(?:lateinit|private|public|protected|internal|override|open)\s+)*(?:var|val)\s+(\w+)\s*:/
     MAX_PICOCLI_LOOKAHEAD_LINES = 64
 
-    GET_ENV      = /\bSystem\.getenv\s*\(\s*"([^"]+)"\s*\)/
-    GET_ENV_CALL = /\bSystem\.getenv\s*\(/
+    GET_ENV           = /\bSystem\.getenv\s*\(\s*"([^"]+)"\s*\)/
+    GET_ENV_CALL      = /\bSystem\.getenv\s*\(/
+    GET_ENV_CALL_TEXT = "System.getenv"
 
     # One precompiled `Regex.union` scan (PCRE2 JIT, auto-escapes each
     # string literal) replaces the three library-marker `String#includes?`
@@ -220,6 +221,7 @@ module Analyzer::Kotlin
         if emit_env
           if structure_line.matches?(GET_ENV_CALL)
             line.scan(GET_ENV) do |env_match|
+              next unless structure_line[env_match.begin(0), GET_ENV_CALL_TEXT.size]? == GET_ENV_CALL_TEXT
               fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(env_match[1], "", "env"))
             end
           end
