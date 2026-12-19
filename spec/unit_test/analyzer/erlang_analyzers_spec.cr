@@ -248,6 +248,19 @@ describe "Analyzer::Erlang::Cowboy" do
       ])
     end
   end
+
+  it "resolves quoted Cowboy handler module atoms" do
+    files = {
+      "src/router.erl" => "routes() -> [{\"/quoted\", 'my-handler', []}].",
+      "src/my-handler.erl" => "-module('my-handler'). allowed_methods(Req, State) -> {[<<\"GET\">>], Req, State}.",
+    }
+
+    with_erlang_fixture(files) do |options|
+      Analyzer::Erlang::Cowboy.new(options).analyze.map { |ep| {ep.url, ep.method} }.should eq([
+        {"/quoted", "GET"},
+      ])
+    end
+  end
 end
 
 describe "Analyzer::Erlang::Elli" do
