@@ -9,6 +9,10 @@ module Urls =
     let home    = "/home"
     let profile = "/profile"
 
+let documentation = """
+let privateDashboard = "/not-the-route"
+"""
+
 let private privateDashboard = "/private-dashboard"
 let [<Literal>] literalStatus = "/literal-status"
 
