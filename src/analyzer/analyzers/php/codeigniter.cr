@@ -332,18 +332,23 @@ module Analyzer::Php
       pos = 0
 
       while match = next_php_code_match(offsets, lexer, pattern, pos)
+        pos = offsets.end(match)
         route_path = match[1]
         method_qualifier = match[2]?
 
         # Skip CI3 reserved config keys
-        next if route_path == "default_controller" || route_path == "404_override" ||
-                route_path == "translate_uri_dashes"
+        if route_path == "default_controller" || route_path == "404_override" ||
+           route_path == "translate_uri_dashes"
+          next
+        end
 
         # CLI routes and other second keys do not accept HTTP requests.
         # Bare $route['x'] = '...' matches any HTTP verb.
         methods = if method_qualifier
                     method = method_qualifier.upcase
-                    next unless ANY_ROUTE_HTTP_METHODS.includes?(method)
+                    unless ANY_ROUTE_HTTP_METHODS.includes?(method)
+                      next
+                    end
                     [method]
                   else
                     ANY_ROUTE_HTTP_METHODS
@@ -355,7 +360,6 @@ module Analyzer::Php
         methods.each do |http_method|
           endpoints << Endpoint.new(normalized, http_method, params, details.dup)
         end
-        pos = offsets.end(match)
       end
 
       endpoints

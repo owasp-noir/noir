@@ -54,6 +54,16 @@ describe Analyzer::Php::CodeIgniter do
       PHP
   end
 
+  it "skips reserved CI3 route configuration entries" do
+    codeigniter_methods("application/config/routes.php", <<-PHP).should eq(["GET /items"])
+      <?php
+      $route['default_controller'] = 'welcome/index';
+      $route['404_override'] = 'errors/not_found';
+      $route['translate_uri_dashes'] = TRUE;
+      $route['items']['get'] = 'items/index';
+      PHP
+  end
+
   it "keeps bare CI3 routes available to every HTTP method" do
     expected = ANY_ROUTE_HTTP_METHODS.map { |method| "#{method} /items" }.sort!
     codeigniter_methods("application/config/routes.php", <<-PHP).should eq(expected)
