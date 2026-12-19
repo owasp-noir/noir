@@ -390,6 +390,8 @@ module Analyzer::Crystal
         if pending.empty?
           if line.includes?("<<-")
             Noir::CrystalCalleeExtractor.strip_comment(line).scan(HEREDOC_OPEN) do |match|
+              next unless crystal_code_position?(line, match.begin(0))
+
               pending << match[1]
             end
           end

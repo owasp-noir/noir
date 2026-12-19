@@ -58,3 +58,6 @@ ROUTE_DOC = "Example: get '/quoted-controller-ghost', ApplicationController, :sh
 ROUTE_DOCS = <<-routes
 get "/heredoc-ghost", ApplicationController, :show
 routes
+
+HEREDOC_TEXT = "Example marker: <<-missing_terminator"
+get "/after-string-marker", ApplicationController, :index

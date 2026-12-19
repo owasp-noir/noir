@@ -1,7 +1,9 @@
 fixture: fixtures/crystal/amber/
-counts: {techs: 1, endpoints: 16}
+counts: {techs: 1, endpoints: 17}
 endpoints:
   - url: "/"
+    method: "GET"
+  - url: "/after-string-marker"
     method: "GET"
   - url: "/users"
     method: "POST"
