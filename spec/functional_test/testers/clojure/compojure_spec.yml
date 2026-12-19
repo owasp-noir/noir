@@ -67,7 +67,7 @@ endpoints:
     params:
       - {name: "id", type: "path"}
   - url: "/health-check"
-    method: "GET"
+    method: "ANY"
   - url: "/metered"
     method: "GET"
   - url: "/calc"
