@@ -54,8 +54,7 @@ module Analyzer::Lua
     def analyze
       include_callee = callees_needed?
 
-      all_files.each do |path|
-        next unless path.ends_with?(".lua") || path.ends_with?(".moon")
+      get_files_by_extensions([".lua", ".moon"]).each do |path|
         # Skip Busted / OpenResty spec files. Lapis's own
         # `spec/**/*_spec.moon` and `spec_openresty/`/`spec_cqueues/`
         # trees define ~143 phantom routes against inline test
