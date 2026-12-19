@@ -14,7 +14,8 @@ let privateDashboard = "/not-the-route"
 """
 
 let private privateDashboard = "/private-dashboard"
-let [<Literal>] literalStatus = "/literal-status"
+[<Literal>]
+let literalStatus = "/literal-status"
 
 let apiApp =
     choose [

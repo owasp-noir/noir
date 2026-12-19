@@ -32,8 +32,8 @@ module Analyzer::Fsharp
     # `\A`) anchors each match to the exact byte offset passed to
     # `Regex#match_at_byte_index`, mirroring what `\A` did against a
     # freshly sliced `cleaned[i..]` remainder -- but without the slice.
-    SUB_ROUTE_RE             = /\G(subRoute(?:Ci|f)?)\s+"([^"]+)"\s*([\(\[])/
-    SUB_ROUTE_CHAIN_RE       = /\G(subRoute(?:Ci|f)?)\s+"([^"]+)"\s*>=>\s*choose\s*\[/
+    SUB_ROUTE_RE             = /\G(subRoute(?:Ci|f)?)\s+@?"((?:\\.|[^"\\]|"")+)"\s*([\(\[])/
+    SUB_ROUTE_CHAIN_RE       = /\G(subRoute(?:Ci|f)?)\s+@?"((?:\\.|[^"\\]|"")+)"\s*>=>\s*choose\s*\[/
     SUB_ROUTE_CONST_RE       = /\G(subRoute(?:Ci|f)?)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*([\(\[])/
     SUB_ROUTE_CONST_CHAIN_RE = /\G(subRoute(?:Ci|f)?)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*>=>\s*choose\s*\[/
     # `GET_HEAD` is Giraffe's own Endpoint-Routing combinator for
@@ -42,9 +42,9 @@ module Analyzer::Fsharp
     # actually applies.
     VERB_CHOOSE_RE = /\G(GET_HEAD|GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*>=>\s*choose\s*\[/
     VERB_LIST_RE   = /\G(GET_HEAD|GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*\[/
-    ROUTE_BIND_RE  = /\GrouteBind(?:\s*<[^>\n]*>)?\s+"([^"]+)"/
-    ROUTEF_RE      = /\G(?:routef|routeCif)\s+"([^"]+)"/
-    ROUTE_RE       = /\G(?:routeCix|routexp|routeCi|routex|route)\s+"([^"]+)"/
+    ROUTE_BIND_RE  = /\GrouteBind(?:\s*<[^>\n]*>)?\s+@?"((?:\\.|[^"\\]|"")+)"/
+    ROUTEF_RE      = /\G(?:routef|routeCif)\s+@?"((?:\\.|[^"\\]|"")+)"/
+    ROUTE_RE       = /\G(?:routeCix|routexp|routeCi|routex|route)\s+@?"((?:\\.|[^"\\]|"")+)"/
     ROUTE_CONST_RE = /\G(?:routeCix|routexp|routeCi|routex|route)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)/
 
     # PCRE2 (Crystal's regex backend) re-validates UTF-8 encoding of the
@@ -407,13 +407,14 @@ module Analyzer::Fsharp
       consts = {} of String => String
       public_consts = {} of String => String
       code_only = mask_fsharp_strings(text.chars)
-      text.scan(/\blet\s+(?:\[\s*<[^>\n]+>\]\s*)?((?:(?:mutable|rec|inline|private|internal)\s+)*)([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^=\n]+)?=\s*"((?:[^"\\]|\\.)*)"/) do |m|
-        start = m.begin(0)
-        next unless start && code_only[start]? == 'l'
+      text.scan(/(?:\[\s*<[^>\n]+>\]\s*)?(\blet)\s+(?:\[\s*<[^>\n]+>\]\s*)?((?:(?:mutable|rec|inline|private|internal)\s+)*)([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^=\n]+)?=\s*(@?)"((?:\\.|[^"\\]|"")*)"/) do |m|
+        let_start = m.begin(1)
+        next unless let_start && code_only[let_start]? == 'l'
 
-        modifiers = m[1]
-        name = m[2]
-        value = m[3]
+        modifiers = m[2]
+        name = m[3]
+        value = m[5]
+        value = value.gsub("\"\"", "\"") if m[4] == "@"
         consts[name] = value unless consts.has_key?(name)
         if !modifiers.includes?("private") && !public_consts.has_key?(name)
           public_consts[name] = value
@@ -599,8 +600,13 @@ module Analyzer::Fsharp
 
       return unless i < chars.size
 
-      if chars[i] == '"'
-        string_end = find_string_end(chars, i)
+      quote_index = if chars[i] == '@' && chars[i + 1]? == '"'
+                      i + 1
+                    elsif chars[i] == '"'
+                      i
+                    end
+      if quote_index
+        string_end = find_string_end(chars, quote_index)
         return unless string_end
         return string_end + 1
       end
@@ -622,22 +628,10 @@ module Analyzer::Fsharp
     # Scans the shared `Array(Char)` threaded down from `route_handler_body`
     # (via `route_pattern_end`) — see the O(n²) rationale there.
     private def find_string_end(chars : Array(Char), quote_index : Int32) : Int32?
-      i = quote_index + 1
-      escaping = false
+      string_end = skip_string_literal(chars, quote_index)
+      return if string_end <= quote_index || chars[string_end - 1]? != '"'
 
-      while i < chars.size
-        char = chars[i]
-        if escaping
-          escaping = false
-        elsif char == '\\'
-          escaping = true
-        elsif char == '"'
-          return i
-        end
-        i += 1
-      end
-
-      nil
+      string_end - 1
     end
 
     private def route_handler_end(text : String, start : Int32, base_indent : Int32) : Int32
@@ -847,7 +841,17 @@ module Analyzer::Fsharp
       index = 0
 
       while index < chars.size
-        if chars[index] == '"'
+        if chars[index] == '\''
+          if finish = fsharp_char_literal_close(chars, index)
+            while index <= finish
+              result << ' '
+              index += 1
+            end
+          else
+            result << chars[index]
+            index += 1
+          end
+        elsif chars[index] == '"'
           finish = skip_string_literal(chars, index)
           while index < finish
             result << (chars[index] == '\n' ? '\n' : ' ')
@@ -863,13 +867,15 @@ module Analyzer::Fsharp
     end
 
     # Returns the index just past the string literal that opens at `open_idx`
-    # (which must be a `"`). Handles triple-quoted (`"""…"""`) and ordinary
+    # (which must be a `"`). Handles triple-quoted, verbatim, and ordinary
     # backslash-escaped strings; an unterminated literal returns the end of text.
     # Scans over an `Array(Char)` so each access is O(1) — integer `String#[]`
     # would be O(n) on non-ASCII source, making the skip itself O(n²).
     private def skip_string_literal(chars : Array(Char), open_idx : Int32) : Int32
       size = chars.size
-      if open_idx + 2 < size && chars[open_idx + 1] == '"' && chars[open_idx + 2] == '"'
+      verbatim = (open_idx > 0 && chars[open_idx - 1] == '@') ||
+                 (open_idx > 1 && chars[open_idx - 1] == '$' && chars[open_idx - 2] == '@')
+      if !verbatim && open_idx + 2 < size && chars[open_idx + 1] == '"' && chars[open_idx + 2] == '"'
         j = open_idx + 3
         while j + 2 < size
           break if chars[j] == '"' && chars[j + 1] == '"' && chars[j + 2] == '"'
@@ -881,7 +887,10 @@ module Analyzer::Fsharp
       j = open_idx + 1
       while j < size
         c = chars[j]
-        if c == '\\'
+        if verbatim && c == '"' && chars[j + 1]? == '"'
+          j += 2
+          next
+        elsif !verbatim && c == '\\'
           j += 2
           next
         elsif c == '"'
@@ -934,20 +943,9 @@ module Analyzer::Fsharp
       return unless open_idx < chars.size && chars[open_idx] == opener
       depth = 1
       i = open_idx + 1
-      in_string = false
 
       while i < chars.size && depth > 0
         c = chars[i]
-        if in_string
-          if c == '\\' && i + 1 < chars.size
-            i += 2
-            next
-          end
-          in_string = false if c == '"'
-          i += 1
-          next
-        end
-
         # An apostrophe is usually a generic param (<'T>) or a tick identifier
         # (route'), not a string. Only skip it when it opens a real char literal.
         if c == '\''
@@ -955,9 +953,12 @@ module Analyzer::Fsharp
           next
         end
 
+        if c == '"'
+          i = skip_string_literal(chars, i)
+          next
+        end
+
         case c
-        when '"'
-          in_string = true
         when opener
           depth += 1
         when closer
@@ -977,18 +978,42 @@ module Analyzer::Fsharp
       i = 0
       chars = text.chars
       in_string = false
-      string_quote = '\0'
+      in_verbatim_string = false
+      in_triple_string = false
 
       while i < chars.size
         c = chars[i]
 
-        if in_string
+        if in_triple_string
+          if i + 2 < chars.size && c == '"' && chars[i + 1] == '"' && chars[i + 2] == '"'
+            result << c
+            result << chars[i + 1]
+            result << chars[i + 2]
+            i += 3
+            in_triple_string = false
+          else
+            result << c
+            i += 1
+          end
+          next
+        elsif in_verbatim_string
+          if c == '"' && chars[i + 1]? == '"'
+            result << c
+            result << chars[i + 1]
+            i += 2
+          else
+            result << c
+            i += 1
+            in_verbatim_string = false if c == '"'
+          end
+          next
+        elsif in_string
           if c == '\\' && i + 1 < chars.size
             result << c
             result << chars[i + 1]
             i += 2
             next
-          elsif c == string_quote
+          elsif c == '"'
             in_string = false
           end
           result << c
@@ -996,9 +1021,30 @@ module Analyzer::Fsharp
           next
         end
 
-        if c == '"'
+        # Interpolated verbatim strings have either `$@"..."` or `@$"..."`.
+        if (c == '$' && chars[i + 1]? == '@' && chars[i + 2]? == '"') ||
+           (c == '@' && chars[i + 1]? == '$' && chars[i + 2]? == '"')
+          result << c
+          result << chars[i + 1]
+          result << chars[i + 2]
+          i += 3
+          in_verbatim_string = true
+          next
+        elsif c == '@' && chars[i + 1]? == '"'
+          result << c
+          result << chars[i + 1]
+          i += 2
+          in_verbatim_string = true
+          next
+        elsif i + 2 < chars.size && c == '"' && chars[i + 1] == '"' && chars[i + 2] == '"'
+          result << c
+          result << chars[i + 1]
+          result << chars[i + 2]
+          i += 3
+          in_triple_string = true
+          next
+        elsif c == '"'
           in_string = true
-          string_quote = c
           result << c
           i += 1
           next

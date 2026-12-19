@@ -71,4 +71,4 @@ let chainedEndpoints =
     ]
 
 let quoteCharacter = '"'
-let routeAfterCharacter = GET >=> route "/after-character" >=> text "ok"
+let routeAfterCharacter = GET >=> route @"/after-character" >=> text "ok"
