@@ -1,5 +1,6 @@
 require "../../spec_helper"
 require "../../../src/miniparsers/js_http_route_extractor"
+require "file_utils"
 
 describe Noir::JSHttpRouteExtractor do
   describe ".source_file?" do
@@ -241,6 +242,29 @@ describe Noir::JSHttpRouteExtractor do
       endpoints = Noir::JSHttpRouteExtractor.extract("server.js", code)
       endpoints.map { |endpoint| {endpoint.method, endpoint.url} }.should eq([{"GET", "/api/users/:id"}])
       endpoints.first.params.map(&.name).should eq(["id"])
+    end
+
+    it "resolves URLPattern paths through imported string constants" do
+      dir = File.tempname("noir-urlpattern-import")
+      Dir.mkdir_p(dir)
+      begin
+        File.write(File.join(dir, "paths.js"), "export const USER_PATH = '/api/users/:id';\n")
+        path = File.join(dir, "server.js")
+        File.write(path, <<-JS)
+          import { USER_PATH } from './paths.js';
+          const http = require('http');
+          const userPattern = new URLPattern({ pathname: USER_PATH });
+          http.createServer((req, res) => {
+            if (userPattern.test(req.url)) res.end('user');
+          });
+          JS
+
+        endpoints = Noir::JSHttpRouteExtractor.extract(path, File.read(path))
+        endpoints.map { |endpoint| {endpoint.method, endpoint.url} }.should eq([{"GET", "/api/users/:id"}])
+        endpoints.first.params.map(&.name).should eq(["id"])
+      ensure
+        FileUtils.rm_rf(dir)
+      end
     end
 
     it "follows a core HTTP module loaded with await import" do

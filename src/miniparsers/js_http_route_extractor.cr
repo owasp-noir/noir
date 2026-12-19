@@ -141,7 +141,7 @@ module Noir
 
       src = CharOffsets.new(stripped)
       named_handlers = collect_named_handlers(src)
-      url_patterns = collect_url_patterns(stripped)
+      url_patterns = collect_url_patterns(file_path, stripped)
       newlines = newline_positions(stripped)
       endpoints = [] of Endpoint
       seen = Set(Tuple(String, String)).new
@@ -177,7 +177,7 @@ module Noir
 
       src = CharOffsets.new(stripped)
       named_handlers = collect_named_handlers(src)
-      url_patterns = collect_url_patterns(stripped)
+      url_patterns = collect_url_patterns(file_path, stripped)
       newlines = newline_positions(stripped)
       endpoints = [] of Endpoint
       seen = Set(Tuple(String, String)).new
@@ -386,11 +386,11 @@ module Noir
       src.end(match) - 1 if match
     end
 
-    private def self.collect_url_patterns(content : String) : Hash(String, String)
+    private def self.collect_url_patterns(file_path : String, content : String) : Hash(String, String)
       patterns = {} of String => String
       return patterns unless content.includes?("URLPattern")
 
-      constants = JSRouteExtractor.string_constants(content)
+      constants = JSRouteExtractor.file_string_constants(file_path, content)
       content.scan(URL_PATTERN_DECL) do |match|
         path = normalize_path(match[3])
         patterns[match[1]] = path unless path.empty?
