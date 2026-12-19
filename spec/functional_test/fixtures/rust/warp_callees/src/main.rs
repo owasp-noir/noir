@@ -33,9 +33,11 @@ async fn profile_handler(query: SearchQuery) -> impl Reply {
     ProfilePresenter::render(profile)
 }
 
-pub unsafe fn generic_handler<T>() -> impl Reply {
-    let value = GenericService::load();
-    GenericPresenter::render(value)
+mod handlers {
+    pub unsafe fn generic_handler<T>() -> impl Reply {
+        let value = GenericService::load();
+        GenericPresenter::render(value)
+    }
 }
 
 mod external;

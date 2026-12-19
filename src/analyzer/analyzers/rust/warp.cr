@@ -843,10 +843,11 @@ module Analyzer::Rust
     end
 
     private def function_for_handler(index : Hash(String, LibTreeSitter::TSNode), handler_name : String) : LibTreeSitter::TSNode?
-      return index[handler_name]? if index.has_key?(handler_name)
-      return if handler_name.includes?("::")
+      ref = local_function_ref(handler_name)
+      return index[ref]? if index.has_key?(ref)
+      return if ref.includes?("::")
 
-      index[handler_name]?
+      index[ref]?
     end
 
     private def attach_external_handler_callees(handler_name : String,

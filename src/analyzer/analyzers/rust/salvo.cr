@@ -233,7 +233,7 @@ module Analyzer::Rust
           Noir::URLPath.add_params(endpoint, full_path, *PATH_SLOTS)
 
           if handler_name
-            if !handler_name.includes?("::") && (handler_function = function_index[handler_name]?)
+            if handler_function = function_index[local_function_ref(handler_name)]?
               endpoint.handler = local_handler(handler_name, function_index, original_source, path)
               extract_function_params(handler_function, original_source, endpoint)
               attach_handler_callees(handler_function, original_source, path, endpoint) if include_callee

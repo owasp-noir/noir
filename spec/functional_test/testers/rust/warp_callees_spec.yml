@@ -43,5 +43,5 @@ endpoints:
   - url: "/generic"
     method: "GET"
     callees:
-      - {name: "GenericService::load", line: 37}
-      - {name: "GenericPresenter::render", line: 38}
+      - {name: "GenericService::load", line: 38}
+      - {name: "GenericPresenter::render", line: 39}

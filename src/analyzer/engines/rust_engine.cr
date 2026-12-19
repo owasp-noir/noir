@@ -677,29 +677,82 @@ module Analyzer::Rust
       nil
     end
 
-    # `function_name => function_item` for unambiguous names. Selecting the
-    # first bare-name match across inline modules can attach another handler's
-    # params and callees to a route, so duplicate names are omitted.
+    # `function_name => function_item` for unambiguous names, plus
+    # `module::function_name` keys for functions inside inline modules.
+    # Selecting the first bare-name match across inline modules can attach
+    # another handler's params and callees to a route, so duplicate names are
+    # omitted.
     protected def build_function_index(root : LibTreeSitter::TSNode,
                                        source : String,
                                        test_regions : Array(Tuple(Int32, Int32)) = [] of Tuple(Int32, Int32)) : Hash(String, LibTreeSitter::TSNode)
       index = {} of String => LibTreeSitter::TSNode
       ambiguous = Set(String).new
-      walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "function_item"
-        next if RustEngine.inside_test_region?(node, test_regions)
+      scoped_ambiguous = Set(String).new
+      collect_function_index(root, [] of String, false, source, test_regions, index, ambiguous, scoped_ambiguous)
+      index
+    end
+
+    private def collect_function_index(node : LibTreeSitter::TSNode,
+                                       scope : Array(String),
+                                       inside_function : Bool,
+                                       source : String,
+                                       test_regions : Array(Tuple(Int32, Int32)),
+                                       index : Hash(String, LibTreeSitter::TSNode),
+                                       ambiguous : Set(String),
+                                       scoped_ambiguous : Set(String),
+                                       depth : Int32 = 0) : Nil
+      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
+
+      case Noir::TreeSitter.node_type(node)
+      when "function_item"
+        unless RustEngine.inside_test_region?(node, test_regions)
+          if name_node = Noir::TreeSitter.field(node, "name")
+            name = Noir::TreeSitter.node_text(name_node, source)
+            unless ambiguous.includes?(name)
+              if index.has_key?(name)
+                index.delete(name)
+                ambiguous << name
+              else
+                index[name] = node
+              end
+            end
+
+            if !scope.empty? && !inside_function
+              scoped_name = (scope + [name]).join("::")
+              unless scoped_ambiguous.includes?(scoped_name)
+                if index.has_key?(scoped_name)
+                  index.delete(scoped_name)
+                  scoped_ambiguous << scoped_name
+                else
+                  index[scoped_name] = node
+                end
+              end
+            end
+          end
+        end
+        Noir::TreeSitter.each_named_child(node) do |child|
+          collect_function_index(child, scope, true, source, test_regions, index, ambiguous, scoped_ambiguous, depth + 1)
+        end
+      when "mod_item"
         name_node = Noir::TreeSitter.field(node, "name")
-        next unless name_node
-        name = Noir::TreeSitter.node_text(name_node, source)
-        next if ambiguous.includes?(name)
-        if index.has_key?(name)
-          index.delete(name)
-          ambiguous << name
-        else
-          index[name] = node
+        body = Noir::TreeSitter.field(node, "body")
+        if name_node && body
+          module_name = Noir::TreeSitter.node_text(name_node, source)
+          collect_function_index(body, scope + [module_name], inside_function, source, test_regions, index, ambiguous, scoped_ambiguous, depth + 1)
+        end
+      else
+        Noir::TreeSitter.each_named_child(node) do |child|
+          collect_function_index(child, scope, inside_function, source, test_regions, index, ambiguous, scoped_ambiguous, depth + 1)
         end
       end
-      index
+    end
+
+    protected def local_function_ref(ref : String) : String
+      parts = ref.gsub(/\s+/, "").split("::").reject(&.empty?)
+      if parts.first? == "crate" || parts.first? == "self"
+        parts.shift
+      end
+      parts.join("::")
     end
 
     # 1-based line of a method call's name. A chained call node starts at
@@ -925,14 +978,11 @@ module Analyzer::Rust
     end
 
     # `rust_handler` for a builder-registered handler name looked up in the
-    # same file's `build_function_index`. Only an unqualified name is exact:
-    # `get(index)` can only mean a fn in scope, and a local fn of that name
-    # cannot coexist with an imported one, whereas `get(other::index)` names
-    # a different module's fn that merely shares the leaf.
+    # same file's `build_function_index`. Qualified references use their
+    # complete inline module path to avoid matching a different leaf name.
     protected def local_handler(name : String, function_index : Hash(String, LibTreeSitter::TSNode),
                                 source : String, path : String) : Handler?
-      return if name.includes?("::")
-      function = function_index[name]? || return
+      function = function_index[local_function_ref(name)]? || return
       rust_handler(function, source, path)
     end
 
