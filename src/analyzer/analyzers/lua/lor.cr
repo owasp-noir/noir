@@ -81,8 +81,7 @@ module Analyzer::Lua
 
     private def collect_files : Array(String)
       result = [] of String
-      all_files.each do |path|
-        next unless path.ends_with?(".lua") || path.ends_with?(".moon")
+      get_files_by_extensions([".lua", ".moon"]).each do |path|
         next if lor_test_path?(path)
         result << path
       end
