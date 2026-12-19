@@ -196,13 +196,15 @@ module Analyzer::Erlang
                        end
       entries = [] of RawRouteEntry
       compile_ranges = [] of Tuple(Int32, Int32)
-      compile_offset = 0
-      while m = COMPILE_CALL_START.match(cleaned, compile_offset)
-        open_idx = m.byte_end(0) - 1
-        if span = balanced_span(cleaned, open_idx, '(', ')')
-          compile_ranges << {open_idx, open_idx + span.bytesize - 1}
+      if has_tuple && cleaned.includes?("cowboy_router:compile")
+        compile_offset = 0
+        while m = COMPILE_CALL_START.match(cleaned, compile_offset)
+          open_idx = m.byte_end(0) - 1
+          if span = balanced_span(cleaned, open_idx, '(', ')')
+            compile_ranges << {open_idx, open_idx + span.bytesize - 1}
+          end
+          compile_offset = m.end(0)
         end
-        compile_offset = m.end(0)
       end
 
       line_no = 0
