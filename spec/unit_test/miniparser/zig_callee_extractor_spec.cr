@@ -69,6 +69,22 @@ describe Noir::ZigCalleeExtractor do
     bodies["handler"][:start_line].should eq(3)
   end
 
+  it "keeps declaration and body lines separate for multiline signatures" do
+    source = "\nfn handler(\n    req: u8,\n) void {\n    doWork();\n}"
+
+    info = Noir::ZigCalleeExtractor.function_table(source, "main.zig").first
+    info[:declaration_line].should eq(2)
+    info[:start_line].should eq(4)
+  end
+
+  it "indexes functions declared with quoted identifiers" do
+    source = "fn @\"error\"() void {\n    handleError();\n}"
+
+    bodies = Noir::ZigCalleeExtractor.function_bodies(source, "main.zig")
+    bodies.has_key?("@\"error\"").should be_true
+    bodies["@\"error\""][:body].should contain("handleError")
+  end
+
   it "maps character offsets to lines using newline indexes" do
     source = "한글\nbeta\n"
     starts = Noir::ZigCalleeExtractor.line_starts(source.chars)
@@ -90,6 +106,42 @@ describe Noir::ZigCalleeExtractor do
     stripped = Noir::ZigCalleeExtractor.strip_comments(source)
     stripped.should contain("/api/users")
     stripped.should_not contain("route")
+  end
+
+  it "checks test-block ranges without scanning every range" do
+    source = <<-ZIG
+      test "one" {
+        runOne();
+      }
+      test "two" {
+        runTwo();
+      }
+      ZIG
+
+    ranges = Noir::ZigCalleeExtractor.test_block_ranges(source)
+    ranges.size.should eq(2)
+    first = ranges.first
+    Noir::ZigCalleeExtractor.in_test_block?(first.start + 1, ranges).should be_true
+    Noir::ZigCalleeExtractor.in_test_block?(first.stop, ranges).should be_false
+    Noir::ZigCalleeExtractor.in_test_block?(0, [] of Noir::ZigCalleeExtractor::TestBlockRange).should be_false
+
+    nested = [
+      Noir::ZigCalleeExtractor::TestBlockRange.new(1, 40, 40),
+      Noir::ZigCalleeExtractor::TestBlockRange.new(10, 20, 40),
+    ]
+    Noir::ZigCalleeExtractor.in_test_block?(30, nested).should be_true
+  end
+
+  it "indexes many test blocks in a single brace pass" do
+    source = String.build do |io|
+      200.times do |index|
+        io << "test \"case#{index}\" { run(); }\n"
+      end
+    end
+
+    ranges = Noir::ZigCalleeExtractor.test_block_ranges(source)
+    ranges.size.should eq(200)
+    ranges.all? { |range| Noir::ZigCalleeExtractor.in_test_block?(range.start + 1, ranges) }.should be_true
   end
 
   it "skips anonymous struct return types when locating the body brace" do

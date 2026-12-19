@@ -52,9 +52,43 @@ fn route(request: *std.http.Server.Request) !void {
         try options(request);
     }
 
+    if ((request.head.method == .GET or request.head.method == .HEAD) and
+        std.mem.eql(u8, request.head.target, "/multi"))
+    {
+        try multi(request);
+    }
+
+    if (request.head.method == .GET or request.head.method == .HEAD) {
+        if (std.mem.eql(u8, request.head.target, "/multi-nested")) {
+            try multi(request);
+        }
+    }
+
     switch (request.head.target) {
         "/switch-health" => {
             try switchHealth(request);
+        },
+        "/outer" => {
+            switch (request.head.method) {
+                .GET => {
+                    switch (mode) {
+                        .POST => {
+                            if (std.mem.eql(u8, request.head.target, "/nested-method")) {
+                                try nestedMethod(request);
+                            }
+                        },
+                        else => {},
+                    }
+                    switch (other_target) {
+                        "/phantom" => {
+                            try phantomRoute(request);
+                        },
+                        else => {},
+                    }
+                    try outerRoute(request);
+                },
+                else => {},
+            }
         },
         else => {},
     }
@@ -86,6 +120,34 @@ fn options(request: *std.http.Server.Request) !void {
 
 fn switchHealth(request: *std.http.Server.Request) !void {
     try request.respond("ok", .{});
+}
+
+fn multi(request: *std.http.Server.Request) !void {
+    try request.respond("ok", .{});
+}
+
+fn nestedMethod(request: *std.http.Server.Request) !void {
+    try request.respond("ok", .{});
+}
+
+fn outerRoute(request: *std.http.Server.Request) !void {
+    try request.respond("ok", .{});
+}
+
+fn phantomRoute(request: *std.http.Server.Request) !void {
+    try request.respond("no", .{});
+}
+
+fn unrelatedTargetCheck(target: []const u8, request: *std.http.Server.Request) !void {
+    if (std.mem.eql(u8, target, "/phantom")) {
+        try phantomRoute(request);
+    }
+}
+
+fn unrelatedModeCheck(method: SomeMode, request: *std.http.Server.Request) !void {
+    if (method == .POST and std.mem.eql(u8, request.head.target, "/mode-phantom")) {
+        try phantomRoute(request);
+    }
 }
 
 test "routes in test blocks are ignored" {

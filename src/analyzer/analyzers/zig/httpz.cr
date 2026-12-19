@@ -20,20 +20,19 @@ module Analyzer::Zig
     VERB_METHOD = {
       "get" => "GET", "post" => "POST", "put" => "PUT", "delete" => "DELETE",
       "head" => "HEAD", "patch" => "PATCH", "trace" => "TRACE",
-      "options" => "OPTIONS", "connect" => "CONNECT", "all" => "GET",
+      "options" => "OPTIONS", "connect" => "CONNECT", "all" => "ANY",
     }
 
-    GROUP_RE = /(?:var|const)\s+(\w+)\s*=\s*(\w+)\s*\.\s*group\s*\(\s*"([^"]*)"/
+    GROUP_RE = /(?:(?:var|const)\s+)?(\w+)\s*=\s*(\w+)\s*\.\s*group\s*\(\s*"([^"]*)"/
     # The handler is the 2nd argument. It can be a plain/qualified identifier
     # (`getUser`, `Users.list`) or a `@"…"` quoted identifier — Zig spells a
     # reserved word used as a name that way, so `router.get("/error", @"error")`
     # is idiomatic. The `@"…"` alternative keeps that form from being dropped.
     ROUTE_RE  = /(\w+)\s*\.\s*(get|post|put|delete|head|patch|trace|options|connect|all)\s*\(\s*"(\/[^"]*)"\s*,\s*(@"[^"]*"|[A-Za-z_][\w.]*)/
     METHOD_RE = /(\w+)\s*\.\s*method\s*\(\s*"([^"]*)"\s*,\s*"(\/[^"]*)"\s*,\s*(@"[^"]*"|[A-Za-z_][\w.]*)/
-    # Cheap routing-signal gate: one precompiled `Regex.union` scan (PCRE2
-    # JIT) instead of two naive `String#includes?` char scans. Equivalent to
-    # `includes?("(\"/") || includes?(".group(")`.
-    ROUTE_SIGNAL_RE = Regex.union("(\"/", ".group(")
+    # Route gate tolerates common Zig whitespace before route paths and group
+    # calls, as the route patterns themselves do.
+    ROUTE_SIGNAL_RE = /\(\s*"\/|\.group\s*\(/
 
     def analyze
       include_callee = callees_needed?
@@ -70,59 +69,37 @@ module Analyzer::Zig
                else
                  {} of String => Noir::ZigCalleeExtractor::FunctionBody
                end
+      callee_cache = {} of String => Array(Noir::ZigCalleeExtractor::Entry)
 
-      group_prefixes = resolve_group_prefixes(text)
-
-      text.scan(ROUTE_RE) do |m|
-        offset = m.begin(0) || 0
-        next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
-        receiver = m[1]
-        verb = m[2]
-        route = m[3]
-        handler = m[4]
-        prefix = group_prefixes[receiver]? || ""
-        url = Noir::URLPath.join(prefix, route)
-        emit(path, line_starts, offset, url, VERB_METHOD[verb], handler, bodies, include_callee)
-      end
-
-      text.scan(METHOD_RE) do |m|
-        offset = m.begin(0) || 0
-        next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
-        receiver = m[1]
-        method = m[2].upcase
-        route = m[3]
-        handler = m[4]
-        prefix = group_prefixes[receiver]? || ""
-        url = Noir::URLPath.join(prefix, route)
-        emit(path, line_starts, offset, url, method, handler, bodies, include_callee)
-      end
-    end
-
-    # Build groupVar => composed-prefix, resolving nested groups
-    # (`v1 = admin.group("/v1", …)` inherits `/admin`).
-    private def resolve_group_prefixes(text : String) : Hash(String, String)
-      raw = {} of String => Tuple(String, String) # var => {parent, prefix}
+      events = [] of NamedTuple(kind: Symbol, off: Int32, receiver: String, name: String, prefix: String, method: String, route: String, handler: String)
       text.scan(GROUP_RE) do |m|
-        raw[m[1]] = {m[2], m[3]}
+        events << {kind: :group, off: m.begin(0) || 0, receiver: m[2], name: m[1], prefix: m[3], method: "", route: "", handler: ""}
       end
+      text.scan(ROUTE_RE) do |m|
+        events << {kind: :route, off: m.begin(0) || 0, receiver: m[1], name: "", prefix: "", method: VERB_METHOD[m[2]], route: m[3], handler: m[4]}
+      end
+      text.scan(METHOD_RE) do |m|
+        events << {kind: :route, off: m.begin(0) || 0, receiver: m[1], name: "", prefix: "", method: m[2].upcase, route: m[3], handler: m[4]}
+      end
+      events.sort_by! { |event| event[:off] }
 
-      resolved = {} of String => String
-      raw.each_key do |var|
-        resolved[var] = compose_prefix(var, raw, [] of String)
+      group_prefixes = {} of String => String
+      events.each do |event|
+        if event[:kind] == :group
+          parent_prefix = group_prefixes[event[:receiver]]? || ""
+          group_prefixes[event[:name]] = Noir::URLPath.join(parent_prefix, event[:prefix])
+          next
+        end
+
+        offset = event[:off]
+        next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
+        prefix = group_prefixes[event[:receiver]]? || ""
+        url = Noir::URLPath.join(prefix, event[:route])
+        emit(path, line_starts, offset, url, event[:method], event[:handler], bodies, callee_cache, include_callee)
       end
-      resolved
     end
 
-    private def compose_prefix(var : String, raw : Hash(String, Tuple(String, String)), seen : Array(String)) : String
-      entry = raw[var]?
-      return "" if entry.nil?
-      return entry[1] if seen.includes?(var) # cycle guard
-      parent, prefix = entry
-      parent_prefix = raw.has_key?(parent) ? compose_prefix(parent, raw, seen + [var]) : ""
-      Noir::URLPath.join(parent_prefix, prefix)
-    end
-
-    private def emit(path, line_starts, offset, url, method, handler, bodies, include_callee)
+    private def emit(path, line_starts, offset, url, method, handler, bodies, callee_cache, include_callee)
       params = Noir::URLPath.params(url, Noir::URLPath::COLON_IDENT)
       line = Noir::ZigCalleeExtractor.line_at(line_starts, offset)
       details = Details.new(PathInfo.new(path, line))
@@ -131,7 +108,7 @@ module Analyzer::Zig
       if include_callee
         name = handler.includes?('.') ? handler.split('.').last : handler
         if body = bodies[name]?
-          callees = Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line])
+          callees = callee_cache[name]? || (callee_cache[name] = Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line]))
           Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
         end
       end

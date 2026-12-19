@@ -62,12 +62,11 @@ module Analyzer::Zig
     ROUTE_FN_RE     = /pub\s+fn\s+@"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(\/[^"]*)"/
     ROUTE_CONST_RE  = /pub\s+const\s+@"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(\/[^"]*)"/
     STRUCT_DECL_RE  = /(?:^|[^A-Za-z0-9_.])(?:pub\s+)?const\s+([A-Za-z_]\w*)\s*=\s*struct\s*\{/
-    IMPORT_RE       = /(?:pub\s+)?(?:const|var)\s+([A-Za-z_]\w*)\s*=\s*@import\(\s*"([^"]+\.zig)"\s*\)/
-    # Cheap whole-file route gate. One precompiled `Regex.union` scan (PCRE2
-    # JIT) replaces five naive `String#includes?` char scans and rejects a
-    # non-route file in a single pass instead of running all five. Equivalent
-    # to the OR-of-substrings it replaces (union escapes each literal).
-    ROUTE_FILE_RE = Regex.union("tk.Route", ".group(", ".router(", "pub fn @\"", "pub const @\"")
+    IMPORT_RE       = /(?:pub\s+)?(?:const|var)\s+([A-Za-z_]\w*)\s*=\s*@import\s*\(\s*"([^"]+\.zig)"\s*\)/
+    # Cheap whole-file route gate that accepts ordinary whitespace around
+    # group and router calls.
+    ROUTE_FILE_RE          = /tk\.Route|\.group\s*\(|\.router\s*\(|pub fn @\"|pub const @\"/
+    ROUTER_MOUNT_SIGNAL_RE = /\.router\s*\(/
 
     private record GroupFrame, prefix : String, close : Int32
     # A `.router(...)` mount targeting a controller file. `scope` is the struct
@@ -98,15 +97,17 @@ module Analyzer::Zig
       content.matches?(ROUTE_FILE_RE)
     end
 
-    # alias identifier => absolute file it `@import`s.
-    private def build_alias_map(files : Array(String)) : Hash(String, String)
-      map = {} of String => String
+    # Importer path + alias => absolute file it `@import`s. Zig aliases are
+    # file-local, so a project-wide name map lets one module's `widgets`
+    # import redirect another module's `.router(widgets)` mount.
+    private def build_alias_map(files : Array(String)) : Hash(Tuple(String, String), String)
+      map = {} of Tuple(String, String) => String
       files.each do |path|
         content = read_file_content(path)
         next unless content.includes?("@import")
         dir = File.dirname(path)
         Noir::ZigCalleeExtractor.strip_comments(content).scan(IMPORT_RE) do |m|
-          map[m[1]] = Noir::PathScope.expand(File.join(dir, m[2]))
+          map[{Noir::PathScope.expand(path), m[1]}] = Noir::PathScope.expand(File.join(dir, m[2]))
         end
       end
       map
@@ -114,11 +115,11 @@ module Analyzer::Zig
 
     # controller file => the `.router(...)` mounts that target it (prefix +
     # optional struct scope).
-    private def build_router_mounts(files : Array(String), alias_to_file : Hash(String, String)) : Hash(String, Array(RouterMount))
+    private def build_router_mounts(files : Array(String), alias_to_file : Hash(Tuple(String, String), String)) : Hash(String, Array(RouterMount))
       mounts = Hash(String, Array(RouterMount)).new
       files.each do |path|
         content = read_file_content(path)
-        next unless content.includes?(".router(")
+        next unless content.matches?(ROUTER_MOUNT_SIGNAL_RE)
         # `strip_comments` keeps string contents, so `{`/`}` inside a literal
         # would corrupt brace matching. `strip_non_code` blanks strings at the
         # same offsets, so it is the right char array for `find_matching`.
@@ -126,11 +127,13 @@ module Analyzer::Zig
         text = prepared[:comments]
         stripped = prepared[:non_code]
         code_chars = prepared[:non_code_chars]
+        test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
         local_structs = struct_regions(stripped, code_chars).map(&.name)
 
         events = [] of NamedTuple(kind: Symbol, off: Int32, prefix: String, close: Int32?, target: String)
         # Array-form group: `.group("/p", &.{ … })` — scoped by its body braces.
         text.scan(GROUP_RE) do |m|
+          next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
           brace = (m.end(0) || 0) - 1
           close = Noir::ZigCalleeExtractor.find_matching(code_chars, brace, '{', '}')
           events << {kind: :group, off: m.begin(0) || 0, prefix: m[1], close: close, target: ""}
@@ -139,6 +142,7 @@ module Analyzer::Zig
         # route value, not a `&.{ … }` array, so the scope is the group call's
         # own parentheses.
         text.scan(GROUP_VALUE_RE) do |m|
+          next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
           start = m.begin(0) || 0
           paren = index_of(code_chars, start, '(')
           next if paren.nil?
@@ -146,6 +150,7 @@ module Analyzer::Zig
           events << {kind: :group, off: start, prefix: m[1], close: close, target: ""}
         end
         text.scan(ROUTER_MOUNT_RE) do |m|
+          next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
           events << {kind: :router, off: m.begin(0) || 0, prefix: "", close: nil, target: m[1]}
         end
         events.sort_by! { |ev| ev[:off] }
@@ -178,13 +183,13 @@ module Analyzer::Zig
     #     struct declared inside it → file-scoped to that struct.
     #   * `.router(api)` — `api` is a `const api = struct { … }` declared in the
     #     current file → same-file mount scoped to that struct.
-    private def resolve_router_target(target : String, alias_to_file : Hash(String, String), current_file : String, local_structs : Array(String)) : Tuple(String, String?)?
+    private def resolve_router_target(target : String, alias_to_file : Hash(Tuple(String, String), String), current_file : String, local_structs : Array(String)) : Tuple(String, String?)?
       segments = target.split('.')
-      if file = alias_to_file[segments.last]?
+      if file = alias_to_file[{current_file, segments.last}]?
         return {file, nil}
       end
       if segments.size > 1
-        if file = alias_to_file[segments.first]?
+        if file = alias_to_file[{current_file, segments.first}]?
           return {file, segments[1]}
         end
       end
@@ -212,13 +217,14 @@ module Analyzer::Zig
       # Routes declared inside `test { … }` blocks are unit-test fixtures (e.g.
       # tokamak's own client tests register `.get("/ping", …)`), not endpoints.
       test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
+      callee_cache = {} of String => Array(Noir::ZigCalleeExtractor::Entry)
 
-      emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, include_callee)
+      emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, callee_cache, include_callee)
       emit_controller_routes(path, content, text, stripped, line_starts, code_chars, mounts, test_blocks, include_callee)
     end
 
     # Inline `tk.Route` array routes (.get/.post/.group/…).
-    private def emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, include_callee)
+    private def emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, callee_cache, include_callee)
       events = collect_events(text, code_chars)
       stack = [] of GroupFrame
 
@@ -235,7 +241,7 @@ module Analyzer::Zig
         prefix = stack.reduce("") { |acc, frame| Noir::URLPath.join(acc, frame.prefix) }
         url = join_route(prefix, ev[:path])
         name = ev[:handler].includes?('.') ? ev[:handler].split('.').last : ev[:handler]
-        callees = include_callee ? body_callees(bodies, name, path) : [] of Noir::ZigCalleeExtractor::Entry
+        callees = include_callee ? body_callees(bodies, name, path, callee_cache) : [] of Noir::ZigCalleeExtractor::Entry
         emit(path, line_starts, ev[:off], url, ev[:method], callees)
       end
     end
@@ -340,9 +346,9 @@ module Analyzer::Zig
       events.sort_by { |ev| ev[:off] }
     end
 
-    private def body_callees(bodies, name, path) : Array(Noir::ZigCalleeExtractor::Entry)
+    private def body_callees(bodies, name, path, callee_cache) : Array(Noir::ZigCalleeExtractor::Entry)
       if body = bodies[name]?
-        return Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line])
+        return callee_cache[name] ||= Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line])
       end
       [] of Noir::ZigCalleeExtractor::Entry
     end
@@ -355,7 +361,7 @@ module Analyzer::Zig
       return [] of Noir::ZigCalleeExtractor::Entry if paren.nil?
       close_paren = Noir::ZigCalleeExtractor.find_matching(chars, paren, '(', ')')
       return [] of Noir::ZigCalleeExtractor::Entry if close_paren.nil?
-      brace = index_of(chars, close_paren + 1, '{')
+      brace = Noir::ZigCalleeExtractor.function_body_open(chars, close_paren + 1)
       return [] of Noir::ZigCalleeExtractor::Entry if brace.nil?
       close_brace = Noir::ZigCalleeExtractor.find_matching(chars, brace, '{', '}')
       return [] of Noir::ZigCalleeExtractor::Entry if close_brace.nil?

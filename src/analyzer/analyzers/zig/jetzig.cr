@@ -47,10 +47,13 @@ module Analyzer::Zig
     #   app.route(.GET, "/api/products/:id", @import("app/api/products.zig"), .get);
     # The view module lives outside `app/views/` (so resourceful routing never
     # sees it) and the action is named by the trailing `.<action>` enum literal.
-    CUSTOM_ROUTE_RE = /\.\s*route\s*\(\s*\.\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE)\s*,\s*"(\/[^"]*)"\s*,\s*@import\s*\(\s*"([^"]+\.zig)"\s*\)\s*,\s*\.\s*(\w+)\s*\)/
+    CUSTOM_ROUTE_RE        = /\.\s*route\s*\(\s*\.\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE)\s*,\s*"(\/[^"]*)"\s*,\s*@import\s*\(\s*"([^"]+\.zig)"\s*\)\s*,\s*\.\s*(\w+)\s*,?\s*\)/
+    CUSTOM_ROUTE_SIGNAL_RE = /\.\s*route\s*\(/
 
     def analyze
       include_callee = callees_needed?
+      action_bodies = {} of String => Hash(String, Noir::ZigCalleeExtractor::FunctionBody)
+      action_callee_cache = {} of Tuple(String, String) => Array(Noir::ZigCalleeExtractor::Entry)
 
       all_files.each do |path|
         next unless path.ends_with?(".zig")
@@ -67,7 +70,7 @@ module Analyzer::Zig
 
         # Explicit `app.route(...)` registrations live in the startup file
         # (`main.zig`), not under `app/views/`.
-        process_custom_routes(path, content, include_callee) if content.includes?(".route(")
+        process_custom_routes(path, content, include_callee, action_bodies, action_callee_cache) if content.matches?(CUSTOM_ROUTE_SIGNAL_RE)
       end
 
       @result
@@ -125,7 +128,9 @@ module Analyzer::Zig
     # the verb from the enum literal, and 1-hop callees from the named action
     # function in the imported view module (which lives outside `app/views/`,
     # so it is resolved cross-file here).
-    private def process_custom_routes(path : String, content : String, include_callee : Bool)
+    private def process_custom_routes(path : String, content : String, include_callee : Bool,
+                                      action_bodies : Hash(String, Hash(String, Noir::ZigCalleeExtractor::FunctionBody)),
+                                      action_callee_cache : Hash(Tuple(String, String), Array(Noir::ZigCalleeExtractor::Entry)))
       prepared = Noir::ZigCalleeExtractor.prepare(content)
       text = prepared[:comments]
       line_starts = prepared[:line_starts]
@@ -142,7 +147,7 @@ module Analyzer::Zig
 
         if include_callee
           view_path = Noir::PathScope.expand(File.join(dir, import_rel))
-          action_callees(view_path, action).tap do |callees|
+          action_callees(view_path, action, action_bodies, action_callee_cache).tap do |callees|
             Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
           end
         end
@@ -153,14 +158,31 @@ module Analyzer::Zig
 
     # 1-hop callees of the named action function inside an `@import`-ed view
     # module. Returns empty when the file or function can't be resolved.
-    private def action_callees(view_path : String, action : String) : Array(Noir::ZigCalleeExtractor::Entry)
-      return [] of Noir::ZigCalleeExtractor::Entry unless view_path.ends_with?(".zig") && File.file?(view_path)
-      content = read_file_content(view_path)
-      bodies = Noir::ZigCalleeExtractor.function_bodies(content, view_path)
-      if body = bodies[action]?
-        return Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line])
+    private def action_callees(view_path : String, action : String,
+                               body_cache : Hash(String, Hash(String, Noir::ZigCalleeExtractor::FunctionBody)),
+                               callee_cache : Hash(Tuple(String, String), Array(Noir::ZigCalleeExtractor::Entry))) : Array(Noir::ZigCalleeExtractor::Entry)
+      return [] of Noir::ZigCalleeExtractor::Entry unless view_path.ends_with?(".zig")
+      cache_key = {view_path, action}
+      if cached = callee_cache[cache_key]?
+        return cached
       end
-      [] of Noir::ZigCalleeExtractor::Entry
+
+      bodies = body_cache[view_path]?
+      unless bodies
+        unless File.file?(view_path)
+          body_cache[view_path] = {} of String => Noir::ZigCalleeExtractor::FunctionBody
+          return callee_cache[cache_key] = [] of Noir::ZigCalleeExtractor::Entry
+        end
+        content = read_file_content(view_path)
+        bodies = Noir::ZigCalleeExtractor.function_bodies(content, view_path)
+        body_cache[view_path] = bodies
+      end
+
+      resolved_bodies = bodies.not_nil!
+      if body = resolved_bodies[action]?
+        return callee_cache[cache_key] = Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line])
+      end
+      callee_cache[cache_key] = [] of Noir::ZigCalleeExtractor::Entry
     end
 
     # Resource path = the view file path below `app/views/`, extension

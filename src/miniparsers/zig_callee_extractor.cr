@@ -23,7 +23,7 @@ module Noir::ZigCalleeExtractor
   include Noir::CalleeExtractorBase
 
   alias FunctionBody = NamedTuple(body: String, path: String, start_line: Int32)
-  alias FunctionInfo = NamedTuple(name: String, body: String, start_line: Int32, open: Int32, close: Int32)
+  alias FunctionInfo = NamedTuple(name: String, body: String, declaration_line: Int32, start_line: Int32, open: Int32, close: Int32)
 
   # Zig keywords that are followed by `(` in normal code (`if (…)`,
   # `while (…)`, `switch (…)`, `catch (…)`) and would otherwise be reported
@@ -68,23 +68,62 @@ module Noir::ZigCalleeExtractor
   # self-tests — never runtime endpoints.
   TEST_BLOCK_RE = /(?:^|[^A-Za-z0-9_.])test\s*(?:"(?:[^"\\]|\\.)*"\s*)?\{/
 
-  # Byte ranges of test blocks, brace-matched on the string-blanked source so a
+  # Character ranges of test blocks, brace-matched on the string-blanked source so a
   # `{`/`}` inside a literal can't throw the matching off. `in_test_block?`
   # then lets an analyzer drop a route whose registration sits inside one.
-  def test_block_ranges(stripped : String) : Array(Tuple(Int32, Int32))
+  record TestBlockRange, start : Int32, stop : Int32, max_stop : Int32
+
+  def test_block_ranges(stripped : String) : Array(TestBlockRange)
     chars = stripped.chars
-    ranges = [] of Tuple(Int32, Int32)
+    openers = [] of Tuple(Int32, Int32)
+    test_opens = Set(Int32).new
     stripped.scan(TEST_BLOCK_RE) do |m|
       brace = (m.end(0) || 0) - 1
-      close = find_matching(chars, brace, '{', '}')
+      start = m.begin(0) || 0
+      openers << {start, brace}
+      test_opens << brace
+    end
+
+    closes = {} of Int32 => Int32
+    stack = [] of Int32
+    chars.each_with_index do |char, index|
+      if char == '{'
+        stack << index
+      elsif char == '}'
+        if open = stack.pop?
+          closes[open] = index if test_opens.includes?(open)
+        end
+      end
+    end
+
+    ranges = [] of TestBlockRange
+    max_stop = 0
+    openers.each do |start, brace|
+      close = closes[brace]?
       next if close.nil?
-      ranges << {m.begin(0) || 0, close}
+      max_stop = close if close > max_stop
+      ranges << TestBlockRange.new(start, close, max_stop)
     end
     ranges
   end
 
-  def in_test_block?(offset : Int32, ranges : Array(Tuple(Int32, Int32))) : Bool
-    ranges.any? { |r| offset > r[0] && offset < r[1] }
+  # The ranges are emitted in source order. A prefix maximum end keeps nested
+  # ranges correct while allowing each route event to check membership in
+  # O(log n) instead of walking every test block.
+  def in_test_block?(offset : Int32, ranges : Array(TestBlockRange)) : Bool
+    low = 0
+    high = ranges.size
+    while low < high
+      middle = (low + high) // 2
+      if ranges[middle].start < offset
+        low = middle + 1
+      else
+        high = middle
+      end
+    end
+
+    index = low - 1
+    index >= 0 && ranges[index].max_stop > offset
   end
 
   # A call expression: an optional `@` (builtin) + identifier, then any number
@@ -96,7 +135,7 @@ module Noir::ZigCalleeExtractor
   # `(?:pub )? (modifiers)* fn name (` — captures the function name. The
   # `extern "C"` calling-convention string is already blanked by
   # `strip_non_code`, so only the keyword spacing has to be tolerated.
-  FUNCTION_REGEX = /(?:^|[^A-Za-z0-9_.])fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/
+  FUNCTION_REGEX = /(?<![A-Za-z0-9_.])fn\s+(?:([A-Za-z_][A-Za-z0-9_]*)|@"([^"]+)")\s*\(/
 
   # ---- public entry points (String overloads) -----------------------------
 
@@ -172,25 +211,26 @@ module Noir::ZigCalleeExtractor
     table = [] of FunctionInfo
 
     stripped_str.scan(FUNCTION_REGEX) do |match|
-      name = match[1]
+      name = match[1]? || "@\"#{match[2]}\""
       paren = match.end(0)
       next if paren.nil?
       open_paren = paren - 1
       close_paren = find_matching(stripped, open_paren, '(', ')')
       next if close_paren.nil?
 
-      brace = next_body_brace(stripped, close_paren + 1)
+      brace = function_body_open(stripped, close_paren + 1)
       next if brace.nil?
       close_brace = find_matching(stripped, brace, '{', '}')
       next if close_brace.nil?
 
       body = stripped[(brace + 1)...close_brace].join
       table << {
-        name:       name,
-        body:       body,
-        start_line: line_at(starts, brace),
-        open:       brace,
-        close:      close_brace,
+        name:             name,
+        body:             body,
+        declaration_line: line_at(starts, match.begin(0) || 0),
+        start_line:       line_at(starts, brace),
+        open:             brace,
+        close:            close_brace,
       }
     end
 
@@ -223,7 +263,7 @@ module Noir::ZigCalleeExtractor
     # in (spaces stay spaces, newlines and length are preserved so line
     # math is unaffected). Fast-path skip when the body has no markers.
     body = strip_non_code(body)
-    starts = line_starts(body.chars)
+    starts = nil.as(Array(Int32)?)
 
     body.scan(CALL_REGEX) do |match|
       raw = match[1]
@@ -233,7 +273,8 @@ module Noir::ZigCalleeExtractor
       next if seen.includes?(name)
 
       seen << name
-      entries << {name, file_path, start_line + line_at(starts, offset) - 1}
+      line_index = starts ||= line_starts(body.chars)
+      entries << {name, file_path, start_line + line_at(line_index, offset) - 1}
     end
 
     entries
@@ -306,6 +347,16 @@ module Noir::ZigCalleeExtractor
 
       # Double-quoted string literal: `"…"` with `\"` escapes.
       if c == '"'
+        if i > 0 && chars[i - 1] == '@'
+          if identifier_close = plain_quoted_identifier_close(chars, i)
+            while i <= identifier_close
+              out << chars[i]
+              i += 1
+            end
+            next
+          end
+        end
+
         out << ' '
         i += 1
         while i < n && chars[i] != '"'
@@ -330,6 +381,22 @@ module Noir::ZigCalleeExtractor
     end
 
     out
+  end
+
+  # Zig also uses `@"name"` for identifiers that would otherwise be a
+  # keyword. Preserve plain identifier contents so function indexing can
+  # resolve them; ordinary string literals remain blanked as before.
+  private def plain_quoted_identifier_close(chars : Array(Char), quote : Int32) : Int32?
+    index = quote + 1
+    return if index >= chars.size || !(chars[index].ascii_letter? || chars[index] == '_')
+
+    index += 1
+    while index < chars.size && (chars[index].ascii_alphanumeric? || chars[index] == '_')
+      index += 1
+    end
+
+    return if index >= chars.size
+    chars[index] == '"' ? index : nil
   end
 
   def strip_comments(chars : Array(Char)) : Array(Char)
@@ -431,7 +498,9 @@ module Noir::ZigCalleeExtractor
   # The first `{` at or after `from` that opens a function body. An anonymous
   # struct/enum/union/error return type can carry its own `{` before the body
   # brace; skip past it so we land on the real body opener.
-  private def next_body_brace(chars : Array(Char), from : Int32) : Int32?
+  # The first `{` after a function signature that starts its body, skipping
+  # anonymous struct/enum/union/error return types.
+  def function_body_open(chars : Array(Char), from : Int32) : Int32?
     i = from
     n = chars.size
     while i < n

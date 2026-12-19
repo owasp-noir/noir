@@ -29,6 +29,8 @@ expected_endpoints << zap_endpoint("/projects", "POST", [Callee.new("saveProject
 # Router handle_func / handle_func_unbound routes.
 expected_endpoints << zap_endpoint("/stats", "GET", [Callee.new("r.sendJson")])
 expected_endpoints << zap_endpoint("/ping", "GET", [Callee.new("r.sendBody")])
+expected_endpoints << zap_endpoint("/alpha", "GET", [Callee.new("alpha.read")])
+expected_endpoints << zap_endpoint("/beta", "GET", [Callee.new("beta.read")])
 
 FunctionalTester.new("fixtures/zig/zap/", {
   :techs     => 1,

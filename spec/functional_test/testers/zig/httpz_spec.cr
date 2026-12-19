@@ -17,23 +17,26 @@ expected_endpoints << httpz_endpoint("/users/:id", "GET", id_param, [
 ])
 expected_endpoints << httpz_endpoint("/users", "POST", [] of Param, [Callee.new("userStore.insert")])
 expected_endpoints << httpz_endpoint("/users/:id", "DELETE", id_param, [Callee.new("userStore.remove")])
-# `router.all(...)` resolves to GET.
-expected_endpoints << httpz_endpoint("/health", "GET", [] of Param, [Callee.new("res.write")])
+# `router.all(...)` accepts every HTTP method.
+expected_endpoints << httpz_endpoint("/health", "ANY", [] of Param, [Callee.new("res.write")])
 # `router.method("QUERY", ...)` keeps the custom verb.
 expected_endpoints << httpz_endpoint("/cache/:key", "QUERY", [Param.new("key", "", "path")], [Callee.new("cache.purge")])
-# `@"…"` quoted-identifier handler (a reserved word) — the route is captured
-# even though the `@"…"` name isn't indexed for body/callee lookup.
-expected_endpoints << httpz_endpoint("/error", "GET")
+# `@"…"` quoted-identifier handler (a reserved word) — the route and its
+# handler body are both indexed for callee lookup.
+expected_endpoints << httpz_endpoint("/error", "GET", [] of Param, [Callee.new("res.status")])
 # Group prefix composition.
 expected_endpoints << httpz_endpoint("/admin/stats", "GET", [] of Param, [Callee.new("res.json")])
 # Nested group prefix composition.
 expected_endpoints << httpz_endpoint("/admin/v1/ping", "GET", [] of Param, [Callee.new("res.write")])
+expected_endpoints << httpz_endpoint("/before/first", "GET", [] of Param, [Callee.new("res.write")])
+expected_endpoints << httpz_endpoint("/after/second", "GET", [] of Param, [Callee.new("res.write")])
 
 # Routes registered from a helper module that never names `httpz` — caught by
 # the routing-signal file gate, with the local group prefix composed.
 expected_endpoints << httpz_endpoint("/items/", "GET", [] of Param, [Callee.new("res.write")])
 expected_endpoints << httpz_endpoint("/items/:id", "GET", [Param.new("id", "", "path")], [Callee.new("lookupItem")])
 expected_endpoints << httpz_endpoint("/items/", "POST", [] of Param, [Callee.new("saveItem")])
+expected_endpoints << httpz_endpoint("/formatted", "GET", [] of Param, [Callee.new("res.write")])
 
 # Two route sources must NOT add endpoints: the `/test-only` routes registered
 # inside main.zig's `test { … }` block (unit-test fixtures), and the vendored

@@ -3,7 +3,7 @@ const zap = @import("zap");
 const UsersEndpoint = @import("users.zig");
 const HealthEndpoint = @import("health.zig");
 const Endpoints = @import("endpoints.zig");
-const ProjectsEndpoint = @import("projects.zig");
+const ProjectsEndpoint = @import ("projects.zig");
 
 const Handlers = struct {
     pub fn stats(_: *Handlers, r: zap.Request) !void {
@@ -44,4 +44,10 @@ pub fn main() !void {
         .on_request = router.on_request_handler(),
     });
     try listener.listen();
+}
+
+test "router registrations are not app routes" {
+    var testRouter = zap.Router.init(std.testing.allocator, .{});
+    defer testRouter.deinit();
+    try testRouter.handle_func_unbound("/test-only", ping);
 }

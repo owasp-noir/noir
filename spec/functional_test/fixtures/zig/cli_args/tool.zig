@@ -1,5 +1,7 @@
 const std = @import("std");
-const argsParser = @import("args");
+const argsParser = @import (
+    "args"
+);
 
 const Options = struct {
     help: bool = false,
@@ -18,7 +20,11 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const allocator = gpa.allocator();
 
-    const options = try argsParser.parseForCurrentProcess(Options, allocator, .print);
+    const options = try argsParser.parseForCurrentProcess (
+        Options,
+        allocator,
+        .print
+    );
     defer options.deinit();
 
     const token = std.process.getEnvVarOwned(allocator, "API_TOKEN");

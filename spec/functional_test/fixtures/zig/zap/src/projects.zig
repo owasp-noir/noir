@@ -34,3 +34,8 @@ fn listProjects(r: zap.Request) !void {
 fn saveProject(r: zap.Request) !void {
     try projectStore.insert(r.body);
 }
+
+test "endpoint registrations in tests are not routes" {
+    const fixture = zap.Endpoint.init(.{ .get = getProject });
+    _ = fixture;
+}

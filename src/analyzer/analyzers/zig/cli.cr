@@ -33,7 +33,6 @@ module Analyzer::Zig
     # an inline anonymous struct literal, the call site itself) and every
     # top-level field becomes a flag.
     ARGS_IMPORT_ALIAS_RE = /\b(?:pub\s+)?const\s+(\w+)\s*=\s*@import\s*\(\s*"args"\s*\)/
-    ARGS_FIELD_RE        = /^\s*([A-Za-z_]\w*)\s*:/
 
     # yazap: `App.init(...)`, `app.rootCommand()`, `app.createCommand("name", ...)`
     # and `<receiver>.addArg(Arg.positional/booleanOption/singleValueOption(...))`.
@@ -68,13 +67,13 @@ module Analyzer::Zig
       endpoints = {} of String => Endpoint
       get_files_by_extension(".zig").each do |path|
         next if file_role(path, CLI_DIRECTORY, CLI_TEST_MARKER).test?
-        next unless File.exists?(path)
         begin
           content = read_file_content(path)
           next unless content.matches?(MARKERS)
           prepared = Noir::ZigCalleeExtractor.prepare(content)
           code = prepared[:non_code]
           comment_stripped = prepared[:comments]
+          line_starts = prepared[:line_starts]
           imports = Set(String).new
           code.scan(IMPORT_CALL_RE) do |m|
             offset = m.begin(0) || 0
@@ -99,8 +98,8 @@ module Analyzer::Zig
           # args/yazap import needs alias/API-usage evidence below first.
           fetch_endpoint(endpoints, root_url, path, 1) if has_strong_marker
 
-          args_alias = has_args_import ? zig_args_alias(code_lines, comment_lines) : nil
-          scan_zig_args(code_lines, path, root_url, endpoints, args_alias) if args_alias
+          args_alias = has_args_import ? zig_args_alias(code, comment_stripped) : nil
+          scan_zig_args(code, line_starts, code_lines, path, root_url, endpoints, args_alias) if args_alias
           yazap_cmd_urls = {} of String => String
 
           raw_lines.each_with_index do |line, index|
@@ -175,14 +174,11 @@ module Analyzer::Zig
     # Finds the local identifier bound to `@import("args")`, e.g. `argsParser`
     # in `const argsParser = @import("args");`. Returns nil if the file
     # doesn't declare one (no `@import("args")` evidence to extract from).
-    private def zig_args_alias(code_lines : Array(String), comment_lines : Array(String)) : String?
-      code_lines.each_with_index do |line, index|
-        if m = line.match(ARGS_IMPORT_CODE_RE)
-          comment_line = comment_lines[index]? || ""
-          source_fragment = comment_line[(m.begin(0) || 0)..]? || ""
-          if imported = source_fragment.match(ARGS_IMPORT_ALIAS_RE)
-            return m[1] if imported[1] == m[1]
-          end
+    private def zig_args_alias(code : String, comment_stripped : String) : String?
+      code.scan(ARGS_IMPORT_CODE_RE) do |m|
+        source_fragment = comment_stripped[(m.begin(0) || 0)..]? || ""
+        if imported = source_fragment.match(ARGS_IMPORT_ALIAS_RE)
+          return m[1] if imported[1] == m[1]
         end
       end
       nil
@@ -198,25 +194,27 @@ module Analyzer::Zig
     # name+type) instead of keeping only the first match, so a file with
     # more than one legitimate parse call doesn't silently drop fields from
     # the others.
-    private def scan_zig_args(lines : Array(String), path : String, root_url : String,
+    private def scan_zig_args(code : String, line_starts : Array(Int32), lines : Array(String), path : String, root_url : String,
                               endpoints : Hash(String, Endpoint), alias_name : String)
       named_re = Regex.new("\\b#{Regex.escape(alias_name)}\\.(?:parseForCurrentProcess|parse)\\s*\\(\\s*([A-Za-z_]\\w*)\\s*[,)]")
       inline_re = Regex.new("\\b#{Regex.escape(alias_name)}\\.(?:parseForCurrentProcess|parse)\\s*\\(\\s*struct\\s*\\{")
 
-      lines.each_with_index do |line, index|
-        if m = line.match(named_re)
-          struct_start = find_struct_start(lines, m[1])
-          next unless struct_start
-          fields = zig_args_struct_fields(lines, struct_start)
-          next if fields.empty?
-          ep = fetch_endpoint(endpoints, root_url, path, index + 1)
-          fields.each { |f| ep.push_param(Param.new(f, "", "flag")) }
-        elsif line.matches?(inline_re)
-          fields = zig_args_struct_fields(lines, index)
-          next if fields.empty?
-          ep = fetch_endpoint(endpoints, root_url, path, index + 1)
-          fields.each { |f| ep.push_param(Param.new(f, "", "flag")) }
-        end
+      code.scan(named_re) do |m|
+        struct_start = find_struct_start(lines, m[1])
+        next unless struct_start
+        fields = zig_args_struct_fields(lines, struct_start)
+        next if fields.empty?
+        line_no = Noir::ZigCalleeExtractor.line_at(line_starts, m.begin(0) || 0)
+        ep = fetch_endpoint(endpoints, root_url, path, line_no)
+        fields.each { |f| ep.push_param(Param.new(f, "", "flag")) }
+      end
+
+      code.scan(inline_re) do |m|
+        line_no = Noir::ZigCalleeExtractor.line_at(line_starts, m.begin(0) || 0)
+        fields = zig_args_struct_fields(lines, line_no - 1)
+        next if fields.empty?
+        ep = fetch_endpoint(endpoints, root_url, path, line_no)
+        fields.each { |f| ep.push_param(Param.new(f, "", "flag")) }
       end
     end
 
@@ -236,25 +234,57 @@ module Analyzer::Zig
     # (e.g. `pub const shorthands = .{...}`) never contribute a field.
     private def zig_args_struct_fields(lines : Array(String), start_index : Int32) : Array(String)
       fields = [] of String
-      depth = 0
-      seen_open = false
-      index = start_index
-      while index < lines.size
-        line = lines[index]
-        line.each_char do |ch|
-          if ch == '{'
-            depth += 1
-            seen_open = true
-          elsif ch == '}'
-            depth -= 1
+      return fields if start_index < 0 || start_index >= lines.size
+
+      source = lines[start_index..].join("\n")
+      chars = source.chars
+      open = chars.index('{')
+      return fields unless open
+      close = Noir::ZigCalleeExtractor.find_matching(chars, open, '{', '}')
+      return fields unless close
+
+      curly_depth = 1
+      paren_depth = 0
+      bracket_depth = 0
+      index = open + 1
+      while index < close
+        case chars[index]
+        when '{'
+          curly_depth += 1
+        when '}'
+          curly_depth -= 1
+        when '('
+          paren_depth += 1
+        when ')'
+          paren_depth -= 1 if paren_depth > 0
+        when '['
+          bracket_depth += 1
+        when ']'
+          bracket_depth -= 1 if bracket_depth > 0
+        end
+
+        if curly_depth == 1 && paren_depth == 0 && bracket_depth == 0 && (chars[index].ascii_letter? || chars[index] == '_')
+          previous = index - 1
+          while previous >= 0 && chars[previous].whitespace?
+            previous -= 1
+          end
+          if previous >= open && (chars[previous] == '{' || chars[previous] == ',')
+            finish = index + 1
+            while finish < close && (chars[finish].ascii_alphanumeric? || chars[finish] == '_')
+              finish += 1
+            end
+            colon = finish
+            while colon < close && chars[colon].whitespace?
+              colon += 1
+            end
+            if colon < close && chars[colon] == ':'
+              fields << chars[index...finish].join
+              index = finish
+              next
+            end
           end
         end
-        if seen_open && depth == 1 && (m = line.match(ARGS_FIELD_RE))
-          fields << m[1]
-        end
-        break if seen_open && depth <= 0
         index += 1
-        break if index - start_index > 200 # safety bound for malformed input
       end
       fields
     end

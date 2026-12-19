@@ -27,6 +27,14 @@ args_endpoints = [
 ]
 FunctionalTester.new("fixtures/zig/cli_args/", {:techs => 1, :endpoints => args_endpoints.size}, args_endpoints).perform_tests
 
+inline_args_endpoints = [
+  build.call("cli://tool", [
+    Param.new("color", "", "flag"),
+    Param.new("output", "", "flag"),
+  ]),
+]
+FunctionalTester.new("fixtures/zig/cli_args_inline/", {:techs => 1, :endpoints => inline_args_endpoints.size}, inline_args_endpoints).perform_tests
+
 yazap_endpoints = [
   build.call("cli://tool", [
     Param.new("verbose", "", "flag"),

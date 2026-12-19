@@ -35,6 +35,7 @@ module Analyzer::Zig
     alias MethodContext = NamedTuple(method: String, body_open: Int32, body_close: Int32)
     alias RouteHit = NamedTuple(url: String, offset: Int32)
     alias RouteBlock = NamedTuple(url: String, offset: Int32, body_start: Int32, body_end: Int32)
+    alias FunctionAliasScope = NamedTuple(body_open: Int32, body_close: Int32, target_aliases: Set(String), method_aliases: Set(String))
 
     def analyze
       include_callee = callees_needed?
@@ -68,28 +69,41 @@ module Analyzer::Zig
       line_starts = prepared[:line_starts]
       text_chars = text.chars
       test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
-      target_vars = aliases_for(text, ".head.target")
-      method_vars = aliases_for(text, ".head.method")
+      functions = Noir::ZigCalleeExtractor.function_table_from(chars, path, line_starts)
+      function_alias_scopes = functions.map do |fn|
+        body = stripped[(fn[:open] + 1)...fn[:close]]? || ""
+        {
+          body_open:      fn[:open],
+          body_close:     fn[:close],
+          target_aliases: aliases_for(body, ".head.target"),
+          method_aliases: aliases_for(body, ".head.method"),
+        }
+      end
       if_blocks = collect_if_blocks(stripped, chars)
-      method_contexts = collect_method_contexts(stripped, chars, if_blocks, method_vars)
+      method_contexts = collect_method_contexts(stripped, chars, if_blocks, function_alias_scopes)
+      callee_cache = {} of Tuple(Int32, Int32) => Array(Noir::ZigCalleeExtractor::Entry)
       seen = Set(String).new
 
-      collect_route_hits(text, target_vars).each do |hit|
+      collect_route_hits(text, function_alias_scopes).each do |hit|
         offset = hit[:offset]
         next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
         branch = if_blocks.find { |block| offset >= block[:cond_start] && offset <= block[:cond_end] }
         next if branch.nil?
 
         condition = slice(chars, branch[:cond_start], branch[:cond_end])
-        method = method_from_condition(condition, method_vars) || method_from_context(offset, method_contexts) || "GET"
-        key = "#{method} #{hit[:url]}"
-        next if seen.includes?(key)
-        seen << key
+        methods = methods_from_condition(condition, method_aliases_at(branch[:cond_start], function_alias_scopes))
+        methods.concat(methods_from_context(offset, method_contexts)) if methods.empty?
+        methods << "ANY" if methods.empty?
+        methods.each do |method|
+          key = "#{method} #{hit[:url]}"
+          next if seen.includes?(key)
+          seen << key
 
-        emit_range(path, text, text_chars, chars, line_starts, hit[:offset], hit[:url], method, branch[:body_open] + 1, branch[:body_close], include_callee)
+          emit_range(path, text, text_chars, chars, line_starts, hit[:offset], hit[:url], method, branch[:body_open] + 1, branch[:body_close], callee_cache, include_callee)
+        end
       end
 
-      collect_target_switch_routes(text, text_chars, stripped, chars, target_vars).each do |route|
+      collect_target_switch_routes(text, text_chars, stripped, chars, function_alias_scopes).each do |route|
         offset = route[:offset]
         next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
         route_method_contexts = method_contexts.select do |context|
@@ -97,12 +111,15 @@ module Analyzer::Zig
         end
 
         if route_method_contexts.empty?
-          method = method_from_context(offset, method_contexts) || "GET"
-          key = "#{method} #{route[:url]}"
-          next if seen.includes?(key)
-          seen << key
+          methods = methods_from_context(offset, method_contexts)
+          methods << "ANY" if methods.empty?
+          methods.each do |method|
+            key = "#{method} #{route[:url]}"
+            next if seen.includes?(key)
+            seen << key
 
-          emit_range(path, text, text_chars, chars, line_starts, offset, route[:url], method, route[:body_start], route[:body_end], include_callee)
+            emit_range(path, text, text_chars, chars, line_starts, offset, route[:url], method, route[:body_start], route[:body_end], callee_cache, include_callee)
+          end
         else
           route_method_contexts.each do |context|
             method = context[:method]
@@ -110,7 +127,7 @@ module Analyzer::Zig
             next if seen.includes?(key)
             seen << key
 
-            emit_range(path, text, text_chars, chars, line_starts, offset, route[:url], method, context[:body_open] + 1, context[:body_close], include_callee)
+            emit_range(path, text, text_chars, chars, line_starts, offset, route[:url], method, context[:body_open] + 1, context[:body_close], callee_cache, include_callee)
           end
         end
       end
@@ -135,44 +152,46 @@ module Analyzer::Zig
       aliases
     end
 
-    private def collect_route_hits(text : String, target_vars : Set(String)) : Array(RouteHit)
+    private def collect_route_hits(text : String, function_alias_scopes : Array(FunctionAliasScope)) : Array(RouteHit)
       hits = [] of RouteHit
 
       text.scan(TARGET_EQL_RE) do |m|
-        next unless target_expr?(m[1], target_vars)
+        next unless target_expr?(m[1], function_alias_scopes, m.begin(0) || 0)
         add_route_hit(hits, m[2], m.begin(0) || 0)
       end
 
       text.scan(PATH_EQL_RE) do |m|
-        next unless target_expr?(m[2], target_vars)
+        next unless target_expr?(m[2], function_alias_scopes, m.begin(0) || 0)
         add_route_hit(hits, m[1], m.begin(0) || 0)
       end
 
       text.scan(TARGET_EQUALS_RE) do |m|
-        next unless target_expr?(m[1], target_vars)
+        next unless target_expr?(m[1], function_alias_scopes, m.begin(0) || 0)
         add_route_hit(hits, m[2], m.begin(0) || 0)
       end
 
       text.scan(PATH_EQUALS_RE) do |m|
-        next unless target_expr?(m[2], target_vars)
+        next unless target_expr?(m[2], function_alias_scopes, m.begin(0) || 0)
         add_route_hit(hits, m[1], m.begin(0) || 0)
       end
 
       hits
     end
 
-    private def collect_target_switch_routes(text : String, text_chars : Array(Char), stripped : String, chars : Array(Char), target_vars : Set(String)) : Array(RouteBlock)
+    private def collect_target_switch_routes(text : String, text_chars : Array(Char), stripped : String, chars : Array(Char), function_alias_scopes : Array(FunctionAliasScope)) : Array(RouteBlock)
       routes = [] of RouteBlock
 
       stripped.scan(SWITCH_RE) do |m|
         expr = m[1]
-        next unless target_expr?(expr, target_vars)
+        next unless target_expr?(expr, function_alias_scopes, m.begin(0) || 0)
         switch_open = (m.end(0) || 0) - 1
         switch_close = Noir::ZigCalleeExtractor.find_matching(chars, switch_open, '{', '}')
         next if switch_close.nil?
 
+        prong_depths = switch_body_depths(chars, switch_open, switch_close)
         switch_body = slice(text_chars, switch_open + 1, switch_close)
         switch_body.scan(TARGET_PRONG_RE) do |pm|
+          next unless (prong_depths[pm.begin(0) || 0]? || 1) == 0
           url = unescape_string(pm[1])
           next unless url.starts_with?("/")
 
@@ -223,25 +242,27 @@ module Analyzer::Zig
       blocks
     end
 
-    private def collect_method_contexts(stripped : String, chars : Array(Char), if_blocks : Array(IfBlock), method_vars : Set(String)) : Array(MethodContext)
+    private def collect_method_contexts(stripped : String, chars : Array(Char), if_blocks : Array(IfBlock), function_alias_scopes : Array(FunctionAliasScope)) : Array(MethodContext)
       contexts = [] of MethodContext
 
       if_blocks.each do |block|
         condition = slice(chars, block[:cond_start], block[:cond_end])
-        if method = method_from_condition(condition, method_vars)
+        methods_from_condition(condition, method_aliases_at(block[:cond_start], function_alias_scopes)).each do |method|
           contexts << {method: method, body_open: block[:body_open], body_close: block[:body_close]}
         end
       end
 
       stripped.scan(SWITCH_RE) do |m|
         expr = m[1]
-        next unless method_expr?(expr, method_vars)
+        next unless method_expr?(expr, method_aliases_at(m.begin(0) || 0, function_alias_scopes))
         switch_open = (m.end(0) || 0) - 1
         switch_close = Noir::ZigCalleeExtractor.find_matching(chars, switch_open, '{', '}')
         next if switch_close.nil?
 
+        prong_depths = switch_body_depths(chars, switch_open, switch_close)
         switch_body = slice(chars, switch_open + 1, switch_close)
         switch_body.scan(SWITCH_PRONG_RE) do |pm|
+          next unless (prong_depths[pm.begin(0) || 0]? || 1) == 0
           body_open = switch_open + 1 + (pm.end(0) || 0) - 1
           body_close = Noir::ZigCalleeExtractor.find_matching(chars, body_open, '{', '}')
           next if body_close.nil?
@@ -252,54 +273,81 @@ module Analyzer::Zig
       contexts
     end
 
-    private def method_from_condition(condition : String, method_vars : Set(String)) : String?
+    private def methods_from_condition(condition : String, method_vars : Set(String)) : Array(String)
+      matches = [] of Tuple(Int32, String)
       condition.scan(METHOD_EQUALS_RE) do |m|
         next unless method_expr?(m[1], method_vars)
-        return normalize_method(m[2])
+        matches << {m.begin(0) || 0, normalize_method(m[2])}
       end
 
       condition.scan(METHOD_REVERSED_RE) do |m|
         next unless method_expr?(m[2], method_vars)
-        return normalize_method(m[1])
+        matches << {m.begin(0) || 0, normalize_method(m[1])}
       end
 
-      nil
+      matches.sort_by! { |match| match[0] }
+      matches.map { |match| match[1] }.uniq
     end
 
-    private def method_from_context(offset : Int32, contexts : Array(MethodContext)) : String?
-      best = nil.as(MethodContext?)
-
+    private def methods_from_context(offset : Int32, contexts : Array(MethodContext)) : Array(String)
+      best_width = Int32::MAX
+      methods = [] of String
       contexts.each do |context|
         next unless offset > context[:body_open] && offset < context[:body_close]
-        if current = best
-          next unless (context[:body_close] - context[:body_open]) < (current[:body_close] - current[:body_open])
+        width = context[:body_close] - context[:body_open]
+        if width < best_width
+          best_width = width
+          methods.clear
         end
-
-        best = context
+        methods << context[:method] if width == best_width && !methods.includes?(context[:method])
       end
-
-      if selected = best
-        selected[:method]
-      end
+      methods
     end
 
-    private def emit_range(path : String, text : String, text_chars : Array(Char), chars : Array(Char), line_starts : Array(Int32), offset : Int32, url : String, method : String, body_start : Int32, body_end : Int32, include_callee : Bool)
+    private def emit_range(path : String, text : String, text_chars : Array(Char), chars : Array(Char), line_starts : Array(Int32), offset : Int32, url : String, method : String, body_start : Int32, body_end : Int32, callee_cache : Hash(Tuple(Int32, Int32), Array(Noir::ZigCalleeExtractor::Entry)), include_callee : Bool)
       line = Noir::ZigCalleeExtractor.line_at(line_starts, offset)
       endpoint = Endpoint.new(url, method, Noir::URLPath.params(url, Noir::URLPath::COLON_IDENT), Details.new(PathInfo.new(path, line)))
 
       if include_callee
-        body = slice(chars, body_start, body_end)
-        body_line = Noir::ZigCalleeExtractor.line_at(line_starts, body_start)
-        callees = Noir::ZigCalleeExtractor.callees_for_body(body, path, body_line)
+        key = {body_start, body_end}
+        callees = callee_cache[key]? || begin
+          body = slice(chars, body_start, body_end)
+          body_line = Noir::ZigCalleeExtractor.line_at(line_starts, body_start)
+          callee_cache[key] = Noir::ZigCalleeExtractor.callees_for_body(body, path, body_line)
+        end
         Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
       end
 
       @result << endpoint
     end
 
-    private def target_expr?(expr : String, target_vars : Set(String)) : Bool
+    private def target_expr?(expr : String, function_alias_scopes : Array(FunctionAliasScope), offset : Int32) : Bool
       normalized = normalize_expr(expr)
-      normalized.ends_with?(".head.target") || target_vars.includes?(normalized)
+      return true if normalized.ends_with?(".head.target")
+
+      best_width = Int32::MAX
+      aliases = Set(String).new
+      function_alias_scopes.each do |scope|
+        next unless offset > scope[:body_open] && offset < scope[:body_close]
+        width = scope[:body_close] - scope[:body_open]
+        next unless width < best_width
+        best_width = width
+        aliases = scope[:target_aliases]
+      end
+      aliases.includes?(normalized)
+    end
+
+    private def method_aliases_at(offset : Int32, function_alias_scopes : Array(FunctionAliasScope)) : Set(String)
+      best_width = Int32::MAX
+      aliases = Set(String).new
+      function_alias_scopes.each do |scope|
+        next unless offset > scope[:body_open] && offset < scope[:body_close]
+        width = scope[:body_close] - scope[:body_open]
+        next unless width < best_width
+        best_width = width
+        aliases = scope[:method_aliases]
+      end
+      aliases
     end
 
     private def method_expr?(expr : String, method_vars : Set(String)) : Bool
@@ -368,6 +416,23 @@ module Analyzer::Zig
       end
 
       switch_close
+    end
+
+    private def switch_body_depths(chars : Array(Char), switch_open : Int32, switch_close : Int32) : Array(Int32)
+      depths = Array(Int32).new(switch_close - switch_open - 1)
+      depth = 0
+      i = switch_open + 1
+      while i < switch_close
+        depths << depth
+        case chars[i]
+        when '{'
+          depth += 1
+        when '}'
+          depth -= 1 if depth > 0
+        end
+        i += 1
+      end
+      depths
     end
 
     private def unescape_string(value : String) : String

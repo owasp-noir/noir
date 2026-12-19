@@ -47,11 +47,18 @@ expected_endpoints << jetzig_endpoint("/api/products", "GET", [] of Param, [
   Callee.new("Product.findAll"),
   Callee.new("request.render"),
 ])
+expected_endpoints << jetzig_endpoint("/api/products-index-copy", "GET", [] of Param, [
+  Callee.new("Product.findAll"),
+  Callee.new("request.render"),
+])
 expected_endpoints << jetzig_endpoint("/api/products/:id", "GET", id_param, [
   Callee.new("Product.find"),
 ])
 expected_endpoints << jetzig_endpoint("/api/products", "POST", [] of Param, [
   Callee.new("Product.create"),
+])
+expected_endpoints << jetzig_endpoint("/api/spaced/:id", "GET", id_param, [
+  Callee.new("Product.find"),
 ])
 
 FunctionalTester.new("fixtures/zig/jetzig/", {

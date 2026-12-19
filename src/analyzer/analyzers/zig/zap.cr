@@ -36,7 +36,7 @@ module Analyzer::Zig
     PATH_OR_INIT_RE  = Regex.union(".path", ".init(")
     LITERAL_PATH_RE  = /\.path\s*=\s*"([^"]*)"/
     HANDLE_FUNC_RE   = /\.\s*handle_func(_unbound)?\s*\(/
-    IMPORT_RE        = /(?:pub\s+)?(?:const|var)\s+([A-Za-z_]\w*)\s*=\s*@import\(\s*"([^"]+\.zig)"\s*\)/
+    IMPORT_RE        = /(?:pub\s+)?(?:const|var)\s+([A-Za-z_]\w*)\s*=\s*@import\s*\(\s*"([^"]+\.zig)"\s*\)/
     ZIG_TEST_SOURCES = Noir::FileRole::Convention.new(:test,
       path: Regex.union("/test/", "/tests/", "/__tests__/", "/spec/", "/specs/"),
       lowercase_path: true,
@@ -60,6 +60,7 @@ module Analyzer::Zig
     #   struct recover its own bindings.
     private record PathBindings,
       by_type : Hash(String, Array(String)),
+      by_import : Hash(Tuple(String, String), Array(String)),
       aliases_by_file : Hash(String, Array(String))
 
     def analyze
@@ -88,6 +89,7 @@ module Analyzer::Zig
     # struct (one that defines verb methods).
     private def build_path_bindings(files : Array(String)) : PathBindings
       by_type = Hash(String, Array(String)).new
+      by_import = Hash(Tuple(String, String), Array(String)).new
       aliases_by_file = Hash(String, Array(String)).new
       files.each do |path|
         content = read_file_content(path)
@@ -97,11 +99,13 @@ module Analyzer::Zig
 
         prepared = Noir::ZigCalleeExtractor.prepare(content)
         text = prepared[:comments]
+        imported_files = {} of String => String
 
         if need_import
           dir = File.dirname(path)
           text.scan(IMPORT_RE) do |m|
             resolved = Noir::PathScope.expand(File.join(dir, m[2]))
+            imported_files[m[1]] = resolved
             list = aliases_by_file[resolved] ||= [] of String
             list << m[1] unless list.includes?(m[1])
           end
@@ -119,7 +123,11 @@ module Analyzer::Zig
           next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
           type = m[1]
           if pm = m[2].match(/"(\/[^"]*)"/)
-            add_binding(by_type, type, pm[1])
+            if target = imported_files[type]?
+              add_import_binding(by_import, target, type, pm[1])
+            else
+              add_binding(by_type, type, pm[1])
+            end
           end
         end
 
@@ -128,15 +136,25 @@ module Analyzer::Zig
           lit = m[1]
           next if lit.empty? || lit == "(undefined)"
           if type = nearest_type_before(text, m.begin(0) || 0)
-            add_binding(by_type, type, lit)
+            if target = imported_files[type]?
+              add_import_binding(by_import, target, type, lit)
+            else
+              add_binding(by_type, type, lit)
+            end
           end
         end
       end
-      PathBindings.new(by_type, aliases_by_file)
+      PathBindings.new(by_type, by_import, aliases_by_file)
     end
 
     private def add_binding(bindings, type, path)
       list = bindings[type] ||= [] of String
+      list << path unless list.includes?(path)
+    end
+
+    private def add_import_binding(bindings, file, alias_name, path)
+      key = {Noir::PathScope.expand(file), alias_name}
+      list = bindings[key] ||= [] of String
       list << path unless list.includes?(path)
     end
 
@@ -161,11 +179,15 @@ module Analyzer::Zig
       stripped = prepared[:non_code]
       code_chars = prepared[:non_code_chars]
       line_starts = prepared[:line_starts]
+      test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
       all_fns = Noir::ZigCalleeExtractor.function_table_from(code_chars, path, line_starts)
+      functions_by_name = {} of String => Noir::ZigCalleeExtractor::FunctionInfo
+      all_fns.each { |fn| functions_by_name[fn[:name]] ||= fn }
+      callee_cache = {} of Int32 => Array(Noir::ZigCalleeExtractor::Entry)
 
       explicit = explicit_struct_regions(stripped, code_chars)
-      emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, include_callee)
-      emit_router_routes(path, comment_stripped, code_chars, line_starts, all_fns, include_callee)
+      emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, functions_by_name, callee_cache, test_blocks, include_callee)
+      emit_router_routes(path, comment_stripped, code_chars, line_starts, functions_by_name, test_blocks, callee_cache, include_callee)
     end
 
     private def explicit_struct_regions(stripped : String, chars : Array(Char)) : Array(StructRegion)
@@ -180,19 +202,19 @@ module Analyzer::Zig
       regions
     end
 
-    private def emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, include_callee)
+    private def emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, functions_by_name, callee_cache, test_blocks, include_callee)
       # Explicit `const X = struct { … }` endpoints.
       explicit.each do |region|
         verbs = verb_methods_in(all_fns, region.start, region.stop) do |off|
           innermost_region(explicit, off) == region
         end
         api_verbs = endpoint_api_verbs(comment_stripped, code_chars) do |off|
-          off > region.start && off < region.stop && innermost_region(explicit, off) == region
+          off > region.start && off < region.stop && innermost_region(explicit, off) == region && !Noir::ZigCalleeExtractor.in_test_block?(off, test_blocks)
         end
         next if verbs.empty? && api_verbs.empty?
         paths = resolve_paths(region.name, path, comment_stripped, region.start, region.stop, bindings)
-        emit_struct_endpoints(path, region.name, paths, verbs, include_callee) unless verbs.empty?
-        emit_endpoint_api(path, paths, api_verbs, all_fns, line_starts, include_callee) unless api_verbs.empty?
+        emit_struct_endpoints(path, region.name, paths, verbs, callee_cache, include_callee) unless verbs.empty?
+        emit_endpoint_api(path, paths, api_verbs, functions_by_name, line_starts, callee_cache, include_callee) unless api_verbs.empty?
       end
 
       # File-as-struct (`pub const X = @This();`) endpoints: every verb method
@@ -204,12 +226,12 @@ module Analyzer::Zig
           VERBS.includes?(f[:name]) && innermost_region(explicit, f[:open]).nil?
         end
         api_verbs = endpoint_api_verbs(comment_stripped, code_chars) do |off|
-          innermost_region(explicit, off).nil?
+          innermost_region(explicit, off).nil? && !Noir::ZigCalleeExtractor.in_test_block?(off, test_blocks)
         end
         unless verbs.empty? && api_verbs.empty?
           paths = resolve_paths(name, path, comment_stripped, 0, content.size, bindings)
-          emit_struct_endpoints(path, name, paths, verbs, include_callee) unless verbs.empty?
-          emit_endpoint_api(path, paths, api_verbs, all_fns, line_starts, include_callee) unless api_verbs.empty?
+          emit_struct_endpoints(path, name, paths, verbs, callee_cache, include_callee) unless verbs.empty?
+          emit_endpoint_api(path, paths, api_verbs, functions_by_name, line_starts, callee_cache, include_callee) unless api_verbs.empty?
         end
       end
     end
@@ -236,17 +258,17 @@ module Analyzer::Zig
       result
     end
 
-    private def emit_endpoint_api(path, paths, api_verbs : Array(ApiVerb), all_fns, line_starts : Array(Int32), include_callee)
+    private def emit_endpoint_api(path, paths, api_verbs : Array(ApiVerb), functions_by_name, line_starts : Array(Int32), callee_cache, include_callee)
       return if paths.empty?
       paths.each do |url|
         api_verbs.each do |entry|
           method = VERB_METHOD[entry.verb]
           name = entry.handler.includes?('.') ? entry.handler.split('.').last : entry.handler
-          fn = all_fns.find { |f| f[:name] == name }
-          line = fn ? fn[:start_line] : Noir::ZigCalleeExtractor.line_at(line_starts, entry.off)
+          fn = functions_by_name[name]?
+          line = fn ? fn[:declaration_line] : Noir::ZigCalleeExtractor.line_at(line_starts, entry.off)
           endpoint = Endpoint.new(url, method, [] of Param, Details.new(PathInfo.new(path, line)))
           if include_callee && fn
-            callees = Noir::ZigCalleeExtractor.callees_for_body(fn[:body], path, fn[:start_line])
+            callees = callee_cache[fn[:open]]? || (callee_cache[fn[:open]] = Noir::ZigCalleeExtractor.callees_for_body(fn[:body], path, fn[:start_line]))
             Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
           end
           @result << endpoint
@@ -288,6 +310,7 @@ module Analyzer::Zig
 
       binding_paths = [] of String
       keys.each do |key|
+        bindings.by_import[{Noir::PathScope.expand(file_path), key}]?.try(&.each { |p| binding_paths << p unless binding_paths.includes?(p) })
         bindings.by_type[key]?.try(&.each { |p| binding_paths << p unless binding_paths.includes?(p) })
       end
       return binding_paths unless binding_paths.empty?
@@ -302,15 +325,15 @@ module Analyzer::Zig
       field_paths
     end
 
-    private def emit_struct_endpoints(path, type, paths, verbs, include_callee)
+    private def emit_struct_endpoints(path, type, paths, verbs, callee_cache, include_callee)
       return if paths.empty?
       paths.each do |url|
         verbs.each do |fn|
           method = VERB_METHOD[fn[:name]]
-          details = Details.new(PathInfo.new(path, fn[:start_line]))
+          details = Details.new(PathInfo.new(path, fn[:declaration_line]))
           endpoint = Endpoint.new(url, method, [] of Param, details)
           if include_callee
-            callees = Noir::ZigCalleeExtractor.callees_for_body(fn[:body], path, fn[:start_line])
+            callees = callee_cache[fn[:open]]? || (callee_cache[fn[:open]] = Noir::ZigCalleeExtractor.callees_for_body(fn[:body], path, fn[:start_line]))
             Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
           end
           @result << endpoint
@@ -319,13 +342,14 @@ module Analyzer::Zig
     end
 
     # `router.handle_func("/p", …)` / `handle_func_unbound("/p", handler)`.
-    private def emit_router_routes(path, comment_stripped, code_chars, line_starts, all_fns, include_callee)
+    private def emit_router_routes(path, comment_stripped, code_chars, line_starts, functions_by_name, test_blocks, callee_cache, include_callee)
       # Paths are read from `comment_stripped` (string contents kept), but the
       # `(`/`)` matching must run on the string-blanked char array — a paren
       # inside a string argument would otherwise corrupt the argument span.
       # Both strips share offsets, so `close` indexes `comment_stripped` too.
       # `code_chars` is the non-code strip already produced by `prepare`.
       comment_stripped.scan(HANDLE_FUNC_RE) do |m|
+        next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
         open_paren = (m.end(0) || 0) - 1
         close = Noir::ZigCalleeExtractor.find_matching(code_chars, open_paren, '(', ')')
         next if close.nil?
@@ -341,8 +365,8 @@ module Analyzer::Zig
 
         if include_callee
           if handler = router_handler_name(args)
-            if body = all_fns.find { |f| f[:name] == handler }
-              callees = Noir::ZigCalleeExtractor.callees_for_body(body[:body], path, body[:start_line])
+            if body = functions_by_name[handler]?
+              callees = callee_cache[body[:open]]? || (callee_cache[body[:open]] = Noir::ZigCalleeExtractor.callees_for_body(body[:body], path, body[:start_line]))
               Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
             end
           end
