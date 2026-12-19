@@ -77,13 +77,14 @@ module Analyzer::Specification
     # nested schema properties would misrepresent the request shape.
     private def param_descriptors(doc : SpecDoc(JSON::Any), method_obj : Hash(String, JSON::Any)) : Array(String)
       names = [] of String
+      seen = Set(String).new
       return names unless params = method_obj["params"]?.try(&.as_a?)
 
       params.each do |param_entry|
         next unless resolved = resolve_node(doc, param_entry)
         next unless descriptor = resolved[0].as_h?
         name = descriptor["name"]?.try(&.as_s?) || ""
-        names << name unless name.empty? || names.includes?(name)
+        names << name if !name.empty? && seen.add?(name)
       end
 
       names
