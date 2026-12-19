@@ -68,7 +68,9 @@ module Analyzer::Specification
           next unless op_obj = channel_h[op]?
           next unless op_obj.as_h?
           params = [] of Param
-          collect_channel_path_params(channel_name.to_s, params)
+          Noir::URLPath.each_name(channel_name.to_s, Noir::URLPath::BRACE_WORD) do |name|
+            add_param(params, name, "path", required: true)
+          end
           if message = op_obj["message"]?
             collect_message_payload_json(root, message, params)
           end
@@ -97,7 +99,9 @@ module Analyzer::Specification
         next if channel_path.empty?
 
         params = [] of Param
-        collect_channel_path_params(channel_path, params)
+        Noir::URLPath.each_name(channel_path, Noir::URLPath::BRACE_WORD) do |name|
+          add_param(params, name, "path", required: true)
+        end
         channel = resolved_channel_json(root, channel_ref)
         collect_v3_messages_json(root, op_h, channel, params)
         collect_ws_query_json(root, channel, params)
@@ -258,7 +262,9 @@ module Analyzer::Specification
           next unless op_obj = channel_h[YAML::Any.new(op)]?
           next unless op_obj.as_h?
           params = [] of Param
-          collect_channel_path_params(channel_name.to_s, params)
+          Noir::URLPath.each_name(channel_name.to_s, Noir::URLPath::BRACE_WORD) do |name|
+            add_param(params, name, "path", required: true)
+          end
           if message_node = op_obj[YAML::Any.new("message")]?
             collect_message_payload_yaml(root, message_node, params)
           end
@@ -288,7 +294,9 @@ module Analyzer::Specification
         next if channel_path.empty?
 
         params = [] of Param
-        collect_channel_path_params(channel_path, params)
+        Noir::URLPath.each_name(channel_path, Noir::URLPath::BRACE_WORD) do |name|
+          add_param(params, name, "path", required: true)
+        end
         channel = resolved_channel_yaml(root, channel_ref)
         collect_v3_messages_yaml(root, op_h, channel, params)
         collect_ws_query_yaml(root, channel, params)
@@ -423,16 +431,6 @@ module Analyzer::Specification
     end
 
     # --- shared ---------------------------------------------------------
-
-    # AsyncAPI channel addresses use `{name}` placeholders in both 2.x
-    # channel keys and 3.x `address` values. Preserve those variables as path
-    # parameters even when the Channel Object omits its parameter metadata.
-    private def collect_channel_path_params(channel : String, params : Array(Param)) : Nil
-      channel.scan(/\{([^{}]+)\}/) do |match|
-        name = match[1]
-        add_param(params, name, "path", required: true) unless name.empty?
-      end
-    end
 
     private def channel_name_from_ref(ref : String) : String
       _, pointer = split_ref(ref)

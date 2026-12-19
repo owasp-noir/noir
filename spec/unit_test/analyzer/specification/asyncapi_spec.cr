@@ -84,6 +84,7 @@ describe "AsyncAPI Analyzer" do
     endpoints.size.should eq(1)
     endpoints[0].params.map { |param| {param.name, param.param_type} }.sort!.should eq([
       {"heartbeat", "query"},
+      {"roomId", "path"},
       {"text", "json"},
     ])
   end
