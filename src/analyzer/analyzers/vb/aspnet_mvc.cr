@@ -40,15 +40,18 @@ module Analyzer::VB
     private record ControllerScope, name : String, attrs : String, webapi : Bool
 
     def analyze
+      project_roots = CSharp::Common.project_roots(get_files_by_extension(".vbproj"))
       sources = ordered_scan_files(get_files_by_extension(".vb").sort) do |file|
         content = read_file_content(file)
         {file, statements(content)} if content.matches?(CONTROLLER_RE) || content.matches?(MAP_ROUTE_RE)
       end
 
-      # The first file by path supplies one route table for the whole scan. Area registrations are
-      # excluded so they cannot take over root controllers.
-      api_template = mvc_template = nil
+      # Keep route tables within their owning project. A solution can contain
+      # several independent ASP.NET apps with different conventional routes.
+      api_templates = {} of String => String
+      mvc_templates = {} of String => String
       sources.each do |file, stmts|
+        scope = route_scope_for(file, project_roots)
         stmts.each do |text, line|
           next unless m = MAP_ROUTE_RE.match(text)
           template = NAMED_ROUTE_RE.match(text[m.end..]).try(&.[1]) ||
@@ -57,9 +60,9 @@ module Analyzer::VB
           tokens = template.downcase
           if tokens.includes?("{controller")
             if m[1]?.try(&.downcase) == "http"
-              api_template ||= template
+              api_templates[scope] ||= template
             elsif tokens.includes?("{action") && !base_relative_path(file).matches?(/(?:\A|\/)Areas\//i)
-              mvc_template ||= template
+              mvc_templates[scope] ||= template
             end
           else
             emit(file, line, "GET", render(template, "", "", nil), [] of {String, String?})
@@ -68,10 +71,17 @@ module Analyzer::VB
       end
 
       sources.each do |file, stmts|
-        analyze_controllers(file, stmts, api_template || "api/{controller}/{id}", mvc_template || "{controller}/{action}/{id}")
+        scope = route_scope_for(file, project_roots)
+        api_template = api_templates[scope]? || "api/{controller}/{id}"
+        mvc_template = mvc_templates[scope]? || "{controller}/{action}/{id}"
+        analyze_controllers(file, stmts, api_template, mvc_template)
       end
 
       @result
+    end
+
+    private def route_scope_for(file : String, project_roots : Array(String)) : String
+      CSharp::Common.project_root_for(file, project_roots) || configured_base_for(file)
     end
 
     protected def scan_accepts?(path : String) : Bool
