@@ -291,6 +291,19 @@ describe "Ruby route gaps" do
     endpoints.map(&.url).should_not contain("/quoted")
   end
 
+  it "recognizes Sinatra routes declared with named regexp captures" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => SINATRA_GEMFILE,
+      "app.rb"  => <<-RUBY,
+        require 'sinatra'
+        route :get, %r{/posts/(?<slug>[^/]+)} do
+        end
+        RUBY
+    })
+
+    find_ep(endpoints, "GET", "/posts/:slug")
+  end
+
   it "merges a Rails action's helper params in the order the helpers are defined" do
     endpoints = scan_ruby_tree({
       "Gemfile"                               => RAILS_GEMFILE,

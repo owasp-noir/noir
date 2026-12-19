@@ -195,6 +195,12 @@ module Analyzer::Ruby
           break
         end
       end
+      if path.nil? && (regex = leading.match(SINATRA_ROUTE_REGEX))
+        regex_path = regex[1].gsub("\\/", "/")
+        regex_path = regex_path.gsub(/\(\?<([a-z_]\w*)>[^)]*\)/) { |_, capture| ":#{capture[1]}" }
+        path = regex_path if regex_path.starts_with?('/')
+        verb_source = leading[0, regex.begin(0) || 0]
+      end
       return [] of Endpoint unless route_path = path
 
       verbs = [] of String
@@ -213,6 +219,11 @@ module Analyzer::Ruby
 
       verbs.uniq.map { |verb| Endpoint.new(route_path, verb) }
     end
+
+    # Sinatra also accepts regexp patterns through `route :get, %r{/posts/(?<slug>...)}`.
+    # Named captures are exposed as path placeholders so the route remains
+    # useful to callers that cannot execute Ruby regexes.
+    SINATRA_ROUTE_REGEX = /%r\{([^}]+)\}/
 
     # `params[:splat]` (the `*` wildcard matches) and `params[:captures]`
     # (regex route captures) are Sinatra's framework bindings for the
