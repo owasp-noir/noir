@@ -8,5 +8,6 @@ OptionParser.new do |opts|
 end.parse!
 
 hint = "ARGV[99] ENV['FAKE'] ENV.fetch('HIDDEN') < ApplicationController"
+option_hint = "opts.on('--fake', 'documented example')"
 db = ENV["DATABASE_URL"]
 puts db

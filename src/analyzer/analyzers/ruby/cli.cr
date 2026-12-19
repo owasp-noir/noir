@@ -351,12 +351,18 @@ module Analyzer::Ruby
 
         # OptionParser + Slop options -> root.
         if m = line.match(OPTPARSE_LONG)
-          fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          if ruby_code_position?(line, m.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          end
         elsif m = line.match(OPTPARSE_SHORT)
-          fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          if ruby_code_position?(line, m.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          end
         end
         if m = line.match(SLOP_LONG)
-          fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          if ruby_code_position?(line, m.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
+          end
         end
 
         # builtin argv positionals (ARGV excludes the program name, so ARGV[0]
