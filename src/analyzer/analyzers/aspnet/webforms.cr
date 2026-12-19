@@ -190,7 +190,7 @@ module Analyzer::Aspnet
              when ".cs"
                Noir::CSharpLexer.new(content).masked_source
              when ".vb"
-               strip_comments(path, content).gsub(VB_STRING_RE, " ")
+               strip_comments(code_path, content).gsub(VB_STRING_RE, " ")
              else
                content
              end
