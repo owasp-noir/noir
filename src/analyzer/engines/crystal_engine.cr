@@ -339,6 +339,14 @@ module Analyzer::Crystal
     # wrapped over lines (`env.params.query[` / `"q"` / `]`) folded onto its
     # first line (see `Noir::CallFold`). Same size as `lines`.
     protected def crystal_param_lines(lines : Array(String)) : Array(String)
+      needs_fold = lines.any? do |line|
+        line.includes?("params") || line.includes?("request.") ||
+          line.includes?("cookies") || line.includes?("fetch_")
+      end
+      unless needs_fold
+        return lines.map { |line| Noir::CrystalCalleeExtractor.strip_comment(line).rstrip }
+      end
+
       Noir::CallFold.fold(lines) { |line| Noir::CrystalCalleeExtractor.strip_comment(line) }
     end
 
