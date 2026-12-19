@@ -23,6 +23,7 @@ let apiApp =
                 route Urls.home    >=> showHome
                 route privateDashboard >=> showPrivateDashboard
                 route literalStatus >=> showLiteralStatus
+                route Paths.fromOtherFile >=> showCrossFileRoute
                 routef "/products/%i" showProduct
                 routeCif "/search/%s" searchHandler
                 routeCix "/legacy(/?)" legacyHandler
