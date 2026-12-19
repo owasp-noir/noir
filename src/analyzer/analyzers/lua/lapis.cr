@@ -296,6 +296,7 @@ module Analyzer::Lua
       # `String#[]` re-walks from byte 0 on multi-byte content, so a
       # per-route `cleaned.chars` would be O(n^2) on route-dense files.
       cleaned_chars : Array(Char)? = nil
+      content_chars = include_callee ? content.chars : [] of Char
       cleaned.scan(TABLE_ROUTE_RE) do |match|
         url = match[2]
         next unless url.starts_with?("/")
@@ -305,7 +306,7 @@ module Analyzer::Lua
         chars = (cleaned_chars ||= cleaned.chars)
         next if non_handler_literal?(chars, skip_ws_chars(chars, after_assignment))
         methods = table_route_methods(chars, after_assignment) || FALLBACK_METHODS
-        callees = include_callee ? table_route_callees(path, content, after_assignment, handler_bodies) : [] of Noir::LuaCalleeExtractor::Entry
+        callees = include_callee ? table_route_callees(path, content_chars, after_assignment, handler_bodies) : [] of Noir::LuaCalleeExtractor::Entry
         emit_endpoint(path, content, route_offset, url, methods, callees)
       end
     end
@@ -659,16 +660,16 @@ module Analyzer::Lua
     end
 
     private def table_route_callees(path : String,
-                                    content : String,
+                                    chars : Array(Char),
                                     after_assignment : Int32,
                                     handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody)) : Array(Noir::LuaCalleeExtractor::Entry)
-      value_start = skip_ws_chars(content.chars, after_assignment)
-      if starts_with_keyword?(content, value_start, "function")
-        if body = Noir::LuaCalleeExtractor.extract_function_at(content, value_start)
+      value_start = skip_ws_chars(chars, after_assignment)
+      if starts_with_keyword?(chars, value_start, "function")
+        if body = Noir::LuaCalleeExtractor.extract_function_at(chars, value_start)
           body_text, start_line = body
           return Noir::LuaCalleeExtractor.callees_for_body(body_text, path, start_line)
         end
-      elsif handler_name = string_literal_at(content, value_start)
+      elsif handler_name = string_literal_at(chars, value_start)
         return callees_for_named_handler(handler_name, handler_bodies)
       end
 
@@ -721,12 +722,8 @@ module Analyzer::Lua
       chars[ident_start...cursor].join
     end
 
-    private def string_literal_at(content : String, index : Int32) : String?
-      return if index >= content.size
-      # `String#[]` re-walks from byte 0 on every call once the source
-      # contains any multi-byte char, turning this scan O(n^2); index a
-      # materialized Array(Char) instead (O(1) per access).
-      chars = content.chars
+    private def string_literal_at(chars : Array(Char), index : Int32) : String?
+      return if index >= chars.size
       quote = chars[index]
       return unless quote == '"' || quote == '\''
 
@@ -763,11 +760,14 @@ module Analyzer::Lua
       cursor
     end
 
-    private def starts_with_keyword?(content : String, index : Int32, keyword : String) : Bool
-      return false unless content[index, keyword.size]? == keyword
-      before = index > 0 ? content[index - 1] : '\0'
+    private def starts_with_keyword?(chars : Array(Char), index : Int32, keyword : String) : Bool
+      return false unless index + keyword.size <= chars.size
+      keyword.each_char_with_index do |char, offset|
+        return false unless chars[index + offset] == char
+      end
+      before = index > 0 ? chars[index - 1] : '\0'
       after_index = index + keyword.size
-      after = after_index < content.size ? content[after_index] : '\0'
+      after = after_index < chars.size ? chars[after_index] : '\0'
       !identifier_part?(before) && !identifier_part?(after)
     end
 
