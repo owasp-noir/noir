@@ -27,6 +27,12 @@ describe Analyzer::Php::Hyperf do
       PHP
   end
 
+  it "keeps character offsets when mapping text follows Unicode literals" do
+    prefix = "界" * 100
+    source = "<?php\n$example = \"#{prefix} #[GetMapping(path: '/ghost')]\";"
+    hyperf_attribute_routes(source).should be_empty
+  end
+
   it "keeps a controller prefix across a docblock and final modifier" do
     hyperf_attribute_routes(<<-PHP).should eq(["GET /api/ping"])
       <?php

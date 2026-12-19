@@ -52,7 +52,6 @@ module Analyzer::Php
 
       offset = 0
       attribute_regex = /#\[\s*(GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping|OptionsMapping|HeadMapping|RequestMapping)\s*\(([^)]*)\)\s*\]/m
-      offsets = Noir::CharOffsets.new(content)
       lexer = Noir::PhpLexer.new(content)
 
       while m = content.match(attribute_regex, offset)
@@ -63,7 +62,7 @@ module Analyzer::Php
         attr_start = content.index(attr_text, offset)
         break unless attr_start
         offset = attr_start + attr_text.size
-        next unless lexer.in_code?(offsets.char(attr_start))
+        next unless lexer.in_code?(attr_start)
 
         next if attribute_applies_to_class?(content, offset)
 
