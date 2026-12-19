@@ -257,7 +257,7 @@ module Analyzer::Dart
                            include_callee : Bool,
                            endpoints : Array(Endpoint),
                            seen : Set({String, String}))
-      stmt_end = find_statement_end(code.chars, start)
+      stmt_end = find_statement_end(code, start)
       prefix = base_prefix
       i = start
       # `String#[]` re-walks from byte 0 on every call once the source
