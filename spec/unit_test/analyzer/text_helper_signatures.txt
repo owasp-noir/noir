@@ -508,9 +508,10 @@ src/analyzer/analyzers/ruby/graphql.cr: private def split_call(text : String) : 
 src/miniparsers/cancan_ability.cr: private def split_args(text : String) : Array(String)
 src/miniparsers/cancan_ability.cr: private def split_top(text : String, sep : Regex) : Array(String)
 
-# rust (4 / 5 / 1)
-# The engine's structural scanner skips raw strings and nested block comments. The callee line scanner carries a boolean block state. The routes macro regex strips // even inside strings.
+# rust (5 / 5 / 1)
+# RustCodeView masks comments and strings while preserving offsets. The engine's structural scanner skips raw strings and nested block comments. The callee line scanner carries a boolean block state. The route macro scanner handles raw strings and nested comments.
 # Mask
+src/miniparsers/rust_code_view.cr: def self.mask_comments_and_strings(source : String) : String
 src/miniparsers/rust_callee_extractor.cr: def strip_comment(line : String, preserve_strings : Bool = false) : String
 src/miniparsers/rust_callee_extractor.cr: def strip_comment_with_state(line : String, in_block_comment : Bool, preserve_strings : Bool = false) : Tuple(String, Bool)
 src/miniparsers/rust_request_guards.cr: private def self.blank_literals(source : String) : String

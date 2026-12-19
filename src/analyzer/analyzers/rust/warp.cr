@@ -843,8 +843,11 @@ module Analyzer::Rust
     end
 
     private def function_for_handler(index : Hash(String, LibTreeSitter::TSNode), handler_name : String) : LibTreeSitter::TSNode?
-      leaf = handler_name.split("::").last
-      index[handler_name]? || index[leaf]?
+      ref = local_function_ref(handler_name)
+      return index[ref]? if index.has_key?(ref)
+      return if ref.includes?("::")
+
+      index[ref]?
     end
 
     private def attach_external_handler_callees(handler_name : String,
@@ -857,7 +860,7 @@ module Analyzer::Rust
       module_parts = parts[0...-1]
 
       candidate_module_paths(current_path, module_parts).each do |candidate|
-        next unless File.exists?(candidate)
+        candidate = walked_path?(candidate) || next
 
         if entries = cached_external_handler_callees(candidate, function_name)
           attach_rust_callees(endpoint, entries)

@@ -1,4 +1,5 @@
 require "../utils/top_level_split"
+require "./rust_code_view"
 
 # Route tables declared through a project-local `#[routes::routes(...)]`
 # attribute (Meilisearch's actix-web DSL):
@@ -17,6 +18,7 @@ module Noir::RustRoutesMacro
   # `macro_rules!` transcriber declares (`pub mod $attr`) for this very record.
   record Entry, path : String, verb : String?, handler : String?, sub : String?, line : Int32, generated : Bool = false
   record Table, owner : String, entries : Array(Entry)
+  private record MacroDefinition, start : Int32, name : String, length : Int32
 
   ATTR_RE        = /#\[\s*(?:\w+::)*routes\s*::\s*routes\s*\(/
   ROUTES_RE      = /(?<![\w])routes\s*\(/
@@ -25,7 +27,8 @@ module Noir::RustRoutesMacro
   MAX_INVOCATION = 500_000
   VERBS          = %w[get post put patch delete head options]
   RULES          = Noir::TopLevelSplit::Rules.new(quotes: "\"")
-  ENTRY_RE       = /\A"([^"]*)"\s*=>\s*(.+)\z/m
+  ENTRY_ARROW_RE = /\A=>\s*(.+)\z/m
+  RUST_ESCAPE_RE = /\\(n|r|t|0|\\|"|'|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|\r?\n\s*)/
   CALL_RE        = /\A(\w+)\s*\(\s*([\w:]+)\s*\)\z/
   MACRO_RE       = /macro_rules!\s+(\w+)/
   MOD_VAR_RE     = /\bmod\s+\$(\w+)/
@@ -33,8 +36,12 @@ module Noir::RustRoutesMacro
 
   def self.extract(source : String) : Array(Table)
     tables = [] of Table
+    code = rust_code_view(source)
+    macro_definitions = code.scan(MACRO_RE).map do |m|
+      MacroDefinition.new(m.begin(0), m[1], m[0].size)
+    end
     pos = 0
-    while m = ATTR_RE.match(source, pos)
+    while m = ATTR_RE.match(code, pos)
       attr_open = m.end(0) - 1
       # `MAX_ATTR` bounds the cost of character indexing on non-ASCII attributes.
       tail = source[attr_open, MAX_ATTR]
@@ -46,15 +53,21 @@ module Noir::RustRoutesMacro
       r = ROUTES_RE.match(args) || next
       r_open = (r.end(0) - 1)
       r_close = matching_paren(args, r_open) || next
-      owner = OWNER_RE.match(source, attr_close + 1).try(&.[1]) || next
+      owner = OWNER_RE.match(code, attr_close + 1).try(&.[1]) || next
       base_line = source[0, attr_open + 1 + r_open + 1].count('\n') + 1
       body = args[(r_open + 1)...r_close]
       entries = [] of Entry
-      Noir::TopLevelSplit.split_spans(body, ',', RULES).each do |part, off|
-        line = base_line + body[0, off.clamp(0, body.size)].count('\n')
-        text = strip_comments(part).strip
+      split_route_spans(body).each do |part, off|
+        clean = strip_comments(part)
+        leading_newlines = 0
+        clean.each_char do |char|
+          break unless char.whitespace?
+          leading_newlines += 1 if char == '\n'
+        end
+        line = base_line + body[0, off.clamp(0, body.size)].count('\n') + leading_newlines
+        text = clean.strip
         if text.starts_with?("$(")
-          expand_repetition(text, source, attr_open, line, entries)
+          expand_repetition(text, source, code, macro_definitions, attr_open, line, entries)
         else
           parse_entry(text, line, entries)
         end
@@ -75,24 +88,27 @@ module Noir::RustRoutesMacro
   # template. Not a macro expander: only brace records of the enclosing
   # macro's own invocations; an arm shaped otherwise expands nothing.
   # Matcher fragments are read as text, and only `{}` record delimiters are recognized.
-  private def self.expand_repetition(text : String, source : String, attr_open : Int32, line : Int32, entries : Array(Entry))
+  private def self.expand_repetition(text : String, source : String, code : String,
+                                     macro_definitions : Array(MacroDefinition), attr_open : Int32,
+                                     line : Int32, entries : Array(Entry))
     template = text[2...-1]? || return
-    m = source[0, attr_open].scan(MACRO_RE).last? || return
-    start = m.begin(0)
+    definition = macro_definition_before(macro_definitions, attr_open) || return
+    start = definition.start
     macro_text = source[start, MAX_INVOCATION]
-    arm = enclosing_arm(macro_text, m[0].size, attr_open - start) || return
+    arm = enclosing_arm(macro_text, definition.length, attr_open - start) || return
     shape = arm_shape(arm) || return
-    mod_vars = macro_text.scan(MOD_VAR_RE).map(&.[1])
+    macro_code = code[start, MAX_INVOCATION]
+    mod_vars = macro_code.scan(MOD_VAR_RE).map(&.[1])
     pos = 0
-    inv = Regex.new("(?<![\\w])#{Regex.escape(m[1])}!\\s*\\(")
-    while im = inv.match(source, pos)
+    inv = Regex.new("(?<![\\w])#{Regex.escape(definition.name)}!\\s*\\(")
+    while im = inv.match(code, pos)
       open = im.end(0) - 1
       pos = open + 1
       itail = source[open, MAX_INVOCATION]
       close = matching_paren(itail, 0) || next
       args = itail[1...close]
       next unless shape_accepts?(shape, args, args.rstrip.ends_with?(','))
-      Noir::TopLevelSplit.split(args, ',', RULES).each do |rec|
+      split_route_spans(args).each do |rec, _|
         rec = rec.strip
         next if rec.empty?
         values = parse_record(rec, shape.keys) || next
@@ -102,6 +118,20 @@ module Noir::RustRoutesMacro
         parse_entry(filled.strip, line, entries, mod_vars.compact_map { |v| vars[v]? }.to_set)
       end
     end
+  end
+
+  private def self.macro_definition_before(definitions : Array(MacroDefinition), offset : Int32) : MacroDefinition?
+    low = 0
+    high = definitions.size
+    while low < high
+      middle = (low + high) // 2
+      if definitions[middle].start <= offset
+        low = middle + 1
+      else
+        high = middle
+      end
+    end
+    low > 0 ? definitions[low - 1] : nil
   end
 
   # The matcher text of the arm of the macro (its text starts at
@@ -189,6 +219,18 @@ module Noir::RustRoutesMacro
       stop = nil
       while i < chars.size
         c = chars[i]
+        if !quote
+          if raw_end = raw_string_end(chars, i)
+            i = raw_end
+            next
+          end
+        end
+        if !quote && c == '\''
+          if literal_end = char_literal_end(chars, i)
+            i = literal_end
+            next
+          end
+        end
         if quote
           i += 1 if c == '\\'
           quote = false if c == '"'
@@ -228,9 +270,8 @@ module Noir::RustRoutesMacro
   end
 
   private def self.parse_entry(text : String, line : Int32, entries : Array(Entry), modules : Set(String) = Set(String).new)
-    em = ENTRY_RE.match(text) || return
-    path = em[1]
-    rhs = em[2].strip
+    key = parse_entry_key(text) || return
+    path, rhs = key
     items = rhs.starts_with?('[') && rhs.ends_with?(']') ? Noir::TopLevelSplit.split(rhs[1...-1], ',', RULES) : [rhs]
     items.each do |item|
       cm = CALL_RE.match(strip_comments(item).strip) || next
@@ -245,12 +286,213 @@ module Noir::RustRoutesMacro
     end
   end
 
+  # Route entries are Rust fragments, so a generic quoted-string splitter
+  # mistakes quotes inside raw strings for their terminator. Keep offsets in
+  # character units, matching the rest of this extractor.
+  private def self.split_route_spans(text : String) : Array(Tuple(String, Int32))
+    chars = text.chars
+    spans = [] of Tuple(String, Int32)
+    stack = [] of Char
+    start = 0
+    i = 0
+    while i < chars.size
+      c = chars[i]
+      if raw_end = raw_string_end(chars, i)
+        i = raw_end
+        next
+      elsif c == '"'
+        i += 1
+        while i < chars.size
+          if chars[i] == '\\'
+            i += 2
+          elsif chars[i] == '"'
+            i += 1
+            break
+          else
+            i += 1
+          end
+        end
+        next
+      elsif c == '\''
+        if literal_end = char_literal_end(chars, i)
+          i = literal_end
+          next
+        end
+      elsif c == '/' && chars[i + 1]? == '/'
+        i += 2
+        while i < chars.size && chars[i] != '\n'
+          i += 1
+        end
+        next
+      elsif c == '/' && chars[i + 1]? == '*'
+        i += 2
+        depth = 1
+        while i < chars.size && depth > 0
+          if chars[i] == '/' && chars[i + 1]? == '*'
+            depth += 1
+            i += 2
+          elsif chars[i] == '*' && chars[i + 1]? == '/'
+            depth -= 1
+            i += 2
+          else
+            i += 1
+          end
+        end
+        next
+      elsif c.in?('(', '[', '{')
+        stack << (c == '(' ? ')' : c == '[' ? ']' : '}')
+      elsif c.in?(')', ']', '}')
+        stack.pop if stack.last? == c
+      elsif c == ',' && stack.empty?
+        spans << {chars[start...i].join, start}
+        start = i + 1
+      end
+      i += 1
+    end
+    spans << {chars[start..].join, start}
+    spans
+  end
+
+  # `"/path" => ...` and Rust raw string keys (`r##"/path"## => ...`).
+  # The latter may contain quotes and comment markers without escapes.
+  private def self.parse_entry_key(text : String) : Tuple(String, String)?
+    chars = text.chars
+    return if chars.empty?
+
+    if chars[0] == '"'
+      i = 1
+      while i < chars.size
+        if chars[i] == '\\'
+          i += 2
+        elsif chars[i] == '"'
+          path = decode_rust_string(chars[1...i].join)
+          tail = chars[(i + 1)..].join.strip
+          rhs = ENTRY_ARROW_RE.match(tail).try(&.[1]) || return
+          return {path, rhs.strip}
+        else
+          i += 1
+        end
+      end
+      return
+    end
+
+    return unless chars[0] == 'r'
+    i = 1
+    hashes = 0
+    while chars[i]? == '#'
+      hashes += 1
+      i += 1
+    end
+    return unless chars[i]? == '"'
+    content_start = i + 1
+    i = content_start
+    while i < chars.size
+      if chars[i] == '"'
+        closing_hashes = 0
+        while closing_hashes < hashes && chars[i + closing_hashes + 1]? == '#'
+          closing_hashes += 1
+        end
+        if closing_hashes == hashes
+          path = chars[content_start...i].join
+          tail = chars[(i + 1 + hashes)..].join.strip
+          rhs = ENTRY_ARROW_RE.match(tail).try(&.[1]) || return
+          return {path, rhs.strip}
+        end
+      end
+      i += 1
+    end
+    nil
+  end
+
+  private def self.decode_rust_string(text : String) : String
+    return text unless text.includes?('\\')
+    text.gsub(RUST_ESCAPE_RE) do |sequence, match|
+      escape = match[1]
+      if escape.starts_with?("\n") || escape.starts_with?("\r\n")
+        ""
+      else
+        case escape
+        when "n"  then "\n"
+        when "r"  then "\r"
+        when "t"  then "\t"
+        when "0"  then "\0"
+        when "\\" then "\\"
+        when "\"" then "\""
+        when "'"  then "'"
+        else
+          hex = escape.starts_with?("x") ? escape[1..] : escape[2...-1].gsub("_", "")
+          code = hex.to_i?(16)
+          if code.nil?
+            sequence
+          elsif code <= Char::MAX_CODEPOINT && !(0xD800..0xDFFF).includes?(code)
+            code.chr.to_s
+          else
+            sequence
+          end
+        end
+      end
+    end
+  end
+
+  # Mask comments and string literals without changing character offsets, so
+  # attribute discovery never treats examples or documentation as Rust code.
+  private def self.rust_code_view(source : String) : String
+    Noir::RustCodeView.mask_comments_and_strings(source)
+  end
+
   private def self.strip_comments(text : String) : String
-    text.gsub(%r{//[^\n]*}, "")
+    return text unless text.includes?("//") || text.includes?("/*")
+    chars = text.chars
+    String.build do |output|
+      i = 0
+      while i < chars.size
+        if raw_end = raw_string_end(chars, i)
+          output << chars[i...raw_end].join
+          i = raw_end
+        elsif chars[i] == '"'
+          start = i
+          i += 1
+          while i < chars.size
+            if chars[i] == '\\'
+              i += 2
+            elsif chars[i] == '"'
+              i += 1
+              break
+            else
+              i += 1
+            end
+          end
+          output << chars[start...i].join
+        elsif chars[i] == '/' && chars[i + 1]? == '/'
+          i += 2
+          while i < chars.size && chars[i] != '\n'
+            i += 1
+          end
+        elsif chars[i] == '/' && chars[i + 1]? == '*'
+          i += 2
+          depth = 1
+          while i < chars.size && depth > 0
+            if chars[i] == '/' && chars[i + 1]? == '*'
+              depth += 1
+              i += 2
+            elsif chars[i] == '*' && chars[i + 1]? == '/'
+              depth -= 1
+              i += 2
+            else
+              output << '\n' if chars[i] == '\n'
+              i += 1
+            end
+          end
+        else
+          output << chars[i]
+          i += 1
+        end
+      end
+    end
   end
 
   # Index of the `)` closing the `(` at `open`; skips string literals and
-  # `//` comments.
+  # Rust line and nested block comments.
   private def self.matching_paren(text : String, open : Int32) : Int32?
     matching_delim(text.chars, open, '(', ')')
   end
@@ -262,6 +504,18 @@ module Noir::RustRoutesMacro
     size = chars.size
     while i < size
       c = chars[i]
+      unless in_str
+        if raw_end = raw_string_end(chars, i)
+          i = raw_end
+          next
+        end
+        if c == '\''
+          if literal_end = char_literal_end(chars, i)
+            i = literal_end
+            next
+          end
+        end
+      end
       if in_str
         i += 1 if c == '\\'
         in_str = false if c == '"'
@@ -271,6 +525,21 @@ module Noir::RustRoutesMacro
         while i < size && chars[i] != '\n'
           i += 1
         end
+      elsif c == '/' && i + 1 < size && chars[i + 1] == '*'
+        i += 2
+        comment_depth = 1
+        while i < size && comment_depth > 0
+          if chars[i] == '/' && i + 1 < size && chars[i + 1] == '*'
+            comment_depth += 1
+            i += 2
+          elsif chars[i] == '*' && i + 1 < size && chars[i + 1] == '/'
+            comment_depth -= 1
+            i += 2
+          else
+            i += 1
+          end
+        end
+        next
       elsif c == opener
         depth += 1
       elsif c == closer
@@ -280,5 +549,62 @@ module Noir::RustRoutesMacro
       i += 1
     end
     nil
+  end
+
+  # End offset of an `r#"…"#` / `br#"…"#` literal at `start`, retaining
+  # the raw string's quote delimiters and allowing quotes in its contents.
+  private def self.raw_string_end(chars : Array(Char), start : Int32) : Int32?
+    i = start
+    i += 1 if chars[i]? == 'b' && chars[i + 1]? == 'r'
+    return unless chars[i]? == 'r'
+    i += 1
+    hashes = 0
+    while chars[i]? == '#'
+      hashes += 1
+      i += 1
+    end
+    return unless chars[i]? == '"'
+    i += 1
+    while i < chars.size
+      if chars[i] == '"'
+        closing_hashes = 0
+        while closing_hashes < hashes && chars[i + closing_hashes + 1]? == '#'
+          closing_hashes += 1
+        end
+        return i + 1 + hashes if closing_hashes == hashes
+      end
+      i += 1
+    end
+    chars.size
+  end
+
+  # End offset of a Rust character literal. A lifetime such as `'static` has
+  # no closing quote at this position and is left to the regular scanner.
+  private def self.char_literal_end(chars : Array(Char), start : Int32) : Int32?
+    return unless chars[start]? == '\''
+    i = start + 1
+    if chars[i]? == '\\'
+      i += 1
+      case chars[i]?
+      when 'u'
+        if chars[i + 1]? == '{'
+          i += 2
+          while i < chars.size && chars[i] != '}'
+            i += 1
+          end
+          return unless chars[i]? == '}'
+          i += 1
+        else
+          i += 4
+        end
+      when 'x'
+        i += 3
+      else
+        i += 1
+      end
+    else
+      i += 1
+    end
+    chars[i]? == '\'' ? i + 1 : nil
   end
 end

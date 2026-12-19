@@ -29,16 +29,22 @@ module Noir
     # Whether a package actually depends on this crate at runtime. A
     # workspace-level declaration alone is only an available version; a
     # package must reference it from its own `[dependencies]` table.
-    def declares_package_dependency?(manifest : String, name : String) : Bool
-      return false unless manifest.includes?(name) || manifest.includes?('\\')
+    def declares_package_dependency?(manifest : String, name : String, workspace_manifest : String? = nil) : Bool
+      workspace_content = workspace_manifest || ""
+      return false unless manifest.includes?(name) || workspace_content.includes?(name) || manifest.includes?('\\') || workspace_content.includes?('\\')
 
       root = parse_manifest(manifest)
       return true if declares_in?(root["dependencies"]?, name)
+      workspace_dependencies = workspace_manifest.try do |content|
+        parse_manifest(content)["workspace"]?.try(&.as_h?).try(&.[]?("dependencies"))
+      end
+      return true if declares_inherited?(root["dependencies"]?, workspace_dependencies, name)
 
       targets = root["target"]?.try(&.as_h?)
       return false unless targets
       targets.any? do |_, target|
-        declares_in?(target.as_h?.try(&.["dependencies"]?), name)
+        dependencies = target.as_h?.try(&.["dependencies"]?)
+        declares_in?(dependencies, name) || declares_inherited?(dependencies, workspace_dependencies, name)
       end
     rescue TOML::ParseException
       false
@@ -101,6 +107,19 @@ module Noir
         else
           key == name && !entry.as_s?.nil?
         end
+      end
+    end
+
+    private def declares_inherited?(dependencies : TOML::Any?, workspace_dependencies : TOML::Any?, name : String) : Bool
+      dependencies_table = dependencies.try(&.as_h?) || return false
+      workspace_table = workspace_dependencies.try(&.as_h?) || return false
+
+      dependencies_table.any? do |key, entry|
+        inherited = entry.as_h?.try(&.[]?("workspace")).try(&.as_bool?) == true
+        next false unless inherited
+        workspace_entry = workspace_table[key]?
+        workspace_package = workspace_entry.try(&.as_h?).try(&.[]?("package")).try(&.as_s?)
+        workspace_package ? workspace_package == name : key == name
       end
     end
   end

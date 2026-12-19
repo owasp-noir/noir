@@ -63,10 +63,11 @@ describe Noir::RustRoutesMacro do
       mk!(
           {route: "/arrow", value_type: fn(u32) -> u32, extra: 1, attr: aa},
           {route: "/map", value_type: HashMap<String, u32>, extra: 1 < 2, attr: bb},
+          {route: "/char", value_type: u8, extra: ')', attr: cc},
           {route: "/last", value_type: u8, extra: 3, attr: cc},
       );
       RUST
-    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/arrow", "/map", "/last"]
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/arrow", "/map", "/char", "/last"]
   end
 
   it "expands only invocations the table's own arm accepts" do
@@ -88,6 +89,39 @@ describe Noir::RustRoutesMacro do
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/b1", "/b2"]
   end
 
+  it "does not expand macro invocations inside raw strings" do
+    source = <<-RUST
+      macro_rules! mk {
+          ($({route: $r:literal, attr: $a:ident},)*) => {
+              #[routes::routes(routes(
+                  $( $r => get($a::get) ),*
+              ))]
+              pub struct Api;
+          };
+      }
+      let docs = r#"mk!({route: "/ghost", attr: ghost},);"#;
+      mk!({route: "/real", attr: real},);
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/real"]
+  end
+
+  it "keeps commas inside raw string macro arguments" do
+    source = <<-RUST
+      macro_rules! mk {
+          ($({route: $r:literal, attr: $a:ident},)*) => {
+              #[routes::routes(routes(
+                  $( $r => get($a::get) ),*
+              ))]
+              pub struct Api;
+          };
+      }
+      mk!({route: r#"/quoted/"comma,segment"#, attr: raw},);
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/quoted/\"comma,segment"]
+  end
+
   it "does not mark a handler of an unrelated module as macro-generated" do
     source = <<-RUST
       macro_rules! mk {
@@ -105,11 +139,131 @@ describe Noir::RustRoutesMacro do
     Noir::RustRoutesMacro.extract(source)[0].entries.map { |e| {e.path, e.generated} }.should eq [{"/ext", false}, {"/in", true}]
   end
 
+  it "does not infer generated modules from macro comments" do
+    source = <<-RUST
+      macro_rules! mk {
+          ($({route: $r:literal, handler: $h:ident},)*) => {
+              // mod $h is documentation, not a transcriber item.
+              #[routes::routes(routes(
+                  $( $r => get($h::get) ),*
+              ))]
+              pub struct Api;
+          };
+      }
+      mk!({route: "/x", handler: external},);
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.generated).should eq [false]
+  end
+
   it "terminates on an unclosed attribute" do
     Noir::RustRoutesMacro.extract("#[routes::routes(routes(\"/a\" => get(a))\npub struct A;").should be_empty
   end
 
   it "ignores an attribute with no struct" do
     Noir::RustRoutesMacro.extract("#[derive(Debug)]\nstruct A;\n#[routes::routes(routes(\"/a\" => get(a)))]\nfn f() {}").should be_empty
+  end
+
+  it "preserves URL separators inside route path strings" do
+    source = <<-RUST
+      #[routes::routes(routes(
+          "/proxy/http://service.test/items" => get(forward),
+      ))]
+      struct ProxyApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/proxy/http://service.test/items"]
+  end
+
+  it "skips nested block comments between route tokens" do
+    source = <<-RUST
+      #[routes::routes(routes(
+          "/items" /* ) outer /* ( nested */ comment */ => get(list),
+      ))]
+      struct ItemsApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.handler).should eq ["list"]
+  end
+
+  it "reads raw string route keys with embedded comment markers" do
+    source = <<-RUST
+      #[routes::routes(routes(
+          r#"/proxy/http://service.test/items"# => get(forward),
+      ))]
+      struct ProxyApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/proxy/http://service.test/items"]
+  end
+
+  it "does not treat delimiters inside raw route strings as macro delimiters" do
+    source = <<-RUST
+      #[routes::routes(routes(r#"/api/")/items"# => get(show)))]
+      struct Api;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/api/\")/items"]
+  end
+
+  it "does not split raw route strings at embedded commas" do
+    source = <<-RUST
+      #[routes::routes(routes(r#"/quoted/"comma,segment"# => get(show)))]
+      struct Api;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/quoted/\"comma,segment"]
+  end
+
+  it "ignores route attributes inside source strings and comments" do
+    source = <<-RUST
+      let sample = r#"#[routes::routes(routes("/string" => get(fake)))]
+      pub struct StringApi;"#;
+      /* #[routes::routes(routes("/block" => get(fake)))]
+         pub struct BlockApi; */
+      // #[routes::routes(routes("/line" => get(fake)))]
+      #[routes::routes(routes("/real" => get(real)))]
+      struct RealApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source).flat_map(&.entries.map(&.path)).should eq ["/real"]
+  end
+
+  it "does not let character literals hide following route attributes" do
+    source = <<-RUST
+      let quote = '"';
+      #[routes::routes(routes("/visible" => get(show)))]
+      struct VisibleApi;
+      RUST
+    Noir::RustRoutesMacro.extract(source).flat_map(&.entries.map(&.path)).should eq ["/visible"]
+  end
+
+  it "allows comments between route attributes and their owner" do
+    source = <<-RUST
+      #[routes::routes(routes("/real" => get(real)))]
+      /* comments may separate an outer attribute from its struct */
+      pub struct RealApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].owner.should eq("RealApi")
+  end
+
+  it "decodes Rust escapes in ordinary route keys" do
+    source = <<-'RUST'
+      #[routes::routes(routes("/users/\x7bid\x7d" => get(show)))]
+      struct UsersApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/users/{id}"]
+  end
+
+  it "removes Rust string line continuations from route keys" do
+    source = String.build do |io|
+      io << "#[routes::routes(routes(\"/api/"
+      io << '\\' << '\n'
+      io << "  users\" => get(show)))]\nstruct Api;"
+    end
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/api/users"]
   end
 end

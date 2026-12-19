@@ -1177,7 +1177,7 @@ module Analyzer::Rust
       module_parts = parts[0...-1]
 
       candidate_module_paths(current_path, module_parts).each do |candidate|
-        next unless File.exists?(candidate)
+        candidate = walked_path?(candidate) || next
 
         cache_key = "#{candidate}\0#{function_name}\0#{include_callee}"
         if context = handler_context_cache[cache_key]?
