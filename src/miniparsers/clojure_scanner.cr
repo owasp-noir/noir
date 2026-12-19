@@ -475,8 +475,11 @@ module Noir
     end
 
     def base_symbol(symbol : String) : String
-      parts = symbol.split('/')
-      parts.last? || symbol
+      if slash = symbol.rindex('/')
+        symbol[(slash + 1)..]
+      else
+        symbol
+      end
     end
 
     # `:name` segments of a route path, in order (duplicates kept).
