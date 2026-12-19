@@ -139,8 +139,7 @@ module Analyzer::Ruby
       rails_mounts = {} of String => String            # full constant -> Rails mount path
       full_names = {} of String => Set(String)         # class -> full constants it is defined as
 
-      all_files.each do |path|
-        next unless path.ends_with?(".rb")
+      get_files_by_extension(".rb").each do |path|
         next if ruby_non_production_path?(path)
         content = ruby_source(path)
         # Only base-class definitions (`Grape::API`) and aggregators
