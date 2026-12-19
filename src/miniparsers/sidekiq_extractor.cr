@@ -14,10 +14,10 @@ module Noir::SidekiqExtractor
     TS.parse_ruby(source) do |root|
       TS.walk(root) do |klass|
         next unless TS.node_type(klass) == "class" && (body = TS.field(klass, "body"))
-        name = AST.field_text(klass, "name", source).split("::").last
+        name = qualified_class_name(klass, source)
         next if name.empty?
         parent_text = AST.field_text(klass, "superclass", source).strip
-        parent = parent_text.split(/[<\s]+/).last?.try { |value| value.split("::").last? }
+        parent = parent_text.split(/[<\s]+/).last?.try(&.lchop("::"))
         parent = nil if parent == name
         worker = false
         queue_set = false
@@ -86,7 +86,7 @@ module Noir::SidekiqExtractor
           handler = current.handler
           params = current.params
         end
-        parent = current.parent.try { |name| by_name[name]? }
+        parent = sidekiq_parent(current, by_name)
         break unless parent
         current = parent
       end
@@ -95,5 +95,35 @@ module Noir::SidekiqExtractor
     end
 
     jobs
+  end
+
+  private def qualified_class_name(node : LibTreeSitter::TSNode, source : String) : String
+    raw = AST.field_text(node, "name", source).lchop("::")
+    return raw if raw.includes?("::")
+
+    scopes = [] of String
+    parent = TS.parent(node)
+    while parent
+      if TS.node_type(parent).in?("class", "module")
+        scope = AST.field_text(parent, "name", source).lchop("::")
+        scopes.unshift(scope) unless scope.empty?
+      end
+      parent = TS.parent(parent)
+    end
+    (scopes + [raw]).join("::")
+  end
+
+  private def sidekiq_parent(klass : ClassInfo, by_name : Hash(String, ClassInfo)) : ClassInfo?
+    parent_name = klass.parent || return
+    return by_name[parent_name]? if by_name.has_key?(parent_name)
+
+    scopes = klass.name.split("::")
+    scopes.pop
+    until scopes.empty?
+      candidate = "#{scopes.join("::")}::#{parent_name}"
+      return by_name[candidate]? if by_name.has_key?(candidate)
+      scopes.pop
+    end
+    nil
   end
 end
