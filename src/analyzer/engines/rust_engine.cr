@@ -476,9 +476,18 @@ module Analyzer::Rust
 
     private def self.skip_block_comment(bytes : Slice(UInt8), from : Int32) : Int32
       i = from + 2
+      depth = 1
       while i + 1 < bytes.size
-        return i + 2 if bytes[i] == '*'.ord && bytes[i + 1] == '/'.ord
-        i += 1
+        if bytes[i] == '/'.ord && bytes[i + 1] == '*'.ord
+          depth += 1
+          i += 2
+        elsif bytes[i] == '*'.ord && bytes[i + 1] == '/'.ord
+          depth -= 1
+          i += 2
+          return i if depth == 0
+        else
+          i += 1
+        end
       end
       bytes.size
     end
