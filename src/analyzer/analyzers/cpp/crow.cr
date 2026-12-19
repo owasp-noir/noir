@@ -69,10 +69,10 @@ module Analyzer::Cpp
       bp_prefixes = source.includes?("CROW_BP_ROUTE") ? blueprint_prefixes(source) : nil
 
       route_matches = [] of Tuple(Int32, Symbol, Regex::MatchData)
-      source.scan(BP_ROUTE_REGEX) { |match| route_matches << {match.byte_begin(0), :blueprint, match} }
-      source.scan(ROUTE_REGEX) { |match| route_matches << {match.byte_begin(0), :route, match} }
-      source.scan(ROUTE_DYNAMIC_REGEX) { |match| route_matches << {match.byte_begin(0), :dynamic, match} }
-      source.scan(WEBSOCKET_REGEX) { |match| route_matches << {match.byte_begin(0), :websocket, match} }
+      Noir::CppCalleeExtractor.each_code_match(source, BP_ROUTE_REGEX) { |match| route_matches << {match.byte_begin(0), :blueprint, match} }
+      Noir::CppCalleeExtractor.each_code_match(source, ROUTE_REGEX) { |match| route_matches << {match.byte_begin(0), :route, match} }
+      Noir::CppCalleeExtractor.each_code_match(source, ROUTE_DYNAMIC_REGEX) { |match| route_matches << {match.byte_begin(0), :dynamic, match} }
+      Noir::CppCalleeExtractor.each_code_match(source, WEBSOCKET_REGEX) { |match| route_matches << {match.byte_begin(0), :websocket, match} }
       route_matches.sort_by!(&.[0])
 
       route_matches.each do |route_offset, kind, route_match|
@@ -137,8 +137,12 @@ module Analyzer::Cpp
     end
 
     private def route_line?(line : String) : Bool
-      !!(line.match(ROUTE_REGEX) || line.match(BP_ROUTE_REGEX) ||
-        line.match(ROUTE_DYNAMIC_REGEX) || line.match(WEBSOCKET_REGEX))
+      found = false
+      {ROUTE_REGEX, BP_ROUTE_REGEX, ROUTE_DYNAMIC_REGEX, WEBSOCKET_REGEX}.each do |regex|
+        Noir::CppCalleeExtractor.each_code_match(line, regex) { found = true }
+        break if found
+      end
+      found
     end
 
     private def callees_for_route(source : String, path : String, search_start : Int32) : Array(Noir::CppCalleeExtractor::Entry)
@@ -186,11 +190,11 @@ module Analyzer::Cpp
     # prefix to its children (`blueprint.prefix_ = prefix_ + '/' + blueprint.prefix_`).
     private def blueprint_prefixes(source : String) : Hash(String, String)
       own = {} of String => String
-      source.scan(BLUEPRINT_DECL_REGEX) { |m| own[m[1]] = m[2] }
+      Noir::CppCalleeExtractor.each_code_match(source, BLUEPRINT_DECL_REGEX) { |m| own[m[1]] = m[2] }
       return own if own.empty?
 
       parent = {} of String => String
-      source.scan(BP_NEST_REGEX) do |m|
+      Noir::CppCalleeExtractor.each_code_match(source, BP_NEST_REGEX) do |m|
         par, child = m[1], m[2]
         # Only blueprint→blueprint nesting matters; `app.register_blueprint(bp)`
         # attaches `bp` to the app root, which carries no prefix.
