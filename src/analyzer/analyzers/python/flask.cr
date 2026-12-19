@@ -91,22 +91,17 @@ module Analyzer::Python
       fab = FabState.new
 
       # Sequential: blueprint/namespace maps accumulate across files.
-      # Pre-filter .py sources once (no site-packages/tests) instead of
-      # O(bases × files) path_under_root checks.
       python_files = python_source_files
       prefetch_flask_parses(python_files)
-      base_paths.each do |current_base_path|
-        state.app_instances[{current_base_path, "app"}] ||= "" # Common flask instance name
-        python_files.each do |path|
-          next unless path_under_root?(path, current_base_path)
-          @logger.debug "Analyzing #{path}"
+      base_paths.each { |base| state.app_instances[{base, "app"}] ||= "" } # Common Flask instance name
+      each_python_source do |path, current_base_path|
+        @logger.debug "Analyzing #{path}"
 
-          isolating_file_errors(path) do
-            file_content = fetch_file_content(path)
-            next unless flask_relevant_file?(path, file_content)
-            collect_flask_appbuilder_classes(path, current_base_path, file_content, fab)
-            analyze_flask_source(path, current_base_path, file_content, state)
-          end
+        isolating_file_errors(path) do
+          file_content = fetch_file_content(path)
+          next unless flask_relevant_file?(path, file_content)
+          collect_flask_appbuilder_classes(path, current_base_path, file_content, fab)
+          analyze_flask_source(path, current_base_path, file_content, state)
         end
       end
 
