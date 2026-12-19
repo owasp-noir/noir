@@ -1,5 +1,6 @@
 require "../../../models/analyzer"
 require "../../../minilexers/csharp_lexer"
+require "../../../utils/top_level_split"
 require "../../../utils/utils.cr"
 
 module Analyzer::Aspnet
@@ -428,7 +429,7 @@ module Analyzer::Aspnet
     private def signature_params(raw : String) : Array(String)
       names = [] of String
 
-      raw.split(',').each do |chunk|
+      Noir::TopLevelSplit.split(raw, ',', Noir::TopLevelSplit::Rules::CSHARP_PARAMS).each do |chunk|
         declaration = chunk.split(/\s+As\s+/i).first
         declaration = declaration.split('=').first.strip
         next if declaration.empty?
