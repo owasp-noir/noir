@@ -98,8 +98,8 @@ module Analyzer::Zig
           # args/yazap import needs alias/API-usage evidence below first.
           fetch_endpoint(endpoints, root_url, path, 1) if has_strong_marker
 
-          args_alias = has_args_import ? zig_args_alias(code_lines, comment_lines) : nil
-          scan_zig_args(code_lines, path, root_url, endpoints, args_alias) if args_alias
+          args_alias = has_args_import ? zig_args_alias(code, comment_stripped) : nil
+          scan_zig_args(code, code_lines, path, root_url, endpoints, args_alias) if args_alias
           yazap_cmd_urls = {} of String => String
 
           raw_lines.each_with_index do |line, index|
@@ -174,14 +174,11 @@ module Analyzer::Zig
     # Finds the local identifier bound to `@import("args")`, e.g. `argsParser`
     # in `const argsParser = @import("args");`. Returns nil if the file
     # doesn't declare one (no `@import("args")` evidence to extract from).
-    private def zig_args_alias(code_lines : Array(String), comment_lines : Array(String)) : String?
-      code_lines.each_with_index do |line, index|
-        if m = line.match(ARGS_IMPORT_CODE_RE)
-          comment_line = comment_lines[index]? || ""
-          source_fragment = comment_line[(m.begin(0) || 0)..]? || ""
-          if imported = source_fragment.match(ARGS_IMPORT_ALIAS_RE)
-            return m[1] if imported[1] == m[1]
-          end
+    private def zig_args_alias(code : String, comment_stripped : String) : String?
+      code.scan(ARGS_IMPORT_CODE_RE) do |m|
+        source_fragment = comment_stripped[(m.begin(0) || 0)..]? || ""
+        if imported = source_fragment.match(ARGS_IMPORT_ALIAS_RE)
+          return m[1] if imported[1] == m[1]
         end
       end
       nil
@@ -197,25 +194,27 @@ module Analyzer::Zig
     # name+type) instead of keeping only the first match, so a file with
     # more than one legitimate parse call doesn't silently drop fields from
     # the others.
-    private def scan_zig_args(lines : Array(String), path : String, root_url : String,
+    private def scan_zig_args(code : String, lines : Array(String), path : String, root_url : String,
                               endpoints : Hash(String, Endpoint), alias_name : String)
       named_re = Regex.new("\\b#{Regex.escape(alias_name)}\\.(?:parseForCurrentProcess|parse)\\s*\\(\\s*([A-Za-z_]\\w*)\\s*[,)]")
       inline_re = Regex.new("\\b#{Regex.escape(alias_name)}\\.(?:parseForCurrentProcess|parse)\\s*\\(\\s*struct\\s*\\{")
 
-      lines.each_with_index do |line, index|
-        if m = line.match(named_re)
-          struct_start = find_struct_start(lines, m[1])
-          next unless struct_start
-          fields = zig_args_struct_fields(lines, struct_start)
-          next if fields.empty?
-          ep = fetch_endpoint(endpoints, root_url, path, index + 1)
-          fields.each { |f| ep.push_param(Param.new(f, "", "flag")) }
-        elsif line.matches?(inline_re)
-          fields = zig_args_struct_fields(lines, index)
-          next if fields.empty?
-          ep = fetch_endpoint(endpoints, root_url, path, index + 1)
-          fields.each { |f| ep.push_param(Param.new(f, "", "flag")) }
-        end
+      code.scan(named_re) do |m|
+        struct_start = find_struct_start(lines, m[1])
+        next unless struct_start
+        fields = zig_args_struct_fields(lines, struct_start)
+        next if fields.empty?
+        line_no = code[0...(m.begin(0) || 0)].count('\n') + 1
+        ep = fetch_endpoint(endpoints, root_url, path, line_no)
+        fields.each { |f| ep.push_param(Param.new(f, "", "flag")) }
+      end
+
+      code.scan(inline_re) do |m|
+        line_no = code[0...(m.begin(0) || 0)].count('\n') + 1
+        fields = zig_args_struct_fields(lines, line_no - 1)
+        next if fields.empty?
+        ep = fetch_endpoint(endpoints, root_url, path, line_no)
+        fields.each { |f| ep.push_param(Param.new(f, "", "flag")) }
       end
     end
 
