@@ -174,4 +174,23 @@ describe "Phoenix channel topic resolution" do
 
     endpoints.should be_empty
   end
+
+  it "marks concatenated topic prefixes as wildcard routes" do
+    endpoints = scan_phoenix_channels({
+      "lib/socket.ex" => <<-ELIXIR,
+        defmodule App.Socket do
+          use Phoenix.Socket
+          channel "room:" <> _user_id, App.RoomChannel
+        end
+        ELIXIR
+      "lib/room_channel.ex" => <<-ELIXIR,
+        defmodule App.RoomChannel do
+          use Phoenix.Channel
+          def handle_in("ping", _payload, socket), do: {:noreply, socket}
+        end
+        ELIXIR
+    })
+
+    endpoints.should eq(["ws://room:*/ping"])
+  end
 end

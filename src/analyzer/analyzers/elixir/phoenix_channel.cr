@@ -23,7 +23,7 @@ module Analyzer::Elixir
     # `channel(\n  "room:*",\n  MyApp.RoomChannel\n)`. Run over the whole
     # file (`/m` anchors `^` at each line start); only the keyword has to
     # start its line.
-    CHANNEL_DECL = /^[ \t]*channel\s*\(?\s*["']([^"']+)["']\s*,\s*([\w.]+)/m
+    CHANNEL_DECL = /^[ \t]*channel\s*\(?\s*["']([^"']+)["'](\s*<>\s*[^,\n]+)?\s*,\s*([\w.]+)/m
 
     # `defmodule MyAppWeb.RoomChannel do`.
     DEFMODULE = /^\s*defmodule\s+([\w.]+)\s+do\b/
@@ -77,7 +77,10 @@ module Analyzer::Elixir
                    else
                      content
                    end
-          source.scan(CHANNEL_DECL) { |m| file_topics[m[2]] = m[1] }
+          source.scan(CHANNEL_DECL) do |m|
+            topic = m[2]? ? "#{m[1]}*" : m[1]
+            file_topics[m[3]] = topic
+          end
         end
         if content.matches?(CHANNEL_USE_EVIDENCE)
           collect_modules(content, path, file_modules)
