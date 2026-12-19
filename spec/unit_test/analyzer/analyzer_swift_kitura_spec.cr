@@ -216,6 +216,30 @@ describe "swift kitura analyzer" do
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
 
+  it "finds request params after long route handlers" do
+    instance = Analyzer::Swift::Kitura.new(create_test_options)
+    temp_dir = File.tempname("swift_kitura_late_param_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+    padding = (1..25).map { |index| "let value#{index} = #{index}" }.join('\n')
+
+    File.write(temp_file, <<-SWIFT)
+      import Kitura
+
+      let router = Router()
+      router.get("/late") { request, response, next in
+          #{padding}
+          let value = request.queryParameters["late"]
+          next()
+      }
+      SWIFT
+
+    instance.analyze_file(temp_file).first.not_nil!.params.map(&.name).should eq(["late"])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
   it "ignores request reads inside strings and comments" do
     instance = Analyzer::Swift::Kitura.new(create_test_options)
 
