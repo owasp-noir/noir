@@ -97,8 +97,8 @@ module Analyzer::Php
           # Commented-out options and env reads are not code. Robo's
           # `@command` tag lives in a docblock, so it alone reads the raw text.
           content = Noir::PhpCalleeExtractor.strip_comments(raw)
-          next unless cli_evidence?(content)
           code = Noir::PhpLexer.new(content).masked.join
+          next unless cli_evidence?(code)
 
           binary = php_binary_name(path)
           root_url = "cli://#{binary}"
@@ -122,8 +122,7 @@ module Analyzer::Php
       @result
     end
 
-    private def cli_evidence?(content : String) : Bool
-      code = Noir::PhpLexer.new(content).masked.join
+    private def cli_evidence?(code : String) : Bool
       code.includes?("Symfony\\Component\\Console") || code.matches?(/\bextends\s+Command\b/) ||
         code.matches?(AS_COMMAND_OPEN) || code.matches?(/\bgetopt\s*\(/) || code.matches?(/\$argv\s*\[/) ||
         code.includes?("League\\CLImate") || code.includes?("Minicli\\") ||
