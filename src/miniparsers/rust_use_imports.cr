@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./rust_cfg"
 
 # What a Rust file's top-level items bring into scope, read from the tree:
 #
@@ -40,7 +41,6 @@ module Noir::RustUseImports
 
   STR_TYPE_RE = /\A&(?:'static)?str\z/
 
-  CFG_TEST_RE  = /\A#\[\s*cfg\s*\(\s*(?:test|all\s*\((?:[^()\]]|\([^()]*\))*?(?<![\w"])test(?![\w"])(?:[^()\]]|\([^()]*\))*\))\s*\)\s*\]\z/
   PATH_ATTR_RE = /\A#\[\s*path\s*=\s*"([^"]+)"\s*\]\z/
 
   def self.parse(source : String) : Imports
@@ -57,7 +57,7 @@ module Noir::RustUseImports
         next if type == "line_comment" || type == "block_comment"
         item_attrs = attrs
         attrs = [] of String
-        next if item_attrs.any?(&.matches?(CFG_TEST_RE))
+        next if item_attrs.any? { |attr| RustCfg.test_only_attribute?(attr) }
         case type
         when "use_declaration"
           arg = Noir::TreeSitter.field(item, "argument") || next
