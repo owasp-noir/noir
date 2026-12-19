@@ -169,6 +169,21 @@ describe Analyzer::Dart::GetServer do
     endpoints, _ = scan_dart({"lib/routes.dart" => source}, analyzer: Analyzer::Dart::GetServer)
     endpoints.map(&.url).uniq!.should eq(["/users", "/admin"])
   end
+
+  it "does not fall back from an unknown qualified constant to a bare name" do
+    source = <<-DART
+      class UserRoutes {
+        static const String HOME = '/users';
+      }
+      final pages = [
+        GetPage(name: MissingRoutes.HOME, page: () => MissingPage()),
+        GetPage(name: UserRoutes.HOME, page: () => UserPage()),
+      ];
+      DART
+
+    endpoints, _ = scan_dart({"lib/routes.dart" => source}, analyzer: Analyzer::Dart::GetServer)
+    endpoints.map(&.url).uniq!.should eq(["/users"])
+  end
 end
 
 describe Analyzer::Dart::Http do

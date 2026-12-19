@@ -110,8 +110,10 @@ module Analyzer::Dart
     end
 
     private def constant_key(reference : String, const_map : Hash(String, String)) : String
-      stripped = reference.strip
-      const_map.has_key?(stripped) ? stripped : stripped.split('.').last
+      # Keep qualified references qualified: falling back from a missing
+      # `MissingRoutes.HOME` to an unrelated bare `HOME` creates a bogus
+      # route when another class happens to use that constant name.
+      reference.strip
     end
 
     # Resolve constant-to-constant interpolation to a fixpoint (a few
