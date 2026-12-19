@@ -268,7 +268,7 @@ module Analyzer::Lua
                          {} of String => Noir::LuaCalleeExtractor::FunctionBody
                        end
 
-      alt = info.route_vars.to_a.map { |v| Regex.escape(v) }.join("|")
+      alt = info.route_vars.to_a.sort!.map { |v| Regex.escape(v) }.join("|")
       pattern = @route_regexes[alt] ||= /\b(#{alt})\s*[:.]\s*(get|post|put|delete|patch|head|options|trace|all)\s*\(\s*(['"])([^'"]*)\3/
 
       info.cleaned.scan(pattern) do |match|
