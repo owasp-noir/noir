@@ -41,9 +41,10 @@ module Analyzer::Go
     def analyze
       locator = CodeLocator.instance
       proto_files = locator.all(Noir::LocatorKeys::GRPC_PROTO)
+      file_contents = read_package_file_contents
 
       unless proto_files.empty?
-        service_mounts = discover_service_mounts
+        service_mounts = discover_service_mounts(file_contents)
 
         proto_files.each do |proto_file|
           # Same gate as the gRPC analyzer: a proto under testdata/ or
@@ -67,7 +68,7 @@ module Analyzer::Go
       # proto-driven endpoints (params/streaming) win when both exist.
       seen_urls = Set(String).new
       @result.each { |ep| seen_urls << ep.url }
-      discover_connect_go_endpoints(seen_urls)
+      discover_connect_go_endpoints(seen_urls, file_contents)
 
       @result
     end
@@ -76,11 +77,9 @@ module Analyzer::Go
     # emits one Connect endpoint per fully-qualified route not already
     # covered by a proto. Streaming is recovered from the matching
     # `connect.NewXxxHandler(XxxProcedure, ...)` constructor.
-    private def discover_connect_go_endpoints(seen_urls : Set(String))
-      get_files_by_extension(".go").each do |path|
-        next if go_test_path?(path)
+    private def discover_connect_go_endpoints(seen_urls : Set(String), file_contents : Hash(String, String))
+      file_contents.each do |path, content|
         begin
-          content = read_file_content(path)
           next unless content_matches?(content, IMPORT_MARKER_RE)
           next unless content_matches?(content, PROCEDURE_MARKER_RE)
 
@@ -126,13 +125,11 @@ module Analyzer::Go
     # the proto service base name (`UserService`) to the first
     # `(file, line)` registration found. Used downstream to attach a
     # code path to the Go mount point in addition to the proto file.
-    private def discover_service_mounts : Hash(ServiceMountKey, ServiceMount)
+    private def discover_service_mounts(file_contents : Hash(String, String)) : Hash(ServiceMountKey, ServiceMount)
       mounts = {} of ServiceMountKey => ServiceMount
       begin
-        get_files_by_extension(".go").each do |path|
-          next if go_test_path?(path)
+        file_contents.each do |path, content|
           base_path = configured_base_for(path)
-          content = read_file_content(path)
           next unless content_matches?(content, IMPORT_OR_HANDLER_RE)
           content.each_line.with_index do |line, index|
             if match = line.match(HANDLER_NAME_REGEX)
