@@ -66,6 +66,7 @@ module Analyzer::Erlang
     METHOD_BINARY_REGEX           = /(?:<<\s*"([A-Za-z]+)"\s*>>|~[bB]?"([A-Za-z]+)")/
     REQ_METHOD_REGEX              = /cowboy_req:method\s*\(/
     METHOD_CASE_BRANCH_REGEX      = /(?:\bof|;)\s*(?:<<\s*"([A-Z]+)"\s*>>|~[bB]?"([A-Z]+)")\s*->/
+    METHOD_FUNCTION_HEAD_REGEX    = /^[ \t]*[a-z][A-Za-z0-9_@]*\s*\(\s*(?:'([A-Z]+)'|<<\s*"([A-Z]+)"\s*>>|~[bB]?"([A-Z]+)")\s*,/m
     COWBOY_REST_REGEX             = /(?:-(?:behaviour|behavior)\s*\(\s*cowboy_rest\s*\)|\{\s*cowboy_rest\s*,)/
 
     BINDING_REGEX        = /cowboy_req:binding\s*\(\s*(?:'((?:[^'\\]|\\.)*)'|([a-z][A-Za-z0-9_@]*))/
@@ -433,8 +434,14 @@ module Analyzer::Erlang
 
       # A plain handler branches on `cowboy_req:method/1` instead. Cowboy
       # always returns uppercase HTTP verb binaries (`<<"GET">>`), so require
-      # clause heads rather than every uppercase binary in a JSON response.
+      # function and case clause heads rather than every uppercase binary in
+      # a JSON response. Some handlers pass the method into a helper function
+      # instead of branching in a `case` expression.
       if content.matches?(REQ_METHOD_REGEX)
+        content.scan(METHOD_FUNCTION_HEAD_REGEX) do |clause|
+          verb = clause[1]? || clause[2]? || clause[3]?
+          methods << verb if verb && HTTP_VERBS.includes?(verb) && seen.add?(verb)
+        end
         content.scan(METHOD_CASE_BRANCH_REGEX) do |binary|
           verb = binary[1]? || binary[2]?
           methods << verb if verb && HTTP_VERBS.includes?(verb) && seen.add?(verb)
