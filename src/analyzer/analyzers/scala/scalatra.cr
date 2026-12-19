@@ -76,13 +76,14 @@ module Analyzer::Scala
 
       lines.each_with_index do |_line, index|
         stripped_line = (code_lines[index]? || "").strip
+        structural_line = masked_lines[index]? || ""
 
         # Match Scalatra route definitions: get("/path") { ... }
         ROUTE_PATTERNS.each do |method, route_pattern|
           # Match: get("/users/:id") { ... } and get("/users", operation(...)) { ... }
           # Ensure it's not a method call on an object (e.g., cookies.get)
           next unless stripped_line.includes?(method)
-          if route_match = stripped_line.match(route_pattern)
+          stripped_line.scan(route_pattern) do |route_match|
             route_path = route_match[1]
             # Only process if it looks like a URL path (starts with /)
             next unless route_path.starts_with?("/")
@@ -95,7 +96,12 @@ module Analyzer::Scala
             endpoint.push_param(Param.new("splat", "", "path")) if route_path.includes?('*')
 
             # Extract parameters from the route block
-            block = extract_block_from_index(code_lines, masked_lines, index)
+            opening = structural_line.index('{', route_match.end(0) || 0)
+            block = if opening
+                      extract_scala_brace_block_with_end_at(code_lines, masked_lines, index, opening).try { |found| {found[0], found[1]} }
+                    else
+                      extract_block_from_index(code_lines, masked_lines, index)
+                    end
             block_content = block ? block[0] : ""
             extract_params_from_block(endpoint, block_content)
             attach_route_callees(endpoint, block_content, path, block[1]) if include_callee && block
