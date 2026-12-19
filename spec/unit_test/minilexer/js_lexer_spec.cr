@@ -149,6 +149,35 @@ describe Noir::JSLexer do
       tokens.map(&.type).should eq([:identifier, :unknown, :identifier, :unknown, :identifier])
     end
 
+    it "distinguishes private names from ordinary identifiers and keywords" do
+      # @internationalized/date 3.8.2 declares #type in CalendarDate.ts.
+      tokens = Noir::JSLexer.new("class C { #type; #return; #δ2; }").tokenize
+      names = tokens.select { |token| token.type == :private_identifier }
+      names.map(&.value).should eq(%w[#type #return #δ2])
+      names.map(&.position).should eq([10, 17, 26])
+      tokens.select { |token| token.type == :identifier }.map(&.value).should eq(["C"])
+    end
+
+    it "keeps a hash separate without a valid private name" do
+      tokens = Noir::JSLexer.new("#1 # x #").tokenize
+      tokens.map(&.type).should eq([:unknown, :number, :unknown, :identifier, :unknown])
+    end
+
+    it "ignores the semver 7.8.5 hashbang only at the start of the file" do
+      code = "#!/usr/bin/env node\nconst x = '#!';"
+      tokens = Noir::JSLexer.new(code).tokenize
+      tokens.map(&.value).should eq(%w[const x = #! ;])
+      tokens.first.position.should eq(20)
+      Noir::JSLexer.new("x\n#!y").tokenize.last.value.should eq("y")
+    end
+
+    it "ends hashbangs and line comments at JavaScript line terminators" do
+      ["\r", "\r\n", "\n", "\u2028", "\u2029"].each do |ending|
+        code = "#!node#{ending}first // note#{ending}second"
+        Noir::JSLexer.new(code).tokenize.map(&.value).should eq(%w[first second])
+      end
+    end
+
     it "tokenizes single line comments" do
       lexer = Noir::JSLexer.new("// this is a comment\nvar x")
       tokens = lexer.tokenize

@@ -97,6 +97,15 @@ module Noir
         when '='
           add_token(:assign, "=")
           advance
+        when '#'
+          if @position == 0 && peek == '!'
+            skip_line_comment
+          elsif identifier_start?(peek)
+            tokenize_identifier(private_name: true)
+          else
+            add_token(:unknown, "#")
+            advance
+          end
         when '/'
           if peek == '/' && !JSLiteralScanner.url_slashes?(@chars, @position) # Single line comment
             skip_line_comment
@@ -143,12 +152,12 @@ module Noir
     end
 
     private def skip_line_comment
-      # Skip the //
+      # Skip // or #!
       advance
       advance
 
       # Skip until end of line or end of file
-      while @current_char != '\n' && @current_char != '\0'
+      until @current_char.in?('\n', '\r', '\u2028', '\u2029', '\0')
         advance
       end
     end
@@ -313,13 +322,18 @@ module Noir
       identifier_start?(char) || char.to_s.matches?(OTHER_PART)
     end
 
-    private def tokenize_identifier
+    private def tokenize_identifier(private_name = false)
       start = @position
+      advance if private_name # Include the leading hash in the token.
       advance
       while identifier_part?(@current_char)
         advance
       end
       identifier = token_text(start)
+      if private_name
+        add_token(:private_identifier, identifier)
+        return
+      end
 
       # Check if it's a keyword
       case identifier
