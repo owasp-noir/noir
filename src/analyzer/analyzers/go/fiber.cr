@@ -35,8 +35,8 @@ module Analyzer::Go
       end
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
-        content = file_contents[path]? || read_file_content(path)
+        content = file_contents[path]?
+        next unless content
         dir = File.dirname(path)
         next unless framework_route_source_candidate?(content, dir, framework_dirs, IMPORT_MARKER, ["Add", "Static"])
         lines = GoEngine.strip_comments(content).lines
