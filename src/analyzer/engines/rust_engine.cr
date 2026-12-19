@@ -748,11 +748,7 @@ module Analyzer::Rust
     end
 
     protected def local_function_ref(ref : String) : String
-      parts = ref.gsub(/\s+/, "").split("::").reject(&.empty?)
-      if parts.first? == "crate" || parts.first? == "self"
-        parts.shift
-      end
-      parts.join("::")
+      ref.gsub(/\s+/, "")
     end
 
     # 1-based line of a method call's name. A chained call node starts at
