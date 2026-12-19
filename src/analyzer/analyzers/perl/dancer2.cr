@@ -104,6 +104,7 @@ module Analyzer::Perl
       routes.each_with_index do |route, idx|
         search_limit = decl_offsets[idx + 1]? || content.size
         body = body_for_route(content, route, search_limit, named_bodies)
+        body_code = body.try { |body_text, _| body_text.lines.map { |line| PerlEngine.strip_line_comment(line) }.join('\n') }
 
         path_params = Noir::URLPath.params(route.url, Noir::URLPath::COLON_ASCII, Noir::URLPath::NAMED_CAPTURE)
 
@@ -114,8 +115,8 @@ module Analyzer::Perl
           # Legacy `param`/`params` accessors bucket by HTTP method (query
           # vs form), so an `any` route's params must be resolved per
           # generated method rather than once for the first method.
-          if body
-            extract_params_from_body(body[0], method).each { |param| endpoint.push_param(param) unless param.name.empty? }
+          if body_code
+            extract_params_from_body(body_code, method).each { |param| endpoint.push_param(param) unless param.name.empty? }
           end
 
           if include_callee && body
