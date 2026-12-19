@@ -232,6 +232,7 @@ module Analyzer::Specification
       path_item.each do |method, method_obj|
         key = method.to_s
         if key.downcase == "additionaloperations"
+          next unless oas32
           next unless ops = method_obj.as_h?
           ops.each do |name, op|
             yield name.to_s, op
