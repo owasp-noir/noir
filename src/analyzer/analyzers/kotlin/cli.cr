@@ -38,13 +38,14 @@ module Analyzer::Kotlin
     # picocli annotations may sit above the class/property they decorate or
     # wrap across lines when names, descriptions, or subcommands are added.
     # Match their starts and use bounded lookahead for the declaration.
-    PICOCLI_COMMAND_START = /@Command\s*\(/
-    PICOCLI_NAME          = /\bname\s*=\s*"([^"]+)"/
-    PICOCLI_CLASS         = /\bclass\s+(\w+)\b/
-    PICOCLI_OPTION_START  = /@Option\s*\(/
-    PICOCLI_PARAMS        = /@Parameters\b/
-    PICOCLI_PROPERTY      = /\b(?:var|val)\s+(\w+)\s*:/
-    PICOCLI_DECLARATION   = /^\s*(?:(?:lateinit|private|public|protected|internal|override|open)\s+)*(?:var|val)\s+(\w+)\s*:/
+    PICOCLI_COMMAND_START       = /@Command\s*\(/
+    PICOCLI_NAME                = /\bname\s*=\s*"([^"]+)"/
+    PICOCLI_CLASS               = /\bclass\s+(\w+)\b/
+    PICOCLI_OPTION_START        = /@Option\s*\(/
+    PICOCLI_PARAMS              = /@Parameters\b/
+    PICOCLI_PROPERTY            = /\b(?:var|val)\s+(\w+)\s*:/
+    PICOCLI_DECLARATION         = /^\s*(?:(?:lateinit|private|public|protected|internal|override|open)\s+)*(?:var|val)\s+(\w+)\s*:/
+    MAX_PICOCLI_LOOKAHEAD_LINES = 64
 
     GET_ENV      = /\bSystem\.getenv\s*\(\s*"([^"]+)"\s*\)/
     GET_ENV_CALL = /\bSystem\.getenv\s*\(/
@@ -129,7 +130,7 @@ module Analyzer::Kotlin
             pending_picocli_command_name = nil
           else
             picocli_command_wait += 1
-            awaiting_picocli_command = false if picocli_command_wait > 8
+            awaiting_picocli_command = false if picocli_command_wait > MAX_PICOCLI_LOOKAHEAD_LINES
           end
         end
 
@@ -228,13 +229,14 @@ module Analyzer::Kotlin
 
     # Joins a picocli annotation body starting at the `(` on `lines[start]`
     # through the matching `)`, so a `@Command(` whose `name = "..."` wraps
-    # onto a later line is still captured. Bounded to a few lines.
+    # onto a later line is still captured. The bound allows long descriptions
+    # while preventing a malformed annotation from scanning the whole file.
     private def picocli_join_body(lines : Array(String), structure_lines : Array(String), start : Int32) : String
       text = String::Builder.new
       depth = 0
       started = false
       li = start
-      while li < lines.size && li - start <= 10
+      while li < lines.size && li - start <= MAX_PICOCLI_LOOKAHEAD_LINES
         lines[li].each_char_with_index do |ch, char_index|
           structural_char = structure_lines[li][char_index]?
           if structural_char == '('
