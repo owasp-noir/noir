@@ -91,6 +91,11 @@ module Analyzer::Kotlin
       spring_route_marker_in_code?(Noir::KotlinSourceMask.visible(content))
     end
 
+    def self.potential_functional_router_file?(content : String) : Bool
+      return false unless content.matches?(FUNCTIONAL_ROUTER_MARKER_RE)
+      Noir::KotlinSourceMask.visible(content).matches?(FUNCTIONAL_ROUTER_MARKER_RE)
+    end
+
     private struct SpringInterfaceRouteEntry
       getter route : SpringRoute
       getter path : String
@@ -616,7 +621,7 @@ module Analyzer::Kotlin
     end
 
     private def kotlin_functional_router_file?(content : String) : Bool
-      content.matches?(FUNCTIONAL_ROUTER_MARKER_RE)
+      self.class.potential_functional_router_file?(content)
     end
 
     private def kotlin_spring_route_candidate_file?(content : String) : Bool

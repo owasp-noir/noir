@@ -129,3 +129,11 @@ describe "Analyzer::Kotlin::Spring.source_has_route_marker?" do
     Analyzer::Kotlin::Spring.source_has_route_marker?("@GetMapping(\"/live\") fun live() = \"\"").should be_true
   end
 end
+
+describe "Analyzer::Kotlin::Spring.potential_functional_router_file?" do
+  it "rejects functional-router markers found only in comments and strings" do
+    Analyzer::Kotlin::Spring.potential_functional_router_file?("// coRouter { }").should be_false
+    Analyzer::Kotlin::Spring.potential_functional_router_file?("val docs = \"\"\"router { GET(\\\"/fake\\\") }\"\"\"").should be_false
+    Analyzer::Kotlin::Spring.potential_functional_router_file?("import org.springframework.web.reactive.function.server.coRouter").should be_true
+  end
+end
