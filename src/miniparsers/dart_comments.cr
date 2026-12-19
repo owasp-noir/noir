@@ -86,6 +86,9 @@ module Noir::DartComments
         escaped = false
       elsif !raw && char == '\\'
         escaped = true
+      elsif !raw && char == '$' && chars[i + 1]? == '{'
+        i = interpolation_end(chars, i + 2)
+        next
       elsif triple
         return i + 3 if char == quote && chars[i + 1]? == quote && chars[i + 2]? == quote
       elsif char == quote
@@ -95,6 +98,58 @@ module Noir::DartComments
     end
 
     chars.size
+  end
+
+  private def self.interpolation_end(chars : Array(Char), start : Int32) : Int32
+    depth = 1
+    i = start
+
+    while i < chars.size
+      if raw_string_prefix?(chars, i)
+        i = string_end(chars, i + 1, raw: true)
+      elsif quote?(chars[i])
+        i = string_end(chars, i, raw: false)
+      elsif chars[i] == '/' && chars[i + 1]? == '/'
+        i += 2
+        while i < chars.size && chars[i] != '\n'
+          i += 1
+        end
+      elsif chars[i] == '/' && chars[i + 1]? == '*'
+        i = skip_block_comment(chars, i)
+      else
+        case chars[i]
+        when '{'
+          depth += 1
+        when '}'
+          depth -= 1
+          return i + 1 if depth == 0
+        else
+          # Continue through the interpolation expression.
+        end
+        i += 1
+      end
+    end
+
+    chars.size
+  end
+
+  private def self.skip_block_comment(chars : Array(Char), start : Int32) : Int32
+    depth = 1
+    i = start + 2
+    while i < chars.size
+      if chars[i] == '/' && chars[i + 1]? == '*'
+        depth += 1
+        i += 2
+      elsif chars[i] == '*' && chars[i + 1]? == '/'
+        depth -= 1
+        i += 2
+        return i if depth == 0
+      else
+        i += 1
+      end
+    end
+
+    i
   end
 
   private def self.append_range(result : String::Builder, chars : Array(Char), start : Int32, finish : Int32, mask : Bool)

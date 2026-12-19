@@ -49,4 +49,16 @@ describe Noir::DartComments do
 
     matches.map { |index| Noir::DartComments.code_at?(source_chars, code_chars, index) }.should eq([false, true])
   end
+
+  it "tracks nested quoted strings inside interpolation expressions" do
+    source = <<-DART
+      final sample = "${format("/*literal comment*/")}"; // trailing comment
+      real();
+      DART
+    stripped = Noir::DartComments.strip(source)
+
+    stripped.should contain(%q(${format("/*literal comment*/")}))
+    stripped.should contain("real()")
+    stripped.should_not contain("trailing comment")
+  end
 end
