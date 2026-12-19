@@ -11,6 +11,7 @@
 ;; :cmds sibling, and :cmds itself has two segments ("docker" "start").
 (def table
   [{:spec {:detach {:coerce :boolean}
+           :validate {:fn #(= \} %)}
            :verbose {:desc "extra logging"}}
     :cmds ["docker" "start"]
     :fn start-cmd}

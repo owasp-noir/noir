@@ -53,8 +53,8 @@ module Analyzer::Clojure
           # stale cursor would misattribute options to the wrong (or a
           # previous) subcommand. Each `:spec` map's options are only ever
           # attributed to the `:cmds` entry that structurally encloses it.
-          if content.includes?("babashka.cli")
-            collect_babashka_dispatch(content, root_url, path, endpoints)
+          if code.includes?("babashka.cli")
+            collect_babashka_dispatch(source_lines, root_url, path, endpoints)
           end
 
           source_lines.each_line.with_index do |line, index|
@@ -157,6 +157,8 @@ module Analyzer::Clojure
           i = Noir::ClojureScanner.skip_comment(content, i, spec_close)
         when '"'
           i = Noir::ClojureScanner.skip_string(content, i, spec_close)
+        when '\\'
+          i = Noir::ClojureScanner.skip_char_literal(content, i, spec_close)
         when '{'
           depth += 1
         when '}'
@@ -187,6 +189,8 @@ module Analyzer::Clojure
           i = Noir::ClojureScanner.skip_comment(content, i, limit)
         when '"'
           i = Noir::ClojureScanner.skip_string(content, i, limit)
+        when '\\'
+          i = Noir::ClojureScanner.skip_char_literal(content, i, limit)
         when '{'
           stack.push(i)
         when '}'
