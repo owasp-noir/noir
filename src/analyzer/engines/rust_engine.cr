@@ -241,7 +241,7 @@ module Analyzer::Rust
       # `cfg(test)`, or `cfg(all(.., test, ..))` with `test` a direct operand
       # of `all` (inside `not(..)` / `any(..)` it does not gate to tests).
       pattern = /\#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\((?:[^()\]]|\([^()]*\))*?(?<![\w"])test(?![\w"])(?:[^()\]]|\([^()]*\))*\))\s*\)\s*\]/
-      source.scan(pattern) do |match|
+      rust_code_view(source).scan(pattern) do |match|
         # Byte offset: the scan below and tree-sitter's ranges are both in
         # bytes, and `begin` counts chars, so non-ASCII text above the
         # attribute shifted the region back over production code.
@@ -265,6 +265,41 @@ module Analyzer::Rust
         merged << region
       end
       merged
+    end
+
+    # Keep byte offsets stable while blanking comments and literals. The cfg
+    # regex then sees attributes in Rust code, not examples in docs, comments,
+    # or route strings.
+    private def self.rust_code_view(source : String) : String
+      bytes = source.to_slice
+      String.build do |io|
+        i = 0
+        while i < bytes.size
+          c = bytes[i]
+          finish =
+            if c == '"'.ord
+              skip_string_literal(bytes, i)
+            elsif c == '\''.ord
+              skip_char_or_lifetime(bytes, i)
+            elsif c == '/'.ord && i + 1 < bytes.size && bytes[i + 1] == '/'.ord
+              skip_line_comment(bytes, i)
+            elsif c == '/'.ord && i + 1 < bytes.size && bytes[i + 1] == '*'.ord
+              skip_block_comment(bytes, i)
+            elsif c == 'r'.ord || c == 'b'.ord
+              try_skip_raw_string(bytes, i)
+            end
+
+          if finish && finish > i
+            while i < finish
+              io.write_byte(bytes[i] == '\n'.ord ? '\n'.ord.to_u8 : ' '.ord.to_u8)
+              i += 1
+            end
+          else
+            io.write_byte(c)
+            i += 1
+          end
+        end
+      end
     end
 
     def self.inside_test_region?(node : LibTreeSitter::TSNode, regions : Array(Tuple(Int32, Int32))) : Bool
