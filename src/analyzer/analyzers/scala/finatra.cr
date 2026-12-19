@@ -54,9 +54,14 @@ module Analyzer::Scala
             url = Noir::URLPath.join(url, normalize_scala_route_interpolations(m[2]))
             endpoint = Endpoint.new(url, m[1].upcase, Details.new(PathInfo.new(path, index + 1)))
             url.scan(/:(\w+|\*)/) { |pm| endpoint.push_param(Param.new(pm[1], "", "path")) }
-            opening = (masked[index]? || "").index('{', m.end(0) || 0)
+            route_end = m.end(0) || 0
+            next_route = line.match(ROUTE_RE, route_end)
+            opening = (masked[index]? || "").index('{', route_end)
+            opening = nil if opening && next_route && (next_route.begin(0) || 0) < opening
             block = if opening
                       extract_scala_brace_block_with_end_at(code, masked, index, opening).try { |found| {found[0], found[1]} }
+                    elsif next_route
+                      nil
                     else
                       extract_scala_brace_block(code, masked, index)
                     end

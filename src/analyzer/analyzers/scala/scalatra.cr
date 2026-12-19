@@ -97,9 +97,14 @@ module Analyzer::Scala
             endpoint.push_param(Param.new("splat", "", "path")) if route_path.includes?('*')
 
             # Extract parameters from the route block
-            opening = structural_line.index('{', route_match.end(0) || 0)
+            route_end = route_match.end(0) || 0
+            next_route = code_line.match(ROUTE_CANDIDATE_RE, route_end)
+            opening = structural_line.index('{', route_end)
+            opening = nil if opening && next_route && (next_route.begin(0) || 0) < opening
             block = if opening
                       extract_scala_brace_block_with_end_at(code_lines, masked_lines, index, opening).try { |found| {found[0], found[1]} }
+                    elsif next_route
+                      nil
                     else
                       extract_block_from_index(code_lines, masked_lines, index)
                     end
