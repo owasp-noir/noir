@@ -274,6 +274,23 @@ describe "Ruby route gaps" do
     endpoints.should be_empty
   end
 
+  it "does not treat quoted Roda route calls as endpoints" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => %(source "https://rubygems.org"\ngem "roda"\n),
+      "app.rb"  => <<-RUBY,
+        require 'roda'
+        route do |r|
+          hint = "r.get '/quoted' do"
+          r.get '/real' do
+          end
+        end
+        RUBY
+    })
+
+    find_ep(endpoints, "GET", "/real")
+    endpoints.map(&.url).should_not contain("/quoted")
+  end
+
   it "merges a Rails action's helper params in the order the helpers are defined" do
     endpoints = scan_ruby_tree({
       "Gemfile"                               => RAILS_GEMFILE,
