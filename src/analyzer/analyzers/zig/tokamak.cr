@@ -62,12 +62,11 @@ module Analyzer::Zig
     ROUTE_FN_RE     = /pub\s+fn\s+@"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(\/[^"]*)"/
     ROUTE_CONST_RE  = /pub\s+const\s+@"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(\/[^"]*)"/
     STRUCT_DECL_RE  = /(?:^|[^A-Za-z0-9_.])(?:pub\s+)?const\s+([A-Za-z_]\w*)\s*=\s*struct\s*\{/
-    IMPORT_RE       = /(?:pub\s+)?(?:const|var)\s+([A-Za-z_]\w*)\s*=\s*@import\(\s*"([^"]+\.zig)"\s*\)/
-    # Cheap whole-file route gate. One precompiled `Regex.union` scan (PCRE2
-    # JIT) replaces five naive `String#includes?` char scans and rejects a
-    # non-route file in a single pass instead of running all five. Equivalent
-    # to the OR-of-substrings it replaces (union escapes each literal).
-    ROUTE_FILE_RE = Regex.union("tk.Route", ".group(", ".router(", "pub fn @\"", "pub const @\"")
+    IMPORT_RE       = /(?:pub\s+)?(?:const|var)\s+([A-Za-z_]\w*)\s*=\s*@import\s*\(\s*"([^"]+\.zig)"\s*\)/
+    # Cheap whole-file route gate that accepts ordinary whitespace around
+    # group and router calls.
+    ROUTE_FILE_RE          = /tk\.Route|\.group\s*\(|\.router\s*\(|pub fn @\"|pub const @\"/
+    ROUTER_MOUNT_SIGNAL_RE = /\.router\s*\(/
 
     private record GroupFrame, prefix : String, close : Int32
     # A `.router(...)` mount targeting a controller file. `scope` is the struct
@@ -120,7 +119,7 @@ module Analyzer::Zig
       mounts = Hash(String, Array(RouterMount)).new
       files.each do |path|
         content = read_file_content(path)
-        next unless content.includes?(".router(")
+        next unless content.matches?(ROUTER_MOUNT_SIGNAL_RE)
         # `strip_comments` keeps string contents, so `{`/`}` inside a literal
         # would corrupt brace matching. `strip_non_code` blanks strings at the
         # same offsets, so it is the right char array for `find_matching`.
