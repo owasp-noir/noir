@@ -5,6 +5,7 @@ module Noir::RustCfg
   alias Possibility = NamedTuple(can_be_true: Bool, can_be_false: Bool)
 
   def self.test_only_attribute?(text : String) : Bool
+    return false unless text.includes?("cfg")
     Parser.new(text).test_only_attribute?
   end
 
