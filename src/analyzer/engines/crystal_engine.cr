@@ -143,7 +143,8 @@ module Analyzer::Crystal
     protected def crystal_path_constants(lines : Array(String)) : Hash(String, String)
       constants = {} of String => String?
       lines.each do |line|
-        next unless line.includes?('=')
+        content = line.lstrip
+        next if content.empty? || !content[0].in?('A'..'Z') || !content.includes?('=')
         next unless match = Noir::CrystalCalleeExtractor.strip_comment(line).match(CRYSTAL_PATH_CONSTANT_RE)
 
         name, value = match[1], match[2]
