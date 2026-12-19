@@ -110,11 +110,13 @@ module Noir
           end
         when '0'..'9'
           tokenize_number
-        when 'a'..'z', 'A'..'Z', '_', '$'
-          tokenize_identifier
         else
-          add_token(:unknown, @current_char.to_s)
-          advance
+          if identifier_start?(@current_char)
+            tokenize_identifier
+          else
+            add_token(:unknown, @current_char.to_s)
+            advance
+          end
         end
       end
 
@@ -282,9 +284,9 @@ module Noir
       add_token(:template_literal, template_value)
     end
 
-    # Identifiers and numbers contain only ASCII. On ASCII input the
-    # character offsets are also byte offsets. Otherwise copy just this
-    # token from the indexed chars to avoid walking the source prefix.
+    # On ASCII input the character offsets are also byte offsets.
+    # Otherwise copy just this token from the indexed chars to avoid
+    # walking the source prefix.
     private def token_text(start : Int32) : String
       length = @position - start
       if source = @ascii_source
@@ -295,9 +297,26 @@ module Noir
       end
     end
 
+    # ECMAScript uses Unicode ID_Start and ID_Continue plus $, _ and
+    # join controls. Use categories supported by older PCRE2 versions.
+    # U+2E2F is a letter excluded by Pattern_Syntax.
+    OTHER_START = /[\p{Nl}\x{1885}\x{1886}\x{2118}\x{212E}\x{309B}\x{309C}]/
+    OTHER_PART  = /[\p{Mn}\p{Mc}\p{Nd}\p{Pc}\x{B7}\x{387}\x{1369}-\x{1371}\x{19DA}\x{200C}\x{200D}\x{30FB}\x{FF65}]/
+
+    private def identifier_start?(char : Char) : Bool
+      return char.ascii_letter? || char == '_' || char == '$' if char.ascii?
+      char.ord != 0x2E2F && (char.letter? || char.to_s.matches?(OTHER_START))
+    end
+
+    private def identifier_part?(char : Char) : Bool
+      return char.ascii_alphanumeric? || char == '_' || char == '$' if char.ascii?
+      identifier_start?(char) || char.to_s.matches?(OTHER_PART)
+    end
+
     private def tokenize_identifier
       start = @position
-      while @current_char.ascii_alphanumeric? || @current_char == '_' || @current_char == '$'
+      advance
+      while identifier_part?(@current_char)
         advance
       end
       identifier = token_text(start)

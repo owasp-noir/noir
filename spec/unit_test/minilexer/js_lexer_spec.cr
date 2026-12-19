@@ -126,6 +126,29 @@ describe Noir::JSLexer do
       end
     end
 
+    it "keeps mixed-script names intact as in geodesy 2.4.0" do
+      code = "δt ṫx λ1 Δφ cosθₘ aʹ 한글값2 文字"
+      tokens = Noir::JSLexer.new(code).tokenize
+      tokens.map(&.value).should eq(code.split)
+      tokens.each do |token|
+        token.type.should eq(:identifier)
+        code[token.position, token.value.size].should eq(token.value)
+      end
+    end
+
+    it "accepts combining marks and joiners only within a name" do
+      code = "\u0301 a\u0301 b\u200Cc d\u200De e·f Ⅳ 𐐀a"
+      tokens = Noir::JSLexer.new(code).tokenize
+      tokens.map(&.value).should eq(code.split)
+      tokens.first.type.should eq(:unknown)
+      tokens.skip(1).all? { |token| token.type == :identifier }.should be_true
+    end
+
+    it "keeps non-identifier symbols out of adjacent names" do
+      tokens = Noir::JSLexer.new("π×x😀y").tokenize
+      tokens.map(&.type).should eq([:identifier, :unknown, :identifier, :unknown, :identifier])
+    end
+
     it "tokenizes single line comments" do
       lexer = Noir::JSLexer.new("// this is a comment\nvar x")
       tokens = lexer.tokenize
