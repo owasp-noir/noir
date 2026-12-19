@@ -46,6 +46,7 @@ module Analyzer::Asp
     # `Request.TotalBytes` is only the length, but it is enough to know the
     # page handles a body. `Request.BinaryRead` is the body itself.
     BINARY_READ_RE   = /\brequest\s*\.\s*(?:binaryread|totalbytes)\b/i
+    FORM_COLLECTION_RE = /\brequest\s*\.\s*form\b/i
     BINARY_READ_CALL = /\Arequest\s*\.\s*binaryread\s*\(/i
     JSON_PARSE_RE    = /\Ajson\s*\.\s*parse\s*\(/i
     BYTE_DECODER_RE  = /\A(?:bytestostr|bytestostring|cstr)\s*\(/i
@@ -194,6 +195,8 @@ module Analyzer::Asp
 
         ambiguous << match[1] unless match[1].empty?
       end
+
+      saw_form_read ||= code_without_strings.matches?(FORM_COLLECTION_RE)
 
       if code_without_strings.matches?(BINARY_READ_RE)
         saw_form_read = true
