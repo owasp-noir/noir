@@ -16,6 +16,8 @@ module Analyzer::Go
   module GoTestPath
     @go_module_roots : Array(String)?
     @go_test_module_roots : Set(String)?
+    @go_module_root_by_dir = Hash(String, String?).new
+    @go_module_root_mutex = Mutex.new
 
     # `module github.com/acme/app/tests`: a module named for a test tree is
     # built by the test run only. Infisical's integration-test module keeps
@@ -41,13 +43,13 @@ module Analyzer::Go
       root_checked = false
       unless go_test_module_roots.empty?
         absolute = go_slash_path(Noir::PathScope.expand(path))
-        root = go_module_roots.find { |dir| absolute.starts_with?(dir) }
+        root = go_module_root_for_path(absolute)
         root_checked = true
         return true if root && go_test_module_roots.includes?(root)
       end
       return false unless GoEngine.go_test_file?(relative)
       absolute ||= go_slash_path(Noir::PathScope.expand(path))
-      root = go_module_roots.find { |dir| absolute.starts_with?(dir) } unless root_checked
+      root = go_module_root_for_path(absolute) unless root_checked
       # The module root lies inside the scan base (its go.mod is a scanned
       # file), so the module-relative path is a suffix of `relative`.
       root ? GoEngine.go_test_file?(absolute[root.size - 1..]) : true
@@ -59,6 +61,17 @@ module Analyzer::Go
       @go_module_roots ||= get_files_by_basename("go.mod")
         .map { |p| go_slash_path(Noir::PathScope.expand(File.dirname(p))).rstrip('/') + "/" }
         .sort_by! { |dir| -dir.size }
+    end
+
+    private def go_module_root_for_path(absolute : String) : String?
+      dir = File.dirname(absolute)
+      @go_module_root_mutex.synchronize do
+        if @go_module_root_by_dir.has_key?(dir)
+          @go_module_root_by_dir[dir]
+        else
+          @go_module_root_by_dir[dir] = go_module_roots.find { |root| absolute.starts_with?(root) }
+        end
+      end
     end
 
     # Module roots (as in `go_module_roots`) of the test-named modules nested
