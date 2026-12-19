@@ -10,7 +10,7 @@ module Analyzer::Scala
     analyzer_for "scala_finatra"
 
     CONTROLLER_RE = /\bextends\s+(?:[\w.]+\.)?Controller\b/
-    ROUTE_RE      = /(?:(?<![.\w])|(?<=\]\.))(get|post|put|patch|delete|head|options|any)\s*(?:\[[^(]*\])?\s*\(\s*s?"([^"]*)"/
+    ROUTE_RE      = /(?:(?<![.\w])|(?<=\]\.))(get|post|put|patch|delete|head|options|any)\s*(?:\[[^(]*\])?\s*\(\s*(s)?"([^"]*)"/
     PREFIX_RE     = /(?:(?<![.\w])|(?<=\]\.))prefix\s*\(\s*"([^"]*)"/
     # `request.params("q")`, any `ParamMap` accessor (`params.get`,
     # `params.getInt`, ...) and Finagle's `getParam` / `getIntParam` family.
@@ -51,7 +51,9 @@ module Analyzer::Scala
         else
           line.scan(ROUTE_RE) do |m|
             url = prefixes.reduce("") { |acc, entry| Noir::URLPath.join(acc, entry[0]) }
-            url = Noir::URLPath.join(url, normalize_scala_route_interpolations(m[2]))
+            route_path = m[3]
+            route_path = normalize_scala_route_interpolations(route_path) if m[2]?
+            url = Noir::URLPath.join(url, route_path)
             endpoint = Endpoint.new(url, m[1].upcase, Details.new(PathInfo.new(path, index + 1)))
             url.scan(/:(\w+|\*)/) { |pm| endpoint.push_param(Param.new(pm[1], "", "path")) }
             route_end = m.end(0) || 0
