@@ -92,9 +92,11 @@ module Analyzer::Go
     end
 
     private def go_middleware(path, content)
-      @middleware_mutex.synchronize do
-        @middleware_files[path] ||= Noir::TreeSitterGoRouteExtractor.middleware_index(content)
-      end
+      cached = @middleware_mutex.synchronize { @middleware_files[path]? }
+      return cached if cached
+
+      index = Noir::TreeSitterGoRouteExtractor.middleware_index(content)
+      @middleware_mutex.synchronize { @middleware_files[path] ||= index }
     end
 
     private def go_named_handler(content, path, routes, scope, handler_first = false)
@@ -125,8 +127,10 @@ module Analyzer::Go
       location.registration_offset = route.offset
       return Details.new(location) if route.prefix_unresolved? || (route.file && route.file != path)
       if tech == "go_http"
-        graph = @middleware_mutex.synchronize do
-          @serve_mux_files[path] ||= Noir::TreeSitterGoRouteExtractor::ServeMuxMiddleware.new(content, path)
+        graph = @middleware_mutex.synchronize { @serve_mux_files[path]? }
+        unless graph
+          parsed = Noir::TreeSitterGoRouteExtractor::ServeMuxMiddleware.new(content, path)
+          graph = @middleware_mutex.synchronize { @serve_mux_files[path] ||= parsed }
         end
         placements = graph.chains(route.line, route.router_name)
         # Multiple serving paths have to be judged independently: one may be public.
