@@ -178,6 +178,15 @@ describe Noir::JSLexer do
       end
     end
 
+    it "keeps literal boundaries identical on byte and character input" do
+      body = "const name = `a${b}`; const re = /[a-z]/i; x = 'ok';"
+      ascii = Noir::JSLexer.new("/* x */" + body).tokenize
+      mixed = Noir::JSLexer.new("/* 文 */" + body).tokenize
+      mixed.map { |t| {t.type, t.value, t.position} }.should eq(
+        ascii.map { |t| {t.type, t.value, t.position} }
+      )
+    end
+
     it "tokenizes single line comments" do
       lexer = Noir::JSLexer.new("// this is a comment\nvar x")
       tokens = lexer.tokenize

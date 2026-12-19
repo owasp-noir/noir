@@ -17,7 +17,7 @@ module Noir
 
   # JSLexer is a simple JavaScript lexer for route detection
   class JSLexer
-    @chars : Array(Char)
+    @chars : Bytes | Array(Char)
     @size : Int32
     @ascii_source : String?
     @position : Int32 = 0
@@ -28,15 +28,21 @@ module Noir
     @regex_floor : Int32 = 0
 
     def initialize(source : String)
-      # Index an Array(Char) rather than the String directly: `String#[]`
-      # resolves a char index to a byte offset (O(index) on non-ASCII
-      # content), so the cursor walk was O(n²) per file. Converting once
-      # up front makes every `@chars[@position]` O(1). Mirrors the
-      # PhpLexer / CSharpLexer approach.
-      @chars = source.chars
-      @size = @chars.size
-      @ascii_source = source if source.bytesize == @size
-      @current_char = @position < @size ? @chars[@position] : '\0'
+      # ASCII byte and character offsets coincide. Keep a view of those
+      # bytes and materialize characters only when UTF-8 needs indexing.
+      @size = source.size
+      if source.bytesize == @size
+        @ascii_source = source
+        @chars = source.to_slice
+      else
+        @chars = source.chars
+      end
+      @current_char = @size > 0 ? char_at(0) : '\0'
+    end
+
+    private def char_at(index : Int32) : Char
+      chars = @chars
+      chars.is_a?(Bytes) ? chars[index].unsafe_chr : chars[index]
     end
 
     def tokenize : Array(JSToken)
@@ -138,11 +144,11 @@ module Noir
 
     private def advance
       @position += 1
-      @current_char = @position < @size ? @chars[@position] : '\0'
+      @current_char = @position < @size ? char_at(@position) : '\0'
     end
 
     private def peek
-      @position + 1 < @size ? @chars[@position + 1] : '\0'
+      @position + 1 < @size ? char_at(@position + 1) : '\0'
     end
 
     private def skip_whitespace
@@ -242,7 +248,7 @@ module Noir
              when 'o', 'O' then 8
              else               return
              end
-      base if @chars[@position + 2].ascii_number?(base)
+      base if char_at(@position + 2).ascii_number?(base)
     end
 
     private def consume_digits(base = 10)
@@ -256,7 +262,7 @@ module Noir
       return unless @current_char.in?('e', 'E')
       signed = peek.in?('+', '-')
       first = @position + (signed ? 2 : 1)
-      return unless first < @size && @chars[first].ascii_number?
+      return unless first < @size && char_at(first).ascii_number?
 
       advance
       advance if signed
@@ -269,7 +275,7 @@ module Noir
       # `${items.map(i => `<li>${i}</li>`)}` in two and lexed the rest of
       # the file out of phase.
       stop = JSLiteralScanner.template_literal_end(@chars, @size, @position)
-      body_end = stop > @position + 1 && @chars[stop - 1] == '`' ? stop - 1 : stop
+      body_end = stop > @position + 1 && char_at(stop - 1) == '`' ? stop - 1 : stop
       advance # Skip the opening backtick
 
       # Template literals carry the largest payloads (CSS-in-JS, GraphQL,
@@ -302,7 +308,7 @@ module Noir
         return source.byte_slice(start, length)
       end
       String.build(length) do |io|
-        (start...@position).each { |i| io << @chars[i] }
+        (start...@position).each { |i| io << char_at(i) }
       end
     end
 
