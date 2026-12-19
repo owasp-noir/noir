@@ -65,7 +65,7 @@ module Analyzer::Clojure
       # split across namespaces that only pull a coercion/middleware ns
       # (`reitit.coercion.spec`, `reitit.ring.coercion`, …) rather than the
       # core/ring/http entry points, so match the family broadly.
-      content.matches?(REITIT_SOURCE_RE)
+      Noir::ClojureScanner.mask_code(content).matches?(REITIT_SOURCE_RE)
     end
 
     # Iterate forms looking for route-shaped vectors. A vector is
