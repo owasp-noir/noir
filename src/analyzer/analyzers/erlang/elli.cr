@@ -30,10 +30,10 @@ module Analyzer::Erlang
     NEXT_HANDLE_LINE  = /\A\s*handle\s*\(/
     MAX_HEAD_LINES    = 10
 
-    BINARY_SEGMENT     = /\A(?:<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bB]?"((?:[^"\\]|\\.)*)")\z/
+    BINARY_SEGMENT            = /\A(?:<<\s*"((?:[^"\\]|\\.)*)"\s*>>|~[bB]?"((?:[^"\\]|\\.)*)")\z/
     BINARY_PREFIX_VAR_SEGMENT = /\A<<\s*"((?:[^"\\]|\\.)*)"\s*,\s*([A-Z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)\s*(?::[^\/,>]+)?\/(?:binary|bytes)\s*>>\z/
-    BINARY_VAR_SEGMENT = /\A<<\s*([A-Z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)\s*(?::[^\/,>]+)?\/(?:binary|bytes)\s*>>\z/
-    VARIABLE           = /\A[A-Z][A-Za-z0-9_]*\z/
+    BINARY_VAR_SEGMENT        = /\A<<\s*([A-Z][A-Za-z0-9_]*|_[A-Za-z0-9_]+)\s*(?::[^\/,>]+)?\/(?:binary|bytes)\s*>>\z/
+    VARIABLE                  = /\A[A-Z][A-Za-z0-9_]*\z/
 
     PATH_SPLIT_RULES = Noir::TopLevelSplit::Rules.new(
       nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Bracket |

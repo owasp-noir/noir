@@ -258,7 +258,7 @@ describe "Analyzer::Erlang::Cowboy" do
 
   it "resolves Cowboy handlers when route constraints use a macro" do
     files = {
-      "src/router.erl" => "routes() -> [{\"/macro\", ?ROUTE_CONSTRAINTS, macro_handler, []}].",
+      "src/router.erl"        => "routes() -> [{\"/macro\", ?ROUTE_CONSTRAINTS, macro_handler, []}].",
       "src/macro_handler.erl" => "-module(macro_handler). allowed_methods(Req, State) -> {[<<\"POST\">>], Req, State}.",
     }
 
@@ -271,7 +271,7 @@ describe "Analyzer::Erlang::Cowboy" do
 
   it "resolves quoted Cowboy handler module atoms" do
     files = {
-      "src/router.erl" => "routes() -> [{\"/quoted\", 'my-handler', []}].",
+      "src/router.erl"     => "routes() -> [{\"/quoted\", 'my-handler', []}].",
       "src/my-handler.erl" => "-module('my-handler'). allowed_methods(Req, State) -> {[<<\"GET\">>], Req, State}.",
     }
 
@@ -284,7 +284,7 @@ describe "Analyzer::Erlang::Cowboy" do
 
   it "extracts quoted Cowboy binding and query field names" do
     files = {
-      "src/router.erl" => "routes() -> [{\"/users/:id\", quoted_params, []}].",
+      "src/router.erl"        => "routes() -> [{\"/users/:id\", quoted_params, []}].",
       "src/quoted_params.erl" => <<-'ERL',
         -module(quoted_params).
         init(Req, State) ->
@@ -319,7 +319,7 @@ describe "Analyzer::Erlang::Cowboy" do
         -module(api_test).
         test_routes() -> cowboy_router:compile([{'_', [{"/test-only", test_handler, []}]}]).
         ERL
-      "src/test_api.erl" => "-module(test_api). routes() -> cowboy_router:compile([{'_', [{\"/prefix-test\", test_handler, []}]}]).",
+      "src/test_api.erl"     => "-module(test_api). routes() -> cowboy_router:compile([{'_', [{\"/prefix-test\", test_handler, []}]}]).",
       "src/test_handler.erl" => "-module(test_handler). init(Req, State) -> {ok, Req, State}.",
     }
 
@@ -330,7 +330,7 @@ describe "Analyzer::Erlang::Cowboy" do
 
   it "resolves methods when cowboy_req:method is assigned before the case" do
     files = {
-      "src/router.erl" => "routes() -> [{\"/alias\", method_alias, []}].",
+      "src/router.erl"       => "routes() -> [{\"/alias\", method_alias, []}].",
       "src/method_alias.erl" => <<-ERL,
         -module(method_alias).
         init(Req, State) ->
