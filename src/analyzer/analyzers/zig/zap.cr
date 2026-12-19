@@ -247,7 +247,7 @@ module Analyzer::Zig
           method = VERB_METHOD[entry.verb]
           name = entry.handler.includes?('.') ? entry.handler.split('.').last : entry.handler
           fn = functions_by_name[name]?
-          line = fn ? fn[:start_line] : Noir::ZigCalleeExtractor.line_at(line_starts, entry.off)
+          line = fn ? fn[:declaration_line] : Noir::ZigCalleeExtractor.line_at(line_starts, entry.off)
           endpoint = Endpoint.new(url, method, [] of Param, Details.new(PathInfo.new(path, line)))
           if include_callee && fn
             callees = callee_cache[fn[:open]]? || (callee_cache[fn[:open]] = Noir::ZigCalleeExtractor.callees_for_body(fn[:body], path, fn[:start_line]))
@@ -311,7 +311,7 @@ module Analyzer::Zig
       paths.each do |url|
         verbs.each do |fn|
           method = VERB_METHOD[fn[:name]]
-          details = Details.new(PathInfo.new(path, fn[:start_line]))
+          details = Details.new(PathInfo.new(path, fn[:declaration_line]))
           endpoint = Endpoint.new(url, method, [] of Param, details)
           if include_callee
             callees = callee_cache[fn[:open]]? || (callee_cache[fn[:open]] = Noir::ZigCalleeExtractor.callees_for_body(fn[:body], path, fn[:start_line]))

@@ -69,6 +69,14 @@ describe Noir::ZigCalleeExtractor do
     bodies["handler"][:start_line].should eq(3)
   end
 
+  it "keeps declaration and body lines separate for multiline signatures" do
+    source = "\nfn handler(\n    req: u8,\n) void {\n    doWork();\n}"
+
+    info = Noir::ZigCalleeExtractor.function_table(source, "main.zig").first
+    info[:declaration_line].should eq(2)
+    info[:start_line].should eq(4)
+  end
+
   it "maps character offsets to lines using newline indexes" do
     source = "한글\nbeta\n"
     starts = Noir::ZigCalleeExtractor.line_starts(source.chars)

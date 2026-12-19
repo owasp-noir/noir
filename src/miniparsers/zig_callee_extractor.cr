@@ -23,7 +23,7 @@ module Noir::ZigCalleeExtractor
   include Noir::CalleeExtractorBase
 
   alias FunctionBody = NamedTuple(body: String, path: String, start_line: Int32)
-  alias FunctionInfo = NamedTuple(name: String, body: String, start_line: Int32, open: Int32, close: Int32)
+  alias FunctionInfo = NamedTuple(name: String, body: String, declaration_line: Int32, start_line: Int32, open: Int32, close: Int32)
 
   # Zig keywords that are followed by `(` in normal code (`if (…)`,
   # `while (…)`, `switch (…)`, `catch (…)`) and would otherwise be reported
@@ -115,7 +115,7 @@ module Noir::ZigCalleeExtractor
   # `(?:pub )? (modifiers)* fn name (` — captures the function name. The
   # `extern "C"` calling-convention string is already blanked by
   # `strip_non_code`, so only the keyword spacing has to be tolerated.
-  FUNCTION_REGEX = /(?:^|[^A-Za-z0-9_.])fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/
+  FUNCTION_REGEX = /(?<![A-Za-z0-9_.])fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/
 
   # ---- public entry points (String overloads) -----------------------------
 
@@ -205,11 +205,12 @@ module Noir::ZigCalleeExtractor
 
       body = stripped[(brace + 1)...close_brace].join
       table << {
-        name:       name,
-        body:       body,
-        start_line: line_at(starts, brace),
-        open:       brace,
-        close:      close_brace,
+        name:             name,
+        body:             body,
+        declaration_line: line_at(starts, match.begin(0) || 0),
+        start_line:       line_at(starts, brace),
+        open:             brace,
+        close:            close_brace,
       }
     end
 
