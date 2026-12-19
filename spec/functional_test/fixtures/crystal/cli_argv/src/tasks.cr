@@ -6,3 +6,4 @@ mode = case ARGV[0]?
          ARGV[1]
        end
 puts sync, purge, token, mode
+ARGV_DOC = "ARGV[0] == \"ghost\""

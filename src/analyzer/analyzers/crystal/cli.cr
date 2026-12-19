@@ -175,7 +175,7 @@ module Analyzer::Crystal
         if m = line.match(ASSIGN)
           guards.delete(m[1])
         end
-        if line.includes?("ARGV")
+        if executable_marker?(line, "ARGV")
           if line.matches?(ARGV_CASE)
             cases << ArgvCase.new(targets, !line.matches?(ARGV_CASE_PEEK), line_no)
           else
@@ -201,6 +201,15 @@ module Analyzer::Crystal
         end
       end
       cases.reverse_each { |frame| close_case(frame, endpoints, path) }
+    end
+
+    private def executable_marker?(content : String, marker : String) : Bool
+      offset = 0
+      while position = content.index(marker, offset)
+        return true if Noir::CrystalCalleeExtractor.code_position?(content, position)
+        offset = position + marker.bytesize
+      end
+      false
     end
 
     # The subcommands the line's ARGV comparisons name. A positional read
