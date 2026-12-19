@@ -190,4 +190,29 @@ describe "swift kitura analyzer" do
     File.delete(temp_file) if temp_file && File.exists?(temp_file)
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
+
+  it "keeps every path parameter read on one line" do
+    instance = Analyzer::Swift::Kitura.new(create_test_options)
+
+    temp_dir = File.tempname("swift_kitura_multiple_params_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Kitura
+
+      let router = Router()
+      router.get("/items/:id") { request, response, next in
+          let id = request.parameters["id"]; let slug = request.parameters["slug"]
+          next()
+      }
+      SWIFT
+
+    endpoint = instance.analyze_file(temp_file).first
+    endpoint.should_not be_nil
+    endpoint.not_nil!.params.map(&.name).sort!.should eq(["id", "slug"])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
 end
