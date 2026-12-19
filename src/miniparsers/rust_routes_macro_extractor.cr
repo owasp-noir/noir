@@ -17,6 +17,7 @@ module Noir::RustRoutesMacro
   # `macro_rules!` transcriber declares (`pub mod $attr`) for this very record.
   record Entry, path : String, verb : String?, handler : String?, sub : String?, line : Int32, generated : Bool = false
   record Table, owner : String, entries : Array(Entry)
+  private record MacroDefinition, start : Int32, name : String, length : Int32
 
   ATTR_RE        = /#\[\s*(?:\w+::)*routes\s*::\s*routes\s*\(/
   ROUTES_RE      = /(?<![\w])routes\s*\(/
@@ -35,6 +36,9 @@ module Noir::RustRoutesMacro
   def self.extract(source : String) : Array(Table)
     tables = [] of Table
     code = rust_code_view(source)
+    macro_definitions = code.scan(MACRO_RE).map do |m|
+      MacroDefinition.new(m.begin(0), m[1], m[0].size)
+    end
     pos = 0
     while m = ATTR_RE.match(code, pos)
       attr_open = m.end(0) - 1
@@ -56,7 +60,7 @@ module Noir::RustRoutesMacro
         line = base_line + body[0, off.clamp(0, body.size)].count('\n')
         text = strip_comments(part).strip
         if text.starts_with?("$(")
-          expand_repetition(text, source, code, attr_open, line, entries)
+          expand_repetition(text, source, code, macro_definitions, attr_open, line, entries)
         else
           parse_entry(text, line, entries)
         end
@@ -77,17 +81,19 @@ module Noir::RustRoutesMacro
   # template. Not a macro expander: only brace records of the enclosing
   # macro's own invocations; an arm shaped otherwise expands nothing.
   # Matcher fragments are read as text, and only `{}` record delimiters are recognized.
-  private def self.expand_repetition(text : String, source : String, code : String, attr_open : Int32, line : Int32, entries : Array(Entry))
+  private def self.expand_repetition(text : String, source : String, code : String,
+                                     macro_definitions : Array(MacroDefinition), attr_open : Int32,
+                                     line : Int32, entries : Array(Entry))
     template = text[2...-1]? || return
-    m = code[0, attr_open].scan(MACRO_RE).last? || return
-    start = m.begin(0)
+    definition = macro_definition_before(macro_definitions, attr_open) || return
+    start = definition.start
     macro_text = source[start, MAX_INVOCATION]
-    arm = enclosing_arm(macro_text, m[0].size, attr_open - start) || return
+    arm = enclosing_arm(macro_text, definition.length, attr_open - start) || return
     shape = arm_shape(arm) || return
     macro_code = code[start, MAX_INVOCATION]
     mod_vars = macro_code.scan(MOD_VAR_RE).map(&.[1])
     pos = 0
-    inv = Regex.new("(?<![\\w])#{Regex.escape(m[1])}!\\s*\\(")
+    inv = Regex.new("(?<![\\w])#{Regex.escape(definition.name)}!\\s*\\(")
     while im = inv.match(code, pos)
       open = im.end(0) - 1
       pos = open + 1
@@ -105,6 +111,20 @@ module Noir::RustRoutesMacro
         parse_entry(filled.strip, line, entries, mod_vars.compact_map { |v| vars[v]? }.to_set)
       end
     end
+  end
+
+  private def self.macro_definition_before(definitions : Array(MacroDefinition), offset : Int32) : MacroDefinition?
+    low = 0
+    high = definitions.size
+    while low < high
+      middle = (low + high) // 2
+      if definitions[middle].start <= offset
+        low = middle + 1
+      else
+        high = middle
+      end
+    end
+    low > 0 ? definitions[low - 1] : nil
   end
 
   # The matcher text of the arm of the macro (its text starts at
