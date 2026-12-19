@@ -210,7 +210,7 @@ module Noir::GoRequestParamExtractor
   # `req`, gin's `c.Request`, echo's `c.Request()`. `Header.Get("X")`,
   # `Header.Values("X")` and `Header["X"]`; not a `Header["X"] = v` write,
   # nor `w.Header().Get` (the response's own headers).
-  HEADER_READ_RE = /\.Header\s*(?:\.\s*(?:Get|Values)\s*\(\s*["`]([^"`]+)["`]|\[\s*["`]([^"`]+)["`]\s*\](?!\s*=[^=]))/
+  HEADER_READ_RE = /\.Header\s*(?:\.\s*(?:Get|Values)\s*\(\s*["`]([^"`]+)["`]|\[\s*["`]([^"`]+)["`]\s*\](?!\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|&\^=)))/
 
   # Every header `text` reads, as `header` params. Shared by the Go
   # adapters whose handlers see a `*http.Request`.
