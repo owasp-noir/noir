@@ -252,13 +252,40 @@ module Analyzer::Rust
         next unless close_idx
         regions << {attr_start, close_idx + 1}
       end
-      regions
+      # Nested test-only items produce overlapping byte ranges. Coalesce
+      # them once so membership checks can use binary search in hot AST walks.
+      merged = [] of Tuple(Int32, Int32)
+      regions.each do |region|
+        if last = merged.last?
+          if region[0] <= last[1]
+            merged[-1] = {last[0], last[1] > region[1] ? last[1] : region[1]}
+            next
+          end
+        end
+        merged << region
+      end
+      merged
     end
 
     def self.inside_test_region?(node : LibTreeSitter::TSNode, regions : Array(Tuple(Int32, Int32))) : Bool
       return false if regions.empty?
       start_byte = LibTreeSitter.ts_node_start_byte(node).to_i
-      regions.any? { |s, e| start_byte >= s && start_byte < e }
+      test_region_contains_byte?(start_byte, regions)
+    end
+
+    def self.test_region_contains_byte?(byte : Int32, regions : Array(Tuple(Int32, Int32))) : Bool
+      low = 0
+      high = regions.size
+      while low < high
+        middle = (low + high) // 2
+        if regions[middle][0] <= byte
+          low = middle + 1
+        else
+          high = middle
+        end
+      end
+      index = low - 1
+      index >= 0 && byte < regions[index][1]
     end
 
     # Returns nil when the item ends at a top-level `;` before any `{`

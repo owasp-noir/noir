@@ -150,7 +150,7 @@ module Analyzer::Rust
                                              test_regions : Array(Tuple(Int32, Int32))) : Array(Tuple(Int32, Int32, String))
       mounts = {} of String => String
       source.scan(/engine!\s*\(\s*"([^"]*)"\s*=>\s*([A-Za-z_]\w*)\s*\)/) do |m|
-        next if test_regions.any? { |start_byte, end_byte| m.byte_begin >= start_byte && m.byte_begin < end_byte }
+        next if RustEngine.test_region_contains_byte?(m.byte_begin, test_regions)
         mounts[m[2]] = m[1]
       end
       ranges = [] of Tuple(Int32, Int32, String)

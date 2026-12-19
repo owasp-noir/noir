@@ -764,7 +764,7 @@ module Analyzer::Rust
         next unless src.includes?(": &") && src.includes?("str")
         test_regions = RustEngine.collect_cfg_test_regions(src)
         src.scan(pattern) do |m|
-          next if test_regions.any? { |start, finish| m.byte_begin >= start && m.byte_begin < finish }
+          next if RustEngine.test_region_contains_byte?(m.byte_begin, test_regions)
           key = {base, m[1]}
           consts[key] = m[2] unless consts.has_key?(key)
         end
