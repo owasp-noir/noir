@@ -150,7 +150,7 @@ describe "Ruby route gaps" do
 
   it "keeps Action Cable mounts scoped to their Rails app in a monorepo" do
     endpoints = scan_ruby_tree({
-      "Gemfile" => RAILS_GEMFILE,
+      "Gemfile"                   => RAILS_GEMFILE,
       "apps/one/config/routes.rb" => <<-RUBY,
         Rails.application.routes.draw do
           mount ActionCable.server => "/one-cable"
@@ -183,7 +183,7 @@ describe "Ruby route gaps" do
 
   it "finds Action Cable channels that inherit from an absolute base constant" do
     endpoints = scan_ruby_tree({
-      "Gemfile" => RAILS_GEMFILE,
+      "Gemfile"                      => RAILS_GEMFILE,
       "app/channels/live_channel.rb" => <<-RUBY,
         class LiveChannel < ::ApplicationCable::Channel
           def ping
@@ -202,6 +202,25 @@ describe "Ruby route gaps" do
       "ws://cable/AlertsChannel/publish",
       "ws://cable/LiveChannel/ping",
     ])
+  end
+
+  it "omits Action Cable actions made private by a visibility list" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"                       => RAILS_GEMFILE,
+      "app/channels/admin_channel.rb" => <<-RUBY,
+        class AdminChannel < ApplicationCable::Channel
+          def internal_status
+          end
+
+          def refresh
+          end
+
+          private :internal_status
+        end
+        RUBY
+    })
+
+    endpoints.select(&.url.starts_with?("ws://")).map(&.url).should eq(["ws://cable/AdminChannel/refresh"])
   end
 
   it "merges a Rails action's helper params in the order the helpers are defined" do

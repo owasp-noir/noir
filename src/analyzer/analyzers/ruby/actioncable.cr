@@ -138,6 +138,7 @@ module Analyzer::Ruby
 
       class_indent = lines[class_line][/\A\s*/].size
       is_private = false
+      private_methods = Set(String).new
 
       idx = class_line + 1
       while idx < lines.size
@@ -152,11 +153,17 @@ module Analyzer::Ruby
 
         if stripped == "private" || stripped == "protected"
           is_private = true
+        elsif visibility = stripped.match(/^(?:private|protected)\s+(.+)$/)
+          visibility[1].scan(/:([a-z_]\w*[!?]?)/) do |match|
+            name = match[1]
+            private_methods << name
+            actions.reject! { |action, _| action == name }
+          end
         elsif stripped == "public"
           is_private = false
         elsif !is_private && (m = line.match(DEF_RE))
           action = m[1]
-          unless NON_ACTION_METHODS.includes?(action) || seen.includes?(action)
+          unless NON_ACTION_METHODS.includes?(action) || private_methods.includes?(action) || seen.includes?(action)
             seen << action
             actions << {action, idx + 1}
           end
