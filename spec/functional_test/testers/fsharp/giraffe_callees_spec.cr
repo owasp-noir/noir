@@ -122,3 +122,7 @@ it "does not infer a method from unrelated preceding text", tags: "functional" d
 
   methods.should eq(fallback_methods)
 end
+
+it "does not treat helper names containing subRoute as mounts", tags: "functional" do
+  tester.app.endpoints.any? { |endpoint| endpoint.url == "/helper/child" }.should be_false
+end

@@ -50,3 +50,8 @@ let adminApp =
 // It must not turn the route into a method-filtered endpoint.
 let methodTextApp =
     ("POST", route "/method-text" >=> text "plain") |> snd
+
+let helper_subRoute prefix handler = handler
+
+let unrelatedSubRouteApp =
+    helper_subRoute "/helper" (route "/child" >=> text "not mounted")
