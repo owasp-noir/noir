@@ -47,6 +47,18 @@ describe Noir::DartCalleeExtractor do
     ])
   end
 
+  it "handles nested Dart block comments before scanning calls" do
+    body = <<-DART
+      /* outer
+         /* nested Fake.call(); */
+         Still.comment();
+      */
+      Real.call();
+      DART
+
+    Noir::DartCalleeExtractor.callees_for_body(body, "route.dart", 1).map(&.[0]).should eq(["Real.call"])
+  end
+
   it "does not report local function declarations as calls" do
     body = <<-DART
       String normalize(String input) => input.trim();
