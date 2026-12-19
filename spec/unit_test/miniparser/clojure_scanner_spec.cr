@@ -52,6 +52,14 @@ describe Noir::ClojureScanner do
     end
   end
 
+  describe "base_symbol" do
+    it "removes the namespace without splitting into an intermediate array" do
+      Noir::ClojureScanner.base_symbol("GET").should eq("GET")
+      Noir::ClojureScanner.base_symbol("compojure.core/GET").should eq("GET")
+      Noir::ClojureScanner.base_symbol("some.ns/handler/name").should eq("name")
+    end
+  end
+
   describe "skip_char_literal" do
     it "reads a single-character literal, reader-significant characters included" do
       read_char_literal("\\a rest").should eq("\\a")
