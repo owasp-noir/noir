@@ -3,6 +3,7 @@ require "file_utils"
 require "json"
 require "http/server"
 require "../../../src/cli/catalog"
+require "../../../src/diff_gate"
 require "../../../src/models/endpoint"
 
 # End-to-end specs for the CLI front door, driven through the *built
@@ -1168,6 +1169,118 @@ describe "noir CLI surface (built binary)" do
                          "--no-color", "--no-log"])
       result.exit_code.should eq(1)
       result.stderr.should contain("pass one")
+    end
+  end
+
+  describe "noir diff over saved reports" do
+    quiet = %w[--no-color --no-log]
+    fastapi = File.join(REPO_ROOT, "spec/functional_test/fixtures/python/fastapi_request_diff")
+    oas3 = File.join(REPO_ROOT, "spec/functional_test/fixtures/specification/oas3_request_diff")
+    pairs = [
+      {DIFF_FIXTURE, FIXTURE},
+      {File.join(fastapi, "before"), File.join(fastapi, "after")},
+      {File.join(oas3, "before"), File.join(oas3, "after")},
+    ]
+
+    # Two complete snapshots, one per side, as a CI job would archive them.
+    saved_pair = ->(old : String, new : String, dir : String) do
+      {old, new}.map_with_index do |base, index|
+        path = File.join(dir, "#{index}.json")
+        run_noir(["scan", base, "-T", "-f", "json", "-o", path] + quiet).exit_code.should eq(0)
+        path
+      end
+    end
+
+    it "reports what a direct diff of the same fixture directories reports" do
+      dir = File.tempname("noir-diff-saved-")
+      Dir.mkdir(dir)
+      begin
+        pairs.each do |(old, new)|
+          before, after = saved_pair.call(old, new, dir)
+          %w[json markdown-table].each do |format|
+            direct = run_noir(["scan", new, "--diff-path", old, "-T", "-f", format] + quiet)
+            saved = run_noir(["diff", before, after, "-f", format] + quiet)
+            saved.exit_code.should eq(0)
+            saved.stderr.should be_empty
+            saved.stdout.should eq(direct.stdout)
+          end
+          direct = run_noir(["scan", new, "--diff-path", old, "-T", "--fail-on", "breaking,removed,added", "-f", "json"] + quiet)
+          saved = run_noir(["diff", before, after, "--fail-on", "breaking,removed,added", "-f", "json"] + quiet)
+          {saved.exit_code, saved.stderr}.should eq({direct.exit_code, direct.stderr})
+        end
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "finds nothing between a report and itself" do
+      dir = File.tempname("noir-diff-self-")
+      Dir.mkdir(dir)
+      begin
+        # Several handlers share GET /gate/reset and differ by request conditions.
+        spring = File.join(REPO_ROOT, "spec/functional_test/fixtures/java/spring_dedup_attribution")
+        report = File.join(dir, "spring.json")
+        run_noir(["scan", spring, "-T", "-f", "json", "-o", report] + quiet).exit_code.should eq(0)
+        JSON.parse(File.read(report))["endpoints"].as_a.count { |e| e["url"] == "/gate/reset" }.should be > 1
+        result = run_noir(["diff", report, report, "--fail-on", Noir::DiffGate::CATEGORIES.join(",")] + quiet)
+        result.exit_code.should eq(0)
+        result.stdout.should eq("No endpoint was added, removed or changed.\n")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "names the incomplete input and lets --strict win over --fail-on" do
+      dir = File.tempname("noir-diff-errors-")
+      Dir.mkdir(dir)
+      begin
+        before = File.join(dir, "before.json")
+        after = File.join(dir, "after.json")
+        File.write(before, %({"schema_version": 1, "endpoints": [], "errors": [{"tech": "go_gin", "message": "analyzer raised"}]}))
+        File.write(after, {schema_version: 1, endpoints: [Endpoint.new("/new", "GET")], errors: [] of String}.to_json)
+        result = run_noir(["diff", before, after, "-f", "json", "--fail-on", "added"] + quiet)
+        result.exit_code.should eq(3)
+        result.stderr.should contain("WARNING: #{before} records 1 analyzer error")
+        JSON.parse(result.stdout)["errors"].should eq(JSON.parse(%([{"tech": "go_gin", "message": "#{before}: analyzer raised"}])))
+
+        strict = run_noir(["diff", before, after, "-f", "json", "--fail-on", "added", "--strict"] + quiet)
+        strict.exit_code.should eq(2)
+        JSON.parse(strict.stdout)["added"].as_a.size.should eq(1)
+
+        # Releases that predate `errors` cannot vouch for their scan either.
+        File.write(before, %({"endpoints": []}))
+        unknown = run_noir(["diff", before, before, "--strict"] + quiet)
+        unknown.exit_code.should eq(2)
+        unknown.stderr.should contain("does not record analyzer errors")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "refuses input it cannot compare, and says why" do
+      dir = File.tempname("noir-diff-refuse-")
+      Dir.mkdir(dir)
+      begin
+        good = File.join(dir, "good.json")
+        File.write(good, %({"schema_version": 1, "endpoints": [], "errors": []}))
+        {
+          %({"schema_version": 99, "endpoints": []})                    => "uses report schema version 99, and this noir reads version 1",
+          %({"added": [], "removed": [], "changed": [], "changes": []}) => "is a diff report",
+          %({"url": "/a", "method": "GET"})                             => "has no `endpoints` field",
+        }.each do |text, message|
+          bad = File.join(dir, "bad.json")
+          File.write(bad, text)
+          result = run_noir(["diff", good, bad] + quiet)
+          result.exit_code.should eq(1)
+          result.stdout.should be_empty
+          result.stderr.should contain(message)
+        end
+        run_noir(["diff", good] + quiet).stderr.should contain("noir diff takes two reports")
+        run_noir(["diff", good, good, "-f", "oas3"] + quiet).stderr.should contain("unknown format \"oas3\"")
+        run_noir(["diff", good, good, "--fail-on", "nope"] + quiet).stderr.should contain("unknown --fail-on nope")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
     end
   end
 

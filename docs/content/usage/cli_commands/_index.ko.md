@@ -35,6 +35,7 @@ noir <command> [arguments] [flags]
 | `noir query [FILTERS]` | AND 조건 필터로 공격 표면 검색                          |
 | `noir check --policy FILE PATHS...` | [API 정책](@/usage/policies/index.ko.md) |
 | `noir compare PATH --spec FILE` | 구현과 OpenAPI의 요청 필드 비교 |
+| `noir diff BEFORE.json AFTER.json` | [저장된 JSON 리포트 두 개 비교](@/usage/more_features/diff/index.ko.md#저장된-리포트-비교하기) |
 
 **관리**
 

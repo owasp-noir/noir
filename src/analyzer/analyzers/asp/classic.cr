@@ -45,18 +45,18 @@ module Analyzer::Asp
 
     # `Request.TotalBytes` is only the length, but it is enough to know the
     # page handles a body. `Request.BinaryRead` is the body itself.
-    BINARY_READ_RE   = /\brequest\s*\.\s*(?:binaryread|totalbytes)\b/i
-    FORM_COLLECTION_RE = /\brequest\s*\.\s*form\b/i
-    BINARY_READ_CALL = /\Arequest\s*\.\s*binaryread\s*\(/i
-    JSON_PARSE_RE    = /\Ajson\s*\.\s*parse\s*\(/i
-    BYTE_DECODER_RE  = /\A(?:bytestostr|bytestostring|cstr)\s*\(/i
-    ASSIGN_RE        = /\A\s*(?:(?:set|let)\s+)?([A-Za-z_]\w*)\s*=(?!=)\s*(.*)\z/i
-    PROCEDURE_START  = /\A\s*(?:(?:public|private|default)\s+)*(?:sub|function|property\s+(?:get|let|set))\s+/i
-    PROCEDURE_END    = /\A\s*end\s+(?:sub|function|property)\s*\z/i
+    BINARY_READ_RE           = /\brequest\s*\.\s*(?:binaryread|totalbytes)\b/i
+    FORM_COLLECTION_RE       = /\brequest\s*\.\s*form\b/i
+    BINARY_READ_CALL         = /\Arequest\s*\.\s*binaryread\s*\(/i
+    JSON_PARSE_RE            = /\Ajson\s*\.\s*parse\s*\(/i
+    BYTE_DECODER_RE          = /\A(?:bytestostr|bytestostring|cstr)\s*\(/i
+    ASSIGN_RE                = /\A\s*(?:(?:set|let)\s+)?([A-Za-z_]\w*)\s*=(?!=)\s*(.*)\z/i
+    PROCEDURE_START          = /\A\s*(?:(?:public|private|default)\s+)*(?:sub|function|property\s+(?:get|let|set))\s+/i
+    PROCEDURE_END            = /\A\s*end\s+(?:sub|function|property)\s*\z/i
     REM_COMMENT_CANDIDATE_RE = /(?:\A|[:\r\n])\s*rem(?:\s|\z)/i
-    JSON_KEY_RE      = /\b([A-Za-z_]\w*)\s*(?:\.\s*get\s*\(\s*"((?:""|[^"])*)"\s*\)|\.\s*([A-Za-z_]\w*)\b(?!\s*\()|\(\s*"((?:""|[^"])*)"\s*\)|\[\s*"((?:""|[^"])*)"\s*\])/i
-    MEMBER_WRITE_RE  = /\A\s*(?:(?:set|let)\s+)?\z/i
-    WRITE_SUFFIX_RE  = /\A\s*(?:\.\s*[A-Za-z_]\w*\s*)*=(?!=)/
+    JSON_KEY_RE              = /\b([A-Za-z_]\w*)\s*(?:\.\s*get\s*\(\s*"((?:""|[^"])*)"\s*\)|\.\s*([A-Za-z_]\w*)\b(?!\s*\()|\(\s*"((?:""|[^"])*)"\s*\)|\[\s*"((?:""|[^"])*)"\s*\])/i
+    MEMBER_WRITE_RE          = /\A\s*(?:(?:set|let)\s+)?\z/i
+    WRITE_SUFFIX_RE          = /\A\s*(?:\.\s*[A-Za-z_]\w*\s*)*=(?!=)/
 
     private enum BodyValue
       Raw
@@ -67,8 +67,8 @@ module Analyzer::Asp
     # itself. Treating any `<form>` as a self-post gave every page hosting
     # a search or login box that posts to a dedicated handler a phantom
     # POST endpoint.
-    FORM_TAG_RE    = /<form\b([^>]*)>/i
-    FORM_ACTION_RE = /\baction\s*=\s*["']?([^"'\s>]*)/i
+    FORM_TAG_RE             = /<form\b([^>]*)>/i
+    FORM_ACTION_RE          = /\baction\s*=\s*["']?([^"'\s>]*)/i
     EXTERNAL_FORM_ACTION_RE = /\A(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/
 
     # Only an equality test is evidence the page handles POST; `<>` is the

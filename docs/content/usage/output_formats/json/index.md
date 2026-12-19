@@ -314,9 +314,9 @@ What changes the version:
 
 The schema is strict: it lists every field Noir writes and rejects others. A validator pinned to an older copy of the file can therefore reject a newer report with an added optional field. Fetch the schema from its URL, or update the copy along with Noir.
 
-A report without `schema_version` was written by a Noir release that predates versioning. It follows version 1 for the fields it has, but can lack fields added since, such as `scan_technologies` or `coverage`.
+A report without `schema_version` was written by a Noir release that predates versioning. It follows version 1 for the fields it has, but can lack fields added since, such as `scan_technologies` or `coverage`. [`noir diff`](@/usage/more_features/diff/index.md#comparing-saved-reports) reads such a report as version 1, and refuses a report whose version is newer than it reads.
 
-The schema covers `noir scan -f json`. Each `-f jsonl` line matches `$defs/jsonl_line` in the same file, and carries no `schema_version`. The YAML and TOML reports hold the same fields without `schema_version`. Diff reports (`--diff-path`, `--diff-ref`) have a different shape and are not covered.
+The schema covers `noir scan -f json`. Each `-f jsonl` line matches `$defs/jsonl_line` in the same file, and carries no `schema_version`. The YAML and TOML reports hold the same fields without `schema_version`. Diff reports (`--diff-path`, `--diff-ref`, `noir diff`) have a different shape and are not covered.
 
 ## JSONL Output
 

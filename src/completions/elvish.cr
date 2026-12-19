@@ -26,6 +26,7 @@ module Noir::Completions::Elvish
       var commands = [#{Noir::CLI::Catalog::NAMES.join(" ")}]
       var check-flags = [#{Noir::Completions.flags_for("check").flat_map(&.names).join(" ")}]
       var compare-flags = [#{Noir::Completions.flags_for("compare").flat_map(&.names).join(" ")}]
+      var diff-flags = [#{Noir::Completions.flags_for("diff").flat_map(&.names).join(" ")}]
       #{action_variables}
       var scan-flags = [
       #{flag_lines}
@@ -59,6 +60,16 @@ module Noir::Completions::Elvish
               put #{Noir::CLI::Catalog::COMPARE_FORMATS.join(" ")}
             } elif (str:has-prefix $last -) {
               put $@compare-flags
+            } else {
+              edit:complete-filename $last
+            }
+          } elif (eq $verb diff) {
+            if (or (eq $cmd[-2] -f) (eq $cmd[-2] --format)) {
+              put #{Noir::CLI::Catalog::DIFF_FORMATS.join(" ")}
+            } elif (eq $cmd[-2] --fail-on) {
+              put #{Noir::DiffGate::CATEGORIES.join(" ")}
+            } elif (str:has-prefix $last -) {
+              put $@diff-flags
             } else {
               edit:complete-filename $last
             }

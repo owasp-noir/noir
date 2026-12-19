@@ -44,9 +44,9 @@ module Analyzer::Scala
         end
         next if index > controller_end
 
-        if m = line.match(PREFIX_RE)
+        if prefix = line.match(PREFIX_RE)
           if block = extract_scala_brace_block_with_end(code, masked, index)
-            prefixes << {m[1], block[2]}
+            prefixes << {prefix[1], block[2]}
           end
         else
           line.scan(ROUTE_RE) do |m|

@@ -7,6 +7,7 @@ require "./commands/reach"
 require "./commands/query"
 require "./commands/check"
 require "./commands/compare"
+require "./commands/diff"
 require "./commands/list"
 require "./commands/cache"
 require "./commands/doctor"
@@ -23,6 +24,7 @@ require "./commands/help"
 #   noir trace "GET /x" ./app → TraceCommand
 #   noir reach users.go ./app → ReachCommand
 #   noir query --no-guard ./app → QueryCommand
+#   noir diff old.json new.json → DiffCommand
 #   noir list techs          → ListCommand
 #   noir cache info          → CacheCommand
 #   noir doctor              → DoctorCommand
@@ -136,6 +138,7 @@ module Noir::CLI::Router
     when "query"      then QueryCommand.run(args)
     when "check"      then CheckCommand.run(args)
     when "compare"    then CompareCommand.run(strip_global_flags(args))
+    when "diff"       then DiffCommand.run(strip_global_flags(args))
     when "list"       then ListCommand.run(strip_global_flags(args))
     when "cache"      then CacheCommand.run(strip_global_flags(args))
     when "doctor"     then DoctorCommand.run(strip_global_flags(args))

@@ -87,6 +87,28 @@ describe "OutputBuilderDiff" do
       result[:changes][0].params_removed.should be_empty
     end
 
+    it "pairs each handler once when the same route has multiple variants" do
+      builder = OutputBuilderDiff.new(create_test_options)
+      plain = Endpoint.new("/reset", "GET")
+      ticket = Endpoint.new("/reset", "GET", [Param.new("ticket", "", "query")])
+      relink = Endpoint.new("/reset", "GET", [Param.new("relink", "", "query")])
+      before = [plain, ticket]
+
+      OutputBuilderDiff.gate_counts(builder.diff(before.reverse, before)).values.sum.should eq(0)
+
+      removed = builder.diff([ticket], before)
+      removed[:removed].should eq([plain])
+      removed[:changed].should be_empty
+
+      added = builder.diff([relink, ticket, plain], before)
+      added[:added].should eq([relink])
+      added[:changed].should be_empty
+
+      edited = builder.diff([relink, plain], before)
+      edited[:changed].should eq([relink])
+      edited[:changes].first.params_removed.map(&.name).should eq(["ticket"])
+    end
+
     it "does not report a route whose params differ only in value" do
       builder = OutputBuilderDiff.new(create_test_options)
 

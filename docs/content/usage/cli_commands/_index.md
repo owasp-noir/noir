@@ -35,6 +35,7 @@ noir <command> [arguments] [flags]
 | `noir query [FILTERS]` | Search the attack surface with AND-ed filters           |
 | `noir check --policy FILE PATHS...` | [API policies](@/usage/policies/index.md) |
 | `noir compare PATH --spec FILE` | Compare request fields in code and OpenAPI |
+| `noir diff BEFORE.json AFTER.json` | [Compare two saved JSON reports](@/usage/more_features/diff/index.md#comparing-saved-reports) |
 
 **Management**
 

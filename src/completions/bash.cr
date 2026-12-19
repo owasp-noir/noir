@@ -98,7 +98,7 @@ module Noir::Completions::Bash
       if flags.any?(&.takes_value?)
         body += "\n      case \"${prev}\" in\n#{value_branches(flags)}\n      esac"
       end
-      body += "\n      if [[ \"${cur}\" != -* ]]; then _noir_files; return 0; fi" if name.in?("check", "compare")
+      body += "\n      if [[ \"${cur}\" != -* ]]; then _noir_files; return 0; fi" if name.in?("check", "compare", "diff")
       "#{body}\n      ;;"
     end.join("\n")
   end
