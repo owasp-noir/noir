@@ -310,6 +310,10 @@ module Analyzer::Perl
     end
 
     private def collect_controller_configs(lines : Array(String)) : Hash(String, ControllerConfig)
+      return {} of String => ControllerConfig unless lines.any? do |line|
+        line.includes?("with") || line.includes?("extends") || line.includes?("__PACKAGE__->config")
+      end
+
       namespaces = {} of String => String
       paths = {} of String => String
       roles = Hash(String, Array(String)).new
