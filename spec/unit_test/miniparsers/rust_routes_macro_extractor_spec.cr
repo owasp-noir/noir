@@ -145,4 +145,13 @@ describe Noir::RustRoutesMacro do
 
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/proxy/http://service.test/items"]
   end
+
+  it "decodes Rust escapes in ordinary route keys" do
+    source = <<-RUST
+      #[routes::routes(routes("/users/\\x7bid\\x7d" => get(show)))]
+      struct UsersApi;
+      RUST
+
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/users/{id}"]
+  end
 end

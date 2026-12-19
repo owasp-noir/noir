@@ -26,6 +26,7 @@ module Noir::RustRoutesMacro
   VERBS          = %w[get post put patch delete head options]
   RULES          = Noir::TopLevelSplit::Rules.new(quotes: "\"")
   ENTRY_ARROW_RE = /\A=>\s*(.+)\z/m
+  RUST_ESCAPE_RE = /\\(n|r|t|0|\\|"|'|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\})/
   CALL_RE        = /\A(\w+)\s*\(\s*([\w:]+)\s*\)\z/
   MACRO_RE       = /macro_rules!\s+(\w+)/
   MOD_VAR_RE     = /\bmod\s+\$(\w+)/
@@ -256,7 +257,7 @@ module Noir::RustRoutesMacro
         if chars[i] == '\\'
           i += 2
         elsif chars[i] == '"'
-          path = chars[1...i].join
+          path = decode_rust_string(chars[1...i].join)
           tail = chars[(i + 1)..].join.strip
           rhs = ENTRY_ARROW_RE.match(tail).try(&.[1]) || return
           return {path, rhs.strip}
@@ -293,6 +294,31 @@ module Noir::RustRoutesMacro
       i += 1
     end
     nil
+  end
+
+  private def self.decode_rust_string(text : String) : String
+    return text unless text.includes?('\\')
+    text.gsub(RUST_ESCAPE_RE) do |sequence, match|
+      case escape = match[1]
+      when "n" then "\n"
+      when "r" then "\r"
+      when "t" then "\t"
+      when "0" then "\0"
+      when "\\" then "\\"
+      when "\"" then "\""
+      when "'" then "'"
+      else
+        hex = escape.starts_with?("x") ? escape[1..] : escape[2...-1].gsub("_", "")
+        code = hex.to_i?(16)
+        if code.nil?
+          sequence
+        elsif code <= Char::MAX_CODEPOINT && !(0xD800..0xDFFF).includes?(code)
+          code.chr.to_s
+        else
+          sequence
+        end
+      end
+    end
   end
 
   private def self.strip_comments(text : String) : String
