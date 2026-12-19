@@ -427,13 +427,7 @@ module Analyzer::Perl
     }
 
     private def config_value(statement : String, key : String) : String?
-      patterns = CONFIG_VALUE_PATTERNS[key]? || [
-        /#{key}\s*=>\s*q\{([^}]*)\}/,
-        /#{key}\s*=>\s*q\(([^)]*)\)/,
-        /#{key}\s*=>\s*q\/([^\/]*)\//,
-        /#{key}\s*=>\s*'([^']*)'/,
-        /#{key}\s*=>\s*"([^"]*)"/,
-      ]
+      return unless patterns = CONFIG_VALUE_PATTERNS[key]?
 
       patterns.each do |pattern|
         if m = statement.match(pattern)
