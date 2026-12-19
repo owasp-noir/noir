@@ -18,18 +18,14 @@ module Analyzer::Fsharp
   class Giraffe < Analyzer
     analyzer_for "fs_giraffe"
 
-    HTTP_METHODS = %w[GET POST PUT DELETE PATCH HEAD OPTIONS]
-
     FALLBACK_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH"]
 
     METHOD_FILTER_RE = /\b(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*>=>/
     ROOT_MODULE_RE   = /^\s*module\s+([A-Za-z_][A-Za-z0-9_'.]*)\s*\z/
     NESTED_MODULE_RE = /^\s*module\s+[A-Za-z_][A-Za-z0-9_'.]*\s*=/
 
-    # Crystal recompiles an interpolated regex literal on every evaluation
-    # (a full PCRE2 JIT compile). Both the stop-line matcher and the
-    # per-verb window probes interpolate only fixed patterns, so
-    # precompile them once at load time.
+    # Keep the shared route-handler stop matcher precompiled; it is probed
+    # for every source line while finding handler bodies.
     ROUTE_COMBINATOR      = /(?:route(?:Bind|Ci[fx]?|xp?|f)?|subRoute(?:Ci|f)?)\b/
     ROUTE_HANDLER_STOP_RE = /\A(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b.*\b#{ROUTE_COMBINATOR}|#{ROUTE_COMBINATOR})/
     # Combinator matchers for the main scan loop below. `\G` (rather than
