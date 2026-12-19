@@ -57,7 +57,7 @@ describe Analyzer::Rust::RustEngine do
       (after_byte >= end_byte).should be_true
     end
 
-    it "opens no region for a brace-less item ending in ';'" do
+    it "captures brace-less test items without reaching following items" do
       source = <<-RUST
         #[cfg(test)]
         mod tests;
@@ -72,7 +72,11 @@ describe Analyzer::Rust::RustEngine do
         }
         RUST
 
-      Analyzer::Rust::RustEngine.collect_cfg_test_regions(source).should be_empty
+      regions = Analyzer::Rust::RustEngine.collect_cfg_test_regions(source)
+      regions.size.should eq(3)
+      _start_byte, end_byte = regions.last
+      victim_byte = source.byte_index("#[get(\"/victim\")]").not_nil!
+      (victim_byte >= end_byte).should be_true
     end
 
     it "opens no region for a cfg(test) struct field or enum variant" do
