@@ -1321,11 +1321,12 @@ module Analyzer::Python
       key = {path, name}
       return @python_module_table_cache[key]? if @python_module_table_checked.includes?(key)
 
+      name_re = /\b#{Regex.escape(name)}\b/
       global_binding_re = /\A\s*global\s+[^#]*\b#{Regex.escape(name)}\b/
       conflict = python_source_files.any? do |other|
         next false if other == path
         content = read_file_content(other)
-        next false unless content.includes?(name)
+        next false unless content.matches?(name_re)
 
         other_lines = content.lines
         docstrings = Helper.docstring_line_flags(other_lines)
