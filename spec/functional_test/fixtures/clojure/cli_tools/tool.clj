@@ -9,3 +9,5 @@
   (let [{:keys [options]} (parse-opts args cli-options)
         token (System/getenv "API_TOKEN")]
     [options token]))
+
+(def documentation ":command \"fake\" :option \"ghost\" (System/getenv \"DOC_SECRET\") (nth args 4) [\"--phantom\"]")
