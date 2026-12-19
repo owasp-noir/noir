@@ -719,7 +719,7 @@ module Analyzer::Kotlin
 
     private def graphql_path_from_resources(root : String) : String?
       properties_path = File.join(root, "src/main/resources/application.properties")
-      if File.exists?(properties_path)
+      if CodeLocator.instance.source_file?(properties_path)
         begin
           read_file_content(properties_path).each_line do |line|
             if match = line.match(/^\s*spring\.graphql\.path\s*=\s*(\S+)/)
@@ -733,7 +733,7 @@ module Analyzer::Kotlin
       yml_path = File.join(root, "src/main/resources/application.yml")
       yaml_path = File.join(root, "src/main/resources/application.yaml")
       [yml_path, yaml_path].each do |path|
-        next unless File.exists?(path)
+        next unless CodeLocator.instance.source_file?(path)
         begin
           config = YAML.parse(read_file_content(path))
           spring = config["spring"]
