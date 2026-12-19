@@ -38,27 +38,27 @@ module Analyzer::Python
     def docstring_line_flags(lines : Array(::String)) : Array(Bool)
       flags = Array(Bool).new(lines.size, false)
       in_triple = false
-      triple_char = '\0'
+      triple_char = 0_u8
       lines.each_with_index do |line, idx|
         flags[idx] = in_triple
         i = 0
-        # `chars`, not `line[i]`: `String#[](Int)` walks from the start of
-        # the string on every call once the content is not single-byte.
-        chars = line.chars
-        size = chars.size
+        # Python's lexical punctuation is ASCII, so scan the UTF-8 bytes
+        # directly instead of allocating a Char array for every source line.
+        bytes = line.to_slice
+        size = bytes.size
         while i < size
-          c = chars[i]
+          c = bytes[i]
           if in_triple
-            if c == triple_char && i + 2 < size && chars[i + 1] == triple_char && chars[i + 2] == triple_char
+            if c == triple_char && i + 2 < size && bytes[i + 1] == triple_char && bytes[i + 2] == triple_char
               in_triple = false
               i += 3
               next
             end
             i += 1
-          elsif c == '#'
+          elsif c == '#'.ord
             break # comment runs to end of line
-          elsif c == '"' || c == '\''
-            if i + 2 < size && chars[i + 1] == c && chars[i + 2] == c
+          elsif c == '"'.ord || c == '\''.ord
+            if i + 2 < size && bytes[i + 1] == c && bytes[i + 2] == c
               in_triple = true
               triple_char = c
               i += 3
@@ -70,11 +70,11 @@ module Analyzer::Python
             # quote from an escaped BACKSLASH followed by a quote.
             i += 1
             while i < size
-              if chars[i] == '\\'
+              if bytes[i] == '\\'.ord
                 i += 2
                 next
               end
-              break if chars[i] == c
+              break if bytes[i] == c
               i += 1
             end
             i += 1
