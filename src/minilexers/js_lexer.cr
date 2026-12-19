@@ -19,6 +19,7 @@ module Noir
   class JSLexer
     @chars : Array(Char)
     @size : Int32
+    @ascii_source : String?
     @position : Int32 = 0
     @current_char : Char = '\0'
     @tokens : Array(JSToken) = [] of JSToken
@@ -34,6 +35,7 @@ module Noir
       # PhpLexer / CSharpLexer approach.
       @chars = source.chars
       @size = @chars.size
+      @ascii_source = source if source.bytesize == @size
       @current_char = @position < @size ? @chars[@position] : '\0'
     end
 
@@ -217,10 +219,7 @@ module Noir
         end
         consume_exponent
       end
-      number = String.build(@position - start) do |io|
-        (start...@position).each { |i| io << @chars[i] }
-      end
-      add_token(:number, number)
+      add_token(:number, token_text(start))
     end
 
     private def radix_prefix : Int32?
@@ -283,17 +282,25 @@ module Noir
       add_token(:template_literal, template_value)
     end
 
-    private def tokenize_identifier
-      identifier = String.build do |io|
-        while ('a' <= @current_char <= 'z') ||
-              ('A' <= @current_char <= 'Z') ||
-              ('0' <= @current_char <= '9') ||
-              @current_char == '_' ||
-              @current_char == '$'
-          io << @current_char
-          advance
-        end
+    # Identifiers and numbers contain only ASCII. On ASCII input the
+    # character offsets are also byte offsets. Otherwise copy just this
+    # token from the indexed chars to avoid walking the source prefix.
+    private def token_text(start : Int32) : String
+      length = @position - start
+      if source = @ascii_source
+        return source.byte_slice(start, length)
       end
+      String.build(length) do |io|
+        (start...@position).each { |i| io << @chars[i] }
+      end
+    end
+
+    private def tokenize_identifier
+      start = @position
+      while @current_char.ascii_alphanumeric? || @current_char == '_' || @current_char == '$'
+        advance
+      end
+      identifier = token_text(start)
 
       # Check if it's a keyword
       case identifier
@@ -306,7 +313,7 @@ module Noir
         add_token(:literal, identifier)
       else
         # Check for HTTP methods case-insensitively
-        lower_identifier = identifier.downcase
+        lower_identifier = identifier.downcase(:ascii)
         if lower_identifier == "get" || lower_identifier == "post" || lower_identifier == "put" ||
            lower_identifier == "delete" || lower_identifier == "options" || lower_identifier == "head" ||
            lower_identifier == "patch" || lower_identifier == "del" || lower_identifier == "all" ||
