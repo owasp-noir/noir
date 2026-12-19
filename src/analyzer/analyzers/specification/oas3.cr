@@ -189,10 +189,11 @@ module Analyzer::Specification
     private def implicit_subtype_refs_json(doc : SpecDoc(JSON::Any), base_ref : String, mapped : Array(String)) : Array(String)
       refs = [] of String
       return refs unless schemas = doc.root["components"]?.try(&.["schemas"]?).try(&.as_h?)
-      return refs if schema_ref_key(doc, base_ref).ends_with?("\u0000")
+      return refs if schema_ref_pointer(base_ref).empty?
+      mapped_keys = mapped.map { |ref| schema_ref_key(doc, ref) }.to_set
       schemas.each do |name, schema|
         ref = "#/components/schemas/#{schema_ref_name(name.to_s)}"
-        next if mapped.any? { |item| schema_ref_key(doc, item) == schema_ref_key(doc, ref) }
+        next if mapped_keys.includes?(schema_ref_key(doc, ref))
         next unless json_allof_refs?(doc, schema, base_ref)
         refs << ref
       end
@@ -202,10 +203,11 @@ module Analyzer::Specification
     private def implicit_subtype_refs_yaml(doc : SpecDoc(YAML::Any), base_ref : String, mapped : Array(String)) : Array(String)
       refs = [] of String
       return refs unless schemas = doc.root[YAML::Any.new("components")]?.try(&.[YAML::Any.new("schemas")]?).try(&.as_h?)
-      return refs if schema_ref_key(doc, base_ref).ends_with?("\u0000")
+      return refs if schema_ref_pointer(base_ref).empty?
+      mapped_keys = mapped.map { |ref| schema_ref_key(doc, ref) }.to_set
       schemas.each do |name, schema|
         ref = "#/components/schemas/#{schema_ref_name(name.to_s)}"
-        next if mapped.any? { |item| schema_ref_key(doc, item) == schema_ref_key(doc, ref) }
+        next if mapped_keys.includes?(schema_ref_key(doc, ref))
         next unless yaml_allof_refs?(doc, schema, base_ref)
         refs << ref
       end
@@ -245,6 +247,10 @@ module Analyzer::Specification
 
     private def schema_ref_name(name : String) : String
       name.gsub("~", "~0").gsub("/", "~1")
+    end
+
+    private def schema_ref_pointer(ref : String) : String
+      split_ref(ref)[1]
     end
 
     # Standard Path Item operations, plus OAS 3.2 `additionalOperations`, of
