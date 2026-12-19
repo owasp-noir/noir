@@ -362,13 +362,13 @@ module Analyzer::Crystal
     end
 
     # Opening token of a Crystal heredoc: `<<-DELIM`, optionally quoted
-    # (`<<-'SQL'`). The delimiter must start with an uppercase letter or
-    # underscore — the universal Crystal convention (MD/HTML/SQL/EOF/…) —
+    # (`<<-'SQL'`). Crystal accepts lowercase delimiters too, so keep the
+    # identifier gate broad enough for names such as `<<-routes`.
     # which keeps the matcher from firing on `arr << -value`. The negative
     # lookbehind rejects a `<<-` that sits inside a string literal
     # (`"<<-MD"`), so a stray quoted token can't open a phantom heredoc and
     # blank the rest of the file.
-    HEREDOC_OPEN = /(?<!['"])<<-['"]?([A-Z_]\w*)/
+    HEREDOC_OPEN = /(?<!['"])<<-['"]?([A-Za-z_]\w*)/
 
     # Crystal heredocs (`<<-DELIM … DELIM`) hold string data, never
     # executable routing DSL. Real apps embed example code inside them —
