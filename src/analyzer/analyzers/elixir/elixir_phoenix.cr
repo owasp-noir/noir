@@ -876,10 +876,10 @@ module Analyzer::Elixir
           scope_stack.pop
           inline_scope_open = false
         end
-        line = route_macro.body_lines[index]
+        line = strip_trailing_comment(route_macro.body_lines[index])
         stripped = line.strip
 
-        if stripped.starts_with?("#")
+        if stripped.empty? || stripped.starts_with?("#")
           index += 1
           next
         end

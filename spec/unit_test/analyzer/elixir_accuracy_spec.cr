@@ -149,6 +149,30 @@ describe "Phoenix route path validation" do
   end
 end
 
+describe "Phoenix route macro comments" do
+  it "does not expand route examples from trailing comments" do
+    routes = scan_phoenix_routes({
+      "lib/app_web/router_macros.ex" => <<-ELIXIR,
+        defmodule AppWeb.RouterMacros do
+          defmacro routes do
+            quote do
+              get "/real", RealController, :show # get "/fake", FakeController, :show
+            end
+          end
+        end
+        ELIXIR
+      "lib/app_web/router.ex" => <<-ELIXIR,
+        defmodule AppWeb.Router do
+          use AppWeb, :router
+          AppWeb.RouterMacros.routes()
+        end
+        ELIXIR
+    })
+
+    routes.should eq(["GET /real"])
+  end
+end
+
 describe "Phoenix channel topic resolution" do
   it "does not map one short channel name to multiple modules" do
     endpoints = scan_phoenix_channels({
