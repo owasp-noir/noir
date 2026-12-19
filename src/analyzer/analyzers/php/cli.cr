@@ -44,9 +44,9 @@ module Analyzer::Php
     # Laravel Artisan: `protected $signature = '...'`. The value is the
     # Symfony-Console-flavored mini-grammar Artisan parses itself:
     # `name {arg} {arg? : desc} {arg=default} {--flag} {--flag=default : desc}`.
-    ARTISAN_SIGNATURE = /protected\s+(?:static\s+)?\$signature\s*=\s*(['"])((?:\\.|(?!\1).)*)\1/
+    ARTISAN_SIGNATURE      = /protected\s+(?:static\s+)?\$signature\s*=\s*(['"])((?:\\.|(?!\1).)*)\1/
     ARTISAN_SIGNATURE_DECL = /protected\s+(?:static\s+)?\$signature\s*=/
-    ARTISAN_TOKEN     = /\{\s*([^{}]*?)\s*\}/
+    ARTISAN_TOKEN          = /\{\s*([^{}]*?)\s*\}/
 
     # Robo (consolidation/Robo task runner): a `@command <name>` docblock
     # tag binds to the *very next* method signature only — never sticky.
