@@ -5,7 +5,7 @@ require "../../../src/analyzer/analyzers/elixir/absinthe"
 require "../../../src/analyzer/analyzers/elixir/elixir_phoenix"
 require "../../../src/analyzer/analyzers/elixir/phoenix_channel"
 
-private def scan_absinthe_projects(files : Hash(String, String)) : Array(String)
+private def scan_absinthe_project_endpoints(files : Hash(String, String)) : Array(Endpoint)
   temp_dir = File.tempname("absinthe_projects")
   CodeLocator.instance.clear_all
   files.each do |name, content|
@@ -16,10 +16,14 @@ private def scan_absinthe_projects(files : Hash(String, String)) : Array(String)
   end
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(temp_dir)])
-  Analyzer::Elixir::Absinthe.new(options).analyze.map(&.url).sort!
+  Analyzer::Elixir::Absinthe.new(options).analyze
 ensure
   CodeLocator.instance.clear_all
   FileUtils.rm_rf(temp_dir) if temp_dir
+end
+
+private def scan_absinthe_projects(files : Hash(String, String)) : Array(String)
+  scan_absinthe_project_endpoints(files).map(&.url).sort!
 end
 
 private def scan_phoenix_routes(files : Hash(String, String)) : Array(String)
@@ -58,7 +62,7 @@ end
 
 describe "Absinthe Mix project namespaces" do
   it "resolves same-named imported objects within their own project" do
-    endpoints = scan_absinthe_projects({
+    endpoints = scan_absinthe_project_endpoints({
       "alpha/mix.exs" => "defmodule Alpha.MixProject do\nend\n",
       "alpha/lib/schema.ex" => <<-ELIXIR,
         defmodule Alpha.Schema do
@@ -127,7 +131,7 @@ end
 
 describe "Absinthe custom root names" do
   it "recognizes named root blocks with parenthesized options" do
-    endpoints = scan_absinthe_projects({
+    endpoints = scan_absinthe_project_endpoints({
       "lib/schema.ex" => <<-ELIXIR,
         defmodule App.Schema do
           use Absinthe.Schema
@@ -138,7 +142,8 @@ describe "Absinthe custom root names" do
         ELIXIR
     })
 
-    endpoints.should eq(["/graphql#RootQuery.health"])
+    endpoints.map(&.url).should eq(["/graphql#Query.health"])
+    endpoints.flat_map { |endpoint| endpoint.tags.map(&.description) }.should contain("RootQuery")
   end
 end
 

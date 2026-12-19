@@ -175,7 +175,7 @@ module Analyzer::Elixir
           elsif depth > body_depth && (field = block.fields.last?) && (m = line.match(ARG))
             field.args << {name: m[1], type: graphql_type(m[2])}
           end
-        elsif m = line.match(ROOT_OPEN)
+        elsif m = comment_stripped.match(ROOT_OPEN)
           current = {Block.new(ROOT_KINDS[m[1]], true, raw.match(NAME_OPTION).try(&.[1]), [] of Field, [] of String), depth + 1}
         elsif m = line.match(EXTEND_ROOT)
           current = {Block.new(ROOT_KINDS[m[1]], true, nil, [] of Field, [] of String), depth + 1}
