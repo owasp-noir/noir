@@ -26,6 +26,7 @@ module Analyzer::Go
     @kingpin_pattern_cache = Hash(String, Regex).new
     @viper_pattern_cache = Hash(String, Regex).new
     @flag_pattern_cache = Hash(String, Tuple(Regex, Regex, Regex, Regex, Regex)).new
+    @os_pattern_cache = Hash(String, Tuple(Regex, Regex, Regex)).new
 
     # Any of these in a file means it participates in the CLI surface.
     FRAMEWORK_IMPORTS = [
@@ -68,15 +69,13 @@ module Analyzer::Go
     MITCHELLH_IMPORT_RE  = Regex.union("github.com/mitchellh/cli")
     STRUCT_TAG_IMPORT_RE = Regex.union("alexflint/go-arg", "jessevdk/go-flags")
     FLAG_IMPORT_RE       = Regex.union(%("flag"), "`flag`")
-    OS_ARGS_RE           = /os\.Args/
+    OS_IMPORT_RE         = Regex.union(%("os"), "`os`")
 
     # --- builtin flag / argv -------------------------------------------------
     # The flag name is always the FIRST quoted string in the call: the `*Var`
     # forms put the destination pointer (unquoted) first, then the name.
-    OS_ARG_INDEX_RE     = /\bos\.Args\s*\[\s*(\d+)\s*\]/
 
     # --- env -----------------------------------------------------------------
-    OS_GETENV_RE     = /\bos\.(?:Getenv|LookupEnv)\s*\(\s*"([^"]+)"\s*\)/
     VIPER_IMPORT_RE  = Regex.union("github.com/spf13/viper")
 
     # --- cobra ---------------------------------------------------------------
@@ -204,6 +203,7 @@ module Analyzer::Go
         root_url = "cli://#{binary}"
         framework_cli = content.matches?(FRAMEWORK_IMPORTS_RE)
         flag_matchers = content_matches?(content, FLAG_IMPORT_RE) ? flag_patterns(content) : nil
+        os_matchers = content_matches?(content, OS_IMPORT_RE) ? os_patterns(content) : nil
         pflag_matcher = content_matches?(content, PFLAG_IMPORT_RE) ? pflag_pattern(content) : nil
         urfave_matchers = content_matches?(content, URFAVE_IMPORT_RE) ? urfave_patterns(content) : nil
         viper_matcher = content_matches?(content, VIPER_IMPORT_RE) ? viper_bindenv_pattern(content) : nil
@@ -215,7 +215,7 @@ module Analyzer::Go
         has_cli_parse = cli_parse_point?(content)
 
         scan_lines(calls, path, binary, root_url, endpoints, cobra,
-          emit_stdlib, has_cli_parse, flag_matchers, pflag_matcher, urfave_matchers, viper_matcher)
+          emit_stdlib, has_cli_parse, flag_matchers, os_matchers, pflag_matcher, urfave_matchers, viper_matcher)
         scan_struct_tags(content, path, root_url, endpoints)
 
         if content_matches?(content, KONG_IMPORT_RE)
@@ -227,7 +227,7 @@ module Analyzer::Go
         end
 
         if content_matches?(content, MITCHELLH_IMPORT_RE)
-          scan_mitchellh(lines, calls, path, root_url, endpoints)
+          scan_mitchellh(lines, calls, path, root_url, endpoints, os_matchers.try(&.[0]))
         end
       rescue e
         logger.debug "Error analyzing #{path}: #{e}"
@@ -270,7 +270,10 @@ module Analyzer::Go
         return true if patterns[0].matches?(content) || patterns[1].matches?(content) ||
                        patterns[2].matches?(content) || patterns[3].matches?(content) || patterns[4].matches?(content)
       end
-      content_matches?(content, OS_ARG_INDEX_RE)
+      if content_matches?(content, OS_IMPORT_RE) && (patterns = os_patterns(content))
+        return true if patterns[1].matches?(content)
+      end
+      false
     end
 
     # Five markers OR-ed as a standalone boolean gate for `cli_parse_point?`
@@ -294,8 +297,9 @@ module Analyzer::Go
       # deliberately don't opt into the raw root-level os.Getenv fallback
       # below, which would double-attribute (or mis-scope) those reads.
       return true if content_matches?(content, CLI_PARSE_POINT_RE)
-      return true if content_matches?(content, OS_ARG_INDEX_RE)
-      return true if content_matches?(content, OS_ARGS_RE)
+      if content_matches?(content, OS_IMPORT_RE) && (patterns = os_patterns(content))
+        return true if patterns[1].matches?(content) || patterns[2].matches?(content)
+      end
       if content_matches?(content, FLAG_IMPORT_RE) && (patterns = flag_patterns(content))
         return true if patterns[4].matches?(content)
       end
@@ -445,6 +449,24 @@ module Analyzer::Go
           Regex.new("#{package}Arg\\s*\\(\\s*(\\d+)\\s*\\)"),
           Regex.new("#{package}Args\\s*\\(\\s*\\)"),
           Regex.new("#{package}Parse\\s*\\("),
+        }
+      end
+    end
+
+    private def os_patterns(content : String) : Tuple(Regex, Regex, Regex)?
+      aliases = Noir::GoCalleeExtractor.extract_import_aliases(content).compact_map do |name, path|
+        name if path == "os"
+      end.sort!
+      return if aliases.empty?
+
+      key = aliases.join('\0')
+      @os_pattern_cache.put_if_absent(key) do
+        package_names = aliases.map { |name| Regex.escape(name) }.join("|")
+        package = "\\b(?:#{package_names})\\."
+        {
+          Regex.new("#{package}(?:Getenv|LookupEnv)\\s*\\(\\s*\"([^\"]+)\"\\s*\\)"),
+          Regex.new("#{package}Args\\s*\\[\\s*(\\d+)\\s*\\]"),
+          Regex.new("#{package}Args\\b"),
         }
       end
     end
@@ -730,6 +752,7 @@ module Analyzer::Go
                            cobra : CobraTree,
                            emit_stdlib : Bool, has_cli_parse : Bool,
                            flag_matchers : Tuple(Regex, Regex, Regex, Regex, Regex)?,
+                           os_matchers : Tuple(Regex, Regex, Regex)?,
                            pflag_pattern : Regex?,
                            urfave_patterns : Tuple(Regex, Regex, Regex)?,
                            viper_pattern : Regex?)
@@ -822,7 +845,7 @@ module Analyzer::Go
             root = fetch_endpoint(endpoints, root_url, path, line_no)
             root.push_param(Param.new(m[1], "", "flag"))
           end
-          if m = line.match(OS_ARG_INDEX_RE)
+          if os_matchers && (m = line.match(os_matchers[1]))
             # os.Args[0] is the program name, not an input argument.
             unless m[1] == "0"
               root = fetch_endpoint(endpoints, root_url, path, line_no)
@@ -841,8 +864,8 @@ module Analyzer::Go
         # Raw env reads: only in a genuine CLI entry (emit_stdlib already
         # excludes HTTP servers). `scan` so multiple reads on one line all
         # surface.
-        if emit_stdlib && has_cli_parse
-          line.scan(OS_GETENV_RE) do |env_match|
+        if emit_stdlib && has_cli_parse && os_matchers
+          line.scan(os_matchers[0]) do |env_match|
             root = fetch_endpoint(endpoints, root_url, path, line_no)
             root.push_param(Param.new(env_match[1], "", "env"))
           end
@@ -1163,7 +1186,8 @@ module Analyzer::Go
     # type's own `Run` method body picks up FlagSet `*Var` registrations and
     # raw env reads.
     private def scan_mitchellh(lines : Array(String), calls : Array(String), path : String,
-                               root_url : String, endpoints : Hash(String, Endpoint))
+                               root_url : String, endpoints : Hash(String, Endpoint),
+                               os_getenv_pattern : Regex?)
       type_urls = mitchellh_cmd_type_urls(lines, root_url)
       mitchellh_cmd_keys(lines).each do |key, line_no|
         fetch_endpoint(endpoints, "#{root_url}/#{key}", path, line_no)
@@ -1188,9 +1212,11 @@ module Analyzer::Go
           ep = fetch_endpoint(endpoints, url, path, line_no)
           ep.push_param(Param.new(m[1], "", "flag"))
         end
-        call.scan(OS_GETENV_RE) do |env_match|
-          ep = fetch_endpoint(endpoints, url, path, line_no)
-          ep.push_param(Param.new(env_match[1], "", "env"))
+        if os_getenv_pattern
+          call.scan(os_getenv_pattern) do |env_match|
+            ep = fetch_endpoint(endpoints, url, path, line_no)
+            ep.push_param(Param.new(env_match[1], "", "env"))
+          end
         end
       end
     end
