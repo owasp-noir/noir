@@ -155,7 +155,9 @@ module Analyzer::Crystal
         end
 
         if m = line.match(OPT_LONG) || line.match(OPT_SHORT)
-          push_params(endpoints, targets, path, line_no, m[1].lstrip('-'), "flag")
+          if Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
+            push_params(endpoints, targets, path, line_no, m[1].lstrip('-'), "flag")
+          end
         end
         if m = line.match(CLIM_OPTION)
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
@@ -188,8 +190,14 @@ module Analyzer::Crystal
           end
         end
         if emit_env
-          line.scan(ENV_INDEX) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
-          line.scan(ENV_FETCH) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
+          line.scan(ENV_INDEX) do |em|
+            next unless Noir::CrystalCalleeExtractor.code_position?(line, em.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
+          end
+          line.scan(ENV_FETCH) do |em|
+            next unless Noir::CrystalCalleeExtractor.code_position?(line, em.begin(0))
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
+          end
         end
       end
       cases.reverse_each { |frame| close_case(frame, endpoints, path) }
