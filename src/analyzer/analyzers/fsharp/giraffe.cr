@@ -77,8 +77,18 @@ module Analyzer::Fsharp
 
     TEST_SOURCES = Noir::FileRole::Convention.new(:test, path: Regex.union("/tests/", "/test/"), name: /Tests?\.fs\z/)
 
+    alias SourceFile = NamedTuple(path: String, content: String, cleaned: String, constants: Hash(String, String))
+
     def analyze
       include_callee = callees_needed?
+      source_files = [] of SourceFile
+      shared_constants = {} of String => String
+      ambiguous_constants = Set(String).new
+
+      # Index project constants before route extraction so a route in one
+      # source file can refer to a path declared in another. Keep only
+      # unambiguous bare names in the shared table; each file's own bindings
+      # remain available to process_file and take precedence there.
       all_files.each do |path|
         source_path = path.downcase
         next unless source_path.ends_with?(".fs") || source_path.ends_with?(".fsx")
@@ -90,7 +100,24 @@ module Analyzer::Fsharp
         next if file_role(path, TEST_SOURCES).test?
 
         content = read_file_content(path)
-        process_file(path, content, include_callee)
+        cleaned = strip_fsharp_comments(content)
+        constants = collect_string_constants(cleaned)
+        constants.each do |name, value|
+          if existing = shared_constants[name]?
+            if existing != value
+              shared_constants.delete(name)
+              ambiguous_constants << name
+            end
+          elsif !ambiguous_constants.includes?(name)
+            shared_constants[name] = value
+          end
+        end
+        source_files << {path: path, content: content, cleaned: cleaned, constants: constants}
+      end
+
+      source_files.each do |source|
+        process_file(source[:path], source[:content], source[:cleaned], include_callee,
+          source[:constants], shared_constants)
       end
 
       @result
@@ -98,8 +125,8 @@ module Analyzer::Fsharp
 
     alias SubRouteScope = NamedTuple(prefix: String, end_pos: Int32, params: Array(Param), methods: Array(String)?)
 
-    private def process_file(path : String, content : String, include_callee : Bool)
-      cleaned = strip_fsharp_comments(content)
+    private def process_file(path : String, content : String, cleaned : String, include_callee : Bool,
+                             string_constants : Hash(String, String), shared_constants : Hash(String, String))
       # Address `cleaned` through an `Array(Char)`: integer `String#[](Int)` is
       # O(n) on non-ASCII source (one em-dash defeats single-byte optimization),
       # so the per-character work below — and the literal skip — would be O(n²).
@@ -117,8 +144,6 @@ module Analyzer::Fsharp
       # doc comment for the O(n²) this replaces).
       newline_offsets = collect_newline_offsets(content)
       scope_stack = [] of SubRouteScope
-      string_constants = collect_string_constants(cleaned)
-
       i = 0
       while i < cleaned.size
         # Drop sub-route scopes whose closing paren has already passed.
@@ -283,7 +308,8 @@ module Analyzer::Fsharp
         if route_const_match && token_boundary?(cleaned, i)
           ident = route_const_match[1]
           match_end = route_const_match.end(0)
-          resolved = string_constants[ident.split('.').last]?
+          name = ident.split('.').last
+          resolved = string_constants[name]? || shared_constants[name]?
           if resolved
             emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, resolved, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
           end
