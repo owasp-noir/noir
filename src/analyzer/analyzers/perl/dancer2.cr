@@ -145,7 +145,7 @@ module Analyzer::Perl
         unless stripped.empty? || stripped.starts_with?('#')
           if stripped.includes?("prefix")
             if block = line.match(PREFIX_BLOCK_RE)
-              prefix_stack << {depth, normalize_prefix(block[2])}
+              prefix_stack << {depth, join_url(current_prefix(proc_prefix, prefix_stack), normalize_prefix(block[2]))}
             elsif line.matches?(PREFIX_RESET_RE)
               proc_prefix = ""
             elsif (proc = line.match(PREFIX_PROC_RE)) && prefix_stack.empty?
@@ -173,7 +173,7 @@ module Analyzer::Perl
     end
 
     private def current_prefix(proc_prefix : String, prefix_stack : Array(Tuple(Int32, String))) : String
-      prefix_stack.reduce(proc_prefix) { |acc, entry| join_url(acc, entry[1]) }
+      prefix_stack.last?.try(&.[1]) || proc_prefix
     end
 
     private def line_to_routes(line : String, index : Int32, offset : Int32, prefix : String) : Array(RouteHit)
