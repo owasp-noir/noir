@@ -33,6 +33,25 @@ describe Noir::ClojureScanner do
     end
   end
 
+  describe "LineIndex" do
+    it "counts lines at byte offsets and starts relative body offsets correctly" do
+      source = "first\nsecond\nthird"
+      index = Noir::ClojureScanner::LineIndex.new(source)
+      index.line(0).should eq(1)
+      index.line(5).should eq(1)
+      index.line(6).should eq(2)
+      index.line(source.bytesize - 1).should eq(3)
+      index.line(0, 8).should eq(8)
+      Noir::ClojureScanner.line_number_for(source, 6, line_index: index).should eq(2)
+    end
+
+    it "uses byte offsets for UTF-8 content" do
+      source = "한글\nroute"
+      index = Noir::ClojureScanner::LineIndex.new(source)
+      index.line(7).should eq(2)
+    end
+  end
+
   describe "skip_char_literal" do
     it "reads a single-character literal, reader-significant characters included" do
       read_char_literal("\\a rest").should eq("\\a")
