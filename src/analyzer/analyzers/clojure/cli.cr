@@ -65,8 +65,9 @@ module Analyzer::Clojure
             # tools.cli option vectors: ["-p" "--port PORT" ...]. `scan` so
             # several vectors on one line (and the long-only form) all surface.
             if m = line.match(TOOLS_CLI_SPEC)
+              vector_ranges = active_vector_ranges(code_line)
               line.scan(TOOLS_CLI_LONG) do |lm|
-                if active_vector_contains?(code_line, lm.byte_begin(0))
+                if active_vector_contains?(vector_ranges, lm.byte_begin(0))
                   fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(lm[1], "", "flag"))
                 end
               end
@@ -121,7 +122,8 @@ module Analyzer::Clojure
       !code_line.byte_at(offset).unsafe_chr.whitespace?
     end
 
-    private def active_vector_contains?(code_line : String, offset : Int32) : Bool
+    private def active_vector_ranges(code_line : String) : Array(Tuple(Int32, Int32))
+      ranges = [] of Tuple(Int32, Int32)
       stack = [] of Int32
       i = 0
       while i < code_line.bytesize
@@ -130,12 +132,16 @@ module Analyzer::Clojure
           stack << i
         when ']'
           if open = stack.pop?
-            return true if open < offset && offset < i
+            ranges << {open, i}
           end
         end
         i += 1
       end
-      false
+      ranges
+    end
+
+    private def active_vector_contains?(ranges : Array(Tuple(Int32, Int32)), offset : Int32) : Bool
+      ranges.any? { |(open, close)| open < offset && offset < close }
     end
 
     # Finds every babashka.cli dispatch-table entry (`{:cmds [...] :spec {...}}`)
