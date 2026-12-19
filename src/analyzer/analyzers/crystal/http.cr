@@ -134,16 +134,20 @@ module Analyzer::Crystal
       # skip four PCRE2 scans when the prefix is absent.
       return Param.new("", "", "") unless content.includes?("context.request.")
 
-      if content.includes?("query_params") && (match = content.match(/context\.request\.query_params\[[^\]]*["']([^"'\]]+)["']/))
+      if content.includes?("query_params") && (match = content.match(/context\.request\.query_params\[[^\]]*["']([^"'\]]+)["']/)) &&
+         crystal_code_position?(content, match.begin(0))
         return Param.new(match[1], "", "query")
       end
-      if content.includes?("form_params") && (match = content.match(/context\.request\.form_params\[[^\]]*["']([^"'\]]+)["']/))
+      if content.includes?("form_params") && (match = content.match(/context\.request\.form_params\[[^\]]*["']([^"'\]]+)["']/)) &&
+         crystal_code_position?(content, match.begin(0))
         return Param.new(match[1], "", "form")
       end
-      if content.includes?("headers") && (match = content.match(/context\.request\.headers\[[^\]]*["']([^"'\]]+)["']/))
+      if content.includes?("headers") && (match = content.match(/context\.request\.headers\[[^\]]*["']([^"'\]]+)["']/)) &&
+         crystal_code_position?(content, match.begin(0))
         return Param.new(match[1], "", "header")
       end
-      if content.includes?("cookies") && (match = content.match(/context\.request\.cookies\[[^\]]*["']([^"'\]]+)["']/))
+      if content.includes?("cookies") && (match = content.match(/context\.request\.cookies\[[^\]]*["']([^"'\]]+)["']/)) &&
+         crystal_code_position?(content, match.begin(0))
         return Param.new(match[1], "", "cookie")
       end
 

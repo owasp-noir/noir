@@ -44,6 +44,7 @@ server = HTTP::Server.new do |context|
   page = context.request.query_params["page"]?
   token = context.request.headers["X-API-KEY"]?
   sess = context.request.cookies["session"]?
+  doc = "context.request.query_params[\"ghost\"]"
 end
 
 # Unrelated case (e.g. status/enum handling) that happens to contain a path-like literal.
