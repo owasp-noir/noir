@@ -2551,12 +2551,16 @@ module Analyzer::Ruby
         end
         # The http_accept_language gem's controller helper parses the
         # `Accept-Language` header.
-        if !this_method.empty? && line.includes?("http_accept_language") && line.matches?(/(?<![\w.@:])http_accept_language\b/)
+        if !this_method.empty? && line.includes?("http_accept_language") &&
+           (language_match = line.match(/(?<![\w.@:])http_accept_language\b/)) &&
+           ruby_code_position?(line, language_match.begin(0))
           params_method[this_method] ||= [] of Param
           params_method[this_method] << Param.new("Accept-Language", "", "header")
         end
         if line.includes?('[') || line.includes?("params.") || line.includes?("headers.")
           line.scan(/(?<![\w.])params(?:\[|\.(?:fetch|dig|require)\s*\()\s*(?::(\w+)|['"]([^'"]+)['"])\s*[\],)]/) do |m|
+            next unless ruby_code_position?(line, m.begin(0))
+
             name = (m[1]? || m[2]?).to_s.strip
             # `params[:user][:password]` reads `password` (the leaf, as a
             # permit list names it); `params.require(:post).permit(...)` is
@@ -2598,6 +2602,8 @@ module Analyzer::Ruby
           # the Rack spelling `request.env["HTTP_X_KEY"]` (named `X-Key`),
           # which `request.headers["HTTP_X_KEY"]` also accepts.
           line.scan(/request\.(?:headers(?:\[|\.fetch\s*\()\s*['"](?:HTTP_(\w+)|([^'"]+))['"]|env\[\s*['"]HTTP_(\w+)['"]\s*\])/) do |hm|
+            next unless ruby_code_position?(line, hm.begin(0))
+
             # `HTTP_VERSION` is the server's protocol variable, not a header;
             # `CONTENT_TYPE` / `CONTENT_LENGTH` are the CGI spellings of theirs.
             next if hm[1]? == "VERSION" || hm[3]? == "VERSION"
@@ -2610,6 +2616,8 @@ module Analyzer::Ruby
           end
 
           line.scan(/cookies(?:\.(?:signed|encrypted))?\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |cm|
+            next unless ruby_code_position?(line, cm.begin(0))
+
             name = (cm[1]? || cm[2]?).to_s.strip
             next if name.empty? || this_method.empty?
             params_method[this_method] ||= [] of Param
@@ -2824,6 +2832,7 @@ module Analyzer::Ruby
     # method that returns one). `heads` indexes `file` by the name a line
     # defines (`def name` / `NAME =`), so a lookup does not rescan the file.
     private record PermitScope, body : Array(String), file : Array(String), heads : Hash(String, Array(Int32))
+    private alias PermitNameRegexes = NamedTuple(assign: Regex, append: Regex, definition: Regex)
 
     METHOD_DEF  = /(?<![\w.:])def\s+(?:self\.)?([A-Za-z_]\w*[?!=]?)/
     PERMIT_HEAD = /\A\s*(?:def\s+(?:self\.)?)?([A-Za-z_]\w*)/
@@ -2886,10 +2895,19 @@ module Analyzer::Ruby
     private def permit_list_names(name : String, scope : PermitScope, depth : Int32) : Array(String)
       return [] of String if depth > 3
       names = [] of String
-      assign = /\A\s*#{Regex.escape(name)}\s*=(?![=~>])\s*(.*)\z/
+      regexes = (@permit_name_regexes ||= Hash(String, PermitNameRegexes).new)
+      matchers = regexes[name]? || begin
+        escaped = Regex.escape(name)
+        regexes[name] = {
+          assign:     Regex.new("\\A\\s*#{escaped}\\s*=(?![=~>])\\s*(.*)\\z"),
+          append:     Regex.new("\\A\\s*#{escaped}\\s*(?:<<|\\+=|\\.(?:push|concat|append)\\b\\s*\\(?)\\s*(.+)\\z"),
+          definition: Regex.new("\\A\\s*def\\s+(?:self\\.)?#{escaped}\\s*(?:\\(\\s*\\))?\\s*(?:=(?![=~>])\\s*(.*))?\\z"),
+        }
+      end
+      assign = matchers[:assign]
       if name[0].ascii_lowercase? && (idx = scope.body.rindex(&.matches?(assign)))
         names.concat(list_literal_names(statement_from(scope.body, idx, assign), scope, depth + 1))
-        append = /\A\s*#{Regex.escape(name)}\s*(?:<<|\+=|\.(?:push|concat|append)\b\s*\(?)\s*(.+)\z/
+        append = matchers[:append]
         ((idx + 1)...scope.body.size).each do |i|
           next unless m = scope.body[i].match(append)
           item = m[1].sub(/\s+(?:if|unless)\s+.*\z/, "").strip
@@ -2898,7 +2916,7 @@ module Analyzer::Ruby
         end
       elsif name[0].ascii_uppercase? && (idx = scope.heads[name]?.try(&.find { |i| scope.file[i].matches?(assign) }))
         names.concat(list_literal_names(statement_from(scope.file, idx, assign), scope, depth + 1))
-      elsif (definition = /\A\s*def\s+(?:self\.)?#{Regex.escape(name)}\s*(?:\(\s*\))?\s*(?:=(?![=~>])\s*(.*))?\z/) &&
+      elsif (definition = matchers[:definition]) &&
             (idx = scope.heads[name]?.try(&.find { |i| scope.file[i].matches?(definition) }))
         # An endless `def allowed = %i[title body]` is its own value.
         if scope.file[idx].match(definition).try(&.[1]?)

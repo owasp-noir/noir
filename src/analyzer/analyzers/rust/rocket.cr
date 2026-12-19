@@ -56,9 +56,12 @@ module Analyzer::Rust
       endpoints = [] of Endpoint
       source = read_file_content(path)
       include_callee = callees_needed?
+      test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
         each_routing_pair(root) do |attr, function|
+          next if RustEngine.inside_test_region?(attr, test_regions)
+
           route = extract_route(attr, source)
           next unless route
           route_path, method, data_param, attr_row = route

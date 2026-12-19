@@ -1,5 +1,8 @@
 require "../../../models/analyzer"
+require "../../../miniparsers/java_route_extractor_ts"
 require "../../../miniparsers/http4k_extractor_ts"
+require "../../engines/java_engine"
+require "../../engines/kotlin_constant_index"
 require "../../engines/kotlin_engine"
 
 module Analyzer::Kotlin
@@ -15,34 +18,39 @@ module Analyzer::Kotlin
       end
       # Constants may live in any source file, but only files with http4k
       # routes or contract helpers need their contents in the later passes.
+      kotlin_sources = [] of Tuple(String, String, String)
       route_sources = [] of Tuple(String, String, String)
       contract_sources = [] of Tuple(String, String, String)
-      string_constants_by_base = Hash(String, Hash(String, String)).new do |hash, key|
-        hash[key] = Hash(String, String).new
-      end
+      project_constants = ConstantIndex.new
       contract_routes_by_base = Hash(String, Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Route))).new do |hash, key|
         hash[key] = Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Route)).new
       end
       kotlin_files.each do |path|
         base = configured_base_for(path)
         content = read_file_content(path)
+        kotlin_sources << {path, base, content}
         constants = Noir::TreeSitterHttp4kExtractor.extract_string_constants(content)
-        unless constants.empty?
-          string_constants = string_constants_by_base[base]
-          constants.each do |name, value|
-            next unless fully_qualified_constant?(name)
-
-            string_constants[name] ||= value
-          end
-        end
+        project_constants.add(base, content, constants)
         source = {path, base, content}
         route_sources << source if content.includes?(HTTP4K_MARKER)
         contract_sources << source if content.includes?("bindContract")
       end
+      KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
+        next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))
+        content = read_file_content(path)
+        next unless content.matches?(Analyzer::Java::JavaEngine::JAVA_STRING_CONSTANT_RE)
+        project_constants.add_qualified(configured_base_for(path), Noir::TreeSitterJavaRouteExtractor.extract_string_constants(content))
+      end
+      project_constants.finalize
 
       contract_sources.each do |_path, base, content|
-        string_constants = string_constants_by_base[base]? || Hash(String, String).new
-        Noir::TreeSitterHttp4kExtractor.extract_contract_route_functions(content, string_constants, include_callees: include_callee).each do |name, routes|
+        string_constants = project_constants.constants_for(base)
+        local_constants = project_constants.for_source(
+          base, content, Noir::TreeSitterHttp4kExtractor.extract_string_constants(content)
+        )
+        Noir::TreeSitterHttp4kExtractor.extract_contract_route_functions(
+          content, string_constants, include_callees: include_callee, local_constants: local_constants
+        ).each do |name, routes|
           contract_routes_by_base[base][name] ||= [] of Noir::TreeSitterHttp4kExtractor::Route
           contract_routes_by_base[base][name].concat(routes)
         end
@@ -55,10 +63,14 @@ module Analyzer::Kotlin
         hash[key] = [] of Noir::TreeSitterHttp4kExtractor::Mount
       end
       route_sources.each do |path, base, content|
-        string_constants = string_constants_by_base[base]? || Hash(String, String).new
+        string_constants = project_constants.constants_for(base)
+        local_constants = project_constants.for_source(
+          base, content, Noir::TreeSitterHttp4kExtractor.extract_string_constants(content)
+        )
         contract_routes = contract_routes_by_base[base]? || Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Route)).new
         Noir::TreeSitterHttp4kExtractor.extract_routes(
-          content, string_constants, include_callees: include_callee, contract_routes: contract_routes, mounts: mounts_by_base[base]
+          content, string_constants, include_callees: include_callee, contract_routes: contract_routes,
+          mounts: mounts_by_base[base], local_constants: local_constants
         ).each do |route|
           routes_by_base[base] << {route, path}
         end
@@ -108,12 +120,6 @@ module Analyzer::Kotlin
     # `"/users" bind userRoutes` with `"/" bind GET` inside serves `/users`.
     private def mounted_path(prefix : String, path : String) : String
       path == "/" ? prefix : Noir::URLPath.join_trimmed(prefix, path)
-    end
-
-    # `Paths.API` or `com.example.Paths.API`; a bare name collides
-    # across files too often to share.
-    private def fully_qualified_constant?(name : String) : Bool
-      name.includes?('.')
     end
 
     private def build_endpoint(route : Noir::TreeSitterHttp4kExtractor::Route, path : String) : Endpoint

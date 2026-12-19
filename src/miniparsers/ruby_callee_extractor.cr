@@ -54,9 +54,20 @@ module Noir::RubyCalleeExtractor
   # follows.
   private def close_masked_heredocs(body : String) : String
     return body unless body.includes?("<<")
+
+    identifiers = Set(String).new
+    body.scan(HEREDOC_OPENER) { |match| identifiers << match[2] }
+    return body if identifiers.empty?
+
+    terminators = Set(String).new
+    body.each_line do |line|
+      candidate = line.strip
+      terminators << candidate if identifiers.includes?(candidate)
+      break if terminators.size == identifiers.size
+    end
+
     body.gsub(HEREDOC_OPENER) do |opener, match|
-      terminator = match[2]
-      body.each_line.any?(&.strip.==(terminator)) ? opener : %("#{" " * (opener.size - 2)}")
+      terminators.includes?(match[2]) ? opener : %("#{" " * (opener.size - 2)}")
     end
   end
 
@@ -288,26 +299,57 @@ module Noir::RubyCalleeExtractor
     # when the line carries a `#` comment (either mode) or, with
     # `preserve_strings: false`, a string literal whose interior is blanked.
     # With `preserve_strings: true` a `#`-free line maps to itself; with
-    # `preserve_strings: false` it must also be quote-free. When none of the
-    # relevant trigger bytes are present, skip the String::Builder allocation
-    # entirely. `#`/`'`/`"` are single-byte ASCII that can never appear inside
-    # a UTF-8 multibyte sequence, so raw byte_index scans (memchr) are both
-    # correct and allocation-free. This is the hot path — every Ruby analyzer
-    # runs strip_comment on every line, most of which need no rewrite.
+    # `preserve_strings: false` it must also be quote- and percent-free. When
+    # none of the relevant trigger bytes are present, skip the String::Builder
+    # allocation entirely. The trigger characters are single-byte ASCII that
+    # cannot appear inside a UTF-8 multibyte sequence, so raw byte_index scans
+    # (memchr) are both correct and allocation-free. This is the hot path —
+    # every Ruby analyzer runs strip_comment on every line, most of which need
+    # no rewrite.
     if preserve_strings
       return line unless line.byte_index(0x23_u8) # '#'
     else
-      # '#', '\'' or '"' anywhere forces the rewrite; otherwise it's identity.
-      return line unless line.byte_index(0x23_u8) || line.byte_index(0x27_u8) || line.byte_index(0x22_u8)
+      # '#', quotes or '%' anywhere forces the rewrite; otherwise it's identity.
+      return line unless line.byte_index(0x23_u8) || line.byte_index(0x27_u8) || line.byte_index(0x22_u8) || line.byte_index(0x60_u8) || line.byte_index(0x25_u8)
     end
 
     stripped = String::Builder.new
     in_string = false
     escaped = false
     quote = '\0'
+    percent_open = '\0'
+    percent_close = '\0'
+    percent_depth = 0
+    percent_opening_remaining = 0
+    byte_index = 0
 
     line.each_char do |char|
-      if in_string
+      if percent_close != '\0'
+        if percent_opening_remaining > 0
+          percent_opening_remaining -= 1
+          stripped << char
+        elsif escaped
+          stripped << (preserve_strings ? char : ' ')
+          escaped = false
+        elsif char == '\\'
+          stripped << (preserve_strings ? char : ' ')
+          escaped = true
+        elsif percent_open != percent_close && char == percent_open
+          percent_depth += 1
+          stripped << (preserve_strings ? char : ' ')
+        elsif char == percent_close
+          if percent_depth > 0
+            percent_depth -= 1
+            stripped << (preserve_strings ? char : ' ')
+          else
+            percent_open = '\0'
+            percent_close = '\0'
+            stripped << char
+          end
+        else
+          stripped << (preserve_strings ? char : ' ')
+        end
+      elsif in_string
         if escaped
           stripped << (preserve_strings ? char : ' ')
           escaped = false
@@ -320,17 +362,44 @@ module Noir::RubyCalleeExtractor
         else
           stripped << (preserve_strings ? char : ' ')
         end
-      elsif char == '"' || char == '\''
+      elsif char == '"' || char == '\'' || char == '`'
         in_string = true
         quote = char
+        stripped << char
+      elsif char == '%' && (literal = percent_literal_at(line, byte_index))
+        percent_open, percent_close, percent_opening_remaining = literal
+        percent_depth = 0
         stripped << char
       elsif char == '#'
         return stripped.to_s
       else
         stripped << char
       end
+      byte_index += char.bytesize
     end
 
     stripped.to_s
+  end
+
+  private def percent_literal_at(line : String, index : Int32) : Tuple(Char, Char, Int32)?
+    cursor = index + 1
+    return unless cursor < line.bytesize
+
+    kind = line.byte_at(cursor).unsafe_chr
+    typed = kind.in?('q', 'Q', 'w', 'W', 'i', 'I', 'x', 'r', 's')
+    cursor += 1 if typed
+    return unless cursor < line.bytesize
+
+    opening = line.byte_at(cursor).unsafe_chr
+    return if opening.ascii_whitespace? || opening.alphanumeric? || opening == '_'
+
+    closing = case opening
+              when '(' then ')'
+              when '[' then ']'
+              when '{' then '}'
+              when '<' then '>'
+              else          opening
+              end
+    {opening, closing, typed ? 2 : 1}
   end
 end

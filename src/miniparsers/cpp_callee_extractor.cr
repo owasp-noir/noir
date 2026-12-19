@@ -32,6 +32,24 @@ module Noir::CppCalleeExtractor
   MEMBER_CALL_REGEX = /([A-Za-z_][A-Za-z0-9_]*(?:\s*(?:->|\.)\s*[A-Za-z_][A-Za-z0-9_]*)+)\s*(?:<[^;\n{}]*>)?\s*\(/
   BARE_CALL_REGEX   = /(?<![A-Za-z0-9_:.>])([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^;\n{}]*>)?\s*\(/
 
+  # A per-file byte-offset index for endpoint and handler locations. Recounting
+  # newlines from byte zero for every route costs O(file_size × route_count).
+  class LineIndex
+    getter line_starts : Array(Int32)
+
+    def initialize(source : String)
+      @line_starts = [0]
+      source.each_byte.with_index do |byte, index|
+        @line_starts << index + 1 if byte == '\n'.ord.to_u8
+      end
+    end
+
+    def line_number(byte_offset : Int32) : Int32
+      return 1 if byte_offset <= 0
+      @line_starts.bsearch_index { |start| start > byte_offset } || @line_starts.size
+    end
+  end
+
   def callees_for_body(body : String, file_path : String, start_line : Int32) : Array(Entry)
     entries = [] of Entry
     in_block_comment = false
@@ -45,7 +63,8 @@ module Noir::CppCalleeExtractor
     entries.uniq
   end
 
-  def extract_block_after(source : String, start_index : Int32, limit : Int32 = source.bytesize) : Tuple(String, Int32)?
+  def extract_block_after(source : String, start_index : Int32, limit : Int32 = source.bytesize,
+                          *, line_index : LineIndex? = nil) : Tuple(String, Int32)?
     open_index = find_next_code_char(source, '{', start_index, limit)
     return unless open_index
 
@@ -54,10 +73,11 @@ module Noir::CppCalleeExtractor
 
     # open_index/close_index are BYTE offsets (the scanners use byte_at); slice
     # by bytes — char-indexing here corrupts/crashes on multi-byte UTF-8 source.
-    {source.byte_slice(open_index + 1, close_index - open_index - 1), line_number_for(source, open_index)}
+    {source.byte_slice(open_index + 1, close_index - open_index - 1), line_number_for(source, open_index, line_index)}
   end
 
-  def extract_lambda_block_after(source : String, start_index : Int32, limit : Int32 = source.bytesize) : Tuple(String, Int32)?
+  def extract_lambda_block_after(source : String, start_index : Int32, limit : Int32 = source.bytesize,
+                                 *, line_index : LineIndex? = nil) : Tuple(String, Int32)?
     open_index = find_next_code_char(source, '{', start_index, limit)
     return unless open_index
     return if find_next_code_char(source, ';', start_index, open_index)
@@ -66,7 +86,7 @@ module Noir::CppCalleeExtractor
     close_index = find_matching_delimiter(source, open_index, '{', '}', limit)
     return unless close_index
 
-    {source.byte_slice(open_index + 1, close_index - open_index - 1), line_number_for(source, open_index)}
+    {source.byte_slice(open_index + 1, close_index - open_index - 1), line_number_for(source, open_index, line_index)}
   end
 
   def find_next_code_char(source : String, target : Char, start_index : Int32, limit : Int32 = source.bytesize) : Int32?
@@ -94,6 +114,98 @@ module Noir::CppCalleeExtractor
     end
 
     nil
+  end
+
+  # Yields matches whose start lies in code, not inside a string, character
+  # literal, or comment. Match and source offsets remain byte-based. This
+  # allows route scanners to preserve literal arguments while ignoring route-
+  # shaped examples embedded in raw strings and documentation.
+  def each_code_match(source : String, regex : Regex, & : Regex::MatchData ->) : Nil
+    size = source.bytesize
+    cursor = 0
+
+    source.scan(regex) do |match|
+      target = match.byte_begin(0)
+      while cursor < target
+        case source.byte_at(cursor).unsafe_chr
+        when '"'
+          cursor = skip_string(source, cursor, size) + 1
+        when '\''
+          cursor = skip_char_literal(source, cursor, size) + 1
+        when '/'
+          next_char = cursor + 1 < size ? source.byte_at(cursor + 1).unsafe_chr : '\0'
+          if next_char == '/'
+            cursor = skip_line_comment(source, cursor, size) + 1
+          elsif next_char == '*'
+            cursor = skip_block_comment(source, cursor, size) + 1
+          else
+            cursor += 1
+          end
+        else
+          cursor += 1
+        end
+      end
+      next if cursor > target
+      yield match
+    end
+  end
+
+  # A compile-time C++ string expression made from adjacent ordinary, raw, or
+  # encoding-prefixed literals. C++ concatenates adjacent literals before the
+  # macro or function receives them (`"/api/" "v1"` is one route).
+  def string_literal_value(expression : String?) : String?
+    return unless expression
+    source = expression.strip
+    size = source.bytesize
+    index = 0
+    count = 0
+    value = String::Builder.new
+
+    while index < size
+      while index < size && source.byte_at(index).unsafe_chr.ascii_whitespace?
+        index += 1
+      end
+      break if index == size
+
+      quote_pos, raw = string_quote(source, index, size) || return
+      if raw
+        delimiter = raw_string_delimiter(source, quote_pos, size) || return
+        body_start = quote_pos + delimiter.bytesize + 2
+        terminator = ")#{delimiter}\""
+        body_end = find_bytes(source, terminator, body_start, size) || return
+        value << source.byte_slice(body_start, body_end - body_start)
+        index = body_end + terminator.bytesize
+      else
+        quote_end = skip_string(source, quote_pos, size)
+        return unless quote_end > quote_pos && quote_end < size && source.byte_at(quote_end).unsafe_chr == '"'
+        backslashes = 0
+        escape_index = quote_end - 1
+        while escape_index > quote_pos && source.byte_at(escape_index).unsafe_chr == '\\'
+          backslashes += 1
+          escape_index -= 1
+        end
+        return if backslashes.odd?
+        literal = source.byte_slice(quote_pos + 1, quote_end - quote_pos - 1)
+        value << literal.gsub(/\\(["'\\\/])/) { |_, escaped| escaped }
+        index = quote_end + 1
+      end
+      count += 1
+    end
+
+    value.to_s if count > 0
+  end
+
+  private def string_quote(source : String, start : Int32, limit : Int32) : Tuple(Int32, Bool)?
+    index = start
+    if index + 1 < limit && source.byte_at(index) == 'u'.ord.to_u8 && source.byte_at(index + 1) == '8'.ord.to_u8
+      index += 2
+    elsif index < limit && source.byte_at(index).unsafe_chr.in?('u', 'U', 'L')
+      index += 1
+    end
+
+    raw = index < limit && source.byte_at(index).unsafe_chr == 'R'
+    index += 1 if raw
+    return {index, raw} if index < limit && source.byte_at(index).unsafe_chr == '"'
   end
 
   def find_matching_delimiter(source : String,
@@ -133,7 +245,7 @@ module Noir::CppCalleeExtractor
   # Body of the first definition of free function `name` in `source` (not a
   # call site, member call or prototype) as `{body, line}`. Run it on
   # comment-stripped source: a commented-out definition would otherwise win.
-  def function_body(source : String, name : String) : Tuple(String, Int32)?
+  def function_body(source : String, name : String, *, line_index : LineIndex? = nil) : Tuple(String, Int32)?
     return if name.empty?
     offset = 0
     while start = source.byte_index(name, offset)
@@ -161,7 +273,7 @@ module Noir::CppCalleeExtractor
       next unless body_open && definition_tail?(source.byte_slice(close_paren + 1, body_open - close_paren - 1))
       body_close = find_matching_delimiter(source, body_open, '{', '}')
       next unless body_close
-      return {source.byte_slice(body_open + 1, body_close - body_open - 1), line_number_for(source, body_open)}
+      return {source.byte_slice(body_open + 1, body_close - body_open - 1), line_number_for(source, body_open, line_index)}
     end
 
     nil
@@ -181,7 +293,8 @@ module Noir::CppCalleeExtractor
     true
   end
 
-  def line_number_for(source : String, index : Int32) : Int32
+  def line_number_for(source : String, index : Int32, line_index : LineIndex? = nil) : Int32
+    return line_index.line_number(index) if line_index
     1 + source.to_slice[0, index].count('\n'.ord.to_u8)
   end
 

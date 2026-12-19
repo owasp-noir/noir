@@ -30,7 +30,6 @@ module Analyzer::Java
 
       # First pass: find all routes files and Java controller files
       file_list.each do |path|
-        next unless File.exists?(path)
         # Skip test sources: Play's own repo parks `routes` files
         # under `dev-mode/sbt-plugin/src/sbt-test/...` (sbt-plugin
         # test fixtures) and `dev-mode/play-routes-compiler/src/test/

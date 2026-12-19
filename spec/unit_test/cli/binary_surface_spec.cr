@@ -993,6 +993,32 @@ describe "noir CLI surface (built binary)" do
       end
     end
 
+    it "reports candidate callers from the baseline without changing the diff gate" do
+      root = File.join(REPO_ROOT, "spec/functional_test/fixtures/consumer_impact")
+      args = ["scan", File.join(root, "after"), "--diff-path", File.join(root, "before"), "--no-log", "-f", "json"]
+      plain = run_noir(args)
+      plain.exit_code.should eq(0)
+      result = run_noir(args + ["--diff-impact"])
+      result.exit_code.should eq(0)
+      report = JSON.parse(result.stdout)
+      report["changes"].should eq(JSON.parse(plain.stdout)["changes"])
+      rows = report["consumer_impact"].as_a
+      rows.map(&.["change"].as_s).sort!.should eq(["breaking", "removed"])
+      rows.each do |row|
+        row["candidate_callers"]["web"][0]["path"].as_s.should end_with("/before/web/app.js")
+      end
+      report["removed"][0]["ai_context"]?.should be_nil
+      gated = run_noir(args + %w[--diff-impact --fail-on breaking])
+      gated.exit_code.should eq(3)
+      JSON.parse(gated.stdout)["consumer_impact"].should eq(report["consumer_impact"])
+
+      filtered = run_noir(args + %w[--diff-impact --ai-context=guards])
+      filtered.exit_code.should eq(0)
+      JSON.parse(filtered.stdout)["consumer_impact"].as_a.each do |row|
+        row["evidence"].should eq("unavailable")
+      end
+    end
+
     it "writes the schema diff before --fail-on breaking exits 3 for --diff-path" do
       root = File.join(REPO_ROOT, "spec/functional_test/fixtures/specification/oas3_request_diff")
       old = File.join(root, "before")

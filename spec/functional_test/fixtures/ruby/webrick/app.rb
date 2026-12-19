@@ -2,6 +2,7 @@ require 'webrick'
 
 # Minimal pure-stdlib WEBrick example (no Gemfile dependency).
 server = WEBrick::HTTPServer.new(Port: 8080)
+hint = "server.mount_proc '/quoted' do |req, res| end"
 
 # Plain mount_proc - defaults to GET in analyzer
 server.mount_proc '/' do |req, res|
@@ -10,6 +11,7 @@ end
 
 # mount_proc with method dispatch + query + body + header + cookie params
 server.mount_proc '/api/users' do |req, res|
+  hint = "request.query['fake'] req['X-Fake'] request.header['X-Fake'] request.cookies.find { |c| c.name == 'fake' } parse_query(req.body)['fakeForm']"
   case req.request_method
   when 'GET'
     page = req.query['page']

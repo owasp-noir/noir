@@ -43,8 +43,17 @@ module Analyzer::Python
 
     private def analyze_file(path : ::String, definition_base_path : ::String)
       source = read_file_content(path)
+      return unless source.includes?("falcon")
       lines = source.lines
-      return unless lines.any?(&.includes?("falcon"))
+      docstrings = Helper.docstring_line_flags(lines)
+      scan_lines = lines.map_with_index do |line, index|
+        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+          ""
+        else
+          strip_python_comment(line)
+        end
+      end
+      return unless scan_lines.any?(&.includes?("falcon"))
 
       routes = [] of Tuple(Int32, ::String, ::String, ::String)
       classes = Hash(::String, Int32).new
@@ -53,10 +62,8 @@ module Analyzer::Python
       source_cache = Hash(::String, ::String).new
       source_cache[path] = source
       class_cache = Hash(::String, Hash(::String, Int32)).new
-      in_docstring = Helper.docstring_line_flags(lines)
 
-      lines.each_with_index do |line, line_index|
-        next if in_docstring[line_index] || line.lstrip.starts_with?("#")
+      scan_lines.each_with_index do |line, line_index|
         # Record class definitions for later responder lookup.
         if class_match = line.match(/^\s*class\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*[\(:]/)
           classes[class_match[1]] = line_index
@@ -83,7 +90,7 @@ module Analyzer::Python
         # them on the same logical line, then run the existing
         # positional regex *and* a keyword-form regex.
         if line.includes?(".add_route") && line.includes?("(")
-          effective_line = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, line_index, line) : line
+          effective_line = python_paren_delta(line) > 0 ? join_until_python_call_closes(scan_lines, line_index, line) : line
 
           route_match = effective_line.match(/\.add_route\s*\(\s*[rf]?['"]([^'"]*)['"]\s*,\s*((?:[a-zA-Z_][a-zA-Z0-9_]*\.)*[a-zA-Z_][a-zA-Z0-9_]*)/)
           if route_match
@@ -114,7 +121,7 @@ module Analyzer::Python
         end
 
         if line.includes?(".add_static_route") && line.includes?("(")
-          effective_line = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, line_index, line) : line
+          effective_line = python_paren_delta(line) > 0 ? join_until_python_call_closes(scan_lines, line_index, line) : line
           if static_path = extract_static_route_path(effective_line)
             details = Details.new(PathInfo.new(path, line_index + 1))
             result << Endpoint.new(static_route_path(static_path), "GET", details)
@@ -313,6 +320,14 @@ module Analyzer::Python
     end
 
     private def extract_request_params(body_lines : Array(::String), http_method : ::String) : Array(Param)
+      docstrings = Helper.docstring_line_flags(body_lines)
+      body_lines = body_lines.map_with_index do |line, index|
+        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+          ""
+        else
+          strip_python_comment(line)
+        end
+      end
       params = [] of Param
       seen = Set(::String).new
       media_vars = [] of ::String

@@ -197,8 +197,8 @@ module Analyzer::Go
 
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
-        content = file_contents_cache[path]? || read_file_content(path)
+        content = file_contents_cache[path]?
+        next unless content
         # A file without the chi import marker takes part only through
         # its resolvable `.Mount(...)` lines: the free-floating route
         # pass below stays gated on the marker so another framework's

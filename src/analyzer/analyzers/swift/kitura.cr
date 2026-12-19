@@ -9,7 +9,7 @@ module Analyzer::Swift
     # router.get("path") { ... }
     # router.post("path", handler: handler)
     # router.all("/path") { ... }
-    ROUTE_PATTERN              = /(\w+)\.(get|post|put|delete|patch|all)\(([^)]+)\)/
+    ROUTE_PATTERN              = /(\w+)\.(get|post|put|delete|patch|head|options|trace|connect|all)\s*\(/
     ROUTE_BODY_LOOKAHEAD_LIMIT = LOOKAHEAD_LIMIT
 
     # `let router = Router()` / `func boot(router: Router)` — the receivers a
@@ -21,11 +21,10 @@ module Analyzer::Swift
     ROUTER_PARAM_PATTERN  = /([A-Za-z_]\w*)\s*:\s*Router\b/
 
     # `route_definition?` runs on every scanned line (route detection, param
-    # lookahead, body-boundary checks). One precompiled `Regex.union` scan
-    # (PCRE2 JIT) replaces six naive `String#includes?` char scans; union
-    # auto-escapes each literal so it is provably equivalent to the
-    # OR-of-substrings it replaces.
-    ROUTE_CALL_RE = Regex.union(".get(", ".post(", ".put(", ".delete(", ".patch(", ".all(")
+    # lookahead, body-boundary checks). The pattern starts with a literal dot
+    # and only accepts Kitura's route methods, so unrelated service calls are
+    # rejected before route parsing.
+    ROUTE_CALL_RE = /\.(?:get|post|put|delete|patch|head|options|trace|connect|all)\s*\(/
 
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
@@ -43,16 +42,16 @@ module Analyzer::Swift
         match = masked_line.match(ROUTE_PATTERN)
         next unless match
         next unless router_receivers.includes?(match[1])
+        route_args = joined_call_arguments(masked_lines, code_lines, index, match.end(0) || 0)
+        next unless route_args
 
         begin
-          # Note: 'all' matches all HTTP methods, defaulting to GET for representation
           method_str = match[2]
-          method = method_str == "all" ? "GET" : method_str.upcase
-          route_args = code_lines[index][(match.begin(3) || 0)...(match.end(3) || 0)]
           route_path = parse_route_path(route_args)
+          methods = method_str == "all" ? ANY_ROUTE_HTTP_METHODS : [method_str.upcase]
 
           details = Details.new(PathInfo.new(path, index + 1))
-          endpoint = Endpoint.new(route_path, method, details)
+          endpoint = Endpoint.new(route_path, methods.first, details)
 
           extract_path_params(route_path, endpoint)
           # A `handler:` route's params come from that function's body;
@@ -62,13 +61,38 @@ module Analyzer::Swift
           end
           attach_route_callees(lines, masked_lines, index, path, endpoint, handler_bodies) if include_callee
 
-          endpoints << endpoint
+          methods.each do |method|
+            expanded = endpoint
+            expanded.method = method
+            endpoints << expanded
+          end
         rescue e
           logger.debug "Error processing endpoint: #{e.message}"
         end
       end
 
       endpoints
+    end
+
+    # Route argument lists often span lines and may contain parentheses inside
+    # string literals. Keep scanning until the Swift lexer says the call is
+    # balanced, with a finite cap for malformed source.
+    private def joined_call_arguments(masked_lines : Array(String),
+                                      code_lines : Array(String),
+                                      line_index : Int32,
+                                      args_start : Int32) : String?
+      masked = [] of String
+      source = [] of String
+      limit = [line_index + 40, masked_lines.size].min
+
+      (line_index...limit).each do |index|
+        masked << masked_lines[index]
+        source << code_lines[index]
+        arguments = call_arguments(source.join('\n'), args_start, masked.join('\n'))
+        return arguments[0] if arguments
+      end
+
+      nil
     end
 
     # Parse route path from route arguments
@@ -160,13 +184,13 @@ module Analyzer::Swift
       handler_name = route_handler_name(masked_lines[route_index])
       return {"", route_index + 2} unless handler_name
 
-      handler_bodies[handler_name]? || {"", route_index + 2}
+      swift_handler_body(handler_name, handler_bodies) || {"", route_index + 2}
     end
 
     private def route_handler_name(masked_route_line : String) : String?
       # `self.create` / `TodoController.index` name the method `create` / `index`.
       if match = masked_route_line.match(/\bhandler:\s*(?:self\.)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/)
-        return match[1].split('.').last
+        return match[1]
       end
 
       nil
@@ -179,7 +203,7 @@ module Analyzer::Swift
       handler_name = route_handler_name(masked_route_line)
       return false unless handler_name
 
-      body = handler_bodies[handler_name]?
+      body = swift_handler_body(handler_name, handler_bodies)
       return true unless body
 
       existing_path_params = Set(String).new
@@ -187,49 +211,54 @@ module Analyzer::Swift
         existing_path_params.add(p.name) if p.param_type == "path"
       end
 
-      body[0].each_line do |line|
-        extract_params_from_line(line, endpoint, existing_path_params)
+      body_lines = body[0].lines
+      body_code_lines = Noir::SwiftLexer.for(body[0]).masked_lines
+      body_lines.each_with_index do |line, index|
+        extract_params_from_line(line, body_code_lines[index]? || line, endpoint, existing_path_params)
       end
       true
     end
 
-    private def extract_params_from_line(line : String, endpoint : Endpoint, existing_path_params : Set(String))
+    private def extract_params_from_line(line : String,
+                                         masked_line : String,
+                                         endpoint : Endpoint,
+                                         existing_path_params : Set(String))
       # Extract query parameters from request.queryParameters
-      if line.includes?("request.queryParameters[")
-        match = line.match(/request\.queryParameters\[["']([^"']+)["']\]/)
-        if match
+      if masked_line.includes?("request.queryParameters[")
+        line.scan(/request\.queryParameters\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.queryParameters")
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
       end
 
       # Extract body parameters from request.body or try? request.read
-      if line.includes?("request.body") || line.includes?("request.read")
+      if masked_line.includes?("request.body") || masked_line.includes?("request.read")
         endpoint.push_param(Param.new("body", "", "json"))
       end
 
       # Extract headers from request.headers
-      if line.includes?("request.headers[")
-        match = line.match(/request\.headers\[["']([^"']+)["']\]/)
-        if match
+      if masked_line.includes?("request.headers[")
+        line.scan(/request\.headers\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.headers")
           header_name = match[1]
           endpoint.push_param(Param.new(header_name, "", "header"))
         end
       end
 
       # Extract cookies from request.cookies
-      if line.includes?("request.cookies[")
-        match = line.match(/request\.cookies\[["']([^"']+)["']\]/)
-        if match
+      if masked_line.includes?("request.cookies[")
+        line.scan(/request\.cookies\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.cookies")
           cookie_name = match[1]
           endpoint.push_param(Param.new(cookie_name, "", "cookie"))
         end
       end
 
       # Extract path parameters from request.parameters
-      if line.includes?("request.parameters[")
-        match = line.match(/request\.parameters\[["']([^"']+)["']\]/)
-        if match
+      if masked_line.includes?("request.parameters[")
+        line.scan(/request\.parameters\[["']([^"']+)["']\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.parameters")
           param_name = match[1]
           if !existing_path_params.includes?(param_name)
             endpoint.push_param(Param.new(param_name, "", "path"))

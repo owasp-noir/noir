@@ -13,7 +13,7 @@ module Analyzer::Python
     # decorators (the listener/stream class-based WS handlers), which
     # take a positional path just like `@websocket` — without the
     # variants every listener/stream endpoint was silently dropped.
-    DECORATOR_REGEX = /@(get|post|put|patch|delete|head|options|route|websocket(?:_listener|_stream)?)\s*\((#{PYTHON_CALL_ARGS})/
+    DECORATOR_REGEX = /^[ \t]*@(get|post|put|patch|delete|head|options|route|websocket(?:_listener|_stream)?)\s*\((#{PYTHON_CALL_ARGS})/
     # Path literal inside a decorator. Litestar accepts both a positional
     # path and an explicit `path=` keyword argument. List forms
     # (`@get(["/a", "/b"])`, `@get(path=["/a", "/b"])`) and omitted paths
@@ -88,8 +88,9 @@ module Analyzer::Python
         source = read_file_content(path)
         next unless source.includes?("litestar")
 
-        collect_dependency_keys(path, source)
-        collect_router_edges(path, current_base_path, source, routers, edges)
+        lines = litestar_code_lines(source)
+        collect_dependency_keys(path, source, lines)
+        collect_router_edges(path, current_base_path, source, lines, routers, edges)
       end
       children = edges.map(&.[2]).to_set
       routers.each { |router| @handler_prefixes[router] = [""] unless children.includes?(router) }
@@ -111,7 +112,7 @@ module Analyzer::Python
     private def analyze_file(path : ::String,
                              source : ::String,
                              definition_base_path : ::String)
-      lines = source.split("\n")
+      lines = litestar_code_lines(source)
       controller_prefixes = collect_controller_prefixes(lines)
 
       lines.each_with_index do |line, line_index|
@@ -252,15 +253,17 @@ module Analyzer::Python
     # {router, router path, entry} per `route_handlers` entry. An entry is
     # resolved to where it is declared: a local name, a name imported from
     # another module, `module.name`, or an inline `Router(...)`.
-    private def collect_router_edges(path : ::String, base_path : ::String, source : ::String,
+    private def collect_router_edges(path : ::String, base_path : ::String, source : ::String, lines : Array(::String),
                                      routers : Set(::String), edges : Array(Tuple(::String, ::String, ::String))) : Nil
       return unless source.includes?("Router") || source.includes?("Litestar")
+      code = lines.join("\n")
+      return unless code.includes?("Router") || code.includes?("Litestar")
       symbols = nil
       call_end = -1
-      source.scan(ROUTER_CALL_RE) do |match|
+      code.scan(ROUTER_CALL_RE) do |match|
         next if match.byte_begin(0) < call_end
         open = match.byte_end(0) - 1
-        body = python_call_body(source, open) || next
+        body = python_call_body(code, open) || next
         call_end = open + body.bytesize + 1
         symbols ||= Noir::ImportGraph::Python.find_imported_symbols(base_path, path, source)
         node = "#{path}\0#{match[1]? || "@#{match.byte_begin(0)}"}"
@@ -411,18 +414,30 @@ module Analyzer::Python
       nil
     end
 
-    private def collect_dependency_keys(path : ::String, source : ::String) : Nil
+    private def collect_dependency_keys(path : ::String, source : ::String, code_lines : Array(::String)) : Nil
       return unless source.includes?("Provide") || source.includes?("dependencies")
       keys = Set(::String).new
-      source.scan(PROVIDE_KEY_RE) { |m| keys << m[1] }
-      lines = source.split("\n")
-      lines.each_with_index do |line, index|
+      code = code_lines.join("\n")
+      code.scan(PROVIDE_KEY_RE) { |m| keys << m[1] }
+      code_lines.each_with_index do |line, index|
         next unless line.includes?("dependencies") && line.matches?(DEPENDENCIES_LINE_RE)
-        join_until_python_call_closes(lines, index, line).scan(DEPENDENCY_KEY_RE) { |m| keys << m[1] }
+        join_until_python_call_closes(code_lines, index, line).scan(DEPENDENCY_KEY_RE) { |m| keys << m[1] }
       end
       return if keys.empty?
       @dependency_keys[path] = keys
-      @app_dependency_keys.concat(keys) if source.matches?(LITESTAR_APP_RE)
+      @app_dependency_keys.concat(keys) if code.matches?(LITESTAR_APP_RE)
+    end
+
+    private def litestar_code_lines(source : ::String) : Array(::String)
+      lines = source.split("\n")
+      docstrings = Helper.docstring_line_flags(lines)
+      lines.map_with_index do |line, index|
+        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+          ""
+        else
+          strip_python_comment(line)
+        end
+      end
     end
 
     private def dependency_key?(path : ::String, name : ::String) : Bool

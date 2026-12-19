@@ -148,6 +148,30 @@ describe "swift hummingbird analyzer" do
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
 
+  it "expands every .on method without reading methods from path text" do
+    instance = Analyzer::Swift::Hummingbird.new(create_test_options)
+
+    temp_dir = File.tempname("swift_hummingbird_on_methods_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Hummingbird
+
+      func routes(_ router: Router<BasicRequestContext>) {
+          router.on("/.DELETE", method: [.GET, .POST]) { _, _ in .ok }
+      }
+      SWIFT
+
+    instance.analyze_file(temp_file).map { |e| {e.method, e.url} }.sort!.should eq([
+      {"GET", "/.DELETE"},
+      {"POST", "/.DELETE"},
+    ])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
   it "keeps comments with quotes out of route arguments" do
     instance = Analyzer::Swift::Hummingbird.new(create_test_options)
 
@@ -164,6 +188,89 @@ describe "swift hummingbird analyzer" do
       SWIFT
 
     instance.analyze_file(temp_file).map { |e| "#{e.method} #{e.url}" }.should eq(["GET /real"])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
+  it "collects multiple params of each kind from a single line" do
+    instance = Analyzer::Swift::Hummingbird.new(create_test_options)
+
+    temp_dir = File.tempname("swift_hummingbird_multiple_params_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Hummingbird
+
+      func routes(_ router: Router<BasicRequestContext>) {
+          router.get("search") { request, context in
+              let q = request.uri.queryParameters.get("q"); let page = request.uri.queryParameters.get("page")
+              let a = request.headers["X-A"]; let b = request.headers["X-B"]
+              let id = context.parameters.get("id"); let slug = context.parameters.get("slug")
+              return "ok"
+          }
+      }
+      SWIFT
+
+    endpoint = instance.analyze_file(temp_file).first
+    endpoint.should_not be_nil
+    endpoint.not_nil!.params.map { |p| {p.name, p.param_type} }.sort!.should eq([
+      {"X-A", "header"}, {"X-B", "header"}, {"id", "path"},
+      {"page", "query"}, {"q", "query"}, {"slug", "path"},
+    ])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
+  it "finds request params after long route handlers" do
+    instance = Analyzer::Swift::Hummingbird.new(create_test_options)
+    temp_dir = File.tempname("swift_hummingbird_late_param_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+    padding = (1..25).map { |index| "let value#{index} = #{index}" }.join('\n')
+
+    File.write(temp_file, <<-SWIFT)
+      import Hummingbird
+
+      func routes(_ router: Router<BasicRequestContext>) {
+          router.get("late") { request, context in
+              #{padding}
+              let value = request.uri.queryParameters.get("late")
+              return .ok
+          }
+      }
+      SWIFT
+
+    instance.analyze_file(temp_file).first.not_nil!.params.map(&.name).should eq(["late"])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
+  it "ignores request reads inside string literals" do
+    instance = Analyzer::Swift::Hummingbird.new(create_test_options)
+
+    temp_dir = File.tempname("swift_hummingbird_string_param_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Hummingbird
+
+      func routes(_ router: Router<BasicRequestContext>) {
+          router.get("search") { request, context in
+              let example = "request.uri.queryParameters.get(\\"fake\\")"
+              let real = request.uri.queryParameters.get("real")
+              return "ok"
+          }
+      }
+      SWIFT
+
+    endpoint = instance.analyze_file(temp_file).first
+    endpoint.should_not be_nil
+    endpoint.not_nil!.params.map(&.name).should eq(["real"])
   ensure
     File.delete(temp_file) if temp_file && File.exists?(temp_file)
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)

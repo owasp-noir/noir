@@ -36,7 +36,7 @@ module Analyzer::Rust
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        function_index = build_function_index(root, source)
+        function_index = build_function_index(root, source, test_regions)
         var_paths = collect_route_variables(root, source, path)
         var_nests = [] of Tuple(Int32, Int32, String, String)
         nest_ranges = collect_nest_ranges(root, source, var_nests)

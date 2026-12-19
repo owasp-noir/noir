@@ -118,6 +118,19 @@ The text report shows `! breaking json: locale (string, optional → string, req
 
 Noir compares fields by name and location, treating `body` and `json` as the same location. It compares nested properties and array items. If only one side exposes the properties of an object, those field differences are unverified. A route counts once even if several fields break. Use `removed` alongside `breaking` to cover deleted routes.
 
+### Which clients might need an update?
+
+Scan the directory containing both the provider and its clients. Add `--diff-impact` to list direct callers of removed routes and routes with breaking request changes. Noir uses service links from the baseline, so a deleted route can still have callers.
+
+```bash
+noir scan . --diff-ref main --diff-impact -f markdown-table
+noir scan ./new --diff-path ./old --diff-impact -f json
+```
+
+For example, if `POST /reports` now requires `locale`, the **Candidate callers** table might show the web service's `GET /export` handler calling it at `web/app.js:10`. A `path_exact` match means the paths agree. Check that line to see whether the client already sends `locale`. Candidates never change the `--fail-on` result.
+
+JSON groups `consumer_impact` by provider route and `candidate_callers` by caller project. Each call includes its endpoint, match reason and any available file and line. With `evidence: "evaluated"`, an empty group means no callers matched. With `evidence: "unavailable"`, Noir lacked service links, for example because the provider had no project label or an explicit `--ai-context` selection excluded `sinks`.
+
 ### JSON and YAML Output
 
 Use `-f json` or `-f yaml` for structured output. It has three endpoint lists (`added`, `removed`, `changed`) and a `changes` list.

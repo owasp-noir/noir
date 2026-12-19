@@ -125,7 +125,7 @@ module Analyzer::Rust
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        function_index = build_function_index(root, source)
+        function_index = build_function_index(root, source, test_regions)
         # Byte ranges of each fn so a route node can be mapped back to the
         # builder fn that encloses it (for cross-fn external prefixing).
         fn_ranges = build_fn_ranges(root, source)
@@ -762,7 +762,9 @@ module Analyzer::Rust
         base = crate_scope_for(fpath)
         src = read_file_content(fpath)
         next unless src.includes?(": &") && src.includes?("str")
+        test_regions = RustEngine.collect_cfg_test_regions(src)
         src.scan(pattern) do |m|
+          next if RustEngine.test_region_contains_byte?(m.byte_begin, test_regions)
           key = {base, m[1]}
           consts[key] = m[2] unless consts.has_key?(key)
         end

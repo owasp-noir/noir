@@ -22,6 +22,8 @@ module Analyzer::Python
     @visited_url_lists = Set(Tuple(String, String, String)).new
     @url_lists_in_progress = Set(Tuple(String, String)).new
     @django_app_config_path_cache = Hash(::String, ::String).new
+    @django_app_config_candidates : Array(::String)?
+    @django_settings_files : Array(::String)?
     @visited_app_config_paths = Set(::String).new
 
     # Regular expressions for extracting Django URL configurations
@@ -112,15 +114,15 @@ module Analyzer::Python
 
     # `def get(...)` / `async def post(...)` method heads in class-based
     # views. Precompiled — an interpolated literal would be recompiled on
-    # every line of every CBV class body. Uses `HTTP_METHODS_EXCLUDING_QUERY`
+    # every line of every CBV class body. Uses `HTTP_CLASS_VIEW_METHODS`
     # (see `PythonEngine`): Django's CBV dispatch (`View.dispatch`) looks up
     # `request.method.lower()` against the class's `http_method_names`
-    # allowlist, which does not include `query` upstream — unlike Flask's
-    # duck-typed `getattr(self, request.method.lower())` dispatch, a
-    # `def query(self):` method is genuinely inert unless a view manually
-    # widens that allowlist, so matching it here would report a phantom
-    # route.
-    REGEX_CBV_METHOD_DEF = /\s+(?:async\s+)?def\s+(#{HTTP_METHODS_EXCLUDING_QUERY.join("|")})\s*\(/
+    # allowlist, which includes neither `query` nor `connect` upstream —
+    # unlike Flask's duck-typed `getattr(self, request.method.lower())`
+    # dispatch, those same-named methods are genuinely inert unless a view
+    # manually widens that allowlist, so matching them here would report a
+    # phantom route.
+    REGEX_CBV_METHOD_DEF = /\s+(?:async\s+)?def\s+(#{HTTP_CLASS_VIEW_METHODS.join("|")})\s*\(/
 
     # HTTP_METHODS is a fixed table (from PythonEngine), so the
     # decorator-stack scan and the `request.method == "..."` scan below
@@ -253,10 +255,7 @@ module Analyzer::Python
     private def extract_endpoints_from_orphan_urlconfs : Array(Endpoint)
       endpoints = [] of Endpoint
 
-      candidates = all_files.select do |file|
-        next false unless file.ends_with?(".py")
-        next false if base_relative_path(file).includes?("/site-packages/")
-        next false if PythonEngine.python_test_path?(file, base_path_for(file))
+      candidates = python_source_files.select do |file|
         File.basename(file) == "urls.py" || file.includes?("/urls/")
       end
 
@@ -267,7 +266,7 @@ module Analyzer::Python
 
       # Dotted include() targets (`include("app.sub.urls")`) and
       # `from app.sub import urls` resolve against the scan root.
-      # Dedup by canonical (expanded) path. `all_files` entries and the
+      # Dedup by canonical (expanded) path. Source-index entries and the
       # paths `extract_endpoints` records when it follows an `include()`
       # can spell the same file differently (`./` prefix, trailing or
       # doubled slashes) depending on how the base path was passed, so a
@@ -300,6 +299,8 @@ module Analyzer::Python
       endpoints
     end
 
+    CHANNELS_SOURCE_MARKERS_RE = Regex.union("URLRouter", "websocket_urlpatterns")
+
     # Django Channels: the lists handed to `URLRouter(...)` (normally the
     # `"websocket"` branch of a `ProtocolTypeRouter`) are WebSocket routes,
     # separate from `urlpatterns`. Roots are `URLRouter` calls that are not a
@@ -311,7 +312,7 @@ module Analyzer::Python
       sources = [] of Tuple(::String, ::String)
       python_source_files.each do |file|
         content = read_file_content(file) rescue next
-        sources << {file, channels_code(content)} if content.includes?("URLRouter") || content.includes?("websocket_urlpatterns")
+        sources << {file, channels_code(content)} if content_matches?(content, CHANNELS_SOURCE_MARKERS_RE)
       end
       return endpoints if sources.empty?
 
@@ -453,28 +454,15 @@ module Analyzer::Python
       # outside an `ensure` and caught only `IO::Error`, so a non-IO failure
       # in a worker killed the worker and hung the whole scan once every
       # worker was gone.
-      parallel_analyze(all_files) do |file|
-        # No `File.directory?` — `all_files` is `file_map`, which
-        # holds regular files only.
-        next if base_relative_path(file).includes?("/site-packages/")
+      # The Python source index has already dropped site-packages and
+      # conventional test files, so the pool only visits candidate sources.
+      parallel_analyze(python_source_files) do |file|
         # `django_settings_path?` is pure string work and rejects
         # all but a handful of files, so it runs before
-        # `base_path_for` / `python_test_path?`. Every gate here
-        # is a pure predicate and all of them must pass, so the
-        # order is free to favour the cheapest, most selective
-        # one — previously each of the tens of thousands of
-        # non-settings files paid the base-path resolution first.
+        # `base_path_for`. Previously each of the tens of thousands of
+        # non-settings Python files paid the base-path resolution first.
         next unless django_settings_path?(file)
-        # Skip Python test files: each Django test app under
-        # `tests/<feature>/` carries its own `ROOT_URLCONF`
-        # the analyzer would otherwise treat as a real Django
-        # project root. Django's own repo contributes ~720
-        # such phantom endpoints. Standard test conventions
-        # (`tests/` dir, `tests.py`, `test_*.py`, `*_test.py`)
-        # are unambiguous in Python codebases.
         current_base_path = base_path_for(file)
-        next if PythonEngine.python_test_path?(file, current_base_path)
-        next unless file.ends_with? ".py"
 
         content = read_file_content(file)
         content.each_line do |line|
@@ -1281,14 +1269,12 @@ module Analyzer::Python
       exact_name_re = Regex.new("^\\s*name\\s*=\\s*[r]?['\"]#{escaped_label}['\"]")
       tail_name_re = Regex.new("^\\s*name\\s*=\\s*[r]?['\"][^'\"]*\\.#{escaped_label}['\"]")
 
-      candidates = all_files.select do |file|
-        next false unless file.ends_with?(".py")
-        next false if base_relative_path(file).includes?("/site-packages/")
-        next false if PythonEngine.python_test_path?(file, base_path_for(file))
-        base = File.basename(file)
-        base == "apps.py" || base == "config.py"
+      candidates = @django_app_config_candidates ||= begin
+        python_source_files.select do |file|
+          base = File.basename(file)
+          base == "apps.py" || base == "config.py"
+        end.sort_by! { |file| {file.ends_with?("/config.py") ? 0 : 1, file.count('/'), file} }
       end
-      candidates.sort_by! { |file| {file.ends_with?("/config.py") ? 0 : 1, file.count('/'), file} }
 
       candidates.each do |file|
         begin
@@ -3098,8 +3084,9 @@ module Analyzer::Python
     private def settings_string_values : Hash(::String, Set(::String))
       @settings_strings[@django_base_path] ||= begin
         values = Hash(::String, Set(::String)).new
-        all_files.each do |file|
-          next unless file.ends_with?(".py") && django_settings_path?(file) && file.starts_with?(@django_base_path)
+        settings_files = @django_settings_files ||= python_source_files.select { |file| django_settings_path?(file) }
+        settings_files.each do |file|
+          next unless path_under_root?(file, @django_base_path)
           read_file_content(file).scan(/^([A-Z][A-Z0-9_]*)\s*=\s*[rf]?['"]([\w.]+)['"]\s*$/m) do |m|
             (values[m[1]] ||= Set(::String).new) << m[2]
           end

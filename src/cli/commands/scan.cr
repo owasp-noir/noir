@@ -635,7 +635,7 @@ module Noir::CLI::ScanCommand
     diff_options["exclude_codes"] = YAML::Any.new("")
 
     logger.info "Running Noir with Diff mode."
-    {NoirRunner.new(diff_options), label, snapshot}
+    {NoirRunner.new(diff_options, impact_baseline: any_to_bool(noir_options["diff_impact"]?)), label, snapshot}
   end
 
   # Scans the old side once the new one is done.

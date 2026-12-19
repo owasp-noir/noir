@@ -118,4 +118,152 @@ describe "swift kitura analyzer" do
     File.delete(temp_file) if temp_file && File.exists?(temp_file)
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
+
+  it "reads route calls with nested path punctuation and multiline arguments" do
+    instance = Analyzer::Swift::Kitura.new(create_test_options)
+
+    temp_dir = File.tempname("swift_kitura_multiline_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Kitura
+
+      let router = Router()
+      router.get("/items/(active,archived)") { request, response, next in next() }
+      router.post(
+          "/users/:id",
+          handler: createUser
+      )
+      SWIFT
+
+    pairs = instance.analyze_file(temp_file).map { |e| {e.method, e.url} }
+    pairs.should contain({"GET", "/items/(active,archived)"})
+    pairs.should contain({"POST", "/users/:id"})
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
+  it "recognizes the additional HTTP route verbs" do
+    instance = Analyzer::Swift::Kitura.new(create_test_options)
+
+    temp_dir = File.tempname("swift_kitura_http_verbs_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Kitura
+
+      let router = Router()
+      router.head("/health") { request, response, next in next() }
+      router.options("/items") { request, response, next in next() }
+      SWIFT
+
+    instance.analyze_file(temp_file).map { |e| {e.method, e.url} }.sort!.should eq([
+      {"HEAD", "/health"},
+      {"OPTIONS", "/items"},
+    ])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
+  it "expands all routes into standard HTTP methods" do
+    instance = Analyzer::Swift::Kitura.new(create_test_options)
+
+    temp_dir = File.tempname("swift_kitura_all_verbs_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Kitura
+
+      let router = Router()
+      router.all("/wildcard") { request, response, next in next() }
+      SWIFT
+
+    instance.analyze_file(temp_file).map(&.method).should eq([
+      "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD",
+    ])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
+  it "keeps every path parameter read on one line" do
+    instance = Analyzer::Swift::Kitura.new(create_test_options)
+
+    temp_dir = File.tempname("swift_kitura_multiple_params_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Kitura
+
+      let router = Router()
+      router.get("/items/:id") { request, response, next in
+          let id = request.parameters["id"]; let slug = request.parameters["slug"]
+          next()
+      }
+      SWIFT
+
+    endpoint = instance.analyze_file(temp_file).first
+    endpoint.should_not be_nil
+    endpoint.not_nil!.params.map(&.name).sort!.should eq(["id", "slug"])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
+  it "finds request params after long route handlers" do
+    instance = Analyzer::Swift::Kitura.new(create_test_options)
+    temp_dir = File.tempname("swift_kitura_late_param_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+    padding = (1..25).map { |index| "let value#{index} = #{index}" }.join('\n')
+
+    File.write(temp_file, <<-SWIFT)
+      import Kitura
+
+      let router = Router()
+      router.get("/late") { request, response, next in
+          #{padding}
+          let value = request.queryParameters["late"]
+          next()
+      }
+      SWIFT
+
+    instance.analyze_file(temp_file).first.not_nil!.params.map(&.name).should eq(["late"])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
+
+  it "ignores request reads inside strings and comments" do
+    instance = Analyzer::Swift::Kitura.new(create_test_options)
+
+    temp_dir = File.tempname("swift_kitura_fake_param_test")
+    Dir.mkdir_p(temp_dir)
+    temp_file = File.join(temp_dir, "routes.swift")
+
+    File.write(temp_file, <<-SWIFT)
+      import Kitura
+
+      let router = Router()
+      router.get("/params") { request, response, next in
+          let example = "request.queryParameters[\\"fake\\"]"
+          /* let commented = request.headers["X-Fake"] */
+          let real = request.queryParameters["real"]
+          next()
+      }
+      SWIFT
+
+    endpoint = instance.analyze_file(temp_file).first
+    endpoint.should_not be_nil
+    endpoint.not_nil!.params.map(&.name).should eq(["real"])
+  ensure
+    File.delete(temp_file) if temp_file && File.exists?(temp_file)
+    Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
+  end
 end

@@ -672,6 +672,9 @@ def run_options_parser
     parser.on "--diff-ref REF", "Git revision to diff against (e.g. main, HEAD~1)" do |v|
       noir_options["diff_ref"] = YAML::Any.new(v)
     end
+    parser.on "--diff-impact", "Show candidate callers of removed or breaking routes (-f json or markdown-table)" do
+      noir_options["diff_impact"] = YAML::Any.new(true)
+    end
     parser.on "--fail-on LIST", "Exit 3 when the diff has: #{Noir::DiffGate::CATEGORIES.join(", ")} (comma-separated; repeatable)" do |v|
       append_to_csv_option(noir_options, "fail_on", v, reset_seen: csv_reset_seen)
     end

@@ -65,11 +65,17 @@ module Analyzer::Python
       python_source_files.each do |path|
         source = fetch_file_content(path)
         next unless source.includes?("connexion") && source.includes?(".add_api(")
+        lines = source.split("\n")
+        docstrings = Helper.docstring_line_flags(lines)
+        code = lines.map_with_index do |line, index|
+          docstrings[index] ? "" : strip_python_comment(line)
+        end.join("\n")
+        next unless code.includes?("connexion") && code.includes?(".add_api(")
         spec_dir = ""
-        if m = source.match(SPEC_DIR_RE)
+        if m = code.match(SPEC_DIR_RE)
           spec_dir = m[1]?.try { |dir| dir unless dir.starts_with?('/') }
         end
-        source.scan(ADD_API_RE) { |call| documents << {File.dirname(path), spec_dir, call[1]} }
+        code.scan(ADD_API_RE) { |call| documents << {File.dirname(path), spec_dir, call[1]} }
       end
       documents
     end

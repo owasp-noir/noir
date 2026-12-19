@@ -1,4 +1,7 @@
 require "../../../models/analyzer"
+require "../../../minilexers/csharp_lexer"
+require "../../../utils/char_offsets"
+require "../../../utils/top_level_split"
 require "../../../utils/utils.cr"
 
 module Analyzer::Aspnet
@@ -34,19 +37,26 @@ module Analyzer::Aspnet
     # whole `<%@ ... %>` block is captured rather than the first line.
     PAGE_DIRECTIVE_RE     = /<%@\s*(?:Page|Control|Master|WebHandler|WebService)\b([\s\S]*?)%>/i
     REGISTER_DIRECTIVE_RE = /<%@\s*Register\b([\s\S]*?)%>/i
-    DIRECTIVE_ATTR_RE     = /([\w:.-]+)\s*=\s*"([^"]*)"/
+    DIRECTIVE_ATTR_RE     = /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/
+    VB_STRING_RE          = /"(?:[^"]|"")*"/
+    HTML_COMMENT_RE       = /<!--[\s\S]*?-->/
+    INLINE_SERVER_BLOCK_RE = /<%(?!@|--)([\s\S]*?)%>/
+    SERVER_SCRIPT_RE       = /<script\b[^>]*\brunat\s*=\s*["']?server["']?[^>]*>([\s\S]*?)<\/script>/i
 
     # Collection reads, in both indexer syntaxes. In every pattern below
     # the closing delimiter must follow the literal immediately:
     # `Request("laauth-" & TabModuleId)` builds its key at runtime, and
     # capturing `laauth-` from it would invent 216 bogus params.
     #
-    # `QueryString` / `Form` / `ServerVariables` name nothing but an HTTP
-    # request, so any receiver is accepted. That is what catches aliased
-    # locals: kartris's `Image.ashx` assigns
-    # `Dim req As HttpRequest = context.Request` and then does ten reads
-    # through `req`, which a `Request`-anchored pattern would all miss.
-    ALIASED_COLLECTION_RE = /\b\w+\s*\.\s*(QueryString|Form|ServerVariables)\s*[\(\[]\s*"([^"]*)"\s*[\)\]]/i
+    # `QueryString` / `Form` / `ServerVariables` are accepted only through
+    # `Request` or a local assigned directly from it. This covers aliases
+    # like kartris's `Dim req As HttpRequest = context.Request` without
+    # treating arbitrary objects' similarly named members as request input.
+    ALIASED_COLLECTION_RE = /\b(\w+)\s*\.\s*(QueryString|Form|ServerVariables)\s*[\(\[]\s*"([^"]*)"\s*[\)\]]/i
+
+    CS_REQUEST_ALIAS_RE = /\b(?:var|[\w.<>?\[\]]+)\s+(\w+)\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|\r?\n|\z)/
+    VB_REQUEST_ALIAS_RE = /\b(?:Dim|Private|Public|Friend)\s+(\w+)(?:\s+As\s+[\w.]+)?\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|:|\r?\n|\z)/i
+    REQUEST_READ_CANDIDATE_RE = /\b(?:QueryString|Form|ServerVariables|Params|Cookies|Headers)\s*[\(\[]|\bRequest\s*[\(\[]/i
 
     # `Params` / `Cookies` / `Headers` are ordinary member names — mail
     # messages, HTTP clients and parsers all expose them — so these must
@@ -98,7 +108,8 @@ module Analyzer::Aspnet
 
     # Class declarations, used only to resolve services whose code lives
     # away from the handler file.
-    CLASS_DEFINITION_RE = /(?:^|\s)(?:Partial\s+|partial\s+)?(?:Public\s+|Friend\s+|public\s+|internal\s+)?(?:Class|class)\s+(\w+)/
+    CLASS_DEFINITION_RE = /(?:^|\s)(?:(?:partial|public|friend|internal|private|protected|static|abstract|sealed|shared|mustinherit|notinheritable)\s+)*class\s+(\w+)/i
+    VB_REM_LINE_RE     = /^[ \t]*rem\b[^\r\n]*/im
 
     SERVICE_EXTENSIONS = [".asmx", ".ashx"]
 
@@ -165,12 +176,26 @@ module Analyzer::Aspnet
     # Whether this source proves the page it belongs to handles a POST.
     private def post_target?(path : String) : Bool
       content = read_file_content(path)
+      code_path = path
       if markup?(path)
-        return true if content.matches?(SERVER_FORM_RE)
-        return true if content.matches?(CONTENT_PAGE_RE)
+        markup = content.gsub(HTML_COMMENT_RE, " ")
+        return true if markup.matches?(SERVER_FORM_RE)
+        return true if markup.matches?(CONTENT_PAGE_RE)
+        code_path = vb_markup?(markup) ? "#{path}.vb" : "#{path}.cs"
+        content = markup_server_code(markup)
       end
 
-      content.matches?(POST_HANDLING_RE)
+      return false unless content.matches?(POST_HANDLING_RE)
+
+      code = case File.extname(code_path).downcase
+             when ".cs"
+               Noir::CSharpLexer.new(content).masked_source
+             when ".vb"
+               strip_comments(code_path, content).gsub(VB_REM_LINE_RE, " ").gsub(VB_STRING_RE, " ")
+             else
+               content
+             end
+      code.matches?(POST_HANDLING_RE)
     rescue e
       logger.debug "Error checking post handling in #{path}: #{e}"
       false
@@ -182,8 +207,11 @@ module Analyzer::Aspnet
       sources = [] of String
       visited = Set(String).new
       queue = [path]
+      index = 0
 
-      while current = queue.shift?
+      while index < queue.size
+        current = queue[index]
+        index += 1
         begin
           key = Noir::PathScope.expand(current).downcase
           next unless visited.add?(key)
@@ -305,18 +333,45 @@ module Analyzer::Aspnet
     end
 
     private def scan_source(path : String, buckets : ParamBuckets)
-      content = strip_comments(path, read_file_content(path))
+      raw = read_file_content(path)
+      scan_path = path
+      if markup?(path)
+        raw = raw.gsub(HTML_COMMENT_RE, " ")
+        scan_path = vb_markup?(raw) ? "#{path}.vb" : "#{path}.cs"
+        raw = markup_server_code(raw)
+      end
+      return if raw.empty?
 
-      {ALIASED_COLLECTION_RE, REQUEST_COLLECTION_RE}.each do |pattern|
-        content.scan(pattern) do |match|
-          name = match[2]
-          next if skip_field?(name)
+      csharp_source = File.extname(scan_path).downcase == ".cs"
+      vb_source = File.extname(scan_path).downcase == ".vb"
+      content = csharp_source ? raw : strip_comments(scan_path, raw)
+      content = content.gsub(VB_REM_LINE_RE, " ") if vb_source
+      offsets = Noir::CharOffsets.new(content) if csharp_source || vb_source
+      vb_spans = vb_source ? vb_string_spans(content, offsets.not_nil!) : nil
+      csharp_lexer = if csharp_source && content.matches?(REQUEST_READ_CANDIDATE_RE)
+                       Noir::CSharpLexer.new(content)
+                     end
+      aliases = request_aliases(scan_path, content, csharp_lexer, offsets, vb_spans)
 
-          record_collection_read(match[1].downcase, name, buckets)
-        end
+      content.scan(ALIASED_COLLECTION_RE) do |match|
+        next unless source_match?(csharp_lexer, offsets, vb_spans, match)
+        next unless aliases.includes?(match[1].downcase)
+        name = match[3]
+        next if skip_field?(name)
+
+        record_collection_read(match[2].downcase, name, buckets)
+      end
+
+      content.scan(REQUEST_COLLECTION_RE) do |match|
+        next unless source_match?(csharp_lexer, offsets, vb_spans, match)
+        name = match[2]
+        next if skip_field?(name)
+
+        record_collection_read(match[1].downcase, name, buckets)
       end
 
       content.scan(BARE_REQUEST_RE) do |match|
+        next unless source_match?(csharp_lexer, offsets, vb_spans, match)
         name = match[1]
         next if skip_field?(name)
 
@@ -324,6 +379,60 @@ module Analyzer::Aspnet
       end
     rescue e
       logger.debug "Error scanning #{path}: #{e}"
+    end
+
+    private def request_aliases(path : String, content : String, lexer : Noir::CSharpLexer?,
+                                offsets : Noir::CharOffsets?, vb_spans : Array(Tuple(Int32, Int32))?) : Set(String)
+      aliases = Set{"request"}
+      pattern = File.extname(path).downcase == ".vb" ? VB_REQUEST_ALIAS_RE : CS_REQUEST_ALIAS_RE
+      content.scan(pattern) do |match|
+        next unless source_match?(lexer, offsets, vb_spans, match)
+        aliases.add(match[1].downcase)
+      end
+      aliases
+    end
+
+    private def source_match?(lexer : Noir::CSharpLexer?, offsets : Noir::CharOffsets?,
+                              vb_spans : Array(Tuple(Int32, Int32))?, match : Regex::MatchData) : Bool
+      byte_position = match.byte_begin(0)
+      char_position = offsets.try(&.char(byte_position)) || byte_position
+
+      if lexer
+        char_offsets = offsets || return false
+        span = csharp_span_at(lexer.spans, char_position) || return true
+        return false unless span[0] == :string
+
+        literal = char_offsets.slice(span[1], span[2])
+        quote = literal.index('"') || return false
+        return literal[0...quote].includes?('$')
+      end
+
+      return true unless vb_spans
+
+      vb_spans.none? { |(start, finish)| start <= char_position && char_position < finish }
+    end
+
+    private def csharp_span_at(spans : Array(Tuple(Symbol, Int32, Int32)), position : Int32) : Tuple(Symbol, Int32, Int32)?
+      low = 0
+      high = spans.size
+      while low < high
+        middle = (low + high) // 2
+        span = spans[middle]
+        if position < span[1]
+          high = middle
+        elsif position >= span[2]
+          low = middle + 1
+        else
+          return span
+        end
+      end
+      nil
+    end
+
+    private def vb_string_spans(content : String, offsets : Noir::CharOffsets) : Array(Tuple(Int32, Int32))
+      content.scan(VB_STRING_RE).map do |match|
+        {offsets.char(match.byte_begin(0)), offsets.char(match.byte_end(0))}
+      end
     end
 
     private def record_collection_read(collection : String, name : String, buckets : ParamBuckets)
@@ -381,7 +490,7 @@ module Analyzer::Aspnet
     private def signature_params(raw : String) : Array(String)
       names = [] of String
 
-      raw.split(',').each do |chunk|
+      Noir::TopLevelSplit.split(raw, ',', Noir::TopLevelSplit::Rules::CSHARP_PARAMS).each do |chunk|
         declaration = chunk.split(/\s+As\s+/i).first
         declaration = declaration.split('=').first.strip
         next if declaration.empty?
@@ -471,7 +580,14 @@ module Analyzer::Aspnet
         next unless extension == ".vb" || extension == ".cs"
         next if file.matches?(DESIGNER_FILE_RE)
 
-        read_file_content(file).scan(CLASS_DEFINITION_RE) do |match|
+        content = read_file_content(file)
+        next unless content.matches?(CLASS_DEFINITION_RE)
+        source = if extension == ".cs"
+                   Noir::CSharpLexer.new(content).masked_source
+                 else
+                   strip_comments(file, content).gsub(VB_REM_LINE_RE, " ")
+                 end
+        source.scan(CLASS_DEFINITION_RE) do |match|
           index[match[1].downcase] ||= file
         end
       rescue
@@ -496,9 +612,21 @@ module Analyzer::Aspnet
     private def directive_attributes(raw : String) : Hash(String, String)
       attributes = {} of String => String
       raw.scan(DIRECTIVE_ATTR_RE) do |match|
-        attributes[match[1].downcase] = match[2]
+        value = match[2]? || match[3]?
+        attributes[match[1].downcase] = value if value
       end
       attributes
+    end
+
+    private def markup_server_code(markup : String) : String
+      blocks = [] of String
+      markup.scan(INLINE_SERVER_BLOCK_RE) { |match| blocks << match[1] }
+      markup.scan(SERVER_SCRIPT_RE) { |match| blocks << match[1] }
+      blocks.join("\n")
+    end
+
+    private def vb_markup?(content : String) : Bool
+      content.matches?(/<%@\s*(?:Page|Control|Master|WebHandler|WebService)\b[^%]*\bLanguage\s*=\s*["']?VB(?:Script)?["']?/i)
     end
 
     # Line comments only. A real lexer buys ~1% precision here: across the

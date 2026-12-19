@@ -1748,12 +1748,10 @@ module Noir
       # Seed the shared caches for the current file from the
       # already-parsed root so this and any concurrent analyzer's
       # `related_files` loop reuses it.
-      current_fields = TreeSitterJavaParameterExtractor.extract_class_fields_from(root, content)
-      current_supers = TreeSitterJavaParameterExtractor.extract_class_supertypes_from(root, content)
-      @@shared_cache_mutex.synchronize do
-        @@shared_cache[path] ||= current_fields
-        @@shared_super_cache[path] ||= current_supers
-        @@any_unwrap ||= unwrap_field?(current_fields)
+      cached_file(path) || begin
+        fields = TreeSitterJavaParameterExtractor.extract_class_fields_from(root, content)
+        supers = TreeSitterJavaParameterExtractor.extract_class_supertypes_from(root, content)
+        cache_file(path, fields, supers)
       end
 
       # `supers[class] = superclass simple name`, `origin[class] = the
@@ -1931,10 +1929,9 @@ module Noir
     # parsing it once on a miss. Both maps are populated together so a
     # DTO file is never parsed twice.
     private def load_file(file : String) : {Index, Hash(String, String)}
-      cached_fields, cached_supers = @@shared_cache_mutex.synchronize do
-        {@@shared_cache[file]?, @@shared_super_cache[file]?}
+      if cached = cached_file(file)
+        return cached
       end
-      return {cached_fields, cached_supers} if cached_fields && cached_supers
 
       fields = Index.new
       supertypes = Hash(String, String).new
@@ -1948,14 +1945,25 @@ module Noir
       # keeps whichever wrote first; the loser silently discards its
       # parse. Acceptable cost vs the per-file lock complexity that
       # strict single-parse would require.
-      @@shared_cache_mutex.synchronize do
-        @@shared_cache[file] ||= fields
-        @@shared_super_cache[file] ||= supertypes
-        @@any_unwrap ||= unwrap_field?(fields)
-        {@@shared_cache[file], @@shared_super_cache[file]}
-      end
+      cache_file(file, fields, supertypes)
     rescue IO::Error
       {Index.new, Hash(String, String).new}
+    end
+
+    private def cached_file(path : String) : {Index, Hash(String, String)}?
+      fields, supers = @@shared_cache_mutex.synchronize do
+        {@@shared_cache[path]?, @@shared_super_cache[path]?}
+      end
+      {fields, supers} if fields && supers
+    end
+
+    private def cache_file(path : String, fields : Index, supers : Hash(String, String)) : {Index, Hash(String, String)}
+      @@shared_cache_mutex.synchronize do
+        cached_fields = @@shared_cache[path] ||= fields
+        cached_supers = @@shared_super_cache[path] ||= supers
+        @@any_unwrap ||= unwrap_field?(cached_fields)
+        {cached_fields, cached_supers}
+      end
     end
 
     private def file_body(file : String) : String

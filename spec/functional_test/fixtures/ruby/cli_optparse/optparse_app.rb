@@ -7,5 +7,6 @@ OptionParser.new do |opts|
   opts.on("-p", "--port PORT", Integer, "Port to bind") { |p| options[:port] = p }
 end.parse!
 
+hint = "ARGV[99] ENV['FAKE'] ENV.fetch('HIDDEN') < ApplicationController"
 db = ENV["DATABASE_URL"]
 puts db

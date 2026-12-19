@@ -55,7 +55,9 @@ class NoirRunner
     @scan_failures + @tech_failures
   end
 
-  def initialize(options)
+  getter? service_graph_evaluated = false
+
+  def initialize(options, *, @impact_baseline : Bool = false)
     @options = options
     # `@noir_home = Noir::Home.path` used to run here. Nothing ever read the
     # field, but `Noir::Home.path` dies when neither NOIR_HOME nor HOME is
@@ -100,7 +102,7 @@ class NoirRunner
     LLM::Sampling.temperature = @options["ai_temperature"]?.to_s.strip.to_f?
     LLM::Sampling.seed = @options["ai_seed"]?.to_s.strip.to_i64?
 
-    if ai_context_enabled?
+    if ai_context_enabled? || @impact_baseline
       @options["include_callee"] = YAML::Any.new(true)
     end
 
@@ -214,6 +216,7 @@ class NoirRunner
     # clean run as degraded (and, under `--strict`, fail the build) forever
     # after. Same class of leak as the options-hash one
     # `apply_cfml_components_only!` documents.
+    @service_graph_evaluated = false
     @tech_failures.clear
     @skipped_probe_origins.clear
     excluded = NoirTechs.resolve_tech_list(options["exclude_techs"]?.to_s)
@@ -278,11 +281,22 @@ class NoirRunner
         NoirTaggers.run_tagger @endpoints, @options, ""
       end
 
-      if ai_context_enabled?
+      if ai_context_enabled? || @impact_baseline
         @logger.success "Building aggregated AI context."
         NoirAIContext.apply(@endpoints)
-        apply_ai_context_feature_filter
+        features = apply_ai_context_feature_filter if ai_context_enabled?
         NoirAIContext::ServiceGraph.apply(@endpoints, canonical_urls)
+        @service_graph_evaluated = features.nil? || features.includes?("sinks")
+
+        # Impact alone needs only incoming links. Don't imply taggers or
+        # expose context snippets and outbound calls on removed endpoints.
+        unless ai_context_enabled?
+          @endpoints.map! do |endpoint|
+            endpoint.ai_context = nil
+            endpoint.calls.clear
+            endpoint
+          end
+        end
       end
     end
 
@@ -344,6 +358,7 @@ class NoirRunner
     raw = @options["ai_context_features"]?.try(&.to_s) || ""
     features = NoirAIContext.parse_feature_set(raw)
     NoirAIContext.apply_feature_filter(@endpoints, features)
+    features
   end
 
   def deliver
@@ -376,9 +391,9 @@ class NoirRunner
   # what `noir query` filters. A route the status-code probe dropped from
   # this side is dropped from the old one too, or it would read as removed
   # although the code still has it.
-  def diff(diff_app) : OutputBuilderDiff::Result
+  def diff(diff_app, impact : OutputBuilderDiff::ConsumerImpact? = nil) : OutputBuilderDiff::Result
     old_endpoints = diff_app.endpoints.reject { |endpoint| @status_excluded.includes?({endpoint.url, endpoint.method}) }
-    OutputBuilderDiff.new(@options).diff(@endpoints, old_endpoints)
+    OutputBuilderDiff.new(@options).diff(@endpoints, old_endpoints, impact)
   end
 
   # Renders the diff in the requested format and returns it, so the caller
@@ -388,10 +403,13 @@ class NoirRunner
     # Either scan dying makes the diff unreliable; SARIF says so through
     # `executionSuccessful`.
     builder.analyzer_failures = analyzer_failures + diff_app.analyzer_failures
-    result = diff(diff_app)
+    if any_to_bool(@options["diff_impact"]?)
+      impact = OutputBuilderDiff::ConsumerImpact.new(diff_app.endpoints, evaluated: diff_app.service_graph_evaluated?)
+    end
+    result = diff(diff_app, impact)
 
     fmt = options["format"].to_s
-    unless builder.render(result, fmt)
+    unless builder.render(result, fmt, impact)
       # Diff mode implements only `OutputBuilderDiff::FORMATS`. Any other
       # explicit format (only-url, curl, oas3, …) was silently rendered as the
       # decorated text diff, corrupting automation pipelines that expected the

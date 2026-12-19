@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./rust_cfg"
 
 # What a Rust file's top-level items bring into scope, read from the tree:
 #
@@ -40,13 +41,19 @@ module Noir::RustUseImports
 
   STR_TYPE_RE = /\A&(?:'static)?str\z/
 
-  CFG_TEST_RE  = /\A#\[\s*cfg\s*\(\s*test\s*\)\s*\]\z/
   PATH_ATTR_RE = /\A#\[\s*path\s*=\s*"([^"]+)"\s*\]\z/
 
   def self.parse(source : String) : Imports
     imports = Imports.new
     conflicting_consts = Set(String).new
     Noir::TreeSitter.parse_rust(source) do |root|
+      crate_is_test_only = false
+      Noir::TreeSitter.each_named_child(root) do |item|
+        next unless Noir::TreeSitter.node_type(item) == "inner_attribute_item"
+        crate_is_test_only ||= RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
+      end
+      next if crate_is_test_only
+
       attrs = [] of String
       Noir::TreeSitter.each_named_child(root) do |item|
         type = Noir::TreeSitter.node_type(item)
@@ -57,7 +64,7 @@ module Noir::RustUseImports
         next if type == "line_comment" || type == "block_comment"
         item_attrs = attrs
         attrs = [] of String
-        next if item_attrs.any?(&.matches?(CFG_TEST_RE))
+        next if item_attrs.any? { |attr| RustCfg.test_only_attribute?(attr) }
         case type
         when "use_declaration"
           arg = Noir::TreeSitter.field(item, "argument") || next

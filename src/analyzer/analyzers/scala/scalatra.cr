@@ -10,9 +10,9 @@ module Analyzer::Scala
     # (a full PCRE2 JIT compile), and this matcher used to be rebuilt for
     # every verb on every line — precompile the fixed set once at load time.
     ROUTE_PATTERNS = HTTP_METHODS.map do |method|
-      {method, /(?<![.\w])#{method}\s*\(\s*"([^"]+)"/}
+      {method, /(?<![.\w])#{method}\s*\(\s*(s)?"([^"]+)"/}
     end
-    ROUTE_CANDIDATE_RE = /(?<![.\w])(?:get|post|put|delete|patch|head|options)\s*\(\s*"/
+    ROUTE_CANDIDATE_RE = /(?<![.\w])(?:get|post|put|delete|patch|head|options)\s*\(\s*s?"/
 
     # One precompiled `Regex.union` scan replaces the three `includes?`
     # calls gating the `class`/`object`/`trait` declaration scan in
@@ -75,15 +75,18 @@ module Analyzer::Scala
       mount_prefix = single_mount_prefix(code_lines)
 
       lines.each_with_index do |_line, index|
-        stripped_line = (code_lines[index]? || "").strip
+        code_line = code_lines[index]? || ""
+        stripped_line = code_line.strip
+        structural_line = masked_lines[index]? || ""
 
         # Match Scalatra route definitions: get("/path") { ... }
         ROUTE_PATTERNS.each do |method, route_pattern|
           # Match: get("/users/:id") { ... } and get("/users", operation(...)) { ... }
           # Ensure it's not a method call on an object (e.g., cookies.get)
           next unless stripped_line.includes?(method)
-          if route_match = stripped_line.match(route_pattern)
-            route_path = route_match[1]
+          code_line.scan(route_pattern) do |route_match|
+            route_path = route_match[2]
+            route_path = normalize_scala_route_interpolations(route_path) if route_match[1]?
             # Only process if it looks like a URL path (starts with /)
             next unless route_path.starts_with?("/")
 
@@ -95,7 +98,17 @@ module Analyzer::Scala
             endpoint.push_param(Param.new("splat", "", "path")) if route_path.includes?('*')
 
             # Extract parameters from the route block
-            block = extract_block_from_index(code_lines, masked_lines, index)
+            route_end = route_match.end(0) || 0
+            next_route = code_line.match(ROUTE_CANDIDATE_RE, route_end)
+            opening = structural_line.index('{', route_end)
+            opening = nil if opening && next_route && (next_route.begin(0) || 0) < opening
+            block = if opening
+                      extract_scala_brace_block_with_end_at(code_lines, masked_lines, index, opening).try { |found| {found[0], found[1]} }
+                    elsif next_route
+                      nil
+                    else
+                      extract_block_from_index(code_lines, masked_lines, index)
+                    end
             block_content = block ? block[0] : ""
             extract_params_from_block(endpoint, block_content)
             attach_route_callees(endpoint, block_content, path, block[1]) if include_callee && block
@@ -161,6 +174,8 @@ module Analyzer::Scala
         param_name = match[1]
         endpoint.push_param(Param.new(param_name, "", "cookie"))
       end
+
+      endpoint.params.uniq! { |param| {param.name, param.param_type} }
     end
 
     # A controller file usually declares one servlet; if exactly one class/object

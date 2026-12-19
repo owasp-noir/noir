@@ -281,9 +281,8 @@ module Analyzer::Go
       mutex = Mutex.new
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
-
-        content = file_contents_cache[path]? || read_file_content(path)
+        content = file_contents_cache[path]?
+        next unless content
         next unless content_matches?(content, IMPORT_MARKER_RE)
 
         dir = File.dirname(path)

@@ -98,7 +98,7 @@ describe Noir::CLI::DiffCommand do
     end
     match = ->(before : Noir::SavedReport, after : Noir::SavedReport) do
       origin = Noir::CLI::DiffCommand.origin_match(before, after)
-      result = OutputBuilderDiff.new(create_test_options).diff(after.endpoints, before.endpoints, origin)
+      result = OutputBuilderDiff.new(create_test_options).diff(after.endpoints, before.endpoints, origin: origin)
       {origin, result[:added].size, result[:removed].size}
     end
     current = report("new.json", [route.call("", [Origin.new("python_flask", "source", ".")])])

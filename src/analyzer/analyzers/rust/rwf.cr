@@ -63,13 +63,14 @@ module Analyzer::Rust
       endpoints = [] of Endpoint
       source = read_file_content(path)
       include_callee = callees_needed?
+      test_regions = RustEngine.collect_cfg_test_regions(source)
 
       @current_source = source
       Noir::TreeSitter.parse_rust(source) do |root|
-        controller_bodies = collect_controller_handle_bodies(root, source)
-        engine_prefixes = collect_engine_prefix_ranges(root, source)
+        controller_bodies = collect_controller_handle_bodies(root, source, test_regions)
+        engine_prefixes = collect_engine_prefix_ranges(root, source, test_regions)
 
-        collect_registrations(root, source, engine_prefixes).each do |reg|
+        collect_registrations(root, source, engine_prefixes, test_regions).each do |reg|
           case reg.kind
           when :engine
             # `engine!("/prefix" => engine)` mounts a sub-engine; it is
@@ -79,7 +80,7 @@ module Analyzer::Rust
             next
           when :route, :wildcard
             body = reg.controller ? controller_bodies[reg.controller]? : nil
-            methods = body ? extract_methods(body, source) : [] of String
+            methods = body ? extract_methods(body, source, test_regions) : [] of String
             methods << "GET" if methods.empty?
 
             details = Details.new(PathInfo.new(path, reg.row))
@@ -89,7 +90,7 @@ module Analyzer::Rust
               if body
                 excluded = (methods - [http_method]).map { |other| "Method::#{other}" }
                 Noir::RustExpressionContext.each_reachable_branch(body, source, "request", "request.method()", excluded) do |branch|
-                  extract_controller_params(branch, source, endpoint)
+                  extract_controller_params(branch, source, endpoint, test_regions)
                 end
                 if include_callee
                   entries = Noir::RustCalleeExtractorTS.callees_in_body(body, source, path)
@@ -125,13 +126,14 @@ module Analyzer::Rust
     # re-parsed `vec!`-style macro bodies.
     private def collect_registrations(root : LibTreeSitter::TSNode,
                                       source : String,
-                                      engine_prefixes : Array(Tuple(Int32, Int32, String))) : Array(Registration)
+                                      engine_prefixes : Array(Tuple(Int32, Int32, String)),
+                                      test_regions : Array(Tuple(Int32, Int32))) : Array(Registration)
       sink = [] of Registration
-      scan_registrations(root, source, 0, sink, "")
+      scan_registrations(root, source, 0, sink, "", test_regions)
 
-      collect_route_macro_fragments(root, source, engine_prefixes).each do |fragment, row_offset, prefix|
+      collect_route_macro_fragments(root, source, engine_prefixes, test_regions).each do |fragment, row_offset, prefix|
         Noir::TreeSitter.parse_rust(fragment) do |frag_root|
-          scan_registrations(frag_root, fragment, row_offset, sink, prefix)
+          scan_registrations(frag_root, fragment, row_offset, sink, prefix, [] of Tuple(Int32, Int32))
         end
       end
 
@@ -143,14 +145,18 @@ module Analyzer::Rust
     # body inherit the prefix. `engine!("/admin" => engine)` is matched
     # textually (the macro body is an unparsed token tree); the matching
     # `let engine = Engine::new(...)` binding supplies the range.
-    private def collect_engine_prefix_ranges(root : LibTreeSitter::TSNode, source : String) : Array(Tuple(Int32, Int32, String))
+    private def collect_engine_prefix_ranges(root : LibTreeSitter::TSNode,
+                                             source : String,
+                                             test_regions : Array(Tuple(Int32, Int32))) : Array(Tuple(Int32, Int32, String))
       mounts = {} of String => String
       source.scan(/engine!\s*\(\s*"([^"]*)"\s*=>\s*([A-Za-z_]\w*)\s*\)/) do |m|
+        next if RustEngine.test_region_contains_byte?(m.byte_begin, test_regions)
         mounts[m[2]] = m[1]
       end
       ranges = [] of Tuple(Int32, Int32, String)
       return ranges if mounts.empty?
       walk(root) do |node|
+        next if RustEngine.inside_test_region?(node, test_regions)
         next unless Noir::TreeSitter.node_type(node) == "let_declaration"
         pattern = Noir::TreeSitter.field(node, "pattern")
         next unless pattern && Noir::TreeSitter.node_type(pattern) == "identifier"
@@ -176,8 +182,10 @@ module Analyzer::Rust
                                    source : String,
                                    row_offset : Int32,
                                    sink : Array(Registration),
-                                   prefix : String)
+                                   prefix : String,
+                                   test_regions : Array(Tuple(Int32, Int32)))
       walk(node) do |child|
+        next if RustEngine.inside_test_region?(child, test_regions)
         case Noir::TreeSitter.node_type(child)
         when "macro_invocation"
           name_node = Noir::TreeSitter.field(child, "macro")
@@ -293,9 +301,11 @@ module Analyzer::Rust
     # macro's `token_tree` so detected routes map back to the file line.
     private def collect_route_macro_fragments(root : LibTreeSitter::TSNode,
                                               source : String,
-                                              engine_prefixes : Array(Tuple(Int32, Int32, String))) : Array(Tuple(String, Int32, String))
+                                              engine_prefixes : Array(Tuple(Int32, Int32, String)),
+                                              test_regions : Array(Tuple(Int32, Int32))) : Array(Tuple(String, Int32, String))
       fragments = [] of Tuple(String, Int32, String)
       walk(root) do |node|
+        next if RustEngine.inside_test_region?(node, test_regions)
         next unless Noir::TreeSitter.node_type(node) == "macro_invocation"
         name_node = Noir::TreeSitter.field(node, "macro")
         # Skip the macros we decode directly; only re-parse container
@@ -320,9 +330,11 @@ module Analyzer::Rust
     # Walk all `impl_item` nodes whose trait is `Controller` and store
     # the controller (impl target) → `handle` method's body node.
     private def collect_controller_handle_bodies(root : LibTreeSitter::TSNode,
-                                                 source : String) : Hash(String, LibTreeSitter::TSNode)
+                                                 source : String,
+                                                 test_regions : Array(Tuple(Int32, Int32))) : Hash(String, LibTreeSitter::TSNode)
       result = {} of String => LibTreeSitter::TSNode
       walk(root) do |node|
+        next if RustEngine.inside_test_region?(node, test_regions)
         next unless Noir::TreeSitter.node_type(node) == "impl_item"
         trait_node = Noir::TreeSitter.field(node, "trait")
         next unless trait_node
@@ -336,6 +348,7 @@ module Analyzer::Rust
         body_block = Noir::TreeSitter.field(node, "body")
         next unless body_block
         Noir::TreeSitter.each_named_child(body_block) do |member|
+          next if RustEngine.inside_test_region?(member, test_regions)
           next unless Noir::TreeSitter.node_type(member) == "function_item"
           name_node = Noir::TreeSitter.field(member, "name")
           next unless name_node
@@ -351,9 +364,12 @@ module Analyzer::Rust
     # Walk the handle body for `Method::GET` etc. references via
     # `scoped_identifier` nodes. Mirrors the legacy `Method::GET` text
     # scan but only on actual identifier nodes (not comments / strings).
-    private def extract_methods(body : LibTreeSitter::TSNode, source : String) : Array(String)
+    private def extract_methods(body : LibTreeSitter::TSNode,
+                                source : String,
+                                test_regions : Array(Tuple(Int32, Int32))) : Array(String)
       methods = [] of String
       walk(body) do |node|
+        next if RustEngine.inside_test_region?(node, test_regions)
         next unless Noir::TreeSitter.node_type(node) == "scoped_identifier"
         text = Noir::TreeSitter.node_text(node, source)
         next unless text.starts_with?("Method::")
@@ -371,10 +387,12 @@ module Analyzer::Rust
     # expression).
     private def extract_controller_params(body : LibTreeSitter::TSNode,
                                           source : String,
-                                          endpoint : Endpoint)
+                                          endpoint : Endpoint,
+                                          test_regions : Array(Tuple(Int32, Int32)))
       existing_path_params = endpoint.params.select { |p| p.param_type == "path" }.map(&.name).to_set
 
       walk(body) do |call|
+        next if RustEngine.inside_test_region?(call, test_regions)
         next unless Noir::TreeSitter.node_type(call) == "call_expression"
         method_name = request_method_name(call, source)
         next unless method_name

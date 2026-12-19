@@ -16,6 +16,8 @@ module Analyzer::Go
   module GoTestPath
     @go_module_roots : Array(String)?
     @go_test_module_roots : Set(String)?
+    @go_module_root_by_dir = Hash(String, String?).new
+    @go_module_root_mutex = Mutex.new
 
     # `module github.com/acme/app/tests`: a module named for a test tree is
     # built by the test run only. Infisical's integration-test module keeps
@@ -32,15 +34,22 @@ module Analyzer::Go
       # match: the base name is not part of `relative`. `integration/` is
       # not in the set: it is a common production package.
       return true if GoEngine.go_test_dir?(relative)
+      # Go excludes these files regardless of nested module boundaries, so
+      # avoid discovering and resolving module roots for them.
+      return true if relative.ends_with?("_test.go")
+
+      absolute = nil.as(String?)
+      root = nil.as(String?)
+      root_checked = false
       unless go_test_module_roots.empty?
         absolute = go_slash_path(Noir::PathScope.expand(path))
-        root = go_module_roots.find { |dir| absolute.starts_with?(dir) }
+        root = go_module_root_for_path(absolute)
+        root_checked = true
         return true if root && go_test_module_roots.includes?(root)
       end
       return false unless GoEngine.go_test_file?(relative)
-      return true if relative.ends_with?("_test.go")
-      absolute = go_slash_path(Noir::PathScope.expand(path))
-      root = go_module_roots.find { |dir| absolute.starts_with?(dir) }
+      absolute ||= go_slash_path(Noir::PathScope.expand(path))
+      root = go_module_root_for_path(absolute) unless root_checked
       # The module root lies inside the scan base (its go.mod is a scanned
       # file), so the module-relative path is a suffix of `relative`.
       root ? GoEngine.go_test_file?(absolute[root.size - 1..]) : true
@@ -52,6 +61,17 @@ module Analyzer::Go
       @go_module_roots ||= get_files_by_basename("go.mod")
         .map { |p| go_slash_path(Noir::PathScope.expand(File.dirname(p))).rstrip('/') + "/" }
         .sort_by! { |dir| -dir.size }
+    end
+
+    private def go_module_root_for_path(absolute : String) : String?
+      dir = File.dirname(absolute)
+      @go_module_root_mutex.synchronize do
+        if @go_module_root_by_dir.has_key?(dir)
+          @go_module_root_by_dir[dir]
+        else
+          @go_module_root_by_dir[dir] = go_module_roots.find { |root| absolute.starts_with?(root) }
+        end
+      end
     end
 
     # Module roots (as in `go_module_roots`) of the test-named modules nested
@@ -92,9 +112,11 @@ module Analyzer::Go
     end
 
     private def go_middleware(path, content)
-      @middleware_mutex.synchronize do
-        @middleware_files[path] ||= Noir::TreeSitterGoRouteExtractor.middleware_index(content)
-      end
+      cached = @middleware_mutex.synchronize { @middleware_files[path]? }
+      return cached if cached
+
+      index = Noir::TreeSitterGoRouteExtractor.middleware_index(content)
+      @middleware_mutex.synchronize { @middleware_files[path] ||= index }
     end
 
     private def go_named_handler(content, path, routes, scope, handler_first = false)
@@ -125,8 +147,10 @@ module Analyzer::Go
       location.registration_offset = route.offset
       return Details.new(location) if route.prefix_unresolved? || (route.file && route.file != path)
       if tech == "go_http"
-        graph = @middleware_mutex.synchronize do
-          @serve_mux_files[path] ||= Noir::TreeSitterGoRouteExtractor::ServeMuxMiddleware.new(content, path)
+        graph = @middleware_mutex.synchronize { @serve_mux_files[path]? }
+        unless graph
+          parsed = Noir::TreeSitterGoRouteExtractor::ServeMuxMiddleware.new(content, path)
+          graph = @middleware_mutex.synchronize { @serve_mux_files[path] ||= parsed }
         end
         placements = graph.chains(route.line, route.router_name)
         # Multiple serving paths have to be judged independently: one may be public.
@@ -147,6 +171,7 @@ module Analyzer::Go
 
   abstract class GoEngine < Analyzer
     include GoRouteDetails
+    @cached_go_sources : Hash(String, String)?
 
     # Conventional test-only trees that `go build` still compiles when
     # they are ordinary packages: `test/`, `tests/`, `e2e/`.
@@ -248,29 +273,23 @@ module Analyzer::Go
     def collect_package_groups_ts(group_method : String = "Group", import_marker : (String | Array(String))? = nil, string_seed : Hash(String, String)? = nil) : Tuple(Hash(String, Hash(String, String)), Hash(String, String))
       package_groups = Hash(String, Hash(String, String)).new
       files_by_dir = Hash(String, Array(String)).new
-      file_contents = Hash(String, String).new
+      file_contents = cached_go_sources.dup
+      group_call = Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(")
+      group_seed_call = if string_seed && !string_seed.empty?
+                          Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(\\s*([\\w.]+(?:\\s*\\(\\s*\\))?)")
+                        end
 
-      get_files_by_extension(".go").each do |path|
-        next if go_test_path?(path)
+      file_contents.each_key do |path|
         dir = File.dirname(path)
         files_by_dir[dir] ||= [] of String
         files_by_dir[dir] << path
       end
 
-      files_by_dir.each do |_dir, paths|
-        paths.each do |path|
-          file_contents[path] = read_file_content(path)
-        rescue IO::Error
-          # skip
-        end
-      end
-
       relevant_by_dir = Hash(String, Array(String)).new
       files_by_dir.each do |dir, paths|
         relevant_by_dir[dir] = if import_marker
-                                 markers = import_markers(import_marker)
                                  paths.select do |p|
-                                   (c = file_contents[p]?) && (markers.any? { |marker| c.includes?(marker) } || group_decl_file?(c, group_method))
+                                   (c = file_contents[p]?) && (framework_import?(c, import_marker) || group_decl_file?(c, group_method, string_seed, group_call, group_seed_call))
                                  end
                                else
                                  paths
@@ -404,9 +423,21 @@ module Analyzer::Go
     # not required to be adjacent, so a group split across lines still
     # counts. `.Group(fn)` middleware wrappers have no path literal and
     # stay out. This only admits the file to the group pre-pass.
-    private def group_decl_file?(content : String, group_method : String) : Bool
-      return false unless content.includes?(".#{group_method}(")
-      content.includes?("\"/") || content.includes?("`/")
+    private def group_decl_file?(content : String, group_method : String, string_seed : Hash(String, String)?, group_call : Regex, group_seed_call : Regex?) : Bool
+      return false unless content.includes?(".#{group_method}")
+      return false unless group_call.matches?(content)
+      return true if content.includes?("\"/") || content.includes?("`/")
+
+      # A wiring file may import a path constant instead of spelling its
+      # value here: `v1 := router.Group(api.APIBase)`. Admit only a group
+      # whose first argument resolves to a known path seed, so mixed Go
+      # packages still avoid parsing files that merely call `.Group(...)`.
+      seed = string_seed || return false
+      return false if seed.empty?
+      call = group_seed_call || return false
+      content.scan(call).any? do |match|
+        seed[match[1].gsub(/\s+/, "")]?.try(&.starts_with?('/')) || false
+      end
     end
 
     # Returns the cross-file group map for the given directory, or an
@@ -677,14 +708,7 @@ module Analyzer::Go
     # see `TreeSitterGoRouteExtractor#extract_string_exports`. A name two
     # files define differently is left out. Pass the result as `string_seed`.
     def go_string_seed : Hash(String, String)
-      sources = get_files_by_extension(".go").compact_map do |path|
-        next if go_test_path?(path)
-        content = read_file_content(path)
-        content if content.matches?(Noir::TreeSitterGoRouteExtractor::WRAPPER_SIGNATURE) ||
-                   content.matches?(Noir::TreeSitterGoRouteExtractor::EXPORTED_STRING_CONST)
-      rescue IO::Error
-        nil
-      end
+      sources = cached_go_sources.values.select(&.matches?(GO_STRING_SEED_SOURCE_RE))
       exports = Noir::WorkerThreads.map(sources) do |source|
         Noir::TreeSitterGoRouteExtractor.extract_string_exports(source)
       end
@@ -1269,7 +1293,8 @@ module Analyzer::Go
       end
     end
 
-    GO_HTTP_ROUTE_CALL_RE = /\.(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|QUERY|Get|Post|Put|Delete|Patch|Head|Options|Query|ANY|Any|All)\s*\(/
+    GO_HTTP_ROUTE_CALL_RE    = /\.(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|QUERY|Get|Post|Put|Delete|Patch|Head|Options|Query|ANY|Any|All)\s*\(/
+    GO_STRING_SEED_SOURCE_RE = /(?:\bfunc\b[^\n{]*\(\s*\w+\s+string\s*\)\s*string\s*\{|^\s*(?:const\s+)?[A-Z]\w*\s*(?:string\s*)?=\s*["`])/m
 
     # Crystal recompiles an interpolated regex literal on every evaluation
     # (a full PCRE2 JIT compile); the per-framework extra route methods are
@@ -1296,14 +1321,21 @@ module Analyzer::Go
       @import_marker_regexes[key] ||= Regex.union(import_markers(import_marker))
     end
 
+    private def framework_import?(content : String, import_marker : String | Array(String)) : Bool
+      return false unless content_matches?(content, import_marker_regex(import_marker))
+      markers = import_markers(import_marker)
+      Noir::GoCalleeExtractor.extract_import_aliases(content).each_value.any? do |import_path|
+        markers.any? { |marker| import_path == marker || import_path.starts_with?("#{marker}/") }
+      end
+    end
+
     # Per-package directories that import a target framework. Some real
     # projects hide the concrete framework type behind a local interface, so
     # the file that calls `router.GET(...)` may not import Gin/Echo itself.
     def framework_package_dirs(file_contents : Hash(String, String), import_marker : String | Array(String)) : Set(String)
       dirs = Set(String).new
-      marker = import_marker_regex(import_marker)
       file_contents.each do |path, content|
-        dirs << File.dirname(path) if content_matches?(content, marker)
+        dirs << File.dirname(path) if framework_import?(content, import_marker)
       end
       dirs
     end
@@ -1339,7 +1371,6 @@ module Analyzer::Go
     # and in what order, is unchanged.
     def prefetch_route_sources(file_contents : Hash(String, String),
                                framework_dirs : Set(String),
-                               import_marker : String | Array(String),
                                extra_methods : Array(String),
                                verb_calls : Bool = true,
                                &extract : String, String -> T) : Hash(String, T) forall T
@@ -1347,7 +1378,7 @@ module Analyzer::Go
         next false if go_test_path?(path)
         content = file_contents[path]?
         next false if content.nil?
-        framework_route_source_candidate?(content, File.dirname(path), framework_dirs, import_marker, extra_methods, verb_calls)
+        framework_route_source_candidate?(content, File.dirname(path), framework_dirs, extra_methods, verb_calls)
       end
       prefetch_sources(candidates, file_contents, &extract)
     end
@@ -1370,20 +1401,19 @@ module Analyzer::Go
     def framework_route_source_candidate?(content : String,
                                           dir : String,
                                           framework_dirs : Set(String),
-                                          import_marker : String | Array(String),
                                           extra_methods : Array(String),
                                           verb_calls : Bool = true) : Bool
-      return false unless content_matches?(content, import_marker_regex(import_marker)) || framework_dirs.includes?(dir)
+      return false unless framework_dirs.includes?(dir)
       go_route_source_candidate?(content, extra_methods, verb_calls)
     end
 
-    def each_framework_route_file(file_contents, framework_dirs, marker, methods, &block : String, String, String ->)
+    def each_framework_route_file(file_contents, framework_dirs, methods, &block : String, String, String ->)
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
-        content = file_contents[path]? || read_file_content(path)
+        content = file_contents[path]?
+        next unless content
         dir = File.dirname(path)
-        next unless framework_route_source_candidate?(content, dir, framework_dirs, marker, methods)
+        next unless framework_route_source_candidate?(content, dir, framework_dirs, methods)
         Noir::TreeSitter.with_go_tree(content) { block.call(path, content, dir) }
       end
     end
@@ -1569,16 +1599,24 @@ module Analyzer::Go
     # `collect_package_groups_ts` but still need the file_contents hash
     # as input to `collect_package_function_bodies`.
     def read_package_file_contents : Hash(String, String)
-      file_contents = Hash(String, String).new
-      get_files_by_extension(".go").each do |path|
-        next if go_test_path?(path)
-        begin
-          file_contents[path] = read_file_content(path)
-        rescue IO::Error
-          # skip
+      cached_go_sources.dup
+    end
+
+    # Reuse each analyzer instance's Go reads across the string-seed and
+    # package-group pre-passes.
+    private def cached_go_sources : Hash(String, String)
+      @cached_go_sources ||= begin
+        sources = Hash(String, String).new
+        get_files_by_extension(".go").each do |path|
+          next if go_test_path?(path)
+          begin
+            sources[path] = read_file_content(path)
+          rescue IO::Error
+            # skip
+          end
         end
+        sources
       end
-      file_contents
     end
 
     # --- Adapter helpers (shared across Go framework adapters) ----------

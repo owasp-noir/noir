@@ -29,7 +29,7 @@ module Analyzer::Ruby
 
       framework_roots.each do |framework_root|
         path = "#{framework_root}/config/routes.rb"
-        next unless File.exists?(path)
+        next unless CodeLocator.instance.source_file?(path)
         next if rails_router_file?(path)
 
         parse_routes_file(path, framework_root, include_callee)
@@ -149,7 +149,7 @@ module Analyzer::Ruby
     end
 
     def scan_action_file(endpoint : Endpoint, action_path : String, include_callee : Bool = false)
-      return unless File.exists?(action_path)
+      return unless CodeLocator.instance.source_file?(action_path)
 
       lines = ruby_source(action_path).each_line.to_a
 
@@ -417,7 +417,7 @@ module Analyzer::Ruby
         candidates << "#{framework_root}/lib/actions/#{action}.rb"
       end
 
-      candidates.find { |path| File.exists?(path) } || ""
+      candidates.find { |path| CodeLocator.instance.source_file?(path) } || ""
     end
 
     private def normalize_action_target(target : String) : String
@@ -455,6 +455,8 @@ module Analyzer::Ruby
         if in_params_block
           # Match required(:name) or optional(:name) with any validation method
           line.scan(/(?:required|optional)\(:([\w]+)\)/) do |match|
+            next unless ruby_code_position?(line, match.begin(0))
+
             if match.size > 1
               # Declared params arrive in the query string on a bodyless verb.
               param_type = endpoint.method.in?("GET", "HEAD", "DELETE") ? "query" : "json"
@@ -467,6 +469,8 @@ module Analyzer::Ruby
         # read of a param the `params do` block already declared is that
         # same param, not a second one.
         line.scan(/request\.params\[(?::(\w+)|['"](\w+)['"])\]/) do |match|
+          next unless ruby_code_position?(line, match.begin(0))
+
           param_name = match[1]? || match[2]
           next if endpoint.params.any?(&.name.==(param_name))
           endpoint.push_param(Param.new(param_name, "", "query"))
@@ -477,6 +481,8 @@ module Analyzer::Ruby
         # skipped inside `params do` blocks.
         unless in_params_block
           line.scan(/(?<!\.)\bparams\[(?::(\w+)|['"](\w+)['"])\]/) do |match|
+            next unless ruby_code_position?(line, match.begin(0))
+
             param_name = match[1]? || match[2]
             next if endpoint.params.any?(&.name.==(param_name))
             endpoint.push_param(Param.new(param_name, "", "query"))
@@ -485,6 +491,8 @@ module Analyzer::Ruby
 
         # Extract header parameters from request.headers['name'] or request.headers["name"]
         line.scan(/request\.headers\[['"](.+?)['"]\]/) do |match|
+          next unless ruby_code_position?(line, match.begin(0))
+
           if match.size > 1
             param_name = match[1]
             endpoint.push_param(Param.new(param_name, "", "header"))
@@ -493,6 +501,8 @@ module Analyzer::Ruby
 
         # Extract cookie parameters from request.cookies['name'] or request.cookies["name"]
         line.scan(/request\.cookies\[['"](.+?)['"]\]/) do |match|
+          next unless ruby_code_position?(line, match.begin(0))
+
           if match.size > 1
             param_name = match[1]
             endpoint.push_param(Param.new(param_name, "", "cookie"))

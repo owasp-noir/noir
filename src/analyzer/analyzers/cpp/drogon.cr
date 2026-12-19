@@ -30,20 +30,14 @@ module Analyzer::Cpp
     # may follow a type (`std::vector<internal::HttpConstraint>{Patch}`).
     METHOD_BLOCK = /\{([^{}]*\b(?:Get|Post|Put|Delete|Patch|Head|Options)\b[^{}]*)\}/
 
-    REGEX_REGISTER_HANDLER = /app\(\)\s*\.?\s*registerHandler(?:ViaRegex)?\s*\(\s*"([^"]+)"/
+    REGEX_REGISTER_HANDLER = /app\(\)\s*\.?\s*(registerHandler(?:ViaRegex)?)\s*\(/
 
     # Crystal recompiles an interpolated regex literal on every evaluation
     # (a full PCRE2 JIT compile). The macro set is fixed, so precompile its
     # matchers once; the method/class matchers interpolate discovered names
     # and are memoized per name instead.
-    MACRO_CALL_PATTERNS = {
-      "METHOD_ADD"            => /\bMETHOD_ADD\s*\(/,
-      "ADD_METHOD_TO"         => /\bADD_METHOD_TO\s*\(/,
-      "ADD_METHOD_VIA_REGEX"  => /\bADD_METHOD_VIA_REGEX\s*\(/,
-      "PATH_ADD"              => /\bPATH_ADD\s*\(/,
-      "WS_PATH_ADD"           => /\bWS_PATH_ADD\s*\(/,
-      "WS_ADD_PATH_VIA_REGEX" => /\bWS_ADD_PATH_VIA_REGEX\s*\(/,
-    }
+    alias MacroCall = Tuple(Array(String), Int32)
+    MACRO_CALL_RE = /\b(METHOD_ADD|ADD_METHOD_TO|ADD_METHOD_VIA_REGEX|PATH_ADD|WS_PATH_ADD|WS_ADD_PATH_VIA_REGEX)\s*\(/
     @method_def_regexes = Hash(String, Regex).new
     @class_decl_regexes = Hash(String, Regex).new
 
@@ -56,7 +50,14 @@ module Analyzer::Cpp
     # extract_params's per-line JSON-body-access check is used twice (once
     # positively, once negated) on the same line buffer; precompile it once
     # instead of repeating the two-way includes? OR each time.
-    JSON_ACCESS_RE = Regex.union("->getJsonObject(", "->getJsonValue(")
+    JSON_ACCESS_RE  = Regex.union("->getJsonObject(", "->getJsonValue(")
+    PARAM_ACCESSORS = {
+      /->\s*getParameter\s*\(\s*"([^"]+)"/,
+      /->\s*getOptionalParameter\s*<[^>]*>\s*\(\s*"([^"]+)"/,
+      /->\s*getHeader\s*\(\s*"([^"]+)"/,
+      /->\s*getCookie\s*\(\s*"([^"]+)"/,
+    }
+    BODY_ACCESS_RE = /->\s*(body|getBody)\s*\(\s*\)/
 
     def analyze
       include_callee = callees_needed?
@@ -67,7 +68,6 @@ module Analyzer::Cpp
 
         parallel_analyze(files) do |path|
           next unless CPP_EXTENSIONS.any? { |ext| path.ends_with?(ext) }
-          next unless File.exists?(path)
           next if CEngine.test_path?(base_relative_path(path))
 
           content = read_file_content(path)
@@ -86,17 +86,19 @@ module Analyzer::Cpp
       # Blank out comments first so commented-out routes and documentation
       # examples (e.g. `/** ADD_METHOD_TO(...) */`) are never mistaken for code.
       content = Noir::CppCalleeExtractor.strip_comments(content)
+      line_index = Noir::CppCalleeExtractor::LineIndex.new(content)
 
-      extract_register_handler_endpoints(path, content, include_callee).each do |endpoint|
+      extract_register_handler_endpoints(path, content, include_callee, line_index).each do |endpoint|
         @result << endpoint
       end
 
-      extract_macro_endpoints(path, content, include_callee).each do |endpoint|
+      extract_macro_endpoints(path, content, include_callee, line_index).each do |endpoint|
         @result << endpoint
       end
     end
 
-    private def extract_register_handler_endpoints(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+    private def extract_register_handler_endpoints(path : String, content : String, include_callee : Bool,
+                                                   line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Endpoint)
       endpoints = [] of Endpoint
 
       # For each registerHandler("/path") call, the method list `{Get, Post}`
@@ -106,28 +108,25 @@ module Analyzer::Cpp
       # Each call's scans stop at the next call, so an unclosed `(` costs one
       # call's worth of text rather than the rest of the file.
       matches = [] of Regex::MatchData
-      content.scan(REGEX_REGISTER_HANDLER) { |match| matches << match }
+      Noir::CppCalleeExtractor.each_code_match(content, REGEX_REGISTER_HANDLER) { |match| matches << match }
       line_number = 1
       line_pos = 0
 
       matches.each_with_index do |match, match_index|
-        raw_route = match[1]
-        via_regex = (match[0].includes?("registerHandlerViaRegex"))
-        clean_path, path_params, query_params = normalize_drogon_path(raw_route, via_regex)
-
         match_start = match.byte_begin(0)
         limit = matches[match_index + 1]?.try(&.byte_begin(0)) || content.bytesize
-        # The match starts at `app()`; skip to registerHandler's own `(`.
-        call_name = content.byte_index("registerHandler", match_start) || match_start
-        open_paren = Noir::CppCalleeExtractor.find_next_code_char(content, '(', call_name, limit)
-        close_paren = open_paren && Noir::CppCalleeExtractor.find_matching_delimiter(content, open_paren, '(', ')', limit)
+        open_paren = match.byte_end(0) - 1
+        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(content, open_paren, '(', ')', limit)
         call_end = close_paren || limit
 
-        args = if open_paren && close_paren
+        args = if close_paren
                  split_top_level_args(content.byte_slice(open_paren + 1, close_paren - open_paren - 1))
                else
                  [] of String
                end
+        raw_route = unquote(args.first? || "") || next
+        via_regex = match[1].includes?("ViaRegex")
+        clean_path, path_params, query_params = normalize_drogon_path(raw_route, via_regex)
         method_list = args.skip(2).reverse_each.compact_map do |arg|
           arg.match(METHOD_BLOCK)
         end.first?
@@ -135,8 +134,8 @@ module Analyzer::Cpp
 
         line_number += content.to_slice[line_pos, match_start - line_pos].count('\n'.ord.to_u8)
         line_pos = match_start
-        callees = include_callee ? callees_for_block_after(content, path, match_start, call_end) : [] of Noir::CppCalleeExtractor::Entry
-        route_params = params_for_register_handler(content, match_start, call_end, args)
+        callees = include_callee ? callees_for_block_after(content, path, match_start, call_end, line_index) : [] of Noir::CppCalleeExtractor::Entry
+        route_params = params_for_register_handler(content, match_start, call_end, args, line_index)
 
         methods.each do |m|
           details = Details.new(PathInfo.new(path, line_number))
@@ -161,63 +160,65 @@ module Analyzer::Cpp
     #   ADD_METHOD_TO(Ctrl::fn, "/path", Get)     — absolute path
     #   ADD_METHOD_VIA_REGEX(Ctrl::fn, "/re", Get)— absolute regex path
     #   PATH_ADD("/path", Get)                    — HttpSimpleController, absolute path
-    private def extract_macro_endpoints(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+    private def extract_macro_endpoints(path : String, content : String, include_callee : Bool,
+                                        line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Endpoint)
       endpoints = [] of Endpoint
       scopes = controller_scopes(content)
+      calls = indexed_macro_calls(content)
 
       # METHOD_ADD: path is relative to the controller class path prefix.
-      each_macro_call(content, "METHOD_ADD") do |args, call_start|
+      each_macro_call(calls, "METHOD_ADD") do |args, call_start|
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
-        body = extract_method_body(content, normalize_handler_target(args[0]))
+        body = extract_method_body(content, normalize_handler_target(args[0]), line_index)
         full = join_controller_path(controller_scope_at(scopes, call_start).try(&.[2]), raw_path)
-        add_macro_endpoints(endpoints, path, content, full, args[2..], body, include_callee, call_start)
+        add_macro_endpoints(endpoints, path, content, full, args[2..], body, include_callee, call_start, line_index)
       end
 
       # ADD_METHOD_TO: absolute path.
-      each_macro_call(content, "ADD_METHOD_TO") do |args, call_start|
+      each_macro_call(calls, "ADD_METHOD_TO") do |args, call_start|
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
-        body = extract_method_body(content, normalize_handler_target(args[0]))
-        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start)
+        body = extract_method_body(content, normalize_handler_target(args[0]), line_index)
+        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start, line_index)
       end
 
       # ADD_METHOD_VIA_REGEX: absolute regex path.
-      each_macro_call(content, "ADD_METHOD_VIA_REGEX") do |args, call_start|
+      each_macro_call(calls, "ADD_METHOD_VIA_REGEX") do |args, call_start|
         next if args.size < 2
         raw_path = unquote(args[1])
         next unless raw_path
-        body = extract_method_body(content, normalize_handler_target(args[0]))
-        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start, via_regex: true)
+        body = extract_method_body(content, normalize_handler_target(args[0]), line_index)
+        add_macro_endpoints(endpoints, path, content, raw_path, args[2..], body, include_callee, call_start, line_index, via_regex: true)
       end
 
       # Every PATH_ADD on an HttpSimpleController dispatches to its request handler.
-      each_macro_call(content, "PATH_ADD") do |args, call_start|
+      each_macro_call(calls, "PATH_ADD") do |args, call_start|
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
-        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "asyncHandleHttpRequest")
-        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start)
+        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "asyncHandleHttpRequest", line_index)
+        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, line_index)
       end
 
       # WS_PATH_ADD: WebSocketController, absolute path, upgrade is an HTTP GET.
-      each_macro_call(content, "WS_PATH_ADD") do |args, call_start|
+      each_macro_call(calls, "WS_PATH_ADD") do |args, call_start|
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
-        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection")
-        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, protocol: "ws")
+        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection", line_index)
+        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, line_index, protocol: "ws")
       end
 
       # WS_ADD_PATH_VIA_REGEX: WebSocketController, absolute regex path.
-      each_macro_call(content, "WS_ADD_PATH_VIA_REGEX") do |args, call_start|
+      each_macro_call(calls, "WS_ADD_PATH_VIA_REGEX") do |args, call_start|
         next if args.empty?
         raw_path = unquote(args[0])
         next unless raw_path
-        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection")
-        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, via_regex: true, protocol: "ws")
+        body = controller_handler_body(content, controller_scope_at(scopes, call_start), "handleNewConnection", line_index)
+        add_macro_endpoints(endpoints, path, content, raw_path, args[1..], body, include_callee, call_start, line_index, via_regex: true, protocol: "ws")
       end
 
       endpoints
@@ -231,11 +232,12 @@ module Analyzer::Cpp
                                     handler_body : Tuple(String, Int32)?,
                                     include_callee : Bool,
                                     call_start : Int32,
+                                    line_index : Noir::CppCalleeExtractor::LineIndex,
                                     via_regex : Bool = false,
                                     protocol : String = "http")
       clean_path, path_params, query_params = normalize_drogon_path(raw_path, via_regex)
       methods = parse_methods(method_args.reject(&.lstrip.starts_with?('"')).join(","))
-      line_number = Noir::CppCalleeExtractor.line_number_for(content, call_start)
+      line_number = Noir::CppCalleeExtractor.line_number_for(content, call_start, line_index)
 
       handler_params = [] of Param
       handler_callees = [] of Noir::CppCalleeExtractor::Entry
@@ -257,25 +259,27 @@ module Analyzer::Cpp
       end
     end
 
-    private def each_macro_call(content : String, macro_name : String, &block : Array(String), Int32 ->)
-      macro_regex = MACRO_CALL_PATTERNS[macro_name]? || /\b#{macro_name}\s*\(/
-      content.scan(macro_regex) do |match|
-        call_start = (content.char_index_to_byte_index(match.begin(0) || 0)) || 0
-        open_paren = Noir::CppCalleeExtractor.find_next_code_char(content, '(', call_start)
-        next unless open_paren
-
-        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(content, open_paren, '(', ')')
-        next unless close_paren
-
+    private def indexed_macro_calls(content : String) : Hash(String, Array(MacroCall))
+      calls = Hash(String, Array(MacroCall)).new
+      Noir::CppCalleeExtractor.each_code_match(content, MACRO_CALL_RE) do |match|
+        call_start = match.byte_begin(0)
+        open_paren = match.byte_end(0) - 1
+        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(content, open_paren, '(', ')') || next
         args = split_top_level_args(content.byte_slice(open_paren + 1, close_paren - open_paren - 1))
+        (calls[match[1]] ||= [] of MacroCall) << {args, call_start}
+      end
+      calls
+    end
+
+    private def each_macro_call(calls : Hash(String, Array(MacroCall)), macro_name : String,
+                                &block : Array(String), Int32 ->)
+      calls[macro_name]?.try &.each do |args, call_start|
         block.call(args, call_start)
       end
     end
 
     private def unquote(raw : String) : String?
-      s = raw.strip
-      return unless s.size >= 2 && s.starts_with?('"') && s.ends_with?('"')
-      s[1...-1]
+      Noir::CppCalleeExtractor.string_literal_value(raw)
     end
 
     # Drogon prefixes METHOD_ADD paths with the controller's fully-qualified
@@ -305,23 +309,24 @@ module Analyzer::Cpp
       best
     end
 
-    private def controller_handler_body(content : String, scope : ControllerScope?, method_name : String) : Tuple(String, Int32)?
+    private def controller_handler_body(content : String, scope : ControllerScope?, method_name : String,
+                                        line_index : Noir::CppCalleeExtractor::LineIndex) : Tuple(String, Int32)?
       return unless scope
 
       open_brace, close_brace, prefix = scope
-      body = extract_method_body_in_range(content, method_name, {open_brace + 1, close_brace})
+      body = extract_method_body_in_range(content, method_name, {open_brace + 1, close_brace}, line_index)
       return body if body
 
       owner = prefix.split('/').last
-      extract_method_body_in_range(content, "#{Regex.escape(owner)}\\s*::\\s*#{method_name}", {0, content.bytesize})
+      extract_method_body_in_range(content, "#{Regex.escape(owner)}\\s*::\\s*#{method_name}", {0, content.bytesize}, line_index)
     end
 
     # Collects every class/struct body in the file together with the URL prefix
     # Drogon would derive for a controller of that name.
     private def controller_scopes(content : String) : Array(ControllerScope)
       scopes = [] of ControllerScope
-      content.scan(/\b(?:class|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b/) do |match|
-        class_start = (content.char_index_to_byte_index(match.begin(0) || 0)) || 0
+      Noir::CppCalleeExtractor.each_code_match(content, /\b(?:class|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b/) do |match|
+        class_start = match.byte_begin(0)
         open_brace = Noir::CppCalleeExtractor.find_next_code_char(content, '{', class_start)
         next unless open_brace
 
@@ -341,8 +346,8 @@ module Analyzer::Cpp
 
     private def enclosing_namespaces(content : String, target : Int32) : Array(String)
       found = [] of Tuple(Int32, String)
-      content.scan(/\bnamespace\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*\{/) do |match|
-        ns_start = (content.char_index_to_byte_index(match.begin(0) || 0)) || 0
+      Noir::CppCalleeExtractor.each_code_match(content, /\bnamespace\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*\{/) do |match|
+        ns_start = match.byte_begin(0)
         open_brace = Noir::CppCalleeExtractor.find_next_code_char(content, '{', ns_start)
         next unless open_brace
         next if open_brace >= target
@@ -358,16 +363,18 @@ module Analyzer::Cpp
       found.flat_map { |_, name| name.split("::") }
     end
 
-    private def callees_for_block_after(content : String, path : String, search_start : Int32, limit : Int32) : Array(Noir::CppCalleeExtractor::Entry)
-      block = Noir::CppCalleeExtractor.extract_block_after(content, search_start, limit)
+    private def callees_for_block_after(content : String, path : String, search_start : Int32, limit : Int32,
+                                        line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Noir::CppCalleeExtractor::Entry)
+      block = Noir::CppCalleeExtractor.extract_block_after(content, search_start, limit, line_index: line_index)
       return [] of Noir::CppCalleeExtractor::Entry unless block
 
       body, start_line = block
       Noir::CppCalleeExtractor.callees_for_body(body, path, start_line)
     end
 
-    private def params_for_register_handler(content : String, search_start : Int32, limit : Int32, args : Array(String)) : Array(Param)
-      if block = Noir::CppCalleeExtractor.extract_block_after(content, search_start, limit)
+    private def params_for_register_handler(content : String, search_start : Int32, limit : Int32, args : Array(String),
+                                            line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Param)
+      if block = Noir::CppCalleeExtractor.extract_block_after(content, search_start, limit, line_index: line_index)
         params = extract_params(block[0].lines)
         return params unless params.empty?
       end
@@ -375,11 +382,12 @@ module Analyzer::Cpp
       handler_target = handler_target_for_register_handler(args)
       return [] of Param unless handler_target
 
-      params_for_handler(content, handler_target)
+      params_for_handler(content, handler_target, line_index)
     end
 
-    private def params_for_handler(content : String, handler_target : HandlerTarget) : Array(Param)
-      block = extract_method_body(content, handler_target)
+    private def params_for_handler(content : String, handler_target : HandlerTarget,
+                                   line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Param)
+      block = extract_method_body(content, handler_target, line_index)
       return [] of Param unless block
 
       body, _ = block
@@ -403,28 +411,30 @@ module Analyzer::Cpp
       Noir::TopLevelSplit.split(raw, ',', Noir::TopLevelSplit::Rules::CPP)
     end
 
-    private def extract_method_body(content : String, handler_target : HandlerTarget) : Tuple(String, Int32)?
+    private def extract_method_body(content : String, handler_target : HandlerTarget,
+                                    line_index : Noir::CppCalleeExtractor::LineIndex) : Tuple(String, Int32)?
       owner, method_name = handler_target
       return if method_name.empty?
 
       if owner
         class_range = class_body_range(content, owner)
         if class_range
-          body = extract_method_body_in_range(content, Regex.escape(method_name), class_range)
+          body = extract_method_body_in_range(content, Regex.escape(method_name), class_range, line_index)
           return body if body
         end
 
-        extract_method_body_in_range(content, "#{Regex.escape(owner)}\\s*::\\s*#{Regex.escape(method_name)}", {0, content.bytesize})
+        extract_method_body_in_range(content, "#{Regex.escape(owner)}\\s*::\\s*#{Regex.escape(method_name)}", {0, content.bytesize}, line_index)
       else
-        extract_method_body_in_range(content, Regex.escape(method_name), {0, content.bytesize})
+        extract_method_body_in_range(content, Regex.escape(method_name), {0, content.bytesize}, line_index)
       end
     end
 
-    private def extract_method_body_in_range(content : String, method_pattern : String, range : SourceRange) : Tuple(String, Int32)?
+    private def extract_method_body_in_range(content : String, method_pattern : String, range : SourceRange,
+                                             line_index : Noir::CppCalleeExtractor::LineIndex) : Tuple(String, Int32)?
       range_start, range_end = range
       method_regex = @method_def_regexes[method_pattern] ||= /\b#{method_pattern}\s*\(/
-      content.scan(method_regex) do |match|
-        match_start = (content.char_index_to_byte_index(match.begin(0) || 0)) || 0
+      Noir::CppCalleeExtractor.each_code_match(content, method_regex) do |match|
+        match_start = match.byte_begin(0)
         next if match_start < range_start || match_start >= range_end
         next if call_context?(content, match_start)
 
@@ -445,7 +455,7 @@ module Analyzer::Cpp
         body_close = Noir::CppCalleeExtractor.find_matching_delimiter(content, body_open, '{', '}')
         next unless body_close
 
-        return {content.byte_slice(body_open + 1, body_close - body_open - 1), Noir::CppCalleeExtractor.line_number_for(content, body_open)}
+        return {content.byte_slice(body_open + 1, body_close - body_open - 1), Noir::CppCalleeExtractor.line_number_for(content, body_open, line_index)}
       end
 
       nil
@@ -453,8 +463,8 @@ module Analyzer::Cpp
 
     private def class_body_range(content : String, class_name : String) : SourceRange?
       class_regex = @class_decl_regexes[class_name] ||= /\b(?:class|struct)\s+#{Regex.escape(class_name)}\b/
-      content.scan(class_regex) do |match|
-        class_start = (content.char_index_to_byte_index(match.begin(0) || 0)) || 0
+      Noir::CppCalleeExtractor.each_code_match(content, class_regex) do |match|
+        class_start = match.byte_begin(0)
         open_brace = Noir::CppCalleeExtractor.find_next_code_char(content, '{', class_start)
         next unless open_brace
 
@@ -587,27 +597,22 @@ module Analyzer::Cpp
       lines.each do |line|
         next unless line.includes?("->")
 
-        if match = line.match(/->\s*getParameter\s*\(\s*"([^"]+)"/)
-          add_unique_param(params, Param.new(match[1], "", "query"))
+        PARAM_ACCESSORS.each_with_index do |regex, index|
+          Noir::CppCalleeExtractor.each_code_match(line, regex) do |match|
+            param_type = index < 2 ? "query" : (index == 2 ? "header" : "cookie")
+            add_unique_param(params, Param.new(match[1], "", param_type))
+          end
         end
 
-        if match = line.match(/->\s*getOptionalParameter\s*<[^>]*>\s*\(\s*"([^"]+)"/)
-          add_unique_param(params, Param.new(match[1], "", "query"))
-        end
-
-        if match = line.match(/->\s*getHeader\s*\(\s*"([^"]+)"/)
-          add_unique_param(params, Param.new(match[1], "", "header"))
-        end
-
-        if match = line.match(/->\s*getCookie\s*\(\s*"([^"]+)"/)
-          add_unique_param(params, Param.new(match[1], "", "cookie"))
-        end
-
-        if line.matches?(JSON_ACCESS_RE)
+        json_access = false
+        Noir::CppCalleeExtractor.each_code_match(line, JSON_ACCESS_RE) { json_access = true }
+        if json_access
           add_unique_param(params, Param.new("body", "", "json"))
         end
 
-        if line.matches?(/->\s*(body|getBody)\s*\(\s*\)/) && !line.matches?(JSON_ACCESS_RE)
+        body_access = false
+        Noir::CppCalleeExtractor.each_code_match(line, BODY_ACCESS_RE) { body_access = true }
+        if body_access && !json_access
           add_unique_param(params, Param.new("body", "", "body"))
         end
       end

@@ -91,30 +91,24 @@ module Analyzer::Python
       python_files = python_source_files
       endpoints = {} of String => Endpoint
 
-      base_paths.each do |current_base_path|
-        python_files.each do |path|
-          next unless path_under_root?(path, current_base_path)
+      python_files.each do |path|
+        content = read_file_content(path)
+        next unless cli_entrypoint?(content)
 
-          begin
-            content = read_file_content(path)
-            next unless cli_entrypoint?(content)
+        binary = python_binary_name(content, path)
+        root_url = "cli://#{binary}"
+        lines = content.lines
+        in_string = lines_inside_string(lines)
 
-            binary = python_binary_name(content, path)
-            root_url = "cli://#{binary}"
-            lines = content.lines
-            in_string = lines_inside_string(lines)
-
-            scan_argparse(lines, in_string, path, binary, root_url, endpoints)
-            scan_click(lines, in_string, path, root_url, endpoints)
-            scan_typer(lines, path, root_url, endpoints)
-            scan_absl(lines, in_string, path, root_url, endpoints)
-            scan_cleo(lines, path, root_url, endpoints)
-            scan_stdlib(content, lines, path, root_url, endpoints)
-          rescue e
-            logger.debug "Error analyzing #{path}: #{e}"
-            next
-          end
-        end
+        scan_argparse(lines, in_string, path, binary, root_url, endpoints)
+        scan_click(lines, in_string, path, root_url, endpoints)
+        scan_typer(lines, path, root_url, endpoints)
+        scan_absl(lines, in_string, path, root_url, endpoints)
+        scan_cleo(lines, path, root_url, endpoints)
+        scan_stdlib(content, lines, path, root_url, endpoints)
+      rescue e
+        logger.debug "Error analyzing #{path}: #{e}"
+        next
       end
 
       @result.concat(cli_endpoints(endpoints))

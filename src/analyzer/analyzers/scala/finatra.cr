@@ -10,7 +10,7 @@ module Analyzer::Scala
     analyzer_for "scala_finatra"
 
     CONTROLLER_RE = /\bextends\s+(?:[\w.]+\.)?Controller\b/
-    ROUTE_RE      = /(?:(?<![.\w])|(?<=\]\.))(get|post|put|patch|delete|head|options|any)\s*(?:\[[^(]*\])?\s*\(\s*"([^"]*)"/
+    ROUTE_RE      = /(?:(?<![.\w])|(?<=\]\.))(get|post|put|patch|delete|head|options|any)\s*(?:\[[^(]*\])?\s*\(\s*(s)?"([^"]*)"/
     PREFIX_RE     = /(?:(?<![.\w])|(?<=\]\.))prefix\s*\(\s*"([^"]*)"/
     # `request.params("q")`, any `ParamMap` accessor (`params.get`,
     # `params.getInt`, ...) and Finagle's `getParam` / `getIntParam` family.
@@ -48,19 +48,35 @@ module Analyzer::Scala
           if block = extract_scala_brace_block_with_end(code, masked, index)
             prefixes << {m[1], block[2]}
           end
-        elsif m = line.match(ROUTE_RE)
-          url = prefixes.reduce("") { |acc, entry| Noir::URLPath.join(acc, entry[0]) }
-          url = Noir::URLPath.join(url, m[2])
-          endpoint = Endpoint.new(url, m[1].upcase, Details.new(PathInfo.new(path, index + 1)))
-          url.scan(/:(\w+|\*)/) { |pm| endpoint.push_param(Param.new(pm[1], "", "path")) }
-          if block = extract_scala_brace_block(code, masked, index)
-            block[0].scan(PARAM_READ_RE) do |pm|
-              next if endpoint.params.any? { |p| p.name == pm[1] }
-              endpoint.push_param(Param.new(pm[1], "", "query"))
+        else
+          line.scan(ROUTE_RE) do |m|
+            url = prefixes.reduce("") { |acc, entry| Noir::URLPath.join(acc, entry[0]) }
+            route_path = m[3]
+            route_path = normalize_scala_route_interpolations(route_path) if m[2]?
+            url = Noir::URLPath.join(url, route_path)
+            endpoint = Endpoint.new(url, m[1].upcase, Details.new(PathInfo.new(path, index + 1)))
+            url.scan(/:(\w+|\*)/) { |pm| endpoint.push_param(Param.new(pm[1], "", "path")) }
+            route_end = m.end(0) || 0
+            next_route = line.match(ROUTE_RE, route_end)
+            opening = (masked[index]? || "").index('{', route_end)
+            opening = nil if opening && next_route && (next_route.begin(0) || 0) < opening
+            block = if opening
+                      extract_scala_brace_block_with_end_at(code, masked, index, opening).try { |found| {found[0], found[1]} }
+                    elsif next_route
+                      nil
+                    else
+                      extract_scala_brace_block(code, masked, index)
+                    end
+            if block
+              block[0].scan(PARAM_READ_RE) do |pm|
+                next if endpoint.params.any? { |p| p.name == pm[1] }
+                endpoint.push_param(Param.new(pm[1], "", "query"))
+              end
+              attach_scala_callees(endpoint, Noir::ScalaCalleeExtractor.callees_for_body(block[0], path, block[1])) if callees_needed?
             end
-            attach_scala_callees(endpoint, Noir::ScalaCalleeExtractor.callees_for_body(block[0], path, block[1])) if callees_needed?
+            endpoint.params.uniq! { |param| {param.name, param.param_type} }
+            endpoints << endpoint
           end
-          endpoints << endpoint
         end
       end
 

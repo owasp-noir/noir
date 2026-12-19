@@ -49,10 +49,34 @@ module Analyzer::Kotlin
       %r{/src/[^/]*Test/},
     )
 
-    TEST_SOURCES = Noir::FileRole::Convention.new(:test, path: TEST_PATH_RE, name: /Tests?\.kt\z/)
+    TEST_SOURCES           = Noir::FileRole::Convention.new(:test, path: TEST_PATH_RE, name: /Tests?\.kt\z/)
+    JAVA_TYPE_REFERENCE_RE = /\b([A-Z][A-Za-z0-9_]*)\./
 
     def self.test_path?(relative_path : String) : Bool
       Noir::FileRole.classify(relative_path, TEST_SOURCES).test?
+    end
+
+    # Return Java files whose class names appear in Kotlin source. The path
+    # lists come from CodeLocator's basename index, so large mixed-language
+    # projects only parse Java classes the Kotlin files actually reference.
+    def self.referenced_java_files(kotlin_sources : Array(Tuple(String, String, String)),
+                                   &configured_base_for : String -> String) : Array(String)
+      references_by_base = Hash(String, Set(String)).new
+      kotlin_sources.each do |_path, base, source|
+        source.scan(JAVA_TYPE_REFERENCE_RE) do |match|
+          (references_by_base[base] ||= Set(String).new) << match[1]
+        end
+      end
+
+      referenced = Set(String).new
+      references_by_base.each do |base, names|
+        names.each do |name|
+          CodeLocator.instance.files_by_basename("#{name}.java").each do |path|
+            referenced << path if configured_base_for.call(path) == base
+          end
+        end
+      end
+      referenced.to_a.sort!
     end
   end
 end

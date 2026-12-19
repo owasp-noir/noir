@@ -52,6 +52,7 @@ module Analyzer::Scala
       "|cookie\\[(?<cookie_type>#{TYPE_PATTERN})\\]\\s*\\(\\s*\"(?<cookie_name>[^\"]+)\"\\s*\\)" \
       "|(?<body>jsonBody|xmlBody|stringBody|plainBody|binaryBody|byteArrayBody|byteBufferBody|formBody|multipartBody|rawBinaryBody|fileBody)(?:\\[(?<body_type>#{TYPE_PATTERN})\\])?"
     )
+    IN_BLOCK_RE = /\.(?:securityIn|in)\(/
 
     def analyze_file(path : String) : Array(Endpoint)
       content = read_file_content(path)
@@ -297,17 +298,15 @@ module Analyzer::Scala
       i = 0
       lexer = Noir::ScalaLexer.new(chain)
       masked = lexer.masked.join
-      while i < masked.size
-        slice = masked[i..]
-        if slice.starts_with?(".in(") || slice.starts_with?(".securityIn(")
-          open_paren = masked.index('(', i)
-          if open_paren && (close = lexer.matching_delimiter(open_paren))
-            blocks << chain[(open_paren + 1)...close]
-            i = close + 1
-            next
-          end
+      while match = masked.match(IN_BLOCK_RE, i)
+        match_end = match.end(0) || break
+        open_paren = match_end - 1
+        if close = lexer.matching_delimiter(open_paren)
+          blocks << chain[(open_paren + 1)...close]
+          i = close + 1
+        else
+          i = match_end
         end
-        i += 1
       end
       blocks
     end

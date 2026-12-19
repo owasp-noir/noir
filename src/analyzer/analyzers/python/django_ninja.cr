@@ -38,7 +38,8 @@ module Analyzer::Python
 
     # Verbs exposed as `@api.<verb>(...)` decorators. `api_operation`
     # (an explicit method list) is handled separately.
-    HTTP_DECORATOR_METHODS = %w[get post put patch delete head options]
+    HTTP_DECORATOR_METHODS  = %w[get post put patch delete head options]
+    NINJA_SOURCE_MARKERS_RE = Regex.union("NinjaAPI", "Router")
 
     # Scalar annotations that, absent an explicit marker (`Query(...)`,
     # `Body(...)`, ...), map a handler parameter to a query parameter.
@@ -67,14 +68,12 @@ module Analyzer::Python
       # Phase 1 — collect NinjaAPI/Router instances, their operations and
       # `add_router(...)` edges.
       python_files.each do |path|
-        next if base_relative_path(path).includes?("/site-packages/")
-        next if python_test_path?(path)
         begin
           source = read_file_content(path)
         rescue
           next
         end
-        next unless source.includes?("NinjaAPI") || source.includes?("Router")
+        next unless content_matches?(source, NINJA_SOURCE_MARKERS_RE)
         collect_instances(path, source, instances)
       end
 
@@ -103,12 +102,13 @@ module Analyzer::Python
 
     private def collect_instances(path : ::String, source : ::String, instances : Hash(::String, NinjaInstance)) : Nil
       lines = source.split("\n")
+      in_docstring = Helper.docstring_line_flags(lines)
       base = python_base_path_for(path)
 
       # Sub-pass A: instance declarations.
       local_vars = Hash(::String, Int32).new
-      lines.each do |line|
-        next if line.lstrip.starts_with?("#")
+      lines.each_with_index do |line, index|
+        next if in_docstring[index] || line.lstrip.starts_with?("#")
         if m = line.match(NINJA_API_DECL_RE)
           local_vars[m[1]] = KIND_API
         elsif m = line.match(NINJA_ROUTER_DECL_RE)
@@ -127,7 +127,7 @@ module Analyzer::Python
       # Sub-pass B: `add_router(...)` edges and route decorators.
       lines.each_with_index do |line, index|
         stripped = line.lstrip
-        next if stripped.starts_with?("#")
+        next if in_docstring[index] || stripped.starts_with?("#")
 
         if line.includes?(".add_router")
           logical = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, index, line) : line
@@ -426,8 +426,6 @@ module Analyzer::Python
 
     private def resolve_mount_prefixes(python_files : Array(::String), instances : Hash(::String, NinjaInstance)) : Nil
       python_files.each do |path|
-        next if base_relative_path(path).includes?("/site-packages/")
-        next if python_test_path?(path)
         begin
           source = read_file_content(path)
         rescue

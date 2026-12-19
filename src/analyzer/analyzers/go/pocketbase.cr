@@ -27,10 +27,10 @@ module Analyzer::Go
       named_scope = named_handler_scope(file_contents)
       parallel_analyze(get_files_by_extension(".go")) do |path|
         next if go_test_path?(path)
-        next unless File.exists?(path)
-        content = file_contents[path]? || read_file_content(path)
+        content = file_contents[path]?
+        next unless content
         dir = File.dirname(path)
-        next unless framework_route_source_candidate?(content, dir, framework_dirs, IMPORT_MARKER, [] of String)
+        next unless framework_route_source_candidate?(content, dir, framework_dirs, [] of String)
 
         cross_file_groups = ts_groups_for_directory(package_groups, dir)
         ts_routes = Noir::TreeSitterGoRouteExtractor.extract_routes(content, cross_file_groups)

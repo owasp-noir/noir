@@ -54,7 +54,6 @@ module Analyzer::Java
       scan_files(all_files) do |path|
         next unless path.ends_with?(".java") || path.ends_with?(".kt")
         next if JavaEngine.test_path?(base_relative_path(path))
-        next unless File.exists?(path)
 
         content = read_file_content(path)
         base = configured_base_for(path)

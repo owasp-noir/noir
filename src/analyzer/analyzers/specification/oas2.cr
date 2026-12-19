@@ -28,10 +28,11 @@ module Analyzer::Specification
       end
 
       if props = schema["properties"]?.try(&.as_h?)
+        required = string_set(schema["required"]?)
         props.each do |name, prop|
           next if read_only_property?(prop)
           add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),
-            required: schema["required"]?.try(&.as_a?).try(&.any? { |entry| entry.as_s? == name.to_s }) || false)
+            required: required.includes?(name.to_s))
         end
       end
 
@@ -67,10 +68,11 @@ module Analyzer::Specification
 
       if props_node = schema[YAML::Any.new("properties")]?
         if props = props_node.as_h?
+          required_names = string_set(schema[YAML::Any.new("required")]?)
           props.each do |name, prop|
             next if read_only_property?(prop)
             add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),
-              required: schema["required"]?.try(&.as_a?).try(&.any? { |entry| entry.as_s? == name.to_s }) || false)
+              required: required_names.includes?(name.to_s))
           end
         end
       end
@@ -120,8 +122,8 @@ module Analyzer::Specification
         return
       end
 
-      name = param_obj["name"]?.try(&.to_s) || ""
-      location = param_obj["in"]?.try(&.to_s) || ""
+      name = param_obj["name"]?.try(&.as_s?) || ""
+      location = param_obj["in"]?.try(&.as_s?) || ""
       case location
       when "body"
         if schema = param_obj["schema"]?
@@ -155,8 +157,8 @@ module Analyzer::Specification
         return
       end
 
-      name = param_obj[YAML::Any.new("name")]?.try(&.to_s) || ""
-      location = param_obj[YAML::Any.new("in")]?.try(&.to_s) || ""
+      name = param_obj[YAML::Any.new("name")]?.try(&.as_s?) || ""
+      location = param_obj[YAML::Any.new("in")]?.try(&.as_s?) || ""
       case location
       when "body"
         if schema = param_obj[YAML::Any.new("schema")]?
@@ -274,9 +276,7 @@ module Analyzer::Specification
       line_index = Noir::SpecLineIndex.json(content, "paths")
       base_path = ""
       begin
-        unless json_obj["basePath"].to_s.empty?
-          base_path = json_obj["basePath"].to_s
-        end
+        base_path = json_obj["basePath"]?.try(&.as_s?) || ""
       rescue e
         @logger.debug "Exception of #{swagger_json}/basePath"
         @logger.debug_sub e
@@ -293,6 +293,10 @@ module Analyzer::Specification
       begin
         paths = openapi_paths(doc)
         paths.each do |path, path_obj|
+          # The Paths Object also permits specification extensions (`x-*`).
+          # They are metadata, even when their value happens to look like a
+          # Path Item; only slash-prefixed keys identify request paths.
+          next unless path.starts_with?('/')
           path_item, item_doc = resolve_path_item_json(doc, path_obj)
           # A Path Item that did not resolve to a mapping costs itself and
           # nothing else: `as_h` on it would raise past this loop and take
@@ -332,7 +336,7 @@ module Analyzer::Specification
             apply_security(effective_security, schemes, params)
 
             op_details = operation_details(details, line_index, ["paths", path, method])
-            push_operation(base_path + path, method.upcase, params, op_details, effective_security,
+            push_operation(join_base_path(base_path, path), method.upcase, params, op_details, effective_security,
               !declares_security?(method_obj), defined_schemes)
           rescue e
             record_skipped_entry(swagger_json, "#{method.to_s.upcase} #{path}", e)
@@ -350,9 +354,7 @@ module Analyzer::Specification
       line_index = Noir::SpecLineIndex.yaml(content, "paths")
       base_path = ""
       begin
-        unless yaml_obj["basePath"].to_s.empty?
-          base_path = yaml_obj["basePath"].to_s
-        end
+        base_path = yaml_obj[YAML::Any.new("basePath")]?.try(&.as_s?) || ""
       rescue e
         @logger.debug "Exception of #{swagger_yaml}/basePath"
         @logger.debug_sub e
@@ -367,6 +369,10 @@ module Analyzer::Specification
       begin
         paths = openapi_paths(doc)
         paths.each do |path, path_obj|
+          # The Paths Object also permits specification extensions (`x-*`).
+          # They are metadata, even when their value happens to look like a
+          # Path Item; only slash-prefixed keys identify request paths.
+          next unless path.to_s.starts_with?('/')
           path_item, item_doc = resolve_path_item_yaml(doc, path_obj)
           # See the JSON overload: a Path Item that is not a mapping must not
           # take the paths after it down with it.
@@ -409,7 +415,7 @@ module Analyzer::Specification
             apply_security(effective_security, schemes, params)
 
             op_details = operation_details(details, line_index, ["paths", path.to_s, method.to_s])
-            push_operation(base_path + path.to_s, method.to_s.upcase, params, op_details, effective_security,
+            push_operation(join_base_path(base_path, path.to_s), method.to_s.upcase, params, op_details, effective_security,
               !declares_security?(method_obj), defined_schemes)
           rescue e
             record_skipped_entry(swagger_yaml, "#{method.to_s.upcase} #{path}", e)

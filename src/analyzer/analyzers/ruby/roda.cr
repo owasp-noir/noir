@@ -274,24 +274,31 @@ module Analyzer::Ruby
 
     private def extract_params_into(line : String, endpoint : Endpoint)
       line.scan(/r\.params\[['"]([\w\-]+)['"]\]/) do |m|
+        next unless ruby_code_position?(line, m.begin(0))
         endpoint.push_param(Param.new(m[1], "", "query")) if m.size > 1
       end
       line.scan(/r\.params\[:([\w]+)\]/) do |m|
+        next unless ruby_code_position?(line, m.begin(0))
         endpoint.push_param(Param.new(m[1], "", "query")) if m.size > 1
       end
       line.scan(/(?<!r\.)\bparams\[['"]([\w\-]+)['"]\]/) do |m|
+        next unless ruby_code_position?(line, m.begin(0))
         endpoint.push_param(Param.new(m[1], "", "query")) if m.size > 1
       end
       line.scan(/(?<!r\.)\bparams\[:([\w]+)\]/) do |m|
+        next unless ruby_code_position?(line, m.begin(0))
         endpoint.push_param(Param.new(m[1], "", "query")) if m.size > 1
       end
       line.scan(/r\.cookies\[['"]([\w\-]+)['"]\]/) do |m|
+        next unless ruby_code_position?(line, m.begin(0))
         endpoint.push_param(Param.new(m[1], "", "cookie")) if m.size > 1
       end
       line.scan(/r\.cookies\[:([\w]+)\]/) do |m|
+        next unless ruby_code_position?(line, m.begin(0))
         endpoint.push_param(Param.new(m[1], "", "cookie")) if m.size > 1
       end
       line.scan(/request\.env\[['"]HTTP_([\w]+)['"]\]/) do |m|
+        next unless ruby_code_position?(line, m.begin(0))
         if m.size > 1
           header = m[1].split('_').map(&.capitalize).join('-')
           endpoint.push_param(Param.new(header, "", "header"))

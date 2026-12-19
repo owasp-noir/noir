@@ -19,6 +19,7 @@ module Analyzer::Scala
     # commonly declared in a shared file, so collect them before the
     # (parallel) per-file scan.
     @query_matcher_keys = Hash(String, Hash(String, String)).new
+    @local_query_matcher_keys = Hash(String, Hash(String, String)).new
 
     # `"/p" -> Owner.member(...)` / `"/p" -> inst.member` (with `val inst =
     # new Owner(...)` beside it) mounts, keyed `Owner.member`, per configured
@@ -29,11 +30,16 @@ module Analyzer::Scala
     @qualified_mounts = Hash(String, Hash(String, String)).new
 
     def analyze
+      @local_query_matcher_keys.clear
+      @query_matcher_keys.clear
+      @qualified_mounts.clear
       scan_target_files.each do |path|
         content = read_file_content(path)
         if content.includes?("QueryParam")
+          local_keys = query_matcher_keys(content)
+          @local_query_matcher_keys[path] = local_keys
           keys = @query_matcher_keys[configured_base_for(path)] ||= Hash(String, String).new
-          query_matcher_keys(content).each { |name, key| keys[name] ||= key }
+          local_keys.each { |name, key| keys[name] ||= key }
         end
         if content.includes?("->") && content.includes?("Router")
           mounts = @qualified_mounts[configured_base_for(path)] ||= Hash(String, String).new
@@ -77,8 +83,8 @@ module Analyzer::Scala
       code_lines = lexer.code_lines
       masked_lines = lexer.masked_lines
       # This file's own declarations win over the project-wide index.
-      matcher_keys = (@query_matcher_keys[configured_base_for(path)]? || Hash(String, String).new)
-        .merge(content.includes?("QueryParam") ? query_matcher_keys(content) : Hash(String, String).new)
+      local_keys = @local_query_matcher_keys[path]? || (content.includes?("QueryParam") ? query_matcher_keys(content) : Hash(String, String).new)
+      matcher_keys = (@query_matcher_keys[configured_base_for(path)]? || Hash(String, String).new).merge(local_keys)
 
       routes_names = collect_routes_bindings(code_lines)
       mount_prefixes = collect_mount_prefixes(code_lines, routes_names)

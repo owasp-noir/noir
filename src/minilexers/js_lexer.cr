@@ -17,7 +17,7 @@ module Noir
 
   # JSLexer is a simple JavaScript lexer for route detection
   class JSLexer
-    @chars : Array(Char)
+    @chars : Bytes | Array(Char)
     @size : Int32
     @ascii_source : String?
     @position : Int32 = 0
@@ -28,15 +28,21 @@ module Noir
     @regex_floor : Int32 = 0
 
     def initialize(source : String)
-      # Index an Array(Char) rather than the String directly: `String#[]`
-      # resolves a char index to a byte offset (O(index) on non-ASCII
-      # content), so the cursor walk was O(n²) per file. Converting once
-      # up front makes every `@chars[@position]` O(1). Mirrors the
-      # PhpLexer / CSharpLexer approach.
-      @chars = source.chars
-      @size = @chars.size
-      @ascii_source = source if source.bytesize == @size
-      @current_char = @position < @size ? @chars[@position] : '\0'
+      # ASCII byte and character offsets coincide. Keep a view of those
+      # bytes and materialize characters only when UTF-8 needs indexing.
+      @size = source.size
+      if source.bytesize == @size
+        @ascii_source = source
+        @chars = source.to_slice
+      else
+        @chars = source.chars
+      end
+      @current_char = @size > 0 ? char_at(0) : '\0'
+    end
+
+    private def char_at(index : Int32) : Char
+      chars = @chars
+      chars.is_a?(Bytes) ? chars[index].unsafe_chr : chars[index]
     end
 
     def tokenize : Array(JSToken)
@@ -97,6 +103,15 @@ module Noir
         when '='
           add_token(:assign, "=")
           advance
+        when '#'
+          if @position == 0 && peek == '!'
+            skip_line_comment
+          elsif identifier_start?(peek)
+            tokenize_identifier(private_name: true)
+          else
+            add_token(:unknown, "#")
+            advance
+          end
         when '/'
           if peek == '/' && !JSLiteralScanner.url_slashes?(@chars, @position) # Single line comment
             skip_line_comment
@@ -110,11 +125,13 @@ module Noir
           end
         when '0'..'9'
           tokenize_number
-        when 'a'..'z', 'A'..'Z', '_', '$'
-          tokenize_identifier
         else
-          add_token(:unknown, @current_char.to_s)
-          advance
+          if identifier_start?(@current_char)
+            tokenize_identifier
+          else
+            add_token(:unknown, @current_char.to_s)
+            advance
+          end
         end
       end
 
@@ -127,11 +144,11 @@ module Noir
 
     private def advance
       @position += 1
-      @current_char = @position < @size ? @chars[@position] : '\0'
+      @current_char = @position < @size ? char_at(@position) : '\0'
     end
 
     private def peek
-      @position + 1 < @size ? @chars[@position + 1] : '\0'
+      @position + 1 < @size ? char_at(@position + 1) : '\0'
     end
 
     private def skip_whitespace
@@ -141,12 +158,12 @@ module Noir
     end
 
     private def skip_line_comment
-      # Skip the //
+      # Skip // or #!
       advance
       advance
 
       # Skip until end of line or end of file
-      while @current_char != '\n' && @current_char != '\0'
+      until @current_char.in?('\n', '\r', '\u2028', '\u2029', '\0')
         advance
       end
     end
@@ -231,7 +248,7 @@ module Noir
              when 'o', 'O' then 8
              else               return
              end
-      base if @chars[@position + 2].ascii_number?(base)
+      base if char_at(@position + 2).ascii_number?(base)
     end
 
     private def consume_digits(base = 10)
@@ -245,7 +262,7 @@ module Noir
       return unless @current_char.in?('e', 'E')
       signed = peek.in?('+', '-')
       first = @position + (signed ? 2 : 1)
-      return unless first < @size && @chars[first].ascii_number?
+      return unless first < @size && char_at(first).ascii_number?
 
       advance
       advance if signed
@@ -258,7 +275,7 @@ module Noir
       # `${items.map(i => `<li>${i}</li>`)}` in two and lexed the rest of
       # the file out of phase.
       stop = JSLiteralScanner.template_literal_end(@chars, @size, @position)
-      body_end = stop > @position + 1 && @chars[stop - 1] == '`' ? stop - 1 : stop
+      body_end = stop > @position + 1 && char_at(stop - 1) == '`' ? stop - 1 : stop
       advance # Skip the opening backtick
 
       # Template literals carry the largest payloads (CSS-in-JS, GraphQL,
@@ -282,25 +299,47 @@ module Noir
       add_token(:template_literal, template_value)
     end
 
-    # Identifiers and numbers contain only ASCII. On ASCII input the
-    # character offsets are also byte offsets. Otherwise copy just this
-    # token from the indexed chars to avoid walking the source prefix.
+    # On ASCII input the character offsets are also byte offsets.
+    # Otherwise copy just this token from the indexed chars to avoid
+    # walking the source prefix.
     private def token_text(start : Int32) : String
       length = @position - start
       if source = @ascii_source
         return source.byte_slice(start, length)
       end
       String.build(length) do |io|
-        (start...@position).each { |i| io << @chars[i] }
+        (start...@position).each { |i| io << char_at(i) }
       end
     end
 
-    private def tokenize_identifier
+    # ECMAScript uses Unicode ID_Start and ID_Continue plus $, _ and
+    # join controls. Use categories supported by older PCRE2 versions.
+    # U+2E2F is a letter excluded by Pattern_Syntax.
+    OTHER_START = /[\p{Nl}\x{1885}\x{1886}\x{2118}\x{212E}\x{309B}\x{309C}]/
+    OTHER_PART  = /[\p{Mn}\p{Mc}\p{Nd}\p{Pc}\x{B7}\x{387}\x{1369}-\x{1371}\x{19DA}\x{200C}\x{200D}\x{30FB}\x{FF65}]/
+
+    private def identifier_start?(char : Char) : Bool
+      return char.ascii_letter? || char == '_' || char == '$' if char.ascii?
+      char.ord != 0x2E2F && (char.letter? || char.to_s.matches?(OTHER_START))
+    end
+
+    private def identifier_part?(char : Char) : Bool
+      return char.ascii_alphanumeric? || char == '_' || char == '$' if char.ascii?
+      identifier_start?(char) || char.to_s.matches?(OTHER_PART)
+    end
+
+    private def tokenize_identifier(private_name = false)
       start = @position
-      while @current_char.ascii_alphanumeric? || @current_char == '_' || @current_char == '$'
+      advance if private_name # Include the leading hash in the token.
+      advance
+      while identifier_part?(@current_char)
         advance
       end
       identifier = token_text(start)
+      if private_name
+        add_token(:private_identifier, identifier)
+        return
+      end
 
       # Check if it's a keyword
       case identifier

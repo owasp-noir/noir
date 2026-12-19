@@ -56,6 +56,7 @@ class API < Grape::API
       token_header = "X-Token"
       headers[token_header]   # bare variable subscript — must NOT become a param
       headers["X-Request-Id"] # string literal — surfaces as a header param
+      hint = "params[:debug] headers['X-Debug'] cookies[:fake]"
       params[:title]          # already declared json — must NOT re-add as query
     end
   end
@@ -119,5 +120,10 @@ class API < Grape::API
   end
 
   get "a+b" do
+  end
+
+  %w[device person].each do |resource|
+    get "/#{resource.pluralize}" do
+    end
   end
 end

@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./rust_cfg"
 
 # Wire names of a Rust source's named-field structs, the way serde and
 # Rocket's `FromForm` read them (deserr's `#[deserr(rename_all = camelCase)]`
@@ -15,17 +16,24 @@ require "../ext/tree_sitter/tree_sitter"
 module Noir::RustStructFields
   record Shape, fields : Array(String), flattened : Array(String)
 
-  RENAME_ALL_RE = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename_all\s*=\s*"?([^",)\s]+)"?/
-  RENAME_RE     = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename\s*=\s*"([^"]+)"/
-  FORM_NAME_RE  = /\bfield\s*\((?:[^()]|\([^()]*\))*\bname\s*=\s*(?:uncased\s*\(\s*)?"([^"]+)"/
-  OMIT_RE       = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\b(?:skip|skip_deserializing)\b(?!\s*=)/
-  FLATTEN_RE    = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\bflatten\b(?!\s*=)/
+  RENAME_ALL_RE             = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename_all\s*=\s*"?([^",)\s]+)"?/
+  RENAME_ALL_DESERIALIZE_RE = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename_all\s*\((?:[^()]|\([^()]*\))*\bdeserialize\s*=\s*"([^"]+)"/
+  RENAME_RE                 = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename\s*=\s*"([^"]+)"/
+  RENAME_DESERIALIZE_RE     = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\brename\s*\((?:[^()]|\([^()]*\))*\bdeserialize\s*=\s*"([^"]+)"/
+  FORM_NAME_RE              = /\bfield\s*\((?:[^()]|\([^()]*\))*\bname\s*=\s*(?:uncased\s*\(\s*)?"([^"]+)"/
+  OMIT_RE                   = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\b(?:skip|skip_deserializing)\b(?!\s*=)/
+  FLATTEN_RE                = /\b(?:serde|deserr)\s*\((?:[^()]|\([^()]*\))*\bflatten\b(?!\s*=)/
 
   # `{struct_name => Shape}` of the top-level structs; first definition wins.
   def self.parse(source : String) : Hash(String, Shape)
     structs = {} of String => Shape
     Noir::TreeSitter.parse_rust(source) do |root|
-      collect(root, source, structs)
+      crate_is_test_only = false
+      Noir::TreeSitter.each_named_child(root) do |item|
+        next unless Noir::TreeSitter.node_type(item) == "inner_attribute_item"
+        crate_is_test_only ||= RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
+      end
+      collect(root, source, structs) unless crate_is_test_only
     end
     structs
   end
@@ -40,7 +48,8 @@ module Noir::RustStructFields
       when "line_comment", "block_comment"
         next
       when "struct_item"
-        if (name = Noir::TreeSitter.field(child, "name")) && (shape = fields_of(child, attrs, source))
+        test_only = attrs.any? { |attr| RustCfg.test_only_attribute?(attr) }
+        if !test_only && (name = Noir::TreeSitter.field(child, "name")) && (shape = fields_of(child, attrs, source))
           structs[Noir::TreeSitter.node_text(name, source)] ||= shape
         end
         attrs.clear
@@ -54,7 +63,9 @@ module Noir::RustStructFields
                              source : String) : Shape?
     body = Noir::TreeSitter.field(struct_node, "body")
     return unless body && Noir::TreeSitter.node_type(body) == "field_declaration_list"
-    rename_all = container_attrs.compact_map { |a| a.match(RENAME_ALL_RE).try(&.[1]) }.first?
+    rename_all = container_attrs.compact_map do |a|
+      (a.match(RENAME_ALL_DESERIALIZE_RE) || a.match(RENAME_ALL_RE)).try(&.[1])
+    end.first?
 
     fields = [] of String
     flattened = [] of String
@@ -64,12 +75,16 @@ module Noir::RustStructFields
       when "attribute_item"
         attrs << Noir::TreeSitter.node_text(child, source)
       when "field_declaration"
-        if attrs.any?(&.matches?(FLATTEN_RE))
+        if attrs.any? { |attr| RustCfg.test_only_attribute?(attr) }
+          # The field does not exist in production builds.
+        elsif attrs.any?(&.matches?(FLATTEN_RE))
           if attrs.none?(&.matches?(OMIT_RE)) && (type = Noir::TreeSitter.field(child, "type"))
             flattened << Noir::TreeSitter.node_text(type, source)
           end
         elsif (name_node = Noir::TreeSitter.field(child, "name")) && attrs.none?(&.matches?(OMIT_RE))
-          explicit = attrs.compact_map { |a| (a.match(RENAME_RE) || a.match(FORM_NAME_RE)).try(&.[1]) }.first?
+          explicit = attrs.compact_map do |a|
+            (a.match(RENAME_DESERIALIZE_RE) || a.match(RENAME_RE) || a.match(FORM_NAME_RE)).try(&.[1])
+          end.first?
           fields << (explicit || recase(Noir::TreeSitter.node_text(name_node, source).lchop("r#"), rename_all))
         end
         attrs.clear

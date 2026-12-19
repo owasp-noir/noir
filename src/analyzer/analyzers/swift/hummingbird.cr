@@ -24,6 +24,10 @@ module Analyzer::Swift
     ROUTER_PARAM_PATTERN = /([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:Router|RouterGroup|RouterMethods)\b/
     # Type declarations whose body can host a RouteCollection handler.
     TYPE_DECL_PATTERN = /\b(?:struct|class|extension|actor|enum)\s+([A-Za-z_]\w*)/
+    # Scan each member call once, then keep only route-registration methods.
+    # The earlier method-by-method string search did O(lines × methods) work
+    # in projects with many RouteCollection handlers.
+    CONTROLLER_CALL_RE = /\.\s*([A-Za-z_]\w*)\s*\(/
     alias ScopedPrefixKey = Tuple(String, String)
 
     # `route_definition?` runs on every scanned line (route detection, param
@@ -413,8 +417,12 @@ module Analyzer::Swift
     # and `method: HTTPRequest.Method.get`.
     private def on_methods(args_str : String) : Array(String)
       methods = [] of String
-      if marker = args_str.index("method:")
-        rest = args_str[(marker + 7)..]
+      method_arg = swift_top_level_arguments(args_str).find(&.matches?(/^\s*method\s*:/))
+      return methods unless method_arg
+
+      masked = Noir::SwiftLexer.for(method_arg).masked_source
+      if marker = masked.match(/\bmethod\s*:/)
+        rest = masked[(marker.end(0) || 0)..]
         rest.scan(/\.([A-Za-z]+)/) do |m|
           token = m[1].upcase
           methods << token if HTTP_METHODS.includes?(token.downcase) || token == "OPTIONS" || token == "TRACE" || token == "CONNECT"
@@ -429,7 +437,7 @@ module Analyzer::Swift
     # Closures return nil so the caller knows to read the inline body instead.
     private def handler_from_args(args_str : String) : String?
       if match = args_str.match(/\b(?:use|handler):\s*(?:self\.)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/)
-        return match[1].split('.').last
+        return match[1]
       end
       nil
     end
@@ -785,31 +793,27 @@ module Analyzer::Swift
       stripped_lines = strip_code_lines(original_lines)
 
       merge_logical_lines(stripped_lines, original_lines) do |stripped, original|
-        method_set.each do |func_name|
-          search_from = 0
-          while marker = stripped.index(".#{func_name}", search_from)
-            search_from = marker + func_name.size + 1
-            # Require the call to be exactly `.<func>(` — guards against
-            # partial matches like `.addRoutesLater(`.
-            open = stripped.index('(', marker)
-            next unless open && stripped[(marker + 1)...open].strip == func_name
+        stripped.scan(CONTROLLER_CALL_RE) do |call|
+          func_name = call[1]
+          next unless method_set.includes?(func_name)
 
-            args = call_arguments(original, open + 1, stripped)
-            next unless args
+          marker = call.begin(0) || 0
+          args_start = call.end(0) || 0
+          args = call_arguments(original, args_start, stripped)
+          next unless args
 
-            args_str = args[0]
-            before = original[0...marker]
+          args_str = args[0]
+          before = original[0...marker]
 
-            prefix = at_path_prefix(args_str) || labeled_group_prefix(args_str) || chain_group_prefix(before)
+          prefix = at_path_prefix(args_str) || labeled_group_prefix(args_str) || chain_group_prefix(before)
 
-            controller = positional_controller_type(args_str, assignments, base) ||
-                         resolve_type(receiver_before(before), assignments, base)
+          controller = positional_controller_type(args_str, assignments, base) ||
+                       resolve_type(receiver_before(before), assignments, base)
 
-            if controller
-              @controller_prefix_by_type[{base, controller}] ||= prefix
-            end
-            @controller_prefix_by_func[{base, func_name}] ||= prefix
+          if controller
+            @controller_prefix_by_type[{base, controller}] ||= prefix
           end
+          @controller_prefix_by_func[{base, func_name}] ||= prefix
         end
       end
     end
@@ -961,7 +965,7 @@ module Analyzer::Swift
                                              handler_bodies : Hash(String, Tuple(String, Int32)),
                                              path : String,
                                              endpoint : Endpoint)
-      body = handler_bodies[handler_name]?
+      body = swift_handler_body(handler_name, handler_bodies)
       return unless body
 
       callees = Noir::SwiftCalleeExtractor.callees_for_body(body[0], path, body[1])
@@ -1006,7 +1010,7 @@ module Analyzer::Swift
     private def extract_named_handler_params(handler_name : String,
                                              handler_bodies : Hash(String, Tuple(String, Int32)),
                                              endpoint : Endpoint)
-      body = handler_bodies[handler_name]?
+      body = swift_handler_body(handler_name, handler_bodies)
       return unless body
 
       existing_path_params = Set(String).new
@@ -1014,52 +1018,61 @@ module Analyzer::Swift
         existing_path_params.add(p.name) if p.param_type == "path"
       end
 
-      body[0].each_line do |line|
-        extract_params_from_line(line, endpoint, existing_path_params)
+      body_lines = body[0].lines
+      body_code_lines = Noir::SwiftLexer.for(body[0]).masked_lines
+      body_lines.each_with_index do |line, index|
+        extract_params_from_line(line, body_code_lines[index]? || line, endpoint, existing_path_params)
       end
     end
 
-    private def extract_params_from_line(line : String, endpoint : Endpoint, existing_path_params : Set(String))
+    private def extract_params_from_line(line : String,
+                                         masked_line : String,
+                                         endpoint : Endpoint,
+                                         existing_path_params : Set(String))
       # Extract query parameters from request.uri.queryParameters
-      if line.includes?("request.uri.queryParameters.get(") ||
-         line.includes?("request.uri.queryParameters[")
-        match = line.match(/request\.uri\.queryParameters\.get\(\s*["']([^"']+)["']\s*\)/) ||
-                line.match(/request\.uri\.queryParameters\[\s*["']([^"']+)["']\s*\]/)
-        if match
+      if masked_line.includes?("request.uri.queryParameters.get(") ||
+         masked_line.includes?("request.uri.queryParameters[")
+        line.scan(/request\.uri\.queryParameters\.get\(\s*["']([^"']+)["']\s*\)/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.uri.queryParameters")
+          query_name = match[1]
+          endpoint.push_param(Param.new(query_name, "", "query"))
+        end
+        line.scan(/request\.uri\.queryParameters\[\s*["']([^"']+)["']\s*\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.uri.queryParameters")
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
       end
 
       # Extract body parameters from request.decode
-      if line.includes?("request.decode(") || line.includes?("await request.decode")
+      if masked_line.includes?("request.decode(") || masked_line.includes?("await request.decode")
         endpoint.push_param(Param.new("body", "", "json"))
       end
 
       # Extract headers from request.headers
-      if line.includes?("request.headers[")
-        match = line.match(/request\.headers\[\s*["']([^"']+)["']\s*\]/)
-        if match
+      if masked_line.includes?("request.headers[")
+        line.scan(/request\.headers\[\s*["']([^"']+)["']\s*\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.headers")
           header_name = match[1]
           endpoint.push_param(Param.new(header_name, "", "header"))
         end
       end
 
       # Extract cookies from request.cookies
-      if line.includes?("request.cookies[")
-        match = line.match(/request\.cookies\[\s*["']([^"']+)["']\s*\]/)
-        if match
+      if masked_line.includes?("request.cookies[")
+        line.scan(/request\.cookies\[\s*["']([^"']+)["']\s*\]/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "request.cookies")
           cookie_name = match[1]
           endpoint.push_param(Param.new(cookie_name, "", "cookie"))
         end
       end
 
       # Extract path parameters from context.parameters.require / .get
-      if line.includes?("context.parameters.require(") ||
-         line.includes?("context.parameters.get(")
-        match = line.match(/context\.parameters\.(require|get)\(\s*["']([^"']+)["']\s*\)/)
-        if match
-          param_name = match[2]
+      if masked_line.includes?("context.parameters.require(") ||
+         masked_line.includes?("context.parameters.get(")
+        line.scan(/context\.parameters\.(?:require|get)\(\s*["']([^"']+)["']\s*\)/) do |match|
+          next unless swift_call_in_code?(line, masked_line, match, "context.parameters")
+          param_name = match[1]
           if !existing_path_params.includes?(param_name)
             endpoint.push_param(Param.new(param_name, "", "path"))
             existing_path_params.add(param_name)

@@ -35,6 +35,8 @@ expected_endpoints = [
   Endpoint.new("/all", "PUT"),
   Endpoint.new("/all", "DELETE"),
   Endpoint.new("/all", "PATCH"),
+  Endpoint.new("/all", "HEAD"),
+  Endpoint.new("/all", "OPTIONS"),
 ]
 
 tester = FunctionalTester.new("fixtures/c/civetweb/", {

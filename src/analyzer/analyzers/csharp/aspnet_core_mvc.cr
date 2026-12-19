@@ -150,6 +150,7 @@ module Analyzer::CSharp
       header_regex = /Request\.Headers\["([^"]+)"\]/
       cookie_regex = /Request\.Cookies\["([^"]+)"\]/
       form_regex = /Request\.Form\["([^"]+)"\]/
+      collection_lookup_regex = /Request\s*\.\s*(Query|Headers|Cookies|Form)\s*\.\s*(?:TryGetValue|GetValueOrDefault)\s*\(\s*"([^"]+)"/
       json_property_regex = /GetProperty\s*\(\s*"([^"]+)"\s*\)/
 
       block.scan(query_regex) do |match|
@@ -168,12 +169,24 @@ module Analyzer::CSharp
         key = match[1]? || match[0]
         params << Param.new(key, "", "form") if key && !key.empty?
       end
+      if block.includes?("TryGetValue") || block.includes?("GetValueOrDefault")
+        block.scan(collection_lookup_regex) do |match|
+          key = match[2]
+          param_type = case match[1]
+                       when "Query"   then "query"
+                       when "Headers" then "header"
+                       when "Cookies" then "cookie"
+                       else                "form"
+                       end
+          params << Param.new(key, "", param_type) unless key.empty?
+        end
+      end
       block.scan(json_property_regex) do |match|
         key = match[1]? || match[0]
         params << Param.new(key, "", "json") if key && !key.empty?
       end
 
-      params.uniq(&.name)
+      params.uniq { |param| {param.name, param.param_type} }
     end
 
     # Conventional routes are declared wherever the app registers them:
@@ -962,7 +975,10 @@ module Analyzer::CSharp
         # `[FromRoute(Name = "organizationId")] Guid sponsoringOrgId` binds
         # the route value `organizationId`; the identifier is only the
         # local name.
-        explicit_name = binding.try(&.args.first?).try(&.literal) if param_type
+        explicit_name = binding.try do |attribute|
+          name_arg = attribute.args.find { |arg| arg.property == "Name" || arg.name == "Name" } || attribute.positional.first?
+          name_arg.try { |arg| arg.literal || csharp_string_value(arg.text, file) }
+        end if param_type
         unbound, binder_key = custom_binding(param.attributes.map { |attr| "[#{attr.text}]" }.join(' '))
         next if unbound
         explicit_name ||= binder_key

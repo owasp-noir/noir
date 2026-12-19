@@ -201,10 +201,11 @@ module Noir
     def extract_file_routes(source : String,
                             string_constants = Hash(String, String).new,
                             resource_paths : ResourceMap = Hash(String, ResolvedResource).new,
-                            *, include_callees : Bool = false) : FileRoutes
+                            *, include_callees : Bool = false,
+                            local_constants : Hash(String, String)? = nil) : FileRoutes
       file = FileRoutes.new
       routes = file.routes
-      local_string_constants = extract_string_constants(source)
+      local_string_constants = local_constants || extract_string_constants(source)
 
       resources = Hash(String, ResolvedResource).new
       resource_paths.each do |k, v|

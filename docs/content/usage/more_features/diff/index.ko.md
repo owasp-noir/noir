@@ -118,6 +118,19 @@ noir scan ./new --diff-path ./old --fail-on breaking,removed -f json
 
 필드는 이름과 전달 위치로 비교하며 `body`와 `json`은 같은 위치로 봅니다. 중첩 속성과 배열 원소도 비교합니다. 한쪽에서만 객체의 속성 목록을 읽을 수 있으면 해당 필드 차이를 `unverified`로 표시합니다. 한 라우트에서 여러 필드의 호환성이 깨져도 한 건으로 셉니다. 라우트 삭제까지 검사하려면 `breaking`과 `removed`를 함께 지정하세요.
 
+### 어떤 클라이언트를 확인해야 하나요?
+
+API 제공 서비스와 클라이언트가 함께 있는 디렉터리에서 `--diff-impact`를 사용하면 삭제된 경로와 요청 호환성이 깨진 경로를 직접 호출하는 코드를 볼 수 있습니다. 기준 버전의 서비스 연결 정보를 사용하므로 삭제된 경로의 호출자도 찾을 수 있습니다.
+
+```bash
+noir scan . --diff-ref main --diff-impact -f markdown-table
+noir scan ./new --diff-path ./old --diff-impact -f json
+```
+
+예를 들어 `POST /reports`에서 `locale`이 필수가 되면 **Candidate callers** 표에 웹 서비스의 `GET /export` 핸들러와 호출 위치 `web/app.js:10`이 표시될 수 있습니다. `path_exact`는 경로가 일치했다는 뜻입니다. 클라이언트가 이미 `locale`을 보내는지는 해당 줄에서 확인하세요. 호출자 후보는 `--fail-on` 판정에 영향을 주지 않습니다.
+
+JSON의 `consumer_impact`는 API 제공 경로별로, 각 경로의 `candidate_callers`는 호출 프로젝트별로 묶입니다. 각 호출에는 호출자 경로와 일치 근거가 담기며 파일과 줄 번호도 확인할 수 있으면 표시됩니다. `evidence`가 `"evaluated"`이고 목록이 비어 있으면 일치하는 호출자가 없다는 뜻입니다. `"unavailable"`은 서비스 연결 정보가 부족하다는 뜻입니다. 예를 들어 제공 서비스의 프로젝트를 식별하지 못했거나 `--ai-context`에서 `sinks`를 제외한 경우입니다.
+
 ### JSON 및 YAML 출력
 
 구조화된 출력이 필요하면 `-f json`이나 `-f yaml`을 쓰세요. 엔드포인트 목록 세 개(`added`, `removed`, `changed`)와 `changes` 목록이 들어 있습니다.

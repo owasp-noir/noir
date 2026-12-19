@@ -64,6 +64,14 @@ module Analyzer::Python
 
     private def analyze_file(path : ::String, source : ::String, definition_base_path : ::String)
       lines = source.split("\n")
+      docstrings = Helper.docstring_line_flags(lines)
+      lines = lines.map_with_index do |line, index|
+        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+          ""
+        else
+          strip_python_comment(line)
+        end
+      end
       function_index = build_function_index(lines)
       class_index = build_class_index(lines)
       import_modules = find_imported_modules(definition_base_path, path, source)
@@ -80,10 +88,8 @@ module Analyzer::Python
       # that value the mount has closed and its prefix must be popped.
       mount_stack = [] of Tuple(::String, Int32)
       paren_depth = 0
-      in_docstring = Helper.docstring_line_flags(lines)
 
       lines.each_with_index do |line, line_index|
-        next if in_docstring[line_index] || line.lstrip.starts_with?("#")
         # Route(...) and Mount(...) calls commonly span multiple
         # lines in real Starlette code. The line-level scan above
         # captures only the call header (`Route(`) on the first
@@ -426,7 +432,15 @@ module Analyzer::Python
       each_python_source do |path, base_path|
         source = read_file_content(path)
         next unless source.includes?("Mount") && source.includes?("starlette")
-        lines = source.split("\n")
+        source_lines = source.split("\n")
+        docstrings = Helper.docstring_line_flags(source_lines)
+        lines = source_lines.map_with_index do |line, index|
+          if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+            ""
+          else
+            strip_python_comment(line)
+          end
+        end
         ranges = build_route_list_ranges(lines).merge(build_inline_route_list_ranges(lines))
         local_apps = build_app_route_lists(lines)
         symbols = nil

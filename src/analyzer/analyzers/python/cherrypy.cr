@@ -122,29 +122,22 @@ module Analyzer::Python
       reg = ProjectIndex.new
       root_calls = [] of Tuple(::String, ::String, ::String, ::String) # {origin_file, definition_base_path, root_expr, prefix}
 
-      files = python_source_files
-      base_paths.each do |current_base_path|
-        files.each do |path|
-          next unless path_under_root?(path, current_base_path)
+      each_python_source do |path, current_base_path|
+        content = read_file_content(path)
+        next unless content.includes?("cherrypy")
 
-          begin
-            content = read_file_content(path)
-            next unless content.includes?("cherrypy")
+        reg.source_cache[path] = content
+        lines = sanitize_python_lines(content.lines)
+        reg.lines_cache[path] = lines
+        reg.class_registry[path] = collect_classes(lines)
+        reg.instance_registry[path] = collect_instance_registry(lines)
+        reg.import_maps[path] = find_imported_modules(current_base_path, path, content)
 
-            reg.source_cache[path] = content
-            lines = sanitize_python_lines(content.lines)
-            reg.lines_cache[path] = lines
-            reg.class_registry[path] = collect_classes(lines)
-            reg.instance_registry[path] = collect_instance_registry(lines)
-            reg.import_maps[path] = find_imported_modules(current_base_path, path, content)
-
-            find_root_calls(lines).each do |root_expr, prefix|
-              root_calls << {path, current_base_path, root_expr, prefix}
-            end
-          rescue e
-            @logger.debug "Error analyzing #{path}: #{e}"
-          end
+        find_root_calls(lines).each do |root_expr, prefix|
+          root_calls << {path, current_base_path, root_expr, prefix}
         end
+      rescue e
+        @logger.debug "Error analyzing #{path}: #{e}"
       end
 
       root_calls.each do |origin_file, definition_base_path, root_expr, prefix|

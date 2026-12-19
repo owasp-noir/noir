@@ -16,7 +16,7 @@ module Analyzer::C
 
     REGISTER_RE      = /\b(mg_set_request_handler|mg_set_websocket_handler(?:_with_subprotocols)?|addHandler|addWebSocketHandler)\s*\(/
     HANDLE_METHOD_RE = /\bhandle(Get|Post|Put|Delete|Patch|Head|Options)\s*\(/
-    ALL_METHODS      = %w[GET POST PUT DELETE PATCH]
+    ALL_METHODS      = %w[GET POST PUT DELETE PATCH HEAD OPTIONS]
 
     def analyze_file(path : String) : Array(Endpoint)
       content = read_file_content(path)
@@ -47,8 +47,12 @@ module Analyzer::C
           body = Noir::CHttpSupport.handler_body(unit, handler)
           endpoints.concat Noir::CHttpSupport.handler_route(unit, path, url, line, body, include_callee)
         else
-          class_bodies ||= index_class_bodies(unit)
-          body = handler.try { |h| handler_class_body(source, h.strip.lchop('&').lchop('*').strip, class_bodies) }
+          bodies = class_bodies
+          unless bodies
+            bodies = index_class_bodies(unit)
+            class_bodies = bodies
+          end
+          body = handler.try { |h| handler_class_body(source, h.strip.lchop('&').lchop('*').strip, bodies) }
           methods = [] of String
           body[0].scan(HANDLE_METHOD_RE) { |m| methods << m[1].upcase } if body
           # Only `handleAll` overridden: it serves every verb.

@@ -46,12 +46,14 @@ module Analyzer::Asp
     # `Request.TotalBytes` is only the length, but it is enough to know the
     # page handles a body. `Request.BinaryRead` is the body itself.
     BINARY_READ_RE   = /\brequest\s*\.\s*(?:binaryread|totalbytes)\b/i
+    FORM_COLLECTION_RE = /\brequest\s*\.\s*form\b/i
     BINARY_READ_CALL = /\Arequest\s*\.\s*binaryread\s*\(/i
     JSON_PARSE_RE    = /\Ajson\s*\.\s*parse\s*\(/i
     BYTE_DECODER_RE  = /\A(?:bytestostr|bytestostring|cstr)\s*\(/i
     ASSIGN_RE        = /\A\s*(?:(?:set|let)\s+)?([A-Za-z_]\w*)\s*=(?!=)\s*(.*)\z/i
     PROCEDURE_START  = /\A\s*(?:(?:public|private|default)\s+)*(?:sub|function|property\s+(?:get|let|set))\s+/i
     PROCEDURE_END    = /\A\s*end\s+(?:sub|function|property)\s*\z/i
+    REM_COMMENT_CANDIDATE_RE = /(?:\A|[:\r\n])\s*rem(?:\s|\z)/i
     JSON_KEY_RE      = /\b([A-Za-z_]\w*)\s*(?:\.\s*get\s*\(\s*"((?:""|[^"])*)"\s*\)|\.\s*([A-Za-z_]\w*)\b(?!\s*\()|\(\s*"((?:""|[^"])*)"\s*\)|\[\s*"((?:""|[^"])*)"\s*\])/i
     MEMBER_WRITE_RE  = /\A\s*(?:(?:set|let)\s+)?\z/i
     WRITE_SUFFIX_RE  = /\A\s*(?:\.\s*[A-Za-z_]\w*\s*)*=(?!=)/
@@ -67,11 +69,13 @@ module Analyzer::Asp
     # POST endpoint.
     FORM_TAG_RE    = /<form\b([^>]*)>/i
     FORM_ACTION_RE = /\baction\s*=\s*["']?([^"'\s>]*)/i
+    EXTERNAL_FORM_ACTION_RE = /\A(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/
 
     # Only an equality test is evidence the page handles POST; `<>` is the
     # opposite guard.
     POST_METHOD_RE  = /request\s*\.\s*servervariables\s*(?:\.\s*item\s*)?\(\s*"request_method"\s*\)\s*=\s*"post"/i
     CONTINUATION_RE = /_[ \t]*\r?\n/
+    HTML_COMMENT_RE = /<!--[\s\S]*?-->/
 
     # Fragments that are included rather than requested. The include
     # graph below is the real filter; these catch the conventional cases
@@ -148,6 +152,7 @@ module Analyzer::Asp
     private def analyze_page(path : String)
       raw = read_file_content(path)
       code = strip_vbscript_comments(server_code(raw)).gsub(CONTINUATION_RE, " ")
+      code_without_strings = strip_vbscript_comments(code, blank_strings: true)
 
       query = [] of Param
       body = [] of Param
@@ -157,6 +162,8 @@ module Analyzer::Asp
       saw_form_read = false
 
       code.scan(REQUEST_RE) do |match|
+        next if code.byte_at(match.byte_begin) != code_without_strings.byte_at(match.byte_begin)
+
         name = match[2]
         next if name.empty?
 
@@ -184,15 +191,16 @@ module Analyzer::Asp
       end
 
       code.scan(WRAPPER_RE) do |match|
+        next if code.byte_at(match.byte_begin) != code_without_strings.byte_at(match.byte_begin)
+
         ambiguous << match[1] unless match[1].empty?
       end
 
-      if code.matches?(BINARY_READ_RE)
-        blanked = strip_vbscript_comments(code, blank_strings: true)
-        if blanked.matches?(BINARY_READ_RE)
-          saw_form_read = true
-          body.concat(json_body_params(code, blanked))
-        end
+      saw_form_read ||= code_without_strings.matches?(FORM_COLLECTION_RE)
+
+      if code_without_strings.matches?(BINARY_READ_RE)
+        saw_form_read = true
+        body.concat(json_body_params(code, code_without_strings))
       end
 
       ambiguous.each do |name|
@@ -210,7 +218,7 @@ module Analyzer::Asp
       # a bare `Request(...)` read could resolve to it, or when it posts
       # to itself — the dominant Classic ASP shape, where one URL both
       # renders the form on GET and handles it on POST.
-      posts = saw_form_read || ambiguous.present? || code.matches?(POST_METHOD_RE) || self_posting_form?(raw, path)
+      posts = saw_form_read || ambiguous.present? || code_without_strings.matches?(POST_METHOD_RE) || self_posting_form?(raw, path)
       return unless posts
 
       # QueryString remains available on POST requests too. Keep query
@@ -337,18 +345,26 @@ module Analyzer::Asp
     # the dominant Classic ASP shape where one URL renders on GET and
     # handles the submission on POST.
     private def self_posting_form?(raw : String, path : String) : Bool
-      basename = File.basename(path).downcase
+      return false unless raw.matches?(FORM_TAG_RE)
 
-      raw.scan(FORM_TAG_RE) do |match|
+      markup = raw.gsub(HTML_COMMENT_RE, " ")
+      expected_paths = request_paths(path).map { |url| Noir::PathScope.expand(url).downcase }.to_set
+
+      markup.scan(FORM_TAG_RE) do |match|
         action = match[1].match(FORM_ACTION_RE)
         # No action attribute at all posts to the current URL.
         return true unless action
 
         target = action[1].strip
-        return true if target.empty? || target == "#"
+        return true if target.empty? || target.starts_with?('#')
+        next if target.matches?(EXTERNAL_FORM_ACTION_RE)
 
-        target = target.split('?').first.split('#').first.split('/').last.downcase
-        return true if target.empty? || target == basename
+        target_path = target.split('?').first.split('#').first
+        return true if target_path.empty?
+
+        current_path = web_root_path(path, WEBROOT_MARKERS)
+        resolved_path = target_path.starts_with?('/') ? target_path : File.join(File.dirname(current_path), target_path)
+        return true if expected_paths.includes?(Noir::PathScope.expand(resolved_path).downcase)
       end
 
       false
@@ -440,48 +456,78 @@ module Analyzer::Asp
     # body field. A newline ends both a comment and a string: VBScript
     # literals do not span lines.
     private def strip_vbscript_comments(content : String, blank_strings : Bool = false) : String
-      return content unless content.includes?('\'') || (blank_strings && content.includes?('"'))
+      return content unless content.includes?('\'') || (blank_strings && content.includes?('"')) || content.matches?(REM_COMMENT_CANDIDATE_RE)
 
       chars = content.chars
       in_string = false
       in_comment = false
+      statement_start = true
+      index = 0
 
       String.build do |io|
-        chars.each do |char|
+        while index < chars.size
+          char = chars[index]
           if char == '\n'
             in_comment = false
             in_string = false
+            statement_start = true
             io << char
+            index += 1
             next
           end
 
           if in_comment
-            io << ' '
+            char.bytesize.times { io << ' ' }
+            index += 1
             next
           end
 
           if in_string
-            in_string = false if char == '"'
+            if char == '"'
+              in_string = false
+              statement_start = false
+            end
             if blank_strings
               char.bytesize.times { io << ' ' }
             else
               io << char
             end
+            index += 1
             next
           end
 
           case char
           when '"'
             in_string = true
+            statement_start = false
             io << (blank_strings ? ' ' : char)
           when '\''
             in_comment = true
-            io << ' '
+            char.bytesize.times { io << ' ' }
           else
-            io << char
+            if statement_start && !char.ascii_whitespace? && rem_comment_at?(chars, index)
+              in_comment = true
+              io << ' '
+            else
+              io << char
+              if char == ':'
+                statement_start = true
+              elsif !char.ascii_whitespace?
+                statement_start = false
+              end
+            end
           end
+          index += 1
         end
       end
+    end
+
+    private def rem_comment_at?(chars : Array(Char), index : Int32) : Bool
+      return false if index + 3 > chars.size
+      return false unless chars[index].downcase == 'r' && chars[index + 1].downcase == 'e' && chars[index + 2].downcase == 'm'
+
+      following = chars[index + 3]?
+      following.nil? || following.ascii_whitespace?
     end
   end
 end

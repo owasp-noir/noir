@@ -61,6 +61,7 @@ class App < Roda
     end
 
     r.get "profile" do
+      hint = "params[:debug] r.params['fake'] r.cookies[:fake] request.env['HTTP_FAKE']"
       if rodauth.logged_in?
         "profile"
       else

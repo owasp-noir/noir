@@ -96,10 +96,11 @@ module Analyzer::CSharp::Common
   # *route* value `organizationId`; the C# identifier is only the local name.
   # Reporting the identifier invents a parameter the client cannot send and
   # hides the one it must.
-  EXPLICIT_BINDING_NAME_RE = /\[From(?:Query|Route|Body|Header|Form|Cookie)\s*\(\s*(?:[A-Za-z]+\s*(?:=|:)\s*)?@?"([^"]+)"/
+  EXPLICIT_BINDING_NAME_RE   = /\[From(?:Query|Route|Body|Header|Form|Cookie)\s*\(\s*(?:[A-Za-z]+\s*(?:=|:)\s*)?@?"([^"]+)"/
+  EXPLICIT_BINDING_NAMEOF_RE = /\[From(?:Query|Route|Body|Header|Form|Cookie)\s*\(\s*(?:Name\s*(?:=|:)\s*)?nameof\s*\(\s*(?:[\w.]+\.)?(\w+)\s*\)/
 
   def self.explicit_binding_name(param_def : String) : String?
-    EXPLICIT_BINDING_NAME_RE.match(param_def).try(&.[1])
+    EXPLICIT_BINDING_NAME_RE.match(param_def).try(&.[1]) || EXPLICIT_BINDING_NAMEOF_RE.match(param_def).try(&.[1])
   end
 
   BINDING_ATTRIBUTES = {
@@ -372,6 +373,10 @@ module Analyzer::CSharp::Common
   JSON_PROPERTY_NAME_RE = /\bJsonPropertyName(?:Attribute)?\s*\(\s*"([^"]+)"/
 
   @csharp_type_files : Hash(String, Array(String))? = nil
+  # MVC can ask for the same controller's local request model once per action.
+  # Cache that declaration walk by its file slice, as well as the cross-file
+  # type lookups cached below.
+  @local_type_member_defs_cache = Hash(Tuple(String, String, Int32, Int32), TypeMembers).new
   # Project root ("" outside any `.csproj`) => namespaces its `global using`s import.
   @csharp_global_usings = Hash(String, Array(String)).new
   @csharp_project_roots = [] of String
@@ -405,7 +410,10 @@ module Analyzer::CSharp::Common
         relative = line - line_offset
         relative if 0 <= relative < lines.size
       end
-      if decl = member_defs_in(type_name, lines, masked_lines, decl_lines: local_declarations)
+      cache_key = {type_name, file, line_offset, lines.size}
+      decl = @local_type_member_defs_cache[cache_key]? || member_defs_in(type_name, lines, masked_lines, decl_lines: local_declarations)
+      if decl
+        @local_type_member_defs_cache[cache_key] = decl
         return with_inherited_members(decl, file)
       end
     end
@@ -575,6 +583,7 @@ module Analyzer::CSharp::Common
   MAX_STRING_VALUE_DEPTH    =    6
   MAX_STRING_VALUE_STEPS    =   64
   MAX_STRING_VALUE_SIZE     = 1024
+  STRING_TYPE_PATTERN       = "(?:string|String|(?:global::)?System\\.String)"
   STRING_LITERAL_VALUE_RE   = /\A"((?:[^"\\\n]|\\.)*)"\z/
   VERBATIM_LITERAL_VALUE_RE = /\A@"((?:[^"]|"")*)"\z/
   INTERPOLATED_PREFIX_RE    = /\A(?:\$@?|@\$)"/
@@ -713,13 +722,13 @@ module Analyzer::CSharp::Common
   private def local_string_value(name : String, file : String, before : String, depth : Int32) : String?
     start, params = enclosing_member(before)
     return if params.try(&.matches?(/\b#{Regex.escape(name)}\s*(?:=[^,]*)?(?:,|\z)/))
-    local = /\b(?:var|string)\s+#{Regex.escape(name)}\s*=\s*([^;]+);/
+    local = /\b(?:(?:const\s+)?(?:string|String|System\.String)|var)\s+#{Regex.escape(name)}\s*=\s*([^;]+);/
     last = nil
     before[start..].scan(local) { |m| last = m }
     if m = last
       return csharp_string_value(m[1], file, before[0, start + m.begin(0)], depth + 1)
     end
-    field = /\b(?:const\s+string|static\s+(?:readonly\s+)?string)\s+#{Regex.escape(name)}\s*(?:=>|=)\s*([^;]+);/
+    field = /\b(?:const\s+#{STRING_TYPE_PATTERN}|static\s+(?:readonly\s+)?#{STRING_TYPE_PATTERN})\s+#{Regex.escape(name)}\s*(?:=>|=)\s*([^;]+);/
     code = csharp_code(file).code_source
     code.match(field).try { |found| csharp_string_value(found[1], file, "", depth + 1) }
   end
@@ -757,7 +766,7 @@ module Analyzer::CSharp::Common
   # "{lang}"; return string.Empty;` -> "").
   # The fall-through supplies the default. The setting-gated value is omitted.
   private def method_string_value(name : String, file : String, depth : Int32) : String?
-    definition = /\bstring\??\s+#{Regex.escape(name)}\s*\(\s*\)\s*(=>|\{)/
+    definition = /\b#{STRING_TYPE_PATTERN}\??\s+#{Regex.escape(name)}\s*\(\s*\)\s*(=>|\{)/
     MAX_BASE_DEPTH.times do
       lexer = csharp_code(file)
       code = lexer.code_source
@@ -787,7 +796,7 @@ module Analyzer::CSharp::Common
     type = qualifier.split('.').last
     files = csharp_type_files[type]? || return
     decl = /\b(?:class|struct|record|interface)\s+#{Regex.escape(type)}\b[^{;]*\{/
-    field = /\b(?:const\s+string|static\s+(?:readonly\s+)?string)\s+#{Regex.escape(member)}\s*(?:=>|=)\s*([^;]+);|\bstatic\s+string\s+#{Regex.escape(member)}\s*\{\s*get;\s*\}\s*=\s*([^;]+);/
+    field = /\b(?:const\s+#{STRING_TYPE_PATTERN}|static\s+(?:readonly\s+)?#{STRING_TYPE_PATTERN})\s+#{Regex.escape(member)}\s*(?:=>|=)\s*([^;]+);|\bstatic\s+#{STRING_TYPE_PATTERN}\s+#{Regex.escape(member)}\s*\{\s*get;\s*\}\s*=\s*([^;]+);/
     values = Set(String).new
     files.each do |path|
       lexer = csharp_code(path)
@@ -1143,7 +1152,7 @@ module Analyzer::CSharp::Common
   private def type_block(type_name : String) : Tuple(String, String?)?
     files = csharp_type_files[type_name]?
     return unless files && files.size == 1
-    lexer = Noir::CSharpLexer.new(read_file_content(files.first))
+    lexer = csharp_code(files.first)
     lines = lexer.code_lines
     decl_regex = /\b(?:class|record|struct)\s+#{Regex.escape(type_name)}\b/
     def_idx = lines.index(&.matches?(decl_regex)) || return

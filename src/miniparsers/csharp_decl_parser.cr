@@ -232,6 +232,7 @@ module Noir
 
     @@parse_cache = Hash(String, Tuple(CSharpDecl::Unit, Int32)).new
     @@parse_cache_order = [] of String
+    @@parse_cache_order_head = 0
     @@parse_cache_bytes = 0
     @@parse_cache_mutex = Mutex.new
 
@@ -239,6 +240,7 @@ module Noir
       @@parse_cache_mutex.synchronize do
         @@parse_cache.clear
         @@parse_cache_order.clear
+        @@parse_cache_order_head = 0
         @@parse_cache_bytes = 0
         nil
       end
@@ -266,10 +268,16 @@ module Noir
         else
           while !@@parse_cache_order.empty? &&
                 (@@parse_cache.size >= PARSE_CACHE_MAX_ENTRIES || @@parse_cache_bytes + key_bytes > PARSE_CACHE_MAX_BYTES)
-            oldest = @@parse_cache_order.shift
+            oldest = @@parse_cache_order[@@parse_cache_order_head]?
+            break unless oldest
+            @@parse_cache_order_head += 1
             if evicted = @@parse_cache.delete(oldest)
               @@parse_cache_bytes -= evicted[1]
             end
+          end
+          if @@parse_cache_order_head > 1024 && @@parse_cache_order_head * 2 >= @@parse_cache_order.size
+            @@parse_cache_order = @@parse_cache_order[@@parse_cache_order_head..] || [] of String
+            @@parse_cache_order_head = 0
           end
           @@parse_cache[key] = {unit, key_bytes}
           @@parse_cache_order << key

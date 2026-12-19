@@ -62,7 +62,15 @@ module Analyzer::Python
 
         file_content = read_file_content(path)
         next unless file_content.includes?("bottle")
-        lines = file_content.lines.map { |line| line.includes?('#') ? strip_python_comment(line) : line }
+        source_lines = file_content.lines
+        docstrings = Helper.docstring_line_flags(source_lines)
+        lines = source_lines.map_with_index do |line, index|
+          if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
+            ""
+          else
+            strip_python_comment(line)
+          end
+        end
 
         router_prefixes = collect_router_prefixes(lines)
 

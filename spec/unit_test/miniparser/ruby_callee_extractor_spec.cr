@@ -126,6 +126,11 @@ describe Noir::RubyCalleeExtractor do
     Noir::RubyCalleeExtractor.callees_for_body(body, "c.rb", 1).map(&.[0]).should eq(["render"])
   end
 
+  it "reads past several heredocs blanked out by the non-code mask" do
+    body = "sql = <<~SQL\n\n\nconfig = <<~YAML\n\n\nAuditLog.write(event)\n"
+    Noir::RubyCalleeExtractor.callees_for_body(body, "c.rb", 1).map(&.[0]).should eq(["AuditLog.write"])
+  end
+
   it "ends each method at its own `end`, whatever its body holds" do
     source = <<-RUBY
       class PostsController < ApplicationController

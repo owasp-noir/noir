@@ -85,6 +85,12 @@ describe Noir::RubyInflector do
       Noir::RubyInflector.pluralize("goldfish").should eq("goldfishes")
     end
 
+    it "applies the known irregular plurals" do
+      Noir::RubyInflector.pluralize("person").should eq("people")
+      Noir::RubyInflector.pluralize("team_person").should eq("team_people")
+      Noir::RubyInflector.pluralize("child").should eq("children")
+    end
+
     it "turns -y into -ies after a consonant or qu" do
       Noir::RubyInflector.pluralize("policy").should eq("policies")
       Noir::RubyInflector.pluralize("soliloquy").should eq("soliloquies")

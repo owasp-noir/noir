@@ -126,6 +126,67 @@ describe Noir::JSLexer do
       end
     end
 
+    it "keeps mixed-script names intact as in geodesy 2.4.0" do
+      code = "δt ṫx λ1 Δφ cosθₘ aʹ 한글값2 文字"
+      tokens = Noir::JSLexer.new(code).tokenize
+      tokens.map(&.value).should eq(code.split)
+      tokens.each do |token|
+        token.type.should eq(:identifier)
+        code[token.position, token.value.size].should eq(token.value)
+      end
+    end
+
+    it "accepts combining marks and joiners only within a name" do
+      code = "\u0301 a\u0301 b\u200Cc d\u200De e·f Ⅳ 𐐀a"
+      tokens = Noir::JSLexer.new(code).tokenize
+      tokens.map(&.value).should eq(code.split)
+      tokens.first.type.should eq(:unknown)
+      tokens.skip(1).all? { |token| token.type == :identifier }.should be_true
+    end
+
+    it "keeps non-identifier symbols out of adjacent names" do
+      tokens = Noir::JSLexer.new("π×x😀y").tokenize
+      tokens.map(&.type).should eq([:identifier, :unknown, :identifier, :unknown, :identifier])
+    end
+
+    it "distinguishes private names from ordinary identifiers and keywords" do
+      # @internationalized/date 3.8.2 declares #type in CalendarDate.ts.
+      tokens = Noir::JSLexer.new("class C { #type; #return; #δ2; }").tokenize
+      names = tokens.select { |token| token.type == :private_identifier }
+      names.map(&.value).should eq(%w[#type #return #δ2])
+      names.map(&.position).should eq([10, 17, 26])
+      tokens.select { |token| token.type == :identifier }.map(&.value).should eq(["C"])
+    end
+
+    it "keeps a hash separate without a valid private name" do
+      tokens = Noir::JSLexer.new("#1 # x #").tokenize
+      tokens.map(&.type).should eq([:unknown, :number, :unknown, :identifier, :unknown])
+    end
+
+    it "ignores the semver 7.8.5 hashbang only at the start of the file" do
+      code = "#!/usr/bin/env node\nconst x = '#!';"
+      tokens = Noir::JSLexer.new(code).tokenize
+      tokens.map(&.value).should eq(%w[const x = #! ;])
+      tokens.first.position.should eq(20)
+      Noir::JSLexer.new("x\n#!y").tokenize.last.value.should eq("y")
+    end
+
+    it "ends hashbangs and line comments at JavaScript line terminators" do
+      ["\r", "\r\n", "\n", "\u2028", "\u2029"].each do |ending|
+        code = "#!node#{ending}first // note#{ending}second"
+        Noir::JSLexer.new(code).tokenize.map(&.value).should eq(%w[first second])
+      end
+    end
+
+    it "keeps literal boundaries identical on byte and character input" do
+      body = "const name = `a${b}`; const re = /[a-z]/i; x = 'ok';"
+      ascii = Noir::JSLexer.new("/* x */" + body).tokenize
+      mixed = Noir::JSLexer.new("/* 文 */" + body).tokenize
+      mixed.map { |t| {t.type, t.value, t.position} }.should eq(
+        ascii.map { |t| {t.type, t.value, t.position} }
+      )
+    end
+
     it "tokenizes single line comments" do
       lexer = Noir::JSLexer.new("// this is a comment\nvar x")
       tokens = lexer.tokenize

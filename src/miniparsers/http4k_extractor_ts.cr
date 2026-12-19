@@ -102,9 +102,10 @@ module Noir
                        *,
                        include_callees : Bool = false,
                        contract_routes = Hash(String, Array(Route)).new,
-                       mounts = [] of Mount) : Array(Route)
+                       mounts = [] of Mount,
+                       local_constants : Hash(String, String)? = nil) : Array(Route)
       routes = [] of Route
-      local_string_constants = extract_string_constants(source)
+      local_string_constants = local_constants || extract_string_constants(source)
       Noir::TreeSitter.parse_kotlin(source) do |root|
         walk(root, source, "", routes, string_constants, local_string_constants, 0, include_callees, false, contract_routes, mounts)
       end
@@ -114,9 +115,10 @@ module Noir
     def extract_contract_route_functions(source : String,
                                          string_constants = Hash(String, String).new,
                                          *,
-                                         include_callees : Bool = false) : Hash(String, Array(Route))
+                                         include_callees : Bool = false,
+                                         local_constants : Hash(String, String)? = nil) : Hash(String, Array(Route))
       routes_by_function = Hash(String, Array(Route)).new
-      local_string_constants = extract_string_constants(source)
+      local_string_constants = local_constants || extract_string_constants(source)
       Noir::TreeSitter.parse_kotlin(source) do |root|
         collect_contract_route_functions(root, source, routes_by_function, string_constants, local_string_constants, include_callees, 0)
       end
@@ -161,7 +163,11 @@ module Noir
             name = declaration[1]
             value = literal[1]
             constants[name] ||= value
-            unless current_type.empty?
+            if current_type.empty?
+              if !package_name.empty? && declaration[0].lstrip.starts_with?("const ")
+                constants["#{package_name}.#{name}"] ||= value
+              end
+            else
               constants["#{current_type}.#{name}"] ||= value
               constants["#{package_name}.#{current_type}.#{name}"] ||= value unless package_name.empty?
             end

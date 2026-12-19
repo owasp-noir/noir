@@ -60,7 +60,7 @@ module Noir::CLI::DiffCommand
     options["nolog"] = YAML::Any.new(true)
     builder = OutputBuilderDiff.new(options)
     builder.analyzer_failures = failures(before) + failures(after)
-    result = builder.diff(after.endpoints, before.endpoints, origin_match(before, after))
+    result = builder.diff(after.endpoints, before.endpoints, origin: origin_match(before, after))
     builder.render(result, format)
 
     # The same order and codes as `noir scan --diff-*`: an incomplete input

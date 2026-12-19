@@ -3,14 +3,30 @@ require "../../models/analyzer"
 require "./file_scan_engine"
 require "../../miniparsers/swift_callee_extractor"
 require "../../minilexers/swift_lexer"
+require "../../utils/top_level_split"
 require "../../utils/c_comments"
 
 module Analyzer::Swift
   abstract class SwiftEngine < FileScanEngine
+    @package_manifest_dirs : Set(String)?
+    @package_manifest_dirs_mutex = Mutex.new
+
     # Maximum number of lines to look ahead for function parameters
     LOOKAHEAD_LIMIT = 20
 
     FUNCTION_SIGNATURE_PATTERN = /\bfunc\s+([A-Za-z_]\w*)\s*\(/
+    HANDLER_TYPE_PATTERN       = /\b(?:class|struct|enum|extension)\s+([A-Za-z_]\w*)/
+
+    SWIFT_ARGUMENTS = Noir::TopLevelSplit::Rules.new(
+      nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Bracket |
+            Noir::TopLevelSplit::Nest::Brace | Noir::TopLevelSplit::Nest::Angle,
+      quotes: "\"",
+      escape: Noir::TopLevelSplit::Escape::InQuotes,
+      strip: true,
+      empties: Noir::TopLevelSplit::Empties::DropTrailing,
+      per_kind: true,
+      clamp: true,
+    )
 
     # `Tests/...` directory + `*Tests.swift` filename: the rigid Swift
     # Package Manager / XCTest conventions for test sources. The
@@ -29,14 +45,21 @@ module Analyzer::Swift
     end
 
     # A `Benchmarks/` directory directly beside a `Package.swift` below the
-    # scan base: a nested package's own package-benchmark targets. Only paths
-    # holding a `/Benchmarks/` segment pay for the lookup.
+    # scan base: a nested package's own package-benchmark targets. Build the
+    # manifest directory index once because `scan_accepts?` runs concurrently
+    # and can be called again by Hummingbird's project-wide pre-pass.
     private def package_benchmark_path?(path : String, relative : String) : Bool
       index = relative.byte_index("/Benchmarks/")
       return false unless index
 
       package_dir = path.byte_slice(0, path.bytesize - relative.bytesize + index)
-      get_files_by_basename("Package.swift").any? { |manifest| File.dirname(manifest) == package_dir }
+      package_manifest_dirs.includes?(package_dir)
+    end
+
+    private def package_manifest_dirs : Set(String)
+      @package_manifest_dirs_mutex.synchronize do
+        @package_manifest_dirs ||= get_files_by_basename("Package.swift").map { |manifest| File.dirname(manifest) }.to_set
+      end
     end
 
     # SwiftPM parks resolved dependency sources under `.build/` (and Xcode
@@ -78,6 +101,19 @@ module Analyzer::Swift
       Noir::URLPath.normalize(path, collapse: true)
     end
 
+    # Split an argument list without treating commas in Swift strings,
+    # comments, nested expressions or generic arguments as route separators.
+    # The lexer preserves character positions, so spans found in its masked
+    # view map directly back to the original source.
+    protected def swift_top_level_arguments(source : String) : Array(String)
+      masked = Noir::SwiftLexer.for(source).masked_source
+      spans = Noir::TopLevelSplit.split_spans(masked, ',', SWIFT_ARGUMENTS)
+      chars = source.chars
+      spans.map do |masked_part, start|
+        chars[start, masked_part.size].join
+      end
+    end
+
     protected def scan_accepts?(path : String) : Bool
       # Swift Package Manager convention parks tests under
       # `Tests/<TargetName>Tests/`. Real route handlers never
@@ -109,24 +145,38 @@ module Analyzer::Swift
         existing_path_params.add(p.name) if p.param_type == "path"
       end
 
-      (route_index...[route_index + 1 + LOOKAHEAD_LIMIT, lines.size].min).each do |i|
+      # Stop at the matched closure's closing brace or at the next route /
+      # function boundary. A fixed line cap silently lost params from longer
+      # handlers and is unnecessary once these structural stops are used.
+      (route_index...lines.size).each do |i|
         line = lines[i]
         code = code_lines[i]
 
         # Outside the closure a `func` or another route starts unrelated
         # code; inside it, `req.parameters.get(` is a param read.
         if i > route_index && brace_count <= 0
-          break if code.matches?(FUNCTION_SIGNATURE_PATTERN) || route_definition?(line)
+          break if code.matches?(FUNCTION_SIGNATURE_PATTERN) || route_definition?(code)
         end
 
         brace_count += code.count('{')
         seen_opening_brace = true if brace_count > 0
         brace_count -= code.count('}')
 
-        extract_params_from_line(line, endpoint, existing_path_params)
+        extract_params_from_line(line, code, endpoint, existing_path_params)
 
         break if seen_opening_brace && brace_count <= 0
       end
+    end
+
+    # Keep matches anchored to executable Swift code while parameter keys are
+    # read from the original line. The lexer keeps both views column-aligned.
+    protected def swift_call_in_code?(line : String,
+                                      masked_line : String,
+                                      match : Regex::MatchData,
+                                      receiver : String) : Bool
+      start = match.begin(0) || 0
+      finish = start + receiver.size
+      line[start...finish] == masked_line[start...finish]
     end
 
     private def call_arguments(line : String, args_start : Int32, masked_line : String? = nil) : Tuple(String, Int32)?
@@ -185,28 +235,65 @@ module Analyzer::Swift
     private def named_handler_bodies(lines : Array(String), masked_lines : Array(String)? = nil) : Hash(String, Tuple(String, Int32))
       bodies = {} of String => Tuple(String, Int32)
       mlines = masked_lines || strip_code_lines(lines, keep_strings: false)
+      type_scopes = [] of Tuple(String, Int32)
+      brace_depth = 0
+      pending_type : String? = nil
 
       lines.each_with_index do |_, index|
         stripped = mlines[index]
-        match = stripped.match(FUNCTION_SIGNATURE_PATTERN)
-        next unless match
-
-        handler_name = match[1]
-        next if bodies.has_key?(handler_name)
-
-        opening = stripped.index('{')
-        if opening
-          bodies[handler_name] = body_after_opening_brace(lines, mlines, index, opening)
-          next
+        while !type_scopes.empty? && brace_depth < type_scopes.last[1]
+          type_scopes.pop
         end
 
-        if location = next_opening_brace(lines, mlines, index + 1)
-          opening_index, opening_brace = location
-          bodies[handler_name] = body_after_opening_brace(lines, mlines, opening_index, opening_brace)
+        type_match = stripped.match(HANDLER_TYPE_PATTERN)
+        function_match = stripped.match(FUNCTION_SIGNATURE_PATTERN)
+        if function_match
+          handler_name = function_match[1]
+          scope_names = type_scopes.map(&.[0])
+          if type_match && (type_open = stripped.index('{')) &&
+             (function_start = function_match.begin(0)) && type_open < function_start
+            scope_names << type_match[1]
+          end
+
+          keys = [handler_name]
+          qualified_name = (scope_names + [handler_name]).join('.')
+          keys << qualified_name unless qualified_name == handler_name
+
+          if keys.any? { |key| !bodies.has_key?(key) }
+            body = if opening = stripped.index('{')
+                     body_after_opening_brace(lines, mlines, index, opening)
+                   elsif location = next_opening_brace(lines, mlines, index + 1)
+                     opening_index, opening_brace = location
+                     body_after_opening_brace(lines, mlines, opening_index, opening_brace)
+                   end
+            if body
+              keys.each { |key| bodies[key] ||= body }
+            end
+          end
+        end
+
+        depth_before = brace_depth
+        brace_depth += stripped.count('{') - stripped.count('}')
+        if type_match
+          if stripped.includes?("{")
+            type_scopes << {type_match[1], brace_depth} if brace_depth > depth_before
+          else
+            pending_type = type_match[1]
+          end
+        elsif pending = pending_type
+          if stripped.includes?("{")
+            type_scopes << {pending, brace_depth} if brace_depth > depth_before
+            pending_type = nil
+          end
         end
       end
 
       bodies
+    end
+
+    protected def swift_handler_body(handler_name : String,
+                                     handler_bodies : Hash(String, Tuple(String, Int32))) : Tuple(String, Int32)?
+      handler_bodies[handler_name]? || handler_bodies[handler_name.split('.').last]?
     end
 
     private def next_opening_brace(lines : Array(String),

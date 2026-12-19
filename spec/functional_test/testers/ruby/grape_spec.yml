@@ -1,5 +1,5 @@
 fixture: fixtures/ruby/grape/
-counts: {techs: 1, endpoints: 18}
+counts: {techs: 1, endpoints: 20}
 endpoints:
   - url: "/users"
     method: "GET"
@@ -50,4 +50,8 @@ endpoints:
   - url: "/v2/@me"
     method: "GET"
   - url: "/v2/a+b"
+    method: "GET"
+  - url: "/v2/devices"
+    method: "GET"
+  - url: "/v2/people"
     method: "GET"

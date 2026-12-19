@@ -2,6 +2,7 @@ require "../models/output_builder"
 require "../models/endpoint"
 require "../models/access"
 require "../models/request_schema_diff"
+require "../ai_context/service_graph"
 require "./toml_serializer"
 require "./markdown_cell"
 require "../cli/catalog"
@@ -82,6 +83,36 @@ class OutputBuilderDiff < OutputBuilder
 
   alias Result = NamedTuple(added: Array(Endpoint), removed: Array(Endpoint), changed: Array(Endpoint), changes: Array(Change))
 
+  # Collect baseline identities while the diff still has both endpoints.
+  # Keeping these observations outside Result leaves every gate unchanged.
+  class ConsumerImpact
+    record Route, provider : ServiceEndpoint, change : String, evidence : String,
+      candidate_callers : Hash(String, Array(ServiceEdge)) do
+      include JSON::Serializable
+    end
+
+    @index : NoirAIContext::ServiceGraph::CallerIndex
+    @routes = Hash(ServiceEndpoint, Route).new
+
+    def initialize(baseline : Array(Endpoint), *, evaluated : Bool)
+      @index = NoirAIContext::ServiceGraph::CallerIndex.new(baseline, evaluated: evaluated)
+    end
+
+    def add(endpoint : Endpoint, change : String)
+      return if endpoint.internal || endpoint.non_http?
+      provider = NoirAIContext::ServiceGraph.reference(endpoint)
+      @routes.put_if_absent(provider) do
+        edges = @index[provider]
+        groups = (edges || [] of ServiceEdge).group_by(&.endpoint.project)
+        Route.new(provider, change, edges ? "evaluated" : "unavailable", groups)
+      end
+    end
+
+    def routes : Array(Route)
+      @routes.values
+    end
+  end
+
   private alias RouteIdentity = {String, String, {String, String?, String?, String?}}
 
   # What else a route has to agree on, besides URL and method, to be the same
@@ -94,7 +125,7 @@ class OutputBuilderDiff < OutputBuilder
   end
 
   def diff(new_endpoints : Array(Endpoint), old_endpoints : Array(Endpoint),
-           origin : OriginMatch = OriginMatch::Full) : Result
+           impact : ConsumerImpact? = nil, *, origin : OriginMatch = OriginMatch::Full) : Result
     added = [] of Endpoint
     changed = [] of Endpoint
     removed = [] of Endpoint
@@ -130,6 +161,7 @@ class OutputBuilderDiff < OutputBuilder
         unless change.empty?
           changed << new_endpoint
           changes << change
+          impact.try(&.add(old_endpoints[j], "breaking")) if change.breaking?
         end
       else
         added << new_endpoint
@@ -137,7 +169,9 @@ class OutputBuilderDiff < OutputBuilder
     end
 
     old_endpoints.each_with_index do |old_endpoint, i|
-      removed << old_endpoint unless matched_old[i]
+      next if matched_old[i]
+      removed << old_endpoint
+      impact.try(&.add(old_endpoint, "removed"))
     end
 
     {added: added, removed: removed, changed: changed, changes: changes}
@@ -197,13 +231,13 @@ class OutputBuilderDiff < OutputBuilder
 
   # Renders `result` as `format`, or returns false for a format a diff does
   # not implement and writes nothing.
-  def render(result : Result, format : String) : Bool
+  def render(result : Result, format : String, impact : ConsumerImpact? = nil) : Bool
     case format
     when "plain"          then print result
-    when "json"           then print_json result
+    when "json"           then print_json result, impact
     when "yaml"           then print_yaml result
     when "toml"           then print_toml result
-    when "markdown-table" then print_markdown result
+    when "markdown-table" then print_markdown result, impact
     when "sarif"          then print_sarif result
     else                       return false
     end
@@ -306,8 +340,9 @@ class OutputBuilderDiff < OutputBuilder
     result.merge(errors: analyzer_failures)
   end
 
-  def print_json(result : Result)
-    ob_puts document(result).to_json
+  def print_json(result : Result, impact : ConsumerImpact? = nil)
+    report = document(result)
+    ob_puts impact ? report.merge(consumer_impact: impact.routes).to_json : report.to_json
   end
 
   def print_yaml(result : Result)
@@ -345,7 +380,7 @@ class OutputBuilderDiff < OutputBuilder
   # A pull-request comment: counts first, then the lost-auth routes, then
   # one table per section. Every cell is repo-derived text, so each goes
   # through the same escaping `-f markdown-table` uses.
-  def print_markdown(result : Result)
+  def print_markdown(result : Result, impact : ConsumerImpact? = nil)
     auth_removed = result[:changed].zip(result[:changes]).select { |(_, change)| change.auth_removed? }
     widened = result[:changed].zip(result[:changes]).reject { |(_, change)| change.access_widened.empty? }
 
@@ -435,6 +470,44 @@ class OutputBuilderDiff < OutputBuilder
         ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_change(change)} | #{markdown_location(endpoint)} |"
       end
     end
+
+    print_impact(impact.routes) if impact
+  end
+
+  private def print_impact(routes : Array(ConsumerImpact::Route))
+    return if routes.empty?
+    ob_puts ""
+    ob_puts "### Candidate callers"
+    ob_puts ""
+    ob_puts "These direct calls matched in the baseline. Check whether each caller already sends the required fields."
+    ob_puts ""
+    ob_puts "| Provider | Change | Caller project | Candidate caller | Call site | Match |"
+    ob_puts "| -------- | ------ | -------------- | ---------------- | --------- | ----- |"
+    routes.each do |route|
+      provider = service_route(route.provider)
+      project = route.provider.project
+      provider = "#{project} · #{provider}" unless project.empty?
+      prefix = "| #{impact_cell(provider)} | #{route.change} |"
+      if route.candidate_callers.empty?
+        message = route.evidence == "unavailable" ? "Baseline service links unavailable" : "No matching callers"
+        ob_puts "#{prefix} - | #{message} | - | - |"
+      end
+      route.candidate_callers.each do |caller_project, edges|
+        edges.each do |edge|
+          site = edge.path.try { |path| edge.line ? "#{path}:#{edge.line}" : path }
+          ob_puts "#{prefix} #{impact_cell(caller_project)} | #{impact_cell(service_route(edge.endpoint))} | #{site ? impact_cell(site) : "-"} | #{impact_cell(edge.matched_by)} |"
+        end
+      end
+    end
+  end
+
+  private def service_route(endpoint : ServiceEndpoint) : String
+    route = "#{endpoint.method} #{endpoint.url}"
+    endpoint.variant ? "#{route} [#{endpoint.variant}]" : route
+  end
+
+  private def impact_cell(value : String) : String
+    markdown_code_span(sanitize_code_span_cell(value))
   end
 
   private def markdown_endpoint(endpoint : Endpoint) : String
