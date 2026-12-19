@@ -39,7 +39,8 @@ module Analyzer::Rust
 
     protected def scan_accepts?(path : String) : Bool
       return false if RustEngine.test_path?(base_relative_path(path))
-      path_under_crate_roots?(path, crate_roots)
+      return true unless roots = crate_roots
+      path_under_crate_roots?(path, roots)
     end
 
     # Rust analyzers with project-wide route indexes must use the same file
@@ -64,26 +65,41 @@ module Analyzer::Rust
       [] of String
     end
 
-    # Directories holding a `Cargo.toml` that depends on one of
-    # `crate_dependencies`. Empty when the analyzer declares no dependencies,
-    # and also empty when the scan has no matching manifest at all — in which
-    # case `path_under_crate_roots?` waves everything through, so a source
-    # tree checked out without its manifest keeps working exactly as before.
-    private def crate_roots : Set(String)
+    # Directories holding a package `Cargo.toml` that depends on one of
+    # `crate_dependencies`. `nil` means there is no gate (the analyzer has no
+    # framework dependencies, or this is a source-only checkout without Cargo
+    # metadata); an empty set means manifests exist but no package uses this
+    # framework, so the analyzer should accept no Rust files.
+    private def crate_roots : Set(String)?
       @crate_roots_mutex.synchronize do
-        @crate_roots ||= compute_crate_roots
+        unless @crate_roots_computed
+          @crate_roots = compute_crate_roots
+          @crate_roots_computed = true
+        end
+        @crate_roots
       end
     end
 
     @crate_roots : Set(String)?
+    @crate_roots_computed = false
     @crate_roots_mutex = Mutex.new
 
-    private def compute_crate_roots : Set(String)
+    private def compute_crate_roots : Set(String)?
       dependencies = crate_dependencies
-      return Set(String).new if dependencies.empty?
+      return if dependencies.empty?
+
+      manifests = cargo_manifest_index.manifests
+      # Preserve scans of source-only checkouts that have no Cargo metadata.
+      # With manifests present, an empty set means the framework dependency
+      # was not declared anywhere and this analyzer should not claim those files.
+      return if manifests.empty?
 
       roots = Set(String).new
-      cargo_manifest_index.manifests.each do |manifest|
+      package_directories = cargo_package_dirs
+      manifests.each do |manifest|
+        # A virtual workspace can declare shared dependencies, but it is not
+        # a crate and must not make every source beneath it analyzer-owned.
+        next unless package_directories.includes?(manifest.root)
         next unless dependencies.any? { |name| Noir::CargoDependency.declares?(manifest.content, name) }
         roots << manifest.root
       end
@@ -162,7 +178,7 @@ module Analyzer::Rust
     # whole tree (`lib/**` of qdrant: 18 MB parsed for a 1 MB actix crate)
     # because the root package lists the dependency.
     private def path_under_crate_roots?(path : String, roots : Set(String)) : Bool
-      return true if roots.empty?
+      return false if roots.empty?
 
       expanded = Noir::PathScope.expand(path)
       dir = File.dirname(expanded)
