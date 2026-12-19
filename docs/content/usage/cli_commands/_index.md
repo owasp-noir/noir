@@ -34,6 +34,7 @@ noir <command> [arguments] [flags]
 | `noir reach FILE[:LINE]` | List the endpoints that touch a source file           |
 | `noir query [FILTERS]` | Search the attack surface with AND-ed filters           |
 | `noir check --policy FILE PATHS...` | [API policies](@/usage/policies/index.md) |
+| `noir compare PATH --spec FILE` | Compare request fields in code and OpenAPI |
 
 **Management**
 
@@ -447,6 +448,21 @@ POST /api/users/{id}  src/routes.go:42  go_gin  handler=updateUser@src/users.go:
 An agent skill that teaches these verbs, the scan-once loop and the caveats
 to carry lives at [`skills/noir/SKILL.md`](https://github.com/owasp-noir/noir/blob/main/skills/noir/SKILL.md);
 copy it into your agent's skills directory.
+
+## Compare
+
+Compare source code at one revision with one OpenAPI 3.x or Swagger 2.0 document. The file may live outside the source directory. Other specifications in the source tree do not contribute to either side.
+
+```bash
+noir compare ./src --spec openapi.yaml
+noir compare . --spec docs/api.json -f json
+```
+
+Exact method and path pairs take priority. The remaining routes can match by template, so `/orders/:id` pairs with `/orders/{orderId}`. Multiple candidates appear together under `ambiguous`.
+
+The `summary` counts matching pairs (`matches`), routes found on one side (`code_only`, `spec_only`), confirmed differences (`mismatched`), pairs with insufficient evidence (`incomplete`) and ambiguous groups. Each difference shows the files and available line numbers, field names, locations, types, required flags and enum choices. In JSON, a missing field is `null`. Facts the analyzer could not establish appear under `unknown`, even when `changed` lists confirmed differences on the same field.
+
+A completed report exits with 0 even when requests differ. Source path validation errors exit with 1. Invalid arguments, unreadable documents, unresolved references and analysis errors exit with 2. Input errors go to stderr and produce no report.
 
 ## List
 

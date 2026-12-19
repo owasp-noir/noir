@@ -1,0 +1,32 @@
+openapi: 3.0.3
+info: {title: Orders, version: "1"}
+paths:
+  /orders/{orderId}:
+    post:
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: {type: integer}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quantity]
+              properties:
+                currency: {type: string}
+                quantity: {type: string}
+                comment: {type: string}
+      responses: {"200": {description: OK}}
+  /ready:
+    get:
+      responses: {"200": {description: OK}}
+  /remote:
+    get:
+      responses: {"200": {description: OK}}
+  /items/{key}:
+    get:
+      parameters:
+        - {name: key, in: path, required: true, schema: {type: string}}
+      responses: {"200": {description: OK}}

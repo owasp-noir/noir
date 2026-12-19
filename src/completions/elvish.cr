@@ -25,6 +25,7 @@ module Noir::Completions::Elvish
 
       var commands = [#{Noir::CLI::Catalog::NAMES.join(" ")}]
       var check-flags = [#{Noir::Completions.flags_for("check").flat_map(&.names).join(" ")}]
+      var compare-flags = [#{Noir::Completions.flags_for("compare").flat_map(&.names).join(" ")}]
       #{action_variables}
       var scan-flags = [
       #{flag_lines}
@@ -50,6 +51,14 @@ module Noir::Completions::Elvish
               put #{Noir::CLI::Catalog::CHECK_FORMATS.join(" ")}
             } elif (str:has-prefix $last -) {
               put $@check-flags
+            } else {
+              edit:complete-filename $last
+            }
+          } elif (eq $verb compare) {
+            if (or (eq $cmd[-2] -f) (eq $cmd[-2] --format)) {
+              put #{Noir::CLI::Catalog::COMPARE_FORMATS.join(" ")}
+            } elif (str:has-prefix $last -) {
+              put $@compare-flags
             } else {
               edit:complete-filename $last
             }

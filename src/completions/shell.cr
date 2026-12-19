@@ -23,6 +23,9 @@ module Noir::Completions
 
   def self.flags_for(command : String) : Array(Flag)
     extra = case command
+            when "compare"
+              [Flag.new("--spec", "OpenAPI document", Arg::File, hint: "path"),
+               format_flag(Noir::CLI::Catalog::COMPARE_FORMATS), scan_flag("--no-log")]
             when "check"
               [Flag.new("--policy", "YAML policy file", Arg::File, hint: "path"),
                format_flag(Noir::CLI::Catalog::CHECK_FORMATS),

@@ -34,6 +34,7 @@ noir <command> [arguments] [flags]
 | `noir reach FILE[:LINE]` | 소스 파일에 닿는 엔드포인트 목록                      |
 | `noir query [FILTERS]` | AND 조건 필터로 공격 표면 검색                          |
 | `noir check --policy FILE PATHS...` | [API 정책](@/usage/policies/index.ko.md) |
+| `noir compare PATH --spec FILE` | 구현과 OpenAPI의 요청 필드 비교 |
 
 **관리**
 
@@ -441,6 +442,21 @@ POST /api/users/{id}  src/routes.go:42  go_gin  handler=updateUser@src/users.go:
 이 명령들과 스캔 한 번 후 `--from`으로 질의하는 루프, 에이전트가 알아야 할 주의점을
 정리한 에이전트 스킬이 [`skills/noir/SKILL.md`](https://github.com/owasp-noir/noir/blob/main/skills/noir/SKILL.md)에
 있습니다. 에이전트의 스킬 디렉터리에 복사해 사용하세요.
+
+## Compare
+
+같은 시점의 소스 코드와 지정한 OpenAPI 3.x 또는 Swagger 2.0 문서 한 개를 대조합니다. 명세는 소스 디렉터리 밖에 있어도 됩니다. 디렉터리 안에 있는 다른 명세는 비교 대상에 포함되지 않습니다.
+
+```bash
+noir compare ./src --spec openapi.yaml
+noir compare . --spec docs/api.json -f json
+```
+
+메서드와 경로가 정확히 같은 쌍을 먼저 연결한 뒤 `/orders/:id`와 `/orders/{orderId}`처럼 변수 이름이 다른 경로를 연결합니다. 후보가 여러 개면 `ambiguous`에 후보를 모두 표시합니다.
+
+`summary`에는 일치한 쌍(`matches`), 한쪽에만 있는 경로(`code_only`, `spec_only`), 차이가 확인된 쌍(`mismatched`), 정보가 부족해 판정하지 못한 쌍(`incomplete`), 모호한 후보 그룹 수가 나옵니다. 각 차이에서 양쪽 파일과 확인 가능한 줄 번호, 필드 이름과 위치, 타입, 필수 여부, 허용값을 확인할 수 있습니다. 필드가 없으면 JSON에 `null`로 표시합니다. 분석기가 확인하지 못한 속성은 `unknown`에 나열하며, 같은 필드에서 확인한 차이는 `changed`에 남깁니다.
+
+차이 유무와 관계없이 보고서를 생성하면 종료 코드는 0입니다. 소스 경로 검증 실패는 1, 잘못된 인자, 명세 읽기 실패, 해석할 수 없는 참조 또는 분석 오류는 2입니다. 입력 오류가 발생하면 표준 오류로 원인을 알리고 보고서를 출력하지 않습니다.
 
 ## List
 
