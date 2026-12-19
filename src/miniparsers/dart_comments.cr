@@ -33,7 +33,7 @@ module Noir::DartComments
       elsif chars[i] == '/' && chars[i + 1]? == '*'
         i = append_block_comment(result, chars, i)
       else
-        result << (mask_literals && chars[i] != '\n' ? ' ' : chars[i])
+        result << chars[i]
         i += 1
       end
     end
