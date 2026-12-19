@@ -17,8 +17,8 @@ expected_endpoints << httpz_endpoint("/users/:id", "GET", id_param, [
 ])
 expected_endpoints << httpz_endpoint("/users", "POST", [] of Param, [Callee.new("userStore.insert")])
 expected_endpoints << httpz_endpoint("/users/:id", "DELETE", id_param, [Callee.new("userStore.remove")])
-# `router.all(...)` resolves to GET.
-expected_endpoints << httpz_endpoint("/health", "GET", [] of Param, [Callee.new("res.write")])
+# `router.all(...)` accepts every HTTP method.
+expected_endpoints << httpz_endpoint("/health", "ANY", [] of Param, [Callee.new("res.write")])
 # `router.method("QUERY", ...)` keeps the custom verb.
 expected_endpoints << httpz_endpoint("/cache/:key", "QUERY", [Param.new("key", "", "path")], [Callee.new("cache.purge")])
 # `@"…"` quoted-identifier handler (a reserved word) — the route is captured

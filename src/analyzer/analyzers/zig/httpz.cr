@@ -20,7 +20,7 @@ module Analyzer::Zig
     VERB_METHOD = {
       "get" => "GET", "post" => "POST", "put" => "PUT", "delete" => "DELETE",
       "head" => "HEAD", "patch" => "PATCH", "trace" => "TRACE",
-      "options" => "OPTIONS", "connect" => "CONNECT", "all" => "GET",
+      "options" => "OPTIONS", "connect" => "CONNECT", "all" => "ANY",
     }
 
     GROUP_RE = /(?:var|const)\s+(\w+)\s*=\s*(\w+)\s*\.\s*group\s*\(\s*"([^"]*)"/
