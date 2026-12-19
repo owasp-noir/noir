@@ -141,6 +141,7 @@ module Analyzer::Fsharp
       # O(n) on non-ASCII source (one em-dash defeats single-byte optimization),
       # so the per-character work below — and the literal skip — would be O(n²).
       cleaned_chars = cleaned.chars
+      method_text = mask_fsharp_strings(cleaned_chars)
       # Byte offset of every char position (plus one past the end), computed
       # once in O(n). Lets the loop below hand `Regex#match_at_byte_index` a
       # ready byte offset for the *current* position instead of re-slicing
@@ -318,7 +319,7 @@ module Analyzer::Fsharp
         if bind_match && token_boundary?(cleaned, i)
           path_pattern = bind_match[1]
           match_end = bind_match.end(0)
-          emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, path_pattern, routef: false, include_callee: include_callee, bind: true, newline_offsets: newline_offsets)
+          emit_route(path, content, cleaned, method_text, cleaned_chars, i, scope_stack, path_pattern, routef: false, include_callee: include_callee, bind: true, newline_offsets: newline_offsets)
           i = match_end || (i + 1)
           next
         end
@@ -331,7 +332,7 @@ module Analyzer::Fsharp
         if routef_match && token_boundary?(cleaned, i)
           path_pattern = routef_match[1]
           match_end = routef_match.end(0)
-          emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, path_pattern, routef: true, include_callee: include_callee, newline_offsets: newline_offsets)
+          emit_route(path, content, cleaned, method_text, cleaned_chars, i, scope_stack, path_pattern, routef: true, include_callee: include_callee, newline_offsets: newline_offsets)
           i = match_end || (i + 1)
           next
         end
@@ -346,7 +347,7 @@ module Analyzer::Fsharp
         if route_match && token_boundary?(cleaned, i)
           path_pattern = route_match[1]
           match_end = route_match.end(0)
-          emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, path_pattern, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
+          emit_route(path, content, cleaned, method_text, cleaned_chars, i, scope_stack, path_pattern, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
           i = match_end || (i + 1)
           next
         end
@@ -364,7 +365,7 @@ module Analyzer::Fsharp
           match_end = route_const_match.end(0)
           resolved = resolve_string_constant(ident, string_constants, shared_constants)
           if resolved
-            emit_route(path, content, cleaned, cleaned_chars, i, scope_stack, resolved, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
+            emit_route(path, content, cleaned, method_text, cleaned_chars, i, scope_stack, resolved, routef: false, include_callee: include_callee, newline_offsets: newline_offsets)
           end
           i = match_end || (i + 1)
           next
@@ -510,7 +511,7 @@ module Analyzer::Fsharp
       true
     end
 
-    private def emit_route(path : String, content : String, cleaned : String,
+    private def emit_route(path : String, content : String, cleaned : String, method_text : String,
                            cleaned_chars : Array(Char),
                            offset : Int32, scope_stack : Array(SubRouteScope),
                            path_pattern : String, routef : Bool, include_callee : Bool,
@@ -525,7 +526,7 @@ module Analyzer::Fsharp
       full_url = current_prefix(scope_stack) + url
       full_params = current_prefix_params(scope_stack) + params
 
-      method = find_method_for_route(cleaned, offset)
+      method = find_method_for_route(method_text, offset)
       methods = method ? [method] : (scope_methods(scope_stack) || FALLBACK_METHODS)
 
       line = line_for_offset(newline_offsets, offset)
@@ -824,6 +825,29 @@ module Analyzer::Fsharp
         method = match[1]
       end
       method
+    end
+
+    # Masks string literals while preserving character positions and newlines.
+    # Method-filter detection uses this view so text such as `"POST >=>"`
+    # cannot assign a verb to a route that follows it.
+    private def mask_fsharp_strings(chars : Array(Char)) : String
+      result = String::Builder.new
+      index = 0
+
+      while index < chars.size
+        if chars[index] == '"'
+          finish = skip_string_literal(chars, index)
+          while index < finish
+            result << (chars[index] == '\n' ? '\n' : ' ')
+            index += 1
+          end
+        else
+          result << chars[index]
+          index += 1
+        end
+      end
+
+      result.to_s
     end
 
     # Returns the index just past the string literal that opens at `open_idx`
