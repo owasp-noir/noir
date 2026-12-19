@@ -65,10 +65,7 @@ module Analyzer::Specification
       end
 
       if props = schema["properties"]?.try(&.as_h?)
-        required_names = Set(String).new
-        if entries = schema["required"]?.try(&.as_a?)
-          entries.each { |entry| required_names << name if name = entry.as_s? }
-        end
+        required_names = string_set(schema["required"]?)
         props.each do |name, prop|
           next if read_only_property?(prop)
           add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),
@@ -108,12 +105,7 @@ module Analyzer::Specification
 
       if props_node = schema[YAML::Any.new("properties")]?
         if props = props_node.as_h?
-          required_names = Set(String).new
-          if entries_node = schema[YAML::Any.new("required")]?
-            if entries = entries_node.as_a?
-              entries.each { |entry| required_names << name if name = entry.as_s? }
-            end
-          end
+          required_names = string_set(schema[YAML::Any.new("required")]?)
           props.each do |name, prop|
             next if read_only_property?(prop)
             add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),

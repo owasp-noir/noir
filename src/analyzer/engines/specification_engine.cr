@@ -851,6 +851,20 @@ module Analyzer::Specification
       arr.compact_map(&.as_s?).reject(&.empty?)
     end
 
+    # Required-property lists are queried for every property in a schema.
+    # Convert them once to keep membership checks constant-time.
+    protected def string_set(node : JSON::Any?) : Set(String)
+      values = Set(String).new
+      node.try(&.as_a?).try(&.each) { |entry| values << name if name = entry.as_s? }
+      values
+    end
+
+    protected def string_set(node : YAML::Any?) : Set(String)
+      values = Set(String).new
+      node.try(&.as_a?).try(&.each) { |entry| values << name if name = entry.as_s? }
+      values
+    end
+
     # Lines of every match of `re`, by capture-1 value, in document order, in
     # one pass. `JSON::Any` keeps no positions, so array-shaped configs (Ocelot
     # `Routes[]`, KrakenD `endpoints[]`) find a route's line by its own value;
@@ -960,10 +974,7 @@ module Analyzer::Specification
         raw if raw.is_a?(ParamSchema::Scalar)
       end
       children = properties.try do |props|
-        required = Set(String).new
-        if entries = schema["required"]?.try(&.as_a?)
-          entries.each { |entry| required << name if name = entry.as_s? }
-        end
+        required = string_set(schema["required"]?)
         params = [] of Param
         props.each do |name, property|
           next if read_only_property?(property)
