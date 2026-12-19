@@ -10,3 +10,8 @@ end
 token = ENV["API_TOKEN"]
 first = ARGV[0]
 puts "#{verbose} #{name} #{token} #{first}"
+
+CLI_DOCS = <<-examples
+parser.on("--example", "Documentation only")
+ENV["DOC_TOKEN"]
+examples

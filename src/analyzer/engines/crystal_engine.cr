@@ -361,59 +361,8 @@ module Analyzer::Crystal
       first == '/' || first == '*' || first == '{'
     end
 
-    # Opening token of a Crystal heredoc: `<<-DELIM`, optionally quoted
-    # (`<<-'SQL'`). Crystal accepts lowercase delimiters too, so keep the
-    # identifier gate broad enough for names such as `<<-routes`.
-    # which keeps the matcher from firing on `arr << -value`. The negative
-    # lookbehind rejects a `<<-` that sits inside a string literal
-    # (`"<<-MD"`), so a stray quoted token can't open a phantom heredoc and
-    # blank the rest of the file.
-    HEREDOC_OPEN = /(?<!['"])<<-['"]?([A-Za-z_]\w*)/
-
-    # Crystal heredocs (`<<-DELIM … DELIM`) hold string data, never
-    # executable routing DSL. Real apps embed example code inside them —
-    # Lucky's own guide site documents routing with `get "/me" do … end`
-    # snippets inside `<<-MD … MD` markdown blocks, and noir was emitting
-    # every one of those as a live endpoint (70 of 90 endpoints on the
-    # Lucky website were heredoc examples). Blank out heredoc bodies before
-    # the per-line route/param scan, preserving line count so line numbers
-    # and the indentation-based namespace tracking stay accurate.
-    #
-    # A line that opens several heredocs at once (`foo(<<-A, <<-B)`) is
-    # handled with a FIFO of pending delimiters: A's body comes first, then
-    # B's, each closed by its own terminator.
     protected def mask_crystal_heredocs(lines : Array(String)) : Array(String)
-      return lines unless lines.any?(&.includes?("<<-"))
-
-      pending = [] of String
-      lines.map do |line|
-        if pending.empty?
-          if line.includes?("<<-")
-            Noir::CrystalCalleeExtractor.strip_comment(line).scan(HEREDOC_OPEN) do |match|
-              next unless crystal_code_position?(line, match.begin(0))
-
-              pending << match[1]
-            end
-          end
-          line
-        elsif heredoc_terminator?(line.lstrip, pending.first)
-          pending.shift
-          line
-        else
-          ""
-        end
-      end
-    end
-
-    # A heredoc terminator is the delimiter alone on its (optionally
-    # indented) line, allowed a trailing method/operator chain
-    # (`MD.strip`, `SQL)`). Requiring the next char to be a non-identifier
-    # avoids closing on a body line that merely starts with the delimiter
-    # word (`ENDPOINT` does not terminate `<<-END`).
-    private def heredoc_terminator?(stripped : String, delim : String) : Bool
-      return false unless stripped.starts_with?(delim)
-      rest = stripped[delim.size..]
-      rest.empty? || !(rest[0].alphanumeric? || rest[0] == '_')
+      Noir::CrystalCalleeExtractor.mask_heredoc_bodies(lines)
     end
 
     # Every file under a `public/` directory, plus each extra `{base, folder}`
@@ -710,40 +659,7 @@ module Analyzer::Crystal
     # executable DSL. Callers pass a regex match's byte offset; scan only to
     # that point and track escaped quotes and Crystal's triple-quoted strings.
     protected def crystal_code_position?(content : String, byte_offset : Int32) : Bool
-      quote = nil.as(UInt8?)
-      triple_quoted = false
-      escaped = false
-      offset = 0
-
-      while offset < byte_offset
-        byte = content.byte_at(offset)
-
-        if quote
-          if escaped
-            escaped = false
-          elsif byte == '\\'.ord
-            escaped = true
-          elsif triple_quoted && byte == '"'.ord && content.byte_slice(offset, 3) == "\"\"\""
-            quote = nil
-            triple_quoted = false
-            offset += 3
-            next
-          elsif !triple_quoted && byte == quote
-            quote = nil
-          end
-        elsif byte == '"'.ord && content.byte_slice(offset, 3) == "\"\"\""
-          quote = byte
-          triple_quoted = true
-          offset += 3
-          next
-        elsif byte == '"'.ord || byte == '\''.ord
-          quote = byte
-        end
-
-        offset += 1
-      end
-
-      quote.nil?
+      Noir::CrystalCalleeExtractor.code_position?(content, byte_offset)
     end
 
     # Match the first `verb "/path"` / `verb("/path")` on a comment-stripped

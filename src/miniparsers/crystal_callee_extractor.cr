@@ -19,6 +19,76 @@ module Noir::CrystalCalleeExtractor
 
   RECEIVER_CALL_REGEX = /((?:@{1,2})?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\.[A-Za-z_]\w*[!?=]?)+)\s*(?:\(|\b|$)/
   BARE_CALL_REGEX     = /(?<![.\w:])([a-z_]\w*[!?=]?)(?:\s*\(|(?=\s+(?:[:'"]|@{1,2}[A-Za-z_]|[A-Za-z_]\w*[!?=]?)))/
+  HEREDOC_OPEN        = /(?<!['"])<<-['"]?([A-Za-z_]\w*)/
+
+  # Crystal heredocs contain literal data. Mask their bodies before the
+  # line-based route, parameter, or CLI scans, preserving source line numbers.
+  def mask_heredoc_bodies(lines : Array(String)) : Array(String)
+    return lines unless lines.any?(&.includes?("<<-"))
+
+    pending = [] of String
+    lines.map do |line|
+      if pending.empty?
+        if line.includes?("<<-")
+          strip_comment(line).scan(HEREDOC_OPEN) do |match|
+            next unless code_position?(line, match.begin(0))
+
+            pending << match[1]
+          end
+        end
+        line
+      elsif heredoc_terminator?(line.lstrip, pending.first)
+        pending.shift
+        line
+      else
+        ""
+      end
+    end
+  end
+
+  # True when a byte offset is outside a quoted string on this line.
+  def code_position?(content : String, byte_offset : Int32) : Bool
+    quote = nil.as(UInt8?)
+    triple_quoted = false
+    escaped = false
+    offset = 0
+
+    while offset < byte_offset
+      byte = content.byte_at(offset)
+
+      if quote
+        if escaped
+          escaped = false
+        elsif byte == '\\'.ord
+          escaped = true
+        elsif triple_quoted && byte == '"'.ord && content.byte_slice(offset, 3) == "\"\"\""
+          quote = nil
+          triple_quoted = false
+          offset += 3
+          next
+        elsif !triple_quoted && byte == quote
+          quote = nil
+        end
+      elsif byte == '"'.ord && content.byte_slice(offset, 3) == "\"\"\""
+        quote = byte
+        triple_quoted = true
+        offset += 3
+        next
+      elsif byte == '"'.ord || byte == '\''.ord
+        quote = byte
+      end
+
+      offset += 1
+    end
+
+    quote.nil?
+  end
+
+  private def heredoc_terminator?(stripped : String, delim : String) : Bool
+    return false unless stripped.starts_with?(delim)
+    rest = stripped[delim.size..]
+    rest.empty? || !(rest[0].alphanumeric? || rest[0] == '_')
+  end
 
   def callees_for_body(body : String, file_path : String, start_line : Int32) : Array(Entry)
     entries = [] of Entry

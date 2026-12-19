@@ -58,7 +58,8 @@ module Analyzer::Crystal
         begin
           # Comment-cut first: a doc comment's `ARGV[0]` or `parser.on`
           # example is not the program reading input.
-          lines = read_file_content(path).lines.map { |line| Noir::CrystalCalleeExtractor.strip_comment(line) }
+          source_lines = Noir::CrystalCalleeExtractor.mask_heredoc_bodies(read_file_content(path).lines)
+          lines = source_lines.map { |line| Noir::CrystalCalleeExtractor.strip_comment(line) }
           content = lines.join('\n')
           next unless source_detector.detect(path, content)
           root_url = "cli://#{cli_binary_name(path)}"
