@@ -46,5 +46,9 @@ $routes->environment('development', function ($routes) {
 $routes->group('typed', static function (RouteCollection $routes): void {
     $routes->get('ping', 'Home::index');
 });
+$routeExamples = [
+    '$routes->get("/ghost-ci-string", "Fake::show");',
+    '$routes->group("ghost-ci-group", [], function ($routes) { $routes->get("inside", "Fake::show"); });',
+];
 // $routes->get('dead-line', 'Home::index');
 /* $routes->post('dead-block', 'Home::index'); */
