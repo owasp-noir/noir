@@ -228,6 +228,21 @@ describe Noir::JSHttpRouteExtractor do
       endpoints.map { |endpoint| {endpoint.method, endpoint.url} }.should eq([{"GET", "/dollar"}])
     end
 
+    it "resolves URLPattern paths through local string constants" do
+      code = <<-JS
+        const http = require('http');
+        const userPath = '/api/users/:id';
+        const userPattern = new URLPattern({ pathname: userPath });
+        http.createServer((req, res) => {
+          if (userPattern.test(req.url)) res.end('user');
+        });
+        JS
+
+      endpoints = Noir::JSHttpRouteExtractor.extract("server.js", code)
+      endpoints.map { |endpoint| {endpoint.method, endpoint.url} }.should eq([{"GET", "/api/users/:id"}])
+      endpoints.first.params.map(&.name).should eq(["id"])
+    end
+
     it "follows a core HTTP module loaded with await import" do
       code = <<-JS
         const http = await import('node:http');

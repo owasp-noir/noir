@@ -128,6 +128,7 @@ module Noir
 
     # `const NAME = new URLPattern({ pathname: "/p" })` or `new URLPattern("/p")`.
     URL_PATTERN_DECL = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*(?:\{\s*pathname\s*:\s*)?(['"`])(\/[^'"`]*)\2/
+    URL_PATTERN_CONST_DECL = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URLPattern\s*\(\s*\{\s*pathname\s*:\s*([A-Za-z_$][\w$]*)\b/
     JS_IDENTIFIER_PATTERN = /(?<![\w$.])[A-Za-z_$][\w$]*(?![\w$])/
     JS_EXEC_ALIAS_TEST_PATTERN = /(?<![!.])(?<![\w$])[A-Za-z_$][\w$]*(?![\w$])/
     URL_PATTERN_CALL_SUFFIX = /\A\s*\.\s*(?:test|exec)\s*\(/
@@ -389,8 +390,14 @@ module Noir
       patterns = {} of String => String
       return patterns unless content.includes?("URLPattern")
 
+      constants = JSRouteExtractor.string_constants(content)
       content.scan(URL_PATTERN_DECL) do |match|
         path = normalize_path(match[3])
+        patterns[match[1]] = path unless path.empty?
+      end
+      content.scan(URL_PATTERN_CONST_DECL) do |match|
+        next unless raw_path = constants[match[2]]?
+        path = normalize_path(raw_path)
         patterns[match[1]] = path unless path.empty?
       end
       patterns
