@@ -97,11 +97,11 @@ module Analyzer::Rust
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
-        function_index = build_function_index(root, source)
+        function_index = build_function_index(root, source, test_regions)
         handler_context_cache = {} of String => HandlerContext
-        router_functions = build_router_function_index(root, source)
-        let_router_builders = build_let_call_index(root, source)
-        ambiguous = duplicate_function_names(root, source)
+        router_functions = build_router_function_index(root, source, test_regions)
+        let_router_builders = build_let_call_index(root, source, test_regions)
+        ambiguous = duplicate_function_names(root, source, test_regions)
         merged_router_names = Set(String).new
         mounted_router_names = collect_mounted_router_names(root, source, path, test_regions, let_router_builders, ambiguous, merged_router_names)
         mounted_router_ranges = mounted_router_value_ranges(root, source, path, test_regions, let_router_builders)
@@ -1033,10 +1033,13 @@ module Analyzer::Rust
       function ? Noir::TreeSitter.node_text(function, source) : nil
     end
 
-    private def build_router_function_index(root : LibTreeSitter::TSNode, source : String) : Hash(String, LibTreeSitter::TSNode)
+    private def build_router_function_index(root : LibTreeSitter::TSNode,
+                                            source : String,
+                                            test_regions : Array(Tuple(Int32, Int32))) : Hash(String, LibTreeSitter::TSNode)
       index = {} of String => LibTreeSitter::TSNode
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
+        next if RustEngine.inside_test_region?(node, test_regions)
         name = function_name(node, source)
         body_node = Noir::TreeSitter.field(node, "body")
         next unless name && body_node
@@ -1050,16 +1053,21 @@ module Analyzer::Rust
       name_node ? Noir::TreeSitter.node_text(name_node, source) : nil
     end
 
-    private def build_function_index(root : LibTreeSitter::TSNode, source : String) : Hash(String, LibTreeSitter::TSNode)
+    private def build_function_index(root : LibTreeSitter::TSNode,
+                                     source : String,
+                                     test_regions : Array(Tuple(Int32, Int32))) : Hash(String, LibTreeSitter::TSNode)
       index = {} of String => LibTreeSitter::TSNode
-      build_function_index(root, source, [] of String, index)
+      build_function_index(root, source, test_regions, [] of String, index)
       index
     end
 
     private def build_function_index(node : LibTreeSitter::TSNode,
                                      source : String,
+                                     test_regions : Array(Tuple(Int32, Int32)),
                                      scope : Array(String),
                                      index : Hash(String, LibTreeSitter::TSNode))
+      return if RustEngine.inside_test_region?(node, test_regions)
+
       case Noir::TreeSitter.node_type(node)
       when "function_item"
         name_node = Noir::TreeSitter.field(node, "name")
@@ -1080,7 +1088,7 @@ module Analyzer::Rust
 
         nested_scope = scope + [Noir::TreeSitter.node_text(name_node, source)]
         Noir::TreeSitter.each_named_child(body_node) do |child|
-          build_function_index(child, source, nested_scope, index)
+          build_function_index(child, source, test_regions, nested_scope, index)
         end
       when "impl_item", "trait_item"
         # A method is `Type::method`, never reachable by a bare name, so it
@@ -1088,7 +1096,7 @@ module Analyzer::Rust
         return
       else
         Noir::TreeSitter.each_named_child(node) do |child|
-          build_function_index(child, source, scope, index)
+          build_function_index(child, source, test_regions, scope, index)
         end
       end
     end
@@ -1213,12 +1221,15 @@ module Analyzer::Rust
                                                line : Int32? = nil) : HandlerContext?
       source = read_file_content(candidate)
       context = nil.as(HandlerContext?)
+      test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
         function = if line
-                     top_level_fn_at(root, line)
+                     top_level_fn_at(root, line).try do |candidate|
+                       candidate unless RustEngine.inside_test_region?(candidate, test_regions)
+                     end
                    else
-                     build_function_index(root, source)[function_name]?
+                     build_function_index(root, source, test_regions)[function_name]?
                    end
         if function
           context = handler_context_for_function(function, source, candidate, include_callee)
@@ -1349,7 +1360,7 @@ module Analyzer::Rust
         begin
           test_regions = RustEngine.collect_cfg_test_regions(src)
           Noir::TreeSitter.parse_rust(src) do |root|
-            let_calls = build_let_call_index(root, src)
+            let_calls = build_let_call_index(root, src, test_regions)
             collect_cross_router_edges(root, src, base, primary_module(fpath), fpath, test_regions, let_calls, edges)
           end
         rescue e
@@ -1548,11 +1559,14 @@ module Analyzer::Rust
     # Function names that appear more than once in a file (e.g. a top-level
     # `fn router` plus a nested `mod x { fn router }`). Bare-name routing
     # machinery can't tell them apart, so cross-nest relocation skips them.
-    private def duplicate_function_names(root : LibTreeSitter::TSNode, source : String) : Set(String)
+    private def duplicate_function_names(root : LibTreeSitter::TSNode,
+                                         source : String,
+                                         test_regions : Array(Tuple(Int32, Int32))) : Set(String)
       seen = Set(String).new
       dups = Set(String).new
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
+        next if RustEngine.inside_test_region?(node, test_regions)
         if name = function_name(node, source)
           dups.add(name) unless seen.add?(name)
         end
@@ -1562,10 +1576,13 @@ module Analyzer::Rust
 
     # Map `let VAR = <call>` bindings to their call node so a `.nest("/p", VAR)`
     # can be resolved back to the router-builder fn it calls.
-    private def build_let_call_index(root : LibTreeSitter::TSNode, source : String) : Hash(String, LibTreeSitter::TSNode)
+    private def build_let_call_index(root : LibTreeSitter::TSNode,
+                                     source : String,
+                                     test_regions : Array(Tuple(Int32, Int32))) : Hash(String, LibTreeSitter::TSNode)
       index = {} of String => LibTreeSitter::TSNode
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "let_declaration"
+        next if RustEngine.inside_test_region?(node, test_regions)
         pattern = Noir::TreeSitter.field(node, "pattern")
         value = Noir::TreeSitter.field(node, "value")
         next unless pattern && value
