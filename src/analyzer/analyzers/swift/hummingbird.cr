@@ -1023,9 +1023,11 @@ module Analyzer::Swift
       # Extract query parameters from request.uri.queryParameters
       if line.includes?("request.uri.queryParameters.get(") ||
          line.includes?("request.uri.queryParameters[")
-        match = line.match(/request\.uri\.queryParameters\.get\(\s*["']([^"']+)["']\s*\)/) ||
-                line.match(/request\.uri\.queryParameters\[\s*["']([^"']+)["']\s*\]/)
-        if match
+        line.scan(/request\.uri\.queryParameters\.get\(\s*["']([^"']+)["']\s*\)/) do |match|
+          query_name = match[1]
+          endpoint.push_param(Param.new(query_name, "", "query"))
+        end
+        line.scan(/request\.uri\.queryParameters\[\s*["']([^"']+)["']\s*\]/) do |match|
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
@@ -1038,8 +1040,7 @@ module Analyzer::Swift
 
       # Extract headers from request.headers
       if line.includes?("request.headers[")
-        match = line.match(/request\.headers\[\s*["']([^"']+)["']\s*\]/)
-        if match
+        line.scan(/request\.headers\[\s*["']([^"']+)["']\s*\]/) do |match|
           header_name = match[1]
           endpoint.push_param(Param.new(header_name, "", "header"))
         end
@@ -1047,8 +1048,7 @@ module Analyzer::Swift
 
       # Extract cookies from request.cookies
       if line.includes?("request.cookies[")
-        match = line.match(/request\.cookies\[\s*["']([^"']+)["']\s*\]/)
-        if match
+        line.scan(/request\.cookies\[\s*["']([^"']+)["']\s*\]/) do |match|
           cookie_name = match[1]
           endpoint.push_param(Param.new(cookie_name, "", "cookie"))
         end
@@ -1057,9 +1057,8 @@ module Analyzer::Swift
       # Extract path parameters from context.parameters.require / .get
       if line.includes?("context.parameters.require(") ||
          line.includes?("context.parameters.get(")
-        match = line.match(/context\.parameters\.(require|get)\(\s*["']([^"']+)["']\s*\)/)
-        if match
-          param_name = match[2]
+        line.scan(/context\.parameters\.(?:require|get)\(\s*["']([^"']+)["']\s*\)/) do |match|
+          param_name = match[1]
           if !existing_path_params.includes?(param_name)
             endpoint.push_param(Param.new(param_name, "", "path"))
             existing_path_params.add(param_name)
