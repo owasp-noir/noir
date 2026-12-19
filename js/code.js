@@ -1,0 +1,139 @@
+/* Highlight code, then give every block a language label and a copy button. */
+(function () {
+  "use strict";
+
+  if (window.hljs && typeof window.hljs.highlightAll === "function") {
+    // Keep plain output free of guessed syntax labels.
+    document.querySelectorAll(".prose pre > code:not([class])").forEach(function (code) {
+      code.classList.add("nohighlight");
+    });
+    window.hljs.highlightAll();
+  }
+
+  var COPY_ICON = '<svg class="ic ic-copy" aria-hidden="true"><use href="#i-copy"/></svg>';
+  var CHECK_ICON = '<svg class="ic ic-check" aria-hidden="true"><use href="#i-check"/></svg>';
+
+  var T = window.NOIR_I18N || {};
+  var COPY = T.copy || "Copy";
+  var COPIED = T.copied || "Copied";
+  var COPY_MANUAL = T.copyManual || "Press Ctrl C";
+
+  function labelFor(code) {
+    var match = /(?:^|\s)language-([\w+#-]+)/.exec(code.className || "");
+    if (match) return match[1];
+    return "code";
+  }
+
+  /* The async Clipboard API rejects on an unfocused document and does not
+     exist outside a secure context, so keep the old execCommand path as a
+     fallback rather than telling the reader to copy it by hand. */
+  function legacyCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:absolute;left:-9999px;top:0";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+
+  function bindCopy(btn, getText) {
+    var label = btn.querySelector("span");
+    var initial = label.textContent;
+    var resetTimer = null;
+    btn.addEventListener("click", function () {
+      var text = getText();
+      var done = function (ok) {
+        label.textContent = ok ? COPIED : COPY_MANUAL;
+        if (ok) btn.setAttribute("data-copied", "");
+        clearTimeout(resetTimer);
+        resetTimer = setTimeout(function () {
+          btn.removeAttribute("data-copied");
+          label.textContent = initial;
+        }, 1800);
+      };
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(
+          function () { done(true); },
+          function () { done(legacyCopy(text)); }
+        );
+      } else {
+        done(legacyCopy(text));
+      }
+    });
+  }
+
+  // Pre-rendered panels already have a header and a specific copy target.
+  document.querySelectorAll("[data-copy-code]").forEach(function (btn) {
+    var code = btn.closest(".code-block").querySelector("pre code");
+    bindCopy(btn, function () { return code.textContent; });
+    btn.hidden = false;
+  });
+
+  var share = document.querySelector(".copy-link");
+  if (share) {
+    share.hidden = false;
+    bindCopy(share, function () { return location.href; });
+  }
+
+  /* :not(.mermaid) matters. The mermaid shortcode emits <pre class="mermaid">
+     inside .prose, so a bare ".prose pre" wraps every diagram in a code block
+     with a bogus "CODE" label and a Copy button that copies the rendered SVG's
+     node labels. */
+  document.querySelectorAll(".prose pre:not(.mermaid)").forEach(function (pre) {
+    if (pre.parentElement && pre.parentElement.classList.contains("code-block")) return;
+
+    var code = pre.querySelector("code");
+    var wrap = document.createElement("div");
+    wrap.className = "code-block";
+    pre.parentNode.insertBefore(wrap, pre);
+
+    var head = document.createElement("div");
+    head.className = "code-block-head";
+
+    var lang = document.createElement("span");
+    lang.className = "code-lang";
+    var syntax = code ? labelFor(code) : "code";
+    lang.textContent = pre.getAttribute("aria-label") || syntax;
+
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "code-copy";
+    btn.innerHTML = COPY_ICON + CHECK_ICON + '<span class="code-copy-label"></span>';
+    btn.querySelector(".code-copy-label").textContent = COPY;
+    btn.querySelector("span").setAttribute("aria-live", "polite");
+
+    bindCopy(btn, function () { return (code || pre).innerText; });
+
+    var icon = /^(bash|sh|shell|console|powershell)$/.test(syntax) ? "terminal-2" : "code";
+    head.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-' + icon + '"/></svg>';
+    head.appendChild(lang);
+    head.appendChild(btn);
+    wrap.appendChild(head);
+    wrap.appendChild(pre);
+  });
+
+  /* Tables get a horizontal scroller so a wide flag matrix scrolls inside its
+     own frame instead of pushing the page out past the viewport on a phone. */
+  document.querySelectorAll(".prose > table").forEach(function (table) {
+    var wrap = document.createElement("div");
+    wrap.className = "table-scroll";
+    table.parentNode.insertBefore(wrap, table);
+    wrap.appendChild(table);
+  });
+
+  /* Anchor links on headings. */
+  document.querySelectorAll(".prose h2[id], .prose h3[id], .prose h4[id]").forEach(function (h) {
+    if (h.querySelector(".heading-anchor")) return;
+    var a = document.createElement("a");
+    a.className = "heading-anchor";
+    a.href = "#" + h.id;
+    a.textContent = "#";
+    a.setAttribute("aria-label", T.permalink || "Link to this section");
+    h.appendChild(a);
+  });
+})();
