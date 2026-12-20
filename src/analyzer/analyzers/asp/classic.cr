@@ -496,61 +496,57 @@ module Analyzer::Asp
     private def strip_vbscript_comments(content : String, blank_strings : Bool = false) : String
       return content unless content.includes?('\'') || (blank_strings && content.includes?('"')) || content.matches?(REM_COMMENT_CANDIDATE_RE)
 
-      chars = content.chars
+      bytes = content.to_slice
       in_string = false
       in_comment = false
       statement_start = true
       index = 0
 
-      String.build do |io|
-        while index < chars.size
-          char = chars[index]
-          if char == '\n'
+      String.build(content.bytesize) do |io|
+        while index < bytes.size
+          byte = bytes[index]
+          if byte == '\n'.ord
             in_comment = false
             in_string = false
             statement_start = true
-            io << char
+            io.write_byte(byte)
             index += 1
             next
           end
 
           if in_comment
-            char.bytesize.times { io << ' ' }
+            io.write_byte(' '.ord.to_u8)
             index += 1
             next
           end
 
           if in_string
-            if char == '"'
+            if byte == '"'.ord
               in_string = false
               statement_start = false
             end
-            if blank_strings
-              char.bytesize.times { io << ' ' }
-            else
-              io << char
-            end
+            io.write_byte(blank_strings ? ' '.ord.to_u8 : byte)
             index += 1
             next
           end
 
-          case char
-          when '"'
+          case byte
+          when '"'.ord
             in_string = true
             statement_start = false
-            io << (blank_strings ? ' ' : char)
-          when '\''
+            io.write_byte(blank_strings ? ' '.ord.to_u8 : byte)
+          when '\''.ord
             in_comment = true
-            char.bytesize.times { io << ' ' }
+            io.write_byte(' '.ord.to_u8)
           else
-            if statement_start && !char.ascii_whitespace? && rem_comment_at?(chars, index)
+            if statement_start && !ascii_whitespace_byte?(byte) && rem_comment_at?(bytes, index)
               in_comment = true
-              io << ' '
+              io.write_byte(' '.ord.to_u8)
             else
-              io << char
-              if char == ':'
+              io.write_byte(byte)
+              if byte == ':'.ord
                 statement_start = true
-              elsif !char.ascii_whitespace?
+              elsif !ascii_whitespace_byte?(byte)
                 statement_start = false
               end
             end
@@ -560,12 +556,18 @@ module Analyzer::Asp
       end
     end
 
-    private def rem_comment_at?(chars : Array(Char), index : Int32) : Bool
-      return false if index + 3 > chars.size
-      return false unless chars[index].downcase == 'r' && chars[index + 1].downcase == 'e' && chars[index + 2].downcase == 'm'
+    private def ascii_whitespace_byte?(byte : UInt8) : Bool
+      byte == ' '.ord || (byte >= 0x09_u8 && byte <= 0x0D_u8)
+    end
 
-      following = chars[index + 3]?
-      following.nil? || following.ascii_whitespace?
+    private def rem_comment_at?(bytes : Slice(UInt8), index : Int32) : Bool
+      return false if index + 3 > bytes.size
+      return false unless (bytes[index] == 'r'.ord || bytes[index] == 'R'.ord) &&
+                          (bytes[index + 1] == 'e'.ord || bytes[index + 1] == 'E'.ord) &&
+                          (bytes[index + 2] == 'm'.ord || bytes[index + 2] == 'M'.ord)
+      return true if index + 3 == bytes.size
+
+      ascii_whitespace_byte?(bytes[index + 3])
     end
   end
 end

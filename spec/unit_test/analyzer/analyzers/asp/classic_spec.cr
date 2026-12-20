@@ -74,6 +74,9 @@ describe "Classic ASP request method detection" do
       <p>café 🧪 Request.QueryString("ghost")</p>
       <%
       Response.Write "l'été"
+      ' café Request.QueryString("commented")
+      Rem café Request.QueryString("rem")
+      : Rem café Request.QueryString("inline")
       value = Request.QueryString("real")
       %>
       ASP
