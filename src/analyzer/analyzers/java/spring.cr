@@ -718,9 +718,10 @@ module Analyzer::Java
     end
 
     private def merge_route_condition_params(parameters : Array(Param), condition_params : Array(Param))
+      seen = Set(Tuple(String, String)).new
+      parameters.each { |param| seen << {param.name, param.param_type} }
       condition_params.each do |param|
-        next if parameters.any? { |existing| existing.name == param.name && existing.param_type == param.param_type }
-        parameters << param
+        parameters << param if seen.add?({param.name, param.param_type})
       end
     end
 
