@@ -250,17 +250,19 @@ module Analyzer::Php
     SUPERGLOBAL_READ_RE  = /\$_(GET|POST|REQUEST|SERVER|COOKIE|FILES)\s*\[\s*(['"])([^'"]+)\2\s*\]/
     FILTER_INPUT_READ_RE = /filter_input\s*\(\s*INPUT_(GET|POST|REQUEST|SERVER|COOKIE)\s*,\s*(['"])([^'"]+)\2/
 
-    # Each `$_GET['x']` / `filter_input(INPUT_GET, 'x')` read in `code`, as
-    # the superglobal's name without `$_` (`GET`, `SERVER`, ...) and the key.
-    # A double-quoted PHP key that interpolates a variable is dynamic, not a
-    # literal input name.
-    protected def each_superglobal_read(code : String, & : String, String ->) : Nil
+    # Each executable `$_GET['x']` / `filter_input(INPUT_GET, 'x')` read in
+    # `code`, as the superglobal's name without `$_` and the key. The lexer
+    # rejects route-shaped text in comments and strings when supplied. A
+    # double-quoted PHP key that interpolates a variable is dynamic.
+    protected def each_superglobal_read(code : String, lexer : Noir::PhpLexer? = nil, offset : Int32 = 0, & : String, String ->) : Nil
       code.scan(SUPERGLOBAL_READ_RE) do |m|
+        next if lexer && !lexer.in_code?(offset + m.begin(0))
         if input_name = php_input_name_value(m[3], m[2])
           yield m[1], input_name
         end
       end
       code.scan(FILTER_INPUT_READ_RE) do |m|
+        next if lexer && !lexer.in_code?(offset + m.begin(0))
         if input_name = php_input_name_value(m[3], m[2])
           yield m[1], input_name
         end
@@ -529,15 +531,35 @@ module Analyzer::Php
     # First-level keys read off `json_vars` in `code`, in first-seen order:
     # `$data['orderId']` (array style) or `$json->orderId` (object style).
     # `$data['customer']['email']` is the `customer` key, and a method call
-    # (`$json->toArray()`) is not a key.
-    protected def php_json_keys(code : String, json_vars : Array(String), lexer : Noir::PhpLexer? = nil) : Array(String)
+    # (`$json->toArray()`) is not a key. Scan once for any variable access;
+    # compiling and running a separate whole-source regex for each decoded
+    # variable made large handlers scale with both file size and variable count.
+    PHP_JSON_KEY_READ_RE = /\$(\w+)\s*(?:\[\s*['"]([^'"\]]+)['"]\s*\]|->\s*([A-Za-z_]\w*)(?!\w|\s*\())/
+
+    protected def php_json_keys(code : String, json_vars : Array(String), lexer : Noir::PhpLexer? = nil, offset : Int32 = 0) : Array(String)
+      return [] of String if json_vars.empty?
+
+      variables = json_vars.to_set
+      seen = Set(Tuple(String, String)).new
+      keys_by_variable = {} of String => Array(String)
+      code.scan(PHP_JSON_KEY_READ_RE) do |m|
+        variable = m[1]
+        next unless variables.includes?(variable)
+        next if lexer && !lexer.in_code?(offset + m.begin(0))
+        name = m[2]? || m[3]?
+        next unless name
+
+        next unless seen.add?({variable, name})
+        (keys_by_variable[variable] ||= [] of String) << name
+      end
+
+      # Keep the established variable order (and each variable's source
+      # order), even when reads from decoded values are interleaved.
       keys = [] of String
-      json_vars.each do |var|
-        escaped = Regex.escape(var)
-        code.scan(/\$#{escaped}\s*(?:\[\s*['"]([^'"\]]+)['"]\s*\]|->\s*([A-Za-z_]\w*)(?!\w|\s*\())/) do |m|
-          next if lexer && !lexer.in_code?(m.begin(0))
-          name = m[1]? || m[2]?
-          keys << name if name && !keys.includes?(name)
+      seen_names = Set(String).new
+      json_vars.each do |variable|
+        keys_by_variable[variable]?.try do |variable_keys|
+          variable_keys.each { |name| keys << name if seen_names.add?(name) }
         end
       end
       keys

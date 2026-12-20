@@ -1,5 +1,4 @@
 require "../../engines/php_engine"
-require "../../../utils/call_fold"
 require "../../../utils/char_offsets"
 require "./php_switch_routes"
 
@@ -14,7 +13,8 @@ module Analyzer::Php
     ALLOW_PATTERNS_RE = Regex.union(["$_GET", "$_POST", "$_REQUEST", "$_SERVER", "$_COOKIE", "$_FILES", "filter_input"])
 
     # The raw request body: `file_get_contents('php://input')`.
-    PHP_INPUT_READ = %q(file_get_contents\s*\(\s*['"]php://input['"]\s*\))
+    PHP_INPUT_READ    = %q(file_get_contents\s*\(\s*['"]php://input['"]\s*\))
+    PHP_INPUT_READ_RE = /#{PHP_INPUT_READ}/
     # `$raw = file_get_contents('php://input');`, possibly wrapped in a call
     # such as `trim(` — captures the variable holding the body.
     PHP_INPUT_VAR_RE = /\$(\w+)\s*=\s*(?:\w+\s*\(\s*)*#{PHP_INPUT_READ}/
@@ -278,14 +278,15 @@ module Analyzer::Php
       has_superglobals = content.includes?("$_") || content.includes?("filter_input")
       has_json_body = content.includes?("php://input")
       if has_superglobals || has_json_body
-        code = php_code(content)
+        lexer = Noir::PhpLexer.new(content)
+        code = lexer.without_comments
         # Pure-PHP still emits a GET pseudo-endpoint per file even when no
-        # superglobals are present. Only the per-line param walk is gated.
-        scan_superglobal_reads(code, params_query, params_body, methods) if has_superglobals
+        # superglobals are present. Only the input-reference walk is gated.
+        scan_superglobal_reads(code, params_query, params_body, methods, lexer) if has_superglobals
 
         # A JSON API reads its body from `php://input` instead of `$_POST`.
         if has_json_body
-          json_keys = php_input_json_keys(code)
+          json_keys = php_input_json_keys(code, lexer)
           if json_keys
             methods << "POST"
             json_keys.each { |name| params_body << Param.new(name, "", "json") }
@@ -352,20 +353,16 @@ module Analyzer::Php
     end
 
     # Every superglobal read in `code`, which has its comments blanked
-    # already, so the fold needs no cutting; it joins a wrapped
-    # `filter_input(` / `INPUT_GET,` / `'q'` / `)` read.
     private def scan_superglobal_reads(code : String,
                                        params_query : Array(Param),
                                        params_body : Array(Param),
-                                       methods : Array(String))
-      Noir::CallFold.fold(code.lines) { |l| l }.each do |line|
-        if line.matches?(ALLOW_PATTERNS_RE)
-          each_superglobal_read(line) do |source, name|
-            apply_param_reference(source, name, params_query, params_body, methods)
-          end
-        end
-      rescue
-        next
+                                       methods : Array(String),
+                                       lexer : Noir::PhpLexer? = nil,
+                                       offset : Int32 = 0)
+      return unless ALLOW_PATTERNS_RE.matches?(code)
+
+      each_superglobal_read(code, lexer, offset) do |source, name|
+        apply_param_reference(source, name, params_query, params_body, methods)
       end
     end
 
@@ -410,20 +407,28 @@ module Analyzer::Php
     #
     # Only the first level is reported: `$data['customer']['email']` is the
     # `customer` key. A method call (`$json->toArray()`) is not a key.
-    private def php_input_json_keys(code : String) : Array(String)?
-      json_vars = php_input_json_vars(code)
-      json_vars && php_json_keys(code, json_vars, Noir::PhpLexer.new(code))
+    private def php_input_json_keys(code : String, lexer : Noir::PhpLexer, offset : Int32 = 0) : Array(String)?
+      json_vars = php_input_json_vars(code, lexer, offset)
+      json_vars && php_json_keys(code, json_vars, lexer, offset)
     end
 
     # Variables holding the decoded JSON body, or nil when `code` does not
     # read the request body at all.
-    private def php_input_json_vars(code : String) : Array(String)?
-      raw_vars = code.scan(PHP_INPUT_VAR_RE).map(&.[1])
-      json_vars = code.scan(PHP_INPUT_JSON_VAR_RE).map(&.[1])
-      return if raw_vars.empty? && json_vars.empty? && !code.matches?(/#{PHP_INPUT_READ}/)
+    private def php_input_json_vars(code : String, lexer : Noir::PhpLexer, offset : Int32 = 0) : Array(String)?
+      body_read = code.scan(PHP_INPUT_READ_RE).any? { |match| lexer.in_code?(offset + match.begin(0)) }
+      return unless body_read
+
+      raw_vars = code.scan(PHP_INPUT_VAR_RE).compact_map do |match|
+        match[1] if lexer.in_code?(offset + match.begin(0))
+      end
+      json_vars = code.scan(PHP_INPUT_JSON_VAR_RE).compact_map do |match|
+        match[1] if lexer.in_code?(offset + match.begin(0))
+      end
 
       raw_vars.uniq.each do |raw|
-        code.scan(/\$(\w+)\s*=\s*json_decode\s*\(\s*\$#{Regex.escape(raw)}\b/) { |m| json_vars << m[1] }
+        code.scan(/\$(\w+)\s*=\s*json_decode\s*\(\s*\$#{Regex.escape(raw)}\b/) do |match|
+          json_vars << match[1] if lexer.in_code?(offset + match.begin(0))
+        end
       end
       json_vars.uniq
     end

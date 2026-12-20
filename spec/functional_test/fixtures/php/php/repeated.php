@@ -7,3 +7,4 @@ $data1 = $_POST['data'];
 $data2 = filter_input(INPUT_POST, 'data');  // repeated form param (via filter_input)
 $token = $_COOKIE['token'];
 $token2 = $_COOKIE['token'];           // repeated cookie (goes to both query and body)
+$example = 'Example source: $_GET["quoted_only"]';
