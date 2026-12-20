@@ -1215,7 +1215,7 @@ module Noir
             list_paths = decode_path_list(arg, source, strings)
             # A positional verb list (`route(PATH, ["GET", "POST"])` in
             # Bottle, Sanic and Lambda Powertools) is the methods.
-            positional_methods = decode_method_list(arg, source) if list_paths.empty?
+            positional_methods = decode_method_list(arg, source, strings, string_lists) if list_paths.empty?
           end
         when "keyword_argument"
           name = Noir::TreeSitter.field(arg, "name")
