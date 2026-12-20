@@ -363,6 +363,8 @@ module Noir
     # — mount calls such as `app.include_router(router, prefix="/v1")`.
     # Comments and docstrings are not calls, so they never match.
     def extract_attribute_calls(source : String, attributes : Array(String)) : Array(AttributeCall)
+      return [] of AttributeCall unless attributes.any? { |attribute| source.includes?(attribute) }
+
       calls = [] of AttributeCall
       Noir::TreeSitter.parse_python(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
