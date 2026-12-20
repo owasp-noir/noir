@@ -45,8 +45,7 @@ module Analyzer::Java
       # project_root => [RegisterEdge]
       edges_by_root = Hash(String, Array(RegisterEdge)).new
 
-      all_files().each do |path|
-        next unless path.ends_with?(".#{JAVA_EXTENSION}")
+      get_files_by_extension(".#{JAVA_EXTENSION}").each do |path|
         next if JavaEngine.test_path?(base_relative_path(path))
 
         content = read_file_content(path)
