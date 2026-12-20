@@ -92,6 +92,21 @@
     btn.hidden = false;
   });
 
+  // Parse each header variant once and clone it off the live page.
+  var headers = {};
+  function blockHeader(icon) {
+    if (!headers[icon]) {
+      var head = document.createElement("div");
+      head.className = "code-block-head";
+      head.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-' + icon + '"/></svg>' +
+        '<span class="code-lang"></span><button type="button" class="code-copy">' +
+        COPY_ICON + CHECK_ICON + '<span class="code-copy-label" aria-live="polite"></span></button>';
+      head.querySelector(".code-copy-label").textContent = COPY;
+      headers[icon] = head;
+    }
+    return headers[icon].cloneNode(true);
+  }
+
   /* :not(.mermaid) matters. The mermaid shortcode emits <pre class="mermaid">
      inside .prose, so a bare ".prose pre" wraps every diagram in a code block
      with a bogus "CODE" label and a Copy button that copies the rendered SVG's
@@ -100,30 +115,15 @@
     if (pre.parentElement && pre.parentElement.classList.contains("code-block")) return;
 
     var code = pre.querySelector("code");
+    var syntax = code ? labelFor(code) : "code";
+    var icon = /^(bash|sh|shell|console|powershell)$/.test(syntax) ? "terminal-2" : "code";
+    var head = blockHeader(icon);
+    head.querySelector(".code-lang").textContent = pre.getAttribute("aria-label") || syntax;
+
     var wrap = document.createElement("div");
     wrap.className = "code-block";
-    pre.parentNode.insertBefore(wrap, pre);
-
-    var head = document.createElement("div");
-    head.className = "code-block-head";
-
-    var lang = document.createElement("span");
-    lang.className = "code-lang";
-    var syntax = code ? labelFor(code) : "code";
-    lang.textContent = pre.getAttribute("aria-label") || syntax;
-
-    var btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "code-copy";
-    btn.innerHTML = COPY_ICON + CHECK_ICON + '<span class="code-copy-label"></span>';
-    btn.querySelector(".code-copy-label").textContent = COPY;
-    btn.querySelector("span").setAttribute("aria-live", "polite");
-
-    var icon = /^(bash|sh|shell|console|powershell)$/.test(syntax) ? "terminal-2" : "code";
-    head.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-' + icon + '"/></svg>';
-    head.appendChild(lang);
-    head.appendChild(btn);
     wrap.appendChild(head);
+    pre.replaceWith(wrap);
     wrap.appendChild(pre);
   });
 
