@@ -3157,6 +3157,8 @@ module Noir
       # Files without any of those markers cannot host one — skip the
       # regex scans on the vast majority of JS/TS files.
       return static_paths unless content_matches?(content, STATIC_MOUNT_MARKER)
+      code = Noir::JSLiteralScanner.blank_literals(content, preserve_template_expressions: true)
+      return static_paths unless content_matches?(code, STATIC_MOUNT_MARKER)
 
       # Bundled/minified assets occasionally carry a `.use(`/`.register(`
       # substring from packed library code; never run the static-mount
@@ -3165,6 +3167,7 @@ module Noir
       # The mount regexes read call arguments; a comment between them must
       # not hide the path (and a commented-out mount must not count).
       content = strip_js_comments(content)
+      code = Noir::JSLiteralScanner.blank_literals(content, preserve_template_expressions: true)
 
       want_express = framework.nil? || framework == :express
       want_koa = framework.nil? || framework == :koa
@@ -3178,6 +3181,7 @@ module Noir
         # app.use(express.static('public'))
         # router.use('/static', express.static('public'))
         content.scan(/(\w+)\.use\s*\(\s*['"]([^'"]+)['"]\s*,\s*(?:express\.)?static\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
+          next unless static_mount_match_in_code?(code, match, /(?:express\.)?static\s*\(/)
           directory = {"static_path" => match[2], "file_path" => match[3]}
           static_site(directory, content, match, true) if include_site
           static_paths << directory
@@ -3185,6 +3189,7 @@ module Noir
 
         # app.use(express.static('public')) - no prefix, serves at root
         content.scan(/(\w+)\.use\s*\(\s*(?:express\.)?static\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
+          next unless static_mount_match_in_code?(code, match, /(?:express\.)?static\s*\(/)
           directory = {"static_path" => "/", "file_path" => match[2]}
           static_site(directory, content, match, false) if include_site
           static_paths << directory
@@ -3196,6 +3201,7 @@ module Noir
         # app.use(serve('public'))
         # app.use(serve('./static'))
         content.scan(/(?:app|router|\w+)\.use\s*\(\s*serve\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
+          next unless static_mount_match_in_code?(code, match, /\bserve\s*\(/)
           static_paths << {
             "static_path" => "/",
             "file_path"   => match[1],
@@ -3205,6 +3211,7 @@ module Noir
         # Koa patterns with koa-mount + koa-static:
         # app.use(mount('/static', serve('public')))
         content.scan(/(?:app|router|\w+)\.use\s*\(\s*mount\s*\(\s*['"]([^'"]+)['"]\s*,\s*serve\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
+          next unless static_mount_match_in_code?(code, match, /\bmount\s*\([\s\S]*\bserve\s*\(/)
           static_paths << {
             "static_path" => match[1],
             "file_path"   => match[2],
@@ -3216,6 +3223,7 @@ module Noir
         # Fastify patterns:
         # fastify.register(require('@fastify/static'), { root: path.join(__dirname, 'public'), prefix: '/public/' })
         content.scan(/(?:fastify|app|server)\.register\s*\([^{]*\{[^}]*root\s*:\s*[^,}]*['"]([^'"]+)['"][^}]*prefix\s*:\s*['"]([^'"]+)['"]/) do |match|
+          next unless static_mount_match_in_code?(code, match, /\.register\s*\([\s\S]*\broot\s*:[\s\S]*\bprefix\s*:/)
           static_paths << {
             "static_path" => match[2],
             "file_path"   => match[1],
@@ -3224,6 +3232,7 @@ module Noir
 
         # Also try reverse order (prefix first, then root)
         content.scan(/(?:fastify|app|server)\.register\s*\([^{]*\{[^}]*prefix\s*:\s*['"]([^'"]+)['"][^}]*root\s*:\s*[^,}]*['"]([^'"]+)['"]/) do |match|
+          next unless static_mount_match_in_code?(code, match, /\.register\s*\([\s\S]*\bprefix\s*:[\s\S]*\broot\s*:/)
           static_paths << {
             "static_path" => match[1],
             "file_path"   => match[2],
@@ -3236,6 +3245,7 @@ module Noir
         # server.get(/\/public\/.*/, restify.plugins.serveStatic({directory: './public'}))
         # Try to extract the path from the regex pattern first
         content.scan(/(?:server|app)\.(?:get|use)\s*\(\s*\/\\?\/([^\/]+)\/[^,]*,\s*restify\.plugins\.serveStatic\s*\(\s*\{[^}]*directory\s*:\s*['"]([^'"]+)['"]/) do |match|
+          next unless static_mount_match_in_code?(code, match, /restify\.plugins\.serveStatic\s*\(/)
           static_paths << {
             "static_path" => "/#{match[1]}",
             "file_path"   => match[2],
@@ -3244,6 +3254,7 @@ module Noir
 
         # Fallback: If no path in regex, use directory name as path
         content.scan(/(?:server|app)\.(?:get|use)\s*\([^,]*,\s*restify\.plugins\.serveStatic\s*\(\s*\{[^}]*directory\s*:\s*['"]\.?\/?([\w-]+)['"]\s*\}/) do |match|
+          next unless static_mount_match_in_code?(code, match, /restify\.plugins\.serveStatic\s*\(/)
           dir_name = match[1]
           # Check if this is already captured (exact match on directory name)
           unless static_paths.any? { |s| s["file_path"] == dir_name || s["file_path"].ends_with?("/#{dir_name}") }
@@ -3259,6 +3270,7 @@ module Noir
         # NestJS patterns typically use ServeStaticModule in app.module.ts
         # ServeStaticModule.forRoot({ rootPath: join(__dirname, '..', 'public'), serveRoot: '/static' })
         content.scan(/ServeStaticModule\.forRoot\s*\(\s*\{[^}]*rootPath\s*:[^,}]*['"]([^'"]+)['"][^}]*serveRoot\s*:\s*['"]([^'"]+)['"]/) do |match|
+          next unless static_mount_match_in_code?(code, match, /ServeStaticModule\.forRoot\s*\([\s\S]*\brootPath\s*:[\s\S]*\bserveRoot\s*:/)
           static_paths << {
             "static_path" => match[2],
             "file_path"   => match[1],
@@ -3267,6 +3279,7 @@ module Noir
 
         # Also try reverse order for NestJS
         content.scan(/ServeStaticModule\.forRoot\s*\(\s*\{[^}]*serveRoot\s*:\s*['"]([^'"]+)['"][^}]*rootPath\s*:[^,}]*['"]([^'"]+)['"]/) do |match|
+          next unless static_mount_match_in_code?(code, match, /ServeStaticModule\.forRoot\s*\([\s\S]*\bserveRoot\s*:[\s\S]*\brootPath\s*:/)
           static_paths << {
             "static_path" => match[1],
             "file_path"   => match[2],
@@ -3275,6 +3288,16 @@ module Noir
       end
 
       static_paths
+    end
+
+    # The extraction regexes need literal contents to capture mount paths, so
+    # run them over source text and reject matches whose starting token was
+    # blanked as a string, regex, template text or comment.
+    private def self.static_mount_match_in_code?(code : String, match : Regex::MatchData, signature : Regex) : Bool
+      start = match.byte_begin(0)
+      stop = match.byte_end(0)
+      return false if start >= code.bytesize || code.to_slice[start] == ' '.ord.to_u8
+      code.byte_slice(start, stop - start).matches?(signature)
     end
   end
 end

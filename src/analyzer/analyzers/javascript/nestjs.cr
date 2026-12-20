@@ -81,7 +81,20 @@ module Analyzer::Javascript
     # Extensions worth scanning for cross-file enum/object constants —
     # the enum may live in a `.ts` file even when the route-scan pass only
     # walks `.js`, so cast a wide net here.
-    GLOBAL_LITERAL_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]
+    GLOBAL_LITERAL_EXTENSIONS    = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]
+    GLOBAL_LITERAL_EXTENSION_SET = GLOBAL_LITERAL_EXTENSIONS.map(&.downcase).to_set
+
+    # Keep the original scan order because colliding project constants use
+    # the first definition as their fallback. Re-filtering `all_files` in
+    # each pre-pass made every Nest scan walk the full file map several times,
+    # even though only JS/TS sources can contribute here.
+    @nest_project_files : Array(String)? = nil
+
+    private def nest_project_files : Array(String)
+      @nest_project_files ||= all_files.select do |path|
+        GLOBAL_LITERAL_EXTENSION_SET.includes?(File.extname(path).downcase)
+      end
+    end
 
     protected def route_placeholder_pattern : Regex
       Noir::URLPath::COLON_WORD
@@ -102,13 +115,26 @@ module Analyzer::Javascript
     # or an exported object literal so most files are skipped outright.
     private def collect_global_literal_values : LiteralValues
       acc = LiteralValues.new
-      all_files.each do |path|
-        next unless GLOBAL_LITERAL_EXTENSIONS.any? { |ext| path.ends_with?(ext) }
+      ambiguous = Set(String).new
+      nest_project_files.each do |path|
+        next if ignored_nest_path?(path)
         content = read_file_content(path)
         next unless content.includes?("enum ") || content.includes?("as const") || content.matches?(EXPORTED_OBJECT_CONST)
-        local = extract_literal_values(content)
+        local = extract_literal_values(Noir::JSRouteExtractor.strip_js_comments(content))
         local.each do |key, value|
-          next if !key.includes?(".") || acc.has_key?(key)
+          next unless key.includes?(".")
+          next if ambiguous.includes?(key)
+          if previous = acc[key]?
+            if previous != value || acc.unread.includes?(key) != local.unread.includes?(key)
+              # The global table is only a fallback when the importing file
+              # cannot bind a symbol precisely. A same-named enum/object in a
+              # second app must not silently borrow the first app's route.
+              acc.delete(key)
+              acc.unread.delete(key)
+              ambiguous << key
+            end
+            next
+          end
           acc[key] = value
           acc.unread << key if local.unread.includes?(key)
         end
@@ -125,21 +151,25 @@ module Analyzer::Javascript
     private def collect_versioning_configs : Array(Tuple(String, VersioningConfig))
       configs = [] of Tuple(String, VersioningConfig)
       bootstraps = [] of String
-      all_files.each do |path|
-        next unless GLOBAL_LITERAL_EXTENSIONS.any? { |ext| path.ends_with?(ext) }
+      nest_project_files.each do |path|
         next if ignored_nest_path?(path)
         content = read_file_content(path)
-        versioning = content.includes?("enableVersioning")
-        next unless versioning || content.includes?("NestFactory")
-        code = Noir::JSRouteExtractor.strip_js_comments(content)
+        # Keep the original cheap gate for ordinary source files. The
+        # comment/string-aware pass is only needed when a candidate marker
+        # appears somewhere in the file.
+        next unless content.includes?("enableVersioning") || content.includes?("NestFactory")
+        source = Noir::JSRouteExtractor.strip_js_comments(content)
+        code = Noir::JSLiteralScanner.blank_literals(source, preserve_template_expressions: true)
+        versioning = code.includes?("enableVersioning")
+        next unless versioning || code.includes?("NestFactory")
         bootstraps << path if code.matches?(NEST_BOOTSTRAP_CALL)
         next unless versioning
         literal_values = nil
         code.scan(/\.enableVersioning\s*\(/) do |match|
           open_paren = match.end(0) - 1
-          next unless close_paren = Noir::JSRouteExtractor.find_matching_paren(code, open_paren)
-          literal_values ||= file_literal_values(code, path)
-          configs << {path, parse_versioning_options(code[(open_paren + 1)...close_paren], literal_values)}
+          next unless close_paren = Noir::JSRouteExtractor.find_matching_paren(source, open_paren)
+          literal_values ||= file_literal_values(source, path)
+          configs << {path, parse_versioning_options(source[(open_paren + 1)...close_paren], literal_values)}
         end
       rescue
         next
@@ -443,8 +473,8 @@ module Analyzer::Javascript
     private def nest_app_roots : Array(String)
       @nest_app_roots ||= begin
         roots = discover_js_project_roots(app_root_markers, NEST_CONFIG_BASENAMES)
-        all_files.each do |file|
-          next unless File.basename(file) == "project.json"
+        get_files_by_basename("project.json").each do |file|
+          next if ignored_nest_path?(file)
           next unless read_file_content(file).matches?(/"projectType"\s*:\s*"application"/)
           add_project_root(roots, File.dirname(file))
         rescue
@@ -505,8 +535,8 @@ module Analyzer::Javascript
 
     private def project_constants : Hash(String, String)
       table = {} of String => String
-      all_files.each do |path|
-        next unless GLOBAL_LITERAL_EXTENSIONS.any? { |ext| path.ends_with?(ext) }
+      nest_project_files.each do |path|
+        next if ignored_nest_path?(path)
         content = read_file_content(path)
         next unless content.includes?("const ")
         content.scan(PROJECT_CONST_RE) { |match| table[match[1]] ||= match[2].strip }
@@ -596,7 +626,7 @@ module Analyzer::Javascript
     # A controller listed by several modules is served once per mount path,
     # and also at its plain path when a module that lists it is not mounted.
     private def apply_router_module_prefixes(result : Array(Endpoint))
-      files = all_files.select { |path| GLOBAL_LITERAL_EXTENSIONS.any? { |ext| path.ends_with?(ext) } && !ignored_nest_path?(path) }
+      files = nest_project_files.reject { |path| ignored_nest_path?(path) }
       # {module file, module name} => full mount path
       mounts = [] of Tuple(String, String, String?, Bool)
       files.each do |path|
@@ -851,6 +881,7 @@ module Analyzer::Javascript
       # `app.e2e-spec.ts` is the Nest CLI's e2e suite name.
       relative.includes?(".test.") || relative.includes?(".spec.") || relative.includes?(".e2e-spec.") ||
         relative.includes?("/__tests__/") || relative.includes?("/__mocks__/") ||
+        relative.includes?("/functional_test/fixtures/") || relative.includes?("/unit_test/fixtures/") ||
         relative.includes?("/test/fixtures/") || relative.includes?("/tests/fixtures/")
     end
 
@@ -1121,9 +1152,10 @@ module Analyzer::Javascript
     # a named const (see `exclude_array_source`).
     private def extract_global_prefix_config(content : String, path : String) : GlobalPrefixConfig?
       literal_values = file_literal_values(content, path)
+      code = Noir::JSLiteralScanner.blank_literals(content, preserve_template_expressions: true)
 
       unread = nil
-      content.scan(/\.setGlobalPrefix\s*\(/) do |match|
+      code.scan(/\.setGlobalPrefix\s*\(/) do |match|
         open_paren = (match.end(0) || 0) - 1
         next if open_paren < 0
 
