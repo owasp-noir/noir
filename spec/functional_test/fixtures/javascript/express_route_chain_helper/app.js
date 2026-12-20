@@ -50,8 +50,11 @@ function reassignBase(app, base, h) {
   app.route(base).get(h);
 }
 
-// `.all()` is not forwarded; a non-Route link or `?.` leaves the chain to
-// the parser.
+function optionalReceiver(app, base, h) {
+  app?.route(`${base}/optional-receiver`).get(h);
+}
+
+// `.all()` is not forwarded; a non-Route link leaves the chain to the parser.
 function odd(app, base, h) {
   app.route(base).all(h).get(h).post(h);
   app.route(`${base}/odd`).get(h).foo(h).put(h);
@@ -74,6 +77,7 @@ aliases(app, '/zzz', ok);
 legacy(app, '/legacy', legacyCtl);
 both(app, '/one', ok);
 reassignRouter(app, '/rr', ok);
+optionalReceiver(app, '/m', ok);
 reassignBase(app, '/rb', ok);
 odd(app, '/m', ok);
 
