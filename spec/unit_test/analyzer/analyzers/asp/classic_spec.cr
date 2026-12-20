@@ -128,6 +128,40 @@ describe "Classic ASP request method detection" do
     get.params.map(&.name).should eq(["inside", "page"])
   end
 
+  it "keeps query, form, cookie, server-variable and wrapper reads distinct" do
+    endpoints = classic_endpoints({"collections.asp" => <<-ASP})
+      <%
+      query = Request.QueryString("q")
+      body = Request.Form.Item("csrf")
+      cookie = Request.Cookies("session")
+      header = Request.ServerVariables("HTTP_X_FORWARDED_FOR")
+      fallback = Request("fallback")
+      wrapped = getRequest("wrapped")
+      %>
+      ASP
+
+    get = endpoints.find! { |endpoint| endpoint.method == "GET" }
+    get.params.map { |param| {param.name, param.param_type} }.should eq([
+      {"q", "query"},
+      {"fallback", "query"},
+      {"wrapped", "query"},
+      {"session", "cookie"},
+      {"x-forwarded-for", "header"},
+    ])
+
+    post = endpoints.find! { |endpoint| endpoint.method == "POST" }
+    post.params.map { |param| {param.name, param.param_type} }.should eq([
+      {"csrf", "form"},
+      {"fallback", "form"},
+      {"wrapped", "form"},
+      {"q", "query"},
+      {"fallback", "query"},
+      {"wrapped", "query"},
+      {"session", "cookie"},
+      {"x-forwarded-for", "header"},
+    ])
+  end
+
   it "keeps Unicode markup out of the server-code request scan" do
     endpoints = classic_endpoints({"unicode.asp" => <<-ASP})
       <p>café 🧪 Request.QueryString("ghost")</p>
