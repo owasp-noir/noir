@@ -1670,6 +1670,35 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
+  it "tracks ServeMux aliases from local bindings and typed parameters" do
+    source = <<-GO
+      package main
+      import "net/http"
+      type fakeMux struct{}
+      func (fakeMux) HandleFunc(string, any) {}
+      func aliases() {
+          base := http.NewServeMux()
+          first := base
+          second := first
+          second.HandleFunc("GET /alias", live)
+
+          fake := fakeMux{}
+          notMux := fake
+          notMux.HandleFunc("/not-a-mux", live)
+      }
+      func parameterAlias(base *http.ServeMux) {
+          alias := base
+          alias.HandleFunc("POST /parameter-alias", live)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"GET", "/alias"},
+      {"POST", "/parameter-alias"},
+    ].sort)
+  end
+
   it "does not treat a shadowed net/http import as the package" do
     source = <<-GO
       package main
