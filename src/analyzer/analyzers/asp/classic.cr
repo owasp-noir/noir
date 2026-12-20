@@ -492,7 +492,7 @@ module Analyzer::Asp
         end
       end
 
-      String.build do |io|
+      String.build(size) do |io|
         range_index = 0
         position = 0
         while position < size
