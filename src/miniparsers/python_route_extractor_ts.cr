@@ -1238,8 +1238,8 @@ module Noir
         end
       end
       paths = list_paths.size > 1 && path == list_paths.first ? list_paths : [path]
-      paths.uniq!
-      methods.uniq!
+      deduplicate_route_values(paths)
+      deduplicate_route_values(methods)
       {router_name, attr_name, paths, methods, keywords, rule_wrapper}
     end
 
@@ -1326,6 +1326,21 @@ module Noir
         end
       end
       methods
+    end
+
+    private def deduplicate_route_values(values : Array(String)) : Nil
+      index = 0
+      while index < values.size
+        next_index = index + 1
+        while next_index < values.size
+          if values[index] == values[next_index]
+            values.delete_at(next_index)
+          else
+            next_index += 1
+          end
+        end
+        index += 1
+      end
     end
   end
 end
