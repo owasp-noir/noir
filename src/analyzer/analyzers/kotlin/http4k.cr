@@ -23,6 +23,7 @@ module Analyzer::Kotlin
       kotlin_sources = [] of Tuple(String, String, String)
       route_sources = [] of Tuple(String, String, String)
       contract_sources = [] of Tuple(String, String, String)
+      local_constants_by_path = Hash(String, Hash(String, String)).new
       project_constants = ConstantIndex.new
       contract_routes_by_base = Hash(String, Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Route, String}))).new do |hash, key|
         hash[key] = Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Route, String})).new
@@ -36,8 +37,11 @@ module Analyzer::Kotlin
         if content.includes?(HTTP4K_MARKER) || content.includes?("bindContract")
           code = Noir::KotlinSourceMask.visible(content)
           source = {path, base, content}
-          route_sources << source if code.includes?(HTTP4K_MARKER)
-          contract_sources << source if code.includes?("bindContract")
+          is_route_source = code.includes?(HTTP4K_MARKER)
+          is_contract_source = code.includes?("bindContract")
+          route_sources << source if is_route_source
+          contract_sources << source if is_contract_source
+          local_constants_by_path[path] = constants if is_route_source || is_contract_source
         end
       end
       KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
@@ -52,7 +56,7 @@ module Analyzer::Kotlin
         module_root = Noir::PathScope.marker_root(path, base, {"/src/main/kotlin/", "/src/"}) || File.dirname(path)
         string_constants = project_constants.constants_for(base)
         local_constants = project_constants.for_source(
-          base, content, Noir::TreeSitterHttp4kExtractor.extract_string_constants(content)
+          base, content, local_constants_by_path[path]? || Hash(String, String).new
         )
         Noir::TreeSitterHttp4kExtractor.extract_contract_route_functions(
           content, string_constants, include_callees: include_callee, local_constants: local_constants
@@ -68,14 +72,18 @@ module Analyzer::Kotlin
       mounts_by_base = Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Mount, String})).new do |hash, key|
         hash[key] = [] of {Noir::TreeSitterHttp4kExtractor::Mount, String}
       end
+      contract_routes_by_module = Hash(Tuple(String, String), Hash(String, Array(Noir::TreeSitterHttp4kExtractor::Route))).new
       route_sources.each do |path, base, content|
         module_root = Noir::PathScope.marker_root(path, base, {"/src/main/kotlin/", "/src/"}) || File.dirname(path)
         string_constants = project_constants.constants_for(base)
         local_constants = project_constants.for_source(
-          base, content, Noir::TreeSitterHttp4kExtractor.extract_string_constants(content)
+          base, content, local_constants_by_path[path]? || Hash(String, String).new
         )
         contract_candidates = contract_routes_by_base[base]? || Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Route, String})).new
-        contract_routes = contract_routes_for_module(contract_candidates, module_root)
+        contract_key = {base, module_root}
+        contract_routes = contract_routes_by_module[contract_key]? || begin
+          contract_routes_by_module[contract_key] = contract_routes_for_module(contract_candidates, module_root)
+        end
         local_mounts = [] of Noir::TreeSitterHttp4kExtractor::Mount
         Noir::TreeSitterHttp4kExtractor.extract_routes(
           content, string_constants, include_callees: include_callee, contract_routes: contract_routes,
