@@ -3,15 +3,18 @@ require "../../../../spec_helper"
 require "../../../../../src/models/code_locator"
 require "../../../../../src/analyzer/analyzers/asp/classic"
 
-private def classic_method_endpoints(source : String) : Array(Endpoint)
+private def classic_endpoints(files : Hash(String, String)) : Array(Endpoint)
   temp_dir = File.tempname("noir_asp_method")
   Dir.mkdir_p(temp_dir)
-  path = File.join(temp_dir, "method.asp")
-  File.write(path, source)
 
   locator = CodeLocator.instance
   locator.clear_all
-  locator.register_file(path, source)
+  files.each do |name, source|
+    path = File.join(temp_dir, name)
+    Dir.mkdir_p(File.dirname(path))
+    File.write(path, source)
+    locator.register_file(path, source)
+  end
 
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(temp_dir)])
@@ -23,7 +26,7 @@ end
 
 describe "Classic ASP request method detection" do
   it "detects POST guarded by Request.ServerVariables.Item" do
-    endpoints = classic_method_endpoints(<<-ASP)
+    endpoints = classic_endpoints({"method.asp" => <<-ASP})
       <%
       If Request.ServerVariables.Item("REQUEST_METHOD") = "POST" Then
         Response.Write "posted"
@@ -35,12 +38,31 @@ describe "Classic ASP request method detection" do
   end
 
   it "does not infer POST from request-method text in a VBScript string" do
-    endpoints = classic_method_endpoints(<<-ASP)
+    endpoints = classic_endpoints({"method.asp" => <<-ASP})
       <%
       Response.Write "Request.ServerVariables.Item(""REQUEST_METHOD"") = ""POST"""
       %>
       ASP
 
     endpoints.map(&.method).should eq(["GET"])
+  end
+
+  it "only treats an explicitly self-posting method=post form as POST" do
+    endpoints = classic_endpoints({
+      "default-method.asp"  => %(<form action=""></form>),
+      "get-method.asp"      => %(<form method="GET" action=""></form>),
+      "data-attributes.asp" => %(<form data-method="post" data-action=""></form>),
+      "post-method.asp"     => %(<form method=POST action=""></form>),
+      "other-target.asp"    => %(<form method="post" action="/handler.asp"></form>),
+    })
+
+    endpoints.map { |endpoint| "#{endpoint.method} #{endpoint.url}" }.sort.should eq([
+      "GET /data-attributes.asp",
+      "GET /default-method.asp",
+      "GET /get-method.asp",
+      "GET /other-target.asp",
+      "GET /post-method.asp",
+      "POST /post-method.asp",
+    ])
   end
 end
