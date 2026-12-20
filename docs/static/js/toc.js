@@ -124,14 +124,15 @@
     if (visible.size) {
       // Topmost heading currently inside the band wins.
       var topId = null;
+      var target = null;
       visible.forEach(function (id) {
         if (topId === null || order[id] < order[topId]) topId = id;
+        if (visible.size > 1 && headings[order[id]].matches(":target")) target = headings[order[id]];
       });
       // Two cards can share a row. Prefer the actual anchor when their
       // headings cross the band together, even if the jump did not scroll.
-      var target = location.hash && prose.querySelector(":target");
       lastId = topId;
-      if (target && visible.has(target.id)) {
+      if (target && target.id !== topId) {
         var first = headings[order[topId]];
         if (target.getBoundingClientRect().top === first.getBoundingClientRect().top) lastId = target.id;
       }
