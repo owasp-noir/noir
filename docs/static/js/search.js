@@ -55,9 +55,13 @@
         }).map(function (item) {
           var title = String(item.title || "");
           var content = String(item.content || "");
+          // Hwaro normally emits single spaces. Keep raw offsets for ranking
+          // if another producer supplies irregular whitespace.
+          var snippet = content.replace(/\s+/g, " ").trim();
           return {
             title: title,
-            content: content,
+            snippet: snippet,
+            normalized: snippet === content,
             url: resolve(item.url || item.permalink),
             lowerTitle: title.toLowerCase(),
             lowerContent: content.toLowerCase()
@@ -88,9 +92,9 @@
     return out.replace(new RegExp("(" + escapeRe(escapeHtml(query)) + ")", "gi"), "<mark>$1</mark>");
   }
 
-  function snippet(content, query) {
-    var body = String(content || "").replace(/\s+/g, " ").trim();
-    var i = body.toLowerCase().indexOf(query.toLowerCase());
+  function snippet(hit, query) {
+    var body = hit.item.snippet;
+    var i = hit.item.normalized ? hit.offset : body.toLowerCase().indexOf(query.toLowerCase());
     if (i === -1) return body.slice(0, 160);
     var start = Math.max(0, i - 60);
     var end = Math.min(body.length, i + query.length + 110);
@@ -112,7 +116,7 @@
       var ti = item.lowerTitle.indexOf(ql);
       var ci = item.lowerContent.indexOf(ql);
       if (ti === -1 && ci === -1) continue;
-      hits.push({ item: item, score: ti !== -1 ? 1000 - ti : 500 - Math.min(ci, 400) });
+      hits.push({ item: item, offset: ci, score: ti !== -1 ? 1000 - ti : 500 - Math.min(ci, 400) });
     }
 
     hits.sort(function (a, b) { return b.score - a.score; });
@@ -131,7 +135,7 @@
       var url = h.item.url;
       return '<a class="search-result" role="option" aria-selected="false" id="search-result-' + n + '" href="' + escapeHtml(url) + '">' +
         "<strong>" + mark(h.item.title || "Untitled", q) + "</strong>" +
-        "<span>" + mark(snippet(h.item.content, q), q) + "</span>" +
+        "<span>" + mark(snippet(h, q), q) + "</span>" +
         "</a>";
     }).join("");
     active = -1;
