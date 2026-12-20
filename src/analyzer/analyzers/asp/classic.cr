@@ -218,13 +218,25 @@ module Analyzer::Asp
       # a bare `Request(...)` read could resolve to it, or when it posts
       # to itself — the dominant Classic ASP shape, where one URL both
       # renders the form on GET and handles it on POST.
-      posts = saw_form_read || ambiguous.present? || code_without_strings.matches?(POST_METHOD_RE) || self_posting_form?(raw, path)
+      posts = saw_form_read || ambiguous.present? || post_method_request?(code, code_without_strings) || self_posting_form?(raw, path)
       return unless posts
 
       # QueryString remains available on POST requests too. Keep query
       # params on both methods when this page handles form submissions.
       post_params = unique_params(body + query + cookies + headers)
       urls.each { |url| @result << Endpoint.new(url, "POST", post_params, details) }
+    end
+
+    # The method name and value are VBScript string literals, so the match
+    # must run against `code`. A match whose first token was blanked is inside
+    # a string and is only an example, not a request-method check.
+    private def post_method_request?(code : String, code_without_strings : String) : Bool
+      code.scan(POST_METHOD_RE) do |match|
+        start = match.byte_begin(0)
+        return true if code.byte_at(start) == code_without_strings.byte_at(start)
+      end
+
+      false
     end
 
     # First-level keys read off a JSON body, in first-seen order.
