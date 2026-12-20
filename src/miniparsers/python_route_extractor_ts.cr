@@ -57,6 +57,7 @@ module Noir
 
     record AttributeCall, attribute : String, args : Array(String), keywords : Hash(String, String),
       literals : Set(String) = Set(String).new, receiver : String = ""
+    record ModuleLiterals, strings : Hash(String, String), string_lists : Hash(String, Array(String))
 
     # Process-wide memo: same CodeLocator source buffer is often fed to
     # decorations + blueprints (and to multiple framework analyzers).
@@ -64,6 +65,7 @@ module Noir
     @@blueprint_memo = Hash(UInt64, Array(BlueprintDecl)).new
     @@request_param_memo = Hash(UInt64, Array(Tuple(String, String))).new
     @@module_string_memo = Hash(UInt64, Hash(String, String)).new
+    @@module_literal_memo = Hash(UInt64, ModuleLiterals).new
     @@attribute_call_memo = Hash(UInt64, Array(AttributeCall)).new
     @@memo_mutex = Mutex.new
 
@@ -73,6 +75,7 @@ module Noir
         @@blueprint_memo.clear
         @@request_param_memo.clear
         @@module_string_memo.clear
+        @@module_literal_memo.clear
         @@attribute_call_memo.clear
       end
     end
@@ -133,11 +136,11 @@ module Noir
                                  pathless : Bool = false,
                                  bare_routers : Array(String)? = nil,
                                  rule_wrappers : Bool = false) : Array(Decoration)
-      strings = module_strings(root, source)
-      string_lists = module_string_lists(root, source, strings)
+      literals = module_literals(root, source)
       Noir::TreeSitter.walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "decorated_definition"
-        collect_decorations(node, source, router_names, extra_attributes, results, bare_route, pathless, bare_routers, rule_wrappers, strings, string_lists)
+        collect_decorations(node, source, router_names, extra_attributes, results, bare_route, pathless, bare_routers,
+          rule_wrappers, literals.strings, literals.string_lists)
       end
       results
     end
@@ -159,7 +162,7 @@ module Noir
                                 module_names : Array(String),
                                 results : Array(BlueprintDecl) = [] of BlueprintDecl) : Array(BlueprintDecl)
       allowed = module_names.to_set
-      strings = module_strings(root, source)
+      strings = module_literals(root, source).strings
       Noir::TreeSitter.walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "assignment"
         name_node = Noir::TreeSitter.field(node, "left")
@@ -907,6 +910,21 @@ module Noir
         end
       end
       lists
+    end
+
+    private def module_literals(root : LibTreeSitter::TSNode, source : String) : ModuleLiterals
+      key = ExtractionResultCache.key(source, "python_module_literals")
+      if cached = @@memo_mutex.synchronize { @@module_literal_memo[key]? }
+        return cached
+      end
+
+      strings_key = ExtractionResultCache.key(source, "module_string_constants")
+      strings = @@memo_mutex.synchronize { @@module_string_memo[strings_key]? } || module_strings(root, source)
+      literals = ModuleLiterals.new(strings, module_string_lists(root, source, strings))
+      @@memo_mutex.synchronize do
+        ExtractionResultCache.store_capped(@@module_string_memo, strings_key, strings)
+        ExtractionResultCache.store_capped(@@module_literal_memo, key, literals)
+      end
     end
 
     private def static_string_list(node : LibTreeSitter::TSNode, source : String,
