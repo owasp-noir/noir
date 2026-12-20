@@ -86,10 +86,8 @@
     return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
 
-  function mark(text, query) {
-    var out = escapeHtml(text);
-    if (!query) return out;
-    return out.replace(new RegExp("(" + escapeRe(escapeHtml(query)) + ")", "gi"), "<mark>$1</mark>");
+  function mark(text, pattern) {
+    return escapeHtml(text).replace(pattern, "<mark>$&</mark>");
   }
 
   function snippet(hit, query) {
@@ -131,11 +129,12 @@
     }
 
     input.setAttribute("aria-expanded", "true");
+    var pattern = new RegExp(escapeRe(escapeHtml(q)), "gi");
     results.innerHTML = hits.map(function (h, n) {
       var url = h.item.url;
       return '<a class="search-result" role="option" aria-selected="false" id="search-result-' + n + '" href="' + escapeHtml(url) + '">' +
-        "<strong>" + mark(h.item.title || "Untitled", q) + "</strong>" +
-        "<span>" + mark(snippet(h, q), q) + "</span>" +
+        "<strong>" + mark(h.item.title || "Untitled", pattern) + "</strong>" +
+        "<span>" + mark(snippet(h, q), pattern) + "</span>" +
         "</a>";
     }).join("");
     active = -1;
