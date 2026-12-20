@@ -415,13 +415,13 @@ module Noir
           object = Noir::TreeSitter.field(function, "object") || return
           attr = Noir::TreeSitter.field(function, "attribute") || return
           object_name = Noir::TreeSitter.node_text(object, source)
-          return "json" if (object_name == name || request_names.try { |known| known.includes?(object_name) } == true) && Noir::TreeSitter.node_text(attr, source) == direct_json_method
+          return "json" if (object_name == name || request_names.try(&.includes?(object_name)) == true) && Noir::TreeSitter.node_text(attr, source) == direct_json_method
         end
         return unless Noir::TreeSitter.node_type(receiver) == "attribute"
         object = Noir::TreeSitter.field(receiver, "object") || return
         attr = Noir::TreeSitter.field(receiver, "attribute") || return
         object_name = Noir::TreeSitter.node_text(object, source)
-        if object_name == name || request_names.try { |known| known.includes?(object_name) } == true
+        if object_name == name || request_names.try(&.includes?(object_name)) == true
           return REQUEST_PARAM_ATTRIBUTES[Noir::TreeSitter.node_text(attr, source)]?
         end
       end
@@ -905,8 +905,8 @@ module Noir
       nil
     end
 
-    NO_STRINGS = {} of String => String
-    NO_STRING_LISTS = {} of String => Array(String)
+    NO_STRINGS                    = {} of String => String
+    NO_STRING_LISTS               = {} of String => Array(String)
     MODULE_STRING_LIST_ASSIGNMENT = /(?m)^[A-Za-z_]\w*(?:\s*:[^=\n]+)?\s*=\s*(?:\(\s*)?[\[\{\(]/
 
     # Module-level `NAME = <string expression>` bindings, read top down so a
