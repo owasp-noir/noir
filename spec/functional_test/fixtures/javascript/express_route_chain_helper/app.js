@@ -50,8 +50,7 @@ function reassignBase(app, base, h) {
   app.route(base).get(h);
 }
 
-// `.all()` is not forwarded; a non-Route link or `?.` leaves the chain to
-// the parser.
+// `.all()` is not forwarded; a non-Route link leaves the chain to the parser.
 function odd(app, base, h) {
   app.route(base).all(h).get(h).post(h);
   app.route(`${base}/odd`).get(h).foo(h).put(h);

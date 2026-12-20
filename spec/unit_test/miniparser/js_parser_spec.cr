@@ -45,6 +45,26 @@ describe Noir::JSParser do
     end
   end
 
+  it "parses optional-chain route registrations while rejecting an optional HTTP client call" do
+    code = <<-JS
+      const express = require('express');
+      const app = express();
+      app?.get('/health', handler);
+      app.route('/books')?.get(handler);
+      const axios = require('axios');
+      axios?.get('/outbound', handler);
+      JS
+
+    routes = Noir::JSParser.new(code).parse_routes
+    routes.map { |route| "#{route.method} #{route.raw_path}" }.sort!.should eq(["GET /books", "GET /health"])
+  end
+
+  it "keeps a ternary decimal literal separate from optional chaining" do
+    tokens = Noir::JSLexer.new("const ratio = value?.3:0").tokenize
+    tokens.map(&.value).should contain("?")
+    tokens.map(&.value).should contain(".3")
+  end
+
   describe "TypeScript type arguments" do
     it "reads a route whose verb carries type arguments" do
       code = <<-TS

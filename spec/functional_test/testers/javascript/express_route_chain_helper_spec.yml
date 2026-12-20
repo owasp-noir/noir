@@ -2,10 +2,10 @@
 # its path from the call site, like the verb-call form. The arrow that
 # rebinds `base`, a path the call site does not spell out and a router
 # mounted in the same file or never mounted register nothing. A literal
-# route on the chain's line is kept. A reassigned parameter, a non-Route
-# link or `?.` leave the chain to the parser; `.all()` is not forwarded.
+# route on the chain's line is kept. A reassigned parameter or a non-Route
+# link leave the chain to the parser; optional route links are kept.
 fixture: fixtures/javascript/express_route_chain_helper/
-counts: {techs: 1, endpoints: 32}
+counts: {techs: 1, endpoints: 33}
 endpoints:
   - url: "/archive/health"
     method: "GET"
@@ -81,6 +81,8 @@ endpoints:
     method: "GET"
   - url: "/m"
     method: "POST"
+  - url: "/m/opt"
+    method: "GET"
   - url: "/status"
     method: "GET"
   - url: "/status"

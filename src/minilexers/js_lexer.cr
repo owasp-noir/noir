@@ -112,6 +112,19 @@ module Noir
             add_token(:unknown, "#")
             advance
           end
+        when '?'
+          # `app?.get(...)` and `app.route(... )?.get(...)` have the same
+          # member-call shape as their non-optional counterparts for route
+          # extraction. Keep the dot's source position and omit only the
+          # optional-chain marker. `?.` cannot start a decimal literal.
+          if peek == '.' && !(@position + 2 < @size && char_at(@position + 2).ascii_number?)
+            @tokens << JSToken.new(:dot, ".", @position + 1)
+            advance
+            advance
+          else
+            add_token(:unknown, "?")
+            advance
+          end
         when '/'
           if peek == '/' && !JSLiteralScanner.url_slashes?(@chars, @position) # Single line comment
             skip_line_comment

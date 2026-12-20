@@ -25,6 +25,11 @@ describe Analyzer::Javascript::RouteHelperScanner do
     forwards.first.path_arg.should eq 1
   end
 
+  it "forwards optional route-chain links through the call-site path" do
+    forwards = chain_forwards("function resource(app, base, handler) {\n  app.route(`${base}/opt`)?.get(handler);\n}\n")
+    summary(forwards).should eq [{"get", "${base}/opt", 2, true}]
+  end
+
   it "keeps direct chains after non-ASCII literals and whitespace" do
     chain_forwards("function resource(app, base, handler) {\n  const label = '🙂';\n\u00A0  app.route(base).get(handler);\n}\n").size.should eq 1
   end
