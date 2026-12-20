@@ -355,11 +355,11 @@ module Noir
         decode_string(node, source)
       when "concatenated_string"
         parts = [] of String
-        Noir::TreeSitter.each_named_child(node) { |child| parts << (request_param_key(child, source) || return) }
+        Noir::TreeSitter.each_named_child(node) { |child| parts << (request_param_key(child, source, strings) || return) }
         parts.join unless parts.empty?
       when "parenthesized_expression"
         Noir::TreeSitter.first_named_child(node).try do |child|
-          Noir::TreeSitter.descend { request_param_key(child, source) }
+          Noir::TreeSitter.descend { request_param_key(child, source, strings) }
         end
       end
     end
