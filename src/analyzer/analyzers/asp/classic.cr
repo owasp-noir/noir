@@ -25,7 +25,8 @@ module Analyzer::Asp
     # `<!-- #include file="..." -->`. Most real code puts a space after
     # `<!--`, and `virtual=` is web-root-absolute while `file=` is
     # relative to the including file.
-    INCLUDE_RE = /<!--\s*#include\s+(file|virtual)\s*=\s*["']([^"']+)["']\s*-->/i
+    INCLUDE_RE           = /<!--\s*#include\s+(file|virtual)\s*=\s*["']([^"']+)["']\s*-->/i
+    INCLUDE_CANDIDATE_RE = /#include/i
 
     # Server code lives in `<% %>` / `<%= %>` or a `runat="server"`
     # script block; `<%@ %>` is a page directive, not code.
@@ -109,7 +110,7 @@ module Analyzer::Asp
 
       files.each do |path|
         content = read_file_content(path)
-        next unless content.includes?("#include")
+        next unless content.matches?(INCLUDE_CANDIDATE_RE)
 
         directory = File.dirname(path)
         base = configured_base_for(path)
