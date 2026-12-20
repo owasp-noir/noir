@@ -2,7 +2,7 @@
 # endpoint. A page is also POST when it reads the form collection, a
 # bare `Request(...)` that could resolve to it, or the raw body.
 fixture: fixtures/asp/classic/
-counts: {techs: 1, endpoints: 13}
+counts: {techs: 1, endpoints: 17}
 endpoints:
   # `<%@ %>` directive skipped; commented-out reads and client-side
   # <script> are not server code, so `legacy_id` / `clientside` must not
@@ -67,6 +67,17 @@ endpoints:
   # A JavaScript template literal is client code, even when it contains
   # a string that resembles a VBScript request read.
   - url: "/static-help.asp"
+    method: "GET"
+  # GET and data-* form attributes do not create a POST endpoint. A real
+  # self-posting POST form with a query-only action does; a different handler
+  # target stays on its own page.
+  - url: "/get-form.asp"
+    method: "GET"
+  - url: "/post-form.asp"
+    method: "GET"
+  - url: "/post-form.asp"
+    method: "POST"
+  - url: "/other-form.asp"
     method: "GET"
   # `Request.BinaryRead` feeds `JSON.parse` (json2.asp). First-level keys
   # are json params beside the form field, including `data("token")` and
