@@ -1,50 +1,49 @@
 #!/usr/bin/env bash
-# After hwaro build, check the mobile menu targets on every layout and
-# require each translated document to appear exactly once in the sidebar.
+# Check the built site in one process, reading each page only once.
 set -euo pipefail
+exec python3 - "${1:-docs/public}" <<'PY'
+from pathlib import Path
+import re
+import sys
 
-public=${1:-docs/public}
-public=${public%/}
-docs=0
-errors=0
-while IFS= read -r -d '' page; do
-  if grep -q 'id="drawerToggle"' "$page" &&
-     ! (grep -q 'id="sidebar"' "$page" && grep -q 'id="drawerScrim"' "$page"); then
-    echo "Missing mobile navigation in $page" >&2
-    errors=$((errors + 1))
-  fi
-  grep -q 'class="docs-article-footer"' "$page" || continue
-  docs=$((docs + 1))
-  path=${page#"$public"/}
-  path=${path#ko/}
-  chapter=${path%%/*}
-  if ! grep -Fq "data-chapter=\"$chapter\"" "$page"; then
-    echo "Expected header for $chapter in $page" >&2
-    errors=$((errors + 1))
-  fi
-  # Guide headings are localized, so verify the shortcuts in each translation.
-  if [[ $path == get_started/installation/index.html ]]; then
-    if ! awk -F'"' '
-      /class="install-picker"/ { picker = 1 }
-      /<\/fieldset>/ { picker = 0 }
-      picker && /<a href="#/ { targets[substr($2, 2)] = 1 }
-      /<h3 id="/ { headings[$2] = 1 }
-      END {
-        for (id in targets) if (!(id in headings)) exit 1
-        if (length(targets) != 4) exit 1
-      }' "$page"; then
-      echo "Expected four working platform shortcuts in $page" >&2
-      errors=$((errors + 1))
-    fi
-  fi
-  if ! awk '/class="sidebar-nav"/, /<\/nav>/ { n += gsub(/aria-current="page"/, "") } END { exit n != 1 }' "$page"; then
-    echo "Expected exactly one current sidebar link in $page" >&2
-    errors=$((errors + 1))
-  fi
-done < <(find "$public" -type f -name '*.html' -print0)
+public = Path(sys.argv[1])
+docs = 0
+errors = []
 
-if (( docs == 0 || errors > 0 )); then
-  echo "Navigation check failed ($docs docs, $errors errors)" >&2
-  exit 1
-fi
-echo "Navigation OK: $docs document pages"
+
+def platform_links_work(html):
+    picker = html.partition('class="install-picker"')[2].partition('</fieldset>')[0]
+    links = set(re.findall(r'<a href="#([^"]+)"', picker))
+    headings = set(re.findall(r'<h3 id="([^"]+)"', html))
+    return len(links) == 4 and links <= headings
+
+
+for page in public.rglob("*.html"):
+    if not page.is_file():
+        continue
+    html = page.read_text(encoding="utf-8")
+    if 'id="drawerToggle"' in html and (
+        'id="sidebar"' not in html or 'id="drawerScrim"' not in html
+    ):
+        errors.append(f"Missing mobile navigation in {page}")
+    if 'class="docs-article-footer"' not in html:
+        continue
+    docs += 1
+    path = page.relative_to(public)
+    if path.parts[0] == "ko":
+        path = path.relative_to("ko")
+    chapter = path.parts[0]
+    if f'data-chapter="{chapter}"' not in html:
+        errors.append(f"Expected header for {chapter} in {page}")
+    if path.as_posix() == "get_started/installation/index.html" and not platform_links_work(html):
+        errors.append(f"Expected four working platform shortcuts in {page}")
+    sidebars = re.findall(r'class="sidebar-nav".*?</nav>', html, re.DOTALL)
+    if sum(nav.count('aria-current="page"') for nav in sidebars) != 1:
+        errors.append(f"Expected exactly one current sidebar link in {page}")
+
+if not docs or errors:
+    for error in errors:
+        print(error, file=sys.stderr)
+    sys.exit(f"Navigation check failed ({docs} docs, {len(errors)} errors)")
+print(f"Navigation OK: {docs} document pages")
+PY
