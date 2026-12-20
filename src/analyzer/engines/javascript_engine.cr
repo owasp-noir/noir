@@ -527,18 +527,23 @@ module Analyzer::Javascript
     protected def discover_js_project_roots(package_markers : Array(String), config_basenames : Array(String)) : Array(String)
       roots = [] of String
 
-      all_files.each do |file|
-        base = File.basename(file)
-        if config_basenames.includes?(base)
+      # Config and package manifests already have a CodeLocator basename
+      # index. Walking the whole repository just to compare two basenames
+      # made framework ownership checks scale with every unrelated asset and
+      # language file in a monorepo.
+      config_basenames.each do |basename|
+        get_files_by_basename(basename).each do |file|
           add_project_root(roots, File.dirname(file))
-        elsif base == "package.json"
-          begin
-            content = read_file_content(file)
-          rescue IO::Error
-            next
-          end
-          add_project_root(roots, File.dirname(file)) if package_markers.any? { |marker| content.includes?(marker) }
         end
+      end
+
+      get_files_by_basename("package.json").each do |file|
+        begin
+          content = read_file_content(file)
+        rescue IO::Error
+          next
+        end
+        add_project_root(roots, File.dirname(file)) if package_markers.any? { |marker| content.includes?(marker) }
       end
 
       roots
@@ -550,8 +555,7 @@ module Analyzer::Javascript
     # a hoisted root package.json does not claim the apps nested below it.
     protected def js_package_owners(package_markers : Array(String)) : Hash(String, Bool)
       owners = {} of String => Bool
-      all_files.each do |file|
-        next unless File.basename(file) == "package.json"
+      get_files_by_basename("package.json").each do |file|
         content = begin
           read_file_content(file)
         rescue IO::Error
