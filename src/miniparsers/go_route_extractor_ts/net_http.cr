@@ -28,17 +28,16 @@ module Noir
 
         case import_path
         when "net/http"
-          name = alias_name || "http"
-          next if name.empty? || name == "_" || name == "."
-          aliases << name
+          name = alias_name || (Noir::TreeSitter.node_text(node, source).lstrip.starts_with?('.') ? "." : "http")
+          next if name == "_"
+          # An empty name is the dot-import marker. The package's
+          # unqualified Handle/HandleFunc functions still use its default mux.
+          aliases << (name == "." ? "" : name)
         when "net/http/httptest"
           name = alias_name || (Noir::TreeSitter.node_text(node, source).lstrip.starts_with?('.') ? "." : "httptest")
           next if name == "_"
           httptest_aliases << (name == "." ? "" : name)
         end
-      end
-      if aliases.empty? && source.includes?("net/http")
-        aliases << "http"
       end
       {aliases, httptest_aliases}
     end
@@ -48,28 +47,155 @@ module Noir
       text
     end
 
-    private def httptest_server_call?(function : LibTreeSitter::TSNode, source : String, aliases : Set(String)) : Bool
-      found = false
+    private def collect_go_name_shadows(root : LibTreeSitter::TSNode,
+                                        source : String,
+                                        http_aliases : Set(String),
+                                        httptest_aliases : Set(String)) : Hash(String, Array(GoNameShadow))
+      relevant_names = Set(String).new
+      http_aliases.each { |name| relevant_names << name unless name.empty? }
+      httptest_aliases.each { |name| relevant_names << name unless name.empty? }
+      if http_aliases.includes?("")
+        {"Handle", "HandleFunc", "NewServeMux", "ServeMux", "DefaultServeMux", "StripPrefix"}.each { |name| relevant_names << name }
+        ALLOWED_HTTP_METHODS.each { |verb| relevant_names << "Method#{verb.capitalize}" }
+      end
+      if httptest_aliases.includes?("")
+        HTTPTEST_SERVER_METHODS.each { |name| relevant_names << name }
+      end
+
+      shadows = Hash(String, Array(GoNameShadow)).new
+      Noir::TreeSitter.walk(root) do |node|
+        node_type = Noir::TreeSitter.node_type(node)
+        left = case node_type
+               when "short_var_declaration"
+                 Noir::TreeSitter.field(node, "left")
+               when "var_spec", "const_spec", "type_spec", "parameter_declaration", "receiver"
+                 Noir::TreeSitter.field(node, "name")
+               else
+                 nil
+               end
+        next unless left
+
+        names = [] of LibTreeSitter::TSNode
+        if Noir::TreeSitter.node_type(left) == "identifier"
+          names << left
+        else
+          Noir::TreeSitter.each_named_child(left) do |child|
+            names << child if Noir::TreeSitter.node_type(child) == "identifier"
+          end
+        end
+        next if names.empty?
+
+        scope = serve_mux_scope(node, root)
+        # Go names enter scope at the end of their declaration. In
+        # `http := http.NewServeMux()`, the RHS still refers to the import.
+        offset = LibTreeSitter.ts_node_end_byte(node).to_i
+        names.each do |name_node|
+          name = Noir::TreeSitter.node_text(name_node, source)
+          next unless relevant_names.includes?(name)
+          (shadows[name] ||= [] of GoNameShadow) << {scope, offset}
+        end
+      end
+      shadows
+    end
+
+    private def go_name_shadowed_at?(shadows : Hash(String, Array(GoNameShadow)), name : String, position : Int32) : Bool
+      shadows[name]?.try(&.any? { |scope, offset| offset <= position && scope.includes?(position) }) || false
+    end
+
+    private def net_http_alias_at?(alias_name : String, http_aliases : Set(String), shadows : Hash(String, Array(GoNameShadow)), position : Int32) : Bool
+      http_aliases.includes?(alias_name) && !go_name_shadowed_at?(shadows, alias_name, position)
+    end
+
+    private def net_http_dot_symbol_at?(name : String, http_aliases : Set(String), shadows : Hash(String, Array(GoNameShadow)), position : Int32) : Bool
+      http_aliases.includes?("") && !go_name_shadowed_at?(shadows, name, position)
+    end
+
+    private def net_http_strip_prefix_call?(wrapper : LibTreeSitter::TSNode,
+                                            source : String,
+                                            http_aliases : Set(String),
+                                            shadows : Hash(String, Array(GoNameShadow)),
+                                            position : Int32) : Bool
+      case Noir::TreeSitter.node_type(wrapper)
+      when "identifier"
+        Noir::TreeSitter.node_text(wrapper, source) == "StripPrefix" && net_http_dot_symbol_at?("StripPrefix", http_aliases, shadows, position)
+      when "selector_expression"
+        operand = Noir::TreeSitter.field(wrapper, "operand")
+        field = Noir::TreeSitter.field(wrapper, "field")
+        if operand && field
+          Noir::TreeSitter.node_type(operand) == "identifier" &&
+            Noir::TreeSitter.node_text(field, source) == "StripPrefix" &&
+            net_http_alias_at?(Noir::TreeSitter.node_text(operand, source), http_aliases, shadows, position)
+        else
+          false
+        end
+      else
+        false
+      end
+    end
+
+    private def httptest_server_muxes(function : LibTreeSitter::TSNode,
+                                      source : String,
+                                      httptest_aliases : Set(String),
+                                      http_aliases : Set(String),
+                                      serve_mux_vars : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))),
+                                      shadows : Hash(String, Array(GoNameShadow))) : Hash(String, Array(Range(Int32, Int32)))
+      muxes = Hash(String, Array(Range(Int32, Int32))).new
       Noir::TreeSitter.walk(function) do |node|
         next unless Noir::TreeSitter.node_type(node) == "call_expression"
         callee = Noir::TreeSitter.field(node, "function") || next
+        call_offset = LibTreeSitter.ts_node_start_byte(node).to_i
 
-        method = case Noir::TreeSitter.node_type(callee)
-                 when "selector_expression"
+        method = if Noir::TreeSitter.node_type(callee) == "selector_expression"
                    operand = Noir::TreeSitter.field(callee, "operand") || next
-                   next unless aliases.includes?(Noir::TreeSitter.node_text(operand, source))
+                   next unless Noir::TreeSitter.node_type(operand) == "identifier" && net_http_alias_at?(Noir::TreeSitter.node_text(operand, source), httptest_aliases, shadows, call_offset)
                    field = Noir::TreeSitter.field(callee, "field") || next
                    Noir::TreeSitter.node_text(field, source)
-                 when "identifier"
-                   next unless aliases.includes?("")
-                   Noir::TreeSitter.node_text(callee, source)
+                 elsif Noir::TreeSitter.node_type(callee) == "identifier"
+                   name = Noir::TreeSitter.node_text(callee, source)
+                   next unless net_http_dot_symbol_at?(name, httptest_aliases, shadows, call_offset)
+                   name
                  else
                    next
                  end
+        next unless HTTPTEST_SERVER_METHODS.includes?(method)
 
-        found = true if HTTPTEST_SERVER_METHODS.includes?(method)
+        args = Noir::TreeSitter.field(node, "arguments") || next
+        target = Noir::TreeSitter.first_named_child(args) || next
+        mux_name = case Noir::TreeSitter.node_type(target)
+                   when "identifier"
+                     name = Noir::TreeSitter.node_text(target, source)
+                     if serve_mux_var_at?(serve_mux_vars, name, call_offset)
+                       name
+                     elsif name == "DefaultServeMux" && net_http_dot_symbol_at?(name, http_aliases, shadows, call_offset)
+                       "http"
+                     end
+                   when "selector_expression"
+                     operand = Noir::TreeSitter.field(target, "operand")
+                     field = Noir::TreeSitter.field(target, "field")
+                     if operand && field &&
+                        Noir::TreeSitter.node_type(operand) == "identifier" &&
+                        net_http_alias_at?(Noir::TreeSitter.node_text(operand, source), http_aliases, shadows, call_offset) &&
+                        Noir::TreeSitter.node_text(field, source) == "DefaultServeMux"
+                       Noir::TreeSitter.node_text(operand, source)
+                     end
+                   end
+        if mux_name
+          rows = serve_mux_function_rows(node, function)
+          (muxes[mux_name] ||= [] of Range(Int32, Int32)) << rows
+        end
       end
-      found
+      muxes
+    end
+
+    private def serve_mux_function_rows(node : LibTreeSitter::TSNode, fallback : LibTreeSitter::TSNode) : Range(Int32, Int32)
+      current = node
+      while parent = Noir::TreeSitter.parent(current)
+        if Noir::TreeSitter.node_type(parent).in?("function_declaration", "method_declaration", "func_literal")
+          return Noir::TreeSitter.node_start_row(parent)..Noir::TreeSitter.node_end_row(parent)
+        end
+        current = parent
+      end
+      Noir::TreeSitter.node_start_row(fallback)..Noir::TreeSitter.node_end_row(fallback)
     end
 
     # Extracts routes registered directly against the Go standard library
@@ -107,8 +233,7 @@ module Noir
     # — and 15,800 of kubernetes' 17,874 `.go` files don't. Checking that
     # first keeps the tree-sitter parse for the files that can actually
     # match.
-    NET_HTTP_HANDLE_MARKER_RE = Regex.union("Handle")
-    HTTPTEST_SERVER_METHODS   = {"NewServer", "NewUnstartedServer", "NewTLSServer"}
+    HTTPTEST_SERVER_METHODS = {"NewServer", "NewUnstartedServer", "NewTLSServer"}
     # A function that serves its mux with `httptest.NewServer` builds a
     # mock for a test (gitea's `models/unittest/mock_http.go`, outside any
     # `_test.go` file): its registrations are never routes of the program.
@@ -116,12 +241,13 @@ module Noir
     # The mux lookup stays within its function. A mux returned to a caller that serves it with
     # httptest still contributes routes.
     NET_HTTP_HOST_RE = /\A[A-Za-z0-9](?:[A-Za-z0-9.\-]*[A-Za-z0-9])?(?::\d+)?\z/
+    private alias GoNameShadow = Tuple(Range(Int32, Int32), Int32)
 
     # Necessary condition for `extract_net_http_routes` to return
     # anything. Exposed so callers can skip the per-directory pre-passes
     # that only ever feed net/http route resolution.
     def net_http_route_source?(source : String) : Bool
-      NET_HTTP_HANDLE_MARKER_RE.matches?(source, options: Noir::TextFile::MATCH_OPTIONS)
+      source.includes?("Handle")
     end
 
     def extract_net_http_routes(source : String,
@@ -135,21 +261,25 @@ module Noir
       Noir::TreeSitter.parse_go(source) do |root|
         http_aliases, httptest_aliases = collect_http_aliases(root, source)
         next if http_aliases.empty?
+        name_shadows = collect_go_name_shadows(root, source, http_aliases, httptest_aliases)
 
         string_values = collect_string_values(root, source)
         external_string_values.each { |k, v| string_values[k] ||= v }
         # `mux.HandleFunc(http.MethodGet+" /users", h)`: the stdlib method
         # constants are read like any other string constant.
         http_aliases.each do |a|
-          ALLOWED_HTTP_METHODS.each { |verb| string_values["#{a}.Method#{verb.capitalize}"] ||= verb }
+          ALLOWED_HTTP_METHODS.each do |verb|
+            key = a.empty? ? "Method#{verb.capitalize}" : "#{a}.Method#{verb.capitalize}"
+            string_values[key] ||= verb
+          end
         end
 
-        serve_mux_vars = collect_serve_mux_vars(root, source, http_aliases)
+        serve_mux_vars = collect_serve_mux_vars(root, source, http_aliases, name_shadows)
         serve_mux_params = collect_serve_mux_params(root, source, http_aliases)
 
         local_functions = Hash(String, LibTreeSitter::TSNode).new
         local_methods = Hash(String, LibTreeSitter::TSNode).new
-        mock_rows = [] of Range(Int32, Int32)
+        mock_rows = Hash(String, Array(Range(Int32, Int32))).new
         check_mocks = !httptest_aliases.empty? && HTTPTEST_SERVER_METHODS.any? { |method| source.includes?(method) }
         Noir::TreeSitter.each_named_child(root) do |child|
           case Noir::TreeSitter.node_type(child)
@@ -164,17 +294,20 @@ module Noir
           else
             next
           end
-          if check_mocks && httptest_server_call?(child, source, httptest_aliases)
-            mock_rows << (Noir::TreeSitter.node_start_row(child)..Noir::TreeSitter.node_end_row(child))
+          if check_mocks
+            httptest_server_muxes(child, source, httptest_aliases, http_aliases, serve_mux_vars, name_shadows).each do |mux, target_ranges|
+              mock_ranges = (mock_rows[mux] ||= [] of Range(Int32, Int32))
+              mock_ranges.concat(target_ranges)
+            end
           end
         end
 
-        mounts = Hash(String, Tuple(String, String, Int32)).new
+        mounts = Hash(String, Array(Tuple(String, String, Int32))).new
         tables = collect_table_loops(root, source, string_values)
         decode = ->(node : LibTreeSitter::TSNode, values : Hash(String, String)) do
           found = [] of Route
           decode_net_http_registration(
-            node, source, http_aliases, serve_mux_vars, serve_mux_params, values,
+            node, source, http_aliases, serve_mux_vars, serve_mux_params, values, name_shadows,
             local_functions, local_methods, external_functions, external_methods, router_fields
           ) do |route|
             found << route
@@ -183,7 +316,7 @@ module Noir
         end
         Noir::TreeSitter.walk(root) do |node|
           next unless Noir::TreeSitter.node_type(node) == "call_expression"
-          collect_serve_mux_mount(node, source, http_aliases, serve_mux_vars, string_values, mounts)
+          collect_serve_mux_mount(node, source, http_aliases, serve_mux_vars, string_values, mounts, name_shadows)
           found = decode.call(node, string_values)
           if found.empty? && !tables.empty?
             found = table_routes(node, source, tables, string_values) { |values| decode.call(node, values) }
@@ -191,7 +324,7 @@ module Noir
           routes.concat(found)
         end
         routes = apply_serve_mux_mounts(routes, mounts) unless mounts.empty?
-        routes.reject! { |r| mock_rows.any?(&.includes?(r.line)) } unless mock_rows.empty?
+        routes.reject! { |r| mock_rows[r.router_name]?.try(&.any?(&.includes?(r.line))) || false } unless mock_rows.empty?
       end
       routes
     end
@@ -204,16 +337,25 @@ module Noir
     private def collect_serve_mux_mount(call : LibTreeSitter::TSNode,
                                         source : String,
                                         http_aliases : Set(String),
-                                        serve_mux_vars : Set(String),
+                                        serve_mux_vars : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))),
                                         string_values : Hash(String, String),
-                                        mounts : Hash(String, Tuple(String, String, Int32)))
-      function = Noir::TreeSitter.field(call, "function")
-      return unless function && Noir::TreeSitter.node_type(function) == "selector_expression"
-      operand = Noir::TreeSitter.field(function, "operand")
-      field = Noir::TreeSitter.field(function, "field")
-      return unless operand && field && Noir::TreeSitter.node_text(field, source) == "Handle"
-      parent = Noir::TreeSitter.node_text(operand, source)
-      return unless serve_mux_vars.includes?(parent) || http_aliases.includes?(parent)
+                                        mounts : Hash(String, Array(Tuple(String, String, Int32))),
+                                        shadows : Hash(String, Array(GoNameShadow)))
+      function = Noir::TreeSitter.field(call, "function") || return
+      call_offset = LibTreeSitter.ts_node_start_byte(call).to_i
+      parent = if Noir::TreeSitter.node_type(function) == "identifier"
+                 return unless Noir::TreeSitter.node_text(function, source) == "Handle" && net_http_dot_symbol_at?("Handle", http_aliases, shadows, call_offset)
+                 "http"
+               elsif Noir::TreeSitter.node_type(function) == "selector_expression"
+                 operand = Noir::TreeSitter.field(function, "operand") || return
+                 field = Noir::TreeSitter.field(function, "field") || return
+                 return unless Noir::TreeSitter.node_text(field, source) == "Handle"
+                 parent_name = Noir::TreeSitter.node_text(operand, source)
+                 parent_name == "DefaultServeMux" && net_http_dot_symbol_at?(parent_name, http_aliases, shadows, call_offset) ? "http" : parent_name
+               else
+                 return
+               end
+      return unless serve_mux_var_at?(serve_mux_vars, parent, call_offset) || net_http_alias_at?(parent, http_aliases, shadows, call_offset) || (parent == "http" && net_http_dot_symbol_at?("Handle", http_aliases, shadows, call_offset))
       args = Noir::TreeSitter.field(call, "arguments")
       return unless args
       handler = nil
@@ -228,38 +370,70 @@ module Noir
         inner = [] of LibTreeSitter::TSNode
         Noir::TreeSitter.each_named_arg(inner_args) { |arg| inner << arg }
         return if inner.empty?
-        if wrapper && Noir::TreeSitter.node_text(wrapper, source).ends_with?(".StripPrefix") && inner.size == 2
+        if wrapper && net_http_strip_prefix_call?(wrapper, source, http_aliases, shadows, LibTreeSitter.ts_node_start_byte(handler).to_i) && inner.size == 2
           strip = string_expr_text(inner[0], source, string_values) || return
         end
         handler = inner.last
       end
       return unless Noir::TreeSitter.node_type(handler) == "identifier"
       child = Noir::TreeSitter.node_text(handler, source)
-      return unless serve_mux_vars.includes?(child) && child != parent
-      mounts[child] = {parent, strip, LibTreeSitter.ts_node_end_byte(call).to_i}
+      return unless serve_mux_var_at?(serve_mux_vars, child, call_offset) && child != parent
+      (mounts[child] ||= [] of Tuple(String, String, Int32)) << {parent, strip, LibTreeSitter.ts_node_end_byte(call).to_i}
     end
 
     # Prefixes each mounted sub-mux's routes with its mount path and drops
     # the mount registration itself. A mount whose sub-mux registers nothing
     # in this file keeps its registration as the only visible route.
-    private def apply_serve_mux_mounts(routes : Array(Route), mounts : Hash(String, Tuple(String, String, Int32))) : Array(Route)
-      routed = routes.map(&.router_name).to_set
-      mounts.select! { |child, _| routed.includes?(child) }
-      mount_offsets = mounts.values.map(&.[2]).to_set
-      routes.compact_map do |r|
-        next if mount_offsets.includes?(r.offset)
-        prefix = serve_mux_prefix(r.router_name, mounts, 0)
-        next r if prefix.empty?
-        Route.new(r.router_name, r.verb, group_join(prefix, r.path), r.raw_path, r.handler, r.line, r.query_params, r.handler_args, offset: r.offset, prefix_unresolved: r.prefix_unresolved?)
+    private def apply_serve_mux_mounts(routes : Array(Route), mounts : Hash(String, Array(Tuple(String, String, Int32)))) : Array(Route)
+      routed = Set(String).new
+      routes.each { |route| routed << route.router_name }
+      active_mounts = Hash(String, Array(Tuple(String, String, Int32))).new
+      mount_offsets = Set(Int32).new
+      mounts.each do |child, entries|
+        next unless routed.includes?(child)
+        active_mounts[child] = entries
+        entries.each { |entry| mount_offsets << entry[2] }
       end
+
+      rewritten = Array(Route).new(routes.size)
+      routes.each do |route|
+        next if mount_offsets.includes?(route.offset)
+        prefixes = serve_mux_prefixes(route.router_name, active_mounts, Set(String).new)
+        if prefixes.empty? || prefixes.all?(&.empty?)
+          rewritten << route
+          next
+        end
+        prefixes.each do |prefix|
+          if prefix.empty?
+            rewritten << route
+          else
+            rewritten << Route.new(route.router_name, route.verb, group_join(prefix, route.path), route.raw_path, route.handler, route.line, route.query_params, route.handler_args, offset: route.offset, prefix_unresolved: route.prefix_unresolved?)
+          end
+        end
+      end
+      rewritten
     end
 
-    private def serve_mux_prefix(name : String, mounts : Hash(String, Tuple(String, String, Int32)), depth : Int32) : String
-      mount = mounts[name]?
-      return "" unless mount && depth < 16
-      parent_prefix = serve_mux_prefix(mount[0], mounts, depth + 1)
-      return parent_prefix if mount[1].empty?
-      parent_prefix.empty? ? mount[1] : group_join(parent_prefix, mount[1])
+    private def serve_mux_prefixes(name : String,
+                                   mounts : Hash(String, Array(Tuple(String, String, Int32))),
+                                   ancestors : Set(String)) : Array(String)
+      return [""] of String if ancestors.includes?(name)
+      entries = mounts[name]?
+      return [""] of String unless entries
+      next_ancestors = ancestors.dup
+      next_ancestors << name
+      entries.flat_map do |mount|
+        parent_prefixes = serve_mux_prefixes(mount[0], mounts, next_ancestors)
+        parent_prefixes.map do |parent_prefix|
+          if mount[1].empty?
+            parent_prefix
+          elsif parent_prefix.empty?
+            mount[1]
+          else
+            group_join(parent_prefix, mount[1])
+          end
+        end
+      end.uniq
     end
 
     # Collects names of local variables that are assigned a *http.ServeMux
@@ -268,15 +442,77 @@ module Noir
     # for the first cut (identical limitation to many other Go patterns).
     private def collect_serve_mux_vars(root : LibTreeSitter::TSNode,
                                        source : String,
-                                       http_aliases : Set(String)) : Set(String)
-      vars = Set(String).new
+                                       http_aliases : Set(String),
+                                       shadows : Hash(String, Array(GoNameShadow))) : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool)))
+      receiver_names = Set(String).new
       Noir::TreeSitter.walk(root) do |node|
-        case Noir::TreeSitter.node_type(node)
-        when "short_var_declaration", "assignment_statement", "var_spec"
-          collect_serve_mux_assignment(node, source, http_aliases, vars)
-        end
+        next unless Noir::TreeSitter.node_type(node) == "call_expression"
+        function = Noir::TreeSitter.field(node, "function") || next
+        next unless Noir::TreeSitter.node_type(function) == "selector_expression"
+        operand = Noir::TreeSitter.field(function, "operand") || next
+        field = Noir::TreeSitter.field(function, "field") || next
+        next unless Noir::TreeSitter.node_type(operand) == "identifier"
+        next unless Noir::TreeSitter.node_text(field, source).in?("Handle", "HandleFunc")
+        name = Noir::TreeSitter.node_text(operand, source)
+        call_offset = LibTreeSitter.ts_node_start_byte(node).to_i
+        receiver_names << name unless net_http_alias_at?(name, http_aliases, shadows, call_offset)
+      end
+
+      vars = Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))).new
+      Noir::TreeSitter.walk(root) do |node|
+        next unless Noir::TreeSitter.node_type(node).in?("short_var_declaration", "assignment_statement", "var_spec")
+        collect_serve_mux_assignment(node, root, source, http_aliases, receiver_names, vars, shadows)
       end
       vars
+    end
+
+    private def serve_mux_var_at?(vars : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))), name : String, position : Int32) : Bool
+      serve_mux_binding_at(vars, name, position).try(&.[2]) || false
+    end
+
+    private def serve_mux_binding_scope(vars : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))), name : String, position : Int32) : Range(Int32, Int32)?
+      serve_mux_binding_at(vars, name, position).try(&.[0])
+    end
+
+    private def serve_mux_binding_at(vars : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))), name : String, position : Int32) : Tuple(Range(Int32, Int32), Int32, Bool)?
+      bindings = vars[name]?
+      return unless bindings
+
+      best = nil.as(Tuple(Range(Int32, Int32), Int32, Bool)?)
+      best_scope_size = Int32::MAX
+      bindings.each do |binding|
+        scope, offset, _ = binding
+        next unless offset <= position && scope.includes?(position)
+        scope_size = scope.end - scope.begin
+        replace = scope_size < best_scope_size
+        if !replace && scope_size == best_scope_size
+          if current = best
+            replace = offset > current[1]
+          end
+        end
+        if replace
+          best = binding
+          best_scope_size = scope_size
+        end
+      end
+      best
+    end
+
+    private def serve_mux_scope(node : LibTreeSitter::TSNode, root : LibTreeSitter::TSNode) : Range(Int32, Int32)
+      current = node
+      while parent = Noir::TreeSitter.parent(current)
+        if Noir::TreeSitter.node_type(parent) == "block"
+          return LibTreeSitter.ts_node_start_byte(parent).to_i...LibTreeSitter.ts_node_end_byte(parent).to_i
+        elsif Noir::TreeSitter.node_type(parent).in?("if_statement", "for_statement", "expression_switch_statement", "type_switch_statement")
+          # A declaration in a control statement's init clause lives through
+          # that statement, not the surrounding function block.
+          return LibTreeSitter.ts_node_start_byte(parent).to_i...LibTreeSitter.ts_node_end_byte(parent).to_i
+        elsif Noir::TreeSitter.node_type(parent).in?("function_declaration", "method_declaration", "func_literal")
+          return LibTreeSitter.ts_node_start_byte(parent).to_i...LibTreeSitter.ts_node_end_byte(parent).to_i
+        end
+        current = parent
+      end
+      LibTreeSitter.ts_node_start_byte(root).to_i...LibTreeSitter.ts_node_end_byte(root).to_i
     end
 
     # `func (s *S) RegisterRoutes(mux *http.ServeMux)`: the caller's mux,
@@ -288,7 +524,10 @@ module Noir
       Noir::TreeSitter.walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "parameter_declaration"
         next unless type = Noir::TreeSitter.field(node, "type")
-        next unless http_aliases.includes?(Noir::TreeSitter.node_text(type, source).lchop('*').strip.rchop(".ServeMux"))
+        type_name = Noir::TreeSitter.node_text(type, source).lchop('*').strip
+        qualified_mux = type_name.ends_with?(".ServeMux") && http_aliases.includes?(type_name.rchop(".ServeMux"))
+        dot_import_mux = type_name == "ServeMux" && http_aliases.includes?("")
+        next unless qualified_mux || dot_import_mux
         next unless (list = Noir::TreeSitter.parent(node)) && (fn = Noir::TreeSitter.parent(list))
         rows = Noir::TreeSitter.node_start_row(fn)..Noir::TreeSitter.node_end_row(fn)
         Noir::TreeSitter.each_named_child(node) do |c|
@@ -300,16 +539,21 @@ module Noir
     end
 
     private def collect_serve_mux_assignment(node : LibTreeSitter::TSNode,
+                                             root : LibTreeSitter::TSNode,
                                              source : String,
                                              http_aliases : Set(String),
-                                             vars : Set(String))
+                                             receiver_names : Set(String),
+                                             vars : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))),
+                                             shadows : Hash(String, Array(GoNameShadow)))
       left = Noir::TreeSitter.field(node, "left")
       right = Noir::TreeSitter.field(node, "right")
+      type = nil.as(LibTreeSitter::TSNode?)
       if Noir::TreeSitter.node_type(node) == "var_spec"
         left = Noir::TreeSitter.field(node, "name")
         right = Noir::TreeSitter.field(node, "value")
+        type = Noir::TreeSitter.field(node, "type")
       end
-      return unless left && right
+      return unless left
 
       name_nodes = [] of LibTreeSitter::TSNode
       if Noir::TreeSitter.node_type(left) == "identifier"
@@ -321,34 +565,57 @@ module Noir
       end
       return if name_nodes.empty?
 
-      actual_rhs = right
-      if Noir::TreeSitter.node_type(right) == "expression_list"
-        actual_rhs = Noir::TreeSitter.first_named_child(right) || right
-      end
-      if serve_mux_rhs?(actual_rhs, source, http_aliases)
-        name_nodes.each do |n|
-          vars << Noir::TreeSitter.node_text(n, source)
+      values = [] of LibTreeSitter::TSNode
+      if right
+        if Noir::TreeSitter.node_type(right) == "expression_list"
+          Noir::TreeSitter.each_named_child(right) { |child| values << child }
+        else
+          values << right
         end
       end
+
+      offset = LibTreeSitter.ts_node_start_byte(node).to_i
+      name_nodes.each_with_index do |name_node, index|
+        name = Noir::TreeSitter.node_text(name_node, source)
+        next unless receiver_names.includes?(name)
+        scope = if Noir::TreeSitter.node_type(node) == "assignment_statement"
+                  serve_mux_binding_scope(vars, name, offset) || next
+                else
+                  serve_mux_scope(node, root)
+                end
+        value = values[index]?
+        is_mux = (value ? serve_mux_rhs?(value, source, http_aliases, shadows) : false) || (type ? serve_mux_type?(type, source, http_aliases, shadows) : false)
+        (vars[name] ||= [] of Tuple(Range(Int32, Int32), Int32, Bool)) << {scope, offset, is_mux}
+      end
+    end
+
+    private def serve_mux_type?(type : LibTreeSitter::TSNode, source : String, http_aliases : Set(String), shadows : Hash(String, Array(GoNameShadow))) : Bool
+      type_name = Noir::TreeSitter.node_text(type, source).lchop('*').strip
+      offset = LibTreeSitter.ts_node_start_byte(type).to_i
+      type_name == "ServeMux" ? net_http_dot_symbol_at?("ServeMux", http_aliases, shadows, offset) : type_name.ends_with?(".ServeMux") && net_http_alias_at?(type_name.rchop(".ServeMux"), http_aliases, shadows, offset)
     end
 
     private def serve_mux_rhs?(node : LibTreeSitter::TSNode,
                                source : String,
-                               http_aliases : Set(String)) : Bool
+                               http_aliases : Set(String),
+                               shadows : Hash(String, Array(GoNameShadow))) : Bool
       actual = node
       if Noir::TreeSitter.node_type(node) == "expression_list"
         actual = Noir::TreeSitter.first_named_child(node) || node
       end
 
       # http.NewServeMux() or alias.NewServeMux()
+      offset = LibTreeSitter.ts_node_start_byte(actual).to_i
       if Noir::TreeSitter.node_type(actual) == "call_expression"
         if fn = Noir::TreeSitter.field(actual, "function")
-          if Noir::TreeSitter.node_type(fn) == "selector_expression"
+          if Noir::TreeSitter.node_type(fn) == "identifier"
+            return true if Noir::TreeSitter.node_text(fn, source) == "NewServeMux" && net_http_dot_symbol_at?("NewServeMux", http_aliases, shadows, offset)
+          elsif Noir::TreeSitter.node_type(fn) == "selector_expression"
             operand = Noir::TreeSitter.field(fn, "operand")
             field = Noir::TreeSitter.field(fn, "field")
             if operand && field &&
                Noir::TreeSitter.node_type(operand) == "identifier" &&
-               http_aliases.includes?(Noir::TreeSitter.node_text(operand, source)) &&
+               net_http_alias_at?(Noir::TreeSitter.node_text(operand, source), http_aliases, shadows, offset) &&
                Noir::TreeSitter.node_text(field, source) == "NewServeMux"
               return true
             end
@@ -358,7 +625,11 @@ module Noir
 
       # &http.ServeMux{}  or http.ServeMux{}  (or alias)
       txt = Noir::TreeSitter.node_text(actual, source)
-      return true if http_aliases.any? { |a| txt.includes?("#{a}.ServeMux") }
+      return true if http_aliases.any? do |a|
+                       next false unless a.empty? ? !go_name_shadowed_at?(shadows, "ServeMux", offset) : !go_name_shadowed_at?(shadows, a, offset)
+                       type_pattern = a.empty? ? "ServeMux" : "#{Regex.escape(a)}\\.ServeMux"
+                       txt.matches?(/\A\s*&?\s*#{type_pattern}\s*\{/)
+                     end
 
       false
     end
@@ -370,64 +641,74 @@ module Noir
     private def decode_net_http_registration(call : LibTreeSitter::TSNode,
                                              source : String,
                                              http_aliases : Set(String),
-                                             serve_mux_vars : Set(String),
+                                             serve_mux_vars : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))),
                                              serve_mux_params : Hash(String, Array(Range(Int32, Int32))),
                                              string_values : Hash(String, String),
+                                             shadows : Hash(String, Array(GoNameShadow)),
                                              local_functions : Hash(String, LibTreeSitter::TSNode),
                                              local_methods : Hash(String, LibTreeSitter::TSNode),
                                              external_functions : Hash(String, Noir::GoCalleeExtractor::FunctionBody),
                                              external_methods : Hash(String, Array(Noir::GoCalleeExtractor::FunctionBody)),
                                              router_fields : Set(String),
                                              & : Route -> Nil)
-      function = Noir::TreeSitter.field(call, "function")
-      return unless function
-      return unless Noir::TreeSitter.node_type(function) == "selector_expression"
-
-      operand = Noir::TreeSitter.field(function, "operand")
-      field = Noir::TreeSitter.field(function, "field")
-      return unless operand && field
-
-      method_name = Noir::TreeSitter.node_text(field, source)
-      return unless method_name == "HandleFunc" || method_name == "Handle"
-
       router_name : String? = nil
-      case Noir::TreeSitter.node_type(operand)
-      when "identifier"
-        name = Noir::TreeSitter.node_text(operand, source)
-        if http_aliases.includes?(name)
-          router_name = name
-        elsif serve_mux_vars.includes?(name) ||
-              serve_mux_params[name]?.try(&.any?(&.includes?(Noir::TreeSitter.node_start_row(call))))
-          router_name = name
-        else
-          return
-        end
-      when "selector_expression"
-        # `s.mux.HandleFunc(...)`: a field the package declares as a
-        # ServeMux (see `GoEngine#package_router_fields`).
-        field_name = Noir::TreeSitter.field(operand, "field").try { |f| Noir::TreeSitter.node_text(f, source) }
-        return unless field_name && router_fields.includes?(field_name)
-        router_name = Noir::TreeSitter.node_text(operand, source)
-      when "call_expression"
-        # http.NewServeMux().HandleFunc — the operand of the Handle* selector
-        # is the NewServeMux() call itself. Accept only when the New call is on
-        # a known http alias.
-        if fn2 = Noir::TreeSitter.field(operand, "function")
-          if Noir::TreeSitter.node_type(fn2) == "selector_expression"
-            op2 = Noir::TreeSitter.field(fn2, "operand")
-            fld2 = Noir::TreeSitter.field(fn2, "field")
-            if op2 && fld2 &&
-               Noir::TreeSitter.node_type(op2) == "identifier" &&
-               http_aliases.includes?(Noir::TreeSitter.node_text(op2, source)) &&
-               Noir::TreeSitter.node_text(fld2, source) == "NewServeMux"
-              router_name = Noir::TreeSitter.node_text(op2, source)
-            end
-          end
-        end
-        return unless router_name
-      else
-        return
-      end
+      function = Noir::TreeSitter.field(call, "function") || return
+      call_offset = LibTreeSitter.ts_node_start_byte(call).to_i
+      method_name = case Noir::TreeSitter.node_type(function)
+                    when "identifier"
+                      # `import . "net/http"` exposes these functions
+                      # unqualified; both register on DefaultServeMux.
+                      name = Noir::TreeSitter.node_text(function, source)
+                      return unless net_http_dot_symbol_at?(name, http_aliases, shadows, call_offset)
+                      router_name = "http"
+                      name
+                    when "selector_expression"
+                      operand = Noir::TreeSitter.field(function, "operand") || return
+                      field = Noir::TreeSitter.field(function, "field") || return
+                      name = Noir::TreeSitter.node_text(field, source)
+                      case Noir::TreeSitter.node_type(operand)
+                      when "identifier"
+                        receiver = Noir::TreeSitter.node_text(operand, source)
+                        if receiver == "DefaultServeMux" && net_http_dot_symbol_at?(receiver, http_aliases, shadows, call_offset)
+                          # The dot-import spelling refers to the same default
+                          # mux as unqualified Handle/HandleFunc calls.
+                          router_name = "http"
+                        elsif net_http_alias_at?(receiver, http_aliases, shadows, call_offset) || serve_mux_var_at?(serve_mux_vars, receiver, call_offset) ||
+                              serve_mux_params[receiver]?.try(&.any?(&.includes?(Noir::TreeSitter.node_start_row(call))))
+                          router_name = receiver
+                        else
+                          return
+                        end
+                      when "selector_expression"
+                        # `s.mux.HandleFunc(...)`: a field the package declares as a
+                        # ServeMux (see `GoEngine#package_router_fields`).
+                        field_name = Noir::TreeSitter.field(operand, "field").try { |f| Noir::TreeSitter.node_text(f, source) }
+                        return unless field_name && router_fields.includes?(field_name)
+                        router_name = Noir::TreeSitter.node_text(operand, source)
+                      when "call_expression"
+                        # http.NewServeMux().HandleFunc — accept only when the New call
+                        # is on a known net/http import.
+                        if fn2 = Noir::TreeSitter.field(operand, "function")
+                          if Noir::TreeSitter.node_type(fn2) == "selector_expression"
+                            op2 = Noir::TreeSitter.field(fn2, "operand")
+                            fld2 = Noir::TreeSitter.field(fn2, "field")
+                            if op2 && fld2 &&
+                               Noir::TreeSitter.node_type(op2) == "identifier" &&
+                               net_http_alias_at?(Noir::TreeSitter.node_text(op2, source), http_aliases, shadows, LibTreeSitter.ts_node_start_byte(operand).to_i) &&
+                               Noir::TreeSitter.node_text(fld2, source) == "NewServeMux"
+                              router_name = Noir::TreeSitter.node_text(op2, source)
+                            end
+                          end
+                        end
+                        return unless router_name
+                      else
+                        return
+                      end
+                      name
+                    else
+                      return
+                    end
+      return unless method_name == "HandleFunc" || method_name == "Handle"
 
       args = Noir::TreeSitter.field(call, "arguments")
       return unless args
@@ -456,14 +737,16 @@ module Noir
       row = Noir::TreeSitter.node_start_row(call)
 
       # Support Go 1.22+ "METHOD /path" registration pattern.
-      # When present the verb is known statically; otherwise we check
-      # the handler body for method dispatch or emit ANY.
+      # Go uses an exact, case-sensitive method token here. Treating a
+      # lowercase token as its uppercase spelling can invent a standard
+      # endpoint, while treating an unknown uppercase token as a host
+      # pattern fans it out to unrelated methods.
       verb = "ANY"
       path = raw_path
-      if m = raw_path.match(/^([A-Z]+)\s+(.*)$/i)
-        candidate_verb = m[1].upcase
+      if m = raw_path.match(/\A([^\s]+)\s+(\S.*)\z/)
+        candidate_verb = m[1]
         candidate_path = m[2]
-        if ALLOWED_HTTP_METHODS.includes?(candidate_verb) || synthetic_any_method?(candidate_verb)
+        if candidate_verb.matches?(HTTP_METHOD_TOKEN_RE) && candidate_path.matches?(/\A\S+\z/)
           verb = candidate_verb
           path = candidate_path
         end

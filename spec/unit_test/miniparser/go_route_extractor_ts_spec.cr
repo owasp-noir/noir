@@ -3,6 +3,11 @@ require "../../../src/miniparsers/go_route_extractor_ts"
 require "../../../src/miniparsers/go_request_param_extractor"
 
 describe Noir::TreeSitterGoRouteExtractor do
+  it "uses a cheap literal prefilter for net/http registrations" do
+    Noir::TreeSitterGoRouteExtractor.net_http_route_source?("package main\n// HandleFunc is documented here").should be_true
+    Noir::TreeSitterGoRouteExtractor.net_http_route_source?("package main\nfunc main() {}").should be_false
+  end
+
   it "extracts every verb route in the Gin fixture with resolved group prefixes" do
     path = File.expand_path("../../../functional_test/fixtures/go/gin/server.go", __FILE__)
     source = File.read(path)
@@ -1602,6 +1607,128 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
+  it "keeps ServeMux bindings scoped and invalidates a reassigned receiver" do
+    source = <<-GO
+      package main
+      import "net/http"
+      type fakeMux struct{}
+      func (fakeMux) HandleFunc(string, any) {}
+      type fakeWrapper struct{ inner *http.ServeMux }
+      func (fakeWrapper) HandleFunc(string, any) {}
+      func live(http.ResponseWriter, *http.Request) {}
+      func fakeHTTP(http.ResponseWriter, *http.Request) {}
+      func realRoutes() {
+          mux := http.NewServeMux()
+          mux.HandleFunc("GET /live", live)
+      }
+      func lookalike() {
+          mux := fakeMux{}
+          mux.HandleFunc("/other-function", fakeHTTP)
+      }
+      func reassigned() {
+          mux := http.NewServeMux()
+          mux = fakeMux{}
+          mux.HandleFunc("/reassigned", fakeHTTP)
+      }
+      func multiAssign() {
+          mux, fake := http.NewServeMux(), fakeMux{}
+          mux.HandleFunc("POST /multi", live)
+          fake.HandleFunc("/multi-fake", fakeHTTP)
+      }
+      func typedVar() {
+          var mux *http.ServeMux
+          mux = http.NewServeMux()
+          mux.HandleFunc("PUT /typed", live)
+      }
+      func blockShadow() {
+          mux := http.NewServeMux()
+          if true {
+              mux := fakeMux{}
+              mux.HandleFunc("/shadow-fake", fakeHTTP)
+          }
+          mux.HandleFunc("GET /after-shadow", live)
+      }
+      func blockReassign() {
+          mux := http.NewServeMux()
+          if true {
+              mux = fakeMux{}
+          }
+          mux.HandleFunc("/after-reassign", fakeHTTP)
+      }
+      func nestedServeMuxLiteral() {
+          mux := fakeWrapper{inner: &http.ServeMux{}}
+          mux.HandleFunc("/nested-literal", fakeHTTP)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"GET", "/live"},
+      {"GET", "/after-shadow"},
+      {"POST", "/multi"},
+      {"PUT", "/typed"},
+    ].sort)
+  end
+
+  it "does not treat a shadowed net/http import as the package" do
+    source = <<-GO
+      package main
+      import "net/http"
+      type fakeHTTP struct{}
+      func (fakeHTTP) HandleFunc(string, any) {}
+      func lookalike() {
+          http.HandleFunc("/before", handler)
+          if true {
+              http := fakeHTTP{}
+              http.HandleFunc("/not-an-endpoint", handler)
+          }
+          http.HandleFunc("/after", handler)
+          if http := fakeHTTP{}; true {
+              http.HandleFunc("/not-an-init-endpoint", handler)
+          }
+          http.HandleFunc("/after-init", handler)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map(&.path).should eq(["/before", "/after", "/after-init"])
+  end
+
+  it "does not treat a shadowed httptest import as a mock server" do
+    source = <<-GO
+      package main
+      import (
+          "net/http"
+          "net/http/httptest"
+      )
+      type fakeTest struct{}
+      func (fakeTest) NewServer(any) {}
+      func routes() {
+          mux := http.NewServeMux()
+          mux.HandleFunc("GET /live", live)
+          httptest := fakeTest{}
+          httptest.NewServer(mux)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/live"}])
+  end
+
+  it "keeps package lookup available on a short declaration RHS" do
+    source = <<-GO
+      package main
+      import "net/http"
+      func routes() {
+          http := http.NewServeMux()
+          http.HandleFunc("GET /local", live)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/local"}])
+  end
+
   it "supports import alias for net/http" do
     source = <<-GO
       package main
@@ -1613,6 +1740,57 @@ describe Noir::TreeSitterGoRouteExtractor do
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
     routes.map { |r| {r.verb, r.path} }.should eq([{"ANY", "/aliased"}])
+  end
+
+  it "supports net/http dot imports for the default mux and method constants" do
+    source = <<-GO
+      package main
+      import . "net/http"
+      func main() {
+          HandleFunc(MethodGet+" /users", listUsers)
+          mux := NewServeMux()
+          mux.HandleFunc(MethodPost+" /users", createUser)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"GET", "/users"},
+      {"POST", "/users"},
+    ].sort)
+  end
+
+  it "normalizes dot-import DefaultServeMux test servers to the default router" do
+    source = <<-GO
+      package main
+      import . "net/http"
+      import ht "net/http/httptest"
+      func production() {
+          HandleFunc("/live", live)
+      }
+      func mock() {
+          DefaultServeMux.HandleFunc("/mock", fake)
+          ht.NewServer(DefaultServeMux)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |r| {r.verb, r.path} }.should eq([{"ANY", "/live"}])
+  end
+
+  it "mounts dot-import ServeMux instances on DefaultServeMux" do
+    source = <<-GO
+      package main
+      import . "net/http"
+      func main() {
+          api := NewServeMux()
+          api.HandleFunc("GET /users", listUsers)
+          DefaultServeMux.Handle("/v1/", StripPrefix("/v1", api))
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/v1/users"}])
   end
 
   it "supports Go 1.22+ method-in-pattern registrations (verb known at registration)" do
@@ -1632,6 +1810,27 @@ describe Noir::TreeSitterGoRouteExtractor do
       {"ANY", "/legacy"},
       {"GET", "/items/{id}"},
       {"POST", "/items"},
+    ].sort)
+  end
+
+  it "preserves exact ServeMux method tokens instead of uppercasing or fanning out unknown verbs" do
+    source = <<-GO
+      package main
+      import "net/http"
+      func main() {
+          mux := http.NewServeMux()
+          mux.HandleFunc("PROPFIND /dav", listDAV)
+          mux.HandleFunc("get /case-sensitive", listLowercase)
+          mux.HandleFunc("GET /items", listItems)
+          mux.HandleFunc("not a host/x", invalid)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"GET", "/items"},
+      {"PROPFIND", "/dav"},
+      {"get", "/case-sensitive"},
     ].sort)
   end
 
@@ -1705,10 +1904,27 @@ describe Noir::TreeSitterGoRouteExtractor do
           // A comment is not a call: httptest.NewServer(mux)
           http.HandleFunc("/admin", admin)
       }
+      func mixed() {
+          // The default mux is live even though this function also starts a
+          // test server for a separate mock mux.
+          http.HandleFunc("/real-from-mixed", real)
+          mock := http.NewServeMux()
+          mock.HandleFunc("/mock-from-mixed", fake)
+          httptest.NewServer(mock)
+      }
+      func nestedMock() {
+          mux := http.NewServeMux()
+          mux.HandleFunc("/outer-live", real)
+          func() {
+              mux := http.NewServeMux()
+              mux.HandleFunc("/inner-mock", fake)
+              httptest.NewServer(mux)
+          }()
+      }
       GO
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
-    routes.map(&.path).sort!.should eq ["/admin", "/api/items", "/internal/render"]
+    routes.map(&.path).sort!.should eq ["/admin", "/api/items", "/internal/render", "/outer-live", "/real-from-mixed"]
   end
 
   it "extracts request params from resolved net/http handler and helper bodies" do
@@ -1759,6 +1975,42 @@ describe Noir::TreeSitterGoRouteExtractor do
       {"starred", "query"},
       {"status", "query"},
     ].sort)
+  end
+
+  it "retains every prefix when the same ServeMux is mounted more than once" do
+    source = <<-GO
+      package main
+      import "net/http"
+      func main() {
+          api := http.NewServeMux()
+          api.HandleFunc("GET /items", listItems)
+          v1 := http.NewServeMux()
+          v1.Handle("/v1/", http.StripPrefix("/v1", api))
+          admin := http.NewServeMux()
+          admin.Handle("/admin/", http.StripPrefix("/admin", api))
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map(&.path).sort!.should eq(["/admin/items", "/v1/items"])
+  end
+
+  it "composes prefixes through nested ServeMux mounts" do
+    source = <<-GO
+      package main
+      import "net/http"
+      func main() {
+          api := http.NewServeMux()
+          api.HandleFunc("GET /items", listItems)
+          v1 := http.NewServeMux()
+          v1.Handle("/v1/", http.StripPrefix("/v1", api))
+          root := http.NewServeMux()
+          root.Handle("/admin/", http.StripPrefix("/admin", v1))
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map(&.path).should eq(["/admin/v1/items"])
   end
 
   it "reads registrations on a *http.ServeMux parameter, only inside its function" do
