@@ -68,7 +68,7 @@ module Analyzer::Asp
     # a search or login box that posts to a dedicated handler a phantom
     # POST endpoint.
     FORM_TAG_RE             = /<form\b([^>]*)>/i
-    FORM_ACTION_RE          = /\baction\s*=\s*["']?([^"'\s>]*)/i
+    FORM_ATTRIBUTE_RE       = /(?:\A|\s)([A-Za-z_:][A-Za-z0-9_.:-]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/
     EXTERNAL_FORM_ACTION_RE = /\A(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/
 
     # Only an equality test is evidence the page handles POST; `<>` is the
@@ -353,9 +353,9 @@ module Analyzer::Asp
       [url, "#{directory}/"]
     end
 
-    # True when a `<form>` on the page submits back to the page itself,
+    # True when a POST form on the page submits back to the page itself,
     # the dominant Classic ASP shape where one URL renders on GET and
-    # handles the submission on POST.
+    # handles the submission on POST. Forms without a method default to GET.
     private def self_posting_form?(raw : String, path : String) : Bool
       return false unless raw.matches?(FORM_TAG_RE)
 
@@ -363,11 +363,14 @@ module Analyzer::Asp
       expected_paths = request_paths(path).map { |url| Noir::PathScope.expand(url).downcase }.to_set
 
       markup.scan(FORM_TAG_RE) do |match|
-        action = match[1].match(FORM_ACTION_RE)
+        method = form_attribute(match[1], "method")
+        next unless method.try(&.strip.downcase) == "post"
+
+        action = form_attribute(match[1], "action")
         # No action attribute at all posts to the current URL.
         return true unless action
 
-        target = action[1].strip
+        target = action.strip
         return true if target.empty? || target.starts_with?('#')
         next if target.matches?(EXTERNAL_FORM_ACTION_RE)
 
@@ -380,6 +383,18 @@ module Analyzer::Asp
       end
 
       false
+    end
+
+    # Read an actual HTML attribute name rather than matching `action` or
+    # `method` inside data-* and other longer attribute names.
+    private def form_attribute(attributes : String, name : String) : String?
+      attributes.scan(FORM_ATTRIBUTE_RE) do |match|
+        next unless match[1].downcase == name
+
+        return match[2]? || match[3]? || match[4]?
+      end
+
+      nil
     end
 
     # Blank everything that is not server-side code, keeping newlines.
