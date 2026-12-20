@@ -16,38 +16,46 @@
 
   /* Custom properties declared with light-dark() do not resolve when read off
      :root, so probe a real element for the computed colors instead. */
-  function resolve(cssValue) {
-    var probe = document.createElement("span");
-    probe.style.cssText = "position:absolute;visibility:hidden;color:" + cssValue;
-    document.body.appendChild(probe);
-    var out = getComputedStyle(probe).color;
-    probe.remove();
-    return out;
-  }
-
   function palette() {
+    // Write all probes before reading styles so the browser resolves them
+    // in one pass, even for colors shared by several diagram elements.
+    var probes = document.createElement("div");
+    probes.style.cssText = "position:absolute;visibility:hidden";
+    var colors = {};
+    ["surface", "heading", "border", "bg-subtle", "text", "border-subtle", "text-muted", "bg"].forEach(function (name) {
+      var probe = document.createElement("span");
+      probe.dataset.token = name;
+      probe.style.color = "var(--" + name + ")";
+      probes.appendChild(probe);
+    });
+    document.body.appendChild(probes);
+    Array.from(probes.children).forEach(function (probe) {
+      colors[probe.dataset.token] = getComputedStyle(probe).color;
+    });
     var body = getComputedStyle(document.body);
-    return {
+    var theme = {
       background: body.backgroundColor,
-      primaryColor: resolve("var(--surface)"),
-      primaryTextColor: resolve("var(--heading)"),
-      primaryBorderColor: resolve("var(--border)"),
-      secondaryColor: resolve("var(--bg-subtle)"),
-      secondaryTextColor: resolve("var(--text)"),
-      secondaryBorderColor: resolve("var(--border)"),
-      tertiaryColor: resolve("var(--bg-subtle)"),
-      tertiaryTextColor: resolve("var(--text)"),
-      tertiaryBorderColor: resolve("var(--border-subtle)"),
-      lineColor: resolve("var(--text-muted)"),
+      primaryColor: colors["surface"],
+      primaryTextColor: colors["heading"],
+      primaryBorderColor: colors["border"],
+      secondaryColor: colors["bg-subtle"],
+      secondaryTextColor: colors["text"],
+      secondaryBorderColor: colors["border"],
+      tertiaryColor: colors["bg-subtle"],
+      tertiaryTextColor: colors["text"],
+      tertiaryBorderColor: colors["border-subtle"],
+      lineColor: colors["text-muted"],
       textColor: body.color,
-      mainBkg: resolve("var(--surface)"),
-      nodeBorder: resolve("var(--border)"),
-      clusterBkg: resolve("var(--bg-subtle)"),
-      clusterBorder: resolve("var(--border-subtle)"),
-      titleColor: resolve("var(--heading)"),
-      edgeLabelBackground: resolve("var(--bg)"),
+      mainBkg: colors["surface"],
+      nodeBorder: colors["border"],
+      clusterBkg: colors["bg-subtle"],
+      clusterBorder: colors["border-subtle"],
+      titleColor: colors["heading"],
+      edgeLabelBackground: colors["bg"],
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-sans") || "sans-serif"
     };
+    probes.remove();
+    return theme;
   }
 
   function render() {
