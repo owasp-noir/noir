@@ -84,6 +84,8 @@ describe "Classic ASP request method detection" do
       constant = Request.QueryString(constKey)
       quoteKey = "display""name"
       quoted = Request.QueryString(quoteKey)
+      typedKey$ = "typed"
+      typed = Request.QueryString(typedKey$)
       formKey = "token"
       token = Request.Form(formKey)
       wrapperKey = "wrapper"
@@ -96,7 +98,7 @@ describe "Classic ASP request method detection" do
       ASP
 
     get = endpoints.find! { |endpoint| endpoint.method == "GET" }
-    get.params.map(&.name).should eq(["first", "direct", "late", "aliased", "constant", "display\"name", "wrapper"])
+    get.params.map(&.name).should eq(["first", "direct", "late", "aliased", "constant", "display\"name", "typed", "wrapper"])
 
     post = endpoints.find! { |endpoint| endpoint.method == "POST" }
     post.params.map { |param| {param.name, param.param_type} }.should eq([
@@ -108,6 +110,7 @@ describe "Classic ASP request method detection" do
       {"aliased", "query"},
       {"constant", "query"},
       {"display\"name", "query"},
+      {"typed", "query"},
       {"wrapper", "query"},
     ])
   end
