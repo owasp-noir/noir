@@ -421,8 +421,8 @@ module Noir
       return [] of AttributeCall unless names.any? { |attribute| source.includes?(attribute) }
 
       tag = names.to_a.sort.join(",")
-      key = ExtractionResultCache.key(source, "attribute_calls", tag)
-      ExtractionResultCache.fetch(@@attribute_call_memo, key, @@memo_mutex) do
+      cache_key = ExtractionResultCache.key(source, "attribute_calls", tag)
+      ExtractionResultCache.fetch(@@attribute_call_memo, cache_key, @@memo_mutex) do
         calls = [] of AttributeCall
         Noir::TreeSitter.parse_python(source) do |root|
           Noir::TreeSitter.walk(root) do |node|
@@ -440,10 +440,10 @@ module Noir
             literals = Set(String).new
             Noir::TreeSitter.each_named_child(arguments) do |arg|
               if Noir::TreeSitter.node_type(arg) == "keyword_argument"
-                key = Noir::TreeSitter.field(arg, "name")
+                key_node = Noir::TreeSitter.field(arg, "name")
                 value = Noir::TreeSitter.field(arg, "value")
-                next unless key && value
-                key_name = Noir::TreeSitter.node_text(key, source)
+                next unless key_node && value
+                key_name = Noir::TreeSitter.node_text(key_node, source)
                 keywords[key_name] = argument_text(value, source)
                 literals << key_name if Noir::TreeSitter.node_type(value) == "string"
               elsif Noir::TreeSitter.node_type(arg) != "comment"
