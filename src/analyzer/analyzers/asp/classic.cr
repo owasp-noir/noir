@@ -372,7 +372,7 @@ module Analyzer::Asp
       return false unless raw.matches?(FORM_TAG_RE)
 
       markup = raw.gsub(HTML_COMMENT_RE, " ")
-      expected_paths = request_paths(path).map { |url| Noir::PathScope.expand(url).downcase }.to_set
+      expected_paths = nil.as(Set(String)?)
 
       markup.scan(FORM_TAG_RE) do |match|
         method, action = form_method_and_action(match[1])
@@ -390,7 +390,8 @@ module Analyzer::Asp
 
         current_path = web_root_path(path, WEBROOT_MARKERS)
         resolved_path = target_path.starts_with?('/') ? target_path : File.join(File.dirname(current_path), target_path)
-        return true if expected_paths.includes?(Noir::PathScope.expand(resolved_path).downcase)
+        paths = expected_paths ||= request_paths(path).map { |url| Noir::PathScope.expand(url).downcase }.to_set
+        return true if paths.includes?(Noir::PathScope.expand(resolved_path).downcase)
       end
 
       false
