@@ -69,6 +69,65 @@ describe "Classic ASP request method detection" do
     ])
   end
 
+  it "resolves literal request keys assigned to variables in source order" do
+    endpoints = classic_endpoints({"variable-keys.asp" => <<-ASP})
+      <%
+      key = "first"
+      first = Request.QueryString(key)
+      direct = Request.QueryString("direct")
+      key = "late"
+      late = Request.QueryString(key)
+      aliasKey = "aliased"
+      copyKey = aliasKey
+      aliased = Request.QueryString(copyKey)
+      Const constKey = "constant"
+      constant = Request.QueryString(constKey)
+      quoteKey = "display""name"
+      quoted = Request.QueryString(quoteKey)
+      formKey = "token"
+      token = Request.Form(formKey)
+      wrapperKey = "wrapper"
+      wrapped = getRequest(wrapperKey)
+      dynamicKey = "not-a-route"
+      dynamicKey = runtimeKey
+      dynamic = Request.QueryString(dynamicKey)
+      unknown = Request.QueryString(inputKey)
+      %>
+      ASP
+
+    get = endpoints.find! { |endpoint| endpoint.method == "GET" }
+    get.params.map(&.name).should eq(["first", "direct", "late", "aliased", "constant", "display\"name", "wrapper"])
+
+    post = endpoints.find! { |endpoint| endpoint.method == "POST" }
+    post.params.map { |param| {param.name, param.param_type} }.should eq([
+      {"token", "form"},
+      {"wrapper", "form"},
+      {"first", "query"},
+      {"direct", "query"},
+      {"late", "query"},
+      {"aliased", "query"},
+      {"constant", "query"},
+      {"display\"name", "query"},
+      {"wrapper", "query"},
+    ])
+  end
+
+  it "keeps procedure-local request key assignments from leaking into page code" do
+    endpoints = classic_endpoints({"scope.asp" => <<-ASP})
+      <%
+      key = "page"
+      Sub Helper()
+        key = "inside"
+        value = Request.QueryString(key)
+      End Sub
+      pageValue = Request.QueryString(key)
+      %>
+      ASP
+
+    get = endpoints.find! { |endpoint| endpoint.method == "GET" }
+    get.params.map(&.name).should eq(["inside", "page"])
+  end
+
   it "keeps Unicode markup out of the server-code request scan" do
     endpoints = classic_endpoints({"unicode.asp" => <<-ASP})
       <p>café 🧪 Request.QueryString("ghost")</p>
