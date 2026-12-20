@@ -47,7 +47,21 @@ module Analyzer::Java
     alias RestRoute = NamedTuple(path: String, method: String, file_path: String, line: Int32, callees: Array(Callee), params: Array(Param))
     alias RestMount = NamedTuple(path: String, file_path: String, line: Int32)
     alias ScopedClassKey = Tuple(String, String)
-    alias PageMountIndex = Hash(ScopedClassKey, Array(String))
+
+    private class MountPaths
+      @values = [] of String
+      @seen = Set(String).new
+
+      def add(path : String) : Nil
+        @values << path if @seen.add?(path)
+      end
+
+      def each(&block : String ->) : Nil
+        @values.each(&block)
+      end
+    end
+
+    alias PageMountIndex = Hash(ScopedClassKey, MountPaths)
     alias RestRouteIndex = Hash(ScopedClassKey, Array(RestRoute))
     alias RestMountIndex = Hash(ScopedClassKey, RestMount)
     alias ClassFileIndex = Hash(ScopedClassKey, FileInfo)
@@ -58,7 +72,7 @@ module Analyzer::Java
       @include_callee = callees_needed?
       files = java_files_with_content
       class_index = build_class_file_index(files)
-      page_mounts = PageMountIndex.new { |hash, key| hash[key] = [] of String }
+      page_mounts = PageMountIndex.new { |hash, key| hash[key] = MountPaths.new }
       rest_routes = RestRouteIndex.new { |hash, key| hash[key] = [] of RestRoute }
       rest_mounts = RestMountIndex.new
       seen = Set(String).new
@@ -154,7 +168,7 @@ module Analyzer::Java
         mount_path_values(args, class_name, file[:constants]).each do |mount_path|
           normalized = normalize_mount_path(mount_path)
           key = scoped_class_key(file, class_name)
-          page_mounts[key] << normalized unless page_mounts[key].includes?(normalized)
+          page_mounts[key].add(normalized)
           add_endpoint(normalized, file[:path], line_number_for_index(content, marker), seen)
         end
       end
@@ -192,7 +206,7 @@ module Analyzer::Java
           if method_name == "mountPage"
             if page_class = class_literal_name(arguments[1]?)
               key = scoped_class_key(file, page_class)
-              page_mounts[key] << normalized unless page_mounts[key].includes?(normalized)
+              page_mounts[key].add(normalized)
             end
           end
         end
@@ -224,7 +238,7 @@ module Analyzer::Java
         next if RESOURCE_MAPPER_CLASSES.includes?(mapper_class) || PACKAGE_MAPPER_CLASSES.includes?(mapper_class)
         if page_class = class_literal_name(arguments[1]?)
           key = scoped_class_key(file, page_class)
-          page_mounts[key] << normalized unless page_mounts[key].includes?(normalized)
+          page_mounts[key].add(normalized)
         end
       end
     end
@@ -248,7 +262,7 @@ module Analyzer::Java
 
           if page_class = class_literal_name(arguments[indexes[1]]?)
             key = scoped_class_key(file, page_class)
-            page_mounts[key] << normalized unless page_mounts[key].includes?(normalized)
+            page_mounts[key].add(normalized)
           end
         end
       end
