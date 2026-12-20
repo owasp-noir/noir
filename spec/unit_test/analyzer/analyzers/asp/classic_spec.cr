@@ -34,7 +34,7 @@ describe "Classic ASP request method detection" do
       %>
       ASP
 
-    endpoints.map(&.method).sort.should eq(["GET", "POST"])
+    endpoints.map(&.method).sort!.should eq(["GET", "POST"])
   end
 
   it "does not infer POST from request-method text in a VBScript string" do
@@ -187,7 +187,7 @@ describe "Classic ASP request method detection" do
       "Shared.ASP"  => %(<% value = Request.QueryString("fragment") %>),
     })
 
-    endpoints.map(&.url).sort.should eq(["/", "/default.asp"])
+    endpoints.map(&.url).sort!.should eq(["/", "/default.asp"])
   end
 
   it "requires an exact runat=server attribute and reads quoted greater-than values" do
@@ -236,7 +236,7 @@ describe "Classic ASP request method detection" do
       "quoted-self.asp"     => %(<form method="post" action="/quoted-self.asp?x=>y"></form>),
     })
 
-    endpoints.map { |endpoint| "#{endpoint.method} #{endpoint.url}" }.sort.should eq([
+    endpoints.map { |endpoint| "#{endpoint.method} #{endpoint.url}" }.sort!.should eq([
       "GET /commented-form.asp",
       "GET /data-attributes.asp",
       "GET /default-method.asp",
