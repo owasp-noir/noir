@@ -52,6 +52,16 @@
         var lang = document.documentElement.lang;
         data = json.filter(function (item) {
           return !lang || !item.lang || item.lang === lang;
+        }).map(function (item) {
+          var title = String(item.title || "");
+          var content = String(item.content || "");
+          return {
+            title: title,
+            content: content,
+            url: resolve(item.url || item.permalink),
+            lowerTitle: title.toLowerCase(),
+            lowerContent: content.toLowerCase()
+          };
         });
         render(input.value);
       })
@@ -99,8 +109,8 @@
 
     for (var i = 0; i < data.length; i++) {
       var item = data[i];
-      var ti = String(item.title || "").toLowerCase().indexOf(ql);
-      var ci = String(item.content || "").toLowerCase().indexOf(ql);
+      var ti = item.lowerTitle.indexOf(ql);
+      var ci = item.lowerContent.indexOf(ql);
       if (ti === -1 && ci === -1) continue;
       hits.push({ item: item, score: ti !== -1 ? 1000 - ti : 500 - Math.min(ci, 400) });
     }
@@ -118,7 +128,7 @@
 
     input.setAttribute("aria-expanded", "true");
     results.innerHTML = hits.map(function (h, n) {
-      var url = resolve(h.item.url || h.item.permalink);
+      var url = h.item.url;
       return '<a class="search-result" role="option" aria-selected="false" id="search-result-' + n + '" href="' + escapeHtml(url) + '">' +
         "<strong>" + mark(h.item.title || "Untitled", q) + "</strong>" +
         "<span>" + mark(snippet(h.item.content, q), q) + "</span>" +
