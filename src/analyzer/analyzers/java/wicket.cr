@@ -26,6 +26,7 @@ module Analyzer::Java
       "ResourcePath",
       "LambdaRestMounter",
     ]
+    WICKET_MARKER_RE = Regex.union(WICKET_MARKERS)
 
     MAPPER_CLASSES = Set{
       "MountedMapper",
@@ -91,7 +92,7 @@ module Analyzer::Java
         next if JavaEngine.test_path?(base_relative_path(path))
 
         content = read_file_content(path)
-        next unless WICKET_MARKERS.any? { |marker| content.includes?(marker) }
+        next unless content_matches?(content, WICKET_MARKER_RE)
 
         # Blank // and /* */ comments (preserving newlines / offsets) so
         # regex mount scanners never treat commented-out mountPage /
