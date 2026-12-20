@@ -9,6 +9,7 @@ require "yaml"
 require "../../utils/path_scope"
 require "../../utils/url_path"
 require "../../utils/spring_property_path"
+require "../../utils/top_level_split"
 require "./kotlin_engine"
 
 # Shared helpers for the Java analyzers. They each extend `Analyzer`
@@ -194,38 +195,10 @@ module Analyzer::Java
     # `include JavaEngine`. `application_base_path_for` calls the
     # includer's own `project_root_for`.
 
-    # First call argument, preserving whitespace and ignoring commas in
-    # double-quoted strings or nested brackets. Shared by Javalin and Spring.
+    # First call argument, ignoring commas in quoted literals or nested
+    # brackets. Shared by Javalin and Spring.
     private def first_argument(args : String) : String
-      depth = 0
-      in_string = false
-      escape = false
-
-      args.each_char_with_index do |char, index|
-        if in_string
-          if escape
-            escape = false
-          elsif char == '\\'
-            escape = true
-          elsif char == '"'
-            in_string = false
-          end
-          next
-        end
-
-        case char
-        when '"'
-          in_string = true
-        when '(', '[', '{'
-          depth += 1
-        when ')', ']', '}'
-          depth -= 1 if depth > 0
-        when ','
-          return args[...index] if depth.zero?
-        end
-      end
-
-      args
+      Noir::TopLevelSplit.split(args, ',', Noir::TopLevelSplit::Rules::JAVA).first? || ""
     end
 
     # `route` is any JVM extractor's `Route` (JAX-RS, Micronaut): verb,
