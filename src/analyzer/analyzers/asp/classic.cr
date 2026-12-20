@@ -128,7 +128,7 @@ module Analyzer::Asp
               File.join(directory, reference)
             end
 
-          targets << normalized_include_path(resolved)
+          targets << include_target_key(resolved)
         end
       rescue e
         logger.debug "Error collecting includes from #{path}: #{e}"
@@ -143,7 +143,7 @@ module Analyzer::Asp
       # `default.asp`, and both answer requests.
       return false if DIRECTORY_INDEXES.includes?(File.basename(path).downcase)
 
-      return true if included.includes?(normalized_include_path(path))
+      return true if included.includes?(include_target_key(path))
 
       # Scan-base-relative, never absolute: the directory the checkout
       # happens to live in must not decide whether its pages are
@@ -155,7 +155,7 @@ module Analyzer::Asp
 
     # IIS resolves include paths without case sensitivity, including on
     # Linux checkouts used for static analysis.
-    private def normalized_include_path(path : String) : String
+    private def include_target_key(path : String) : String
       Noir::PathScope.expand(path).downcase
     end
 
