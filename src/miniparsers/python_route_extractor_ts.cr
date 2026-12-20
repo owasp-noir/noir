@@ -265,7 +265,7 @@ module Noir
         request_names = Set(String).new
         request_names << name
         aliases = {} of String => String
-        assignment_names = Set(String).new
+        invalid_aliases = Set(String).new
         dicts << name if dictionary
         Noir::TreeSitter.parse_python(source) do |root|
           strings = module_strings(root, source)
@@ -277,10 +277,13 @@ module Noir
               next unless Noir::TreeSitter.node_type(left) == "identifier"
               right = Noir::TreeSitter.first_named_child(right) || next if Noir::TreeSitter.node_type(right) == "await"
               left_name = Noir::TreeSitter.node_text(left, source)
-              if left_name != name && !assignment_names.add?(left_name)
+              next if invalid_aliases.includes?(left_name)
+              if left_name != name &&
+                 (request_names.includes?(left_name) || dicts.includes?(left_name) || aliases.has_key?(left_name))
                 request_names.delete(left_name)
                 dicts.delete(left_name)
                 aliases.delete(left_name)
+                invalid_aliases << left_name
                 next
               end
               case Noir::TreeSitter.node_type(right)
