@@ -210,7 +210,7 @@ module Noir
       # an increasingly common request-DTO shape, so index their
       # components too. Walked separately from `walk_class_containers` so
       # the shared class/interface walker's callers stay record-free.
-      if source.includes?("record ")
+      if source.matches?(/\brecord\b/)
         walk_record_declarations(root) do |decl|
           name_node = Noir::TreeSitter.field(decl, "name")
           next unless name_node
