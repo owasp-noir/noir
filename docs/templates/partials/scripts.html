@@ -1,7 +1,9 @@
 {# hwaro's highlight_js variable emits a root-absolute /assets/ path that
    ignores base_url and 404s under a sub-path, so the vendored build is
    referenced directly here instead. #}
+{% if highlight_panels or '<code class="language-' in content %}
 <script src="{{ base_url }}/assets/js/highlight.min.js" defer></script>
+{% endif %}
 <script>
   window.NOIR_BASE = "{{ base_url }}";
   {# The scripts cannot reach the `t` filter, so the handful of strings they

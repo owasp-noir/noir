@@ -74,7 +74,9 @@
   {# hwaro's highlight_css emits a root-absolute /assets/ path that ignores
      base_url and 404s under a sub-path, so the vendored sheet is referenced
      here directly. style.css loads after it and overrides every token. #}
+  {% if highlight_panels or '<code class="language-' in content %}
   <link rel="stylesheet" href="{{ base_url }}/assets/css/highlight/atom-one-dark.min.css">
+  {% endif %}
   <link rel="stylesheet" href="{{ base_url }}/css/style.css">
   {{ auto_includes_css }}
 </head>
