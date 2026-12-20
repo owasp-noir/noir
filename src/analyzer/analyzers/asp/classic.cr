@@ -67,7 +67,7 @@ module Analyzer::Asp
     # itself. Treating any `<form>` as a self-post gave every page hosting
     # a search or login box that posts to a dedicated handler a phantom
     # POST endpoint.
-    FORM_TAG_RE             = /<form\b([^>]*)>/i
+    FORM_TAG_RE             = /<form\b((?:[^"'<>]|"[^"]*"|'[^']*')*)>/i
     FORM_ATTRIBUTE_RE       = /(?:\A|\s)([A-Za-z_:][A-Za-z0-9_.:-]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/
     EXTERNAL_FORM_ACTION_RE = /\A(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/
 

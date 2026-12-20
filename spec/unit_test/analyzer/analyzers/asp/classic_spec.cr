@@ -54,6 +54,8 @@ describe "Classic ASP request method detection" do
       "data-attributes.asp" => %(<form data-method="post" data-action=""></form>),
       "post-method.asp"     => %(<form method=POST action=""></form>),
       "other-target.asp"    => %(<form method="post" action="/handler.asp"></form>),
+      "quoted-handler.asp"  => %(<form method="post" action="/handler.asp?x=>y"></form>),
+      "quoted-self.asp"     => %(<form method="post" action="/quoted-self.asp?x=>y"></form>),
     })
 
     endpoints.map { |endpoint| "#{endpoint.method} #{endpoint.url}" }.sort.should eq([
@@ -62,7 +64,10 @@ describe "Classic ASP request method detection" do
       "GET /get-method.asp",
       "GET /other-target.asp",
       "GET /post-method.asp",
+      "GET /quoted-handler.asp",
+      "GET /quoted-self.asp",
       "POST /post-method.asp",
+      "POST /quoted-self.asp",
     ])
   end
 end
