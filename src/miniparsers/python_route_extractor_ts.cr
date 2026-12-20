@@ -821,11 +821,12 @@ module Noir
     # The string constants `source` binds at module level, by name.
     def module_string_constants(source : String) : Hash(String, String)
       key = ExtractionResultCache.key(source, "module_string_constants")
-      ExtractionResultCache.fetch(@@module_string_memo, key, @@memo_mutex) do
-        strings = NO_STRINGS
-        Noir::TreeSitter.parse_python(source) { |root| strings = cached_module_strings(root, source) }
-        strings
-      end.dup
+      if cached = @@memo_mutex.synchronize { @@module_string_memo[key]? }
+        return cached.dup
+      end
+      strings = NO_STRINGS
+      Noir::TreeSitter.parse_python(source) { |root| strings = cached_module_strings(root, source) }
+      strings.dup
     end
 
     # The `url_prefix=` of the call statement `call_source`, evaluated with
@@ -865,8 +866,8 @@ module Noir
     # constant can build on an earlier one (`USERS = API + "/users"`). A name
     # bound twice is left out: which value is live is not known.
     def module_strings(root : LibTreeSitter::TSNode, source : String) : Hash(String, String)
+      return NO_STRINGS unless source.includes?('=')
       strings = {} of String => String
-      return strings unless source.includes?('=')
       seen = Set(String).new
       Noir::TreeSitter.each_named_child(root) do |statement|
         next unless Noir::TreeSitter.node_type(statement) == "expression_statement"
@@ -918,6 +919,8 @@ module Noir
       end
 
       strings = module_strings(root, source)
+      return strings if strings.empty?
+
       @@memo_mutex.synchronize { ExtractionResultCache.store_capped(@@module_string_memo, key, strings) }
     end
 
