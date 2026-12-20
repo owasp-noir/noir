@@ -7,6 +7,7 @@ expected_endpoints = [
   Endpoint.new("/index.php", "GET", [
     Param.new("one", "", "query"),
     Param.new("two", "", "query"),
+    Param.new("long", "", "query"),
   ]),
   Endpoint.new("/index.php", "POST", [
     Param.new("three", "", "form"),

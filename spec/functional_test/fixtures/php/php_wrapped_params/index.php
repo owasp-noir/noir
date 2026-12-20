@@ -8,6 +8,20 @@ $b = filter_input(
 $c = $_POST[
     'three'
 ];
+$d = filter_input(
+    INPUT_GET,
+
+
+
+
+
+
+
+
+
+
+    'long'
+);
 // $d = filter_input(
 //     INPUT_GET, 'ghost');
 echo $a;

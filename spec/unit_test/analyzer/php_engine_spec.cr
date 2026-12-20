@@ -26,6 +26,18 @@ class PhpEngineSpecHarness < Analyzer::Php::PhpEngine
     illuminate_request_params(body)
   end
 
+  def superglobal_reads(body : String) : Array(Tuple(String, String))
+    lexer = Noir::PhpLexer.new(body, php_mode: true)
+    reads = [] of Tuple(String, String)
+    each_superglobal_read(body, lexer) { |source, name| reads << {source, name} }
+    reads
+  end
+
+  def json_keys(body : String, variables : Array(String)) : Array(String)
+    lexer = Noir::PhpLexer.new(body, php_mode: true)
+    php_json_keys(body, variables, lexer)
+  end
+
   def executable_match(content : String, pattern : Regex) : String?
     offsets = Noir::CharOffsets.new(content)
     lexer = Noir::PhpLexer.new(content)
@@ -107,6 +119,57 @@ describe Analyzer::Php::PhpEngine do
     names = PhpEngineSpecHarness.new(create_test_options).request_params(body).map(&.name)
     # `ignored` is read by `$request->only(...)`, not taken for a rule key.
     names.should eq(["ignored", "title", "author", "tags", "slug"])
+  end
+
+  it "reads superglobals across long multiline calls but ignores strings and comments" do
+    body = <<-PHP
+      $example = '$_GET["quoted"]';
+      // $_POST['commented']
+      $_GET
+      [
+        'real'
+      ];
+      filter_input(
+        INPUT_POST,
+
+
+
+
+
+
+
+
+
+
+        'submitted'
+      );
+      PHP
+
+    PhpEngineSpecHarness.new(create_test_options).superglobal_reads(body).should eq([
+      {"GET", "real"},
+      {"POST", "submitted"},
+    ])
+  end
+
+  it "scans decoded JSON variables once and preserves per-variable key order" do
+    body = <<-PHP
+      $note = 'é';
+      $second['alpha'];
+      $first['alpha'];
+      $second['beta'];
+      $first->gamma;
+      $second->delta;
+      $first['alpha'];
+      $example = '$first->quoted';
+      $first->toArray();
+      PHP
+
+    PhpEngineSpecHarness.new(create_test_options).json_keys(body, ["first", "second"]).should eq([
+      "alpha",
+      "gamma",
+      "beta",
+      "delta",
+    ])
   end
 
   it "finds the nearest Composer root and respects path boundaries" do

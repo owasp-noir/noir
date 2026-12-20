@@ -41,6 +41,7 @@ add_action( 'admin_post_myplugin_export', function () {
 } );
 
 function myplugin_save() {
+    $documentation = 'Example: $_POST["quoted"]; filter_input(INPUT_GET, "alsoQuoted")';
     check_ajax_referer( 'myplugin', 'nonce' );
     update_option( 'myplugin_title', sanitize_text_field( $_POST['title'] ) );
     wp_send_json_success();

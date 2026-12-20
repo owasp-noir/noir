@@ -549,7 +549,8 @@ module Analyzer::Php
     # alike, so `$_REQUEST` follows the endpoint's verb.
     private def hook_params(code : String, method : String) : Array(Param)
       params = [] of Param
-      each_superglobal_read(code) do |source, name|
+      lexer = Noir::PhpLexer.new(code, php_mode: true)
+      each_superglobal_read(code, lexer) do |source, name|
         type = case source
                when "GET"     then "query"
                when "POST"    then "form"

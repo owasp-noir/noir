@@ -42,7 +42,7 @@ module Analyzer::Php
       chars = extractor.handler_code
       routes = switches.flat_map(&.routes)
       method_expr = switch_method_expr(code)
-      json_vars = php_input_json_vars(code) || [] of String
+      json_vars = php_input_json_vars(code, extractor.lexer) || [] of String
       newlines = [] of Int32
       chars.each_with_index { |c, i| newlines << i if c == '\n' }
 
@@ -50,8 +50,8 @@ module Analyzer::Php
       shared = switch_shared_code(code.chars, switches.map(&.span))
       shared_query = [] of Param
       shared_body = [] of Param
-      scan_superglobal_reads(shared, shared_query, shared_body, [] of String)
-      php_json_keys(shared, json_vars).each { |name| shared_body << Param.new(name, "", "json") }
+      scan_superglobal_reads(shared, shared_query, shared_body, [] of String, extractor.lexer)
+      php_json_keys(shared, json_vars, extractor.lexer).each { |name| shared_body << Param.new(name, "", "json") }
 
       endpoints = [] of Endpoint
       routes.each do |route|
@@ -59,8 +59,8 @@ module Analyzer::Php
         params_query = [] of Param
         params_body = [] of Param
         read_methods = [] of String
-        scan_superglobal_reads(body, params_query, params_body, read_methods)
-        json_keys = php_json_keys(body, json_vars)
+        scan_superglobal_reads(body, params_query, params_body, read_methods, extractor.lexer, route.body.begin)
+        json_keys = php_json_keys(body, json_vars, extractor.lexer, route.body.begin)
         json_keys.each { |name| params_body << Param.new(name, "", "json") }
 
         methods = switch_case_methods(body, method_expr, extractor.lexer, route.body.begin)
