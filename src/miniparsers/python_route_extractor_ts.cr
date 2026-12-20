@@ -240,6 +240,8 @@ module Noir
     # comments must not become parameters. Cache each handler's result.
     def extract_request_params(source : String, name : String, *, dictionary : Bool = false,
                                direct_json_method : String? = nil) : Array(Tuple(String, String))
+      return [] of Tuple(String, String) unless source.includes?(name)
+
       key = ExtractionResultCache.key(source, "request_params:#{dictionary}:#{name}:#{direct_json_method}")
       ExtractionResultCache.fetch(@@request_param_memo, key, @@memo_mutex) do
         json = [] of Tuple(String, String)
