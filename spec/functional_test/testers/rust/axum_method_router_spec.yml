@@ -1,7 +1,7 @@
-# A `MethodRouter` held in a `let` or returned by a helper fn keeps its
-# verbs, and `trace(h)` is TRACE.
+# A `MethodRouter` held in a `let`, aliased, or returned by a helper fn keeps
+# its verbs, and same-named locals in different functions stay scoped.
 fixture: fixtures/rust/axum_method_router/
-counts: {techs: 1, endpoints: 7}
+counts: {techs: 1, endpoints: 12}
 options:
   only_techs: "rust_axum"
 endpoints:
@@ -19,3 +19,13 @@ endpoints:
     method: "GET"
   - url: "/logout"
     method: "DELETE"
+  - url: "/deep-alias"
+    method: "POST"
+  - url: "/same-name-get"
+    method: "GET"
+  - url: "/same-name-post"
+    method: "POST"
+  - url: "/outer-scope"
+    method: "GET"
+  - url: "/inner-scope"
+    method: "POST"

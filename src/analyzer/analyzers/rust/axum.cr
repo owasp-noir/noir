@@ -28,6 +28,12 @@ module Analyzer::Rust
     alias NestEdge = Tuple(NestScopedKey, String)
     alias HandlerContext = NamedTuple(params: Array(Param), callees: Array(Noir::RustCalleeExtractor::Entry), handler: Handler?)
     alias ByteRange = Tuple(Int32, Int32)
+    record MethodRouterLet, value : LibTreeSitter::TSNode, visible_from : Int32
+    alias MethodRouterLetScopes = Hash(ByteRange, Array(MethodRouterLet))
+    alias MethodRouterLetIndex = Hash(String, MethodRouterLetScopes)
+    record LetIndexes,
+      router_builders : Hash(String, LibTreeSitter::TSNode),
+      method_routers : MethodRouterLetIndex
 
     # Precompiled union for build_cross_nest_index's per-file evidence gate,
     # so it costs a single PCRE2 match instead of three naive substring
@@ -100,7 +106,12 @@ module Analyzer::Rust
         function_index = build_function_index(root, source, test_regions)
         handler_context_cache = {} of String => HandlerContext
         router_functions = build_router_function_index(root, source, test_regions)
-        let_router_builders = build_let_call_index(root, source, test_regions)
+        # Most files in an Axum crate are support code. Method-router aliases
+        # are only needed when a file mentions a route; skip that index for
+        # the rest without adding another AST pass.
+        let_indexes = build_let_indexes(root, source, test_regions, include_method_router_aliases: source.includes?("route"))
+        let_router_builders = let_indexes.router_builders
+        method_router_lets = let_indexes.method_routers
         ambiguous = duplicate_function_names(root, source, test_regions)
         merged_router_names = Set(String).new
         mounted_router_names = collect_mounted_router_names(root, source, path, test_regions, let_router_builders, ambiguous, merged_router_names)
@@ -133,7 +144,7 @@ module Analyzer::Rust
         end
 
         walk_router_builders(root, source, path, "", test_regions, mounted_router_names, let_router_builders, mounted_router_ranges) do |node, prefix|
-          route = extract_route(node, source, path, let_router_builders, router_functions)
+          route = extract_route(node, source, path, method_router_lets, router_functions)
           next unless route
 
           path_str, handlers = route
@@ -182,7 +193,7 @@ module Analyzer::Rust
           next unless router_function
 
           walk_router_builders(router_function, source, path, prefix, test_regions, Set(String).new, let_router_builders, mounted_router_ranges) do |node, active_prefix|
-            route = extract_route(node, source, path, let_router_builders, router_functions)
+            route = extract_route(node, source, path, method_router_lets, router_functions)
             next unless route
 
             path_str, handlers = route
@@ -610,7 +621,7 @@ module Analyzer::Rust
     #   registration; we emit at `/*` so the endpoint surfaces in
     #   downstream tooling without colliding with a real path.
     private def extract_route(call : LibTreeSitter::TSNode, source : String, file_path : String,
-                              let_calls : Hash(String, LibTreeSitter::TSNode),
+                              method_router_lets : MethodRouterLetIndex,
                               router_functions : Hash(String, LibTreeSitter::TSNode)) : Tuple(String, Array(Tuple(String, String?)))?
       kind = field_call_name(call, source)
       return unless kind
@@ -627,7 +638,7 @@ module Analyzer::Rust
         return if named.size < 2
         path = resolve_rust_str(named[0], source, file_path)
         return unless path
-        {path, decode_handler(resolve_method_router(named[1], source, let_calls, router_functions), source)}
+        {path, decode_handler(resolve_method_router(named[1], source, method_router_lets, router_functions), source)}
       when "route_service"
         args = Noir::TreeSitter.field(call, "arguments")
         return unless args
@@ -744,14 +755,19 @@ module Analyzer::Rust
 
     # `.route("/p", submit)` with `let submit = post(h);`, or
     # `.route("/p", login_routes())` with `fn login_routes() -> MethodRouter { post(h) }`:
-    # the method router the name stands for, read from this file.
+    # the method router the name stands for, read from this file. Let aliases
+    # are resolved only when their binding's block contains the use, with the
+    # nearest preceding declaration winning. The visited-node set also makes
+    # recursive helper functions and self-referential aliases terminate.
     private def resolve_method_router(node : LibTreeSitter::TSNode, source : String,
-                                      let_calls : Hash(String, LibTreeSitter::TSNode),
+                                      method_router_lets : MethodRouterLetIndex,
                                       router_functions : Hash(String, LibTreeSitter::TSNode)) : LibTreeSitter::TSNode
-      4.times do
+      visited = Set(ByteRange).new
+      loop do
+        break unless visited.add?(node_byte_range(node))
         case Noir::TreeSitter.node_type(node)
         when "identifier"
-          node = let_calls[Noir::TreeSitter.node_text(node, source)]? || break
+          node = resolve_method_router_let(node, source, method_router_lets) || break
         when "call_expression"
           fn_node = Noir::TreeSitter.field(node, "function")
           break unless fn_node && Noir::TreeSitter.node_type(fn_node) == "identifier"
@@ -1360,7 +1376,7 @@ module Analyzer::Rust
         begin
           test_regions = RustEngine.collect_cfg_test_regions(src)
           Noir::TreeSitter.parse_rust(src) do |root|
-            let_calls = build_let_call_index(root, src, test_regions)
+            let_calls = build_let_indexes(root, src, test_regions, false).router_builders
             collect_cross_router_edges(root, src, base, primary_module(fpath), fpath, test_regions, let_calls, edges)
           end
         rescue e
@@ -1574,12 +1590,16 @@ module Analyzer::Rust
       dups
     end
 
-    # Map `let VAR = <call>` bindings to their call node so a `.nest("/p", VAR)`
-    # can be resolved back to the router-builder fn it calls.
-    private def build_let_call_index(root : LibTreeSitter::TSNode,
-                                     source : String,
-                                     test_regions : Array(Tuple(Int32, Int32))) : Hash(String, LibTreeSitter::TSNode)
-      index = {} of String => LibTreeSitter::TSNode
+    # Build the two let indexes in one AST walk. Router builders retain their
+    # existing file-local lookup; method routers keep block scopes and simple
+    # identifier aliases so shadowed bindings cannot borrow another route's
+    # verb or handler.
+    private def build_let_indexes(root : LibTreeSitter::TSNode,
+                                  source : String,
+                                  test_regions : Array(Tuple(Int32, Int32)),
+                                  include_method_router_aliases : Bool = true) : LetIndexes
+      router_builders = {} of String => LibTreeSitter::TSNode
+      method_routers = MethodRouterLetIndex.new
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "let_declaration"
         next if RustEngine.inside_test_region?(node, test_regions)
@@ -1587,11 +1607,58 @@ module Analyzer::Rust
         value = Noir::TreeSitter.field(node, "value")
         next unless pattern && value
         next unless Noir::TreeSitter.node_type(pattern) == "identifier"
-        next unless Noir::TreeSitter.node_type(value) == "call_expression"
         name = Noir::TreeSitter.node_text(pattern, source)
-        index[name] = value unless index.has_key?(name)
+
+        value_type = Noir::TreeSitter.node_type(value)
+        if value_type == "call_expression"
+          router_builders[name] = value unless router_builders.has_key?(name)
+        end
+
+        next unless include_method_router_aliases
+        next unless value_type == "call_expression" || value_type == "identifier"
+        scope = enclosing_block_range(node) || next
+        binding = MethodRouterLet.new(value, LibTreeSitter.ts_node_end_byte(node).to_i)
+        scoped_lets = method_routers[name]? || begin
+          method_router_scopes = MethodRouterLetScopes.new
+          method_routers[name] = method_router_scopes
+          method_router_scopes
+        end
+        (scoped_lets[scope] ||= [] of MethodRouterLet) << binding
       end
-      index
+      LetIndexes.new(router_builders, method_routers)
+    end
+
+    private def enclosing_block_range(node : LibTreeSitter::TSNode) : ByteRange?
+      cursor = node
+      while parent = Noir::TreeSitter.parent(cursor)
+        return node_byte_range(parent) if Noir::TreeSitter.node_type(parent) == "block"
+        cursor = parent
+      end
+      nil
+    end
+
+    private def resolve_method_router_let(node : LibTreeSitter::TSNode,
+                                          source : String,
+                                          index : MethodRouterLetIndex) : LibTreeSitter::TSNode?
+      name = Noir::TreeSitter.node_text(node, source)
+      scoped_lets = index[name]?
+      return unless scoped_lets
+
+      use_byte = LibTreeSitter.ts_node_start_byte(node).to_i
+      scopes = [] of ByteRange
+      cursor = node
+      while parent = Noir::TreeSitter.parent(cursor)
+        scopes << node_byte_range(parent) if Noir::TreeSitter.node_type(parent) == "block"
+        cursor = parent
+      end
+
+      scopes.each do |scope|
+        next unless bindings = scoped_lets[scope]?
+        bindings.reverse_each do |binding|
+          return binding.value if binding.visible_from <= use_byte
+        end
+      end
+      nil
     end
 
     private def resolve_router_argument(arg : LibTreeSitter::TSNode,
