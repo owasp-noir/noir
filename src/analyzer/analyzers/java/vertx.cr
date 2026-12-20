@@ -80,8 +80,7 @@ module Analyzer::Java
       # channel outside an `ensure` and caught only `IO::Error`, so a
       # non-IO failure in a worker (a tree-sitter parse timeout, for one)
       # killed the worker and hung the whole scan on a full channel.
-      scan_files(all_files) do |path|
-        next unless path.ends_with?(".java") || path.ends_with?(".kt")
+      scan_files(get_files_by_extensions([".java", ".kt"])) do |path|
         next if JavaEngine.test_path?(base_relative_path(path))
 
         content = read_file_content(path)

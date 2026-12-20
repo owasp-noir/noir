@@ -182,7 +182,7 @@ module Noir
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
       ty = Noir::TreeSitter.node_type(node)
-      if ty == "class_declaration" || ty == "interface_declaration" || ty == "enum_declaration"
+      if ty == "class_declaration" || ty == "interface_declaration" || ty == "enum_declaration" || ty == "record_declaration"
         name = class_simple_name(node, source)
         class_stack = class_stack + [name] unless name.empty?
       elsif ty == "field_declaration" || ty == "constant_declaration"
@@ -388,7 +388,7 @@ module Noir
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       Noir::TreeSitter.each_named_child(node) do |child|
         case Noir::TreeSitter.node_type(child)
-        when "class_declaration", "interface_declaration"
+        when "class_declaration", "interface_declaration", "record_declaration"
           class_name = class_simple_name(child, source)
           Noir::TreeSitter.each_named_child(child) do |clause|
             case Noir::TreeSitter.node_type(clause)
@@ -424,7 +424,7 @@ module Noir
 
     # ---- private helpers ----------------------------------------------
 
-    # Walk every class/interface declaration (including nested). Interfaces
+    # Walk every class/interface/record declaration (including nested). Interfaces
     # are relevant for Spring Cloud Feign (`@FeignClient` + method
     # `@*Mapping` annotations) and Spring HTTP Interface clients
     # (`@HttpExchange` / `@*Exchange`). `outer_prefix` is the path prefix
@@ -440,7 +440,7 @@ module Noir
                              inert_annotations : Set(String)?,
                              outer_unresolved : Bool = false)
       ty = Noir::TreeSitter.node_type(node)
-      if ty == "class_declaration" || ty == "interface_declaration"
+      if ty == "class_declaration" || ty == "interface_declaration" || ty == "record_declaration"
         if ty == "interface_declaration" && !endpoint_interface?(node, source)
           return
         end
@@ -453,7 +453,7 @@ module Noir
         #
         # Likewise Spring registers handlers only on controller types: a
         # `@Service` with a stray `@PostMapping` is not a route.
-        skip_methods = ty == "class_declaration" &&
+        skip_methods = ty != "interface_declaration" &&
                        (abstract_class?(node, source) || non_controller_bean?(node, source) ||
                         spring6_non_controller?(node, source, inert_annotations))
 
@@ -476,7 +476,7 @@ module Noir
             case Noir::TreeSitter.node_type(member)
             when "method_declaration"
               collect_method_routes(member, source, class_name, prefixes, verbs, params, routes, constants, meta_mappings, unresolved) unless skip_methods
-            when "class_declaration", "interface_declaration"
+            when "class_declaration", "interface_declaration", "record_declaration"
               walk_classes(member, source, prefixes, verbs, params, routes, constants, meta_mappings, inert_annotations, unresolved)
             end
           end
@@ -532,7 +532,7 @@ module Noir
                                                           depth : Int32 = 0)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
-      if Noir::TreeSitter.node_type(node) == "class_declaration"
+      if Noir::TreeSitter.node_type(node) == "class_declaration" || Noir::TreeSitter.node_type(node) == "record_declaration"
         interface_names = implemented_interface_names(node, source)
         # A concrete controller can also inherit `@*Mapping` methods from
         # an `abstract` base class (generic CRUD bases are common). Treat
@@ -1215,7 +1215,8 @@ module Noir
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
       ty = Noir::TreeSitter.node_type(node)
-      if ty == "class_declaration" || ty == "interface_declaration" || ty == "enum_declaration" || ty == "annotation_type_declaration"
+      if ty == "class_declaration" || ty == "interface_declaration" || ty == "enum_declaration" ||
+         ty == "record_declaration" || ty == "annotation_type_declaration"
         name = class_simple_name(node, source)
         next_stack = name.empty? ? class_stack : class_stack + [name]
         Noir::TreeSitter.each_named_child(node) do |child|

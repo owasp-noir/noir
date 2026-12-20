@@ -9,6 +9,7 @@ require "yaml"
 require "../../utils/path_scope"
 require "../../utils/url_path"
 require "../../utils/spring_property_path"
+require "../../utils/top_level_split"
 require "./kotlin_engine"
 
 # Shared helpers for the Java analyzers. They each extend `Analyzer`
@@ -38,6 +39,7 @@ module Analyzer::Java
     # com.coditory.integration-test plugin).
     TEST_SOURCE_SET_RE = Regex.union(
       "/src/test/",
+      "/src/sbt-test/",
       "/src/it/",
       "/src/testFixtures/",
       "/src/jmh/",
@@ -194,38 +196,10 @@ module Analyzer::Java
     # `include JavaEngine`. `application_base_path_for` calls the
     # includer's own `project_root_for`.
 
-    # First call argument, preserving whitespace and ignoring commas in
-    # double-quoted strings or nested brackets. Shared by Javalin and Spring.
+    # First call argument, ignoring commas in quoted literals or nested
+    # brackets. Shared by Javalin and Spring.
     private def first_argument(args : String) : String
-      depth = 0
-      in_string = false
-      escape = false
-
-      args.each_char_with_index do |char, index|
-        if in_string
-          if escape
-            escape = false
-          elsif char == '\\'
-            escape = true
-          elsif char == '"'
-            in_string = false
-          end
-          next
-        end
-
-        case char
-        when '"'
-          in_string = true
-        when '(', '[', '{'
-          depth += 1
-        when ')', ']', '}'
-          depth -= 1 if depth > 0
-        when ','
-          return args[...index] if depth.zero?
-        end
-      end
-
-      args
+      Noir::TopLevelSplit.split(args, ',', Noir::TopLevelSplit::Rules::JAVA).first? || ""
     end
 
     # `route` is any JVM extractor's `Route` (JAX-RS, Micronaut): verb,
@@ -300,16 +274,21 @@ module Analyzer::Java
                                           package_name : String,
                                           base_paths : Hash(Tuple(String, String), String)) : String
       project_root = project_root_for(path)
-      keys = base_paths.keys.select { |key| key[0] == project_root }
-      keys.sort_by!(&.[1].size)
-      keys.reverse_each do |key|
+      best_path = nil.as(String?)
+      best_package_size = -1
+      base_paths.each do |key, base_path|
+        next unless key[0] == project_root
         base_package = key[1]
         # An empty package is a root-wide mount (a servlet mapping that
-        # names no Application or packages); longer packages win first.
+        # names no Application or packages); the longest matching package
+        # wins.
         next unless base_package.empty? || package_name == base_package || package_name.starts_with?("#{base_package}.")
-        return base_paths[key]
+        if base_package.size > best_package_size
+          best_path = base_path
+          best_package_size = base_package.size
+        end
       end
-      ""
+      best_path || ""
     end
 
     # Build the cross-file `@BeanParam` index for `path`. Same

@@ -51,8 +51,7 @@ module Analyzer::Java
       # gone the producer parked forever on a full channel and the scan hung
       # with no output. `scan_files` rescues `Exception` per file and closes
       # in an `ensure`, and records the skip so it reaches `errors`.
-      scan_files(all_files) do |path|
-        next unless path.ends_with?(".java") || path.ends_with?(".kt")
+      scan_files(get_files_by_extensions([".java", ".kt"])) do |path|
         next if JavaEngine.test_path?(base_relative_path(path))
 
         content = read_file_content(path)

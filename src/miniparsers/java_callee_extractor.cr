@@ -187,7 +187,7 @@ module Noir::JavaCalleeExtractor
     end
   end
 
-  # Every `method_declaration` directly in a class or interface body, by
+  # Every `method_declaration` directly in a class, interface, or record body, by
   # `{class name, method name}`, in tree order. Spring resolves callees for
   # every route of a file against one root, and walking the whole tree per
   # route made a controller with N handlers cost O(N²) — build it once and
@@ -236,7 +236,7 @@ module Noir::JavaCalleeExtractor
 
   private def walk_class_decls(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
     ty = Noir::TreeSitter.node_type(node)
-    block.call(node) if ty == "class_declaration" || ty == "interface_declaration"
+    block.call(node) if ty == "class_declaration" || ty == "interface_declaration" || ty == "record_declaration"
     Noir::TreeSitter.each_named_child(node) do |child|
       walk_class_decls(child, &block)
     end

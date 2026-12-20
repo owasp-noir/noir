@@ -11,7 +11,7 @@ module Analyzer::Java
 
     include JavaEngine
 
-    MICRONAUT_MARKERS = ["io.micronaut", "micronaut.io"]
+    MICRONAUT_MARKER_RE = Regex.union("io.micronaut", "micronaut.io")
     alias PackageScopeKey = Tuple(String, String)
 
     private struct MicronautPathConfig
@@ -74,7 +74,7 @@ module Analyzer::Java
         next if JavaEngine.test_path?(base_relative_path(path))
 
         content = read_file_content(path)
-        next unless MICRONAUT_MARKERS.any? { |marker| content.includes?(marker) }
+        next unless content_matches?(content, MICRONAUT_MARKER_RE)
 
         base_path = (path_configs[JavaEngine.project_root_for(path, configured_base_for(path))]? || MicronautPathConfig.new).context_path
         if path.ends_with?(".kt")
@@ -139,7 +139,7 @@ module Analyzer::Java
         next if JavaEngine.test_path?(base_relative_path(path))
 
         content = read_file_content(path)
-        next unless MICRONAUT_MARKERS.any? { |marker| content.includes?(marker) }
+        next unless content_matches?(content, MICRONAUT_MARKER_RE)
 
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)

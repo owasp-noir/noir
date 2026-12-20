@@ -193,6 +193,7 @@ module Noir
     def extract_class_fields_from(root : LibTreeSitter::TSNode, source : String) : Hash(String, Array(FieldInfo))
       results = Hash(String, Array(FieldInfo)).new
       walk_class_containers(root) do |decl|
+        next if Noir::TreeSitter.node_type(decl) == "record_declaration"
         name_node = Noir::TreeSitter.field(decl, "name")
         next unless name_node
         class_name = Noir::TreeSitter.node_text(name_node, source)
@@ -210,7 +211,7 @@ module Noir
       # an increasingly common request-DTO shape, so index their
       # components too. Walked separately from `walk_class_containers` so
       # the shared class/interface walker's callers stay record-free.
-      if source.includes?("record ")
+      if source.matches?(/\brecord\b/)
         walk_record_declarations(root) do |decl|
           name_node = Noir::TreeSitter.field(decl, "name")
           next unless name_node
@@ -614,10 +615,10 @@ module Noir
 
     # ---- private helpers ----------------------------------------------
 
-    # Walk every class/interface declaration in the tree.
+    # Walk every class/interface/record declaration in the tree.
     private def walk_class_containers(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
       ty = Noir::TreeSitter.node_type(node)
-      if ty == "class_declaration" || ty == "interface_declaration"
+      if ty == "class_declaration" || ty == "interface_declaration" || ty == "record_declaration"
         block.call(node)
       end
       Noir::TreeSitter.each_named_child(node) do |child|
@@ -2008,11 +2009,13 @@ module Noir
                                        package_dir : String)
       attempted = Set(String).new
       pending = supers.keys.to_a
+      cursor = 0
       iterations = 0
 
-      until pending.empty? || iterations > MAX_INHERITANCE_RESOLUTIONS
+      until cursor >= pending.size || iterations > MAX_INHERITANCE_RESOLUTIONS
         iterations += 1
-        cls = pending.shift
+        cls = pending[cursor]
+        cursor += 1
         sup = supers[cls]?
         next unless sup
         # Already loaded (has fields or a recorded super) — its own

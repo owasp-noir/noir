@@ -166,7 +166,12 @@ module Analyzer::Java
         build_spring_indexes(java_files)
       # Class facts for `addPathPrefix` predicates, read only when a rule exists.
       prefix_types = Noir::SpringPathPrefix::TypeIndex.new
-      java_files.each { |path| Noir::TreeSitter.parse_java(read_file_content(path)) { |root| prefix_types.add(path, root, read_file_content(path)) } } unless path_prefix_rules.empty?
+      unless path_prefix_rules.empty?
+        java_files.each do |path|
+          content = read_file_content(path)
+          Noir::TreeSitter.parse_java(content) { |root| prefix_types.add(path, root, content) }
+        end
+      end
 
       java_files.each do |path|
         project_root = project_root_for(path)
@@ -713,9 +718,10 @@ module Analyzer::Java
     end
 
     private def merge_route_condition_params(parameters : Array(Param), condition_params : Array(Param))
+      seen = Set(Tuple(String, String)).new
+      parameters.each { |param| seen << {param.name, param.param_type} }
       condition_params.each do |param|
-        next if parameters.any? { |existing| existing.name == param.name && existing.param_type == param.param_type }
-        parameters << param
+        parameters << param if seen.add?({param.name, param.param_type})
       end
     end
 
