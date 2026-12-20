@@ -320,6 +320,12 @@ module Noir
     end
 
     private def request_param_key(node : LibTreeSitter::TSNode, source : String) : String?
+      if Noir::TreeSitter.node_type(node) == "keyword_argument"
+        key = Noir::TreeSitter.field(node, "name") || return
+        return unless Noir::TreeSitter.node_text(key, source) == "key"
+        node = Noir::TreeSitter.field(node, "value") || return
+      end
+
       case Noir::TreeSitter.node_type(node)
       when "string"
         visited = false
