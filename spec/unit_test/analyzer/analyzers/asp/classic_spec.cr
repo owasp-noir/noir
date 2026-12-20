@@ -133,19 +133,26 @@ describe "Classic ASP request method detection" do
       "data-attributes.asp" => %(<form data-method="post" data-action=""></form>),
       "post-method.asp"     => %(<form method=POST action=""></form>),
       "other-target.asp"    => %(<form method="post" action="/handler.asp"></form>),
+      "external-target.asp" => %(<form method="post" action="https://example.test/handler.asp"></form>),
+      "query-action.asp"    => %(<form method="post" action="?continue=1"></form>),
+      "commented-form.asp"  => %(<!-- <form method="post" action=""></form> -->),
       "quoted-handler.asp"  => %(<form method="post" action="/handler.asp?x=>y"></form>),
       "quoted-self.asp"     => %(<form method="post" action="/quoted-self.asp?x=>y"></form>),
     })
 
     endpoints.map { |endpoint| "#{endpoint.method} #{endpoint.url}" }.sort.should eq([
+      "GET /commented-form.asp",
       "GET /data-attributes.asp",
       "GET /default-method.asp",
+      "GET /external-target.asp",
       "GET /get-method.asp",
       "GET /other-target.asp",
       "GET /post-method.asp",
+      "GET /query-action.asp",
       "GET /quoted-handler.asp",
       "GET /quoted-self.asp",
       "POST /post-method.asp",
+      "POST /query-action.asp",
       "POST /quoted-self.asp",
     ])
   end
