@@ -38,13 +38,13 @@ module Analyzer::Asp
     # would be wrong. Classic ASP collections also expose the same indexed
     # read through `.Item("x")`. Whitespace before `(` is common in real
     # form reads (`Request.Form ("x")`).
-    REQUEST_CALL_RE = /\brequest\s*(?:\.\s*(form|querystring|cookies|servervariables)\s*)?(?:\.\s*item\s*)?\(\s*(?:"((?:""|[^"])*)"|([A-Za-z_]\w*))\s*\)/i
+    REQUEST_CALL_RE = /\brequest\s*(?:\.\s*(form|querystring|cookies|servervariables)\s*)?(?:\.\s*item\s*)?\(\s*(?:"((?:""|[^"])*)"|([A-Za-z_]\w*\$?))\s*\)/i
 
     # Framework wrappers that merge the collections. Without these a real
     # CMS loses most of its surface: QuickerSite routes nearly every
     # dynamic param through aspLite's `getRequest`.
-    WRAPPER_CALL_RE       = /\b(?:getRequest|Easp\s*\.\s*[GPR])\s*\(\s*(?:"((?:""|[^"])*)"|([A-Za-z_]\w*))\s*\)/i
-    REQUEST_KEY_ASSIGN_RE = /\A\s*(?:(?:set|let|const)\s+)?([A-Za-z_]\w*)\s*=(?!=)\s*(.*)\z/i
+    WRAPPER_CALL_RE       = /\b(?:getRequest|Easp\s*\.\s*[GPR])\s*\(\s*(?:"((?:""|[^"])*)"|([A-Za-z_]\w*\$?))\s*\)/i
+    REQUEST_KEY_ASSIGN_RE = /\A\s*(?:(?:set|let|const)\s+)?([A-Za-z_]\w*\$?)\s*=(?!=)\s*(.*)\z/i
     REQUEST_KEY_STRING_RE = /\A"((?:""|[^"])*)"\z/
 
     # `Request.TotalBytes` is only the length, but it is enough to know the
