@@ -60,6 +60,7 @@ module Noir
     @@decoration_memo = Hash(UInt64, Array(Decoration)).new
     @@blueprint_memo = Hash(UInt64, Array(BlueprintDecl)).new
     @@request_param_memo = Hash(UInt64, Array(Tuple(String, String))).new
+    @@module_string_memo = Hash(UInt64, Hash(String, String)).new
     @@memo_mutex = Mutex.new
 
     ExtractionResultCache.register_clearer do
@@ -67,6 +68,7 @@ module Noir
         @@decoration_memo.clear
         @@blueprint_memo.clear
         @@request_param_memo.clear
+        @@module_string_memo.clear
       end
     end
 
@@ -763,9 +765,12 @@ module Noir
 
     # The string constants `source` binds at module level, by name.
     def module_string_constants(source : String) : Hash(String, String)
-      strings = NO_STRINGS
-      Noir::TreeSitter.parse_python(source) { |root| strings = module_strings(root, source) }
-      strings
+      key = ExtractionResultCache.key(source, "module_string_constants")
+      ExtractionResultCache.fetch(@@module_string_memo, key, @@memo_mutex) do
+        strings = NO_STRINGS
+        Noir::TreeSitter.parse_python(source) { |root| strings = module_strings(root, source) }
+        strings
+      end.dup
     end
 
     # The `url_prefix=` of the call statement `call_source`, evaluated with
