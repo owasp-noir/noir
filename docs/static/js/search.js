@@ -140,19 +140,19 @@
     active = -1;
   }
 
-  function items() { return results.querySelectorAll(".search-result"); }
-
   function move(delta) {
-    var list = items();
+    var list = results.children;
     if (!list.length) return;
-    active = active < 0 && delta < 0 ? list.length - 1 : (active + delta + list.length) % list.length;
-    input.setAttribute("aria-activedescendant", list[active].id);
-    for (var i = 0; i < list.length; i++) {
-      var on = i === active;
-      list[i].classList.toggle("is-active", on);
-      list[i].setAttribute("aria-selected", String(on));
-      if (on) list[i].scrollIntoView({ block: "nearest" });
+    if (active >= 0) {
+      list[active].classList.remove("is-active");
+      list[active].setAttribute("aria-selected", "false");
     }
+    active = active < 0 && delta < 0 ? list.length - 1 : (active + delta + list.length) % list.length;
+    var selected = list[active];
+    input.setAttribute("aria-activedescendant", selected.id);
+    selected.classList.add("is-active");
+    selected.setAttribute("aria-selected", "true");
+    selected.scrollIntoView({ block: "nearest" });
   }
 
   function open() {
@@ -188,7 +188,7 @@
     if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
     else if (e.key === "Enter") {
-      var list = items();
+      var list = results.children;
       if (!list.length) return;
       e.preventDefault();
       (list[active >= 0 ? active : 0]).click();
