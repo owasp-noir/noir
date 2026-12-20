@@ -38,12 +38,14 @@ module Analyzer::Asp
     # would be wrong. Classic ASP collections also expose the same indexed
     # read through `.Item("x")`. Whitespace before `(` is common in real
     # form reads (`Request.Form ("x")`).
-    REQUEST_RE = /\brequest\s*(?:\.\s*(form|querystring|cookies|servervariables)\s*)?(?:\.\s*item\s*)?\(\s*"((?:""|[^"])*)"\s*\)/i
+    REQUEST_CALL_RE = /\brequest\s*(?:\.\s*(form|querystring|cookies|servervariables)\s*)?(?:\.\s*item\s*)?\(\s*(?:"((?:""|[^"])*)"|([A-Za-z_]\w*))\s*\)/i
 
     # Framework wrappers that merge the collections. Without these a real
     # CMS loses most of its surface: QuickerSite routes nearly every
     # dynamic param through aspLite's `getRequest`.
-    WRAPPER_RE = /\b(?:getRequest|Easp\s*\.\s*[GPR])\s*\(\s*"((?:""|[^"])*)"\s*\)/i
+    WRAPPER_CALL_RE       = /\b(?:getRequest|Easp\s*\.\s*[GPR])\s*\(\s*(?:"((?:""|[^"])*)"|([A-Za-z_]\w*))\s*\)/i
+    REQUEST_KEY_ASSIGN_RE = /\A\s*(?:(?:set|let|const)\s+)?([A-Za-z_]\w*)\s*=(?!=)\s*(.*)\z/i
+    REQUEST_KEY_STRING_RE = /\A"((?:""|[^"])*)"\z/
 
     # `Request.TotalBytes` is only the length, but it is enough to know the
     # page handles a body. `Request.BinaryRead` is the body itself.
@@ -168,14 +170,39 @@ module Analyzer::Asp
       headers = [] of Param
       ambiguous = [] of String
       saw_form_read = false
+      request_reads = [] of Tuple(Int32, String?, String)
+      request_variables = [] of Tuple(Int32, String?, String)
 
-      code.scan(REQUEST_RE) do |match|
+      code.scan(REQUEST_CALL_RE) do |match|
         next if code.byte_at(match.byte_begin) != code_without_strings.byte_at(match.byte_begin)
 
-        name = vbscript_string_content(match[2])
-        next if name.empty?
+        collection = match[1]?.try(&.downcase)
+        if literal = match[2]?
+          name = vbscript_string_content(literal)
+          request_reads << {match.byte_begin(0), collection, name} unless name.empty?
+        elsif variable = match[3]?
+          request_variables << {match.byte_begin(0), collection, variable.downcase}
+        end
+      end
 
-        case match[1]?.try(&.downcase)
+      code.scan(WRAPPER_CALL_RE) do |match|
+        next if code.byte_at(match.byte_begin) != code_without_strings.byte_at(match.byte_begin)
+
+        if literal = match[1]?
+          name = vbscript_string_content(literal)
+          request_reads << {match.byte_begin(0), nil, name} unless name.empty?
+        elsif variable = match[2]?
+          request_variables << {match.byte_begin(0), nil, variable.downcase}
+        end
+      end
+
+      request_variables.sort_by!(&.[0])
+      request_reads.concat(variable_request_reads(code, code_without_strings, request_variables))
+      request_reads.sort_by!(&.[0])
+
+      request_reads.each do |read|
+        name = read[2]
+        case read[1]
         when "querystring" then query << Param.new(name, "", "query")
         when "form"
           body << Param.new(name, "", "form")
@@ -196,13 +223,6 @@ module Analyzer::Asp
             ambiguous << name
           end
         end
-      end
-
-      code.scan(WRAPPER_RE) do |match|
-        next if code.byte_at(match.byte_begin) != code_without_strings.byte_at(match.byte_begin)
-
-        name = vbscript_string_content(match[1])
-        ambiguous << name unless name.empty?
       end
 
       saw_form_read ||= code_without_strings.matches?(FORM_COLLECTION_RE)
@@ -234,6 +254,55 @@ module Analyzer::Asp
       # params on both methods when this page handles form submissions.
       post_params = unique_params(body + query + cookies + headers)
       urls.each { |url| @result << Endpoint.new(url, "POST", post_params, details) }
+    end
+
+    # Resolve request reads that use a local string key instead of repeating
+    # the literal at the call site. Bindings are updated in source order and
+    # reset for each procedure so reassigned or out-of-scope names stay unknown.
+    private def variable_request_reads(code : String, blanked : String, variables : Array(Tuple(Int32, String?, String))) : Array(Tuple(Int32, String?, String))
+      reads = [] of Tuple(Int32, String?, String)
+      return reads if variables.empty?
+
+      page_bindings = {} of String => String
+      bindings = page_bindings
+      variable_index = 0
+
+      blanked.scan(/[^:\r\n]+/) do |statement_match|
+        statement = statement_match[0]
+        if statement.matches?(PROCEDURE_START)
+          bindings = {} of String => String
+          next
+        end
+        if statement.matches?(PROCEDURE_END)
+          bindings = page_bindings
+          next
+        end
+
+        original = code.byte_slice(statement_match.byte_begin(0), statement.bytesize)
+        statement_start = statement_match.byte_begin(0)
+        statement_end = statement_start + statement.bytesize
+        while variable_index < variables.size && variables[variable_index][0] < statement_end
+          position, collection, key = variables[variable_index]
+          variable_index += 1
+          next if position < statement_start
+          next unless name = bindings[key]?
+
+          reads << {position, collection, name}
+        end
+
+        if assignment = original.match(REQUEST_KEY_ASSIGN_RE)
+          variable, rhs = assignment[1].downcase, assignment[2].strip
+          if literal = rhs.match(REQUEST_KEY_STRING_RE)
+            bindings[variable] = vbscript_string_content(literal[1])
+          elsif value = bindings[rhs.downcase]?
+            bindings[variable] = value
+          else
+            bindings.delete(variable)
+          end
+        end
+      end
+
+      reads
     end
 
     # The method name and value are VBScript string literals, so the match
