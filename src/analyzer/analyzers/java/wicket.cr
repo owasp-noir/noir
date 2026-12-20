@@ -87,8 +87,7 @@ module Analyzer::Java
     private def java_files_with_content : Array(FileInfo)
       files = [] of FileInfo
 
-      all_files.each do |path|
-        next unless path.ends_with?(".#{JAVA_EXTENSION}")
+      get_files_by_extension(".#{JAVA_EXTENSION}").each do |path|
         next if JavaEngine.test_path?(base_relative_path(path))
 
         content = read_file_content(path)
