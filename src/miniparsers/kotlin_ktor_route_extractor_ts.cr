@@ -182,8 +182,9 @@ module Noir
     struct ResolvedResource
       getter path : String
       getter query_params : Array(String)
+      getter qualified_name : String
 
-      def initialize(@path, @query_params = [] of String)
+      def initialize(@path, @query_params = [] of String, @qualified_name = "")
       end
 
       def to_s(io : IO) : Nil
@@ -244,6 +245,21 @@ module Noir
                                       resources : Hash(String, ResolvedResource)) : Hash(String, ResolvedResource)
       aliases = Hash(String, ResolvedResource).new
       ambiguous = Set(String).new
+      package_name = TreeSitterKotlinParameterExtractor.extract_package_name_from(root, source)
+      resolved = Hash(String, ResolvedResource).new
+      resources.each do |key, resource|
+        if resource.qualified_name.empty?
+          resolved[key] = resource
+          next
+        end
+        next unless key == resource.qualified_name
+        resolved[key] = resource
+        next if package_name.empty?
+        prefix = "#{package_name}."
+        next unless key.starts_with?(prefix)
+        add_resource_import_alias(aliases, ambiguous, key[prefix.size..], resource)
+      end
+
       aliases_by_path = Hash(String, String).new
       Noir::KotlinSourceMask.visible(source).scan(RESOURCE_IMPORT_ALIAS_RE) do |match|
         aliases_by_path[match[1]] = match[2]
@@ -252,7 +268,7 @@ module Noir
         if import.wildcard?
           prefix = "#{import.path}."
           resources.each do |key, resource|
-            next unless key.starts_with?(prefix)
+            next unless key == resource.qualified_name && key.starts_with?(prefix)
             suffix = key[prefix.size..]
             add_resource_import_alias(aliases, ambiguous, suffix, resource)
             add_resource_import_alias(aliases, ambiguous, suffix.split('.').last, resource)
@@ -265,7 +281,6 @@ module Noir
         end
       end
 
-      resolved = resources.dup
       aliases.each do |name, resource|
         if existing = resolved[name]?
           next if existing == resource
@@ -389,7 +404,7 @@ module Noir
                                  visiting : Set(String),
                                  depth : Int32) : ResolvedResource
       if depth > Noir::TreeSitter::MAX_AST_DEPTH || visiting.includes?(r.qualified_name)
-        return ResolvedResource.new(r.own_path, query_params_for_resource(r, r.own_path, nil))
+        return ResolvedResource.new(r.own_path, query_params_for_resource(r, r.own_path, nil), r.qualified_name)
       end
       visiting.add(r.qualified_name)
 
@@ -446,7 +461,7 @@ module Noir
         query_params << param.name unless query_params.includes?(param.name)
       end
 
-      ResolvedResource.new(full_path, query_params)
+      ResolvedResource.new(full_path, query_params, r.qualified_name)
     end
 
     private def query_params_for_resource(r : RawResource, path : String, parent_param_name : String?) : Array(String)

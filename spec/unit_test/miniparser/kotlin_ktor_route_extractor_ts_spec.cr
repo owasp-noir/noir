@@ -673,6 +673,34 @@ describe Noir::TreeSitterKotlinKtorRouteExtractor do
       beta_result.map(&.path).should eq(["/beta"])
     end
 
+    it "does not treat an unrelated nested resource alias as a wildcard package type" do
+      alpha = <<-KT
+        package com.alpha
+        @Resource("/alpha")
+        class ItemList
+        KT
+      unrelated = <<-KT
+        package api
+        class com {
+            class alpha {
+                @Resource("/wrong")
+                class Foo
+            }
+        }
+        KT
+      routes_source = <<-KT
+        package api.routes
+        import com.alpha.*
+
+        fun Route.routes() { get<Foo> { } }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(unrelated)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(routes_source, resource_paths: paths).should be_empty
+    end
+
     it "resolves Kotlin import aliases for colliding resource types" do
       alpha = <<-KT
         package com.alpha
