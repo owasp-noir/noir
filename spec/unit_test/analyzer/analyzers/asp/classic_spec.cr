@@ -107,6 +107,25 @@ describe "Classic ASP request method detection" do
     server.params.map(&.name).should eq(["real"])
   end
 
+  it "scans large pages close to linearly while preserving every request key" do
+    scan = ->(count : Int32) do
+      source = String.build do |io|
+        io << "<p>café 🧪 Request.QueryString(\"ghost\")</p>\n<%\n"
+        count.times { |index| io << "value#{index} = Request.QueryString(\"key#{index}\")\n" }
+        io << "%>"
+      end
+
+      endpoints = [] of Endpoint
+      elapsed = Time.measure { endpoints = classic_endpoints({"large.asp" => source}) }
+      endpoints.first.params.size.should eq(count)
+      elapsed
+    end
+
+    small = scan.call(500)
+    large = scan.call(2_000)
+    large.should be < (small * 8 + 500.milliseconds)
+  end
+
   it "only treats an explicitly self-posting method=post form as POST" do
     endpoints = classic_endpoints({
       "default-method.asp"  => %(<form action=""></form>),
