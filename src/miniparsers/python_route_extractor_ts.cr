@@ -1238,6 +1238,8 @@ module Noir
         end
       end
       paths = list_paths.size > 1 && path == list_paths.first ? list_paths : [path]
+      paths.uniq!
+      methods.uniq!
       {router_name, attr_name, paths, methods, keywords, rule_wrapper}
     end
 
