@@ -98,7 +98,12 @@
     }
   }
 
-  if (current && sidebar && current.offsetTop > sidebar.clientHeight) {
-    sidebar.scrollTop = current.offsetTop - sidebar.clientHeight / 2;
+  if (current && sidebar) {
+    // Let deferred scripts finish building the article before measuring it.
+    requestAnimationFrame(function () {
+      var top = current.offsetTop;
+      var height = sidebar.clientHeight;
+      if (top > height) sidebar.scrollTop = top - height / 2;
+    });
   }
 })();

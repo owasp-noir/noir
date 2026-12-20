@@ -37,7 +37,7 @@
 
   function layout() {
     if (compact.matches) prose.before(toc);
-    else rail.appendChild(toc);
+    else if (toc.parentNode !== rail) rail.appendChild(toc);
     toggle.disabled = !compact.matches;
     expand(!compact.matches);
   }
@@ -46,7 +46,7 @@
   compact.addEventListener("change", layout);
   toggle.addEventListener("click", function () { expand(panel.hidden); });
   document.addEventListener("click", function (event) {
-    if (compact.matches && (!toc.contains(event.target) || event.target.closest("a"))) expand(false);
+    if (compact.matches && !panel.hidden && (!toc.contains(event.target) || event.target.closest("a"))) expand(false);
   });
   toc.addEventListener("keydown", function (event) {
     if (compact.matches && event.key === "Escape") {
@@ -166,8 +166,17 @@
     headings.forEach(function (h) { observer.observe(h); });
   }
 
-  watchHeadings();
-  // A resize can fire while the mobile toggle is still hidden in the rail.
-  compact.addEventListener("change", watchHeadings);
-  window.addEventListener("resize", watchHeadings);
+  // A breakpoint change can fire with resize. Measure the sticky bars
+  // once, after the compact toggle has moved into its final position.
+  var frame;
+  function scheduleWatch() {
+    if (frame) return;
+    frame = requestAnimationFrame(function () {
+      frame = null;
+      watchHeadings();
+    });
+  }
+  scheduleWatch();
+  compact.addEventListener("change", scheduleWatch);
+  window.addEventListener("resize", scheduleWatch);
 })();
