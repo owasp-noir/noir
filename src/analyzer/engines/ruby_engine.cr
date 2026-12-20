@@ -330,6 +330,61 @@ module Analyzer::Ruby
       {opening.to_u8, closing.to_u8, interpolates}
     end
 
+    # Return the body and closing byte offset of a typed percent literal such
+    # as `%r{...}` or `%i[...]`. Paired delimiters nest, escaped delimiters do
+    # not close the literal, and delimiters inside a regexp character class
+    # are ignored. Regexp lookbehind syntax inside `%r<...>` is not mistaken
+    # for a nested angle delimiter. Reusing one balanced reader avoids each
+    # Ruby DSL carrying a different (usually non-nesting) percent-literal regex.
+    protected def ruby_percent_literal_body(source : String, index : Int32, kind : Char) : Tuple(String, Int32)?
+      return if index < 0 || index + 2 >= source.bytesize
+      return unless source.byte_at(index) == '%'.ord && source.byte_at(index + 1) == kind.ord
+
+      opening = source.byte_at(index + 2)
+      opening_char = opening.unsafe_chr
+      return if opening_char.ascii_whitespace? || opening_char.ascii_alphanumeric? || opening_char == '_' || opening_char == '='
+
+      closing = case opening
+                when '('.ord then ')'.ord
+                when '['.ord then ']'.ord
+                when '{'.ord then '}'.ord
+                when '<'.ord then '>'.ord
+                else              opening
+                end
+      paired = opening != closing
+      depth = 1
+      escaped = false
+      in_character_class = false
+      body_start = index + 3
+      cursor = body_start
+
+      while cursor < source.bytesize
+        byte = source.byte_at(cursor)
+        if escaped
+          escaped = false
+        elsif byte == '\\'.ord
+          escaped = true
+        elsif kind == 'r' && opening != '['.ord && byte == '['.ord
+          in_character_class = true
+        elsif in_character_class
+          in_character_class = false if byte == ']'.ord
+        elsif paired && byte == opening && !ruby_percent_lookbehind_open?(source, cursor, kind, opening)
+          depth += 1
+        elsif byte == closing
+          depth -= 1
+          return {source.byte_slice(body_start, cursor - body_start), cursor} if depth == 0
+        end
+        cursor += 1
+      end
+
+      nil
+    end
+
+    private def ruby_percent_lookbehind_open?(source : String, index : Int32, kind : Char, opening : UInt8) : Bool
+      kind == 'r' && opening == '<'.ord && index > 0 && index + 1 < source.bytesize &&
+        source.byte_at(index - 1) == '?'.ord && source.byte_at(index + 1).in?('='.ord, '!'.ord)
+    end
+
     # Check a precompiled matcher against Ruby code, ignoring hits in string
     # literals. Callers that need comment handling should pass comment-stripped
     # source; scanning one line at a time also preserves line-anchored regexes.
@@ -347,7 +402,7 @@ module Analyzer::Ruby
     # downstream output formats see a sensible path template AND
     # the path-parameter extractor can register the placeholder
     # name. Same shape as the Python f-string fix.
-    private def normalize_ruby_interpolation(path : String) : String
+    protected def normalize_ruby_interpolation(path : String) : String
       path = path.gsub(/\#\{([^}]+)\}/) { |_| "{#{$~[1].strip}}" }
       path.gsub(/\#[@$]([A-Za-z_]\w*)/) { |_| "{#{$~[1]}}" }
     end
