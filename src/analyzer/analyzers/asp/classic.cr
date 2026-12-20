@@ -413,25 +413,27 @@ module Analyzer::Asp
       # markup as VBScript mistakes client-side examples for request reads.
       return "" unless content.includes?("<%") || content.matches?(SERVER_SCRIPT_RE)
 
-      chars = content.chars
-      size = chars.size
+      # Delimiters and regex matches are byte-indexed, so scan the source
+      # slice directly instead of allocating a Char array for the whole page.
+      bytes = content.to_slice
+      size = bytes.size
       code_ranges = [] of Tuple(Int32, Int32)
 
       index = 0
       while index < size - 1
-        unless chars[index] == '<' && chars[index + 1] == '%'
+        unless bytes[index] == '<'.ord && bytes[index + 1] == '%'.ord
           index += 1
           next
         end
 
         body_start = index + 2
         # `<%@ ... %>` is a page directive (language, codepage), not code.
-        directive = body_start < size && chars[body_start] == '@'
+        directive = body_start < size && bytes[body_start] == '@'.ord
         # `<%=` is Response.Write shorthand; its body is still VBScript.
-        body_start += 1 if body_start < size && chars[body_start] == '='
+        body_start += 1 if body_start < size && bytes[body_start] == '='.ord
 
         close = body_start
-        while close < size - 1 && !(chars[close] == '%' && chars[close + 1] == '>')
+        while close < size - 1 && !(bytes[close] == '%'.ord && bytes[close + 1] == '>'.ord)
           close += 1
         end
         terminated = close < size - 1
@@ -442,9 +444,7 @@ module Analyzer::Asp
       end
 
       content.scan(SERVER_SCRIPT_RE) do |match|
-        start = match.begin(2)
-        stop = match.end(2)
-        code_ranges << {start, stop} if start && stop
+        code_ranges << {match.byte_begin(2), match.byte_end(2)}
       end
 
       # Store only the small set of code spans instead of a Bool per source
@@ -465,15 +465,21 @@ module Analyzer::Asp
 
       String.build do |io|
         range_index = 0
-        chars.each_with_index do |char, position|
+        position = 0
+        while position < size
           while range_index < merged_ranges.size && position >= merged_ranges[range_index][1]
             range_index += 1
           end
 
-          in_server_code =
-            range_index < merged_ranges.size && position >= merged_ranges[range_index][0]
-
-          io << (char == '\n' || in_server_code ? char : ' ')
+          if range_index < merged_ranges.size && position >= merged_ranges[range_index][0]
+            stop = merged_ranges[range_index][1]
+            io.write(bytes[position, stop - position])
+            position = stop
+          else
+            byte = bytes[position]
+            io.write_byte(byte == '\n'.ord ? byte : ' '.ord.to_u8)
+            position += 1
+          end
         end
       end
     end

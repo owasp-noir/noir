@@ -69,6 +69,19 @@ describe "Classic ASP request method detection" do
     ])
   end
 
+  it "keeps Unicode markup out of the server-code request scan" do
+    endpoints = classic_endpoints({"unicode.asp" => <<-ASP})
+      <p>café 🧪 Request.QueryString("ghost")</p>
+      <%
+      Response.Write "l'été"
+      value = Request.QueryString("real")
+      %>
+      ASP
+
+    get = endpoints.find! { |endpoint| endpoint.method == "GET" }
+    get.params.map(&.name).should eq(["real"])
+  end
+
   it "only treats an explicitly self-posting method=post form as POST" do
     endpoints = classic_endpoints({
       "default-method.asp"  => %(<form action=""></form>),
