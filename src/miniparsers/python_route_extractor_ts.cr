@@ -318,7 +318,7 @@ module Noir
               next unless method.in?("get", "getlist", "pop")
               receiver = Noir::TreeSitter.field(function, "object")
               args = Noir::TreeSitter.field(node, "arguments") || next
-              argument = Noir::TreeSitter.first_named_arg(args)
+              argument = request_key_argument(args, source)
             else
               next
             end
@@ -330,6 +330,20 @@ module Noir
           end
         end
         json.concat(attributes).uniq!
+      end
+    end
+
+    private def request_key_argument(arguments : LibTreeSitter::TSNode, source : String) : LibTreeSitter::TSNode?
+      first = nil.as(LibTreeSitter::TSNode?)
+      keyword_key = nil.as(LibTreeSitter::TSNode?)
+      Noir::TreeSitter.each_named_arg(arguments) do |argument|
+        first ||= argument
+        next unless Noir::TreeSitter.node_type(argument) == "keyword_argument"
+        key = Noir::TreeSitter.field(argument, "name") || next
+        keyword_key = argument if Noir::TreeSitter.node_text(key, source) == "key"
+      end
+      if first
+        Noir::TreeSitter.node_type(first) == "keyword_argument" ? keyword_key || first : first
       end
     end
 
