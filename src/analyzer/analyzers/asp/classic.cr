@@ -513,7 +513,7 @@ module Analyzer::Asp
       server_scripts = server_script_ranges(content)
       # A plain `.asp` page without server blocks is markup. Scanning that
       # markup as VBScript mistakes client-side examples for request reads.
-      return "" unless content.includes?("<%") || !server_scripts.empty?
+      return "" unless content.includes?("<%") || server_scripts.present?
 
       # Delimiters and regex matches are byte-indexed, so scan the source
       # slice directly instead of allocating a Char array for the whole page.
