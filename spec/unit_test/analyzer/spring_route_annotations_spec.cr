@@ -121,3 +121,35 @@ describe "Spring route annotation evidence" do
     end
   end
 end
+
+describe "Analyzer::Kotlin::Spring.source_has_route_marker?" do
+  it "rejects route names that appear only in comments or literals" do
+    Analyzer::Kotlin::Spring.source_has_route_marker?("// @GetMapping(\"/fake\")").should be_false
+    Analyzer::Kotlin::Spring.source_has_route_marker?("val doc = \"\"\"@GetMapping(\"/fake\")\"\"\"").should be_false
+    Analyzer::Kotlin::Spring.source_has_route_marker?("@GetMapping(\"/live\") fun live() = \"\"").should be_true
+  end
+end
+
+describe "Analyzer::Kotlin::Spring.potential_functional_router_file?" do
+  it "rejects functional-router markers found only in comments and strings" do
+    Analyzer::Kotlin::Spring.potential_functional_router_file?("// coRouter { }").should be_false
+    Analyzer::Kotlin::Spring.potential_functional_router_file?("val docs = \"\"\"router { GET(\\\"/fake\\\") }\"\"\"").should be_false
+    Analyzer::Kotlin::Spring.potential_functional_router_file?("import org.springframework.web.reactive.function.server.coRouter").should be_true
+  end
+end
+
+describe "Analyzer::Kotlin::Spring.companion_object_names" do
+  it "ignores named companion objects shown only in comments and strings" do
+    Analyzer::Kotlin::Spring.companion_object_names("// companion object Fake").should be_empty
+    Analyzer::Kotlin::Spring.companion_object_names("val docs = \"companion object Fake\"").should be_empty
+    Analyzer::Kotlin::Spring.companion_object_names("class Holder { companion object Named } ").should eq(["Named"])
+  end
+end
+
+describe "Analyzer::Kotlin::Spring.potential_kotlin_annotation_declaration?" do
+  it "rejects annotation declarations shown only in comments and strings" do
+    Analyzer::Kotlin::Spring.potential_kotlin_annotation_declaration?("// annotation class Fake").should be_false
+    Analyzer::Kotlin::Spring.potential_kotlin_annotation_declaration?("val docs = \"annotation class Fake\"").should be_false
+    Analyzer::Kotlin::Spring.potential_kotlin_annotation_declaration?("annotation class Admin").should be_true
+  end
+end

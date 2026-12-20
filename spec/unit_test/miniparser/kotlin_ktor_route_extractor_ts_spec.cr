@@ -502,6 +502,238 @@ describe Noir::TreeSitterKotlinKtorRouteExtractor do
       ])
     end
 
+    it "leaves ambiguous simple parent resources unresolved" do
+      alpha_root = <<-KT
+        @Resource("/alpha")
+        data object Root
+        KT
+      beta_root = <<-KT
+        @Resource("/beta")
+        data object Root
+        KT
+      child = <<-KT
+        @Resource("/articles")
+        class ArticleList(val root: Root, val limit: Int = 20)
+
+        fun Route.articleRoutes() {
+            get<ArticleList> { }
+        }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha_root) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta_root) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(child)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+
+      paths.has_key?("Root").should be_false
+      route = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(child, resource_paths: paths).first
+      route.not_nil!.path.should eq("/articles")
+      route.not_nil!.query_params.should eq(["limit"])
+    end
+
+    it "resolves same-named resources through package-qualified types" do
+      alpha = <<-KT
+        package com.alpha
+
+        @Resource("/alpha")
+        class Root
+
+        @Resource("/items")
+        data class ItemList(val root: Root)
+        KT
+      beta = <<-KT
+        package com.beta
+
+        @Resource("/beta")
+        class Root
+
+        @Resource("/items")
+        data class ItemList(val root: Root)
+        KT
+      routes_source = <<-KT
+        fun Route.alphaRoutes() {
+            get<com.alpha.ItemList> { }
+            get<com.beta.ItemList> { }
+        }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      routes = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(routes_source, resource_paths: paths)
+      routes.map(&.path).should eq(["/alpha/items", "/beta/items"])
+    end
+
+    it "resolves imported parent resources even when simple names collide" do
+      alpha_root = <<-KT
+        package com.alpha
+        @Resource("/alpha")
+        class Root
+        KT
+      beta_root = <<-KT
+        package com.beta
+        @Resource("/beta")
+        class Root
+        KT
+      child = <<-KT
+        package com.api
+        import com.alpha.Root
+
+        @Resource("/items")
+        class ItemList(val root: Root)
+        KT
+      routes_source = <<-KT
+        package com.api
+        fun Route.routes() { get<ItemList> { } }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha_root) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta_root) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(child)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      routes = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(routes_source, resource_paths: paths)
+      routes.map(&.path).should eq(["/alpha/items"])
+    end
+
+    it "resolves an imported simple name when resource classes collide across packages" do
+      alpha = <<-KT
+        package com.alpha
+
+        @Resource("/alpha")
+        class AlphaRoot
+
+        @Resource("/items")
+        class ItemList(val root: AlphaRoot)
+        KT
+      beta = <<-KT
+        package com.beta
+
+        @Resource("/beta")
+        class BetaRoot
+
+        @Resource("/items")
+        class ItemList(val root: BetaRoot)
+        KT
+      alpha_routes = <<-KT
+        package api.alpha
+        import com.alpha.ItemList
+
+        fun Route.routes() {
+            get<ItemList> { }
+        }
+        KT
+      beta_routes = <<-KT
+        package api.beta
+        import com.beta.ItemList
+
+        fun Route.routes() {
+            get<ItemList> { }
+        }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      alpha_result = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(alpha_routes, resource_paths: paths)
+      beta_result = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(beta_routes, resource_paths: paths)
+      alpha_result.map(&.path).should eq(["/alpha/items"])
+      beta_result.map(&.path).should eq(["/beta/items"])
+    end
+
+    it "resolves resource aliases from wildcard imports" do
+      alpha = <<-KT
+        package com.alpha
+        @Resource("/alpha")
+        class ItemList
+        KT
+      beta = <<-KT
+        package com.beta
+        @Resource("/beta")
+        class ItemList
+        KT
+      alpha_routes = <<-KT
+        package api.alpha
+        import com.alpha.*
+
+        fun Route.routes() { get<ItemList> { } }
+        KT
+      beta_routes = <<-KT
+        package api.beta
+        import com.beta.*
+
+        fun Route.routes() { get<ItemList> { } }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      alpha_result = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(alpha_routes, resource_paths: paths)
+      beta_result = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(beta_routes, resource_paths: paths)
+      alpha_result.map(&.path).should eq(["/alpha"])
+      beta_result.map(&.path).should eq(["/beta"])
+    end
+
+    it "does not treat an unrelated nested resource alias as a wildcard package type" do
+      alpha = <<-KT
+        package com.alpha
+        @Resource("/alpha")
+        class ItemList
+        KT
+      unrelated = <<-KT
+        package api
+        class com {
+            class alpha {
+                @Resource("/wrong")
+                class Foo
+            }
+        }
+        KT
+      routes_source = <<-KT
+        package api.routes
+        import com.alpha.*
+
+        fun Route.routes() { get<Foo> { } }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(unrelated)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(routes_source, resource_paths: paths).should be_empty
+    end
+
+    it "resolves Kotlin import aliases for colliding resource types" do
+      alpha = <<-KT
+        package com.alpha
+        @Resource("/alpha")
+        class ItemList
+        KT
+      beta = <<-KT
+        package com.beta
+        @Resource("/beta")
+        class ItemList
+        KT
+      alpha_routes = <<-KT
+        package api.alpha
+        import com.alpha.ItemList as AlphaItems
+
+        fun Route.routes() { get<AlphaItems> { } }
+        KT
+      beta_routes = <<-KT
+        package api.beta
+        import com.beta.ItemList as BetaItems
+
+        fun Route.routes() { get<BetaItems> { } }
+        KT
+
+      resources = Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(alpha) +
+                  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(beta)
+      paths = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resource_paths(resources)
+      alpha_result = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(alpha_routes, resource_paths: paths)
+      beta_result = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(beta_routes, resource_paths: paths)
+      alpha_result.map(&.path).should eq(["/alpha"])
+      beta_result.map(&.path).should eq(["/beta"])
+    end
+
     it "skips an unresolved type-safe route instead of emitting the bare prefix" do
       source = <<-KT
         fun Application.module() {

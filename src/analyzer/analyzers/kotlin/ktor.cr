@@ -17,10 +17,10 @@ module Analyzer::Kotlin
       end
       kotlin_sources = [] of Tuple(String, String, String)
       route_sources = [] of {String, String, String}
-      model_sources_by_base = Hash(String, Array(String)).new { |hash, base| hash[base] = [] of String }
+      model_sources_by_base = Hash(String, Array({String, String})).new { |hash, base| hash[base] = [] of {String, String} }
       project_constants = ConstantIndex.new
-      raw_resources_by_base = Hash(String, Array(Noir::TreeSitterKotlinKtorRouteExtractor::RawResource)).new do |hash, key|
-        hash[key] = [] of Noir::TreeSitterKotlinKtorRouteExtractor::RawResource
+      raw_resources_by_base = Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})).new do |hash, key|
+        hash[key] = [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
       end
       kotlin_files.each do |path|
         base = configured_base_for(path)
@@ -30,13 +30,18 @@ module Analyzer::Kotlin
 
         # `@Resource` classes may live in a shared module separate from
         # the route files (Ktor KMP `commonMain`), so collect them across
-        # the whole configured base before composing type-safe-route paths.
-        if content.includes?("@Resource")
-          raw_resources_by_base[base].concat(Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(content))
+        # the configured base before composing type-safe-route paths.
+        if content.includes?("@Resource") && Noir::KotlinSourceMask.visible(content).includes?("@Resource")
+          module_root = module_root_for(path, base)
+          Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(content).each do |resource|
+            raw_resources_by_base[base] << {resource, module_root}
+          end
         end
-        route_sources << {path, base, content} if potential_ktor_route_file?(content)
+        route_sources << {path, base, content} if KotlinEngine.potential_ktor_route_file?(content)
         # The later model lookup only matches class/object declarations.
-        model_sources_by_base[base] << content if content.includes?("class") || content.includes?("object")
+        if KotlinEngine.potential_type_declaration_file?(content)
+          model_sources_by_base[base] << {module_root_for(path, base), content}
+        end
       end
       KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
         next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))
@@ -46,9 +51,14 @@ module Analyzer::Kotlin
       end
       project_constants.finalize
 
-      resource_paths_by_base = Hash(String, Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource)).new
-      raw_resources_by_base.each do |base, raw_resources|
-        resource_paths_by_base[base] = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resources(raw_resources)
+      resource_paths_by_module = Hash(Tuple(String, String), Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource)).new
+      route_sources.each do |path, base, _content|
+        module_root = module_root_for(path, base)
+        key = {base, module_root}
+        next if resource_paths_by_module.has_key?(key)
+        entries = raw_resources_by_base[base]? || [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
+        resources = resources_for_module(entries, module_root)
+        resource_paths_by_module[key] = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resources(resources)
       end
 
       parsed_by_base = Hash(String, Array(MountPrefixes::Source)).new do |hash, key|
@@ -56,8 +66,8 @@ module Analyzer::Kotlin
       end
       route_sources.each do |path, base, content|
         string_constants = project_constants.constants_for(base)
-        resource_paths = resource_paths_by_base[base]? || Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource).new
-        module_root = Noir::PathScope.marker_root(path, base, {"/src/main/kotlin/", "/src/"}) || File.dirname(path)
+        module_root = module_root_for(path, base)
+        resource_paths = resource_paths_by_module[{base, module_root}]? || Hash(String, Noir::TreeSitterKotlinKtorRouteExtractor::ResolvedResource).new
         parsed_by_base[base] << MountPrefixes::Source.new(path, module_root,
           Noir::TreeSitterKotlinKtorRouteExtractor.extract_file_routes(
             content, string_constants, resource_paths,
@@ -70,11 +80,15 @@ module Analyzer::Kotlin
 
       parsed_by_base.each do |base, files|
         prefixes = MountPrefixes.new(files)
-        body_fields = receive_type_fields(files, model_sources_by_base[base]? || [] of String)
+        model_sources = model_sources_by_base[base]? || [] of {String, String}
+        body_fields_by_module = files.group_by(&.module_root).to_h do |module_root, module_files|
+          candidates = model_sources_for_module(model_sources, module_root, module_files)
+          {module_root, receive_type_fields(module_files, candidates)}
+        end
         files.each do |source|
           source.file.routes.each_with_index do |route, index|
             prefixes.for_route(source, index).each do |prefix, guard|
-              endpoint = build_endpoint(mounted(route, prefix), source.path, body_fields)
+              endpoint = build_endpoint(mounted(route, prefix), source.path, body_fields_by_module[source.module_root])
               endpoint.add_tag(Tag.new("auth", "Protected by #{guard}", "ktor_auth")) if guard
               @result << endpoint
             end
@@ -86,13 +100,66 @@ module Analyzer::Kotlin
       @result
     end
 
-    # One precompiled `Regex.union` scan (PCRE2 JIT, auto-escapes each
-    # literal) replaces the three OR-ed `String#includes?` passes over the
-    # same buffer — this gate runs once per Kotlin file in the scan.
-    POTENTIAL_KTOR_ROUTE_RE = Regex.union("routing", "io.ktor.server.routing", "Route.")
+    private def module_root_for(path : String, base : String) : String
+      Noir::PathScope.marker_root(path, base, {"/src/main/kotlin/", "/src/"}) || File.dirname(path)
+    end
 
-    private def potential_ktor_route_file?(content : String) : Bool
-      content.matches?(POTENTIAL_KTOR_ROUTE_RE)
+    # Prefer resources declared inside the route module. A uniquely declared
+    # resource from another module remains visible for shared KMP/common code;
+    # duplicate external declarations are left unresolved instead of picking
+    # whichever source happened to be visited first.
+    private def resources_for_module(
+      entries : Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}),
+      module_root : String,
+    ) : Array(Noir::TreeSitterKotlinKtorRouteExtractor::RawResource)
+      by_name = Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})).new do |hash, key|
+        hash[key] = [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
+      end
+      entries.each { |entry| by_name[entry[0].qualified_name] << entry }
+      selected = [] of Noir::TreeSitterKotlinKtorRouteExtractor::RawResource
+      by_name.each_value do |candidates|
+        local = candidates.select { |_, root| root == module_root }
+        if local.empty?
+          roots = candidates.map(&.[1])
+          roots.uniq!
+          next unless roots.size == 1
+          local = candidates
+        end
+        local.each { |resource, _root| selected << resource }
+      end
+      selected
+    end
+
+    # For each received DTO name, prefer declarations in the route module. A
+    # single external module can provide a shared model; duplicate external
+    # definitions stay unresolved so one service's fields never leak into
+    # another service's request body.
+    private def model_sources_for_module(
+      entries : Array({String, String}),
+      module_root : String,
+      files : Array(MountPrefixes::Source),
+    ) : Array(String)
+      names = files.flat_map do |source|
+        source.file.routes.compact_map { |route| route.body_type.try(&.model_key) }
+      end.to_set
+      return [] of String if names.empty?
+
+      leaves = names.map { |name| Regex.escape(name.split('.').last) }
+      leaves.uniq!
+      selected = Set(String).new
+      leaves.each do |leaf|
+        declaration = /\b(?:class|object)\s+#{leaf}\b/
+        candidates = entries.select { |_, content| content.matches?(declaration) }
+        local = candidates.select { |root, _| root == module_root }
+        if local.empty?
+          roots = candidates.map(&.[0])
+          roots.uniq!
+          next unless roots.size == 1
+          local = candidates
+        end
+        local.each { |_, content| selected << content }
+      end
+      selected.to_a
     end
 
     # A route declared in `fun Route.userRoutes()` lives under every prefix

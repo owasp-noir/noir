@@ -1,0 +1,11 @@
+fixture: fixtures/kotlin/ktor_model_modules/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/service-a"
+    method: "POST"
+    params:
+      - {name: "alpha", type: "json"}
+  - url: "/service-b"
+    method: "POST"
+    params:
+      - {name: "beta", type: "json"}

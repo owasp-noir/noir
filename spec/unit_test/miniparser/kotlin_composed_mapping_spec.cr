@@ -200,9 +200,13 @@ describe "Noir::TreeSitterKotlinRouteExtractor composed mappings" do
 
     Noir::TreeSitterKotlinRouteExtractor.annotation_declarations("package a.one\nannotation internal class M\npublic @interface J {}")
       .should eq({"a.one", ["M", "J"]})
+    Noir::TreeSitterKotlinRouteExtractor.annotation_declarations("package a.one\n/*\nannotation class Fake\n*/")
+      .should eq({"a.one", [] of String})
     resolve.call("package a.web\nimport a.two.M\n@M fun f() {}").should eq(two)
     resolve.call("package a.one\n@M fun f() {}").should eq(one)
+    resolve.call("package a.one\n/*\nimport a.two.M\n*/\n@M fun f() {}").should eq(one)
     resolve.call("package a.web\nimport a.two.*\n@M fun f() {}").should eq(two)
+    resolve.call("package a.one\n// @M fun commented() {}").should be_nil
     resolve.call("package a.web\nimport a.plain.M\n@M fun f() {}").should be_nil
     resolve.call("package a.web\n@M fun f() {}").should be_nil
     resolve.call("package a.web\nimport a.one.*\nimport a.two.*\n@M fun f() {}").should be_nil

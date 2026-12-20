@@ -1,4 +1,5 @@
 require "../../models/analyzer"
+require "../../miniparsers/kotlin_source_mask"
 
 # Shared helpers for Kotlin analyzers (CLI / ktor / spring / http4k).
 # They each extend `Analyzer` directly rather than a
@@ -49,8 +50,10 @@ module Analyzer::Kotlin
       %r{/src/[^/]*Test/},
     )
 
-    TEST_SOURCES           = Noir::FileRole::Convention.new(:test, path: TEST_PATH_RE, name: /Tests?\.kt\z/)
-    JAVA_TYPE_REFERENCE_RE = /\b([A-Z][A-Za-z0-9_]*)\./
+    TEST_SOURCES               = Noir::FileRole::Convention.new(:test, path: TEST_PATH_RE, name: /Tests?\.kt\z/)
+    JAVA_TYPE_REFERENCE_RE     = /\b([A-Z][A-Za-z0-9_]*)\./
+    POTENTIAL_KTOR_ROUTE_RE    = Regex.union("routing", "io.ktor.server.routing", "Route.")
+    KOTLIN_TYPE_DECLARATION_RE = /\b(?:class|object)\b/
 
     def self.test_path?(relative_path : String) : Bool
       Noir::FileRole.classify(relative_path, TEST_SOURCES).test?
@@ -63,9 +66,9 @@ module Analyzer::Kotlin
                                    &configured_base_for : String -> String) : Array(String)
       references_by_base = Hash(String, Set(String)).new
       kotlin_sources.each do |_path, base, source|
-        source.scan(JAVA_TYPE_REFERENCE_RE) do |match|
-          (references_by_base[base] ||= Set(String).new) << match[1]
-        end
+        names = referenced_java_type_names(source)
+        next if names.empty?
+        (references_by_base[base] ||= Set(String).new).concat(names)
       end
 
       referenced = Set(String).new
@@ -77,6 +80,34 @@ module Analyzer::Kotlin
         end
       end
       referenced.to_a.sort!
+    end
+
+    # Only executable Kotlin references can pull a Java file into the
+    # constant index. Documentation and examples often name Java types too.
+    def self.referenced_java_type_names(source : String) : Set(String)
+      return Set(String).new unless source.matches?(JAVA_TYPE_REFERENCE_RE)
+
+      names = Set(String).new
+      Noir::KotlinSourceMask.visible(source).scan(JAVA_TYPE_REFERENCE_RE) do |match|
+        names << match[1]
+      end
+      names
+    end
+
+    # Ktor route extraction parses full Kotlin trees, so keep comment and
+    # string examples out of its prefilter while preserving a cheap rejection
+    # for files that contain no route marker at all.
+    def self.potential_ktor_route_file?(content : String) : Bool
+      return false unless content.matches?(POTENTIAL_KTOR_ROUTE_RE)
+      Noir::KotlinSourceMask.visible(content).matches?(POTENTIAL_KTOR_ROUTE_RE)
+    end
+
+    # Ktor resolves request body properties from class/object declarations.
+    # Ignore declarations shown only in examples before retaining or parsing
+    # the source in that secondary index.
+    def self.potential_type_declaration_file?(content : String) : Bool
+      return false unless content.matches?(KOTLIN_TYPE_DECLARATION_RE)
+      Noir::KotlinSourceMask.visible(content).matches?(KOTLIN_TYPE_DECLARATION_RE)
     end
   end
 end

@@ -1,0 +1,7 @@
+fixture: fixtures/kotlin/http4k_mount_modules/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/api-a/a"
+    method: "GET"
+  - url: "/api-b/b"
+    method: "GET"

@@ -1,0 +1,5 @@
+fixture: fixtures/kotlin/spring_route_builder_comments/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/orphan"
+    method: "GET"

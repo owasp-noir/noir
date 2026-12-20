@@ -18,6 +18,7 @@ endpoints = [
   build.call("cli://tool/serve", [
     Param.new("port", "", "flag"),
     Param.new("config", "", "argument"),
+    Param.new("SERVE_TOKEN", "", "env"),
   ]),
 ]
 
@@ -54,6 +55,7 @@ picocli_multiline_endpoints = [
     Param.new("port", "", "flag"),
     Param.new("target", "", "argument"),
   ]),
+  build.call("cli://multitool/deploy", [] of Param),
 ]
 
 FunctionalTester.new("fixtures/kotlin/cli_picocli_multiline/", {

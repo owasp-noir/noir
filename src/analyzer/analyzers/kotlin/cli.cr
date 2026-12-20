@@ -1,4 +1,5 @@
 require "../../../models/analyzer"
+require "../../../miniparsers/kotlin_source_mask"
 require "../../engines/kotlin_engine"
 require "../../engines/cli_endpoint_support"
 
@@ -19,29 +20,36 @@ module Analyzer::Kotlin
 
     # clikt: `class Serve : CliktCommand(name = "serve")` (name optional →
     # class name lower-cased).
-    CLIKT_CLASS  = /\bclass\s+(\w+)\s*(?:\([^)]*\))?\s*:\s*[^{]*\bCliktCommand\b/
-    CLIKT_NAME   = /CliktCommand\s*\([^)]*\bname\s*=\s*"([^"]+)"/
-    CLIKT_OPTION = /\bval\s+(\w+)\s+by\s+option\s*\(([^)]*)\)/
-    CLIKT_ARG    = /\bval\s+(\w+)\s+by\s+argument\s*\(/
-    CLIKT_ENVVAR = /\benvvar\s*=\s*"([^"]+)"/
+    CLIKT_CLASS       = /\bclass\s+(\w+)\s*(?:\([^)]*\))?\s*:\s*[^{]*\bCliktCommand\b/
+    CLIKT_NAME        = /CliktCommand\s*\([^)]*\bname\s*=\s*"([^"]+)"/
+    CLIKT_OPTION      = /\bval\s+(\w+)\s+by\s+option\s*\(([^)]*)\)/
+    CLIKT_OPTION_CALL = /\bval\s+\w+\s+by\s+option\s*\(/
+    CLIKT_ARG         = /\bval\s+(\w+)\s+by\s+argument\s*\(/
+    CLIKT_ENVVAR      = /\benvvar\s*=\s*"([^"]+)"/
 
     # kotlinx-cli.
-    ARGPARSER   = /\bArgParser\s*\(\s*"([^"]+)"/
-    KX_OPTION   = /\bby\s+\w*\.?option\s*\(\s*ArgType\.\w+\s*,\s*"([^"]+)"/
-    KX_ARGUMENT = /\bby\s+\w*\.?argument\s*\(\s*ArgType\.\w+\s*,\s*"([^"]+)"/
+    ARGPARSER        = /\bArgParser\s*\(\s*"([^"]+)"/
+    ARGPARSER_CALL   = /\bArgParser\s*\(/
+    KX_OPTION        = /\bby\s+\w*\.?option\s*\(\s*ArgType\.\w+\s*,\s*"([^"]+)"/
+    KX_OPTION_CALL   = /\bby\s+\w*\.?option\s*\(\s*ArgType\.\w+\s*,/
+    KX_ARGUMENT      = /\bby\s+\w*\.?argument\s*\(\s*ArgType\.\w+\s*,\s*"([^"]+)"/
+    KX_ARGUMENT_CALL = /\bby\s+\w*\.?argument\s*\(\s*ArgType\.\w+\s*,/
 
     # picocli annotations may sit above the class/property they decorate or
     # wrap across lines when names, descriptions, or subcommands are added.
     # Match their starts and use bounded lookahead for the declaration.
-    PICOCLI_COMMAND_START = /@Command\s*\(/
-    PICOCLI_NAME          = /\bname\s*=\s*"([^"]+)"/
-    PICOCLI_CLASS         = /\bclass\s+(\w+)\b/
-    PICOCLI_OPTION_START  = /@Option\s*\(/
-    PICOCLI_PARAMS        = /@Parameters\b/
-    PICOCLI_PROPERTY      = /\b(?:var|val)\s+(\w+)\s*:/
-    PICOCLI_DECLARATION   = /^\s*(?:(?:lateinit|private|public|protected|internal|override|open)\s+)*(?:var|val)\s+(\w+)\s*:/
+    PICOCLI_COMMAND_START       = /@Command\s*\(/
+    PICOCLI_NAME                = /\bname\s*=\s*"([^"]+)"/
+    PICOCLI_CLASS               = /\bclass\s+(\w+)\b/
+    PICOCLI_OPTION_START        = /@Option\s*\(/
+    PICOCLI_PARAMS              = /@Parameters\b/
+    PICOCLI_PROPERTY            = /\b(?:var|val)\s+(\w+)\s*:/
+    PICOCLI_DECLARATION         = /^\s*(?:(?:lateinit|private|public|protected|internal|override|open)\s+)*(?:var|val)\s+(\w+)\s*:/
+    MAX_PICOCLI_LOOKAHEAD_LINES = 64
 
-    GET_ENV = /\bSystem\.getenv\s*\(\s*"([^"]+)"\s*\)/
+    GET_ENV           = /\bSystem\.getenv\s*\(\s*"([^"]+)"\s*\)/
+    GET_ENV_CALL      = /\bSystem\.getenv\s*\(/
+    GET_ENV_CALL_TEXT = "System.getenv"
 
     # One precompiled `Regex.union` scan (PCRE2 JIT, auto-escapes each
     # string literal) replaces the three library-marker `String#includes?`
@@ -61,12 +69,17 @@ module Analyzer::Kotlin
 
         begin
           content = read_file_content(path)
+          # A cheap raw prefilter avoids building masks for ordinary Kotlin
+          # files. The structural check rejects comments and string literals.
           next unless content.matches?(LIBRARY_SIGNAL_RE)
+          structure = Noir::KotlinSourceMask.visible(content)
+          next unless structure.matches?(LIBRARY_SIGNAL_RE)
+          code = Noir::KotlinSourceMask.code_only(content)
 
-          binary = kotlin_binary_name(content, path)
+          binary = kotlin_binary_name(code, structure, path)
           root_url = "cli://#{binary}"
-          emit_env = !content.matches?(WEB_FRAMEWORK_RE)
-          scan(content.lines, path, binary, root_url, endpoints, emit_env)
+          emit_env = !structure.matches?(WEB_FRAMEWORK_RE)
+          scan(code.lines, structure.lines, path, binary, root_url, endpoints, emit_env)
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
           next
@@ -77,14 +90,15 @@ module Analyzer::Kotlin
       @result
     end
 
-    private def kotlin_binary_name(content : String, path : String) : String
+    private def kotlin_binary_name(content : String, structure : String, path : String) : String
+      return File.basename(path, ".kt") unless structure.matches?(ARGPARSER_CALL)
       if m = content.match(ARGPARSER)
         return m[1]
       end
       File.basename(path, ".kt")
     end
 
-    private def scan(lines : Array(String), path : String, binary : String,
+    private def scan(lines : Array(String), structure_lines : Array(String), path : String, binary : String,
                      root_url : String, endpoints : Hash(String, Endpoint), emit_env : Bool)
       current_url = root_url
 
@@ -100,6 +114,7 @@ module Analyzer::Kotlin
       picocli_positional_wait = 0
 
       lines.each_with_index do |line, index|
+        structure_line = structure_lines[index]
         line_no = index + 1
 
         # Resolve any picocli annotation pending from the previous line(s). A
@@ -108,7 +123,7 @@ module Analyzer::Kotlin
         # clearing after a single line — while staying bounded so flags never
         # leak onto a stale command if no class ever follows.
         if awaiting_picocli_command
-          if m = line.match(PICOCLI_CLASS)
+          if m = structure_line.match(PICOCLI_CLASS)
             name = pending_picocli_command_name || m[1].downcase
             current_url = name == binary ? root_url : "#{root_url}/#{name}"
             fetch_endpoint(endpoints, current_url, path, line_no)
@@ -116,40 +131,40 @@ module Analyzer::Kotlin
             pending_picocli_command_name = nil
           else
             picocli_command_wait += 1
-            awaiting_picocli_command = false if picocli_command_wait > 8
+            awaiting_picocli_command = false if picocli_command_wait > MAX_PICOCLI_LOOKAHEAD_LINES
           end
         end
 
         if awaiting_picocli_flag
-          if m = line.match(PICOCLI_DECLARATION)
+          if m = structure_line.match(PICOCLI_DECLARATION)
             name = pending_picocli_flag_name || camel_to_kebab(m[1])
             fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(name, "", "flag"))
             awaiting_picocli_flag = false
           else
             picocli_flag_wait += 1
-            awaiting_picocli_flag = false if picocli_flag_wait > 10 || line.matches?(PICOCLI_CLASS)
+            awaiting_picocli_flag = false if picocli_flag_wait > 10 || structure_line.matches?(PICOCLI_CLASS)
           end
         end
 
         if awaiting_picocli_positional
-          if m = line.match(PICOCLI_DECLARATION)
+          if m = structure_line.match(PICOCLI_DECLARATION)
             fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(camel_to_kebab(m[1]), "", "argument"))
             awaiting_picocli_positional = false
           else
             picocli_positional_wait += 1
-            awaiting_picocli_positional = false if picocli_positional_wait > 10 || line.matches?(PICOCLI_CLASS)
+            awaiting_picocli_positional = false if picocli_positional_wait > 10 || structure_line.matches?(PICOCLI_CLASS)
           end
         end
 
         # clikt command class: name= or the class name lower-cased; the class
         # whose name matches the binary is the root.
-        if m = line.match(CLIKT_CLASS)
+        if m = structure_line.match(CLIKT_CLASS)
           name = line.match(CLIKT_NAME).try(&.[1]) || m[1].downcase
           current_url = name == binary ? root_url : "#{root_url}/#{name}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
 
-        if m = line.match(CLIKT_OPTION)
+        if structure_line.matches?(CLIKT_OPTION_CALL) && (m = line.match(CLIKT_OPTION))
           ep = fetch_endpoint(endpoints, current_url, path, line_no)
           name = option_long(m[2]) || camel_to_kebab(m[1])
           ep.push_param(Param.new(name, "", "flag"))
@@ -162,15 +177,15 @@ module Analyzer::Kotlin
             ep.push_param(Param.new(env[1], "", "env"))
           end
         end
-        if m = line.match(CLIKT_ARG)
+        if m = structure_line.match(CLIKT_ARG)
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(camel_to_kebab(m[1]), "", "argument"))
         end
 
         # kotlinx-cli (flags/args on root).
-        if m = line.match(KX_OPTION)
+        if structure_line.matches?(KX_OPTION_CALL) && (m = line.match(KX_OPTION))
           fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
         end
-        if m = line.match(KX_ARGUMENT)
+        if structure_line.matches?(KX_ARGUMENT_CALL) && (m = line.match(KX_ARGUMENT))
           fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1], "", "argument"))
         end
 
@@ -178,15 +193,15 @@ module Analyzer::Kotlin
         # property it decorates. The name= is read from the (possibly
         # multi-line) annotation body; the property may sit inline on the same
         # line or on the next one.
-        if line.matches?(PICOCLI_COMMAND_START)
-          body = picocli_join_body(lines, index)
+        if structure_line.matches?(PICOCLI_COMMAND_START)
+          body = picocli_join_body(lines, structure_lines, index)
           pending_picocli_command_name = body.match(PICOCLI_NAME).try(&.[1])
           awaiting_picocli_command = true
           picocli_command_wait = 0
         end
-        if m = line.match(PICOCLI_OPTION_START)
-          long = option_long(picocli_join_body(lines, index))
-          if pm = line[m.end..].match(PICOCLI_PROPERTY)
+        if m = structure_line.match(PICOCLI_OPTION_START)
+          long = option_long(picocli_join_body(lines, structure_lines, index))
+          if pm = structure_line[m.end..].match(PICOCLI_PROPERTY)
             fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(long || camel_to_kebab(pm[1]), "", "flag"))
           else
             pending_picocli_flag_name = long
@@ -194,8 +209,8 @@ module Analyzer::Kotlin
             picocli_flag_wait = 0
           end
         end
-        if m = line.match(PICOCLI_PARAMS)
-          if pm = line[m.end..].match(PICOCLI_PROPERTY)
+        if m = structure_line.match(PICOCLI_PARAMS)
+          if pm = structure_line[m.end..].match(PICOCLI_PROPERTY)
             fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(camel_to_kebab(pm[1]), "", "argument"))
           else
             awaiting_picocli_positional = true
@@ -204,8 +219,11 @@ module Analyzer::Kotlin
         end
 
         if emit_env
-          line.scan(GET_ENV) do |env_match|
-            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(env_match[1], "", "env"))
+          if structure_line.matches?(GET_ENV_CALL)
+            line.scan(GET_ENV) do |env_match|
+              next unless structure_line[env_match.begin(0), GET_ENV_CALL_TEXT.size]? == GET_ENV_CALL_TEXT
+              fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(env_match[1], "", "env"))
+            end
           end
         end
       end
@@ -213,18 +231,20 @@ module Analyzer::Kotlin
 
     # Joins a picocli annotation body starting at the `(` on `lines[start]`
     # through the matching `)`, so a `@Command(` whose `name = "..."` wraps
-    # onto a later line is still captured. Bounded to a few lines.
-    private def picocli_join_body(lines : Array(String), start : Int32) : String
+    # onto a later line is still captured. The bound allows long descriptions
+    # while preventing a malformed annotation from scanning the whole file.
+    private def picocli_join_body(lines : Array(String), structure_lines : Array(String), start : Int32) : String
       text = String::Builder.new
       depth = 0
       started = false
       li = start
-      while li < lines.size && li - start <= 10
-        lines[li].each_char do |ch|
-          if ch == '('
+      while li < lines.size && li - start <= MAX_PICOCLI_LOOKAHEAD_LINES
+        lines[li].each_char_with_index do |ch, char_index|
+          structural_char = structure_lines[li][char_index]?
+          if structural_char == '('
             depth += 1
             started = true
-          elsif ch == ')'
+          elsif structural_char == ')'
             depth -= 1
             return text.to_s if started && depth == 0
           else

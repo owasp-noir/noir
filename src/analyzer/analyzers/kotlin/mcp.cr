@@ -11,7 +11,7 @@ module Analyzer::Kotlin
       ordered_scan_files(get_files_by_extension(".kt")) do |path|
         next if KotlinEngine.test_path?(base_relative_path(path))
         source = read_file_content(path)
-        next unless source.includes?(Noir::KotlinMcpExtractor::SDK)
+        next unless Noir::KotlinMcpExtractor.potential_source?(source)
         Noir::KotlinMcpExtractor.extract(source).map do |entry|
           params = entry.params.map { |name| Param.new(name, "", "json") }
           mcp_endpoint(entry.kind, entry.name, path, entry.line, params: params, server: entry.server, uri: entry.uri,
