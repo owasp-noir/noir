@@ -64,6 +64,8 @@ expected_endpoints = [
   Endpoint.new("/zoo-top-web/e", "GET"),
   Endpoint.new("/zoo-nest-admin/f", "GET"),
   Endpoint.new("/zoo-star/g", "GET"),
+  # Commented Java imports cannot supply a Spring mapping prefix.
+  Endpoint.new("/commented-import", "GET"),
 ]
 
 FunctionalTester.new("fixtures/kotlin/spring_param_gaps/", {
