@@ -47,6 +47,28 @@ describe "Classic ASP request method detection" do
     endpoints.map(&.method).should eq(["GET"])
   end
 
+  it "preserves quote characters in doubled-quote request and wrapper keys" do
+    endpoints = classic_endpoints({"escaped.asp" => <<-ASP})
+      <%
+      display = Request.QueryString("display""name")
+      wrapped = getRequest("wrapper""name")
+      %>
+      ASP
+
+    get = endpoints.find! { |endpoint| endpoint.method == "GET" }
+    get.params.map { |param| {param.name, param.param_type} }.should eq([
+      {"display\"name", "query"},
+      {"wrapper\"name", "query"},
+    ])
+
+    post = endpoints.find! { |endpoint| endpoint.method == "POST" }
+    post.params.map { |param| {param.name, param.param_type} }.should eq([
+      {"wrapper\"name", "form"},
+      {"display\"name", "query"},
+      {"wrapper\"name", "query"},
+    ])
+  end
+
   it "only treats an explicitly self-posting method=post form as POST" do
     endpoints = classic_endpoints({
       "default-method.asp"  => %(<form action=""></form>),
