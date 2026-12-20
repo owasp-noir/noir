@@ -2,12 +2,22 @@
 (function () {
   "use strict";
 
-  if (window.hljs && typeof window.hljs.highlightAll === "function") {
-    // Keep plain output free of guessed syntax labels.
-    document.querySelectorAll(".prose pre > code:not([class])").forEach(function (code) {
-      code.classList.add("nohighlight");
-    });
-    window.hljs.highlightAll();
+  // Observe the pre, since inline code can span multiple lines. Hidden
+  // examples will be highlighted when their tab becomes visible.
+  if (window.hljs && typeof window.hljs.highlightElement === "function") {
+    var blocks = document.querySelectorAll('pre > code[class*="language-"]');
+    if ("IntersectionObserver" in window) {
+      var observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          observer.unobserve(entry.target);
+          window.hljs.highlightElement(entry.target.querySelector("code"));
+        });
+      }, { rootMargin: "600px 0px" });
+      blocks.forEach(function (code) { observer.observe(code.parentElement); });
+    } else {
+      blocks.forEach(function (code) { window.hljs.highlightElement(code); });
+    }
   }
 
   var COPY_ICON = '<svg class="ic ic-copy" aria-hidden="true"><use href="#i-copy"/></svg>';
