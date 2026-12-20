@@ -18,30 +18,25 @@
     dark: T.themeDark || "dark"
   };
 
-  function apply(mode) {
-    if (mode === "auto") {
-      root.removeAttribute("data-theme");
-      try { localStorage.removeItem(KEY); } catch (e) {}
-    } else {
-      root.setAttribute("data-theme", mode);
-      try { localStorage.setItem(KEY, mode); } catch (e) {}
-    }
+  function updateButton(mode) {
     btn.setAttribute("data-mode", mode);
     var text = (T.theme || "Theme") + ": " + LABEL[mode];
     btn.setAttribute("aria-label", text);
     btn.title = text;
   }
 
-  var stored = "auto";
-  try {
-    var t = localStorage.getItem(KEY);
-    if (t === "light" || t === "dark") stored = t;
-  } catch (e) {}
-
-  apply(stored);
+  // The inline bootstrap has already read the preference before first paint.
+  updateButton(root.getAttribute("data-theme") || "auto");
 
   btn.addEventListener("click", function () {
     var next = MODES[(MODES.indexOf(btn.getAttribute("data-mode")) + 1) % MODES.length];
-    apply(next);
+    if (next === "auto") {
+      root.removeAttribute("data-theme");
+      try { localStorage.removeItem(KEY); } catch (e) {}
+    } else {
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem(KEY, next); } catch (e) {}
+    }
+    updateButton(next);
   });
 })();
