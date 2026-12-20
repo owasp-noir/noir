@@ -204,6 +204,10 @@ module Noir
                                            router_names : Array(String)? = nil,
                                            extra_attributes : Hash(String, String)? = nil,
                                            rule_wrappers : Bool = false) : Tuple(Array(Decoration), Array(BlueprintDecl))
+      unless source.includes?('@') || source.includes?("Blueprint") || source.includes?("FlaskRouter")
+        return {[] of Decoration, [] of BlueprintDecl}
+      end
+
       deco_tag = decoration_options_tag(router_names, extra_attributes)
       deco_tag += "|rw" if rule_wrappers
       bp_tag = module_names.join(",")
