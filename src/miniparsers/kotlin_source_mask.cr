@@ -34,6 +34,25 @@ module Noir
       mask(source, mask_strings: true, include_template_code: include_template_code)
     end
 
+    # A faster view for declaration/import scans. A normal quoted string
+    # cannot contain a line-start `package` or `import`; only comments and
+    # triple-quoted raw strings can. Return the original buffer when none of
+    # those markers occurs, avoiding a full copy on most small Kotlin files.
+    def visible_declarations(source : String) : String
+      bytes = source.to_slice
+      i = 0
+      while i < bytes.size
+        if i + 1 < bytes.size && bytes[i] == SLASH && (bytes[i + 1] == SLASH || bytes[i + 1] == STAR)
+          return visible(source)
+        end
+        if i + 2 < bytes.size && bytes[i] == DOUBLE_QUOTE && bytes[i + 1] == DOUBLE_QUOTE && bytes[i + 2] == DOUBLE_QUOTE
+          return visible(source)
+        end
+        i += 1
+      end
+      source
+    end
+
     SLASH        = '/'.ord.to_u8
     STAR         = '*'.ord.to_u8
     DOUBLE_QUOTE = '"'.ord.to_u8

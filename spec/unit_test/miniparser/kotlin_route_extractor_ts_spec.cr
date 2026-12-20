@@ -24,6 +24,24 @@ describe Noir::TreeSitterKotlinRouteExtractor do
     ])
   end
 
+  it "ignores a commented RouterFunctions import and marker" do
+    source = <<-KT
+      package com.example
+      /*
+      import org.springframework.web.reactive.function.server.RouterFunctions.route
+      */
+      @RestController
+      class Controller {
+          @GetMapping("/real")
+          fun real(): String = "ok"
+
+          fun decoy() = route().GET("/phantom", ::real).build()
+      }
+      KT
+
+    Noir::TreeSitterKotlinRouteExtractor.extract_routes(source).map(&.path).should eq(["/real"])
+  end
+
   it "maps methods under every path of a multi-path class-level mapping" do
     source = <<-KT
       package com.example

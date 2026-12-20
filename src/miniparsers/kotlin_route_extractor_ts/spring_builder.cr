@@ -62,7 +62,9 @@ module Noir
                                              file_constants : Hash(String, String), routes : Array(Route),
                                              referenced_elsewhere : Proc(String, Bool)? = nil)
       return unless source.includes?("RouterFunctions")
-      imported = source.scan(/^\s*import\s+[\w.]*\bRouterFunctions\.(route|nest|\*)\s*$/m).map(&.[1])
+      code = Noir::KotlinSourceMask.visible(source)
+      return unless code.includes?("RouterFunctions")
+      imported = code.scan(/^\s*import\s+[\w.]*\bRouterFunctions\.(route|nest|\*)\s*$/m).map(&.[1])
       imported = %w[route nest] if imported.includes?("*")
       env = BuilderEnv.new(source, string_constants, file_constants, functional_handler_types(source), imported)
       index_builder_decls(root, env, false)

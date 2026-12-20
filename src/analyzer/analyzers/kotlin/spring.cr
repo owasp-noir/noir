@@ -309,8 +309,10 @@ module Analyzer::Kotlin
                                         project_constants : Hash(String, String),
                                         owners : Hash(String, Hash(String, String)),
                                         constants : Hash(String, String)) : Nil
+      return if owners.empty?
       scopes = [] of Hash(String, String)
-      content.scan(KOTLIN_IMPORT_RE) do |match|
+      code = Noir::KotlinSourceMask.visible_declarations(content)
+      code.scan(KOTLIN_IMPORT_RE) do |match|
         qualified = match[1]
         if match[2]?
           owners[qualified.rchop('.')]?.try { |scope| scopes << scope }
@@ -318,13 +320,13 @@ module Analyzer::Kotlin
           constants[match[3]? || qualified[(dot + 1)..]] ||= value
         end
       end
-      if scope = content.match(KOTLIN_PACKAGE_RE).try { |match| owners[match[1]]? }
+      if scope = code.match(KOTLIN_PACKAGE_RE).try { |match| owners[match[1]]? }
         scopes.unshift(scope)
       end
       return if scopes.empty?
 
       spelled = Set(String).new
-      content.scan(KOTLIN_IDENTIFIER_RE) { |match| spelled << match[0] }
+      code.scan(KOTLIN_IDENTIFIER_RE) { |match| spelled << match[0] }
       spelled.each do |name|
         next if constants.has_key?(name)
         scopes.each do |candidates|
@@ -378,8 +380,8 @@ module Analyzer::Kotlin
 
       wanted = Set(String).new
       kotlin_files.each do |path|
-        read_file_content(path).scan(KOTLIN_TYPE_REFERENCE_RE) do |match|
-          java_by_name[match[1]]?.try { |files| wanted.concat(files) }
+        KotlinEngine.referenced_java_type_names(read_file_content(path)).each do |name|
+          java_by_name[name]?.try { |files| wanted.concat(files) }
         end
       end
       wanted.each do |file|
@@ -389,8 +391,6 @@ module Analyzer::Kotlin
       end
       result
     end
-
-    KOTLIN_TYPE_REFERENCE_RE = /\b([A-Z][A-Za-z0-9_]*)\./
 
     private def spring_kotlin_files(files : Array(String)) : Array(String)
       files.select do |path|

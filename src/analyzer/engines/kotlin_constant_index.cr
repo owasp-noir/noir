@@ -1,4 +1,5 @@
 require "../../miniparsers/kotlin_route_extractor_ts"
+require "../../miniparsers/kotlin_source_mask"
 
 module Analyzer::Kotlin
   # Project string constants, scoped like Kotlin source imports. The index
@@ -41,7 +42,9 @@ module Analyzer::Kotlin
     end
 
     def add(base : String, source : String, constants : Hash(String, String)) : Nil
-      package = source.match(KOTLIN_PACKAGE_RE).try(&.[1]) || ""
+      return if constants.empty?
+      code = Noir::KotlinSourceMask.visible_declarations(source)
+      package = code.match(KOTLIN_PACKAGE_RE).try(&.[1]) || ""
       prefix = package.empty? ? "" : "#{package}."
       candidates = @candidates_by_base[base] ||= CandidateValues.new
 
@@ -99,12 +102,13 @@ module Analyzer::Kotlin
       project_constants = constants_for(base)
       owners = @owners_by_base[base]? || Hash(String, Hash(String, String)).new
       package_constants = @package_constants_by_base[base]? || Hash(String, Hash(String, String)).new
+      code = Noir::KotlinSourceMask.visible_declarations(source)
       scopes = [] of Hash(String, String)
       navigations = Set(String).new
       star_imports = [] of String
-      source.scan(KOTLIN_NAVIGATION_RE) { |match| navigations << match[0] }
+      code.scan(KOTLIN_NAVIGATION_RE) { |match| navigations << match[0] }
 
-      source.scan(KOTLIN_IMPORT_RE) do |match|
+      code.scan(KOTLIN_IMPORT_RE) do |match|
         qualified = match[1]
         if match[2]?
           owner = qualified.ends_with?('.') ? qualified.rchop('.') : qualified
@@ -137,7 +141,7 @@ module Analyzer::Kotlin
         end
       end
 
-      package = source.match(KOTLIN_PACKAGE_RE).try(&.[1]) || ""
+      package = code.match(KOTLIN_PACKAGE_RE).try(&.[1]) || ""
       unless package.empty?
         navigations.each do |navigation|
           if value = project_constants["#{package}.#{navigation}"]?
@@ -156,7 +160,7 @@ module Analyzer::Kotlin
 
       unless scopes.empty?
         identifiers = Set(String).new
-        source.scan(KOTLIN_IDENTIFIER_RE) { |match| identifiers << match[0] }
+        code.scan(KOTLIN_IDENTIFIER_RE) { |match| identifiers << match[0] }
         identifiers.each do |name|
           next if local.has_key?(name)
           scopes.each do |scope|

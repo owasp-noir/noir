@@ -70,6 +70,25 @@ describe Noir::KotlinSourceMask do
     Noir::KotlinSourceMask.code_only(source).should eq(source)
   end
 
+  it "masks comments and raw strings in declaration views" do
+    source = <<-KT
+      package com.example
+      /* import com.example.fake.Paths.* */
+      val docs = """
+      import com.example.fake.Paths.*
+      """
+      KT
+
+    visible = Noir::KotlinSourceMask.visible_declarations(source)
+    visible.should contain("package com.example")
+    visible.should_not contain("import com.example.fake.Paths.*")
+  end
+
+  it "keeps ordinary string literals in declaration views" do
+    source = %(package com.example\nval path = "/api")
+    Noir::KotlinSourceMask.visible_declarations(source).should eq(source)
+  end
+
   it "treats a string template's body as code, not a comment opener" do
     # The `"/*"` inside `${...}` used to close the outer string early and
     # open a block comment that blanked the rest of the file.
