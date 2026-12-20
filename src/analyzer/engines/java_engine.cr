@@ -273,16 +273,21 @@ module Analyzer::Java
                                           package_name : String,
                                           base_paths : Hash(Tuple(String, String), String)) : String
       project_root = project_root_for(path)
-      keys = base_paths.keys.select { |key| key[0] == project_root }
-      keys.sort_by!(&.[1].size)
-      keys.reverse_each do |key|
+      best_path = nil.as(String?)
+      best_package_size = -1
+      base_paths.each do |key, base_path|
+        next unless key[0] == project_root
         base_package = key[1]
         # An empty package is a root-wide mount (a servlet mapping that
-        # names no Application or packages); longer packages win first.
+        # names no Application or packages); the longest matching package
+        # wins.
         next unless base_package.empty? || package_name == base_package || package_name.starts_with?("#{base_package}.")
-        return base_paths[key]
+        if base_package.size > best_package_size
+          best_path = base_path
+          best_package_size = base_package.size
+        end
       end
-      ""
+      best_path || ""
     end
 
     # Build the cross-file `@BeanParam` index for `path`. Same
