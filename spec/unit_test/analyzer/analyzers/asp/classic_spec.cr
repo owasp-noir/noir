@@ -94,6 +94,19 @@ describe "Classic ASP request method detection" do
     endpoints.map(&.url).sort.should eq(["/", "/default.asp"])
   end
 
+  it "requires an exact runat=server attribute and reads quoted greater-than values" do
+    endpoints = classic_endpoints({
+      "client-script.asp" => %(<script data-runat="server">Request.QueryString("ghost")</script>),
+      "server-script.asp" => %(<p>café</p><script data-note="x > y" runat="server">value = Request.QueryString("real")</script>),
+    })
+
+    client = endpoints.find! { |endpoint| endpoint.url == "/client-script.asp" }
+    client.params.should be_empty
+
+    server = endpoints.find! { |endpoint| endpoint.url == "/server-script.asp" }
+    server.params.map(&.name).should eq(["real"])
+  end
+
   it "only treats an explicitly self-posting method=post form as POST" do
     endpoints = classic_endpoints({
       "default-method.asp"  => %(<form action=""></form>),

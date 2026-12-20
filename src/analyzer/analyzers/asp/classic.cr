@@ -29,7 +29,8 @@ module Analyzer::Asp
 
     # Server code lives in `<% %>` / `<%= %>` or a `runat="server"`
     # script block; `<%@ %>` is a page directive, not code.
-    SERVER_SCRIPT_RE = /(<script\b[^>]*\brunat\s*=\s*["']?server["']?[^>]*>)([\s\S]*?)(<\/script>)/i
+    SERVER_SCRIPT_TAG_RE   = /<script\b((?:[^"'<>]|"[^"]*"|'[^']*')*)>/i
+    SERVER_SCRIPT_CLOSE_RE = /<\/script\s*>/i
 
     # Intrinsic collection reads. The key must be a double-quoted literal;
     # `Request("prefix" & id)` is runtime-built, so capturing `prefix`
@@ -68,7 +69,7 @@ module Analyzer::Asp
     # a search or login box that posts to a dedicated handler a phantom
     # POST endpoint.
     FORM_TAG_RE             = /<form\b((?:[^"'<>]|"[^"]*"|'[^']*')*)>/i
-    FORM_ATTRIBUTE_RE       = /(?:\A|\s)([A-Za-z_:][A-Za-z0-9_.:-]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/
+    HTML_ATTRIBUTE_RE       = /(?:\A|\s)([A-Za-z_:][A-Za-z0-9_.:-]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/
     EXTERNAL_FORM_ACTION_RE = /\A(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/
 
     # Only an equality test is evidence the page handles POST; `<>` is the
@@ -374,10 +375,10 @@ module Analyzer::Asp
       expected_paths = request_paths(path).map { |url| Noir::PathScope.expand(url).downcase }.to_set
 
       markup.scan(FORM_TAG_RE) do |match|
-        method = form_attribute(match[1], "method")
+        method = html_attribute(match[1], "method")
         next unless method.try(&.strip.downcase) == "post"
 
-        action = form_attribute(match[1], "action")
+        action = html_attribute(match[1], "action")
         # No action attribute at all posts to the current URL.
         return true unless action
 
@@ -398,8 +399,8 @@ module Analyzer::Asp
 
     # Read an actual HTML attribute name rather than matching `action` or
     # `method` inside data-* and other longer attribute names.
-    private def form_attribute(attributes : String, name : String) : String?
-      attributes.scan(FORM_ATTRIBUTE_RE) do |match|
+    private def html_attribute(attributes : String, name : String) : String?
+      attributes.scan(HTML_ATTRIBUTE_RE) do |match|
         next unless match[1].downcase == name
 
         return match[2]? || match[3]? || match[4]?
@@ -415,9 +416,10 @@ module Analyzer::Asp
     # includes — so this cannot be line-oriented, and scanning the raw
     # file would let client-side JavaScript register as request reads.
     private def server_code(content : String) : String
+      server_scripts = server_script_ranges(content)
       # A plain `.asp` page without server blocks is markup. Scanning that
       # markup as VBScript mistakes client-side examples for request reads.
-      return "" unless content.includes?("<%") || content.matches?(SERVER_SCRIPT_RE)
+      return "" unless content.includes?("<%") || !server_scripts.empty?
 
       # Delimiters and regex matches are byte-indexed, so scan the source
       # slice directly instead of allocating a Char array for the whole page.
@@ -449,9 +451,7 @@ module Analyzer::Asp
         index = terminated ? close + 2 : size
       end
 
-      content.scan(SERVER_SCRIPT_RE) do |match|
-        code_ranges << {match.byte_begin(2), match.byte_end(2)}
-      end
+      code_ranges.concat(server_scripts)
 
       # Store only the small set of code spans instead of a Bool per source
       # character. Percent blocks and server script blocks can overlap.
@@ -488,6 +488,19 @@ module Analyzer::Asp
           end
         end
       end
+    end
+
+    private def server_script_ranges(content : String) : Array(Tuple(Int32, Int32))
+      ranges = [] of Tuple(Int32, Int32)
+      content.scan(SERVER_SCRIPT_TAG_RE) do |match|
+        runat = html_attribute(match[1], "runat")
+        next unless runat.try(&.strip.downcase) == "server"
+
+        body_start = match.byte_end(0)
+        close = SERVER_SCRIPT_CLOSE_RE.match_at_byte_index(content, body_start) || next
+        ranges << {body_start, close.byte_begin(0)}
+      end
+      ranges
     end
 
     # Blank `'` comments. VBScript escapes a quote by doubling it and has
