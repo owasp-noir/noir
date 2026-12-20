@@ -85,6 +85,15 @@ describe "Classic ASP request method detection" do
     get.params.map(&.name).should eq(["real"])
   end
 
+  it "resolves include targets without case sensitivity" do
+    endpoints = classic_endpoints({
+      "default.asp" => %(<!-- #include file="shared.asp" -->),
+      "Shared.ASP"  => %(<% value = Request.QueryString("fragment") %>),
+    })
+
+    endpoints.map(&.url).sort.should eq(["/", "/default.asp"])
+  end
+
   it "only treats an explicitly self-posting method=post form as POST" do
     endpoints = classic_endpoints({
       "default-method.asp"  => %(<form action=""></form>),
