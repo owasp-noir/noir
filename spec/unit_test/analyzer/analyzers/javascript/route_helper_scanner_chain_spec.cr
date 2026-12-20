@@ -30,6 +30,11 @@ describe Analyzer::Javascript::RouteHelperScanner do
     summary(forwards).should eq [{"get", "${base}/opt", 2, true}]
   end
 
+  it "forwards route chains with an optional receiver" do
+    forwards = chain_forwards("function resource(app, base, handler) {\n  app?.route(`${base}/optional-receiver`).get(handler);\n}\n")
+    summary(forwards).should eq [{"get", "${base}/optional-receiver", 2, true}]
+  end
+
   it "keeps direct chains after non-ASCII literals and whitespace" do
     chain_forwards("function resource(app, base, handler) {\n  const label = '🙂';\n\u00A0  app.route(base).get(handler);\n}\n").size.should eq 1
   end

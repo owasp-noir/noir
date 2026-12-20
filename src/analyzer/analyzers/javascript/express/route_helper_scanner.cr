@@ -160,7 +160,7 @@ module Analyzer::Javascript
     # `recv.route(path).get(…).post(…)`: Express's route builder. The path
     # sits in the head and each verb in a later link, so `FORWARD_CALL_RE`
     # never sees it. Group 1 is the receiver, group 2 the sole argument.
-    ROUTE_CHAIN_RE   = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*route\s*\(\s*(`[^`\n]*`|[A-Za-z_$][\w$]*)\s*\)/
+    ROUTE_CHAIN_RE   = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\?\.|\.)\s*route\s*\(\s*(`[^`\n]*`|[A-Za-z_$][\w$]*)\s*\)/
     ROUTE_CHAIN_GATE = /\.\s*route\s*\(\s*(?:`[^`\n]*`|[A-Za-z_$][\w$]*)\s*\)\s*\??\./
 
     # One link after the head, anchored at its end: a computed `[`, a member

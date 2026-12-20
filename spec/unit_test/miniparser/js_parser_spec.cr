@@ -51,12 +51,13 @@ describe Noir::JSParser do
       const app = express();
       app?.get('/health', handler);
       app.route('/books')?.get(handler);
+      app?.route('/optional-books')?.get(handler);
       const axios = require('axios');
       axios?.get('/outbound', handler);
       JS
 
     routes = Noir::JSParser.new(code).parse_routes
-    routes.map { |route| "#{route.method} #{route.raw_path}" }.sort!.should eq(["GET /books", "GET /health"])
+    routes.map { |route| "#{route.method} #{route.raw_path}" }.sort!.should eq(["GET /books", "GET /health", "GET /optional-books"])
   end
 
   it "keeps a ternary decimal literal separate from optional chaining" do

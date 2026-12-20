@@ -5,7 +5,7 @@
 # route on the chain's line is kept. A reassigned parameter or a non-Route
 # link leave the chain to the parser; optional route links are kept.
 fixture: fixtures/javascript/express_route_chain_helper/
-counts: {techs: 1, endpoints: 33}
+counts: {techs: 1, endpoints: 34}
 endpoints:
   - url: "/archive/health"
     method: "GET"
@@ -82,6 +82,8 @@ endpoints:
   - url: "/m"
     method: "POST"
   - url: "/m/opt"
+    method: "GET"
+  - url: "/m/optional-receiver"
     method: "GET"
   - url: "/status"
     method: "GET"
