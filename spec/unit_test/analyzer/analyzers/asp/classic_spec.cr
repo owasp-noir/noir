@@ -87,7 +87,7 @@ describe "Classic ASP request method detection" do
 
   it "resolves include targets without case sensitivity" do
     endpoints = classic_endpoints({
-      "default.asp" => %(<!-- #include file="shared.asp" -->),
+      "default.asp" => %(<!-- #InClUdE file="shared.asp" -->),
       "Shared.ASP"  => %(<% value = Request.QueryString("fragment") %>),
     })
 
