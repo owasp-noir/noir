@@ -22,7 +22,9 @@
 </script>
 <script src="{{ base_url }}/js/theme.js" defer></script>
 <script src="{{ base_url }}/js/nav.js" defer></script>
+{% if docs_layout or blog_layout or highlight_panels %}
 <script src="{{ base_url }}/js/code.js" defer></script>
+{% endif %}
 {% if docs_layout and toc %}
 <script src="{{ base_url }}/js/toc.js" defer></script>
 {% endif %}
