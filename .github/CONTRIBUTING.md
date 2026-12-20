@@ -69,7 +69,9 @@ The whole suite takes a couple of minutes once it is built, and the first build 
 
 The unit spec for a file under `src/` sits at the matching path under `spec/unit_test/`.
 
-If you expect to run tests many times, build the suite once and filter it. Fixtures and `.yml` testers are read when it starts, so only a change under `src/` needs a rebuild.
+If you expect to run tests many times, build the suite once and filter it. The binary reads fixtures and `.yml` testers at startup. After editing compiled sources or embedded YAML under `src/`, run `just spec-build` again.
+
+On Unix with Python 3 and the default Crystal search path, `just spec-build`, `just test`, `just test-random` and `just test-seed` reuse `bin/noir_spec` when the inputs match. Tests still run on every request. Use `NOIR_REBUILD_SPECS=1 just spec-build` to force compilation, for example after changing system libraries. These recipes always compile when `CRYSTAL_PATH` is set, the input tree contains symbolic links, or Python 3 is unavailable.
 
 ```bash
 just spec-build
