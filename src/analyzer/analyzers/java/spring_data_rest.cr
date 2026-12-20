@@ -111,8 +111,16 @@ module Analyzer::Java
     # No build file above `path` means the scan holds bare sources; the
     # detector already saw Data REST, so they count.
     private def owned_by_build?(path : String, build_dirs : Hash(String, Bool)) : Bool
-      nearest = build_dirs.keys.select { |dir| path.starts_with?(dir) }.max_by?(&.size)
-      nearest.nil? || build_dirs[nearest]
+      directory = File.dirname(path)
+      loop do
+        key = "#{directory.rstrip('/')}/"
+        return build_dirs[key] if build_dirs.has_key?(key)
+
+        parent = File.dirname(directory)
+        break if parent == directory
+        directory = parent
+      end
+      true
     end
 
     # `spring.data.rest.detection-strategy`; the default exports public
