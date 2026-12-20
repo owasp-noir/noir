@@ -103,5 +103,15 @@
     // Leave the source text visible rather than an empty box.
     nodes.forEach(function (n) { n.classList.add("mermaid-failed"); });
   };
-  document.head.appendChild(script);
+  // Start the download shortly before the first diagram comes into view.
+  if ("IntersectionObserver" in window) {
+    var observer = new IntersectionObserver(function (entries) {
+      if (!entries.some(function (entry) { return entry.isIntersecting; })) return;
+      observer.disconnect();
+      document.head.appendChild(script);
+    }, { rootMargin: "600px 0px" });
+    nodes.forEach(function (node) { observer.observe(node); });
+  } else {
+    document.head.appendChild(script);
+  }
 })();
