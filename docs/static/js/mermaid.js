@@ -58,8 +58,12 @@
     return theme;
   }
 
+  var mq = window.matchMedia("(prefers-color-scheme: light)");
+  var renderedTheme;
   function render() {
-    if (!window.mermaid) return;
+    var theme = document.documentElement.getAttribute("data-theme") || (mq.matches ? "light" : "dark");
+    if (!window.mermaid || renderedTheme === theme) return;
+    renderedTheme = theme;
     nodes.forEach(function (n, i) {
       n.removeAttribute("data-processed");
       n.textContent = sources[i];
@@ -92,12 +96,8 @@
       attributeFilter: ["data-theme"]
     });
     // ...and on an OS-level change while the toggle sits at "auto".
-    var mq = window.matchMedia("(prefers-color-scheme: light)");
-    var onChange = function () {
-      if (!document.documentElement.hasAttribute("data-theme")) render();
-    };
-    if (mq.addEventListener) mq.addEventListener("change", onChange);
-    else if (mq.addListener) mq.addListener(onChange);
+    if (mq.addEventListener) mq.addEventListener("change", render);
+    else if (mq.addListener) mq.addListener(render);
   };
   script.onerror = function () {
     // Leave the source text visible rather than an empty box.
