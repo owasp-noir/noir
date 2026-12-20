@@ -30,13 +30,13 @@ module Analyzer::Java
 
       # First pass: find all routes files and Java controller files
       file_list.each do |path|
-        # Skip Java test sources and Play's sbt-plugin fixture trees.
-        # The shared Java convention also covers integration/test-fixture
-        # source sets and `FooTest.java` classes outside `src/test/`.
+        # Skip Java test sources. The shared Java convention covers Maven,
+        # Gradle and sbt fixture roots, plus `FooTest.java` classes outside
+        # `src/test/`.
         # Scan-base-relative, never absolute: a test directory above the
         # scan base is not this project's test tree.
         relative = base_relative_path(path)
-        next if JavaEngine.test_path?(relative) || relative.includes?("/src/sbt-test/")
+        next if JavaEngine.test_path?(relative)
 
         if path.ends_with?("routes") || path.ends_with?("routes.conf") || path.includes?("/conf/routes")
           routes_files << path

@@ -39,6 +39,7 @@ module Analyzer::Java
     # com.coditory.integration-test plugin).
     TEST_SOURCE_SET_RE = Regex.union(
       "/src/test/",
+      "/src/sbt-test/",
       "/src/it/",
       "/src/testFixtures/",
       "/src/jmh/",
