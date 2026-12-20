@@ -120,7 +120,9 @@ module Analyzer::Kotlin
       by_name.each_value do |candidates|
         local = candidates.select { |_, root| root == module_root }
         if local.empty?
-          next unless candidates.map(&.[1]).uniq.size == 1
+          roots = candidates.map(&.[1])
+          roots.uniq!
+          next unless roots.size == 1
           local = candidates
         end
         local.each { |resource, _root| selected << resource }
@@ -142,14 +144,17 @@ module Analyzer::Kotlin
       end.to_set
       return [] of String if names.empty?
 
-      leaves = names.map { |name| Regex.escape(name.split('.').last) }.uniq
+      leaves = names.map { |name| Regex.escape(name.split('.').last) }
+      leaves.uniq!
       selected = Set(String).new
       leaves.each do |leaf|
         declaration = /\b(?:class|object)\s+#{leaf}\b/
         candidates = entries.select { |_, content| content.matches?(declaration) }
         local = candidates.select { |root, _| root == module_root }
         if local.empty?
-          next unless candidates.map(&.[0]).uniq.size == 1
+          roots = candidates.map(&.[0])
+          roots.uniq!
+          next unless roots.size == 1
           local = candidates
         end
         local.each { |_, content| selected << content }

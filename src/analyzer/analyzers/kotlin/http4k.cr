@@ -123,7 +123,8 @@ module Analyzer::Kotlin
       candidates.each do |name, entries|
         local = entries.select { |_, root| root == module_root }
         selected = if local.empty?
-                     roots = entries.map(&.[1]).uniq
+                     roots = entries.map(&.[1])
+                     roots.uniq!
                      roots.size == 1 ? entries : [] of {Noir::TreeSitterHttp4kExtractor::Route, String}
                    else
                      local
@@ -155,7 +156,7 @@ module Analyzer::Kotlin
       selected = found
       if modules = route_modules[name]?
         if modules.size > 1
-          local = found.select { |_, root| root == module_root }
+          local = found.select { |_, site_root| site_root == module_root }
           selected = local unless local.empty?
         end
       end
