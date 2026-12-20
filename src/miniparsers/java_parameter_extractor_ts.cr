@@ -2008,11 +2008,13 @@ module Noir
                                        package_dir : String)
       attempted = Set(String).new
       pending = supers.keys.to_a
+      cursor = 0
       iterations = 0
 
-      until pending.empty? || iterations > MAX_INHERITANCE_RESOLUTIONS
+      until cursor >= pending.size || iterations > MAX_INHERITANCE_RESOLUTIONS
         iterations += 1
-        cls = pending.shift
+        cls = pending[cursor]
+        cursor += 1
         sup = supers[cls]?
         next unless sup
         # Already loaded (has fields or a recorded super) — its own
