@@ -134,9 +134,10 @@ module Noir
                                  bare_routers : Array(String)? = nil,
                                  rule_wrappers : Bool = false) : Array(Decoration)
       strings = module_strings(root, source)
+      string_lists = module_string_lists(root, source, strings)
       Noir::TreeSitter.walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "decorated_definition"
-        collect_decorations(node, source, router_names, extra_attributes, results, bare_route, pathless, bare_routers, rule_wrappers, strings)
+        collect_decorations(node, source, router_names, extra_attributes, results, bare_route, pathless, bare_routers, rule_wrappers, strings, string_lists)
       end
       results
     end
@@ -805,6 +806,7 @@ module Noir
     end
 
     NO_STRINGS = {} of String => String
+    NO_STRING_LISTS = {} of String => Array(String)
 
     # Module-level `NAME = <string expression>` bindings, read top down so a
     # constant can build on an earlier one (`USERS = API + "/users"`). A name
@@ -830,6 +832,44 @@ module Noir
         end
       end
       strings
+    end
+
+    private def module_string_lists(root : LibTreeSitter::TSNode, source : String,
+                                    strings : Hash(String, String)) : Hash(String, Array(String))
+      lists = {} of String => Array(String)
+      return lists unless source.includes?('=')
+      seen = Set(String).new
+      Noir::TreeSitter.each_named_child(root) do |statement|
+        next unless Noir::TreeSitter.node_type(statement) == "expression_statement"
+        assignment = Noir::TreeSitter.first_named_child(statement)
+        next unless assignment && Noir::TreeSitter.node_type(assignment) == "assignment"
+        left = Noir::TreeSitter.field(assignment, "left")
+        right = Noir::TreeSitter.field(assignment, "right")
+        next unless left && right && Noir::TreeSitter.node_type(left) == "identifier"
+        name = Noir::TreeSitter.node_text(left, source)
+        unless seen.add?(name)
+          lists.delete(name)
+          next
+        end
+        if value = static_string_list(right, source, strings)
+          lists[name] = value
+        end
+      end
+      lists
+    end
+
+    private def static_string_list(node : LibTreeSitter::TSNode, source : String,
+                                   strings : Hash(String, String)) : Array(String)?
+      case Noir::TreeSitter.node_type(node)
+      when "list", "tuple", "set"
+        values = [] of String
+        Noir::TreeSitter.each_named_arg(node) do |item|
+          values << (static_string(item, source, strings) || return)
+        end
+        values
+      when "parenthesized_expression"
+        Noir::TreeSitter.first_named_child(node).try { |inner| static_string_list(inner, source, strings) }
+      end
     end
 
     # Read quoted Python strings without treating f-strings or bytes as names.
@@ -886,7 +926,8 @@ module Noir
                                     pathless : Bool = false,
                                     bare_routers : Array(String)? = nil,
                                     rule_wrappers : Bool = false,
-                                    strings : Hash(String, String) = NO_STRINGS)
+                                    strings : Hash(String, String) = NO_STRINGS,
+                                    string_lists : Hash(String, Array(String)) = NO_STRING_LISTS)
       # A decorated_definition has one or more `decorator` named children
       # followed by a `function_definition` / `class_definition` in the
       # `definition` field.
@@ -911,7 +952,8 @@ module Noir
           end
           next
         end
-        if deco = decode_route_call(call, source, router_names, extra_attributes, bare_route, pathless, bare_routers, rule_wrappers, strings)
+        if deco = decode_route_call(call, source, router_names, extra_attributes, bare_route, pathless, bare_routers,
+             rule_wrappers, strings, string_lists: string_lists)
           router_name, attribute_name, paths, methods, keywords, rule_wrapper = deco
           sink << Decoration.new(
             router_name,
@@ -962,7 +1004,8 @@ module Noir
                           bare_routers : Array(String)? = nil,
                           rule_wrappers : Bool = false,
                           strings : Hash(String, String) = NO_STRINGS,
-                          dotted_receiver : Bool = false) : Tuple(String, String, Array(String), Array(String), Hash(String, String), String)?
+                          dotted_receiver : Bool = false,
+                          string_lists : Hash(String, Array(String)) = NO_STRING_LISTS) : Tuple(String, String, Array(String), Array(String), Hash(String, String), String)?
       function = Noir::TreeSitter.field(call, "function")
       return unless function
 
@@ -1019,15 +1062,26 @@ module Noir
       wrapped = nil
       Noir::TreeSitter.each_named_child(args) do |arg|
         case Noir::TreeSitter.node_type(arg)
-        when "string", "identifier", "concatenated_string", "binary_operator"
+        when "string", "concatenated_string", "binary_operator"
           # A path spelled as a module constant (`@bp.route(DOWNLOAD_PATH)`)
           # or built from one is the string it evaluates to.
           static_string(arg, source, strings).try { |value| positional_strings << value }
+        when "identifier"
+          name = Noir::TreeSitter.node_text(arg, source)
+          if value = static_string(arg, source, strings)
+            positional_strings << value
+          elsif values = string_lists[name]?
+            if (first = values.first?) && bare_http_method?(first)
+              positional_methods = values.map(&.upcase)
+            else
+              list_paths = values if list_paths.empty?
+            end
+          end
         when "call"
           # `route(org_scoped_rule("/login"))`: a one-string call as the
           # leading positional argument.
           wrapped ||= wrapped_rule(arg, source) if rule_wrappers && positional_strings.empty?
-        when "list"
+        when "list", "tuple", "set"
           # `@http.route(["/shop", "/shop/page/<int:page>"])` — one handler,
           # several paths. Only the first list counts.
           if list_paths.empty?
@@ -1043,13 +1097,13 @@ module Noir
           key = Noir::TreeSitter.node_text(name, source)
           keywords[key] = Noir::TreeSitter.node_type(value) == "string" ? decode_string(value, source) : Noir::TreeSitter.node_text(value, source)
           # Odoo's `route=` keyword takes a path or a list of paths.
-          if key == "route" && list_paths.empty? && Noir::TreeSitter.node_type(value) == "list"
+          if key == "route" && list_paths.empty? && Noir::TreeSitter.node_type(value).in?("list", "tuple", "set")
             list_paths = decode_path_list(value, source, strings)
           end
           # `methods=` (Flask / Sanic) / `method=` (Bottle).
           # `decode_method_list` handles a list or a bare string.
           if key == "methods" || key == "method"
-            methods = decode_method_list(value, source)
+            methods = decode_method_list(value, source, strings, string_lists)
           elsif (key == "path" || key == "rule" || key == "uri" || key == "route") && path.empty? &&
                 (keyword_path = static_string(value, source, strings))
             # `path=`/`rule=`/`uri=` keyword forms — FastAPI's
@@ -1058,6 +1112,8 @@ module Noir
             # positional path has been seen, so a stray `path=` kwarg
             # later in the call can't overwrite a real positional.
             path = keyword_path
+          elsif (key == "path" || key == "rule" || key == "uri" || key == "route") && path.empty? && list_paths.empty?
+            list_paths = string_lists[Noir::TreeSitter.node_text(value, source)]? || [] of String
           end
         end
       end
@@ -1173,17 +1229,19 @@ module Noir
       paths
     end
 
-    private def decode_method_list(value : LibTreeSitter::TSNode, source : String) : Array(String)
+    private def decode_method_list(value : LibTreeSitter::TSNode, source : String,
+                                   strings : Hash(String, String) = NO_STRINGS,
+                                   string_lists : Hash(String, Array(String)) = NO_STRING_LISTS) : Array(String)
       methods = [] of String
       case Noir::TreeSitter.node_type(value)
       when "list", "tuple", "set"
-        Noir::TreeSitter.each_named_child(value) do |elem|
-          if Noir::TreeSitter.node_type(elem) == "string"
-            methods << decode_string(elem, source).upcase
-          end
+        static_string_list(value, source, strings).try { |items| items.each { |item| methods << item.upcase } }
+      when "string", "identifier", "attribute", "concatenated_string", "binary_operator"
+        if items = string_lists[Noir::TreeSitter.node_text(value, source)]?
+          items.each { |item| methods << item.upcase }
+        elsif method = static_string(value, source, strings)
+          methods << method.upcase
         end
-      when "string"
-        methods << decode_string(value, source).upcase
       end
       methods
     end
