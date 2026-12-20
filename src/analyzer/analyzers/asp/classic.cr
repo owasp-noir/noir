@@ -36,12 +36,12 @@ module Analyzer::Asp
     # would be wrong. Classic ASP collections also expose the same indexed
     # read through `.Item("x")`. Whitespace before `(` is common in real
     # form reads (`Request.Form ("x")`).
-    REQUEST_RE = /\brequest\s*(?:\.\s*(form|querystring|cookies|servervariables)\s*)?(?:\.\s*item\s*)?\(\s*"([^"]*)"\s*\)/i
+    REQUEST_RE = /\brequest\s*(?:\.\s*(form|querystring|cookies|servervariables)\s*)?(?:\.\s*item\s*)?\(\s*"((?:""|[^"])*)"\s*\)/i
 
     # Framework wrappers that merge the collections. Without these a real
     # CMS loses most of its surface: QuickerSite routes nearly every
     # dynamic param through aspLite's `getRequest`.
-    WRAPPER_RE = /\b(?:getRequest|Easp\s*\.\s*[GPR])\s*\(\s*"([^"]*)"\s*\)/i
+    WRAPPER_RE = /\b(?:getRequest|Easp\s*\.\s*[GPR])\s*\(\s*"((?:""|[^"])*)"\s*\)/i
 
     # `Request.TotalBytes` is only the length, but it is enough to know the
     # page handles a body. `Request.BinaryRead` is the body itself.
@@ -164,7 +164,7 @@ module Analyzer::Asp
       code.scan(REQUEST_RE) do |match|
         next if code.byte_at(match.byte_begin) != code_without_strings.byte_at(match.byte_begin)
 
-        name = match[2]
+        name = vbscript_string_content(match[2])
         next if name.empty?
 
         case match[1]?.try(&.downcase)
@@ -193,7 +193,8 @@ module Analyzer::Asp
       code.scan(WRAPPER_RE) do |match|
         next if code.byte_at(match.byte_begin) != code_without_strings.byte_at(match.byte_begin)
 
-        ambiguous << match[1] unless match[1].empty?
+        name = vbscript_string_content(match[1])
+        ambiguous << name unless name.empty?
       end
 
       saw_form_read ||= code_without_strings.matches?(FORM_COLLECTION_RE)
@@ -291,6 +292,10 @@ module Analyzer::Asp
       else
         bindings[rhs.downcase]?
       end
+    end
+
+    private def vbscript_string_content(value : String) : String
+      value.includes?("\"\"") ? value.gsub("\"\"", "\"") : value
     end
 
     # The argument must be the whole value: `outbound.bytes`,
