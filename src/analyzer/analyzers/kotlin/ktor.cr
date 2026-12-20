@@ -17,16 +17,24 @@ module Analyzer::Kotlin
       end
       kotlin_sources = [] of Tuple(String, String, String)
       route_sources = [] of {String, String, String}
-      model_sources_by_base = Hash(String, Array({String, String})).new { |hash, base| hash[base] = [] of {String, String} }
+      local_constants_by_path = Hash(String, Hash(String, String)).new
+      model_sources_by_base = Hash(String, Hash(String, Array({String, String}))).new do |hash, base|
+        hash[base] = Hash(String, Array({String, String})).new do |index, name|
+          index[name] = [] of {String, String}
+        end
+      end
       project_constants = ConstantIndex.new
-      raw_resources_by_base = Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})).new do |hash, key|
-        hash[key] = [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
+      resource_sources_by_base = Hash(String, Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}))).new do |hash, base|
+        hash[base] = Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})).new do |index, name|
+          index[name] = [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
+        end
       end
       kotlin_files.each do |path|
         base = configured_base_for(path)
         content = read_file_content(path)
         kotlin_sources << {path, base, content}
-        project_constants.add(base, content, Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content))
+        local_constants = Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content)
+        project_constants.add(base, content, local_constants)
 
         # `@Resource` classes may live in a shared module separate from
         # the route files (Ktor KMP `commonMain`), so collect them across
@@ -34,13 +42,16 @@ module Analyzer::Kotlin
         if content.includes?("@Resource") && Noir::KotlinSourceMask.visible(content).includes?("@Resource")
           module_root = module_root_for(path, base)
           Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(content).each do |resource|
-            raw_resources_by_base[base] << {resource, module_root}
+            resource_sources_by_base[base][resource.qualified_name] << {resource, module_root}
           end
         end
-        route_sources << {path, base, content} if KotlinEngine.potential_ktor_route_file?(content)
+        if KotlinEngine.potential_ktor_route_file?(content)
+          route_sources << {path, base, content}
+          local_constants_by_path[path] = local_constants
+        end
         # The later model lookup only matches class/object declarations.
         if KotlinEngine.potential_type_declaration_file?(content)
-          model_sources_by_base[base] << {module_root_for(path, base), content}
+          index_model_source(model_sources_by_base[base], module_root_for(path, base), content)
         end
       end
       KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
@@ -56,8 +67,8 @@ module Analyzer::Kotlin
         module_root = module_root_for(path, base)
         key = {base, module_root}
         next if resource_paths_by_module.has_key?(key)
-        entries = raw_resources_by_base[base]? || [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
-        resources = resources_for_module(entries, module_root)
+        resource_index = resource_sources_by_base[base]? || Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})).new
+        resources = resources_for_module(resource_index, module_root)
         resource_paths_by_module[key] = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resources(resources)
       end
 
@@ -73,16 +84,16 @@ module Analyzer::Kotlin
             content, string_constants, resource_paths,
             include_callees: include_callee,
             local_constants: project_constants.for_source(
-              base, content, Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content)
+              base, content, local_constants_by_path[path]? || Hash(String, String).new
             )
           ))
       end
 
       parsed_by_base.each do |base, files|
         prefixes = MountPrefixes.new(files)
-        model_sources = model_sources_by_base[base]? || [] of {String, String}
+        model_source_index = model_sources_by_base[base]? || Hash(String, Array({String, String})).new
         body_fields_by_module = files.group_by(&.module_root).to_h do |module_root, module_files|
-          candidates = model_sources_for_module(model_sources, module_root, module_files)
+          candidates = model_sources_for_module(model_source_index, module_root, module_files)
           {module_root, receive_type_fields(module_files, candidates)}
         end
         files.each do |source|
@@ -109,15 +120,11 @@ module Analyzer::Kotlin
     # duplicate external declarations are left unresolved instead of picking
     # whichever source happened to be visited first.
     private def resources_for_module(
-      entries : Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}),
+      entries : Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})),
       module_root : String,
     ) : Array(Noir::TreeSitterKotlinKtorRouteExtractor::RawResource)
-      by_name = Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})).new do |hash, key|
-        hash[key] = [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
-      end
-      entries.each { |entry| by_name[entry[0].qualified_name] << entry }
       selected = [] of Noir::TreeSitterKotlinKtorRouteExtractor::RawResource
-      by_name.each_value do |candidates|
+      entries.each_value do |candidates|
         local = candidates.select { |_, root| root == module_root }
         if local.empty?
           roots = candidates.map(&.[1])
@@ -135,7 +142,7 @@ module Analyzer::Kotlin
     # definitions stay unresolved so one service's fields never leak into
     # another service's request body.
     private def model_sources_for_module(
-      entries : Array({String, String}),
+      entries : Hash(String, Array({String, String})),
       module_root : String,
       files : Array(MountPrefixes::Source),
     ) : Array(String)
@@ -144,12 +151,10 @@ module Analyzer::Kotlin
       end.to_set
       return [] of String if names.empty?
 
-      leaves = names.map { |name| Regex.escape(name.split('.').last) }
-      leaves.uniq!
       selected = Set(String).new
-      leaves.each do |leaf|
-        declaration = /\b(?:class|object)\s+#{leaf}\b/
-        candidates = entries.select { |_, content| content.matches?(declaration) }
+      names.each do |name|
+        candidates = entries[name.split('.').last]? || [] of {String, String}
+        next if candidates.empty?
         local = candidates.select { |root, _| root == module_root }
         if local.empty?
           roots = candidates.map(&.[0])
@@ -160,6 +165,18 @@ module Analyzer::Kotlin
         local.each { |_, content| selected << content }
       end
       selected.to_a
+    end
+
+    # Index declarations once per base. DTO names are usually sparse relative
+    # to the source tree, so repeatedly scanning every model file for every
+    # route module and body type wastes time and creates throwaway regex work.
+    private def index_model_source(index : Hash(String, Array({String, String})), root : String, content : String) : Nil
+      declaration = /\b(?:class|object)\s+([A-Za-z_][A-Za-z0-9_]*)/
+      names = Set(String).new
+      Noir::KotlinSourceMask.visible(content).scan(declaration) do |match|
+        names << match[1]
+      end
+      names.each { |name| index[name] << {root, content} }
     end
 
     # A route declared in `fun Route.userRoutes()` lives under every prefix
