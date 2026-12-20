@@ -375,10 +375,9 @@ module Analyzer::Asp
       expected_paths = request_paths(path).map { |url| Noir::PathScope.expand(url).downcase }.to_set
 
       markup.scan(FORM_TAG_RE) do |match|
-        method = html_attribute(match[1], "method")
+        method, action = form_method_and_action(match[1])
         next unless method.try(&.strip.downcase) == "post"
 
-        action = html_attribute(match[1], "action")
         # No action attribute at all posts to the current URL.
         return true unless action
 
@@ -395,6 +394,30 @@ module Analyzer::Asp
       end
 
       false
+    end
+
+    private def form_method_and_action(attributes : String) : Tuple(String?, String?)
+      method = nil.as(String?)
+      action = nil.as(String?)
+      method_seen = false
+      action_seen = false
+
+      attributes.scan(HTML_ATTRIBUTE_RE) do |match|
+        value = match[2]? || match[3]? || match[4]?
+        case match[1].downcase
+        when "method"
+          next if method_seen
+          method = value
+          method_seen = true
+        when "action"
+          next if action_seen
+          action = value
+          action_seen = true
+        end
+        return {method, action} if method_seen && action_seen
+      end
+
+      {method, action}
     end
 
     # Read an actual HTML attribute name rather than matching `action` or
