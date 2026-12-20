@@ -1,0 +1,112 @@
+"""Run with python3 -m unittest discover -s scripts/tests."""
+
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+
+class SpecBuildTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
+                        NOIR_COMPILE_SLOTS="0", NOIR_REBUILD_SPECS="0", CRYSTAL_PATH="")
+        (self.root / "scripts").mkdir()
+        for name in ("justfile", "scripts/compile_gate.sh", "scripts/build_specs.py"):
+            shutil.copy(Path(__file__).resolve().parents[2] / name, self.root / name)
+        for name in ("shard.yml", "shard.lock", "spec/suite.cr"):
+            self.write(name)
+        self.write("crystal", """#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo "${VERSION:-1}"; exit 0; fi
+[ "$1" = build ] && [ "$2" = spec/suite.cr ] && [ "$3" = -o ] || exit 2
+echo build >> builds
+cat > "$4" <<'SCRIPT'
+#!/bin/sh
+echo "$@" >> runs
+SCRIPT
+chmod +x "$4"
+case "${ACTION:-}" in
+  fail) exit 3 ;;
+  edit) echo changed >> spec/suite.cr ;;
+  slow) sleep 0.2 ;;
+esac
+""").chmod(0o755)
+
+    def write(self, name, text=""):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def build(self, success=True, recipe="spec-build", **env):
+        result = subprocess.run(["just", recipe], cwd=self.root,
+                                env={**self.env, **env}, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return len((self.root / "builds").read_text().splitlines())
+
+    def test_only_compiled_inputs_invalidate(self):
+        self.assertEqual(self.build(), 1)
+        self.write("spec/functional_test/fixtures/app.cr")
+        self.write("spec/functional_test/testers/app_spec.yml")
+        self.write("src/ext/parser.o")
+        self.assertEqual(self.build(), 1)
+        for count, name in enumerate(("src/app.cr", "src/catalog.yml", "src/ext/parser.c",
+                                      "spec/unit_test/app_spec.cr", "lib/foo/src/foo.cr",
+                                      "scripts/helper.cr", "shard.lock"), 2):
+            self.write(name, "changed")
+            self.assertEqual(self.build(), count, name)
+        (self.root / "src/app.cr").unlink()
+        self.assertEqual(self.build(), count + 1)
+
+    def test_cache_hit_still_runs_both_test_groups(self):
+        for _ in range(2):
+            self.assertEqual(self.build(recipe="test"), 1)
+        self.assertCountEqual((self.root / "runs").read_text().splitlines(),
+                              ["--tag functional", "--tag ~functional"] * 2)
+
+    def test_toolchain_and_output_changes(self):
+        self.assertEqual(self.build(), 1)
+        self.assertEqual(self.build(VERSION="2"), 2)
+        self.assertEqual(self.build(VERSION="2", NOIR_REBUILD_SPECS="1"), 3)
+        self.write("bin/noir_spec", "external")
+        self.assertEqual(self.build(VERSION="2"), 4)
+        self.assertEqual(self.build(VERSION="2", CRYSTAL_OPTS="-Dexample"), 5)
+        self.assertEqual(self.build(CRYSTAL_PATH="elsewhere"), 6)
+        self.assertEqual(self.build(CRYSTAL_PATH="elsewhere"), 7)
+
+    def test_failed_custom_path_build_preserves_the_cached_binary(self):
+        self.assertEqual(self.build(), 1)
+        binary = self.root / "bin/noir_spec"
+        modified = binary.stat().st_mtime_ns
+        self.assertEqual(self.build(False, ACTION="fail", CRYSTAL_PATH="elsewhere"), 2)
+        self.assertEqual(binary.stat().st_mtime_ns, modified)
+        self.assertEqual(self.build(), 2)
+
+    def test_linked_source_directory_cannot_hide_changes(self):
+        target = self.write("external/foo.cr", "original")
+        (self.root / "src").mkdir()
+        (self.root / "src/linked").symlink_to(target.parent, target_is_directory=True)
+        self.assertEqual(self.build(), 1)
+        target.write_text("changed")
+        self.assertEqual(self.build(), 2)
+
+    def test_unsuccessful_build_keeps_previous_binary(self):
+        self.assertEqual(self.build(), 1)
+        binary = self.root / "bin/noir_spec"
+        inode = binary.stat().st_ino
+        self.write("src/app.cr")
+        self.assertEqual(self.build(False, ACTION="fail"), 2)
+        self.assertEqual(self.build(False, ACTION="edit"), 3)
+        self.assertEqual(binary.stat().st_ino, inode)
+        self.assertEqual(self.build(), 4)
+
+    def test_concurrent_requests_compile_once(self):
+        with ThreadPoolExecutor(2) as pool:
+            jobs = [pool.submit(self.build, ACTION="slow") for _ in range(2)]
+            self.assertEqual([job.result() for job in jobs], [1, 1])

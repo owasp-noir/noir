@@ -153,11 +153,17 @@ check:
 # the binary; on Linux it is `ulimit -s`, which `test` and CI raise.
 spec_stack_flags := if os() == "macos" { "--link-flags=-Wl,-stack_size,0x2000000" } else { "" }
 
-# Build the whole suite as one binary at bin/noir_spec.
+# The cache uses POSIX file locking. Keep the plain build on other platforms.
+#
+# Build bin/noir_spec if needed (NOIR_REBUILD_SPECS=1 forces a rebuild).
 [group('development')]
 spec-build:
     mkdir -p bin
-    scripts/compile_gate.sh crystal build spec/suite.cr -o bin/noir_spec {{spec_stack_flags}} {{linux_link_flags}}
+    @if [ "{{os_family()}}" = unix ] && command -v python3 >/dev/null; then \
+        python3 scripts/build_specs.py {{spec_stack_flags}} {{linux_link_flags}}; \
+    else \
+        scripts/compile_gate.sh crystal build spec/suite.cr -o bin/noir_spec {{spec_stack_flags}} {{linux_link_flags}}; \
+    fi
 
 # The run is single-threaded and takes only ~0.3GB, so splitting it on the
 # `functional` tag turns ~18s of examples into ~10s of wall time (the unit half
