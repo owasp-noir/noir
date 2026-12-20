@@ -234,7 +234,7 @@ module Noir
 
     private def decoration_options_tag(router_names : Array(String)?,
                                        extra_attributes : Hash(String, String)?) : String
-      routers = router_names ? router_names.join(",") : "*"
+      routers = router_names ? router_names.sort.join(",") : "*"
       extras = if extra_attributes && !extra_attributes.empty?
                  extra_attributes.to_a.sort_by!(&.first).map { |k, v| "#{k}=#{v}" }.join("&")
                else
