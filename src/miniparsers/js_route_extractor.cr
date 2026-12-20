@@ -545,22 +545,19 @@ module Noir
     # cheaper than tokenizing the file.
     # Hono's `app.on('GET', '/path', handler)`, read only for `on_routes`:
     # `.on(` is every event listener in a JavaScript tree.
-    ON_ROUTE_CALL_PATTERN       = /\.(?:\s|\n|\r)*on(?:\s|\n|\r)*\(/
-    BRACKET_ROUTE_CALL_PATTERN  = /\[\s*['"](?:get|post|put|delete|del|patch|options|head|all|query)['"]\s*\]\s*\(/i
-    FLEXIBLE_ROUTE_CALL_PATTERN = /\.(?:\s|\n|\r)*(?:get|post|put|delete|del|patch|options|head|all|query|route|register|use)(?:\s|\n|\r)*[(<]/i
+    ON_ROUTE_CALL_PATTERN        = /\.(?:\s|\n|\r)*on(?:\s|\n|\r)*\(/
+    ROUTE_CALL_CANDIDATE_PATTERN = /(?:\[\s*['"](?:get|post|put|delete|del|patch|options|head|all|query)['"]\s*\]\s*\(|\.(?:\s|\n|\r)*(?:get|post|put|delete|del|patch|options|head|all|query|route|register|use)(?:\s|\n|\r)*[(<])/i
 
-    # A 22-literal `includes?` pre-pass used to run ahead of these two
+    # A 22-literal `includes?` pre-pass used to run ahead of the candidate
     # patterns (`".get("`, `".get ("`, ... for each verb). Every one of
-    # those literals is `.` + verb + optional space + `(`, which
-    # `FLEXIBLE_ROUTE_CALL_PATTERN` already matches with zero or one
-    # whitespace character — so the pre-pass could never change the
-    # result, and each miss cost 22 Rabin-Karp walks of the whole file.
+    # those literals is `.` + verb + optional space + `(`, which the
+    # combined candidate pattern already matches. The pre-pass could never
+    # change the result, and each miss cost 22 Rabin-Karp walks of the file.
     # `app.get(ROUTES.users, …)`: a path read off an object constant.
     MEMBER_PATH_ARG_RE = /\.\s*(?:get|post|put|delete|del|patch|options|head|all|query)\s*\(\s*[A-Za-z_$][\w$]*\s*\.\s*[A-Za-z_$]/i
 
     def self.route_call_candidate?(content : String, *, on_routes : Bool = false) : Bool
-      return true if content.matches?(BRACKET_ROUTE_CALL_PATTERN, options: Noir::TextFile::MATCH_OPTIONS) ||
-                     content.matches?(FLEXIBLE_ROUTE_CALL_PATTERN, options: Noir::TextFile::MATCH_OPTIONS)
+      return true if content.matches?(ROUTE_CALL_CANDIDATE_PATTERN, options: Noir::TextFile::MATCH_OPTIONS)
 
       on_routes && content.matches?(ON_ROUTE_CALL_PATTERN, options: Noir::TextFile::MATCH_OPTIONS)
     end

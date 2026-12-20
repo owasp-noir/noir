@@ -13,5 +13,15 @@ describe Noir::JSRouteExtractor do
     it "keeps ordinary HTTP route calls in the shared candidate set" do
       Noir::JSRouteExtractor.route_call_candidate?("app.get('/health', handler)").should be_true
     end
+
+    it "recognizes bracket, typed and registration call shapes" do
+      [
+        "app['get']('/health', handler)",
+        "app.get<{ Query: Params }>('/health', handler)",
+        "fastify.register(plugin)",
+      ].each do |source|
+        Noir::JSRouteExtractor.route_call_candidate?(source).should be_true
+      end
+    end
   end
 end
