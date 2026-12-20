@@ -49,7 +49,10 @@
       })
       .then(function (json) {
         if (!Array.isArray(json)) throw new Error("Invalid search index");
-        data = json;
+        var lang = document.documentElement.lang;
+        data = json.filter(function (item) {
+          return !lang || !item.lang || item.lang === lang;
+        });
         render(input.value);
       })
       .catch(function () { error.hidden = false; })
@@ -91,13 +94,11 @@
     var q = query.trim();
     if (!data || !q) { results.innerHTML = ""; active = -1; return; }
 
-    var lang = document.documentElement.lang || "";
     var ql = q.toLowerCase();
     var hits = [];
 
     for (var i = 0; i < data.length; i++) {
       var item = data[i];
-      if (lang && item.lang && item.lang !== lang) continue;
       var ti = String(item.title || "").toLowerCase().indexOf(ql);
       var ci = String(item.content || "").toLowerCase().indexOf(ql);
       if (ti === -1 && ci === -1) continue;
