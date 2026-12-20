@@ -84,11 +84,13 @@ endpoints:
     method: "GET"
     params:
       - {name: "search", type: "query"}
+      - {name: "typed", type: "query"}
   - url: "/variable-keys.asp"
     method: "POST"
     params:
       - {name: "token", type: "form"}
       - {name: "search", type: "query"}
+      - {name: "typed", type: "query"}
   # `Request.BinaryRead` feeds `JSON.parse` (json2.asp). First-level keys
   # are json params beside the form field, including `data("token")` and
   # `data.get("attempt")`. Nested `.customer.email`, `.set`, `.keys()`,
