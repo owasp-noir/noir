@@ -584,7 +584,12 @@ module Analyzer::Ruby
       if path_arg = args[1]?
         unless path_arg.matches?(/\A(?:\w+:|['":]\w+['"]?\s*=>)/)
           parsed = parse_grape_route_paths(path_arg)
-          raw_paths = parsed unless parsed.empty?
+          if path_arg.strip.starts_with?('%')
+            return if parsed.empty?
+            raw_paths = parsed
+          else
+            raw_paths = parsed unless parsed.empty?
+          end
         end
       end
       {methods, raw_paths}
@@ -592,8 +597,10 @@ module Analyzer::Ruby
 
     private def parse_grape_route_methods(expr : String) : Array(String)
       token = expr.strip
-      if token.starts_with?('%') && token.size >= 4
-        return token[3...-1].split(/\s+/).reject(&.empty?).map { |m| normalize_grape_route_method(m) }.uniq!
+      if token.starts_with?('%')
+        values = grape_percent_array_values(token)
+        return [] of String unless values
+        return values.map { |method| normalize_grape_route_method(method) }.uniq!
       end
       if token.starts_with?('[') && token.ends_with?(']')
         return token[1...-1].split(',').compact_map do |item|
@@ -613,8 +620,10 @@ module Analyzer::Ruby
 
     private def parse_grape_route_paths(expr : String) : Array(String)
       token = expr.strip
-      if token.starts_with?('%') && token.size >= 4
-        return token[3...-1].split(/\s+/).reject(&.empty?).map { |p| grape_literal_or_param_path(p) }
+      if token.starts_with?('%')
+        values = grape_percent_array_values(token)
+        return [] of String unless values
+        return values.map { |path| grape_literal_or_param_path(path) }
       end
       if token.starts_with?('[') && token.ends_with?(']')
         return token[1...-1].split(',').compact_map do |item|
@@ -624,6 +633,18 @@ module Analyzer::Ruby
         end
       end
       [grape_literal_or_param_path(token)]
+    end
+
+    # Grape's verb and path lists are Ruby `%w`/`%i` arrays. Don't reinterpret
+    # another percent literal (especially `%r{...}`) as a list of route verbs
+    # or paths, and require its closing delimiter to match the opener.
+    private def grape_percent_array_values(token : String) : Array(String)?
+      return if token.bytesize < 3
+      kind = token.byte_at(1).unsafe_chr
+      return unless kind.in?('i', 'w')
+      literal = ruby_percent_literal_body(token, 0, kind)
+      return unless literal && literal[1] == token.bytesize - 1
+      literal[0].split(/\s+/).reject(&.empty?)
     end
 
     # Grape accepts the route path as a bare Ruby symbol (`get :status`,

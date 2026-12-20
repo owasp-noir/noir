@@ -195,16 +195,10 @@ module Analyzer::Ruby
           break
         end
       end
-      if path.nil? && (regex = leading.match(SINATRA_ROUTE_REGEX))
-        regex_path = regex[1].gsub("\\/", "/")
-        regex_path = regex_path.gsub(/\(\?<([a-z_]\w*)>[^)]*\)/) { |_, capture| ":#{capture[1]}" }
-        capture_index = 0
-        regex_path = regex_path.gsub(/\((?!\?)[^()]*\)/) do
-          capture_index += 1
-          ":param#{capture_index}"
-        end
+      if path.nil? && (regex = sinatra_route_regex(leading))
+        regex_path = sinatra_regex_pattern_path(normalize_ruby_interpolation(regex[0]))
         path = regex_path if regex_path.starts_with?('/')
-        verb_source = leading[0, regex.begin(0) || 0]
+        verb_source = leading[0, regex[1]]
       end
       return [] of Endpoint unless route_path = path
 
@@ -215,12 +209,7 @@ module Analyzer::Ruby
       verb_source.scan(/['"](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"]/i) do |m|
         verbs << m[1].upcase
       end
-      verb_source.scan(/%[iw][\[\(]([^\]\)]*)[\]\)]/) do |m|
-        m[1].split(/\s+/).each do |verb|
-          normalized = verb.strip.lchop(":").upcase
-          verbs << normalized if HTTP_VERBS.includes?(normalized.downcase)
-        end
-      end
+      verbs.concat(sinatra_percent_verbs(verb_source))
 
       verbs.uniq.map { |verb| Endpoint.new(route_path, verb) }
     end
@@ -228,7 +217,152 @@ module Analyzer::Ruby
     # Sinatra also accepts regexp patterns through `route :get, %r{/posts/(?<slug>...)}`.
     # Named captures are exposed as path placeholders so the route remains
     # useful to callers that cannot execute Ruby regexes.
-    SINATRA_ROUTE_REGEX = /%r\{([^}]+)\}/
+    # `%r` accepts any Ruby percent-literal delimiter, with paired delimiters
+    # nesting. The shared reader also keeps escaped closers and braces inside
+    # regexp character classes from truncating the route.
+    private def sinatra_route_regex(source : String) : Tuple(String, Int32)?
+      offset = 0
+      while marker = source.byte_index("%r", offset)
+        if ruby_code_position?(source, marker) && (literal = ruby_percent_literal_body(source, marker, 'r'))
+          return {literal[0], marker}
+        end
+        offset = marker + 2
+      end
+      nil
+    end
+
+    # Map Ruby regexp captures to URL placeholders without letting nested
+    # groups or parentheses inside character classes corrupt the path. A
+    # capturing group contributes one route segment; non-capturing and
+    # lookaround groups remain intact and any captures inside them are read.
+    private def sinatra_regex_pattern_path(pattern : String) : String
+      capture_index = 0
+      copy_from = 0
+      index = 0
+      escaped = false
+      in_character_class = false
+      path = String.build do |io|
+        while index < pattern.bytesize
+          byte = pattern.byte_at(index)
+          if escaped
+            escaped = false
+          elsif byte == '\\'.ord
+            escaped = true
+          elsif in_character_class
+            in_character_class = false if byte == ']'.ord
+          elsif byte == '['.ord
+            in_character_class = true
+          elsif byte == '('.ord
+            if name = sinatra_regex_capture_name(pattern, index)
+              if close = sinatra_regex_group_close(pattern, index)
+                io << pattern.byte_slice(copy_from, index - copy_from)
+                io << ':' << name
+                index = close + 1
+                copy_from = index
+                next
+              end
+            elsif !sinatra_regex_group_non_capturing?(pattern, index)
+              if close = sinatra_regex_group_close(pattern, index)
+                capture_index += 1
+                io << pattern.byte_slice(copy_from, index - copy_from)
+                io << ":param#{capture_index}"
+                index = close + 1
+                copy_from = index
+                next
+              end
+            end
+          end
+          index += 1
+        end
+        io << pattern.byte_slice(copy_from, pattern.bytesize - copy_from)
+      end
+      path = path.gsub("\\/", "/").lchop("\\A").lchop("^")
+      if path.ends_with?("\\z") || path.ends_with?("\\Z")
+        path = path.byte_slice(0, path.bytesize - 2) if sinatra_regex_backslashes_before(path, path.bytesize - 1).odd?
+      end
+      if path.ends_with?('$')
+        path = path.byte_slice(0, path.bytesize - 1) if sinatra_regex_backslashes_before(path, path.bytesize - 1).even?
+      end
+      path
+    end
+
+    private def sinatra_regex_backslashes_before(pattern : String, index : Int32) : Int32
+      count = 0
+      cursor = index - 1
+      while cursor >= 0 && pattern.byte_at(cursor) == '\\'.ord
+        count += 1
+        cursor -= 1
+      end
+      count
+    end
+
+    private def sinatra_regex_group_close(pattern : String, open_index : Int32) : Int32?
+      depth = 0
+      escaped = false
+      in_character_class = false
+      index = open_index
+      while index < pattern.bytesize
+        byte = pattern.byte_at(index)
+        if escaped
+          escaped = false
+        elsif byte == '\\'.ord
+          escaped = true
+        elsif in_character_class
+          in_character_class = false if byte == ']'.ord
+        elsif byte == '['.ord
+          in_character_class = true
+        elsif byte == '('.ord
+          depth += 1
+        elsif byte == ')'.ord
+          depth -= 1
+          return index if depth == 0
+        end
+        index += 1
+      end
+      nil
+    end
+
+    private def sinatra_regex_capture_name(pattern : String, open_index : Int32) : String?
+      return if open_index + 3 >= pattern.bytesize || pattern.byte_at(open_index + 1) != '?'.ord
+
+      name_start = case pattern.byte_at(open_index + 2)
+                   when '<'.ord, '\''.ord then open_index + 3
+                   else                        return
+                   end
+      name_end = name_start
+      while name_end < pattern.bytesize
+        byte = pattern.byte_at(name_end)
+        break if byte == '>'.ord || byte == '\''.ord
+        return unless byte.unsafe_chr.ascii_alphanumeric? || byte == '_'.ord
+        name_end += 1
+      end
+      return if name_end == name_start || name_end >= pattern.bytesize
+      expected_close = pattern.byte_at(open_index + 2) == '<'.ord ? '>'.ord : '\''.ord
+      return unless pattern.byte_at(name_end) == expected_close
+      pattern.byte_slice(name_start, name_end - name_start)
+    end
+
+    private def sinatra_regex_group_non_capturing?(pattern : String, open_index : Int32) : Bool
+      open_index + 1 < pattern.bytesize && pattern.byte_at(open_index + 1) == '?'.ord
+    end
+
+    private def sinatra_percent_verbs(source : String) : Array(String)
+      verbs = [] of String
+      offset = 0
+      while marker = source.byte_index('%', offset)
+        kind = marker + 1 < source.bytesize ? source.byte_at(marker + 1).unsafe_chr : '\0'
+        if kind.in?('i', 'w') && ruby_code_position?(source, marker) && (literal = ruby_percent_literal_body(source, marker, kind))
+          literal[0].split(/\s+/).each do |verb|
+            normalized = verb.strip.lchop(":").upcase
+            verbs << normalized if HTTP_VERBS.includes?(normalized.downcase)
+          end
+          offset = literal[1] + 1
+        else
+          offset = marker + 1
+        end
+      end
+      verbs
+    end
 
     # `params[:splat]` (the `*` wildcard matches) and `params[:captures]`
     # (regex route captures) are Sinatra's framework bindings for the
