@@ -70,8 +70,6 @@ module Noir
                  Noir::TreeSitter.field(node, "left")
                when "var_spec", "const_spec", "type_spec", "parameter_declaration", "receiver"
                  Noir::TreeSitter.field(node, "name")
-               else
-                 nil
                end
         next unless left
 
@@ -433,7 +431,7 @@ module Noir
             group_join(parent_prefix, mount[1])
           end
         end
-      end.uniq
+      end.uniq!
     end
 
     # Collects names of local variables that are assigned a *http.ServeMux
