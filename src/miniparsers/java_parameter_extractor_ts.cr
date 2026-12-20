@@ -193,6 +193,7 @@ module Noir
     def extract_class_fields_from(root : LibTreeSitter::TSNode, source : String) : Hash(String, Array(FieldInfo))
       results = Hash(String, Array(FieldInfo)).new
       walk_class_containers(root) do |decl|
+        next if Noir::TreeSitter.node_type(decl) == "record_declaration"
         name_node = Noir::TreeSitter.field(decl, "name")
         next unless name_node
         class_name = Noir::TreeSitter.node_text(name_node, source)
@@ -614,10 +615,10 @@ module Noir
 
     # ---- private helpers ----------------------------------------------
 
-    # Walk every class/interface declaration in the tree.
+    # Walk every class/interface/record declaration in the tree.
     private def walk_class_containers(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
       ty = Noir::TreeSitter.node_type(node)
-      if ty == "class_declaration" || ty == "interface_declaration"
+      if ty == "class_declaration" || ty == "interface_declaration" || ty == "record_declaration"
         block.call(node)
       end
       Noir::TreeSitter.each_named_child(node) do |child|
