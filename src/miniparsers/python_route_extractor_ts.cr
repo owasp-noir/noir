@@ -414,9 +414,10 @@ module Noir
     # — mount calls such as `app.include_router(router, prefix="/v1")`.
     # Comments and docstrings are not calls, so they never match.
     def extract_attribute_calls(source : String, attributes : Array(String)) : Array(AttributeCall)
-      return [] of AttributeCall unless attributes.any? { |attribute| source.includes?(attribute) }
+      names = attributes.to_set
+      return [] of AttributeCall unless names.any? { |attribute| source.includes?(attribute) }
 
-      tag = attributes.sort.join(",")
+      tag = names.to_a.sort.join(",")
       key = ExtractionResultCache.key(source, "attribute_calls", tag)
       ExtractionResultCache.fetch(@@attribute_call_memo, key, @@memo_mutex) do
         calls = [] of AttributeCall
@@ -428,7 +429,7 @@ module Noir
             attribute = Noir::TreeSitter.field(function, "attribute")
             next unless attribute
             name = Noir::TreeSitter.node_text(attribute, source)
-            next unless attributes.includes?(name)
+            next unless names.includes?(name)
             next unless arguments = Noir::TreeSitter.field(node, "arguments")
 
             args = [] of String
