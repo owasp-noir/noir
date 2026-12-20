@@ -249,6 +249,7 @@ module Noir
         dicts = Set(String).new
         dicts << name if dictionary
         Noir::TreeSitter.parse_python(source) do |root|
+          strings = module_strings(root, source)
           unless dictionary
             Noir::TreeSitter.walk(root) do |node|
               next unless Noir::TreeSitter.node_type(node) == "assignment"
@@ -287,7 +288,7 @@ module Noir
             end
             next unless receiver && argument
             type = request_param_type(receiver, source, name, dicts, dictionary, direct_json_method) || next
-            param = request_param_key(argument, source) || next
+            param = request_param_key(argument, source, strings) || next
             next if type == "json" && method == "getlist"
             (type == "json" ? json : attributes) << {param, type}
           end
@@ -319,7 +320,8 @@ module Noir
       nil
     end
 
-    private def request_param_key(node : LibTreeSitter::TSNode, source : String) : String?
+    private def request_param_key(node : LibTreeSitter::TSNode, source : String,
+                                  strings : Hash(String, String) = NO_STRINGS) : String?
       if Noir::TreeSitter.node_type(node) == "keyword_argument"
         key = Noir::TreeSitter.field(node, "name") || return
         return unless Noir::TreeSitter.node_text(key, source) == "key"
@@ -327,6 +329,8 @@ module Noir
       end
 
       case Noir::TreeSitter.node_type(node)
+      when "identifier", "attribute"
+        strings[Noir::TreeSitter.node_text(node, source)]?
       when "string"
         visited = false
         Noir::TreeSitter.each_named_child(node) do |child|
