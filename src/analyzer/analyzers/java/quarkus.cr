@@ -21,7 +21,7 @@ module Analyzer::Java
 
     include JavaEngine
 
-    QUARKUS_MARKERS   = ["io.quarkus", "quarkus.io"]
+    QUARKUS_MARKER_RE = Regex.union("io.quarkus", "quarkus.io")
     QUARKUS_MANIFESTS = Set{"pom.xml", "build.gradle", "build.gradle.kts"}
     alias ApplicationBaseKey = Tuple(String, String)
 
@@ -132,7 +132,7 @@ module Analyzer::Java
         next if JavaEngine.test_path?(base_relative_path(path))
 
         content = read_file_content(path)
-        next unless QUARKUS_MARKERS.any? { |marker| content.includes?(marker) }
+        next unless content_matches?(content, QUARKUS_MARKER_RE)
         roots << (manifest ? File.dirname(path) : project_root_for(path))
       end
 
