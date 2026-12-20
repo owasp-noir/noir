@@ -60,7 +60,8 @@
 
   // Only the button changes disclosure state. Navigating an index with hundreds
   // of headings must not open groups or shift other links under the pointer.
-  if (panel.querySelectorAll("a").length > 30 || prose.querySelector(".install-picker")) {
+  var anchors = panel.querySelectorAll('a[href^="#"]');
+  if (anchors.length > 30 || prose.querySelector(".install-picker")) {
     panel.querySelectorAll(":scope > ul > li > ul").forEach(function (list, index) {
       var link = list.previousElementSibling;
       if (!link || !link.matches("a")) return;
@@ -75,16 +76,19 @@
       button.setAttribute("aria-expanded", "false");
       list.parentElement.classList.add("toc-group");
       list.before(button);
-      button.addEventListener("click", function () {
-        list.hidden = !list.hidden;
-        button.setAttribute("aria-expanded", String(!list.hidden));
-        paint(lastId);
-      });
+    });
+    panel.addEventListener("click", function (event) {
+      var button = event.target.closest(".toc-disclosure");
+      if (!button) return;
+      var list = button.nextElementSibling;
+      list.hidden = !list.hidden;
+      button.setAttribute("aria-expanded", String(!list.hidden));
+      paint(lastId);
     });
   }
 
   var links = Object.create(null);
-  toc.querySelectorAll('a[href^="#"]').forEach(function (a) {
+  anchors.forEach(function (a) {
     links[decodeURIComponent(a.getAttribute("href").slice(1))] = a;
   });
 
