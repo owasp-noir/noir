@@ -55,12 +55,16 @@ module Noir
       end
     end
 
+    record AttributeCall, attribute : String, args : Array(String), keywords : Hash(String, String),
+      literals : Set(String) = Set(String).new, receiver : String = ""
+
     # Process-wide memo: same CodeLocator source buffer is often fed to
     # decorations + blueprints (and to multiple framework analyzers).
     @@decoration_memo = Hash(UInt64, Array(Decoration)).new
     @@blueprint_memo = Hash(UInt64, Array(BlueprintDecl)).new
     @@request_param_memo = Hash(UInt64, Array(Tuple(String, String))).new
     @@module_string_memo = Hash(UInt64, Hash(String, String)).new
+    @@attribute_call_memo = Hash(UInt64, Array(AttributeCall)).new
     @@memo_mutex = Mutex.new
 
     ExtractionResultCache.register_clearer do
@@ -69,6 +73,7 @@ module Noir
         @@blueprint_memo.clear
         @@request_param_memo.clear
         @@module_string_memo.clear
+        @@attribute_call_memo.clear
       end
     end
 
@@ -354,52 +359,49 @@ module Noir
       end
     end
 
-    # A `<receiver>.<attribute>(...)` call: positional arguments (string
-    # literals decoded, anything else as source text) and keywords.
-    # `literals` names the string arguments: keyword names, and `#<index>`
-    # for positional ones. `receiver` is the source text before `.<attribute>`.
-    record AttributeCall, attribute : String, args : Array(String), keywords : Hash(String, String),
-      literals : Set(String) = Set(String).new, receiver : String = ""
-
     # Every `<x>.<attribute>(...)` call whose attribute is in `attributes`
     # — mount calls such as `app.include_router(router, prefix="/v1")`.
     # Comments and docstrings are not calls, so they never match.
     def extract_attribute_calls(source : String, attributes : Array(String)) : Array(AttributeCall)
       return [] of AttributeCall unless attributes.any? { |attribute| source.includes?(attribute) }
 
-      calls = [] of AttributeCall
-      Noir::TreeSitter.parse_python(source) do |root|
-        Noir::TreeSitter.walk(root) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "call"
-          function = Noir::TreeSitter.field(node, "function")
-          next unless function && Noir::TreeSitter.node_type(function) == "attribute"
-          attribute = Noir::TreeSitter.field(function, "attribute")
-          next unless attribute
-          name = Noir::TreeSitter.node_text(attribute, source)
-          next unless attributes.includes?(name)
-          next unless arguments = Noir::TreeSitter.field(node, "arguments")
+      tag = attributes.sort.join(",")
+      key = ExtractionResultCache.key(source, "attribute_calls", tag)
+      ExtractionResultCache.fetch(@@attribute_call_memo, key, @@memo_mutex) do
+        calls = [] of AttributeCall
+        Noir::TreeSitter.parse_python(source) do |root|
+          Noir::TreeSitter.walk(root) do |node|
+            next unless Noir::TreeSitter.node_type(node) == "call"
+            function = Noir::TreeSitter.field(node, "function")
+            next unless function && Noir::TreeSitter.node_type(function) == "attribute"
+            attribute = Noir::TreeSitter.field(function, "attribute")
+            next unless attribute
+            name = Noir::TreeSitter.node_text(attribute, source)
+            next unless attributes.includes?(name)
+            next unless arguments = Noir::TreeSitter.field(node, "arguments")
 
-          args = [] of String
-          keywords = {} of String => String
-          literals = Set(String).new
-          Noir::TreeSitter.each_named_child(arguments) do |arg|
-            if Noir::TreeSitter.node_type(arg) == "keyword_argument"
-              key = Noir::TreeSitter.field(arg, "name")
-              value = Noir::TreeSitter.field(arg, "value")
-              next unless key && value
-              key_name = Noir::TreeSitter.node_text(key, source)
-              keywords[key_name] = argument_text(value, source)
-              literals << key_name if Noir::TreeSitter.node_type(value) == "string"
-            elsif Noir::TreeSitter.node_type(arg) != "comment"
-              literals << "##{args.size}" if Noir::TreeSitter.node_type(arg) == "string"
-              args << argument_text(arg, source)
+            args = [] of String
+            keywords = {} of String => String
+            literals = Set(String).new
+            Noir::TreeSitter.each_named_child(arguments) do |arg|
+              if Noir::TreeSitter.node_type(arg) == "keyword_argument"
+                key = Noir::TreeSitter.field(arg, "name")
+                value = Noir::TreeSitter.field(arg, "value")
+                next unless key && value
+                key_name = Noir::TreeSitter.node_text(key, source)
+                keywords[key_name] = argument_text(value, source)
+                literals << key_name if Noir::TreeSitter.node_type(value) == "string"
+              elsif Noir::TreeSitter.node_type(arg) != "comment"
+                literals << "##{args.size}" if Noir::TreeSitter.node_type(arg) == "string"
+                args << argument_text(arg, source)
+              end
             end
+            receiver = Noir::TreeSitter.field(function, "object").try { |object| Noir::TreeSitter.node_text(object, source) } || ""
+            calls << AttributeCall.new(name, args, keywords, literals, receiver)
           end
-          receiver = Noir::TreeSitter.field(function, "object").try { |object| Noir::TreeSitter.node_text(object, source) } || ""
-          calls << AttributeCall.new(name, args, keywords, literals, receiver)
         end
+        calls
       end
-      calls
     end
 
     private def argument_text(node : LibTreeSitter::TSNode, source : String) : String
