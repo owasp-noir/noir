@@ -33,7 +33,8 @@ describe Analyzer::Kotlin::ConstantIndex do
 
     route_source = <<-KT
       package com.example.web
-      /*
+      /* outer
+      /* nested */
       import com.example.paths.Routes.*
       */
       fun route() = ADMIN
