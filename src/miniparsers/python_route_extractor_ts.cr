@@ -98,6 +98,8 @@ module Noir
                             bare_route : Bool = false,
                             pathless : Bool = false,
                             bare_routers : Array(String)? = nil) : Array(Decoration)
+      return [] of Decoration unless source.includes?('@')
+
       tag = decoration_options_tag(router_names, extra_attributes)
       tag += "|bare" if bare_route
       tag += "|pathless" if pathless
