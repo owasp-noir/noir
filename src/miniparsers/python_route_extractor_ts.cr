@@ -851,7 +851,7 @@ module Noir
           lists.delete(name)
           next
         end
-        if value = static_string_list(right, source, strings)
+        if value = static_string_list(right, source, strings, lists)
           lists[name] = value
         end
       end
@@ -859,7 +859,8 @@ module Noir
     end
 
     private def static_string_list(node : LibTreeSitter::TSNode, source : String,
-                                   strings : Hash(String, String)) : Array(String)?
+                                   strings : Hash(String, String),
+                                   string_lists : Hash(String, Array(String)) = NO_STRING_LISTS) : Array(String)?
       case Noir::TreeSitter.node_type(node)
       when "list", "tuple", "set"
         values = [] of String
@@ -867,8 +868,18 @@ module Noir
           values << (static_string(item, source, strings) || return)
         end
         values
+      when "identifier", "attribute"
+        string_lists[Noir::TreeSitter.node_text(node, source)]?
       when "parenthesized_expression"
-        Noir::TreeSitter.first_named_child(node).try { |inner| static_string_list(inner, source, strings) }
+        Noir::TreeSitter.first_named_child(node).try { |inner| static_string_list(inner, source, strings, string_lists) }
+      when "binary_operator"
+        operator = Noir::TreeSitter.field(node, "operator")
+        left = Noir::TreeSitter.field(node, "left")
+        right = Noir::TreeSitter.field(node, "right")
+        return unless operator && left && right && Noir::TreeSitter.node_text(operator, source) == "+"
+        head = static_string_list(left, source, strings, string_lists) || return
+        tail = static_string_list(right, source, strings, string_lists) || return
+        head + tail
       end
     end
 
