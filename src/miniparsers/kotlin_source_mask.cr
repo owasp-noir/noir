@@ -81,6 +81,7 @@ module Noir
       quote = 0_u8
       raw_string = false
       escaped = false
+      block_comment_depth = 0_i32
       # Open `${...}` templates, innermost last: the string each returns to
       # and the `{` depth inside it. Template code is code, so the `"/*"` in
       # `"${"/*"}"` is a nested string, not a comment opener.
@@ -105,11 +106,17 @@ module Noir
             if byte == NEWLINE
               io.write_byte(byte)
               i += 1
+            elsif i + 1 < bytes.size && byte == SLASH && bytes[i + 1] == STAR
+              io.write_byte(SPACE)
+              io.write_byte(SPACE)
+              i += 2
+              block_comment_depth += 1
             elsif i + 1 < bytes.size && byte == STAR && bytes[i + 1] == SLASH
               io.write_byte(SPACE)
               io.write_byte(SPACE)
               i += 2
-              mode = :code
+              block_comment_depth -= 1
+              mode = :code if block_comment_depth == 0
             else
               blank(io, byte)
               i += 1
@@ -158,6 +165,7 @@ module Noir
               io.write_byte(SPACE)
               io.write_byte(SPACE)
               i += 2
+              block_comment_depth = 1
               mode = :block_comment
             elsif i + 2 < bytes.size && byte == DOUBLE_QUOTE && bytes[i + 1] == DOUBLE_QUOTE && bytes[i + 2] == DOUBLE_QUOTE
               3.times { io.write_byte(mask_strings ? SPACE : DOUBLE_QUOTE) }

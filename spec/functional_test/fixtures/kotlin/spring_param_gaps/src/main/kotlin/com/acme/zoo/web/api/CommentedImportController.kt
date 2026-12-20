@@ -1,6 +1,7 @@
 package com.acme.zoo.web.api
 
-/*
+/* outer comment
+/* nested comment */
 import com.acme.zoo.other.CommentedPaths.API
 */
 import org.springframework.web.bind.annotation.*

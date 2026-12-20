@@ -84,6 +84,22 @@ describe Noir::KotlinSourceMask do
     visible.should_not contain("import com.example.fake.Paths.*")
   end
 
+  it "keeps imports inside nested block comments masked" do
+    source = <<-KT
+      package com.example
+      /* outer comment
+         /* nested comment */
+         import com.example.fake.Paths.*
+      */
+      import com.example.real.Paths.*
+      KT
+
+    visible = Noir::KotlinSourceMask.visible_declarations(source)
+    visible.should_not contain("import com.example.fake.Paths.*")
+    visible.should contain("import com.example.real.Paths.*")
+    visible.size.should eq(source.size)
+  end
+
   it "keeps ordinary string literals in declaration views" do
     source = %(package com.example\nval path = "/api")
     Noir::KotlinSourceMask.visible_declarations(source).should eq(source)
