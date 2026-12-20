@@ -278,7 +278,7 @@ module Noir
               next unless Noir::TreeSitter.node_type(function) == "attribute"
               attr = Noir::TreeSitter.field(function, "attribute") || next
               method = Noir::TreeSitter.node_text(attr, source)
-              next unless method.in?("get", "getlist")
+              next unless method.in?("get", "getlist", "pop")
               receiver = Noir::TreeSitter.field(function, "object")
               args = Noir::TreeSitter.field(node, "arguments") || next
               argument = Noir::TreeSitter.first_named_arg(args)
