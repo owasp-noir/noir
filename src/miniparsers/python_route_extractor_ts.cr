@@ -861,6 +861,7 @@ module Noir
 
     NO_STRINGS = {} of String => String
     NO_STRING_LISTS = {} of String => Array(String)
+    MODULE_STRING_LIST_ASSIGNMENT = /\A[A-Za-z_]\w*(?:\s*:[^=\n]+)?\s*=\s*(?:\(\s*)?[\[\{\(]/
 
     # Module-level `NAME = <string expression>` bindings, read top down so a
     # constant can build on an earlier one (`USERS = API + "/users"`). A name
@@ -891,7 +892,7 @@ module Noir
     private def module_string_lists(root : LibTreeSitter::TSNode, source : String,
                                     strings : Hash(String, String)) : Hash(String, Array(String))
       lists = {} of String => Array(String)
-      return lists unless source.includes?('=')
+      return lists unless source.each_line.any?(&.matches?(MODULE_STRING_LIST_ASSIGNMENT))
       seen = Set(String).new
       Noir::TreeSitter.each_named_child(root) do |statement|
         next unless Noir::TreeSitter.node_type(statement) == "expression_statement"
