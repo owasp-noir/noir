@@ -74,8 +74,7 @@ module Analyzer::Rust
     @external_handler_context_cache_mutex = Mutex.new
 
     def analyze
-      @utoipa_prefix = build_utoipa_prefix_index
-      @cross_nest_prefix = build_cross_nest_index
+      @utoipa_prefix, @cross_nest_prefix = build_cross_file_prefix_indexes
       @external_handler_context_cache_mutex.synchronize do
         @external_handler_context_cache.clear
         @external_handler_miss_cache.clear
@@ -1366,24 +1365,52 @@ module Analyzer::Rust
     # `v1::router().merge(endpoints::health::router())...`), so this builds a
     # small function graph and propagates prefixes through `.merge(child)` and
     # nested `.nest("/child", child)` edges.
-    private def build_cross_nest_index : Hash(NestScopedKey, Array(String))
-      edges = Hash(NestScopedKey, Array(NestEdge)).new
+    # Utoipa and cross-router indexes need the same project-wide source pass.
+    # Looking up each accepted file once avoids a second project pass, and
+    # parsing files that contain evidence for both index types only once.
+    private def build_cross_file_prefix_indexes : Tuple(Hash(UtoipaScopedKey, Array(String)), Hash(NestScopedKey, Array(String)))
+      cross_edges = Hash(NestScopedKey, Array(NestEdge)).new
+      utoipa_nest_edges = Hash(UtoipaScopedKey, Array(UtoipaNestEdge)).new
+      utoipa_nested_set = Set(UtoipaScopedKey).new
+      utoipa_fn_routes = Hash(UtoipaScopedKey, Array(Tuple(String, String?))).new
 
       accepted_rust_files.each do |fpath|
         src = read_file_content(fpath)
-        next unless src.matches?(CROSS_NEST_EVIDENCE_RE)
+        cross_nest_evidence = src.matches?(CROSS_NEST_EVIDENCE_RE)
+        utoipa_evidence = src.matches?(UTOIPA_INDEX_EVIDENCE_RE)
+        next unless cross_nest_evidence || utoipa_evidence
+
         base = crate_scope_for(fpath)
+        file_mod = primary_module(fpath)
         begin
           test_regions = RustEngine.collect_cfg_test_regions(src)
           Noir::TreeSitter.parse_rust(src) do |root|
-            let_calls = build_let_indexes(root, src, test_regions, false).router_builders
-            collect_cross_router_edges(root, src, base, primary_module(fpath), fpath, test_regions, let_calls, edges)
+            if cross_nest_evidence
+              begin
+                let_calls = build_let_indexes(root, src, test_regions, false).router_builders
+                collect_cross_router_edges(root, src, base, file_mod, fpath, test_regions, let_calls, cross_edges)
+              rescue e
+                logger.debug "axum cross-nest index error #{fpath}: #{e}"
+              end
+            end
+
+            if utoipa_evidence
+              begin
+                collect_utoipa_fns(root, src, base, file_mod, fpath, test_regions, utoipa_nest_edges, utoipa_nested_set, utoipa_fn_routes)
+              rescue e
+                logger.debug "axum utoipa index scan error #{fpath}: #{e}"
+              end
+            end
           end
         rescue e
-          logger.debug "axum cross-nest index error #{fpath}: #{e}"
+          logger.debug "axum prefix-index parse error #{fpath}: #{e}"
         end
       end
 
+      {finalize_utoipa_prefix_index(utoipa_nest_edges, utoipa_nested_set, utoipa_fn_routes), finalize_cross_nest_index(cross_edges)}
+    end
+
+    private def finalize_cross_nest_index(edges : Hash(NestScopedKey, Array(NestEdge))) : Hash(NestScopedKey, Array(String))
       # Seed only from routers nobody nests or merges: a `.nest("/users", …)`
       # inside `api_router()` is not a root mount when `main` nests
       # `api_router()` under `/api/v1`, so seeding it directly emitted a
@@ -1753,26 +1780,9 @@ module Analyzer::Rust
     # collector fn, whose `.routes(routes!(mod::handler))` calls list the
     # handlers. The nest chain is threaded across files (and through nested
     # `.nest()` inside collectors).
-    private def build_utoipa_prefix_index : Hash(UtoipaScopedKey, Array(String))
-      nest_edges = Hash(UtoipaScopedKey, Array(UtoipaNestEdge)).new
-      nested_set = Set(UtoipaScopedKey).new
-      fn_routes = Hash(UtoipaScopedKey, Array(Tuple(String, String?))).new
-
-      accepted_rust_files.each do |fpath|
-        base = crate_scope_for(fpath)
-        src = read_file_content(fpath)
-        next unless src.matches?(UTOIPA_INDEX_EVIDENCE_RE)
-        file_mod = primary_module(fpath)
-        begin
-          test_regions = RustEngine.collect_cfg_test_regions(src)
-          Noir::TreeSitter.parse_rust(src) do |root|
-            collect_utoipa_fns(root, src, base, file_mod, fpath, test_regions, nest_edges, nested_set, fn_routes)
-          end
-        rescue e
-          logger.debug "axum utoipa index scan error #{fpath}: #{e}"
-        end
-      end
-
+    private def finalize_utoipa_prefix_index(nest_edges : Hash(UtoipaScopedKey, Array(UtoipaNestEdge)),
+                                             nested_set : Set(UtoipaScopedKey),
+                                             fn_routes : Hash(UtoipaScopedKey, Array(Tuple(String, String?)))) : Hash(UtoipaScopedKey, Array(String))
       ext = Hash(UtoipaScopedKey, Array(String)).new
       nested_set.each { |f| resolve_nest_external(f, nest_edges, nested_set, ext, Set(UtoipaScopedKey).new) }
 
