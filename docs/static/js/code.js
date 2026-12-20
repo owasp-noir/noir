@@ -50,45 +50,47 @@
     return ok;
   }
 
-  function bindCopy(btn, getText) {
-    var label = btn.querySelector("span");
-    var initial = label.textContent;
-    var resetTimer = null;
-    btn.addEventListener("click", function () {
-      var text = getText();
-      var done = function (ok) {
-        label.textContent = ok ? COPIED : COPY_MANUAL;
-        if (ok) btn.setAttribute("data-copied", "");
-        clearTimeout(resetTimer);
-        resetTimer = setTimeout(function () {
-          btn.removeAttribute("data-copied");
-          label.textContent = initial;
-        }, 1800);
-      };
+  // Resolve the selected block only on click. Each button keeps its own
+  // feedback timer so repeated copies restore the original label.
+  var timers = new WeakMap();
+  document.addEventListener("click", function (event) {
+    var btn = event.target.closest("button.code-copy, button.copy-link");
+    if (!btn) return;
+    var text = location.href;
+    if (btn.classList.contains("code-copy")) {
+      var pre = btn.closest(".code-block").querySelector("pre");
+      var code = pre.querySelector("code") || pre;
+      text = btn.hasAttribute("data-copy-code") ? code.textContent : code.innerText;
+    }
 
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(
-          function () { done(true); },
-          function () { done(legacyCopy(text)); }
-        );
-      } else {
-        done(legacyCopy(text));
-      }
-    });
-  }
+    function done(ok) {
+      var label = btn.querySelector("span");
+      var previous = timers.get(btn);
+      var initial = previous ? previous.initial : label.textContent;
+      if (previous) clearTimeout(previous.timer);
+      label.textContent = ok ? COPIED : COPY_MANUAL;
+      btn.toggleAttribute("data-copied", ok);
+      var timer = setTimeout(function () {
+        btn.removeAttribute("data-copied");
+        label.textContent = initial;
+        timers.delete(btn);
+      }, 1800);
+      timers.set(btn, { initial: initial, timer: timer });
+    }
 
-  // Pre-rendered panels already have a header and a specific copy target.
-  document.querySelectorAll("[data-copy-code]").forEach(function (btn) {
-    var code = btn.closest(".code-block").querySelector("pre code");
-    bindCopy(btn, function () { return code.textContent; });
-    btn.hidden = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        function () { done(true); },
+        function () { done(legacyCopy(text)); }
+      );
+    } else {
+      done(legacyCopy(text));
+    }
   });
 
-  var share = document.querySelector(".copy-link");
-  if (share) {
-    share.hidden = false;
-    bindCopy(share, function () { return location.href; });
-  }
+  document.querySelectorAll("[data-copy-code], .copy-link").forEach(function (btn) {
+    btn.hidden = false;
+  });
 
   /* :not(.mermaid) matters. The mermaid shortcode emits <pre class="mermaid">
      inside .prose, so a bare ".prose pre" wraps every diagram in a code block
@@ -116,8 +118,6 @@
     btn.innerHTML = COPY_ICON + CHECK_ICON + '<span class="code-copy-label"></span>';
     btn.querySelector(".code-copy-label").textContent = COPY;
     btn.querySelector("span").setAttribute("aria-live", "polite");
-
-    bindCopy(btn, function () { return (code || pre).innerText; });
 
     var icon = /^(bash|sh|shell|console|powershell)$/.test(syntax) ? "terminal-2" : "code";
     head.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-' + icon + '"/></svg>';
