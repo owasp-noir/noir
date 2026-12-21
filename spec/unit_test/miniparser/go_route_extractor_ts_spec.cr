@@ -1702,6 +1702,49 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
+  it "tracks ServeMux values allocated with the predeclared new function" do
+    source = <<-GO
+      package main
+      import "net/http"
+      type Mux = http.ServeMux
+      type fakeMux struct{}
+      func (fakeMux) HandleFunc(string, any) {}
+      func allocated() {
+          mux := new(http.ServeMux)
+          mux.HandleFunc("GET /new", live)
+          alias := new(Mux)
+          alias.HandleFunc("POST /new-alias", live)
+
+          new := func(http.ServeMux) *fakeMux { return nil }
+          shadowed := new(http.ServeMux)
+          shadowed.HandleFunc("GET /fake-new", live)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |route| {route.verb, route.path} }.sort!.should eq([
+      {"HEAD", "/new"},
+      {"GET", "/new"},
+      {"POST", "/new-alias"},
+    ].sort)
+  end
+
+  it "ignores new calls shadowed by a package function" do
+    source = <<-GO
+      package main
+      import "net/http"
+      type fakeMux struct{}
+      func (fakeMux) HandleFunc(string, any) {}
+      func new(http.ServeMux) *fakeMux { return nil }
+      func register() {
+          mux := new(http.ServeMux)
+          mux.HandleFunc("GET /shadowed-new", live)
+      }
+      GO
+
+    Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source).should be_empty
+  end
+
   it "tracks package type aliases of net/http ServeMux" do
     source = <<-GO
       package main

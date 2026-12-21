@@ -210,12 +210,14 @@ describe Analyzer::Go::GoEngine do
           package api
           func register() {
               mux.HandleFunc("GET /cross-file", live)
+              allocated.HandleFunc("POST /cross-file-new", live)
           }
           GO
         "/app/mux.go" => <<-GO,
           package api
           import stdhttp "net/http"
           var mux = stdhttp.NewServeMux()
+          var allocated = new(stdhttp.ServeMux)
           GO
         "/app/typed_mux.go" => <<-GO,
           package api
@@ -227,13 +229,14 @@ describe Analyzer::Go::GoEngine do
 
       mux_vars = harness.test_package_net_http_mux_vars(files)
 
-      mux_vars.should eq({"/app" => Set{"mux", "typed"}})
+      mux_vars.should eq({"/app" => Set{"allocated", "mux", "typed"}})
       routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(
         files["/app/routes.go"],
         external_serve_mux_vars: mux_vars["/app"])
       routes.map { |route| {route.verb, route.path} }.sort!.should eq([
         {"HEAD", "/cross-file"},
         {"GET", "/cross-file"},
+        {"POST", "/cross-file-new"},
       ].sort)
     end
 
