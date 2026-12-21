@@ -984,8 +984,11 @@ module Analyzer::Rust
 
     STRUCT_DECL_RE = /\bstruct\s+([A-Za-z_]\w*)/
 
+    record RustTypeAliases, names : Set(String), targets : Hash(String, String)
+
     @struct_decl_files : Hash(String, Array(String))?
     @struct_fields_by_file = {} of String => Hash(String, Noir::RustStructFields::Shape)
+    @rust_type_aliases_by_file = {} of String => RustTypeAliases
     @struct_index_mutex = Mutex.new
 
     # A struct's wire field names. `complete` is false when a
@@ -1015,16 +1018,26 @@ module Analyzer::Rust
     # imports, else (a bare name nothing imports, e.g. via a glob) a
     # same-crate name with one definition. A type imported from outside the
     # scan is unknown.
-    private def struct_ref_fields(ref : String, from_path : String, depth : Int32) : WireFields?
+    private def struct_ref_fields(ref : String, from_path : String, depth : Int32,
+                                  alias_chain : Set(String) = Set(String).new) : WireFields?
       if found = resolve_rust_item(ref, from_path, RustItemKind::Struct)
         return expanded_struct_fields(found[0], found[1], depth)
+      end
+      if found = resolve_rust_item(ref, from_path, RustItemKind::TypeAlias)
+        key = "#{found[0]}\0#{found[1]}"
+        return if alias_chain.size >= MAX_TYPE_ALIAS_DEPTH || alias_chain.includes?(key)
+        target = rust_type_aliases_of_file(found[0]).targets[found[1]]? || return
+        chain = alias_chain.dup
+        chain << key
+        return struct_ref_fields(target, found[0], depth, chain)
       end
       return if ref.includes?("::") || rust_imported?(ref, from_path)
       struct_fields_named(ref, from_path, depth)
     end
 
-    MAX_FLATTEN_DEPTH = 4
-    FLATTEN_TYPE_RE   = /\A(?:Option\s*<\s*)?((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*(?:[<>]|\z)/
+    MAX_FLATTEN_DEPTH    = 4
+    MAX_TYPE_ALIAS_DEPTH = 8
+    FLATTEN_TYPE_RE      = /\A(?:Option\s*<\s*)?((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*(?:[<>]|\z)/
 
     # `leaf`'s fields in `file`, each `#[serde(flatten)]` field replaced by
     # its type's fields (the type resolved from `file`). A flattened type
@@ -1120,6 +1133,7 @@ module Analyzer::Rust
     enum RustItemKind
       Fn
       Struct
+      TypeAlias
       Const
     end
 
@@ -1146,11 +1160,67 @@ module Analyzer::Rust
       @struct_index_mutex.synchronize { @struct_fields_by_file[file] ||= fields }
     end
 
+    # Top-level type aliases whose target is a plain type path. Keep every
+    # declared name so an unsupported or ambiguous alias cannot fall back to
+    # a same-named struct elsewhere in the crate.
+    private def rust_type_aliases_of_file(file : String) : RustTypeAliases
+      cached = @struct_index_mutex.synchronize { @rust_type_aliases_by_file[file]? }
+      return cached if cached
+
+      names = Set(String).new
+      targets = {} of String => String
+      ambiguous = Set(String).new
+      source = read_file_content(file)
+      Noir::TreeSitter.parse_rust(source) do |root|
+        crate_is_test_only = false
+        Noir::TreeSitter.each_named_child(root) do |item|
+          next unless Noir::TreeSitter.node_type(item) == "inner_attribute_item"
+          crate_is_test_only ||= Noir::RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
+        end
+        next if crate_is_test_only
+
+        attrs = [] of String
+        Noir::TreeSitter.each_named_child(root) do |item|
+          item_type = Noir::TreeSitter.node_type(item)
+          if item_type == "attribute_item"
+            attrs << Noir::TreeSitter.node_text(item, source)
+            next
+          end
+          next if item_type == "line_comment" || item_type == "block_comment"
+          item_attrs = attrs
+          attrs = [] of String
+          next unless item_type == "type_item"
+          next if item_attrs.any? { |attr| Noir::RustCfg.test_only_attribute?(attr) }
+
+          name_node = Noir::TreeSitter.field(item, "name") || next
+          name = Noir::TreeSitter.node_text(name_node, source).lchop("r#")
+          names << name
+          type_node = Noir::TreeSitter.field(item, "type") || next
+          unless Noir::TreeSitter.node_type(type_node).in?("type_identifier", "scoped_type_identifier")
+            targets.delete(name)
+            ambiguous << name
+            next
+          end
+          target = Noir::TreeSitter.node_text(type_node, source).gsub(/\s+/, "")
+          next if ambiguous.includes?(name)
+          if (existing = targets[name]?) && existing != target
+            targets.delete(name)
+            ambiguous << name
+          else
+            targets[name] = target
+          end
+        end
+      end
+      aliases = RustTypeAliases.new(names, targets)
+      @struct_index_mutex.synchronize { @rust_type_aliases_by_file[file] ||= aliases }
+    end
+
     private def rust_defines?(kind : RustItemKind, file : String, leaf : String) : Bool
       case kind
-      in .fn?     then rust_imports(file).fns.has_key?(leaf)
-      in .const?  then rust_imports(file).consts.has_key?(leaf)
-      in .struct? then struct_fields_of_file(file).has_key?(leaf)
+      in .fn?         then rust_imports(file).fns.has_key?(leaf)
+      in .const?      then rust_imports(file).consts.has_key?(leaf)
+      in .struct?     then struct_fields_of_file(file).has_key?(leaf)
+      in .type_alias? then rust_type_aliases_of_file(file).names.includes?(leaf)
       end
     end
 
