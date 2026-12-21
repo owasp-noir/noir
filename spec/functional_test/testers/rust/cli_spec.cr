@@ -107,6 +107,40 @@ FunctionalTester.new("fixtures/rust/cli_clap_modules/", {
   :endpoints => clap_modules_endpoints.size,
 }, clap_modules_endpoints).perform_tests
 
+# --- clap: root and nested flatten Args, shared across commands ------------
+clap_flatten_endpoints = [
+  build.call("cli://flattentool", [
+    Param.new("root-only", "", "flag"),
+    Param.new("token", "", "flag"),
+    Param.new("SHARED_TOKEN", "", "env"),
+  ]),
+  build.call("cli://flattentool/users", [
+    Param.new("user-id", "", "flag"),
+    Param.new("format", "", "flag"),
+    Param.new("COMMON_FORMAT", "", "env"),
+  ]),
+  build.call("cli://flattentool/build", [
+    Param.new("release", "", "flag"),
+    Param.new("format", "", "flag"),
+    Param.new("COMMON_FORMAT", "", "env"),
+  ]),
+]
+
+clap_flatten_tester = FunctionalTester.new("fixtures/rust/cli_clap_flatten/", {
+  :techs     => 1,
+  :endpoints => clap_flatten_endpoints.size,
+}, clap_flatten_endpoints)
+clap_flatten_tester.perform_tests
+
+describe "rust CLI clap flatten" do
+  it "keeps flattened and orphan Args on their actual command paths" do
+    clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool" }.params.map(&.name).sort.should eq(["root-only", "token", "SHARED_TOKEN"].sort)
+    clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool/users" }.params.map(&.name).sort.should eq(["user-id", "format", "COMMON_FORMAT"].sort)
+    clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool/build" }.params.map(&.name).sort.should eq(["release", "format", "COMMON_FORMAT"].sort)
+    clap_flatten_tester.endpoints.any? { |ep| ep.params.any? { |param| param.name == "ghost" } }.should be_false
+  end
+end
+
 # --- clap: a cycle back to the top-level enum ------------------------------
 # `As(AsArgs)` holds `Commands` again, so every enum is nested by some
 # variant; the Parser's subcommand field still anchors the tree.
