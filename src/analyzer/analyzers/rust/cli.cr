@@ -209,6 +209,7 @@ module Analyzer::Rust
     # chains; this quick check keeps that parse off unrelated Rust files.
     BUILDER_NEW            = /Command::new\s*\(\s*"([^"]+)"/
     CLAP_COMMAND_IMPORT_RE = /\buse\s+clap::(?:builder::)?(?:Command\b|\{[^}]*\bCommand\b[^}]*\})/
+    CLAP_ARG_IMPORT_RE     = /\buse\s+clap::(?:\{[^}]*\barg\b[^}]*\}|arg\b)/
 
     private record ClapBuilderCommand, node : LibTreeSitter::TSNode, name : String
 
@@ -313,6 +314,7 @@ module Analyzer::Rust
     private def parse_clap_builder(source : String, path : String, root_url : String,
                                    endpoints : Hash(String, Endpoint))
       has_clap_command_import = source.matches?(CLAP_COMMAND_IMPORT_RE)
+      has_clap_arg_import = source.matches?(CLAP_ARG_IMPORT_RE)
       Noir::TreeSitter.parse_rust(source) do |root|
         commands = [] of ClapBuilderCommand
         arg_calls = [] of LibTreeSitter::TSNode
@@ -346,7 +348,7 @@ module Analyzer::Rust
           arg_builder = args.try { |list| Noir::TreeSitter.first_named_arg(list) }
           next unless arg_builder
           add_clap_builder_arg(arg_builder, url, path,
-            Noir::TreeSitter.node_start_row(call) + 1, source, endpoints)
+            Noir::TreeSitter.node_start_row(call) + 1, source, endpoints, has_clap_arg_import)
         end
       end
     end
@@ -437,7 +439,12 @@ module Analyzer::Rust
 
     private def add_clap_builder_arg(arg_builder : LibTreeSitter::TSNode, url : String,
                                      path : String, line_no : Int32, source : String,
-                                     endpoints : Hash(String, Endpoint))
+                                     endpoints : Hash(String, Endpoint), has_clap_arg_import : Bool)
+      if Noir::TreeSitter.node_type(arg_builder) == "macro_invocation"
+        add_clap_arg_macro(arg_builder, url, path, line_no, source, endpoints, has_clap_arg_import)
+        return
+      end
+
       arg_id = nil.as(String?)
       long_name = nil.as(String?)
       env_name = nil.as(String?)
@@ -487,6 +494,39 @@ module Analyzer::Rust
         elsif env_name.nil?
           endpoint.push_param(Param.new(id, "", "argument"))
         end
+      end
+    end
+
+    # Clap's `arg!` macro builds the same Arg value as `Arg::new(...).long(...)`,
+    # but the macro tokens are not call expressions. Read the leading option
+    # tokens directly so the common `Command::new(...).arg(arg!(...))` form
+    # contributes the same flag or positional input.
+    private def add_clap_arg_macro(node : LibTreeSitter::TSNode, url : String,
+                                   path : String, line_no : Int32, source : String,
+                                   endpoints : Hash(String, Endpoint), has_clap_arg_import : Bool)
+      text = Noir::TreeSitter.node_text(node, source)
+      qualified = text.matches?(/\A\s*(?:::)?clap::arg!\s*\(/)
+      qualified ||= text.matches?(/\A\s*(?:::)?clap::builder::arg!\s*\(/)
+      bare = text.matches?(/\A\s*arg!\s*\(/)
+      return unless qualified || (bare && has_clap_arg_import)
+
+      body = text.match(/\barg!\s*\((.*)\)\s*\z/m).try(&.[1]) || return
+      tokens = body.gsub(QUOTED_RE, " ")
+      named_id = tokens.match(/\A\s*([A-Za-z_]\w*)\s*:/).try(&.[1])
+      long = tokens.match(/--([A-Za-z0-9][A-Za-z0-9_-]*)\b/).try(&.[1])
+      short = tokens.match(/(?:\A|\s)-([A-Za-z0-9])(?:\s|\z)/).try(&.[1])
+      positional = tokens.match(/<([A-Za-z_][A-Za-z0-9_-]*)>/).try(&.[1])
+
+      endpoint = fetch_endpoint(endpoints, url, path, line_no)
+      if name = long
+        endpoint.push_param(Param.new(name, "", "flag"))
+      elsif name = named_id
+        param_type = short ? "flag" : "argument"
+        endpoint.push_param(Param.new(name, "", param_type))
+      elsif name = short
+        endpoint.push_param(Param.new(name, "", "flag"))
+      elsif name = positional
+        endpoint.push_param(Param.new(name, "", "argument"))
       end
     end
 
