@@ -42,6 +42,7 @@ module Analyzer::Aspnet
     HTML_COMMENT_RE        = /<!--[\s\S]*?-->/
     INLINE_SERVER_BLOCK_RE = /<%(?!@|--)([\s\S]*?)%>/
     SERVER_SCRIPT_RE       = /<script\b[^>]*\brunat\s*=\s*["']?server["']?[^>]*>([\s\S]*?)<\/script>/i
+    ANY_DIRECTIVE_RE       = /<%@[\s\S]*?%>/
 
     # Collection reads, in both indexer syntaxes. In every pattern below
     # the closing delimiter must follow the literal immediately:
@@ -182,7 +183,7 @@ module Analyzer::Aspnet
         return true if markup.matches?(SERVER_FORM_RE)
         return true if markup.matches?(CONTENT_PAGE_RE)
         code_path = vb_markup?(markup) ? "#{path}.vb" : "#{path}.cs"
-        content = markup_server_code(markup)
+        content = markup_server_code(path, markup)
       end
 
       return false unless content.matches?(POST_HANDLING_RE)
@@ -338,7 +339,7 @@ module Analyzer::Aspnet
       if markup?(path)
         raw = raw.gsub(HTML_COMMENT_RE, " ")
         scan_path = vb_markup?(raw) ? "#{path}.vb" : "#{path}.cs"
-        raw = markup_server_code(raw)
+        raw = markup_server_code(path, raw)
       end
       return if raw.empty?
 
@@ -464,9 +465,15 @@ module Analyzer::Aspnet
 
     private def emit_web_methods(url : String, sources : Array(String), details : Details)
       sources.each do |source|
-        next if markup?(source)
+        raw = read_file_content(source)
+        code_path = source
+        if markup?(source)
+          next unless handler_file?(source)
+          code_path = vb_markup?(raw) ? "#{source}.vb" : "#{source}.cs"
+          raw = markup_server_code(source, raw)
+        end
 
-        content = strip_comments(source, read_file_content(source))
+        content = strip_comments(code_path, raw)
         content.scan(WEBMETHOD_ATTR_RE) do |match|
           start = match.end(0)
           next unless start
@@ -563,7 +570,7 @@ module Analyzer::Aspnet
     # only pay for it when a service actually needs the fallback.
     private def class_index_needed?(pages : Array(String)) : Bool
       pages.any? do |path|
-        next false unless SERVICE_EXTENSIONS.includes?(File.extname(path).downcase)
+        next false unless handler_file?(path)
         next false unless code_behind_for(path).nil?
 
         !directive_class_name(read_file_content(path)).nil?
@@ -618,11 +625,20 @@ module Analyzer::Aspnet
       attributes
     end
 
-    private def markup_server_code(markup : String) : String
+    # `.ashx` and `.asmx` files are not markup: everything after the
+    # `<%@ WebHandler %>` / `<%@ WebService %>` directive is the class
+    # itself, written without `<% %>` delimiters.
+    private def markup_server_code(path : String, markup : String) : String
+      return markup.gsub(ANY_DIRECTIVE_RE, " ") if handler_file?(path)
+
       blocks = [] of String
       markup.scan(INLINE_SERVER_BLOCK_RE) { |match| blocks << match[1] }
       markup.scan(SERVER_SCRIPT_RE) { |match| blocks << match[1] }
       blocks.join("\n")
+    end
+
+    private def handler_file?(path : String) : Bool
+      SERVICE_EXTENSIONS.includes?(File.extname(path).downcase)
     end
 
     private def vb_markup?(content : String) : Bool
