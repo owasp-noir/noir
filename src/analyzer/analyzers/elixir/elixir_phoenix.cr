@@ -3,6 +3,7 @@ require "../../../utils/url_path"
 require "../../../utils/top_level_split"
 require "../../../utils/call_fold"
 require "../../../utils/http_symbols"
+require "../../../miniparsers/elixir_comprehension_unroller"
 
 module Analyzer::Elixir
   class Phoenix < ElixirEngine
@@ -157,8 +158,13 @@ module Analyzer::Elixir
       # Controllers/schemas/views dominate a Phoenix tree and never carry
       # route macros. Skip the per-line walk when nothing in the file can
       # produce an endpoint (evidence regex + known custom macro names).
-      return endpoints unless may_contain_phoenix_routes?(content)
+      router_loops = router_loops?(content)
+      return endpoints unless router_loops || may_contain_phoenix_routes?(content)
       lines = content.lines
+      # A literal-table `for` / `Enum.each` in a router is read as one copy
+      # of its body per row, each line keeping its source line index.
+      unrolled = router_loops ? Noir::ElixirComprehensionUnroller.unroll(lines) : nil
+      lines = unrolled.map(&.[0]) if unrolled
       current_module = extract_module_name(content)
 
       index = 0
@@ -216,7 +222,13 @@ module Analyzer::Elixir
 
         # Scope openers always contain the `scope` token.
         opener_line, opener_lines = scope_statement(lines, index)
-        if opener = scope_opener(opener_line)
+        opener = scope_opener(opener_line)
+        if opener.nil? && (variable_scope = variable_scope_opener(opener_line))
+          scope_stack << variable_scope if variable_scope[:indent] >= 0
+          index += opener_lines
+          next
+        end
+        if opener
           prefix = opener[:unquote] ? (string_bindings[opener[:value]]? || "") : opener[:value]
           scope_stack << {prefix: prefix, module_prefix: opener[:module_prefix], indent: opener[:indent]}
           if body = opener[:inline_body]
@@ -230,11 +242,16 @@ module Analyzer::Elixir
           end
         end
 
+        if unknown_scope?(scope_stack)
+          index += 1
+          next
+        end
         scope_prefix = current_scope_prefix(scope_stack)
         scope_module = current_scope_module(scope_stack)
+        line_number = (unrolled ? unrolled[index][1] : index) + 1
 
         if invocation = route_macro_invocation(line, current_module)
-          expanded = endpoints_from_route_macro(invocation, path, index + 1, scope_prefix, scope_module)
+          expanded = endpoints_from_route_macro(invocation, path, line_number, scope_prefix, scope_module)
           expanded.each do |endpoint|
             next if endpoint.method.empty?
             endpoints << endpoint
@@ -253,7 +270,7 @@ module Analyzer::Elixir
           res_endpoints, nested_prefix = resources_from_statement(statement, scope_prefix, scope_module, base, string_bindings)
           res_endpoints.each do |endpoint|
             next if endpoint.method.empty?
-            endpoint.details = Details.new(PathInfo.new(path, index + 1))
+            endpoint.details = Details.new(PathInfo.new(path, line_number))
             endpoints << endpoint
           end
           if nested_prefix
@@ -276,7 +293,7 @@ module Analyzer::Elixir
         end
         found.each do |endpoint|
           next if endpoint.method.empty?
-          endpoint.details = Details.new(PathInfo.new(path, index + 1))
+          endpoint.details = Details.new(PathInfo.new(path, line_number))
           endpoints << endpoint
         end
         index += consumed
@@ -960,13 +977,17 @@ module Analyzer::Elixir
       endpoints = [] of Endpoint
       index = 0
       inline_scope_open = false
+      body_lines = route_macro.body_lines
+      if body_lines.any? { |body_line| Noir::ElixirComprehensionUnroller.loop_head?(body_line) }
+        body_lines = Noir::ElixirComprehensionUnroller.unroll(body_lines).map(&.[0])
+      end
 
-      while index < route_macro.body_lines.size
+      while index < body_lines.size
         if inline_scope_open
           scope_stack.pop
           inline_scope_open = false
         end
-        line = strip_trailing_comment(route_macro.body_lines[index])
+        line = strip_trailing_comment(body_lines[index])
         stripped = line.strip
 
         if stripped.empty? || stripped.starts_with?("#")
@@ -989,8 +1010,14 @@ module Analyzer::Elixir
           end
         end
 
-        opener_line, opener_lines = scope_statement(route_macro.body_lines, index)
-        if opener = scope_opener(opener_line)
+        opener_line, opener_lines = scope_statement(body_lines, index)
+        opener = scope_opener(opener_line)
+        if opener.nil? && (variable_scope = variable_scope_opener(opener_line))
+          scope_stack << variable_scope if variable_scope[:indent] >= 0
+          index += opener_lines
+          next
+        end
+        if opener
           prefix = opener[:unquote] ? bindings[opener[:value]]? : opener[:value]
           unless prefix
             index += opener_lines
@@ -1007,11 +1034,15 @@ module Analyzer::Elixir
           end
         end
 
+        if unknown_scope?(scope_stack)
+          index += 1
+          next
+        end
         scope_prefix = Noir::URLPath.join(outer_scope_prefix, current_scope_prefix(scope_stack))
         scope_module = combine_scope_modules(outer_scope_module, current_scope_module(scope_stack))
 
         if line.includes?("resource") && line.matches?(/(?:^|[^.\w])resources?\s*(?:\(\s*)?["']/)
-          statement, consumed = assemble_statement(route_macro.body_lines, index)
+          statement, consumed = assemble_statement(body_lines, index)
           res_endpoints, nested_prefix = resources_from_statement(statement, scope_prefix, scope_module, base, bindings)
           res_endpoints.each do |endpoint|
             endpoint.details = Details.new(PathInfo.new(path, call_line))
@@ -1264,6 +1295,31 @@ module Analyzer::Elixir
               end
       module_prefix = (keyword_only ? nil : match[3]?) || options.match(SCOPE_ALIAS_KW_RE).try(&.[1]) || ""
       {indent: match[1].size, value: value, unquote: unquote, module_prefix: module_prefix, inline_body: inline_body}
+    end
+
+    SCOPE_VARIABLE_RE = /^(\s*)scope(?:\s*\(\s*|\s+)(?![\["'%@:]|do\b|unquote\b)[A-Za-z_]/
+    UNKNOWN_SCOPE     = "\0"
+
+    # A `scope` block whose path is a variable or a call (`scope prefix do`,
+    # `scope base_path() do`): its routes sit under a path the walk cannot
+    # know, so the scope is pushed as unknown and they are skipped. Indent
+    # -1 marks the one-line `do:` form, which has no `end` to pop.
+    private def variable_scope_opener(line : String) : ScopeEntry?
+      return unless line.includes?("scope") && (match = line.match(SCOPE_VARIABLE_RE))
+      code = strip_trailing_comment(line).rstrip
+      inline = code.matches?(SCOPE_INLINE_RE)
+      return unless inline || code.matches?(/\bdo\z/)
+      {prefix: UNKNOWN_SCOPE, module_prefix: "", indent: inline ? -1 : match[1].size}
+    end
+
+    private def unknown_scope?(scope_stack : Array(ScopeEntry)) : Bool
+      scope_stack.any? { |scope| scope[:prefix] == UNKNOWN_SCOPE }
+    end
+
+    # A router that may iterate a literal table (`for ... <-`, `Enum.each`).
+    private def router_loops?(content : String) : Bool
+      (content.includes?("Router") || content.includes?(":router")) &&
+        ((content.includes?("for ") && content.includes?("<-")) || content.includes?("Enum.each"))
     end
 
     private def current_scope_prefix(scope_stack : Array(ScopeEntry)) : String
