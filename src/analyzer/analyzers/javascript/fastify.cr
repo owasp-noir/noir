@@ -8,6 +8,7 @@ require "./express/router_mount_scanner"
 require "../../../ext/tree_sitter/tree_sitter"
 require "../../../miniparsers/extraction_result_cache"
 require "../../../miniparsers/fastify_contract_extractor"
+require "../../../miniparsers/fastify_plugin_encapsulation"
 
 module Analyzer::Javascript
   class Fastify < JavascriptEngine
@@ -141,8 +142,9 @@ module Analyzer::Javascript
     # do NOT contribute a route prefix (a file's own `autoPrefix` export
     # provides the prefix instead).
     # `prefix` is the `options: { prefix: '/api' }` handed to every plugin
-    # the root loads.
-    record AutoloadRoot, path : String, dir_prefix : Bool, prefix : String = ""
+    # the root loads. `route_params` records `routeParams: true`, under which
+    # a `_id` directory is the `:id` segment.
+    record AutoloadRoot, path : String, dir_prefix : Bool, prefix : String = "", route_params : Bool = false
 
     AUTO_PREFIX_RE = /\bautoPrefix\s*=\s*['"]([^'"]+)['"]/
 
@@ -267,7 +269,9 @@ module Analyzer::Javascript
                       .try { |o| extract_prop_value(o, "prefix", source) }
                       .try { |p| decode_string(p, source) } || ""
                     options_prefix = "/#{options_prefix}" unless options_prefix.empty? || options_prefix.starts_with?('/')
-                    autoload_root = AutoloadRoot.new(root_path, dir_prefix, options_prefix)
+                    route_params = extract_prop_value(arg_unwrapped, "routeParams", source)
+                      .try { |rp| Noir::TreeSitter.node_text(rp, source).strip == "true" } || false
+                    autoload_root = AutoloadRoot.new(root_path, dir_prefix, options_prefix, route_params)
                     autoload_roots << autoload_root unless autoload_roots.includes?(autoload_root)
                   end
                 end
@@ -743,6 +747,10 @@ module Analyzer::Javascript
     #     filename — an `index.ts` and a sibling `tasks.ts` in `routes/api/`
     #     both mount at `/api`.
     #   * an `export const autoPrefix = '/x'` declared in the file.
+    # Under `routeParams: true` a directory segment names path params:
+    # `__` reads as `:`, then a leading `_` does (`_id` is `:id`). A file
+    # whose default export skips override (`fastify-plugin`) is registered
+    # on the parent context, so neither prefix applies to it.
     # A file directly in a root with no autoPrefix yields "" (mounted at
     # "/"), which leaves its routes untouched. One prefix per registration
     # of the most specific root (a directory autoloaded twice, under
@@ -763,11 +771,22 @@ module Analyzer::Javascript
       root_path = roots.find { |root| file_dir == root.path || file_dir.starts_with?("#{root.path}/") }.try(&.path)
       matched = root_path ? roots.select { |root| root.path == root_path } : [] of AutoloadRoot
       return [auto_prefix] if matched.empty?
+      return [""] if Noir::FastifyPluginEncapsulation.skip_override(content) == true
 
       matched.map do |root|
-        dir_prefix = root.dir_prefix && file_dir != root.path ? "/#{file_dir[(root.path.size + 1)..]}" : ""
+        dir_prefix = ""
+        if root.dir_prefix && file_dir != root.path
+          segments = file_dir[(root.path.size + 1)..].split('/')
+          segments.map! { |segment| route_param_segment(segment) } if root.route_params
+          dir_prefix = "/#{segments.join('/')}"
+        end
         Noir::URLPath.join(Noir::URLPath.join(root.prefix, dir_prefix), auto_prefix)
       end.uniq!
+    end
+
+    private def route_param_segment(segment : String) : String
+      segment = segment.gsub("__", ":")
+      segment.starts_with?('_') ? ":#{segment[1..]}" : segment
     end
 
     # Markers indicating that HTTP QUERY method support is registered.
