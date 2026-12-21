@@ -1858,20 +1858,20 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
-  it "lets an explicit HEAD pattern replace the implicit GET handler for the same path" do
+  it "lets an explicit HEAD pattern replace GET even when wildcard names differ" do
     source = <<-GO
       package main
       import "net/http"
       func main() {
           mux := http.NewServeMux()
           mux.HandleFunc("GET /items/{id}", getItem)
-          mux.HandleFunc("HEAD /items/{id}", headItem)
+          mux.HandleFunc("HEAD /items/{itemID}", headItem)
       }
       GO
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
     routes.count { |route| route.verb == "HEAD" }.should eq(1)
-    routes.find! { |route| route.verb == "HEAD" }.raw_path.should eq("HEAD /items/{id}")
+    routes.find! { |route| route.verb == "HEAD" }.raw_path.should eq("HEAD /items/{itemID}")
   end
 
   it "preserves exact ServeMux method tokens instead of uppercasing or fanning out unknown verbs" do
@@ -1913,6 +1913,40 @@ describe Noir::TreeSitterGoRouteExtractor do
       {"ANY", "/v1/status"},
       {"DELETE", "/v1/items/{id}"},
     ].sort)
+  end
+
+  it "keeps implicit HEAD routes when explicit HEAD patterns use another host" do
+    source = <<-GO
+      package main
+      import "net/http"
+      func main() {
+          mux := http.NewServeMux()
+          mux.HandleFunc("GET api.example.com/items/{id}", getItem)
+          mux.HandleFunc("HEAD admin.example.com/items/{itemID}", headItem)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.select { |route| route.verb == "HEAD" }.map(&.raw_path).sort!.should eq([
+      "GET api.example.com/items/{id}",
+      "HEAD admin.example.com/items/{itemID}",
+    ].sort)
+  end
+
+  it "treats a trailing rest wildcard like a subtree when resolving HEAD overrides" do
+    source = <<-GO
+      package main
+      import "net/http"
+      func main() {
+          mux := http.NewServeMux()
+          mux.HandleFunc("GET /files/{path...}", getFile)
+          mux.HandleFunc("HEAD /files/", headFile)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.count { |route| route.verb == "HEAD" }.should eq(1)
+    routes.find! { |route| route.verb == "HEAD" }.raw_path.should eq("HEAD /files/")
   end
 
   it "normalizes Go 1.22 ServeMux end-of-path wildcard patterns" do
