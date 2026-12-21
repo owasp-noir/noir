@@ -1707,6 +1707,7 @@ describe Noir::TreeSitterGoRouteExtractor do
       package main
       import "net/http"
       type Mux = http.ServeMux
+      type ServeMux = http.ServeMux
       type Router = Mux
       type PointerMux = *http.ServeMux
       type DefinedMux http.ServeMux
@@ -1715,6 +1716,9 @@ describe Noir::TreeSitterGoRouteExtractor do
       func (fakeMux) HandleFunc(string, any) {}
       func register(mux *Router) {
           mux.HandleFunc("GET /alias", live)
+      }
+      func namedAlias(mux *ServeMux) {
+          mux.HandleFunc("GET /named-alias", live)
       }
       func typedVar() {
           var mux Mux
@@ -1728,10 +1732,42 @@ describe Noir::TreeSitterGoRouteExtractor do
           var mux PointerMux
           mux.HandleFunc("PUT /pointer-alias", live)
       }
+      func localAlias() {
+          type LocalMux = http.ServeMux
+          type LocalRouter = LocalMux
+          var mux LocalRouter
+          mux.HandleFunc("GET /local-alias", live)
+      }
+      func localLiteral() {
+          type LocalMux = http.ServeMux
+          mux := &LocalMux{}
+          mux.HandleFunc("POST /local-literal", live)
+      }
+      func localParameter() {
+          type LocalMux = http.ServeMux
+          type LocalRouter = LocalMux
+          register := func(mux *LocalRouter) {
+              mux.HandleFunc("POST /local-parameter", live)
+          }
+          register(http.NewServeMux())
+      }
+      func localNamedAlias() {
+          type ServeMux = http.ServeMux
+          var mux ServeMux
+          mux.HandleFunc("POST /local-named-alias", live)
+      }
       func shadowedAlias() {
           type Mux = fakeMux
           var mux Mux
           mux.HandleFunc("GET /not-a-mux", live)
+      }
+      func nestedShadow() {
+          type LocalMux = http.ServeMux
+          if true {
+              type LocalMux = fakeMux
+              var mux LocalMux
+              mux.HandleFunc("GET /not-a-nested-mux", live)
+          }
       }
       func definedType() {
           var mux DefinedMux
@@ -1747,9 +1783,16 @@ describe Noir::TreeSitterGoRouteExtractor do
     routes.map { |r| {r.verb, r.path} }.sort!.should eq([
       {"HEAD", "/alias"},
       {"GET", "/alias"},
+      {"HEAD", "/named-alias"},
+      {"GET", "/named-alias"},
       {"POST", "/typed"},
       {"DELETE", "/literal"},
       {"PUT", "/pointer-alias"},
+      {"HEAD", "/local-alias"},
+      {"GET", "/local-alias"},
+      {"POST", "/local-literal"},
+      {"POST", "/local-parameter"},
+      {"POST", "/local-named-alias"},
     ].sort)
 
     dot_import_source = <<-GO
