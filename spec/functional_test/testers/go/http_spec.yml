@@ -1,8 +1,12 @@
 fixture: fixtures/go/http/
-counts: {techs: 1, endpoints: 7}
+counts: {techs: 1, endpoints: 10}
 endpoints:
   - url: "/hello"
     method: "GET"
+    params:
+      - {name: "name", type: "query"}
+  - url: "/hello"
+    method: "HEAD"
     params:
       - {name: "name", type: "query"}
   - url: "/api/users"
@@ -12,6 +16,10 @@ endpoints:
       - {name: "User-Agent", type: "header"}
   - url: "/api/health"
     method: "GET"
+    params:
+      - {name: "session", type: "cookie"}
+  - url: "/api/health"
+    method: "HEAD"
     params:
       - {name: "session", type: "cookie"}
   - url: "/items"
@@ -29,3 +37,5 @@ endpoints:
   # server.go: a sub-mux route; `http.Handle("/v2/", api)` is its mount, not a route
   - url: "/v2/ping"
     method: "GET"
+  - url: "/v2/ping"
+    method: "HEAD"

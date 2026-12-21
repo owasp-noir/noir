@@ -4,7 +4,9 @@ require "../../func_spec.cr"
 # so a route registered under it is parser input, never served.
 expected_endpoints = [
   Endpoint.new("/real", "GET"),
+  Endpoint.new("/real", "HEAD"),
   Endpoint.new("/real/mytestdata", "GET"),
+  Endpoint.new("/real/mytestdata", "HEAD"),
 ]
 
 tester = FunctionalTester.new("fixtures/go/testdata_dirs/", {
@@ -26,5 +28,5 @@ end
 # app itself still reports its routes.
 FunctionalTester.new("fixtures/go/testdata_dirs/testdata/app/", {
   :techs     => 1,
-  :endpoints => 1,
-}, [Endpoint.new("/fake/testdata", "GET")]).perform_tests
+  :endpoints => 2,
+}, [Endpoint.new("/fake/testdata", "GET"), Endpoint.new("/fake/testdata", "HEAD")]).perform_tests

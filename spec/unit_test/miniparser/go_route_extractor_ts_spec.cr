@@ -1663,6 +1663,8 @@ describe Noir::TreeSitterGoRouteExtractor do
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
     routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"HEAD", "/live"},
+      {"HEAD", "/after-shadow"},
       {"GET", "/live"},
       {"GET", "/after-shadow"},
       {"POST", "/multi"},
@@ -1694,6 +1696,7 @@ describe Noir::TreeSitterGoRouteExtractor do
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
     routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"HEAD", "/alias"},
       {"GET", "/alias"},
       {"POST", "/parameter-alias"},
     ].sort)
@@ -1741,7 +1744,10 @@ describe Noir::TreeSitterGoRouteExtractor do
       GO
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
-    routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/live"}])
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"GET", "/live"},
+      {"HEAD", "/live"},
+    ].sort)
   end
 
   it "keeps package lookup available on a short declaration RHS" do
@@ -1755,7 +1761,10 @@ describe Noir::TreeSitterGoRouteExtractor do
       GO
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
-    routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/local"}])
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"GET", "/local"},
+      {"HEAD", "/local"},
+    ].sort)
   end
 
   it "supports import alias for net/http" do
@@ -1784,6 +1793,7 @@ describe Noir::TreeSitterGoRouteExtractor do
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
     routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"HEAD", "/users"},
       {"GET", "/users"},
       {"POST", "/users"},
     ].sort)
@@ -1819,7 +1829,10 @@ describe Noir::TreeSitterGoRouteExtractor do
       GO
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
-    routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/v1/users"}])
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"GET", "/v1/users"},
+      {"HEAD", "/v1/users"},
+    ].sort)
   end
 
   it "supports Go 1.22+ method-in-pattern registrations (verb known at registration)" do
@@ -1830,6 +1843,7 @@ describe Noir::TreeSitterGoRouteExtractor do
           http.HandleFunc("POST /items", createItem)
           m := http.NewServeMux()
           m.HandleFunc("GET /items/{id}", getItem)
+          m.HandleFunc("HEAD /head-only", headItem)
           m.HandleFunc("/legacy", legacy) // still ANY
       }
       GO
@@ -1837,9 +1851,27 @@ describe Noir::TreeSitterGoRouteExtractor do
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
     routes.map { |r| {r.verb, r.path} }.sort!.should eq([
       {"ANY", "/legacy"},
+      {"HEAD", "/head-only"},
+      {"HEAD", "/items/{id}"},
       {"GET", "/items/{id}"},
       {"POST", "/items"},
     ].sort)
+  end
+
+  it "lets an explicit HEAD pattern replace the implicit GET handler for the same path" do
+    source = <<-GO
+      package main
+      import "net/http"
+      func main() {
+          mux := http.NewServeMux()
+          mux.HandleFunc("GET /items/{id}", getItem)
+          mux.HandleFunc("HEAD /items/{id}", headItem)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.count { |route| route.verb == "HEAD" }.should eq(1)
+    routes.find! { |route| route.verb == "HEAD" }.raw_path.should eq("HEAD /items/{id}")
   end
 
   it "preserves exact ServeMux method tokens instead of uppercasing or fanning out unknown verbs" do
@@ -1857,6 +1889,7 @@ describe Noir::TreeSitterGoRouteExtractor do
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
     routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"HEAD", "/items"},
       {"GET", "/items"},
       {"PROPFIND", "/dav"},
       {"get", "/case-sensitive"},
@@ -1895,6 +1928,8 @@ describe Noir::TreeSitterGoRouteExtractor do
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
     routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"HEAD", "/"},
+      {"HEAD", "/admin/"},
       {"GET", "/"},
       {"GET", "/admin/"},
     ].sort)
@@ -2021,7 +2056,7 @@ describe Noir::TreeSitterGoRouteExtractor do
       GO
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
-    routes.map(&.path).sort!.should eq(["/admin/items", "/v1/items"])
+    routes.map(&.path).uniq!.sort!.should eq(["/admin/items", "/v1/items"])
   end
 
   it "composes prefixes through nested ServeMux mounts" do
@@ -2039,7 +2074,7 @@ describe Noir::TreeSitterGoRouteExtractor do
       GO
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
-    routes.map(&.path).should eq(["/admin/v1/items"])
+    routes.map(&.path).uniq!.should eq(["/admin/v1/items"])
   end
 
   it "reads registrations on a *http.ServeMux parameter, only inside its function" do
@@ -2110,7 +2145,10 @@ describe Noir::TreeSitterGoRouteExtractor do
       GO
 
     routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source, external_string_values: {"exportRoute" => "/file/users/{id}/export"})
-    routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/file/users/{id}/export"}])
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"GET", "/file/users/{id}/export"},
+      {"HEAD", "/file/users/{id}/export"},
+    ].sort)
   end
 
   it "ignores HandleFunc on non-http / non-tracked receivers (e.g. chi router in same file)" do

@@ -4,7 +4,9 @@ require "../../func_spec.cr"
 # route whose pattern has no `{userID}` wildcard.
 expected_endpoints = [
   Endpoint.new("/users/{identifier}", "GET", [Param.new("identifier", "", "path")]),
+  Endpoint.new("/users/{identifier}", "HEAD", [Param.new("identifier", "", "path")]),
   Endpoint.new("/files/{path...}", "GET", [Param.new("path", "", "path")]),
+  Endpoint.new("/files/{path...}", "HEAD", [Param.new("path", "", "path")]),
 ]
 
 tester = FunctionalTester.new("fixtures/go/http_pathvalue_helper/", {

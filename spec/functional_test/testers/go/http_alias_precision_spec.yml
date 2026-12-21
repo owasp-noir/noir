@@ -1,5 +1,7 @@
 fixture: fixtures/go/http_alias_precision/
-counts: {techs: 1, endpoints: 1}
+counts: {techs: 1, endpoints: 2}
 endpoints:
   - url: "/live"
     method: "GET"
+  - url: "/live"
+    method: "HEAD"

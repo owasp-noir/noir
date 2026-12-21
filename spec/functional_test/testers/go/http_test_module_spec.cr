@@ -6,10 +6,12 @@ require "../../func_spec.cr"
 # test module itself keeps its routes.
 FunctionalTester.new("fixtures/go/http_test_module/", {
   :techs     => 1,
-  :endpoints => 2,
+  :endpoints => 4,
 }, [
   Endpoint.new("/orders/{id}", "GET", [Param.new("id", "", "path")]),
+  Endpoint.new("/orders/{id}", "HEAD", [Param.new("id", "", "path")]),
   Endpoint.new("/health", "GET"),
+  Endpoint.new("/health", "HEAD"),
 ]).perform_tests
 
 FunctionalTester.new("fixtures/go/http_test_module/tests/", {

@@ -6,11 +6,17 @@ require "../../../../src/cli/inspect"
 # that path, so it carries no tag.
 expected_endpoints = [
   Endpoint.new("/exact/", "GET"),
+  Endpoint.new("/exact/", "HEAD"),
   Endpoint.new("/reader/api/0/", "GET"),
+  Endpoint.new("/reader/api/0/", "HEAD"),
   Endpoint.new("/api/v1/users", "GET"),
+  Endpoint.new("/api/v1/users", "HEAD"),
   Endpoint.new("/teams/{team}/assets/", "GET", [Param.new("team", "", "path")]),
+  Endpoint.new("/teams/{team}/assets/", "HEAD", [Param.new("team", "", "path")]),
   Endpoint.new("/teams/{team}/summary/", "GET", [Param.new("team", "", "path")]),
+  Endpoint.new("/teams/{team}/summary/", "HEAD", [Param.new("team", "", "path")]),
   Endpoint.new("/files/{path...}", "GET"),
+  Endpoint.new("/files/{path...}", "HEAD"),
   Endpoint.new("/bridge/{path...}", "CONNECT"),
   Endpoint.new("/bridge-exact/name", "CONNECT"),
   Endpoint.new("/protocol", "TRACE"),
@@ -26,7 +32,7 @@ describe "net/http subtree patterns", tags: "functional" do
   it "tags a subtree pattern, not an exact {$} one, and trace serves only the subtree" do
     endpoints = tester.app.endpoints
     tagged = endpoints.select { |ep| ep.tags.any? { |t| t.name == "go-http-path-type" && t.description == "subtree" } }
-    tagged.map(&.url).sort!.should eq(["/reader/api/0/", "/teams/{team}/assets/"])
+    tagged.map(&.url).uniq!.sort!.should eq(["/reader/api/0/", "/teams/{team}/assets/"])
     Noir::CLI::Inspect.trace(endpoints, "GET", "/reader/api/0/stream/contents").map { |m| {m.endpoint.url, m.matched_by} }.should eq([{"/reader/api/0/", "prefix"}])
     Noir::CLI::Inspect.trace(endpoints, "GET", "/exact/x").should be_empty
     Noir::CLI::Inspect.trace(endpoints, "GET", "/exact/").map(&.matched_by).should eq(["exact"])

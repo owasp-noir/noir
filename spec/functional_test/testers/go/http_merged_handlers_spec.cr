@@ -1,7 +1,7 @@
 require "../../func_spec.cr"
 require "../../../../src/cli/inspect"
 
-expected = [Endpoint.new("/status", "GET")]
+expected = [Endpoint.new("/status", "GET"), Endpoint.new("/status", "HEAD")]
 tester = FunctionalTester.new("fixtures/go/http_merged_handlers/", {
   :techs     => 1,
   :endpoints => expected.size,
@@ -19,7 +19,7 @@ it "reaches each handler of merged ServeMux registrations in live and saved scan
 
     %w[primary secondary].each do |name|
       rows = Noir::CLI::Inspect.reach(endpoints, "http_merged_handlers/#{name}.go", 5, false)
-      rows.map(&.url).should eq(["/status"])
+      rows.map(&.url).uniq!.should eq(["/status"])
       rows.first.nearest_line.should eq(5)
       rows.first.via.map { |via| {via.kind, via.name} }.should eq([{"handler", "#{name}Status"}])
     end
