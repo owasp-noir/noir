@@ -1700,6 +1700,55 @@ module Analyzer::Go
       aliases_by_dir
     end
 
+    # Per-package ServeMux variables are visible across Go files. Limit the
+    # parse pass to files that declare vars and mention a known ServeMux type
+    # alias or constructor, then inspect only other files that could collide
+    # with a discovered package variable name.
+    def package_net_http_mux_vars(file_contents : Hash(String, String),
+                                  type_aliases_by_dir : Hash(String, Set(String))? = nil) : Hash(String, Set(String))
+      files_by_dir = Hash(String, Array(Tuple(String, String))).new
+      file_contents.each do |path, source|
+        (files_by_dir[File.dirname(path)] ||= [] of Tuple(String, String)) << {path, source}
+      end
+
+      type_aliases_by_dir ||= package_net_http_type_aliases(file_contents)
+      mux_vars_by_dir = Hash(String, Set(String)).new
+      files_by_dir.each do |dir, files|
+        type_aliases = type_aliases_by_dir[dir]? || Set(String).new
+        infos = Hash(String, Noir::TreeSitterGoRouteExtractor::NetHTTPPackageMuxVarInfo).new
+        candidate_names = Set(String).new
+        files.each do |path, source|
+          next unless source.includes?("var")
+          direct_candidate = source.includes?("ServeMux") || source.includes?("NewServeMux")
+          alias_candidate = type_aliases.any? { |name| source.includes?(name) }
+          next unless direct_candidate || alias_candidate
+          info = Noir::TreeSitterGoRouteExtractor.extract_net_http_package_mux_var_info(source, type_aliases)
+          infos[path] = info
+          info.mux_vars.each { |name| candidate_names << name }
+        end
+        next if candidate_names.empty?
+
+        files.each do |path, source|
+          next if infos.has_key?(path)
+          next unless source.includes?("var") || source.includes?("type") || source.includes?("const") || source.includes?("func")
+          next unless candidate_names.any? { |name| source.includes?(name) }
+          infos[path] = Noir::TreeSitterGoRouteExtractor.extract_net_http_package_mux_var_info(source, type_aliases)
+        end
+
+        declaration_files = Hash(String, Set(String)).new
+        infos.each do |path, info|
+          info.package_names.each do |name|
+            (declaration_files[name] ||= Set(String).new) << path
+          end
+        end
+        candidate_names.reject! do |name|
+          declaration_files[name]?.try { |paths| paths.size > 1 } || false
+        end
+        mux_vars_by_dir[dir] = candidate_names unless candidate_names.empty?
+      end
+      mux_vars_by_dir
+    end
+
     # Reuse each analyzer instance's Go reads across the string-seed and
     # package-group pre-passes.
     private def cached_go_sources : Hash(String, String)

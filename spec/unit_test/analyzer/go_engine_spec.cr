@@ -19,6 +19,10 @@ class GoEngineSpecHarness < Analyzer::Go::GoEngine
   def test_package_net_http_type_aliases(file_contents : Hash(String, String))
     package_net_http_type_aliases(file_contents)
   end
+
+  def test_package_net_http_mux_vars(file_contents : Hash(String, String))
+    package_net_http_mux_vars(file_contents)
+  end
 end
 
 describe Analyzer::Go::GoEngine do
@@ -196,6 +200,51 @@ describe Analyzer::Go::GoEngine do
       Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(
         files["/app/routes.go"],
         external_serve_mux_type_aliases: aliases["/app"]).should be_empty
+    end
+  end
+
+  describe "#package_net_http_mux_vars" do
+    it "finds package ServeMux values declared in another file" do
+      files = {
+        "/app/routes.go" => <<-GO,
+          package api
+          func register() {
+              mux.HandleFunc("GET /cross-file", live)
+          }
+          GO
+        "/app/mux.go" => <<-GO,
+          package api
+          import stdhttp "net/http"
+          var mux = stdhttp.NewServeMux()
+          GO
+        "/app/typed_mux.go" => <<-GO,
+          package api
+          import "net/http"
+          type Router = http.ServeMux
+          var typed *Router
+          GO
+      }
+
+      mux_vars = harness.test_package_net_http_mux_vars(files)
+
+      mux_vars.should eq({"/app" => Set{"mux", "typed"}})
+      routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(
+        files["/app/routes.go"],
+        external_serve_mux_vars: mux_vars["/app"])
+      routes.map { |route| {route.verb, route.path} }.sort!.should eq([
+        {"HEAD", "/cross-file"},
+        {"GET", "/cross-file"},
+      ].sort)
+    end
+
+    it "drops package mux variables with ambiguous build-tagged declarations" do
+      files = {
+        "/app/routes.go"      => "package api\nfunc register() { mux.HandleFunc(\"GET /ambiguous\", live) }\n",
+        "/app/mux_linux.go"   => "//go:build linux\npackage api\nimport \"net/http\"\nvar mux = http.NewServeMux()\n",
+        "/app/mux_windows.go" => "//go:build windows\npackage api\ntype fakeMux struct{}\nvar mux fakeMux\n",
+      }
+
+      harness.test_package_net_http_mux_vars(files).should be_empty
     end
   end
 

@@ -145,6 +145,7 @@ module Analyzer::Go
       framework_dirs = framework_package_dirs(file_contents, IMPORT_MARKER)
       named_scope = named_handler_scope(file_contents)
       serve_mux_type_aliases = package_net_http_type_aliases(file_contents)
+      serve_mux_vars = package_net_http_mux_vars(file_contents, serve_mux_type_aliases)
       router_fields = package_router_fields(file_contents, {IMPORT_MARKER => ["ServeMux"]}, named_scope.import_dirs, {} of String => Hash(String, String)).fields
       resolver = Noir::GoRequestParamExtractor::Resolver.new(named_scope.bodies, file_contents, named_scope.import_dirs, structs: named_scope.structs)
       # `route_dirs` exists only to bound the two request-param pre-passes
@@ -175,7 +176,8 @@ module Analyzer::Go
           external_functions: ts_function_bodies_for_directory(package_bodies, dir),
           external_methods: ts_controller_method_bodies_for_directory(package_bodies, dir),
           router_fields: router_fields[dir]? || Set(String).new,
-          external_serve_mux_type_aliases: serve_mux_type_aliases[dir]? || Set(String).new
+          external_serve_mux_type_aliases: serve_mux_type_aliases[dir]? || Set(String).new,
+          external_serve_mux_vars: serve_mux_vars[dir]? || Set(String).new
         )
       end
       parallel_analyze(get_files_by_extension(".go")) do |path|
@@ -193,7 +195,8 @@ module Analyzer::Go
           external_functions: external_fns,
           external_methods: external_methods,
           router_fields: router_fields[dir]? || Set(String).new,
-          external_serve_mux_type_aliases: serve_mux_type_aliases[dir]? || Set(String).new
+          external_serve_mux_type_aliases: serve_mux_type_aliases[dir]? || Set(String).new,
+          external_serve_mux_vars: serve_mux_vars[dir]? || Set(String).new
         )
         # With no route in the file the line loop below is a
         # no-op by construction: it only ever appends to

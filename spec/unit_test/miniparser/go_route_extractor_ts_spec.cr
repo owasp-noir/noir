@@ -1828,6 +1828,38 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
+  it "uses package mux vars without leaking through local shadows" do
+    source = <<-GO
+      package api
+      import "net/http"
+      type fakeMux struct{}
+      func (fakeMux) HandleFunc(string, any) {}
+      func register() {
+          mux.HandleFunc("GET /package", live)
+          if true {
+              mux := fakeMux{}
+              mux.HandleFunc("GET /local", live)
+          }
+      }
+      func fakeParameter(mux fakeMux) {
+          mux.HandleFunc("GET /parameter", live)
+      }
+      func serveMuxParameter(mux *http.ServeMux) {
+          alias := mux
+          alias.HandleFunc("GET /parameter-mux", live)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source, external_serve_mux_vars: Set{"mux"})
+
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"GET", "/package"},
+      {"GET", "/parameter-mux"},
+      {"HEAD", "/package"},
+      {"HEAD", "/parameter-mux"},
+    ].sort)
+  end
+
   it "does not resolve a dot-imported ServeMux through a package type shadow" do
     source = <<-GO
       package api

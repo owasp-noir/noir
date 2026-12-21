@@ -255,6 +255,10 @@ module Noir
       type_names : Set(String),
       alias_dependencies : Hash(String, Set(String))
 
+    record NetHTTPPackageMuxVarInfo,
+      mux_vars : Set(String),
+      package_names : Set(String)
+
     # Necessary condition for `extract_net_http_routes` to return
     # anything. Exposed so callers can skip the per-directory pre-passes
     # that only ever feed net/http route resolution.
@@ -267,14 +271,15 @@ module Noir
                                 external_functions : Hash(String, Noir::GoCalleeExtractor::FunctionBody) = Hash(String, Noir::GoCalleeExtractor::FunctionBody).new,
                                 external_methods : Hash(String, Array(Noir::GoCalleeExtractor::FunctionBody)) = Hash(String, Array(Noir::GoCalleeExtractor::FunctionBody)).new,
                                 router_fields : Set(String) = Set(String).new,
-                                external_serve_mux_type_aliases : Set(String) = Set(String).new) : Array(Route)
+                                external_serve_mux_type_aliases : Set(String) = Set(String).new,
+                                external_serve_mux_vars : Set(String) = Set(String).new) : Array(Route)
       routes = [] of Route
       return routes unless net_http_route_source?(source)
 
       Noir::TreeSitter.parse_go(source) do |root|
         http_aliases, httptest_aliases = collect_http_aliases(root, source)
-        next if http_aliases.empty? && external_serve_mux_type_aliases.empty?
-        bindings = collect_net_http_bindings(root, source, http_aliases, httptest_aliases, external_serve_mux_type_aliases)
+        next if http_aliases.empty? && external_serve_mux_type_aliases.empty? && external_serve_mux_vars.empty?
+        bindings = collect_net_http_bindings(root, source, http_aliases, httptest_aliases, external_serve_mux_type_aliases, external_serve_mux_vars)
         name_shadows = bindings[:shadows]
 
         net_http_method_values = Hash(String, String).new
@@ -378,6 +383,70 @@ module Noir
         next NetHTTPPackageTypeInfo.new(external_serve_mux_type_aliases.dup, empty_info.type_names, empty_info.alias_dependencies) if http_aliases.empty? && external_serve_mux_type_aliases.empty?
 
         collect_package_serve_mux_type_info(root, source, http_aliases, external_serve_mux_type_aliases)
+      end || empty_info
+    end
+
+    # Package-level ServeMux values can be initialized in a different file
+    # from their registrations. Return their names and every package var name
+    # so the analyzer can reject build-tagged declarations that collide.
+    def extract_net_http_package_mux_var_info(source : String,
+                                              external_serve_mux_type_aliases : Set(String) = Set(String).new) : NetHTTPPackageMuxVarInfo
+      empty_info = NetHTTPPackageMuxVarInfo.new(Set(String).new, Set(String).new)
+      return empty_info unless source.includes?("var") || source.includes?("type") || source.includes?("const") || source.includes?("func")
+
+      Noir::TreeSitter.parse_go(source) do |root|
+        http_aliases, httptest_aliases = collect_http_aliases(root, source)
+        bindings = collect_net_http_bindings(root, source, http_aliases, httptest_aliases, external_serve_mux_type_aliases)
+        vars = bindings[:vars].dup
+        root_scope = LibTreeSitter.ts_node_start_byte(root).to_i...LibTreeSitter.ts_node_end_byte(root).to_i
+        mux_vars = Set(String).new
+        package_names = Set(String).new
+        Noir::TreeSitter.each_named_child(root) do |declaration|
+          declaration_type = Noir::TreeSitter.node_type(declaration)
+          case declaration_type
+          when "function_declaration"
+            if name = Noir::TreeSitter.field(declaration, "name")
+              package_names << Noir::TreeSitter.node_text(name, source)
+            end
+          when "var_declaration", "const_declaration", "type_declaration"
+            Noir::TreeSitter.each_named_child(declaration) do |spec|
+              spec_type = Noir::TreeSitter.node_type(spec)
+              next unless spec_type.in?("var_spec", "const_spec", "type_spec", "type_alias")
+              name_node = Noir::TreeSitter.field(spec, "name") || next
+              names = [] of LibTreeSitter::TSNode
+              if Noir::TreeSitter.node_type(name_node) == "identifier"
+                names << name_node
+              else
+                Noir::TreeSitter.each_named_child(name_node) do |child|
+                  names << child if Noir::TreeSitter.node_type(child) == "identifier"
+                end
+              end
+              names.each { |name| package_names << Noir::TreeSitter.node_text(name, source) }
+              next unless declaration_type == "var_declaration" && spec_type == "var_spec"
+
+              values_node = Noir::TreeSitter.field(spec, "value")
+              values = [] of LibTreeSitter::TSNode
+              if values_node
+                if Noir::TreeSitter.node_type(values_node) == "expression_list"
+                  Noir::TreeSitter.each_named_child(values_node) { |value| values << value }
+                else
+                  values << values_node
+                end
+              end
+              type = Noir::TreeSitter.field(spec, "type")
+              type_is_mux = type ? serve_mux_type?(type, source, http_aliases, bindings[:type_aliases], Hash(String, Array(ServeMuxTypeBinding)).new, bindings[:shadows]) : false
+              offset = LibTreeSitter.ts_node_end_byte(spec).to_i
+              names.each_with_index do |variable_node, index|
+                name = Noir::TreeSitter.node_text(variable_node, source)
+                value = values[index]?
+                is_mux = (value ? serve_mux_rhs?(value, source, http_aliases, bindings[:type_aliases], Hash(String, Array(ServeMuxTypeBinding)).new, vars, bindings[:params], bindings[:shadows]) : false) || type_is_mux
+                (vars[name] ||= [] of Tuple(Range(Int32, Int32), Int32, Bool)) << {root_scope, offset, is_mux}
+                mux_vars << name if is_mux
+              end
+            end
+          end
+        end
+        NetHTTPPackageMuxVarInfo.new(mux_vars, package_names)
       end || empty_info
     end
 
@@ -594,15 +663,17 @@ module Noir
                                           source : String,
                                           http_aliases : Set(String),
                                           httptest_aliases : Set(String),
-                                          external_serve_mux_type_aliases : Set(String) = Set(String).new)
+                                          external_serve_mux_type_aliases : Set(String) = Set(String).new,
+                                          external_serve_mux_vars : Set(String) = Set(String).new)
       relevant_names = net_http_relevant_names(http_aliases, httptest_aliases)
+      external_serve_mux_vars.each { |name| relevant_names << name }
       shadows = Hash(String, Array(GoNameShadow)).new
       params = Hash(String, Array(Range(Int32, Int32))).new
       type_alias_targets = Hash(String, Tuple(String, Int32)).new
       local_type_alias_nodes = [] of LocalServeMuxTypeDeclaration
       parameter_nodes = [] of LibTreeSitter::TSNode
       assignment_nodes = [] of LibTreeSitter::TSNode
-      receiver_names = Set(String).new
+      receiver_names = external_serve_mux_vars.dup
       receiver_candidates = [] of Tuple(String, Int32)
       alias_sources = Hash(String, Array(String)).new
       root_scope = LibTreeSitter.ts_node_start_byte(root).to_i...LibTreeSitter.ts_node_end_byte(root).to_i
@@ -611,6 +682,8 @@ module Noir
         collect_go_name_shadow(node, node_type, root, source, relevant_names, shadows)
         case node_type
         when "parameter_declaration"
+          parameter_nodes << node
+        when "receiver"
           parameter_nodes << node
         when "type_spec", "type_alias"
           if name = Noir::TreeSitter.field(node, "name")
@@ -706,8 +779,45 @@ module Noir
       end
 
       vars = Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))).new
+      external_serve_mux_vars.each do |name|
+        (vars[name] ||= [] of Tuple(Range(Int32, Int32), Int32, Bool)) << {root_scope, root_scope.begin, true}
+      end
+      # A function parameter can shadow a package mux even when its type is
+      # unknown. Seed that scope before assignments so `mux = fake` updates
+      # the local binding instead of the package-level mux.
+      parameter_nodes.each do |node|
+        name = Noir::TreeSitter.field(node, "name") || next
+        names = [] of LibTreeSitter::TSNode
+        if Noir::TreeSitter.node_type(name) == "identifier"
+          names << name
+        else
+          Noir::TreeSitter.each_named_child(name) { |child| names << child if Noir::TreeSitter.node_type(child) == "identifier" }
+        end
+        scope = serve_mux_scope(node, root)
+        offset = LibTreeSitter.ts_node_end_byte(node).to_i
+        names.each do |name_node|
+          name = Noir::TreeSitter.node_text(name_node, source)
+          next unless external_serve_mux_vars.includes?(name)
+          row = Noir::TreeSitter.node_start_row(node)
+          is_mux = params[name]?.try(&.any?(&.includes?(row))) || false
+          (vars[name] ||= [] of Tuple(Range(Int32, Int32), Int32, Bool)) << {scope, offset, is_mux}
+        end
+      end
       assignment_nodes.each do |node|
         collect_serve_mux_assignment(node, root, source, http_aliases, mux_type_aliases, local_type_aliases, receiver_names, vars, params, shadows)
+      end
+      # Constants and local types can shadow a package mux without producing
+      # an assignment binding. Mask those names unless a local variable or
+      # parameter binding was already collected for the same scope.
+      external_serve_mux_vars.each do |name|
+        shadows[name]?.try do |name_shadows|
+          name_shadows.each do |scope, offset|
+            next if scope == root_scope
+            local_binding = vars[name]?.try(&.any? { |binding| binding[0] == scope && binding[1] <= offset }) || false
+            next if local_binding
+            (vars[name] ||= [] of Tuple(Range(Int32, Int32), Int32, Bool)) << {scope, offset, false}
+          end
+        end
       end
       {shadows: shadows, params: params, vars: vars, type_aliases: mux_type_aliases}
     end
