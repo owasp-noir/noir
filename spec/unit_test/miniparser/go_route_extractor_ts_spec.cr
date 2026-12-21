@@ -1888,6 +1888,38 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
+  it "tracks dereferenced ServeMux allocations and aliases" do
+    source = <<-GO
+      package main
+      import "net/http"
+      type fakeMux struct{}
+      func (fakeMux) HandleFunc(string, any) {}
+      func dereferenced() {
+          direct := *http.NewServeMux()
+          direct.HandleFunc("GET /dereferenced", live)
+
+          allocated := *new(http.ServeMux)
+          allocated.HandleFunc("POST /dereferenced-new", live)
+
+          pointer := http.NewServeMux()
+          value := *pointer
+          value.HandleFunc("POST /dereferenced-alias", live)
+
+          fakePointer := &fakeMux{}
+          fake := *fakePointer
+          fake.HandleFunc("GET /dereferenced-fake", live)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |route| {route.verb, route.path} }.sort!.should eq([
+      {"HEAD", "/dereferenced"},
+      {"GET", "/dereferenced"},
+      {"POST", "/dereferenced-new"},
+      {"POST", "/dereferenced-alias"},
+    ].sort)
+  end
+
   it "uses package mux vars without leaking through local shadows" do
     source = <<-GO
       package api
