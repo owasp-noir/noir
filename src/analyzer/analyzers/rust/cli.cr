@@ -10,9 +10,6 @@ module Analyzer::Rust
   # clap / structopt / argh derive macros and the getopts builder API
   # (`Options::new()` + `opts.optopt`/`optflag`/`optflagopt`/`optmulti`/`reqopt`).
   #
-  # Scope note: a `#[command(flatten)]` struct's flags currently surface on
-  # the root rather than on the command that flattens it.
-  #
   # Line-scan analyzer (Go/Python CLI house style) with a cross-file
   # URL-merge, instead of the tree-sitter analyze_file path the HTTP Rust
   # analyzers use. Subclasses Analyzer directly (RustEngine#analyze_file is
@@ -44,10 +41,12 @@ module Analyzer::Rust
       # A `#[command(flatten)]` / `#[command(subcommand)]` / `#[arg(skip)]`
       # field is not an argument of its own struct.
       getter? pending_non_arg = false
+      getter? pending_flatten = false
       getter pending_attrs : Array(Tuple(Symbol, String))
 
       @in_block_comment = false
       @pending_non_arg = false
+      @pending_flatten = false
       @in_attr = false
       @attr_depth = 0
       @attr_buf = IO::Memory.new
@@ -158,9 +157,19 @@ module Analyzer::Rust
         if attr.matches?(SUBCOMMAND_ATTR_RE) && attr.gsub(QUOTED_RE, "").matches?(SUBCOMMAND_ATTR_RE)
           @pending_subcommand = true
         end
-        if attr.gsub(QUOTED_RE, "").matches?(/#\[\s*(?:command|clap|structopt|arg)\s*\([^\]]*\b(?:subcommand|flatten|skip)\b/)
+        unquoted = attr.gsub(QUOTED_RE, "")
+        if unquoted.matches?(/#\[\s*(?:command|clap|structopt)\s*\([^\]]*\bflatten\b/)
+          @pending_flatten = true
+        end
+        if unquoted.matches?(/#\[\s*(?:command|clap|structopt|arg)\s*\([^\]]*\b(?:subcommand|flatten|skip)\b/)
           @pending_non_arg = true
         end
+      end
+
+      def consume_flatten : Bool
+        val = @pending_flatten
+        @pending_flatten = false
+        val
       end
 
       def consume_subcommand : Bool
@@ -184,6 +193,7 @@ module Analyzer::Rust
       def clear_attrs
         @pending_attrs.clear
         @pending_non_arg = false
+        @pending_flatten = false
       end
 
       def reset_for_new_item
@@ -191,6 +201,7 @@ module Analyzer::Rust
         @pending_command_name = nil
         @pending_subcommand = false
         @pending_non_arg = false
+        @pending_flatten = false
       end
     end
 
@@ -501,8 +512,10 @@ module Analyzer::Rust
       tree = ClapTree.new
 
       # Pass 1: Subcommand enums, Args structs and the Args and Parser
-      # structs' `#[command(subcommand)]` field types.
-      parser_fields = [] of Tuple(String, String) # {field type, path}
+      # structs' `#[command(subcommand)]` and `#[command(flatten)]` fields.
+      parser_fields = [] of Tuple(String, String)               # {field type, path}
+      parser_flatten_fields = [] of Tuple(String, String)       # {field type, path}
+      args_flatten_fields = [] of Tuple(String, String, String) # {parent key, field type, path}
       rs_sources.each do |path, _content, lines|
         tree.binaries[path] = rust_binary_name(cargo, path)
         scanner = AttributeScanner.new
@@ -513,6 +526,7 @@ module Analyzer::Rust
           code = scanner.process_line(line)
           next if code.empty?
           subcommand_field = scanner.consume_subcommand
+          flatten_field = scanner.consume_flatten
 
           if m = code.match(ITEM_RE)
             derive = scanner.consume_derive
@@ -532,6 +546,12 @@ module Analyzer::Rust
               tree.args_subcommand[args] = fm[1]
             elsif in_parser
               parser_fields << {fm[1], path}
+            end
+          elsif flatten_field && (fm = code.match(SUBCOMMAND_FIELD_RE))
+            if args = current_args
+              args_flatten_fields << {args, fm[1], path}
+            elsif in_parser
+              parser_flatten_fields << {fm[1], path}
             end
           end
         end
@@ -615,10 +635,44 @@ module Analyzer::Rust
       tree.enums.each do |key, binary|
         walk_clap_tree(tree, children, key, "cli://#{binary}", [key]) unless tree.enum_bases.has_key?(key)
       end
+
+      flatten_children = {} of String => Array(String)
+      parser_flatten_fields.each do |type, path|
+        next unless args = resolve_clap_item(tree, tree.args_index, type, path)
+        urls = tree.args_urls[args] ||= [] of String
+        root_url = "cli://#{tree.binaries[path]}"
+        urls << root_url if urls.size < MAX_COMMAND_BASES && !urls.includes?(root_url)
+      end
+      args_flatten_fields.each do |parent, type, path|
+        next unless child = resolve_clap_item(tree, tree.args_index, type, path)
+        next if parent == child
+        (flatten_children[parent] ||= [] of String) << child
+      end
+
       args_links.each do |args, parent, name|
         urls = tree.args_urls[args] ||= [] of String
-        tree.enum_bases[parent].each { |base| urls << "#{base}/#{name}" }
-        urls.uniq!
+        tree.enum_bases[parent].each do |base|
+          url = "#{base}/#{name}"
+          urls << url if urls.size < MAX_COMMAND_BASES && !urls.includes?(url)
+        end
+      end
+
+      # Propagate each known URL through flatten edges once. The queue handles
+      # nested/shared Args and terminates on cycles through URL deduplication.
+      flatten_queue = [] of Tuple(String, String)
+      tree.args_urls.each do |args, urls|
+        urls.each { |url| flatten_queue << {args, url} }
+      end
+      queue_index = 0
+      while queue_index < flatten_queue.size
+        parent, url = flatten_queue[queue_index]
+        queue_index += 1
+        (flatten_children[parent]? || [] of String).each do |child|
+          urls = tree.args_urls[child] ||= [] of String
+          next if urls.includes?(url) || urls.size >= MAX_COMMAND_BASES
+          urls << url
+          flatten_queue << {child, url}
+        end
       end
 
       tree
@@ -693,7 +747,10 @@ module Analyzer::Rust
                 current_enum_bases = tree.enum_bases[key]? || [root_url]
                 current_cmds = current_enum_bases
               elsif kind == :args
-                current_cmds = tree.args_urls[key]? || [root_url]
+                # argh uses `FromArgs` on its top-level parser as well as on
+                # its nested argument structs. Preserve its existing root
+                # behavior; Clap `Args` structs need an explicit parent URL.
+                current_cmds = derive.includes?("FromArgs") ? [root_url] : (tree.args_urls[key]? || [] of String)
               else
                 current_cmds = [root_url]
               end
