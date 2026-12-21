@@ -747,7 +747,10 @@ module Analyzer::Rust
                 current_enum_bases = tree.enum_bases[key]? || [root_url]
                 current_cmds = current_enum_bases
               elsif kind == :args
-                current_cmds = tree.args_urls[key]? || [] of String
+                # argh uses `FromArgs` on its top-level parser as well as on
+                # its nested argument structs. Preserve its existing root
+                # behavior; Clap `Args` structs need an explicit parent URL.
+                current_cmds = derive.includes?("FromArgs") ? [root_url] : (tree.args_urls[key]? || [] of String)
               else
                 current_cmds = [root_url]
               end

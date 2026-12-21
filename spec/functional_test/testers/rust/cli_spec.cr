@@ -141,6 +141,14 @@ describe "rust CLI clap flatten" do
   end
 end
 
+# --- argh: top-level FromArgs remains a root CLI ---------------------------
+argh_root_endpoints = [build.call("cli://arghdemo", [Param.new("verbose", "", "flag")])]
+
+FunctionalTester.new("fixtures/rust/cli_argh_root/", {
+  :techs     => 1,
+  :endpoints => argh_root_endpoints.size,
+}, argh_root_endpoints).perform_tests
+
 # --- clap: a cycle back to the top-level enum ------------------------------
 # `As(AsArgs)` holds `Commands` again, so every enum is nested by some
 # variant; the Parser's subcommand field still anchors the tree.

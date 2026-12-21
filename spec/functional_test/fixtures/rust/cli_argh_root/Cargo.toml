@@ -1,0 +1,6 @@
+[package]
+name = "arghdemo"
+version = "0.1.0"
+
+[dependencies]
+argh = "0.1"
