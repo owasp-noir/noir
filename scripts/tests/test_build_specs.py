@@ -57,12 +57,30 @@ esac
         self.write("src/ext/parser.o")
         self.assertEqual(self.build(), 1)
         for count, name in enumerate(("src/app.cr", "src/catalog.yml", "src/ext/parser.c",
-                                      "spec/unit_test/app_spec.cr", "lib/foo/src/foo.cr",
-                                      "scripts/helper.cr", "shard.lock"), 2):
+                                      "spec/unit_test/app_spec.cr", "spec/support/data_testers.cr",
+                                      "lib/foo/src/foo.cr", "scripts/helper.cr", "shard.lock"), 2):
             self.write(name, "changed")
             self.assertEqual(self.build(), count, name)
         (self.root / "src/app.cr").unlink()
         self.assertEqual(self.build(), count + 1)
+
+    def test_partial_last_chunk_invalidates_with_same_size_and_mtime(self):
+        path = self.write("src/nested/parser.c", "a" * (256 * 1024) + "b")
+        self.assertEqual(self.build(), 1)
+        modified = path.stat().st_mtime_ns
+        with path.open("r+b") as source:
+            source.seek(-1, os.SEEK_END)
+            source.write(b"c")
+        os.utime(path, ns=(modified, modified))
+        self.assertEqual(self.build(), 2)
+        self.assertEqual(self.build(), 2)
+
+    def test_link_in_filtered_tree_disables_reuse_without_following_it(self):
+        root = self.root / "spec/unit_test"
+        root.mkdir()
+        (root / "cycle").symlink_to(root, target_is_directory=True)
+        self.assertEqual(self.build(), 1)
+        self.assertEqual(self.build(), 2)
 
     def test_cache_hit_still_runs_both_test_groups(self):
         for _ in range(2):
