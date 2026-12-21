@@ -1828,6 +1828,17 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
+  it "does not resolve a dot-imported ServeMux through a package type shadow" do
+    source = <<-GO
+      package api
+      import . "net/http"
+      type ServeMux struct{}
+      type Mux = ServeMux
+      GO
+
+    Noir::TreeSitterGoRouteExtractor.extract_net_http_type_aliases(source).should be_empty
+  end
+
   it "does not treat a shadowed net/http import as the package" do
     source = <<-GO
       package main
