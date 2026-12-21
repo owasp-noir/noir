@@ -1810,6 +1810,24 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
+  it "uses ServeMux aliases exported from other package files" do
+    route_source = <<-GO
+      package api
+      func register(mux *Router) {
+          mux.HandleFunc("GET /cross-file", live)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(
+      route_source,
+      external_serve_mux_type_aliases: Set{"Mux", "Router"})
+
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"HEAD", "/cross-file"},
+      {"GET", "/cross-file"},
+    ].sort)
+  end
+
   it "does not treat a shadowed net/http import as the package" do
     source = <<-GO
       package main

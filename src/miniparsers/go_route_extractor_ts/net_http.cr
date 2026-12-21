@@ -261,14 +261,15 @@ module Noir
                                 external_string_values : Hash(String, String) = Hash(String, String).new,
                                 external_functions : Hash(String, Noir::GoCalleeExtractor::FunctionBody) = Hash(String, Noir::GoCalleeExtractor::FunctionBody).new,
                                 external_methods : Hash(String, Array(Noir::GoCalleeExtractor::FunctionBody)) = Hash(String, Array(Noir::GoCalleeExtractor::FunctionBody)).new,
-                                router_fields : Set(String) = Set(String).new) : Array(Route)
+                                router_fields : Set(String) = Set(String).new,
+                                external_serve_mux_type_aliases : Set(String) = Set(String).new) : Array(Route)
       routes = [] of Route
       return routes unless net_http_route_source?(source)
 
       Noir::TreeSitter.parse_go(source) do |root|
         http_aliases, httptest_aliases = collect_http_aliases(root, source)
-        next if http_aliases.empty?
-        bindings = collect_net_http_bindings(root, source, http_aliases, httptest_aliases)
+        next if http_aliases.empty? && external_serve_mux_type_aliases.empty?
+        bindings = collect_net_http_bindings(root, source, http_aliases, httptest_aliases, external_serve_mux_type_aliases)
         name_shadows = bindings[:shadows]
 
         net_http_method_values = Hash(String, String).new
@@ -350,6 +351,21 @@ module Noir
         routes = suppress_overridden_head_routes(routes)
       end
       routes
+    end
+
+    # Package-level aliases can be declared in a different Go file from the
+    # routes that use them. The analyzer calls this only for candidate type
+    # files, then passes the resulting package aliases to each route file.
+    def extract_net_http_type_aliases(source : String,
+                                      external_serve_mux_type_aliases : Set(String) = Set(String).new) : Set(String)
+      return Set(String).new unless source.includes?("type")
+
+      Noir::TreeSitter.parse_go(source) do |root|
+        http_aliases, httptest_aliases = collect_http_aliases(root, source)
+        next external_serve_mux_type_aliases.dup if http_aliases.empty? && external_serve_mux_type_aliases.empty?
+
+        collect_net_http_bindings(root, source, http_aliases, httptest_aliases, external_serve_mux_type_aliases)[:type_aliases]
+      end || Set(String).new
     end
 
     # An explicit HEAD pattern is more specific than a GET pattern for the
@@ -514,7 +530,8 @@ module Noir
     private def collect_net_http_bindings(root : LibTreeSitter::TSNode,
                                           source : String,
                                           http_aliases : Set(String),
-                                          httptest_aliases : Set(String))
+                                          httptest_aliases : Set(String),
+                                          external_serve_mux_type_aliases : Set(String) = Set(String).new)
       relevant_names = net_http_relevant_names(http_aliases, httptest_aliases)
       shadows = Hash(String, Array(GoNameShadow)).new
       params = Hash(String, Array(Range(Int32, Int32))).new
@@ -596,7 +613,7 @@ module Noir
         end
       end
 
-      mux_type_aliases = collect_serve_mux_type_aliases(type_alias_targets, http_aliases, shadows)
+      mux_type_aliases = collect_serve_mux_type_aliases(type_alias_targets, http_aliases, shadows, external_serve_mux_type_aliases)
       local_type_aliases = Hash(String, Array(ServeMuxTypeBinding)).new
       # Resolve local types in source order so aliases can refer to earlier
       # declarations while nested scopes can shadow their parents.
@@ -629,13 +646,14 @@ module Noir
       assignment_nodes.each do |node|
         collect_serve_mux_assignment(node, root, source, http_aliases, mux_type_aliases, local_type_aliases, receiver_names, vars, params, shadows)
       end
-      {shadows: shadows, params: params, vars: vars}
+      {shadows: shadows, params: params, vars: vars, type_aliases: mux_type_aliases}
     end
 
     private def collect_serve_mux_type_aliases(targets : Hash(String, Tuple(String, Int32)),
                                                http_aliases : Set(String),
-                                               shadows : Hash(String, Array(GoNameShadow))) : Set(String)
-      aliases = Set(String).new
+                                               shadows : Hash(String, Array(GoNameShadow)),
+                                               external_type_aliases : Set(String) = Set(String).new) : Set(String)
+      aliases = external_type_aliases.dup
       no_local_type_aliases = Hash(String, Array(ServeMuxTypeBinding)).new
       changed = true
       while changed
