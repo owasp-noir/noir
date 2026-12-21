@@ -1,6 +1,8 @@
 require "../../spec_helper"
 require "../../../src/output_builder/diff"
+require "../../../src/output_builder/html"
 require "../../../src/output_builder/json"
+require "../../../src/output_builder/postman"
 require "../../../src/output_builder/sarif"
 require "../../../src/output_builder/toml"
 require "toml"
@@ -32,6 +34,20 @@ private def check_report_writes(builder, entries)
   sink.to_s.should contain("/café/511")
 end
 
+private def with_report_template(template : String, &)
+  home = File.tempname("noir-report-home")
+  Dir.mkdir(home)
+  previous = ENV["NOIR_HOME"]?
+  begin
+    ENV["NOIR_HOME"] = home
+    File.write(File.join(home, "report-template.html"), template)
+    yield home
+  ensure
+    previous ? (ENV["NOIR_HOME"] = previous) : ENV.delete("NOIR_HOME")
+    FileUtils.rm_rf(home)
+  end
+end
+
 describe "Streaming reports" do
   it "writes many small records in batches and preserves the final newline" do
     entries = Array.new(512) { |i| Endpoint.new("/café/#{i}", "GET") }
@@ -39,6 +55,68 @@ describe "Streaming reports" do
     check_report_writes(OutputBuilderJson.new(options), entries)
     check_report_writes(OutputBuilderToml.new(options), entries)
     check_report_writes(OutputBuilderSarif.new(options), entries)
+  end
+
+  it "streams HTML cards in group order without buffering the section" do
+    with_report_template("<%= noir_endpoints %>") do
+      entries = Array.new(100) { |i| Endpoint.new(i.even? ? "/b/#{i}" : "/a/#{i}", "GET") }
+      builder = OutputBuilderHtml.new(create_test_options)
+      builder.io = sink = ReportSink.new
+      builder.print(entries)
+
+      sink.largest_write.should be < IO::DEFAULT_BUFFER_SIZE
+      html = sink.to_s
+      urls = html.scan(/data-url="([^"]+)"/).map(&.[1])
+      urls.should eq(entries.select(&.url.starts_with?("/a/")).map(&.url) + entries.select(&.url.starts_with?("/b/")).map(&.url))
+      html.should end_with("</section>\n")
+    end
+  end
+
+  it "keeps literal template text and repeated slots when stdout breaks" do
+    with_report_template("서문\e[31m<%= noir_summary %>중간<%= noir_summary %><%= noir_unknown %>끝") do |home|
+      output = File.join(home, "out.html")
+      options = create_test_options
+      options["output"] = YAML::Any.new(output)
+      builder = OutputBuilderHtml.new(options)
+      builder.io = sink = ReportSink.new(Errno::EPIPE)
+      begin
+        builder.print([Endpoint.new("/omitted", "GET")])
+        sink.to_s.should eq("서문\e[31m")
+        sink.writes.should eq(2)
+        saved = File.read(output)
+        saved.should start_with("서문<dl")
+        saved.should contain("</dl>\n중간<dl")
+        saved.should end_with("</dl>\n<%= noir_unknown %>끝\n")
+        saved.should_not contain("/omitted")
+      ensure
+        NoirOutputFiles.reset
+      end
+    end
+  end
+
+  it "does not restart a custom HTML report on a write error" do
+    with_report_template("intro<%= noir_endpoints %>") do
+      builder = OutputBuilderHtml.new(create_test_options)
+      builder.io = sink = ReportSink.new(Errno::ENOSPC)
+      expect_raises(IO::Error) { builder.print([] of Endpoint) }
+      sink.to_s.should eq("intro")
+    end
+  end
+
+  it "keeps Postman items in order across batches and closes the collection" do
+    builder = OutputBuilderPostman.new(create_test_options)
+    builder.io = sink = ReportSink.new
+    entries = Array.new(512) { |i| Endpoint.new("/item/#{i}", "GET") }
+    entries << Endpoint.new("/last", "ANY")
+    builder.print(entries)
+
+    sink.writes.should be > 1
+    report = JSON.parse(sink.to_s)
+    report.as_h.keys.should eq(%w[info item variable])
+    items = report["item"].as_a
+    items.first(512).map(&.["name"].as_s).should eq((0...512).map { |i| "GET /item/#{i}" })
+    items.skip(512).map(&.["request"]["method"].as_s).should eq(WILDCARD_HTTP_METHODS)
+    sink.to_s.should eq(report.to_pretty_json + "\n")
   end
 
   it "finishes the saved JSON after the pipe closes in the middle of the report" do
