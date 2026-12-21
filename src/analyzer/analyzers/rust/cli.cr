@@ -223,8 +223,8 @@ module Analyzer::Rust
     RAW_ARGS_ASSIGN_RE       = /\b([A-Za-z_]\w*)\s*=(?!=|>)/
     RAW_ARGS_COLLECT_RE      = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
     RAW_ARGS_ITER_INIT_RE    = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*;/
-    RAW_ARGS_ITER_NEXT_RE    = /\b([A-Za-z_]\w*)\s*\.\s*next\s*\(\s*\)/
-    RAW_ARGS_ITER_NTH_RE     = /\b([A-Za-z_]\w*)\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
+    RAW_ARGS_ITER_NEXT_RE    = /\b([A-Za-z_]\w*)\s*\.\s*(?:by_ref\s*\(\s*\)\s*\.\s*)?next\s*\(\s*\)/
+    RAW_ARGS_ITER_NTH_RE     = /\b([A-Za-z_]\w*)\s*\.\s*(?:by_ref\s*\(\s*\)\s*\.\s*)?nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_VECTOR_ALIAS_RE = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*([A-Za-z_]\w*)(?:\s*\.\s*clone\s*\(\s*\))?\s*;/
     RAW_ARGS_VECTOR_NTH_RE   = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_VECTOR_NEXT_RE  = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*next\s*\(\s*\)/
