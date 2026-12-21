@@ -109,18 +109,19 @@ docs-i18n-check:
 docs-dependencies:
     brew install hahwul/hwaro/hwaro
 
-# The Ameba shard ships source only, so running it means compiling it: about
-# two minutes here and 126s of CI's 155s lint job. Build it once and the
-# recipes below use the binary instead. CI caches the same binary keyed on
-# shard.lock. `check` and `fix` build it on first use (e.g. in a fresh
-# worktree) rather than falling back to the shebang script, which recompiles
-# Ameba on every invocation.
+# Build a local entry point for the pinned Ameba shard. Only check opts into
+# its clean-file cache. CI builds the upstream CLI directly and runs in full.
 #
 # Build the pinned Ameba linter into bin/ameba.
 [group('development')]
 ameba-build:
     mkdir -p bin
-    scripts/compile_gate.sh crystal build lib/ameba/bin/ameba.cr -o bin/ameba
+    scripts/compile_gate.sh crystal build scripts/ameba_check.cr -o bin/ameba
+
+_ensure-ameba:
+    @if [ ! -x bin/ameba ] || [ scripts/ameba_check.cr -nt bin/ameba ] || [ shard.lock -nt bin/ameba ]; then \
+        just ameba-build; \
+    fi
 
 # Auto-format code and fix lint issues.
 [group('development')]
@@ -128,17 +129,17 @@ fix:
     #!/usr/bin/env bash
     set -euo pipefail
     crystal tool format
-    [ -x bin/ameba ] || just ameba-build
+    just _ensure-ameba
     ./bin/ameba --fix
 
-# Check code format and lint without changes.
+# Check formatting and lint (NOIR_LINT_CACHE=0 runs all rules on every file).
 [group('development')]
 check:
     #!/usr/bin/env bash
     set -euo pipefail
     crystal tool format --check
-    [ -x bin/ameba ] || just ameba-build
-    ./bin/ameba
+    just _ensure-ameba
+    NOIR_LINT_CACHE="${NOIR_LINT_CACHE:-1}" ./bin/ameba
 
 # Compiling src/ is nearly the whole cost of a spec run, and that cost does not
 # grow when both suites go into one program: unit alone compiles in ~20s and
