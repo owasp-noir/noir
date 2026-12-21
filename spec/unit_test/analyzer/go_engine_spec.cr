@@ -158,6 +158,45 @@ describe Analyzer::Go::GoEngine do
         {"GET", "/cross-file"},
       ].sort)
     end
+
+    it "drops ambiguous build-tagged aliases and chains that depend on them" do
+      files = {
+        "/app/routes.go" => <<-GO,
+          package api
+          func register(mux *Router) {
+              mux.HandleFunc("GET /ambiguous", live)
+          }
+          GO
+        "/app/mux_linux.go" => <<-GO,
+          //go:build linux
+          package api
+          import stdhttp "net/http"
+          type Mux = stdhttp.ServeMux
+          GO
+        "/app/mux_windows.go" => <<-GO,
+          //go:build windows
+          package api
+          type fakeMux struct{}
+          type Mux = fakeMux
+          GO
+        "/app/router_alias.go" => <<-GO,
+          package api
+          type Router = Mux
+          GO
+        "/app/independent_alias.go" => <<-GO,
+          package api
+          import "net/http"
+          type Independent = http.ServeMux
+          GO
+      }
+
+      aliases = harness.test_package_net_http_type_aliases(files)
+
+      aliases.should eq({"/app" => Set{"Independent"}})
+      Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(
+        files["/app/routes.go"],
+        external_serve_mux_type_aliases: aliases["/app"]).should be_empty
+    end
   end
 
   describe ".strip_comments" do

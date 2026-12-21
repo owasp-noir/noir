@@ -1641,6 +1641,8 @@ module Analyzer::Go
         aliases = Set(String).new
         processed_aliases = Hash(String, Set(String)).new
         direct_sources = Set(String).new
+        type_declaration_files = Hash(String, Set(String)).new
+        alias_dependencies = Hash(String, Set(String)).new
         loop do
           changed = false
           sources.each do |path, source|
@@ -1651,20 +1653,48 @@ module Analyzer::Go
             direct_source = source.includes?("ServeMux") && !direct_sources.includes?(path)
             next if !direct_source && new_dependencies.empty?
 
-            discovered = Noir::TreeSitterGoRouteExtractor.extract_net_http_type_aliases(source, aliases)
+            info = Noir::TreeSitterGoRouteExtractor.extract_net_http_package_type_info(source, aliases)
             direct_sources << path if direct_source
             processed ||= processed_aliases[path] = Set(String).new
             new_dependencies.each { |name| processed << name }
-            discovered.each do |name|
+            info.aliases.each do |name|
               processed << name if source.includes?(name)
             end
-            if discovered.size > aliases.size
-              aliases = discovered
+            info.type_names.each do |name|
+              (type_declaration_files[name] ||= Set(String).new) << path
+            end
+            info.alias_dependencies.each do |name, dependencies|
+              (alias_dependencies[name] ||= Set(String).new).concat(dependencies)
+            end
+            if info.aliases.size > aliases.size
+              aliases = info.aliases
               changed = true
             end
           end
           break unless changed
         end
+        # Mutually exclusive build-tagged files can declare the same type
+        # name with different underlying types. Drop those aliases and any
+        # aliases that depend on them, while keeping independent names.
+        ambiguous_types = Set(String).new
+        aliases.each do |name|
+          if type_declaration_files[name]?.try { |paths| paths.size > 1 }
+            ambiguous_types << name
+          end
+        end
+        loop do
+          changed = false
+          alias_dependencies.each do |name, dependencies|
+            next unless aliases.includes?(name)
+            next unless dependencies.any? { |dependency| ambiguous_types.includes?(dependency) }
+            unless ambiguous_types.includes?(name)
+              ambiguous_types << name
+              changed = true
+            end
+          end
+          break unless changed
+        end
+        aliases.subtract(ambiguous_types)
         aliases_by_dir[dir] = aliases unless aliases.empty?
       end
       aliases_by_dir
