@@ -214,8 +214,14 @@ module Analyzer::Rust
     private record ClapBuilderCommand, node : LibTreeSitter::TSNode, name : String
 
     # builtin.
-    ENV_VAR_RE  = /\b(?:std::)?env::var(?:_os)?\s*\(\s*"([^"]+)"/
-    ENV_ARGS_RE = /\b(?:std::)?env::args(?:_os)?\s*\(/
+    ENV_VAR_RE          = /\b(?:std::)?env::var(?:_os)?\s*\(\s*"([^"]+)"/
+    ENV_ARGS_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(/
+    RAW_ARGS_NTH_RE     = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
+    RAW_ARGS_SKIP_RE    = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)/
+    RAW_ARGS_COLLECT_RE = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*collect\s*\(/
+    RAW_ARGS_INDEX_RE   = /\b([A-Za-z_]\w*)\s*\[\s*([1-9]\d*)\s*\]/
+    RAW_ARGS_GET_RE     = /\b([A-Za-z_]\w*)\s*\.\s*get\s*\(\s*([1-9]\d*)\s*\)/
+    RAW_ARGS_SLICE_RE   = /\b([A-Za-z_]\w*)\s*\[\s*([1-9]\d*)\s*\.\./
 
     # getopts: a flat (no-subcommand) builder API. `let mut opts =
     # Options::new();` binds a receiver variable, then `opts.optopt(short,
@@ -258,6 +264,7 @@ module Analyzer::Rust
         root_url = "cli://#{binary}"
         emit_env = !content.matches?(WEB_CRATE_RE)
         scan(lines, path, binary, root_url, endpoints, emit_env, tree, global_params)
+        scan_raw_args(lines, path, root_url, endpoints) if manual_raw_args?(content)
         parse_clap_builder(content, path, root_url, endpoints) if clap_builder_evidence?(content)
       rescue e
         logger.debug "Error analyzing #{path}: #{e}"
@@ -274,6 +281,58 @@ module Analyzer::Rust
         content.matches?(/\buse\s+(?:clap|structopt|argh|bpaf|pico_args|getopts)\b|\b(?:clap|structopt|argh|bpaf|pico_args|getopts)::/) ||
         content.matches?(ENV_ARGS_RE) ||
         clap_builder_evidence?(content)
+    end
+
+    # A derive/builder parser already exposes its named inputs. Raw argv reads
+    # are a separate fallback for hand-written parsers, where the indexed
+    # position is the only available parameter name (`args[1]` => `arg1`).
+    private def manual_raw_args?(content : String) : Bool
+      return false unless content.matches?(ENV_ARGS_RE)
+      return false if content.matches?(GETOPTS_NEW_RE) || clap_builder_evidence?(content)
+
+      has_parser_derive = false
+      content.scan(DERIVE_RE) do |match|
+        derive = match[1]
+        has_parser_derive ||= derive.includes?("Parser") || derive.includes?("StructOpt") || derive.includes?("FromArgs")
+      end
+      !has_parser_derive
+    end
+
+    private def scan_raw_args(lines : Array(String), path : String, root_url : String,
+                              endpoints : Hash(String, Endpoint))
+      scanner = AttributeScanner.new
+      args_vectors = Set(String).new
+
+      lines.each_with_index do |line, index|
+        code = scanner.process_line(line)
+        next if code.empty?
+        code = code.gsub(QUOTED_RE, " ")
+        line_no = index + 1
+
+        if vector = code.match(RAW_ARGS_COLLECT_RE)
+          args_vectors.add(vector[1])
+        end
+
+        code.scan(RAW_ARGS_NTH_RE) do |match|
+          add_raw_arg(endpoints, root_url, path, line_no, match[1].to_i)
+        end
+        code.scan(RAW_ARGS_SKIP_RE) do |match|
+          add_raw_arg(endpoints, root_url, path, line_no, match[1].to_i)
+        end
+
+        {RAW_ARGS_INDEX_RE, RAW_ARGS_GET_RE, RAW_ARGS_SLICE_RE}.each do |regex|
+          code.scan(regex) do |match|
+            next unless args_vectors.includes?(match[1])
+            add_raw_arg(endpoints, root_url, path, line_no, match[2].to_i)
+          end
+        end
+      end
+    end
+
+    private def add_raw_arg(endpoints : Hash(String, Endpoint), root_url : String,
+                            path : String, line_no : Int32, index : Int32)
+      return if index <= 0
+      fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{index}", "", "argument"))
     end
 
     private def strip_cfg_test_regions(source : String) : String
