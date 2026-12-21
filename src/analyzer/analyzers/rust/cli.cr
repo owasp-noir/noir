@@ -218,6 +218,9 @@ module Analyzer::Rust
     ENV_ARGS_RE              = /\b(?:std::)?env::args(?:_os)?\s*\(/
     RAW_ARGS_NTH_RE          = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_SKIP_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)(?!\s*\.\s*(?:nth\s*\(|take\s*\(\s*0\s*\)|take\s*\(\s*\d+\s*\)\s*\.\s*nth\s*\())/
+    RAW_ARGS_FN_RE           = /\bfn\s+[A-Za-z_]\w*\s*\(/
+    RAW_ARGS_BINDING_RE      = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=/
+    RAW_ARGS_ASSIGN_RE       = /\b([A-Za-z_]\w*)\s*=(?!=|>)/
     RAW_ARGS_COLLECT_RE      = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
     RAW_ARGS_ITER_INIT_RE    = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*;/
     RAW_ARGS_ITER_NEXT_RE    = /\b([A-Za-z_]\w*)\s*\.\s*next\s*\(\s*\)/
@@ -317,21 +320,38 @@ module Analyzer::Rust
         code = code.gsub(QUOTED_RE, " ")
         line_no = index + 1
 
-        if vector = code.match(RAW_ARGS_COLLECT_RE)
-          offset = vector[2]?.try(&.to_i) || 0
-          limit = vector[3]?.try(&.to_i)
-          args_vectors[vector[1]] = {offset, limit}
+        if code.matches?(RAW_ARGS_FN_RE)
+          args_vectors.clear
+          args_iterators.clear
         end
-        if iterator = code.match(RAW_ARGS_ITER_INIT_RE)
-          offset = iterator[2]?.try(&.to_i) || 0
-          limit = iterator[3]?.try(&.to_i)
-          args_iterators[iterator[1]] = {offset, 0, limit}
+
+        if binding = code.match(RAW_ARGS_BINDING_RE)
+          alias_match = code.match(RAW_ARGS_VECTOR_ALIAS_RE)
+          vector_source = alias_match.try { |m| args_vectors[m[2]]? }
+          iterator_source = alias_match.try { |m| args_iterators[m[2]]? }
+          args_vectors.delete(binding[1])
+          args_iterators.delete(binding[1])
+
+          if vector = code.match(RAW_ARGS_COLLECT_RE)
+            offset = vector[2]?.try(&.to_i) || 0
+            limit = vector[3]?.try(&.to_i)
+            args_vectors[vector[1]] = {offset, limit}
+          elsif iterator = code.match(RAW_ARGS_ITER_INIT_RE)
+            offset = iterator[2]?.try(&.to_i) || 0
+            limit = iterator[3]?.try(&.to_i)
+            args_iterators[iterator[1]] = {offset, 0, limit}
+          elsif alias_match
+            if vector_source
+              args_vectors[alias_match[1]] = vector_source
+            elsif iterator_source
+              args_iterators[alias_match[1]] = iterator_source
+            end
+          end
         end
-        if alias_match = code.match(RAW_ARGS_VECTOR_ALIAS_RE)
-          if vector = args_vectors[alias_match[2]]?
-            args_vectors[alias_match[1]] = vector
-          else
-            args_vectors.delete(alias_match[1])
+        unless code.matches?(RAW_ARGS_BINDING_RE)
+          code.scan(RAW_ARGS_ASSIGN_RE) do |match|
+            args_vectors.delete(match[1])
+            args_iterators.delete(match[1])
           end
         end
 
