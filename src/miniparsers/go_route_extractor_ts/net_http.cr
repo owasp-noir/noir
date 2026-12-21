@@ -304,7 +304,8 @@ module Noir
         end
 
         mounts = Hash(String, Array(Tuple(String, String, Int32))).new
-        tables = collect_table_loops(root, source, string_values)
+        track_tables = source.includes?("range")
+        tables = [] of TableLoop
         decode = ->(node : LibTreeSitter::TSNode, values : Hash(String, String)) do
           found = [] of Route
           decode_net_http_registration(
@@ -316,7 +317,15 @@ module Noir
           found
         end
         Noir::TreeSitter.walk(root) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "call_expression"
+          node_type = Noir::TreeSitter.node_type(node)
+          # The pre-order walk visits a table loop before its calls, so the
+          # route pass can collect table metadata as it reaches each loop.
+          if track_tables && node_type == "for_statement"
+            if table = table_loop(node, root, source, string_values)
+              tables << table
+            end
+          end
+          next unless node_type == "call_expression"
           collect_serve_mux_mount(node, source, http_aliases, serve_mux_vars, string_values, mounts, name_shadows)
           found = decode.call(node, string_values)
           if found.empty? && !tables.empty?
