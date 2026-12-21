@@ -1858,6 +1858,40 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
+  it "resolves net/http method constants in named route patterns" do
+    source = <<-GO
+      package main
+      import h "net/http"
+      const userPattern = h.MethodGet + " /users"
+      func main() {
+          mux := h.NewServeMux()
+          mux.HandleFunc(userPattern, listUsers)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |route| {route.verb, route.path} }.sort!.should eq([
+      {"GET", "/users"},
+      {"HEAD", "/users"},
+    ].sort)
+  end
+
+  it "preserves dot-imported method names shadowed by local constants" do
+    source = <<-GO
+      package main
+      import . "net/http"
+      const MethodGet = "PATCH"
+      const itemPattern = MethodGet + " /items"
+      func main() {
+          mux := NewServeMux()
+          mux.HandleFunc(itemPattern, updateItem)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map(&.verb).should eq(["PATCH"])
+  end
+
   it "lets an explicit HEAD pattern replace GET even when wildcard names differ" do
     source = <<-GO
       package main
