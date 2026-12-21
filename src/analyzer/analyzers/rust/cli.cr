@@ -218,7 +218,7 @@ module Analyzer::Rust
     ENV_ARGS_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(/
     RAW_ARGS_NTH_RE     = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_SKIP_RE    = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)/
-    RAW_ARGS_COLLECT_RE = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*collect\s*\(/
+    RAW_ARGS_COLLECT_RE = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
     RAW_ARGS_INDEX_RE   = /\b([A-Za-z_]\w*)\s*\[\s*([1-9]\d*)\s*\]/
     RAW_ARGS_GET_RE     = /\b([A-Za-z_]\w*)\s*\.\s*get\s*\(\s*([1-9]\d*)\s*\)/
     RAW_ARGS_SLICE_RE   = /\b([A-Za-z_]\w*)\s*\[\s*([1-9]\d*)\s*\.\./
