@@ -172,42 +172,75 @@ class OutputBuilder
   end
 
   def ob_puts(message)
-    unless @stdout_broken
-      begin
-        @io.puts message
-      rescue ex : IO::Error
-        raise ex unless NoirLogger.broken_pipe?(ex)
-        # Downstream reader closed its end (`noir ... | head`, `| jq -e`,
-        # ...). Stop writing to it, but keep going below so a run that's
-        # both piped and saved via `-o` still ends up with a complete file
-        # instead of a truncated one — killing the whole process here
-        # would cut the `-o` write off mid-report.
-        @stdout_broken = true
-      end
+    write_stdout(&.puts(message))
+    # Only the terminal copy may contain color codes.
+    write_file(&.puts(strip_ansi(message.to_s)))
+  end
+
+  # Batch the serializer's small writes without accumulating a whole report.
+  # The builder owns both destinations, so finishing a document only flushes
+  # this buffer and leaves the destinations available for the next one.
+  private class ReportStream < IO
+    include IO::Buffered
+
+    def initialize(&@emit : Bytes -> Nil)
     end
-    unless @output_file.empty?
-      begin
-        file = output_handle
-        # The stdout copy above keeps its color; the file copy must not.
-        # `@is_color` is on whenever stdout is a terminal, so `noir -f
-        # only-url -o urls.txt` wrote `\e[93m/sign\e[39m` into urls.txt —
-        # the same ANSI-into-a-pipe problem the constructor already fixed
-        # for `| sort -u`, just via the other output path.
-        file.puts strip_ansi(message.to_s)
-        # Flush per line rather than relying on the buffer: a run can be
-        # cut short (upstream broken pipe, Ctrl-C) and the `-o` file is the
-        # artifact the user asked to keep. One `write` per line is still
-        # far cheaper than the open+write+close this replaced.
-        file.flush
-      rescue e : IO::Error
-        STDERR.puts "ERROR: Could not write output file '#{@output_file}': #{e.message}".colorize(:red)
-        exit(1)
-      end
+
+    def unbuffered_write(slice : Bytes) : Nil
+      @emit.call(slice)
+    end
+
+    def unbuffered_read(slice : Bytes) : NoReturn
+      raise IO::Error.new("Report stream is write-only")
+    end
+
+    def unbuffered_rewind : NoReturn
+      raise IO::Error.new("Cannot rewind report stream")
+    end
+
+    def unbuffered_flush : Nil
+    end
+
+    def unbuffered_close : Nil
     end
   end
 
-  private def output_handle : File
-    NoirOutputFiles.handle(@output_file)
+  # Only for serializers that escape control characters themselves (JSON
+  # and TOML). A chunk can split a character, so copy the bytes verbatim.
+  protected def stream_document(& : IO ->) : Nil
+    stream = ReportStream.new do |bytes|
+      write_stdout(&.write(bytes))
+      write_file(&.write(bytes))
+    end
+    yield stream
+    stream.flush
+  end
+
+  protected def print_json_document(document, *, pretty : Bool = false) : Nil
+    stream_document do |io|
+      pretty ? document.to_pretty_json(io) : document.to_json(io)
+      io.puts
+    end
+  end
+
+  private def write_stdout(& : IO ->) : Nil
+    return if @stdout_broken
+    yield @io
+  rescue ex : IO::Error
+    raise ex unless NoirLogger.broken_pipe?(ex)
+    # A reader such as head may close mid-document. Keep writing the
+    # remaining chunks to -o even after stdout has gone away.
+    @stdout_broken = true
+  end
+
+  private def write_file(& : File ->) : Nil
+    return if @output_file.empty?
+    file = NoirOutputFiles.handle(@output_file)
+    yield file
+    file.flush
+  rescue e : IO::Error
+    STDERR.puts "ERROR: Could not write output file '#{@output_file}': #{e.message}".colorize(:red)
+    exit(1)
   end
 
   # Drops escape sequences from report text on its way to a file, so the

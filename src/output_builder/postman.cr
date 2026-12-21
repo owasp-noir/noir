@@ -155,7 +155,7 @@ class OutputBuilderPostman < OutputBuilder
       "variable" => [{"key" => "baseUrl", "value" => base_url}],
     }
 
-    ob_puts collection.to_pretty_json
+    print_json_document(collection, pretty: true)
   end
 
   # Postman addresses a request either through the collection's `baseUrl`

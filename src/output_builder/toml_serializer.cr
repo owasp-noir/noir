@@ -10,6 +10,15 @@ require "json"
 # but it is exactly the kind of divergence a shared module prevents, and a
 # change to one copy silently left the other behind.
 module OutputBuilderTomlSerializer
+  # Use the JSON contract (including omitted fields and custom hooks), but
+  # keep only one record's JSON tree and TOML body alive at a time.
+  private def write_toml_tables(io : IO, name : String, entries) : Nil
+    entries.each do |entry|
+      io << "\n[[" << name << "]]\n"
+      io << generate_table_content(JSON.parse(entry.to_json).as_h)
+    end
+  end
+
   # Renders the scalar/array/inline-table body of one TOML table.
   private def generate_table_content(data : Hash(String, JSON::Any)) : String
     String.build do |io|
