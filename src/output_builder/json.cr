@@ -25,9 +25,9 @@ class OutputBuilderJson < OutputBuilder
     # A standalone builder may have no scan metadata. In that case no
     # technologies were selected and no OpenAPI analyzer ran.
     coverage = @openapi_coverage || Noir::OpenAPICoverage.new
-    ob_puts document.merge({
+    print_json_document(document.merge({
       "scan_technologies" => @scan_technologies.try(&.sort) || [] of String,
       "coverage"          => {openapi: coverage.summary(analyzer_failures)},
-    }).to_json
+    }))
   end
 end

@@ -154,7 +154,7 @@ class OutputBuilderOas3 < OutputBuilder
       "paths"   => paths,
     }
 
-    ob_puts oas3_hash.to_pretty_json
+    print_json_document(oas3_hash, pretty: true)
   end
 
   private def object_body(properties : Hash(String, JSON::Any), required : Array(String)) : JSON::Any

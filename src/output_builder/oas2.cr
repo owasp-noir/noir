@@ -189,6 +189,6 @@ class OutputBuilderOas2 < OutputBuilder
       oas2_hash["host"] = host
     end
 
-    ob_puts oas2_hash.to_pretty_json
+    print_json_document(oas2_hash, pretty: true)
   end
 end

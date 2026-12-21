@@ -5,8 +5,7 @@ require "sarif"
 @[Noir::OutputFormat(name: "sarif", description: "SARIF format", order: 70, structured: true)]
 class OutputBuilderSarif < OutputBuilder
   def print(endpoints : Array(Endpoint), passive_results : Array(PassiveScanResult) = [] of PassiveScanResult)
-    message = build_sarif(endpoints, passive_results)
-    ob_puts message
+    print_json_document(build_sarif(endpoints, passive_results))
   end
 
   private def build_sarif(endpoints : Array(Endpoint), passive_results : Array(PassiveScanResult))
@@ -32,8 +31,7 @@ class OutputBuilderSarif < OutputBuilder
         end
 
         # Add passive scan rules
-        passive_results.group_by(&.id).each_value do |results_for_rule|
-          result = results_for_rule.first
+        passive_results.uniq(&.id).each do |result|
           help_uri = result.info.reference.empty? ? nil : result.info.reference[0].to_s
           r.rule(result.id,
             name: result.info.name,
@@ -82,44 +80,26 @@ class OutputBuilderSarif < OutputBuilder
       end
     end
 
-    attach_noir_properties(sarif_with_srcroot(log).to_json, endpoints)
+    # The run emits one result per endpoint in order, then the passive
+    # results. Attach metadata before serialization so a single annotated
+    # endpoint never requires parsing the entire log back into JSON::Any.
+    if results = log.runs.first.results
+      endpoints.each_with_index do |endpoint, index|
+        attach_noir_properties(results[index], endpoint)
+      end
+    end
+    sarif_with_srcroot(log)
   end
 
-  private def attach_noir_properties(message : String, endpoints : Array(Endpoint)) : String
-    return message unless endpoints.any? { |endpoint| !endpoint.callees.empty? || !endpoint.ai_context.nil? }
+  private def attach_noir_properties(result : Sarif::Result, endpoint : Endpoint) : Nil
+    context = noir_ai_context_json(endpoint)
+    return if endpoint.callees.empty? && !context
 
-    sarif = JSON.parse(message)
-    runs = sarif["runs"].as_a
-    return message if runs.empty?
-
-    results_json = runs[0]["results"]?
-    return message unless results_json
-
-    endpoint_index = 0
-    results_json.as_a.each do |result_json|
-      result = result_json.as_h
-      next unless result["ruleId"]?.try(&.as_s?) == "endpoint-discovery"
-
-      endpoint = endpoints[endpoint_index]?
-      endpoint_index += 1
-      next unless endpoint
-
-      properties = result["properties"]?.try(&.as_h?) || {} of String => JSON::Any
-      noir_props = {} of String => JSON::Any
-      unless endpoint.callees.empty?
-        noir_props["callees"] = noir_callees_json(endpoint)
-      end
-      context_json = noir_ai_context_json(endpoint)
-      if context_json
-        noir_props["ai_context"] = context_json
-      end
-      next if noir_props.empty?
-
-      properties["noir"] = JSON::Any.new(noir_props)
-      result["properties"] = JSON::Any.new(properties)
-    end
-
-    sarif.to_json
+    noir = {} of String => JSON::Any
+    noir["callees"] = noir_callees_json(endpoint) unless endpoint.callees.empty?
+    noir["ai_context"] = context if context
+    properties = result.properties ||= Sarif::PropertyBag.new
+    properties["noir"] = JSON::Any.new(noir)
   end
 
   private def map_severity_to_sarif_level(severity : String) : Sarif::Level

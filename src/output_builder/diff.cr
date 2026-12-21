@@ -342,7 +342,7 @@ class OutputBuilderDiff < OutputBuilder
 
   def print_json(result : Result, impact : ConsumerImpact? = nil)
     report = document(result)
-    ob_puts impact ? report.merge(consumer_impact: impact.routes).to_json : report.to_json
+    print_json_document(impact ? report.merge(consumer_impact: impact.routes) : report)
   end
 
   def print_yaml(result : Result)
@@ -350,31 +350,22 @@ class OutputBuilderDiff < OutputBuilder
   end
 
   def print_toml(result : Result)
-    json_str = document(result).to_json
-    json_obj = JSON.parse(json_str)
-    toml_output = generate_toml_from_diff(json_obj.as_h)
-    ob_puts toml_output
-  end
-
-  private def generate_toml_from_diff(data : Hash(String, JSON::Any)) : String
-    result = String.build do |io|
-      data.each do |section, entries|
-        if section == "errors"
-          # `[[errors]]`, the shape `-f toml` gives them.
-          entries.as_a.each { |entry| io << "\n[[errors]]\n" << generate_table_content(entry.as_h) }
-        elsif !entries.as_a.empty?
-          # `changes` holds change records, not endpoints.
-          item = section == "changes" ? "change" : "endpoint"
-          io << "[#{section}]\n"
-          entries.as_a.each do |entry|
-            io << "\n[[#{section}.#{item}]]\n"
-            io << generate_table_content(entry.as_h)
-          end
-          io << "\n"
+    stream_document do |io|
+      empty = true
+      document(result).each do |section, entries|
+        next if entries.empty?
+        empty = false
+        if section == :errors
+          write_toml_tables(io, "errors", entries)
+        else
+          item = section == :changes ? "change" : "endpoint"
+          io << '[' << section << "]\n"
+          write_toml_tables(io, "#{section}.#{item}", entries)
+          io.puts
         end
       end
+      io.puts if empty
     end
-    result
   end
 
   # A pull-request comment: counts first, then the lost-auth routes, then
@@ -634,7 +625,7 @@ class OutputBuilderDiff < OutputBuilder
         end
       end
     end
-    ob_puts sarif_with_srcroot(log).to_json
+    print_json_document(sarif_with_srcroot(log))
   end
 
   private def sarif_result(run, endpoint : Endpoint, rule_id : String, level : Sarif::Level, message : String)
