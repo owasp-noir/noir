@@ -134,9 +134,9 @@ clap_flatten_tester.perform_tests
 
 describe "rust CLI clap flatten" do
   it "keeps flattened and orphan Args on their actual command paths" do
-    clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool" }.params.map(&.name).sort.should eq(["root-only", "token", "SHARED_TOKEN"].sort)
-    clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool/users" }.params.map(&.name).sort.should eq(["user-id", "format", "COMMON_FORMAT"].sort)
-    clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool/build" }.params.map(&.name).sort.should eq(["release", "format", "COMMON_FORMAT"].sort)
+    clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool" }.params.map(&.name).sort!.should eq(["root-only", "token", "SHARED_TOKEN"].sort)
+    clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool/users" }.params.map(&.name).sort!.should eq(["user-id", "format", "COMMON_FORMAT"].sort)
+    clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool/build" }.params.map(&.name).sort!.should eq(["release", "format", "COMMON_FORMAT"].sort)
     clap_flatten_tester.endpoints.any? { |ep| ep.params.any? { |param| param.name == "ghost" } }.should be_false
   end
 end
