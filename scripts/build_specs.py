@@ -13,11 +13,22 @@ BINARY = Path("bin/noir_spec")
 
 
 def tree_inputs(root, suffix=None):
-    # rglob skips linked directories. Surface the links themselves so the
-    # caller can disable reuse without walking cycles or external trees.
-    for path in Path(root).rglob("*"):
-        if path.is_symlink() or (path.is_file() and (suffix is None or path.suffix == suffix)):
-            yield path
+    # Use the file type cached by scandir to avoid repeated stat calls.
+    # Surface links to disable reuse without walking cycles or external trees.
+    try:
+        entries = os.scandir(root)
+    except FileNotFoundError:
+        return
+    with entries:
+        for entry in entries:
+            if entry.is_symlink():
+                yield Path(entry.path)
+            elif entry.is_dir():
+                yield from tree_inputs(entry.path, suffix)
+            elif entry.is_file():
+                path = Path(entry.path)
+                if suffix is None or path.suffix == suffix:
+                    yield path
 
 
 def inputs():
@@ -48,14 +59,15 @@ def fingerprint(flags):
     compiler = subprocess.check_output(["crystal", "--version"])
     digest = hashlib.sha256(compiler)
     digest.update(repr((os.getcwd(), shutil.which("crystal"), flags, env)).encode())
+    buffer = memoryview(bytearray(256 * 1024))
     for path in sorted(inputs()):
         if path.is_symlink():
             return None
         digest.update(os.fsencode(path) + b"\0")
         content = hashlib.sha256()
-        with path.open("rb") as source:
-            for chunk in iter(lambda: source.read(256 * 1024), b""):
-                content.update(chunk)
+        with path.open("rb", buffering=0) as source:
+            for size in iter(lambda: source.readinto(buffer), 0):
+                content.update(buffer[:size])
         digest.update(content.digest())
     return digest.hexdigest()
 

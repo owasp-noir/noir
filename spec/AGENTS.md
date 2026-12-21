@@ -40,13 +40,13 @@ just spec-build        # Build the whole suite as bin/noir_spec
 just test              # spec-build, then run both halves in parallel
 just test-random       # Re-run the built binary in randomized example order
 just test-seed 12345   # Re-run it in one specific order
-just test-unit         # Run unit tests only (compiles just that directory)
-just test-func         # Run functional tests only (compiles just that directory)
+just test-unit         # Run the unit half of the shared suite
+just test-func         # Run the functional half of the shared suite
 ```
 
-`spec/suite.cr` requires `unit_test/**` plus `functional_test/testers/**` and
-nothing else, so `bin/noir_spec` is the single binary CI uses for both test
-groups.
+`spec/suite.cr` compiles both directories into the single `bin/noir_spec`
+binary CI uses for both test groups. The exact `--tag '~functional'` invocation
+skips loading YAML testers unless a benchmark manifest was requested.
 
 Two constraints come with the binary:
 
