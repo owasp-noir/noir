@@ -250,18 +250,20 @@ module Analyzer::Rust
       end
 
       tree = collect_clap_tree(rs_sources, cargo)
+      global_params = {} of String => Array(Param)
 
       rs_sources.each do |path, content, lines|
         binary = rust_binary_name(cargo, path)
         root_url = "cli://#{binary}"
         emit_env = !content.matches?(WEB_CRATE_RE)
-        scan(lines, path, binary, root_url, endpoints, emit_env, tree)
+        scan(lines, path, binary, root_url, endpoints, emit_env, tree, global_params)
         parse_clap_builder(content, path, root_url, endpoints) if clap_builder_evidence?(content)
       rescue e
         logger.debug "Error analyzing #{path}: #{e}"
         next
       end
 
+      apply_global_params(endpoints, global_params)
       @result.concat(cli_endpoints(endpoints))
       @result
     end
@@ -711,7 +713,7 @@ module Analyzer::Rust
 
     private def scan(lines : Array(String), path : String, binary : String,
                      root_url : String, endpoints : Hash(String, Endpoint), emit_env : Bool,
-                     tree : ClapTree)
+                     tree : ClapTree, global_params : Hash(String, Array(Param)))
       depth = 0
       item_kind : Symbol? = nil # :parser | :subcommand | :args
       current_enum : String? = nil
@@ -793,7 +795,7 @@ module Analyzer::Rust
           if fm = code.match(FIELD_RE)
             if !scanner.pending_attrs.empty?
               scanner.pending_attrs.each do |attr|
-                current_cmds.each { |url| apply_field(attr, fm[1], url, path, line_no, endpoints) }
+                current_cmds.each { |url| apply_field(attr, fm[1], url, path, line_no, endpoints, global_params) }
               end
               scanner.clear_attrs
             elsif item_implicit_args && item_entered && entry_depth == item_body_depth && item_kind != :subcommand
@@ -852,32 +854,70 @@ module Analyzer::Rust
     # Resolves one struct field's clap/argh attribute into a flag/argument
     # (plus any env binding) on the given command.
     private def apply_field(attr : Tuple(Symbol, String), field : String, url : String,
-                            path : String, line_no : Int32, endpoints : Hash(String, Endpoint))
+                            path : String, line_no : Int32, endpoints : Hash(String, Endpoint),
+                            global_params : Hash(String, Array(Param)))
       kind, body = attr
       unquoted_body = body.gsub(/"(?:\\.|[^"\\])*"/, "")
       return if unquoted_body.matches?(/\b(?:subcommand|flatten|skip)\b/)
       ep = fetch_endpoint(endpoints, url, path, line_no)
+      global_key = if kind == :clap && unquoted_body.matches?(/\bglobal\s*=\s*true\b/)
+                     cli_endpoint_key(path, url)
+                   end
 
       if kind == :argh
         if body.includes?("positional")
-          ep.push_param(Param.new(kebab(field), "", "argument"))
+          push_field_param(ep, Param.new(kebab(field), "", "argument"), global_key, global_params)
         elsif body.includes?("option") || body.includes?("switch")
-          ep.push_param(Param.new(kebab(field), "", "flag"))
+          push_field_param(ep, Param.new(kebab(field), "", "flag"), global_key, global_params)
         end
         return
       end
 
       # clap / structopt
       if env = body.match(/\benv\s*=\s*"([^"]+)"/)
-        ep.push_param(Param.new(env[1], "", "env"))
+        push_field_param(ep, Param.new(env[1], "", "env"), global_key, global_params)
       end
       if long = body.match(/\blong\s*=\s*"([^"]+)"/)
-        ep.push_param(Param.new(long[1], "", "flag"))
+        push_field_param(ep, Param.new(long[1], "", "flag"), global_key, global_params)
       elsif body.matches?(/\blong\b/) || body.matches?(/\bshort\b/)
-        ep.push_param(Param.new(kebab(field), "", "flag"))
+        push_field_param(ep, Param.new(kebab(field), "", "flag"), global_key, global_params)
       elsif !body.matches?(/\benv\s*=/)
         # No long/short and not a pure env binding: a positional argument.
-        ep.push_param(Param.new(kebab(field), "", "argument"))
+        push_field_param(ep, Param.new(kebab(field), "", "argument"), global_key, global_params)
+      end
+    end
+
+    private def push_field_param(endpoint : Endpoint, param : Param, global_key : String?,
+                                 global_params : Hash(String, Array(Param)))
+      endpoint.push_param(param)
+      return unless key = global_key
+
+      params = global_params[key] ||= [] of Param
+      params << param unless params.any? { |existing| existing.name == param.name && existing.request_type == param.request_type }
+    end
+
+    # Clap global arguments are available on every descendant command. Apply
+    # them after all source files have been scanned so declaration order and
+    # cross-file subcommands do not affect the result. Walking URL ancestors
+    # makes this proportional to command depth rather than the product of
+    # commands and global arguments.
+    private def apply_global_params(endpoints : Hash(String, Endpoint), global_params : Hash(String, Array(Param)))
+      return if global_params.empty?
+
+      endpoints.each do |key, endpoint|
+        separator = key.rindex(CliEndpointSupport::KEY_SEP) || next
+        scope = key[0, separator + 1]
+        url = endpoint.url
+
+        loop do
+          if params = global_params["#{scope}#{url}"]?
+            params.each { |param| endpoint.push_param(param) }
+          end
+
+          slash = url.rindex('/')
+          break unless slash && slash > "cli://".size
+          url = url[0, slash]
+        end
       end
     end
 
