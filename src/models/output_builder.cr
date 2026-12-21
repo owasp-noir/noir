@@ -177,6 +177,13 @@ class OutputBuilder
     write_file(&.puts(strip_ansi(message.to_s)))
   end
 
+  # A template can place text immediately before a section. Preserve its
+  # spacing and strip ANSI from the file copy before splitting any bytes.
+  protected def ob_print(text : String) : Nil
+    write_stdout(&.print(text))
+    write_file(&.print(strip_ansi(text)))
+  end
+
   # Batch the serializer's small writes without accumulating a whole report.
   # The builder owns both destinations, so finishing a document only flushes
   # this buffer and leaves the destinations available for the next one.

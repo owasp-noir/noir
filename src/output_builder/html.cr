@@ -10,57 +10,52 @@ require "html"
 
 @[Noir::OutputFormat(name: "html", description: "HTML report", order: 80, structured: true)]
 class OutputBuilderHtml < OutputBuilder
+  # Each section includes its own trailing newline.
+  private DEFAULT_TEMPLATE = <<-HTML
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <%= noir_head %></head>
+    <body>
+    <%= noir_header %><main class="container">
+    <%= noir_summary %><%= noir_endpoints %><%= noir_passive_scans %></main>
+    <%= noir_footer %><%= noir_scripts %></body>
+    </html>
+    HTML
+
+  private PLACEHOLDER = /<%= noir_(head|header|summary|endpoints|passive_scans|footer|scripts) %>/
+
   def print(endpoints : Array(Endpoint), passive_results : Array(PassiveScanResult) = [] of PassiveScanResult)
-    html = build_html(endpoints, passive_results)
-    ob_puts html
+    # Scan the original template once. Omitted sections cost nothing and
+    # repeated slots can render again without keeping a copy of every card.
+    template = report_template
+    offset = 0
+    template.scan(PLACEHOLDER) do |match|
+      ob_print template.byte_slice(offset, match.byte_begin - offset) if match.byte_begin > offset
+      case match[1]
+      when "head"          then ob_puts build_head
+      when "header"        then ob_puts build_header
+      when "summary"       then ob_puts build_summary(endpoints, passive_results)
+      when "endpoints"     then print_endpoints_section(endpoints)
+      when "passive_scans" then print_passive_results_section(passive_results)
+      when "footer"        then ob_puts build_footer
+      when "scripts"       then ob_puts build_scripts
+      end
+      offset = match.byte_end
+    end
+    ob_puts template.byte_slice(offset..) if offset < template.bytesize || template.empty?
   end
 
-  private def build_html(endpoints : Array(Endpoint), passive_results : Array(PassiveScanResult)) : String
+  # Resolve the fallback before the first write. A later output error must
+  # propagate instead of appending a second document to a partial report.
+  private def report_template : String
     template_path = File.join(Noir::Home.path, "report-template.html")
+    return DEFAULT_TEMPLATE unless File.exists?(template_path)
 
-    if File.exists?(template_path)
-      apply_template(template_path, endpoints, passive_results)
-    else
-      build_default_html(endpoints, passive_results)
-    end
-  end
-
-  private def apply_template(template_path : String, endpoints : Array(Endpoint), passive_results : Array(PassiveScanResult)) : String
     template = File.read(template_path)
-
-    template = template.gsub("<%= noir_head %>", build_head)
-    template = template.gsub("<%= noir_header %>", build_header)
-    template = template.gsub("<%= noir_summary %>", build_summary(endpoints, passive_results))
-    template = template.gsub("<%= noir_endpoints %>", build_endpoints_section(endpoints))
-    template = template.gsub("<%= noir_passive_scans %>", build_passive_results_section(passive_results))
-    template = template.gsub("<%= noir_footer %>", build_footer)
-    template = template.gsub("<%= noir_scripts %>", build_scripts)
-
-    template
-  rescue
-    # If template reading fails (permissions, encoding, corruption), fall back to default
-    build_default_html(endpoints, passive_results)
-  end
-
-  private def build_default_html(endpoints : Array(Endpoint), passive_results : Array(PassiveScanResult)) : String
-    String.build do |html|
-      html << "<!DOCTYPE html>\n"
-      html << "<html lang=\"en\">\n"
-      html << "<head>\n"
-      html << build_head
-      html << "</head>\n"
-      html << "<body>\n"
-      html << build_header
-      html << "<main class=\"container\">\n"
-      html << build_summary(endpoints, passive_results)
-      html << build_endpoints_section(endpoints)
-      html << build_passive_results_section(passive_results)
-      html << "</main>\n"
-      html << build_footer
-      html << build_scripts
-      html << "</body>\n"
-      html << "</html>\n"
-    end
+    template.valid_encoding? ? template : DEFAULT_TEMPLATE
+  rescue IO::Error
+    DEFAULT_TEMPLATE
   end
 
   private def build_head : String
@@ -106,7 +101,7 @@ class OutputBuilderHtml < OutputBuilder
 
   private def build_summary(endpoints : Array(Endpoint), passive_results : Array(PassiveScanResult)) : String
     # Match the method chips, which normalize verbs before displaying them.
-    methods = endpoints.map(&.method.upcase).uniq!.size
+    methods = endpoints.each.map(&.method.upcase).to_set.size
     total_params = endpoints.sum(&.params.size)
 
     <<-HTML
@@ -132,53 +127,46 @@ class OutputBuilderHtml < OutputBuilder
       HTML
   end
 
-  private def build_endpoints_section(endpoints : Array(Endpoint)) : String
-    String.build do |html|
-      html << "<section class=\"section\">\n"
-      html << "<h2 class=\"section-title\">Discovered Endpoints"
-      unless endpoints.empty?
-        html << " <span class=\"section-count\" id=\"endpoint-count\">#{endpoints.size}</span>"
-      end
-      html << "</h2>\n"
+  private def print_endpoints_section(endpoints : Array(Endpoint)) : Nil
+    ob_puts %(<section class="section">)
+    if endpoints.empty?
+      ob_puts %(<h2 class="section-title">Discovered Endpoints</h2>)
+      ob_puts %(<div class="empty-state"><p>No endpoints discovered.</p></div>)
+    else
+      ob_puts %(<h2 class="section-title">Discovered Endpoints <span class="section-count" id="endpoint-count">#{endpoints.size}</span></h2>)
+      groups = group_endpoints(endpoints)
+      ob_puts build_endpoint_controls(endpoints, !groups.empty?)
+      ob_puts build_table_head
+      ob_puts %(<div class="visually-hidden" id="copy-status" aria-live="polite"></div>)
 
-      if endpoints.empty?
-        html << "<div class=\"empty-state\"><p>No endpoints discovered.</p></div>\n"
+      if groups.empty?
+        endpoints.each_with_index { |endpoint, index| ob_puts build_endpoint_card(endpoint, index) }
       else
-        groups = group_endpoints(endpoints)
-        grouped = groups.size >= 2 && groups.size < endpoints.size
-
-        html << build_endpoint_controls(endpoints, grouped)
-        html << build_table_head
-        html << "<div class=\"visually-hidden\" id=\"copy-status\" aria-live=\"polite\"></div>\n"
-
         index = 0
-        if grouped
-          groups.each do |key, group_members|
-            html << "<div class=\"group\" data-group-key=\"#{HTML.escape(key)}\">\n"
-            html << "<button type=\"button\" class=\"group-header\" data-action=\"toggle-group-collapse\" aria-expanded=\"true\">\n"
-            html << "<span class=\"chevron\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"square\"><path d=\"M6 9l6 6 6-6\"></path></svg></span>\n"
-            html << "<span class=\"group-name\">#{HTML.escape(key)}</span>\n"
-            html << "<span class=\"group-count\" data-group-count>#{group_members.size}</span>\n"
-            html << "</button>\n"
-            html << "<div class=\"group-body\">\n"
-            group_members.each do |endpoint|
-              html << build_endpoint_card(endpoint, index)
-              index += 1
-            end
-            html << "</div>\n"
-            html << "</div>\n"
-          end
-        else
-          endpoints.each do |endpoint|
-            html << build_endpoint_card(endpoint, index)
+        groups.each do |key, members|
+          ob_puts build_group_header(key, members.size)
+          members.each do |position|
+            ob_puts build_endpoint_card(endpoints[position], index)
             index += 1
           end
+          ob_puts "</div>\n</div>"
         end
-
-        html << "<div class=\"empty-state no-results\" id=\"endpoint-no-results\">No endpoints match the current filter.</div>\n"
       end
 
-      html << "</section>\n"
+      ob_puts %(<div class="empty-state no-results" id="endpoint-no-results">No endpoints match the current filter.</div>)
+    end
+    ob_puts "</section>"
+  end
+
+  private def build_group_header(key : String, size : Int32) : String
+    String.build do |html|
+      html << "<div class=\"group\" data-group-key=\"#{HTML.escape(key)}\">\n"
+      html << "<button type=\"button\" class=\"group-header\" data-action=\"toggle-group-collapse\" aria-expanded=\"true\">\n"
+      html << "<span class=\"chevron\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"square\"><path d=\"M6 9l6 6 6-6\"></path></svg></span>\n"
+      html << "<span class=\"group-name\">#{HTML.escape(key)}</span>\n"
+      html << "<span class=\"group-count\" data-group-count>#{size}</span>\n"
+      html << "</button>\n"
+      html << "<div class=\"group-body\">\n"
     end
   end
 
@@ -327,27 +315,19 @@ class OutputBuilderHtml < OutputBuilder
     end
   end
 
-  private def build_passive_results_section(passive_results : Array(PassiveScanResult)) : String
-    String.build do |html|
-      html << "<section class=\"section\">\n"
-      html << "<h2 class=\"section-title\">Passive Scan Results"
-      unless passive_results.empty?
-        html << " <span class=\"section-count\" id=\"passive-count\">#{passive_results.size}</span>"
-      end
-      html << "</h2>\n"
-
-      if passive_results.empty?
-        html << "<div class=\"empty-state\"><p>No passive scan findings.</p></div>\n"
-      else
-        html << build_passive_controls(passive_results)
-        passive_results.each do |result|
-          html << build_passive_result_card(result)
-        end
-        html << "<div class=\"empty-state no-results\" id=\"passive-no-results\">No findings match the current filter.</div>\n"
-      end
-
-      html << "</section>\n"
+  private def print_passive_results_section(passive_results : Array(PassiveScanResult)) : Nil
+    ob_puts %(<section class="section">)
+    if passive_results.empty?
+      ob_puts %(<h2 class="section-title">Passive Scan Results</h2>)
+      ob_puts %(<div class="empty-state"><p>No passive scan findings.</p></div>)
+    else
+      ob_puts %(<h2 class="section-title">Passive Scan Results <span class="section-count" id="passive-count">#{passive_results.size}</span></h2>)
+      controls = build_passive_controls(passive_results)
+      ob_puts controls unless controls.empty?
+      passive_results.each { |result| ob_puts build_passive_result_card(result) }
+      ob_puts %(<div class="empty-state no-results" id="passive-no-results">No findings match the current filter.</div>)
     end
+    ob_puts "</section>"
   end
 
   private def build_passive_controls(passive_results : Array(PassiveScanResult)) : String
@@ -442,8 +422,15 @@ class OutputBuilderHtml < OutputBuilder
 
   # Ordered grouping that preserves within-group input order. Roots and
   # relative paths sort alphabetically first; absolute URLs sort last.
-  private def group_endpoints(endpoints : Array(Endpoint)) : Array(Tuple(String, Array(Endpoint)))
-    endpoints.group_by { |endpoint| endpoint_group_key(endpoint) }.to_a.sort_by! do |key, _|
+  # Store positions to avoid copying Endpoint structs into each bucket.
+  private def group_endpoints(endpoints : Array(Endpoint)) : Array(Tuple(String, Array(Int32)))
+    groups = {} of String => Array(Int32)
+    endpoints.each_with_index do |endpoint, i|
+      (groups[endpoint_group_key(endpoint)] ||= [] of Int32) << i
+    end
+    return [] of Tuple(String, Array(Int32)) if groups.size < 2 || groups.size == endpoints.size
+
+    groups.to_a.sort_by! do |key, _|
       remote = key.includes?("://") || key.starts_with?("//") ? 1 : 0
       {remote, key == "/" ? "" : key.downcase}
     end
@@ -452,14 +439,14 @@ class OutputBuilderHtml < OutputBuilder
   # Distinct HTTP methods present, ordered by a canonical verb priority.
   private def present_methods(endpoints : Array(Endpoint)) : Array(String)
     order = ["GET", "POST", "PUT", "PATCH", "DELETE", "QUERY", "HEAD", "OPTIONS"]
-    methods = endpoints.map(&.method.upcase).uniq!
+    methods = endpoints.each.map(&.method.upcase).to_set.to_a
     methods.sort_by! { |m| {order.index(m) || order.size, m} }
   end
 
   # Distinct severities present, ordered from most to least severe.
   private def present_severities(passive_results : Array(PassiveScanResult)) : Array(String)
     order = ["critical", "high", "medium", "low", "info"]
-    severities = passive_results.map(&.info.severity.downcase).uniq!
+    severities = passive_results.each.map(&.info.severity.downcase).to_set.to_a
     severities.sort_by! { |s| {order.index(s) || order.size, s} }
   end
 
