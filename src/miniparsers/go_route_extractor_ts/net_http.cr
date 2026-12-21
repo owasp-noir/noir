@@ -11,32 +11,37 @@ module Noir
     private def collect_http_aliases(root : LibTreeSitter::TSNode, source : String) : Tuple(Set(String), Set(String))
       aliases = Set(String).new
       httptest_aliases = Set(String).new
-      Noir::TreeSitter.walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "import_spec"
+      # Imports are direct source-file children, so avoid walking function and
+      # type bodies just to find the import specs inside their declarations.
+      Noir::TreeSitter.each_named_child(root) do |declaration|
+        next unless Noir::TreeSitter.node_type(declaration) == "import_declaration"
+        Noir::TreeSitter.walk(declaration) do |node|
+          next unless Noir::TreeSitter.node_type(node) == "import_spec"
 
-        alias_name : String? = nil
-        import_path : String? = nil
-        Noir::TreeSitter.each_named_child(node) do |child|
-          case Noir::TreeSitter.node_type(child)
-          when "package_identifier"
-            alias_name = Noir::TreeSitter.node_text(child, source)
-          when "interpreted_string_literal", "raw_string_literal"
-            txt = Noir::TreeSitter.node_text(child, source)
-            import_path = unquote_like(txt)
+          alias_name : String? = nil
+          import_path : String? = nil
+          Noir::TreeSitter.each_named_child(node) do |child|
+            case Noir::TreeSitter.node_type(child)
+            when "package_identifier"
+              alias_name = Noir::TreeSitter.node_text(child, source)
+            when "interpreted_string_literal", "raw_string_literal"
+              txt = Noir::TreeSitter.node_text(child, source)
+              import_path = unquote_like(txt)
+            end
           end
-        end
 
-        case import_path
-        when "net/http"
-          name = alias_name || (Noir::TreeSitter.node_text(node, source).lstrip.starts_with?('.') ? "." : "http")
-          next if name == "_"
-          # An empty name is the dot-import marker. The package's
-          # unqualified Handle/HandleFunc functions still use its default mux.
-          aliases << (name == "." ? "" : name)
-        when "net/http/httptest"
-          name = alias_name || (Noir::TreeSitter.node_text(node, source).lstrip.starts_with?('.') ? "." : "httptest")
-          next if name == "_"
-          httptest_aliases << (name == "." ? "" : name)
+          case import_path
+          when "net/http"
+            name = alias_name || (Noir::TreeSitter.node_text(node, source).lstrip.starts_with?('.') ? "." : "http")
+            next if name == "_"
+            # An empty name is the dot-import marker. The package's
+            # unqualified Handle/HandleFunc functions still use its default mux.
+            aliases << (name == "." ? "" : name)
+          when "net/http/httptest"
+            name = alias_name || (Noir::TreeSitter.node_text(node, source).lstrip.starts_with?('.') ? "." : "httptest")
+            next if name == "_"
+            httptest_aliases << (name == "." ? "" : name)
+          end
         end
       end
       {aliases, httptest_aliases}
