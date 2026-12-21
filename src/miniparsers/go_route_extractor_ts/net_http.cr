@@ -272,7 +272,7 @@ module Noir
           end
         end
 
-        serve_mux_params = collect_serve_mux_params(root, source, http_aliases)
+        serve_mux_params = Hash(String, Array(Range(Int32, Int32))).new
         serve_mux_vars = collect_serve_mux_vars(root, source, http_aliases, name_shadows, serve_mux_params)
 
         local_functions = Hash(String, LibTreeSitter::TSNode).new
@@ -487,6 +487,8 @@ module Noir
       alias_sources = Hash(String, Array(String)).new
       Noir::TreeSitter.walk(root) do |node|
         case Noir::TreeSitter.node_type(node)
+        when "parameter_declaration"
+          collect_serve_mux_param(node, source, http_aliases, params)
         when "call_expression"
           function = Noir::TreeSitter.field(node, "function") || next
           next unless Noir::TreeSitter.node_type(function) == "selector_expression"
@@ -597,26 +599,23 @@ module Noir
     end
 
     # `func (s *S) RegisterRoutes(mux *http.ServeMux)`: the caller's mux,
-    # tracked only inside the function that declares the parameter.
-    private def collect_serve_mux_params(root : LibTreeSitter::TSNode,
-                                         source : String,
-                                         http_aliases : Set(String)) : Hash(String, Array(Range(Int32, Int32)))
-      params = Hash(String, Array(Range(Int32, Int32))).new
-      Noir::TreeSitter.walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "parameter_declaration"
-        next unless type = Noir::TreeSitter.field(node, "type")
-        type_name = Noir::TreeSitter.node_text(type, source).lchop('*').strip
-        qualified_mux = type_name.ends_with?(".ServeMux") && http_aliases.includes?(type_name.rchop(".ServeMux"))
-        dot_import_mux = type_name == "ServeMux" && http_aliases.includes?("")
-        next unless qualified_mux || dot_import_mux
-        next unless (list = Noir::TreeSitter.parent(node)) && (fn = Noir::TreeSitter.parent(list))
-        rows = Noir::TreeSitter.node_start_row(fn)..Noir::TreeSitter.node_end_row(fn)
-        Noir::TreeSitter.each_named_child(node) do |c|
-          next unless Noir::TreeSitter.node_type(c) == "identifier"
-          (params[Noir::TreeSitter.node_text(c, source)] ||= [] of Range(Int32, Int32)) << rows
-        end
+    # tracked only inside the function that declares the parameter. This runs
+    # during the ServeMux binding scan so parameter discovery shares its tree walk.
+    private def collect_serve_mux_param(node : LibTreeSitter::TSNode,
+                                        source : String,
+                                        http_aliases : Set(String),
+                                        params : Hash(String, Array(Range(Int32, Int32))))
+      return unless type = Noir::TreeSitter.field(node, "type")
+      type_name = Noir::TreeSitter.node_text(type, source).lchop('*').strip
+      qualified_mux = type_name.ends_with?(".ServeMux") && http_aliases.includes?(type_name.rchop(".ServeMux"))
+      dot_import_mux = type_name == "ServeMux" && http_aliases.includes?("")
+      return unless qualified_mux || dot_import_mux
+      return unless (list = Noir::TreeSitter.parent(node)) && (fn = Noir::TreeSitter.parent(list))
+      rows = Noir::TreeSitter.node_start_row(fn)..Noir::TreeSitter.node_end_row(fn)
+      Noir::TreeSitter.each_named_child(node) do |child|
+        next unless Noir::TreeSitter.node_type(child) == "identifier"
+        (params[Noir::TreeSitter.node_text(child, source)] ||= [] of Range(Int32, Int32)) << rows
       end
-      params
     end
 
     private def collect_serve_mux_assignment(node : LibTreeSitter::TSNode,
