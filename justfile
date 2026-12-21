@@ -207,15 +207,20 @@ test-random: spec-build
 test-seed SEED: spec-build
     ./bin/noir_spec --order {{SEED}}
 
+# Use the same binary and tag split as `test` so switching between halves
+# does not recompile the suite. Keep the stack limit for the combined binary.
+_test-group TAG: spec-build
+    #!/usr/bin/env bash
+    ulimit -s 65520 2>/dev/null || true
+    exec ./bin/noir_spec --tag {{quote(TAG)}}
+
 # Run unit tests only.
 [group('development')]
-test-unit:
-    scripts/compile_gate.sh crystal spec spec/unit_test
+test-unit: (_test-group "~functional")
 
 # Run functional tests only.
 [group('development')]
-test-func:
-    scripts/compile_gate.sh crystal spec spec/functional_test
+test-func: (_test-group "functional")
 
 # Run one functional tester, e.g. `just test-func-one javascript/hono`.
 [group('development')]

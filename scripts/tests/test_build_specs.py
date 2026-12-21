@@ -88,6 +88,24 @@ esac
         self.assertCountEqual((self.root / "runs").read_text().splitlines(),
                               ["--tag functional", "--tag ~functional"] * 2)
 
+    def test_individual_groups_share_the_suite_and_keep_their_filters(self):
+        self.assertEqual(self.build(recipe="test-unit"), 1)
+        self.assertEqual(self.build(recipe="test-func"), 1)
+        self.write("spec/functional_test/testers/app_spec.yml")
+        self.assertEqual(self.build(recipe="test-func"), 1)
+        self.write("spec/unit_test/app_spec.cr")
+        self.assertEqual(self.build(recipe="test-unit"), 2)
+        self.assertEqual(self.build(recipe="spec-build"), 2)
+        self.assertEqual((self.root / "runs").read_text().splitlines(),
+                         ["--tag ~functional", "--tag functional",
+                          "--tag functional", "--tag ~functional"])
+
+    def test_group_does_not_run_the_old_binary_after_a_failed_rebuild(self):
+        self.assertEqual(self.build(recipe="test-unit"), 1)
+        self.write("spec/support/data_testers.cr")
+        self.assertEqual(self.build(False, recipe="test-func", ACTION="fail"), 2)
+        self.assertEqual((self.root / "runs").read_text().splitlines(), ["--tag ~functional"])
+
     def test_toolchain_and_output_changes(self):
         self.assertEqual(self.build(), 1)
         self.assertEqual(self.build(VERSION="2"), 2)
