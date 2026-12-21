@@ -217,8 +217,8 @@ module Analyzer::Rust
     ENV_VAR_RE               = /\b(?:std::)?env::var(?:_os)?\s*\(\s*"([^"]+)"/
     ENV_ARGS_RE              = /\b(?:std::)?env::args(?:_os)?\s*\(/
     RAW_ARGS_NTH_RE          = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
-    RAW_ARGS_SKIP_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)(?!\s*\.\s*nth\s*\()/
-    RAW_ARGS_COLLECT_RE      = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
+    RAW_ARGS_SKIP_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)(?!\s*\.\s*(?:nth\s*\(|take\s*\(\s*0\s*\)))/
+    RAW_ARGS_COLLECT_RE      = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
     RAW_ARGS_VECTOR_NTH_RE   = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_VECTOR_NEXT_RE  = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*next\s*\(\s*\)/
     RAW_ARGS_VECTOR_FIRST_RE = /\b([A-Za-z_]\w*)\s*\.\s*first(?:_mut)?\s*\(\s*\)/
@@ -304,7 +304,7 @@ module Analyzer::Rust
     private def scan_raw_args(lines : Array(String), path : String, root_url : String,
                               endpoints : Hash(String, Endpoint))
       scanner = AttributeScanner.new
-      args_vectors = {} of String => Int32
+      args_vectors = {} of String => Tuple(Int32, Int32?)
 
       lines.each_with_index do |line, index|
         code = scanner.process_line(line)
@@ -313,7 +313,9 @@ module Analyzer::Rust
         line_no = index + 1
 
         if vector = code.match(RAW_ARGS_COLLECT_RE)
-          args_vectors[vector[1]] = vector[2]?.try(&.to_i) || 0
+          offset = vector[2]?.try(&.to_i) || 0
+          limit = vector[3]?.try(&.to_i)
+          args_vectors[vector[1]] = {offset, limit}
         end
 
         code.scan(RAW_ARGS_NTH_RE) do |match|
@@ -321,17 +323,24 @@ module Analyzer::Rust
           add_raw_arg(endpoints, root_url, path, line_no, match[2].to_i + offset)
         end
         code.scan(RAW_ARGS_VECTOR_NTH_RE) do |match|
-          offset = args_vectors[match[1]]? || next
+          vector = args_vectors[match[1]]? || next
+          offset, limit = vector
           skipped = match[2]?.try(&.to_i) || 0
-          add_raw_arg(endpoints, root_url, path, line_no, offset + skipped + match[3].to_i)
+          index = skipped + match[3].to_i
+          next if limit && index >= limit
+          add_raw_arg(endpoints, root_url, path, line_no, offset + index)
         end
         code.scan(RAW_ARGS_VECTOR_NEXT_RE) do |match|
-          offset = args_vectors[match[1]]? || next
+          vector = args_vectors[match[1]]? || next
+          offset, limit = vector
           skipped = match[2]?.try(&.to_i) || 0
+          next if limit && skipped >= limit
           add_raw_arg(endpoints, root_url, path, line_no, offset + skipped)
         end
         code.scan(RAW_ARGS_VECTOR_FIRST_RE) do |match|
-          offset = args_vectors[match[1]]? || next
+          vector = args_vectors[match[1]]? || next
+          offset, limit = vector
+          next if limit == 0
           add_raw_arg(endpoints, root_url, path, line_no, offset)
         end
         code.scan(RAW_ARGS_SKIP_RE) do |match|
@@ -340,8 +349,11 @@ module Analyzer::Rust
 
         {RAW_ARGS_INDEX_RE, RAW_ARGS_GET_RE, RAW_ARGS_SLICE_RE}.each do |regex|
           code.scan(regex) do |match|
-            offset = args_vectors[match[1]]? || next
-            add_raw_arg(endpoints, root_url, path, line_no, match[2].to_i + offset)
+            vector = args_vectors[match[1]]? || next
+            offset, limit = vector
+            index = match[2].to_i
+            next if limit && index >= limit
+            add_raw_arg(endpoints, root_url, path, line_no, index + offset)
           end
         end
       end
