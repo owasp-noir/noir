@@ -10,11 +10,8 @@ module Analyzer::Rust
   # clap / structopt / argh derive macros and the getopts builder API
   # (`Options::new()` + `opts.optopt`/`optflag`/`optflagopt`/`optmulti`/`reqopt`).
   #
-  # Scope notes (follow-ups): the clap *builder* API (`Command::new(...)
-  # .arg(Arg::new(...))`) is only recognized as a CLI signal, not parsed into
-  # args — a line-scan can't reliably track its method-chain/paren scoping.
-  # A `#[command(flatten)]` struct's flags surface on the root rather than
-  # on the command that flattens it.
+  # Scope note: a `#[command(flatten)]` struct's flags currently surface on
+  # the root rather than on the command that flattens it.
   #
   # Line-scan analyzer (Go/Python CLI house style) with a cross-file
   # URL-merge, instead of the tree-sitter analyze_file path the HTTP Rust
@@ -197,9 +194,12 @@ module Analyzer::Rust
       end
     end
 
-    # clap builder marker (used only to recognise a builder-style CLI; the
-    # builder arg/subcommand tree is a follow-up — see the note in `analyze`).
-    BUILDER_NEW = /Command::new\s*\(\s*"([^"]+)"/
+    # clap builder marker. The syntax tree below handles its nested method
+    # chains; this quick check keeps that parse off unrelated Rust files.
+    BUILDER_NEW            = /Command::new\s*\(\s*"([^"]+)"/
+    CLAP_COMMAND_IMPORT_RE = /\buse\s+clap::(?:builder::)?(?:Command\b|\{[^}]*\bCommand\b[^}]*\})/
+
+    private record ClapBuilderCommand, node : LibTreeSitter::TSNode, name : String
 
     # builtin.
     ENV_VAR_RE  = /\b(?:std::)?env::var(?:_os)?\s*\(\s*"([^"]+)"/
@@ -245,6 +245,7 @@ module Analyzer::Rust
         root_url = "cli://#{binary}"
         emit_env = !content.matches?(WEB_CRATE_RE)
         scan(lines, path, binary, root_url, endpoints, emit_env, tree)
+        parse_clap_builder(content, path, root_url, endpoints) if clap_builder_evidence?(content)
       rescue e
         logger.debug "Error analyzing #{path}: #{e}"
         next
@@ -258,7 +259,7 @@ module Analyzer::Rust
       content.matches?(DERIVE_RE) && content.matches?(/\b(?:Parser|Subcommand|Args|StructOpt|FromArgs)\b/) ||
         content.matches?(/\buse\s+(?:clap|structopt|argh|bpaf|pico_args|getopts)\b|\b(?:clap|structopt|argh|bpaf|pico_args|getopts)::/) ||
         content.matches?(ENV_ARGS_RE) ||
-        (content.includes?("clap") && content.matches?(BUILDER_NEW))
+        clap_builder_evidence?(content)
     end
 
     private def strip_cfg_test_regions(source : String) : String
@@ -285,6 +286,193 @@ module Analyzer::Rust
         return name if expanded == dir || expanded.starts_with?("#{dir}/")
       end
       File.basename(path, ".rs")
+    end
+
+    private def clap_builder_evidence?(content : String) : Bool
+      content.matches?(BUILDER_NEW) &&
+        (content.matches?(CLAP_COMMAND_IMPORT_RE) || content.matches?(/\bclap::(?:builder::)?Command::new/))
+    end
+
+    # clap's builder calls are expressions, so brace depth and a line-local
+    # regular expression lose both the receiver and parenthesized subcommand
+    # arguments. Read only the builder-shaped files and follow the tree-sitter
+    # call receivers to retain that scope without building a project-wide AST.
+    private def parse_clap_builder(source : String, path : String, root_url : String,
+                                   endpoints : Hash(String, Endpoint))
+      has_clap_command_import = source.matches?(CLAP_COMMAND_IMPORT_RE)
+      Noir::TreeSitter.parse_rust(source) do |root|
+        commands = [] of ClapBuilderCommand
+        arg_calls = [] of LibTreeSitter::TSNode
+        Noir::TreeSitter.walk(root) do |node|
+          next unless Noir::TreeSitter.node_type(node) == "call_expression"
+          if clap_command_constructor?(node, source, has_clap_command_import)
+            name = clap_constructor_name(node, source)
+            commands << ClapBuilderCommand.new(node, name) unless name.empty?
+          elsif clap_call_name(node, source) == "arg"
+            arg_calls << node
+          end
+        end
+
+        command_urls = {} of Int32 => String
+        commands.each do |command|
+          url = clap_builder_command_url(command.node, command.name, root_url, source,
+            has_clap_command_import, command_urls)
+          command_urls[LibTreeSitter.ts_node_start_byte(command.node).to_i] = url
+          line_no = Noir::TreeSitter.node_start_row(command.node) + 1
+          fetch_endpoint(endpoints, url, path, line_no)
+        end
+
+        arg_calls.each do |call|
+          receiver = clap_call_receiver(call)
+          next unless receiver
+          command = find_clap_constructor(receiver, source, has_clap_command_import)
+          next unless command
+          url = command_urls[LibTreeSitter.ts_node_start_byte(command).to_i]?
+          next unless url
+          args = Noir::TreeSitter.field(call, "arguments")
+          arg_builder = args.try { |list| Noir::TreeSitter.first_named_arg(list) }
+          next unless arg_builder
+          add_clap_builder_arg(arg_builder, url, path,
+            Noir::TreeSitter.node_start_row(call) + 1, source, endpoints)
+        end
+      end
+    end
+
+    private def clap_call_name(call : LibTreeSitter::TSNode, source : String) : String?
+      function = Noir::TreeSitter.field(call, "function") || return
+      return unless Noir::TreeSitter.node_type(function) == "field_expression"
+      field = Noir::TreeSitter.field(function, "field") || return
+      Noir::TreeSitter.node_text(field, source)
+    end
+
+    private def clap_call_receiver(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
+      function = Noir::TreeSitter.field(call, "function") || return
+      return unless Noir::TreeSitter.node_type(function) == "field_expression"
+      Noir::TreeSitter.field(function, "value")
+    end
+
+    private def clap_command_constructor?(call : LibTreeSitter::TSNode, source : String,
+                                          has_clap_command_import : Bool) : Bool
+      function = Noir::TreeSitter.field(call, "function") || return false
+      text = Noir::TreeSitter.node_text(function, source).strip
+      case text
+      when "Command::new"
+        has_clap_command_import
+      when "clap::Command::new", "clap::builder::Command::new"
+        true
+      else
+        false
+      end
+    end
+
+    private def clap_arg_constructor?(call : LibTreeSitter::TSNode, source : String) : Bool
+      function = Noir::TreeSitter.field(call, "function") || return false
+      text = Noir::TreeSitter.node_text(function, source).strip
+      text == "Arg::new" || text == "clap::Arg::new" || text == "clap::builder::Arg::new"
+    end
+
+    private def find_clap_constructor(expression : LibTreeSitter::TSNode,
+                                      source : String,
+                                      has_clap_command_import : Bool) : LibTreeSitter::TSNode?
+      node = expression
+      loop do
+        case Noir::TreeSitter.node_type(node)
+        when "call_expression"
+          return node if clap_command_constructor?(node, source, has_clap_command_import)
+          node = clap_call_receiver(node) || return
+        when "parenthesized_expression"
+          node = Noir::TreeSitter.first_named_arg(node) || return
+        else
+          return
+        end
+      end
+    end
+
+    private def clap_constructor_name(call : LibTreeSitter::TSNode, source : String) : String
+      args = Noir::TreeSitter.field(call, "arguments") || return ""
+      first = Noir::TreeSitter.first_named_arg(args) || return ""
+      return "" unless Noir::TreeSitter.node_type(first) == "string_literal"
+      Noir::TreeSitter.decode_string_literal(first, source)
+    end
+
+    private def enclosing_clap_subcommand(call : LibTreeSitter::TSNode,
+                                          source : String) : LibTreeSitter::TSNode?
+      node = call
+      while parent = Noir::TreeSitter.parent(node)
+        if Noir::TreeSitter.node_type(parent) == "call_expression" && clap_call_name(parent, source) == "subcommand"
+          if args = Noir::TreeSitter.field(parent, "arguments")
+            call_start = LibTreeSitter.ts_node_start_byte(call).to_i
+            args_start = LibTreeSitter.ts_node_start_byte(args).to_i
+            args_end = LibTreeSitter.ts_node_end_byte(args).to_i
+            return parent if call_start >= args_start && call_start < args_end
+          end
+        end
+        node = parent
+      end
+      nil
+    end
+
+    private def clap_builder_command_url(call : LibTreeSitter::TSNode, name : String, root_url : String,
+                                         source : String, has_clap_command_import : Bool,
+                                         command_urls : Hash(Int32, String)) : String
+      subcommand = enclosing_clap_subcommand(call, source) || return root_url
+      receiver = clap_call_receiver(subcommand) || return root_url
+      parent_command = find_clap_constructor(receiver, source, has_clap_command_import) || return root_url
+      parent_url = command_urls[LibTreeSitter.ts_node_start_byte(parent_command).to_i]? || root_url
+      "#{parent_url}/#{name}"
+    end
+
+    private def add_clap_builder_arg(arg_builder : LibTreeSitter::TSNode, url : String,
+                                     path : String, line_no : Int32, source : String,
+                                     endpoints : Hash(String, Endpoint))
+      arg_id = nil.as(String?)
+      long_name = nil.as(String?)
+      env_name = nil.as(String?)
+      has_short = false
+      is_action_flag = false
+
+      Noir::TreeSitter.walk(arg_builder) do |call|
+        next unless Noir::TreeSitter.node_type(call) == "call_expression"
+        if clap_arg_constructor?(call, source)
+          args = Noir::TreeSitter.field(call, "arguments")
+          first = args.try { |list| Noir::TreeSitter.first_named_arg(list) }
+          if first && Noir::TreeSitter.node_type(first) == "string_literal"
+            arg_id = Noir::TreeSitter.decode_string_literal(first, source)
+          end
+          next
+        end
+
+        case clap_call_name(call, source)
+        when "long"
+          args = Noir::TreeSitter.field(call, "arguments")
+          first = args.try { |list| Noir::TreeSitter.first_named_arg(list) }
+          long_name = Noir::TreeSitter.decode_string_literal(first, source) if first && Noir::TreeSitter.node_type(first) == "string_literal"
+        when "short"
+          has_short = true
+        when "env"
+          args = Noir::TreeSitter.field(call, "arguments")
+          first = args.try { |list| Noir::TreeSitter.first_named_arg(list) }
+          env_name = Noir::TreeSitter.decode_string_literal(first, source) if first && Noir::TreeSitter.node_type(first) == "string_literal"
+        when "action"
+          is_action_flag = Noir::TreeSitter.node_text(call, source).matches?(/ArgAction::(?:SetTrue|SetFalse|Count)/)
+        end
+      end
+
+      if id = arg_id
+        return if id.empty?
+        endpoint = fetch_endpoint(endpoints, url, path, line_no)
+        if env_name
+          env = env_name.not_nil!
+          endpoint.push_param(Param.new(env, "", "env")) unless env.empty?
+        end
+
+        if long_name || has_short || is_action_flag
+          flag_name = long_name.nil? ? id : long_name.not_nil!
+          endpoint.push_param(Param.new(flag_name, "", "flag"))
+        elsif env_name.nil?
+          endpoint.push_param(Param.new(id, "", "argument"))
+        end
+      end
     end
 
     # The clap command tree of a scan. Items are keyed by file and name
