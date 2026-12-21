@@ -219,6 +219,9 @@ module Analyzer::Rust
     RAW_ARGS_NTH_RE          = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_SKIP_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)(?!\s*\.\s*(?:nth\s*\(|take\s*\(\s*0\s*\)|take\s*\(\s*\d+\s*\)\s*\.\s*nth\s*\())/
     RAW_ARGS_COLLECT_RE      = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
+    RAW_ARGS_ITER_INIT_RE    = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*;/
+    RAW_ARGS_ITER_NEXT_RE    = /\b([A-Za-z_]\w*)\s*\.\s*next\s*\(\s*\)/
+    RAW_ARGS_ITER_NTH_RE     = /\b([A-Za-z_]\w*)\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_VECTOR_ALIAS_RE = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*([A-Za-z_]\w*)(?:\s*\.\s*clone\s*\(\s*\))?\s*;/
     RAW_ARGS_VECTOR_NTH_RE   = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_VECTOR_NEXT_RE  = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*next\s*\(\s*\)/
@@ -306,6 +309,7 @@ module Analyzer::Rust
                               endpoints : Hash(String, Endpoint))
       scanner = AttributeScanner.new
       args_vectors = {} of String => Tuple(Int32, Int32?)
+      args_iterators = {} of String => Tuple(Int32, Int32, Int32?)
 
       lines.each_with_index do |line, index|
         code = scanner.process_line(line)
@@ -317,6 +321,11 @@ module Analyzer::Rust
           offset = vector[2]?.try(&.to_i) || 0
           limit = vector[3]?.try(&.to_i)
           args_vectors[vector[1]] = {offset, limit}
+        end
+        if iterator = code.match(RAW_ARGS_ITER_INIT_RE)
+          offset = iterator[2]?.try(&.to_i) || 0
+          limit = iterator[3]?.try(&.to_i)
+          args_iterators[iterator[1]] = {offset, 0, limit}
         end
         if alias_match = code.match(RAW_ARGS_VECTOR_ALIAS_RE)
           if vector = args_vectors[alias_match[2]]?
@@ -332,6 +341,24 @@ module Analyzer::Rust
           index = match[3].to_i
           next if limit && index >= limit
           add_raw_arg(endpoints, root_url, path, line_no, index + offset)
+        end
+        code.scan(RAW_ARGS_ITER_NEXT_RE) do |match|
+          iterator = args_iterators[match[1]]? || next
+          offset, index, limit = iterator
+          next if limit && index >= limit
+          add_raw_arg(endpoints, root_url, path, line_no, offset + index)
+          args_iterators[match[1]] = {offset, index + 1, limit}
+        end
+        code.scan(RAW_ARGS_ITER_NTH_RE) do |match|
+          iterator = args_iterators[match[1]]? || next
+          offset, cursor, limit = iterator
+          index = cursor + match[2].to_i
+          if limit && index >= limit
+            args_iterators[match[1]] = {offset, limit, limit}
+            next
+          end
+          add_raw_arg(endpoints, root_url, path, line_no, offset + index)
+          args_iterators[match[1]] = {offset, index + 1, limit}
         end
         code.scan(RAW_ARGS_VECTOR_NTH_RE) do |match|
           vector = args_vectors[match[1]]? || next
@@ -359,8 +386,10 @@ module Analyzer::Rust
           next if limit == 0
           add_raw_arg(endpoints, root_url, path, line_no, offset)
         end
-        code.scan(RAW_ARGS_SKIP_RE) do |match|
-          add_raw_arg(endpoints, root_url, path, line_no, match[1].to_i)
+        unless code.matches?(RAW_ARGS_ITER_INIT_RE)
+          code.scan(RAW_ARGS_SKIP_RE) do |match|
+            add_raw_arg(endpoints, root_url, path, line_no, match[1].to_i)
+          end
         end
 
         {RAW_ARGS_INDEX_RE, RAW_ARGS_GET_RE, RAW_ARGS_SLICE_RE}.each do |regex|
