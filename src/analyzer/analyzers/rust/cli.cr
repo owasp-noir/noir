@@ -217,7 +217,7 @@ module Analyzer::Rust
     ENV_VAR_RE               = /\b(?:std::)?env::var(?:_os)?\s*\(\s*"([^"]+)"/
     ENV_ARGS_RE              = /\b(?:std::)?env::args(?:_os)?\s*\(/
     RAW_ARGS_NTH_RE          = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
-    RAW_ARGS_SKIP_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)(?!\s*\.\s*nth\s*\()/
+    RAW_ARGS_SKIP_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)(?!\s*\.\s*(?:nth\s*\(|take\s*\(\s*0\s*\)))/
     RAW_ARGS_COLLECT_RE      = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
     RAW_ARGS_VECTOR_NTH_RE   = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_VECTOR_NEXT_RE  = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*next\s*\(\s*\)/
