@@ -7,6 +7,8 @@ require "../../options"
 require "../../cli_validation"
 require "../../banner"
 require "../../models/noir"
+require "../../models/locator_keys"
+require "../../miniparsers/extraction_result_cache"
 require "../../utils/git_snapshot"
 require "../../diff_gate"
 require "../../techs/techs"
@@ -111,7 +113,7 @@ module Noir::CLI::ScanCommand
       app.logger.warning "No technologies detected."
     end
     app.logger.loading "Starting code analysis." do
-      app.analyze
+      analyze_once(app)
     end
     report_coverage_gaps(app.logger, app.analyzer_failures, "")
     return {app, nil} unless old_side
@@ -638,6 +640,20 @@ module Noir::CLI::ScanCommand
     {NoirRunner.new(diff_options, impact_baseline: any_to_bool(noir_options["diff_impact"]?)), label, snapshot}
   end
 
+  # CLI consumers keep the results, but never analyze this side again.
+  # Leave NoirRunner itself reusable for callers that run multiple passes.
+  private def self.analyze_once(app : NoirRunner) : Nil
+    app.analyze
+  ensure
+    release_scan_caches
+  end
+
+  private def self.release_scan_caches : Nil
+    Noir::LocatorKeys.reset(Noir::LocatorKey::Lifecycle::AnalyzeScoped)
+    Noir::LocatorKeys.reset(Noir::LocatorKey::Lifecycle::DetectScoped)
+    Noir::ExtractionResultCache.clear_all
+  end
+
   # Scans the old side once the new one is done.
   private def self.analyze_diff_side(logger, side : {NoirRunner, String, Noir::GitSnapshot::Snapshot?},
                                      noir_options : Hash(String, YAML::Any))
@@ -651,7 +667,7 @@ module Noir::CLI::ScanCommand
     locator = CodeLocator.instance
     locator.clear_all
     old.detect
-    old.analyze
+    analyze_once(old)
     if snap = snapshot
       # The old side was scanned out of a scratch checkout that is deleted
       # on exit, so a removed endpoint's `code_paths` would point at a
@@ -738,6 +754,7 @@ module Noir::CLI::ScanCommand
         # The detection walk still ran, so it can still have lost a subtree
         # — and this branch returns without ever reaching the `--strict`
         # check at the bottom of the method.
+        release_scan_caches
         report_coverage_gaps(app.logger, app.analyzer_failures, "")
         app.report
         exit(scan_exit_code(app, app_diff))
@@ -746,6 +763,7 @@ module Noir::CLI::ScanCommand
         # downstream consumers receive a valid empty document rather than
         # nothing. Which formats those are is declared on the builder
         # (`structured: true`) — see `Noir::OutputFormats::STRUCTURED_NAMES`.
+        release_scan_caches
         report_coverage_gaps(app.logger, app.analyzer_failures, "")
         if Noir::OutputFormats.structured?(app.options["format"].to_s)
           app.report
@@ -775,7 +793,7 @@ module Noir::CLI::ScanCommand
     end
 
     app.logger.loading analysis_message do
-      app.analyze
+      analyze_once(app)
     end
     app.logger.success "Identified #{app.endpoints.size} endpoints in total."
     report_coverage_gaps(app.logger, app.analyzer_failures, "")

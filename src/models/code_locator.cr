@@ -177,24 +177,32 @@ class CodeLocator
   def reset_files
     @a_map.delete(FILE_MAP)
     @a_map.delete(MEDIA_FILES)
-    @file_contents.clear
+    # Hash#clear keeps its backing storage. A long-lived locator should not
+    # carry the capacity of its largest file set into every later scan.
+    @file_contents = Hash(String, String).new
     @content_cache_used = 0_i64
     @content_cache_skipped = 0
-    @binary_paths.clear
+    @binary_paths = Set(String).new
     invalidate_file_views
   end
 
-  # The memoised views are rebuilt on next read; the indexes sit behind a
-  # `_built` flag, so a lookup taken before a later registration would
-  # otherwise keep serving the older file list.
+  # Release the old buckets now. A later scan may never request the same
+  # index, leaving all of the previous paths reachable behind a false flag.
+  # Only replace a built index once, not on every path registration.
   private def invalidate_file_views
     @expanded_file_map = nil
     @expanded_path_index = nil
     @registered_paths = nil
     @directory_files = nil
     @directory_children = nil
-    @extension_index_built = false
-    @basename_index_built = false
+    if @extension_index_built
+      @extension_index = Hash(String, Array(String)).new
+      @extension_index_built = false
+    end
+    if @basename_index_built
+      @basename_index = Hash(String, Array(String)).new
+      @basename_index_built = false
+    end
   end
 
   # One-shot used by the detector's file reader: push the path into
@@ -469,10 +477,8 @@ class CodeLocator
   end
 
   def clear_all
-    @s_map.clear
-    @a_map.clear
-    @extension_index.clear
-    @basename_index.clear
+    @s_map = Hash(String, String).new
+    @a_map = Hash(String, Array(String)).new
     reset_files
   end
 
