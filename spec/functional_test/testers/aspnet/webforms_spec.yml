@@ -4,7 +4,7 @@
 # `.ascx` and `.master` are param sources but never routes, so their reads
 # are attributed to the pages that compose them.
 fixture: fixtures/aspnet/webforms/
-counts: {techs: 1, endpoints: 10}
+counts: {techs: 1, endpoints: 13}
 endpoints:
   # Code-behind resolved through `CodeFile="default.aspx.vb"` even though
   # the file on disk is `Default.aspx.vb`; `q`/`pageNo` come from the
@@ -55,6 +55,22 @@ endpoints:
     params:
       - {name: "strFullPath", type: "query"}
       - {name: "intSize", type: "query"}
+  # A handler's code follows its directive without `<% %>` delimiters,
+  # so the whole file after the directive is server code. A form read
+  # makes it a POST target as well.
+  - url: "/Upload.ashx"
+    method: "GET"
+  - url: "/Upload.ashx"
+    method: "POST"
+    params:
+      - {name: "fileName", type: "form"}
+  # The same holds for a service whose `[WebMethod]` class is written
+  # inline in the `.asmx` file.
+  - url: "/InlineService.asmx/Echo"
+    method: "POST"
+    params:
+      - {name: "text", type: "form"}
+      - {name: "count", type: "form"}
   # `<WebMethod()>` maps to POST /Service.asmx/Method. The directive
   # carries only `Class=`, so the implementation is found in App_Code
   # under an unrelated filename.
