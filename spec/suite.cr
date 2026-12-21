@@ -22,7 +22,14 @@
 # Narrow a run with `-e SUBSTRING`, `--location file:line` or `--tag`.
 # `FunctionalTester` also resolves its fixtures through relative paths, so run
 # the binary from the repository root.
+#
+# Spec consumes ARGV on load. Only skip YAML registration for the exact
+# unit command used by just and CI. Keep manifest exports and other filters
+# on the full collection path.
+unit_only = ARGV == ["--tag", "~functional"] && !ENV.has_key?("NOIR_ANALYZER_BENCHMARK_MANIFEST")
+
 require "spec"
 require "./unit_test/**"
-require "./functional_test/data_testers_spec"
+require "./support/data_testers"
+DataTester.register_all unless unit_only
 require "./functional_test/testers/**"

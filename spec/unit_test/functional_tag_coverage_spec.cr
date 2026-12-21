@@ -27,6 +27,7 @@ describe "functional tester tagging" do
   it "tags every top-level block in spec/functional_test/testers" do
     files = Dir.glob("spec/functional_test/testers/**/*.cr").sort
     files.should_not be_empty
+    files << "spec/support/data_testers.cr"
     files << "spec/functional_test/data_testers_spec.cr"
 
     untagged = [] of String
