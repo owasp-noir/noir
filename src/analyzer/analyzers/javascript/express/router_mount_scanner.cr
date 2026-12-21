@@ -8,6 +8,7 @@ require "../../../../utils/text_file"
 require "../../../../miniparsers/js_route_extractor"
 require "../../../../miniparsers/js_mount_prefix"
 require "../../../../miniparsers/firebase_functions_extractor"
+require "../../../../miniparsers/fastify_plugin_encapsulation"
 require "./js_module_resolver"
 require "../../../../miniparsers/express_middleware"
 require "../../../../miniparsers/express_route_class_mounts"
@@ -290,7 +291,7 @@ module Analyzer::Javascript
         content = Noir::JSRouteExtractor.strip_js_comments(content)
         imports = nil.as(NamedTuple(require_map: Hash(String, String), function_map: Hash(String, String), var_to_function: Hash(String, String))?)
 
-        each_plugin_mount(content, file) do |plugin, prefix, origin, direct|
+        each_plugin_mount(content, file) do |plugin, prefix, origin, direct, enclosing|
           # Fastify: a register without a prefix still serves the child under
           # the parent's own prefix, so it is an edge of the tree too.
           next unless mount_prefix?(prefix.lchop(Noir::JSMountPrefix::UNREAD)) || prefix == Noir::JSMountPrefix::UNREAD.to_s || (prefix.empty? && @framework == :fastify)
@@ -327,6 +328,9 @@ module Analyzer::Javascript
                      end
                    end
           next unless target
+          # A module exporting a `fastify-plugin` wrap is registered on the
+          # parent's context: only the enclosing plugins' prefix applies.
+          prefix = enclosing if @framework == :fastify && skips_override?(target)
           (edges[Noir::PathScope.expand(file)] ||= [] of PluginEdge) << PluginEdge.new(prefix, target[0], target[1], origin, nil)
         end
       rescue e : File::Error | IO::Error
@@ -350,6 +354,16 @@ module Analyzer::Javascript
       end
     end
 
+    # The registered value is the module's default export and that export
+    # skips override (see `Noir::FastifyPluginEncapsulation`).
+    private def skips_override?(target : Tuple(Noir::LocatorKey(Array(String)), String)) : Bool
+      return false unless target[0] == ExpressConstants.file_key(target[1])
+      content = Noir::JSRouteExtractor.strip_js_comments(read_source(target[1]))
+      Noir::FastifyPluginEncapsulation.skip_override(content) == true
+    rescue File::Error | IO::Error
+      false
+    end
+
     # Only a file that names Fastify (`FastifyInstance`, a `fastify` param)
     # hands its instance to a plugin by a plain call; any other module's
     # `validate(input)` would cost an import resolution per file.
@@ -357,7 +371,8 @@ module Analyzer::Javascript
       content.includes?("astify") && content.matches?(DIRECT_PLUGIN_CALL_RE)
     end
 
-    # Yields each cross-file mount site as {child expression, prefix}.
+    # Yields each cross-file mount site as {child expression, prefix, origin,
+    # direct call, prefix of the enclosing inline plugins}.
     private def each_plugin_mount(content : String, file : String, &)
       if @framework == :fastify
         # `register(async (v1) => { v1.register(users) }, { prefix: '/api/v1' })`:
@@ -391,13 +406,14 @@ module Analyzer::Javascript
             inline_plugins << {args_start, scanned.end_pos, prefix} unless prefix.empty?
             next
           end
-          yield plugin, prefix, args_start, false
+          yield plugin, prefix, args_start, false, enclosing
         end
         # `await registerUsersRouter(server)`: a plugin called directly on the
         # instance adds its routes to that instance, under its prefix.
         if direct_plugin_calls?(content)
           content.scan(DIRECT_PLUGIN_CALL_RE) do |m|
-            yield m[1], enclosing_prefix.call(m.byte_begin(1)), m.byte_begin(1), true
+            enclosing = enclosing_prefix.call(m.byte_begin(1))
+            yield m[1], enclosing, m.byte_begin(1), true, enclosing
           end
         end
       elsif @framework == :hapi
@@ -407,17 +423,17 @@ module Analyzer::Javascript
           options_prefix = hapi_routes_prefix(args[first.size..])
           first = first.strip
           items = first.starts_with?('[') && first.ends_with?(']') ? split_at_top_level_commas(first[1...-1]) : [first]
-          each_hapi_plugin_item(items, options_prefix) { |plugin, prefix| yield plugin, prefix, m.byte_begin(0), false }
+          each_hapi_plugin_item(items, options_prefix) { |plugin, prefix| yield plugin, prefix, m.byte_begin(0), false, "" }
         end
         content.scan(GLUE_PLUGIN_LIST_RE) do |m|
           open = m.end(0) - 1
           close = Noir::JSLiteralScanner.find_matching_bracket(content, open) || next
           items = split_at_top_level_commas(content[(open + 1)...close])
-          each_hapi_plugin_item(items, nil) { |plugin, prefix| yield plugin, prefix, m.byte_begin(0), false }
+          each_hapi_plugin_item(items, nil) { |plugin, prefix| yield plugin, prefix, m.byte_begin(0), false, "" }
         end
       else
-        content.scan(APPLY_ROUTES_RE) { |m| yield m[1], m[2]? || m[3], m.byte_begin(0), false }
-        content.scan(RESTIFY_ADD_RE) { |m| yield m[3], m[1]? || m[2], m.byte_begin(0), false }
+        content.scan(APPLY_ROUTES_RE) { |m| yield m[1], m[2]? || m[3], m.byte_begin(0), false, "" }
+        content.scan(RESTIFY_ADD_RE) { |m| yield m[3], m[1]? || m[2], m.byte_begin(0), false, "" }
       end
     end
 

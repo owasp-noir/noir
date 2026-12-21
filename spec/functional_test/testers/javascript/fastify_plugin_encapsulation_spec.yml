@@ -1,0 +1,56 @@
+# `@fastify/autoload` with `routeParams: true` reads a `_id` folder as the
+# `:id` segment (`__` as `:`); a root without the flag keeps `_lit` literal.
+# A plugin wrapped in `fastify-plugin` (or given the skip-override symbol)
+# is registered on its parent's context, so the `prefix` of its own
+# register call, and autoload's directory and `options.prefix`, do not
+# apply; the enclosing plugin's prefix and its children's prefixes still
+# do. `encapsulate: true`, a plain plugin and unread options keep the prefix.
+fixture: fixtures/javascript/fastify_plugin_encapsulation/
+counts: {techs: 1, endpoints: 17}
+endpoints:
+  - url: "/api/accounts/:id/actions"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/orgs/:org/teams/:team/"
+    method: "GET"
+    params:
+      - {name: "org", type: "path"}
+      - {name: "team", type: "path"}
+  - url: "/api/mix/:lat-:lng/"
+    method: "GET"
+    params:
+      - {name: "lat", type: "path"}
+      - {name: "lng", type: "path"}
+  - url: "/api/:tenant/"
+    method: "GET"
+    params:
+      - {name: "tenant", type: "path"}
+  - url: "/api/odd/a:b/"
+    method: "GET"
+    params:
+      - {name: "b", type: "path"}
+  - url: "/v2/_lit/"
+    method: "GET"
+  - url: "/ping"
+    method: "GET"
+  - url: "/x"
+    method: "GET"
+  - url: "/ali"
+    method: "GET"
+  - url: "/man"
+    method: "GET"
+  - url: "/inner/deep"
+    method: "GET"
+  - url: "/par/kid"
+    method: "GET"
+  - url: "/inl"
+    method: "GET"
+  - url: "/loc"
+    method: "GET"
+  - url: "/fpe/enc"
+    method: "GET"
+  - url: "/plain/kept"
+    method: "GET"
+  - url: "/dyn/unread"
+    method: "GET"
