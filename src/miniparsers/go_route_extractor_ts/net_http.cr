@@ -350,26 +350,31 @@ module Noir
     # paths, but hosts and exact-end markers do.
     private def suppress_overridden_head_routes(routes : Array(Route)) : Array(Route)
       explicit_head_paths = Set(Tuple(String, String, String)).new
-      routes.each do |route|
+      head_pattern_keys = Array(Tuple(String, String, String, String)?).new(routes.size, nil)
+      routes.each_with_index do |route, index|
         next unless route.verb == "HEAD"
-        if key = net_http_method_pattern_key(route, "HEAD")
-          explicit_head_paths << key
+        key = net_http_method_pattern_key(route)
+        head_pattern_keys[index] = key
+        if key && key[0] == "HEAD"
+          explicit_head_paths << {key[1], key[2], key[3]}
         end
       end
+      return routes if explicit_head_paths.empty?
 
-      routes.reject do |route|
-        next false unless route.verb == "HEAD"
-        if key = net_http_method_pattern_key(route, "GET")
-          explicit_head_paths.includes?(key)
-        else
-          false
+      kept = Array(Route).new(routes.size)
+      routes.each_with_index do |route, index|
+        if route.verb == "HEAD"
+          if key = head_pattern_keys[index]
+            next if key[0] == "GET" && explicit_head_paths.includes?({key[1], key[2], key[3]})
+          end
         end
+        kept << route
       end
+      kept
     end
 
-    private def net_http_method_pattern_key(route : Route, method : String) : Tuple(String, String, String)?
+    private def net_http_method_pattern_key(route : Route) : Tuple(String, String, String, String)?
       match = route.raw_path.match(/\A([^\s]+)\s+(\S.*)\z/) || return
-      return unless match[1] == method
 
       pattern = match[2]
       host = ""
@@ -377,12 +382,16 @@ module Noir
         host = pattern[0, slash]
       end
 
-      path = route.path.gsub(/\{([^{}]+)\}/) do |_, wildcard|
-        wildcard[1].ends_with?("...") ? "{...}" : "{}"
-      end
+      path = if route.path.includes?('{')
+               route.path.gsub(/\{([^{}]+)\}/) do |_, wildcard|
+                 wildcard[1].ends_with?("...") ? "{...}" : "{}"
+               end
+             else
+               route.path
+             end
       path = path[0, path.size - "{...}".size] if path.ends_with?("/{...}")
       path += "{$}" if pattern.ends_with?("{$}")
-      {route.router_name, host, path}
+      {match[1], route.router_name, host, path}
     end
 
     # `mux.Handle("/v1/", http.StripPrefix("/v1", v1))` mounts the tracked
