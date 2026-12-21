@@ -140,7 +140,9 @@ describe Analyzer::Go::GoEngine do
         "/app/mux_alias.go" => <<-GO,
           package api
           import stdhttp "net/http"
-          type Mux = stdhttp.ServeMux
+          type (
+              Mux = stdhttp.ServeMux
+          )
           GO
         "/other/unrelated.go" => "package other\ntype Other struct{}\n",
       }

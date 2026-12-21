@@ -81,12 +81,12 @@ module Noir
       return unless left
 
       shadow_names = [] of LibTreeSitter::TSNode
-      if Noir::TreeSitter.node_type(left) == "identifier"
+      if Noir::TreeSitter.node_type(left).in?("identifier", "type_identifier")
         name = Noir::TreeSitter.node_text(left, source)
         shadow_names << left if relevant_names.includes?(name)
       else
         Noir::TreeSitter.each_named_child(left) do |child|
-          next unless Noir::TreeSitter.node_type(child) == "identifier"
+          next unless Noir::TreeSitter.node_type(child).in?("identifier", "type_identifier")
           name = Noir::TreeSitter.node_text(child, source)
           shadow_names << child if relevant_names.includes?(name)
         end
@@ -361,11 +361,50 @@ module Noir
       return Set(String).new unless source.includes?("type")
 
       Noir::TreeSitter.parse_go(source) do |root|
-        http_aliases, httptest_aliases = collect_http_aliases(root, source)
+        http_aliases, _ = collect_http_aliases(root, source)
         next external_serve_mux_type_aliases.dup if http_aliases.empty? && external_serve_mux_type_aliases.empty?
 
-        collect_net_http_bindings(root, source, http_aliases, httptest_aliases, external_serve_mux_type_aliases)[:type_aliases]
+        collect_package_serve_mux_type_aliases(root, source, http_aliases, external_serve_mux_type_aliases)
       end || Set(String).new
+    end
+
+    # The package prepass needs only top-level type aliases. Keep it out of
+    # `collect_net_http_bindings`, whose full walk also resolves function
+    # parameters, assignments, and route receivers for the per-file scan.
+    private def collect_package_serve_mux_type_aliases(root : LibTreeSitter::TSNode,
+                                                       source : String,
+                                                       http_aliases : Set(String),
+                                                       external_type_aliases : Set(String)) : Set(String)
+      targets = Hash(String, Tuple(String, Int32)).new
+      shadows = Hash(String, Array(GoNameShadow)).new
+      relevant_names = net_http_relevant_names(http_aliases, Set(String).new)
+      root_scope = LibTreeSitter.ts_node_start_byte(root).to_i...LibTreeSitter.ts_node_end_byte(root).to_i
+      Noir::TreeSitter.each_named_child(root) do |declaration|
+        case Noir::TreeSitter.node_type(declaration)
+        when "type_declaration"
+          Noir::TreeSitter.each_named_child(declaration) do |node|
+            node_type = Noir::TreeSitter.node_type(node)
+            next unless node_type.in?("type_spec", "type_alias")
+            collect_go_name_shadow(node, node_type, root, source, relevant_names, shadows)
+            name = Noir::TreeSitter.field(node, "name") || next
+            next unless serve_mux_scope(node, root) == root_scope
+            type = Noir::TreeSitter.field(node, "type") || next
+            is_alias = node_type == "type_alias" || Noir::TreeSitter.node_text(node, source).includes?('=')
+            next unless is_alias
+            targets[Noir::TreeSitter.node_text(name, source)] = {
+              Noir::TreeSitter.node_text(type, source).strip,
+              LibTreeSitter.ts_node_start_byte(type).to_i,
+            }
+          end
+        when "var_declaration", "const_declaration"
+          Noir::TreeSitter.each_named_child(declaration) do |spec|
+            node_type = Noir::TreeSitter.node_type(spec)
+            next unless node_type.in?("var_spec", "const_spec")
+            collect_go_name_shadow(spec, node_type, root, source, relevant_names, shadows)
+          end
+        end
+      end
+      collect_serve_mux_type_aliases(targets, http_aliases, shadows, external_type_aliases)
     end
 
     # An explicit HEAD pattern is more specific than a GET pattern for the
