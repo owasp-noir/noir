@@ -246,6 +246,47 @@ describe Analyzer::Go::GoEngine do
 
       harness.test_package_net_http_mux_vars(files).should be_empty
     end
+
+    it "resolves package mux variable aliases across files" do
+      files = {
+        "/app/routes.go"      => "package api\nfunc register() { finalMux.HandleFunc(\"GET /alias-chain\", live) }\n",
+        "/app/base_mux.go"    => "package api\nimport \"net/http\"\nvar baseMux = http.NewServeMux()\n",
+        "/app/mux_alias.go"   => "package api\nvar aliasMux = baseMux\n",
+        "/app/final_alias.go" => "package api\nvar finalMux = aliasMux\n",
+      }
+
+      mux_vars = harness.test_package_net_http_mux_vars(files)
+
+      mux_vars.should eq({"/app" => Set{"aliasMux", "baseMux", "finalMux"}})
+      routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(
+        files["/app/routes.go"],
+        external_serve_mux_vars: mux_vars["/app"])
+      routes.map { |route| {route.verb, route.path} }.sort!.should eq([
+        {"GET", "/alias-chain"},
+        {"HEAD", "/alias-chain"},
+      ].sort)
+    end
+
+    it "drops aliases that depend on an ambiguous package mux variable" do
+      files = {
+        "/app/routes.go"       => "package api\nfunc register() { aliasMux.HandleFunc(\"GET /ambiguous-alias\", live) }\n",
+        "/app/base_linux.go"   => "//go:build linux\npackage api\nimport \"net/http\"\nvar baseMux = http.NewServeMux()\n",
+        "/app/base_windows.go" => "//go:build windows\npackage api\ntype fakeMux struct{}\nvar baseMux fakeMux\n",
+        "/app/mux_alias.go"    => "package api\nvar aliasMux = baseMux\n",
+      }
+
+      harness.test_package_net_http_mux_vars(files).should be_empty
+    end
+
+    it "rejects a package mux variable that collides with a build-tagged type" do
+      files = {
+        "/app/routes.go"      => "package api\nfunc register() { mux.HandleFunc(\"GET /typed-collision\", live) }\n",
+        "/app/mux_linux.go"   => "//go:build linux\npackage api\nimport \"net/http\"\nvar mux = http.NewServeMux()\n",
+        "/app/mux_windows.go" => "//go:build windows\npackage api\ntype mux struct{}\n",
+      }
+
+      harness.test_package_net_http_mux_vars(files).should be_empty
+    end
   end
 
   describe ".strip_comments" do

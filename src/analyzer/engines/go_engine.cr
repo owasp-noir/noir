@@ -1716,6 +1716,7 @@ module Analyzer::Go
       files_by_dir.each do |dir, files|
         type_aliases = type_aliases_by_dir[dir]? || Set(String).new
         infos = Hash(String, Noir::TreeSitterGoRouteExtractor::NetHTTPPackageMuxVarInfo).new
+        processed_mux_vars = Hash(String, Set(String)).new
         candidate_names = Set(String).new
         files.each do |path, source|
           next unless source.includes?("var")
@@ -1728,11 +1729,25 @@ module Analyzer::Go
         end
         next if candidate_names.empty?
 
-        files.each do |path, source|
-          next if infos.has_key?(path)
-          next unless source.includes?("var") || source.includes?("type") || source.includes?("const") || source.includes?("func")
-          next unless candidate_names.any? { |name| source.includes?(name) }
-          infos[path] = Noir::TreeSitterGoRouteExtractor.extract_net_http_package_mux_var_info(source, type_aliases)
+        loop do
+          changed = false
+          files.each do |path, source|
+            next unless source.includes?("var") || source.includes?("type") || source.includes?("const") || source.includes?("func")
+            dependencies = candidate_names.select { |name| source.includes?(name) && !processed_mux_vars[path]?.try(&.includes?(name)) }
+            next if dependencies.empty?
+
+            info = Noir::TreeSitterGoRouteExtractor.extract_net_http_package_mux_var_info(source, type_aliases, candidate_names)
+            infos[path] = info
+            processed = processed_mux_vars[path]? || (processed_mux_vars[path] = Set(String).new)
+            dependencies.each { |name| processed << name }
+            info.mux_vars.each do |name|
+              unless candidate_names.includes?(name)
+                candidate_names << name
+                changed = true
+              end
+            end
+          end
+          break unless changed
         end
 
         declaration_files = Hash(String, Set(String)).new
@@ -1741,9 +1756,27 @@ module Analyzer::Go
             (declaration_files[name] ||= Set(String).new) << path
           end
         end
-        candidate_names.reject! do |name|
-          declaration_files[name]?.try { |paths| paths.size > 1 } || false
+        ambiguous_names = Set(String).new
+        candidate_names.each do |name|
+          if paths = declaration_files[name]?
+            ambiguous_names << name if paths.size > 1
+          end
         end
+        loop do
+          changed = false
+          infos.each_value do |info|
+            info.dependencies.each do |name, dependencies|
+              next unless candidate_names.includes?(name)
+              next unless dependencies.any? { |dependency| ambiguous_names.includes?(dependency) }
+              unless ambiguous_names.includes?(name)
+                ambiguous_names << name
+                changed = true
+              end
+            end
+          end
+          break unless changed
+        end
+        candidate_names.subtract(ambiguous_names)
         mux_vars_by_dir[dir] = candidate_names unless candidate_names.empty?
       end
       mux_vars_by_dir

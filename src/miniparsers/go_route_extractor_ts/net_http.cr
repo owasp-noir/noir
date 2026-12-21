@@ -257,7 +257,8 @@ module Noir
 
     record NetHTTPPackageMuxVarInfo,
       mux_vars : Set(String),
-      package_names : Set(String)
+      package_names : Set(String),
+      dependencies : Hash(String, Set(String))
 
     # Necessary condition for `extract_net_http_routes` to return
     # anything. Exposed so callers can skip the per-directory pre-passes
@@ -390,17 +391,19 @@ module Noir
     # from their registrations. Return their names and every package var name
     # so the analyzer can reject build-tagged declarations that collide.
     def extract_net_http_package_mux_var_info(source : String,
-                                              external_serve_mux_type_aliases : Set(String) = Set(String).new) : NetHTTPPackageMuxVarInfo
-      empty_info = NetHTTPPackageMuxVarInfo.new(Set(String).new, Set(String).new)
+                                              external_serve_mux_type_aliases : Set(String) = Set(String).new,
+                                              external_serve_mux_vars : Set(String) = Set(String).new) : NetHTTPPackageMuxVarInfo
+      empty_info = NetHTTPPackageMuxVarInfo.new(Set(String).new, Set(String).new, Hash(String, Set(String)).new)
       return empty_info unless source.includes?("var") || source.includes?("type") || source.includes?("const") || source.includes?("func")
 
       Noir::TreeSitter.parse_go(source) do |root|
         http_aliases, httptest_aliases = collect_http_aliases(root, source)
-        bindings = collect_net_http_bindings(root, source, http_aliases, httptest_aliases, external_serve_mux_type_aliases)
+        bindings = collect_net_http_bindings(root, source, http_aliases, httptest_aliases, external_serve_mux_type_aliases, external_serve_mux_vars)
         vars = bindings[:vars].dup
         root_scope = LibTreeSitter.ts_node_start_byte(root).to_i...LibTreeSitter.ts_node_end_byte(root).to_i
         mux_vars = Set(String).new
         package_names = Set(String).new
+        dependencies = Hash(String, Set(String)).new
         Noir::TreeSitter.each_named_child(root) do |declaration|
           declaration_type = Noir::TreeSitter.node_type(declaration)
           case declaration_type
@@ -414,11 +417,11 @@ module Noir
               next unless spec_type.in?("var_spec", "const_spec", "type_spec", "type_alias")
               name_node = Noir::TreeSitter.field(spec, "name") || next
               names = [] of LibTreeSitter::TSNode
-              if Noir::TreeSitter.node_type(name_node) == "identifier"
+              if Noir::TreeSitter.node_type(name_node).in?("identifier", "type_identifier")
                 names << name_node
               else
                 Noir::TreeSitter.each_named_child(name_node) do |child|
-                  names << child if Noir::TreeSitter.node_type(child) == "identifier"
+                  names << child if Noir::TreeSitter.node_type(child).in?("identifier", "type_identifier")
                 end
               end
               names.each { |name| package_names << Noir::TreeSitter.node_text(name, source) }
@@ -440,13 +443,16 @@ module Noir
                 name = Noir::TreeSitter.node_text(variable_node, source)
                 value = values[index]?
                 is_mux = (value ? serve_mux_rhs?(value, source, http_aliases, bindings[:type_aliases], Hash(String, Array(ServeMuxTypeBinding)).new, vars, bindings[:params], bindings[:shadows]) : false) || type_is_mux
+                if value && Noir::TreeSitter.node_type(value) == "identifier"
+                  (dependencies[name] ||= Set(String).new) << Noir::TreeSitter.node_text(value, source)
+                end
                 (vars[name] ||= [] of Tuple(Range(Int32, Int32), Int32, Bool)) << {root_scope, offset, is_mux}
                 mux_vars << name if is_mux
               end
             end
           end
         end
-        NetHTTPPackageMuxVarInfo.new(mux_vars, package_names)
+        NetHTTPPackageMuxVarInfo.new(mux_vars, package_names, dependencies)
       end || empty_info
     end
 
