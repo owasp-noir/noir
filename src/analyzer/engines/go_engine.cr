@@ -1627,25 +1627,47 @@ module Analyzer::Go
     # while the route extractor works on one file at a time. Resolve only
     # files that declare types and mention either ServeMux or an alias already
     # found in that package, so unrelated package files never need a tree walk.
+    # Remember the aliases already supplied to each file: a file is reparsed
+    # only when a newly resolved alias can unlock another link in its chain.
     def package_net_http_type_aliases(file_contents : Hash(String, String)) : Hash(String, Set(String))
-      aliases_by_dir = Hash(String, Set(String)).new
-      loop do
-        changed = false
-        file_contents.each do |path, source|
-          dir = File.dirname(path)
-          known = aliases_by_dir[dir]? || Set(String).new
-          next unless source.includes?("type")
-          next unless source.includes?("ServeMux") || known.any? { |name| source.includes?(name) }
-
-          aliases = Noir::TreeSitterGoRouteExtractor.extract_net_http_type_aliases(source, known)
-          next if aliases.size == known.size
-
-          aliases_by_dir[dir] = aliases
-          changed = true
-        end
-        break unless changed
+      type_sources_by_dir = Hash(String, Array(Tuple(String, String))).new
+      file_contents.each do |path, source|
+        next unless source.includes?("type")
+        (type_sources_by_dir[File.dirname(path)] ||= [] of Tuple(String, String)) << {path, source}
       end
-      aliases_by_dir.reject { |_, aliases| aliases.empty? }
+
+      aliases_by_dir = Hash(String, Set(String)).new
+      type_sources_by_dir.each do |dir, sources|
+        aliases = Set(String).new
+        processed_aliases = Hash(String, Set(String)).new
+        direct_sources = Set(String).new
+        loop do
+          changed = false
+          sources.each do |path, source|
+            processed = processed_aliases[path]?
+            new_dependencies = aliases.select do |name|
+              source.includes?(name) && !(processed && processed.includes?(name))
+            end
+            direct_source = source.includes?("ServeMux") && !direct_sources.includes?(path)
+            next if !direct_source && new_dependencies.empty?
+
+            discovered = Noir::TreeSitterGoRouteExtractor.extract_net_http_type_aliases(source, aliases)
+            direct_sources << path if direct_source
+            processed ||= processed_aliases[path] = Set(String).new
+            new_dependencies.each { |name| processed << name }
+            discovered.each do |name|
+              processed << name if source.includes?(name)
+            end
+            if discovered.size > aliases.size
+              aliases = discovered
+              changed = true
+            end
+          end
+          break unless changed
+        end
+        aliases_by_dir[dir] = aliases unless aliases.empty?
+      end
+      aliases_by_dir
     end
 
     # Reuse each analyzer instance's Go reads across the string-seed and
