@@ -216,8 +216,8 @@ module Analyzer::Rust
     # builtin.
     ENV_VAR_RE          = /\b(?:std::)?env::var(?:_os)?\s*\(\s*"([^"]+)"/
     ENV_ARGS_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(/
-    RAW_ARGS_NTH_RE     = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
-    RAW_ARGS_SKIP_RE    = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)/
+    RAW_ARGS_NTH_RE     = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
+    RAW_ARGS_SKIP_RE    = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)(?!\s*\.\s*nth\s*\()/
     RAW_ARGS_COLLECT_RE = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
     RAW_ARGS_INDEX_RE   = /\b([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\]/
     RAW_ARGS_GET_RE     = /\b([A-Za-z_]\w*)\s*\.\s*get\s*\(\s*(\d+)\s*\)/
@@ -314,7 +314,8 @@ module Analyzer::Rust
         end
 
         code.scan(RAW_ARGS_NTH_RE) do |match|
-          add_raw_arg(endpoints, root_url, path, line_no, match[1].to_i)
+          offset = match[1]?.try(&.to_i) || 0
+          add_raw_arg(endpoints, root_url, path, line_no, match[2].to_i + offset)
         end
         code.scan(RAW_ARGS_SKIP_RE) do |match|
           add_raw_arg(endpoints, root_url, path, line_no, match[1].to_i)
