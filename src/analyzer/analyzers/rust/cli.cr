@@ -219,8 +219,8 @@ module Analyzer::Rust
     RAW_ARGS_NTH_RE          = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_SKIP_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)(?!\s*\.\s*(?:nth\s*\(|take\s*\(\s*0\s*\)|take\s*\(\s*\d+\s*\)\s*\.\s*nth\s*\())/
     RAW_ARGS_COLLECT_RE      = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
-    RAW_ARGS_VECTOR_NTH_RE   = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
-    RAW_ARGS_VECTOR_NEXT_RE  = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*next\s*\(\s*\)/
+    RAW_ARGS_VECTOR_NTH_RE   = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
+    RAW_ARGS_VECTOR_NEXT_RE  = /\b([A-Za-z_]\w*)\s*\.\s*(?:into_iter|iter|iter_mut)\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?(?:\s*\.\s*take\s*\(\s*(\d+)\s*\))?\s*\.\s*next\s*\(\s*\)/
     RAW_ARGS_VECTOR_FIRST_RE = /\b([A-Za-z_]\w*)\s*\.\s*first(?:_mut)?\s*\(\s*\)/
     RAW_ARGS_INDEX_RE        = /\b([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\]/
     RAW_ARGS_GET_RE          = /\b([A-Za-z_]\w*)\s*\.\s*get\s*\(\s*(\d+)\s*\)/
@@ -329,7 +329,10 @@ module Analyzer::Rust
           vector = args_vectors[match[1]]? || next
           offset, limit = vector
           skipped = match[2]?.try(&.to_i) || 0
-          index = skipped + match[3].to_i
+          take_limit = match[3]?.try(&.to_i)
+          nth = match[4].to_i
+          next if take_limit && nth >= take_limit
+          index = skipped + nth
           next if limit && index >= limit
           add_raw_arg(endpoints, root_url, path, line_no, offset + index)
         end
@@ -337,6 +340,8 @@ module Analyzer::Rust
           vector = args_vectors[match[1]]? || next
           offset, limit = vector
           skipped = match[2]?.try(&.to_i) || 0
+          take_limit = match[3]?.try(&.to_i)
+          next if take_limit == 0
           next if limit && skipped >= limit
           add_raw_arg(endpoints, root_url, path, line_no, offset + skipped)
         end
