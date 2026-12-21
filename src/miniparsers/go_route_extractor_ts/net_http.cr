@@ -54,6 +54,8 @@ module Noir
 
     private def net_http_relevant_names(http_aliases : Set(String), httptest_aliases : Set(String)) : Set(String)
       relevant_names = Set(String).new
+      # `new` is a predeclared Go function that can be shadowed like any other name.
+      relevant_names << "new"
       http_aliases.each { |name| relevant_names << name unless name.empty? }
       httptest_aliases.each { |name| relevant_names << name unless name.empty? }
       if http_aliases.includes?("")
@@ -77,6 +79,8 @@ module Noir
                Noir::TreeSitter.field(node, "left")
              when "var_spec", "const_spec", "type_spec", "type_alias", "parameter_declaration", "receiver"
                Noir::TreeSitter.field(node, "name")
+             when "function_declaration"
+               Noir::TreeSitter.field(node, "name")
              end
       return unless left
 
@@ -93,10 +97,14 @@ module Noir
       end
       return if shadow_names.empty?
 
-      scope = serve_mux_scope(node, root)
+      scope = if node_type == "function_declaration"
+                LibTreeSitter.ts_node_start_byte(root).to_i...LibTreeSitter.ts_node_end_byte(root).to_i
+              else
+                serve_mux_scope(node, root)
+              end
       # Go names enter scope at the end of their declaration. In
       # `http := http.NewServeMux()`, the RHS still refers to the import.
-      offset = LibTreeSitter.ts_node_end_byte(node).to_i
+      offset = node_type == "function_declaration" ? LibTreeSitter.ts_node_start_byte(root).to_i : LibTreeSitter.ts_node_end_byte(node).to_i
       shadow_names.each do |name_node|
         name = Noir::TreeSitter.node_text(name_node, source)
         (shadows[name] ||= [] of GoNameShadow) << {scope, offset}
@@ -1060,7 +1068,19 @@ module Noir
       if Noir::TreeSitter.node_type(actual) == "call_expression"
         if fn = Noir::TreeSitter.field(actual, "function")
           if Noir::TreeSitter.node_type(fn) == "identifier"
-            return true if Noir::TreeSitter.node_text(fn, source) == "NewServeMux" && net_http_dot_symbol_at?("NewServeMux", http_aliases, shadows, offset)
+            function_name = Noir::TreeSitter.node_text(fn, source)
+            if function_name == "new" && !go_name_shadowed_at?(shadows, function_name, offset)
+              if arguments = Noir::TreeSitter.field(actual, "arguments")
+                type = Noir::TreeSitter.first_named_child(arguments)
+                if type
+                  type_name = Noir::TreeSitter.node_text(type, source)
+                  unless type_name.gsub(/[()\s]/, "").starts_with?('*')
+                    return true if serve_mux_type_name?(type_name, http_aliases, type_aliases, shadows, local_type_aliases, offset)
+                  end
+                end
+              end
+            end
+            return true if function_name == "NewServeMux" && net_http_dot_symbol_at?("NewServeMux", http_aliases, shadows, offset)
           elsif Noir::TreeSitter.node_type(fn) == "selector_expression"
             operand = Noir::TreeSitter.field(fn, "operand")
             field = Noir::TreeSitter.field(fn, "field")
