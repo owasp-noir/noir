@@ -755,6 +755,11 @@ module Noir
           end
           left_names.each_with_index do |target, index|
             value = right_values[index]?
+            if value && Noir::TreeSitter.node_type(value) == "unary_expression"
+              operator = Noir::TreeSitter.field(value, "operator")
+              next unless operator && Noir::TreeSitter.node_text(operator, source) == "*"
+              value = Noir::TreeSitter.field(value, "operand")
+            end
             next unless value && Noir::TreeSitter.node_type(value) == "identifier"
             target_name = Noir::TreeSitter.node_text(target, source)
             source_name = Noir::TreeSitter.node_text(value, source)
@@ -1091,6 +1096,12 @@ module Noir
       actual = node
       if Noir::TreeSitter.node_type(node) == "expression_list"
         actual = Noir::TreeSitter.first_named_child(node) || node
+      end
+      if Noir::TreeSitter.node_type(actual) == "unary_expression"
+        operator = Noir::TreeSitter.field(actual, "operator")
+        if operator && Noir::TreeSitter.node_text(operator, source) == "*"
+          actual = Noir::TreeSitter.field(actual, "operand") || return false
+        end
       end
 
       if Noir::TreeSitter.node_type(actual) == "identifier"
