@@ -167,3 +167,26 @@ FunctionalTester.new("fixtures/rust/cli_getopts_fp/", {
   :techs     => 1,
   :endpoints => getopts_qualified_endpoints.size,
 }, getopts_qualified_endpoints).perform_tests
+
+# --- clap builder API: Command::arg + nested Command::subcommand -----------
+clap_builder_endpoints = [
+  build.call("cli://clapbuilder", [
+    Param.new("config", "", "flag"),
+    Param.new("source", "", "argument"),
+    Param.new("API_TOKEN", "", "env"),
+    Param.new("verbose", "", "flag"),
+  ]),
+  build.call("cli://clapbuilder/serve", [Param.new("port", "", "flag")]),
+  build.call("cli://clapbuilder/serve/status", [] of Param),
+]
+
+FunctionalTester.new("fixtures/rust/cli_clap_builder/", {
+  :techs     => 1,
+  :endpoints => clap_builder_endpoints.size,
+}, clap_builder_endpoints).perform_tests
+
+# --- clap FP: a process Command is not a Clap Command ----------------------
+FunctionalTester.new("fixtures/rust/cli_clap_builder_process_fp/", {
+  :techs     => 1,
+  :endpoints => 0,
+}, [] of Endpoint).perform_tests
