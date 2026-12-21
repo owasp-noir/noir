@@ -841,15 +841,55 @@ module Noir
                                                shadows : Hash(String, Array(GoNameShadow)),
                                                external_type_aliases : Set(String) = Set(String).new) : Set(String)
       aliases = external_type_aliases.dup
+      return aliases if targets.empty?
+
       no_local_type_aliases = Hash(String, Array(ServeMuxTypeBinding)).new
-      changed = true
-      while changed
-        changed = false
-        targets.each do |name, (target, offset)|
-          next if aliases.includes?(name)
-          next unless serve_mux_type_name?(target, http_aliases, aliases, shadows, no_local_type_aliases, offset)
+      # For the common small case, repeated scans avoid the dependency map
+      # allocations. Long chains use reverse dependencies so each alias is
+      # revisited only when its target has been resolved.
+      if targets.size <= 16
+        changed = true
+        while changed
+          changed = false
+          targets.each do |name, (target, offset)|
+            next if aliases.includes?(name)
+            next unless serve_mux_type_name?(target, http_aliases, aliases, shadows, no_local_type_aliases, offset)
+            aliases << name
+            changed = true
+          end
+        end
+        return aliases
+      end
+
+      dependents = Hash(String, Array(String)).new
+      pending = [] of String
+      targets.each do |name, (target, offset)|
+        next if aliases.includes?(name)
+        if serve_mux_type_name?(target, http_aliases, aliases, shadows, no_local_type_aliases, offset)
           aliases << name
-          changed = true
+          pending << name
+          next
+        end
+
+        dependency = target.gsub(/[()\s]/, "")
+        dependency = dependency.lchop('*') if dependency.starts_with?('*')
+        next if dependency.starts_with?('*') || dependency.includes?('.') || !targets.has_key?(dependency)
+        (dependents[dependency] ||= [] of String) << name
+      end
+      return aliases if dependents.empty?
+
+      cursor = 0
+      while cursor < pending.size
+        resolved_name = pending[cursor]
+        cursor += 1
+        dependents[resolved_name]?.try do |dependent_names|
+          dependent_names.each do |name|
+            next if aliases.includes?(name)
+            target, offset = targets[name]
+            next unless serve_mux_type_name?(target, http_aliases, aliases, shadows, no_local_type_aliases, offset)
+            aliases << name
+            pending << name
+          end
         end
       end
       aliases

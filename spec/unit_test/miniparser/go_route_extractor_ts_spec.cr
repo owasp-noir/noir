@@ -1871,6 +1871,23 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
+  it "resolves long reverse-ordered ServeMux type alias chains" do
+    source = String.build do |io|
+      io << "package main\nimport \"net/http\"\n"
+      255.downto(1) do |index|
+        io << "type Mux#{index} = Mux#{index - 1}\n"
+      end
+      io << "type Mux0 = http.ServeMux\n"
+      io << "func register(mux *Mux255) { mux.HandleFunc(\"GET /alias-chain\", live) }\n"
+    end
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |route| {route.verb, route.path} }.sort!.should eq([
+      {"HEAD", "/alias-chain"},
+      {"GET", "/alias-chain"},
+    ].sort)
+  end
+
   it "uses package mux vars without leaking through local shadows" do
     source = <<-GO
       package api
