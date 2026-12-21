@@ -264,16 +264,21 @@ module Noir
         bindings = collect_net_http_bindings(root, source, http_aliases, httptest_aliases)
         name_shadows = bindings[:shadows]
 
-        string_values = collect_string_values(root, source)
-        external_string_values.each { |k, v| string_values[k] ||= v }
-        # `mux.HandleFunc(http.MethodGet+" /users", h)`: the stdlib method
-        # constants are read like any other string constant.
+        net_http_method_values = Hash(String, String).new
+        string_seed = Hash(String, String).new
         http_aliases.each do |a|
           ALLOWED_HTTP_METHODS.each do |verb|
             key = a.empty? ? "Method#{verb.capitalize}" : "#{a}.Method#{verb.capitalize}"
-            string_values[key] ||= verb
+            net_http_method_values[key] = verb
+            shadow_name = a.empty? ? key : a
+            string_seed[key] = verb unless name_shadows.has_key?(shadow_name)
           end
         end
+        # Seed stdlib method constants before collecting local values so
+        # `const pattern = http.MethodGet + " /users"` resolves in one pass.
+        string_values = collect_string_values(root, source, string_seed)
+        external_string_values.each { |k, v| string_values[k] ||= v }
+        net_http_method_values.each { |k, v| string_values[k] ||= v }
 
         serve_mux_params = bindings[:params]
         serve_mux_vars = bindings[:vars]
