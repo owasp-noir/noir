@@ -329,19 +329,43 @@ module Noir
     end
 
     # An explicit HEAD pattern is more specific than a GET pattern for the
-    # same ServeMux path. The explicit handler owns HEAD requests there, so
-    # do not attribute the GET handler to a second, implicit HEAD endpoint.
+    # same ServeMux host and path. Wildcard names do not change the matched
+    # paths, but hosts and exact-end markers do.
     private def suppress_overridden_head_routes(routes : Array(Route)) : Array(Route)
-      explicit_head_paths = Set(Tuple(String, String)).new
+      explicit_head_paths = Set(Tuple(String, String, String)).new
       routes.each do |route|
-        next unless route.verb == "HEAD" && route.raw_path.starts_with?("HEAD ")
-        explicit_head_paths << {route.router_name, route.path}
+        next unless route.verb == "HEAD"
+        if key = net_http_method_pattern_key(route, "HEAD")
+          explicit_head_paths << key
+        end
       end
 
       routes.reject do |route|
-        route.verb == "HEAD" && route.raw_path.starts_with?("GET ") &&
-          explicit_head_paths.includes?({route.router_name, route.path})
+        next false unless route.verb == "HEAD"
+        if key = net_http_method_pattern_key(route, "GET")
+          explicit_head_paths.includes?(key)
+        else
+          false
+        end
       end
+    end
+
+    private def net_http_method_pattern_key(route : Route, method : String) : Tuple(String, String, String)?
+      match = route.raw_path.match(/\A([^\s]+)\s+(\S.*)\z/) || return
+      return unless match[1] == method
+
+      pattern = match[2]
+      host = ""
+      if !pattern.starts_with?('/') && (slash = pattern.index('/')) && pattern[0, slash].matches?(NET_HTTP_HOST_RE)
+        host = pattern[0, slash]
+      end
+
+      path = route.path.gsub(/\{([^{}]+)\}/) do |_, wildcard|
+        wildcard[1].ends_with?("...") ? "{...}" : "{}"
+      end
+      path = path[0, path.size - "{...}".size] if path.ends_with?("/{...}")
+      path += "{$}" if pattern.ends_with?("{$}")
+      {route.router_name, host, path}
     end
 
     # `mux.Handle("/v1/", http.StripPrefix("/v1", v1))` mounts the tracked
