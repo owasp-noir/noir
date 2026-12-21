@@ -519,6 +519,7 @@ module Noir
       type_alias_targets = Hash(String, Tuple(String, Int32)).new
       type_alias_shadows = Hash(String, Array(GoNameShadow)).new
       parameter_nodes = [] of LibTreeSitter::TSNode
+      assignment_nodes = [] of LibTreeSitter::TSNode
       receiver_names = Set(String).new
       receiver_candidates = [] of Tuple(String, Int32)
       alias_sources = Hash(String, Array(String)).new
@@ -561,6 +562,7 @@ module Noir
             receiver_names << name
           end
         when "short_var_declaration", "assignment_statement", "var_spec"
+          assignment_nodes << node
           left = Noir::TreeSitter.field(node, "left")
           right = Noir::TreeSitter.field(node, "right")
           if Noir::TreeSitter.node_type(node) == "var_spec"
@@ -616,8 +618,7 @@ module Noir
       end
 
       vars = Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))).new
-      Noir::TreeSitter.walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node).in?("short_var_declaration", "assignment_statement", "var_spec")
+      assignment_nodes.each do |node|
         collect_serve_mux_assignment(node, root, source, http_aliases, mux_type_aliases, type_alias_shadows, receiver_names, vars, params, shadows)
       end
       {shadows: shadows, params: params, vars: vars}
