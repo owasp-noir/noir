@@ -1702,6 +1702,71 @@ describe Noir::TreeSitterGoRouteExtractor do
     ].sort)
   end
 
+  it "tracks package type aliases of net/http ServeMux" do
+    source = <<-GO
+      package main
+      import "net/http"
+      type Mux = http.ServeMux
+      type Router = Mux
+      type PointerMux = *http.ServeMux
+      type DefinedMux http.ServeMux
+      type DoubleMux = **http.ServeMux
+      type fakeMux struct{}
+      func (fakeMux) HandleFunc(string, any) {}
+      func register(mux *Router) {
+          mux.HandleFunc("GET /alias", live)
+      }
+      func typedVar() {
+          var mux Mux
+          mux.HandleFunc("POST /typed", live)
+      }
+      func literal() {
+          mux := &Mux{}
+          mux.HandleFunc("DELETE /literal", live)
+      }
+      func pointerAlias() {
+          var mux PointerMux
+          mux.HandleFunc("PUT /pointer-alias", live)
+      }
+      func shadowedAlias() {
+          type Mux = fakeMux
+          var mux Mux
+          mux.HandleFunc("GET /not-a-mux", live)
+      }
+      func definedType() {
+          var mux DefinedMux
+          mux.HandleFunc("GET /not-an-alias", live)
+      }
+      func doublePointer() {
+          var mux DoubleMux
+          mux.HandleFunc("GET /not-a-mux", live)
+      }
+      GO
+
+    routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(source)
+    routes.map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"HEAD", "/alias"},
+      {"GET", "/alias"},
+      {"POST", "/typed"},
+      {"DELETE", "/literal"},
+      {"PUT", "/pointer-alias"},
+    ].sort)
+
+    dot_import_source = <<-GO
+      package main
+      import . "net/http"
+      type Mux = (ServeMux)
+      func register(mux *Mux) {
+          mux.HandleFunc("GET /dot-alias", live)
+      }
+      GO
+
+    Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(dot_import_source).map { |r| {r.verb, r.path} }.sort!.should eq([
+      {"HEAD", "/dot-alias"},
+      {"GET", "/dot-alias"},
+    ].sort)
+  end
+
   it "does not treat a shadowed net/http import as the package" do
     source = <<-GO
       package main

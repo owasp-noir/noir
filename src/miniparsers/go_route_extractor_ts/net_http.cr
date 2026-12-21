@@ -75,7 +75,7 @@ module Noir
       left = case node_type
              when "short_var_declaration"
                Noir::TreeSitter.field(node, "left")
-             when "var_spec", "const_spec", "type_spec", "parameter_declaration", "receiver"
+             when "var_spec", "const_spec", "type_spec", "type_alias", "parameter_declaration", "receiver"
                Noir::TreeSitter.field(node, "name")
              end
       return unless left
@@ -516,15 +516,36 @@ module Noir
       relevant_names = net_http_relevant_names(http_aliases, httptest_aliases)
       shadows = Hash(String, Array(GoNameShadow)).new
       params = Hash(String, Array(Range(Int32, Int32))).new
+      type_alias_targets = Hash(String, Tuple(String, Int32)).new
+      type_alias_shadows = Hash(String, Array(GoNameShadow)).new
+      parameter_nodes = [] of LibTreeSitter::TSNode
       receiver_names = Set(String).new
       receiver_candidates = [] of Tuple(String, Int32)
       alias_sources = Hash(String, Array(String)).new
+      root_scope = LibTreeSitter.ts_node_start_byte(root).to_i...LibTreeSitter.ts_node_end_byte(root).to_i
       Noir::TreeSitter.walk(root) do |node|
         node_type = Noir::TreeSitter.node_type(node)
         collect_go_name_shadow(node, node_type, root, source, relevant_names, shadows)
         case node_type
         when "parameter_declaration"
-          collect_serve_mux_param(node, source, http_aliases, params)
+          parameter_nodes << node
+        when "type_spec", "type_alias"
+          if name = Noir::TreeSitter.field(node, "name")
+            type_name = Noir::TreeSitter.node_text(name, source)
+            scope = serve_mux_scope(node, root)
+            if scope == root_scope
+              if type = Noir::TreeSitter.field(node, "type")
+                spec_text = Noir::TreeSitter.node_text(node, source)
+                if node_type == "type_alias" || spec_text.includes?('=')
+                  target = Noir::TreeSitter.node_text(type, source).strip
+                  type_alias_targets[type_name] = {target, LibTreeSitter.ts_node_start_byte(type).to_i}
+                end
+              end
+            else
+              offset = LibTreeSitter.ts_node_end_byte(node).to_i
+              (type_alias_shadows[type_name] ||= [] of GoNameShadow) << {scope, offset}
+            end
+          end
         when "call_expression"
           function = Noir::TreeSitter.field(node, "function") || next
           next unless Noir::TreeSitter.node_type(function) == "selector_expression"
@@ -571,6 +592,15 @@ module Noir
         end
       end
 
+      mux_type_aliases = collect_serve_mux_type_aliases(type_alias_targets, http_aliases, shadows)
+      # Parameter types are resolved before the function body, where local
+      # type declarations can shadow a package alias.
+      parameter_type_shadows = Hash(String, Array(GoNameShadow)).new
+      parameter_type_alias_shadows = Hash(String, Array(GoNameShadow)).new
+      parameter_nodes.each do |node|
+        collect_serve_mux_param(node, source, http_aliases, mux_type_aliases, parameter_type_shadows, parameter_type_alias_shadows, params)
+      end
+
       receiver_candidates.each do |name, offset|
         receiver_names << name if go_name_shadowed_at?(shadows, name, offset)
       end
@@ -588,9 +618,46 @@ module Noir
       vars = Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))).new
       Noir::TreeSitter.walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node).in?("short_var_declaration", "assignment_statement", "var_spec")
-        collect_serve_mux_assignment(node, root, source, http_aliases, receiver_names, vars, params, shadows)
+        collect_serve_mux_assignment(node, root, source, http_aliases, mux_type_aliases, type_alias_shadows, receiver_names, vars, params, shadows)
       end
       {shadows: shadows, params: params, vars: vars}
+    end
+
+    private def collect_serve_mux_type_aliases(targets : Hash(String, Tuple(String, Int32)),
+                                               http_aliases : Set(String),
+                                               shadows : Hash(String, Array(GoNameShadow))) : Set(String)
+      aliases = Set(String).new
+      no_type_alias_shadows = Hash(String, Array(GoNameShadow)).new
+      changed = true
+      while changed
+        changed = false
+        targets.each do |name, (target, offset)|
+          next if aliases.includes?(name)
+          next unless serve_mux_type_name?(target, http_aliases, aliases, shadows, no_type_alias_shadows, offset)
+          aliases << name
+          changed = true
+        end
+      end
+      aliases
+    end
+
+    private def serve_mux_type_name?(type_name : String,
+                                     http_aliases : Set(String),
+                                     type_aliases : Set(String),
+                                     shadows : Hash(String, Array(GoNameShadow)),
+                                     type_alias_shadows : Hash(String, Array(GoNameShadow)),
+                                     position : Int32) : Bool
+      name = type_name.gsub(/[()\s]/, "")
+      pointer = name.starts_with?('*')
+      name = name.lchop('*') if pointer
+      return false if name.starts_with?('*')
+      if name == "ServeMux"
+        net_http_dot_symbol_at?("ServeMux", http_aliases, shadows, position)
+      elsif name.ends_with?(".ServeMux")
+        net_http_alias_at?(name.rchop(".ServeMux"), http_aliases, shadows, position)
+      else
+        type_aliases.includes?(name) && !go_name_shadowed_at?(type_alias_shadows, name, position)
+      end
     end
 
     private def serve_mux_var_at?(vars : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))), name : String, position : Int32) : Bool
@@ -648,12 +715,14 @@ module Noir
     private def collect_serve_mux_param(node : LibTreeSitter::TSNode,
                                         source : String,
                                         http_aliases : Set(String),
+                                        type_aliases : Set(String),
+                                        shadows : Hash(String, Array(GoNameShadow)),
+                                        type_alias_shadows : Hash(String, Array(GoNameShadow)),
                                         params : Hash(String, Array(Range(Int32, Int32))))
       return unless type = Noir::TreeSitter.field(node, "type")
-      type_name = Noir::TreeSitter.node_text(type, source).lchop('*').strip
-      qualified_mux = type_name.ends_with?(".ServeMux") && http_aliases.includes?(type_name.rchop(".ServeMux"))
-      dot_import_mux = type_name == "ServeMux" && http_aliases.includes?("")
-      return unless qualified_mux || dot_import_mux
+      type_name = Noir::TreeSitter.node_text(type, source)
+      type_offset = LibTreeSitter.ts_node_start_byte(type).to_i
+      return unless serve_mux_type_name?(type_name, http_aliases, type_aliases, shadows, type_alias_shadows, type_offset)
       return unless (list = Noir::TreeSitter.parent(node)) && (fn = Noir::TreeSitter.parent(list))
       rows = Noir::TreeSitter.node_start_row(fn)..Noir::TreeSitter.node_end_row(fn)
       Noir::TreeSitter.each_named_child(node) do |child|
@@ -666,6 +735,8 @@ module Noir
                                              root : LibTreeSitter::TSNode,
                                              source : String,
                                              http_aliases : Set(String),
+                                             type_aliases : Set(String),
+                                             type_alias_shadows : Hash(String, Array(GoNameShadow)),
                                              receiver_names : Set(String),
                                              vars : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))),
                                              params : Hash(String, Array(Range(Int32, Int32))),
@@ -709,20 +780,27 @@ module Noir
                   serve_mux_scope(node, root)
                 end
         value = values[index]?
-        is_mux = (value ? serve_mux_rhs?(value, source, http_aliases, vars, params, shadows) : false) || (type ? serve_mux_type?(type, source, http_aliases, shadows) : false)
+        is_mux = (value ? serve_mux_rhs?(value, source, http_aliases, type_aliases, type_alias_shadows, vars, params, shadows) : false) || (type ? serve_mux_type?(type, source, http_aliases, type_aliases, type_alias_shadows, shadows) : false)
         (vars[name] ||= [] of Tuple(Range(Int32, Int32), Int32, Bool)) << {scope, offset, is_mux}
       end
     end
 
-    private def serve_mux_type?(type : LibTreeSitter::TSNode, source : String, http_aliases : Set(String), shadows : Hash(String, Array(GoNameShadow))) : Bool
-      type_name = Noir::TreeSitter.node_text(type, source).lchop('*').strip
+    private def serve_mux_type?(type : LibTreeSitter::TSNode,
+                                source : String,
+                                http_aliases : Set(String),
+                                type_aliases : Set(String),
+                                type_alias_shadows : Hash(String, Array(GoNameShadow)),
+                                shadows : Hash(String, Array(GoNameShadow))) : Bool
+      type_name = Noir::TreeSitter.node_text(type, source)
       offset = LibTreeSitter.ts_node_start_byte(type).to_i
-      type_name == "ServeMux" ? net_http_dot_symbol_at?("ServeMux", http_aliases, shadows, offset) : type_name.ends_with?(".ServeMux") && net_http_alias_at?(type_name.rchop(".ServeMux"), http_aliases, shadows, offset)
+      serve_mux_type_name?(type_name, http_aliases, type_aliases, shadows, type_alias_shadows, offset)
     end
 
     private def serve_mux_rhs?(node : LibTreeSitter::TSNode,
                                source : String,
                                http_aliases : Set(String),
+                               type_aliases : Set(String),
+                               type_alias_shadows : Hash(String, Array(GoNameShadow)),
                                vars : Hash(String, Array(Tuple(Range(Int32, Int32), Int32, Bool))),
                                params : Hash(String, Array(Range(Int32, Int32))),
                                shadows : Hash(String, Array(GoNameShadow))) : Bool
@@ -762,11 +840,17 @@ module Noir
 
       # &http.ServeMux{}  or http.ServeMux{}  (or alias)
       txt = Noir::TreeSitter.node_text(actual, source)
-      return true if http_aliases.any? do |a|
-                       next false unless a.empty? ? !go_name_shadowed_at?(shadows, "ServeMux", offset) : !go_name_shadowed_at?(shadows, a, offset)
-                       type_pattern = a.empty? ? "ServeMux" : "#{Regex.escape(a)}\\.ServeMux"
-                       txt.matches?(/\A\s*&?\s*#{type_pattern}\s*\{/)
-                     end
+      type_patterns = [] of String
+      http_aliases.each do |a|
+        shadowed = a.empty? ? go_name_shadowed_at?(shadows, "ServeMux", offset) : go_name_shadowed_at?(shadows, a, offset)
+        next if shadowed
+        type_patterns << (a.empty? ? "ServeMux" : "#{Regex.escape(a)}\\.ServeMux")
+      end
+      type_aliases.each do |name|
+        next if go_name_shadowed_at?(type_alias_shadows, name, offset)
+        type_patterns << Regex.escape(name)
+      end
+      return true if !type_patterns.empty? && txt.matches?(/\A\s*&?\s*(?:#{type_patterns.join("|")})\s*\{/)
 
       false
     end
