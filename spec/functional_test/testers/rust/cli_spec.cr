@@ -132,7 +132,7 @@ clap_flatten_tester = FunctionalTester.new("fixtures/rust/cli_clap_flatten/", {
 }, clap_flatten_endpoints)
 clap_flatten_tester.perform_tests
 
-describe "rust CLI clap flatten" do
+describe "rust CLI clap flatten", tags: "functional" do
   it "keeps flattened and orphan Args on their actual command paths" do
     clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool" }.params.map(&.name).sort!.should eq(["root-only", "token", "SHARED_TOKEN"].sort)
     clap_flatten_tester.endpoints.find! { |ep| ep.url == "cli://flattentool/users" }.params.map(&.name).sort!.should eq(["user-id", "format", "COMMON_FORMAT"].sort)
