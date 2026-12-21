@@ -1,6 +1,53 @@
 require "../../spec_helper"
 require "../../../src/cli/commands/scan"
 
+describe "CLI scan cache lifecycle" do
+  root = File.expand_path("#{__DIR__}/../../functional_test/fixtures/specification/oas3")
+
+  it "releases scan data while keeping the results and process keys" do
+    locator = CodeLocator.instance
+    previous_bases = locator.scan_base_paths
+    begin
+      key = Noir::LocatorKey(String).new("cli-process", Noir::LocatorKey::Lifecycle::Process, "spec")
+      locator.set(key, "keep")
+      options = create_test_options
+      options["base"] = YAML::Any.new([YAML::Any.new("#{root}/param_in_path")])
+      app, old = Noir::CLI::ScanCommand.collect(options)
+
+      old.should be_nil
+      app.endpoints.should_not be_empty
+      locator.all_files.should be_empty
+      locator.content_cache_stats[:files].should eq(0)
+      locator.all(Noir::LocatorKeys::OAS3_JSON).should be_empty
+      locator.get(key).should eq("keep")
+    ensure
+      locator.clear_all
+      locator.scan_base_paths = previous_bases
+      Noir::SkippedFiles.clear
+    end
+  end
+
+  it "keeps both diff results after releasing the second file registry" do
+    locator = CodeLocator.instance
+    previous_bases = locator.scan_base_paths
+    begin
+      options = create_test_options
+      options["base"] = YAML::Any.new([YAML::Any.new("#{root}/param_in_path")])
+      options["diff"] = YAML::Any.new("#{root}/security_schemes")
+      app, old = Noir::CLI::ScanCommand.collect(options)
+
+      app.endpoints.should_not be_empty
+      old.not_nil!.endpoints.should_not be_empty
+      locator.all_files.should be_empty
+      locator.content_cache_stats[:files].should eq(0)
+    ensure
+      locator.clear_all
+      locator.scan_base_paths = previous_bases
+      Noir::SkippedFiles.clear
+    end
+  end
+end
+
 describe "structured output formats" do
   # A zero-technology scan only calls the output builder for structured
   # formats; each of them emits a well-formed envelope (`paths: {}`,

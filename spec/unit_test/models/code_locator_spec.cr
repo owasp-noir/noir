@@ -189,6 +189,36 @@ describe "basename index" do
 end
 
 describe "derived index invalidation" do
+  # A lookup would rebuild the indexes and hide the retained paths.
+  it "drops both indexes immediately on registration without evicting content" do
+    locator = CodeLocator.new
+    locator.register_file("/a/one.py", "first")
+    locator.files_by_extension(".py").should eq(["/a/one.py"])
+    locator.files_by_basename("one.py").should eq(["/a/one.py"])
+
+    locator.register_path("/b/two.py")
+    locator.@extension_index.should be_empty
+    locator.@basename_index.should be_empty
+    locator.content_for("/a/one.py").should eq("first")
+  end
+
+  it "releases the populated tables on reset even without a subsequent lookup" do
+    locator = CodeLocator.new
+    locator.register_file("/a/one.py", "first")
+    locator.build_extension_index
+    locator.build_basename_index
+    contents = locator.@file_contents
+    extensions = locator.@extension_index
+    basenames = locator.@basename_index
+    budget = locator.content_cache_stats[:budget]
+
+    locator.reset_files
+    locator.@file_contents.same?(contents).should be_false
+    locator.@extension_index.same?(extensions).should be_false
+    locator.@basename_index.same?(basenames).should be_false
+    locator.content_cache_stats[:budget].should eq(budget)
+  end
+
   it "does not serve a stale basename index after a later push" do
     locator = CodeLocator.new
     locator.register_path("/a/urls.py")
