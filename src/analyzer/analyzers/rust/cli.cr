@@ -461,13 +461,15 @@ module Analyzer::Rust
       if id = arg_id
         return if id.empty?
         endpoint = fetch_endpoint(endpoints, url, path, line_no)
-        if env_name
-          env = env_name.not_nil!
+        if env = env_name
           endpoint.push_param(Param.new(env, "", "env")) unless env.empty?
         end
 
         if long_name || has_short || is_action_flag
-          flag_name = long_name.nil? ? id : long_name.not_nil!
+          flag_name = id
+          if name = long_name
+            flag_name = name
+          end
           endpoint.push_param(Param.new(flag_name, "", "flag"))
         elsif env_name.nil?
           endpoint.push_param(Param.new(id, "", "argument"))
