@@ -15,6 +15,10 @@ class GoEngineSpecHarness < Analyzer::Go::GoEngine
   def test_framework_route_source_candidate?(content : String, dir : String, dirs : Set(String))
     framework_route_source_candidate?(content, dir, dirs, [] of String)
   end
+
+  def test_package_net_http_type_aliases(file_contents : Hash(String, String))
+    package_net_http_type_aliases(file_contents)
+  end
 end
 
 describe Analyzer::Go::GoEngine do
@@ -117,6 +121,40 @@ describe Analyzer::Go::GoEngine do
 
       dirs.should eq(Set{"/app"})
       harness.test_framework_route_source_candidate?("router.GET(\"/phantom\", handler)", "/docs", dirs).should be_false
+    end
+  end
+
+  describe "#package_net_http_type_aliases" do
+    it "resolves ServeMux alias chains across files in the same package" do
+      files = {
+        "/app/routes.go" => <<-GO,
+          package api
+          func register(mux *Router) {
+              mux.HandleFunc("GET /cross-file", live)
+          }
+          GO
+        "/app/router_alias.go" => <<-GO,
+          package api
+          type Router = Mux
+          GO
+        "/app/mux_alias.go" => <<-GO,
+          package api
+          import stdhttp "net/http"
+          type Mux = stdhttp.ServeMux
+          GO
+        "/other/unrelated.go" => "package other\ntype Other struct{}\n",
+      }
+      aliases = harness.test_package_net_http_type_aliases(files)
+
+      aliases.should eq({"/app" => Set{"Mux", "Router"}})
+
+      routes = Noir::TreeSitterGoRouteExtractor.extract_net_http_routes(
+        files["/app/routes.go"],
+        external_serve_mux_type_aliases: aliases["/app"])
+      routes.map { |route| {route.verb, route.path} }.sort!.should eq([
+        {"HEAD", "/cross-file"},
+        {"GET", "/cross-file"},
+      ].sort)
     end
   end
 

@@ -1623,6 +1623,31 @@ module Analyzer::Go
       cached_go_sources.dup
     end
 
+    # Package-level `net/http.ServeMux` aliases are visible across Go files,
+    # while the route extractor works on one file at a time. Resolve only
+    # files that declare types and mention either ServeMux or an alias already
+    # found in that package, so unrelated package files never need a tree walk.
+    def package_net_http_type_aliases(file_contents : Hash(String, String)) : Hash(String, Set(String))
+      aliases_by_dir = Hash(String, Set(String)).new
+      loop do
+        changed = false
+        file_contents.each do |path, source|
+          dir = File.dirname(path)
+          known = aliases_by_dir[dir]? || Set(String).new
+          next unless source.includes?("type")
+          next unless source.includes?("ServeMux") || known.any? { |name| source.includes?(name) }
+
+          aliases = Noir::TreeSitterGoRouteExtractor.extract_net_http_type_aliases(source, known)
+          next if aliases.size == known.size
+
+          aliases_by_dir[dir] = aliases
+          changed = true
+        end
+        break unless changed
+      end
+      aliases_by_dir.reject { |_, aliases| aliases.empty? }
+    end
+
     # Reuse each analyzer instance's Go reads across the string-seed and
     # package-group pre-passes.
     private def cached_go_sources : Hash(String, String)
