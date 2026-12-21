@@ -218,10 +218,10 @@ module Analyzer::Rust
     ENV_ARGS_RE         = /\b(?:std::)?env::args(?:_os)?\s*\(/
     RAW_ARGS_NTH_RE     = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*nth\s*\(\s*(\d+)\s*\)/
     RAW_ARGS_SKIP_RE    = /\b(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*skip\s*\(\s*(\d+)\s*\)/
-    RAW_ARGS_COLLECT_RE = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
-    RAW_ARGS_INDEX_RE   = /\b([A-Za-z_]\w*)\s*\[\s*([1-9]\d*)\s*\]/
-    RAW_ARGS_GET_RE     = /\b([A-Za-z_]\w*)\s*\.\s*get\s*\(\s*([1-9]\d*)\s*\)/
-    RAW_ARGS_SLICE_RE   = /\b([A-Za-z_]\w*)\s*\[\s*([1-9]\d*)\s*\.\./
+    RAW_ARGS_COLLECT_RE = /\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:std::)?env::args(?:_os)?\s*\(\s*\)(?:\s*\.\s*skip\s*\(\s*(\d+)\s*\))?\s*\.\s*collect(?:\s*::\s*<[^;()]*>)?\s*\(/
+    RAW_ARGS_INDEX_RE   = /\b([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\]/
+    RAW_ARGS_GET_RE     = /\b([A-Za-z_]\w*)\s*\.\s*get\s*\(\s*(\d+)\s*\)/
+    RAW_ARGS_SLICE_RE   = /\b([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\.\./
 
     # getopts: a flat (no-subcommand) builder API. `let mut opts =
     # Options::new();` binds a receiver variable, then `opts.optopt(short,
@@ -301,7 +301,7 @@ module Analyzer::Rust
     private def scan_raw_args(lines : Array(String), path : String, root_url : String,
                               endpoints : Hash(String, Endpoint))
       scanner = AttributeScanner.new
-      args_vectors = Set(String).new
+      args_vectors = {} of String => Int32
 
       lines.each_with_index do |line, index|
         code = scanner.process_line(line)
@@ -310,7 +310,7 @@ module Analyzer::Rust
         line_no = index + 1
 
         if vector = code.match(RAW_ARGS_COLLECT_RE)
-          args_vectors.add(vector[1])
+          args_vectors[vector[1]] = vector[2]?.try(&.to_i) || 0
         end
 
         code.scan(RAW_ARGS_NTH_RE) do |match|
@@ -322,8 +322,8 @@ module Analyzer::Rust
 
         {RAW_ARGS_INDEX_RE, RAW_ARGS_GET_RE, RAW_ARGS_SLICE_RE}.each do |regex|
           code.scan(regex) do |match|
-            next unless args_vectors.includes?(match[1])
-            add_raw_arg(endpoints, root_url, path, line_no, match[2].to_i)
+            offset = args_vectors[match[1]]? || next
+            add_raw_arg(endpoints, root_url, path, line_no, match[2].to_i + offset)
           end
         end
       end
