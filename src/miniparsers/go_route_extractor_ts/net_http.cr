@@ -323,8 +323,25 @@ module Noir
         end
         routes = apply_serve_mux_mounts(routes, mounts) unless mounts.empty?
         routes.reject! { |r| mock_rows[r.router_name]?.try(&.any?(&.includes?(r.line))) || false } unless mock_rows.empty?
+        routes = suppress_overridden_head_routes(routes)
       end
       routes
+    end
+
+    # An explicit HEAD pattern is more specific than a GET pattern for the
+    # same ServeMux path. The explicit handler owns HEAD requests there, so
+    # do not attribute the GET handler to a second, implicit HEAD endpoint.
+    private def suppress_overridden_head_routes(routes : Array(Route)) : Array(Route)
+      explicit_head_paths = Set(Tuple(String, String)).new
+      routes.each do |route|
+        next unless route.verb == "HEAD" && route.raw_path.starts_with?("HEAD ")
+        explicit_head_paths << {route.router_name, route.path}
+      end
+
+      routes.reject do |route|
+        route.verb == "HEAD" && route.raw_path.starts_with?("GET ") &&
+          explicit_head_paths.includes?({route.router_name, route.path})
+      end
     end
 
     # `mux.Handle("/v1/", http.StripPrefix("/v1", v1))` mounts the tracked
@@ -796,12 +813,14 @@ module Noir
       # pattern fans it out to unrelated methods.
       verb = "ANY"
       path = raw_path
+      method_pattern = false
       if m = raw_path.match(/\A([^\s]+)\s+(\S.*)\z/)
         candidate_verb = m[1]
         candidate_path = m[2]
         if candidate_verb.matches?(HTTP_METHOD_TOKEN_RE) && candidate_path.matches?(/\A\S+\z/)
           verb = candidate_verb
           path = candidate_path
+          method_pattern = true
         end
       end
 
@@ -820,6 +839,11 @@ module Noir
 
       if verb != "ANY"
         yield Route.new(router_name, verb, path, raw_path, handler_text, row, offset: LibTreeSitter.ts_node_end_byte(call).to_i, prefix_unresolved: unread)
+        # Go 1.22 ServeMux GET patterns also match HEAD. Keep this tied to
+        # the registration pattern; a handler wrapper named GET is explicit.
+        if method_pattern && verb == "GET"
+          yield Route.new(router_name, "HEAD", path, raw_path, handler_text, row, offset: LibTreeSitter.ts_node_end_byte(call).to_i, prefix_unresolved: unread)
+        end
         return
       end
 

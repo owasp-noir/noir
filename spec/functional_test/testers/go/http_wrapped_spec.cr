@@ -23,14 +23,19 @@ all_methods = %w[GET POST PUT DELETE PATCH HEAD OPTIONS]
 expected_endpoints = [
   Endpoint.new("/v1/items", "POST", [Param.new("title", "", "json"), Param.new("archived", "", "json")]),
   Endpoint.new("/v1/items/{itemID}", "GET", [Param.new("itemID", "", "path"), Param.new("full", "", "query"), Param.new("verbose", "", "query")]),
+  Endpoint.new("/v1/items/{itemID}", "HEAD", [Param.new("itemID", "", "path"), Param.new("full", "", "query"), Param.new("verbose", "", "query")]),
   Endpoint.new("/jobs/run", "POST", [Param.new("script", "", "json"), Param.new("Cwd", "", "json")]),
   Endpoint.new("/reader/login", "POST", [Param.new("Email", "", "form")]),
   Endpoint.new("/reader/edit", "POST", [Param.new("a", "", "form"), Param.new("i", "", "form")]),
   Endpoint.new("/healthcheck", "GET"),
+  Endpoint.new("/healthcheck", "HEAD"),
   Endpoint.new("/login", "GET"),
+  Endpoint.new("/login", "HEAD"),
   Endpoint.new("/items/{id}/remove", "POST", [Param.new("id", "", "path")]),
   Endpoint.new("/share/{code}", "GET", [Param.new("code", "", "path")]),
+  Endpoint.new("/share/{code}", "HEAD", [Param.new("code", "", "path")]),
   Endpoint.new("/static/{file}", "GET", [Param.new("file", "", "path"), Param.new("Range", "", "header"), Param.new("Accept", "", "header")]),
+  Endpoint.new("/static/{file}", "HEAD", [Param.new("file", "", "path"), Param.new("Range", "", "header"), Param.new("Accept", "", "header")]),
   Endpoint.new("/fever/", "POST", [Param.new("groups", "", "query"), Param.new("mark", "", "form")]),
 ] + (all_methods - ["POST"]).map do |m|
   mark_type = m.in?("GET", "HEAD") ? "query" : "form"

@@ -9,10 +9,16 @@ require "../../func_spec.cr"
   expected_endpoints = %w[a b c].map do |id|
     Endpoint.new("/#{id}", "GET", [Param.new("q#{id}", "", param_type)])
   end
+  if fw == "http"
+    expected_endpoints.concat(%w[a b c].map do |id|
+      Endpoint.new("/#{id}", "HEAD", [Param.new("q#{id}", "", param_type)])
+    end)
+  end
 
   tester = FunctionalTester.new("fixtures/go/named_handler_#{fw}/", {
     :techs => 1,
-    # gf registers these with `BindHandler`, which answers every method.
+    # gf registers these with `BindHandler`, which answers every method;
+    # net/http GET patterns also answer HEAD.
     :endpoints => expected_endpoints.size * (fw == "gf" ? 7 : 1),
   }, expected_endpoints)
   tester.perform_tests

@@ -5,6 +5,7 @@ require "../../func_spec.cr"
 # method its Go 1.22 pattern names and its handler's params.
 expected_endpoints = [
   Endpoint.new("/users", "GET", [Param.new("page", "", "query")]),
+  Endpoint.new("/users", "HEAD", [Param.new("page", "", "query")]),
   Endpoint.new("/users", "POST", [Param.new("name", "", "form")]),
   Endpoint.new("/users/{id}", "DELETE", [Param.new("id", "", "path")]),
 ]

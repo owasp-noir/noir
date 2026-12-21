@@ -2,15 +2,23 @@
 # its routes take the stripped prefix (nested mounts compose) and the mount
 # registration itself is not a route.
 fixture: fixtures/go/http_submux/
-counts: {techs: 1, endpoints: 4}
+counts: {techs: 1, endpoints: 7}
 endpoints:
   - url: "/v1/users/{id}"
     method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/v1/users/{id}"
+    method: "HEAD"
     params:
       - {name: "id", type: "path"}
   - url: "/v1/users"
     method: "POST"
   - url: "/v1/admin/stats"
     method: "GET"
+  - url: "/v1/admin/stats"
+    method: "HEAD"
   - url: "/healthz"
     method: "GET"
+  - url: "/healthz"
+    method: "HEAD"

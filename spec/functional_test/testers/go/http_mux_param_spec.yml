@@ -6,7 +6,7 @@
 # serves only that verb, unless it hands the others to a fallback; a
 # pattern built from a package constant in another file resolves.
 fixture: fixtures/go/http_mux_param/
-counts: {techs: 1, endpoints: 10}
+counts: {techs: 1, endpoints: 12}
 endpoints:
   - url: "/file/attachments/{uid}"
     method: "GET"
@@ -40,7 +40,13 @@ endpoints:
     method: "GET"
     params:
       - {name: "identifier", type: "path"}
+  - url: "/file/users/{identifier}/export"
+    method: "HEAD"
+    params:
+      - {name: "identifier", type: "path"}
   - url: "/healthz"
     method: "GET"
   - url: "/api/users"
     method: "GET"
+  - url: "/api/users"
+    method: "HEAD"
