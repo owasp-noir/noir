@@ -1,0 +1,29 @@
+fixture: fixtures/go/mcp_wrappers/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "mcp://srv/tools/batch_read"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: calls, type: json}
+      - {name: stop_on_error, type: json}
+  - url: "mcp://srv/tools/notify"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: title, type: json}
+      - {name: message, type: json}
+  - url: "mcp://srv/tools/clipboard_set"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: text, type: json}
+  - url: "mcp://srv/prompts/summarize"
+    method: MCP
+    protocol: mcp
+    params:
+      - {name: style, type: json}
+  - url: "mcp://srv/resources/system-summary"
+    method: MCP
+    protocol: mcp
+    params: []
