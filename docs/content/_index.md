@@ -11,27 +11,7 @@ template = "landing"
 
 <section class="hero">
   <div class="hero-sentinel" aria-hidden="true"></div>
-  <div class="hero-media">
-    <picture class="hero-plate hero-plate-dark">
-      <source type="image/webp"
-              sizes="(max-width: 767px) 100vw, (max-aspect-ratio: 1/1) 100vw, max(100vw, calc(100dvh * 1168 / 784))"
-              srcset="./images/noir-wallpaper.webp 1168w, ./images/noir-wallpaper-2x.webp 2336w,
-                      ./images/noir-wallpaper-3x.webp 3504w, ./images/noir-wallpaper-4k.webp 4096w">
-      <img class="hero-art" src="./images/noir-wallpaper.jpg"
-           alt="A deserted city street at night, shot in monochrome, with the OWASP Noir wordmark lit across it."
-           width="1168" height="784" fetchpriority="high" decoding="async">
-    </picture>
-    <picture class="hero-plate hero-plate-light">
-      <source type="image/webp"
-              sizes="(max-width: 767px) 100vw, (max-aspect-ratio: 1/1) 100vw, max(100vw, calc(100dvh * 1248 / 832))"
-              srcset="./images/noir-wallpaper-white.webp 1248w, ./images/noir-wallpaper-white-2x.webp 2496w,
-                      ./images/noir-wallpaper-white-3x.webp 3744w, ./images/noir-wallpaper-white-4k.webp 4096w">
-      <img class="hero-art" src="./images/noir-wallpaper-white.jpg"
-           alt="The same deserted city street in daylight fog, with the OWASP Noir wordmark cast across it in shadow."
-           width="1248" height="832" fetchpriority="high" decoding="async">
-    </picture>
-    <div class="hero-scrim" aria-hidden="true"></div>
-  </div>
+  <div class="hero-media" role="img" aria-label="ASCII characters form the OWASP Noir wordmark over a city street, with a lone figure in the O."></div>
   <div class="hero-inner">
     <div class="hero-copy">
       <h1>Hunt every endpoint in your code.</h1>
@@ -45,7 +25,7 @@ template = "landing"
           <svg class="ic" aria-hidden="true"><use href="#i-terminal-2"/></svg>
           Playground
         </a>
-        <a class="btn btn-ghost" href="https://github.com/owasp-noir/noir" target="_blank" rel="noopener noreferrer">
+        <a class="btn btn-ghost hero-github" href="https://github.com/owasp-noir/noir" target="_blank" rel="noopener noreferrer">
           <svg class="ic" aria-hidden="true"><use href="#i-brand-github"/></svg>
           GitHub
         </a>
