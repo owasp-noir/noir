@@ -12,6 +12,7 @@ on:
       - shard.lock
       - src/**
       - spec/**
+      - scripts/ci_specs.sh
       # Tag rules are data with nothing platform-specific in them; ci.yml
       # checks them on a short path of their own.
       - "!src/tagger/rules/**"
@@ -23,6 +24,7 @@ on:
       - shard.lock
       - src/**
       - spec/**
+      - scripts/ci_specs.sh
       # Tag rules are data with nothing platform-specific in them; ci.yml
       # checks them on a short path of their own.
       - "!src/tagger/rules/**"
@@ -52,10 +54,9 @@ jobs:
       - name: Cache shards
         uses: actions/cache@v6
         with:
-          path: |
-            lib
-            .shards.info
-          key: shards-${{ runner.os }}-${{ hashFiles('shard.lock') }}
+          # lib includes .shards.info, which shards check reads offline.
+          path: lib
+          key: shards-${{ runner.os }}-${{ hashFiles('shard.yml', 'shard.lock') }}
       - name: Cache tree-sitter objects
         id: ts-cache
         uses: actions/cache@v6
@@ -95,7 +96,7 @@ jobs:
           restore-keys: |
             crystal-${{ runner.os }}-1.22.0-
       - name: Install shards
-        run: shards install
+        run: shards check || shards install
       - name: Build
         id: build
         # --static, as release-binaries.yml builds the shipped .exe, so a
@@ -116,11 +117,11 @@ jobs:
         # after Crystal's own /STACK, so this one wins.
         run: crystal build spec/suite.cr -o bin/noir_spec.exe --link-flags=/STACK:0x2000000
       - name: Run specs
-        run: ./bin/noir_spec.exe
-      - name: Report compiler cache size
-        # What a save from main costs against the repository's cache limit.
-        if: always()
-        run: du -sh "$CRYSTAL_CACHE_DIR" || true
+        # Run the independent groups concurrently as in just test. Keep
+        # whole-suite runs available for reproducing order issues on Windows.
+        env:
+          SPEC_MODE: ${{ github.event_name == 'workflow_dispatch' && 'full' || 'split' }}
+        run: bash scripts/ci_specs.sh ./bin/noir_spec.exe "$SPEC_MODE"
       - name: Save Crystal compiler cache
         # `always()` so a failing spec does not throw away two fresh builds.
         # Both builds must have finished: a key is written once, so a save
