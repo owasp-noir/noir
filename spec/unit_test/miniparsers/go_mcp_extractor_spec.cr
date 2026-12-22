@@ -179,4 +179,104 @@ describe Noir::GoMcpExtractor do
       {"prompt", nil, "summarize", ["style"]},
     ])
   end
+  it "matches method handlers by receiver type and ignores imported functions" do
+    source = <<-GO
+      package app
+      import (
+        "context"
+        "example.com/remote"
+        "github.com/modelcontextprotocol/go-sdk/mcp"
+      )
+      type firstInput struct { First string `json:"first"` }
+      type secondInput struct { Second string `json:"second"` }
+      type First struct{}
+      type Second struct{}
+      type Unrelated struct{}
+      func (h *First) Handle(ctx context.Context, req *mcp.CallToolRequest, in firstInput) (*mcp.CallToolResult, any, error) { return nil, nil, nil }
+      func (h Second) Handle(ctx context.Context, req *mcp.CallToolRequest, in secondInput) (*mcp.CallToolResult, any, error) { return nil, nil, nil }
+      func (h Unrelated) Remote(ctx context.Context, req *mcp.CallToolRequest, in firstInput) (*mcp.CallToolResult, any, error) { return nil, nil, nil }
+      func wire(srv *mcp.Server, first *First, second Second) {
+        mcp.AddTool(srv, &mcp.Tool{Name: "first"}, first.Handle)
+        mcp.AddTool(srv, &mcp.Tool{Name: "second"}, second.Handle)
+        mcp.AddTool(srv, &mcp.Tool{Name: "remote"}, remote.Remote)
+      }
+      GO
+    sources = {"app/server.go" => source}
+    structs = Noir::GoStructFields::Index.new(sources, {} of String => String)
+    regs = Noir::GoMcpExtractor.extract(source, "app/server.go", structs)
+    regs.map { |r| {r.name, r.params} }.should eq([
+      {"first", ["first"]},
+      {"second", ["second"]},
+      {"remote", [] of String},
+    ])
+  end
+
+  it "ignores wrapper names and import aliases shadowed by local bindings" do
+    registry = <<-GO
+      package tools
+      import "github.com/modelcontextprotocol/go-sdk/mcp"
+      func Register(srv *mcp.Server, p *mcp.Prompt, h mcp.PromptHandler) { srv.AddPrompt(p, h) }
+      func wire(srv *mcp.Server) {
+        Register(srv, &mcp.Prompt{Name: "real"}, nil)
+        Register := func(*mcp.Server, *mcp.Prompt, mcp.PromptHandler) {}
+        Register(srv, &mcp.Prompt{Name: "local"}, nil)
+      }
+      func shadow(srv *mcp.Server, Register func(*mcp.Server, *mcp.Prompt, mcp.PromptHandler)) {
+        Register(srv, &mcp.Prompt{Name: "parameter"}, nil)
+      }
+      GO
+    caller = <<-GO
+      package app
+      import (
+        "example.com/app/tools"
+        "github.com/modelcontextprotocol/go-sdk/mcp"
+      )
+      type noop struct{}
+      func (n noop) Register(*mcp.Server, *mcp.Prompt, mcp.PromptHandler) {}
+      func wire(srv *mcp.Server) {
+        tools.Register(srv, &mcp.Prompt{Name: "imported"}, nil)
+        tools := noop{}
+        tools.Register(srv, &mcp.Prompt{Name: "method"}, nil)
+      }
+      GO
+    sources = {"tools/registry.go" => registry, "app/server.go" => caller}
+    imports = {"example.com/app/tools" => "tools"}
+    structs = Noir::GoStructFields::Index.new(sources, imports)
+    wrappers = Noir::GoMcpExtractor.discover_wrappers(sources)
+    Noir::GoMcpExtractor.extract(registry, "tools/registry.go", structs, wrappers: wrappers, import_dirs: imports)
+      .map(&.name).should eq(["real"])
+    Noir::GoMcpExtractor.extract(caller, "app/server.go", structs, wrappers: wrappers, import_dirs: imports)
+      .map(&.name).should eq(["imported"])
+  end
+
+  it "traces descriptor assignments before matching wrapper parameters" do
+    source = <<-GO
+      package app
+      import "github.com/modelcontextprotocol/go-sdk/mcp"
+      func Reassigned(srv *mcp.Server, p *mcp.Prompt, replacement *mcp.Prompt) {
+        p = replacement
+        srv.AddPrompt(p, nil)
+      }
+      func Shadowed(srv *mcp.Server, p *mcp.Prompt) {
+        {
+          p := &mcp.Prompt{Name: "fixed"}
+          srv.AddPrompt(p, nil)
+        }
+      }
+      func Aliased(srv *mcp.Server, p *mcp.Prompt) {
+        alias := p
+        srv.AddPrompt(alias, nil)
+      }
+      func wire(srv *mcp.Server) {
+        Reassigned(srv, &mcp.Prompt{Name: "unused"}, &mcp.Prompt{Name: "replacement"})
+        Aliased(srv, &mcp.Prompt{Name: "alias"})
+      }
+      GO
+    sources = {"app/server.go" => source}
+    structs = Noir::GoStructFields::Index.new(sources, {} of String => String)
+    wrappers = Noir::GoMcpExtractor.discover_wrappers(sources)
+    wrappers.has_key?({"app", "Shadowed"}).should be_false
+    regs = Noir::GoMcpExtractor.extract(source, "app/server.go", structs, wrappers: wrappers)
+    regs.map(&.name).should eq(["fixed", "replacement", "alias"])
+  end
 end

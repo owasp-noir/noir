@@ -226,8 +226,12 @@ module Noir::GoMcpExtractor
     case TS.node_type(node)
     when "identifier"
       id = TS.node_text(node, source)
-      candidates.find { |p| p.name == id } ||
-        Noir::GoBinding.local(id, at, source).try { |local| local.value.try { |val| resolve_param_ref(val, local.declaration, source, candidates, depth + 1) } }
+      local = Noir::GoBinding.local(id, at, source) || return
+      if value = local.value
+        resolve_param_ref(value, local.declaration, source, candidates, depth + 1)
+      elsif local.parameter
+        candidates.find { |p| p.name == id && TS.parent(p.type_node).try(&.id) == local.declaration.id }
+      end
     when "unary_expression"
       TS.field(node, "operand").try { |op| resolve_param_ref(op, at, source, candidates, depth + 1) }
     when "parenthesized_expression"
@@ -249,9 +253,13 @@ module Noir::GoMcpExtractor
     callee = call_callee(call) || return
     case TS.node_type(callee)
     when "identifier"
-      wrappers[{file_dir, TS.node_text(callee, source)}]?
+      name = TS.node_text(callee, source)
+      return if Noir::GoBinding.local(name, call, source)
+      wrappers[{file_dir, name}]?
     when "selector_expression"
-      import_path = imports[Noir::GoBinding.node_field(callee, "operand", source)]? || return
+      operand = Noir::GoBinding.node_field(callee, "operand", source)
+      return if Noir::GoBinding.local(operand, call, source)
+      import_path = imports[operand]? || return
       target_dir = import_dirs[import_path]? || return
       wrappers[{target_dir, Noir::GoBinding.node_field(callee, "field", source)}]?
     end
@@ -433,9 +441,16 @@ module Noir::GoMcpExtractor
       end
     when "selector_expression"
       name = Noir::GoBinding.node_field(handler, "field", source)
+      receiver = Noir::GoBinding.node_field(handler, "operand", source)
+      destination = Noir::GoBinding.destination(receiver, handler, source, file, Noir::GoBinding::Arguments.new) || return [] of String
+      receiver_type = destination.type.strip.lchop('*')
       methods = [] of Node
       TS.each_named_child(root) do |decl|
-        methods << decl if TS.node_type(decl) == "method_declaration" && Noir::GoBinding.node_field(decl, "name", source) == name
+        next unless TS.node_type(decl) == "method_declaration" && Noir::GoBinding.node_field(decl, "name", source) == name
+        declared_receiver = TS.field(decl, "receiver").try { |list| TS.first_named_child(list) }
+        next unless declared_receiver
+        declared_type = Noir::GoBinding.node_field(declared_receiver, "type", source).strip.lchop('*')
+        methods << decl if declared_type == receiver_type
       end
       handler = methods.first if methods.size == 1
     end
