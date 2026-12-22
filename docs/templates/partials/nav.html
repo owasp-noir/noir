@@ -1,6 +1,5 @@
-{# `over_hero` is set by landing.html only. It makes the bar transparent and
-   forces bone ink, because it is sitting on a photograph rather than on the
-   themed page background. nav.js drops the attribute on first scroll. #}
+{# Only the landing page starts with a transparent bar in the hero palette.
+   nav.js drops the attribute on first scroll. #}
 <header class="site-header"{% if over_hero %} data-over-hero{% endif %}>
   <div class="header-inner">
     <button class="icon-btn hamburger" id="drawerToggle" aria-label="{{ "ui.open_nav" | t }}" data-open-label="{{ "ui.open_nav" | t }}" data-close-label="{{ "ui.close_nav" | t }}" aria-expanded="false" aria-controls="sidebar">

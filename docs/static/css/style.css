@@ -72,10 +72,7 @@
   --warn:      light-dark(#8a5a00, #d8a130);
   --warn-tint: color-mix(in srgb, var(--warn) 9%, transparent);
 
-  /* The hero is a photograph, and there are two plates of it: the night street
-     and the same street in fog. The theme picks the plate, so the ink over it
-     has to turn with the theme too. --film is the colour the scrim fades the
-     plate out to; it tracks --bg so the poster dissolves into the page. */
+  /* The landing poster and its transparent header share the same palette. */
   --film:     light-dark(#fbfbfa, #0b0b0c);
   --film-ink: light-dark(#131314, #f2f1ef);
   --film-dim: light-dark(rgba(19, 19, 20, 0.72), rgba(242, 241, 239, 0.66));
@@ -246,7 +243,7 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
   transition: background 0.35s var(--ease), border-color 0.35s var(--ease);
 }
 
-/* Over the hero photograph the bar is invisible and its ink is the poster's,
+/* Over the hero artwork the bar is invisible and its ink is the poster's,
    which the theme has already resolved for the plate on show.
 
    Only colors change here. The bar stays sticky and stays in flow: swapping
@@ -1177,15 +1174,13 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
   font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem); line-height: 1.55;
 }
 
-/* 11.1 Hero. A poster: a dark island in both themes, closed by a hairline.
-   Pulled up under the sticky header so the bar can float over the photograph
-   without the page reserving space for it twice. */
+/* 11.1 Hero. Keep the ASCII print behind the transparent header and
+   reserve a separate row for the headline and actions. */
 .landing .hero { margin-top: calc(var(--header-h) * -1); }
-
 .hero {
   position: relative;
-  min-height: 100dvh;
-  display: flex; align-items: flex-end;
+  min-height: clamp(730px, 100svh, min(83vw, 1100px));
+  display: grid; grid-template-rows: 1fr auto;
   background: var(--film);
   border-bottom: 1px solid var(--border);
   overflow: hidden;
@@ -1199,55 +1194,55 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
   width: 1px; height: 1px; pointer-events: none;
 }
 
-.hero-media { position: absolute; inset: 0; }
-.hero-plate { display: block; width: 100%; height: 100%; }
-.hero-art { width: 100%; height: 100%; object-fit: cover; object-position: 50% 40%; }
-
-/* Both plates ship in the markup and one is display:none, so the theme swap
-   costs no script and cannot flash on a pinned theme. */
-.hero-plate-light { display: none; }
-:root[data-theme="light"] .hero-plate-dark { display: none; }
-:root[data-theme="light"] .hero-plate-light { display: block; }
+/* Pre-rendered at the fine setting, with a separate crop for narrow screens.
+   The selected background is the only plate the browser needs to fetch. */
+.hero-media {
+  --night: url("../images/landing/ascii-dark.webp");
+  --fog: url("../images/landing/ascii-light.webp");
+  --plate: var(--night);
+  min-height: 480px;
+  container-type: size;
+  mask-image: linear-gradient(transparent, #1112 8%, #111 16% 76%, transparent);
+}
+:root[data-theme="light"] .hero-media { --plate: var(--fog); }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) .hero-plate-dark { display: none; }
-  :root:not([data-theme="dark"]) .hero-plate-light { display: block; }
+  :root:not([data-theme="dark"]) .hero-media { --plate: var(--fog); }
 }
 
-/* One alpha ramp, mixed into whichever --film is current: it sinks the night
-   plate into black and lifts the fog plate into bone, and either way the copy
-   ends up on near-solid --film and the top edge keeps its vignette. */
-.hero-scrim {
-  position: absolute; inset: 0;
-  background:
-    linear-gradient(to top,
-      var(--film) 0%,
-      color-mix(in srgb, var(--film) 95%, transparent) 20%,
-      color-mix(in srgb, var(--film) 62%, transparent) 42%,
-      color-mix(in srgb, var(--film) 12%, transparent) 66%,
-      color-mix(in srgb, var(--film) 45%, transparent) 100%),
-    linear-gradient(to right,
-      color-mix(in srgb, var(--film) 72%, transparent),
-      color-mix(in srgb, var(--film) 10%, transparent) 58%);
+/* Cap the crop on short, wide displays to keep the entire wordmark in view. */
+.hero-media::before {
+  content: ""; display: block; height: 100%;
+  max-width: 194cqh; margin-inline: auto;
+  background: var(--plate) center / cover no-repeat;
+  mask-image: linear-gradient(to right, transparent, #111 10% 90%, transparent);
 }
 .hero-inner {
-  position: relative;
-  width: 100%; max-width: var(--page-max); margin-inline: auto;
-  padding: 0 var(--gutter) clamp(3.5rem, 8vh, 6rem);
+  width: 100%; max-width: 1600px; margin-inline: auto;
+  padding: 12px clamp(40px, 7.2vw, 120px) clamp(56px, 10svh, 90px);
 }
-.hero-copy { max-width: 46rem; }
-/* Deliberately restrained. The photograph carries the title; this is the
-   tagline under it, the way a poster works. */
+.hero-copy {
+  display: grid; grid-template-columns: 1fr auto; align-items: center;
+  gap: 14px 42px; word-break: keep-all;
+}
 .hero h1 {
   color: var(--film-ink);
-  font-size: clamp(1.9rem, 3.4vw, 2.9rem);
-  font-weight: 600; letter-spacing: -0.032em; line-height: 1.12;
-  max-width: 22ch;
+  font-size: clamp(1.875rem, 2.85vw, 2.9375rem);
+  font-weight: 600; letter-spacing: -0.05em; line-height: 1.18;
 }
+.hero h1:lang(ko) { font-weight: 700; word-spacing: 0.065em; }
 .hero-sub {
-  margin-top: 1.1rem; max-width: 54ch;
-  color: var(--film-dim); font-size: var(--fs-md); line-height: 1.6;
+  max-width: 49ch; color: var(--film-dim); text-wrap: balance;
+  font-size: clamp(1rem, 1.24vw, 1.1875rem); line-height: 1.65;
+  letter-spacing: -0.012em;
 }
-.hero-actions { margin-top: 2rem; display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.hero-sub:lang(ko) { max-width: 26em; letter-spacing: -0.026em; }
+.hero-actions {
+  grid-column: 2; grid-row: 1 / 3;
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
+}
+.hero-actions .btn { height: 48px; font-weight: 550; }
+.hero-actions .hero-github { border-color: transparent; padding-inline: 12px; }
+.hero-actions .hero-github:hover { text-decoration: underline; }
 
 .btn {
   display: inline-flex; align-items: center; gap: 0.5rem;
@@ -1356,7 +1351,7 @@ pre.mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
 
 /* The texture tile: real photography, not a CSS gradient. Cropped into the
    venetian-blind slats and away from the foil logo, because the wordmark is
-   already on this page twice (the hero photograph and the poster) and a third
+   already on this page twice (the hero artwork and the poster) and a third
    one sitting under live body copy would be both loud and unreadable.
 
    Image and scrim share one pseudo-element on purpose. A separate ::after
@@ -1792,14 +1787,12 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   }
 
   /* Hero entrance. Communicates arrival; runs once, no scroll coupling. */
-  .hero-art { animation: hero-push 1.4s var(--ease) both; }
   .hero-copy > * { animation: rise 0.85s var(--ease) both; }
   .hero h1 { animation-delay: 0.15s; }
   .hero-sub { animation-delay: 0.28s; }
   .hero-actions { animation-delay: 0.4s; }
 }
 
-@keyframes hero-push { from { transform: scale(1.06); } to { transform: scale(1); } }
 @keyframes rise { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1999,25 +1992,37 @@ a.author-card-inner:hover { border-color: var(--accent-edge); text-decoration: n
   .header-right { gap: 0.2rem; }
 }
 
-/* Tall viewports crop the sides of a full-height poster, including the
-   wordmark. Show the whole poster above the copy. Keep these media queries
-   in sync with the source sizes on both landing pages. */
-@media (max-width: 767px), (max-aspect-ratio: 1/1) {
+@media (max-width: 1150px) {
+  .hero-actions .btn { padding-inline: 12px; font-size: 0.875rem; }
+  .hero-actions .hero-github { padding-inline: 6px; }
+}
+@media (max-width: 940px) {
   .hero { display: block; min-height: 0; }
-  .hero-media { position: relative; aspect-ratio: 1168 / 784; }
-  .hero-art { object-fit: contain; object-position: 50% 0; }
-  .hero-scrim {
-    background: linear-gradient(to top,
-      var(--film) 2%,
-      color-mix(in srgb, var(--film) 8%, transparent) 46%,
-      color-mix(in srgb, var(--film) 50%, transparent) 100%);
+  .hero-media { min-height: 0; height: 66vw; margin-top: 36px; }
+  .hero-inner { padding: 12px clamp(20px, 6vw, 46px) 4rem; }
+  .hero-copy { display: block; text-align: center; }
+  .hero h1 { max-width: 12em; font-size: clamp(1.875rem, 7.95vw, 2.875rem); margin: auto; }
+  .hero-sub { margin: 1.1rem auto 0; }
+  .hero-actions { margin-top: 1.65rem; gap: 6px; }
+  .hero-actions .btn { height: 44px; font-size: 0.8125rem; gap: 5px; }
+  .hero-actions .hero-github { padding-inline: 5px; }
+}
+@media (max-width: 700px) {
+  .hero-media {
+    height: 83vw;
+    --night: url("../images/landing/ascii-dark-mobile.webp");
+    --fog: url("../images/landing/ascii-light-mobile.webp");
   }
-  .hero-inner { padding-top: 0; padding-bottom: 3.5rem; margin-top: -2.5rem; }
+  .hero-media::before { mask-image: none; }
+}
+@media (max-width: 380px) {
+  .hero-actions .btn { padding-inline: 8px; }
+}
+@media (max-width: 359px) {
+  .hero-actions .hero-github { font-size: 0; gap: 0; width: 44px; justify-content: center; }
 }
 
 @media (max-width: 767px) {
-  .hero h1 { font-size: 1.75rem; }
-  .hero-actions .btn { flex: 1 1 auto; justify-content: center; }
   .cta-actions .btn { flex: 1 1 auto; justify-content: center; }
 
   .cell-a, .cell-b, .cell-c, .cell-d, .cell-e { grid-column: span 12; }
