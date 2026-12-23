@@ -102,8 +102,9 @@ just fix                      # fix what can be fixed automatically
 `just check` always checks formatting. It reuses clean Ameba results from
 `bin/ameba-clean.json` when the file path, contents, linter binary and
 `.ameba.yml` match. Failed files run again on every check. The first run
-inspects files in batches to limit memory use. CI and `just fix` still run
-the full linter.
+inspects files in batches to limit memory use. Pull requests and merge
+queues reuse clean results from `main`. Pushes to `main`, manual CI runs
+and `just fix` check every file when lint runs.
 
 Without `just`:
 

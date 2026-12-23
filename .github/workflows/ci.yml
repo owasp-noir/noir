@@ -91,6 +91,7 @@ jobs:
             lint:
               - *crystal
               - .ameba.yml
+              - scripts/ameba_check.cr
             docker: &docker
               - .github/workflows/ci.yml
               - packaging/docker/**
@@ -352,28 +353,36 @@ jobs:
         id: ameba-cache
         uses: actions/cache@v6
         with:
-          # 126s of this job's 155s was compiling Ameba, and it recompiled the
-          # same source on every run. The shard ships only
-          # lib/ameba/bin/ameba.cr, no prebuilt binary, so something has to
-          # compile it once. `shard.lock` pins the Ameba version, and the
-          # Crystal version is in the key too, so a hit means the binary was
-          # built from exactly this source by exactly this compiler.
+          # Build the same entry point as just check, with the locked rules.
           path: bin/ameba
-          key: ameba-${{ runner.os }}-1.22.0-${{ hashFiles('shard.lock') }}
+          key: ameba-${{ runner.os }}-1.22.0-${{ hashFiles('shard.lock', 'scripts/ameba_check.cr') }}
       - name: Build Ameba
         if: steps.ameba-cache.outputs.cache-hit != 'true'
         run: |
           shards install
           mkdir -p bin
-          crystal build lib/ameba/bin/ameba.cr -o bin/ameba
+          crystal build scripts/ameba_check.cr --no-debug -o bin/ameba
+      # Only main publishes clean results. The wrapper checks each entry
+      # against the actual binary, config, file path and contents. A stale
+      # snapshot or a cache miss simply means more files to inspect.
+      - name: Restore clean lint results from main
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: bin/ameba-clean.json
+          key: ameba-clean-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            ameba-clean-${{ runner.os }}-
       - name: Run Ameba linter
-        # Run the Ameba pinned in shard.lock rather than
-        # crystal-ameba/github-action@master, whose image tracks an
-        # unreleased Ameba dev build. A dev build added Style/HeredocIndent
-        # (and tightened Lint/UselessAssign), failing CI on unrelated,
-        # already-merged code. shard.lock keeps the rule set stable and
-        # reproducible with local `ameba` runs.
-        run: ./bin/ameba
+        # On main and manual runs start fresh. The wrapper still processes
+        # files in batches to bound the number of live syntax trees.
+        run: NOIR_LINT_CACHE=1 ./bin/ameba
+      - name: Save clean lint results
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: bin/ameba-clean.json
+          key: ameba-clean-${{ runner.os }}-${{ github.sha }}
   tests:
     needs: changes
     if: needs.changes.outputs.spec == 'true'
@@ -511,13 +520,14 @@ jobs:
       - name: Build noir for the CLI specs
         id: app-build
         run: shards build --no-debug --link-flags="-Wl,--no-export-dynamic"
-      # Every version runs every example in the two independent groups
-      # used by just test. Check for state leaking between groups in default
-      # and random order on 1.22 (also the sole rules-only leg). Manual runs
-      # exercise all orders on both versions.
+      # Keep two spec processes per runner. The first leg runs independent
+      # groups and validates reports. The second checks cross-group state
+      # in default and random order. A lone leg must cover both checks.
       - name: Run the suite
         env:
-          SPEC_MODE: ${{ matrix.crystal-version == '1.21.0' && github.event_name != 'workflow_dispatch' && 'split' || 'full' }}
+          SPEC_MODE: >-
+            ${{ (github.event_name == 'workflow_dispatch' || strategy.job-total == 1) && 'full'
+            || strategy.job-index == 0 && 'split' || 'order' }}
         run: |
           # The top-level spec frame has outgrown the Linux default stack.
           ulimit -s 65536

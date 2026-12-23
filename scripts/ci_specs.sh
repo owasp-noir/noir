@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Run both halves like "just test". The full mode also checks cross-suite
-# state in default and randomized order, using the same compiled binary.
+# Each mode runs every example. Split checks independent groups like
+# "just test", order checks shared state, and full does both.
 set -euo pipefail
 
 binary=${1:?expected a spec binary}
-mode=${2:?expected split or full}
+mode=${2:?expected split, order or full}
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 
@@ -19,15 +19,17 @@ start_specs() {
 }
 
 case "$mode" in
-  full)
+  order|full)
     start_specs default
     start_specs random --order random
     ;;
   split) ;;
   *) echo "Unknown spec mode: $mode" >&2; exit 2 ;;
 esac
-start_specs unit --tag '~functional'
-start_specs functional --tag functional
+if [[ $mode != order ]]; then
+  start_specs unit --tag '~functional'
+  start_specs functional --tag functional
+fi
 
 # Wait for and report every run, even when an earlier one failed.
 failed=0

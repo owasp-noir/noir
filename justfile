@@ -109,8 +109,8 @@ docs-i18n-check:
 docs-dependencies:
     brew install hahwul/hwaro/hwaro
 
-# Build a local entry point for the pinned Ameba shard. Only check opts into
-# its clean-file cache. CI builds the upstream CLI directly and runs in full.
+# Build the same entry point for the pinned Ameba shard as CI. Only check
+# opts into the clean-file cache locally.
 #
 # Build the pinned Ameba linter into bin/ameba.
 [group('development')]

@@ -92,16 +92,17 @@ jobs:
           # `spec/**/*.cr` is left out of the key on purpose, as in ci.yml:
           # nearly every push touches a spec, so including it would save a
           # new entry per push. A spec-only push recompiles its changed specs.
-          key: crystal-${{ runner.os }}-1.22.0-${{ hashFiles('shard.lock', 'src/**/*.cr') }}
+          key: crystal-${{ runner.os }}-1.22.0-no-debug-${{ hashFiles('shard.lock', 'src/**/*.cr') }}
           restore-keys: |
-            crystal-${{ runner.os }}-1.22.0-
+            crystal-${{ runner.os }}-1.22.0-no-debug-
       - name: Install shards
         run: shards check || shards install
       - name: Build
         id: build
         # --static, as release-binaries.yml builds the shipped .exe, so a
         # static-CRT link failure shows up here rather than at release time.
-        run: shards build --verbose --static
+        # Skip debug metadata and PDB generation for both CI binaries.
+        run: shards build --verbose --static --no-debug
       - name: Smoke test
         # A scan that finds nothing still exits 0, so assert on the count.
         run: |
@@ -115,7 +116,7 @@ jobs:
         # ~200 bytes) gets its own stack slot there; the frame passed the 8 MB
         # default reserve (0xC00000FD before the first spec). Link flags come
         # after Crystal's own /STACK, so this one wins.
-        run: crystal build spec/suite.cr -o bin/noir_spec.exe --link-flags=/STACK:0x2000000
+        run: crystal build spec/suite.cr -o bin/noir_spec.exe --no-debug --link-flags=/STACK:0x2000000
       - name: Run specs
         # Run the independent groups concurrently as in just test. Keep
         # whole-suite runs available for reproducing order issues on Windows.
