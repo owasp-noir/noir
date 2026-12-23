@@ -84,12 +84,14 @@ jobs:
             spec:
               - *crystal
               - spec/**
+              - scripts/ci_specs.sh
               # Published contracts the specs and the report check read.
               - docs/static/schemas/**
               - scripts/validate_report_schema.sh
             lint:
               - *crystal
               - .ameba.yml
+              - scripts/ameba_check.cr
             docker: &docker
               - .github/workflows/ci.yml
               - packaging/docker/**
@@ -347,49 +349,40 @@ jobs:
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.0
-      - name: Cache shards
-        uses: actions/cache@v6
-        with:
-          path: |
-            lib
-            .shards.info
-          key: shards-${{ runner.os }}-${{ hashFiles('shard.lock') }}
-      - name: Cache Crystal compiler cache
-        uses: actions/cache@v6
-        with:
-          # This job compiles Ameba, not noir, so it needs no tree-sitter
-          # objects — and its cache entries are disjoint from the other jobs'.
-          path: ~/.cache/crystal
-          key: crystal-${{ runner.os }}-1.22.0-lint-${{ hashFiles('shard.lock') }}
-          restore-keys: |
-            crystal-${{ runner.os }}-1.22.0-lint-
       - name: Cache the compiled Ameba binary
         id: ameba-cache
         uses: actions/cache@v6
         with:
-          # 126s of this job's 155s was compiling Ameba, and it recompiled the
-          # same source on every run. The shard ships only
-          # lib/ameba/bin/ameba.cr, no prebuilt binary, so something has to
-          # compile it once. `shard.lock` pins the Ameba version, and the
-          # Crystal version is in the key too, so a hit means the binary was
-          # built from exactly this source by exactly this compiler.
+          # Build the same entry point as just check, with the locked rules.
           path: bin/ameba
-          key: ameba-${{ runner.os }}-1.22.0-${{ hashFiles('shard.lock') }}
-      - name: Install dependencies
-        run: shards install
+          key: ameba-${{ runner.os }}-1.22.0-${{ hashFiles('shard.lock', 'scripts/ameba_check.cr') }}
       - name: Build Ameba
         if: steps.ameba-cache.outputs.cache-hit != 'true'
         run: |
+          shards install
           mkdir -p bin
-          crystal build lib/ameba/bin/ameba.cr -o bin/ameba
+          crystal build scripts/ameba_check.cr --no-debug -o bin/ameba
+      # Only main publishes clean results. The wrapper checks each entry
+      # against the actual binary, config, file path and contents. A stale
+      # snapshot or a cache miss simply means more files to inspect.
+      - name: Restore clean lint results from main
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: bin/ameba-clean.json
+          key: ameba-clean-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            ameba-clean-${{ runner.os }}-
       - name: Run Ameba linter
-        # Run the Ameba pinned in shard.lock rather than
-        # crystal-ameba/github-action@master, whose image tracks an
-        # unreleased Ameba dev build. A dev build added Style/HeredocIndent
-        # (and tightened Lint/UselessAssign), failing CI on unrelated,
-        # already-merged code. shard.lock keeps the rule set stable and
-        # reproducible with local `ameba` runs.
-        run: ./bin/ameba
+        # On main and manual runs start fresh. The wrapper still processes
+        # files in batches to bound the number of live syntax trees.
+        run: NOIR_LINT_CACHE=1 ./bin/ameba
+      - name: Save clean lint results
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: bin/ameba-clean.json
+          key: ameba-clean-${{ runner.os }}-${{ github.sha }}
   tests:
     needs: changes
     if: needs.changes.outputs.spec == 'true'
@@ -409,10 +402,9 @@ jobs:
       - name: Cache shards
         uses: actions/cache@v6
         with:
-          path: |
-            lib
-            .shards.info
-          key: shards-${{ runner.os }}-${{ hashFiles('shard.lock') }}
+          # lib includes .shards.info, which shards check reads offline.
+          path: lib
+          key: shards-${{ runner.os }}-${{ hashFiles('shard.yml', 'shard.lock') }}
       - name: Cache tree-sitter objects
         id: ts-cache
         uses: actions/cache@v6
@@ -461,7 +453,7 @@ jobs:
           restore-keys: |
             crystal-${{ runner.os }}-${{ matrix.crystal-version }}-spec-
       - name: Install dependencies
-        run: shards install
+        run: shards check || shards install
       # This job used to run four `crystal spec` steps (unit, functional, and
       # both again in randomized order) and so compiled the same program four
       # times: measured at 92s, 87s, 91s and 86s, of which only 17.7s, 21.0s,
@@ -528,57 +520,18 @@ jobs:
       - name: Build noir for the CLI specs
         id: app-build
         run: shards build --no-debug --link-flags="-Wl,--no-export-dynamic"
-      # Spec files load in directory order, which differs between macOS and
-      # Linux, so an example that depends on state another example left behind
-      # passes locally and fails here, on an unrelated PR. Four such couplings
-      # had accumulated. Randomizing on purpose turns "flaky CI" into a named
-      # failure: the runner prints the seed, and `bin/noir_spec --order <seed>`
-      # reproduces it exactly.
-      #
-      # The randomized run is a real fence rather than a formality now that
-      # `FunctionalTester` scans lazily from inside the first example that
-      # needs it: which example runs first decides which tester pays for the
-      # scan, so ordering is load-bearing and this step is what catches a new
-      # order dependency.
-      #
-      # The randomized run stays over the *whole* suite rather than the tagged
-      # halves below. Before both suites shared a binary they were separate
-      # processes, so a unit example could not possibly depend on state a
-      # functional one left behind; now it can, and this is the only run that
-      # would notice.
-      #
-      # The two tagged halves fence what the tags claim: that each half stands
-      # alone. `just test` runs them as its two parallel processes, so a
-      # cross-half dependency has to fail here rather than only on a
-      # contributor's machine.
-      #
-      # Every run is single-threaded and takes under 1 GB, so all four go at
-      # once and a whole-suite run sets the wall time (2:49 on a runner in
-      # November 2026, with the suite at 46,085 examples; dropping one of the
-      # four was measured and saved nothing). Each writes to its own file,
-      # replayed in a collapsed group afterwards, because runners sharing a
-      # stdout interleave their progress dots and their failure reports.
+      # Keep two spec processes per runner. The first leg runs independent
+      # groups and validates reports. The second checks cross-group state
+      # in default and random order. A lone leg must cover both checks.
       - name: Run the suite
+        env:
+          SPEC_MODE: >-
+            ${{ (github.event_name == 'workflow_dispatch' || strategy.job-total == 1) && 'full'
+            || strategy.job-index == 0 && 'split' || 'order' }}
         run: |
-          # Top-level spec code shares one `__crystal_main` frame, which has
-          # reached the 8 MB default main stack (see `spec_stack_flags` in the
-          # justfile); Linux takes the main stack size from the limit.
+          # The top-level spec frame has outgrown the Linux default stack.
           ulimit -s 65536
-          ./bin/noir_spec > /tmp/spec-default.log 2>&1 & pid_default=$!
-          ./bin/noir_spec --order random > /tmp/spec-random.log 2>&1 & pid_random=$!
-          ./bin/noir_spec --tag functional > /tmp/spec-functional.log 2>&1 & pid_functional=$!
-          ./bin/noir_spec --tag '~functional' > /tmp/spec-unit.log 2>&1 & pid_unit=$!
-          failed=0
-          for name in default random functional unit; do
-            pid_var="pid_$name"
-            wait "${!pid_var}" || failed=1
-          done
-          for name in default random functional unit; do
-            echo "::group::bin/noir_spec ($name)"
-            cat "/tmp/spec-$name.log"
-            echo "::endgroup::"
-          done
-          exit $failed
+          bash scripts/ci_specs.sh ./bin/noir_spec "$SPEC_MODE"
       # The JSON report schema against real scans of every fixture language.
       # The unit spec checks each model field by field; this checks the values
       # analyzers actually emit. It runs after the suite, and whatever its
