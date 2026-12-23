@@ -54,6 +54,7 @@ module Analyzer::Php
     DESTRUCTURE_RE    = /(?:\blist\s*\(|\[)([^\[\]();=]*)[\])]\s*=(?![=>])/
     PARAM_LIST_RE     = /\b(?:function|fn)\s*&?\s*\w*\s*\(([^)]*)\)/
     DYNAMIC_VARS_RE   = /\$\$|\$\{|\b(?:extract|parse_str|compact)\s*\(|\$GLOBALS\b/
+    DYNAMIC_WRITES_RE = /\$\$|\$\{|\b(?:extract|parse_str)\s*\(|\$GLOBALS\b/
     LOOP_CONTROL_RE   = /\b(?:continue|break|goto)\b/
     SCOPE_RE          = /\b(?:function|class|trait|interface|enum)\b/
     FOREACH_RE        = /\bforeach\s*\(/
@@ -233,7 +234,10 @@ module Analyzer::Php
     # write, no closure parameter shadowing one, and no `continue`/`break`
     # that makes which entries register depend on the body's logic.
     private def loop_vars_untouched?(code : String, vars : Array(String)) : Bool
-      return false if code.matches?(LOOP_CONTROL_RE) || code.matches?(DYNAMIC_VARS_RE)
+      !code.matches?(LOOP_CONTROL_RE) && !code.matches?(DYNAMIC_VARS_RE) && loop_vars_kept?(code, vars)
+    end
+
+    private def loop_vars_kept?(code : String, vars : Array(String)) : Bool
       writes = variable_writes(code)
       return false if vars.any? { |var| writes[var] > 0 }
       code.scan(PARAM_LIST_RE).none? { |m| vars.any? { |var| m[1].matches?(/\$#{var}\b/) } }

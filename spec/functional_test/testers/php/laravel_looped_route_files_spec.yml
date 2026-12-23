@@ -1,0 +1,65 @@
+# Route files a `foreach` loads take the prefix of the groups around the loop,
+# and a file loaded under two groups is reported under both. No bare path of a
+# looped file is expected; `counts` is exact.
+fixture: fixtures/php/laravel_looped_route_files/
+counts: {techs: 2, endpoints: 48}
+endpoints:
+  # foreach (glob(...)) in a prefixed group
+  - {url: "/modules/invoices/{invoice}", method: "GET", params: [{name: "invoice", type: "path"}]}
+  - {url: "/prov/in-provider", method: "GET"}
+  # File::files() is not recursive, File::allFiles() is
+  - {url: "/files/files-one", method: "GET"}
+  - {url: "/not-direct", method: "GET"}
+  - {url: "/all/all-top", method: "GET"}
+  - {url: "/all/all-deep", method: "GET"}
+  # literal lists
+  - {url: "/list/list-a", method: "GET"}
+  - {url: "/list/list-b", method: "GET"}
+  - {url: "/names/name-a", method: "GET"}
+  - {url: "/names/name-b", method: "GET"}
+  - {url: "/full/full-a", method: "GET"}
+  # list in a variable, base_path(), nested groups
+  - {url: "/var/from-variable", method: "GET"}
+  - {url: "/bp/base-path", method: "GET"}
+  - {url: "/out/in/nested", method: "GET"}
+  # the loop around the group, with a prefix computed per file
+  - {url: "/grp/group-argument", method: "GET"}
+  - {url: "/auto/sales/auto-sales", method: "GET"}
+  - {url: "/auto/hr/auto-hr", method: "GET"}
+  - {url: "/crm/assigned-name", method: "GET"}
+  - {url: "/key-a/keyed-a", method: "GET"}
+  - {url: "/key-b/keyed-b", method: "GET"}
+  # two loops over `$file`
+  - {url: "/first/first-loop", method: "GET"}
+  - {url: "/second/second-loop", method: "GET"}
+  # one file, two groups
+  - {url: "/s1/shared-glob", method: "GET"}
+  - {url: "/s2/shared-glob", method: "GET"}
+  - {url: "/l1/shared-literal", method: "GET"}
+  - {url: "/l2/shared-literal", method: "GET"}
+  # captured directory, no group, beside a plain require, across files
+  - {url: "/cap/captured", method: "GET"}
+  - {url: "/top-level", method: "GET"}
+  - {url: "/mix/mixed-literal", method: "GET"}
+  - {url: "/mix/mixed-loop", method: "GET"}
+  - {url: "/chain/chain-outer", method: "GET"}
+  - {url: "/chain/ci/chain-inner", method: "GET"}
+  - {url: "/dom/domain-ship", method: "GET"}
+  - {url: "/dom/domain-stock", method: "GET"}
+  # a filtered loop: files it skips keep the prefix they are loaded under
+  - {url: "/skip/kept", method: "GET"}
+  - {url: "/dropped", method: "GET"}
+  - {url: "/admin/skipped-admin", method: "GET"}
+  - {url: "/unread/skipped-unread", method: "GET"}
+  # not certain: reported as before
+  - {url: "/branch-one/branch-a", method: "GET"}
+  - {url: "/branch-b", method: "GET"}
+  - {url: "/from-config", method: "GET"}
+  - {url: "/reassigned", method: "GET"}
+  - {url: "/helper", method: "GET"}
+  - {url: "/slugged", method: "GET"}
+  - {url: "/once-a/loaded-once", method: "GET"}
+  - {url: "/v2/either", method: "GET"}
+  # the framework's own `local` disk
+  - {url: "/storage/{path:.*}", method: "GET", params: [{name: "path", type: "path"}]}
+  - {url: "/storage/{path:.*}", method: "PUT", params: [{name: "path", type: "path"}]}

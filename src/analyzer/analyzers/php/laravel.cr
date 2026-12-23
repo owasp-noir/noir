@@ -3,6 +3,7 @@ require "../../../minilexers/php_lexer"
 require "../../../utils/char_offsets"
 require "../../../utils/http_symbols"
 require "./laravel_middleware"
+require "./laravel_route_includes"
 require "./laravel_route_loops"
 require "./laravel_values"
 
@@ -78,21 +79,13 @@ module Analyzer::Php
     alias ControllerActionMap = Hash(String, ControllerActionBody)
     EMPTY_RESOURCE_PARAMS = {} of String => String
 
-    # Prefix each route file is loaded under, keyed by its expanded path.
+    # Everything each route file is loaded under, keyed by its expanded path.
     # Built once before the parallel file scan, so workers only read it.
-    @route_file_prefixes = {} of String => String
-    # Constraints of the groups that load each route file, same keys as
-    # `@route_file_prefixes`. A route's own `->where()` still overrides them.
-    @route_file_constraints = {} of String => Hash(String, String)
-    # Route files loaded under a group prefix that does not evaluate: their
-    # endpoints are marked `resolution["prefix"] = "unresolved"`.
-    @route_file_prefix_unresolved = Set(String).new
+    @route_file_mounts = {} of String => Array(RouteMount)
 
-    # Middleware names (group names, aliases, class names) each route file is
-    # loaded under, and the auth guard each project's middleware groups and
+    # The auth guard each project's middleware groups and
     # aliases amount to (see `laravel_middleware.cr`). Same lifetime as
-    # `@route_file_prefixes`.
-    @route_file_middleware = {} of String => Array(String)
+    # `@route_file_mounts`.
     @middleware_guards = {} of String => MiddlewareGuards
 
     # Laravel's scan work is confined to route files, route providers,
@@ -107,7 +100,7 @@ module Analyzer::Php
     end
 
     def analyze
-      @route_file_prefixes = route_file_prefixes
+      @route_file_mounts = route_file_mounts
       @middleware_guards = collect_middleware_guards
       super
     end
@@ -156,7 +149,7 @@ module Analyzer::Php
         File.basename(File.dirname(path)).in?("routes", "Routes")
     end
 
-    # A service provider, by the same test `route_file_prefixes` uses to read
+    # A service provider, by the same test `route_file_mounts` uses to read
     # route wiring: `*Provider.php`, or any file under a `Providers/`
     # directory (akaunting's is `app/Providers/Route.php`).
     private def laravel_service_provider?(path : String) : Bool
@@ -197,12 +190,11 @@ module Analyzer::Php
         # names used in route handlers back to their FQCNs so the
         # controller file (params, callees) can be located.
         imports = parse_use_imports(content)
-        expanded = Noir::PathScope.expand(path)
-        prefix = @route_file_prefixes[expanded]? || default_route_file_prefix(path)
-        middleware = @route_file_middleware[expanded]? || default_route_file_middleware(path)
-        endpoints = analyze_routes_content(route_facade_calls(php_code(content)), prefix, path, include_callee, imports: imports, middleware: middleware,
-          prefix_unresolved: @route_file_prefix_unresolved.includes?(expanded),
-          constraints: @route_file_constraints[expanded]? || NO_CONSTRAINTS)
+        code = route_facade_calls(php_code(content))
+        (@route_file_mounts[Noir::PathScope.expand(path)]? || mounts_of(path, {} of String => Array(RouteFileRef))).each do |mount|
+          endpoints.concat(analyze_routes_content(code, mount.prefix, path, include_callee, imports: imports, middleware: mount.middleware,
+            prefix_unresolved: mount.unresolved, constraints: mount.constraints))
+        end
       rescue e
         logger.debug "Error analyzing routes file #{path}: #{e}"
         Noir::SkippedFiles.record(tech, path, e.message.presence || e.class.name)
@@ -592,13 +584,8 @@ module Analyzer::Php
     WITH_ROUTING_WEB_RE = /\bweb\s*:\s*(?:\[[^\]]*\]|[^,)]*)/
     API_PREFIX_RE       = /\bapiPrefix\s*:\s*['"]([^'"]*)['"]/
 
-    private def route_file_prefixes : Hash(String, String)
-      prefixes = {} of String => String
-      # Route files another route file loads (`Route::prefix('v1')->group(base_path('routes/api/v1.php'))`,
-      # `require __DIR__.'/admin.php'` inside a group): loaded file => {includer,
-      # prefix, middleware, prefix unresolved, group constraints} relative to
-      # the includer, resolved once every provider has been read.
-      included = {} of String => Tuple(String, String, Array(String), Bool, Hash(String, String))
+    private def route_file_mounts : Hash(String, Array(RouteMount))
+      refs = {} of String => Array(RouteFileRef)
       php_source_files.each do |path|
         bootstrap = path.ends_with?("/bootstrap/app.php")
         route_file = !bootstrap && laravel_route_file?(path)
@@ -608,58 +595,20 @@ module Analyzer::Php
         next if PhpEngine.test_path?(base_relative_path(path))
         begin
           content = read_file_content(path)
-          if route_file
-            next unless content.includes?(".php")
-            base = composer_project_root(path).presence || laravel_project_root(path) || ""
-            local, names = {} of String => String, {} of String => Array(String)
-            local_constraints = {} of String => Hash(String, String)
-            unread = Set(String).new
-            collect_route_wiring(php_code(content), path, base, local, names, unread, local_constraints, sibling_refs: true)
-            includer = Noir::PathScope.expand(path)
-            local.each do |file, prefix|
-              next if file == includer
-              included[file] ||= {includer, prefix, names[file], unread.includes?(file), local_constraints[file]? || NO_CONSTRAINTS}
-            end
-            next
-          end
-          next unless content.includes?("routes/") || content.includes?("Routes/")
+          next unless content.matches?(route_file ? /\.php/ : /[Rr]outes\//) || (content.includes?("foreach") && content.matches?(/\b(?:glob|files|allFiles)\s*\(/))
           base = bootstrap ? File.dirname(File.dirname(path)) : composer_project_root(path)
-          collect_route_wiring(php_code(content), path, base, prefixes, @route_file_middleware, @route_file_prefix_unresolved, @route_file_constraints) unless base.empty?
+          base = laravel_project_root(path) || "" if route_file && base.empty?
+          collect_route_wiring(php_code(content), path, base, refs, route_file) if route_file || !base.empty?
         rescue e
           logger.debug "Error reading Laravel route wiring #{path}: #{e}"
         end
       end
-      included.each_key do |file|
-        next if prefixes.has_key?(file)
-        prefixes[file], @route_file_middleware[file], unread, constraints = included_route_wiring(file, included, prefixes)
-        @route_file_prefix_unresolved << file if unread
-        @route_file_constraints[file] = constraints unless constraints.empty?
-      end
-      prefixes
-    end
-
-    # {prefix, middleware, prefix unresolved, group constraints} a route file
-    # is loaded under: its provider wiring, else its includer's plus the
-    # groups around the include, else the default. Constraints merge outer
-    # group, then inner; a route's own `->where()` overrides them later.
-    private def included_route_wiring(file : String, included : Hash(String, Tuple(String, String, Array(String), Bool, Hash(String, String))),
-                                      prefixes : Hash(String, String), depth : Int32 = 0) : Tuple(String, Array(String), Bool, Hash(String, String))
-      if prefix = prefixes[file]?
-        return {prefix, @route_file_middleware[file]? || default_route_file_middleware(file), @route_file_prefix_unresolved.includes?(file), @route_file_constraints[file]? || NO_CONSTRAINTS}
-      end
-      if depth < 8 && (edge = included[file]?)
-        includer, prefix, names, unread, constraints = edge
-        outer_prefix, outer_names, outer_unread, outer_constraints = included_route_wiring(includer, included, prefixes, depth + 1)
-        return {build_full_path(outer_prefix, prefix), outer_names + names, unread || outer_unread, merged_constraints(outer_constraints, NO_CONSTRAINTS, constraints)}
-      end
-      {default_route_file_prefix(file), default_route_file_middleware(file), false, NO_CONSTRAINTS}
+      refs.keys.to_h { |file| {file, mounts_of(file, refs)} }
     end
 
     # Route files can include siblings relative to __DIR__ or files in the
     # application's own app directory via app_path().
-    PHP_FILE_REF_RE        = /(['"])([^'"\n]*\.php)\1/
-    APP_ROUTE_INCLUDE_RE   = /\b(?:require|include)(?:_once)?\s*\(?\s*\\?app_path\s*\(\s*\z/
-    APP_ROUTE_GROUP_ARG_RE = /\G\s*(?:,\s*)?\\?app_path\s*\(\s*(['"])[^'"\n]*\.php\1\s*,?\s*\)\s*,?\s*\)/i
+    PHP_FILE_REF_RE = /(['"])([^'"\n]*\.php)\1/
 
     ROUTE_FACADE_ALIAS_RE = /\buse\s+\\?Illuminate\\Support\\Facades\\Route\s+as\s+(\w+)\s*;/
     # The router itself: the `$router` a route file is loaded with
@@ -696,16 +645,13 @@ module Analyzer::Php
       content
     end
 
-    private def collect_route_wiring(content : String, source_path : String, base : String, prefixes : Hash(String, String), middleware : Hash(String, Array(String)),
-                                     unresolved : Set(String), route_constraints : Hash(String, Hash(String, String)), sibling_refs : Bool = false) : Nil
+    private def collect_route_wiring(content : String, source_path : String, base : String, refs : Hash(String, Array(RouteFileRef)), sibling_refs : Bool) : Nil
       content = route_facade_calls(content)
       parser = Noir::PhpBlockParser.new(content)
       lexer = parser.lexer
-      # {open paren, close paren, prefix (nil: not read), middleware, where}
-      # of every `Route::…->group(` call, outermost first. A `Route::group([...], …)`
+      # Every `Route::…->group(` call, outermost first. A `Route::group([...], …)`
       # carries its prefix and `where` in the leading options array rather than the chain.
-      groups = [] of Tuple(Int32, Int32, String?, Array(String), Hash(String, String))
-      app_path_offsets = Set(Int32).new
+      groups = [] of WiringGroup
       imports = parse_use_imports(content)
       namespace = content.match(NAMESPACE_DECL_RE).try(&.[1])
       values = ValueScope.new(source_path, imports, namespace, vars: variable_table(content, parser), parser: parser)
@@ -716,13 +662,18 @@ module Analyzer::Php
           prelude += lexer.source(options.begin(0)..options_end)
           argument_start = options_end + 1
         end
-        if (argument = content.match(APP_ROUTE_GROUP_ARG_RE, argument_start)) && argument.end(0) == close + 1
-          app_path_offsets << argument.begin(1)
-        end
-        groups << {open, close, extract_group_prefix(prelude, values.copy_with(at: start, klass: enclosing_class(parser, start, namespace))), middleware_names(prelude.includes?("config") ? resolve_config_calls(prelude, source_path) : prelude, imports), chain_where_constraints(prelude)}
+        prefix = extract_group_prefix(prelude, values.copy_with(at: start, klass: enclosing_class(parser, start, namespace)))
+        names = middleware_names(resolve_config_calls(prelude, source_path), imports)
+        argument_start += 1 if lexer.masked[argument_start]? == ','
+        argument_end = php_scan(lexer.masked, argument_start, ",")
+        argument_end = close if lexer.source(argument_end...close).strip == ","
+        groups << WiringGroup.new(start, open, close, prelude, argument_start...argument_end, RouteMount.new(prefix || "", names, prefix.nil?, chain_where_constraints(prelude)))
         open + 1
       end
 
+      paths = values.copy_with(vars: variable_table(content, parser, files: true), base: base.empty? ? base : Noir::PathScope.expand(base), bound: {} of String => LoopBinding)
+      found = include_site_refs(groups, paths, sibling_refs)
+      found.reject!(&.[1].looped) if content.matches?(/\b(?:web|api)\s*:\s*\\?(?:glob|(?:\w+\\)*File::)/) # not read
       api_spans = content.scan(WITH_ROUTING_API_RE).map { |m| m.begin(0)...m.end(0) }
       web_spans = content.scan(WITH_ROUTING_WEB_RE).map { |m| m.begin(0)...m.end(0) }
       api_prefix = content.match(API_PREFIX_RE).try(&.[1]) || "api"
@@ -731,33 +682,22 @@ module Analyzer::Php
         at = ref.begin(0)
         before_path = content[Math.max(0, at - 64)...at]
         dir_relative = before_path.matches?(/__DIR__\s*\.\s*\z/)
-        app_relative = !base.empty? && (app_path_offsets.includes?(at) || (sibling_refs && before_path.matches?(APP_ROUTE_INCLUDE_RE)))
-        next if sibling_refs && !dir_relative && !app_relative && !ref[2].matches?(/[Rr]outes\//)
+        next if (sibling_refs && !dir_relative && !ref[2].matches?(/[Rr]outes\//)) || found.any?(&.[2].includes?(at))
         relative_to = if dir_relative
                         File.dirname(source_path)
-                      elsif app_relative
-                        File.join(base, "app")
                       else
                         base
                       end
-        enclosing = groups.select { |(open, close, _, _, _)| open < at && at < close }
-        prefix = enclosing.reduce("") { |acc, group| build_full_path(acc, group[2] || "") }
-        names = enclosing.flat_map(&.[3])
-        file_constraints = enclosing.reduce(NO_CONSTRAINTS) { |acc, group| merged_constraints(acc, NO_CONSTRAINTS, group[4]) }
+        mount = groups.select { |group| group.open < at < group.close }.reduce(RouteMount.new) { |outer, group| nested_mount(outer, group.mount) }
         if api_spans.any?(&.includes?(at))
-          prefix = build_full_path(api_prefix, prefix)
-          names = ["api"] + names + ["#{ACCESS_ENTRY}api"]
+          mount = nested_mount(nested_mount(RouteMount.new(api_prefix, ["api"]), mount), RouteMount.new("", ["#{ACCESS_ENTRY}api"]))
         elsif web_spans.any?(&.includes?(at))
-          names = ["web"] + names + ["#{ACCESS_ENTRY}web"]
+          mount = nested_mount(nested_mount(RouteMount.new("", ["web"]), mount), RouteMount.new("", ["#{ACCESS_ENTRY}web"]))
         end
         file = Noir::PathScope.expand(File.join(relative_to, ref[2]))
-        unless prefixes.has_key?(file)
-          prefixes[file] = prefix
-          unresolved << file if enclosing.any?(&.[2].nil?)
-          route_constraints[file] = file_constraints unless file_constraints.empty?
-        end
-        middleware[file] ||= names
+        found << {file, RouteFileRef.new(Noir::PathScope.expand(source_path), at, mount, literal_standing(parser, at), sibling_refs), at...at}
       end
+      found.sort_by(&.[1].at).each { |(file, ref, _)| (refs[file] ||= [] of RouteFileRef) << ref unless sibling_refs && file == ref.source }
     end
 
     # No wiring found for the file: fall back to the skeleton's own, which
