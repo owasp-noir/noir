@@ -53,7 +53,9 @@ module Noir::TUI
     end
 
     def read_key : Char?
-      @input.read_char
+      # A byte, not `read_char`: a key can send bytes that are not UTF-8,
+      # which would raise. Every key handled here is ASCII.
+      @input.read_byte.try(&.unsafe_chr)
     end
   end
 end
