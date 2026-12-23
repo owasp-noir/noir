@@ -27,6 +27,7 @@ module Noir::Completions::Elvish
       var check-flags = [#{Noir::Completions.flags_for("check").flat_map(&.names).join(" ")}]
       var compare-flags = [#{Noir::Completions.flags_for("compare").flat_map(&.names).join(" ")}]
       var diff-flags = [#{Noir::Completions.flags_for("diff").flat_map(&.names).join(" ")}]
+      var tui-flags = [#{Noir::Completions.flags_for("tui").flat_map(&.names).join(" ")}]
       #{action_variables}
       var scan-flags = [
       #{flag_lines}
@@ -70,6 +71,12 @@ module Noir::Completions::Elvish
               put #{Noir::DiffGate::CATEGORIES.join(" ")}
             } elif (str:has-prefix $last -) {
               put $@diff-flags
+            } else {
+              edit:complete-filename $last
+            }
+          } elif (eq $verb tui) {
+            if (str:has-prefix $last -) {
+              put $@tui-flags
             } else {
               edit:complete-filename $last
             }
