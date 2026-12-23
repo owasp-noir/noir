@@ -31,9 +31,10 @@ module Analyzer::Php
     # sees on entry (a group closure body: what it captured, nil when not
     # known), the parser of the text those positions index, and the position
     # of the expression in it.
+    # For a route file's path: what `base_path()` is, and the loops bind.
     record ValueScope, file : String, imports : Hash(String, String), namespace : String? = nil, klass : String? = nil,
       vars : VarTable = NO_VARS, parser : Noir::PhpBlockParser? = nil, at : Int32 = 0,
-      captured : Hash(String, String?) = NO_CAPTURES
+      captured : Hash(String, String?) = NO_CAPTURES, base : String = "", bound : Hash(String, LoopBinding)? = nil
 
     # One class-like declaration: its `const` / enum `case` initializers
     # (`NAME` or `Case->value` => source), and the types it inherits
@@ -79,7 +80,7 @@ module Analyzer::Php
       return if depth > VALUE_MAX_DEPTH
       # A lone literal reads as written, `$` included, as the prefix regexes
       # this replaces did; inside a concatenation it must be plain.
-      if depth == 0 && (lone = expr.match(LONE_LITERAL_RE))
+      if depth == 0 && (lone = expr.match(LONE_LITERAL_RE)) && !(scope.bound && lone[2].includes?('$'))
         return lone[2]
       end
       value = String::Builder.new
@@ -93,6 +94,8 @@ module Analyzer::Php
     end
 
     private def eval_php_operand(expr : String, pos : Int32, scope : ValueScope, depth : Int32) : Tuple(String, Int32)?
+      found = eval_file_operand(expr, pos, scope, depth) if scope.bound
+      return found if found
       if m = expr.match(VALUE_LITERAL_RE, pos)
         {m[2], m.end(0)}
       elsif m = expr.match(VALUE_CONFIG_RE, pos)
@@ -121,17 +124,30 @@ module Analyzer::Php
     # captured by value (`use ($name)`, or any variable in an arrow
     # function) where it was created, or what the text saw on entry.
     protected def php_variable(name : String, scope : ValueScope, depth : Int32) : String?
+      source = variable_source(name, scope, depth)
+      source.is_a?(Tuple) ? eval_php_string(source[0], source[1], depth + 1) : source
+    end
+
+    # The expression `$name` was assigned and where, or the value it is bound to.
+    private def variable_source(name : String, scope : ValueScope, depth : Int32) : Tuple(String, ValueScope) | String?
       table = scope.vars
-      return if depth > VALUE_MAX_DEPTH || table.dynamic || table.poisoned.includes?(name)
       parser = scope.parser || return
       path = parser.path(scope.at)
+      if (binding = scope.bound.try(&.[name]?)) && (from = path.index(binding.loop)) && path[from..].none?(&.code_unit?)
+        return binding.value
+      end
+      return if depth > VALUE_MAX_DEPTH || table.dynamic || table.poisoned.includes?(name)
       unit_index = path.rindex(&.code_unit?)
       unit = unit_index.try { |i| path[i] }
       writes = (table.writes[name]? || [] of VarWrite).select { |write| write.unit == unit }
       inner = unit_index ? path[(unit_index + 1)..] : path
-      return if inner.any? { |node| LOOP_KINDS.includes?(node.kind) && writes.any? { |w| node.start <= w.pos < node.stop } }
-      if last = writes.reverse_each.find { |write| write.pos < scope.at }
-        return eval_php_string(last.expr || return, scope.copy_with(at: last.pos), depth + 1)
+      last = writes.reverse_each.find { |write| write.pos < scope.at }
+      rewritten = inner.reverse_each.find { |node| LOOP_KINDS.includes?(node.kind) && writes.any? { |w| node.start <= w.pos < node.stop } }
+      # In a bound loop, the iteration's own assignment is the value.
+      return if rewritten && !(scope.bound && last && last.pos >= rewritten.start)
+      if last
+        return if scope.bound && !(parser.path(last.pos) - path).empty?
+        return {last.expr || return, scope.copy_with(at: last.pos)}
       end
       return scope.captured[name]? unless unit
       # A parameter, or a scope that does not capture: unknown.
@@ -139,7 +155,7 @@ module Analyzer::Php
       # By value: a `use (&$name)` reference poisoned the name above.
       captures = unit.kind.arrow_fn? || unit.uses.try { |list| parser.lexer.source(list).matches?(/\$#{name}\b/) }
       return unless captures && unit.start > 0
-      php_variable(name, scope.copy_with(at: unit.start - 1), depth + 1)
+      variable_source(name, scope.copy_with(at: unit.start - 1), depth + 1)
     end
 
     # `ref::name`: `self`/`static` is the scope's class, `parent` its
@@ -252,11 +268,12 @@ module Analyzer::Php
 
     # The variable writes of `content` (see `VarTable`). Only read when a
     # prefix or a route path in it names a variable.
-    private def variable_table(content : String, parser : Noir::PhpBlockParser) : VarTable
-      return NO_VARS unless reads_route_variable?(content)
+    # With `files`, always, and assignments in a `foreach` body count.
+    private def variable_table(content : String, parser : Noir::PhpBlockParser, files : Bool = false) : VarTable
+      return NO_VARS unless files || reads_route_variable?(content)
       masked = parser.lexer.masked
       code = masked.join
-      return NO_VARS if code.matches?(DYNAMIC_VARS_RE)
+      return NO_VARS if code.matches?(files ? DYNAMIC_WRITES_RE : DYNAMIC_VARS_RE)
       writes = Hash(String, Array(VarWrite)).new { |h, k| h[k] = [] of VarWrite }
       poisoned = Set(String).new
       code.scan(REFERENCE_RE) { |m| poisoned << m[1] }
@@ -264,9 +281,7 @@ module Analyzer::Php
       plain = {} of Int32 => String
       code.scan(SCALAR_ASSIGN_RE) do |m|
         at = m.begin(0)
-        path = parser.path(at)
-        unit_index = path.rindex(&.code_unit?)
-        next unless unit_index ? unit_index == path.size - 1 : path.empty?
+        next unless parser.path(at).reverse_each.take_while { |node| !node.code_unit? }.all? { |node| files && node.kind.foreach? }
         before = at - 1
         while before >= 0 && masked[before].whitespace?
           before -= 1

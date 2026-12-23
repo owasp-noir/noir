@@ -1,0 +1,13 @@
+# A provider's loop adds a mount to the ones `withRouting` gives the files, and
+# a loop whose filter is not read gives its files no prefix.
+fixture: fixtures/php/laravel_looped_provider/
+counts: {techs: 2, endpoints: 7}
+endpoints:
+  - {url: "/home", method: "GET"}
+  - {url: "/internal/home", method: "GET"}
+  - {url: "/api/users", method: "GET"}
+  - {url: "/internal/users", method: "GET"}
+  - {url: "/shop", method: "GET"}
+  # the framework's own `local` disk
+  - {url: "/storage/{path:.*}", method: "GET", params: [{name: "path", type: "path"}]}
+  - {url: "/storage/{path:.*}", method: "PUT", params: [{name: "path", type: "path"}]}
