@@ -1,20 +1,28 @@
+# syntax=docker/dockerfile:1.19
+
 ##= BUILDER =##
 FROM crystallang/crystal:1.22.3-alpine AS builder
 WORKDIR /noir
 
-# Packages and shards come before the source so a source-only change reuses
-# both layers instead of reinstalling them.
-RUN apk add --no-cache yaml-dev zstd-dev git
+# The Crystal Alpine image includes git and the static YAML library.
 COPY shard.yml shard.lock ./
 RUN shards install --production
+
+# Cache native objects independently of Crystal edits and release flags.
+# Keep the original C sources with their objects so build.sh's timestamp
+# checks still hit on a fresh checkout with newer file mtimes.
+COPY --exclude=*.cr src/ext/tree_sitter/ src/ext/tree_sitter/
+RUN sh src/ext/tree_sitter/build.sh >/dev/null
+COPY --exclude=ext/tree_sitter/runtime --exclude=ext/tree_sitter/grammars src/ src/
 
 # `--release` is ~10x the compile time of a plain build (most of a 14-minute
 # image build). CI's pull-request image checks pass NOIR_BUILD_FLAGS= to skip
 # it: they prove the Dockerfile, static link and entrypoint, not optimizer
 # output. Published images keep the default.
 ARG NOIR_BUILD_FLAGS="--release"
-COPY . .
-RUN shards build $NOIR_BUILD_FLAGS --no-debug --production --static
+ARG TARGETARCH
+RUN --mount=type=cache,id=noir-crystal-${TARGETARCH},target=/root/.cache/crystal,sharing=locked \
+    shards build --local $NOIR_BUILD_FLAGS --no-debug --production --static
 # Ref: https://crystal-lang.org/reference/1.15/guides/static_linking.html
 
 # Snapshot the passive-rules repo so the runner stage can ship them
