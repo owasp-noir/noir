@@ -1,6 +1,8 @@
 fixture: fixtures/lua/lor/
-counts: {techs: 1, endpoints: 16}
+counts: {techs: 1, endpoints: 17}
 endpoints:
+  - url: "/wrapped"
+    method: "GET"
   - url: "/auth/inner/health"
     method: "GET"
   # Direct route on the application object (`app:get("/", ...)`).
