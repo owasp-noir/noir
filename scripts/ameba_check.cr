@@ -38,6 +38,42 @@ private module LintCache
   CACHE      = "bin/ameba-clean.json"
   BATCH_SIZE = 96
 
+  # Config#sources eagerly reads and retains every file. Given a snapshot,
+  # use the pinned runner's source-array constructor to keep only misses.
+  private class CachedRunner < Ameba::Runner
+    def initialize(config : Ameba::Config, sources : Array(Ameba::Source))
+      super(config.rules, sources, config.formatter, config.severity,
+        config.autocorrect?, config.version, config.root)
+    end
+  end
+
+  private def fingerprint(settings, path, code)
+    Digest::SHA256.hexdigest do |hash|
+      hash << settings << path << "\0" << code
+    end
+  end
+
+  private def select_runner(config, settings, previous, current)
+    if previous.empty?
+      runner = Ameba::Runner.new(config)
+      runner.sources.each do |source|
+        current[source.path] = fingerprint(settings, source.path, source.code)
+      end
+      return runner
+    end
+
+    pending = config.files.compact_map do |path|
+      code = File.read(path)
+      key = current[path] = fingerprint(settings, path, code)
+      next if previous[path]? == key
+
+      # Match Config#sources and inspect exactly the bytes we hashed.
+      project_path = Path[path].expand.relative_to(config.root).to_s
+      Ameba::Source.new(code, path, project_path)
+    end
+    CachedRunner.new(config, pending)
+  end
+
   def check : Bool
     config_text = File.read(".ameba.yml")
     settings = Digest::SHA256.hexdigest do |hash|
@@ -45,16 +81,9 @@ private module LintCache
       hash << config_text
     end
     config = Ameba::Config.load(path: ".ameba.yml")
-    runner = Ameba::Runner.new(config)
     previous = load
     current = {} of String => String
-    runner.sources.reject! do |source|
-      key = Digest::SHA256.hexdigest do |hash|
-        hash << settings << source.path << "\0" << source.code
-      end
-      current[source.path] = key
-      previous[source.path]? == key
-    end
+    runner = select_runner(config, settings, previous, current)
 
     total = current.size
     cached = total - runner.sources.size
