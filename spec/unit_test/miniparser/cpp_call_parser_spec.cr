@@ -16,4 +16,10 @@ describe Noir::CppCallParser do
     statements[1].text.should eq "two();"
     Noir::CppCallParser.parse("one(broken", 3).should be_nil
   end
+
+  it "skips a literal match before a real call in the same statement" do
+    source = %q(use(R"doc(app.add_flag("--ghost"))doc", app.add_flag("--live"));)
+    statement = Noir::CppCallParser.statements(source).first
+    statement.code_match(/add_flag\("([^"]+)"/).try(&.[1]).should eq "--live"
+  end
 end

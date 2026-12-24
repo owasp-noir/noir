@@ -4,6 +4,12 @@
 
 int main(int argc, char** argv) {
     CLI::App app{"My tool"};
+    const char* example = R"doc(
+        app.add_subcommand("example");
+        app.add_flag("--pretend");
+        std::getenv("DOC_ONLY"); argv[7];
+        ABSL_FLAG(bool, sample, false, "demo");
+    )doc";
     app.add_flag("-v,--verbose");
 
     std::string port;
