@@ -490,11 +490,9 @@ src/analyzer/analyzers/r/plumber.cr: private def strip_r_comments(text : String)
 # Split
 src/analyzer/analyzers/r/plumber.cr: private def parse_function_args(args_str : String) : Array(String)
 
-# ruby (8 / 2 / 3)
-# Rails' inline helper protects ordinary quotes. RubyEngine separately masks regexes, percent literals and heredocs. Grape's argument splitter has shared clamped depth. CanCan has a quote-blind splitter; Rails callback cleanup uses a whitespace-anchored regex.
+# ruby (6 / 1 / 2)
+# RubyEngine masks heredocs for legacy consumers. Rails normalizes optional URL segments.
 # Mask
-src/analyzer/analyzers/ruby/rails.cr: private def blank_quoted(line : String) : String
-src/analyzer/analyzers/ruby/roda.cr: private def strip_comment(line : String) : String
 src/analyzer/engines/ruby_engine.cr: def self.mask_non_code(content : String) : String
 src/analyzer/engines/ruby_engine.cr: def self.mask_hinted(content : String) : String
 src/miniparsers/cancan_ability.cr: private def code_only(line : String) : String
@@ -503,9 +501,7 @@ src/miniparsers/ruby_callee_extractor.cr: def strip_comment(line : String, prese
 src/tagger/framework_taggers/ruby/ruby_auth.cr: private def code_only(text : String) : String
 # Match
 src/analyzer/analyzers/ruby/rails.cr: private def group_close(path : String, open : Int32) : Int32?
-src/analyzer/analyzers/ruby/roda.cr: private def extract_ruby_brace_block(lines : Array(String), start_index : Int32) : Tuple(String, Int32)?
 # Split
-src/analyzer/analyzers/ruby/graphql.cr: private def split_call(text : String) : Array(String)
 src/miniparsers/cancan_ability.cr: private def split_args(text : String) : Array(String)
 src/miniparsers/cancan_ability.cr: private def split_top(text : String, sep : Regex) : Array(String)
 

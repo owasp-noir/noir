@@ -107,7 +107,7 @@ module Noir
           body.try { |part| TS.node_text(part, source) }, body.try { |part| line(part) } || line(node), ancestors, owner, parameters(block, source), scope, in_method, !block.nil?, collection)
         ancestors = ancestors + [index]
       elsif kind == "assignment"
-        if (right = TS.field(node, "right")) && TS.node_type(right) == "string"
+        if (right = TS.field(node, "right")) && TS.node_type(right).in?("string", "simple_symbol", "array", "symbol_array", "string_array", "hash")
           @assignments[AST.field_text(node, "left", source)] = argument(right, source)
         end
       elsif kind == "element_reference"
