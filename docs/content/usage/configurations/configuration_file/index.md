@@ -47,6 +47,8 @@ noir config path   # print the resolved path
 
 ## Example `config.yaml`
 
+This example leaves out settings that make network requests. With a target URL set, `exclude_codes` sends HTTP requests even with `probe: false`. Setting an external `ai_provider` can send source code to that provider. See the [FAQ](@/resources/faq/index.md#does-noir-send-my-code-anywhere) for details.
+
 ```yaml
 ---
 # Default base path for scans
@@ -58,12 +60,6 @@ color: true
 # Default output format
 format: "json"
 
-# Base URL for probing; also required by exclude_codes / status_codes / probe
-url: "https://api.example.com"
-
-# Exclude certain status codes (needs a target URL, so it pairs with `url` above)
-exclude_codes: "404,500"
-
 # Enable all taggers by default
 all_taggers: true
 
@@ -72,10 +68,6 @@ include_callee: true
 
 # Attach AI review context (guards, callee, sources, sinks, validators, signals)
 ai_context: true
-
-# Default AI provider and model
-ai_provider: "openai"
-ai_model: "gpt-5.5"
 
 # Passive security scan (equivalent to -P / --passive-scan)
 passive_scan: false
@@ -97,9 +89,7 @@ tls_skip_verify: false
 This is equivalent to running:
 
 ```bash
-noir scan /path/to/my/project -f json -u https://api.example.com --exclude-codes "404,500" -T \
-  --include callee --ai-context \
-  --ai-provider openai --ai-model gpt-5.5
+noir scan /path/to/my/project -f json -T --include callee --ai-context
 ```
 
 ## Key reference

@@ -47,6 +47,8 @@ noir config path   # 최종 경로 출력
 
 ## `config.yaml` 예제
 
+이 예제에서는 외부로 요청을 보내는 설정을 생략했습니다. 대상 URL이 설정된 경우 `probe: false`여도 `exclude_codes`로 상태 코드를 필터링하면 HTTP 요청이 발생합니다. 외부 `ai_provider`를 지정하면 소스 코드가 해당 제공업체로 전송될 수 있습니다. 자세한 내용은 [FAQ](@/resources/faq/index.ko.md#noir가-내-코드를-밖으로-보내나요)를 참고하세요.
+
 ```yaml
 ---
 # 기본 스캔 경로
@@ -58,12 +60,6 @@ color: true
 # 기본 출력 형식
 format: "json"
 
-# 프로브 대상 기본 URL. exclude_codes / status_codes / probe에도 필요합니다
-url: "https://api.example.com"
-
-# 특정 상태 코드 제외 (대상 URL이 있어야 하므로 위 `url`과 함께 씁니다)
-exclude_codes: "404,500"
-
 # 기본적으로 모든 태거 활성화
 all_taggers: true
 
@@ -72,10 +68,6 @@ include_callee: true
 
 # AI 리뷰 컨텍스트(guards, callee, sources, sinks, validators, signals) 첨부
 ai_context: true
-
-# 기본 AI 제공업체 및 모델
-ai_provider: "openai"
-ai_model: "gpt-5.5"
 
 # 패시브 보안 스캔 (-P / --passive-scan과 같음)
 passive_scan: false
@@ -97,9 +89,7 @@ tls_skip_verify: false
 위 설정은 다음 명령과 같습니다.
 
 ```bash
-noir scan /path/to/my/project -f json -u https://api.example.com --exclude-codes "404,500" -T \
-  --include callee --ai-context \
-  --ai-provider openai --ai-model gpt-5.5
+noir scan /path/to/my/project -f json -T --include callee --ai-context
 ```
 
 ## 키 참고
