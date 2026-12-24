@@ -1,3 +1,4 @@
+require "../../../miniparsers/csharp_branches"
 require "../../../models/analyzer"
 require "./common"
 
@@ -90,20 +91,20 @@ module Analyzer::CSharp
       # for structural brace counting. Both views come from the same scan, so
       # we avoid lexing the source twice.
       lexer = Noir::CSharpLexer.new(content)
-      clean_lines = lexer.code_lines
-      masked_lines = lexer.masked_lines
+      branches = Noir::CSharpBranches.new(lexer)
+      clean_lines = branches.code
+      masked_lines = branches.masked
       method_vars, path_vars = extract_request_aliases(clean_lines)
 
       branch_stack = [] of BranchContext
       switch_stack = [] of SwitchContext
       pending_branch : BranchContext? = nil
       pending_switch_kind : String? = nil
-      brace_depth = 0
 
       clean_lines.each_with_index do |line, index|
         masked = masked_lines[index]? || ""
-        brace_delta = masked.count('{') - masked.count('}')
-        depth_after = brace_depth + brace_delta
+        brace_depth = branches.depths[index]
+        depth_after = branches.depths[index + 1]
 
         branch_stack.reject! { |ctx| brace_depth < ctx.depth }
         switch_stack.reject! { |ctx| brace_depth < ctx.depth }
@@ -127,7 +128,7 @@ module Analyzer::CSharp
 
         tuple_candidates = extract_tuple_case_candidates(line)
         tuple_candidates.each do |method, route|
-          emit_endpoint(file, index, route, method, clean_lines, masked_lines, include_callee)
+          emit_endpoint(file, index, route, method, branches, include_callee)
         end
 
         case_methods = [] of String
@@ -164,7 +165,7 @@ module Analyzer::CSharp
           paths = line_paths.empty? ? active_paths : line_paths
 
           if methods.empty? && !paths.empty?
-            if path_from_case && case_block_has_method_guard?(clean_lines, masked_lines, index, method_vars)
+            if path_from_case && method_signal?(branches.block(index), method_vars)
               methods = [] of String
             else
               methods = ["GET"]
@@ -173,7 +174,7 @@ module Analyzer::CSharp
 
           paths.each do |route|
             methods.each do |method|
-              emit_endpoint(file, index, route, method, clean_lines, masked_lines, include_callee)
+              emit_endpoint(file, index, route, method, branches, include_callee)
             end
           end
         end
@@ -195,8 +196,6 @@ module Analyzer::CSharp
             pending_branch = context
           end
         end
-
-        brace_depth = depth_after
       end
     rescue e
       logger.debug "csharp httplistener: failed to analyze #{file}: #{e.message}"
@@ -362,30 +361,21 @@ module Analyzer::CSharp
       depth_after > current_depth ? depth_after : current_depth + 1
     end
 
-    private def case_block_has_method_guard?(lines : Array(String),
-                                             masked_lines : Array(String),
-                                             start_index : Int32,
-                                             method_vars : Array(String)) : Bool
-      block, _ = extract_route_block(lines, masked_lines, start_index)
-      method_signal?(block, method_vars)
-    end
-
     private def emit_endpoint(file : String,
                               line_index : Int32,
                               raw_route : String,
                               raw_method : String,
-                              lines : Array(String),
-                              masked_lines : Array(String),
+                              branches : Noir::CSharpBranches,
                               include_callee : Bool)
       method = raw_method.upcase
       return unless HTTP_METHODS.includes?(method)
 
       route = Noir::URLPath.request_path(raw_route)
-      block, block_start = extract_route_block(lines, masked_lines, line_index)
+      block = branches.block(line_index)
 
       endpoint = Endpoint.new(route, method, Details.new(PathInfo.new(file, line_index + 1)))
       extract_request_params(block, method).each { |param| endpoint.push_param(param) }
-      attach_csharp_callees(endpoint, block, file, block_start + 1, include_callee)
+      attach_csharp_callees(endpoint, block, file, line_index + 1, include_callee)
 
       merge_endpoint(endpoint)
     end
@@ -416,79 +406,6 @@ module Analyzer::CSharp
       else
         @result << endpoint
       end
-    end
-
-    private def extract_route_block(lines : Array(String),
-                                    masked_lines : Array(String),
-                                    start_index : Int32) : Tuple(String, Int32)
-      start_masked = masked_lines[start_index]? || ""
-      if start_masked.lstrip.starts_with?("case ")
-        return extract_case_block(lines, masked_lines, start_index)
-      end
-
-      brace_index = start_index
-      unless start_masked.includes?("{")
-        probe = start_index + 1
-        while probe < lines.size && probe <= start_index + 2
-          probe_masked = masked_lines[probe]? || ""
-          if probe_masked.strip.empty?
-            probe += 1
-            next
-          end
-          brace_index = probe if probe_masked.includes?("{")
-          break
-        end
-      end
-
-      if (masked_lines[brace_index]? || "").includes?("{")
-        block = extract_method_block(lines, masked_lines, brace_index)
-        if brace_index > start_index
-          prefix = lines[start_index...brace_index].join("\n")
-          block = prefix.empty? ? block : "#{prefix}\n#{block}"
-        end
-        return {block, start_index}
-      end
-
-      finish = start_index
-      while finish + 1 < lines.size && finish < start_index + 4
-        break if (masked_lines[finish]? || "").includes?(";") && finish > start_index
-        finish += 1
-      end
-      {lines[start_index..finish].join("\n"), start_index}
-    end
-
-    private def extract_case_block(lines : Array(String),
-                                   masked_lines : Array(String),
-                                   start_index : Int32) : Tuple(String, Int32)
-      indent = leading_spaces(masked_lines[start_index]? || "")
-      io = String::Builder.new
-      index = start_index
-
-      while index < lines.size
-        masked = masked_lines[index]? || ""
-        break if index > start_index && closes_parent_case_scope?(masked, indent)
-        break if index > start_index && sibling_case_line?(masked, indent)
-
-        io << lines[index] << '\n'
-        index += 1
-      end
-
-      {io.to_s, start_index}
-    end
-
-    private def closes_parent_case_scope?(masked : String, indent : Int32) : Bool
-      stripped = masked.lstrip
-      stripped.starts_with?("}") && leading_spaces(masked) < indent
-    end
-
-    private def sibling_case_line?(masked : String, indent : Int32) : Bool
-      stripped = masked.lstrip
-      return false unless stripped.starts_with?("case ") || stripped.starts_with?("default")
-      leading_spaces(masked) <= indent
-    end
-
-    private def leading_spaces(line : String) : Int32
-      line.size - line.lstrip.size
     end
 
     private def extract_request_params(block : String, method : String) : Array(Param)

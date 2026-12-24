@@ -842,8 +842,8 @@ module Noir
     NAMED_ARG_RE    = /\A\s*@?([A-Za-z_]\w*)\s*:(?!:)/
     PROPERTY_ARG_RE = /\A\s*@?([A-Za-z_]\w*)\s*=(?![=>])/
 
-    private def parse_args(open : Int32, close : Int32) : Array(Arg)
-      split_top(open, close).map do |(from, to)|
+    private def parse_args(open : Int32, close : Int32, angles : Bool = false) : Array(Arg)
+      split_top(open, close, angles).map do |(from, to)|
         masked = masked_text(from, to)
         source = text(from, to)
         if m = masked.match(NAMED_ARG_RE)
