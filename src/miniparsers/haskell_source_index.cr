@@ -16,6 +16,16 @@ module Noir
     def initialize(@text : String)
       @code = HaskellCalleeExtractor.strip_non_code(@text, @quotes)
       @offsets = CharOffsets.new(@text)
+      # Keep the original spans for Yesod, but exclude quasiquoted data
+      # from ordinary declarations, applications and layout boundaries.
+      unless @quotes.empty?
+        chars = @offsets.chars.dup
+        @quotes.each do |start, finish|
+          next unless finish >= 2 && chars[finish - 2] == '|' && chars[finish - 1] == ']'
+          (start...finish).each { |i| chars[i] = ' ' unless chars[i] == '\n' }
+        end
+        @text = chars.join
+      end
       @lines = @text.lines
       @ends = Array(Int32).new(@lines.size, @lines.size)
       stack = [] of Tuple(Int32, Int32)
