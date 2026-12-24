@@ -1,6 +1,8 @@
+require "./rust_code_view"
+
 # Small parser for the boolean expressions accepted by Rust's `cfg` attribute.
 # It conservatively identifies predicates that cannot be true when `test` is
-# false, including arbitrarily nested `all` / `any` / `not` expressions.
+# false, with bounded recursion for nested `all` / `any` / `not` expressions.
 module Noir::RustCfg
   alias Possibility = NamedTuple(can_be_true: Bool, can_be_false: Bool)
 
@@ -26,7 +28,172 @@ module Noir::RustCfg
     index >= 0 && byte < regions[index][1]
   end
 
+  CFG_ATTRIBUTE  = /\#\s*!?\s*\[\s*(?:r#)?cfg\s*\(/
+  TRUNCATED_ITEM = -1
+
+  # Sorted, disjoint byte ranges excluded by cfg when `test` is disabled.
+  # Mask once, then skip attributes already covered by a parent region. Both
+  # nested outer attributes and many disjoint inner attributes stay linear.
+  def self.test_regions(source : String) : Array(Tuple(Int32, Int32))
+    regions = [] of Tuple(Int32, Int32)
+    return regions unless source.includes?('#') && source.includes?("cfg")
+    code = RustCodeView.byte_view(source)
+    bytes = code.to_slice
+    prefix_cursor = 0
+    enclosing = [] of Int32
+    code.scan(CFG_ATTRIBUTE) do |match|
+      start = match.byte_begin
+      next if regions.last?.try { |region| start < region[1] }
+      open = start + match[0].bytesize - 1
+      close = predicate_end(bytes, open) || break
+      attr_end = close + 1
+      while attr_end < bytes.size && bytes[attr_end] <= ' '.ord
+        attr_end += 1
+      end
+      next unless bytes[attr_end]? == ']'.ord
+      next unless test_only_attribute?(source.byte_slice(start, attr_end - start + 1))
+
+      finish = if match[0].includes?('!')
+                 while prefix_cursor < start
+                   case bytes[prefix_cursor]
+                   when '{'.ord then enclosing << prefix_cursor
+                   when '}'.ord then enclosing.pop?
+                   end
+                   prefix_cursor += 1
+                 end
+                 if brace = enclosing.last?
+                   block_end(bytes, brace) || TRUNCATED_ITEM
+                 else
+                   bytes.size
+                 end
+               else
+                 item_end(bytes, attr_end + 1)
+               end
+      break if finish == TRUNCATED_ITEM
+      if finish
+        floor = regions.empty? ? 0 : regions.last[1]
+        regions << {attribute_start(bytes, start, floor), finish}
+      end
+    end
+    regions
+  end
+
+  # A later cfg gates the entire item, including route attributes before it.
+  # Do not look behind a completed region: even malformed attribute chains
+  # then cost at most one backwards pass over each gap between regions.
+  private def self.attribute_start(bytes : Bytes, from : Int32, floor : Int32) : Int32
+    start = from
+    loop do
+      i = start - 1
+      while i >= floor && bytes[i] <= ' '.ord
+        i -= 1
+      end
+      break unless i >= floor && bytes[i] == ']'.ord
+      depth = 1
+      i -= 1
+      while i >= floor && depth > 0
+        case bytes[i]
+        when ']'.ord then depth += 1
+        when '['.ord then depth -= 1
+        end
+        i -= 1
+      end
+      break unless depth == 0
+      while i >= floor && bytes[i] <= ' '.ord
+        i -= 1
+      end
+      if i >= floor && bytes[i] == '!'.ord
+        i -= 1
+        while i >= floor && bytes[i] <= ' '.ord
+          i -= 1
+        end
+      end
+      break unless i >= floor && bytes[i] == '#'.ord
+      start = i
+    end
+    start
+  end
+
+  private def self.predicate_end(bytes : Bytes, open : Int32) : Int32?
+    nesting = 1
+    i = open + 1
+    while i < bytes.size
+      case bytes[i]
+      when '('.ord then nesting += 1
+      when ')'.ord
+        nesting -= 1
+        return i if nesting == 0
+      end
+      i += 1
+    end
+    nil
+  end
+
+  # Literals and comments have already been masked; only structure remains.
+  private def self.block_end(bytes : Bytes, open : Int32) : Int32?
+    nesting = 1
+    i = open + 1
+    while i < bytes.size
+      case bytes[i]
+      when '{'.ord then nesting += 1
+      when '}'.ord
+        nesting -= 1
+        return i + 1 if nesting == 0
+      end
+      i += 1
+    end
+    nil
+  end
+
+  # nil marks a field/variant; TRUNCATED_ITEM stops classification of an
+  # incomplete suffix instead of repeatedly scanning unclosed nested blocks.
+  private def self.item_end(bytes : Bytes, from : Int32) : Int32?
+    nesting = 0
+    angles = 0
+    where_clause = false
+    i = from
+    while i < bytes.size
+      case bytes[i]
+      when '('.ord, '['.ord then nesting += 1
+      when ')'.ord, ']'.ord
+        return if nesting == 0
+        nesting -= 1
+      when '<'.ord then angles += 1
+      when '>'.ord then angles -= 1 if angles > 0 && bytes[i - 1]? != '-'.ord
+      when 'w'.ord
+        if nesting == 0 && angles == 0 && i + 5 <= bytes.size && bytes[i, 5] == "where".to_slice
+          previous = i > 0 ? bytes[i - 1] : ' '.ord.to_u8
+          following = bytes[i + 5]?
+          preceding_word = previous >= 0x80 || previous.chr.ascii_alphanumeric? || previous.in?('_'.ord, '#'.ord)
+          following_word = following && (following >= 0x80 || following.chr.ascii_alphanumeric? || following == '_'.ord)
+          where_clause ||= !preceding_word && !following_word
+        end
+      when '{'.ord
+        finish = block_end(bytes, i) || return TRUNCATED_ITEM
+        return finish if nesting == 0 && angles == 0
+        i = finish
+        next
+      when '}'.ord
+        return
+      when ','.ord
+        # A field or enum variant ends here, not at a following item's body.
+        return if nesting == 0 && angles == 0 && !where_clause
+      when ';'.ord
+        return i + 1 if nesting == 0
+      end
+      i += 1
+    end
+    TRUNCATED_ITEM
+  end
+
   private class Parser
+    MAX_DEPTH = 128
+    CFG       = "cfg".to_slice
+    ALL       = "all".to_slice
+    ANY       = "any".to_slice
+    NOT       = "not".to_slice
+    TEST      = "test".to_slice
+
     def initialize(source : String)
       @bytes = source.to_slice
       @index = 0
@@ -40,65 +207,66 @@ module Noir::RustCfg
       skip_space
       return false unless consume('[')
       skip_space
-      return false unless read_identifier == "cfg"
+      return false unless read_identifier == CFG
       skip_space
       return false unless consume('(')
-
-      predicate = parse_expression
+      predicate = parse_expression(0) || return false
+      skip_space
+      consume(',')
       skip_space
       return false unless consume(')')
       skip_space
       return false unless consume(']')
-      !predicate[:can_be_true]
-    rescue
-      false
+      skip_space
+      @valid_comments && @index == @bytes.size && !predicate[:can_be_true]
     end
 
-    private def parse_expression : Possibility
+    # Reject malformed syntax as a whole. An unknown feature may be enabled;
+    # an invalid expression must never be evidence for discarding source.
+    private def parse_expression(depth : Int32) : Possibility?
+      return if depth >= MAX_DEPTH
       skip_space
-      name = read_identifier
-      return unknown unless name
-
+      name = read_identifier || return
       skip_space
       if consume('(')
-        arguments = [] of Possibility
+        return unless name.in?(ALL, ANY, NOT)
+        count = 0
+        can_be_true = name == ALL
+        can_be_false = name == ANY
+        argument = unknown
         skip_space
         unless consume(')')
           loop do
-            arguments << parse_expression
+            argument = parse_expression(depth + 1) || return
+            count += 1
+            case name
+            when ALL
+              can_be_true &&= argument[:can_be_true]
+              can_be_false ||= argument[:can_be_false]
+            when ANY
+              can_be_true ||= argument[:can_be_true]
+              can_be_false &&= argument[:can_be_false]
+            end
             skip_space
             break if consume(')')
-            unless consume(',')
-              skip_to_delimiter
-              break unless consume(')')
-              break
-            end
+            return unless consume(',')
+            skip_space
+            break if consume(')')
           end
         end
-        evaluate_call(name, arguments)
-      else
-        if consume('=')
-          skip_to_delimiter
-          unknown
-        elsif name == "test"
-          {can_be_true: false, can_be_false: true}
+        if name == NOT
+          return unless count == 1
+          {can_be_true: argument[:can_be_false], can_be_false: argument[:can_be_true]}
         else
-          unknown
+          {can_be_true: can_be_true, can_be_false: can_be_false}
         end
-      end
-    end
-
-    private def evaluate_call(name : String, arguments : Array(Possibility)) : Possibility
-      case name
-      when "all"
-        {can_be_true:  arguments.all? { |arg| arg[:can_be_true] },
-         can_be_false: arguments.any? { |arg| arg[:can_be_false] }}
-      when "any"
-        {can_be_true:  arguments.any? { |arg| arg[:can_be_true] },
-         can_be_false: arguments.all? { |arg| arg[:can_be_false] }}
-      when "not"
-        return unknown unless arguments.size == 1
-        {can_be_true: arguments[0][:can_be_false], can_be_false: arguments[0][:can_be_true]}
+      elsif consume('=')
+        skip_space
+        return unless peek.in?('"'.ord, 'r'.ord)
+        @index = RustCodeView.string_literal_end(@bytes, @index) || return
+        unknown
+      elsif name == TEST
+        {can_be_true: false, can_be_false: true}
       else
         unknown
       end
@@ -108,108 +276,64 @@ module Noir::RustCfg
       {can_be_true: true, can_be_false: true}
     end
 
-    private def read_identifier : String?
+    private def read_identifier : Bytes?
+      @index += 2 if peek == 'r'.ord && @bytes[@index + 1]? == '#'.ord
       start = @index
+      first = peek || return
+      return unless identifier_byte?(first)
+      return if ('0'.ord..'9'.ord).includes?(first)
       while byte = peek
         break unless identifier_byte?(byte)
         @index += 1
       end
-      return if @index == start
-      String.new(@bytes[start, @index - start])
+      @bytes[start, @index - start]
     end
 
     private def identifier_byte?(byte : UInt8) : Bool
       (byte >= 'a'.ord && byte <= 'z'.ord) ||
         (byte >= 'A'.ord && byte <= 'Z'.ord) ||
-        (byte >= '0'.ord && byte <= '9'.ord) || byte == '_'.ord
+        (byte >= '0'.ord && byte <= '9'.ord) || byte == '_'.ord || byte >= 0x80
     end
 
     private def skip_space
       loop do
         while byte = peek
-          break if byte > ' '.ord
+          break unless byte.in?(' '.ord, '\n'.ord, '\r'.ord, '\t'.ord)
           @index += 1
         end
-
         if peek == '/'.ord && @bytes[@index + 1]? == '/'.ord
-          skip_line_comment
+          @index += 2
+          while byte = peek
+            break if byte.in?('\n'.ord, '\r'.ord)
+            @index += 1
+          end
         elsif peek == '/'.ord && @bytes[@index + 1]? == '*'.ord
-          skip_block_comment
+          @index += 2
+          nesting = 1
+          while @index < @bytes.size && nesting > 0
+            if peek == '/'.ord && @bytes[@index + 1]? == '*'.ord
+              nesting += 1
+              @index += 2
+            elsif peek == '*'.ord && @bytes[@index + 1]? == '/'.ord
+              nesting -= 1
+              @index += 2
+            else
+              @index += 1
+            end
+          end
+          @valid_comments = false unless nesting == 0
         else
           break
         end
       end
     end
 
-    private def skip_line_comment
-      @index += 2
-      while byte = peek
-        break if byte == '\n'.ord
-        @index += 1
-      end
-    end
-
-    private def skip_block_comment
-      @index += 2
-      depth = 1
-      while @index + 1 < @bytes.size && depth > 0
-        if @bytes[@index] == '/'.ord && @bytes[@index + 1] == '*'.ord
-          depth += 1
-          @index += 2
-        elsif @bytes[@index] == '*'.ord && @bytes[@index + 1] == '/'.ord
-          depth -= 1
-          @index += 2
-        else
-          @index += 1
-        end
-      end
-      @index = @bytes.size if depth > 0
-    end
+    @valid_comments = true
 
     private def consume(char : Char) : Bool
-      return false unless peek == char.ord
+      return false unless @valid_comments && peek == char.ord
       @index += 1
       true
-    end
-
-    # Skip malformed or key/value content without treating commas and closing
-    # parentheses inside quoted strings as cfg-expression delimiters.
-    private def skip_to_delimiter
-      depth = 0
-      quoted = false
-      escaped = false
-      while byte = peek
-        unless quoted
-          if byte == '/'.ord && @bytes[@index + 1]? == '/'.ord
-            skip_line_comment
-            next
-          elsif byte == '/'.ord && @bytes[@index + 1]? == '*'.ord
-            skip_block_comment
-            next
-          end
-        end
-
-        if quoted
-          if escaped
-            escaped = false
-          elsif byte == '\\'.ord
-            escaped = true
-          elsif byte == '"'.ord
-            quoted = false
-          end
-        else
-          case byte
-          when '"'.ord then quoted = true
-          when '('.ord then depth += 1
-          when ')'.ord
-            break if depth == 0
-            depth -= 1
-          when ','.ord
-            break if depth == 0
-          end
-        end
-        @index += 1
-      end
     end
 
     private def peek : UInt8?

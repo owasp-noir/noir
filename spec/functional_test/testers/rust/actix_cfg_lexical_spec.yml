@@ -1,0 +1,7 @@
+fixture: fixtures/rust/actix_cfg_lexical/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/live"
+    method: "GET"
+  - url: "/optional"
+    method: "GET"
