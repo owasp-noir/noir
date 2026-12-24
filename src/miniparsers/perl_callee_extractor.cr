@@ -161,7 +161,7 @@ module Noir::PerlCalleeExtractor
   # statements after it. Mask them (and the `<<TAG` token itself) with spaces
   # before any other lexing runs, keeping newlines so every character offset
   # and line number stays identical.
-  private def code_chars(source : String) : Array(Char)
+  def code_chars(source : String) : Array(Char)
     chars = source.chars
     source.includes?("<<") ? mask_heredocs(chars) : chars
   end

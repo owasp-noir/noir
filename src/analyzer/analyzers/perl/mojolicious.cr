@@ -109,10 +109,11 @@ module Analyzer::Perl
       # had 14 of its lines reported as `perl_mojolicious` endpoints.
       return endpoints unless mojolicious_file?(content)
 
-      statements = PerlEngine.source_index(content).statements
+      syntax = PerlEngine.source_index(content)
+      statements = syntax.statements
       sanitized_lines = statements.map(&.text)
       return endpoints unless sanitized_lines.any? { |line| mojolicious_code_line?(line) }
-      last_endpoint : Endpoint? = nil
+      handlers = [] of Tuple(Int32, Array(Endpoint))
       # Resolve route-prefix variables (`my $api = $r->any('/api')`) up front,
       # joining multi-line `my $x\n  = ...;` assignments so the prefix is known
       # before the route lines that consume it are visited. The same pass
@@ -121,7 +122,10 @@ module Analyzer::Perl
       var_prefix, path_vars, route_vars = build_prefix_maps(sanitized_lines)
       parent_vars = nesting_route_vars(sanitized_lines, route_vars)
 
-      statements.each do |statement|
+      statements.each_with_index do |statement, i|
+        while !handlers.empty? && handlers.last[0] <= i
+          handlers.pop
+        end
         line = statement.text
         stripped = line.strip
         next if stripped.empty? || stripped.starts_with?('#')
@@ -139,23 +143,21 @@ module Analyzer::Perl
           endpoints << endpoint
         end
 
-        targets = if line_endpoints.empty?
-                    if le = last_endpoint
-                      [le]
-                    else
-                      [] of Endpoint
-                    end
-                  else
-                    line_endpoints
-                  end
+        # A single callback can serve several verbs. Keep all of them
+        # active through nested blocks, only until the callback closes.
+        targets = line_endpoints
+        if targets.empty?
+          next if handlers.empty?
+          targets = handlers.last[1]
+        elsif finish = syntax.ends[i]?
+          handlers << {finish, targets}
+        end
 
         targets.each do |target|
           extract_params_from_line(line, target.method).each do |param|
             target.push_param(param) unless param.name.empty?
           end
         end
-
-        last_endpoint = line_endpoints.last unless line_endpoints.empty?
       end
 
       endpoints

@@ -34,4 +34,28 @@ describe Noir::PerlSourceIndex do
     found = Analyzer::Perl::Catalyst.new(create_test_options).analyze_content(source, "Root.pm")
     found.map(&.url).uniq!.should eq ["/a", "/b"]
   end
+
+  it "skips heredoc examples without consuming the following sibling route" do
+    source = "use Dancer2;\r\nmy $doc = <<'DOC';\r\nget '/ghost' => sub { '예시' };\r\nDOC\r\nget '/real' => sub { };"
+    found = Analyzer::Perl::Dancer2.new(create_test_options).analyze_content(source, "app.pl")
+    found.map(&.url).should eq ["/real"]
+    route = Analyzer::Perl::PerlEngine.source_index(source).statements[2]
+    route.row.should eq 5
+    route.start.should eq source.index("get '/real'")
+  end
+
+  it "binds nested callback params to every Mojolicious verb and stops at the closing brace" do
+    source = <<-PERL
+      use Mojolicious::Lite;
+      any [qw(GET POST)] => '/both' => sub { my $c = shift;
+        if ($c) { $c->param('shared'); }
+        $c->cookie('session');
+      }; sub other { my $c = shift; $c->param('unrelated'); }
+      PERL
+    found = Analyzer::Perl::Mojolicious.new(create_test_options).analyze_content(source, "app.pl")
+    found.to_h { |ep| {ep.method, ep.params.map { |param| {param.name, param.param_type} }} }.should eq({
+      "GET"  => [{"shared", "query"}, {"session", "cookie"}],
+      "POST" => [{"shared", "form"}, {"session", "cookie"}],
+    })
+  end
 end
