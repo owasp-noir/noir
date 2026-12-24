@@ -198,7 +198,9 @@ To install or update:
     [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
     ```
 
-    Open a new terminal so the updated `PATH` takes effect. To update later, run the `Move-Item` line again with the new download (`-Force` replaces the old `noir.exe`).
+    Open a new terminal so the updated `PATH` takes effect.
+
+    To update Noir later, open PowerShell in the folder containing the new download. Run the `$dir = ...` line again to set the install directory for this session, then run the `Move-Item` line to replace `noir.exe`. You only need to add the directory to `PATH` once.
 
 6. Verify:
 
