@@ -206,7 +206,7 @@ module Noir::ZigCalleeExtractor
 
   # Same as `function_table_from`, using the line index already prepared by
   # `prepare` so route and function attribution share one source pass.
-  def function_table_from(stripped : Array(Char), file_path : String, starts : Array(Int32)) : Array(FunctionInfo)
+  def function_table_from(stripped : Array(Char), file_path : String, starts : Array(Int32), pairs : Hash(Int32, Int32)? = nil) : Array(FunctionInfo)
     stripped_str = stripped.join
     table = [] of FunctionInfo
 
@@ -215,12 +215,12 @@ module Noir::ZigCalleeExtractor
       paren = match.end(0)
       next if paren.nil?
       open_paren = paren - 1
-      close_paren = find_matching(stripped, open_paren, '(', ')')
+      close_paren = pairs ? pairs[open_paren]? : find_matching(stripped, open_paren, '(', ')')
       next if close_paren.nil?
 
       brace = function_body_open(stripped, close_paren + 1)
       next if brace.nil?
-      close_brace = find_matching(stripped, brace, '{', '}')
+      close_brace = pairs ? pairs[brace]? : find_matching(stripped, brace, '{', '}')
       next if close_brace.nil?
 
       body = stripped[(brace + 1)...close_brace].join

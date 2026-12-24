@@ -1,5 +1,5 @@
 require "../../../models/analyzer"
-require "../../../miniparsers/zig_callee_extractor"
+require "../../../miniparsers/zig_source_index"
 
 module Analyzer::Zig
   # Zig's standard `std.http.Server` has no routing DSL. Applications usually
@@ -62,14 +62,14 @@ module Analyzer::Zig
     end
 
     private def process_file(path : String, content : String, include_callee : Bool)
-      prepared = Noir::ZigCalleeExtractor.prepare(content)
-      text = prepared[:comments]
-      stripped = prepared[:non_code]
-      chars = prepared[:non_code_chars]
-      line_starts = prepared[:line_starts]
+      syntax = Noir::ZigSourceIndex.new(content)
+      text = syntax.text
+      stripped = syntax.code
+      chars = syntax.chars
+      line_starts = syntax.line_starts
       text_chars = text.chars
-      test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
-      functions = Noir::ZigCalleeExtractor.function_table_from(chars, path, line_starts)
+      test_blocks = syntax.tests
+      functions = syntax.functions(path)
       function_alias_scopes = functions.map do |fn|
         body = stripped[(fn[:open] + 1)...fn[:close]]? || ""
         {
@@ -79,8 +79,8 @@ module Analyzer::Zig
           method_aliases: aliases_for(body, ".head.method"),
         }
       end
-      if_blocks = collect_if_blocks(stripped, chars)
-      method_contexts = collect_method_contexts(stripped, chars, if_blocks, function_alias_scopes)
+      if_blocks = collect_if_blocks(syntax)
+      method_contexts = collect_method_contexts(syntax, if_blocks, function_alias_scopes)
       callee_cache = {} of Tuple(Int32, Int32) => Array(Noir::ZigCalleeExtractor::Entry)
       seen = Set(String).new
 
@@ -103,7 +103,7 @@ module Analyzer::Zig
         end
       end
 
-      collect_target_switch_routes(text, text_chars, stripped, chars, function_alias_scopes).each do |route|
+      collect_target_switch_routes(text, text_chars, syntax, function_alias_scopes).each do |route|
         offset = route[:offset]
         next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
         route_method_contexts = method_contexts.select do |context|
@@ -178,14 +178,16 @@ module Analyzer::Zig
       hits
     end
 
-    private def collect_target_switch_routes(text : String, text_chars : Array(Char), stripped : String, chars : Array(Char), function_alias_scopes : Array(FunctionAliasScope)) : Array(RouteBlock)
+    private def collect_target_switch_routes(text : String, text_chars : Array(Char), syntax : Noir::ZigSourceIndex, function_alias_scopes : Array(FunctionAliasScope)) : Array(RouteBlock)
+      stripped = syntax.code
+      chars = syntax.chars
       routes = [] of RouteBlock
 
       stripped.scan(SWITCH_RE) do |m|
         expr = m[1]
         next unless target_expr?(expr, function_alias_scopes, m.begin(0) || 0)
         switch_open = (m.end(0) || 0) - 1
-        switch_close = Noir::ZigCalleeExtractor.find_matching(chars, switch_open, '{', '}')
+        switch_close = syntax.pairs[switch_open]?
         next if switch_close.nil?
 
         prong_depths = switch_body_depths(chars, switch_open, switch_close)
@@ -200,7 +202,7 @@ module Analyzer::Zig
           next if expr_start.nil?
 
           if chars[expr_start] == '{'
-            body_close = Noir::ZigCalleeExtractor.find_matching(chars, expr_start, '{', '}')
+            body_close = syntax.pairs[expr_start]?
             next if body_close.nil?
             routes << {url: url, offset: literal_offset, body_start: expr_start + 1, body_end: body_close}
           else
@@ -219,16 +221,18 @@ module Analyzer::Zig
       hits << {url: url, offset: offset}
     end
 
-    private def collect_if_blocks(stripped : String, chars : Array(Char)) : Array(IfBlock)
+    private def collect_if_blocks(syntax : Noir::ZigSourceIndex) : Array(IfBlock)
+      stripped = syntax.code
+      chars = syntax.chars
       blocks = [] of IfBlock
 
       stripped.scan(IF_RE) do |m|
         open_paren = (m.end(0) || 0) - 1
-        close_paren = Noir::ZigCalleeExtractor.find_matching(chars, open_paren, '(', ')')
+        close_paren = syntax.pairs[open_paren]?
         next if close_paren.nil?
         body_open = next_block_brace(chars, close_paren + 1)
         next if body_open.nil?
-        body_close = Noir::ZigCalleeExtractor.find_matching(chars, body_open, '{', '}')
+        body_close = syntax.pairs[body_open]?
         next if body_close.nil?
 
         blocks << {
@@ -242,7 +246,9 @@ module Analyzer::Zig
       blocks
     end
 
-    private def collect_method_contexts(stripped : String, chars : Array(Char), if_blocks : Array(IfBlock), function_alias_scopes : Array(FunctionAliasScope)) : Array(MethodContext)
+    private def collect_method_contexts(syntax : Noir::ZigSourceIndex, if_blocks : Array(IfBlock), function_alias_scopes : Array(FunctionAliasScope)) : Array(MethodContext)
+      stripped = syntax.code
+      chars = syntax.chars
       contexts = [] of MethodContext
 
       if_blocks.each do |block|
@@ -256,7 +262,7 @@ module Analyzer::Zig
         expr = m[1]
         next unless method_expr?(expr, method_aliases_at(m.begin(0) || 0, function_alias_scopes))
         switch_open = (m.end(0) || 0) - 1
-        switch_close = Noir::ZigCalleeExtractor.find_matching(chars, switch_open, '{', '}')
+        switch_close = syntax.pairs[switch_open]?
         next if switch_close.nil?
 
         prong_depths = switch_body_depths(chars, switch_open, switch_close)
@@ -264,7 +270,7 @@ module Analyzer::Zig
         switch_body.scan(SWITCH_PRONG_RE) do |pm|
           next unless (prong_depths[pm.begin(0) || 0]? || 1) == 0
           body_open = switch_open + 1 + (pm.end(0) || 0) - 1
-          body_close = Noir::ZigCalleeExtractor.find_matching(chars, body_open, '{', '}')
+          body_close = syntax.pairs[body_open]?
           next if body_close.nil?
           contexts << {method: normalize_method(pm[1]), body_open: body_open, body_close: body_close}
         end

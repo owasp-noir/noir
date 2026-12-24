@@ -1,5 +1,5 @@
 require "../../../models/analyzer"
-require "../../../miniparsers/zig_callee_extractor"
+require "../../../miniparsers/zig_source_index"
 require "../../../utils/url_path"
 
 module Analyzer::Zig
@@ -123,11 +123,11 @@ module Analyzer::Zig
         # `strip_comments` keeps string contents, so `{`/`}` inside a literal
         # would corrupt brace matching. `strip_non_code` blanks strings at the
         # same offsets, so it is the right char array for `find_matching`.
-        prepared = Noir::ZigCalleeExtractor.prepare(content)
-        text = prepared[:comments]
-        stripped = prepared[:non_code]
-        code_chars = prepared[:non_code_chars]
-        test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
+        syntax = Noir::ZigSourceIndex.new(content)
+        text = syntax.text
+        stripped = syntax.code
+        code_chars = syntax.chars
+        test_blocks = syntax.tests
         local_structs = struct_regions(stripped, code_chars).map(&.name)
 
         events = [] of NamedTuple(kind: Symbol, off: Int32, prefix: String, close: Int32?, target: String)
@@ -135,7 +135,7 @@ module Analyzer::Zig
         text.scan(GROUP_RE) do |m|
           next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
           brace = (m.end(0) || 0) - 1
-          close = Noir::ZigCalleeExtractor.find_matching(code_chars, brace, '{', '}')
+          close = syntax.pairs[brace]?
           events << {kind: :group, off: m.begin(0) || 0, prefix: m[1], close: close, target: ""}
         end
         # Value-form group: `.group("/p", tk.router(x))` — the body is a single
@@ -146,7 +146,7 @@ module Analyzer::Zig
           start = m.begin(0) || 0
           paren = index_of(code_chars, start, '(')
           next if paren.nil?
-          close = Noir::ZigCalleeExtractor.find_matching(code_chars, paren, '(', ')')
+          close = syntax.pairs[paren]?
           events << {kind: :group, off: start, prefix: m[1], close: close, target: ""}
         end
         text.scan(ROUTER_MOUNT_RE) do |m|
@@ -200,32 +200,32 @@ module Analyzer::Zig
     end
 
     private def process_file(path : String, content : String, mounts : Hash(String, Array(RouterMount)), include_callee : Bool)
-      prepared = Noir::ZigCalleeExtractor.prepare(content)
+      syntax = Noir::ZigSourceIndex.new(content)
       # Strings preserved in `text` for reading paths/handlers; brace matching
       # runs on the string-blanked (but offset-identical) char array so a `{`/`}`
       # inside a literal can't throw off group-scope tracking.
-      text = prepared[:comments]
-      stripped = prepared[:non_code]
-      code_chars = prepared[:non_code_chars]
-      line_starts = prepared[:line_starts]
+      text = syntax.text
+      stripped = syntax.code
+      code_chars = syntax.chars
+      line_starts = syntax.line_starts
       bodies = if include_callee
-                 table = Noir::ZigCalleeExtractor.function_table_from(code_chars, path, line_starts)
+                 table = syntax.functions(path)
                  Noir::ZigCalleeExtractor.function_bodies_from(table, path)
                else
                  {} of String => Noir::ZigCalleeExtractor::FunctionBody
                end
       # Routes declared inside `test { … }` blocks are unit-test fixtures (e.g.
       # tokamak's own client tests register `.get("/ping", …)`), not endpoints.
-      test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
+      test_blocks = syntax.tests
       callee_cache = {} of String => Array(Noir::ZigCalleeExtractor::Entry)
 
-      emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, callee_cache, include_callee)
+      emit_route_array(path, text, line_starts, syntax, bodies, test_blocks, callee_cache, include_callee)
       emit_controller_routes(path, content, text, stripped, line_starts, code_chars, mounts, test_blocks, include_callee)
     end
 
     # Inline `tk.Route` array routes (.get/.post/.group/…).
-    private def emit_route_array(path, text, line_starts, code_chars, bodies, test_blocks, callee_cache, include_callee)
-      events = collect_events(text, code_chars)
+    private def emit_route_array(path, text, line_starts, syntax, bodies, test_blocks, callee_cache, include_callee)
+      events = collect_events(text, syntax)
       stack = [] of GroupFrame
 
       events.each do |ev|
@@ -327,12 +327,12 @@ module Analyzer::Zig
 
     # Group-open and route events, ordered by source offset, so a single pass
     # with a brace-keyed stack reconstructs the prefix in scope for each route.
-    private def collect_events(text : String, code_chars : Array(Char))
+    private def collect_events(text : String, syntax : Noir::ZigSourceIndex)
       events = [] of NamedTuple(kind: Symbol, off: Int32, prefix: String, close: Int32?, path: String, method: String, handler: String)
 
       text.scan(GROUP_RE) do |m|
         brace_open = (m.end(0) || 0) - 1
-        close = Noir::ZigCalleeExtractor.find_matching(code_chars, brace_open, '{', '}')
+        close = syntax.pairs[brace_open]?
         events << {kind: :group, off: m.begin(0) || 0, prefix: m[1], close: close, path: "", method: "", handler: ""}
       end
 

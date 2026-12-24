@@ -30,6 +30,7 @@ expected_endpoints << httpz_endpoint("/admin/stats", "GET", [] of Param, [Callee
 expected_endpoints << httpz_endpoint("/admin/v1/ping", "GET", [] of Param, [Callee.new("res.write")])
 expected_endpoints << httpz_endpoint("/before/first", "GET", [] of Param, [Callee.new("res.write")])
 expected_endpoints << httpz_endpoint("/after/second", "GET", [] of Param, [Callee.new("res.write")])
+expected_endpoints << httpz_endpoint("/public", "GET", [] of Param, [Callee.new("res.write")])
 
 # Routes registered from a helper module that never names `httpz` — caught by
 # the routing-signal file gate, with the local group prefix composed.
