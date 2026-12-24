@@ -52,4 +52,16 @@ describe Analyzer::Kotlin::KotlinEngine do
     Analyzer::Kotlin::KotlinEngine.potential_type_declaration_file?("val docs = \"class User\"").should be_false
     Analyzer::Kotlin::KotlinEngine.potential_type_declaration_file?("data class User(val name: String)").should be_true
   end
+
+  it "keeps Ktor source roles consistent without interpreting documentation as code" do
+    {
+      "@Resource(\"/users\") data class Users(val id: String)\nfun Route.users() {}" => {true, true, true},
+      "// @Resource class Users\nval docs = \"routing class User\""                  => {false, false, false},
+      "data class User(val name: String)"                                            => {false, false, true},
+      "import io.ktor.server.routing.get"                                            => {false, true, false},
+      "val version = 1"                                                              => {false, false, false},
+    }.each do |source, expected|
+      Analyzer::Kotlin::KotlinEngine.ktor_source_roles(source).should eq(expected)
+    end
+  end
 end

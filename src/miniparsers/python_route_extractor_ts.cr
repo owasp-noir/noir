@@ -16,6 +16,61 @@ module Noir
     # frameworks fall through harmlessly if they never define it).
     HTTP_METHODS = %w[get post put patch delete head options trace connect query]
 
+    # Hide literal examples without discarding executable code on the same
+    # line. Byte offsets and line breaks stay aligned with the original.
+    # F-string interpolations remain visible because they execute code.
+    # Single-line call arguments stay intact so route prefixes keep their values.
+    def mask_triple_quoted_strings(source : String, strip_comments : Bool = false) : String
+      return source unless source.includes?("\"\"\"") || source.includes?("'''") || (strip_comments && source.includes?('#'))
+
+      ranges = [] of Tuple(Int32, Int32)
+      Noir::TreeSitter.parse_python(source) do |root|
+        Noir::TreeSitter.walk(root) do |node|
+          kind = Noir::TreeSitter.node_type(node)
+          next unless kind == "string" || (strip_comments && kind == "comment")
+          from = LibTreeSitter.ts_node_start_byte(node).to_i
+          to = LibTreeSitter.ts_node_end_byte(node).to_i
+          if kind == "string"
+            head = source.byte_slice(from, Math.min(to - from, 6))
+            next unless head.matches?(/\A(?:[rRuUbBfF]|[rR][bBfF]|[bBfF][rR])?(?:"""|''')/)
+            if LibTreeSitter.ts_node_start_point(node).row == LibTreeSitter.ts_node_end_point(node).row
+              parent = LibTreeSitter.ts_node_parent(node)
+              while Noir::TreeSitter.node_type(parent).in?("concatenated_string", "parenthesized_expression")
+                parent = LibTreeSitter.ts_node_parent(parent)
+              end
+              next if Noir::TreeSitter.node_type(parent).in?("argument_list", "keyword_argument")
+            end
+            if head[0..1].downcase.includes?('f')
+              offset = from
+              Noir::TreeSitter.each_named_child(node) do |child|
+                next unless Noir::TreeSitter.node_type(child) == "interpolation"
+                start = LibTreeSitter.ts_node_start_byte(child).to_i
+                ranges << {offset, start} if offset < start
+                offset = LibTreeSitter.ts_node_end_byte(child).to_i
+              end
+              ranges << {offset, to} if offset < to
+              next
+            end
+          end
+          ranges << {from, to}
+        end
+      end
+      return source if ranges.empty?
+
+      ranges.sort_by!(&.[0])
+      String.build(source.bytesize) do |io|
+        offset = 0
+        ranges.each do |from, to|
+          io << source.byte_slice(offset, from - offset)
+          source.to_slice[from...to].each do |byte|
+            io.write_byte(byte.in?('\n'.ord, '\r'.ord) ? byte : ' '.ord.to_u8)
+          end
+          offset = to
+        end
+        io << source.byte_slice(offset)
+      end
+    end
+
     # A `@<router>.route(...)` or `@<router>.<method>(...)` decorator, paired
     # with the `def`/`class` it applies to.
     struct Decoration

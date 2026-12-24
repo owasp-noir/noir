@@ -941,6 +941,19 @@ describe Noir::JSRouteExtractor do
   end
 
   describe "strip_js_comments" do
+    it "ends line comments at every ECMAScript line terminator in JS and TS" do
+      {"\n", "\r", "\r\n", "\u2028", "\u2029"}.each do |terminator|
+        {"app.get('/live', h);", "@Get('/live')"}.each do |route|
+          source = "// app.get('/ghost', h);#{terminator}#{route}"
+          stripped = Noir::JSRouteExtractor.strip_js_comments(source)
+          stripped.should_not contain("/ghost")
+          stripped.should contain(route)
+          stripped.size.should eq(source.size)
+          stripped.should contain(terminator)
+        end
+      end
+    end
+
     it "keeps blanking comments after a regex literal containing a quote" do
       # `str.replace(/'/g, "&#39;")` used to leave the scanner inside a
       # string for the rest of the file, so the commented-out decorator

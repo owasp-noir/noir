@@ -1,0 +1,12 @@
+fixture: fixtures/python/http_server_docstrings/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/live"
+    method: "GET"
+    params:
+      - {name: "X-Tenant", type: "header"}
+      - {name: "X-Inline", type: "header"}
+      - {name: "X-Closing", type: "header"}
+      - {name: "X-Template", type: "header"}
+  - url: "/other"
+    method: "GET"

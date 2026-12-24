@@ -37,6 +37,26 @@ SINATRA_GEMFILE = %(source "https://rubygems.org"\ngem "sinatra"\n)
 PADRINO_GEMFILE = %(source "https://rubygems.org"\ngem "padrino"\ngem "sinatra"\n)
 
 describe "Ruby route gaps" do
+  it "distinguishes real reads and quoted examples after multibyte text" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => SINATRA_GEMFILE,
+      "app.rb"  => <<-'RUBY',
+        require 'sinatra'
+        get '/unicode' do
+          label = "한글한글한글"; params[:live]
+          label = "한"; note = "params[:false_positive]"
+          label = "한글한글한글 params[:ghost]"
+          label = "한글한글한글 #{params[:interpolated]}"
+          label = "한글한글한글"; request.env['HTTP_X_TENANT']
+        end
+        RUBY
+    })
+
+    endpoint = find_ep(endpoints, "GET", "/unicode")
+    param_names(endpoint, "query").should eq(["interpolated", "live"])
+    param_names(endpoint, "header").should eq(["X-Tenant"])
+  end
+
   it "does not treat accessor-shaped strings as Sinatra request params" do
     endpoints = scan_ruby_tree({
       "Gemfile" => SINATRA_GEMFILE,

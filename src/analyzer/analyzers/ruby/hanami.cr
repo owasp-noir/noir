@@ -459,7 +459,7 @@ module Analyzer::Ruby
         if in_params_block
           # Match required(:name) or optional(:name) with any validation method
           line.scan(/(?:required|optional)\(:([\w]+)\)/) do |match|
-            next unless ruby_code_position?(line, match.begin(0))
+            next unless ruby_code_position?(line, match.byte_begin(0))
 
             if match.size > 1
               # Declared params arrive in the query string on a bodyless verb.
@@ -473,7 +473,7 @@ module Analyzer::Ruby
         # read of a param the `params do` block already declared is that
         # same param, not a second one.
         line.scan(/request\.params\[(?::(\w+)|['"](\w+)['"])\]/) do |match|
-          next unless ruby_code_position?(line, match.begin(0))
+          next unless ruby_code_position?(line, match.byte_begin(0))
 
           param_name = match[1]? || match[2]
           next if endpoint.params.any?(&.name.==(param_name))
@@ -485,7 +485,7 @@ module Analyzer::Ruby
         # skipped inside `params do` blocks.
         unless in_params_block
           line.scan(/(?<!\.)\bparams\[(?::(\w+)|['"](\w+)['"])\]/) do |match|
-            next unless ruby_code_position?(line, match.begin(0))
+            next unless ruby_code_position?(line, match.byte_begin(0))
 
             param_name = match[1]? || match[2]
             next if endpoint.params.any?(&.name.==(param_name))
@@ -495,7 +495,7 @@ module Analyzer::Ruby
 
         # Extract header parameters from request.headers['name'] or request.headers["name"]
         line.scan(/request\.headers\[['"](.+?)['"]\]/) do |match|
-          next unless ruby_code_position?(line, match.begin(0))
+          next unless ruby_code_position?(line, match.byte_begin(0))
 
           if match.size > 1
             param_name = match[1]
@@ -505,7 +505,7 @@ module Analyzer::Ruby
 
         # Extract cookie parameters from request.cookies['name'] or request.cookies["name"]
         line.scan(/request\.cookies\[['"](.+?)['"]\]/) do |match|
-          next unless ruby_code_position?(line, match.begin(0))
+          next unless ruby_code_position?(line, match.byte_begin(0))
 
           if match.size > 1
             param_name = match[1]

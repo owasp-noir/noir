@@ -109,5 +109,21 @@ module Analyzer::Kotlin
       return false unless content.matches?(KOTLIN_TYPE_DECLARATION_RE)
       Noir::KotlinSourceMask.visible(content).matches?(KOTLIN_TYPE_DECLARATION_RE)
     end
+
+    # Ktor builds three indexes over the same files. Resolve their gates
+    # together so a route file with models and resources is masked once.
+    def self.ktor_source_roles(content : String) : Tuple(Bool, Bool, Bool)
+      resource = content.includes?("@Resource")
+      routes = content.matches?(POTENTIAL_KTOR_ROUTE_RE)
+      models = content.matches?(KOTLIN_TYPE_DECLARATION_RE)
+      return {false, false, false} unless resource || routes || models
+
+      visible = Noir::KotlinSourceMask.visible(content)
+      {
+        resource && visible.includes?("@Resource"),
+        routes && visible.matches?(POTENTIAL_KTOR_ROUTE_RE),
+        models && visible.matches?(KOTLIN_TYPE_DECLARATION_RE),
+      }
+    end
   end
 end

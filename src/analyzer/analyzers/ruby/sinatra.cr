@@ -154,7 +154,7 @@ module Analyzer::Ruby
           Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
         end.join("\n")
         urlmap_source.scan(RACK_URLMAP_RE) do |um|
-          next unless ruby_code_position?(urlmap_source, um.begin(0))
+          next unless ruby_code_position?(urlmap_source, um.byte_begin(0))
 
           um[1].scan(RACK_URLMAP_PAIR) do |pair|
             prefix = sinatra_prefixed_path([] of NamedTuple(depth: Int32, path: String), pair[1])
@@ -380,21 +380,21 @@ module Analyzer::Ruby
       return params unless content.includes?('[') || content.includes?("fetch")
 
       content.scan(/param\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
-        next unless ruby_code_position?(content, m.begin(0))
+        next unless ruby_code_position?(content, m.byte_begin(0))
 
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "query") unless name.empty? || SINATRA_RESERVED_PARAMS.includes?(name)
       end
 
       content.scan(/params\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
-        next unless ruby_code_position?(content, m.begin(0))
+        next unless ruby_code_position?(content, m.byte_begin(0))
 
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "query") unless name.empty? || SINATRA_RESERVED_PARAMS.includes?(name)
       end
 
       content.scan(/params\.fetch\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])/) do |m|
-        next unless ruby_code_position?(content, m.begin(0))
+        next unless ruby_code_position?(content, m.byte_begin(0))
 
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "query") unless name.empty?
@@ -405,14 +405,14 @@ module Analyzer::Ruby
       end
 
       content.scan(/headers\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
-        next unless ruby_code_position?(content, m.begin(0))
+        next unless ruby_code_position?(content, m.byte_begin(0))
 
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "header") unless name.empty?
       end
 
       content.scan(/cookies\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
-        next unless ruby_code_position?(content, m.begin(0))
+        next unless ruby_code_position?(content, m.byte_begin(0))
 
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "cookie") unless name.empty?

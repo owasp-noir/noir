@@ -1,0 +1,5 @@
+fixture: fixtures/typescript/nestjs_line_terminators/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - {url: "/api/live", method: "GET"}
+  - {url: "/api/after-cr", method: "POST"}

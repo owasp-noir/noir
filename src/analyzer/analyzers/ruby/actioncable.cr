@@ -74,7 +74,7 @@ module Analyzer::Ruby
               next unless content_matches?(line, CABLE_MOUNT_MARKER_RE)
 
               line.scan(CABLE_MOUNT) do |m|
-                next unless ruby_code_position?(line, m.begin(0))
+                next unless ruby_code_position?(line, m.byte_begin(0))
                 prefix = m[1].strip.lstrip('/')
                 mounts = mounts_by_root[root]
                 mounts << prefix unless mounts.includes?(prefix)
@@ -120,7 +120,7 @@ module Analyzer::Ruby
       offsets = ruby_line_offsets(content, lines)
       lines.each_with_index do |line, index|
         m = line.match(CHANNEL_CLASS)
-        next unless m && ruby_code_position?(content, offsets[index] + m.begin(0))
+        next unless m && ruby_code_position?(content, offsets[index] + m.byte_begin(0))
 
         name = m[1]
         next if NON_CHANNEL_NAMES.includes?(name)

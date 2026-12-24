@@ -1,0 +1,4 @@
+fixture: fixtures/python/cherrypy_docstrings/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - {url: "/live/", method: "GET"}
