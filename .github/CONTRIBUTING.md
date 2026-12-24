@@ -174,12 +174,12 @@ Noir runs a small experimental blog under [`/blog/`](https://owasp-noir.github.i
 
 ### Post layout
 
-Each post is a page bundle under `docs/content/blog/`:
+Each post needs both an English and a Korean version in the same directory under `docs/content/blog/`.
 
 ```
 docs/content/blog/<post-slug>/
 ├── index.md           # English version
-└── index.ko.md        # Korean version (optional)
+└── index.ko.md        # Korean version
 ```
 
 The slug becomes the URL (`/blog/<post-slug>/`). Use lowercase, hyphen-separated words.
@@ -225,7 +225,10 @@ The `team: true` flag is reserved for official Noir maintainers and renders a "T
 
 ### Preview locally
 
+Run these commands from the repository root. The site deployment stops before the build if either language is missing.
+
 ```sh
+bash docs/scripts/check_doc_parity.sh
 just docs-serve  # or: just ds
 ```
 
