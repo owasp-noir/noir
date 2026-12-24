@@ -1,3 +1,4 @@
+require "../../../miniparsers/csharp_calls"
 require "../../../models/analyzer"
 require "../../../miniparsers/csharp_type_extractor"
 require "../../../miniparsers/csharp_attribute_routes"
@@ -300,35 +301,24 @@ module Analyzer::CSharp
       patterns + [ConventionalRoute.new(DEFAULT_AREA_ROUTE)]
     end
 
-    ROUTE_CALL_RE = /\bMap(Area)?ControllerRoute\s*\(|\bMapDefaultControllerRoute\s*\(/
+    ROUTE_CALLS = %w[MapAreaControllerRoute MapControllerRoute MapDefaultControllerRoute]
 
-    # Every `Map[Area]ControllerRoute(...)` call, named or positional
-    # (`(name, pattern, defaults, …)`, `(name, areaName, pattern, defaults,
-    # …)`), whose template can be read; `MapDefaultControllerRoute()` is the
-    # default template.
     private def extract_route_patterns(content : String, file : String) : Array(ConventionalRoute)
       patterns = [] of ConventionalRoute
       lexer = Noir::CSharpLexer.new(content)
       code = lexer.code_source
-      masked = lexer.masked_source
-
-      masked.scan(ROUTE_CALL_RE) do |match|
-        if match[0].starts_with?("MapDefault")
+      Noir::CSharpDeclParser.new(lexer).calls(ROUTE_CALLS).each do |call|
+        if call.name == "MapDefaultControllerRoute"
           patterns << ConventionalRoute.new(DEFAULT_ROUTE, file: file)
           next
         end
-        open = match.end(0) - 1
-        close = lexer.matching_delimiter(open) || next
-        line = content[0, match.begin(0)].count('\n') + 1
-        before = code[0, match.begin(0)]
-        positional = match[1]? ? %w[name areaName pattern defaults] : %w[name pattern defaults]
+        line = call.row + 1
+        before = code[0, call.start]
+        positional = call.name == "MapAreaControllerRoute" ? %w[name areaName pattern defaults] : %w[name pattern defaults]
         args = Hash(String, String).new
-        top_level_args(code[open + 1...close], masked[open + 1...close]).each_with_index do |arg, index|
-          if named = arg.match(/\A\s*([A-Za-z_]\w*)\s*:(?!:)/)
-            args[named[1]] = arg[named.end(0)..]
-          elsif key = positional[index]?
-            args[key] = arg
-          end
+        call.args.each_with_index do |arg, index|
+          key = arg.name || positional[index]? || next
+          args[key] = arg.text
         end
 
         unless pattern = args["pattern"]?.try { |expr| csharp_string_value(expr, file, before) }
@@ -354,26 +344,6 @@ module Analyzer::CSharp
       end
 
       patterns
-    end
-
-    # `code` split at the commas `masked` (its string-blanked twin) shows
-    # outside any bracket.
-    private def top_level_args(code : String, masked : String) : Array(String)
-      args = [] of String
-      depth = 0
-      start = 0
-      masked.each_char_with_index do |char, i|
-        case char
-        when '(', '[', '{' then depth += 1
-        when ')', ']', '}' then depth -= 1
-        when ','
-          next unless depth == 0
-          args << code[start...i]
-          start = i + 1
-        end
-      end
-      args << code[start..] unless code[start..].blank?
-      args
     end
 
     # The members of a `defaults: new { controller = "Home", … }` object,

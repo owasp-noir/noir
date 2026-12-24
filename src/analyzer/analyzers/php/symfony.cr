@@ -390,10 +390,10 @@ module Analyzer::Php
       return params unless close = lexer.matching_delimiter(open)
       signature = offsets.slice(open + 1, close)
       return params unless signature.includes?("Map")
-      split_php_args(signature).each do |rest|
+      Noir::PhpBlockParser.expressions(signature).each do |rest|
         attrs = [] of String
         while rest.starts_with?("#[") && (stop = Noir::PhpLexer.new(rest, php_mode: true).matching_delimiter(1))
-          attrs.concat(split_php_args(rest[2...stop]))
+          attrs.concat(Noir::PhpBlockParser.expressions(rest[2...stop]))
           rest = rest[(stop + 1)..].lstrip
         end
         next unless decl = rest.match(MAP_ARGUMENT_RE)
@@ -581,7 +581,7 @@ module Analyzer::Php
                     elsif (var = call[2]) && (index = helper_param_index(source, helper[1], var))
                       open = helper.end(0) - 1
                       close = Noir::PhpLexer.new(expr, php_mode: true).matching_delimiter(open)
-                      arg = close ? split_php_args(expr[open + 1...close])[index]? : nil
+                      arg = close ? Noir::PhpBlockParser.expressions(expr[open + 1...close])[index]? : nil
                       {arg.try(&.match(/\A(\\?[\w\\]+)::class\z/)).try(&.[1]), content}
                     else
                       {nil, content}

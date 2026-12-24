@@ -1,3 +1,4 @@
+require "../../../miniparsers/python_registration_extractor"
 require "../../engines/python_engine"
 require "../../../utils/top_level_split"
 require "../../../miniparsers/python_route_extractor_ts"
@@ -9,55 +10,15 @@ module Analyzer::Python
   class FastAPI < PythonEngine
     analyzer_for "python_fastapi"
 
-    # Constant-only matchers hoisted out of the per-line analyze loops so
-    # they aren't recompiled (Crystal rebuilds an interpolated regex
-    # literal on every evaluation). The `.to_s` expansion of the
-    # interpolated constants is byte-identical to the previous inline form.
-    FASTAPI_INSTANCE_RE = /(#{PYTHON_VAR_NAME_REGEX})(?::#{DOT_NATION})?=(?:fastapi\.)?FastAPI\(/
-    # `def init_views(app: FastAPI)` (space-stripped): the app built
-    # elsewhere and handed in; its `include_router` / `@app.get` calls in
-    # this file register on it too.
-    FASTAPI_PARAM_RE = /(?:^|[(,])(#{PYTHON_VAR_NAME_REGEX}):(?:fastapi\.)?FastAPI(?:[,)=]|$)/
     # Library subclasses of `fastapi.APIRouter`, constructed like it.
     LIBRARY_ROUTER_CLASSES = %w[APIRouter VersionedAPIRouter InferringRouter]
-    # `class UserRouter(APIRouter):` — a project router class, constructed
-    # like APIRouter itself.
-    ROUTER_SUBCLASS_RE = /^class\s+(#{PYTHON_VAR_NAME_REGEX})\s*\(([^)]*)\)\s*:/m
-    VAR_NAME_FULL_RE   = /^#{PYTHON_VAR_NAME_REGEX}$/
-    HANDLER_CALL_RE    = /^(#{PYTHON_VAR_NAME_REGEX}(?:\.#{PYTHON_VAR_NAME_REGEX})?)\s*\(/
-    HANDLER_REF_RE     = /^#{PYTHON_VAR_NAME_REGEX}(?:\.#{PYTHON_VAR_NAME_REGEX})?$/
+    VAR_NAME_FULL_RE       = /^#{PYTHON_VAR_NAME_REGEX}$/
+    HANDLER_CALL_RE        = /^(#{PYTHON_VAR_NAME_REGEX}(?:\.#{PYTHON_VAR_NAME_REGEX})?)\s*\(/
+    HANDLER_REF_RE         = /^#{PYTHON_VAR_NAME_REGEX}(?:\.#{PYTHON_VAR_NAME_REGEX})?$/
 
-    # Route-registration matchers that interpolate a discovered instance
-    # name (`app`, `router`, ...) — they can't be class constants, but a
-    # project only uses a handful of distinct names, so the compiled set
-    # is memoized per name instead of rebuilt on every line.
-    private record InstanceRegexes,
-      include_router_guard : Regex,
-      include_router_call : Regex,
-      route_decorator : Regex,
-      programmatic_route : Regex,
-      programmatic_guard : Regex,
-      static_mount : Regex,
-      mount_guard : Regex,
-      decorator_guard : Regex
-
-    @instance_regex_cache = Hash(::String, InstanceRegexes).new
-
-    private def instance_regexes(instance_name : ::String) : InstanceRegexes
-      @instance_regex_cache[instance_name] ||= begin
-        e = Regex.escape(instance_name)
-        InstanceRegexes.new(
-          include_router_guard: /\b#{e}\s*\.\s*include_router\s*\(/,
-          include_router_call: /\b#{e}\s*\.\s*include_router\s*\((.*)\)\s*(?:#.*)?$/m,
-          route_decorator: /^\s*@\s*#{e}\s*\.\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\((.*)\)\s*(?:#.*)?$/m,
-          programmatic_route: /\b#{e}\s*\.\s*(add_api_route|add_api_websocket_route)\s*\((.*)\)\s*(?:#.*)?$/m,
-          programmatic_guard: /\b#{e}\s*\.\s*(add_api_route|add_api_websocket_route)\s*\(/,
-          static_mount: /\b#{e}\s*\.\s*mount\s*\((.*)\)\s*(?:#.*)?$/m,
-          mount_guard: /\b#{e}\s*\.\s*mount\s*\(/,
-          decorator_guard: /^\s*@\s*#{e}\s*\.\s*[a-zA-Z_]+\s*\(/,
-        )
-      end
-    end
+    alias Registration = Noir::PythonSourceIndex::Call
+    ROUTE_DECORATORS = %w[get post put patch delete head options trace query route api_route websocket]
+    ROUTE_CALLS      = %w[add_api_route add_api_websocket_route]
 
     private alias LoopCalls = Hash(Tuple(Int32, Int32), Array(::String))
 
@@ -77,9 +38,7 @@ module Analyzer::Python
         python_files = python_source_files
         router_names = router_class_names(python_files)
         custom_router_names = router_names.reject(&.ends_with?("Router"))
-        router_classes = router_names.map { |name| Regex.escape(name) }.join("|")
-        router_ctor_re = /\b(?:fastapi\.)?(?:#{router_classes})\s*\(/
-        router_instance_re = /(#{PYTHON_VAR_NAME_REGEX})(?::#{DOT_NATION})?=(?:fastapi\.)?(#{router_classes})\(/
+        constructors = router_names + ["FastAPI"]
         each_python_source do |path, current_base_path|
           source = read_file_content(path)
 
@@ -93,75 +52,21 @@ module Analyzer::Python
 
           import_modules = find_fastapi_imported_modules(current_base_path, path, source)
           codelines = source.split("\n")
-          codelines.each_with_index do |original_line, index|
-            next if original_line.lstrip.starts_with?("#")
-
-            line = original_line.gsub(" ", "")
-            router_constructor = line.includes?("Router(")
-            if !router_constructor && custom_router_name_present && line.includes?("=")
-              router_constructor = custom_router_names.any? { |name| line.includes?("#{name}(") }
-            end
-            effective_line = original_line
-            if original_line.includes?("=") && router_constructor && original_line.matches?(router_ctor_re)
-              effective_line = join_until_python_call_closes(codelines, index, original_line)
-              line = effective_line.gsub(" ", "")
-            end
-            match = line.includes?("FastAPI(") ? line.match(FASTAPI_INSTANCE_RE) : nil
-            parameter_app = false
-            if match.nil? && (line.includes?(":FastAPI") || line.includes?(":fastapi.FastAPI"))
-              match = line.match(FASTAPI_PARAM_RE)
-              parameter_app = !match.nil?
-            end
-            unless match.nil?
-              fastapi_instance_name = match[1]
-              if include_router_map.has_key?(path)
-                include_router_map[path][fastapi_instance_name] ||= Router.new("")
-              else
-                include_router_map[path] = {fastapi_instance_name => Router.new("")}
-              end
-
-              # Record every FastAPI app instance as a routing root.
-              # A single project frequently mounts several apps
-              # (`app`, `api`, `frontend` in Netflix/dispatch) and a
-              # stray `app = FastAPI()` may even live in a deep helper
-              # module — seeding prefix configuration from ALL of
-              # them (below) keeps that helper's instance from
-              # hijacking the one true base file.
-              #
-              # Don't `break` — a single file can declare both
-              # `app = FastAPI()` and one or more
-              # `router = APIRouter(prefix="/api")` instances, and the
-              # APIRouter detection further down must still run on the
-              # remaining lines.
-              app_key = {path, fastapi_instance_name}
-              # A parameter app (`lifespan(app: FastAPI)` in a top-level
-              # helper) is no project root: it must not anchor imports.
-              instances = parameter_app ? parameter_app_instances : fastapi_app_instances
-              instances << app_key unless instances.includes?(app_key)
-            end
-
-            # https://fastapi.tiangolo.com/tutorial/bigger-applications/
-            match = router_constructor && line.includes?("=") ? line.match(router_instance_re) : nil
-            unless match.nil?
-              router = Router.new("")
-              router_instance_name = match[1]
-              # `module.router` names the module-level router, so a
-              # function-local one of the same name (a factory's) does not
-              # replace its prefix.
-              module_level = !original_line.starts_with?(' ') && !original_line.starts_with?('\t')
-              next if !module_level && module_level_routers.includes?({path, router_instance_name})
-              module_level_routers << {path, router_instance_name} if module_level
-              if param_codes = effective_line.split(match[2], 2)[1]?
-                if raw_prefix = extract_python_keyword_expression(param_codes, "prefix")
-                  router = router_prefix(raw_prefix, source, import_modules)
-                end
-              end
-
-              if include_router_map.has_key?(path)
-                include_router_map[path][router_instance_name] = router
-              else
-                include_router_map[path] = {router_instance_name => router}
-              end
+          syntax = Noir::PythonSourceIndex.parse(source)
+          Noir::PythonRegistrationExtractor.instances(syntax, constructors, "fastapi", "FastAPI").each do |instance|
+            name = instance.name
+            routers = include_router_map[path] ||= Hash(::String, Router).new
+            if instance.constructor == "FastAPI"
+              routers[name] ||= Router.new("")
+              # Annotated parameters may register routes, but only constructed
+              # apps anchor a project's import paths.
+              instances = instance.parameter ? parameter_app_instances : fastapi_app_instances
+              instances << {path, name} unless instances.includes?({path, name})
+            else
+              next if !instance.module_level && module_level_routers.includes?({path, name})
+              module_level_routers << {path, name} if instance.module_level
+              prefix = instance.call.try(&.keyword("prefix"))
+              routers[name] = prefix ? router_prefix(prefix, source, import_modules) : Router.new("")
             end
           end
 
@@ -222,33 +127,17 @@ module Analyzer::Python
           definition_base_path = python_base_path_for(path)
           import_modules = find_fastapi_imported_modules(import_base_path, path, source)
           codelines = source.split("\n")
-          # A worked `@app.get(...)` example in a docstring is prose.
-          in_docstring = Helper.docstring_line_flags(codelines)
+          registrations = Noir::PythonSourceIndex.parse(source).calls.group_by(&.receiver)
           loop_calls = bound_route_calls(path, import_base_path, source, import_modules)
           instance_mounts.each do |instance_name, router_class|
-            programmatic_guard = instance_regexes(instance_name).programmatic_guard
-            codelines.each_with_index do |line, index|
-              next if in_docstring[index] || line.lstrip.starts_with?("#")
+            (registrations[instance_name]? || [] of Registration).each do |registration|
+              index = registration.row
               next unless router_class.covers?(index)
-
-              # FastAPI route decorators routinely span multiple
-              # lines:
-              #
-              #   @app.post(
-              #     "/items",
-              #     response_model=Item,
-              #     tags=["items"],
-              #   )
-              #
-              # Join continuation lines onto the decorator line so the
-              # single-line regex below sees the full call shape. The
-              # `index` still points at the original decorator line so
-              # `find_def_line` / `parse_function_def` / `code_paths`
-              # stay aligned with the source.
-              effective_line = coalesce_decorator_call(codelines, index, line, instance_name)
-
-              if route_call = parse_fastapi_route_decorator(effective_line, instance_name, source, import_modules)
-                route_attr, http_route_path, _extra_params = route_call
+              if def_line = registration.definition_row
+                route_attr = registration.name
+                next unless ROUTE_DECORATORS.includes?(route_attr)
+                expression = path_expression(registration) || next
+                http_route_path = resolve_string_expression(expression, source, import_modules) || next
                 http_method_name = route_attr.downcase
                 websocket_route = http_method_name == "websocket"
                 if http_method_name.in?(%w[websocket route api_route])
@@ -259,22 +148,13 @@ module Analyzer::Python
 
                 http_method_name = http_method_name.upcase
 
-                # Resolve the actual `def` line, skipping stacked
-                # decorators / comments / blank lines between the
-                # route decorator and the handler. Both param
-                # extraction and callee extraction below need this
-                # to be accurate; the previous `index + 1` shortcut
-                # silently misfired on `@app.post(...)` + `@auth_required`
-                # style stacks.
-                def_line = find_def_line(codelines, index) || (index + 1)
-
                 # Path parameters come from the whole served path: a router
                 # prefix's `{group_slug}` binds a handler or dependency
                 # parameter of that name just like the route's own.
                 full_path = Noir::URLPath.strip_type_converters(router_class.join(http_route_path))
                 params = extract_fastapi_handler_params(codelines, def_line, full_path, source, import_modules, path, import_base_path)
                 (class_view_params(codelines, index, full_path, source, path, import_base_path) +
-                  decorator_dependency_params(effective_line, full_path, source, path, import_base_path)).each do |param|
+                  decorator_dependency_params(registration.arguments, full_path, source, path, import_base_path)).each do |param|
                   params << param unless params.any? { |known| known.name == param.name && known.param_type == param.param_type }
                 end
 
@@ -284,7 +164,7 @@ module Analyzer::Python
                 # the decorator's method-list was discarded and a
                 # single GET endpoint was produced for what may be
                 # a multi-verb handler.
-                declared_methods = extract_declared_methods(_extra_params)
+                declared_methods = registration.methods
                 emit_methods = declared_methods.empty? ? [http_method_name] : declared_methods
 
                 details = Details.new(PathInfo.new(path, index + 1))
@@ -322,20 +202,20 @@ module Analyzer::Python
                 end
               end
 
-              # Programmatic registration:
-              # `app.add_api_route("/x", get_handler, methods=["GET"])`
-              # / `app.add_api_websocket_route(...)`. Coalesce the
-              # call's continuation lines (same way as the decorator
-              # form above), parse path + methods, and emit endpoints
-              # without trying to find a handler def — the handler is
-              # passed by reference as the 2nd positional argument.
-              prog_line = coalesce_programmatic_call(codelines, index, line, instance_name)
-              each_programmatic_route(prog_line, instance_name, source, import_modules, loop_iterations(loop_calls, line, index, programmatic_guard)) do |prog_attr, prog_path, prog_tail|
-                prog_websocket_route = prog_attr.includes?("websocket")
-                prog_methods = extract_declared_methods(prog_tail)
-                if prog_methods.empty?
-                  prog_methods = prog_websocket_route ? ["GET"] : ["GET"]
+              next unless ROUTE_CALLS.includes?(registration.name) || registration.name == "mount"
+              bound_calls(registration, loop_calls).each do |call|
+                expression = path_expression(call) || next
+                prog_path = resolve_string_expression(expression, source, import_modules) || next
+                if call.name == "mount"
+                  next unless call.arguments.includes?("StaticFiles")
+                  endpoint = Endpoint.new(static_route_path(router_class.join(prog_path)), "GET", Details.new(PathInfo.new(path, index + 1)))
+                  result << mark_router_resolution(endpoint, router_class)
+                  next
                 end
+                prog_tail = call.arguments
+                prog_websocket_route = call.name.includes?("websocket")
+                prog_methods = call.methods
+                prog_methods << "GET" if prog_methods.empty?
                 prog_full = Noir::URLPath.strip_type_converters(router_class.join(prog_path))
                 prog_details = Details.new(PathInfo.new(path, index + 1))
                 prog_params = [] of Param
@@ -374,13 +254,6 @@ module Analyzer::Python
                   result << endpoint
                 end
               end
-
-              mount_line = coalesce_mount_call(codelines, index, line, instance_name)
-              if static_mount_path = parse_fastapi_static_mount(mount_line, instance_name, source, import_modules)
-                endpoint = Endpoint.new(static_route_path(router_class.join(static_mount_path)), "GET", Details.new(PathInfo.new(path, index + 1)))
-                endpoint = mark_router_resolution(endpoint, router_class)
-                result << endpoint
-              end
             end
           end
         rescue e : Exception
@@ -392,8 +265,6 @@ module Analyzer::Python
       result
     end
 
-    IMPORTED_DECORATOR_RE = /^[ \t]*@[ \t]*(#{PYTHON_VAR_NAME_REGEX}(?:\.#{PYTHON_VAR_NAME_REGEX})*)[ \t]*\.[ \t]*(?:get|post|put|patch|delete|head|options|trace|query|route|api_route|websocket)[ \t]*\(/m
-
     # `{name, mounted router}` per file that decorates routes on an app or
     # router declared in another module (`from srv.application import app`),
     # served under the mounts of the instance it names.
@@ -403,15 +274,12 @@ module Analyzer::Python
       python_source_files.each do |path|
         source = read_file_content(path)
         next unless source.includes?('@')
-        lines = source.split("\n")
-        docstrings = Helper.docstring_line_flags(lines)
-        code = lines.map_with_index do |line, index|
-          docstrings[index] ? "" : strip_python_comment(line)
-        end.join("\n")
-        next unless code.includes?('@')
         local = include_router_map[path]?
         names = Set(::String).new
-        code.scan(IMPORTED_DECORATOR_RE) { |m| names << m[1] unless local.try(&.has_key?(m[1])) }
+        Noir::PythonSourceIndex.parse(source).calls.each do |call|
+          next unless call.definition_row && ROUTE_DECORATORS.includes?(call.name)
+          names << call.receiver unless local.try(&.has_key?(call.receiver))
+        end
         next if names.empty?
         import_modules = find_fastapi_imported_modules(fastapi_base_path_for(path, project_roots), path, source)
         names.each do |name|
@@ -434,8 +302,8 @@ module Analyzer::Python
       files.each do |path|
         source = read_file_content(path)
         next unless source.includes?("Router")
-        source.scan(ROUTER_SUBCLASS_RE) do |m|
-          bases[m[1]] = m[2].split(",").map(&.strip.split(".").last)
+        Noir::PythonSourceIndex.parse(source).classes.each do |klass|
+          bases[klass.name] = klass.bases.map(&.split(".").last) unless klass.scope
         end
       end
       names = LIBRARY_ROUTER_CLASSES.dup
@@ -852,52 +720,29 @@ module Analyzer::Python
     # With `scope`, only the calls on those lines (a factory's own router).
     private def extract_include_router_calls(source : ::String, instance_name : ::String, loop_calls : LoopCalls?,
                                              scope : Router::Scope? = nil) : Array(::String)
-      res = instance_regexes(instance_name)
-      extract_instance_calls(source, "include_router", res.include_router_guard, res.include_router_call, scope, loop_calls)
+      extract_instance_calls(source, instance_name, "include_router", scope, loop_calls)
     end
 
-    # Argument text of every `<instance>.mount(...)` that mounts an app
-    # rather than `StaticFiles` (those are emitted as static routes).
     private def extract_app_mount_calls(source : ::String, instance_name : ::String,
                                         scope : Router::Scope? = nil) : Array(::String)
-      res = instance_regexes(instance_name)
-      extract_instance_calls(source, ".mount", res.mount_guard, res.static_mount, scope).reject(&.includes?("StaticFiles"))
+      extract_instance_calls(source, instance_name, "mount", scope).reject(&.includes?("StaticFiles"))
     end
 
-    # Whether `instance` serves anything itself: a route decorator, an
-    # `include_router` or an `add_api_route` in `source` (middleware and
-    # event hooks do not count).
     private def declares_own_routes?(source : ::String, instance_name : ::String) : Bool
-      res = instance_regexes(instance_name)
-      e = Regex.escape(instance_name)
-      source.matches?(/^\s*@\s*#{e}\s*\.\s*(?:get|post|put|patch|delete|head|options|trace|query|api_route|websocket)\s*\(/m) ||
-        source.matches?(res.include_router_guard) || source.matches?(res.programmatic_guard)
+      Noir::PythonSourceIndex.parse(source).calls.any? do |call|
+        call.receiver == instance_name && (call.name == "include_router" || ROUTE_CALLS.includes?(call.name) ||
+          (call.definition_row && ROUTE_DECORATORS.includes?(call.name)))
+      end
     end
 
-    private def extract_instance_calls(source : ::String, needle : ::String, guard : Regex, call : Regex,
+    private def extract_instance_calls(source : ::String, receiver : ::String, method : ::String,
                                        scope : Router::Scope? = nil, loop_calls : LoopCalls? = nil) : Array(::String)
       calls = [] of ::String
-      # One scan of the source before splitting it: most instances make
-      # no such call, and this runs once per instance per file.
-      return calls unless source.matches?(guard)
-      lines = source.split("\n")
-      lines.each_with_index do |line, index|
-        next if scope && scope.none?(&.includes?(index))
-        stripped = line.lstrip
-        next if stripped.starts_with?("#")
-        next unless line.includes?(needle) && line.matches?(guard)
-
-        if iterations = loop_iterations(loop_calls, line, index, guard)
-          args = iterations.compact_map { |text| text.match(call).try(&.[1]) }
-          unless args.empty?
-            calls.concat(args)
-            next
-          end
-        end
-
-        logical_line = join_until_python_call_closes(lines, index, line)
-        match = logical_line.match(call)
-        calls << match[1] if match
+      return calls unless source.includes?(method)
+      Noir::PythonSourceIndex.parse(source).calls.each do |call|
+        next unless call.receiver == receiver && call.name == method
+        next if scope && scope.none?(&.includes?(call.row))
+        bound_calls(call, loop_calls).each { |bound| calls << bound.arguments }
       end
       calls
     end
@@ -1470,55 +1315,16 @@ module Analyzer::Python
       expression.empty? ? nil : expression
     end
 
-    private def parse_fastapi_route_decorator(line : ::String,
-                                              instance_name : ::String,
-                                              source : ::String,
-                                              import_modules : Hash(::String, Tuple(::String, Int32))) : Tuple(::String, ::String, ::String)?
-      match = line.match(instance_regexes(instance_name).route_decorator)
-      return unless match
-
-      attr = match[1]
-      args = match[2]
-      path_expr = extract_route_path_expression(args)
-      return unless path_expr
-
-      path = resolve_string_expression(path_expr, source, import_modules)
-      return unless path
-
-      {attr, path, args}
+    private def path_expression(call : Registration) : ::String?
+      call.keyword("path") || call.keyword("rule") || call.keyword("uri") || call.args.find(&.keyword.nil?).try(&.value)
     end
 
-    private def each_programmatic_route(line : ::String,
-                                        instance_name : ::String,
-                                        source : ::String,
-                                        import_modules : Hash(::String, Tuple(::String, Int32)),
-                                        iterations : Array(::String)?, &)
-      # A call in a loop over a literal table runs once per row, read from
-      # the call text with the loop targets bound; when no row yields a
-      # path, the call is read as written.
-      routes = (iterations || [] of ::String).compact_map { |text| programmatic_route(text, instance_name, source, import_modules) }
-      routes << (programmatic_route(line, instance_name, source, import_modules) || return) if routes.empty?
-      routes.each { |route| yield *route }
-    end
-
-    private def programmatic_route(line : ::String, instance_name : ::String, source : ::String,
-                                   import_modules : Hash(::String, Tuple(::String, Int32))) : Tuple(::String, ::String, ::String)?
-      match = line.match(instance_regexes(instance_name).programmatic_route) || return
-      path_expr = extract_route_path_expression(match[2]) || return
-      path = resolve_string_expression(path_expr, source, import_modules) || return
-      {match[1], path, match[2]}
-    end
-
-    # The iterations of the loop-bound call this instance's
-    # call on row `index` belongs to: the last call statement
-    # starting on that row at or before it. Calls sharing a row each keep
-    # their own.
-    private def loop_iterations(loop_calls : LoopCalls?, line : ::String, index : Int32, guard : Regex) : Array(::String)?
-      return if loop_calls.nil? || loop_calls.empty?
-      match = line.match(guard) || return
-      column = line.char_index_to_byte_index(match.begin(0)) || return
-      key = loop_calls.each_key.select { |(row, col)| row == index && col <= column }.max_by? { |(_, col)| col }
-      key.try { |found| loop_calls[found] }
+    private def bound_calls(call : Registration, loop_calls : LoopCalls?) : Array(Registration)
+      return [call] unless loop_calls && (iterations = loop_calls[{call.row, call.column}]?)
+      bound = iterations.compact_map do |text|
+        Noir::PythonSourceIndex.parse(text).calls.find { |item| item.receiver == call.receiver && item.name == call.name }
+      end
+      bound.empty? ? [call] : bound
     end
 
     private def bound_route_calls(path : ::String, base_path : ::String, source : ::String,
@@ -1534,22 +1340,6 @@ module Analyzer::Python
       module_path = import_modules[name]?.try(&.first)
       return if module_path.nil? || module_path.empty? || !File.exists?(module_path)
       Noir::TreeSitterPythonRouteExtractor.module_table_literal(read_file_content(module_path), name)
-    end
-
-    private def parse_fastapi_static_mount(line : ::String,
-                                           instance_name : ::String,
-                                           source : ::String,
-                                           import_modules : Hash(::String, Tuple(::String, Int32))) : ::String?
-      match = line.match(instance_regexes(instance_name).static_mount)
-      return unless match
-
-      args = match[1]
-      return unless args.includes?("StaticFiles")
-
-      path_expr = extract_route_path_expression(args)
-      return unless path_expr
-
-      resolve_string_expression(path_expr, source, import_modules)
     end
 
     private def resolve_programmatic_handler(args : ::String,
@@ -1858,19 +1648,6 @@ module Analyzer::Python
 
     private def fastapi_dependency_expression?(expression : ::String) : Bool
       expression.includes?("Depends(") || expression.includes?("Security(")
-    end
-
-    private def extract_route_path_expression(args : ::String) : ::String?
-      split_python_arguments(args).each do |arg|
-        stripped = arg.strip
-        next if stripped.empty?
-        break if top_level_keyword_argument?(stripped)
-        return stripped
-      end
-
-      extract_python_keyword_expression(args, "path") ||
-        extract_python_keyword_expression(args, "rule") ||
-        extract_python_keyword_expression(args, "uri")
     end
 
     private def top_level_keyword_argument?(arg : ::String) : Bool
@@ -2590,57 +2367,6 @@ module Analyzer::Python
       return [] of Param unless param.type.in?("Request", "dict")
       Noir::TreeSitterPythonRouteExtractor.extract_request_params(source, param.name,
         dictionary: param.type == "dict").map { |name, type| Param.new(name, "", type) }
-    end
-
-    # Like `coalesce_decorator_call`, but for the programmatic
-    # `<instance>.add_api_route(...)` / `add_api_websocket_route(...)`
-    # registration form. The opening shape doesn't have `@` so it
-    # needs a different regex to detect the call start.
-    private def coalesce_programmatic_call(codelines : Array(::String),
-                                           index : Int32,
-                                           line : ::String,
-                                           instance_name : ::String) : ::String
-      return line unless line.matches?(instance_regexes(instance_name).programmatic_guard)
-      join_until_python_call_closes(codelines, index, line)
-    end
-
-    private def coalesce_mount_call(codelines : Array(::String),
-                                    index : Int32,
-                                    line : ::String,
-                                    instance_name : ::String) : ::String
-      return line unless line.matches?(instance_regexes(instance_name).mount_guard)
-      join_until_python_call_closes(codelines, index, line)
-    end
-
-    # Extract `methods=[...]` / `methods=("...")` from a FastAPI
-    # `@router.api_route(...)` / `@router.route(...)` decorator tail.
-    # Returns the upper-cased verbs in declaration order; empty list
-    # means the decorator didn't declare any methods (caller falls
-    # back to the verb implied by the attribute name).
-    private def extract_declared_methods(extra_params : ::String) : Array(::String)
-      methods = [] of ::String
-      list_match = extra_params.match(/methods\s*=\s*[\[(]([^\])]*)[\])]/) || extra_params.match(/methods\s*=\s*\{([^}]*)\}/)
-      if list_match
-        list_match[1].scan(/['"]([A-Za-z]+)['"]/) do |m|
-          methods << m[1].upcase
-        end
-      end
-      methods
-    end
-
-    # If `line` is the start of an `@instance.method(...)` decorator
-    # call whose opening paren isn't balanced on the same line, fold
-    # the continuation lines into one logical string. Returns `line`
-    # unchanged when the call is single-line or doesn't match an
-    # `@instance.<method>(` shape. The decorator's `(` and `)` are
-    # joined with the continuation content via single-space separators
-    # so the downstream regex sees a familiar single-line shape.
-    private def coalesce_decorator_call(codelines : Array(::String),
-                                        index : Int32,
-                                        line : ::String,
-                                        instance_name : ::String) : ::String
-      return line unless line.matches?(instance_regexes(instance_name).decorator_guard)
-      join_until_python_call_closes(codelines, index, line)
     end
   end
 

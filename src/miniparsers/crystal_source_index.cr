@@ -1,0 +1,136 @@
+require "../utils/call_fold"
+require "./crystal_lexer"
+
+module Noir
+  # Statements are numbered independently of source lines. A wrapped
+  # invocation occupies one slot, and siblings separated by ';' each have
+  # their own. Preserve physical positions for diagnostics and callee bodies.
+  class CrystalSourceIndex
+    getter lines = [] of String
+    getter rows = [] of Int32
+    getter depths = [] of Int32
+    getter ends = {} of Int32 => Int32
+    @stack = [] of Int32
+    @blocks = Set(Int32).new
+
+    OPEN      = /(?:\A|=\s*|\breturn\s+|\(\s*)(?:(?:private|protected|abstract)\s+)?(?:def|class|struct|module|enum|macro|lib|annotation|case|select|begin|if|unless|while|until|for)\b/
+    BRANCH    = /\A(?:when|in|else|elsif|rescue|ensure)\b/
+    DO        = /(?<![\w.:])do\b(?:\s*\|[^|]*\|)?/
+    END_TOKEN = /(?<![\w.:])end\b/
+    CALL      = /(?<![.\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(['"])(.*?)\2/
+
+    def initialize(source : String)
+      raw = CrystalLexer.mask_heredoc_bodies(source.lines)
+      pending = [] of String
+      first = depth = 0
+      raw.each_with_index do |raw_line, row|
+        line = CrystalLexer.strip_comment(raw_line)
+        next if line.blank?
+        start = 0
+        CrystalLexer.walk_code(line, line.bytesize) do |i, byte|
+          case byte
+          when '('.ord, '['.ord, '{'.ord
+            depth += 1
+          when ')'.ord, ']'.ord, '}'.ord
+            depth -= 1 if depth > 0
+          when ';'.ord
+            next unless depth == 0
+            pending << line.byte_slice(start, i - start).strip
+            statement(joined(pending), first == 0 ? row + 1 : first)
+            pending.clear
+            first = 0
+            start = i + 1
+          end
+        end
+        tail = line.byte_slice(start..).strip
+        next if tail.empty?
+        first = row + 1 if first == 0
+        pending << tail
+        # A case used as a call argument has its own statement block.
+        depth = 0 if depth > 0 && tail.matches?(/\(\s*case\b/)
+        next if depth > 0 || tail.ends_with?(',') || tail.ends_with?("&&")
+        statement(joined(pending), first)
+        pending.clear
+        first = 0
+      end
+      statement(joined(pending), first) unless pending.empty?
+    end
+
+    def open_count : Int32
+      @stack.size
+    end
+
+    def self.literal_call(text : String, names : Array(String)) : Tuple(String, String)?
+      text.scan(CALL) do |match|
+        next unless names.includes?(match[1]) && CrystalLexer.code_position?(text, match.byte_begin(1))
+        return {match[1], match[3]}
+      end
+      nil
+    end
+
+    # Fold before discarding physical boundaries, so a formatter's trailing
+    # comma on a wrapped subscript does not become part of the key.
+    private def joined(parts : Array(String)) : String
+      return parts.first if parts.size == 1
+      CallFold.fold(parts, keep_continuations: false) { |line| line }.reject(&.empty?).join(' ')
+    end
+
+    private def statement(raw : String, row : Int32)
+      text = raw.strip
+      return if text.empty?
+      if text.matches?(/\Aend\b/)
+        @stack.pop?.try { |opener| @ends[opener] = @lines.size }
+        append(text, row, @stack.size)
+        return
+      end
+
+      opener = text.match(OPEN)
+      if opener && (!CrystalLexer.code_position?(text, opener.byte_begin(0)) || text.starts_with?("abstract def "))
+        opener = nil
+      end
+      block = text.scan(DO).find { |m| CrystalLexer.code_position?(text, m.byte_begin(0)) }
+      closer = text.scan(END_TOKEN).find { |m| CrystalLexer.code_position?(text, m.byte_begin(0)) } if block || opener
+      depth = @stack.size
+      depth -= 1 if depth > 0 && BRANCH.matches?(text)
+      if block
+        append(text.byte_slice(0, block.byte_end(0)), row, depth)
+        @blocks << @lines.size - 1
+        @stack << @lines.size - 1
+        stop = closer.try(&.byte_begin(0)) || text.bytesize
+        tail = text.byte_slice(block.byte_end(0), stop - block.byte_end(0)).strip
+        append(tail, row, @stack.size) unless tail.empty?
+        if closer
+          @ends[@stack.pop] = @lines.size
+          append("end", row, depth)
+        end
+      else
+        append(text, row, depth)
+        @stack << @lines.size - 1 if opener && !closer
+      end
+    end
+
+    private def append(text, row, depth)
+      @lines << ("  " * depth + text)
+      @rows << row
+      @depths << depth
+    end
+
+    # Reconstruct only this block, retaining gaps and sharing a physical
+    # row between inline statements. Callee offsets stay relative to it.
+    def body(index : Int32, require_do : Bool = false) : Tuple(String, Int32)?
+      return if require_do && !@blocks.includes?(index)
+      finish = @ends[index]? || return
+      start = @rows[index + 1]? || @rows[index]
+      row = start
+      text = String.build do |io|
+        (index + 1...finish).each do |i|
+          io << "; " if i > index + 1 && @rows[i] == row
+          io << "\n" * (@rows[i] - row)
+          io << @lines[i]
+          row = @rows[i]
+        end
+      end
+      {text, start}
+    end
+  end
+end

@@ -1,3 +1,4 @@
+require "../../../miniparsers/csharp_calls"
 require "../../../models/analyzer"
 require "./common"
 
@@ -50,26 +51,6 @@ module Analyzer::CSharp
     # a non-word char, so `\b` still lands right after "IReturn").
     SERVICESTACK_SOURCE_RE = /\bIReturn(?:Void)?\b|using\s+ServiceStack\b|\bRoutes\.Add\b/
 
-    # One `Route(...)` call inside an attribute list, its argument text in
-    # group 1. String literals are skipped whole, so a `(`/`)` inside one
-    # can't end the call. Deliberately does not match `FallbackRoute(...)`.
-    ROUTE_CALL_REGEX = /(?<![\w.])Route(?:Attribute)?\s*\(((?:@?"(?:[^"\\]|\\.)*+"|[^"()])*+)\)/
-    # A positional (`"/x"`) or named (`Verbs = "GET"`, `verbs: "GET"`) literal.
-    ROUTE_ARG_REGEX = /(?:\b(\w+)\s*[=:]\s*)?@?"((?:[^"\\]|\\.)*+)"/
-
-    # `class Hello`, `record Hello(string Name)`, `record struct Hello`,
-    # `struct Hello` — an optional generic parameter list, an optional
-    # positional-record parameter list, then an optional base list up to the
-    # first `{` (brace body) or `;` (positional record with no body).
-    CLASS_DECL_REGEX = /\b(?:class|record(?:\s+struct)?|struct)\s+(\w+)(?:<[^>]*>)?(?:\s*\([^)]*\))?\s*(?::\s*([^{;]+))?/
-
-    CONTROLLER_BASE_RE = /\bControllerBase\b|\bController\b/
-
-    # `Routes.Add<Hello>("/hello/{Name}")`, possibly chained
-    # (`Routes.Add<A>("/a").Add<B>("/b")`) or spread across a fluent call
-    # chain starting from a bare `Routes` on its own line.
-    FLUENT_CALL_RE = /\.Add<(\w+)>\s*\(\s*"([^"]*)"(?:\s*,\s*(?:verbs\s*:\s*)?"([^"]*)")?\s*\)/
-
     private record FluentRegistration,
       file : String,
       line : Int32,
@@ -120,111 +101,26 @@ module Analyzer::CSharp
 
     private def analyze_attribute_routes(file : String, content : String, include_callee : Bool)
       lexer = Noir::CSharpLexer.new(content)
-      lines = lexer.code_lines
-      masked_lines = lexer.masked_lines
-
-      pending_routes = [] of Tuple(String, String?)
-      i = 0
-      while i < lines.size
-        # Structure is read off the masked line so a `[`, `]` or `class`
-        # inside a string can't steer it.
-        code = masked_lines[i]
-        attribute_columns = 0
-
-        if code.lstrip.starts_with?('[')
-          # An attribute list may span lines (`[Route(\n "/x",\n "POST")]`)
-          # and the DTO can follow it on the same line.
-          last, column = attribute_section_end(masked_lines, i)
-          text = (i..last).join(' ') { |index| index == last ? lines[index][0, column] : lines[index] }
-          collect_route_attributes(text, pending_routes)
-          code = masked_lines[last][column..]
-          attribute_columns = column
-          i = last
-          if code.blank?
-            i += 1
-            next
-          end
-        end
-
-        unless pending_routes.empty?
-          if class_match = CLASS_DECL_REGEX.match(code)
-            base_list = class_match[2]? || ""
-            block, end_index = extract_type_block(lines, masked_lines, i)
-            block = block[attribute_columns..] if attribute_columns > 0
-            unless base_list.matches?(CONTROLLER_BASE_RE)
-              params = extract_props_from_block(block)
-              pending_routes.each do |(raw_path, verbs_raw)|
-                verbs(verbs_raw).each do |http_method|
-                  endpoint = build_endpoint(raw_path, http_method, file, i + 1, params)
-                  attach_csharp_callees(endpoint, block, file, i + 1, include_callee)
-                  @result << endpoint
-                end
-              end
+      Noir::CSharpDeclParser.parse(lexer).types.each do |type|
+        next unless type.kind.in?("class", "record", "struct")
+        next if type.base_name.in?("Controller", "ControllerBase")
+        type.attributes.each do |attr|
+          next unless attr.name == "Route"
+          path = (attr.property("Path") || attr.argument("path")).try(&.literal) || next
+          raw = (attr.property("Verbs") || attr.argument("verbs", 1)).try(&.literal)
+          params = request_props(type)
+          verbs(raw).each do |method|
+            endpoint = build_endpoint(path, method, file, type.line + 1, params)
+            if include_callee
+              block = lexer.code_lines[type.line..type.end_line].join('\n')
+              attach_csharp_callees(endpoint, block, file, type.line + 1, include_callee)
             end
-            pending_routes = [] of Tuple(String, String?)
-            i = end_index
-          elsif code.blank?
-            # Comment lines (masked blank) and blank separators between the
-            # [Route] attribute(s) and the DTO declaration: keep accumulating.
-          else
-            # Some other statement appeared before a class/record/struct
-            # declaration — most likely a method-level [Route] (legacy
-            # ServiceStack SOAP-style services), which this analyzer does
-            # not resolve. Drop the pending routes rather than mis-attach
-            # them to an unrelated type further down.
-            pending_routes = [] of Tuple(String, String?)
+            @result << endpoint
           end
         end
-
-        i += 1
       end
     end
 
-    # `{line, column}` just past the attribute list that opens on
-    # `masked_lines[start]`: stacked `[A][B]` groups are consumed, and an
-    # unclosed `[` carries the list onto the following lines.
-    private def attribute_section_end(masked_lines : Array(String), start : Int32) : Tuple(Int32, Int32)
-      depth = 0
-      index = start
-      while index < masked_lines.size
-        masked = masked_lines[index]
-        masked.each_char_with_index do |char, column|
-          case char
-          when '[' then depth += 1
-          when ']' then depth -= 1
-          else
-            return {index, column} if depth <= 0 && !char.ascii_whitespace?
-          end
-        end
-        return {index, masked.size} if depth <= 0
-        index += 1
-      end
-      {masked_lines.size - 1, masked_lines.last.size}
-    end
-
-    # Every `Route(...)` in an attribute list: `[Route("/a"), Route("/b", "PUT")]`,
-    # `[Route("/x", Verbs = "GET")]`, `[Route(path: "/y", verbs: "POST")]`.
-    # Named properties other than `Verbs` (`Summary`, `Notes`) are not verbs.
-    private def collect_route_attributes(text : String, pending_routes : Array(Tuple(String, String?)))
-      text.scan(ROUTE_CALL_REGEX) do |call|
-        positional = [] of String
-        path = nil
-        verbs = nil
-        call[1].scan(ROUTE_ARG_REGEX) do |arg|
-          case arg[1]?.try(&.downcase)
-          when nil     then positional << arg[2]
-          when "path"  then path = arg[2]
-          when "verbs" then verbs = arg[2]
-          end
-        end
-        path ||= positional[0]?
-        pending_routes << {path, verbs || positional[1]?} if path
-      end
-    end
-
-    # `verbs_raw` is a comma- or space-delimited verb list ("GET,POST",
-    # "POST PUT"), or nil/blank meaning "every verb" — ServiceStack's own
-    # semantics for an omitted second `[Route]` argument.
     private def verbs(verbs_raw : String?) : Array(String)
       return ["ANY"] if verbs_raw.nil? || verbs_raw.strip.empty?
 
@@ -232,138 +128,54 @@ module Analyzer::CSharp
       list.empty? ? ["ANY"] : list.uniq
     end
 
-    # Counts braces (and, for positional records with no body, the
-    # terminating `;`) over `masked_lines` so a `}`/`;` inside a string
-    # literal can't end the block early. Mirrors
-    # `Analyzer::CSharp::FastEndpoints#extract_request_type_block`.
-    private def extract_type_block(lines : Array(String), masked_lines : Array(String), start_index : Int32) : Tuple(String, Int32)
-      io = String::Builder.new
-      brace = 0
-      started = false
-      paren = 0
-      i = start_index
-      while i < lines.size
-        line = lines[i]
-        masked = masked_lines[i]? || line
-        io << line
-        io << '\n'
-        brace += masked.count('{') - masked.count('}')
-        paren += masked.count('(') - masked.count(')')
-        started ||= brace > 0 || masked.includes?("{")
-        if !started && masked.includes?(";") && paren <= 0
-          break
-        end
-        if started && brace <= 0
-          break
-        end
-        i += 1
-      end
-      {io.to_s, i}
-    end
-
-    # Plain public auto-properties (`public string Name { get; set; }`) and
-    # positional-record parameters. ServiceStack request DTOs bind
-    # automatically from the route template / query string / body — unlike
-    # ASP.NET or FastEndpoints there are no `[FromQuery]`/`[FromBody]`-style
-    # binding attributes to key off, so every property is reported untyped
-    # (`param_type` blank) and `build_endpoint` fills in path vs. the
-    # verb-appropriate default.
-    private def extract_props_from_block(block : String) : Array(Param)
+    private def request_props(type : Noir::CSharpDecl::TypeDecl) : Array(Param)
       params = [] of Param
-      block.each_line do |raw_line|
-        line = raw_line.strip
-        next if line.empty?
-        next if line.starts_with?("//")
-        next if line.starts_with?("[")
-
-        if match = line.match(Common::AUTO_PROPERTY_RE)
-          params << Param.new(match[1], "", "")
-          next
-        end
-
-        # Positional record: `public record GetContact(string ContactId);`
-        if positional_match = line.match(/^(?:public\s+)?(?:sealed\s+)?(?:record(?:\s+struct)?|struct)\s+\w+\s*\(([^)]*)\)/)
-          arglist = positional_match[1]
-          split_csharp_parameters(arglist).each do |arg|
-            cleaned = arg.strip
-            next if cleaned.empty?
-            if name_match = cleaned.match(/(\w+)\s*(?:=\s*[^,]+)?\s*$/)
-              params << Param.new(name_match[1], "", "")
-            end
-          end
-        end
+      if type.kind.in?("record", "struct")
+        type.params.try &.each { |param| params << Param.new(param.name, "", "") }
+      end
+      type.members.each do |member|
+        next if member.static?
+        next unless member.kind == :property && member.public? && member.accessors
+        params << Param.new(member.name, "", "")
       end
       params.uniq(&.name)
     end
 
-    # ---- fluent `Routes.Add<T>(...)` ---------------------------------------
-
-    # Finds every `Routes...Add<T>("path"[, "verbs"])` call in `content`,
-    # single-statement (`Routes.Add<Hello>("/hello");`) or chained
-    # (`Routes\n    .Add<A>("/a")\n    .Add<B>("/b");`). Scoped to the text
-    # between each bare `Routes` occurrence and the next `;` so unrelated
-    # `.Add<T>(...)`-shaped calls elsewhere in the file aren't picked up.
     private def collect_fluent_registrations(content : String, file : String) : Array(FluentRegistration)
       registrations = [] of FluentRegistration
       return registrations unless content.includes?("Routes")
-
       lexer = Noir::CSharpLexer.new(content)
-      code = lexer.code_source
-
-      pos = 0
-      while start = code.index(/\bRoutes\b/, pos)
-        stop = code.index(';', start) || code.size
-        statement = code[start...stop]
-        line_no = line_number_for_index(code, start)
-
-        statement.scan(FLUENT_CALL_RE) do |m|
-          type_name = m[1]?
-          path = m[2]?
-          next if type_name.nil? || path.nil? || path.empty?
-          registrations << FluentRegistration.new(file, line_no, type_name, path, m[3]?)
+      finish = nil
+      Noir::CSharpDeclParser.new(lexer).calls(["Add"]).each do |call|
+        if call.receiver == "Routes"
+          finish = lexer.statement_end(call.start)
         end
-
-        pos = stop + 1
+        next unless finish && call.start < finish
+        type_name = call.type_args || next
+        path = call.argument("path").try(&.literal) || next
+        next if path.empty?
+        verbs = call.argument("verbs", 1).try(&.literal)
+        registrations << FluentRegistration.new(file, call.row + 1, type_name, path, verbs)
       end
-
       registrations
     end
 
-    # Small cross-file type index for the `wanted` DTO names referenced by a
-    # `Routes.Add<T>(...)` call. Only the (few) referenced names are indexed
-    # — see `Analyzer::CSharp::FastEndpoints#build_request_type_index` for
-    # why a repo-wide union would be wrong (and slow).
     private def build_type_index(files : Array(String), wanted : Set(String)) : Hash(String, Array(TypeDef))
       index = Hash(String, Array(TypeDef)).new
       return index if wanted.empty?
 
       wanted_re = Regex.union(wanted.to_a.map { |name| /\b#{Regex.escape(name)}\b/ })
-      type_decl_regex = /\b(?:class|record(?:\s+struct)?|struct)\s+([A-Za-z_]\w*)\b/
-
       files.each do |file|
         next unless File.exists?(file)
         content = read_file_content(file)
         next unless content_matches?(content, wanted_re)
 
-        lexer = Noir::CSharpLexer.new(content)
-        lines = lexer.code_lines
-        masked_lines = lexer.masked_lines
-
-        i = 0
-        while i < lines.size
-          if match = type_decl_regex.match(lines[i])
-            type_name = match[1]
-            block, end_index = extract_type_block(lines, masked_lines, i)
-            if wanted.includes?(type_name)
-              params = extract_props_from_block(block)
-              unless params.empty?
-                defs = index[type_name] ||= [] of TypeDef
-                defs << TypeDef.new(file, params) unless defs.any? { |d| d.file == file }
-              end
-            end
-            i = end_index
-          end
-          i += 1
+        Noir::CSharpDeclParser.parse(Noir::CSharpLexer.new(content)).types.each do |type|
+          next unless wanted.includes?(type.name)
+          params = request_props(type)
+          next if params.empty?
+          defs = index[type.name] ||= [] of TypeDef
+          defs << TypeDef.new(file, params) unless defs.any? { |d| d.file == file }
         end
       end
 

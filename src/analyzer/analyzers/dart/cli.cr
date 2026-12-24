@@ -1,24 +1,19 @@
 require "../../../models/analyzer"
-require "../../../miniparsers/dart_comments"
+require "./dart_helper"
 require "../../engines/cli_endpoint_support"
 
 module Analyzer::Dart
   # Surfaces the command-line attack surface of Dart programs as `cli://`
   # endpoints: the args package (ArgParser / CommandRunner) plus
-  # main(List<String>) argv and Platform.environment. Line-scan, merged by URL.
+  # main(List<String>) argv and Platform.environment. Merged by URL.
   class Cli < Analyzer
     analyzer_for "dart_cli"
 
     include CliEndpointSupport
 
-    ARGPARSER_VAR  = /(\w+)\s*=\s*ArgParser\s*\(/
-    SUBCOMMAND_VAR = /(\w+)\s*=\s*\w+\s*\.\s*addCommand\s*\(\s*['"]([^'"]+)['"]/
-    ADD_COMMAND    = /\.addCommand\s*\(\s*['"]([^'"]+)['"]/
-    ADD_OPTION     = /(\w+)\s*\.\s*addOption\s*\(\s*['"]([^'"]+)['"]/
-    ADD_FLAG       = /(\w+)\s*\.\s*addFlag\s*\(\s*['"]([^'"]+)['"]/
-    RUNNER_NAME    = /\bget\s+name\s*=>\s*['"]([^'"]+)['"]/
-    ARGS_IDX       = /\bargs\s*\[\s*(\d+)\s*\]/
-    PLATFORM_ENV   = /Platform\.environment\s*\[\s*['"]([^'"]+)['"]\s*\]/
+    RUNNER_NAME  = /\bget\s+name\s*=>\s*['"]([^'"]+)['"]/
+    ARGS_IDX     = /\bargs\s*\[\s*(\d+)\s*\]/
+    PLATFORM_ENV = /Platform\.environment\s*\[\s*['"]([^'"]+)['"]\s*\]/
 
     CLI_IMPORT_RE = /^\s*(import)\s+['"]package:(?:args|dcli)\//m
     WEB_IMPORT_RE = /^\s*(import)\s+['"]package:(?:shelf|dart_frog|angel3|alfred)\//m
@@ -32,12 +27,12 @@ module Analyzer::Dart
         next unless File.exists?(path)
         begin
           content = read_file_content(path)
-          cleaned = Noir::DartComments.strip(content)
-          code = Noir::DartComments.strip(cleaned, mask_literals: true)
+          index = Noir::DartSourceIndex.new(content)
+          cleaned, code = index.source, index.code
           next unless cli_file?(cleaned, code)
           root_url = "cli://#{cli_binary_name(path)}"
           emit_env = !web_file?(cleaned, code)
-          scan(cleaned.lines, code.lines, path, root_url, endpoints, emit_env)
+          scan(index, path, root_url, endpoints, emit_env)
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
           next
@@ -69,49 +64,39 @@ module Analyzer::Dart
       false
     end
 
-    private def scan(lines, code_lines, path, root_url, endpoints, emit_env)
-      current_url = root_url            # cursor for CommandRunner `get name`
-      var_urls = {} of String => String # ArgParser / addCommand variables
-      lines.each_with_index do |line, index|
+    private def scan(source, path, root_url, endpoints, emit_env)
+      current_url = root_url
+      var_urls = {} of String => String
+      targets = {} of Int32 => String
+      calls = source.calls.group_by { |call| source.offsets.line(call.start) }
+      code_lines = source.code.lines
+      source.source.lines.each_with_index do |line, index|
         code_line = code_lines[index]? || line
         source_chars = line.chars
         code_chars = code_line.chars
         line_no = index + 1
-
-        if m = line.match(ARGPARSER_VAR)
-          var_urls[m[1]] = root_url if Noir::DartComments.code_at?(source_chars, code_chars, m.begin(1))
-        end
-        if m = line.match(SUBCOMMAND_VAR)
-          next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(1))
-
-          url = "#{root_url}/#{m[2]}"
-          var_urls[m[1]] = url
-          current_url = url
-          fetch_endpoint(endpoints, url, path, line_no)
-        elsif m = line.match(ADD_COMMAND)
-          next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(0))
-
+        if (m = line.match(RUNNER_NAME)) && Noir::DartComments.code_at?(source_chars, code_chars, m.begin(0))
           current_url = "#{root_url}/#{m[1]}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
-        if m = line.match(RUNNER_NAME)
-          next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(0))
-
-          current_url = "#{root_url}/#{m[1]}"
-          fetch_endpoint(endpoints, current_url, path, line_no)
-        end
-        # Options/flags attribute by receiver variable (root parser vs a
-        # subcommand var); CommandRunner's `argParser.addOption` falls back to
-        # the current `get name` cursor.
-        if m = line.match(ADD_OPTION)
-          next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(1))
-
-          fetch_endpoint(endpoints, var_urls[m[1]]? || current_url, path, line_no).push_param(Param.new(m[2], "", "flag"))
-        end
-        if m = line.match(ADD_FLAG)
-          next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(1))
-
-          fetch_endpoint(endpoints, var_urls[m[1]]? || current_url, path, line_no).push_param(Param.new(m[2], "", "flag"))
+        calls[line_no]?.try &.each do |call|
+          if call.name == "ArgParser"
+            call.assigned.try { |name| var_urls[name] = root_url }
+            targets[call.open] = root_url
+            next
+          end
+          next unless call.name.in?("addCommand", "addOption", "addFlag") && (call.receiver || call.target)
+          name = source.arguments(call).first?.try { |arg| Helper.extract_string_literal(arg) }
+          next unless name
+          if call.name == "addCommand"
+            current_url = "#{root_url}/#{name}"
+            call.assigned.try { |var| var_urls[var] = current_url }
+            targets[call.open] = current_url
+            fetch_endpoint(endpoints, current_url, path, line_no)
+          else
+            url = call.receiver.try { |var| var_urls[var]? } || call.target.try { |pos| targets[pos]? } || current_url
+            fetch_endpoint(endpoints, url, path, line_no).push_param(Param.new(name, "", "flag"))
+          end
         end
         if m = line.match(ARGS_IDX)
           next unless Noir::DartComments.code_at?(source_chars, code_chars, m.begin(0))

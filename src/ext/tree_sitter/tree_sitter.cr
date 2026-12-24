@@ -1,6 +1,6 @@
 # Crystal bindings for tree-sitter.
 #
-# Linked against the system-provided libtree-sitter runtime plus per-grammar
+# Linked against the vendored libtree-sitter runtime plus per-grammar
 # object files that we vendor under `grammars/<lang>/`. Each grammar ships a
 # large auto-generated `parser.c` and a small hand-written `scanner.c`.
 #
@@ -9,10 +9,12 @@
 # sibling project `hwaro/src/ext/stb_bindings.cr`.
 #
 # Upstream versions currently vendored:
+#   tree-sitter-scala       v0.26.15 (tree-sitter/tree-sitter-scala)
 #   tree-sitter-python      v0.23.6
 #   tree-sitter-typescript  v0.23.2
 #   tree-sitter-tsx         v0.23.2
 #   tree-sitter-ruby        v0.23.1
+#   tree-sitter-elixir      v0.3.5 (elixir-lang/tree-sitter-elixir)
 
 require "../../miniparsers/extraction_result_cache"
 
@@ -90,6 +92,7 @@ lib LibTreeSitter
 
   # ----- Grammars (linked from vendored parser.o) -----
   fun tree_sitter_python : TSLanguage
+  fun tree_sitter_scala : TSLanguage
   fun tree_sitter_go : TSLanguage
   fun tree_sitter_java : TSLanguage
   fun tree_sitter_kotlin : TSLanguage
@@ -98,6 +101,7 @@ lib LibTreeSitter
   fun tree_sitter_typescript : TSLanguage
   fun tree_sitter_tsx : TSLanguage
   fun tree_sitter_ruby : TSLanguage
+  fun tree_sitter_elixir : TSLanguage
 end
 
 # Thin high-level facade. Keeps tree lifetime tied to an object so callers
@@ -311,6 +315,11 @@ module Noir::TreeSitter
     end
   end
 
+  # Scala 2 and Scala 3 source files.
+  def self.parse_scala(source : String, &)
+    parse(source, LibTreeSitter.tree_sitter_scala) { |root| yield root }
+  end
+
   # Parses `source` with the Go grammar and yields the root node.
   def self.parse_go(source : String, &)
     if (tree = Fiber.current.noir_go_tree) && tree.source.same?(source)
@@ -429,6 +438,11 @@ module Noir::TreeSitter
   # Covers `.rb` files.
   def self.parse_ruby(source : String, &)
     parse(source, LibTreeSitter.tree_sitter_ruby) { |root| yield root }
+  end
+
+  # Elixir modules and scripts (.ex and .exs).
+  def self.parse_elixir(source : String, &)
+    parse(source, LibTreeSitter.tree_sitter_elixir) { |root| yield root }
   end
 
   # Parses JS-family `source` with the grammar `path`'s extension calls

@@ -1,3 +1,4 @@
+require "../../../miniparsers/csharp_calls"
 require "../../../models/analyzer"
 require "../../../miniparsers/csharp_decl_parser"
 require "./common"
@@ -27,19 +28,12 @@ module Analyzer::CSharp
     # "Endpoint" without declaring a FastEndpoints class.
     ENDPOINT_SOURCE_RE = /\bFastEndpoints\b|:\s*(?:[A-Za-z_][\w.]*\s*,\s*)*(?:Endpoint(?:WithoutRequest)?\b|Ep\s*<|Ep\.(?:Req|NoReq)\b)/
 
-    # `Post("/a", "/b")` registers every literal, not just the first.
-    # A non-literal argument (`Get(Route)`) is evaluated as a string constant.
-    VERB_CALL_REGEX       = /\b(Get|Post|Put|Patch|Delete|Options|Head)\s*\(\s*([^)]*)\)/m
-    GROUP_CALL_REGEX      = /\bGroup\s*<\s*(?:[\w.]+\.)?(\w+)\s*>\s*\(\s*\)/
-    PREFIX_OVERRIDE_REGEX = /\bRoutePrefixOverride\s*\(\s*@?"([^"]*)"/
+    CONFIGURE_CALLS = %w[Get Post Put Patch Delete Options Head Verbs Routes RoutePrefixOverride Group]
+
     # `app.UseFastEndpoints(c => c.Endpoints.RoutePrefix = "api")`.
     ROUTE_PREFIX_REGEX = /\.\s*Endpoints\s*\.\s*RoutePrefix\s*=\s*@?"([^"]*)"/
     # `sealed class Admin : Group { public Admin() { Configure("admin", ...); } }`
     # and the nested `class Sub : SubGroup<Admin>`.
-    GROUP_CLASS_REGEX     = /\bclass\s+(\w+)\s*:\s*(?:Group\b|SubGroup\s*<\s*(?:[\w.]+\.)?(\w+)\s*>)/
-    GROUP_PREFIX_REGEX    = /\bConfigure\s*\(\s*@?"([^"]*)"/
-    VERBS_CALL_REGEX      = /\bVerbs\s*\(\s*([^)]*)\)/m
-    ROUTES_CALL_REGEX     = /\bRoutes\s*\(\s*([^)]*)\)/m
     HTTP_VERB_TOKEN_REGEX = /(?:Http\.)?(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)/
     # "Endpoint configuration with attributes": `[HttpPost("/a", "/b")]` on
     # an endpoint class with no `Configure()`.
@@ -100,9 +94,15 @@ module Analyzer::CSharp
         if match = ROUTE_PREFIX_REGEX.match(code)
           route_prefixes[configured_base_for(file)] ||= match[1]
         end
-        code.scan(GROUP_CLASS_REGEX) do |group|
-          prefix = GROUP_PREFIX_REGEX.match(code, group.end).try(&.[1]) || ""
-          groups[group[1]] = {prefix, group[2]?}
+        lexer = Noir::CSharpLexer.new(content)
+        parser = Noir::CSharpDeclParser.new(lexer)
+        Noir::CSharpDeclParser.parse(lexer).types.each do |type|
+          next unless type.base_name.in?("Group", "SubGroup")
+          first = type.open || next
+          last = type.close || next
+          prefix = parser.calls(["Configure"], first, last).first?.try(&.literal) || ""
+          parent = type.bases.first.match(/SubGroup\s*<\s*(?:[\w.]+\.)?(\w+)/).try(&.[1])
+          groups[type.name] = {prefix, parent}
         end
       end
       {route_prefixes, groups}
@@ -201,16 +201,18 @@ module Analyzer::CSharp
       endpoint_types(unit).each do |type, base|
         if configure = type.methods.find { |method| method.name == "Configure" && method.params.empty? }
           configure_block = lines[configure.line..configure.end_line].join('\n')
-          routes, methods = parse_configure(configure_block, file)
+          calls = Noir::CSharpDeclParser.calls(configure_block, CONFIGURE_CALLS)
+          routes, methods = parse_configure(calls, configure_block, file)
         else
-          configure_block = ""
+          calls = [] of Noir::CSharpDecl::Call
           routes, methods = attribute_routes(type, file)
         end
         next if routes.empty? || methods.empty?
         request_type = without_request?(base) ? nil : extract_request_type(base)
         request_params = resolve_request_params(request_types, base_path, request_type, file)
-        prefix = PREFIX_OVERRIDE_REGEX.match(configure_block).try(&.[1]) || global_prefix
-        group = GROUP_CALL_REGEX.match(configure_block).try { |m| group_prefix(m[1], groups) } || ""
+        prefix = calls.find { |call| call.name == "RoutePrefixOverride" }.try(&.literal) || global_prefix
+        group_name = calls.find { |call| call.name == "Group" }.try(&.type_args).try(&.split('.').last)
+        group = group_name ? group_prefix(group_name, groups) : ""
         class_block = lines[type.line..type.end_line].join('\n')
         routes.each do |raw_route|
           # FastEndpoints builds `{RoutePrefix}/{group prefix}/{route}`.
@@ -242,17 +244,6 @@ module Analyzer::CSharp
         end
       end
       {routes.uniq, methods.uniq}
-    end
-
-    # The routes among a verb call's arguments: each literal, or the value a
-    # local or constant argument holds. `before` is the `Configure` text up to
-    # the call; class constants are found without it.
-    private def route_arguments(args : String, file : String, before : String) : Array(String)
-      if args.starts_with?('"')
-        args.scan(/"([^"]+)"/).map(&.[1])
-      else
-        split_csharp_parameters(args).compact_map { |arg| csharp_string_value(arg, file, before).presence }
-      end
     end
 
     # Walks the first generic argument with balanced angle brackets so
@@ -290,33 +281,25 @@ module Analyzer::CSharp
       outer.empty? ? nil : outer
     end
 
-    private def parse_configure(configure_block : String, file : String) : Tuple(Array(String), Array(String))
+    private def parse_configure(calls : Array(Noir::CSharpDecl::Call), configure_block : String, file : String) : Tuple(Array(String), Array(String))
       routes = [] of String
       methods = [] of String
-
-      # Verb-style: Get("/users/{id}")
-      configure_block.scan(VERB_CALL_REGEX) do |match|
-        verb = match[1].upcase
-        route_arguments(match[2], file, configure_block[0, match.begin]).each do |route|
-          methods << verb
-          routes << route
+      calls.each do |call|
+        case call.name
+        when "Group", "RoutePrefixOverride"
+          next
+        when "Verbs"
+          call.args.each do |arg|
+            arg.text.scan(HTTP_VERB_TOKEN_REGEX) { |token| methods << token[1].upcase }
+          end
+        else
+          call.args.each do |arg|
+            route = arg.literal || csharp_string_value(arg.text, file, configure_block[0, call.start]).presence || next
+            methods << call.name.upcase unless call.name == "Routes"
+            routes << route
+          end
         end
       end
-
-      # Routes("/a", "/b") additional/alternative paths
-      configure_block.scan(ROUTES_CALL_REGEX) do |match|
-        routes.concat(route_arguments(match[1]?.to_s.lstrip, file, configure_block[0, match.begin]))
-      end
-
-      # Verbs(Http.GET, Http.POST, ...) needs separate path declaration
-      configure_block.scan(VERBS_CALL_REGEX) do |match|
-        args = match[1]?.to_s
-        args.scan(HTTP_VERB_TOKEN_REGEX) do |token|
-          name = token[1]?.to_s.upcase
-          methods << name unless name.empty?
-        end
-      end
-
       {routes.uniq, methods.uniq}
     end
 

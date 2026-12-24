@@ -1,6 +1,6 @@
 require "../models/endpoint"
 require "./callee_extractor_base"
-require "../utils/groovy_literal_scanner"
+require "./groovy_source_index"
 
 module Noir::GroovyCalleeExtractor
   extend self
@@ -23,7 +23,7 @@ module Noir::GroovyCalleeExtractor
 
   def callees_for_body(body : String, file_path : String, start_line : Int32) : Array(Entry)
     entries = [] of Entry
-    stripped_body = strip_non_code(body)
+    stripped_body = GroovySourceIndex.new(body).code
 
     stripped_body.each_line.with_index do |line, index|
       scan_line(line, file_path, start_line + index, entries)
@@ -89,59 +89,5 @@ module Noir::GroovyCalleeExtractor
     return true if before.match(/\bnew\s+$/)
 
     false
-  end
-
-  private def strip_non_code(body : String) : String
-    # Walk a materialized chars array: `String#[](Int)` re-seeks from byte 0
-    # on every access once `body` holds a multi-byte char (O(n) per access,
-    # O(n^2) for this whole-body walk). Char offsets and emitted output are
-    # unchanged.
-    chars = body.chars
-    size = chars.size
-    index = 0
-    stripped = String::Builder.new
-
-    while index < size
-      char = chars[index]
-
-      if index + 1 < size && char == '/' && chars[index + 1] == '/'
-        append_blanks_until_line_end(stripped, chars, index)
-        index += 2
-        while index < size && chars[index] != '\n'
-          index += 1
-        end
-        next
-      end
-
-      if index + 1 < size && char == '/' && chars[index + 1] == '*'
-        end_index = index + 2
-        while end_index + 1 < size && !(chars[end_index] == '*' && chars[end_index + 1] == '/')
-          end_index += 1
-        end
-        end_index += 2 if end_index + 1 < size
-        append_blanks(stripped, chars, index, end_index)
-        index = end_index
-        next
-      end
-
-      if literal_end = Noir::GroovyLiteralScanner.skip_literal(chars, index)
-        append_blanks(stripped, chars, index, literal_end)
-        index = literal_end
-        next
-      end
-
-      stripped << char
-      index += 1
-    end
-
-    stripped.to_s
-  end
-
-  private def append_blanks_until_line_end(stripped : String::Builder, chars : Array(Char), start : Int32)
-    index = start
-    while index < chars.size && chars[index] != '\n'
-      stripped << ' '
-      index += 1
-    end
   end
 end

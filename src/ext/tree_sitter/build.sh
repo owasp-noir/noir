@@ -75,9 +75,9 @@ fi
 # Local patches to re-apply when re-vendoring (grep "noir local patch"):
 #   kotlin/scanner.c              stack_push fails the token instead of abort().
 #   typescript,tsx/scanner.c      point #include at ts_common/scanner.h.
-GRAMMARS="python go java kotlin javascript rust typescript tsx ruby"
+GRAMMARS="python go java kotlin javascript rust typescript tsx ruby elixir"
 OBJS="$RUNTIME_OBJ"
-for g in $GRAMMARS; do
+for g in $GRAMMARS scala; do
   GD="$D/grammars/$g"
   for src in parser scanner; do
     SRC="$GD/$src.c"

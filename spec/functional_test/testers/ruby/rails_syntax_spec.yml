@@ -1,0 +1,12 @@
+fixture: fixtures/ruby/rails_syntax/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/api/read"
+    method: "GET"
+    params:
+      - {name: "cursor", type: "query"}
+  - url: "/api/write"
+    method: "POST"
+    params:
+      - {name: "title", type: "form"}
+      - {name: "slug", type: "form"}

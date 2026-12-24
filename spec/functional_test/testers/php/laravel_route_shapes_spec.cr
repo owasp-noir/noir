@@ -72,8 +72,14 @@ describe "Laravel route shapes", tags: "functional" do
     endpoints.find! { |ep| ep.url == "/posts/{post}" }.params.map(&.name).should eq(["post"])
   end
 
-  it "matches a long call argument in a concatenated path without exhausting the regex stack" do
+  it "parses a long call argument in a concatenated path without exhausting the stack" do
     source = "Route::get('/a' . foo(#{" " * 200_000}), 'A@b');"
-    source.match(Analyzer::Php::Laravel::VERB_REGEX).should_not be_nil
+    parser = Noir::PhpBlockParser.new(source, php_mode: true)
+    route = parser.calls.first
+    route.receiver.should eq("Route")
+    route.name.should eq("get")
+    route.args.size.should eq(2)
+    parser.text(route.args.first.value).should eq("'/a' . foo(#{" " * 200_000})")
+    parser.literal(route.argument(1, "action")).should eq("A@b")
   end
 end

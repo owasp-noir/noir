@@ -69,15 +69,16 @@ module Analyzer::Crystal
       content = read_file_content(path)
       return endpoints unless content.matches?(AMBER_MARKER_RE)
 
-      lines = mask_crystal_heredocs(content.lines)
+      source = Noir::CrystalSourceIndex.new(content)
+      lines = source.lines
 
       include_callee = callees_needed?
-      actions = include_callee ? collect_controller_actions(lines, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
+      actions = include_callee ? collect_controller_actions(source, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       last_endpoint = Endpoint.new("", "")
 
-      # Stack of `{prefix, indent}` for open `routes "/scope"`/`namespace`
+      # Stack of `{prefix, finish}` for open `routes "/scope"`/`namespace`
       # blocks. The path scope is the concatenation of every open prefix.
-      scope_stack = [] of NamedTuple(prefix: String, indent: Int32)
+      scope_stack = [] of NamedTuple(prefix: String, finish: Int32)
       param_lines = crystal_param_lines(lines)
 
       lines.each_with_index do |line, index|
@@ -85,29 +86,24 @@ module Analyzer::Crystal
 
         # Open a scope block (routes-with-scope or namespace).
         if match = stripped.match(ROUTES_SCOPE_PATTERN)
-          scope_stack << {prefix: match[2]? || "", indent: match[1].size}
+          scope_stack << {prefix: match[2]? || "", finish: source.ends[index]? || lines.size}
           next
         end
         if match = stripped.match(NAMESPACE_PATTERN)
-          scope_stack << {prefix: match[2], indent: match[1].size}
+          scope_stack << {prefix: match[2], finish: source.ends[index]? || lines.size}
           next
         end
 
-        # Close the innermost scope when an `end` lines up with its indent.
-        unless scope_stack.empty?
-          if end_match = stripped.match(/^(\s*)end\b/)
-            if end_match[1].size == scope_stack.last[:indent]
-              scope_stack.pop
-              next
-            end
-          end
+        if scope_stack.last?.try(&.[:finish]) == index
+          scope_stack.pop
+          next
         end
 
         scope_prefix = scope_stack.reduce("") { |acc, ns| Noir::URLPath.join(acc, ns[:prefix]) }
 
         # `resources`/`resource` macros expand to several RESTful routes.
         if match = stripped.match(RESOURCES_PATTERN)
-          expand_resources(match[1], match[2], match[3], scope_prefix, path, index, actions, include_callee).each do |ep|
+          expand_resources(match[1], match[2], match[3], scope_prefix, path, source.rows[index] - 1, actions, include_callee).each do |ep|
             endpoints << ep
             last_endpoint = ep
           end
@@ -117,7 +113,7 @@ module Analyzer::Crystal
         endpoint = line_to_endpoint(line)
         if !endpoint.method.empty? && valid_crystal_route_path?(endpoint.url)
           endpoint.url = Noir::URLPath.join(scope_prefix, endpoint.url) unless scope_prefix.empty?
-          details = Details.new(PathInfo.new(path, index + 1))
+          details = Details.new(PathInfo.new(path, source.rows[index]))
           endpoint.details = details
           attach_route_callees(endpoint, line, actions) if include_callee
           endpoints << endpoint
@@ -163,7 +159,8 @@ module Analyzer::Crystal
       endpoints
     end
 
-    private def collect_controller_actions(lines : Array(String), path : String) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry))
+    private def collect_controller_actions(source : Noir::CrystalSourceIndex, path : String) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry))
+      lines = source.lines
       actions = Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       current_class = ""
       class_depth = 0
@@ -187,7 +184,7 @@ module Analyzer::Crystal
         end
 
         if class_depth == 1 && (def_match = stripped.match(/^(?:(?:private|protected)\s+)?def\s+([A-Za-z_]\w*[!?=]?)/))
-          method_body = extract_crystal_def_block(lines, index)
+          method_body = source.body(index)
           if method_body
             body, body_start_line = method_body
             callees = Noir::CrystalCalleeExtractor.callees_for_body(body, path, body_start_line)
@@ -195,7 +192,7 @@ module Analyzer::Crystal
           end
         end
 
-        class_depth += crystal_do_block_open_delta(stripped)
+        class_depth += 1 if source.ends.has_key?(index)
       end
 
       actions

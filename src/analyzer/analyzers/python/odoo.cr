@@ -29,6 +29,7 @@ module Analyzer::Python
       return unless source.includes?("route") && source_detector.detect(path, source)
 
       lines = source.lines
+      registrations = python_syntax(lines).calls.select(&.definition_row).to_h { |call| {call.row, call} }
       endpoints = [] of Endpoint
       Noir::TreeSitterPythonRouteExtractor.extract_decorations(source, ["http"], bare_route: true).each do |deco|
         next unless deco.attribute_name == "route"
@@ -44,7 +45,8 @@ module Analyzer::Python
                   end
         auth = deco.keywords["auth"]? || "user"
         # `auth=public` names a variable, not the literal method.
-        literal = !deco.keywords.has_key?("auth") || (deco.def_line >= 0 && lines[deco.decorator_line...deco.def_line].join.matches?(/\bauth\s*=\s*[rRuU]?['"]/))
+        auth_argument = registrations[deco.decorator_line]?.try(&.args.find(&.keyword.==("auth")))
+        literal = !deco.keywords.has_key?("auth") || !auth_argument.try(&.literal).nil?
 
         def_line = deco.def_line
         body = def_line >= 0 ? extract_function_body(lines, def_line) : ""

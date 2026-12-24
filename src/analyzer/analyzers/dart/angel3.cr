@@ -52,10 +52,6 @@ module Analyzer::Dart
     # the enclosing group can be resolved).
     alias RawGroup = NamedTuple(own: String, param: String, range_start: Int32, range_end: Int32, call: Int32)
 
-    # Receiver `.verb(` calls; `(?<![\w$.])` keeps the receiver to a single
-    # identifier so `chain([...]).post(` (receiver is a `)`) is skipped.
-    CALL_REGEX = /(?<![\w$.])([A-Za-z_]\w*)\s*\.\s*([a-zA-Z]+)\s*\(/
-
     def analyze
       include_callee = callees_needed?
       result = [] of Endpoint
@@ -96,10 +92,9 @@ module Analyzer::Dart
     end
 
     private def scan_file(content : String, path : String, include_callee : Bool) : Array(Endpoint)
-      cleaned = Noir::DartComments.strip(content)
-      code = Noir::DartComments.strip(cleaned, mask_literals: true)
-      groups = index_groups(collect_groups(cleaned, code))
-      top_vars = angel_router_vars(code)
+      index = Noir::DartSourceIndex.new(content)
+      groups = index_groups(collect_groups(index))
+      top_vars = angel_router_vars(index.code)
       group_params = groups.keys.to_set
       return [] of Endpoint if top_vars.empty? && groups.empty?
 
@@ -107,22 +102,14 @@ module Analyzer::Dart
       endpoints = [] of Endpoint
       seen = Set({String, String}).new
 
-      code.scan(CALL_REGEX) do |m|
-        var = m[1]
-        method = m[2]
-        next unless relevant_method?(method)
-        next unless top_vars.includes?(var) || group_params.includes?(var)
-
-        offset = m.begin(0)
-        next unless offset
-        prefix = prefix_for(var, offset, groups, top_vars)
-        next if prefix.nil?
-
-        open_paren = (m.end(0) || 0) - 1
-        close_paren = Helper.find_matching_paren(cleaned, open_paren)
-        next unless close_paren
-
-        handle_call(method, cleaned, open_paren, close_paren, prefix, content, lines, path, include_callee, endpoints, seen)
+      index.calls.each do |call|
+        next if call.qualified
+        next unless relevant_method?(call.name)
+        var = call.receiver
+        next unless var && (top_vars.includes?(var) || group_params.includes?(var))
+        prefix = prefix_for(var, call.start, groups, top_vars)
+        next unless prefix
+        handle_call(index, call, prefix, content, lines, path, include_callee, endpoints, seen)
       end
 
       endpoints
@@ -176,36 +163,24 @@ module Analyzer::Dart
 
     # ---------- group() prefix composition ----------
 
-    GROUP_REGEX = /\.group\s*\(/
-
-    private def collect_groups(cleaned : String, code : String) : Array(Group)
+    private def collect_groups(index : Noir::DartSourceIndex) : Array(Group)
       raw = [] of RawGroup
-      code.scan(GROUP_REGEX) do |m|
-        call = m.begin(0)
-        open_paren = (m.end(0) || 0) - 1
-        next unless call
-        close_paren = Helper.find_matching_paren(cleaned, open_paren)
-        next unless close_paren
-        args = Helper.split_top_level_args(cleaned[(open_paren + 1)...close_paren])
+      index.calls.each do |node|
+        # The receiver may be the result of app.chain([...]).
+        next unless node.name == "group" && (node.receiver || node.target)
+        args = index.arguments(node)
         next if args.size < 2
-
         literal = Helper.extract_string_literal(args[0])
         next unless literal
         param = closure_param(args[1])
         next unless param
-
-        comma = Helper.first_top_level_comma(cleaned, open_paren + 1, close_paren)
-        next unless comma
-        raw << {own: Noir::URLPath.normalize(literal, Noir::URLPath::COLON_OPTIONAL), param: param, range_start: comma + 1, range_end: close_paren, call: call}
+        raw << {own: Noir::URLPath.normalize(literal, Noir::URLPath::COLON_OPTIONAL), param: param, range_start: index.argument_starts(node)[1], range_end: node.close, call: node.start}
       end
-
       raw.map do |g|
         {prefix: composed_prefix(g, raw), param: g[:param], range_start: g[:range_start], range_end: g[:range_end]}
       end
     end
 
-    # Walk up the chain of enclosing groups (a group's `.group(` call sits
-    # inside its parent's closure range) to build the full nested prefix.
     private def composed_prefix(group : RawGroup, raw : Array(RawGroup)) : String
       prefix = group[:own]
       current = group
@@ -248,10 +223,8 @@ module Analyzer::Dart
 
     # ---------- endpoint construction ----------
 
-    private def handle_call(method : String,
-                            source : String,
-                            open_paren : Int32,
-                            close_paren : Int32,
+    private def handle_call(index : Noir::DartSourceIndex,
+                            call : Noir::DartSourceIndex::Call,
                             prefix : String,
                             content : String,
                             lines : Helper::LineIndex,
@@ -259,22 +232,19 @@ module Analyzer::Dart
                             include_callee : Bool,
                             endpoints : Array(Endpoint),
                             seen : Set({String, String}))
-      return if open_paren >= close_paren
-      args = Helper.split_top_level_args(source[(open_paren + 1)...close_paren])
+      method = call.name
+      args = index.arguments(call)
       return if args.size < 2
 
       literal = Helper.extract_string_literal(args[0])
       return unless literal
-
       url = Noir::URLPath.join(prefix, Noir::URLPath.normalize(literal, Noir::URLPath::COLON_OPTIONAL), :chomp_prefix)
-      line = lines.line_for(open_paren)
-
+      line = lines.line_for(call.open)
       callees = [] of Noir::DartCalleeExtractor::Entry
       if include_callee
-        comma = Helper.first_top_level_comma(source, open_paren + 1, close_paren)
-        callees = Helper.handler_callees(args[1], content, comma + 1, path, line) if comma
+        start = index.argument_starts(call)[1]
+        callees = Helper.handler_callees(args[1], content, start, path, line)
       end
-
       verbs = method == "all" ? ANY_ROUTE_HTTP_METHODS : [HTTP_METHOD_MAP[method]]
       verbs.each do |verb|
         next unless seen.add?({verb, url})

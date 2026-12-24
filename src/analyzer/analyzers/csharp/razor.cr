@@ -1,3 +1,4 @@
+require "../../../miniparsers/csharp_decl_parser"
 require "../../../models/analyzer"
 require "./common"
 
@@ -26,25 +27,8 @@ module Analyzer::CSharp
     # numbers still line up.
     COMMENT = %r{@\*.*?\*@|/\*.*?\*/|//[^\n]*}m
 
-    # `Task<ActionResult<Dictionary<string, int>>>`, `int[]`, `string?`, `(int, string)`.
-    TYPE = %q((?:\([^()]*\)|[\w.]+(?:<[^;{}()=]*>)?)[?\[\]]*)
-
-    # Handlers must be public; the access modifier keeps calls such as
-    # `await OnPostAsync()` from reading as declarations.
-    HANDLER = /\bpublic\s+(?:(?:async|virtual|override|new)\s+)*#{TYPE}\s+On(Get|Post|Put|Delete|Patch)(\w*)\s*\(((?:[^()]|\([^()]*\))*)\)/
-
-    # The rest of the attribute list, then `public [required ...] Type Name`.
-    PROPERTY        = %q(\]\s*(?:\[[^\]]*\]\s*)*public\s+(?:(?:required|virtual|override|new)\s+)*) + TYPE + %q(\s+(\w+))
-    BIND_PROPERTY   = /\[BindProperty\b([^\]]*)#{PROPERTY}/
-    SUPPLIED        = /\bSupplyParameterFrom(Query|Form)\b(?:\s*\(([^)]*)\))?[^\]]*#{PROPERTY}/
-    BIND_PROPERTIES = /\[BindProperties\b/
-    # Under a class-level `[BindProperties]`, every public settable property.
-    SETTABLE      = /\bpublic\s+(?:(?:required|virtual|override|new)\s+)*#{TYPE}\s+(\w+)\s*\{\s*get;\s*set;/
-    NAME_ARGUMENT = /\bName\s*=\s*"([^"]+)"/
-
-    # The lifecycle method a component's request runs first: static SSR
-    # renders it on the server for every GET.
-    LIFECYCLE = /\b(?:protected|public)\s+override\s+(?:async\s+)?#{TYPE}\s+(OnInitialized(?:Async)?)\s*\(\s*\)/
+    HANDLER = /\AOn(Get|Post|Put|Delete|Patch)(\w*)\z/
+    alias TypeDecl = Noir::CSharpDecl::TypeDecl
 
     # A .NET MAUI Blazor Hybrid app renders its components in a native
     # WebView: there is no HTTP server, so its `@page` routes are not
@@ -69,12 +53,15 @@ module Analyzer::CSharp
         content = strip_comments(content)
         # Code-behind: `Index.cshtml.cs` page model, `Counter.razor.cs` partial.
         code_behind = code_files["#{file}.cs".downcase]?
-        code = code_behind ? "#{content}\n#{strip_comments(read_file_content(code_behind))}" : content
-
+        types = inline_types(content)
+        if code_behind
+          lexer = Noir::CSharpLexer.new(read_file_content(code_behind))
+          Noir::CSharpDeclParser.parse(lexer).types.each { |type| types << {type, code_behind} }
+        end
         if File.extname(file).downcase == ".razor"
-          analyze_component(file, content, code, code_behind)
+          analyze_component(file, content, types)
         else
-          analyze_page(file, relative, content, code)
+          analyze_page(file, relative, content, types)
         end
       end
 
@@ -85,13 +72,38 @@ module Analyzer::CSharp
       source.gsub(COMMENT) { |comment| "\n" * comment.count('\n') }
     end
 
-    private def analyze_component(file : String, content : String, code : String, code_behind : String?)
-      handler = lifecycle_handler(file, content, code, code_behind)
+    # Razor markup owns @page and @attribute. Parse the C# islands as
+    # class bodies, preserving source rows for lifecycle methods.
+    private def inline_types(content : String) : Array(Tuple(TypeDecl, String?))
+      types = [] of Tuple(TypeDecl, String?)
+      content.scan(/@(?:code|functions)\s*\{/) do |match|
+        open = match.end - 1
+        fragment = content[open..]
+        close = Noir::CSharpLexer.new(fragment).matching_delimiter(0) || next
+        source = "\n" * content[0...open].count('\n') + "class RazorComponent " + fragment[0..close]
+        Noir::CSharpDeclParser.parse(Noir::CSharpLexer.new(source)).types.each { |type| types << {type, nil} }
+      end
+      types
+    end
+
+    private def analyze_component(file : String, content : String, types : Array(Tuple(TypeDecl, String?)))
+      handler = nil.as(Handler?)
       query = [] of Param
       form = [] of Param
-      code.scan(SUPPLIED) do |m|
-        name = m[2]?.try { |args| NAME_ARGUMENT.match(args).try(&.[1]) } || m[3]
-        (m[1] == "Query" ? query : form) << Param.new(name, "", m[1].downcase)
+      types.each do |(type, behind)|
+        type.members.each do |member|
+          if member.kind == :method && member.modifiers.includes?("override") &&
+             member.name.in?("OnInitialized", "OnInitializedAsync") && member.params.empty?
+            handler ||= Handler.new(member.name, behind || file, member.line + 1)
+          end
+          next unless member.kind == :property && member.public?
+          member.attributes.each do |attr|
+            next unless attr.name.in?("SupplyParameterFromQuery", "SupplyParameterFromForm")
+            name = attr.property("Name").try(&.literal) || member.name
+            location = attr.name.ends_with?("Query") ? "query" : "form"
+            (location == "query" ? query : form) << Param.new(name, "", location)
+          end
+        end
       end
 
       {PAGE_DIRECTIVE, ROUTE_ATTRIBUTE}.each do |directive|
@@ -113,19 +125,7 @@ module Analyzer::CSharp
 
     # The component's `OnInitialized[Async]` override, in the `.razor` file
     # (`code` starts with `content`) or its code-behind.
-    private def lifecycle_handler(file : String, content : String, code : String, code_behind : String?) : Handler?
-      m = LIFECYCLE.match(code) || return
-      offset = m.byte_begin(1)
-      if offset < content.bytesize
-        Handler.new(m[1], file, line_at_byte_offset(content, offset))
-      elsif code_behind
-        Handler.new(m[1], code_behind, line_at_byte_offset(code.byte_slice(content.bytesize + 1), offset - content.bytesize - 1))
-      end
-    end
-
-    private def analyze_page(file : String, relative : String, content : String, code : String)
-      # Only the first `@page` counts, and a view without one is a partial or
-      # layout, not a routable page.
+    private def analyze_page(file : String, relative : String, content : String, types : Array(Tuple(TypeDecl, String?)))
       return unless m = PAGE_DIRECTIVE.match(content)
       template = m[1]?.presence
       path = if template && template.starts_with?(/~?\//)
@@ -138,21 +138,29 @@ module Analyzer::CSharp
       line = line_at_byte_offset(content, m.byte_begin)
 
       endpoints = {"GET" => new_endpoint(path, "GET", file, line)}
-      code.scan(HANDLER) do |h|
-        verb = h[1].upcase
-        endpoint = endpoints[verb] ||= new_endpoint(path, verb, file, line)
-        handler = h[2].rchop("Async")
-        # A named handler is selected with `?handler=Name` unless the template
-        # routes it as a `{handler}` segment. One `handler` param per verb:
-        # the first name wins.
-        if !handler.empty? && !path.includes?("{handler}")
-          endpoint.push_param(Param.new("handler", handler, "query"))
+      bound = [] of Tuple(String, Bool)
+      types.each do |(type, _)|
+        bind_all = type.attributes.any? { |attr| attr.name == "BindProperties" }
+        type.members.each do |member|
+          next unless member.public?
+          if member.kind == :property
+            if attr = member.attributes.find { |a| a.name == "BindProperty" }
+              bound << {member.name, attr.property("SupportsGet").try(&.text) == "true"}
+            elsif bind_all && member.accessors.try(&.matches?(/get\s*;\s*set\s*;/))
+              bound << {member.name, false}
+            end
+          elsif member.kind == :method && (h = HANDLER.match(member.name))
+            verb = h[1].upcase
+            endpoint = endpoints[verb] ||= new_endpoint(path, verb, file, line)
+            handler = h[2].rchop("Async")
+            if !handler.empty? && !path.includes?("{handler}")
+              endpoint.push_param(Param.new("handler", handler, "query"))
+            end
+            push_handler_params(endpoint, member.params, verb)
+          end
         end
-        push_handler_params(endpoint, h[3], verb)
       end
 
-      bound = code.scan(BIND_PROPERTY).map { |b| {b[2], b[1].matches?(/SupportsGet\s*=\s*true/)} }
-      bound.concat(code.scan(SETTABLE).map { |s| {s[1], false} }) if code.matches?(BIND_PROPERTIES)
       bound.each do |name, supports_get|
         endpoints.each do |verb, endpoint|
           if verb != "GET"
@@ -190,15 +198,11 @@ module Analyzer::CSharp
       endpoint
     end
 
-    private def push_handler_params(endpoint : Endpoint, list : String, verb : String)
-      Noir::TopLevelSplit.split(list, ',', Noir::TopLevelSplit::Rules::CSHARP_PARAMS).each do |definition|
-        source = Common.binding_attribute_type(definition)
-        next if source == "service"
-        explicit = Common.explicit_binding_name(definition)
-        tokens = definition.gsub(/\[[^\]]*\]/, " ").split('=').first.split
-        next unless name = tokens.pop?
-        next if tokens.empty? || (source.nil? && Common.csharp_service_type?(tokens.last))
-        name = explicit || name
+    private def push_handler_params(endpoint : Endpoint, params : Array(Noir::CSharpDecl::Parameter), verb : String)
+      params.each do |param|
+        source = Common.binding_attribute_type(param.text)
+        next if source == "service" || (source.nil? && Common.csharp_service_type?(param.type))
+        name = Common.explicit_binding_name(param.text) || param.name
         next if endpoint.params.any? { |p| p.param_type == "path" && p.name.compare(name, case_insensitive: true) == 0 }
         endpoint.push_param(Param.new(name, "", source || (verb == "GET" || verb == "DELETE" ? "query" : "form")))
       end

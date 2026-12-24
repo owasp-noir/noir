@@ -1,3 +1,4 @@
+require "../../../miniparsers/php_calls"
 require "../../engines/php_engine"
 require "../../../minilexers/php_lexer"
 require "../../../utils/top_level_split"
@@ -37,16 +38,13 @@ module Analyzer::Php
 
     # `HttpOperation` is not an attribute class, so it only counts inside
     # `operations:` lists.
-    ATTRIBUTE_RE   = /#\[\s*(\\?(?:[\w\\]+\\)?)(ApiResource|GetCollection|Get|Post|Put|Patch|Delete)\s*(\(|\])/
-    DECLARATION_RE = /(?<![\w:$>])(class|enum|interface|trait|function)\b(?!\s*:(?!:))\s*(\w*)/
-    IMPORT_RE      = /^\s*use\s+\\?ApiPlatform\\Metadata(?:\\(\w+)|\\\{([^}]*)\}|\s+as\s+(\w+))?\s*;/m
-    IDENTIFIER_RE  = /\bApiProperty\s*\([^)]*\bidentifier\s*:\s*true\b[^$]*?\$(\w+)/
-    ORM_ID_RE      = /#\[\s*(?:[\w\\]*\\)?Id\s*\][^$]*?\$(\w+)/
-    NEW_RE         = /\A(?:['"][^'"]*['"]\s*=>\s*)?new\s+\\?(?:[\w\\]+\\)?(\w+)\s*(\()?/
-    NAMED_ARG_RE   = /\A(\w+)\s*:(?!:)\s*(.*)\z/m
-    STRING_RE      = /\A(['"])((?:(?!\1).)*)\1\z/m
-    FORMAT_RE      = /\{\._format\}|\.\{_format\}/
-    ARGS_RULES     = Noir::TopLevelSplit::Rules.new(strip: false)
+    IMPORT_RE     = /^\s*use\s+\\?ApiPlatform\\Metadata(?:\\(\w+)|\\\{([^}]*)\}|\s+as\s+(\w+))?\s*;/m
+    IDENTIFIER_RE = /\bApiProperty\s*\([^)]*\bidentifier\s*:\s*true\b[^$]*?\$(\w+)/
+    ORM_ID_RE     = /#\[\s*(?:[\w\\]*\\)?Id\s*\][^$]*?\$(\w+)/
+    NEW_RE        = /\A(?:['"][^'"]*['"]\s*=>\s*)?new\s+\\?(?:[\w\\]+\\)?(\w+)\s*(\()?/
+    STRING_RE     = /\A(['"])((?:(?!\1).)*)\1\z/m
+    FORMAT_RE     = /\{\._format\}|\.\{_format\}/
+    ARGS_RULES    = Noir::TopLevelSplit::Rules.new(strip: false)
 
     private record Operation, kind : String, args : String, line : Int32
     # `declared` is an explicit `operations:` list; a resource with neither
@@ -76,77 +74,53 @@ module Analyzer::Php
       imported, aliases = imports(content)
       return endpoints if imported.empty? && aliases.empty? && !content.includes?("ApiPlatform\\Metadata\\")
 
-      lexer = Noir::PhpLexer.new(content)
+      parser = Noir::PhpBlockParser.new(content)
+      lexer = parser.lexer
       text, scan = searchable(content, lexer)
+      offsets = Noir::CharOffsets.new(content)
       prefix = prefix_for(path)
-      # Resources of the class currently being collected, keyed by the
-      # position of its `class`/`enum` keyword.
-      resources = [] of Resource
-      class_pos = -1
-      is_enum = false
-      identifier = "id"
-      props = ClassProps.new
-      flush = -> do
-        resources.each { |resource| emit_resource(endpoints, path, prefix, resource, is_enum) }
-        resources.clear
-      end
-
-      offset = 0
-      while match = ATTRIBUTE_RE.match_at_byte_index(scan, offset, options: NO_UTF_CHECK)
-        offset = match.end(0)
-        attr_start = match.begin(0)
-        next unless lexer.in_code?(attr_start + 1)
-        qualifier = match[1].lchop('\\')
-        next unless qualifier.empty? ? imported.includes?(match[2]) : (qualifier == "ApiPlatform\\Metadata\\" || aliases.includes?(qualifier))
-
-        args = ""
-        if match[3] == "("
-          close = lexer.matching_delimiter(match.end(0) - 1)
-          next unless close
-          args = text[match.end(0)...close]
-          offset = close
-        end
-        # Only class-level attributes describe resources; a `#[Get]` on a
-        # method belongs to some other library (FOSRest, Symfony's own).
-        declaration = next_declaration(scan, lexer, offset)
-        next unless declaration
-        keyword, class_name, decl_pos = declaration
-        next if class_name.empty? || !{"class", "enum"}.includes?(keyword)
-        if decl_pos != class_pos
-          flush.call
-          class_pos = decl_pos
-          is_enum = keyword == "enum"
-          identifier = identifier_of(scan, lexer, decl_pos)
-          props = class_props(text, lexer, decl_pos)
-        end
-
-        line = line_number_for_index(scan, attr_start)
-        if match[2] == "ApiResource"
-          named, positional = split_args(args)
-          operations = [] of Operation
-          if list = named["operations"]?
-            list_start = match.end(0) + (args.index(list) || 0)
-            each_operation(list) do |kind, op_args, op_offset|
-              operations << Operation.new(kind, op_args, line_number_for_index(scan, list_start + op_offset))
+      parser.declarations.each do |klass|
+        class_name = klass.name || next
+        next if klass.attributes.empty?
+        header = lexer.masked[klass.start...klass.body.begin].join
+        next unless header.matches?(/\b(?:class|enum)\b/)
+        is_enum = header.matches?(/\benum\b/)
+        identifier = identifier_of(scan, lexer, klass.start)
+        props = class_props(text, lexer, klass.start)
+        resources = [] of Resource
+        klass.attributes.each do |attr|
+          qualifier, _, kind = attr.name.lchop('\\').rpartition('\\')
+          next unless kind.in?("ApiResource", "GetCollection", "Get", "Post", "Put", "Patch", "Delete")
+          next unless qualifier.empty? ? imported.includes?(kind) : (qualifier == "ApiPlatform\\Metadata" || aliases.includes?(qualifier + "\\"))
+          args = attr.args.try { |span| text[span] } || ""
+          line = offsets.line(attr.start)
+          if kind == "ApiResource"
+            named, positional = Noir::PhpBlockParser.argument_values(args)
+            operations = [] of Operation
+            if list = named["operations"]?
+              list_start = (attr.args.try(&.begin) || attr.start) + (args.index(list) || 0)
+              each_operation(list) do |operation, op_args, op_offset|
+                operations << Operation.new(operation, op_args, offsets.line(list_start + op_offset))
+              end
             end
+            resources << Resource.new(
+              literal(named["shortName"]?) || class_name,
+              literal(named["uriTemplate"]? || positional.first?),
+              literal(named["routePrefix"]?),
+              parameters(named["parameters"]?),
+              line, named.has_key?("operations"), operations, identifier,
+              literal(named["security"]?), literal(named["securityPostDenormalize"]?), groups_of(named["denormalizationContext"]?), props)
+          else
+            # A standalone operation attribute joins the resource declared
+            # above it, or forms a resource of its own.
+            if resources.empty?
+              resources << Resource.new(class_name, nil, nil, [] of Param, line, false, [] of Operation, identifier, props: props)
+            end
+            resources.last.operations << Operation.new(kind, args, line)
           end
-          resources << Resource.new(
-            literal(named["shortName"]?) || class_name,
-            literal(named["uriTemplate"]? || positional.first?),
-            literal(named["routePrefix"]?),
-            parameters(named["parameters"]?),
-            line, named.has_key?("operations"), operations, identifier,
-            literal(named["security"]?), literal(named["securityPostDenormalize"]?), groups_of(named["denormalizationContext"]?), props)
-        else
-          # A standalone operation attribute joins the resource declared
-          # above it, or forms a resource of its own.
-          if resources.empty?
-            resources << Resource.new(class_name, nil, nil, [] of Param, line, false, [] of Operation, identifier, props: props)
-          end
-          resources.last.operations << Operation.new(match[2], args, line)
         end
+        resources.each { |resource| emit_resource(endpoints, path, prefix, resource, is_enum) }
       end
-      flush.call
 
       endpoints
     rescue e
@@ -213,24 +187,12 @@ module Analyzer::Php
       end
     end
 
-    # `scan` is ASCII, so byte offsets are char offsets; skipping PCRE2's
-    # per-call UTF validation keeps the attribute walk linear.
-    NO_UTF_CHECK = Regex::MatchOptions::NO_UTF_CHECK
-
-    # First declaration keyword in code after `offset`: `{keyword, name, position}`.
-    private def next_declaration(content : String, lexer : Noir::PhpLexer, offset : Int32) : Tuple(String, String, Int32)?
-      while m = DECLARATION_RE.match_at_byte_index(content, offset, options: NO_UTF_CHECK)
-        return {m[1], m[2], m.begin(0)} if lexer.in_code?(m.begin(0))
-        offset = m.end(0)
-      end
-    end
-
     private def emit(endpoints : Array(Endpoint), path : String, line : Int32, prefix : Prefix,
                      resource : Resource, kind : String, args : String)
       method = OPERATION_METHODS[kind]?
       return unless method
 
-      named, positional = split_args(args)
+      named, positional = Noir::PhpBlockParser.argument_values(args)
       # A `routeName` operation reuses an existing route instead of getting one.
       return if named.has_key?("routeName")
       if kind == "HttpOperation"
@@ -307,7 +269,7 @@ module Analyzer::Php
         last = m.end(0)
         name = m[1]
         if q = prelude.match(QUERY_PARAM_RE)
-          props.query << (q[1]?.try { |args| literal(split_args(args)[0]["key"]?) } || name)
+          props.query << (q[1]?.try { |args| literal(Noir::PhpBlockParser.argument_values(args)[0]["key"]?) } || name)
         end
         if g = prelude.match(GROUPS_ATTR_RE)
           props.groups[name] = g[1].scan(/['"]([^'"]+)['"]/).map(&.[1])
@@ -316,24 +278,6 @@ module Analyzer::Php
       props
     end
 
-    # Named (`key: value`) and positional arguments of an attribute or `new`
-    # call, as raw source text.
-    private def split_args(args : String) : Tuple(Hash(String, String), Array(String))
-      named = {} of String => String
-      positional = [] of String
-      Noir::TopLevelSplit.split(args, ',', ARGS_RULES).each do |part|
-        part = part.strip
-        if m = part.match(NAMED_ARG_RE)
-          named[m[1]] = m[2].strip
-        elsif !part.empty?
-          positional << part
-        end
-      end
-      {named, positional}
-    end
-
-    # Yields each `new Kind(args)` of an `operations: [...]` list with its
-    # offset into that list (keyed `'name' => new Get()` lists included).
     private def each_operation(list : String, &)
       return unless list.starts_with?('[') && list.ends_with?(']')
 
@@ -357,7 +301,7 @@ module Analyzer::Php
         next unless m = part.strip.match(/\A['"]([^'"]+)['"]\s*=>\s*new\s+\\?(?:[\w\\]+\\)?(\w+)\s*(?:\((.*)\))?\s*\z/m)
         type = PARAMETER_TYPES[m[2]]?
         next unless type
-        named, positional = split_args(m[3]? || "")
+        named, positional = Noir::PhpBlockParser.argument_values(m[3]? || "")
         name = literal(named["key"]? || positional.first?) || m[1]
         params << Param.new(name, "", type)
       end

@@ -73,7 +73,7 @@ module Analyzer::Dart
 
           cleaned = Noir::DartComments.strip(content)
           local_consts = collect_constants(cleaned)
-          local_pages = collect_pages(cleaned, content, path)
+          local_pages = collect_pages(cleaned, path)
           next if local_consts.empty? && local_pages.empty?
           {local_consts, local_pages}
         end
@@ -226,27 +226,15 @@ module Analyzer::Dart
       owner
     end
 
-    GET_PAGE_REGEX = /\bGetPage\s*\(/
-
-    private def collect_pages(cleaned : String, content : String, path : String) : Array(RawPage)
+    private def collect_pages(cleaned : String, path : String) : Array(RawPage)
       pages = [] of RawPage
-      lines = Helper::LineIndex.new(content)
-      source = cleaned.chars
-      code = Noir::DartComments.strip(cleaned, mask_literals: true).chars
-      cleaned.scan(GET_PAGE_REGEX) do |m|
-        next unless Noir::DartComments.code_at?(source, code, m.begin(0))
-
-        match_begin = m.begin(0)
-        open_paren = m.end(0).try &.- 1
-        next unless match_begin && open_paren
-        close_paren = Helper.find_matching_paren(cleaned, open_paren)
-        next unless close_paren
-
-        args = named_args(cleaned[(open_paren + 1)...close_paren])
+      index = Noir::DartSourceIndex.new(cleaned)
+      index.calls.each do |call|
+        next unless call.name == "GetPage"
+        args = index.named_arguments(call)
         name_arg = args["name"]?
         next unless name_arg
-
-        line = lines.line_for(match_begin)
+        line = index.offsets.line(call.start)
         pages << {
           name_arg:   name_arg,
           method_arg: args["method"]?,
@@ -314,63 +302,6 @@ module Analyzer::Dart
     private def page_callees(page_arg : String?, path : String, line : Int32) : Array(Noir::DartCalleeExtractor::Entry)
       return [] of Noir::DartCalleeExtractor::Entry unless page_arg
       Noir::DartCalleeExtractor.callees_for_body(page_arg, path, line)
-    end
-
-    # ---------- source-string utilities ----------
-
-    # Split a call's argument list into a `name: value` map at top level.
-    private def named_args(text : String) : Hash(String, String)
-      result = {} of String => String
-      Helper.split_top_level_args(text).each do |raw|
-        arg = raw.strip
-        next if arg.empty?
-        colon = top_level_colon(arg)
-        next unless colon
-        key = arg[0...colon].strip
-        next unless key.matches?(/\A[A-Za-z_]\w*\z/)
-        result[key] = arg[(colon + 1)..].strip
-      end
-      result
-    end
-
-    # Index of the first `:` outside any bracket/paren/string — the
-    # separator of a named argument.
-    private def top_level_colon(text : String) : Int32?
-      # `String#[]` re-walks from byte 0 on every call once the source
-      # contains any multi-byte char, turning this scan O(n^2); index a
-      # materialized Array(Char) instead (O(1) per access).
-      chars = text.chars
-      depth = 0
-      i = 0
-      in_string = false
-      string_quote = '\0'
-      while i < chars.size
-        c = chars[i]
-        if in_string
-          if c == '\\' && i + 1 < chars.size
-            i += 2
-            next
-          end
-          in_string = false if c == string_quote
-          i += 1
-          next
-        end
-        case c
-        when '"', '\''
-          in_string = true
-          string_quote = c
-        when '(', '{', '[', '<'
-          depth += 1
-        when ')', '}', ']', '>'
-          depth -= 1 if depth > 0
-        when ':'
-          return i if depth == 0
-        else
-          # ignore
-        end
-        i += 1
-      end
-      nil
     end
   end
 end

@@ -1,21 +1,15 @@
+require "../../miniparsers/swift_source_index"
 require "../../models/analyzer"
 
 require "./file_scan_engine"
 require "../../miniparsers/swift_callee_extractor"
 require "../../minilexers/swift_lexer"
 require "../../utils/top_level_split"
-require "../../utils/c_comments"
 
 module Analyzer::Swift
   abstract class SwiftEngine < FileScanEngine
     @package_manifest_dirs : Set(String)?
     @package_manifest_dirs_mutex = Mutex.new
-
-    # Maximum number of lines to look ahead for function parameters
-    LOOKAHEAD_LIMIT = 20
-
-    FUNCTION_SIGNATURE_PATTERN = /\bfunc\s+([A-Za-z_]\w*)\s*\(/
-    HANDLER_TYPE_PATTERN       = /\b(?:class|struct|enum|extension)\s+([A-Za-z_]\w*)/
 
     SWIFT_ARGUMENTS = Noir::TopLevelSplit::Rules.new(
       nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Bracket |
@@ -79,13 +73,6 @@ module Analyzer::Swift
       get_files_by_extension(".swift")
     end
 
-    # Source lines with comments blanked and strings kept, column-aligned
-    # with the raw lines. Read argument text from these: a comment inside
-    # `router.group(/* x */ "api")` must not swallow the literal.
-    protected def swift_code_lines(content : String) : Array(String)
-      Noir::SwiftLexer.for(content).code_lines
-    end
-
     # Route-path composition shared by the Vapor and Hummingbird
     # analyzers (which carried byte-identical copies): prefix and path
     # join with exactly one `/`, a bare or root side yields the other
@@ -131,41 +118,128 @@ module Analyzer::Swift
       Noir::URLPath.add_params(endpoint, route, Noir::URLPath::COLON_WORD)
     end
 
-    # Params read inside a route's trailing closure. `route_index` is the
-    # route line itself, so the closure's own `{` is counted and the scan
-    # ends where that closure closes (on the route line for a one-liner).
-    # Braces are counted on `code_lines` (`strip_code_lines(lines)`, built
-    # once per file: stripping here per route was O(line) per route).
-    def extract_function_params(lines : Array(String), code_lines : Array(String), route_index : Int32, endpoint : Endpoint)
-      brace_count = 0
-      seen_opening_brace = false
+    alias SwiftCall = Noir::SwiftSourceIndex::Call
+    alias Bindings = Hash(Tuple(Int32?, String), String)
 
-      existing_path_params = Set(String).new
-      endpoint.params.each do |p|
-        existing_path_params.add(p.name) if p.param_type == "path"
+    # The same receiver can be rebound by a nested group. Resolve it in
+    # lexical order and let the binding expire with its owning closure.
+    private def receiver_prefix(index : Noir::SwiftSourceIndex, bindings : Bindings, call : SwiftCall) : String?
+      parts = call.receiver.split('.')
+      variable = parts.last
+      variable = parts[-2] if variable == "routes" && parts.size > 1
+      scope = call.scope
+      loop do
+        if found = bindings[{scope, variable}]?
+          return found
+        end
+        break unless scope
+        scope = index.parents[scope]?
       end
+    end
 
-      # Stop at the matched closure's closing brace or at the next route /
-      # function boundary. A fixed line cap silently lost params from longer
-      # handlers and is unnecessary once these structural stops are used.
-      (route_index...lines.size).each do |i|
-        line = lines[i]
-        code = code_lines[i]
+    protected def controller_prefix(base : String, type : String?, function : String?) : String
+      ""
+    end
 
-        # Outside the closure a `func` or another route starts unrelated
-        # code; inside it, `req.parameters.get(` is a param read.
-        if i > route_index && brace_count <= 0
-          break if code.matches?(FUNCTION_SIGNATURE_PATTERN) || route_definition?(code)
+    protected def initial_bindings(index : Noir::SwiftSourceIndex, bindings : Bindings) : Nil
+    end
+
+    protected def swift_routes(path : String, parameter : Regex, groups : Array(String), builder : Bool = false) : Array(Endpoint)
+      index = Noir::SwiftSourceIndex.new(read_file_content(path))
+      base = configured_base_for(path)
+      handlers = index.handlers
+      bindings = Bindings.new
+      initial_bindings(index, bindings)
+      chains = {} of Int32 => String
+      assignments = {} of Int32 => String
+      builders = {} of Int32 => String
+      if builder
+        index.parents.each_key do |open|
+          builders[open] = "" if index.header(open).matches?(/\bsome\s+RouterMiddleware[^{}]*\z/)
+        end
+      end
+      endpoints = [] of Endpoint
+      index.calls.each_with_index do |call, id|
+        owner = index.enclosing_type(call.scope)
+        if call.declaration
+          if open = call.body
+            call.arguments.scan(parameter) { |m| bindings[{open, m[1]}] = controller_prefix(base, owner, call.name) }
+          end
+          next
         end
 
-        brace_count += code.count('{')
-        seen_opening_brace = true if brace_count > 0
-        brace_count -= code.count('}')
+        if builder && call.name == "RouterBuilder" && (open = call.body)
+          builders[open] = ""
+          next
+        end
 
-        extract_params_from_line(line, code, endpoint, existing_path_params)
+        if call.name.in?("Router", "Application", "RouteCollection")
+          if variable = call.assignment
+            bindings[{call.scope, variable}] = call.name == "RouteCollection" ? controller_prefix(base, owner, nil) : ""
+          end
+          next
+        end
 
-        break if seen_opening_brace && brace_count <= 0
+        if builder && call.receiver.empty? && (scope = call.scope) && (prefix = builders[scope]?)
+          if call.name == "RouteGroup" && (open = call.body)
+            builders[open] = normalized_route_join(prefix, parse_route_path(call.arguments))
+          elsif call.name.in?("Get", "Post", "Put", "Patch", "Delete", "Head")
+            add_swift_route(endpoints, index, handlers, path, call, prefix, call.name.upcase, call.arguments)
+          end
+          next
+        end
+
+        prefix = call.previous.try { |previous| chains[previous]? } || receiver_prefix(index, bindings, call)
+        if groups.includes?(call.name)
+          next unless prefix || (call.receiver.empty? && call.name == "grouped")
+          joined = normalized_route_join(prefix || "", parse_route_path(call.arguments))
+          chains[id] = joined
+          if variable = call.assignment || call.previous.try { |prev| assignments[prev]? }
+            assignments[id] = variable
+            bindings[{call.scope, variable}] = joined
+            # Vapor also recognizes a grouped router name in sibling
+            # functions. Only its name survives, never a path or middleware.
+            bindings[{nil, variable}] ||= "" if call.name == "grouped"
+          end
+          if open = call.body
+            bindings[{open, index.closure_param(open)}] = joined
+          end
+          next
+        end
+
+        next unless prefix
+        chains[id] = prefix
+        methods, args = swift_methods(call)
+        methods.each { |method| add_swift_route(endpoints, index, handlers, path, call, prefix, method, args) }
       end
+      endpoints
+    end
+
+    private def add_swift_route(endpoints : Array(Endpoint), index : Noir::SwiftSourceIndex,
+                                handlers : Hash(String, Tuple(String, Int32)), path : String, call : SwiftCall,
+                                prefix : String, method : String, args : String) : Nil
+      url = normalized_route_join(prefix, parse_route_path(args))
+      endpoint = Endpoint.new(url, method, Details.new(PathInfo.new(path, call.row + 1)))
+      extract_path_params(url, endpoint)
+      handler = call.argument("use") || call.argument("handler")
+      body = if handler
+               name = handler.lchop("self.")
+               handlers[name]? || handlers[name.split('.').last]?
+             elsif open = call.body
+               index.body(open)
+             end
+      if body
+        existing = endpoint.params.select(&.param_type.==("path")).map(&.name).to_set
+        lexer = Noir::SwiftLexer.for(body[0])
+        lexer.code_lines.each_with_index do |line, row|
+          extract_params_from_line(line, lexer.masked_lines[row]? || line, endpoint, existing)
+        end
+        if callees_needed?
+          callees = Noir::SwiftCalleeExtractor.callees_for_body(body[0], path, body[1])
+          Noir::SwiftCalleeExtractor.attach_to(endpoint, callees)
+        end
+      end
+      endpoints << endpoint
     end
 
     # Keep matches anchored to executable Swift code while parameter keys are
@@ -177,191 +251,6 @@ module Analyzer::Swift
       start = match.begin(0) || 0
       finish = start + receiver.size
       line[start...finish] == masked_line[start...finish]
-    end
-
-    private def call_arguments(line : String, args_start : Int32, masked_line : String? = nil) : Tuple(String, Int32)?
-      # `chars` avoids per-index `String#[]`: on non-ASCII lines each direct
-      # `line[index]` re-walks from byte 0 to locate the char offset, making
-      # this scan O(n^2). Materializing the char array once keeps indexed
-      # access O(1) and the whole scan O(n); the single closing slice below
-      # (`line[args_start...index]`) is unchanged and still O(n) once.
-      subject = masked_line || line
-      chars = subject.chars
-      depth = 1
-      in_string = false
-      escaped = false
-      quote = '"'
-      index = args_start
-
-      while index < chars.size
-        char = chars[index]
-
-        if in_string
-          if escaped
-            escaped = false
-          elsif char == '\\'
-            escaped = true
-          elsif char == quote
-            in_string = false
-          end
-        elsif char == '"' || char == '\''
-          in_string = true
-          quote = char
-        elsif char == '('
-          depth += 1
-        elsif char == ')'
-          depth -= 1
-          if depth == 0
-            return {line[args_start...index], index}
-          end
-        end
-
-        index += 1
-      end
-
-      nil
-    end
-
-    private def prefix_for_receiver(receiver : String, prefix_by_receiver : Hash(String, String)) : String
-      receiver.split('.').reverse_each do |part|
-        if prefix = prefix_by_receiver[part]?
-          return prefix
-        end
-      end
-
-      ""
-    end
-
-    private def named_handler_bodies(lines : Array(String), masked_lines : Array(String)? = nil) : Hash(String, Tuple(String, Int32))
-      bodies = {} of String => Tuple(String, Int32)
-      mlines = masked_lines || strip_code_lines(lines, keep_strings: false)
-      type_scopes = [] of Tuple(String, Int32)
-      brace_depth = 0
-      pending_type : String? = nil
-
-      lines.each_with_index do |_, index|
-        stripped = mlines[index]
-        while !type_scopes.empty? && brace_depth < type_scopes.last[1]
-          type_scopes.pop
-        end
-
-        type_match = stripped.match(HANDLER_TYPE_PATTERN)
-        function_match = stripped.match(FUNCTION_SIGNATURE_PATTERN)
-        if function_match
-          handler_name = function_match[1]
-          scope_names = type_scopes.map(&.[0])
-          if type_match && (type_open = stripped.index('{')) &&
-             (function_start = function_match.begin(0)) && type_open < function_start
-            scope_names << type_match[1]
-          end
-
-          keys = [handler_name]
-          qualified_name = (scope_names + [handler_name]).join('.')
-          keys << qualified_name unless qualified_name == handler_name
-
-          if keys.any? { |key| !bodies.has_key?(key) }
-            body = if opening = stripped.index('{')
-                     body_after_opening_brace(lines, mlines, index, opening)
-                   elsif location = next_opening_brace(lines, mlines, index + 1)
-                     opening_index, opening_brace = location
-                     body_after_opening_brace(lines, mlines, opening_index, opening_brace)
-                   end
-            if body
-              keys.each { |key| bodies[key] ||= body }
-            end
-          end
-        end
-
-        depth_before = brace_depth
-        brace_depth += stripped.count('{') - stripped.count('}')
-        if type_match
-          if stripped.includes?("{")
-            type_scopes << {type_match[1], brace_depth} if brace_depth > depth_before
-          else
-            pending_type = type_match[1]
-          end
-        elsif pending = pending_type
-          if stripped.includes?("{")
-            type_scopes << {pending, brace_depth} if brace_depth > depth_before
-            pending_type = nil
-          end
-        end
-      end
-
-      bodies
-    end
-
-    protected def swift_handler_body(handler_name : String,
-                                     handler_bodies : Hash(String, Tuple(String, Int32))) : Tuple(String, Int32)?
-      handler_bodies[handler_name]? || handler_bodies[handler_name.split('.').last]?
-    end
-
-    private def next_opening_brace(lines : Array(String),
-                                   mlines : Array(String),
-                                   start_index : Int32) : Tuple(Int32, Int32)?
-      (start_index...[start_index + LOOKAHEAD_LIMIT, lines.size].min).each do |index|
-        stripped = mlines[index]
-        if opening = stripped.index('{')
-          return {index, opening}
-        end
-
-        break if stripped.match(FUNCTION_SIGNATURE_PATTERN)
-      end
-
-      nil
-    end
-
-    private def body_after_opening_brace(lines : Array(String), opening_index : Int32, opening_brace : Int32) : Tuple(String, Int32)
-      mlines = strip_code_lines(lines, keep_strings: false)
-      body_after_opening_brace(lines, mlines, opening_index, opening_brace)
-    end
-
-    private def body_after_opening_brace(lines : Array(String), mlines : Array(String), opening_index : Int32, opening_brace : Int32) : Tuple(String, Int32)
-      route_line = lines[opening_index]
-      first_fragment = route_line[(opening_brace + 1)..]? || ""
-      first_masked = mlines[opening_index][(opening_brace + 1)..]? || ""
-      body_lines = [] of String
-      brace_count = 1 + first_masked.count('{') - first_masked.count('}')
-
-      if brace_count <= 0
-        closing_brace = first_masked.rindex('}')
-        first_fragment = first_fragment[0...closing_brace] if closing_brace
-        return {first_fragment, opening_index + 1}
-      end
-
-      body_lines << first_fragment
-      index = opening_index + 1
-
-      while index < lines.size && brace_count > 0
-        line = lines[index]
-        stripped = mlines[index]
-        next_brace_count = brace_count + stripped.count('{') - stripped.count('}')
-
-        if next_brace_count <= 0
-          if stripped.strip != "}"
-            closing_brace = stripped.rindex('}')
-            body_lines << (closing_brace ? line[0...closing_brace] : line)
-          end
-          break
-        end
-
-        body_lines << line
-        brace_count = next_brace_count
-        index += 1
-      end
-
-      {body_lines.join("\n"), opening_index + 1}
-    end
-
-    # `lines` with comments and string contents masked via SwiftLexer.
-    # `keep_strings` keeps string literals intact via `SwiftLexer#code_lines`.
-    protected def strip_code_lines(lines : Array(String), keep_strings : Bool = false) : Array(String)
-      strip_code_lines(lines.join('\n'), keep_strings)
-    end
-
-    protected def strip_code_lines(content : String, keep_strings : Bool = false) : Array(String)
-      lexer = Noir::SwiftLexer.for(content)
-      keep_strings ? lexer.code_lines : lexer.masked_lines
     end
   end
 end

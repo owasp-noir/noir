@@ -1,6 +1,6 @@
 require "../../engines/elixir_engine"
 require "../../../miniparsers/elixir_plug_json_body"
-require "../../../utils/call_fold"
+require "../../../miniparsers/elixir_source_index"
 
 module Analyzer::Elixir
   class Plug < ElixirEngine
@@ -9,9 +9,6 @@ module Analyzer::Elixir
     # A `forward "/p", to: Mod` (Plug.Router) or `forward "/p", Mod`
     # (Phoenix router). `path`/`line` locate the statement.
     record Forward, path : String, line : Int32, prefix : String, target : String
-
-    FORWARD_RE      = /(?:^|[^.\w])forward\s*\(?\s*["']([^"']+)["']\s*,\s*(?:to:\s*)?([A-Z]\w*(?:\.[A-Z]\w*)*)/
-    SCOPE_OPENER_RE = /^\s*scope\s*\(?\s*(?:["']([^"']*)["'])?\s*,?\s*([A-Z]\w*(?:\.[A-Z]\w*)*)?/
 
     # A child router reached through `forward` serves its routes under the
     # forward path only, and the forward itself is not a route. Collect the
@@ -89,27 +86,24 @@ module Analyzer::Elixir
         content = read_file_content(path)
         next unless content.includes?("forward")
 
-        scopes = [] of Tuple(String, String, Int32) # prefix, module, depth inside
-        depth = 0
         own_module = routers.key_for?(path)
-        content.each_line.with_index do |line, index|
-          code = strip_trailing_comment(line)
-          if code.includes?("forward") && (match = code.match(FORWARD_RE))
-            scope_module = scopes.map(&.[1]).reject(&.empty?).join('.')
-            target = resolve_plug_router(match[2], scope_module, routers)
-            if target && target != own_module
-              prefix = scopes.reduce("") { |acc, scope| Noir::URLPath.join_absorbing(acc, scope[0]) }
-              forwards << Forward.new(path, index + 1, Noir::URLPath.join_absorbing(prefix, match[1]), target)
-            end
+        syntax = Noir::ElixirSourceIndex.parse(content)
+        syntax.calls.each do |call|
+          next if call.nested
+          next unless call.target == "forward" && (url = call.literal(0))
+          name = call.value(1) || call.options["to"]?.try(&.text) || next
+          scopes = [] of Noir::ElixirSourceIndex::Call
+          parent = syntax.owner(call, ["scope"])
+          while parent
+            scopes << parent
+            parent = syntax.owner(parent, ["scope"])
           end
-
-          depth += elixir_block_depth_delta(code.strip)
-          if code.includes?("scope") && code.rstrip.ends_with?("do") && (opener = code.match(SCOPE_OPENER_RE))
-            scopes << {opener[1]? || "", opener[2]? || "", depth}
-          end
-          while (last = scopes.last?) && depth < last[2]
-            scopes.pop
-          end
+          scopes.reverse!
+          mod = scopes.compact_map { |scope| scope.value(1) || scope.options["alias"]?.try(&.text) }.join('.')
+          target = resolve_plug_router(name, mod, routers) || next
+          next if target == own_module
+          prefix = scopes.reduce("") { |acc, scope| Noir::URLPath.join_absorbing(acc, scope.literal(0).to_s) }
+          forwards << Forward.new(path, call.row + 1, Noir::URLPath.join_absorbing(prefix, url), target)
         end
       end
       forwards
@@ -129,7 +123,7 @@ module Analyzer::Elixir
       content = read_file_content(path)
       # A Phoenix router is owned by the Phoenix analyzer, which
       # understands `scope` prefixes, the `resources` macro, and the
-      # controller/action mapping. The bare `get "/path"` regex here
+      # controller/action mapping. The bare `get "/path"` handler here
       # would re-extract those same lines stripped of their scope
       # prefix and minus every `resources`-generated route — degraded
       # duplicates that pollute the result. Skip the file and let the
@@ -146,11 +140,10 @@ module Analyzer::Elixir
     # this distinguishes the two even though both share `get`/`post`
     # route macros.
     private def phoenix_router?(content : String) : Bool
-      return true if content.includes?("Phoenix.Router")
-      # Cheap reject before the `:router` atom regex — most Plug modules
-      # never mention `use ` with a router tag.
-      return false unless content.includes?(":router")
-      content.matches?(/\buse\s+[A-Z]\w*(?:\.[A-Z]\w*)*\s*,\s*:router\b/)
+      return false unless content.includes?("Phoenix.Router") || content.includes?(":router")
+      Noir::ElixirSourceIndex.parse(content).calls.any? do |call|
+        call.target == "use" && (call.value(0) == "Phoenix.Router" || call.value(1) == ":router")
+      end
     end
 
     # File-level gate: Plug.Router only registers absolute paths via the
@@ -165,193 +158,47 @@ module Analyzer::Elixir
       endpoints = Array(Endpoint).new
       return endpoints unless content.matches?(PLUG_ROUTE_EVIDENCE_RE)
 
-      include_callee = callees_needed?
-      # `mix format` writes `get("/x") do`; read the parenthesised macro as
-      # `get "/x"`, only in a real Plug.Router so HTTP-client `get("/x")`
-      # calls stay out.
-      plug_router = content.matches?(PLUG_ROUTER_USE_RE)
-
-      # Find all route blocks and extract params
-      lines = content.lines
-      block_ends = elixir_block_end_indices(lines)
-      # Elixir lets `@moduledoc` / `@doc` / `~S` / `~s` use either
-      # triple-double (`\"\"\"`) or triple-single (`'''`) delimiters.
-      # Phoenix's `verified_routes.ex` opens the module doc with
-      # `~S'''` and embeds Phoenix.Router examples (`get \"/...\",
-      # Ctrl, :show`) inside it — those would otherwise leak. Track
-      # both delimiters independently so a `~H\"\"\"` template inside
-      # a `~S'''` outer doc doesn't pop the outer state.
-      in_triple_double = false
-      in_triple_single = false
-      lines.each_with_index do |line, index|
-        if line.includes?("\"\"\"")
-          line.scan("\"\"\"") { in_triple_double = !in_triple_double }
-          next
-        end
-        if line.includes?("'''")
-          line.scan("'''") { in_triple_single = !in_triple_single }
-          next
-        end
-        next if in_triple_double || in_triple_single
-
-        # A commented-out route (`# get "/old", do: ...`) is not a route.
-        code = strip_trailing_comment(line).strip
-        next if code.empty?
-
-        code = code.sub(PLUG_PAREN_MACRO_RE, "\\1 ") if plug_router
-        line_endpoints = line_to_endpoint(code)
-        line_endpoints.each do |endpoint|
-          unless endpoint.method.empty?
-            details = Details.new(PathInfo.new(file_path, index + 1))
-            endpoint.details = details
-
-            block_end = block_ends[index]
-
-            params = extract_params_from_block(lines, index, endpoint.method, block_end)
-            params.each { |param| endpoint.push_param(param) }
-
-            attach_callees_from_block(endpoint, lines, index, block_end, file_path) if include_callee
-
-            endpoints << endpoint
+      syntax = Noir::ElixirSourceIndex.parse(content)
+      router = syntax.calls.any? { |call| call.target == "use" && call.value(0) == "Plug.Router" }
+      syntax.calls.each do |call|
+        next if call.nested
+        next unless call.target == "match" || PLUG_ROUTE_MACROS.has_key?(call.target)
+        next unless router || call.block || call.target == "forward" || call.options.has_key?("to")
+        routes(call).each do |endpoint|
+          endpoint.details = Details.new(PathInfo.new(file_path, call.row + 1))
+          if call.block
+            params_from_call(call, endpoint.method).each { |param| endpoint.push_param(param) }
+            if callees_needed?
+              callees = Noir::ElixirCalleeExtractor.callees_for_lines(call.body.lines, file_path, call.body_row + 1)
+              attach_elixir_callees(endpoint, callees)
+            end
           end
+          endpoints << endpoint
         end
       end
-
       endpoints
     end
 
-    def extract_params_from_block(lines : Array(String), start_index : Int32, method : String, block_end : Int32? = nil) : Array(Param)
-      params = Array(Param).new
-      seen_params = Set(String).new # Track seen params for O(1) lookup
-
-      # Find the end of the current route block (find matching "end")
-      end_index = block_end || find_block_end(lines, start_index)
-      return params if end_index == -1
-      block_lines = lines[start_index..end_index]
-
-      # Extract parameters from the block content, with a wrapped read
-      # (`get_req_header(` / `conn,` / `"x-key"` / `)`) folded.
-      Noir::CallFold.fold(block_lines) { |l| strip_trailing_comment(l) }.each do |line|
-        has_conn = line.includes?("conn.")
-        has_header = line.includes?("get_req_header")
-        next unless has_conn || has_header
-
-        if has_conn
-          # Extract query parameters (conn.query_params["param"] or conn.params["param"] for GET)
-          if line.includes?("query_params")
-            line.scan(/conn\.query_params\[["']([^"']+)["']\]/) do |match|
-              param_name = match[1]
-              param_key = "query:#{param_name}"
-              unless seen_params.includes?(param_key)
-                params << Param.new(param_name, "", "query")
-                seen_params << param_key
-              end
-            end
-          end
-
-          # Extract params (could be query for GET or form for POST/PUT/PATCH)
-          if line.includes?("params[")
-            line.scan(/conn\.params\[["']([^"']+)["']\]/) do |match|
-              param_name = match[1]
-              param_type = (method == "GET") ? "query" : "form"
-              param_key = "#{param_type}:#{param_name}"
-              unless seen_params.includes?(param_key)
-                params << Param.new(param_name, "", param_type)
-                seen_params << param_key
-              end
-            end
-          end
-
-          # Extract body parameters (conn.body_params["param"] for POST/PUT/PATCH)
-          if line.includes?("body_params")
-            line.scan(/conn\.body_params\[["']([^"']+)["']\]/) do |match|
-              param_name = match[1]
-              param_key = "form:#{param_name}"
-              unless seen_params.includes?(param_key)
-                params << Param.new(param_name, "", "form")
-                seen_params << param_key
-              end
-            end
-          end
-
-          # Extract cookie parameters (conn.cookies["cookie_name"])
-          if line.includes?("cookies")
-            line.scan(/conn\.cookies\[["']([^"']+)["']\]/) do |match|
-              param_name = match[1]
-              param_key = "cookie:#{param_name}"
-              unless seen_params.includes?(param_key)
-                params << Param.new(param_name, "", "cookie")
-                seen_params << param_key
-              end
-            end
-          end
-        end
-
-        # Extract header parameters (get_req_header(conn, "header-name"))
-        if has_header
-          line.scan(/get_req_header\(conn,\s*["']([^"']+)["']\)/) do |match|
-            param_name = match[1]
-            param_key = "header:#{param_name}"
-            unless seen_params.includes?(param_key)
-              params << Param.new(param_name, "", "header")
-              seen_params << param_key
-            end
-          end
-        end
+    private def params_from_call(call : Noir::ElixirSourceIndex::Call, method : String) : Array(Param)
+      body = call.inline ? call.body : call.body.lchop("do").rchop("end")
+      syntax = Noir::ElixirSourceIndex.parse(body)
+      params = [] of Param
+      types = {"conn.query_params" => "query", "conn.body_params" => "form", "conn.cookies" => "cookie",
+               "conn.params" => method == "GET" ? "query" : "form"}
+      syntax.reads.each do |read|
+        type = types[read.target]? || next
+        params << Param.new(read.key, "", type)
       end
-
-      Noir::ElixirPlugJsonBody.keys(block_lines) { |line| elixir_block_depth_delta(line) }.each do |key|
+      syntax.calls.each do |read|
+        next unless read.name == "get_req_header" && read.value(0) == "conn"
+        read.literal(1).try { |key| params << Param.new(key, "", "header") }
+      end
+      Noir::ElixirPlugJsonBody.keys(call.body.lines) { |line| elixir_block_depth_delta(line) }.each do |key|
         params << Param.new(key, "", "json")
       end
-
-      params
+      params.uniq { |param| {param.name, param.param_type} }
     end
 
-    private def attach_callees_from_block(endpoint : Endpoint,
-                                          lines : Array(String),
-                                          start_index : Int32,
-                                          block_end : Int32?,
-                                          file_path : String)
-      return unless block_end
-      return if block_end == -1 || block_end <= start_index
-
-      body_lines = lines[(start_index + 1)...block_end]
-      return if body_lines.empty?
-
-      callees = Noir::ElixirCalleeExtractor.callees_for_lines(body_lines, file_path, start_index + 2)
-      attach_elixir_callees(endpoint, callees)
-    end
-
-    def find_block_end(lines : Array(String), start_index : Int32) : Int32
-      # Find the matching "end" for the route block starting with "do"
-      return -1 if start_index >= lines.size
-
-      # Only a real `do` opener starts a block. The inline `do:` keyword
-      # form (`get "/x", do: send_resp(...)`) is its own one-line body —
-      # walking on from it used to run to the next route's `end` and
-      # hand that route's params to this one. So did a bare "do"
-      # substring in a path (`"/download"`) or a comment.
-      depth = elixir_block_depth_delta(lines[start_index].strip)
-      if depth <= 0
-        return lines[start_index].matches?(/\bdo:/) ? start_index : -1
-      end
-
-      (start_index + 1...lines.size).each do |i|
-        depth += elixir_block_depth_delta(lines[i].strip)
-        return i if depth == 0
-      end
-
-      -1
-    end
-
-    # The route macro must start a fresh token. Without the
-    # `(?:^|[^.\w])` guard the bare verb matched as a substring of any
-    # identifier — `@temp_slot_options "TEMPORARY …"` read as an
-    # `options` route, `Repo.delete "x"` as a `delete` route — flooding
-    # non-router modules with junk endpoints. The captured path is also
-    # required to start with `/`, because the Plug.Router DSL only ever
-    # registers absolute paths; that single constraint drops the
-    # remaining `get "true"`-style false positives.
     PLUG_ROUTE_MACROS = {
       "get"     => "GET",
       "post"    => "POST",
@@ -365,63 +212,28 @@ module Analyzer::Elixir
       "query" => "QUERY",
     }
 
-    # Precompiled per-verb route regexes. `line_to_endpoint` runs once per
-    # line of every `.ex` file, and `Regex.new` rebuilt these 8 PCRE2
-    # patterns on every call — the same recompilation cost the Phoenix
-    # analyzer carried. Build them once.
-    PLUG_ROUTE_PATTERNS = PLUG_ROUTE_MACROS.keys.to_h do |verb|
-      {verb, Regex.new("(?:^|[^.\\w])#{verb}\\s+[\"']([^\"']+)[\"']")}
-    end
-
-    PLUG_PAREN_MACRO_RE = /\A(get|post|put|patch|delete|head|options|query|match|forward)\s*\(\s*/
-
     def line_to_endpoint(line : String) : Array(Endpoint)
-      endpoints = Array(Endpoint).new
-
-      # Match Plug.Router style route definitions, e.g. `get "/path", do: …`
-      PLUG_ROUTE_MACROS.each do |verb, method|
-        next unless line.includes?(verb)
-        line.scan(PLUG_ROUTE_PATTERNS[verb]) do |match|
-          path = match[1]
-          endpoints << Endpoint.new(path, method) if plug_route_path?(path)
-        end
-      end
-
-      # Match match statements only when the token is present.
-      if line.includes?("match")
-        # match "/path", via: [:get, :post]
-        if via_match = line.match(/(?:^|[^.\w])match\s+["\']([^"\']+)["\'][^:]*via:\s*\[([^\]]+)\]/)
-          path = via_match[1]
-          if plug_route_path?(path)
-            via_match[2].scan(/:(\w+)/) do |method_match|
-              endpoints << Endpoint.new(path, method_match[1].upcase)
-            end
-          end
-        elsif via_match = line.match(/(?:^|[^.\w])match\s+["\']([^"\']+)["\'][^:]*via:\s*:(\w+)/)
-          # match "/path", via: :query — Plug.Router's `via:` also accepts
-          # a single atom, not just a list.
-          path = via_match[1]
-          endpoints << Endpoint.new(path, via_match[2].upcase) if plug_route_path?(path)
-        end
-
-        # Match simple match statements (defaults to GET)
-        unless line.includes?("via:")
-          line.scan(/(?:^|[^.\w])match\s+["\']([^"\']+)["\']/) do |match|
-            path = match[1]
-            endpoints << Endpoint.new(path, "GET") if plug_route_path?(path)
-          end
-        end
-      end
-
-      # A `forward` mount (ANY) is a prefix, not a route with params.
-      endpoints.each { |endpoint| add_plug_path_params(endpoint) unless endpoint.method == "ANY" }
-      endpoints
+      Noir::ElixirSourceIndex.parse(line).calls.reject(&.nested).flat_map { |call| routes(call) }
     end
 
-    # Plug.Router only registers absolute paths, so a captured value that
-    # doesn't begin with `/` is a misfire on some other string literal.
-    private def plug_route_path?(path : String) : Bool
-      path.starts_with?('/')
+    private def routes(call : Noir::ElixirSourceIndex::Call) : Array(Endpoint)
+      endpoints = [] of Endpoint
+      path = call.literal(0) || return endpoints
+      return endpoints unless path.starts_with?('/')
+      methods = if call.target == "match"
+                  via = call.options["via"]?
+                  via ? via.text.scan(/:(\w+)/).map(&.[1].upcase) : ["GET"]
+                elsif method = PLUG_ROUTE_MACROS[call.target]?
+                  [method]
+                else
+                  return endpoints
+                end
+      methods.each do |verb|
+        endpoint = Endpoint.new(path, verb)
+        add_plug_path_params(endpoint) unless verb == "ANY"
+        endpoints << endpoint
+      end
+      endpoints
     end
   end
 end

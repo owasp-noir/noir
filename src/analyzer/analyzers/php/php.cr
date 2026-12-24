@@ -12,15 +12,6 @@ module Analyzer::Php
     # so one union regex beats seven `includes?` scans per line.
     ALLOW_PATTERNS_RE = Regex.union(["$_GET", "$_POST", "$_REQUEST", "$_SERVER", "$_COOKIE", "$_FILES", "filter_input"])
 
-    # The raw request body: `file_get_contents('php://input')`.
-    PHP_INPUT_READ    = %q(file_get_contents\s*\(\s*['"]php://input['"]\s*\))
-    PHP_INPUT_READ_RE = /#{PHP_INPUT_READ}/
-    # `$raw = file_get_contents('php://input');`, possibly wrapped in a call
-    # such as `trim(` — captures the variable holding the body.
-    PHP_INPUT_VAR_RE = /\$(\w+)\s*=\s*(?:\w+\s*\(\s*)*#{PHP_INPUT_READ}/
-    # `$data = json_decode(file_get_contents('php://input'), true);`
-    PHP_INPUT_JSON_VAR_RE = /\$(\w+)\s*=\s*json_decode\s*\(\s*#{PHP_INPUT_READ}/
-
     # Directory names that conventionally hold the document root. A
     # directory only counts as one when it *also* contains an
     # `index.php` front controller — that requirement is what keeps this
@@ -90,8 +81,6 @@ module Analyzer::Php
     HIDDEN_DIR_URL_RE = %r{(?:^|/)\.(?!well-known/)[^/]+/}
 
     LARAVEL_ROUTE_IMPORT_RE = /\buse\s+\\?Illuminate\\Support\\Facades\\Route\s*;/i
-    LARAVEL_ROUTE_CALL_RE   = /\bRoute\s*::\s*(\w+)\s*\(/i
-    LARAVEL_ROUTE_CHAIN_RE  = /\G\s*->\s*(\w+)\s*\(/i
     LARAVEL_ROUTE_METHOD_RE = /\A(?:get|post|put|patch|delete|options|head|query|any|match|addRoute|group|prefix|middleware|(?:api)?(?:resources?|singleton)|redirect|permanentRedirect|view|inertia|livewire)\z/i
 
     # Document roots discovered in this scan.
@@ -336,20 +325,11 @@ module Analyzer::Php
       code = lexer.masked.join
       return false unless code.matches?(LARAVEL_ROUTE_IMPORT_RE)
 
-      offsets = Noir::CharOffsets.new(code)
-      code.scan(LARAVEL_ROUTE_CALL_RE) do |call|
-        loop do
-          return true if call[1].matches?(LARAVEL_ROUTE_METHOD_RE)
-
-          # Follow registrar calls such as Route::name(...)->get(...).
-          closing = lexer.matching_delimiter(offsets.end(call) - 1)
-          break unless closing
-          chained = offsets.match(LARAVEL_ROUTE_CHAIN_RE, closing + 1)
-          break unless chained
-          call = chained
-        end
+      parser = Noir::PhpBlockParser.new(lexer)
+      parser.calls.any? do |call|
+        call.receiver.split('\\').last.downcase == "route" && call.operator == "::" &&
+          parser.chain(call).any?(&.name.matches?(LARAVEL_ROUTE_METHOD_RE))
       end
-      false
     end
 
     # Every superglobal read in `code`, which has its comments blanked
@@ -415,32 +395,35 @@ module Analyzer::Php
     # Variables holding the decoded JSON body, or nil when `code` does not
     # read the request body at all.
     private def php_input_json_vars(code : String, lexer : Noir::PhpLexer, offset : Int32 = 0) : Array(String)?
-      body_read = code.scan(PHP_INPUT_READ_RE).any? { |match| lexer.in_code?(offset + match.begin(0)) }
-      return unless body_read
-
-      raw_vars = code.scan(PHP_INPUT_VAR_RE).compact_map do |match|
-        match[1] if lexer.in_code?(offset + match.begin(0))
-      end
-      json_vars = code.scan(PHP_INPUT_JSON_VAR_RE).compact_map do |match|
-        match[1] if lexer.in_code?(offset + match.begin(0))
-      end
-
-      raw_vars.uniq.each do |raw|
-        code.scan(/\$(\w+)\s*=\s*json_decode\s*\(\s*\$#{Regex.escape(raw)}\b/) do |match|
-          json_vars << match[1] if lexer.in_code?(offset + match.begin(0))
+      return unless code.includes?("php://input")
+      parser = Noir::PhpBlockParser.new(lexer)
+      inputs = Set(Int32).new
+      raw = Set(String).new
+      json = [] of String
+      # Work from inner calls outwards so trim(file_get_contents(...))
+      # is available when its enclosing expression is visited.
+      parser.calls.reverse_each do |call|
+        next unless call.operator.empty?
+        if call.name == "file_get_contents" && parser.literal(call.argument(0, "filename")) == "php://input"
+          inputs << call.start
+        elsif (inner = parser.call_at(call.argument(0, "json"))) && inputs.includes?(inner.start)
+          inputs << call.start
+        else
+          next
+        end
+        if var = parser.binding(call)
+          call.name == "json_decode" ? json << var : raw << "$#{var}"
         end
       end
-      json_vars.uniq
+      return if inputs.empty?
+      parser.calls.each do |call|
+        next unless call.name == "json_decode" && (input = call.argument(0, "json"))
+        next unless raw.includes?(parser.text(input))
+        parser.binding(call).try { |var| json << var }
+      end
+      json.uniq
     end
 
-    # Order-preserving dedup of params by (name, param_type).
-    # The pure-PHP analyzer accumulates every superglobal reference it sees.
-    # For files with repeated references the lists can contain many
-    # duplicates. The final endpoint(s) for a pseudo-path must expose the
-    # unique set (as params_to_hash and the optimizer's merge logic do).
-    # We dedup here in first-seen order so that we construct far fewer
-    # Endpoint objects while still producing identical observable param
-    # sets for every (method, url) pair.
     private def unique_params_preserve_order(params : Array(Param)) : Array(Param)
       seen = Set(Tuple(String, String)).new
       result = [] of Param

@@ -4,194 +4,73 @@ module Analyzer::Scala
   class ZioHttp < ScalaEngine
     analyzer_for "scala_zio_http"
 
-    HTTP_METHODS    = %w[GET POST PUT DELETE PATCH HEAD OPTIONS]
-    MATCHER_IDENTS  = %w[int long string uuid boolean bool trailing]
-    ROUTE_METHOD_RE = /(?<![.\w])Method\.([A-Z]+)(?=\s*\/)|\bRoutePattern\s*\.\s*fromMethod\s*\(\s*Method\.([A-Z]+)\s*\)/
+    HTTP_METHODS   = %w[GET POST PUT DELETE PATCH HEAD OPTIONS]
+    MATCHER_IDENTS = %w[int long string uuid boolean bool trailing]
 
     def analyze_file(path : String) : Array(Endpoint)
       content = read_file_content(path)
-      extract_routes_from_content(path, content, callees_needed?)
-    end
-
-    # Extract routes from ZIO HTTP DSL:
-    #   Method.GET / "users" / int("id") -> handler { (id: Int, req: Request) => ... }
-    private def extract_routes_from_content(path : String, content : String, include_callee : Bool) : Array(Endpoint)
-      # Same broad marker as the masked-line scan below. Comments/literals may
-      # pass this check but are still removed before route extraction.
-      return [] of Endpoint unless content.matches?(ROUTE_METHOD_RE)
-
+      return [] of Endpoint unless content.includes?("Method")
       endpoints = [] of Endpoint
-      lexer = scala_lexer(content)
-      code_lines = lexer.code_lines
-      masked_lines = lexer.masked_lines
-
-      masked_lines.each_with_index do |line, index|
-        offset = 0
-        while m = line.match(ROUTE_METHOD_RE, offset)
-          method = m[1]? || m[2]
-          method_end = m.end(0) || 0
-          offset = method_end
-
-          next unless HTTP_METHODS.includes?(method)
-
-          rest = code_lines[index][method_end..]
-          arrow_idx = rest.index("->")
-          path_segments_str = arrow_idx ? rest[0...arrow_idx] : rest
-
-          route_path, path_params = zio_path_from_segments(path_segments_str)
-
-          endpoint = create_endpoint(route_path, method, path, index + 1)
-          path_params.each do |name|
-            endpoint.push_param(Param.new(name, "", "path"))
+      include_callee = callees_needed?
+      Noir::ScalaSyntax.parse(content) do |root|
+        root.each("infix_expression", "call_expression") do |node|
+          if node.operator == "->"
+            route = node.field("left") || next
+            handler = node.field("right")
+          elsif node.kind == "call_expression" && node.name == "Endpoint"
+            route = node.args.first? || next
+          else
+            next
           end
 
-          if arrow_idx
-            block_info = extract_handler_block(code_lines, masked_lines, index)
-            if block_info
-              block_content, block_start = block_info
-              extract_params_from_block(endpoint, block_content)
+          parts = route.operands("/")
+          first = parts.shift? || next
+          if first.function.text == "RoutePattern.fromMethod"
+            first = first.args.first? || next
+          elsif parts.empty?
+            next
+          end
+          next unless first.field("value").try(&.text) == "Method"
+          method = first.name
+          next unless HTTP_METHODS.includes?(method)
+
+          segments = [] of String
+          params = [] of String
+          parts.each do |part|
+            if literal = part.string_value
+              segments.concat(literal.split('/').reject(&.empty?))
+            elsif MATCHER_IDENTS.includes?(part.name.downcase)
+              name = part.args.first?.try(&.string_value) || default_param_name(params.size)
+              segments << "{#{name}}"
+              params << name
+            end
+          end
+          endpoint = create_endpoint("/" + segments.join("/"), method, path, route.row + 1)
+          params.each { |name| endpoint.push_param(Param.new(name, "", "path")) }
+          if handler
+            if body = handler.body || (handler if handler.kind == "block")
+              text = body.text.lchop('{').rchop('}')
+              extract_params_from_block(endpoint, Noir::ScalaLexer.new(text).code.join)
               if include_callee
-                callees = Noir::ScalaCalleeExtractor.callees_for_body(block_content, path, block_start)
+                callees = Noir::ScalaCalleeExtractor.callees_for_body(text, path, body.row + 1)
                 attach_scala_callees(endpoint, callees)
               end
             end
           else
-            # Declarative `Endpoint(Method.X / …)` form: query/header/body come
-            # from the codec chain (`.query(HttpCodec.query[T]("n"))`, `.in[T]`)
-            # that follows on continuation lines, not from a handler block.
-            extract_declarative_params(endpoint, collect_declarative_chain(code_lines, index))
+            node.chain.each_call do |codec|
+              next unless codec.name.in?("query", "header")
+              key = codec.args.first?.try(&.string_value) || next
+              endpoint.push_param(Param.new(key, "", codec.name))
+            end
           end
-
           endpoints << endpoint
         end
       end
-
       endpoints
-    end
-
-    # Parse a ZIO HTTP path expression like:
-    #   / "api" / "v1" / "items" / int("id")
-    # into a normalized URL path and the list of path parameter names.
-    private def zio_path_from_segments(segments_str : String) : Tuple(String, Array(String))
-      segments = [] of String
-      params = [] of String
-
-      s = segments_str
-      # Crystal's `String#[](i)` walks the string from byte 0 on every call
-      # once it holds any multi-byte UTF-8 char (no cached char->byte index),
-      # so a `while i < s.size; ch = s[i]; ...` scan is O(n) per char, i.e.
-      # O(n^2) overall on non-ASCII route expressions. Materialize once and
-      # index the array instead -- same char offsets, O(1) access.
-      chars = s.chars
-      i = 0
-      while i < chars.size
-        ch = chars[i]
-        if ch == '/' || ch == ' ' || ch == '\t'
-          i += 1
-        elsif ch == '"'
-          close = s.index('"', i + 1)
-          break unless close
-          literal = chars[(i + 1)...close].join
-          literal.split('/').each do |part|
-            segments << part unless part.empty?
-          end
-          i = close + 1
-        elsif ch.ascii_letter? || ch == '_'
-          start = i
-          while i < chars.size && (chars[i].ascii_alphanumeric? || chars[i] == '_' || chars[i] == '.')
-            i += 1
-          end
-          ident = chars[start...i].join
-
-          j = i
-          while j < chars.size && (chars[j] == ' ' || chars[j] == '\t')
-            j += 1
-          end
-
-          if j < chars.size && chars[j] == '('
-            paren_end = s.index(')', j)
-            break unless paren_end
-            inner = chars[(j + 1)...paren_end].join
-            if name_match = inner.match(/"([^"]+)"/)
-              name = name_match[1]
-            else
-              name = default_param_name(params.size)
-            end
-            if matcher_ident?(ident)
-              segments << "{#{name}}"
-              params << name
-            end
-            i = paren_end + 1
-          else
-            if matcher_ident?(ident)
-              name = default_param_name(params.size)
-              segments << "{#{name}}"
-              params << name
-            end
-          end
-        elsif ch == ')'
-          # A bare `)` (matchers consume their own parens) closes the enclosing
-          # `Endpoint(Method.GET / …)` — the path ends here. Without this the
-          # trailing builder, e.g. `.out[Int]`, gets mis-parsed (the `Int` in
-          # `[Int]` would register a phantom `{id2}` path param).
-          break
-        else
-          i += 1
-        end
-      end
-
-      route = segments.empty? ? "/" : "/" + segments.join("/")
-      {route, params}
-    end
-
-    private def matcher_ident?(ident : String) : Bool
-      base = ident.includes?('.') ? ident.split('.').last : ident
-      MATCHER_IDENTS.includes?(base.downcase)
-    end
-
-    # The codec chain of a declarative endpoint: the route line plus the
-    # following `.`-prefixed continuation lines (`.query(...)`, `.header(...)`,
-    # `.out[...]`).
-    private def collect_declarative_chain(code_lines : Array(String), index : Int32) : String
-      parts = [code_lines[index]? || ""]
-      idx = index + 1
-      while idx < code_lines.size
-        line = code_lines[idx]? || ""
-        break unless line.lstrip.starts_with?(".")
-        parts << line
-        idx += 1
-      end
-      parts.join("\n")
-    end
-
-    private def extract_declarative_params(endpoint : Endpoint, chain : String)
-      chain.scan(/\bquery\s*\[[^\]]*\]\s*\(\s*"([^"]+)"\s*\)/) do |m|
-        name = m[1]
-        endpoint.push_param(Param.new(name, "", "query"))
-      end
-
-      chain.scan(/\bheader\s*\[[^\]]*\]\s*\(\s*"([^"]+)"\s*\)/) do |m|
-        name = m[1]
-        endpoint.push_param(Param.new(name, "", "header"))
-      end
     end
 
     private def default_param_name(index : Int32) : String
       index == 0 ? "id" : "id#{index + 1}"
-    end
-
-    # Find the handler block (`handler { ... }`) associated with a Method.X route.
-    # ZIO HTTP writes `-> handler { ... }` or `-> handler(...)` on the same line as
-    # the route. To avoid bleeding state from neighbouring routes we only inspect
-    # the route line itself (a one-line `handler(...)` has no body to look into).
-    private def extract_handler_block(lines : Array(String), structural_lines : Array(String), start_index : Int32) : Tuple(String, Int32)?
-      structural = structural_lines[start_index]? || ""
-      opening_match = structural.match(/(?<![.\w])handler\s*\{/) || structural.match(/->\s*\{/)
-      return unless opening_match
-      opening_brace_in_structural = (opening_match.end(0) || 1) - 1
-      block = extract_scala_brace_block_with_end_at(lines, structural_lines, start_index, opening_brace_in_structural)
-      return unless block
-      {block[0], block[1]}
     end
 
     private def extract_params_from_block(endpoint : Endpoint, block : String)

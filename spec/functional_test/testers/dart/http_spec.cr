@@ -17,6 +17,7 @@ expected_endpoints = [
   Endpoint.new("/uploads", "POST", [
     Param.new("body", "", "json"),
   ]),
+  Endpoint.new("/wrapped", "PUT"),
   Endpoint.new("/switch-users", "PUT"),
   Endpoint.new("/status", "GET"),
 ]

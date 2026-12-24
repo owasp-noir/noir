@@ -1,3 +1,4 @@
+require "../../../miniparsers/lua_source_index"
 require "../../../models/analyzer"
 require "../../../miniparsers/lua_callee_extractor"
 
@@ -30,12 +31,6 @@ module Analyzer::Lua
   class Lapis < Analyzer
     analyzer_for "lua_lapis"
 
-    # Crystal recompiles an interpolated regex literal on every evaluation
-    # (a full PCRE2 JIT compile); the route matchers interpolate the
-    # discovered app-variable alternation, so memoize them per alternation.
-    @method_call_regexes = Hash(String, Regex).new
-    @match_call_regexes = Hash(String, Regex).new
-
     HTTP_METHODS     = %w[GET POST PUT DELETE PATCH HEAD OPTIONS]
     FALLBACK_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH"]
     APP_VAR_RE       = /(?:^|[^A-Za-z0-9_])(?:local\s+)?([A-Za-z_]\w*)\s*=\s*lapis\.Application(?:\b|:extend|\s*\()/
@@ -45,9 +40,7 @@ module Analyzer::Lua
     # one precompiled union so the boolean gate costs a single PCRE2 match
     # instead of up to two naive substring scans.
     MOON_ACTION_MARKER_RE = Regex.union("=>", "respond_to")
-    # `["/path"] = ` application-table route key.
-    TABLE_ROUTE_RE = /\[\s*(['"])([^'"]+)\1\s*\]\s*=/
-    RESPOND_TO     = "respond_to"
+    RESPOND_TO            = "respond_to"
     # Literal values a Lapis route entry can never hold.
     NON_HANDLER_KEYWORDS = %w[true false nil]
 
@@ -95,19 +88,19 @@ module Analyzer::Lua
     end
 
     private def process_file(path : String, content : String, include_callee : Bool)
-      cleaned = strip_lua_comments(content)
+      index = Noir::LuaSourceIndex.new(content)
+      cleaned = index.source
       handler_bodies = if include_callee
                          Noir::LuaCalleeExtractor.function_bodies(content, path)
                        else
                          {} of String => Noir::LuaCalleeExtractor::FunctionBody
                        end
-      app_vars = detect_app_vars(cleaned)
+      app_vars = detect_app_vars(index.code)
       app_paths = detect_app_paths(cleaned, app_vars)
       moon_prefix = detect_moonscript_prefix(cleaned)
 
-      emit_method_calls(path, content, cleaned, include_callee, handler_bodies, app_vars, app_paths)
-      emit_match_calls(path, content, cleaned, include_callee, handler_bodies, app_vars, app_paths)
-      emit_table_routes(path, content, cleaned, include_callee, handler_bodies)
+      emit_calls(path, content, index, include_callee, handler_bodies, app_vars, app_paths)
+      emit_table_routes(path, content, index, include_callee, handler_bodies)
       emit_moonscript_routes(path, content, cleaned, include_callee, moon_prefix)
     end
 
@@ -168,97 +161,33 @@ module Analyzer::Lua
       end
     end
 
-    private def app_var_alternation(app_vars : Array(String)) : String
-      app_vars.sort!.map { |v| Regex.escape(v) }.join("|")
-    end
-
     # `app:get "/path"`, `app:post("/path", handler)`, etc.
     # Also handles the named form `app:get("name", "/path", handler)`
     # documented in Lapis's README — when the first string isn't a
     # path, look for the second.
-    private def emit_method_calls(path : String,
-                                  content : String,
-                                  cleaned : String,
-                                  include_callee : Bool,
-                                  handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody),
-                                  app_vars : Array(String),
-                                  app_paths : Hash(String, String))
-      alt = app_var_alternation(app_vars)
-      pattern = @method_call_regexes[alt] ||= /\b(#{alt})\s*[:.]\s*(get|post|put|delete|patch|head|options)\s*\(?\s*(['"])([^'"]*)\3(?:\s*,\s*(['"])([^'"]*)\5)?/
-      cleaned.scan(pattern) do |match|
-        var = match[1]
-        verb = match[2].upcase
-        next unless HTTP_METHODS.includes?(verb)
-        first = match[4]
-        second = match[6]?
-
-        relative : String? = nil
-        after_url = match.begin(0) || 0
-        if first.starts_with?("/")
-          # Either `app:get("/path", handler)` or the
-          # `app:get("/path", "named_handler_name")` string-handler form.
-          # Stop the callee search just past the first string so the
-          # named handler lookup in `route_call_callees` still works.
-          relative = first
-          after_url = (match.end(4) || 0) + 1
-        elsif !second.nil?
-          # Lapis's named-route form: `app:get("name", "/path", handler)`.
-          # The first arg is the route name, not the URL — the second
-          # string is the (possibly empty, prefix-relative) path.
-          relative = second
-          after_url = (match.end(6) || 0) + 1
-        end
-        next if relative.nil?
-
-        url = resolve_url(app_paths[var]?, relative)
-        route_offset = match.begin(0) || 0
-        callees = include_callee ? route_call_callees(path, content, route_offset, after_url, handler_bodies) : [] of Noir::LuaCalleeExtractor::Entry
-        emit_endpoint(path, content, route_offset, url, [verb], callees)
+    private def emit_calls(path : String,
+                           content : String,
+                           index : Noir::LuaSourceIndex,
+                           include_callee : Bool,
+                           handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody),
+                           app_vars : Array(String),
+                           app_paths : Hash(String, String))
+      index.calls.each do |call|
+        var = call.receiver
+        next unless var && app_vars.includes?(var)
+        verb = call.name.upcase
+        next unless HTTP_METHODS.includes?(verb) || call.name == "match"
+        first = call.first || next
+        literal = first.text.starts_with?("/") ? first : call.second
+        next unless literal
+        url = resolve_url(app_paths[var]?, literal.text)
+        limits = call.limits(content, literal.finish)
+        methods = call.name == "match" ? match_methods(index.code, call.start, limits[0]) : [verb]
+        callees = include_callee ? route_call_callees(path, content, call.start, literal.finish, handler_bodies, limits) : [] of Noir::LuaCalleeExtractor::Entry
+        emit_endpoint(path, content, call.start, url, methods, callees)
       end
     end
 
-    # `app:match("/path", handler)` — any HTTP method.
-    # `app:match("name", "/path", handler)` — named route.
-    private def emit_match_calls(path : String,
-                                 content : String,
-                                 cleaned : String,
-                                 include_callee : Bool,
-                                 handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody),
-                                 app_vars : Array(String),
-                                 app_paths : Hash(String, String))
-      alt = app_var_alternation(app_vars)
-      pattern = @match_call_regexes[alt] ||= /\b(#{alt})\s*[:.]\s*match\s*\(?\s*(['"])([^'"]*)\2(?:\s*,\s*(['"])([^'"]*)\4)?/
-      cleaned.scan(pattern) do |match|
-        var = match[1]
-        first = match[3]
-        second = match[5]?
-        relative = if first.starts_with?("/")
-                     # `app:match("/path", handler)` — first arg is the path.
-                     first
-                   elsif !second.nil?
-                     # `app:match("name", "/path", handler)` — named route;
-                     # second arg is the (possibly empty) prefix-relative path.
-                     second
-                   else
-                     next
-                   end
-        url = resolve_url(app_paths[var]?, relative)
-        route_offset = match.begin(0) || 0
-        url_end = match.end(0) || route_offset
-        limits = Noir::LuaCalleeExtractor.route_call_limits(cleaned, route_offset, url_end)
-        methods = match_methods(cleaned, route_offset, limits[0])
-        callees = include_callee ? route_call_callees(path, content, route_offset, url_end, handler_bodies, limits) : [] of Noir::LuaCalleeExtractor::Entry
-        emit_endpoint(path, content, route_offset, url, methods, callees)
-      end
-    end
-
-    # `app:match` dispatches on any HTTP method unless its handler is an
-    # inline `respond_to({ GET = ..., POST = ... })` table, which limits
-    # the route to the verbs it names. Pulling those verbs out turns the
-    # default all-methods fan-out into the real, smaller set and drops the
-    # phantom PUT/DELETE/PATCH endpoints. The alias form `r2(require ...)`
-    # carries no inline verbs (they live in the required module), so it
-    # correctly falls through to the full method set.
     private def match_methods(cleaned : String, route_offset : Int32, search_limit : Int32) : Array(String)
       region = cleaned[route_offset...search_limit]? || ""
       if region.includes?("respond_to")
@@ -288,24 +217,15 @@ module Analyzer::Lua
     # (see `table_route_methods`), and falls back to all verbs otherwise.
     private def emit_table_routes(path : String,
                                   content : String,
-                                  cleaned : String,
+                                  index : Noir::LuaSourceIndex,
                                   include_callee : Bool,
                                   handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody))
-      return unless cleaned.includes?("]") && cleaned.includes?("=")
-      # Materialised once per file and shared by every route in it —
-      # `String#[]` re-walks from byte 0 on multi-byte content, so a
-      # per-route `cleaned.chars` would be O(n^2) on route-dense files.
-      cleaned_chars : Array(Char)? = nil
+      chars = index.offsets.chars
       content_chars : Array(Char)? = nil
-      cleaned.scan(TABLE_ROUTE_RE) do |match|
-        url = match[2]
+      index.each_string_key do |url, route_offset, after_assignment|
         next unless url.starts_with?("/")
-
-        route_offset = match.begin(0) || 0
-        after_assignment = match.end(0) || route_offset
-        chars = (cleaned_chars ||= cleaned.chars)
-        next if non_handler_literal?(chars, skip_ws_chars(chars, after_assignment))
-        methods = table_route_methods(chars, after_assignment) || FALLBACK_METHODS
+        next if non_handler_literal?(chars, index.skip_space(after_assignment))
+        methods = table_route_methods(index, after_assignment) || FALLBACK_METHODS
         callees = if include_callee
                     source_chars = content_chars ||= content.chars
                     table_route_callees(path, source_chars, after_assignment, handler_bodies)
@@ -340,210 +260,31 @@ module Analyzer::Lua
       !identifier_part?(chars[index + keyword.size]? || '\0')
     end
 
-    # The HTTP verbs a `["/path"] = <value>` entry actually serves, or
-    # `nil` when the value carries no method evidence and the caller
-    # should keep the all-verbs fallback.
-    #
-    # Lapis dispatches a verb-keyed handler table through `respond_to`,
-    # which answers 405 for every verb the table does not name, so the
-    # keys *are* the method set. Kong's Admin API is written entirely in
-    # this style — `["/cache"] = { DELETE = function(self) ... end }`
-    # serves DELETE and nothing else — and fanning it out to five verbs
-    # invents four requests that cannot exist.
-    #
-    # Three value shapes carry verbs:
-    #
-    #   ["/p"] = { GET = ..., DELETE = ... }        -- top-level keys
-    #   ["/p"] = { schema = s, methods = { GET = ... } }  -- Kong new-DB descriptor
-    #   ["/p"] = respond_to({ GET = ... })          -- explicit Lapis wrapper
-    #
-    # Everything else keeps the fallback: a bare `function(self)` and a
-    # `"handler_name"` string both answer any method, and a table that
-    # names no verb at all (a `before`-only filter table, an
-    # `endpoints.disable` reference) says nothing about methods.
-    #
-    # Caveat, deliberately not special-cased: Kong merges the route
-    # files named after a DAO schema into its auto-generated CRUD
-    # endpoints, so a partial table there (`{ before = ..., GET = ...,
-    # PATCH = ... }` in `certificates.lua`) is an override of a larger
-    # generated set rather than the whole route. That merge is invisible
-    # in the file, and reading it would need Kong-specific knowledge; a
-    # plain Lapis reading of the source is what we report.
-    private def table_route_methods(chars : Array(Char), after_assignment : Int32) : Array(String)?
-      value_start = skip_ws_chars(chars, after_assignment)
-      return unless value_start < chars.size
-
-      if respond_to_at?(chars, value_start)
-        return respond_to_verbs(chars, value_start)
+    # Only direct fields in the handler table or its methods subtable
+    # participate in dispatch. Ignore keys in nested tables and strings.
+    private def table_route_methods(index : Noir::LuaSourceIndex, after_assignment : Int32) : Array(String)?
+      start = index.skip_space(after_assignment)
+      if index.mask.match(/\Grespond_to\b/, start)
+        start = index.skip_space(start + RESPOND_TO.size)
+        start = index.skip_space(start + 1) if index.mask.chars[start]? == '('
       end
-
-      return unless chars[value_start] == '{'
-      close_index = Noir::LuaCalleeExtractor.find_matching_delimiter(chars, value_start, '{', '}')
-      return unless close_index
-
-      keys = table_verb_keys(chars, value_start, close_index)
-      verbs = keys.compact_map { |name, _| HTTP_METHODS.includes?(name) ? name : nil }
+      return unless index.mask.chars[start]? == '{'
+      keys = index.fields(start)
+      verbs = keys.map(&.[0]).select { |name| HTTP_METHODS.includes?(name) }
       return verbs unless verbs.empty?
-
-      # `{ schema = ..., methods = { GET = ... } }` — Kong's "new DB
-      # routes" descriptor keeps the verbs one level down.
-      if methods_at = keys.find { |name, _| name == "methods" }
-        nested_start = skip_ws_chars(chars, methods_at[1])
-        if nested_start < chars.size && chars[nested_start] == '{'
-          if nested_close = Noir::LuaCalleeExtractor.find_matching_delimiter(chars, nested_start, '{', '}')
-            nested = table_verb_keys(chars, nested_start, nested_close)
-              .compact_map { |name, _| HTTP_METHODS.includes?(name) ? name : nil }
-            return nested unless nested.empty?
-          end
+      if nested = keys.find { |name, _| name == "methods" }
+        open = index.skip_space(nested[1])
+        if index.mask.chars[open]? == '{'
+          verbs = index.fields(open).map(&.[0]).select { |name| HTTP_METHODS.includes?(name) }
+          return verbs unless verbs.empty?
         end
       end
-
       nil
-    end
-
-    private def respond_to_at?(chars : Array(Char), index : Int32) : Bool
-      return false unless index + RESPOND_TO.size <= chars.size
-      RESPOND_TO.each_char_with_index do |char, offset|
-        return false unless chars[index + offset] == char
-      end
-      before = index > 0 ? chars[index - 1] : '\0'
-      !identifier_part?(before)
-    end
-
-    # `respond_to({ GET = ... })` / `respond_to { GET = ... }` — read the
-    # verbs out of the wrapped table. An empty result means the table is
-    # built elsewhere (`respond_to(handlers)`), which carries no evidence.
-    private def respond_to_verbs(chars : Array(Char), value_start : Int32) : Array(String)?
-      cursor = skip_ws_chars(chars, value_start + RESPOND_TO.size)
-      cursor = skip_ws_chars(chars, cursor + 1) if cursor < chars.size && chars[cursor] == '('
-      return unless cursor < chars.size && chars[cursor] == '{'
-      close_index = Noir::LuaCalleeExtractor.find_matching_delimiter(chars, cursor, '{', '}')
-      return unless close_index
-
-      verbs = table_verb_keys(chars, cursor, close_index)
-        .compact_map { |name, _| HTTP_METHODS.includes?(name) ? name : nil }
-      verbs.empty? ? nil : verbs
-    end
-
-    # Collect the `NAME =` / `["NAME"] =` keys written directly inside the
-    # table that opens at `open_index`, as `{name, index just past the =}`.
-    # Only verb names and `methods` are kept — everything else in a Lapis
-    # route table is a handler body, and Lua function bodies are *not*
-    # brace-delimited, so a handler's own statements sit at the same brace
-    # depth as the table's keys. Restricting the vocabulary keeps that
-    # noise out; a `local GET = ...` or a `t.GET = ...` inside a body is
-    # still rejected by the preceding-character check.
-    private def table_verb_keys(chars : Array(Char), open_index : Int32, close_index : Int32) : Array(Tuple(String, Int32))
-      keys = [] of Tuple(String, Int32)
-      depth = 0
-      index = open_index
-
-      while index < close_index && index < chars.size
-        char = chars[index]
-        case char
-        when '"', '\''
-          index = skip_short_string_chars(chars, index, close_index)
-          next
-        when '{'
-          depth += 1
-          index += 1
-          next
-        when '}'
-          depth -= 1
-          index += 1
-          next
-        end
-
-        if depth == 1 && table_key_position?(chars, index, open_index)
-          if char == '['
-            # `["GET"] = ...` — bracketed string key.
-            quote_index = skip_ws_chars(chars, index + 1)
-            if quote_index < close_index && (chars[quote_index] == '"' || chars[quote_index] == '\'')
-              name_end = skip_short_string_chars(chars, quote_index, close_index)
-              name = chars[(quote_index + 1)...(name_end - 1)].join
-              bracket = skip_ws_chars(chars, name_end)
-              if bracket < close_index && chars[bracket] == ']'
-                if assign = assignment_after(chars, bracket + 1, close_index)
-                  keys << {name, assign} if table_key_of_interest?(name)
-                  index = assign
-                  next
-                end
-              end
-            end
-          elsif identifier_start?(char)
-            name_end = index
-            while name_end < close_index && identifier_part?(chars[name_end])
-              name_end += 1
-            end
-            name = chars[index...name_end].join
-            if table_key_of_interest?(name)
-              if assign = assignment_after(chars, name_end, close_index)
-                keys << {name, assign}
-                index = assign
-                next
-              end
-            end
-            index = name_end
-            next
-          end
-        end
-
-        index += 1
-      end
-
-      keys
-    end
-
-    # A key in a Lua table constructor can only follow the opening brace
-    # or a `,` / `;` separator. Requiring that keeps the scan off tokens
-    # that merely look like keys inside a handler body — `local POST = 1`,
-    # `t.PUT = 2`, `obj:DELETE` — which sit at the same brace depth
-    # because Lua function bodies are delimited by `function`/`end`, not
-    # by braces.
-    private def table_key_position?(chars : Array(Char), index : Int32, floor : Int32) : Bool
-      cursor = index - 1
-      while cursor > floor && chars[cursor].whitespace?
-        cursor -= 1
-      end
-      return true if cursor == floor
-      char = chars[cursor]
-      char == '{' || char == ',' || char == ';'
-    end
-
-    private def table_key_of_interest?(name : String) : Bool
-      name == "methods" || HTTP_METHODS.includes?(name)
-    end
-
-    # Index just past a `=` that is an assignment (not `==`), skipping
-    # whitespace from `index`; `nil` when the next token is anything else.
-    private def assignment_after(chars : Array(Char), index : Int32, limit : Int32) : Int32?
-      cursor = skip_ws_chars(chars, index)
-      return unless cursor < limit && chars[cursor] == '='
-      return if chars[cursor + 1]? == '='
-      cursor + 1
     end
 
     private def skip_ws_chars(chars : Array(Char), index : Int32) : Int32
       cursor = index
       while cursor < chars.size && chars[cursor].whitespace?
-        cursor += 1
-      end
-      cursor
-    end
-
-    # Index just past the closing quote of the short string that opens at
-    # `index`, honouring backslash escapes.
-    private def skip_short_string_chars(chars : Array(Char), index : Int32, limit : Int32) : Int32
-      quote = chars[index]
-      cursor = index + 1
-      while cursor < chars.size
-        char = chars[cursor]
-        if char == '\\'
-          cursor += 2
-          next
-        end
-        return cursor + 1 if char == quote
-        break if char == '\n'
         cursor += 1
       end
       cursor
@@ -778,31 +519,6 @@ module Analyzer::Lua
       char.ascii_alphanumeric? || char == '_'
     end
 
-    # Returns the equals-sign count for a Lua long-bracket opener at
-    # `index` — `[[` returns 0, `[=[` returns 1, `[==[` returns 2,
-    # etc. Returns `nil` if `index` isn't an opener.
-    private def lua_long_bracket_open?(chars : Array(Char), index : Int32) : Int32?
-      return if chars[index]? != '['
-      level = 0
-      cursor = index + 1
-      while cursor < chars.size && chars[cursor] == '='
-        level += 1
-        cursor += 1
-      end
-      return if cursor >= chars.size || chars[cursor] != '['
-      level
-    end
-
-    private def lua_long_bracket_close?(chars : Array(Char), index : Int32, level : Int32) : Bool
-      return false if chars[index]? != ']'
-      cursor = index + 1
-      level.times do
-        return false if cursor >= chars.size || chars[cursor] != '='
-        cursor += 1
-      end
-      cursor < chars.size && chars[cursor] == ']'
-    end
-
     # Join a sub-app's `app.path` prefix (if any) with a route's
     # declared pattern. Lapis concatenates the two strings, so an empty
     # pattern collapses to the bare prefix (`/api/users`) and a
@@ -855,97 +571,6 @@ module Analyzer::Lua
           result << char if depth == 0
         end
       end
-      result.to_s
-    end
-
-    private def strip_lua_comments(text : String) : String
-      result = String::Builder.new
-      i = 0
-      chars = text.chars
-      in_string = false
-      string_quote = '\0'
-
-      while i < chars.size
-        c = chars[i]
-
-        if in_string
-          if c == '\\' && i + 1 < chars.size
-            result << c
-            result << chars[i + 1]
-            i += 2
-            next
-          elsif c == string_quote
-            in_string = false
-          end
-          result << c
-          i += 1
-          next
-        end
-
-        if c == '"' || c == '\''
-          in_string = true
-          string_quote = c
-          result << c
-          i += 1
-          next
-        end
-
-        # Lua long-bracket string: `[[ ... ]]` or `[=[ ... ]=]`. Code
-        # generators such as `lapis.cmd.templates.application` ship
-        # MoonScript / Lua templates inside these here-strings, and
-        # patterns like `"/": =>` or `app:get("/", ...)` *inside the
-        # template* should not be surfaced as live endpoints in the
-        # generator script.
-        if c == '[' && (bracket_level = lua_long_bracket_open?(chars, i))
-          opener_size = bracket_level + 2
-          opener_size.times { result << ' ' }
-          i += opener_size
-          while i < chars.size
-            if chars[i] == ']' && lua_long_bracket_close?(chars, i, bracket_level)
-              closer_size = bracket_level + 2
-              closer_size.times { result << ' ' }
-              i += closer_size
-              break
-            end
-            result << (chars[i] == '\n' ? '\n' : ' ')
-            i += 1
-          end
-          next
-        end
-
-        # Lua / MoonScript line comment: --
-        # MoonScript also supports `--` and Lua block comments use --[[ ... ]]
-        if i + 1 < chars.size && c == '-' && chars[i + 1] == '-'
-          # Block form: --[[ ... ]], --[=[ ... ]=], --[==[ ... ]==], ...
-          # Use the leveled detector so a `--[=[ ... ]=]` comment isn't misread
-          # as a line comment (which leaks its body as phantom routes).
-          if comment_level = lua_long_bracket_open?(chars, i + 2)
-            opener_size = comment_level + 2
-            (opener_size + 2).times { result << ' ' } # blank `--` + opener
-            i += 2 + opener_size
-            while i < chars.size
-              if chars[i] == ']' && lua_long_bracket_close?(chars, i, comment_level)
-                (comment_level + 2).times { result << ' ' }
-                i += comment_level + 2
-                break
-              end
-              result << (chars[i] == '\n' ? '\n' : ' ')
-              i += 1
-            end
-            next
-          end
-          # Line form
-          while i < chars.size && chars[i] != '\n'
-            result << ' '
-            i += 1
-          end
-          next
-        end
-
-        result << c
-        i += 1
-      end
-
       result.to_s
     end
   end

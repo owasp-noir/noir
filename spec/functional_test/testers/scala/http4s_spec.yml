@@ -1,6 +1,8 @@
 fixture: fixtures/scala/http4s/
-counts: {techs: 1, endpoints: 16}
+counts: {techs: 1, endpoints: 17}
 endpoints:
+  - url: "/health"
+    method: "GET"
   - url: "/api/users"
     method: "GET"
   - url: "/api/users/{id}"

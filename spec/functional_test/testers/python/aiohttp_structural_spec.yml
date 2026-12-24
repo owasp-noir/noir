@@ -1,0 +1,12 @@
+fixture: fixtures/python/aiohttp_structural/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/api/items/{id}"
+    method: "POST"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "name", type: "json"}
+  - url: "/api/ping"
+    method: "GET"
+    params:
+      - {name: "X-Check", type: "header"}

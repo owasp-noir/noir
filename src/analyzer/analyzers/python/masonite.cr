@@ -118,82 +118,49 @@ module Analyzer::Python
 
     private def extract_route_endpoints(content : ::String, route_file : ::String) : Array(Endpoint)
       endpoints = [] of Endpoint
-      calls = scan_route_calls(content)
-      return endpoints if calls.empty?
-
+      calls = Noir::PythonSourceIndex.parse(content).calls
       calls.each do |call|
-        next if call.verb == "group" # groups only contribute a prefix to their children
-
+        next unless call.receiver == "Route" && ROUTE_CALL_VERBS.includes?(call.name)
+        next if call.name == "group"
         prefix = accumulated_prefix(call, calls)
-
-        case call.verb
-        when "get", "post", "put", "patch", "delete", "options"
-          args = split_python_arguments(call.args)
-          next if args.size < 2
-          url = route_string_arg(args, 0, "url")
-          next unless url
-          endpoints.concat build_endpoints_for_route(prefix, url, HTTP_VERB_METHODS[call.verb], args[1]?, route_file, call.line)
-        when "any"
-          args = split_python_arguments(call.args)
-          next if args.size < 2
-          url = route_string_arg(args, 0, "url")
-          next unless url
-          endpoints.concat build_endpoints_for_route(prefix, url, ANY_METHODS, args[1]?, route_file, call.line)
-        when "match"
-          args = split_python_arguments(call.args)
-          next if args.size < 3
-          methods = args[0].scan(/[rf]?['"]([A-Za-z]+)['"]/).map(&.[1].upcase)
-          next if methods.empty?
-          url = route_string_arg(args, 1, "url")
-          next unless url
-          endpoints.concat build_endpoints_for_route(prefix, url, methods, args[2]?, route_file, call.line)
-        when "resource"
-          args = split_python_arguments(call.args)
-          next if args.size < 2
-          base = Helper.extract_python_string(args[0])
-          controller = Helper.extract_python_string(args[1])
-          next unless base && controller
-          RESOURCE_ACTIONS.each do |(methods, suffix, action)|
-            endpoints.concat build_endpoints_for_route(prefix, "#{base}#{suffix}", methods, "#{controller}@#{action}", route_file, call.line)
+        line = call.row + 1
+        case call.name
+        when "resource", "api"
+          base = call.argument(0, "base_url").try(&.literal) || next
+          controller = call.argument(1, "controller").try(&.literal) || next
+          actions = call.name == "api" ? API_RESOURCE_ACTIONS : RESOURCE_ACTIONS
+          actions.each do |methods, suffix, action|
+            endpoints.concat build_endpoints_for_route(prefix, "#{base}#{suffix}", methods, "#{controller}@#{action}", route_file, line)
           end
-        when "api"
-          args = split_python_arguments(call.args)
-          next if args.size < 2
-          base = Helper.extract_python_string(args[0])
-          controller = Helper.extract_python_string(args[1])
-          next unless base && controller
-          API_RESOURCE_ACTIONS.each do |(methods, suffix, action)|
-            endpoints.concat build_endpoints_for_route(prefix, "#{base}#{suffix}", methods, "#{controller}@#{action}", route_file, call.line)
-          end
-        when "view"
-          args = split_python_arguments(call.args)
-          next if args.empty?
-          url = route_string_arg(args, 0, "url")
-          next unless url
-          endpoints.concat build_endpoints_for_route(prefix, url, ["GET"], nil, route_file, call.line)
-        when "redirect", "permanent_redirect"
-          args = split_python_arguments(call.args)
-          next if args.empty?
-          url = route_string_arg(args, 0, "url")
-          next unless url
-          endpoints.concat build_endpoints_for_route(prefix, url, ["GET"], nil, route_file, call.line)
+        when "view", "redirect", "permanent_redirect"
+          url = call.argument(0, "url").try(&.literal) || next
+          endpoints.concat build_endpoints_for_route(prefix, url, ["GET"], nil, route_file, line)
+        else
+          position = call.name == "match" ? 1 : 0
+          methods = case call.name
+                    when "match"
+                      call.argument(0, "methods").try(&.strings).try(&.map(&.upcase))
+                    when "any" then ANY_METHODS
+                    else            HTTP_VERB_METHODS[call.name]?
+                    end
+          next if methods.nil? || methods.empty?
+          url = call.argument(position, "url").try(&.literal) || next
+          controller = call.argument(position + 1, "controller") || next
+          endpoints.concat build_endpoints_for_route(prefix, url, methods, controller.value, route_file, line)
         end
       end
-
       endpoints
     end
 
-    # `args[index]` as a plain string literal, falling back to a
-    # `keyword=` spelling of the same positional slot (rare, but cheap
-    # to support).
-    private def route_string_arg(args : Array(::String), index : Int32, keyword : ::String) : ::String?
-      arg = args[index]?
-      return unless arg
-      Helper.extract_python_string(arg) || begin
-        if m = arg.strip.match(/\A#{Regex.escape(keyword)}\s*=\s*(.+)\z/m)
-          Helper.extract_python_string(m[1])
-        end
+    # Follow enclosing calls through nested Route.group lists.
+    private def accumulated_prefix(call : Noir::PythonSourceIndex::Call, calls : Array(Noir::PythonSourceIndex::Call)) : ::String
+      chain = [] of ::String
+      while parent = call.parent
+        call = calls[parent]
+        next unless call.receiver == "Route" && call.name == "group"
+        call.args.find(&.keyword.==("prefix")).try(&.literal).try { |prefix| chain << prefix }
       end
+      chain.reverse.reduce("") { |acc, part| Helper.normalized_join(acc, part) }
     end
 
     private def build_endpoints_for_route(prefix : ::String,
@@ -234,22 +201,11 @@ module Analyzer::Python
       return unless filepath
 
       content = read_file_content(filepath)
-      class_start_index = content.index(/class\s+#{Regex.escape(class_name)}\s*[\(:]/)
-      return unless class_start_index
-
-      class_codeblock = parse_code_block(content[class_start_index..])
-      return unless class_codeblock
-
-      class_lines = class_codeblock.split("\n")
-      def_re = /^\s*(?:async\s+)?def\s+#{Regex.escape(method_name)}\s*\(/
-      def_offset = class_lines.index(&.matches?(def_re))
-      return unless def_offset
-
-      method_block = parse_code_block(class_lines[def_offset..])
-      return unless method_block
-
-      body_start_line = content[0, class_start_index].count('\n')
-      definition_line = body_start_line + def_offset + 1
+      syntax = Noir::PythonSourceIndex.parse(content)
+      klass = syntax.classes.find(&.name.==(class_name)) || return
+      function = syntax.functions.find { |decl| decl.scope == klass.row && decl.name == method_name } || return
+      method_block = content.lines[function.row..function.end_row].join('\n')
+      definition_line = function.row + 1
 
       details = Details.new(PathInfo.new(filepath, definition_line))
       endpoint = Endpoint.new(url, http_method, [] of Param, details)
@@ -258,7 +214,7 @@ module Analyzer::Python
 
       build_callees_from(
         method_block,
-        body_start_line + def_offset,
+        function.row,
         filepath,
         definition_base_path: @masonite_base_path,
         source: content
@@ -312,7 +268,6 @@ module Analyzer::Python
       cache_key = "#{preferred_base}::#{class_name}"
       return @controller_file_cache[cache_key] if @controller_file_cache.has_key?(cache_key)
 
-      class_re = /^\s*class\s+#{Regex.escape(class_name)}\s*[\(:]/
       target_basename = "#{class_name}.py"
 
       candidates = python_source_files.select do |file|
@@ -330,7 +285,7 @@ module Analyzer::Python
       end
 
       found = candidates.find do |file|
-        read_file_content(file).each_line.any?(&.matches?(class_re))
+        Noir::PythonSourceIndex.parse(read_file_content(file)).classes.any?(&.name.==(class_name))
       rescue
         false
       end
@@ -352,14 +307,18 @@ module Analyzer::Python
         params << Param.new(name, "", type) if seen.add?(key)
       end
 
-      body.scan(/\brequest\.input\(\s*[rf]?['"]([^'"]+)['"]/) { |m| record.call(m[1], "query") }
-      body.scan(/\brequest\.param\(\s*[rf]?['"]([^'"]+)['"]/) { |m| record.call(m[1], "path") }
-      body.scan(/\brequest\.cookie\(\s*[rf]?['"]([^'"]+)['"]/) { |m| record.call(m[1], "cookie") }
-      body.scan(/\brequest\.header\(\s*[rf]?['"]([^'"]+)['"]/) { |m| record.call(m[1], "header") }
-      body.scan(/\brequest\.only\(([^)]*)\)/) do |m|
-        m[1].scan(/[rf]?['"]([^'"]+)['"]/) { |inner| record.call(inner[1], "query") }
+      types = {"input" => "query", "param" => "path", "cookie" => "cookie", "header" => "header"}
+      Noir::PythonSourceIndex.parse(body).calls.each do |call|
+        next unless call.receiver == "request" || call.receiver.ends_with?(".request")
+        if call.name == "only"
+          call.args.each do |arg|
+            arg.literal.try { |key| record.call(key, "query") }
+            arg.strings.try(&.each { |key| record.call(key, "query") })
+          end
+        elsif type = types[call.name]?
+          call.argument(0, "key").try(&.literal).try { |key| record.call(key, type) }
+        end
       end
-
       params
     end
 
@@ -398,140 +357,7 @@ module Analyzer::Python
     end
 
     private def static_asset_mappings(content : ::String) : Array(Tuple(::String, ::String))
-      mappings = [] of Tuple(::String, ::String)
-      start = content.index(/\bSTATICFILES\s*=\s*\{/)
-      return mappings unless start
-
-      brace_index = content.index('{', start)
-      return mappings unless brace_index
-
-      close_index = matching_close(content, brace_index, '{', '}')
-      return mappings unless close_index
-
-      block = content[(brace_index + 1)...close_index]
-      block.scan(/['"]([^'"]+)['"]\s*:\s*['"]([^'"]*)['"]/) do |m|
-        mappings << {m[1], m[2]}
-      end
-
-      mappings
-    end
-
-    # ---- Route.* call-site scanning -----------------------------------
-
-    private record MasoniteCall, verb : ::String, args : ::String, start_pos : Int32, end_pos : Int32, line : Int32
-
-    # Flat scan for every `Route.<verb>(...)` call in the file (nested or
-    # not — a call inside a `Route.group([...])` list is found here too,
-    # at its own byte range). Nesting is later recovered from those byte
-    # ranges in `accumulated_prefix`, which avoids needing a recursive
-    # parse of the (possibly deeply nested) route-list literal.
-    private def scan_route_calls(content : ::String) : Array(MasoniteCall)
-      calls = [] of MasoniteCall
-      lines = content.lines
-      docstrings = Helper.docstring_line_flags(lines)
-
-      content.scan(/\bRoute\.([A-Za-z_][A-Za-z0-9_]*)\s*\(/) do |m|
-        verb = m[1]
-        next unless ROUTE_CALL_VERBS.includes?(verb)
-
-        match_start = m.begin(0)
-        line = content[0, match_start].count('\n') + 1
-        line_idx = line - 1
-
-        if docstrings[line_idx]? || lines[line_idx]?.try(&.lstrip.starts_with?("\"\"\"")) || lines[line_idx]?.try(&.lstrip.starts_with?("'''"))
-          next
-        end
-
-        if line_text = lines[line_idx]?
-          col = match_start - (content[0, match_start].rindex('\n') || -1) - 1
-          if col > 0 && line_text[0, Math.min(col, line_text.size)].includes?('#')
-            next
-          end
-        end
-
-        open_index = m.end(0) - 1
-        close_index = matching_close(content, open_index, '(', ')')
-        next unless close_index
-
-        args_text = content[(open_index + 1)...close_index]
-        calls << MasoniteCall.new(verb, args_text, m.begin(0), close_index, line)
-      end
-
-      calls
-    end
-
-    # The nearest-enclosing `Route.group(...)` call's contributed prefix
-    # chain, outermost first, joined into one normalized path prefix.
-    private def accumulated_prefix(call : MasoniteCall, calls : Array(MasoniteCall)) : ::String
-      chain = [] of ::String
-      current = immediate_parent(call, calls)
-      while current
-        chain << group_prefix(current)
-        current = immediate_parent(current, calls)
-      end
-
-      chain.reverse.reduce("") { |acc, part| Helper.normalized_join(acc, part) }
-    end
-
-    private def immediate_parent(call : MasoniteCall, calls : Array(MasoniteCall)) : MasoniteCall?
-      enclosing = calls.select do |candidate|
-        candidate.verb == "group" && candidate.start_pos < call.start_pos && candidate.end_pos > call.end_pos
-      end
-      return if enclosing.empty?
-
-      enclosing.min_by { |candidate| candidate.end_pos - candidate.start_pos }
-    end
-
-    private def group_prefix(call : MasoniteCall) : ::String
-      text = call.args
-      list_open = text.index('[')
-      list_close = list_open ? matching_close(text, list_open, '[', ']') : nil
-      tail = list_close ? text[(list_close + 1)..] : text
-
-      if m = tail.match(/\bprefix\s*=\s*[rf]?['"]([^'"]*)['"]/)
-        m[1]
-      else
-        ""
-      end
-    end
-
-    # Index of the delimiter matching `open_char` at `open_index`,
-    # skipping delimiters inside single/double-quoted strings (with
-    # backslash-escape tracking). Triple-quoted strings are not
-    # modeled — route registration call sites never contain one.
-    private def matching_close(text : ::String, open_index : Int32, open_char : Char, close_char : Char) : Int32?
-      depth = 1
-      i = open_index + 1
-      in_quote : Char? = nil
-      escaped = false
-
-      while i < text.size
-        ch = text[i]
-        if in_quote
-          if escaped
-            escaped = false
-          elsif ch == '\\'
-            escaped = true
-          elsif ch == in_quote
-            in_quote = nil
-          end
-          i += 1
-          next
-        end
-
-        case ch
-        when '\'', '"'
-          in_quote = ch
-        when open_char
-          depth += 1
-        when close_char
-          depth -= 1
-          return i if depth == 0
-        end
-        i += 1
-      end
-
-      nil
+      Noir::PythonSourceIndex.string_mapping(content, "STATICFILES")
     end
   end
 end

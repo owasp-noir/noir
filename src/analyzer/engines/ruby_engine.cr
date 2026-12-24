@@ -1,28 +1,11 @@
+require "../../miniparsers/ruby_route_extractor"
 require "../../models/analyzer"
 require "../../miniparsers/ruby_callee_extractor"
 require "../../miniparsers/extraction_result_cache"
-require "../../utils/jvm_delimiter"
-require "../../utils/top_level_split"
 require "../../utils/text_file"
 
 module Analyzer::Ruby
-  # Request body variables tracked while a controller or route block is
-  # scanned. Rails and Sinatra share the same JSON body access idioms.
-  class RubyJsonBody
-    getter raw = Set(String).new
-    getter parsed = Set(String).new
-  end
-
   abstract class RubyEngine < Analyzer
-    HTTP_VERBS = ["get", "post", "put", "delete", "patch", "head", "options"]
-
-    # Crystal recompiles an interpolated regex literal on every evaluation
-    # (a full PCRE2 JIT compile). The verb set is fixed, so precompile the
-    # `<verb> "<path>"` matchers once at load time.
-    VERB_ROUTE_PATTERNS = HTTP_VERBS.map do |verb|
-      {verb, /^#{verb}\s*\(?\s*['"](.+?)['"]/}
-    end
-
     # Minitest's `*_test.rb` and RSpec's `*_spec.rb` conventions are
     # rigid in Ruby — `rake test` / `mri test` only run files matching
     # the first, and `rspec` discovers the second. Production Ruby
@@ -104,41 +87,12 @@ module Analyzer::Ruby
       nil
     end
 
-    # Match the `<verb> "<path>"` idiom on a single line and return the first
-    # endpoint found, or an empty endpoint if none match. Shared by Hanami
-    # and Sinatra (Rails uses a different per-line-multi-match shape).
+    # Compatibility entry point for callers passing just the opening line.
     def line_to_endpoint(content : String, details : Details? = nil) : Endpoint
-      # Anchor the verb to the start of the (stripped) line so a
-      # string literal that happens to *contain* a DSL verb stays
-      # out — `hint = "Try get '/from-string' do ... end"` was
-      # picking up `/from-string` as a real route pre-fix. Anything
-      # the Sinatra/Hanami DSL accepts is invoked at statement
-      # start (possibly after a block opener), so this is a tight
-      # constraint without false-negatives in the bundled fixtures.
-      leading = content.lstrip
-      VERB_ROUTE_PATTERNS.each do |verb, verb_pattern|
-        next if !leading.starts_with?(verb)
-        next if leading.size > verb.size && (leading[verb.size].alphanumeric? || leading[verb.size] == '_')
-
-        if m = leading.match(verb_pattern)
-          path = normalize_ruby_interpolation(m[1])
-          # Sinatra/Hanami route patterns are always rooted at `/` (or an
-          # interpolated `{prefix}` segment). The verb words double as
-          # ordinary Ruby methods — ActiveRecord migrations run
-          # `delete "DELETE FROM articles WHERE ..."`, HTTP clients call
-          # `post "https://..."`, etc. — so a string argument that isn't a
-          # rooted path is not a route. Without this guard the Sinatra
-          # analyzer (which scans every `.rb` file) turned raw SQL into
-          # phantom `DELETE /DELETE FROM ...` endpoints.
-          next unless path.starts_with?('/') || path.starts_with?('{')
-          if details
-            return Endpoint.new(path, verb.upcase, details)
-          else
-            return Endpoint.new(path, verb.upcase)
-          end
-        end
-      end
-      Endpoint.new("", "")
+      source = content.rstrip.ends_with?(" do") ? "#{content}\nend" : content
+      route = Noir::RubyRouteExtractor.extract(source).first? || return Endpoint.new("", "")
+      verb = route.methods.first
+      details ? Endpoint.new(route.path, verb, details) : Endpoint.new(route.path, verb)
     end
 
     # Rails, Hanami and Sinatra all spell a route `get "/books" …`, and every
@@ -152,249 +106,30 @@ module Analyzer::Ruby
     # else's. There is deliberately no Sinatra equivalent: a Sinatra route
     # file can be a bare `get "/x" do … end` with no framework reference at
     # all, which is why the checks run in this direction only.
-    RAILS_ROUTER_RE  = /\.routes\.draw\b|ActionDispatch::Routing/
-    HANAMI_ROUTER_RE = /Hanami::Rout|Hanami\.app\b|Hanami\.routes\b/
-
     protected def rails_router_source?(source : String) : Bool
-      ruby_router_marker?(source, RAILS_ROUTER_RE)
+      return false unless source.includes?("draw") || source.includes?("ActionDispatch")
+      index = Noir::RubySourceIndex.parse(source)
+      index.constants.includes?("ActionDispatch::Routing") ||
+        index.calls.any? { |call| call.name == "draw" && call.receiver.ends_with?(".routes") }
     end
 
     protected def hanami_router_source?(source : String) : Bool
-      ruby_router_marker?(source, HANAMI_ROUTER_RE)
-    end
-
-    private def ruby_router_marker?(source : String, matcher : Regex) : Bool
-      source.each_line.any? do |raw_line|
-        line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
-        line.scan(matcher).any? { |match| ruby_code_position?(line, match.byte_begin(0)) }
-      end
+      return false unless source.includes?("Hanami")
+      index = Noir::RubySourceIndex.parse(source)
+      index.constants.any?(&.starts_with?("Hanami::Rout")) ||
+        index.calls.any? { |call| call.receiver.lchop("::") == "Hanami" && call.name.in?("app", "routes") }
     end
 
     protected def rails_router_file?(path : String) : Bool
-      rails_router_source?(ruby_source(path))
+      rails_router_source?(read_file_content(path))
     rescue
       false
     end
 
     protected def hanami_router_file?(path : String) : Bool
-      hanami_router_source?(ruby_source(path))
+      hanami_router_source?(read_file_content(path))
     rescue
       false
-    end
-
-    # `request.env["HTTP_USER_AGENT"]` is the `User-Agent` request header.
-    # Other Rack env keys (`REMOTE_ADDR`, `omniauth.auth`, `rack.session`)
-    # are server or middleware state, not anything the client sends.
-    RACK_ENV_HEADER_RE = /request\.env\[\s*['"]HTTP_([^'"]+)['"]\s*\]/
-
-    protected def each_rack_env_header(line : String, &)
-      return unless line.includes?("request.env")
-
-      source = Noir::RubyCalleeExtractor.strip_comment(line, preserve_strings: true)
-      return unless source.includes?("request.env")
-
-      source.scan(RACK_ENV_HEADER_RE) do |m|
-        next unless ruby_code_position?(source, m.byte_begin(0))
-
-        # `HTTP_VERSION` is the server's protocol variable, not a header.
-        next if m[1] == "VERSION"
-        yield m[1].split('_').map(&.capitalize).join('-')
-      end
-    end
-
-    # Param extractors keep quoted keys intact (`params["id"]`), so matching
-    # them against a string-preserving line also sees examples in messages.
-    # Check only candidate matches and reject positions inside ordinary Ruby
-    # strings. Double-quoted interpolation remains executable:
-    # `"#{params[:id]}"` is still a real request read. Takes a byte offset,
-    # including when the candidate comes from Regex::MatchData#byte_begin.
-    protected def ruby_code_position?(source : String, offset : Int32) : Bool
-      return false if offset >= source.bytesize
-
-      quote = 0_u8
-      interpolation_quote = 0_u8
-      escaped = false
-      interpolation_depth = -1
-      interpolation_returns_to_percent = false
-      interpolation_percent_close = 0_u8
-      interpolation_percent_open = 0_u8
-      interpolation_percent_depth = 0
-      interpolation_percent_interpolates = false
-      percent_close = 0_u8
-      percent_open = 0_u8
-      percent_depth = 0
-      percent_interpolates = false
-      index = 0
-
-      while index < offset
-        byte = source.byte_at(index)
-        if percent_close != 0
-          if escaped
-            escaped = false
-          elsif byte == '\\'.ord
-            escaped = true
-          elsif percent_interpolates && byte == '#'.ord && index + 1 < offset && source.byte_at(index + 1) == '{'.ord
-            interpolation_returns_to_percent = true
-            interpolation_percent_close = percent_close
-            interpolation_percent_open = percent_open
-            interpolation_percent_depth = percent_depth
-            interpolation_percent_interpolates = percent_interpolates
-            percent_close = 0_u8
-            percent_open = 0_u8
-            percent_depth = 0
-            percent_interpolates = false
-            interpolation_depth = 0
-            index += 1
-          elsif percent_open != 0 && byte == percent_open
-            percent_depth += 1
-          elsif byte == percent_close
-            if percent_open != 0 && percent_depth > 0
-              percent_depth -= 1
-            else
-              percent_close = 0_u8
-              percent_open = 0_u8
-              percent_interpolates = false
-            end
-          end
-        elsif quote != 0
-          if escaped
-            escaped = false
-          elsif byte == '\\'.ord
-            escaped = true
-          elsif (quote == '"'.ord || quote == '`'.ord) && interpolation_depth < 0 &&
-                byte == '#'.ord && index + 1 < offset &&
-                source.byte_at(index + 1) == '{'.ord
-            interpolation_quote = quote
-            quote = 0_u8
-            interpolation_depth = 0
-            index += 1
-          elsif byte == quote
-            quote = 0_u8
-          end
-        elsif interpolation_depth >= 0
-          if byte == '"'.ord || byte == '\''.ord || byte == '`'.ord
-            quote = byte
-          elsif byte == '{'.ord
-            interpolation_depth += 1
-          elsif byte == '}'.ord
-            if interpolation_depth == 0
-              interpolation_depth = -1
-              if interpolation_returns_to_percent
-                quote = 0_u8
-                percent_close = interpolation_percent_close
-                percent_open = interpolation_percent_open
-                percent_depth = interpolation_percent_depth
-                percent_interpolates = interpolation_percent_interpolates
-                interpolation_returns_to_percent = false
-              else
-                quote = interpolation_quote
-              end
-            else
-              interpolation_depth -= 1
-            end
-          end
-        elsif byte == '"'.ord || byte == '\''.ord || byte == '`'.ord
-          quote = byte
-        elsif byte == '%'.ord && (literal = ruby_percent_literal_at(source, index))
-          percent_open, percent_close, percent_interpolates = literal
-          percent_depth = 0
-          index += 1
-          index += 1 if index < offset && source.byte_at(index).in?('q'.ord, 'Q'.ord, 'w'.ord, 'W'.ord, 'i'.ord, 'I'.ord, 'x'.ord, 'r'.ord, 's'.ord)
-        end
-        index += 1
-      end
-
-      quote == 0 && percent_close == 0
-    end
-
-    private def ruby_percent_literal_at(source : String, index : Int32) : Tuple(UInt8, UInt8, Bool)?
-      cursor = index + 1
-      return unless cursor < source.bytesize
-
-      kind = source.byte_at(cursor)
-      typed = kind.in?('q'.ord, 'Q'.ord, 'w'.ord, 'W'.ord, 'i'.ord, 'I'.ord, 'x'.ord, 'r'.ord, 's'.ord)
-      cursor += 1 if typed
-      return unless cursor < source.bytesize
-
-      opening = source.byte_at(cursor)
-      opening_char = opening.unsafe_chr
-      return if opening_char.ascii_whitespace? || opening_char.alphanumeric? || opening_char == '_'
-
-      closing = case opening
-                when '('.ord then ')'.ord
-                when '['.ord then ']'.ord
-                when '{'.ord then '}'.ord
-                when '<'.ord then '>'.ord
-                else              opening
-                end
-      interpolates = !typed || kind.in?('Q'.ord, 'W'.ord, 'I'.ord, 'x'.ord, 'r'.ord)
-      {opening.to_u8, closing.to_u8, interpolates}
-    end
-
-    # Return the body and closing byte offset of a typed percent literal such
-    # as `%r{...}` or `%i[...]`. Paired delimiters nest, escaped delimiters do
-    # not close the literal, and delimiters inside a regexp character class
-    # are ignored. Regexp lookbehind syntax inside `%r<...>` is not mistaken
-    # for a nested angle delimiter. Reusing one balanced reader avoids each
-    # Ruby DSL carrying a different (usually non-nesting) percent-literal regex.
-    protected def ruby_percent_literal_body(source : String, index : Int32, kind : Char) : Tuple(String, Int32)?
-      return if index < 0 || index + 2 >= source.bytesize
-      return unless source.byte_at(index) == '%'.ord && source.byte_at(index + 1) == kind.ord
-
-      opening = source.byte_at(index + 2)
-      opening_char = opening.unsafe_chr
-      return if opening_char.ascii_whitespace? || opening_char.ascii_alphanumeric? || opening_char == '_' || opening_char == '='
-
-      closing = case opening
-                when '('.ord then ')'.ord
-                when '['.ord then ']'.ord
-                when '{'.ord then '}'.ord
-                when '<'.ord then '>'.ord
-                else              opening
-                end
-      paired = opening != closing
-      depth = 1
-      escaped = false
-      in_character_class = false
-      body_start = index + 3
-      cursor = body_start
-
-      while cursor < source.bytesize
-        byte = source.byte_at(cursor)
-        if escaped
-          escaped = false
-        elsif byte == '\\'.ord
-          escaped = true
-        elsif kind == 'r' && opening != '['.ord && byte == '['.ord
-          in_character_class = true
-        elsif in_character_class
-          in_character_class = false if byte == ']'.ord
-        elsif paired && byte == opening && !ruby_percent_lookbehind_open?(source, cursor, kind, opening)
-          depth += 1
-        elsif byte == closing
-          depth -= 1
-          return {source.byte_slice(body_start, cursor - body_start), cursor} if depth == 0
-        end
-        cursor += 1
-      end
-
-      nil
-    end
-
-    private def ruby_percent_lookbehind_open?(source : String, index : Int32, kind : Char, opening : UInt8) : Bool
-      kind == 'r' && opening == '<'.ord && index > 0 && index + 1 < source.bytesize &&
-        source.byte_at(index - 1) == '?'.ord && source.byte_at(index + 1).in?('='.ord, '!'.ord)
-    end
-
-    # Check a precompiled matcher against Ruby code, ignoring hits in string
-    # literals. Callers that need comment handling should pass comment-stripped
-    # source; scanning one line at a time also preserves line-anchored regexes.
-    protected def ruby_code_matches?(source : String, matcher : Regex) : Bool
-      return false unless content_matches?(source, matcher)
-
-      source.each_line.any? do |line|
-        line.scan(matcher).any? { |match| ruby_code_position?(line, match.byte_begin(0)) }
-      end
     end
 
     # Ruby's `"#{expr}"` interpolation in a route literal — e.g.
@@ -433,43 +168,6 @@ module Analyzer::Ruby
       roots
     end
 
-    # String#lines omits line-feed bytes, while source-position helpers use
-    # byte offsets into the original buffer. Keep offsets aligned across
-    # LF and CRLF input, both of which String#lines removes from each entry.
-    protected def ruby_line_offsets(source : String, lines : Array(String)) : Array(Int32)
-      offsets = [] of Int32
-      offset = 0
-      lines.each do |line|
-        offsets << offset
-        offset += line.bytesize
-        if offset < source.bytesize && source.byte_at(offset) == '\r'.ord
-          offset += 1
-          offset += 1 if offset < source.bytesize && source.byte_at(offset) == '\n'.ord
-        elsif offset < source.bytesize && source.byte_at(offset) == '\n'.ord
-          offset += 1
-        end
-      end
-      offsets
-    end
-
-    # Sinatra and Padrino only emit routes from lines that begin with an HTTP
-    # verb. Most Ruby files contain no such line, so check the whole buffer
-    # once before allocating line arrays, folding calls or stripping comments.
-    # Sinatra also accepts `route :get, ...`; Padrino's parser does not.
-    RUBY_HTTP_ROUTE_CANDIDATE_RE    = /(?:\A|\n)[ \t]*(?:get|post|put|delete|patch|head|options)\b/
-    RUBY_SINATRA_ROUTE_CANDIDATE_RE = Regex.union(
-      RUBY_HTTP_ROUTE_CANDIDATE_RE,
-      /(?:\A|\n)[ \t]*route\b/,
-    )
-
-    protected def ruby_http_route_candidate?(source : String) : Bool
-      content_matches?(source, RUBY_HTTP_ROUTE_CANDIDATE_RE)
-    end
-
-    protected def ruby_sinatra_route_candidate?(source : String) : Bool
-      content_matches?(source, RUBY_SINATRA_ROUTE_CANDIDATE_RE)
-    end
-
     # Walk Ruby sources (`.rb` / `.ru`) in parallel. Used by analyzers
     # that scan the whole tree (Sinatra, Grape, Roda, WEBrick);
     # Rails/Hanami target specific config files directly. Candidates
@@ -485,107 +183,17 @@ module Analyzer::Ruby
       scan_files(get_files_by_extensions(RUBY_SOURCE_EXTENSIONS), &block)
     end
 
-    JSON_BODY_ASSIGN_RE     = /(?<![\w.@$])([a-z_]\w*)\s*(\|\|=|=(?![=~>]))/
-    JSON_BODY_PARSED_VAR_RE = /(?<![\w.@$])([a-z_]\w*)\b/
-    JSON_BODY_RAW_RE        = /\Arequest\.body\.read\b(?:\(\s*\))?/
-    JSON_BODY_PARSE_RE      = /(?<![\w.:])(?:::)?JSON\.parse!?\s*(\()\s*(request\.body\.read\b(?:\(\s*\))?|[a-z_]\w*)\s*(?=[,)])/
-    JSON_BODY_KEY_RE        = /\A\s*(?:\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]|\.(?:fetch|dig)\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])\s*(?=[,)]))/
-    JSON_BODY_RHS_END_RE    = /\A\s*(?:\z|[})]|\b(?:end|if|unless)\b)/
-    JSON_BODY_STATEMENTS    = Noir::TopLevelSplit::Rules.new
-
-    protected def ruby_json_body_params(line : String, body : RubyJsonBody) : Array(Param)
-      params = [] of Param
-      return params if body.raw.empty? && body.parsed.empty? && !line.includes?("JSON") && !line.includes?("request.body")
-
-      statements = line.includes?(';') ? Noir::TopLevelSplit.split(line, ';', JSON_BODY_STATEMENTS) : [line]
-      statements.each do |statement|
-        masked = Noir::RubyCalleeExtractor.strip_comment(statement)
-        assignment = JSON_BODY_ASSIGN_RE.match(masked)
-        parsed_rhs = false
-
-        # Read existing parsed values before updating an assignment so
-        # `data = data["customer"]` still reads the old data object.
-        if body.parsed.any? { |var| statement.includes?(var) }
-          references = Hash(String, Array(Int32)).new
-          statement.scan(JSON_BODY_PARSED_VAR_RE) do |match|
-            next unless ruby_code_position?(statement, match.byte_begin(0))
-
-            name = match[1]
-            next unless body.parsed.includes?(name)
-            (references[name] ||= [] of Int32) << match.end(0)
-          end
-          body.parsed.each do |var|
-            if offsets = references[var]?
-              offsets.each { |offset| add_ruby_json_key(params, statement[offset..]) }
-            end
-          end
-        end
-
-        masked.scan(JSON_BODY_PARSE_RE) do |match|
-          source = match[2]
-          next unless source.starts_with?("request.body.read") || body.raw.includes?(source)
-          next unless close = Noir::JvmDelimiter.find_matching_delimiter(masked, match.begin(1), '(', ')')
-          add_ruby_json_key(params, statement[(close + 1)..])
-          if assignment && match.begin(0) >= assignment.end(0) && masked[assignment.end(0)...match.begin(0)].blank?
-            parsed_rhs = masked[(close + 1)..].matches?(JSON_BODY_RHS_END_RE)
-          end
-        end
-
-        next unless assignment
-        name = assignment[1]
-        next if assignment[2] == "||=" && (body.raw.includes?(name) || body.parsed.includes?(name))
-
-        rhs = masked[assignment.end(0)..].lstrip
-        raw = JSON_BODY_RAW_RE.match(rhs)
-        body.raw.delete(name)
-        body.parsed.delete(name)
-        body.raw << name if raw && rhs[raw.end(0)..].matches?(JSON_BODY_RHS_END_RE)
-        body.parsed << name if parsed_rhs
-      end
-      params
-    end
-
-    private def add_ruby_json_key(params : Array(Param), suffix : String)
-      if match = JSON_BODY_KEY_RE.match(suffix)
-        name = (match[1]? || match[2]? || match[3]? || match[4]?).to_s
-        params << Param.new(name, "", "json")
-      end
-    end
-
-    # The file's text with the parts Ruby never runs blanked out: `=begin` …
-    # `=end` block comments, heredoc bodies, and everything after `__END__`.
-    # Every line keeps its place (blanked lines become empty), so line
-    # numbers and per-line walks are unaffected. Ruby analyzers read sources
-    # through this instead of `read_file_content`.
-    protected def ruby_source(path : String) : String
-      content = read_file_content(path)
-      return content unless RubyEngine.non_code_hint?(path, content)
-
-      cached = @@non_code_hints_mutex.synchronize { @@masked_sources[path]? }
-      return cached if cached
-
-      masked = RubyEngine.mask_hinted(content)
-      @@non_code_hints_mutex.synchronize { @@masked_sources[path] ||= masked }
-    end
-
     EVAL_CALL_RE          = /(?:\b|_)eval\b/
     RUBY_NON_CODE_HINT_RE = /^=begin|^__END__|<<[~-]?["'`]?[A-Za-z_]/m
 
-    # Whether `path` can hold anything `mask_non_code` blanks out, decided
-    # once per file for every Ruby analyzer. Each of them (Rails, Grape,
-    # Sinatra, the CLI, ActionCable, GraphQL, …) used to run this
-    # whole-file regex on every `.rb` file again; on gitlab it was the
-    # largest single cost of the analysis phase. The hint cache stays a Bool
-    # for every file; only files that need masking retain their masked source,
-    # shared by the Ruby analyzers for the duration of the scan.
+    # Preserve the line-oriented masking API for existing callers. AST
+    # consumers use the original source, including its byte offsets.
     @@non_code_hints = Hash(String, Bool).new
-    @@masked_sources = Hash(String, String).new
     @@non_code_hints_mutex = Mutex.new
 
     Noir::ExtractionResultCache.register_clearer do
       @@non_code_hints_mutex.synchronize do
         @@non_code_hints.clear
-        @@masked_sources.clear
       end
     end
 
@@ -802,69 +410,6 @@ module Analyzer::Ruby
 
     protected def attach_ruby_callees(endpoint : Endpoint, callees : Array(Noir::RubyCalleeExtractor::Entry))
       Noir::RubyCalleeExtractor.attach_to(endpoint, callees)
-    end
-
-    protected def attach_do_block_callees(endpoint : Endpoint, lines : Array(String), index : Int32, path : String)
-      if block = extract_ruby_do_block(lines, index)
-        body, body_start_line = block
-        callees = Noir::RubyCalleeExtractor.callees_for_body(body, path, body_start_line)
-        attach_ruby_callees(endpoint, callees)
-      end
-    end
-
-    protected def extract_ruby_do_block(lines : Array(String), start_index : Int32) : Tuple(String, Int32)?
-      return if start_index >= lines.size
-
-      start_line = Noir::RubyCalleeExtractor.strip_comment(lines[start_index]).strip
-      match = start_line.match(/\bdo\b(?:\s*\|[^|]*\|)?(.*)$/)
-      return unless match
-
-      body_lines = [] of String
-      body_start_line = start_index + 2
-      depth = 1
-      tail = match[1].strip
-      tail = tail[1, tail.size - 1].strip if tail.starts_with?(";")
-
-      unless tail.empty?
-        body_start_line = start_index + 1
-        if m = tail.match(/^(.*?)(?:;\s*)?end\b/)
-          return {m[1].strip, body_start_line}
-        end
-
-        body_lines << tail
-        depth += ruby_do_block_open_delta(tail)
-      end
-
-      index = start_index + 1
-      while index < lines.size
-        raw_body_line = lines[index]
-        body_line = Noir::RubyCalleeExtractor.strip_comment(raw_body_line).strip
-
-        if ruby_closes_block?(body_line)
-          depth -= 1
-          break if depth == 0
-          body_lines << raw_body_line
-          index += 1
-          next
-        end
-
-        body_lines << raw_body_line
-        depth += ruby_do_block_open_delta(body_line)
-        index += 1
-      end
-
-      {body_lines.join("\n"), body_start_line}
-    end
-
-    protected def ruby_do_block_open_delta(line : String) : Int32
-      return 0 if line.empty?
-      return 1 if line.match(/\bdo\b/) && !line.match(/\bend\b/)
-      return 1 if line.match(/(?:^|=[^=>])\s*(if|unless|case|begin|while|until|for|class|module|def)\b/) && !line.match(/\bend\b/)
-      0
-    end
-
-    private def ruby_closes_block?(line : String) : Bool
-      !!line.match(/^end\b/)
     end
   end
 end

@@ -1,6 +1,8 @@
 fixture: fixtures/scala/akka/
-counts: {techs: 1, endpoints: 18}
+counts: {techs: 1, endpoints: 19}
 endpoints:
+  - url: "/health"
+    method: "GET"
   - url: "/hello"
     method: "GET"
   - url: "/users/{userId}"

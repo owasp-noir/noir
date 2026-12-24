@@ -13,34 +13,45 @@ ensure
   CodeLocator.instance.reset_files
 end
 
-# One unrelated source file with a multi-megabyte single line blows PCRE2's
+# One unrelated source file with a multi-megabyte single line can blow PCRE2's
 # match limit in a whole-file regex. That used to raise out of the analyzer
 # and the tech-level rescue dropped every endpoint the tech had found.
 describe "oversized single-line source isolation" do
   before_each { Noir::SkippedFiles.clear }
   after_each { Noir::SkippedFiles.clear }
 
-  {
-    "python_flask" => {"app.py", %(from flask import Flask\napp = Flask(__name__)\n\n@app.route("/ok")\ndef ok():\n    return "ok"\n),
-                       "data.py", "B = \"%s\"\n"},
-    "lua_lor" => {"app.lua", %(local lor = require("lor.index")\nlocal app = lor()\napp:get("/ok", function(req, res, next) res:send("ok") end)\napp:run()\n),
-                  "data.lua", "local B = \"use %s\"\n"},
-  }.each do |tech, (app_name, app_source, data_name, data_template)|
-    it "skips only the oversized file for #{tech}" do
-      root = File.tempname("noir-#{tech}-big-line")
-      begin
-        Dir.mkdir_p(root)
-        File.write(File.join(root, app_name), app_source)
-        File.write(File.join(root, data_name), data_template % ("x" * 6_000_000))
+  it "skips only the oversized file for python_flask" do
+    root = File.tempname("noir-python_flask-big-line")
+    begin
+      Dir.mkdir_p(root)
+      File.write(File.join(root, "app.py"), %(from flask import Flask\napp = Flask(__name__)\n\n@app.route("/ok")\ndef ok():\n    return "ok"\n))
+      File.write(File.join(root, "data.py"), "B = \"%s\"\n" % ("x" * 6_000_000))
 
-        endpoints = scan_tree(root)
+      scan_tree(root).map(&.url).should contain("/ok")
+      failure = Noir::SkippedFiles.failures.find! { |f| f.tech == "python_flask" }
+      failure.message.should contain("data.py")
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
 
-        endpoints.map(&.url).should contain("/ok")
-        failure = Noir::SkippedFiles.failures.find! { |f| f.tech == tech }
-        failure.message.should contain(data_name)
-      ensure
-        FileUtils.rm_rf(root)
-      end
+  it "keeps routes after a large literal and in sibling files for lua_lor" do
+    root = File.tempname("noir-lua_lor-big-line")
+    begin
+      Dir.mkdir_p(root)
+      app = %(local lor = require("lor.index")\nlocal app = lor()\napp:get("/ok", function(req, res, next) res:send("ok") end)\napp:run()\n)
+      File.write(File.join(root, "app.lua"), app)
+      # The call index masks literal bodies before looking for use() calls.
+      # This input used to exhaust the whole-file mount regex's match limit.
+      literal = "local B = \"use %s\"\n" % ("x" * 6_000_000)
+      File.write(File.join(root, "data.lua"), literal + app.sub("/ok", "/after"))
+
+      urls = scan_tree(root).map(&.url)
+      urls.should contain("/ok")
+      urls.should contain("/after")
+      Noir::SkippedFiles.failures.any? { |f| f.tech == "lua_lor" }.should be_false
+    ensure
+      FileUtils.rm_rf(root)
     end
   end
 end

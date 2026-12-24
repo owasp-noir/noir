@@ -1,3 +1,4 @@
+require "../../../miniparsers/groovy_source_index"
 require "../../../models/analyzer"
 require "../../engines/cli_endpoint_support"
 
@@ -5,7 +6,7 @@ module Analyzer::Groovy
   # Surfaces the command-line attack surface of Groovy programs as `cli://`
   # endpoints: the built-in CliBuilder (and picocli @Option), JCommander
   # (@Parameter / addCommand subcommands) and Commons CLI (Option.builder /
-  # addOption), plus System.getenv. Line-scan; attribution for JCommander
+  # addOption), plus System.getenv. Statement-based attribution for JCommander
   # subcommands additionally uses a per-file pre-scan (variable -> class ->
   # command name) so it can resolve both the inline
   # `addCommand("name", new Class())` form and the more common
@@ -45,8 +46,9 @@ module Analyzer::Groovy
     JC_PARAMETER     = /@Parameter\s*\(([^)]*)\)/
     CLASS_DECL       = /\bclass\s+([A-Za-z_]\w*)/
     VAR_NEW_DECL     = /\b[A-Za-z_]\w*\s+([A-Za-z_]\w*)\s*=\s*new\s+([A-Za-z_]\w*)\s*\(/
-    JC_ADD_CMD_STR   = /\.addCommand\s*\(\s*['"]([^'"]+)['"]\s*,\s*new\s+([A-Za-z_]\w*)\s*\(/
-    JC_ADD_CMD_VAR   = /\.addCommand\s*\(\s*['"]([^'"]+)['"]\s*,\s*([A-Za-z_]\w*)\s*\)/
+    JC_ADD_CMD       = /\.addCommand\s*\(/
+    JC_NEW_COMMAND   = /\Anew\s+([A-Za-z_]\w*)\s*\(/
+    JC_COMMAND_NAME  = /\A(['"])([^'"]+)\1\z/
     JC_COMMAND_NAMES = /@Parameters\s*\([^)]*\bcommandNames\s*=\s*\{?\s*['"]([^'"]+)['"]/
 
     # --- Commons CLI ------------------------------------------------------
@@ -63,7 +65,8 @@ module Analyzer::Groovy
         next if file_role(path, CLI_TEST_SOURCES).test?
         next unless File.exists?(path)
         begin
-          content = read_file_content(path)
+          index = Noir::GroovySourceIndex.new(read_file_content(path))
+          content = index.code
           has_clibuilder = content.matches?(MARKERS)
           has_jcommander = content.matches?(JC_MARKER)
           has_commonscli = content.matches?(CLI_MARKER)
@@ -71,22 +74,14 @@ module Analyzer::Groovy
 
           root_url = "cli://#{cli_binary_name(path)}"
           emit_env = !content.matches?(WEB_RE)
-          subcommand_for_class = has_jcommander ? build_subcommand_map(content) : Hash(String, String).new
+          subcommand_for_class = has_jcommander ? build_subcommand_map(index) : Hash(String, String).new
 
-          class_stack = [] of NamedTuple(name: String, depth: Int32)
-          depth = 0
-
-          content.each_line.with_index do |line, index|
-            line_no = index + 1
-
-            if has_jcommander
-              if m = line.match(CLASS_DECL)
-                class_stack << {name: m[1], depth: depth}
-              end
-              depth += line.count('{') - line.count('}')
-              while !class_stack.empty? && depth <= class_stack.last[:depth]
-                class_stack.pop
-              end
+          classes = {} of Int32 => String
+          index.statements.each do |statement|
+            line = statement.text
+            line_no = statement.row
+            if has_jcommander && (open = statement.block) && (m = statement.code.match(CLASS_DECL))
+              classes[open] = m[1]
             end
 
             if has_clibuilder
@@ -106,7 +101,7 @@ module Analyzer::Groovy
             if has_jcommander
               if m = line.match(JC_PARAMETER)
                 if name = picocli_name(m[1])
-                  klass = class_stack.last?.try(&.[:name])
+                  klass = statement.scope.try { |scope| classes[scope]? }
                   cmd = klass ? subcommand_for_class[klass]? : nil
                   target_url = cmd ? "#{root_url}/#{cmd}" : root_url
                   fetch_endpoint(endpoints, target_url, path, line_no).push_param(Param.new(name, "", "flag"))
@@ -143,22 +138,23 @@ module Analyzer::Groovy
     #      where `someVar` was previously assigned via `... someVar = new SomeClass(...)`)
     #   .addCommand(new SomeClass())                         (single-arg, name comes
     #      from that class's own @Parameters(commandNames = "...") annotation)
-    private def build_subcommand_map(content : String) : Hash(String, String)
+    private def build_subcommand_map(index : Noir::GroovySourceIndex) : Hash(String, String)
+      statements = index.statements
       var_class = {} of String => String
-      content.each_line do |line|
-        if m = line.match(VAR_NEW_DECL)
+      statements.each do |statement|
+        if m = statement.code.match(VAR_NEW_DECL)
           var_class[m[1]] = m[2]
         end
       end
 
       subcommand_for_class = {} of String => String
-      content.each_line do |line|
-        if m = line.match(JC_ADD_CMD_STR)
-          subcommand_for_class[m[2]] = m[1]
-        elsif m = line.match(JC_ADD_CMD_VAR)
-          if klass = var_class[m[2]]?
-            subcommand_for_class[klass] = m[1]
-          end
+      statements.each do |statement|
+        statement.code.scan(JC_ADD_CMD) do |call|
+          args = index.arguments(statement.start + call.end(0) - 1)
+          next unless args.size >= 2
+          name = args[0].match(JC_COMMAND_NAME).try(&.[2]) || next
+          klass = args[1].match(JC_NEW_COMMAND).try(&.[1]) || var_class[args[1]]?
+          subcommand_for_class[klass] = name if klass
         end
       end
 
@@ -166,7 +162,8 @@ module Analyzer::Groovy
       # the class's own @Parameters(commandNames = "...") annotation, when
       # present, for classes not already resolved above.
       pending_name = nil
-      content.each_line do |line|
+      statements.each do |statement|
+        line = statement.text
         if m = line.match(JC_COMMAND_NAMES)
           pending_name = m[1]
         elsif m = line.match(CLASS_DECL)

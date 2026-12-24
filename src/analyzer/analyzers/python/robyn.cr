@@ -1,4 +1,4 @@
-require "../../../miniparsers/python_route_extractor"
+require "../../../miniparsers/python_registration_extractor"
 require "../../../miniparsers/python_route_extractor_ts"
 require "../../engines/python_engine"
 
@@ -25,16 +25,6 @@ module Analyzer::Python
     HTTP_METHOD_DECORATORS = %w[get post put patch delete head options trace]
     WEBSOCKET_ATTRIBUTES   = {"websocket" => "GET"}
 
-    # Hoisted out of the per-line loops: an interpolated regex literal
-    # recompiles (PCRE2 JIT) on every evaluation, and these interpolate
-    # only constants. The `.to_s` expansion is byte-identical to the
-    # previous inline form, so matching behaviour is unchanged.
-    ROBYN_INSTANCE_RE = /^\s*(#{PYTHON_VAR_NAME_REGEX})\s*=\s*(?:robyn\.)?Robyn\s*\(/
-    SUBROUTER_RE      = /^\s*(#{PYTHON_VAR_NAME_REGEX})\s*=\s*(?:robyn\.)?SubRouter\s*\((.*)/m
-    INCLUDE_ROUTER_RE = /\b(#{PYTHON_VAR_NAME_REGEX})\.include_router\s*\(\s*(#{PYTHON_VAR_NAME_REGEX})/
-
-    @json_var_regex_cache = Hash(::String, Tuple(Regex, Regex)).new
-
     def analyze
       router_prefixes_by_base = Hash(::String, Hash(::String, ::String)).new
       each_python_source do |path, current_base_path|
@@ -47,14 +37,13 @@ module Analyzer::Python
         next unless file_content.includes?("robyn")
         lines = file_content.lines
 
-        # Capture `name = Robyn(__file__)` and `name = SubRouter(__file__, "/prefix")`
-        # so prefix composition can resolve via include_router below.
-        collect_router_assignments(lines, router_prefixes)
-
-        # `app.include_router(sub_router)` — propagate the SubRouter's
-        # prefix without rewriting the original entry; the SubRouter
-        # already owns its prefix.
-        scan_include_routers(lines, router_prefixes)
+        syntax = Noir::PythonSourceIndex.parse(file_content)
+        functions = syntax.function_rows
+        Noir::PythonRegistrationExtractor.instances(syntax, %w[Robyn SubRouter], "robyn").each do |instance|
+          prefix = instance.call.try(&.argument(1, "prefix")).try(&.literal) if instance.constructor == "SubRouter"
+          router_prefixes[instance.name] = Noir::URLPath.normalize(prefix.to_s, Noir::URLPath::COLON_SEGMENT_ASCII, rooted: false)
+        end
+        scan_include_routers(syntax, router_prefixes)
 
         # Decorator-driven routes via tree-sitter (handles multi-line
         # decorator headers cleanly).
@@ -74,10 +63,11 @@ module Analyzer::Python
             params << Param.new(m[1], "", "path")
           end
 
-          def_index = deco.def_line >= 0 ? deco.def_line : Noir::PythonRouteExtractor.find_def_line(lines, deco.decorator_line)
-          if def_index >= 0 && def_index < lines.size
-            handler_body = extract_function_body(lines, def_index)
-            extract_body_params(handler_body).each { |p| params << p }
+          def_index = deco.def_line
+          if function = functions[def_index]?
+            Noir::TreeSitterPythonRouteExtractor.extract_request_params(function.body, "request", direct_json_method: "json").each do |name, type|
+              params << Param.new(name, "", type)
+            end
           end
 
           details = Details.new(PathInfo.new(path, deco.decorator_line + 1))
@@ -92,63 +82,16 @@ module Analyzer::Python
       result
     end
 
-    # Capture `<name> = (robyn.)?Robyn(...)` and `<name> = (robyn.)?SubRouter(...)`.
-    # Robyn's SubRouter takes the prefix as a positional argument:
-    #   SubRouter(__file__, "/api")
-    private def collect_router_assignments(lines : Array(::String), router_prefixes : Hash(::String, ::String))
-      lines.each_with_index do |line, index|
-        if line.includes?("Robyn") && (m = line.match(ROBYN_INSTANCE_RE))
-          router_prefixes[m[1]] = ""
-        end
-
-        effective_line = if line.includes?("SubRouter") && python_paren_delta(line) > 0
-                           join_until_python_call_closes(lines, index, line)
-                         else
-                           line
-                         end
-        if effective_line.includes?("SubRouter") && (m = effective_line.match(SUBROUTER_RE))
-          name = m[1]
-          tail = m[2]
-          prefix = extract_subrouter_prefix(tail)
-          router_prefixes[name] = Noir::URLPath.normalize(prefix, Noir::URLPath::COLON_SEGMENT_ASCII, rooted: false)
-        end
-      end
-    end
-
-    # SubRouter signature: SubRouter(__file__, "/prefix")
-    # Extract the second positional argument (the prefix string) or fall
-    # back to a `prefix=` keyword if the caller uses one. Returns "" when
-    # no prefix can be resolved from the call site.
-    private def extract_subrouter_prefix(tail : ::String) : ::String
-      if kw = tail.match(/prefix\s*=\s*[rf]?['"]([^'"]*)['"]/)
-        return kw[1]
-      end
-      # Positional form: skip the first argument, take the next string
-      # literal up to the closing paren.
-      args = tail.split(")", 2).first
-      parts = args.split(",", 3)
-      return "" if parts.size < 2
-      if pm = parts[1].strip.match(/^[rf]?['"]([^'"]*)['"]$/)
-        return pm[1]
-      end
-      ""
-    end
-
     # `parent.include_router(child)` composes nested SubRouter prefixes.
     # The root Robyn app usually has an empty prefix, but real apps also
     # nest routers, e.g. `api.include_router(admin)`, which should place
     # `admin` routes under `/api/admin`.
-    private def scan_include_routers(lines : Array(::String), router_prefixes : Hash(::String, ::String))
-      includes = [] of Tuple(::String, ::String)
-
-      lines.each_with_index do |line, index|
-        next unless line.includes?(".include_router(")
-
-        effective_line = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, index, line) : line
-        effective_line.scan(INCLUDE_ROUTER_RE) do |m|
-          next if m.size < 3
-          includes << {m[1], m[2]}
-        end
+    private def scan_include_routers(syntax : Noir::PythonSourceIndex, router_prefixes : Hash(::String, ::String))
+      includes = syntax.calls.compact_map do |call|
+        next unless call.name == "include_router"
+        child = call.argument(0, "router") || next
+        next unless child.kind == "identifier"
+        {call.receiver, child.value}
       end
 
       changed = true
@@ -170,63 +113,6 @@ module Analyzer::Python
           changed = true
         end
       end
-    end
-
-    # Memoized per JSON-variable name (`data`, `body`, ...): the patterns
-    # interpolate a discovered name so they can't be class constants, but
-    # handler bodies reuse the same few names across a whole project.
-    private def json_var_regexes(var : ::String) : Tuple(Regex, Regex)
-      @json_var_regex_cache[var] ||= begin
-        v = Regex.escape(var)
-        {/#{v}\[['"]([^'"]+)['"]\]/,
-         /#{v}\.get\(['"]([^'"]+)['"]/}
-      end
-    end
-
-    # Robyn exposes `request.json()`, `request.query_params`, and
-    # `request.headers` for parameter access. The fixture-level idioms
-    # are bracket / `.get()` access, which is enough to recover the
-    # field names without modelling the full request object.
-    private def extract_body_params(body : ::String) : Array(Param)
-      params = [] of Param
-      seen = Set(::String).new
-
-      record = ->(name : ::String, type : ::String) do
-        key = "#{type}:#{name}"
-        params << Param.new(name, "", type) if seen.add?(key)
-      end
-
-      # `data = request.json()` — collect the variable name, then look up
-      # bracket / `.get(...)` accesses on it.
-      json_vars = [] of ::String
-      body.scan(/([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:await\s+)?request\.json\s*\(\s*\)/) do |m|
-        json_vars << m[1]
-      end
-
-      # Direct one-liners: `request.json()["name"]` /
-      # `request.json().get("name")`.
-      body.scan(/(?:await\s+)?request\.json\s*\(\s*\)\s*\[['"]([^'"]+)['"]\]/) do |m|
-        record.call(m[1], "json")
-      end
-      body.scan(/(?:await\s+)?request\.json\s*\(\s*\)\.get\(['"]([^'"]+)['"]/) do |m|
-        record.call(m[1], "json")
-      end
-
-      json_vars.each do |var|
-        bracket_re, get_re = json_var_regexes(var)
-        body.scan(bracket_re) { |m| record.call(m[1], "json") }
-        body.scan(get_re) { |m| record.call(m[1], "json") }
-      end
-
-      # `request.query_params.get("name")` / `request.query_params["name"]`
-      body.scan(/request\.query_params\.get\(['"]([^'"]+)['"]/) { |m| record.call(m[1], "query") }
-      body.scan(/request\.query_params\[['"]([^'"]+)['"]\]/) { |m| record.call(m[1], "query") }
-
-      # `request.headers.get("X-Foo")` / `request.headers["X-Foo"]`
-      body.scan(/request\.headers\.get\(['"]([^'"]+)['"]/) { |m| record.call(m[1], "header") }
-      body.scan(/request\.headers\[['"]([^'"]+)['"]\]/) { |m| record.call(m[1], "header") }
-
-      params
     end
   end
 end

@@ -45,10 +45,7 @@ module Analyzer::Dart
     # matters for full-stack monorepos, where a Flutter client commonly
     # keeps its UI navigation under `lib/.../routes/` — those widget files
     # must not be reported as HTTP endpoints.
-    ON_REQUEST_FUNCTION_REGEX   = /\b[A-Za-z_]\w*(?:\s*<[^;{}]*>)?\??\s+onRequest\s*\(/
     ON_REQUEST_ASSIGNMENT_REGEX = /\b(?:[A-Za-z_]\w*(?:\s*<[^;{}]*>)?\??\s+|(?:final|var|late|const)\s+)onRequest\s*=/
-    WEBSOCKET_HANDLER_REGEX     = /\bwebSocketHandler\s*\(/
-
     # Crystal recompiles an interpolated regex literal on every evaluation
     # (a full PCRE2 JIT compile) — precompile the fixed verb probes once
     # at load time instead of per handler file.
@@ -94,25 +91,47 @@ module Analyzer::Dart
           # Only files exporting an `onRequest` handler are Dart Frog
           # routes; skip a Flutter client's `routes/` UI files and any
           # other non-route `.dart` that happens to live under `routes/`.
-          cleaned = Noir::DartComments.strip(content)
-          next unless handler = on_request_handler(cleaned)
-          line = Noir::DartCalleeExtractor.line_number_for(cleaned, handler.byte_begin(0))
-
+          index = Noir::DartSourceIndex.new(content)
+          cleaned = index.source
+          handler = index.calls.find { |call| call.name == "onRequest" && !call.scope && index.declaration?(call) }
+          assignment = index.code.match(ON_REQUEST_ASSIGNMENT_REGEX) unless handler
+          if handler
+            start = handler.start
+            body_offset = handler.close + 1
+          elsif assignment
+            start = assignment.begin(0)
+            body_offset = assignment.end(0)
+          else
+            next
+          end
+          line = index.offsets.line(start)
+          start_byte = index.offsets.byte(body_offset)
+          body_info = Noir::DartCalleeExtractor.extract_body_after(cleaned, start_byte)
           # A `dart_frog_web_socket` route upgrades an HTTP GET; it does
           # not serve the other verbs, so narrow it to GET (rather than the
           # fall-back verb set) and mark the protocol as WebSocket.
-          websocket = websocket_route?(cleaned)
-          handler_body = on_request_body(cleaned)
+          websocket = index.calls.any? { |call| call.name == "webSocketHandler" }
+          handler_body = body_info.try(&.[0])
           dispatch_source = handler_body || cleaned
           methods = websocket ? ["GET"] : detect_methods(dispatch_source)
           # Follow each method arm into its in-file handler when the
           # `onRequest` dispatch is recognizable. This keeps inputs read by
           # `_put` off a separate DELETE endpoint; the handler body remains
           # the fallback scope when its dispatch form is not recognizable.
-          params_by_method = request_params_by_method(cleaned, methods, handler_body)
+          params_by_method = request_params_by_method(index, methods, handler_body)
           fallback_params = params_by_method ? [] of Param : Helper.request_params(dispatch_source)
           body_verbs = methods.any? { |verb| verb != "GET" && verb != "HEAD" }
-          callees = include_callee ? callees_for_on_request(cleaned, path) : [] of Noir::DartCalleeExtractor::Entry
+          callees = [] of Noir::DartCalleeExtractor::Entry
+          if include_callee
+            if assignment
+              end_byte = Noir::DartCalleeExtractor.find_next_code_char(cleaned, ';', start_byte) || cleaned.bytesize
+              rhs = cleaned.byte_slice(start_byte, end_byte - start_byte).strip
+              callees = assignment_callees(rhs, path, line)
+            elsif body_info
+              start_line = Noir::DartCalleeExtractor.line_number_for(cleaned, body_info[1])
+              callees = Noir::DartCalleeExtractor.callees_for_body(body_info[0], path, start_line)
+            end
+          end
           mutex.synchronize do
             methods.each do |verb|
               endpoint = build_endpoint(url, verb, path, line, callees, websocket)
@@ -132,39 +151,6 @@ module Analyzer::Dart
       result
     end
 
-    # A route file whose handler upgrades to a WebSocket. `webSocketHandler`
-    # is the `package:dart_frog_web_socket` entry point.
-    private def websocket_route?(content : String) : Bool
-      source = content.chars
-      code = Noir::DartComments.strip(content, mask_literals: true).chars
-      content.scan(WEBSOCKET_HANDLER_REGEX) do |match|
-        return true if Noir::DartComments.code_at?(source, code, match.begin(0))
-      end
-      false
-    end
-
-    private def on_request_handler(cleaned : String) : Regex::MatchData?
-      on_request_function(cleaned) || on_request_assignment(cleaned)
-    end
-
-    private def on_request_function(cleaned : String) : Regex::MatchData?
-      source = cleaned.chars
-      code = Noir::DartComments.strip(cleaned, mask_literals: true).chars
-      cleaned.scan(ON_REQUEST_FUNCTION_REGEX) do |match|
-        return match if Noir::DartComments.code_at?(source, code, match.begin(0))
-      end
-      nil
-    end
-
-    private def on_request_assignment(cleaned : String) : Regex::MatchData?
-      source = cleaned.chars
-      code = Noir::DartComments.strip(cleaned, mask_literals: true).chars
-      cleaned.scan(ON_REQUEST_ASSIGNMENT_REGEX) do |match|
-        return match if Noir::DartComments.code_at?(source, code, match.begin(0))
-      end
-      nil
-    end
-
     private def build_endpoint(url : String,
                                verb : String,
                                path : String,
@@ -177,40 +163,6 @@ module Analyzer::Dart
       Noir::URLPath.add_params(endpoint, url, Noir::URLPath::BRACE_WORD)
       Noir::DartCalleeExtractor.attach_to(endpoint, callees)
       endpoint
-    end
-
-    private def callees_for_on_request(content : String, path : String) : Array(Noir::DartCalleeExtractor::Entry)
-      match = on_request_function(content)
-      if match
-        open_paren = (match.end(0) || 0) - 1
-        close_paren = Helper.find_matching_paren(content, open_paren)
-        if close_paren
-          start_byte = content.char_index_to_byte_index(close_paren + 1)
-          if start_byte
-            body_info = Noir::DartCalleeExtractor.extract_body_after(content, start_byte)
-            if body_info
-              body, body_start, _ = body_info
-              start_line = Noir::DartCalleeExtractor.line_number_for(content, body_start)
-              return Noir::DartCalleeExtractor.callees_for_body(body, path, start_line)
-            end
-          end
-        end
-      end
-
-      # Assignment form: `Handler onRequest = sharedHandler;` (or
-      # `= fromShelfHandler(router);`). The handler reference itself is
-      # the most useful callee — without this it would be lost entirely.
-      if match = on_request_assignment(content)
-        start_byte = content.char_index_to_byte_index(match.end(0) || 0)
-        if start_byte
-          end_byte = Noir::DartCalleeExtractor.find_next_code_char(content, ';', start_byte) || content.bytesize
-          rhs = content.byte_slice(start_byte, end_byte - start_byte).strip
-          line = Noir::DartCalleeExtractor.line_number_for(content, match.byte_begin(0))
-          return assignment_callees(rhs, path, line)
-        end
-      end
-
-      [] of Noir::DartCalleeExtractor::Entry
     end
 
     private def assignment_callees(rhs : String, path : String, line : Int32) : Array(Noir::DartCalleeExtractor::Entry)
@@ -235,7 +187,7 @@ module Analyzer::Dart
     CASE_METHOD_REGEX       = /\bcase\s+HttpMethod\.([a-z]+)\s*:/
     EXPRESSION_METHOD_REGEX = /HttpMethod\.([a-z]+)\s*=>/
     DEFAULT_METHOD_REGEX    = /\bdefault\s*:/
-    METHOD_SWITCH_REGEX     = /\bswitch\s*\(/
+
     # A clause body that rejects the verb: `methodNotAllowed`,
     # `MethodNotAllowedResponse()`, or a literal `405` status code passed
     # positionally (`Response(405)`) or by name (`statusCode: 405`). We
@@ -265,10 +217,9 @@ module Analyzer::Dart
     # Returns per-verb request params when every emitted method has a branch
     # in the `onRequest` switch. Aliases declared in the dispatch body need
     # lexical scope tracking, so keep those on the conservative file-wide path.
-    private def request_params_by_method(cleaned : String,
+    private def request_params_by_method(index : Noir::DartSourceIndex,
                                          methods : Array(String),
                                          body : String? = nil) : Hash(String, Array(Param))?
-      body ||= on_request_body(cleaned)
       return unless body
       return if body.matches?(Helper::QUERY_ALIAS_REGEX) || body.matches?(Helper::JSON_ALIAS_REGEX)
 
@@ -280,7 +231,7 @@ module Analyzer::Dart
 
       common_params = Helper.request_params(mask_method_switch(body, method_switch))
       handler_calls = branches.values.flat_map { |branch| local_handler_calls(branch[:body]) }.uniq!
-      function_bodies = local_function_bodies(cleaned, handler_calls)
+      function_bodies = local_function_bodies(index, handler_calls)
       methods.each_with_object({} of String => Array(Param)) do |verb, result|
         branch = branches[verb]?
         next unless branch
@@ -292,39 +243,14 @@ module Analyzer::Dart
       end
     end
 
-    private def on_request_body(cleaned : String) : String?
-      start_byte = if match = on_request_function(cleaned)
-                     open_paren = (match.end(0) || 0) - 1
-                     close_paren = Helper.find_matching_paren(cleaned, open_paren)
-                     close_paren ? cleaned.char_index_to_byte_index(close_paren + 1) : nil
-                   elsif match = on_request_assignment(cleaned)
-                     cleaned.char_index_to_byte_index(match.end(0) || 0)
-                   end
-      return unless start_byte
-      Noir::DartCalleeExtractor.extract_body_after(cleaned, start_byte).try(&.[0])
-    end
-
     private def method_switch_body(body : String) : MethodSwitch?
-      code = Noir::DartComments.strip(body, mask_literals: true)
-      source_chars = body.chars
-      code_chars = code.chars
-      body.scan(METHOD_SWITCH_REGEX) do |match|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, match.begin(0))
-
-        open_paren = (match.end(0) || 0) - 1
-        close_paren = Helper.find_matching_paren(code, open_paren)
-        next unless close_paren
-        start_byte = code.char_index_to_byte_index(close_paren + 1)
-        next unless start_byte
-        open_brace = Noir::DartCalleeExtractor.find_next_code_char(code, '{', start_byte)
-        next unless open_brace
-        close_brace = Noir::DartCalleeExtractor.find_matching_delimiter(code, open_brace, '{', '}')
-        next unless close_brace
-        start_index = body.byte_index_to_char_index(open_brace + 1)
-        end_index = body.byte_index_to_char_index(close_brace)
-        next unless start_index && end_index
-
-        switch_body = body[start_index...end_index]
+      index = Noir::DartSourceIndex.new(body)
+      index.calls.each do |call|
+        next unless call.name == "switch"
+        open = index.code.index('{', call.close + 1)
+        next unless open && (end_index = index.pairs[open]?)
+        start_index = open + 1
+        switch_body = index.offsets.slice(start_index, end_index)
         next unless switch_body.matches?(CASE_METHOD_REGEX) || switch_body.matches?(EXPRESSION_METHOD_REGEX)
         return {body: switch_body, start_index: start_index, end_index: end_index}
       end
@@ -418,18 +344,17 @@ module Analyzer::Dart
       chars.join
     end
 
-    private def local_function_bodies(cleaned : String, requested_names : Array(String)) : Hash(String, String)
+    private def local_function_bodies(source : Noir::DartSourceIndex, requested_names : Array(String)) : Hash(String, String)
       bodies = {} of String => String
       return bodies if requested_names.empty?
 
       declarations = {} of String => Int32
-      cleaned.scan(LOCAL_FUNCTION_DEF_REGEX) do |match|
-        open_paren = (match.end(0) || 0) - 1
-        declarations[match[1]] = open_paren
+      source.calls.each do |call|
+        declarations[call.name] = call.close if source.declaration?(call)
       end
       return bodies unless requested_names.any? { |name| declarations.has_key?(name) }
 
-      offsets = Noir::CharOffsets.new(cleaned)
+      offsets = source.offsets
       pending = requested_names.dup
       visited = Set(String).new
       index = 0
@@ -437,11 +362,9 @@ module Analyzer::Dart
         name = pending[index]
         index += 1
         next unless visited.add?(name)
-        open_paren = declarations[name]?
-        next unless open_paren
-        close_paren = Helper.find_matching_paren(cleaned, open_paren, offsets)
+        close_paren = declarations[name]?
         next unless close_paren
-        body_info = Noir::DartCalleeExtractor.extract_body_after(cleaned, offsets.byte(close_paren + 1))
+        body_info = Noir::DartCalleeExtractor.extract_body_after(source.source, offsets.byte(close_paren + 1))
         if body_info
           bodies[name] = body_info[0]
           pending.concat(local_handler_calls(body_info[0]))
@@ -449,8 +372,6 @@ module Analyzer::Dart
       end
       bodies
     end
-
-    LOCAL_FUNCTION_DEF_REGEX = /(?m)^[ \t]*(?!(?:return|throw|await|yield|case|if|for|while|switch|catch|assert|new)\b)(?:(?:static|external|factory|const)\s+)*(?:[A-Za-z_][A-Za-z0-9_?.<>?,\[\]]*[ \t]+)?([A-Za-z_]\w*)[ \t]*\(/
 
     private def local_handler_params(branch_body : String, function_bodies : Hash(String, String)) : Array(Param)
       params = [] of Param

@@ -8,8 +8,6 @@ module Analyzer::Python
     include MountedRouterSupport
     analyzer_for "python_aws_lambda_powertools"
 
-    IMPORT_RE = /^\s*(?:from\s+aws_lambda_powertools\.event_handler(?:\.[\w.]+)?\s+import\b|import\s+aws_lambda_powertools\.event_handler\b)/m
-
     # Reference: https://docs.powertools.aws.dev/lambda/python/latest/core/event_handler/api_gateway/
     #
     # `@app.get/post/put/patch/delete/head/options(rule)` or
@@ -19,9 +17,8 @@ module Analyzer::Python
     # data is read off `app.current_event`.
 
     PATH_PARAM_RE = /<(\w+)>/
-    ALIAS_RE      = /\b([A-Za-z_]\w*)\s*=\s*(?:\w+\.)*current_event\b(?!\s*\.)/
     # `current_event.get_query_string_value("q")` / `get_header_value(name="X")`.
-    GETTER_RE     = /\b((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\.get_(query_string|header)_value\(\s*(?:name\s*=\s*)?['"]([^'"]+)['"]/
+    GETTERS       = {"get_query_string_value" => "query", "get_header_value" => "header"}
     REQUEST_ATTRS = {
       "query_string_parameters"             => "query",
       "multi_value_query_string_parameters" => "query",
@@ -31,7 +28,6 @@ module Analyzer::Python
     # `enable_validation=True` handlers take request data as arguments:
     # `Annotated[T, Query()]` / `Header(alias=...)` / `Body()` markers, and
     # plain scalar arguments that are not path params are query params.
-    ARG_MARKER_RE = /\b(Query|Header|Cookie|Body|Form|File)\s*\(/
     ARG_MARKERS   = {"Query" => "query", "Header" => "header", "Cookie" => "cookie", "Body" => "json", "Form" => "form", "File" => "form"}
     SCALAR_ARG_RE = /\A(?:Optional\[)?(?:str|int|float|bool)\b/
 
@@ -44,7 +40,8 @@ module Analyzer::Python
 
     private def scan_file(path : ::String, base_path : ::String) : FileScan?
       source = read_file_content(path)
-      return unless source.includes?("aws_lambda_powertools") && source.matches?(IMPORT_RE)
+      return unless source.includes?("aws_lambda_powertools")
+      return unless Noir::PythonSourceIndex.parse(source).imports.any? { |item| item.target.starts_with?("aws_lambda_powertools.event_handler") }
 
       # `include_router(router, prefix=None)`
       mounts = collect_mounts(source, path, base_path, "include_router", "router", "prefix", 1)
@@ -56,8 +53,9 @@ module Analyzer::Python
         url, path_names = Noir::URLPath.rewrite_names(deco.path, PATH_PARAM_RE)
         params = path_names.map { |name| Param.new(name, "", "path") }
         params.concat(argument_params(lines, deco.def_line, path_names))
-        params.concat(request_params(body, "current_event", ALIAS_RE, REQUEST_ATTRS))
-        params.concat(getter_params(body))
+        Noir::PythonRequestFields.extract(body, "current_event", REQUEST_ATTRS, GETTERS).each do |name, type|
+          params << Param.new(name, "", type)
+        end
 
         routes << Route.new(deco.router_name, url, deco.methods.uniq, params, deco.decorator_line + 1, callees)
       end
@@ -69,28 +67,15 @@ module Analyzer::Python
       return params if def_line < 0
       parse_function_def(lines, def_line).try &.params.each do |arg|
         next if path_names.includes?(arg.name)
-        if declaration = {arg.type, arg.default}.find(&.matches?(ARG_MARKER_RE))
-          type = ARG_MARKERS[declaration.match!(ARG_MARKER_RE)[1]]
-          # Powertools' `Header` converts underscores, like FastAPI's.
-          name = Helper.declared_alias(declaration) || (type == "header" ? arg.name.tr("_", "-") : arg.name)
+        marker = Noir::PythonSourceIndex.parse("#{arg.type}\n#{arg.default}").calls.find { |call| ARG_MARKERS.has_key?(call.name) }
+        if marker
+          type = ARG_MARKERS[marker.name]
+          wire_name = marker.args.find(&.keyword.==("alias")).try(&.literal)
+          name = wire_name || (type == "header" ? arg.name.tr("_", "-") : arg.name)
           params << Param.new(name, "", type)
         elsif arg.type.matches?(SCALAR_ARG_RE)
           params << Param.new(arg.name, "", "query")
         end
-      end
-      params
-    end
-
-    private def getter_params(body : ::String) : Array(Param)
-      params = [] of Param
-      return params unless body.includes?(".get_")
-
-      readers = Set{"current_event"}
-      body.scan(ALIAS_RE) { |match| readers << match[1] }
-      body.scan(GETTER_RE) do |match|
-        receiver = match[1]
-        next unless readers.any? { |reader| receiver == reader || receiver.ends_with?(".#{reader}") }
-        params << Param.new(match[3], "", match[2] == "header" ? "header" : "query")
       end
       params
     end

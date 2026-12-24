@@ -46,7 +46,7 @@ module Analyzer::Php
       where : Hash(String, String)
 
     # `chain` is the fluent prelude before the call (`middleware('auth')->`).
-    private record ResourceRouteCall, resource : String, statement : String, start_pos : Int32, chain : String
+    private record ResourceRouteCall, resource : String, statement : String, start_pos : Int32, chain : String, argument : Noir::PhpBlockParser::Span
 
     private record ResourceEndpointTemplate, action : String, path : String, method : String
 
@@ -61,9 +61,6 @@ module Analyzer::Php
       base_line : Int32,
       lexer : Noir::PhpLexer,
       imports : Hash(String, String),
-      route_groups : Array(RouteGroup),
-      skip_ranges : Array(Range(Int32, Int32)),
-      handler_bodies : Array(Range(Int32, Int32)),
       controller : String?,
       namespace : String?,
       middleware : Array(String),
@@ -755,71 +752,40 @@ module Analyzer::Php
       endpoints
     end
 
-    # A route's path argument, quotes included (`laravel_path_arg` folds it):
-    # a string literal, or literals and simple expressions joined with `.`
-    # (`'/a/' . config('x.y')`, `'/c/' . $prefix`). One capture.
-    PATH_LITERAL     = %q(['"][^'"]*['"])
-    PATH_TAIL        = %q((?:\s*\.\s*(?:['"][^'"]*['"]|\$\w+(?:->\w+)*|[\w\\]+(?:::\w+)?\s*\((?:[^()'"]++|['"][^'"]*['"])*+\)))*)
-    LITERAL_PATH_ARG = "(" + PATH_LITERAL + PATH_TAIL + ")"
-    # It may also open with a class constant or a backed enum case
-    # (`Paths::HOME`, `Ver::V1->value`), which `eval_php_string` reads; the
-    # route is skipped when that does not resolve. Named `path`.
-    PATH_CONST = %q(\\?[A-Za-z_][\w\\]*::(?!class\b)\w++(?:\s*->\s*value\b)?(?!\s*(?:[\x28\[]|::|->)))
-    # Or with a variable (`Route::get($base . '/x', …)`), read the same way.
-    PATH_VAR = %q(\$\w++(?!\s*(?:[\x28\[]|::|->)))
-    PATH_ARG = "(?<path>(?:" + PATH_LITERAL + "|" + PATH_CONST + "|" + PATH_VAR + ")" + PATH_TAIL + ")"
-
-    # `Route::get('/x', …)` and friends: the verb is capture 1, the path
-    # capture 2.
-    VERB_REGEX = /Route::(get|post|put|patch|delete|options|head|query)\s*\(\s*#{PATH_ARG}\s*,/mi
-    # The same, behind a fluent prelude — `Route::middleware('auth')->prefix('v1')->get('/x', …)`.
-    # Capture 1 is the whole prelude (a `->`-separated chain of calls; the
-    # inner `[^;]*?` keeps each call's argument list inside one statement),
-    # capture 2 the verb, capture 3 the path.
-    CHAINED_VERB_REGEX = /Route::((?:\w+\s*\([^;]*?\)\s*->\s*)+)(get|post|put|patch|delete|options|head|query|any)\s*\(\s*#{PATH_ARG}\s*,/mi
-    # `Route::match(['get', 'post'], '/x', …)` or `Route::addRoute('QUERY', '/x', …)`:
-    # capture 1 is the verb specification (array literal or string literal), capture 2 the path.
-    MATCH_REGEX = /Route::(?:match|addRoute)\s*\(\s*(\[[^\]]+\]|['"][^'"]+['"])\s*,\s*#{PATH_ARG}\s*,/mi
-    # The match/addRoute routes behind a fluent prelude. Capture 1 is the prelude,
-    # capture 2 the verb specification, capture 3 the path.
-    CHAINED_MATCH_REGEX = /Route::((?:\w+\s*\([^;]*?\)\s*->\s*)+)(?:match|addRoute)\s*\(\s*(\[[^\]]+\]|['"][^'"]+['"])\s*,\s*#{PATH_ARG}\s*,/mi
-    # `Route::any('/x', …)`: capture 1 is the path; the verbs are implied.
-    ANY_REGEX = /Route::any\s*\(\s*#{PATH_ARG}\s*,/mi
-    # `Route::view` / `redirect` / `permanentRedirect`, and the Inertia and
-    # Livewire 4 page macros `Route::inertia` / `Route::livewire`: capture 1
-    # is the kind and capture 2 the path. Laravel registers a view with
-    # `match(['GET', 'HEAD'])` and a redirect with `any`.
-    STATIC_ROUTE_REGEX = /Route::(view|redirect|permanentRedirect|inertia|livewire)\s*\(\s*#{PATH_ARG}\s*,/mi
-    # The static routes behind a fluent prelude. Capture 1 is the prelude,
-    # capture 2 the kind, capture 3 the path.
-    CHAINED_STATIC_ROUTE_REGEX = /Route::((?:\w+\s*\([^;]*?\)\s*->\s*)+)(view|redirect|permanentRedirect|inertia|livewire)\s*\(\s*#{PATH_ARG}\s*,/mi
-
-    # Livewire Volt full-page components: `Volt::route('/users', 'users.index')`
-    # registers a GET route. Capture 1 is the path.
-    VOLT_ROUTE_REGEX = /\bVolt::route\s*\(\s*['"]([^'"]+)['"]\s*,/mi
-
-    # `Route::fallback(…)`: the match ends where the action argument starts.
-    FALLBACK_REGEX = /Route::fallback\s*\(\s*/mi
-    # Router::fallback registers `{fallbackPlaceholder}` with this constraint.
     FALLBACK_CONSTRAINTS = {"fallbackPlaceholder" => ".*"}
+    ACTION_CALLS         = %w[get post put patch delete options head query any match addroute fallback]
+    PAGE_CALLS           = %w[view redirect permanentredirect inertia livewire]
 
-    # laravel/ui's `Auth::routes([...options])`: capture 1 is the options
-    # array, if any. The array patterns here allow one level of nesting.
-    AUTH_ROUTES_REGEX = /\bAuth::routes\s*\(\s*(\[(?:[^\[\]]|\[[^\[\]]*\])*\])?\s*\)/mi
-    # `Broadcast::routes([...attributes])`, its alias `channelRoutes` and
-    # `userRoutes`: capture 1 is the method. The attributes array is read by
-    # `call_array_argument`, so a `where` pattern may contain brackets.
-    BROADCAST_ROUTES_REGEX = /\bBroadcast::(routes|channelRoutes|userRoutes)\s*\(/mi
-    # laravel/mcp's `Mcp::web('/mcp', Server::class)`. Named capture `path`.
-    MCP_WEB_REGEX = /\bMcp::web\s*\(\s*#{PATH_ARG}\s*,/mi
+    private record Registration, start : Int32, call : Noir::PhpBlockParser::Call,
+      facade : String, chain : String, handler : Noir::PhpBlockParser::Span?, closure : Noir::PhpBlockParser::Node?
 
-    # Any `Route::…(path, …` registration, whatever verb or chain precedes
-    # it. Used only to locate handler-closure bodies up front; the scans
-    # above are what actually decide which registrations become endpoints.
-    # The path is the same shape `PATH_ARG` accepts, so a closure on a
-    # variable or constant path is skipped too. `Route::fallback` has no
-    # path; `collect_handler_bodies` reads it with `FALLBACK_REGEX`.
-    ROUTE_REGISTRATION_RE = /Route::(?:\w+\s*\([^;]*?\)\s*->\s*)*\w+\s*\(\s*(?:(?:\[[^\]]*\]|['"][^'"]*['"])\s*,\s*)?#{PATH_ARG}\s*,/mi
+    # Only follow calls that belong to a facade's fluent chain. A call in
+    # a prefix argument or handler is a separate expression.
+    private def registrations(parser : Noir::PhpBlockParser) : Array(Registration)
+      found = [] of Registration
+      parser.calls.each do |first|
+        next unless first.operator == "::"
+        facade = first.receiver.split('\\').last.downcase
+        case facade
+        when "route"
+          call = parser.chain(first).find do |link|
+            key = link.name.downcase
+            ACTION_CALLS.includes?(key) || PAGE_CALLS.includes?(key)
+          end
+          next unless call
+        when "auth", "broadcast", "volt", "mcp"
+          call = first
+        else
+          next
+        end
+        chain = first.open == call.open ? "" : parser.text(first.start...call.start).partition("::").last + "->"
+        kind = call.name.downcase
+        index = kind == "fallback" ? 0 : (kind.in?("match", "addroute") ? 2 : 1)
+        handler = call.argument(index, "action", "callback")
+        found << Registration.new(first.start, call, facade, chain, handler, parser.closure(handler))
+      end
+      found
+    end
 
     private def analyze_routes_content(content : String,
                                        prefix : String,
@@ -865,137 +831,32 @@ module Analyzer::Php
       loop_bodies = expanded_loops.map(&.[0])
       route_groups.reject! { |group| loop_bodies.any?(&.includes?(group.body_start)) }
       resource_controller_cache = {} of String => ControllerActionMap?
-      # Character ranges that are inside PHP comments (`//`, `#`, `/* */`),
-      # string literals (`'...'`, `"..."`) or heredoc/nowdoc bodies. The
-      # verb scans below check each match against this set so a route-shaped
-      # pattern that lives in a docstring, a `// Route::get(...)` comment, a
-      # `"Try Route::get(...)"` string, or a `<<<SQL … SQL` heredoc doesn't
-      # surface as a real endpoint.
-      skip_ranges = lexer.skip_ranges
-      handler_bodies = collect_handler_bodies(offsets, base_line, lexer)
+      registrations = registrations(parser)
+      handler_bodies = registrations.compact_map { |registration| registration.closure.try(&.body) }
       flag_unresolved_route_args(content, lexer, handler_bodies + loop_bodies, budget) if loop_body
       handler_bodies.concat(loop_bodies)
-      ctx = RouteScanContext.new(offsets, file_path, include_callee, base_line, lexer, imports, route_groups, skip_ranges, handler_bodies, controller, namespace, middleware, arrays, scopes, values, constraints)
+      ctx = RouteScanContext.new(offsets, file_path, include_callee, base_line, lexer, imports, controller, namespace, middleware, arrays, scopes, values, constraints)
 
-      # 1. Verb routes. Every scan below walks the body the same way, with the
-      # same guards — `each_laravel_route` holds that walk once. What differs
-      # is the pattern and what its numbered captures mean, so each scan names
-      # its captures on entry rather than leaving bare indices at the use site.
-      # The scans run in the order written and append in match order: dedup
-      # downstream is first-wins, so both are observable.
-
-      # Simple routes: Route::get, Route::post, etc.
-      each_laravel_route(ctx, VERB_REGEX) do |route_match|
-        verb, route_path = route_match[1], laravel_path_arg(route_match[2], route_scope(ctx, route_match))
-        emit_handler_route(endpoints, ctx, route_match, [verb.upcase], build_full_path(prefix, route_path))
-      end
-
-      # The same verbs behind a fluent chain, which may carry a `->prefix(...)`.
-      each_laravel_route(ctx, CHAINED_VERB_REGEX) do |route_match|
-        chain, verb, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], route_scope(ctx, route_match))
-        full_path, unread = chained_full_path(prefix, chain, route_path, route_scope(ctx, route_match))
-        method = verb.upcase
-        methods = method == "ANY" ? ANY_ROUTE_HTTP_METHODS : [method]
-        marking_unread_prefix(endpoints, unread) { emit_handler_route(endpoints, ctx, route_match, methods, full_path) }
-      end
-
-      # Route::match(['get', 'post'], ...) / Route::addRoute('QUERY', ...) — the verbs come from the array or string literal.
-      each_laravel_route(ctx, MATCH_REGEX) do |route_match|
-        verb_array, route_path = route_match[1], laravel_path_arg(route_match[2], route_scope(ctx, route_match))
-        emit_handler_route(endpoints, ctx, route_match, extract_methods_from_array(verb_array), build_full_path(prefix, route_path))
-      end
-
-      # Chained Route::match / Route::addRoute
-      each_laravel_route(ctx, CHAINED_MATCH_REGEX) do |route_match|
-        chain, verb_array, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], route_scope(ctx, route_match))
-        full_path, unread = chained_full_path(prefix, chain, route_path, route_scope(ctx, route_match))
-        marking_unread_prefix(endpoints, unread) { emit_handler_route(endpoints, ctx, route_match, extract_methods_from_array(verb_array), full_path) }
-      end
-
-      # Route::any(...) — one registration standing for every verb.
-      each_laravel_route(ctx, ANY_REGEX) do |route_match|
-        route_path = laravel_path_arg(route_match[1], route_scope(ctx, route_match))
-        emit_handler_route(endpoints, ctx, route_match, ANY_ROUTE_HTTP_METHODS, build_full_path(prefix, route_path))
-      end
-
-      # Static routes: no handler to walk into.
-      each_laravel_route(ctx, STATIC_ROUTE_REGEX) do |route_match|
-        kind, route_path = route_match[1], laravel_path_arg(route_match[2], route_scope(ctx, route_match))
-        emit_static_route(endpoints, ctx, route_match, build_full_path(prefix, route_path), static_route_methods(kind))
-      end
-
-      # Static routes behind a fluent chain.
-      each_laravel_route(ctx, CHAINED_STATIC_ROUTE_REGEX) do |route_match|
-        chain, kind, route_path = route_match[1], route_match[2], laravel_path_arg(route_match[3], route_scope(ctx, route_match))
-        full_path, unread = chained_full_path(prefix, chain, route_path, route_scope(ctx, route_match))
-        marking_unread_prefix(endpoints, unread) { emit_static_route(endpoints, ctx, route_match, full_path, static_route_methods(kind)) }
-      end
-
-      each_laravel_route(ctx, VOLT_ROUTE_REGEX) do |route_match|
-        emit_static_route(endpoints, ctx, route_match, build_full_path(prefix, route_match[1]), ["GET"])
-      end
-
-      # Route::fallback(...): GET `{fallbackPlaceholder}` under the current
-      # prefix, matching any remaining path.
-      each_laravel_route(ctx, FALLBACK_REGEX) do |route_match|
-        emit_handler_route(endpoints, ctx, route_match, ["GET"], build_full_path(prefix, "{fallbackPlaceholder}"), FALLBACK_CONSTRAINTS)
-      end
-
-      # Auth::routes(): laravel/ui's authentication routes, as its options select.
-      each_laravel_route(ctx, AUTH_ROUTES_REGEX) do |route_match|
-        routes = laravel_ui_auth_routes(route_match[1]? || "", namespace, file_path)
-        emit_registered_routes(endpoints, ctx, route_match, routes.map { |(method, uri)| {method, build_full_path(prefix, uri)} })
-      end
-
-      # Broadcast::routes() / userRoutes(): GET and POST on the auth endpoint,
-      # in a group with the given attributes (`['middleware' => ['web']]` when
-      # none are given).
-      each_laravel_route(ctx, BROADCAST_ROUTES_REGEX) do |route_match|
-        uri = route_match[1] == "userRoutes" ? "broadcasting/user-auth" : "broadcasting/auth"
-        attributes = call_array_argument(ctx.lexer, ctx.offsets.end(route_match) - 1)
-        attribute_prefix = extract_group_prefix(attributes, ctx.values.copy_with(at: offsets.begin(route_match)))
-        full_path = build_full_path(build_full_path(prefix, attribute_prefix || ""), uri)
-        # `Broadcast::routes($attributes)` groups under those attributes, so
-        # their `where` constrains the routes (`['prefix' => '{team}', 'where' => ...]`).
-        own = chain_where_constraints(attributes)
-        marking_unread_prefix(endpoints, attribute_prefix.nil?) do
-          emit_registered_routes(endpoints, ctx, route_match, [{"GET", full_path}, {"POST", full_path}], own: own)
-        end
-      end
-
-      # laravel/mcp's Mcp::web(): GET and DELETE, which the package answers
-      # with 405, and the POST that runs the server. A chain on the call
-      # (`->middleware(...)`, `->whereNumber(...)`) applies only to the POST,
-      # the route `web()` returns (laravel/mcp 1.4).
-      each_laravel_route(ctx, MCP_WEB_REGEX) do |route_match|
-        full_path = build_full_path(prefix, laravel_path_arg(route_match["path"], route_scope(ctx, route_match)))
-        emit_registered_routes(endpoints, ctx, route_match, [{"GET", full_path}, {"DELETE", full_path}], statement: "")
-        # The chain sits after `web(...)` returns. A `->where` inside an
-        # argument is not that chain.
-        match_end = ctx.offsets.end(route_match)
-        head = ctx.offsets.slice(ctx.offsets.begin(route_match), match_end)
-        paren = head.index('(') || 0
-        close = ctx.lexer.matching_delimiter(ctx.offsets.begin(route_match) + paren)
-        tail_from = close ? close + 1 : match_end
-        own = route_where_constraints(ctx, tail_from, ctx.offsets.slice(tail_from, ctx.lexer.statement_end(tail_from)))
-        emit_registered_routes(endpoints, ctx, route_match, [{"POST", full_path}], own: own)
+      registrations.each do |registration|
+        start = registration.start
+        next if inside_laravel_group_body?(start, route_groups) || handler_bodies.any?(&.includes?(start))
+        emit_registration(endpoints, ctx, parser, registration, prefix)
       end
 
       # 2. Resource routes: `resource`/`apiResource`, their plural array forms
       # (one resource per `'name' => Controller` entry, sharing the call's
       # options) and the id-less `singleton`/`apiSingleton`.
-      RESOURCE_CALL_RES.each_key do |kind|
-        extract_resource_route_calls(offsets, kind, skip_ranges, lexer).each do |call|
+      RESOURCE_KINDS.each do |kind|
+        extract_resource_route_calls(parser, kind).each do |call|
           next if inside_laravel_group_body?(call.start_pos, route_groups) ||
-                  inside_php_skip_range?(call.start_pos, skip_ranges) ||
-                  loop_bodies.any?(&.includes?(call.start_pos))
+                  handler_bodies.any?(&.includes?(call.start_pos))
 
           actions = resource_actions_for_statement(call.statement, default_resource_actions(kind, call.statement))
           parameter_overrides = resource_parameter_overrides_for_statement(call.statement)
           call_line = base_line + offsets.line(call.start_pos) - 1
           chain_prefix = call.chain.empty? ? "" : extract_group_prefix("Route::#{call.chain}", values.copy_with(at: call.start_pos))
           resource_prefix = build_full_path(prefix, chain_prefix || "")
-          resource_entries(kind, call, lexer, call_line).each do |name, statement, line|
+          resource_entries(kind, call, parser, call_line).each do |name, statement, line|
             templates = resource_route_templates(resource_prefix, name, parameter_overrides, kind, statement.matches?(SHALLOW_RE))
             marking_unread_prefix(endpoints, chain_prefix.nil?) do
               endpoints.concat(create_resource_endpoints(templates, file_path, line, actions, statement, include_callee, imports, resource_controller_cache, middleware, scoped_arrays(arrays, scopes, call.start_pos), call.start_pos, namespace, constraints))
@@ -1035,114 +896,81 @@ module Analyzer::Php
       result
     end
 
-    # Walk `regex` over the body and yield every match that is a real
-    # top-level route registration, skipping two kinds of match:
-    #
-    #   * inside (or running into) a `Route::…->group(...)` body — the
-    #     recursive group pass at
-    #     the end of `analyze_routes_content` re-scans those bodies with the
-    #     group prefix applied, so emitting here too would also emit them
-    #     unprefixed;
-    #   * inside a PHP comment, string literal or heredoc/nowdoc body — those
-    #     are not code (see `skip_ranges`).
-    #
-    # The block emits the endpoints for one match and returns the position to
-    # resume scanning from, which is how far a match consumes: past an inline
-    # closure body for handler routes, past the match itself otherwise.
-    private def each_laravel_route(ctx : RouteScanContext, regex : Regex, &) : Nil
-      offsets = ctx.offsets
-      pos = 0
-
-      while route_match = offsets.match(regex, pos)
-        start = offsets.begin(route_match)
-        pos = if inside_laravel_group_body?(start, ctx.route_groups) ||
-                 enters_laravel_group_body?(start, offsets.end(route_match), ctx.route_groups) ||
-                 inside_php_skip_range?(start, ctx.skip_ranges) ||
-                 inside_handler_body?(start, ctx.handler_bodies) ||
-                 unresolved_constant_path?(route_match, ctx.values.copy_with(at: start))
-                offsets.end(route_match)
-              else
-                yield route_match
-              end
-      end
-    end
-
-    # A path argument that opens with a constant or a variable the evaluator
-    # cannot read.
-    private def unresolved_constant_path?(route_match : Regex::MatchData, values : ValueScope) : Bool
-      raw = route_match["path"]? || return false
-      !raw.starts_with?('\'') && !raw.starts_with?('"') && eval_php_string(raw, values).nil?
-    end
-
-    # Where a route's own arguments are evaluated: at its registration, so a
-    # variable reads the last value assigned before it.
-    private def route_scope(ctx : RouteScanContext, route_match : Regex::MatchData) : ValueScope
-      ctx.values.copy_with(at: ctx.offsets.begin(route_match))
-    end
-
-    # Whether `offset` falls inside some route handler's closure body.
-    private def inside_handler_body?(offset : Int32, bodies : Array(Range(Int32, Int32))) : Bool
-      bodies.any?(&.includes?(offset))
-    end
-
-    # Byte ranges of every inline route-handler closure body in `content`.
-    #
-    # A `Route::…` call inside a handler body is not a route registration:
-    # the closure runs when a request hits the outer route, not at boot, so
-    # nothing it registers is part of the attack surface.
-    #
-    # The scan that *owns* the outer route already skipped its body —
-    # `emit_handler_route` returns a position past it. But each of the six
-    # scans starts at 0 and knew nothing about the others' skips, so whether a
-    # nested call leaked out depended on which scan shape happened to find it:
-    #
-    #   Route::get('/a', function () { Route::get('/nested', …); });
-    #     -> suppressed (both found by the same verb scan)
-    #
-    #   Route::any('/a', function () { Route::get('/nested', …); });
-    #   Route::middleware('x')->prefix('p')->post('/a', function () { Route::get('/nested', …); });
-    #     -> `/nested` emitted, at top level and WITHOUT the enclosing prefix,
-    #        because the verb scan reached it before/independently of the scan
-    #        that owns the outer route
-    #
-    # Collecting the ranges once, up front, makes the skip a property of the
-    # content rather than of scan ordering — the same shape `skip_ranges`
-    # already uses for strings, comments and heredocs.
-    private def collect_handler_bodies(offsets : Noir::CharOffsets, base_line : Int32, lexer : Noir::PhpLexer) : Array(Range(Int32, Int32))
-      bodies = [] of Range(Int32, Int32)
-      append_handler_bodies(bodies, offsets, base_line, lexer, ROUTE_REGISTRATION_RE)
-      append_handler_bodies(bodies, offsets, base_line, lexer, FALLBACK_REGEX)
-      bodies
-    end
-
-    private def append_handler_bodies(bodies : Array(Range(Int32, Int32)), offsets : Noir::CharOffsets, base_line : Int32, lexer : Noir::PhpLexer, regex : Regex) : Nil
-      pos = 0
-      while route_match = offsets.match(regex, pos)
-        action_pos = offsets.end(route_match)
-        if lexer.in_code?(offsets.begin(route_match))
-          _body, next_pos, _line = extract_inline_closure_body(offsets, action_pos, base_line, lexer)
-          bodies << (action_pos...next_pos) if next_pos > action_pos
+    private def emit_registration(endpoints : Array(Endpoint), ctx : RouteScanContext,
+                                  parser : Noir::PhpBlockParser, registration : Registration, prefix : String) : Nil
+      call = registration.call
+      kind = call.name.downcase
+      values = ctx.values.copy_with(at: registration.start)
+      case registration.facade
+      when "auth"
+        return unless kind == "routes"
+        options = call.argument(0, "options").try { |arg| parser.text(arg) } || ""
+        routes = laravel_ui_auth_routes(options, ctx.namespace, ctx.file_path)
+        emit_registered_routes(endpoints, ctx, registration, routes.map { |(method, uri)| {method, build_full_path(prefix, uri)} })
+        return
+      when "broadcast"
+        return unless kind.in?("routes", "channelroutes", "userroutes")
+        uri = kind == "userroutes" ? "broadcasting/user-auth" : "broadcasting/auth"
+        attributes = call_array_argument(ctx.lexer, call.open)
+        attribute_prefix = extract_group_prefix(attributes, values)
+        full_path = build_full_path(build_full_path(prefix, attribute_prefix || ""), uri)
+        marking_unread_prefix(endpoints, attribute_prefix.nil?) do
+          emit_registered_routes(endpoints, ctx, registration, [{"GET", full_path}, {"POST", full_path}], own: chain_where_constraints(attributes))
         end
-        # A match that ends where it started would rescan forever.
-        pos = action_pos > offsets.begin(route_match) ? action_pos : action_pos + 1
+        return
+      when "volt"
+        return unless kind == "route"
+      when "mcp"
+        return unless kind == "web"
+      end
+
+      if kind == "fallback"
+        emit_handler_route(endpoints, ctx, registration, ["GET"], build_full_path(prefix, "{fallbackPlaceholder}"), FALLBACK_CONSTRAINTS)
+        return
+      end
+      multi = kind.in?("match", "addroute")
+      span = call.argument(multi ? 1 : 0, "uri", "path", "from") || return
+      raw = parser.text(span)
+      return unless raw.starts_with?('\'') || raw.starts_with?('"') || eval_php_string(raw, values)
+      path = laravel_path_arg(raw, values)
+      full_path, unread = registration.chain.empty? ? {build_full_path(prefix, path), false} : chained_full_path(prefix, registration.chain, path, values)
+      marking_unread_prefix(endpoints, unread) do
+        if registration.facade == "mcp"
+          emit_registered_routes(endpoints, ctx, registration, [{"GET", full_path}, {"DELETE", full_path}], statement: "")
+          tail = ctx.offsets.slice(call.stop, ctx.lexer.statement_end(call.stop))
+          own = route_where_constraints(ctx, call.stop, tail)
+          emit_registered_routes(endpoints, ctx, registration, [{"POST", full_path}], own: own)
+        elsif registration.facade == "volt" || PAGE_CALLS.includes?(kind)
+          verbs = registration.facade == "volt" ? ["GET"] : static_route_methods(kind)
+          emit_static_route(endpoints, ctx, registration, full_path, verbs)
+        else
+          verbs = if multi
+                    parser.strings(call.argument(0, "methods")).map(&.upcase)
+                  elsif kind == "any"
+                    ANY_ROUTE_HTTP_METHODS
+                  else
+                    [kind.upcase]
+                  end
+          emit_handler_route(endpoints, ctx, registration, verbs, full_path)
+        end
       end
     end
 
-    # Append one endpoint per HTTP method for a route that has a handler — an
-    # inline closure or a controller action. Returns the position to resume
-    # scanning from: past an inline closure body, so a `Route::…` call nested
-    # inside a handler is not registered as a route of its own.
     private def emit_handler_route(endpoints : Array(Endpoint),
                                    ctx : RouteScanContext,
-                                   route_match : Regex::MatchData,
+                                   registration : Registration,
                                    methods : Array(String),
                                    full_path : String,
                                    constraints : Hash(String, String)? = nil) : Int32
       full_path = laravel_uri(full_path)
       offsets = ctx.offsets
-      action_pos = offsets.end(route_match)
-      route_line = ctx.base_line + offsets.line(offsets.begin(route_match)) - 1
-      handler_body, next_pos, body_start_line = extract_inline_closure_body(offsets, action_pos, ctx.base_line, ctx.lexer)
+      handler_span = registration.handler || return registration.call.stop
+      action_pos = handler_span.begin
+      route_line = ctx.base_line + offsets.line(registration.start) - 1
+      closure = registration.closure
+      handler_body = closure.try { |node| offsets.slice(node.body.begin, node.body.end) }
+      next_pos = closure.try(&.stop) || action_pos
+      body_start_line = closure.try { |node| ctx.base_line + offsets.line(node.body.begin) - 1 }
       action = handler_body ? nil : resolve_route_action(offsets, action_pos, ctx.file_path, ctx.imports, ctx.controller, ctx.namespace)
       input_params = if handler_body
                        illuminate_request_params(handler_body)
@@ -1156,7 +984,7 @@ module Analyzer::Php
       # and the statement past a closure body (for a controller action, from
       # the action on: `'middleware' =>` in the action array, `->middleware(...)`)
       # are what the route itself adds to its group's middleware.
-      prelude = ctx.offsets.slice(offsets.begin(route_match), action_pos)
+      prelude = ctx.offsets.slice(registration.start, action_pos)
       tail = ctx.offsets.slice(next_pos, ctx.lexer.statement_end(next_pos))
       middleware_params = route_middleware_request_params(ctx.file_path, ctx.middleware + middleware_names(prelude + tail, ctx.imports))
       # Laravel applies the group's constraints and the registrar chain's when
@@ -1174,7 +1002,7 @@ module Analyzer::Php
         params = extract_brace_path_params(full_path) + params_for_method(input_params, http_method, array_roots) + middleware_params
         endpoint = Endpoint.new(url, http_method, dedup_params(params), details.dup)
         endpoint.handler = handler
-        tag_route_guard(endpoint, ctx.file_path, ctx.middleware, prelude + tail, ctx.imports, scoped_arrays(ctx.arrays, ctx.scopes, offsets.begin(route_match)), offsets.begin(route_match), check, controller_names)
+        tag_route_guard(endpoint, ctx.file_path, ctx.middleware, prelude + tail, ctx.imports, scoped_arrays(ctx.arrays, ctx.scopes, registration.start), registration.start, check, controller_names)
         attach_route_callees(endpoint, handler_body, body_start_line, action, ctx.file_path) if ctx.include_callee
         endpoints << endpoint
       end
@@ -1325,15 +1153,15 @@ module Analyzer::Php
     # to resolve. Returns the position to resume scanning from.
     private def emit_static_route(endpoints : Array(Endpoint),
                                   ctx : RouteScanContext,
-                                  route_match : Regex::MatchData,
+                                  registration : Registration,
                                   full_path : String,
                                   methods : Array(String)) : Int32
-      match_end = ctx.offsets.end(route_match)
+      match_end = registration.call.stop
       statement_end = ctx.lexer.statement_end(match_end)
       # The route's own `->where(...)`: these return a `Route` like any other
       # registration.
       own = route_where_constraints(ctx, match_end, ctx.offsets.slice(match_end, statement_end))
-      emit_registered_routes(endpoints, ctx, route_match, methods.map { |method| {method, full_path} }, own: own)
+      emit_registered_routes(endpoints, ctx, registration, methods.map { |method| {method, full_path} }, own: own)
     end
 
     # Append one endpoint per `{method, path}` a statement registers with no
@@ -1346,13 +1174,13 @@ module Analyzer::Php
     # Returns the position to resume scanning from.
     private def emit_registered_routes(endpoints : Array(Endpoint),
                                        ctx : RouteScanContext,
-                                       route_match : Regex::MatchData,
+                                       registration : Registration,
                                        routes : Array(Tuple(String, String)),
                                        statement : String? = nil,
                                        own : Hash(String, String) = NO_CONSTRAINTS) : Int32
-      start = ctx.offsets.begin(route_match)
+      start = registration.start
       route_line = ctx.base_line + ctx.offsets.line(start) - 1
-      match_end = ctx.offsets.end(route_match)
+      match_end = registration.call.stop
       statement ||= ctx.offsets.slice(start, ctx.lexer.statement_end(match_end))
       middleware_params = route_middleware_request_params(ctx.file_path, ctx.middleware + middleware_names(statement, ctx.imports))
       constraints = merged_constraints(ctx.constraints, NO_CONSTRAINTS, own)
@@ -1412,10 +1240,10 @@ module Analyzer::Php
       kind.downcase.in?("view", "inertia", "livewire") ? ["GET"] : ANY_ROUTE_HTTP_METHODS
     end
 
-    # One piece of a `PATH_ARG`: a literal, a variable or a call.
+    # One piece of a path expression: a literal, a variable or a call.
     PATH_PIECE_RE = /\G\s*\.?\s*(?:(['"])([^'"]*)\1|\$(?:\w+->)*(\w+)|(?:[\w\\]+::|\\?(?:\w+\\)*)?(\w+)\s*\((?:[^()'"]++|['"][^'"]*['"])*+\))/
 
-    # The path a `PATH_ARG` capture stands for: literals concatenated, a
+    # The path an argument stands for: literals concatenated, a
     # `config('x.y')` with a literal default resolved, a variable the file
     # assigns a string (`$base = 'docs'`, also interpolated in a
     # double-quoted literal) read as its value, and any other expression
@@ -2252,55 +2080,6 @@ module Analyzer::Php
       routes_file_path[0...idx]
     end
 
-    private def extract_inline_closure_body(offsets : Noir::CharOffsets, pos : Int32, base_line : Int32, lexer : Noir::PhpLexer) : Tuple(String?, Int32, Int32?)
-      size = offsets.content.size
-      return {nil, pos, nil} unless pos < size
-
-      scan_pos = pos
-      while offsets.ascii_whitespace?(scan_pos)
-        scan_pos += 1
-      end
-      return {nil, pos, nil} unless scan_pos < size
-
-      closure_regex = /\G(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/i
-      match = offsets.match(closure_regex, scan_pos)
-      return extract_arrow_closure_body(offsets, scan_pos, pos, base_line, lexer) unless match
-
-      brace_pos = offsets.end(match) - 1
-      body_end = lexer.matching_delimiter(brace_pos)
-      return {nil, pos, nil} unless body_end
-
-      body_start_line = base_line + offsets.line(brace_pos) - 1
-      {offsets.slice(brace_pos + 1, body_end), body_end + 1, body_start_line}
-    end
-
-    private def extract_arrow_closure_body(offsets : Noir::CharOffsets,
-                                           scan_pos : Int32,
-                                           fallback_pos : Int32,
-                                           base_line : Int32,
-                                           lexer : Noir::PhpLexer) : Tuple(String?, Int32, Int32?)
-      arrow_regex = /\G(?:static\s+)?fn\s*\([^)]*\)\s*(?::\s*[^=]+)?=>/i
-      match = offsets.match(arrow_regex, scan_pos)
-      return {nil, fallback_pos, nil} unless match
-
-      body_start = offsets.end(match)
-      body_end = lexer.expression_end(body_start)
-      return {nil, fallback_pos, nil} unless body_end > body_start
-
-      body_start_line = base_line + offsets.line(body_start) - 1
-      {offsets.slice(body_start, body_end), body_end, body_start_line}
-    end
-
-    # True when `pos` falls inside any skip range (PHP comment, string
-    # literal or heredoc/nowdoc body — see `PhpLexer#skip_ranges`). Cheap on
-    # the ~few-hundred-range count seen in real Laravel routes files.
-    private def inside_php_skip_range?(pos : Int32, ranges : Array(Range(Int32, Int32))) : Bool
-      # The lexer records its ranges in one left-to-right pass, so they are
-      # sorted and disjoint: the only candidate is the first ending at/after `pos`.
-      range = ranges.bsearch { |r| r.end >= pos }
-      !range.nil? && range.covers?(pos)
-    end
-
     # `Route::controller(X::class)` in a group's chain, or the
     # `'controller' => X::class` group attribute.
     GROUP_CONTROLLER_RE = /(?:(?:->|::)controller\s*\(\s*|['"]controller['"]\s*=>\s*)([A-Za-z_\\][\w\\]*)::class/i
@@ -2330,59 +2109,14 @@ module Analyzer::Php
       groups
     end
 
-    # Every `Route::a(...)->b(...)->group(...)` call in code: yields the
-    # chain's start and the `group(`'s parentheses, and resumes the scan
-    # where the block says. The chain is walked call by call over matched
-    # delimiters, so a `;` or a parenthesis inside an argument
-    # (`->name('a;b.')`, `prefix(config('x', env('Y')))`) cannot cut it.
-    # Reads the masked characters directly: a char-offset regex match per
-    # `Route::` would cost O(file) each on multi-byte content.
     private def each_group_call(parser : Noir::PhpBlockParser, & : Int32, Int32, Int32 -> Int32) : Nil
-      masked = parser.lexer.masked
-      pos = 0
-      while start = facade_call_at(masked, pos)
-        pos = start + 7
-        p = pos
-        loop do
-          while p < masked.size && masked[p].whitespace?
-            p += 1
-          end
-          name_end = p
-          while name_end < masked.size && (masked[name_end].alphanumeric? || masked[name_end] == '_')
-            name_end += 1
-          end
-          break if name_end == p
-          open = name_end
-          while open < masked.size && masked[open].whitespace?
-            open += 1
-          end
-          break unless masked[open]? == '(' && (close = parser.close_of(open))
-          if masked[p...name_end].join.compare("group", case_insensitive: true) == 0
-            pos = Math.max(pos, yield(start, open, close))
-            break
-          end
-          p = close + 1
-          while p < masked.size && masked[p].whitespace?
-            p += 1
-          end
-          break unless masked[p]? == '-' && masked[p + 1]? == '>'
-          p += 2
-        end
+      skip_to = 0
+      parser.calls.each do |first|
+        next if first.start < skip_to
+        next unless first.operator == "::" && first.receiver.split('\\').last.downcase == "route"
+        group = parser.chain(first).find { |link| link.name.downcase == "group" } || next
+        skip_to = yield first.start, group.open, group.stop - 1
       end
-    end
-
-    # Index of the next `Route::` (any case, not part of a longer name) at or
-    # after `pos` in the masked text, or nil.
-    private def facade_call_at(masked : Array(Char), pos : Int32) : Int32?
-      while pos + 7 <= masked.size
-        if masked[pos].downcase == 'r' && masked[pos + 5] == ':' && masked[pos + 6] == ':' &&
-           masked[pos + 1].downcase == 'o' && masked[pos + 2].downcase == 'u' && masked[pos + 3].downcase == 't' && masked[pos + 4].downcase == 'e' &&
-           (pos == 0 || !(masked[pos - 1].alphanumeric? || masked[pos - 1] == '_'))
-          return pos
-        end
-        pos += 1
-      end
-      nil
     end
 
     # `config('portfolio.path')` / `config('x.y', 'default')`.
@@ -2433,13 +2167,6 @@ module Analyzer::Php
 
     private def inside_laravel_group_body?(pos : Int32, groups : Array(RouteGroup)) : Bool
       groups.any? { |group| pos >= group.body_start && pos < group.body_end }
-    end
-
-    # A fluent-chain match that opens at a group call and runs into its body
-    # (`Route::group([...], function () { Route::prefix(X)->get(...)`): the
-    # route it ends on belongs to the body, which the group pass scans.
-    private def enters_laravel_group_body?(start : Int32, stop : Int32, groups : Array(RouteGroup)) : Bool
-      groups.any? { |group| start < group.body_start && group.body_start < stop }
     end
 
     private def create_resource_endpoints(templates : Array(ResourceEndpointTemplate),
@@ -2536,33 +2263,19 @@ module Analyzer::Php
       ]
     end
 
-    RESOURCES_ENTRY_RE = /['"]([^'"]+)['"]\s*=>\s*(\\?[A-Za-z_][\w\\]*::class|['"][^'"]*['"])/
-
-    # `{name, statement, line}` for each resource a call registers. The
-    # plural forms take a `['photos' => PhotoController::class, ...]` array;
-    # each entry gets a one-resource statement so callee lookup finds its
-    # controller.
-    private def resource_entries(kind : String, call : ResourceRouteCall, lexer : Noir::PhpLexer, call_line : Int32) : Array(Tuple(String, String, Int32))
+    private def resource_entries(kind : String, call : ResourceRouteCall, parser : Noir::PhpBlockParser, call_line : Int32) : Array(Tuple(String, String, Int32))
       return [{call.resource, call.statement, call_line}] unless kind.ends_with?("esources")
-
-      entries = [] of Tuple(String, String, Int32)
-      head = call.statement.match(RESOURCE_CALL_RES[kind])
-      return entries unless head
-      open = call.start_pos + head.end(0) - 1
-      close = lexer.matching_delimiter(open)
-      return entries unless close
-
-      # Lines counted incrementally over the lexer's char array: per-entry
-      # `newline_count_before` would rescan from the file start each time.
       line = call_line
       last = call.start_pos
-      call.statement[head.end(0)...(close - call.start_pos)].scan(RESOURCES_ENTRY_RE) do |m|
-        pos = open + 1 + m.begin(0)
-        (last...pos).each { |i| line += 1 if lexer.masked[i] == '\n' }
-        last = pos
-        entries << {m[1], "Route::#{call.chain}resource('#{m[1]}', #{m[2]})", line}
+      parser.entries(call.argument).compact_map do |entry|
+        key = entry.key || next
+        name = parser.literal(key) || next
+        controller = parser.text(entry.value)
+        next unless parser.literal(entry.value) || controller.ends_with?("::class")
+        (last...key.begin).each { |i| line += 1 if parser.lexer.masked[i] == '\n' }
+        last = key.begin
+        {name, "Route::#{call.chain}resource('#{name}', #{controller})", line}
       end
-      entries
     end
 
     private def resource_collection_path(prefix : String, resource : String, parameter_overrides : Hash(String, String)) : String
@@ -2642,21 +2355,8 @@ module Analyzer::Php
     # below is the prelude, capture 2 the resource name.
     RESOURCE_CHAIN = %q(((?:\w+\s*\((?:[^()'"]++|'[^']*'|"[^"]*"|\((?:[^()'"]++|'[^']*'|"[^"]*")*+\))*+\)\s*->\s*)*))
 
-    # Hoisted patterns for `extract_resource_route_calls` /
-    # `extract_resource_action_filter` — both call sites pass literal
-    # names ("resource"/"apiResource", "only"/"except"), and the previous
-    # `Regex.new` interpolation recompiled the pattern on every call
-    # (per file, and per resource statement respectively).
-    RESOURCE_CALL_RES = {
-      "resource"    => /Route::#{RESOURCE_CHAIN}resource\s*\(\s*['"]([^'"]+)['"]/im,
-      "apiResource" => /Route::#{RESOURCE_CHAIN}apiResource\s*\(\s*['"]([^'"]+)['"]/im,
-      # The plural forms end on the array's opening delimiter, which
-      # `resource_entries` walks from.
-      "resources"    => /Route::#{RESOURCE_CHAIN}(resources)\s*\(\s*(?:\[|array\s*\()/i,
-      "apiResources" => /Route::#{RESOURCE_CHAIN}(apiResources)\s*\(\s*(?:\[|array\s*\()/i,
-      "singleton"    => /Route::#{RESOURCE_CHAIN}singleton\s*\(\s*['"]([^'"]+)['"]/i,
-      "apiSingleton" => /Route::#{RESOURCE_CHAIN}apiSingleton\s*\(\s*['"]([^'"]+)['"]/i,
-    }
+    RESOURCE_KINDS = %w[resource apiResource resources apiResources singleton apiSingleton]
+
     ACTION_FILTER_RES = {
       "only"   => Regex.new("->\\s*only\\s*\\((.*?)\\)", Regex::Options::IGNORE_CASE | Regex::Options::MULTILINE),
       "except" => Regex.new("->\\s*except\\s*\\((.*?)\\)", Regex::Options::IGNORE_CASE | Regex::Options::MULTILINE),
@@ -2664,32 +2364,19 @@ module Analyzer::Php
     # The prelude in front of a resource call, for `extract_resource_controller`.
     RESOURCE_PRELUDE_RE = /\ARoute::#{RESOURCE_CHAIN}(?=(?:api)?(?:resources?|singleton)\s*\()/i
 
-    private def extract_resource_route_calls(offsets : Noir::CharOffsets,
-                                             method_name : String,
-                                             skip_ranges : Array(Range(Int32, Int32)),
-                                             lexer : Noir::PhpLexer) : Array(ResourceRouteCall)
-      calls = [] of ResourceRouteCall
-      regex = RESOURCE_CALL_RES[method_name]
-      pos = 0
-
-      while route_match = offsets.match(regex, pos)
-        start = offsets.begin(route_match)
-        match_end = offsets.end(route_match)
-        if inside_php_skip_range?(start, skip_ranges)
-          pos = match_end
-        else
-          statement_end = lexer.statement_end(start)
-          statement = offsets.slice(start, statement_end)
-          calls << ResourceRouteCall.new(route_match[2], statement, start, route_match[1])
-          pos = statement_end > match_end ? statement_end : match_end
-        end
+    private def extract_resource_route_calls(parser : Noir::PhpBlockParser, kind : String) : Array(ResourceRouteCall)
+      parser.calls.compact_map do |first|
+        next unless first.operator == "::" && first.receiver.split('\\').last.downcase == "route"
+        link = parser.chain(first).find { |item| item.name.compare(kind, case_insensitive: true) == 0 } || next
+        argument = link.argument(0, "name", "resources") || next
+        name = kind.ends_with?("esources") ? kind : parser.literal(argument)
+        next unless name
+        statement = parser.text(first.start...parser.lexer.statement_end(first.start))
+        chain = first.open == link.open ? "" : parser.text(first.start...link.start).partition("::").last + "->"
+        ResourceRouteCall.new(name, statement, first.start, chain, argument)
       end
-
-      calls
     end
 
-    # `defaults` filtered by a chained `->only([...])`/`->except([...])`, or by
-    # the `['only' => [...]]` options argument the plural forms share.
     private def resource_actions_for_statement(statement : String, defaults : Array(String)) : Array(String)
       if only = extract_resource_action_filter(statement, "only")
         return defaults.select { |action| only.includes?(action) }

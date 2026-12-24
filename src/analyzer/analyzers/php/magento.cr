@@ -1,3 +1,4 @@
+require "../../../miniparsers/php_block_parser"
 require "../../engines/php_engine"
 require "xml"
 require "../../../utils/xml_comments"
@@ -190,17 +191,17 @@ module Analyzer::Php
     private def analyze_controller(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
 
-      content = php_code(read_file_content(path))
-      # A real action controller has an execute() method. Anchor the match
-      # so `executeInternal()` / `executeAny()` helpers don't slip through,
-      # and skip abstract base classes under /Controller/.
-      return endpoints unless content.matches?(/\bfunction\s+execute\s*\(/)
-      return endpoints if content.includes?("abstract class")
+      parser = Noir::PhpBlockParser.new(read_file_content(path))
+      klass = parser.declarations.find do |decl|
+        decl.name && !decl.modifiers.includes?("abstract") &&
+          decl.children.any? { |node| node.kind.method? && node.name == "execute" }
+      end
+      return endpoints unless klass
 
       url = controller_route_target(path)
       return endpoints unless url
 
-      methods = extract_controller_methods(content)
+      methods = extract_controller_methods(parser, klass)
       details = Details.new(PathInfo.new(path))
 
       methods.each do |method|
@@ -258,12 +259,13 @@ module Analyzer::Php
       "/" + segments.join("/")
     end
 
-    private def extract_controller_methods(content : String) : Array(String)
+    private def extract_controller_methods(parser : Noir::PhpBlockParser, klass : Noir::PhpBlockParser::Node) : Array(String)
       methods = [] of String
       # Only interfaces in the class's `implements` clause count — a bare
       # `use ...\HttpPostActionInterface;` import or a docblock mention must
       # not add a verb the controller does not actually accept.
-      implements = extract_implements_clause(content)
+      header = parser.lexer.masked[klass.start...klass.body.begin].join
+      implements = header.partition(/\bimplements\b/i).last.rstrip('{').split(',').map(&.strip.split('\\').last)
       HTTP_ACTION_INTERFACES.each do |interface, verb|
         methods << verb if implements.includes?(interface)
       end
@@ -271,13 +273,6 @@ module Analyzer::Php
       # declare no interface and accept any verb; default to GET.
       methods << "GET" if methods.empty?
       methods.uniq
-    end
-
-    # The `implements ...` list of the first class declaration, or "" when
-    # the class implements nothing (legacy `extends Action` controllers).
-    private def extract_implements_clause(content : String) : String
-      m = content.match(/\bclass\s+\w+[^{]*?\bimplements\b([^{]*)\{/m)
-      m ? m[1] : ""
     end
 
     # -- XML helpers ----------------------------------------------------

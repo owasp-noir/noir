@@ -1,0 +1,5 @@
+fixture: fixtures/python/fastapi_wrapped_assignment/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/health"
+    method: "GET"

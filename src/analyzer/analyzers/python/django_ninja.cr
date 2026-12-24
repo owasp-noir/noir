@@ -1,5 +1,5 @@
 require "../../engines/python_engine"
-require "../../../utils/top_level_split"
+require "../../../miniparsers/python_registration_extractor"
 require "./python_helper"
 
 module Analyzer::Python
@@ -48,16 +48,6 @@ module Analyzer::Python
     KIND_API    = 0
     KIND_ROUTER = 1
 
-    NINJA_API_DECL_RE    = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(?:[A-Za-z_][A-Za-z0-9_.]*\.)?NinjaAPI\s*\(/
-    NINJA_ROUTER_DECL_RE = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(?:[A-Za-z_][A-Za-z0-9_.]*\.)?Router\s*\(/
-    DECORATOR_RE         = /^\s*@\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*(?:#.*)?$/m
-    ADD_ROUTER_CALL_RE   = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*add_router\s*\((.*)\)\s*(?:#.*)?$/m
-    # `path("api/", api.urls)` / `re_path(r"^api/", api.urls)` — a router
-    # instance mounted by attribute reference.
-    MOUNT_VAR_RE = /\b(?:path|re_path|url)\s*\(\s*[rf]?['"]([^'"]*)['"]\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\.urls\b/
-    # `path("api/", "myproject.api.api.urls")` — the dotted-string form.
-    MOUNT_STR_RE = /\b(?:path|re_path|url)\s*\(\s*[rf]?['"]([^'"]*)['"]\s*,\s*[rf]?['"]([A-Za-z_][A-Za-z0-9_.]*)\.urls['"]/
-
     @import_cache = Hash(::String, Hash(::String, Tuple(::String, Int32))).new
 
     def analyze
@@ -102,151 +92,44 @@ module Analyzer::Python
 
     private def collect_instances(path : ::String, source : ::String, instances : Hash(::String, NinjaInstance)) : Nil
       lines = source.split("\n")
-      in_docstring = Helper.docstring_line_flags(lines)
+      syntax = Noir::PythonSourceIndex.parse(source)
       base = python_base_path_for(path)
-
-      # Sub-pass A: instance declarations.
-      local_vars = Hash(::String, Int32).new
-      lines.each_with_index do |line, index|
-        next if in_docstring[index] || line.lstrip.starts_with?("#")
-        if m = line.match(NINJA_API_DECL_RE)
-          local_vars[m[1]] = KIND_API
-        elsif m = line.match(NINJA_ROUTER_DECL_RE)
-          local_vars[m[1]] ||= KIND_ROUTER
-        end
-      end
+      local_vars = Noir::PythonRegistrationExtractor.instances(syntax, %w[NinjaAPI Router], "ninja")
       return if local_vars.empty?
-
       import_modules = import_modules_for(base, path, source)
-
-      local_vars.each do |var, kind|
-        key = instance_key(path, var)
-        instances[key] ||= NinjaInstance.new(kind, path, var, base)
+      local_vars.each do |instance|
+        key = instance_key(path, instance.name)
+        kind = instance.constructor == "NinjaAPI" ? KIND_API : KIND_ROUTER
+        instances[key] ||= NinjaInstance.new(kind, path, instance.name, base)
       end
 
-      # Sub-pass B: `add_router(...)` edges and route decorators.
-      lines.each_with_index do |line, index|
-        stripped = line.lstrip
-        next if in_docstring[index] || stripped.starts_with?("#")
-
-        if line.includes?(".add_router")
-          logical = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, index, line) : line
-          if edge = parse_add_router(logical, local_vars, path, base)
-            var, router_edge = edge
-            instances[instance_key(path, var)].edges << router_edge
-          end
+      syntax.calls.each do |call|
+        instance = instances[instance_key(path, call.receiver)]? || next
+        if call.name == "add_router"
+          prefix = call.argument(0, "prefix").try(&.literal) || next
+          router = call.argument(1, "router") || next
+          target = router.literal || router.reference || next
+          instance.edges << RouterEdge.new(prefix, target, !router.literal.nil?, path, base)
+          next
         end
-
-        next unless stripped.starts_with?("@")
-        next unless stripped.includes?(".")
-        effective = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, index, line) : line
-        parse_operation(effective, local_vars, lines, index, path, source, base, import_modules, instances)
+        def_line = call.definition_row || next
+        function = syntax.function_rows[def_line]? || next
+        if call.name == "api_operation"
+          verbs = call.argument(0, "methods") || next
+          methods = verbs.strings.try(&.map(&.upcase).uniq!) || [verbs.literal.try(&.upcase)].compact
+          op_path = call.argument(1, "path").try(&.literal)
+        elsif HTTP_DECORATOR_METHODS.includes?(call.name)
+          methods = [call.name.upcase]
+          op_path = call.argument(0, "path").try(&.literal)
+        else
+          next
+        end
+        next unless op_path
+        methods = ["GET"] if methods.empty?
+        params = extract_handler_params(lines, def_line, op_path, source, base, import_modules)
+        callees = build_callees_from(function.body, function.body_row, path, definition_base_path: base, source: source)
+        instance.operations << Operation.new(methods, op_path, call.row + 1, params, callees, path)
       end
-    end
-
-    private def parse_add_router(logical : ::String,
-                                 local_vars : Hash(::String, Int32),
-                                 path : ::String,
-                                 base : ::String) : Tuple(::String, RouterEdge)?
-      match = logical.match(ADD_ROUTER_CALL_RE)
-      return unless match
-      var = match[1]
-      return unless local_vars.has_key?(var)
-
-      args = split_python_arguments(match[2])
-      return if args.size < 2
-
-      prefix = Helper.extract_python_string(args[0]) || extract_python_keyword_string(args, "prefix")
-      return unless prefix
-
-      target_expr = extract_python_keyword_expression(args, "router") || args[1]?.try(&.strip)
-      return unless target_expr
-
-      if literal = Helper.extract_python_string(target_expr)
-        return {var, RouterEdge.new(prefix, literal, true, path, base)}
-      end
-
-      ref = clean_reference(target_expr)
-      return if ref.empty?
-      {var, RouterEdge.new(prefix, ref, false, path, base)}
-    end
-
-    private def parse_operation(effective : ::String,
-                                local_vars : Hash(::String, Int32),
-                                lines : Array(::String),
-                                index : Int32,
-                                path : ::String,
-                                source : ::String,
-                                base : ::String,
-                                import_modules : Hash(::String, Tuple(::String, Int32)),
-                                instances : Hash(::String, NinjaInstance)) : Nil
-      match = effective.match(DECORATOR_RE)
-      return unless match
-      var = match[1]
-      return unless local_vars.has_key?(var)
-      attr = match[2]
-      args = match[3]
-
-      if attr == "api_operation"
-        arg_list = split_python_arguments(args)
-        return if arg_list.size < 2
-        methods = extract_methods_list(arg_list[0])
-        op_path = Helper.extract_python_string(arg_list[1]) || extract_route_path(args)
-      elsif HTTP_DECORATOR_METHODS.includes?(attr)
-        methods = [attr.upcase]
-        op_path = extract_route_path(args)
-      else
-        return
-      end
-
-      return unless op_path
-      methods = ["GET"] if methods.empty?
-
-      def_line = find_def_line(lines, index) || (index + 1)
-      params = extract_handler_params(lines, def_line, op_path, source, base, import_modules)
-
-      callees = [] of Callee
-      if codeblock = parse_code_block(lines[def_line..])
-        callees = build_callees_from(
-          codeblock,
-          def_line,
-          path,
-          definition_base_path: base,
-          source: source
-        )
-      end
-
-      instances[instance_key(path, var)].operations << Operation.new(
-        methods,
-        op_path,
-        index + 1,
-        params,
-        callees,
-        path
-      )
-    end
-
-    private def extract_methods_list(expr : ::String) : Array(::String)
-      methods = [] of ::String
-      expr.scan(/[rf]?['"]([A-Za-z]+)['"]/) do |m|
-        verb = m[1].upcase
-        methods << verb unless methods.includes?(verb)
-      end
-      methods
-    end
-
-    private def extract_route_path(args : ::String) : ::String?
-      split_python_arguments(args).each do |arg|
-        stripped = arg.strip
-        next if stripped.empty?
-        break if top_level_keyword_argument?(stripped)
-        return Helper.extract_python_string(stripped)
-      end
-
-      if kw = extract_python_keyword_expression(args, "path")
-        return Helper.extract_python_string(kw)
-      end
-      nil
     end
 
     private def extract_handler_params(lines : Array(::String),
@@ -434,22 +317,15 @@ module Analyzer::Python
         next unless source.includes?(".urls")
 
         base = python_base_path_for(path)
-        scan_source = source.lines.reject(&.lstrip.starts_with?("#")).join("\n")
-
-        scan_source.scan(MOUNT_VAR_RE) do |match|
-          prefix = match[1]
-          var = match[2]
-          if key = resolve_urls_target(var, path, base, source, instances)
-            instances[key].mount_prefixes << normalize_mount_prefix(prefix)
-          end
-        end
-
-        scan_source.scan(MOUNT_STR_RE) do |match|
-          prefix = match[1]
-          dotted = match[2]
-          if key = resolve_dotted_target(dotted, instances)
-            instances[key].mount_prefixes << normalize_mount_prefix(prefix)
-          end
+        Noir::PythonRegistrationExtractor.django_mappings(source, source).each do |mapping|
+          call = mapping.call
+          prefix = call.argument(0, "route").try(&.literal) || call.argument(0, "regex").try(&.literal) || next
+          view = call.argument(1, "view") || next
+          target = view.literal || view.reference || next
+          next unless target.ends_with?(".urls")
+          var = target.rchop(".urls")
+          key = view.literal ? resolve_dotted_target(var, instances) : resolve_urls_target(var, path, base, source, instances)
+          instances[key].mount_prefixes << normalize_mount_prefix(prefix) if key
         end
       end
     end
@@ -636,73 +512,6 @@ module Analyzer::Python
         deduped << param
       end
       deduped
-    end
-
-    private def clean_reference(expression : ::String) : ::String
-      reference = expression.strip.split("#", 2)[0].strip
-      return reference if reference.matches?(/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/)
-      ""
-    end
-
-    private def top_level_keyword_argument?(arg : ::String) : Bool
-      !!arg.match(/^[A-Za-z_][A-Za-z0-9_]*\s*=/)
-    end
-
-    private def extract_python_keyword_expression(call_tail : ::String, keyword : ::String) : ::String?
-      return unless call_tail.includes?(keyword)
-      match = call_tail.match(/\b#{Regex.escape(keyword)}\s*=/)
-      return unless match
-
-      index = match.end
-      chars = call_tail.chars
-      expression = String.build do |io|
-        depth = 0
-        in_quote : Char? = nil
-        escaped = false
-        while index < chars.size
-          ch = chars[index]
-          if in_quote
-            io << ch
-            if escaped
-              escaped = false
-            elsif ch == '\\'
-              escaped = true
-            elsif ch == in_quote
-              in_quote = nil
-            end
-          else
-            case ch
-            when '\'', '"'
-              in_quote = ch
-              io << ch
-            when '(', '[', '{'
-              depth += 1
-              io << ch
-            when ')', ']', '}'
-              break if depth <= 0 && ch == ')'
-              depth -= 1 if depth > 0
-              io << ch
-            when ','
-              break if depth == 0
-              io << ch
-            else
-              io << ch
-            end
-          end
-          index += 1
-        end
-      end.strip
-
-      expression.empty? ? nil : expression
-    end
-
-    # Delegates to the shared splitter. `Rules::SHARED_DEPTH_RAW`, not
-    # `Rules::PYTHON`: this loop counted `(`, `[` and `{` on ONE depth
-    # counter, which is observable on the unbalanced fragments the route
-    # regexes actually hand it — `"[a)b, c"` splits here, but would not
-    # under per-kind counters.
-    private def split_python_arguments(args : ::String) : Array(::String)
-      Noir::TopLevelSplit.split(args, ',', Noir::TopLevelSplit::Rules::SHARED_DEPTH_RAW)
     end
 
     # A NinjaAPI / Router instance and everything discovered about it.

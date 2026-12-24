@@ -39,7 +39,7 @@ module Analyzer::Php
       begin
         content = php_code(read_file_content(path))
         return endpoints if content.matches?(HYPERF_MARKER_RE)
-        endpoints = analyze_routes_content(content, "", path, include_callee)
+        endpoints = analyze_routes_content(content, path, include_callee)
       rescue e
         logger.debug "Error analyzing routes file #{path}: #{e}"
         Noir::SkippedFiles.record(tech, path, e.message.presence || e.class.name)
@@ -47,225 +47,86 @@ module Analyzer::Php
       endpoints
     end
 
-    private def analyze_routes_content(content : String,
-                                       prefix : String,
-                                       file_path : String,
-                                       include_callee : Bool,
-                                       base_line : Int32 = 1,
-                                       depth : Int32 = 0,
-                                       controller_ns : String? = "",
-                                       php_mode : Bool = false) : Array(Endpoint)
+    private record Scope, stop : Int32, prefix : String, namespace : String?
+
+    private def analyze_routes_content(content : String, file_path : String, include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
+      parser = Noir::PhpBlockParser.new(content)
       offsets = Noir::CharOffsets.new(content)
-      lexer = Noir::PhpLexer.new(content, php_mode: php_mode)
-      # Line of a route matched at byte offset `byte`.
-      line_at = ->(byte : Int32) { base_line + offsets.line(offsets.char(byte)) - 1 }
-
-      # `scope()`/`prefix()`/`plugin()` each open a nested RouteBuilder whose
-      # routes inherit a URL prefix. Extract their bodies first so the verb
-      # scans below don't emit nested routes a second time without the prefix.
-      scopes = extract_scopes(content, offsets, lexer)
-
-      # 1. Connect routes. Capture the whole statement (up to the terminating
-      # `;`) so the chained method restriction is visible. Modern CakePHP pins
-      # verbs with `->setMethods(['POST'])`, not the legacy
-      # `'_method' => 'POST'` option, so the previous options-only scan
-      # recorded every connect route as GET — turning real POST/PUT/DELETE
-      # endpoints into GET false positives (and dropping the verbs they
-      # actually answer).
-      pos = 0
-      while route_match = next_php_code_match(offsets, lexer, CONNECT_REGEX, pos)
-        if inside_scope_body?(offsets.byte(offsets.begin(route_match)), scopes)
-          pos = offsets.end(route_match)
+      scopes = [Scope.new(content.size, "", "")]
+      skip_to = 0
+      parser.calls.each do |call|
+        next if call.start < skip_to
+        next unless call.receiver.starts_with?('$') || call.receiver == "Router"
+        while scopes.size > 1 && scopes.last.stop <= call.start
+          scopes.pop
+        end
+        prefix, namespace = scopes.last.prefix, scopes.last.namespace
+        kind = call.name.downcase
+        if kind == "fallbacks"
+          endpoints.concat(fallback_endpoints(prefix, file_path, namespace, include_callee)) if namespace
           next
         end
-
-        route_path = route_match[2]
-        statement = route_match[3]
-        options_str = first_bracket_group(statement)
-
-        full_path = build_full_path(prefix, route_path)
-        target = extract_controller_action_target(options_str)
-        methods = extract_connect_methods(statement)
-        details = Details.new(PathInfo.new(file_path, line_at.call(offsets.byte(offsets.begin(route_match)))))
-
-        methods.each do |method|
-          params = extract_route_params(full_path)
-          endpoint = Endpoint.new(full_path, method, params, details.dup)
-          attach_route_target_callees(endpoint, target, file_path) if include_callee
-          endpoints << endpoint
-        end
-        pos = offsets.end(route_match)
-      end
-
-      # 2. HTTP verb shortcuts: $routes->get/post/..., Router::get/...
-      VERB_REGEXES.each do |method, pattern|
-        pos = 0
-        while route_match = next_php_code_match(offsets, lexer, pattern, pos)
-          if inside_scope_body?(offsets.byte(offsets.begin(route_match)), scopes)
-            pos = offsets.end(route_match)
-            next
+        name = parser.literal(call.argument(0, "route", "path", "name", "plugin", "controller", "prefix")) || next
+        details = Details.new(PathInfo.new(file_path, offsets.line(call.start)))
+        if kind.in?("scope", "prefix", "plugin", "resources")
+          options = call.argument(1, "options", "params")
+          options = nil if parser.closure(options)
+          override = parser.fields(options)["path"]?
+          segment = override || cake_delimit(name, '-')
+          case kind
+          when "resources"
+            resource_path = build_full_path(prefix, segment)
+            args = options.try { |span| parser.text(span) } || ""
+            endpoints.concat(create_resource_endpoints(resource_path, file_path, details, include_callee, name, args))
+            id = singularize_resource_segment(cake_delimit(name, '_'))
+            segment = "#{segment}/{#{id}_id}"
+          when "scope"
+            segment = name
+          when "prefix"
+            part = normalize_controller_segment(name)
+            namespace = namespace.try { |ns| ns.empty? ? part : "#{ns}/#{part}" }
+          when "plugin"
+            namespace = nil
           end
-
-          route_path = route_match[2]
-          full_path = build_full_path(prefix, route_path)
-          params = extract_route_params(full_path)
-          target = extract_controller_action_target(route_match[3]?)
-          details = Details.new(PathInfo.new(file_path, line_at.call(offsets.byte(offsets.begin(route_match)))))
-          endpoint = Endpoint.new(full_path, method, params, details)
-          attach_route_target_callees(endpoint, target, file_path) if include_callee
-          endpoints << endpoint
-          pos = offsets.end(route_match)
-        end
-      end
-
-      # 3. Resource routes
-      pos = 0
-      while route_match = next_php_code_match(offsets, lexer, RESOURCE_REGEX, pos)
-        if inside_scope_body?(offsets.byte(offsets.begin(route_match)), scopes)
-          pos = offsets.end(route_match)
+          callback = call.args.compact_map { |arg| parser.closure(arg.value) }.last? || next
+          if scopes.size > ROUTE_GROUP_MAX_DEPTH
+            record_route_group_depth_skip(file_path)
+            skip_to = callback.stop
+          else
+            scopes << Scope.new(callback.stop, build_full_path(prefix, segment), namespace)
+            skip_to = callback.body.begin
+          end
           next
         end
-
-        resource_name = route_match[2]
-        args = route_match[3]
-        full_resource_path = build_full_path(prefix, resource_url_name(resource_name, args))
-        details = Details.new(PathInfo.new(file_path, line_at.call(offsets.byte(offsets.begin(route_match)))))
-        endpoints.concat(create_resource_endpoints(full_resource_path, file_path, details, include_callee, resource_name, args))
-        pos = offsets.end(route_match)
-      end
-
-      # 4. `fallbacks()` on this builder.
-      pos = 0
-      while route_match = next_php_code_match(offsets, lexer, FALLBACKS_REGEX, pos)
-        unless inside_scope_body?(offsets.byte(offsets.begin(route_match)), scopes)
-          endpoints.concat(fallback_endpoints(prefix, file_path, controller_ns, include_callee)) if controller_ns
-          break
+        next unless kind == "connect" || ANY_ROUTE_HTTP_METHODS.includes?(kind.upcase)
+        route = build_full_path(prefix, name)
+        target_arg = call.argument(1, "defaults", "target")
+        target = extract_controller_action_target(target_arg.try { |span| parser.text(span) })
+        methods = kind == "connect" ? connect_methods(parser, call) : [kind.upcase]
+        methods.each do |method|
+          endpoint = Endpoint.new(route, method, extract_route_params(route), details.dup)
+          attach_route_target_callees(endpoint, target, file_path) if include_callee
+          endpoints << endpoint
         end
-        pos = offsets.end(route_match)
+        skip_to = call.stop
       end
-
-      # 5. Recurse into each scope/prefix/plugin body with its prefix applied.
-      if depth >= ROUTE_GROUP_MAX_DEPTH
-        record_route_group_depth_skip(file_path) unless scopes.empty?
-      else
-        scopes.each do |scope|
-          new_prefix = build_full_path(prefix, scope.prefix)
-          # A `prefix()` routes to the controllers of its sub-namespace; a
-          # plugin's live in the plugin, which `fallbacks()` does not resolve.
-          scope_ns = case scope.kind
-                     when "prefix"
-                       segment = normalize_controller_segment(scope.name)
-                       controller_ns.try { |ns| ns.empty? ? segment : "#{ns}/#{segment}" }
-                     when "plugin"
-                       nil
-                     else
-                       controller_ns
-                     end
-          endpoints.concat(analyze_routes_content(scope.body, new_prefix, file_path, include_callee, line_at.call(scope.body_start), depth + 1, scope_ns, true))
-        end
-      end
-
       endpoints
     end
 
-    private record Scope, kind : String, name : String, prefix : String, body : String, body_start : Int32, body_end : Int32
-
-    # Route receivers in a CakePHP routes file: the injected builder under any
-    # variable name (`$routes`, `$builder`, `$routeBuilder`, ...) or the static
-    # `Router` facade used by older apps and plugin route files (croogo).
-    CONNECT_REGEX    = /(\$\w+|Router)(?:->|::)connect\s*\(\s*['"]([^'"]+)['"](.*?);/mi
-    RESOURCE_REGEX   = /(\$\w+|Router)(?:->|::)resources\s*\(\s*['"]([^'"]+)['"](#{CALL_ARGS_TAIL})/mi
-    SCOPE_OPEN_REGEX = /(?:\$\w+|Router)(?:->|::)(scope|prefix|plugin|resources)\s*\(/mi
-    VERB_REGEXES     = {
-      "GET"     => /(\$\w+|Router)(?:->|::)get\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*\[(.*?)\])?/mi,
-      "POST"    => /(\$\w+|Router)(?:->|::)post\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*\[(.*?)\])?/mi,
-      "PUT"     => /(\$\w+|Router)(?:->|::)put\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*\[(.*?)\])?/mi,
-      "PATCH"   => /(\$\w+|Router)(?:->|::)patch\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*\[(.*?)\])?/mi,
-      "DELETE"  => /(\$\w+|Router)(?:->|::)delete\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*\[(.*?)\])?/mi,
-      "OPTIONS" => /(\$\w+|Router)(?:->|::)options\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*\[(.*?)\])?/mi,
-      "HEAD"    => /(\$\w+|Router)(?:->|::)head\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*\[(.*?)\])?/mi,
-    }
-
-    # Find top-level scope/prefix/plugin closures and their bodies. Advancing
-    # past each matched body means nested scopes are not captured here — they
-    # surface when `analyze_routes_content` recurses into the body — so a route
-    # is never emitted twice.
-    private def extract_scopes(content : String, offsets : Noir::CharOffsets, lexer : Noir::PhpLexer) : Array(Scope)
-      scopes = [] of Scope
-      pos = 0
-
-      while open_match = next_php_code_match(offsets, lexer, SCOPE_OPEN_REGEX, pos)
-        method = open_match[1].downcase
-        info = parse_scope_call(content, offsets.end(open_match), method)
-        if info
-          name, prefix, body, body_start, body_end = info
-          # Stored as BYTE offsets: the per-route scans compare them with
-          # `byte_begin`, which (unlike `begin`) is O(1) on non-ASCII files.
-          scopes << Scope.new(method, name, prefix, body, content.char_index_to_byte_index(body_start) || content.bytesize,
-            content.char_index_to_byte_index(body_end) || content.bytesize)
-          pos = body_end + 1
-        else
-          pos = offsets.end(open_match)
+    private def connect_methods(parser : Noir::PhpBlockParser, call : Noir::PhpBlockParser::Call) : Array(String)
+      if link = parser.chain(call).find(&.name.==("setMethods"))
+        verbs = parser.strings(link.argument(0, "methods"))
+        return verbs.map(&.upcase) unless verbs.empty?
+      end
+      call.args.each do |arg|
+        parser.entries(arg.value).each do |entry|
+          next unless parser.literal(entry.key) == "_method"
+          verbs = parser.strings(entry.value)
+          return verbs.map(&.upcase) unless verbs.empty?
         end
       end
-
-      scopes
-    end
-
-    private def parse_scope_call(content : String, pos : Int32, method : String) : Tuple(String, String, String, Int32, Int32)?
-      return unless pos < content.size
-
-      context = content[pos..]
-      closure = context.match(/(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/mi)
-      return unless closure
-
-      prelude = context[0...closure.begin(0)]
-      # Only `resources()` may omit the closure; a `;` before it means the
-      # closure found belongs to a later statement.
-      return if method == "resources" && prelude.includes?(';')
-      brace_pos = pos + closure.end(0) - 1
-      body_end = find_matching_php_close_brace(content, brace_pos)
-      return unless body_end
-
-      name = prelude.match(/['"]([^'"]*)['"]/).try(&.[1]) || ""
-      {name, scope_prefix_from_prelude(prelude, method), content[(brace_pos + 1)...body_end], brace_pos + 1, body_end}
-    end
-
-    PATH_OPTION_RE = /['"]path['"]\s*=>\s*['"]([^'"]*)['"]/i
-
-    # Resolve the URL prefix a scope/prefix/plugin/resources contributes.
-    # `scope` takes the path itself as its first string argument. `prefix` and
-    # `plugin` take a name, mounted at an explicit `'path' => '/x'` option or
-    # else at the dasherized name (`Admin` -> `/admin`). A `resources()`
-    # callback nests under the member path, `/recipes/{recipe_id}`
-    # (`RouteBuilder::resources`).
-    private def scope_prefix_from_prelude(prelude : String, method : String) : String
-      first = prelude.match(/['"]([^'"]*)['"]/)
-      name = first ? first[1] : ""
-      case method
-      when "scope"
-        name
-      when "resources"
-        id = singularize_resource_segment(cake_delimit(name, '_'))
-        "/#{resource_url_name(name, prelude)}/{#{id}_id}"
-      else
-        if path = prelude.match(PATH_OPTION_RE)
-          path[1]
-        else
-          name.empty? ? "" : "/#{cake_delimit(name, '-')}"
-        end
-      end
-    end
-
-    # URL segment of `resources('BlogPosts')`: the `'path'` option, else the
-    # dasherized name (`blog-posts`, the default `'inflect' => 'dasherize'`).
-    private def resource_url_name(name : String, args : String) : String
-      if path = args.match(PATH_OPTION_RE)
-        path[1]
-      else
-        cake_delimit(name, '-')
-      end
+      ["GET"]
     end
 
     # CakePHP `Inflector::dasherize` (delimiter '-') / `underscore` ('_'):
@@ -276,7 +137,6 @@ module Analyzer::Php
         .downcase
     end
 
-    FALLBACKS_REGEX  = /(?:\$\w+|Router)(?:->|::)fallbacks\s*\(/
     PUBLIC_METHOD_RE = /(?:^|[\s;{}])((?:(?:public|protected|private|static|final|abstract)\s+)*)function\s+(\w+)\s*\(/
     # `Controller` callbacks a subclass overrides; public, but never actions.
     NON_ACTION_METHODS = Set{"initialize", "beforeFilter", "beforeRender", "afterFilter", "beforeRedirect", "implementedEvents", "viewClasses"}
@@ -316,48 +176,6 @@ module Analyzer::Php
       endpoints
     end
 
-    private def inside_scope_body?(pos : Int32, scopes : Array(Scope)) : Bool
-      scopes.any? { |scope| pos >= scope.body_start && pos < scope.body_end }
-    end
-
-    # Determine the HTTP verbs a `connect()` route answers. Prefer the
-    # chained `->setMethods([...])` (modern CakePHP), fall back to the
-    # legacy `'_method' => '...'` option, and default to GET when neither
-    # is present (an unrestricted `connect()` is most commonly reached via
-    # GET in these apps).
-    private def extract_connect_methods(statement : String) : Array(String)
-      if set_methods = statement.match(/->\s*setMethods\s*\(\s*\[([^\]]*)\]/i)
-        methods = extract_methods_from_array(set_methods[1])
-        return methods unless methods.empty?
-      end
-
-      # `_method` sits in the defaults (2nd argument) or the options (3rd),
-      # as one verb or a list.
-      if legacy = statement.match(/['"]_method['"]\s*=>\s*(?:['"]([^'"]+)['"]|(?:\[|array\s*\()([^\])]*))/i)
-        methods = legacy[1]? ? [legacy[1].upcase] : extract_methods_from_array(legacy[2])
-        return methods unless methods.empty?
-      end
-
-      ["GET"]
-    end
-
-    private def extract_methods_from_array(array_body : String) : Array(String)
-      methods = [] of String
-      array_body.scan(/['"]([^'"]+)['"]/).each do |match|
-        methods << match[1].upcase
-      end
-      methods
-    end
-
-    # First `[...]` group in a connect statement — the route options array
-    # carrying `controller`/`action`. `setPass`/`setMethods` arrays follow it.
-    private def first_bracket_group(statement : String) : String?
-      match = statement.match(/\[(.*?)\]/m)
-      match ? match[1] : nil
-    end
-
-    # CakePHP supports both `{id}` and `:id` route params; the latter is not
-    # covered by the engine helper.
     private def extract_route_params(route_path : String) : Array(Param)
       params = extract_brace_path_params(route_path)
       route_path.scan(/:(\w+)/).each do |match|

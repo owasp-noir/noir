@@ -1,3 +1,4 @@
+require "../../../miniparsers/csharp_calls"
 require "../../../miniparsers/csharp_handler_declarations"
 require "../../../miniparsers/csharp_minimal_api_config"
 require "../../../miniparsers/csharp_iteration_scopes"
@@ -17,20 +18,9 @@ module Analyzer::CSharp::MinimalApiSupport
     "IServiceProvider", "ILogger", "ILoggerFactory", "LinkGenerator",
   }
 
-  # `Map<Verb>` may carry an explicit generic argument — Carter's
-  # `app.MapPut<Person>("/", …)` and the typed `MapGet<T>` helpers some
-  # libraries ship. Without the optional `<…>` the route literal was never
-  # reached and the registration produced no endpoint at all.
-  # The route capture is set only when a plain literal is the whole first
-  # argument; anything else is evaluated by `route_template_value`.
-  MAP_VERB_ROUTE_RE = /(?:\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?Map(Get|Post|Put|Delete|Patch|Head|Options)\s*(?:<[^<>()]*>\s*)?\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*:\s*)?(?:@?"([^"]*)"(?=\s*[,)]))?/m
-  MAP_METHODS_RE    = /(?:\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?MapMethods\s*(?:<[^<>()]*>\s*)?\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*:\s*)?@?"([^"]*)"\s*,\s*([\s\S]+?)(?:=>|\);)/m
-  MAP_CALL_RE       = /\bMap(?:Get|Post|Put|Delete|Patch|Head|Options|Methods|HealthChecks|Forwarder)?\s*(?:<[^<>()]*>\s*)?\(/
-  MAP_ANY_PREFIX_RE = /\.?\s*Map(?:Get|Post|Put|Delete|Patch|Head|Options|Methods|HealthChecks|Forwarder)?\s*(?:<[^<>()]*>\s*)?\(/
-  # `Map(pattern, …)` and the extensions that wrap it with no method filter:
-  # `MapHealthChecks("/health")`, YARP's `MapForwarder("/x/{id}", …)`.
+  REGISTRATIONS = MAP_METHODS.map { |verb| "Map#{verb}" } + %w[MapMethods Map MapHealthChecks MapForwarder]
+
   MAP_ANY_METHOD_RE = /\.\s*Map(?:HealthChecks|Forwarder)?\s*\(/
-  MAP_ANY_ROUTE_RE  = /(?:\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?Map(?:HealthChecks|Forwarder)?\s*\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*:\s*)?(?:@?"([^"]*)"(?=\s*[,)]))?/m
 
   private def analyze_minimal_api_files(include_callee : Bool)
     @loop_aware = true
@@ -310,14 +300,15 @@ module Analyzer::CSharp::MinimalApiSupport
                                                include_callee : Bool,
                                                route_prefix : RoutePart = RoutePart.new,
                                                chain_prefix : RoutePart = RoutePart.new, column : Int32 = 0) : Array(Endpoint)
-    routes, methods = extract_route_and_methods(block, group_prefixes, chain_prefix, file, line - 1, column)
+    call = Noir::CSharpDeclParser.calls(block, REGISTRATIONS).find(&.member_access) || return [] of Endpoint
+    routes, methods = extract_route_and_methods(call, block, group_prefixes, chain_prefix, file, line - 1, column)
     return [] of Endpoint if methods.empty?
     routes.flat_map do |route|
-      endpoints_for_route(route, methods, block, file, line, file_lines, masked_lines, include_callee, route_prefix)
+      endpoints_for_route(call, route, methods, block, file, line, file_lines, masked_lines, include_callee, route_prefix)
     end
   end
 
-  private def endpoints_for_route(route : RoutePart, methods : Array(String), block : String, file : String, line : Int32,
+  private def endpoints_for_route(call : Noir::CSharpDecl::Call, route : RoutePart, methods : Array(String), block : String, file : String, line : Int32,
                                   file_lines : Array(String), masked_lines : Array(String), include_callee : Bool,
                                   route_prefix : RoutePart) : Array(Endpoint)
     part = prepend_route_part(route_prefix, route)
@@ -327,7 +318,7 @@ module Analyzer::CSharp::MinimalApiSupport
     extra_params = extract_params_from_block(block, consts)
     extra_params.concat(extract_bind_params_from_file(block, file_lines, masked_lines))
     binding = HandlerInputs.new(extra_params)
-    handler_argument = map_call_arguments(block).last? || ""
+    handler_argument = (call.args.find(&.name.in?("handler", "requestDelegate")) || call.args.last?).try(&.text) || ""
     lambda_params = extract_lambda_param_list(handler_argument)
     unless lambda_params.empty?
       bind_handler_params(binding, lambda_params, route, methods.first, file)
@@ -343,7 +334,7 @@ module Analyzer::CSharp::MinimalApiSupport
       extra_params.concat(extract_json_body_reads(decl.body, decl.parameters, handler_file))
     end
 
-    if versioned_route?(part, block)
+    if versioned_route?(part, block, call.close)
       @binding_config.readers.each { |location, key| extra_params << Param.new(key, "", location) } if @binding_config.versioning?
       binding.unresolved = true if !@binding_config.versioning? || @binding_config.unknown_reader?
     end
@@ -362,7 +353,7 @@ module Analyzer::CSharp::MinimalApiSupport
       else
         attach_csharp_callees(endpoint, block, file, line, include_callee)
         endpoint.mark_resolution("handler") if name
-        if lambda_line = lambda_handler_line(block, line)
+        if lambda_line = lambda_handler_line(block, line, handler_argument)
           endpoint.handler = Handler.new("closure", file, lambda_line)
         end
       end
@@ -373,78 +364,41 @@ module Analyzer::CSharp::MinimalApiSupport
     endpoints
   end
 
-  private def versioned_route?(part : RoutePart, block : String) : Bool
+  private def versioned_route?(part : RoutePart, block : String, close : Int32) : Bool
     inherited = part.versioned == true
     return inherited unless block.includes?("ApiVersion")
     lexer = Noir::CSharpLexer.new(block)
-    call = lexer.masked_source.match(MAP_CALL_RE) || return inherited
-    close = lexer.matching_delimiter(call.end - 1) || return inherited
     metadata = version_metadata(lexer.masked_source[close + 1..])
     metadata.nil? ? inherited : metadata
   end
 
   # The routes of the block's registration, one per combination of the
   # loop variables in scope (see `loop_combinations`).
-  private def extract_route_and_methods(block : String, group_prefixes : Hash(String, RoutePart), chain_prefix : RoutePart,
+  private def extract_route_and_methods(call : Noir::CSharpDecl::Call, block : String, group_prefixes : Hash(String, RoutePart), chain_prefix : RoutePart,
                                         file : String, line_index : Int32, column : Int32 = 0) : Tuple(Array(RoutePart), Array(String))
-    methods = [] of String
+    arg = call.args.find { |a| a.name.in?("pattern", "routePattern", "template", "path") } || call.args.first?
+    return {[] of RoutePart, [] of String} unless arg
+    methods = case call.name
+              when "MapMethods"
+                section = call.argument("httpMethods", 1).try(&.text) || ""
+                extract_http_methods(section)
+              when "Map", "MapHealthChecks", "MapForwarder"
+                ["ANY"]
+              else
+                [call.name.lchop("Map").upcase]
+              end
     routes = loop_combinations(block, file, line_index, column).compact_map do |loop|
-      route, found = extract_bound_route(block, group_prefixes, chain_prefix, file, line_index, loop)
-      methods = found unless found.empty?
-      route
+      template = if bound = loop.try(&.bound)
+                   bound_template_value(arg.text, file, line_index, bound)
+                 else
+                   route_template_value(arg.text, file, line_index)
+                 end
+      next unless template
+      inline_prefix = extract_inline_group_prefix(block[0...call.start], group_prefixes, chain_prefix, file, line_index, loop)
+      route = apply_group_prefix(template, call.receiver, group_prefixes, file, loop)
+      prepend_route_part(inline_prefix, route)
     end
     {routes.uniq, methods}
-  end
-
-  private def extract_bound_route(block : String, group_prefixes : Hash(String, RoutePart), chain_prefix : RoutePart,
-                                  file : String, line_index : Int32, loop : LoopContext?) : Tuple(RoutePart?, Array(String))
-    if block.includes?("MapMethods")
-      route, methods = extract_map_methods_route(block, group_prefixes, chain_prefix, file, line_index, loop)
-      return {route, methods}
-    end
-
-    bound = loop.try(&.bound)
-    inline_prefix = extract_inline_group_prefix(block, group_prefixes, chain_prefix, file, line_index, loop)
-    if match = block.match(MAP_VERB_ROUTE_RE)
-      template = match[3]?.try { |literal| RoutePart.new(literal) } || route_argument_value(block, file, line_index, bound) || return {nil, [] of String}
-      receiver = match[1]?
-      route = apply_group_prefix(template, receiver, group_prefixes, file, loop)
-      route = prepend_route_part(inline_prefix, route)
-      return {route, [match[2].upcase]}
-    end
-
-    if match = block.match(MAP_ANY_ROUTE_RE)
-      template = match[2]?.try { |literal| RoutePart.new(literal) } || route_argument_value(block, file, line_index, bound) || return {nil, [] of String}
-      receiver = match[1]?
-      route = apply_group_prefix(template, receiver, group_prefixes, file, loop)
-      route = prepend_route_part(inline_prefix, route)
-      return {route, ["ANY"]}
-    end
-
-    {nil, [] of String}
-  end
-
-  MAP_METHODS_HEAD_RE = /(?:\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?MapMethods\s*(?:<[^<>()]*>\s*)?\(/
-
-  private def extract_map_methods_route(block : String, group_prefixes : Hash(String, RoutePart), chain_prefix : RoutePart,
-                                        file : String, line_index : Int32, loop : LoopContext? = nil) : Tuple(RoutePart?, Array(String))
-    inline_prefix = extract_inline_group_prefix(block, group_prefixes, chain_prefix, file, line_index, loop)
-
-    if match = block.match(MAP_METHODS_RE)
-      receiver = match[1]?
-      route = apply_group_prefix(RoutePart.new(match[2]), receiver, group_prefixes, file, loop)
-      route = prepend_route_part(inline_prefix, route)
-      methods = extract_http_methods(match[3])
-      return {route, methods}
-    end
-
-    # A template that is not a plain literal: `MapMethods($"/x/{name}", …)`.
-    if loop && (match = block.match(MAP_METHODS_HEAD_RE)) && (template = route_argument_value(block, file, line_index, loop.bound))
-      route = apply_group_prefix(template, match[1]?, group_prefixes, file, loop)
-      return {prepend_route_part(inline_prefix, route), extract_http_methods(map_call_arguments(block)[1]? || "")}
-    end
-
-    {nil, [] of String}
   end
 
   private def extract_http_methods(section : String) : Array(String)
@@ -460,10 +414,7 @@ module Analyzer::CSharp::MinimalApiSupport
 
   private def extract_inline_group_prefix(block : String, group_prefixes : Hash(String, RoutePart), chain_prefix : RoutePart,
                                           file : String, line_index : Int32, loop : LoopContext? = nil) : RoutePart
-    map_index = block.index(MAP_ANY_PREFIX_RE)
-    return RoutePart.new unless map_index
-
-    own_prefix = group_chain_prefix(block[0...map_index], group_prefixes, file, line_index, loop)
+    own_prefix = group_chain_prefix(block, group_prefixes, file, line_index, loop)
     return prepend_route_part(chain_prefix, own_prefix) if chain_prefix.text.empty?
     return RoutePart.new(chain_prefix.text, chain_prefix.unread || own_prefix.unread, inherit_version(chain_prefix, own_prefix)) if own_prefix.text.empty?
     join_route_parts(chain_prefix, own_prefix)
@@ -480,7 +431,7 @@ module Analyzer::CSharp::MinimalApiSupport
 
     # A chained `group.MapGroup("/sub").Map*(...)` registration carries the
     # accumulated prefix of the leading receiver variable (e.g. `admin` ->
-    # `/admin`) which the verb-regex receiver can't see (it resolves to the
+    # `/admin`) which the immediate receiver can't see (it resolves to the
     # `)` of the chained call). Resolve and prepend it so the route keeps the
     # full `/admin/sub/...` path instead of dropping to `/sub/...`.
     if head = prefix_source.match(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*MapGroup\s*\(/)
@@ -530,7 +481,6 @@ module Analyzer::CSharp::MinimalApiSupport
     prefixes
   end
 
-  MAP_GROUP_CALL_RE      = /\bMapGroup\s*\(/
   PLAIN_TEMPLATE_RE      = /\A@?"([^"]*)"\z/
   LEADING_LITERAL_RE     = /\A@?"([^"]*)"/
   NAMED_ARGUMENT_HEAD_RE = /\A[A-Za-z_]\w*\s*:(?!:)\s*/
@@ -541,23 +491,15 @@ module Analyzer::CSharp::MinimalApiSupport
     values = [] of RoutePart
     return values unless text.includes?("MapGroup")
     lexer = Noir::CSharpLexer.new(text)
-    lexer.masked_source.scan(MAP_GROUP_CALL_RE) do |m|
-      open = m.end(0) - 1
-      close = lexer.matching_delimiter(open) || next
-      arg = split_csharp_parameters(text[open + 1...close]).first? || next
-      arg_line = line_index + text[0, open].count('\n')
+    Noir::CSharpDeclParser.new(lexer).calls(["MapGroup"]).each do |call|
+      arg = call.args.first?.try(&.text) || next
+      close = call.close
+      arg_line = line_index + call.row
       value = @loop_aware ? bound_template_value(arg, file, arg_line, bound || "") : route_template_value(arg, file, arg_line)
       part = value || RoutePart.new("", true)
       values << part.copy_with(versioned: version_metadata(lexer.masked_source[close + 1..]))
     end
     values
-  end
-
-  # The first argument of the block's `Map*` call, evaluated.
-  # `bound` (see `loop_combinations`) is nil when loops are not followed.
-  private def route_argument_value(block : String, file : String, line_index : Int32, bound : String? = nil) : RoutePart?
-    arg = map_call_arguments(block).first? || return
-    bound ? bound_template_value(arg, file, line_index, bound) : route_template_value(arg, file, line_index)
   end
 
   # A route or group template argument: a plain literal as written, else the
@@ -631,7 +573,7 @@ module Analyzer::CSharp::MinimalApiSupport
   private def loop_combinations(block : String, file : String, line_index : Int32, column : Int32) : Array(LoopContext?)
     return [nil] of LoopContext? unless @loop_aware
     scopes = loop_bindings(file)
-    call = Noir::CSharpLexer.new(block).masked_source.match(MAP_CALL_RE).try(&.begin) || 0
+    call = Noir::CSharpDeclParser.calls(block, REGISTRATIONS).find(&.member_access).try(&.start) || 0
     position = scopes.empty? ? 0 : csharp_code(file).line_start(line_index) + column + call
     active = scopes.select(&.body.includes?(position)).sort_by!(&.body.begin)
     size = active.reduce(1) { |product, scope| product * (scope.values.try(&.size) || 1) }
@@ -852,41 +794,7 @@ module Analyzer::CSharp::MinimalApiSupport
   end
 
   private def extract_lambda_param_list(block : String) : String
-    lexer = Noir::CSharpLexer.new(block)
-    arrow_index = lexer.masked_source.index("=>")
-    return "" unless arrow_index
-
-    # Literal defaults may contain an arrow, a parenthesis or both.
-    chars = lexer.masked
-
-    end_index = arrow_index - 1
-    while end_index >= 0 && chars[end_index].ascii_whitespace?
-      end_index -= 1
-    end
-    return "" if end_index < 0
-
-    if chars[end_index] == ')'
-      depth = 0
-      index = end_index
-      while index >= 0
-        case chars[index]
-        when ')'
-          depth += 1
-        when '('
-          depth -= 1
-          return block[(index + 1)...end_index] if depth == 0
-        end
-        index -= 1
-      end
-
-      return ""
-    end
-
-    start_index = end_index
-    while start_index >= 0 && (chars[start_index].ascii_alphanumeric? || chars[start_index] == '_')
-      start_index -= 1
-    end
-    block[(start_index + 1)..end_index]
+    Noir::CSharpDeclParser.new(Noir::CSharpLexer.new(block)).lambda_parameters || ""
   end
 
   private def default_delegate_param_type(type_name : String, http_method : String) : String
@@ -1009,51 +917,10 @@ module Analyzer::CSharp::MinimalApiSupport
 
   # 1-based line where an inline lambda handler (the last `Map*` argument)
   # starts, `line` being the block's first line; nil for any other handler.
-  private def lambda_handler_line(block : String, line : Int32) : Int32?
-    args = map_call_arguments(block)
-    return if args.size < 2
-    handler = args.last.strip
+  private def lambda_handler_line(block : String, line : Int32, handler : String) : Int32?
     return unless handler.includes?("=>")
     offset = block.rindex(handler) || return
     line + block[0...offset].count('\n')
-  end
-
-  # Top-level argument list of the first `Map*` invocation in the block,
-  # split on commas while respecting nested parens/brackets/braces/generics
-  # and string literals.
-  private def map_call_arguments(block : String) : Array(String)
-    # Find the call and its parens on the masked block so a `(` or `)`
-    # inside a string argument can't unbalance them.
-    masked = Noir::CSharpLexer.new(block).masked_source
-    m = masked.match(MAP_CALL_RE)
-    return [] of String unless m
-
-    open = masked.index('(', m.begin)
-    return [] of String unless open
-
-    # Index over `Array(Char)` (O(1)) rather than `String#[](Int)`, which is
-    # O(n) per access on multi-byte source and turns this paren-depth walk
-    # O(n^2) across a large inline lambda handler with non-ASCII content.
-    chars = masked.chars
-    depth = 0
-    i = open
-    close = -1
-    while i < chars.size
-      case chars[i]
-      when '('
-        depth += 1
-      when ')'
-        depth -= 1
-        if depth == 0
-          close = i
-          break
-        end
-      end
-      i += 1
-    end
-    return [] of String if close < 0
-
-    split_csharp_parameters(block[(open + 1)...close])
   end
 
   class HandlerInputs

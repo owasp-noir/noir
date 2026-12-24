@@ -1,38 +1,26 @@
+require "../../../miniparsers/lua_source_index"
 require "../../../models/analyzer"
 require "../../engines/cli_endpoint_support"
-require "../../../miniparsers/lua_callee_extractor"
 
 module Analyzer::Lua
   # Surfaces the command-line attack surface of Lua programs as `cli://`
   # endpoints: the argparse library (option/flag/argument/command, attributed
   # by receiver variable), the cliargs (lua_cliargs) library
   # (add_argument/add_option/add_flag, attributed by receiver variable), plus
-  # `arg` indexing and os.getenv. Line-scan, merged by URL.
+  # `arg` indexing and os.getenv. Merged by URL.
   class Cli < Analyzer
     analyzer_for "lua_cli"
 
     include CliEndpointSupport
 
-    ARGPARSE_CTOR = /(?:local\s+)?([A-Za-z_]\w*)\s*=\s*argparse\s*\(\s*(?:['"]([^'"]*)['"])?/
-    SUBCOMMAND    = /(?:local\s+)?(?:([A-Za-z_]\w*)\s*=\s*)?([A-Za-z_]\w*)\s*:\s*command\s*\(\s*['"]([^'"]+)['"]/
-    OPTION        = /([A-Za-z_]\w*)\s*:\s*(?:option|flag)\s*\(\s*['"]([^'"]+)['"]/
-    ARGUMENT      = /([A-Za-z_]\w*)\s*:\s*argument\s*\(\s*['"]([^'"]+)['"]/
     # `ngx.arg[1]` / `ctx.arg[1]` are field reads (OpenResty body-filter chunk
     # and eof), not argv: the bare global is not preceded by `<word>.`. `..`
     # concatenation (`"x"..arg[1]`) still counts.
     ARG_IDX = /(?<!\w)(?<!\w\.)arg\s*\[\s*(\d+)\s*\]/
     # `local arg = ngx.arg` makes the bare `arg[1]` that same chunk/eof pair.
     NGX_ARG_ALIAS = /\barg\s*=\s*ngx\.arg\b/
-    GET_ENV       = /\bos\.getenv\s*\(\s*['"]([^'"]+)['"]/
-
-    CLIARGS_CTOR   = /(?:local\s+)?([A-Za-z_]\w*)\s*=\s*require\s*\(?\s*['"]cliargs['"]/
-    CLIARGS_NAME   = /([A-Za-z_]\w*)\s*:\s*set_name\s*\(\s*['"]([^'"]+)['"]/
-    CLIARGS_ARG    = /([A-Za-z_]\w*)\s*:\s*add_argument\s*\(\s*['"]([^'"]+)['"]/
-    CLIARGS_OPTION = /([A-Za-z_]\w*)\s*:\s*add_option\s*\(\s*['"]([^'"]+)['"]/
-    CLIARGS_FLAG   = /([A-Za-z_]\w*)\s*:\s*add_flag\s*\(\s*['"]([^'"]+)['"]/
-
-    MARKERS = /\brequire\s*\(?\s*['"]argparse['"]|\bargparse\s*\(|(?<!\w)(?<!\w\.)arg\s*\[\s*\d+\s*\]|\brequire\s*\(?\s*['"]cliargs['"]/
-    WEB_RE  = /\brequire\s*\(?\s*['"](?:lapis|lor)['"]/
+    MARKERS       = /\brequire\s*\(?\s*['"]argparse['"]|\bargparse\s*\(|(?<!\w)(?<!\w\.)arg\s*\[\s*\d+\s*\]|\brequire\s*\(?\s*['"]cliargs['"]/
+    WEB_RE        = /\brequire\s*\(?\s*['"](?:lapis|lor)['"]/
 
     def analyze
       endpoints = {} of String => Endpoint
@@ -41,84 +29,54 @@ module Analyzer::Lua
         begin
           content = read_file_content(path)
           next unless content.matches?(MARKERS)
-          # `--` / `--[[ ]]` comments and long-bracket strings are not code.
-          content = Noir::LuaCalleeExtractor.strip_comments(content)
-          content = content.gsub(ARG_IDX, "") if content.matches?(NGX_ARG_ALIAS)
-          next unless content.matches?(MARKERS)
-
-          # Pre-scan: variables actually bound to `require("cliargs")`.
-          # set_name/add_argument/add_option/add_flag are only trusted when
-          # their receiver is one of these — never a same-named method on an
-          # unrelated table (e.g. a `logger:set_name(...)` or a
-          # `menu:add_option(...)` that happens to sit in the same file).
+          index = Noir::LuaSourceIndex.new(content)
+          # An OpenResty filter may also read environment variables. Require a
+          # real argv read or a CLI library before attributing those reads.
+          argv = !index.code.matches?(NGX_ARG_ALIAS) && index.code.matches?(ARG_IDX)
+          next unless argv || index.calls.any? { |call| cli_library?(call) }
+          emit_env = !index.source.matches?(WEB_RE)
           cliargs_vars = Set(String).new
-          content.each_line do |line|
-            if line.includes?("cliargs") && (m = line.match(CLIARGS_CTOR))
-              cliargs_vars << m[1]
+          binary = nil
+          index.calls.each do |call|
+            if call.name == "require" && call.first.try(&.text) == "cliargs" && (var = call.assigned)
+              cliargs_vars << var
+            elsif call.name == "argparse"
+              binary ||= call.first.try(&.text)
+            elsif call.name == "set_name" && cliargs_vars.includes?(call.receiver)
+              binary ||= call.first.try(&.text)
             end
           end
-
-          # binary: argparse("name") if present, else cliargs :set_name("name")
-          # on a tracked cliargs receiver, else file stem.
-          argparse_name = content.match(/argparse\s*\(\s*['"]([^'"]+)['"]/)
-          cliargs_name = nil
-          unless argparse_name
-            content.scan(CLIARGS_NAME) do |m|
-              if cliargs_vars.includes?(m[1])
-                cliargs_name = m
-                break
-              end
-            end
-          end
-          binary = if argparse_name
-                     argparse_name[1]
-                   elsif cliargs_name
-                     cliargs_name[2]
-                   else
-                     cli_binary_name(path)
-                   end
-          root_url = "cli://#{binary}"
-          emit_env = !content.matches?(WEB_RE)
+          root_url = "cli://#{binary || cli_binary_name(path)}"
           var_urls = {} of String => String
-          argparse_urls = {} of String => String
-
-          content.each_line.with_index do |line, index|
-            line_no = index + 1
-            if line.includes?("argparse") && (m = line.match(ARGPARSE_CTOR))
-              var_urls[m[1]] = root_url
-              argparse_urls[m[1]] = root_url
+          cliargs_vars.each { |var| var_urls[var] = root_url }
+          index.calls.each do |call|
+            if call.name == "argparse" && (var = call.assigned)
+              var_urls[var] = root_url
+              next
             end
-            if line.includes?("command") && (m = line.match(SUBCOMMAND)) && (parent_url = argparse_urls[m[2]]?)
-              url = "#{parent_url}/#{m[3]}"
-              if child = m[1]?
-                var_urls[child] = url
-                argparse_urls[child] = url
-              end
-              fetch_endpoint(endpoints, url, path, line_no)
+            literal = call.first.try(&.text)
+            next unless literal && (receiver = call.receiver)
+            if call.name == "getenv" && receiver == "os" && emit_env
+              fetch_endpoint(endpoints, root_url, path, call.row).push_param(Param.new(literal, "", "env"))
+              next
             end
-            if (line.includes?("option") || line.includes?("flag")) && (m = line.match(OPTION)) && var_urls.has_key?(m[1])
-              fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(opt_long(m[2]), "", "flag"))
+            target = var_urls[receiver]? || next
+            case call.name
+            when "command"
+              url = "#{target}/#{literal}"
+              call.assigned.try { |name| var_urls[name] = url }
+              fetch_endpoint(endpoints, url, path, call.row)
+            when "argument", "add_argument"
+              fetch_endpoint(endpoints, target, path, call.row).push_param(Param.new(literal, "", "argument"))
+            when "flag", "option", "add_flag", "add_option"
+              name = call.name.starts_with?("add_") ? cliargs_opt_long(literal) : opt_long(literal)
+              fetch_endpoint(endpoints, target, path, call.row).push_param(Param.new(name, "", "flag"))
             end
-            if line.includes?("argument") && (m = line.match(ARGUMENT)) && var_urls.has_key?(m[1])
-              fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(m[2], "", "argument"))
-            end
-            if line.includes?("arg") && line.includes?('[') && (m = line.match(ARG_IDX))
+          end
+          if argv
+            index.code.scan(ARG_IDX) do |m|
+              line_no = index.offsets.line(index.mask.begin(m))
               fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
-            end
-            if line.includes?("cliargs") && (m = line.match(CLIARGS_CTOR))
-              var_urls[m[1]] = root_url
-            end
-            if line.includes?("add_argument") && (m = line.match(CLIARGS_ARG)) && var_urls.has_key?(m[1])
-              fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(m[2], "", "argument"))
-            end
-            if line.includes?("add_option") && (m = line.match(CLIARGS_OPTION)) && var_urls.has_key?(m[1])
-              fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(cliargs_opt_long(m[2]), "", "flag"))
-            end
-            if line.includes?("add_flag") && (m = line.match(CLIARGS_FLAG)) && var_urls.has_key?(m[1])
-              fetch_endpoint(endpoints, var_urls[m[1]], path, line_no).push_param(Param.new(cliargs_opt_long(m[2]), "", "flag"))
-            end
-            if emit_env && line.includes?("getenv")
-              line.scan(GET_ENV) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
             end
           end
         rescue e
@@ -128,6 +86,12 @@ module Analyzer::Lua
       end
       @result.concat(cli_endpoints(endpoints))
       @result
+    end
+
+    private def cli_library?(call : Noir::LuaSourceIndex::Call) : Bool
+      return false if call.receiver
+      return true if call.name == "argparse"
+      call.name == "require" && call.first.try(&.text).in?("argparse", "cliargs")
     end
 
     # argparse alias spec ("-p --port" / "--port") -> long name without dashes.

@@ -1,3 +1,4 @@
+require "../../../miniparsers/elixir_source_index"
 require "../../../models/analyzer"
 require "../../engines/cli_endpoint_support"
 
@@ -10,13 +11,6 @@ module Analyzer::Elixir
     analyzer_for "elixir_cli"
 
     include CliEndpointSupport
-
-    SWITCHES   = /switches:\s*\[([^\]]*)\]/
-    SWITCH_KEY = /([a-z_]\w*):/
-    GET_ENV    = /\bSystem\.(?:get_env|fetch_env!?)\s*\(\s*"([^"]+)"/
-
-    MARKERS = /\bOptionParser\.(?:parse|parse!|next)\b|\bSystem\.argv\b|\bOptimus\.new!?\b/
-    WEB_RE  = /\buse\s+(?:Phoenix|Plug)\b|\bimport\s+Plug\b|\bBandit\b/
 
     def analyze
       endpoints = {} of String => Endpoint
@@ -31,27 +25,19 @@ module Analyzer::Elixir
           next unless content.includes?("OptionParser") ||
                       content.includes?("System.argv") ||
                       content.includes?("Optimus")
-          next unless content.matches?(MARKERS)
-
+          syntax = Noir::ElixirSourceIndex.parse(content)
+          next unless syntax.calls.any? { |call| call.target.in?("OptionParser.parse", "OptionParser.parse!", "OptionParser.next", "System.argv", "Optimus.new", "Optimus.new!") }
           root_url = "cli://#{cli_binary_name(path)}"
-          emit_env = !content.matches?(WEB_RE)
-
-          # Every `switches: [...]` keyword list (a file may dispatch several
-          # OptionParser.parse calls). Endpoint is created lazily so a bare
-          # `System.argv` file with no switches/env emits nothing.
-          if content.includes?("switches:")
-            content.scan(SWITCHES) do |m|
-              m[1].scan(SWITCH_KEY) { |sm| fetch_endpoint(endpoints, root_url, path, 1).push_param(Param.new(sm[1], "", "flag")) }
+          web = syntax.calls.any? { |call| call.target.in?("use", "import") && call.value(0).to_s.partition('.').first.in?("Phoenix", "Plug", "Bandit") }
+          syntax.calls.each do |call|
+            if switches = call.options["switches"]?
+              switches.keys.each do |key|
+                fetch_endpoint(endpoints, root_url, path, call.row + 1).push_param(Param.new(key, "", "flag"))
+              end
             end
-          end
-
-          # Env extraction is the only per-line work; skip the line walk
-          # entirely for web modules or files with no System env reads.
-          if emit_env && (content.includes?("get_env") || content.includes?("fetch_env"))
-            content.each_line.with_index do |line, index|
-              next unless line.includes?("get_env") || line.includes?("fetch_env")
-              line.scan(GET_ENV) { |em| fetch_endpoint(endpoints, root_url, path, index + 1).push_param(Param.new(em[1], "", "env")) }
-            end
+            next if web || !call.target.in?("System.get_env", "System.fetch_env", "System.fetch_env!")
+            key = call.literal(0) || next
+            fetch_endpoint(endpoints, root_url, path, call.row + 1).push_param(Param.new(key, "", "env"))
           end
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"

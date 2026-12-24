@@ -1,3 +1,4 @@
+require "../../../miniparsers/php_route_extractor"
 require "../../engines/php_engine"
 
 module Analyzer::Php
@@ -5,8 +6,6 @@ module Analyzer::Php
     analyzer_for "php_thinkphp"
 
     @method_def_regexes = Hash(String, Regex).new
-
-    private record RouteGroup, prefix : String, body : String, body_start : Int32, body_end : Int32
 
     # ThinkPHP only reads conventional route files and controller classes.
     # Keep unrelated PHP files out of the ordered worker scan rather than
@@ -56,7 +55,7 @@ module Analyzer::Php
           end
         end
 
-        endpoints.concat(analyze_routes_content(content, base_prefix, path, include_callee, lexer))
+        endpoints.concat(analyze_routes_content(content, base_prefix, path, include_callee))
       end
 
       # 2. Implicit Controller auto-routing
@@ -68,151 +67,41 @@ module Analyzer::Php
       endpoints
     end
 
-    private def analyze_routes_content(content : String,
-                                       prefix : String,
-                                       file_path : String,
-                                       include_callee : Bool,
-                                       lexer : Noir::PhpLexer,
-                                       lexer_offset : Int32 = 0,
-                                       base_line : Int32 = 1,
-                                       depth : Int32 = 0) : Array(Endpoint)
+    ROUTE_KINDS = %w[GET POST PUT DELETE PATCH ANY RESOURCE RULE]
+
+    private def analyze_routes_content(content : String, prefix : String, file_path : String,
+                                       include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
-      route_groups = extract_route_groups(content, lexer, lexer_offset)
+      extractor = Noir::PhpRouteExtractor.new(content)
       offsets = Noir::CharOffsets.new(content)
-
-      # 1. Standard verb routes: Route::get('pattern', 'handler')
-      verb_regex = /Route::(get|post|put|delete|patch|any)\s*\(\s*['"]([^'"]+)['"]\s*,/mi
-      pos = 0
-      loop do
-        route_match = offsets.match(verb_regex, pos)
-        break unless route_match
-
-        if !lexer.in_code?(lexer_offset + offsets.begin(route_match)) || inside_group_body?(offsets.begin(route_match), route_groups)
-          pos = offsets.end(route_match)
+      extractor.routes("Route", ROUTE_KINDS, ROUTE_GROUP_MAX_DEPTH, "::").each do |route|
+        group = route.prefixes.reduce(prefix) { |base, child| child.empty? ? base : build_full_path(base, child) }
+        full_path = build_full_path(group, route.path)
+        call = route.call
+        kind = call.name.upcase
+        if kind == "RESOURCE"
+          endpoints.concat(generate_resource_endpoints(full_path, file_path, route.line))
           next
         end
-
-        verb = route_match[1].upcase
-        route_path = route_match[2]
-        full_path = build_full_path(prefix, route_path)
-        normalized_path = Noir::URLPath.normalize(full_path, *Noir::URLPath::OPTIONAL_THEN_COLON, collapse: true, trim: true)
-        route_line = base_line + offsets.line(offsets.begin(route_match)) - 1
-
-        methods = verb == "ANY" ? ANY_ROUTE_HTTP_METHODS : [verb]
-
-        handler_body, next_pos, body_start_line = extract_inline_closure_body(offsets, offsets.end(route_match), base_line)
-        route_handler = handler_body ? nil : extract_route_handler(offsets, offsets.end(route_match))
-
-        path_params = Noir::URLPath.params(full_path, Noir::URLPath::COLON_WORD)
-        handler_params = handler_body ? extract_request_params(handler_body) : [] of Param
-
-        methods.each do |m|
-          params = path_params.dup
-          params.concat(handler_params)
-          params = dedup_params(params)
-
-          details = Details.new(PathInfo.new(file_path, route_line))
-          endpoint = Endpoint.new(normalized_path, m, params, details)
-          attach_route_callees(endpoint, handler_body, file_path, body_start_line, route_handler) if include_callee
+        methods = case kind
+                  when "ANY" then ANY_ROUTE_HTTP_METHODS
+                  when "RULE"
+                    verbs = extractor.parser.literal(call.argument(2, "method", "type"))
+                    verbs ? extract_methods_from_string(verbs) : ["GET"]
+                  else [kind]
+                  end
+        url = Noir::URLPath.normalize(full_path, *Noir::URLPath::OPTIONAL_THEN_COLON, collapse: true, trim: true)
+        params = Noir::URLPath.params(full_path, Noir::URLPath::COLON_WORD)
+        route.body.try { |body| params.concat(extract_request_params(body)) }
+        target = call.argument(1, "route").try { |span| extract_route_handler(offsets, span.begin) }
+        methods.each do |method|
+          endpoint = Endpoint.new(url, method, dedup_params(params), Details.new(PathInfo.new(file_path, route.line)))
+          attach_route_callees(endpoint, route.body, file_path, route.body_line, target) if include_callee
           endpoints << endpoint
         end
-
-        pos = next_pos > pos ? next_pos : offsets.end(route_match)
       end
-
-      # 2. Generic Route::rule('pattern', 'handler', 'methods')
-      rule_regex = /Route::rule\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*(?:,\s*['"]([^'"]+)['"])?/mi
-      pos = 0
-      loop do
-        route_match = offsets.match(rule_regex, pos)
-        break unless route_match
-
-        if !lexer.in_code?(lexer_offset + offsets.begin(route_match)) || inside_group_body?(offsets.begin(route_match), route_groups)
-          pos = offsets.end(route_match)
-          next
-        end
-
-        route_path = route_match[1]
-        full_path = build_full_path(prefix, route_path)
-        normalized_path = Noir::URLPath.normalize(full_path, *Noir::URLPath::OPTIONAL_THEN_COLON, collapse: true, trim: true)
-        route_line = base_line + offsets.line(offsets.begin(route_match)) - 1
-
-        methods = ["GET"]
-        if method_str = route_match[3]?
-          methods = extract_methods_from_string(method_str)
-        end
-
-        path_params = Noir::URLPath.params(full_path, Noir::URLPath::COLON_WORD)
-
-        methods.each do |m|
-          details = Details.new(PathInfo.new(file_path, route_line))
-          endpoints << Endpoint.new(normalized_path, m, path_params.dup, details)
-        end
-
-        pos = offsets.end(route_match)
-      end
-
-      # 3. Route::resource('pattern', 'controller')
-      resource_regex = /Route::resource\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]/mi
-      pos = 0
-      loop do
-        route_match = offsets.match(resource_regex, pos)
-        break unless route_match
-
-        if !lexer.in_code?(lexer_offset + offsets.begin(route_match)) || inside_group_body?(offsets.begin(route_match), route_groups)
-          pos = offsets.end(route_match)
-          next
-        end
-
-        route_path = route_match[1]
-        full_path = build_full_path(prefix, route_path)
-        route_line = base_line + offsets.line(offsets.begin(route_match)) - 1
-
-        endpoints.concat(generate_resource_endpoints(full_path, file_path, route_line))
-        pos = offsets.end(route_match)
-      end
-
-      # 4. Recurse into groups
-      if depth >= ROUTE_GROUP_MAX_DEPTH
-        record_route_group_depth_skip(file_path) unless route_groups.empty?
-      else
-        route_groups.each do |group|
-          new_prefix = group.prefix.empty? ? prefix : build_full_path(prefix, group.prefix)
-          group_base_line = base_line + offsets.line(group.body_start) - 1
-          endpoints.concat(analyze_routes_content(group.body, new_prefix, file_path, include_callee, lexer, lexer_offset + group.body_start, group_base_line, depth + 1))
-        end
-      end
-
+      record_route_group_depth_skip(file_path) if extractor.truncated?
       endpoints
-    end
-
-    private def extract_route_groups(content : String, lexer : Noir::PhpLexer, lexer_offset : Int32) : Array(RouteGroup)
-      groups = [] of RouteGroup
-      group_regex = /Route::group\s*\(\s*['"]([^'"]*)['"]\s*,\s*(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/mi
-      pos = 0
-
-      loop do
-        group_match = content.match(group_regex, pos)
-        break unless group_match
-
-        unless lexer.in_code?(lexer_offset + group_match.begin(0))
-          pos = group_match.end(0)
-          next
-        end
-
-        brace_pos = group_match.end(0) - 1 # opening '{'
-        body_end = find_matching_php_close_brace(content, brace_pos)
-        if body_end
-          prefix = group_match[1]
-          body = content[(brace_pos + 1)...body_end]
-          groups << RouteGroup.new(prefix, body, brace_pos + 1, body_end)
-          pos = body_end + 1
-        else
-          pos = group_match.end(0)
-        end
-      end
-
-      groups
     end
 
     private def generate_resource_endpoints(prefix : String, file_path : String, line : Int32) : Array(Endpoint)
@@ -232,11 +121,6 @@ module Analyzer::Php
       endpoints << Endpoint.new(member_path, "DELETE", [Param.new("id", "", "path")], Details.new(PathInfo.new(file_path, line)))
 
       endpoints
-    end
-
-    private def inside_group_body?(pos : Int32, groups : Array(RouteGroup)) : Bool
-      index = groups.bsearch_index { |group| group.body_end > pos }
-      index ? pos >= groups[index].body_start : false
     end
 
     private def extract_methods_from_string(methods_str : String) : Array(String)

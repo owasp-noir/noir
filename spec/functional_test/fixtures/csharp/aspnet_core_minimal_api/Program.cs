@@ -83,6 +83,10 @@ app.MapPost("/webhook-nonrequest", async ([FromServices] HookReader reader, Http
 static async Task<IResult> ReadWebhook(Microsoft.AspNetCore.Http.HttpContext context) =>
     Results.Ok(await context.Request.ReadFromJsonAsync<List<NamedHook>>());
 
+app.MapGet(
+    handler: (string q) => Results.Ok(q),
+    pattern: "/named");
+
 app.Run();
 
 record CreateUserRequest(string Name);

@@ -2,6 +2,7 @@ require "../../models/analyzer"
 require "../../models/skipped_files"
 require "./file_scan_engine"
 require "../../miniparsers/crystal_callee_extractor"
+require "../../miniparsers/crystal_source_index"
 require "../../utils/call_fold"
 require "../../utils/top_level_split"
 
@@ -181,16 +182,17 @@ module Analyzer::Crystal
 
     # Each loop body line's index => one binding of the loop variables per
     # element. A variable whose element is not a plain string stays unbound.
-    protected def crystal_loop_bindings(lines : Array(String)) : Hash(Int32, Array(LoopBinding))
+    protected def crystal_loop_bindings(source : Noir::CrystalSourceIndex) : Hash(Int32, Array(LoopBinding))
+      lines = source.lines
       bindings = {} of Int32 => Array(LoopBinding)
       return bindings unless lines.any?(&.includes?(".each"))
 
       # A name assigned twice (two classes' `ROUTES`) is ambiguous: dropped,
       # so its loops keep the as-written scan.
       constants = {} of String => String?
-      lines.each_with_index do |line, index|
+      lines.each do |line|
         next unless line.includes?('=') && (match = Noir::CrystalCalleeExtractor.strip_comment(line).match(CONSTANT_ASSIGN_RE))
-        constants[match[1]] = constants.has_key?(match[1]) ? nil : crystal_constant_value(lines, index, match[2])
+        constants[match[1]] = constants.has_key?(match[1]) ? nil : match[2]
       end
 
       lines.each_with_index do |line, index|
@@ -199,10 +201,7 @@ module Analyzer::Crystal
         next if constants.has_key?(collection) && constants[collection].nil?
         entries = crystal_literal_entries(constants[collection]? || collection, match[4]? ? 2 : 1)
         next unless entries
-        indent = match[1].size
-        body_end = (index + 1...lines.size).find do |i|
-          (end_match = lines[i].match(/^(\s*)end\b/)) && end_match[1].size == indent
-        end
+        body_end = source.ends[index]?
         next unless body_end
 
         names = [match[3], match[4]?]
@@ -223,47 +222,6 @@ module Analyzer::Crystal
 
     # A constant's value, joined onto one line when its literal opens on the
     # assignment line and closes on a later one (`NAMES = {` … `}`).
-    private def crystal_constant_value(lines : Array(String), index : Int32, value : String) : String
-      depth = crystal_bracket_depth(value)
-      return value unless depth > 0
-      parts = [value]
-      (index + 1...Math.min(index + 1 + LOOP_MAX_BINDINGS * 4, lines.size)).each do |i|
-        part = Noir::CrystalCalleeExtractor.strip_comment(lines[i]).strip
-        parts << part
-        depth += crystal_bracket_depth(part)
-        return parts.join(' ') if depth <= 0
-      end
-      value
-    end
-
-    # Opening minus closing brackets outside `"…"` strings.
-    private def crystal_bracket_depth(text : String) : Int32
-      depth = 0
-      quoted = false
-      escaped = false
-      text.each_char do |char|
-        if quoted
-          if escaped
-            escaped = false
-          elsif char == '\\'
-            escaped = true
-          elsif char == '"'
-            quoted = false
-          end
-        elsif char == '"'
-          quoted = true
-        elsif char.in?('{', '[', '(')
-          depth += 1
-        elsif char.in?('}', ']', ')')
-          depth -= 1
-        end
-      end
-      depth
-    end
-
-    # The elements of a literal collection, each as the values its block
-    # variables bind (`arity` 2 only for a hash's key and value). nil when the
-    # text is anything else, or an element is not a plain string literal.
     private def crystal_literal_entries(text : String, arity : Int32) : Array(Array(String?))?
       if match = text.match(PERCENT_WORDS_RE)
         return if arity != 1
@@ -397,10 +355,6 @@ module Analyzer::Crystal
       first == '/' || first == '*' || first == '{'
     end
 
-    protected def mask_crystal_heredocs(lines : Array(String)) : Array(String)
-      Noir::CrystalCalleeExtractor.mask_heredoc_bodies(lines)
-    end
-
     # Every file under a `public/` directory, plus each extra `{base, folder}`
     # static directory, served as a GET endpoint. Bases in `disabled_bases`
     # (static serving switched off) contribute nothing.
@@ -489,7 +443,7 @@ module Analyzer::Crystal
           # .cr files. `read_file_content` prefers the cache and falls
           # back to File.read(utf-8, invalid: :skip); String#lines
           # chomps by default, matching File.read_lines for valid UTF-8.
-          source_lines = mask_crystal_heredocs(read_file_content(path).lines)
+          source_lines = Noir::CrystalSourceIndex.new(read_file_content(path))
           collect_actions_into(index, source_lines, path)
         rescue e
           logger.debug "crystal action index #{path}: #{e}"
@@ -518,34 +472,19 @@ module Analyzer::Crystal
       nil
     end
 
-    # Track the enclosing module/class by indentation rather than by
-    # counting `do`/`end`. Method bodies in real controllers are full of
-    # heredocs, `{% … %}` macros, and `XML.build do … end` blocks that
-    # throw off keyword-based depth counting and prematurely "close" the
-    # module, dropping every method defined after them. Indentation is the
-    # one signal those constructs can't corrupt: a namespace stays open
-    # until a line dedents to or past the column where it was declared.
-    #
-    # Precompiled: this loop runs once per line of every .cr file when
-    # building the cross-file action index (`--include-callee` /
-    # `--ai-context`). The shapes never change, so hoist the two PCRE2
-    # patterns to class constants.
+    # Declarations share the parsed block boundaries used for route bodies.
     NAMESPACE_DECL_RE = /^(?:abstract\s+)?(?:module|class|struct)\s+([A-Z]\w*(?:::[A-Z]\w*)*)/
     DEF_DECL_RE       = /^(?:(?:private|protected)\s+)?def\s+(?:self\.)?([A-Za-z_]\w*[!?=]?)/
 
-    protected def collect_actions_into(index : ActionIndex, lines : Array(String), path : String) : Nil
+    protected def collect_actions_into(index : ActionIndex, source : Noir::CrystalSourceIndex, path : String) : Nil
       base_path = configured_base_for(path)
-      namespace_stack = [] of NamedTuple(name: String, indent: Int32)
+      namespace_stack = [] of NamedTuple(name: String, finish: Int32)
 
-      lines.each_with_index do |raw, i|
+      source.lines.each_with_index do |raw, i|
         line = Noir::CrystalCalleeExtractor.strip_comment(raw)
         content = line.lstrip
         next if content.empty?
-        indent = line.size - content.size
-
-        # Anything at this column or shallower has closed the namespaces
-        # opened deeper than it.
-        while !namespace_stack.empty? && namespace_stack.last[:indent] >= indent
+        while !namespace_stack.empty? && namespace_stack.last[:finish] <= i
           namespace_stack.pop
         end
 
@@ -554,7 +493,7 @@ module Analyzer::Crystal
         if (content.starts_with?("module") || content.starts_with?("class") ||
            content.starts_with?("struct") || content.starts_with?("abstract")) &&
            (ns = content.match(NAMESPACE_DECL_RE))
-          namespace_stack << {name: ns[1], indent: indent}
+          namespace_stack << {name: ns[1], finish: source.ends[i]? || source.lines.size}
           next
         end
 
@@ -562,7 +501,7 @@ module Analyzer::Crystal
            content.starts_with?("protected")) &&
            (def_match = content.match(DEF_DECL_RE))
           next if namespace_stack.empty?
-          if method_body = extract_crystal_def_block(lines, i)
+          if method_body = source.body(i)
             body, body_start_line = method_body
             callees = Noir::CrystalCalleeExtractor.callees_for_body(body, path, body_start_line)
             full_ns = namespace_stack.map(&.[:name]).join("::")
@@ -573,124 +512,7 @@ module Analyzer::Crystal
       end
     end
 
-    protected def extract_crystal_do_block(lines : Array(String), start_index : Int32) : Tuple(String, Int32)?
-      return if start_index >= lines.size
-
-      start_line = Noir::CrystalCalleeExtractor.strip_comment(lines[start_index]).strip
-      match = start_line.match(/\bdo\b(?:\s*\|[^|]*\|)?(.*)$/)
-      return unless match
-
-      body_lines = [] of String
-      body_start_line = start_index + 2
-      depth = 1
-      tail = match[1].strip
-      tail = tail[1, tail.size - 1].strip if tail.starts_with?(";")
-
-      unless tail.empty?
-        body_start_line = start_index + 1
-        if m = tail.match(/^(.*?)(?:;\s*)?end\b/)
-          return {m[1].strip, body_start_line}
-        end
-
-        body_lines << tail
-        depth += crystal_do_block_open_delta(tail)
-      end
-
-      index = start_index + 1
-      while index < lines.size
-        raw_body_line = lines[index]
-        body_line = Noir::CrystalCalleeExtractor.strip_comment(raw_body_line).strip
-
-        if crystal_closes_block?(body_line)
-          depth -= 1
-          break if depth == 0
-          body_lines << raw_body_line
-          index += 1
-          next
-        end
-
-        body_lines << raw_body_line
-        depth += crystal_do_block_open_delta(body_line)
-        index += 1
-      end
-
-      {body_lines.join("\n"), body_start_line}
-    end
-
-    protected def extract_crystal_def_block(lines : Array(String), start_index : Int32) : Tuple(String, Int32)?
-      return if start_index >= lines.size
-
-      def_line = Noir::CrystalCalleeExtractor.strip_comment(lines[start_index]).strip
-      if semicolon_index = def_line.index(';')
-        tail = def_line[(semicolon_index + 1)..].strip
-        if m = tail.match(/^(.*?)(?:;\s*)?end\b/)
-          return {m[1].strip, start_index + 1}
-        end
-      end
-
-      body_lines = [] of String
-      body_start_line = start_index + 2
-      depth = 1
-      index = start_index + 1
-
-      while index < lines.size
-        raw_body_line = lines[index]
-        body_line = Noir::CrystalCalleeExtractor.strip_comment(raw_body_line).strip
-
-        if crystal_closes_block?(body_line)
-          depth -= 1
-          break if depth == 0
-          body_lines << raw_body_line
-          index += 1
-          next
-        end
-
-        body_lines << raw_body_line
-        depth += crystal_do_block_open_delta(body_line)
-        index += 1
-      end
-
-      {body_lines.join("\n"), body_start_line}
-    end
-
-    # Precompiled block-structure probes used by extract_crystal_do_block /
-    # extract_crystal_def_block on every body line. Constant shapes — load
-    # once, match many times. Cheap `includes?` gates reject the common
-    # non-structural body lines before any PCRE2 scan.
-    DO_WORD_RE      = /\bdo\b/
-    END_WORD_RE     = /\bend\b/
-    STRUCT_OPEN_RE  = /(?:^|=[^=>])\s*(?:if|unless|case|begin|while|until|for|class|module|def|macro)\b/
-    CLOSES_BLOCK_RE = /^end\b/
-
-    protected def crystal_do_block_open_delta(line : String) : Int32
-      return 0 if line.empty?
-
-      has_end = line.includes?("end")
-      if line.includes?("do") && line.matches?(DO_WORD_RE) && !(has_end && line.matches?(END_WORD_RE))
-        return 1
-      end
-
-      # Structural keyword open — only scan when a candidate keyword is present.
-      if (line.includes?("if") || line.includes?("unless") || line.includes?("case") ||
-         line.includes?("begin") || line.includes?("while") || line.includes?("until") ||
-         line.includes?("for") || line.includes?("class") || line.includes?("module") ||
-         line.includes?("def") || line.includes?("macro")) &&
-         line.matches?(STRUCT_OPEN_RE) &&
-         !(has_end && line.matches?(END_WORD_RE))
-        return 1
-      end
-
-      0
-    end
-
-    private def crystal_closes_block?(line : String) : Bool
-      line.starts_with?("end") && line.matches?(CLOSES_BLOCK_RE)
-    end
-
-    # Group 1 = verb (or `ws`), group 2 = path. `ws` is folded in so a
-    # single scan covers WebSocket routes too; the caller maps `ws` →
-    # GET + protocol=ws.
-    SIMPLE_ROUTE_RE = /(?:^|[^.\w])(get|post|put|delete|patch|head|options|ws)\s*(?:\(\s*)?['"](.+?)['"]/
+    SIMPLE_METHODS = %w[get post put delete patch head options ws]
 
     # Route-looking text inside a quoted string is documentation or data, not
     # executable DSL. Callers pass a regex match's byte offset; scan only to
@@ -719,11 +541,9 @@ module Analyzer::Crystal
                                              extra : Array(Tuple(String, Regex)) = [] of Tuple(String, Regex)) : Endpoint
       return Endpoint.new("", "") unless content.includes?('"') || content.includes?("'")
 
-      content.scan(SIMPLE_ROUTE_RE) do |match|
-        next unless crystal_code_position?(content, match.begin(1))
-
-        verb = match[1]
-        path = normalize_crystal_interpolation(match[2])
+      if call = Noir::CrystalSourceIndex.literal_call(content, SIMPLE_METHODS)
+        verb, literal = call
+        path = normalize_crystal_interpolation(literal)
         if verb == "ws"
           if include_ws
             endpoint = Endpoint.new(path, "GET")

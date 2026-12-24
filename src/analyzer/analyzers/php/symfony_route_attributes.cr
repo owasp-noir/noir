@@ -1,4 +1,4 @@
-require "../../../miniparsers/php_block_parser"
+require "../../../miniparsers/php_calls"
 
 # Symfony's route attribute/annotation grammar (`#[Route(...)]`,
 # `@Route(...)`), shared by `Analyzer::Php::Symfony` and
@@ -78,33 +78,8 @@ module Analyzer::Php::SymfonyRouteAttributes
     attr.verb.try { |verb| [verb] } || extract_methods_from_symfony_context(attr.args)
   end
 
-  # The top-level comma-separated arguments of an argument list.
-  private def split_php_args(args : String) : Array(String)
-    lexer = Noir::PhpLexer.new(args, php_mode: true)
-    parts = [] of String
-    pos = 0
-    while pos < args.size
-      stop = lexer.expression_end(pos)
-      part = args[pos...stop].strip
-      parts << part unless part.empty?
-      pos = stop + 1
-    end
-    parts
-  end
-
-  # {named arguments, positional arguments} of an attribute/annotation
-  # argument list (`name: 'x'` / `name="x"`; `Foo::BAR` is positional).
   private def attribute_args(args : String) : Tuple(Hash(String, String), Array(String))
-    named = {} of String => String
-    positional = [] of String
-    split_php_args(args).each do |arg|
-      if m = arg.match(/\A(\w+)\s*(?::(?!:)|=(?![=>]))\s*(.*)\z/m)
-        named[m[1]] = m[2]
-      else
-        positional << arg
-      end
-    end
-    {named, positional}
+    Noir::PhpBlockParser.argument_values(args, annotations: true)
   end
 
   # The value of a single-quoted or double-quoted string literal without
@@ -154,7 +129,7 @@ module Analyzer::Php::SymfonyRouteAttributes
     return [] of Tuple(String?, String) unless inner
 
     paths = [] of Tuple(String?, String)
-    split_php_args(inner).each do |entry|
+    Noir::PhpBlockParser.expressions(inner).each do |entry|
       if m = entry.match(/\A(.+?)\s*(?:=>|:|=)\s*(.+)\z/m)
         locale = php_literal(m[1].strip)
         if value = php_literal(m[2].strip)

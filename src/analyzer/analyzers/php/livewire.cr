@@ -30,11 +30,10 @@ module Analyzer::Php
     V2_MAJOR    = /(?<![\d.])2\./
     LATER_MAJOR = /(?<![\d.])(?:[3-9]|\d\d)\./
 
-    IMPORT_RE       = /Livewire\\(?:Volt\\)?Component\b/
-    CLASS_RE        = /(?<!::)\b(abstract\s+)?(?:(?:final|readonly)\s+)*class\s+([A-Za-z_]\w*)\s+extends\s+\\?(?:Livewire\\(?:Volt\\)?)?Component\b[^{;]*\{/
-    VOLT_RE         = /\bnew\s+class\b[^{;]*?\bextends\s+\\?(?:Livewire\\(?:Volt\\)?)?Component\b[^{;]*\{/
-    NAMESPACE_RE    = /\bnamespace\s+([\w\\]+)\s*;/
-    UPDATE_ROUTE_RE = /setUpdateRoute\s*\([^;]*?Route::post\s*\(\s*['"]([^'"]+)['"]/
+    IMPORT_RE    = /Livewire\\(?:Volt\\)?Component\b/
+    CLASS_RE     = /(?<!::)\b(abstract\s+)?(?:(?:final|readonly)\s+)*class\s+([A-Za-z_]\w*)\s+extends\s+\\?(?:Livewire\\(?:Volt\\)?)?Component\b[^{;]*\{/
+    VOLT_RE      = /\bnew\s+class\b[^{;]*?\bextends\s+\\?(?:Livewire\\(?:Volt\\)?)?Component\b[^{;]*\{/
+    NAMESPACE_RE = /\bnamespace\s+([\w\\]+)\s*;/
     # Names Livewire refuses to call from the client: lifecycle hooks, their
     # per-trait variants (`mountWithTabs`) and the hydrate/update wildcards.
     LIFECYCLE_RE = /\A(?:render|placeholder|exception|rendering|rendered|(?:mount|boot|booted)(?:[A-Z]\w*)?|(?:hydrate|dehydrate|updating|updated)\w*|__\w+)\z/
@@ -87,14 +86,20 @@ module Analyzer::Php
       content = read_file_content(path)
 
       if content.includes?("setUpdateRoute")
-        code = php_code(content)
-        offsets = Noir::CharOffsets.new(code)
-        lexer = Noir::PhpLexer.new(code)
-        if m = next_php_code_match(offsets, lexer, UPDATE_ROUTE_RE, 0)
+        parser = Noir::PhpBlockParser.new(content)
+        parser.calls.each do |call|
+          next unless call.name == "setUpdateRoute"
+          nested = parser.calls.find do |child|
+            child.start > call.open && child.stop < call.stop && child.receiver == "Route" && child.name == "post"
+          end
+          next unless nested
+          route = parser.literal(nested.argument(0, "uri")) || next
           root = composer_project_root(path)
-          @update_path_lock.synchronize { @update_paths[root] = "/" + m[1].lstrip('/') }
+          @update_path_lock.synchronize { @update_paths[root] = "/" + route.lstrip('/') }
+          break
         end
       end
+
       imports = content.matches?(IMPORT_RE)
       subclass_re = @subclass_re.try { |re| re if content.matches?(re) }
       return endpoints unless imports || subclass_re

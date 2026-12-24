@@ -1,3 +1,4 @@
+require "../../../miniparsers/lua_source_index"
 require "../../../models/analyzer"
 require "../../../miniparsers/lua_callee_extractor"
 
@@ -27,32 +28,14 @@ module Analyzer::Lua
   class Lor < Analyzer
     analyzer_for "lua_lor"
 
-    # Crystal recompiles an interpolated regex literal on every evaluation, so
-    # memoize the route matcher per app/router-variable alternation.
-    @route_regexes = Hash(String, Regex).new
-
     # `app:all(...)` matches every method; surface the common five (the same
     # fallback set the Lapis `app:match` analyzer uses).
     ALL_VERBS = %w[GET POST PUT DELETE PATCH]
 
-    # `local app = lor()` — the application object.
-    APP_VAR_RE = /(?:^|[^A-Za-z0-9_.])(?:local\s+)?([A-Za-z_]\w*)\s*=\s*lor\s*\(\s*\)/
-    # `local userRouter = lor:Router()` — a router instance.
-    ROUTER_VAR_RE = /(?:^|[^A-Za-z0-9_.])(?:local\s+)?([A-Za-z_]\w*)\s*=\s*lor\s*[:.]\s*[Rr]outer\s*\(/
-    # `local userRouter = require("app.routes.user")` — module binding.
-    REQUIRE_RE = /(?:^|[^A-Za-z0-9_.])(?:local\s+)?([A-Za-z_]\w*)\s*=\s*require\s*\(?\s*(['"])([^'"]+)\2/
-    # `app:use("/prefix", userRouter())` — mount a sub-router under a prefix.
-    # The second arg must be a bare-variable call (`name(...)`); a `function`
-    # literal or table second arg is middleware, not a router mount.
-    USE_MOUNT_RE = /\b([A-Za-z_]\w*)\s*[:.]\s*use\s*\(\s*(['"])([^'"]*)\2\s*,\s*([A-Za-z_]\w*)\s*\(/
-    # Any `<var>:use(` — used purely to flag a variable as an app/router
-    # receiver (lor's App/Router both expose `:use`; redis/db/cache never do).
-    USE_RECEIVER_RE = /\b([A-Za-z_]\w*)\s*[:.]\s*use\s*\(/
-
     private record FileInfo,
       path : String,
       content : String,
-      cleaned : String,
+      index : Noir::LuaSourceIndex,
       requires : Hash(String, String),
       route_vars : Set(String),
       mounts : Array(Tuple(String, String)) # {prefix, mounted var} per `:use("/p", var(`
@@ -116,51 +99,26 @@ module Analyzer::Lua
 
     private def build_file_info(path : String) : FileInfo
       content = read_file_content(path)
-      cleaned = Noir::LuaCalleeExtractor.strip_comments(content)
-      requires = detect_requires(cleaned)
-      route_vars = detect_route_vars(cleaned)
-      FileInfo.new(path, content, cleaned, requires, route_vars, detect_mounts(cleaned))
-    end
-
-    # Scanned here, per file, so a file whose content blows the regex match
-    # limit is skipped alone (see `isolating_file_errors`) instead of raising
-    # out of the cross-file prefix resolution.
-    private def detect_mounts(cleaned : String) : Array(Tuple(String, String))
+      index = Noir::LuaSourceIndex.new(content)
+      requires = {} of String => String
+      vars = Set(String).new
       mounts = [] of Tuple(String, String)
-      return mounts unless cleaned.includes?("use")
-      cleaned.scan(USE_MOUNT_RE) { |match| mounts << {match[3], match[4]} }
-      mounts
-    end
-
-    # `local x = require("a.b.c")` → { "x" => "a.b.c" }.
-    private def detect_requires(cleaned : String) : Hash(String, String)
-      map = {} of String => String
-      if cleaned.includes?("require")
-        cleaned.scan(REQUIRE_RE) do |match|
-          name = match[1]
-          next if name == "local"
-          map[name] = match[3]
+      index.calls.each do |call|
+        if var = call.assigned
+          if call.name == "require" && (literal = call.first)
+            requires[var] = literal.text
+          elsif call.name == "lor" || (call.receiver == "lor" && call.name.in?("Router", "router"))
+            vars << var
+          end
+        end
+        next unless call.name == "use" && (receiver = call.receiver)
+        vars << receiver
+        next unless prefix = call.first
+        if child = index.mask.match(/\G\s*,\s*([A-Za-z_]\w*)\s*\(/, prefix.finish)
+          mounts << {prefix.text, child[1]} unless child[1] == "function"
         end
       end
-      map
-    end
-
-    # Variables that can carry routes: the lor app (`lor()`), router instances
-    # (`lor:Router()`), and anything used as a `:use(` receiver (a `function(app)`
-    # wrapper receives the app as a parameter — it is never assigned via `lor()`
-    # but its `app:get(...)` calls are still real routes). Restricting route
-    # emission to these vars keeps `redis:get(...)`/`cache:get(...)` calls from
-    # leaking as phantom endpoints.
-    private def detect_route_vars(cleaned : String) : Set(String)
-      vars = Set(String).new
-      if cleaned.includes?("lor")
-        cleaned.scan(APP_VAR_RE) { |m| vars << m[1] unless m[1] == "local" }
-        cleaned.scan(ROUTER_VAR_RE) { |m| vars << m[1] unless m[1] == "local" }
-      end
-      if cleaned.includes?("use")
-        cleaned.scan(USE_RECEIVER_RE) { |m| vars << m[1] }
-      end
-      vars
+      FileInfo.new(path, content, index, requires, vars, mounts)
     end
 
     private def build_basename_index(infos : Array(FileInfo)) : Hash(String, Array(String))
@@ -265,44 +223,24 @@ module Analyzer::Lua
     private def emit_routes(info : FileInfo, include_callee : Bool, file_prefix : String, local_mounts : Hash(String, String))
       return if info.route_vars.empty?
 
-      handler_bodies = if include_callee
-                         Noir::LuaCalleeExtractor.function_bodies(info.content, info.path)
-                       else
-                         {} of String => Noir::LuaCalleeExtractor::FunctionBody
-                       end
-
-      alt = info.route_vars.to_a.sort!.map { |v| Regex.escape(v) }.join("|")
-      pattern = @route_regexes[alt] ||= /\b(#{alt})\s*[:.]\s*(get|post|put|delete|patch|head|options|trace|all)\s*\(\s*(['"])([^'"]*)\3/
-
-      info.cleaned.scan(pattern) do |match|
-        var = match[1]
-        verb = match[2].downcase
-        relative = match[4]
-        # A confirmed app/router var's verb call is always a route, so the
-        # path need not start with `/` — lor mounts relative paths too
-        # (`dmRouter:post("getDepartmentMsgByIds", …)` under a `/dm` mount).
-        # Empty paths are mount-only artifacts, not endpoints.
-        next if relative.empty?
-
+      info.index.calls.each do |call|
+        var = call.receiver
+        next unless var && info.route_vars.includes?(var)
+        verb = call.name
+        next unless verb.in?("get", "post", "put", "delete", "patch", "head", "options", "trace", "all")
+        literal = call.first || next
+        next if literal.text.empty?
         methods = verb == "all" ? ALL_VERBS : [verb.upcase]
-
         prefix = local_mounts[var]? ? join_prefix(file_prefix, local_mounts[var]) : file_prefix
-        url = join_prefix(prefix, relative)
-
-        route_offset = match.begin(0) || 0
-        after_url = (match.end(4) || route_offset) + 1
-        callees = include_callee ? route_callees(info.path, info.content, route_offset, after_url, handler_bodies) : [] of Noir::LuaCalleeExtractor::Entry
-
-        emit_endpoint(info.path, info.content, route_offset, url, methods, callees)
+        url = join_prefix(prefix, literal.text)
+        callees = include_callee ? route_callees(info.path, info.content, call, literal.finish) : [] of Noir::LuaCalleeExtractor::Entry
+        emit_endpoint(info.path, info.content, call.start, url, methods, callees)
       end
     end
 
-    private def route_callees(path : String,
-                              content : String,
-                              route_offset : Int32,
-                              after_url : Int32,
-                              handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody)) : Array(Noir::LuaCalleeExtractor::Entry)
-      search_limit, body_limit = Noir::LuaCalleeExtractor.route_call_limits(content, route_offset, after_url)
+    private def route_callees(path : String, content : String, call : Noir::LuaSourceIndex::Call,
+                              after_url : Int32) : Array(Noir::LuaCalleeExtractor::Entry)
+      search_limit, body_limit = call.limits(content, after_url)
       if body = Noir::LuaCalleeExtractor.extract_function_after(content, after_url, search_limit, body_limit)
         body_text, start_line = body
         return Noir::LuaCalleeExtractor.callees_for_body(body_text, path, start_line)

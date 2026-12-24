@@ -836,7 +836,7 @@ describe "Ruby route gaps" do
     })
     padrino = scan_ruby_tree({
       "Gemfile"    => %(source "https://rubygems.org"\ngem "padrino"\n),
-      "app/app.rb" => "class Demo < Padrino::Application\n#{route}end\n",
+      "app/app.rb" => "class Demo < Padrino::Application\n#{route}\nend\n",
     })
 
     {sinatra, padrino}.each do |endpoints|

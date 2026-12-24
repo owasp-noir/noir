@@ -1,3 +1,4 @@
+require "../../../miniparsers/scala_syntax"
 require "../../../utils/url_path"
 require "../../engines/play_route_support"
 require "../../../models/analyzer"
@@ -13,13 +14,7 @@ module Analyzer::Scala
     # Stores parsed controller methods with their parameters
     alias ControllerMethod = NamedTuple(headers: Array(String), cookies: Array(String), query: Array(String), body_type: String?, callees: Array(Noir::ScalaCalleeExtractor::Entry), handler: Handler)
     alias ScopedKey = Tuple(String, String)
-    alias MethodRegion = NamedTuple(signature: String, body: String, body_start: Int32)
-
-    # Crystal recompiles an interpolated regex literal on every evaluation
-    # (a full PCRE2 JIT compile); the `def <name>` matcher interpolates a
-    # discovered method name, so memoize it per name instead of rebuilding
-    # it for every action lookup.
-    @method_def_regexes = Hash(String, Regex).new
+    alias Syntax = Noir::ScalaSyntax
 
     def analyze
       file_list = all_files()
@@ -115,95 +110,38 @@ module Analyzer::Scala
       want_callees = callees_needed?
 
       scala_files.each do |path|
-        # Comments blanked (strings kept, offsets kept) so the param regexes
-        # read `request.headers.get(/* x */ "X-H")` too.
-        raw_content = read_file_content(path)
-        lexer = Noir::ScalaLexer.new(raw_content)
-        content = lexer.code.join
+        # Parse original literals. Blanking an interpolation before parsing
+        # can turn its nested quotes into unbalanced Scala tokens.
+        content = read_file_content(path)
         base_path = configured_base_for(path)
-        # Length-preserving copy with strings/comments blanked out. Braces,
-        # colons and `def` keywords that live inside literals or comments are
-        # turned into spaces, so the structural scan below never trips on
-        # them. Indices computed on `structure` map 1:1 onto `content`, so the
-        # body text handed to the callee extractor is always real source.
-        structure = lexer.masked.join
-
-        # Extract package name
-        package_name = ""
-        if pkg_match = content.match(/package\s+([\w.]+)/)
-          package_name = pkg_match[1]
-        end
-
-        # Find every class/object/trait. Modern Play controllers are written
-        # in Scala 3 with significant indentation (`class Foo(...) extends
-        # Bar:`) and no braces, so brace-based detection misses them entirely.
-        declarations = class_declarations(structure)
-        declarations.each_with_index do |decl, decl_index|
-          class_name, class_start = decl
-          class_end = decl_index + 1 < declarations.size ? declarations[decl_index + 1][1] : content.size
-          class_struct = structure[class_start...class_end]
-          class_src = content[class_start...class_end]
-
-          # Find all def methods in the class. Route files decide whether a
-          # method is externally reachable, so parsing custom ActionBuilder
-          # wrappers here improves controller parameter enrichment without
-          # adding standalone endpoints.
-          seen_methods = Set(String).new
-          class_struct.scan(/\bdef\s+(\w+)/) do |match|
-            method_name = match[1]
-            next unless seen_methods.add?(method_name)
-            def_offset = match.begin(0) || 0
-
-            # Delimit the method body by indentation + bracket balance so that
-            # both brace blocks (`= Action { ... }`) and Scala 3 colon blocks
-            # (`= Open:` / `= AuthOrScoped():`) are captured precisely, instead
-            # of grabbing a later sibling method's brace block.
-            region = extract_method_body(class_struct, class_src, method_name)
-            next unless region
-
-            method_body = region[:body]
-            method_signature = region[:signature]
-
+        Syntax.parse(content) do |root|
+          package_name = root.children.find { |child| child.kind == "package_clause" }.try(&.field("name")).try(&.text) || ""
+          seen_methods = Set(Tuple(String, String)).new
+          root.each("function_definition") do |method|
+            owner = method.ancestor("class_definition", "object_definition", "trait_definition", "function_definition") || next
+            next if owner.kind == "function_definition"
+            class_name = owner.field("name").try(&.text) || next
+            method_name = method.field("name").try(&.text) || next
+            next unless seen_methods.add?({class_name, method_name})
+            definition = method.field("body") || next
+            body = definition.body || definition
+            method_body = body.text.lchop('{').rchop('}')
             headers = [] of String
             cookies = [] of String
             query = [] of String
             body_type : String? = nil
 
-            if method_body.includes?("headers")
-              # Extract headers: request.headers.get("Header-Name") or request.headers("Header-Name")
-              method_body.scan(/request\s*\.\s*headers(?:\s*\.\s*get)?\s*\(\s*["']([^"']+)["']\s*\)/) do |header_match|
-                headers << header_match[1] unless headers.includes?(header_match[1])
-              end
-
-              # Also match implicit request patterns: headers.get("Header-Name")
-              method_body.scan(/headers\s*\.\s*get\s*\(\s*["']([^"']+)["']\s*\)/) do |header_match|
-                headers << header_match[1] unless headers.includes?(header_match[1])
+            body.each_call do |call|
+              key = call.args.first?.try(&.string_value) || next
+              fn = call.function.text.gsub(/\s+/, "")
+              case fn
+              when /(?:^|\.)headers(?:\.get)?$/                        then headers << key unless headers.includes?(key)
+              when /(?:^|\.)cookies\.get$/                             then cookies << key unless cookies.includes?(key)
+              when /(?:^|\.)(?:getQueryString|queryString(?:\.get)?)$/ then query << key unless query.includes?(key)
               end
             end
 
-            if method_body.includes?("cookies")
-              # Extract cookies: request.cookies.get("cookie-name")
-              method_body.scan(/request\s*\.\s*cookies\s*\.\s*get\s*\(\s*["']([^"']+)["']\s*\)/) do |cookie_match|
-                cookies << cookie_match[1] unless cookies.includes?(cookie_match[1])
-              end
-
-              # Also match: cookies.get("cookie-name")
-              method_body.scan(/cookies\s*\.\s*get\s*\(\s*["']([^"']+)["']\s*\)/) do |cookie_match|
-                cookies << cookie_match[1] unless cookies.includes?(cookie_match[1])
-              end
-            end
-
-            if method_body.includes?("queryString") || method_body.includes?("QueryString")
-              # Query params read in the action body: `request.getQueryString("q")`,
-              # `request.queryString.get("q")` and `request.queryString("q")`,
-              # whatever the request value is called.
-              method_body.scan(/\b(?:getQueryString|queryString(?:\s*\.\s*get)?)\s*\(\s*["']([^"']+)["']\s*\)/) do |query_match|
-                query << query_match[1] unless query.includes?(query_match[1])
-              end
-            end
-
-            # Extract body type: request.body.asJson, request.body.asFormUrlEncoded, parse.json, parse.form
-            body_source = "#{method_signature}\n#{method_body}"
+            body_source = Noir::ScalaLexer.new(method.text).code.join
             if body_source.includes?("body") || body_source.includes?("parse") ||
                body_source.includes?("xml") || body_source.includes?("Xml") ||
                body_source.includes?("json") || body_source.includes?("Json") ||
@@ -224,7 +162,7 @@ module Analyzer::Scala
             full_method_name = package_name.empty? ? "#{class_name}.#{method_name}" : "#{package_name}.#{class_name}.#{method_name}"
 
             callees = if want_callees
-                        start_line = line_at(content, class_start + region[:body_start])
+                        start_line = body.row + 1
                         Noir::ScalaCalleeExtractor.callees_for_body(method_body, path, start_line)
                       else
                         [] of Noir::ScalaCalleeExtractor::Entry
@@ -232,219 +170,13 @@ module Analyzer::Scala
             # The action itself: where an agent opens the route's code, and
             # where the auth tagger finds `silhouette.SecuredAction { ... }`
             # and other action wrappers (the routes line names none of them).
-            handler = Handler.new("#{class_name}.#{method_name}", path, line_at(content, class_start + def_offset))
+            handler = Handler.new("#{class_name}.#{method_name}", path, method.row + 1)
             controller_methods[{base_path, full_method_name}] = {headers: headers, cookies: cookies, query: query, body_type: body_type, callees: callees, handler: handler}
           end
         end
       end
 
       controller_methods
-    end
-
-    # Locate class/object/trait declarations (Scala 2 brace style and Scala 3
-    # indentation style alike). Returns {name, start_offset} pairs in order.
-    private def class_declarations(structure : String) : Array(Tuple(String, Int32))
-      decls = [] of Tuple(String, Int32)
-      structure.scan(/(?:\A|\n)[ \t]*((?:(?:final|sealed|abstract|case|implicit|private|protected|open)[ \t]+)*(?:class|object|trait)[ \t]+(\w+))/) do |match|
-        name = match[2]
-        next if name.empty?
-        decls << {name, match.begin(1) || 0}
-      end
-      decls
-    end
-
-    # Extract a method's signature and body. The body excludes the leading
-    # action-builder wrapper (`Action`, `Open`, `Auth`, custom builders) so it
-    # is not reported as a callee, matching brace-style behavior.
-    private def extract_method_body(structure : String, source : String, method_name : String) : MethodRegion?
-      method_def_regex = @method_def_regexes[method_name] ||= /\bdef\s+#{Regex.escape(method_name)}(?![A-Za-z0-9_$])/
-      match = structure.match(method_def_regex)
-      return unless match
-      def_start = match.begin(0) || 0
-      cursor = match.end(0)
-      return unless cursor
-
-      def_line_start = structure.rindex('\n', def_start)
-      def_line_start = def_line_start ? def_line_start + 1 : 0
-      def_line_end = structure.index('\n', def_start) || structure.size
-      base_indent = leading_indent_of(structure[def_line_start...def_line_end])
-
-      region_end = method_region_end(structure, def_line_start, base_indent)
-
-      # Crystal's `String#[](i)` walks the string from byte 0 on every call
-      # once it holds any multi-byte UTF-8 char (no cached char->byte index),
-      # so a `while i < region_end; c = structure[i]; ...` scan is O(n) per
-      # char, i.e. O(n^2) overall on non-ASCII source. Materialize once and
-      # index the array instead -- same char offsets, O(1) access.
-      chars = structure.chars
-
-      # The `=` that introduces the body: skip type params, parameter lists and
-      # default-value `=` (all of which sit inside brackets), and ignore `=>`.
-      eq_index = locate_body_eq(chars, cursor, region_end)
-
-      # Find the body separator: the first top-level `{` (brace block) or an
-      # end-of-line `:` (Scala 3 indented block).
-      search_from = eq_index ? eq_index + 1 : cursor
-      sep_index = nil
-      sep_kind = :expr
-      depth = 0
-      i = search_from
-      while i < region_end
-        c = chars[i]
-        if depth == 0
-          if c == '{'
-            sep_index = i
-            sep_kind = :brace
-            break
-          elsif c == ':' && rest_of_line_blank?(chars, i + 1, region_end)
-            sep_index = i
-            sep_kind = :colon
-            break
-          end
-        end
-        case c
-        when '(', '[', '{' then depth += 1
-        when ')', ']', '}' then depth -= 1 if depth > 0
-        end
-        i += 1
-      end
-
-      case sep_kind
-      when :brace
-        # `sep_index` is always set when `sep_kind` is `:brace`/`:colon`; the
-        # `if` narrows the type so we avoid `not_nil!`.
-        if open_brace = sep_index
-          close = matching_brace(chars, open_brace)
-          body_start = open_brace + 1
-          body_end = close || region_end
-          {signature: source[def_start..open_brace], body: source[body_start...body_end], body_start: body_start}
-        end
-      when :colon
-        if colon = sep_index
-          body_start = colon + 1
-          {signature: source[def_start..colon], body: source[body_start...region_end], body_start: body_start}
-        end
-      else
-        # Single-expression body (`def foo = bar(x)`). Without a `=` there is no
-        # value body to parse (e.g. an abstract def).
-        return unless eq_index
-        body_start = skip_whitespace(chars, eq_index + 1, region_end)
-        {signature: source[def_start..eq_index], body: source[body_start...region_end], body_start: body_start}
-      end
-    end
-
-    # Walk forward from the def line; the region ends at the first non-blank
-    # line that dedents to <= the def's indentation while no bracket is open.
-    private def method_region_end(structure : String, def_line_start : Int32, base_indent : Int32) : Int32
-      size = structure.size
-      depth = 0
-      first_line = true
-      line_start = def_line_start
-      while line_start < size
-        line_end = structure.index('\n', line_start) || size
-        line = structure[line_start...line_end]
-        unless first_line
-          if depth == 0 && !line.strip.empty? && leading_indent_of(line) <= base_indent
-            return line_start
-          end
-        end
-        depth += bracket_delta(line)
-        depth = 0 if depth < 0
-        first_line = false
-        line_start = line_end + 1
-      end
-      size
-    end
-
-    # Index of the top-level `=` that begins the method body, or nil.
-    private def locate_body_eq(chars : Array(Char), from : Int32, region_end : Int32) : Int32?
-      depth = 0
-      i = from
-      while i < region_end
-        c = chars[i]
-        if depth == 0
-          if c == '='
-            nxt = chars[i + 1]?
-            # Guard the index explicitly: Crystal's `[-1]?` wraps to the last
-            # char rather than returning nil.
-            prv = i > 0 ? chars[i - 1]? : nil
-            return i if nxt != '>' && nxt != '=' && prv != '=' && prv != '!' && prv != '<' && prv != '>'
-          elsif c == '{'
-            # Brace-only body (procedure syntax `def foo { ... }`): no `=`.
-            return
-          end
-        end
-        case c
-        when '(', '[', '{' then depth += 1
-        when ')', ']', '}' then depth -= 1 if depth > 0
-        end
-        i += 1
-      end
-      nil
-    end
-
-    # Index of the brace matching the one at `open_index`, or nil.
-    private def matching_brace(chars : Array(Char), open_index : Int32) : Int32?
-      depth = 0
-      i = open_index
-      size = chars.size
-      while i < size
-        case chars[i]
-        when '{' then depth += 1
-        when '}'
-          depth -= 1
-          return i if depth == 0
-        end
-        i += 1
-      end
-      nil
-    end
-
-    private def rest_of_line_blank?(chars : Array(Char), from : Int32, region_end : Int32) : Bool
-      i = from
-      while i < region_end
-        c = chars[i]
-        break if c == '\n'
-        return false unless c == ' ' || c == '\t' || c == '\r'
-        i += 1
-      end
-      true
-    end
-
-    private def skip_whitespace(chars : Array(Char), from : Int32, region_end : Int32) : Int32
-      i = from
-      while i < region_end
-        c = chars[i]
-        break unless c == ' ' || c == '\t' || c == '\n' || c == '\r'
-        i += 1
-      end
-      i
-    end
-
-    private def leading_indent_of(line : String) : Int32
-      count = 0
-      line.each_char do |c|
-        break unless c == ' ' || c == '\t'
-        count += 1
-      end
-      count
-    end
-
-    private def bracket_delta(text : String) : Int32
-      delta = 0
-      text.each_char do |c|
-        case c
-        when '(', '[', '{' then delta += 1
-        when ')', ']', '}' then delta -= 1
-        end
-      end
-      delta
-    end
-
-    private def line_at(content : String, index : Int32) : Int32
-      return 1 if index <= 0
-      limit = index > content.size ? content.size : index
-      content[0, limit].count('\n') + 1
     end
 
     # Process a Play routes file
@@ -669,108 +401,67 @@ module Analyzer::Scala
     # Emit endpoints for a SIRD router's `routes` PartialFunction.
     private def process_sird_router(router : NamedTuple(path: String, content: String, class_name: String), prefix : String)
       @sird_router_paths << router[:path]
-      source = router[:content]
-      lexer = Noir::ScalaLexer.new(source)
-      structure = lexer.masked.join
-      code = lexer.code.join
-      # Cases are read from a comment-free copy (string literals kept,
-      # offsets aligned with `source`), so `// case GET(p"/old")` is not
-      # a route.
-      block = extract_router_routes_block(structure, code)
-      return unless block
-
-      emit_sird_cases(block[:body], block[:start], source, router[:path], prefix)
+      Syntax.parse(router[:content]) do |root|
+        root.each("case_clause") do |clause|
+          next unless clause.binding == "routes"
+          owner = clause.ancestor("class_definition", "object_definition", "trait_definition")
+          next unless owner.try(&.field("name")).try(&.text) == router[:class_name]
+          emit_sird_case(clause, router[:path], prefix)
+        end
+      end
     end
 
-    # `Router.from { case ... }` with an optional trailing
-    # `withPrefix("/p")` (infix or dotted), or, for a router bound to a name
-    # (`val api = Router.from {...}`), the prefixes of `api.withPrefix(...)`
-    # in the same file. An interpolated prefix such as `s"/items/$name"`
-    # keeps `$name` as a `:name` path segment and a variable prefix
-    # (`withPrefix(prefix)`) becomes a `:prefix` segment.
+    # Prefixes can decorate Router.from directly or a named router later.
     private def process_router_from_blocks(path : String, source : String)
-      lexer = Noir::ScalaLexer.new(source)
-      structure = lexer.masked.join
-      code = lexer.code.join
-      chars = structure.chars
-      offset = 0
-      while found = structure.index("Router.from", offset)
-        offset = found + "Router.from".size
-        open_brace = offset
-        while open_brace < chars.size && chars[open_brace].ascii_whitespace?
-          open_brace += 1
+      Syntax.parse(source) do |root|
+        mounts = Hash(String, Array(Tuple(String, Array(String)))).new
+        root.each("call_expression", "infix_expression") do |node|
+          if node.operator == "withPrefix"
+            receiver = node.field("left") || next
+            arg = node.field("right") || next
+            arg = arg.children.first? || next if arg.kind == "parenthesized_expression"
+          elsif node.name == "withPrefix"
+            receiver = node.function.field("value") || next
+            arg = node.args.first? || next
+          else
+            next
+          end
+          prefix = if literal = arg.string_value
+                     normalize_sird_path(literal)
+                   elsif arg.kind == "identifier"
+                     {"/:#{arg.text}", [arg.text]}
+                   else
+                     next
+                   end
+          (mounts[receiver.text] ||= [] of Tuple(String, Array(String))) << prefix
         end
-        next unless chars[open_brace]? == '{'
-        close = matching_brace(chars, open_brace)
-        next unless close
-        offset = close + 1
 
-        prefixes = [] of Tuple(String, Array(String))
-        if prefix = sird_prefix_at(code, close + 1)
-          prefixes << prefix
-        elsif name = structure[Math.max(found - 200, 0)...found].match(SIRD_ROUTER_BINDING_RE).try(&.[1])
-          # A bound name is matched at a word boundary and followed by a
-          # `withPrefix`; one regex per named router, not per line.
-          code.scan(/(?<![\w.])#{Regex.escape(name)}(?=\s*\.?\s*withPrefix\b)/) do |use|
-            if prefix = sird_prefix_at(code, use.end(0))
-              prefixes << prefix
-            end
+        root.each_call do |call|
+          next unless call.function.text == "Router.from"
+          body = call.body || next
+          prefixes = mounts[call.text]? || call.binding.try { |name| mounts[name]? } || [{"", [] of String}]
+          body.children.each do |clause|
+            next unless clause.kind == "case_clause"
+            prefixes.uniq.each { |(prefix, params)| emit_sird_case(clause, path, prefix, params) }
           end
         end
-        prefixes << {"", [] of String} if prefixes.empty?
-        prefixes.uniq.each do |(prefix_path, prefix_params)|
-          emit_sird_cases(code[(open_brace + 1)...close], open_brace + 1, source, path, prefix_path, prefix_params)
-        end
       end
     end
 
-    SIRD_WITH_PREFIX_RE    = /\s*\.?\s*withPrefix\s*(?:\(\s*)?(?:s?"([^"]*)"|([A-Za-z_]\w*))/
-    SIRD_ROUTER_BINDING_RE = /\b(?:val|def|var)\s+(\w+)\s*(?::[^=]*)?=\s*\z/
-
-    # `{url prefix, its path params}` of a `withPrefix` call starting at `pos`.
-    private def sird_prefix_at(code : String, pos : Int32) : Tuple(String, Array(String))?
-      match = SIRD_WITH_PREFIX_RE.match(code, pos, options: Regex::MatchOptions::ANCHORED)
-      return unless match
-      if literal = match[1]?
-        normalize_sird_path(literal)
-      else
-        name = match[2]
-        {"/:#{name}", [name]}
+    private def emit_sird_case(clause : Syntax, path : String, prefix : String, prefix_params = [] of String)
+      pattern = clause.field("pattern") || return
+      method = pattern.field("type").try(&.text) || return
+      return unless method.in?("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
+      route = pattern.field("pattern").try(&.text) || return
+      return unless route.starts_with?(%(p"))
+      url_path, params = normalize_sird_path(route[2...-1])
+      full_path = Noir::URLPath.join_trimmed(prefix, url_path)
+      full_path = "/" if full_path.empty?
+      endpoint = create_endpoint(full_path, method, path, clause.row + 1)
+      (prefix_params + params).each do |param_name|
+        endpoint.push_param(Param.new(param_name, "", "path"))
       end
-    end
-
-    # Each case maps an HTTP method + SIRD path pattern to a controller
-    # action, e.g. `case GET(p"/$id") => controller.show(id)`.
-    private def emit_sird_cases(body : String, body_start : Int32, source : String, path : String,
-                                prefix : String, prefix_params = [] of String)
-      body.scan(/case\s+(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*\(\s*p"([^"]*)"/) do |match|
-        method = match[1]
-        url_path, params = normalize_sird_path(match[2])
-        full_path = Noir::URLPath.join_trimmed(prefix, url_path)
-        full_path = "/" if full_path.empty?
-
-        line = line_at(source, body_start + (match.begin(0) || 0))
-        endpoint = create_endpoint(full_path, method, path, line)
-        (prefix_params + params).each do |param_name|
-          endpoint.push_param(Param.new(param_name, "", "path"))
-        end
-        @result << endpoint
-      end
-    end
-
-    # Locate the brace block of a router's `routes` member.
-    private def extract_router_routes_block(structure : String, source : String) : NamedTuple(body: String, start: Int32)?
-      match = structure.match(/(?:override\s+)?(?:def|val|lazy\s+val)\s+routes\b/)
-      return unless match
-      search_from = match.end(0)
-      return unless search_from
-
-      open_brace = structure.index('{', search_from)
-      return unless open_brace
-      close = matching_brace(structure.chars, open_brace)
-      return unless close
-
-      {body: source[(open_brace + 1)...close], start: open_brace + 1}
+      @result << endpoint
     end
 
     # Convert a SIRD `p"..."` path pattern to a `:param` URL and collect its

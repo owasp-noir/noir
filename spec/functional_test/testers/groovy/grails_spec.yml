@@ -1,6 +1,8 @@
 fixture: fixtures/groovy/grails/
-counts: {techs: 1, endpoints: 45}
+counts: {techs: 1, endpoints: 46}
 endpoints:
+  - url: "/archive/daily"
+    method: "POST"
   # BookController — `def name() { ... }` form with allowedMethods.
   - url: "/book/index"
     method: "GET"

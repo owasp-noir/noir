@@ -1,3 +1,4 @@
+require "../../../miniparsers/csharp_calls"
 require "../../../models/analyzer"
 require "../../../miniparsers/csharp_decl_parser"
 require "./common"
@@ -22,33 +23,10 @@ module Analyzer::CSharp
     end
 
     private def analyze_route_config(route_config_path : String)
-      maproute_check = false
-      maproute_buffer = ""
-      maproute_line = 0
-
-      # Comments blanked: the stock template trails each argument with one
-      # (`name: "Default", // Route name`), which fused into the next item.
-      Noir::CSharpLexer.new(read_file_content(route_config_path)).code_source.each_line.with_index do |line, index|
-        if line.includes? ".MapRoute("
-          maproute_check = true
-          maproute_buffer = ""
-          maproute_line = index + 1
-        end
-        next unless maproute_check
-
-        maproute_buffer += line
-        next unless line.includes? ");"
-
-        maproute_check = false
-        items = maproute_buffer.gsub(/\s+/, "").split(",")
-        url = items.find(&.includes?("url:")).try(&.sub("url:", ""))
-        # `MapRoute("Default", "{controller}/{action}/{id}", ...)`: the
-        # positional form, which the MVC 3 template and older apps use.
-        url ||= items[1]? if items[0].ends_with?('"') && items[1]?.try(&.starts_with?('"'))
-        if url
-          details = Details.new(PathInfo.new(route_config_path, maproute_line))
-          @result << Endpoint.new("/#{url.gsub('"', "")}", "GET", details)
-        end
+      Noir::CSharpDeclParser.calls(read_file_content(route_config_path), ["MapRoute"]).each do |call|
+        url = call.argument("url", 1).try(&.literal) || next
+        details = Details.new(PathInfo.new(route_config_path, call.row + 1))
+        @result << Endpoint.new("/#{url}", "GET", details)
       end
     end
 
