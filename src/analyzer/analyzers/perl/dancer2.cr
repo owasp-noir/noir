@@ -85,12 +85,7 @@ module Analyzer::Perl
     def analyze_content(content : String, file_path : String, include_callee : Bool) : Array(Endpoint)
       return [] of Endpoint unless content.matches?(ROUTE_MARKER_RE)
 
-      raw_lines = content.lines
-      pod_blanked = sanitize_perl_lines(raw_lines).map { |line| PerlEngine.strip_line_comment(line) }
-      code_lines = code_only_lines(pod_blanked)
-      offsets = line_offsets(content)
-
-      routes = collect_routes(pod_blanked, code_lines, offsets)
+      routes = collect_routes(PerlEngine.source_index(content))
       return [] of Endpoint if routes.empty?
 
       decl_offsets = routes.map(&.char_offset)
@@ -136,15 +131,17 @@ module Analyzer::Perl
     # Walk the file tracking brace depth so block-scoped `prefix` calls
     # propagate to the routes nested inside them, while procedural
     # `prefix '/x';` declarations set a running top-level prefix.
-    private def collect_routes(pod_blanked : Array(String),
-                               code_lines : Array(String),
-                               offsets : Array(Int32)) : Array(RouteHit)
+    private def collect_routes(source : Noir::PerlSourceIndex) : Array(RouteHit)
       routes = [] of RouteHit
       prefix_stack = [] of Tuple(Int32, String, String)
       proc_prefix = ""
-      depth = 0
 
-      pod_blanked.each_with_index do |line, index|
+      source.statements.each do |statement|
+        depth = statement.depth
+        while !prefix_stack.empty? && prefix_stack.last[0] >= depth
+          prefix_stack.pop
+        end
+        line = statement.text
         stripped = line.strip
         unless stripped.empty? || stripped.starts_with?('#')
           if stripped.includes?("prefix")
@@ -161,21 +158,15 @@ module Analyzer::Perl
             elsif (proc = line.match(PREFIX_PROC_RE)) && prefix_stack.empty?
               proc_prefix = normalize_prefix(proc[2])
             else
-              line_to_routes(line, index, offsets[index], current_prefix(proc_prefix, prefix_stack)).each do |route|
+              line_to_routes(line, statement.row - 1, statement.start, current_prefix(proc_prefix, prefix_stack)).each do |route|
                 routes << route
               end
             end
           else
-            line_to_routes(line, index, offsets[index], current_prefix(proc_prefix, prefix_stack)).each do |route|
+            line_to_routes(line, statement.row - 1, statement.start, current_prefix(proc_prefix, prefix_stack)).each do |route|
               routes << route
             end
           end
-        end
-
-        code_line = code_lines[index]? || ""
-        depth += code_line.count('{') - code_line.count('}')
-        while !prefix_stack.empty? && prefix_stack.last[0] >= depth
-          prefix_stack.pop
         end
       end
 
@@ -339,26 +330,5 @@ module Analyzer::Perl
     private def strip_type_constraints(path : String) : String
       path.gsub(/(:[A-Za-z_][A-Za-z0-9_]*)\[[^\]]*\]/, "\\1")
     end
-
-    private def code_only_lines(pod_blanked : Array(String)) : Array(String)
-      Noir::PerlCalleeExtractor.strip_non_code(pod_blanked.join('\n')).lines
-    end
-
-    private def line_offsets(content : String) : Array(Int32)
-      offsets = [0]
-      # Character offsets — `extract_sub_after` indexes `source.chars` by
-      # Unicode character. Byte offsets diverge on non-ASCII content and
-      # skip past the handler `sub` (seen on the Dancer2 fixture's notify
-      # route once a UTF-8 comment appears earlier in the file).
-      content.each_char_with_index do |char, index|
-        offsets << index + 1 if char == '\n'
-      end
-      offsets
-    end
-
-    # POD blocks (`=head1` ... `=cut`) and `__END__`/`__DATA__` sections
-    # are documentation/data, not code. Blank them while preserving the
-    # original line count so endpoint line numbers stay aligned with the
-    # source file.
   end
 end

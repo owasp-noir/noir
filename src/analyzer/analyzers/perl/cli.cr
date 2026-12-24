@@ -6,7 +6,7 @@ module Analyzer::Perl
   # Surfaces the command-line attack surface of Perl programs as `cli://`
   # endpoints: Getopt::Long (GetOptions) / Getopt::Std (getopts) /
   # Getopt::Long::Descriptive (describe_options) / MooX::Options (option)
-  # plus @ARGV indexing and %ENV. Line-scan; root attribution (these libs
+  # plus @ARGV indexing and %ENV. Statement-level root attribution (these libs
   # are flat), merged by URL.
   class Cli < Analyzer
     analyzer_for "perl_cli"
@@ -48,28 +48,22 @@ module Analyzer::Perl
             next unless content.matches?(MARKERS)
             # POD, `__END__` data and `#` comments are not code: a
             # commented-out GetOptions or a `$ENV{X}` in the docs is no input.
-            lines = PerlEngine.sanitize_lines(content.lines).map { |line| PerlEngine.strip_line_comment(line) }
-            content = lines.join('\n')
+            statements = PerlEngine.source_index(content).statements
+            content = statements.map(&.text).join('\n')
             next unless content.matches?(MARKERS)
             root_url = "cli://#{cli_binary_name(path)}"
             emit_env = !content.matches?(WEB_RE)
             uses_moox_options = content.matches?(MOOX_MARKER)
-            in_getoptions = false
-            go_depth = 0
-            in_describe_options = false
-            do_depth = 0
-            lines.each_with_index do |line, index|
-              line_no = index + 1
+            statements.each do |statement|
+              line = statement.text
+              line_no = statement.row
               # Only treat `"key" => \ref` pairs as flags inside the
               # GetOptions(...) call, so unrelated reference hashes elsewhere
               # in the file don't leak as bogus flags.
-              in_getoptions = true if line.includes?("GetOptions") && line.includes?("(")
-              if in_getoptions
+              if line.includes?("GetOptions") && line.includes?("(")
                 if line.includes?("=>")
                   line.scan(GETOPT_KEY) { |m| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1], "", "flag")) }
                 end
-                go_depth += line.count('(') - line.count(')')
-                in_getoptions = false if go_depth <= 0
               end
               if line.includes?("getopt") && (m = line.match(GETOPTS))
                 parse_getopt_short(m[1], fetch_endpoint(endpoints, root_url, path, line_no))
@@ -85,13 +79,10 @@ module Analyzer::Perl
               # Only treat `[ 'spec' => ... ]` array-refs as option specs
               # inside the describe_options(...) call, so unrelated array
               # literals elsewhere in the file don't leak as bogus flags.
-              in_describe_options = true if line.includes?("describe_options") && line.includes?("(")
-              if in_describe_options
+              if line.includes?("describe_options") && line.includes?("(")
                 if line.includes?("[")
                   line.scan(DESCRIBE_OPT_SPEC) { |opt_match| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(opt_match[1], "", "flag")) }
                 end
-                do_depth += line.count('(') - line.count(')')
-                in_describe_options = false if do_depth <= 0
               end
               if uses_moox_options && line.includes?("option")
                 if m = line.match(MOOX_OPTION)
