@@ -109,10 +109,9 @@ module Analyzer::Perl
       # had 14 of its lines reported as `perl_mojolicious` endpoints.
       return endpoints unless mojolicious_file?(content)
 
-      raw_lines = content.lines
-      sanitized_lines = sanitize_perl_lines(raw_lines).map { |line| PerlEngine.strip_line_comment(line) }
+      statements = PerlEngine.source_index(content).statements
+      sanitized_lines = statements.map(&.text)
       return endpoints unless sanitized_lines.any? { |line| mojolicious_code_line?(line) }
-      offsets = line_offsets(content)
       last_endpoint : Endpoint? = nil
       # Resolve route-prefix variables (`my $api = $r->any('/api')`) up front,
       # joining multi-line `my $x\n  = ...;` assignments so the prefix is known
@@ -122,7 +121,8 @@ module Analyzer::Perl
       var_prefix, path_vars, route_vars = build_prefix_maps(sanitized_lines)
       parent_vars = nesting_route_vars(sanitized_lines, route_vars)
 
-      sanitized_lines.each_with_index do |line, index|
+      statements.each do |statement|
+        line = statement.text
         stripped = line.strip
         next if stripped.empty? || stripped.starts_with?('#')
 
@@ -133,9 +133,9 @@ module Analyzer::Perl
           line_endpoints.clear
         end
         line_endpoints.each do |endpoint|
-          endpoint.details = Details.new(PathInfo.new(file_path, index + 1))
+          endpoint.details = Details.new(PathInfo.new(file_path, statement.row))
           Noir::URLPath.add_params(endpoint, endpoint.url, Noir::URLPath::COLON_STAR_HASH)
-          attach_route_callees(endpoint, content, raw_lines[index], offsets[index], controller_callees, configured_base_for(file_path)) if include_callee
+          attach_route_callees(endpoint, content, line, statement.start, controller_callees, configured_base_for(file_path)) if include_callee
           endpoints << endpoint
         end
 
@@ -391,24 +391,9 @@ module Analyzer::Perl
       path_vars = {} of String => String
       route_vars = Set(String).new
 
-      index = 0
-      while index < lines.size
-        stripped = lines[index].strip
-        if stripped.empty? || stripped.starts_with?('#') ||
-           !stripped.matches?(/^(?:my|our|local)\s+\$[A-Za-z_]\w*/)
-          index += 1
-          next
-        end
-
-        statement = lines[index]
-        last = index
-        while !statement.includes?(';') && last + 1 < lines.size && (last - index) < 8
-          last += 1
-          statement += " " + lines[last].strip
-        end
-
+      lines.each do |statement|
+        next unless statement.matches?(/^(?:my|our|local)\s+\$[A-Za-z_]\w*/)
         update_var_prefix(statement, var_prefix, path_vars, route_vars)
-        index = last + 1
       end
 
       {var_prefix, path_vars, route_vars}
@@ -643,17 +628,6 @@ module Analyzer::Perl
       controller.gsub("::", "/").split('/').reject(&.empty?).map do |segment|
         Helper.underscore(segment.gsub("-", "_"))
       end.join("/")
-    end
-
-    private def line_offsets(content : String) : Array(Int32)
-      offsets = [0]
-      # Character offsets — `extract_sub_after` / `source.chars` index by
-      # Unicode character, not UTF-8 byte. A byte walk breaks on non-ASCII
-      # POD/comments (real Mojolicious apps hit this constantly).
-      content.each_char_with_index do |char, index|
-        offsets << index + 1 if char == '\n'
-      end
-      offsets
     end
   end
 end

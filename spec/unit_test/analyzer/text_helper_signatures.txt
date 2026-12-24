@@ -379,9 +379,6 @@ src/detector/detectors/specification/nginx.cr: def self.strip_comment(line : Str
 # perl (9 / 2 / 0)
 # Engine recognizes q-like operators, regex contexts and the $# exception. POD and heredocs are handled by separate whole-file passes. A line without its preceding state cannot reproduce the mask.
 # Mask
-src/analyzer/analyzers/perl/catalyst.cr: private def code_only_lines(sanitized : Array(String)) : Array(String)
-src/analyzer/analyzers/perl/dancer2.cr: private def code_only_lines(pod_blanked : Array(String)) : Array(String)
-src/analyzer/engines/perl_engine.cr: protected def sanitize_perl_lines(lines : Array(String)) : Array(String)
 src/analyzer/engines/perl_engine.cr: def self.sanitize_lines(lines : Array(String)) : Array(String)
 src/analyzer/engines/perl_engine.cr: def self.strip_line_comment(line : String) : String
 src/miniparsers/perl_callee_extractor.cr: def strip_non_code(source : String) : String

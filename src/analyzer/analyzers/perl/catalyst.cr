@@ -60,8 +60,7 @@ module Analyzer::Perl
         # One sanitize + one config collect per file. Previously
         # `collect_actions` re-sanitized and re-parsed configs for the
         # action walk, then the outer call did both again for composition.
-        lines = sanitize_perl_lines(content.lines).map { |line| PerlEngine.strip_line_comment(line) }
-        collect_actions_and_configs(content, lines, path)
+        collect_actions_and_configs(PerlEngine.source_index(content), path)
       end
       per_file.each do |file_actions, file_configs|
         actions.concat(file_actions)
@@ -82,8 +81,7 @@ module Analyzer::Perl
     def analyze_content(content : String, file_path : String) : Array(Endpoint)
       return [] of Endpoint unless catalyst_relevant_source?(content)
 
-      lines = sanitize_perl_lines(content.lines).map { |line| PerlEngine.strip_line_comment(line) }
-      actions, configs = collect_actions_and_configs(content, lines, file_path)
+      actions, configs = collect_actions_and_configs(PerlEngine.source_index(content), file_path)
       analyze_actions(compose_actions(actions, configs))
     end
 
@@ -232,15 +230,9 @@ module Analyzer::Perl
       sources
     end
 
-    # Single-pass collect of route actions + controller configs from
-    # already-sanitized lines. Callers must not re-run `sanitize_perl_lines`
-    # or `collect_controller_configs` for the same file.
-    private def collect_actions_and_configs(content : String,
-                                            lines : Array(String),
+    private def collect_actions_and_configs(source : Noir::PerlSourceIndex,
                                             file_path : String) : Tuple(Array(RouteAction), Hash(String, ControllerConfig))
-      # Count braces over a string/comment/regex-stripped (line-aligned) view so
-      # an unbalanced brace inside a literal can't truncate/extend a sub body.
-      code_lines = code_only_lines(lines)
+      lines = source.statements.map(&.text)
       package_configs = collect_controller_configs(lines)
       actions = [] of RouteAction
       package_name = ""
@@ -267,27 +259,9 @@ module Analyzer::Perl
         start_index = index
         name = sub_match[1]
         declaration = line
-        while !declaration.includes?("{") && !declaration.includes?(";") && index + 1 < lines.size
-          index += 1
-          declaration += " " + lines[index].strip
-        end
-
-        body_lines = [] of String
-        if declaration.includes?("{")
-          brace_depth = 0
-          opened = false
-          body_index = start_index
-          while body_index < lines.size
-            body_line = lines[body_index]
-            body_lines << body_line
-            code_line = code_lines[body_index]? || ""
-            brace_depth += code_line.count('{') - code_line.count('}')
-            opened = true if code_line.includes?("{")
-            break if opened && brace_depth <= 0
-            body_index += 1
-          end
-          index = body_index
-        end
+        finish = source.ends[index]? || index
+        body_lines = lines[index..finish]
+        index = finish
 
         attrs = parse_attrs(declaration)
         config = package_configs[package_name]? || ControllerConfig.new
@@ -301,7 +275,7 @@ module Analyzer::Perl
           attrs,
           body_lines.join("\n"),
           file_path,
-          start_index + 1
+          source.statements[start_index].row
         )
         index += 1
       end
@@ -334,7 +308,8 @@ module Analyzer::Perl
         # — Moose role application. Roles are composition sources whose
         # chained actions belong to the consuming controller.
         if stripped.starts_with?("with") && stripped.matches?(/^with\b/)
-          statement, index = accumulate_statement(lines, index)
+          statement = line
+          index += 1
           (roles[package_name] ||= [] of String).concat(extract_quoted_packages(statement))
           next
         end
@@ -350,7 +325,8 @@ module Analyzer::Perl
           next
         end
 
-        statement, index = accumulate_statement(lines, index)
+        statement = line
+        index += 1
         if namespace_override = config_value(statement, "namespace")
           namespaces[package_name] ||= namespace_override
         end
@@ -376,18 +352,6 @@ module Analyzer::Perl
         )
       end
       configs
-    end
-
-    # Join a statement that may wrap across lines into one string, returning
-    # it together with the index of its final physical line.
-    private def accumulate_statement(lines : Array(String), start : Int32) : Tuple(String, Int32)
-      statement = lines[start]
-      index = start
-      while !statement.includes?(";") && index + 1 < lines.size && (index - start) < 64
-        index += 1
-        statement += " " + lines[index].strip
-      end
-      {statement, index + 1}
     end
 
     private def extract_quoted_packages(statement : String) : Array(String)
@@ -775,12 +739,6 @@ module Analyzer::Perl
     private def catalyst_relevant_source?(content : String) : Bool
       content.includes?("sub") || content.includes?("with") ||
         content.includes?("extends") || content.includes?("__PACKAGE__->config")
-    end
-
-    # Line-aligned copy with strings/comments/regexes blanked (newlines kept),
-    # so brace counting ignores braces inside literals. Mirrors dancer2.cr.
-    private def code_only_lines(sanitized : Array(String)) : Array(String)
-      Noir::PerlCalleeExtractor.strip_non_code(sanitized.join('\n')).lines
     end
   end
 end

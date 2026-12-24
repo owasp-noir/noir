@@ -1,3 +1,4 @@
+require "../../miniparsers/perl_source_index"
 require "../../models/analyzer"
 require "../../utils/path_scope"
 
@@ -107,12 +108,15 @@ module Analyzer::Perl
       false
     end
 
-    # Blank out POD blocks (`=foo ... =cut`) and everything after
-    # `__END__` / `__DATA__`, preserving line alignment so downstream
-    # line/brace bookkeeping stays correct. Analyzers with bespoke
-    # sanitization may override this.
-    protected def sanitize_perl_lines(lines : Array(String)) : Array(String)
-      PerlEngine.sanitize_lines(lines)
+    # Preserve the character positions of POD, trailing comments and CRLF
+    # for consumers that look up a handler in the original source.
+    def self.source_index(content : String) : Noir::PerlSourceIndex
+      raw = content.split('\n')
+      cleaned = sanitize_lines(raw)
+      cleaned.each_with_index do |line, i|
+        cleaned[i] = strip_line_comment(line).ljust(raw[i].size)
+      end
+      Noir::PerlSourceIndex.new(cleaned.join('\n'))
     end
 
     def self.sanitize_lines(lines : Array(String)) : Array(String)
