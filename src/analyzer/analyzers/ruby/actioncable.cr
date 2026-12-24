@@ -1,5 +1,6 @@
 require "../../../models/analyzer"
 require "../../engines/ruby_engine"
+require "../../../miniparsers/ruby_source_index"
 
 module Analyzer::Ruby
   # Surfaces Rails Action Cable real-time attack surface as `ws://`
@@ -11,29 +12,17 @@ module Analyzer::Ruby
   # `ws://<mount>/<Channel>` when a channel has no actions), method "SEND",
   # protocol "ws" — so the existing websocket tagger tags them.
   #
-  # Line-scan analyzer (Ruby house style). The cable mount lives in
+  # The cable mount lives in
   # `routes.rb` while channels live under `app/channels/`, so the mount is
   # collected across every `.rb` file first, then joined onto the channels.
   class ActionCable < RubyEngine
     analyzer_for "ruby_actioncable"
 
-    # `class ChatChannel < ApplicationCable::Channel` (or the framework base
-    # `ActionCable::Channel::Base`). The base module `class
-    # ApplicationCable::Channel < ...` carries a `::` in the subclass name,
-    # so `(\w+)` never matches it — the base definition is skipped.
-    CHANNEL_CLASS = /^\s*class\s+(\w+)\s*<\s*(?:::)?(?:ApplicationCable::Channel|ActionCable::Channel::Base)\b/
-
-    # `mount ActionCable.server => "/cable"`.
-    CABLE_MOUNT = /\bmount\s+ActionCable\.server\s*=>\s*["']([^"']+)["']/
-
-    # An instance method definition (Ruby CLI house-style regex).
-    DEF_RE = /^\s*def\s+([a-z_]\w*[?!]?)\s*(?:[(\s]|$)/
-
     # Action Cable lifecycle callbacks — never client-invocable actions.
     NON_ACTION_METHODS = Set{"subscribed", "unsubscribed", "initialize"}
 
     # The generated `ApplicationCable::Channel` base (`class Channel <
-    # ActionCable::Channel::Base`) matches CHANNEL_CLASS but is the shared
+    # ActionCable::Channel::Base`) is the shared
     # base, not a real channel. Real channels follow the `<Feature>Channel`
     # convention, so the bare name "Channel" is the base to skip.
     NON_CHANNEL_NAMES = Set{"Channel"}
@@ -41,11 +30,6 @@ module Analyzer::Ruby
     # Rails' default Action Cable mount path when routes.rb does not mount
     # it explicitly (a standalone cable server still serves `/cable`).
     DEFAULT_MOUNT = "cable"
-
-    # Whole-buffer gates for the per-file loop below, one precompiled
-    # matcher instead of a `String#includes?` scan per `.rb` file.
-    CABLE_MOUNT_MARKER_RE = Regex.union("ActionCable.server")
-    CHANNEL_MARKER_RE     = Regex.union("Channel")
 
     def analyze
       roots = base_paths + discover_framework_roots("config/routes.rb")
@@ -63,27 +47,30 @@ module Analyzer::Ruby
         next unless root
 
         begin
-          content = ruby_source(path)
-
-          # `CABLE_MOUNT` cannot match without the literal
-          # `ActionCable.server` in the buffer, so the cheap union gate
-          # avoids route-regex work for unrelated Ruby files.
-          if content_matches?(content, CABLE_MOUNT_MARKER_RE)
-            content.each_line do |raw_line|
-              line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
-              next unless content_matches?(line, CABLE_MOUNT_MARKER_RE)
-
-              line.scan(CABLE_MOUNT) do |m|
-                next unless ruby_code_position?(line, m.byte_begin(0))
-                prefix = m[1].strip.lstrip('/')
-                mounts = mounts_by_root[root]
-                mounts << prefix unless mounts.includes?(prefix)
-              end
+          content = read_file_content(path)
+          next unless content.includes?("Channel") || content.includes?("ActionCable.server")
+          index = Noir::RubySourceIndex.parse(content)
+          index.calls.each do |call|
+            next unless call.name == "mount" && call.receiver.empty?
+            call.arguments.each do |pair|
+              next unless pair.kind == "pair" && pair.elements.size == 2
+              next unless pair.elements.first.text == "ActionCable.server"
+              prefix = pair.elements.last.value
+              next unless prefix
+              prefix = prefix.strip.lstrip('/')
+              mounts_by_root[root] << prefix unless mounts_by_root[root].includes?(prefix)
             end
           end
-
-          if content_matches?(content, CHANNEL_MARKER_RE)
-            collect_channels(content, path, channels_by_root[root])
+          index.types.each do |type|
+            next unless type.superclass.in?("ApplicationCable::Channel", "ActionCable::Channel::Base")
+            name = type.name.split("::").last
+            next if NON_CHANNEL_NAMES.includes?(name)
+            actions = type.methods.compact_map do |method|
+              next unless method.visibility == "public"
+              next if NON_ACTION_METHODS.includes?(method.name)
+              {method.name, method.line}
+            end.uniq! { |action| action[0] }
+            channels_by_root[root] << ChannelInfo.new(name, actions, path, type.line)
           end
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
@@ -114,70 +101,6 @@ module Analyzer::Ruby
       actions : Array(Tuple(String, Int32)),
       path : String,
       line : Int32
-
-    private def collect_channels(content : String, path : String, channels : Array(ChannelInfo))
-      lines = content.lines
-      offsets = ruby_line_offsets(content, lines)
-      lines.each_with_index do |line, index|
-        m = line.match(CHANNEL_CLASS)
-        next unless m && ruby_code_position?(content, offsets[index] + m.byte_begin(0))
-
-        name = m[1]
-        next if NON_CHANNEL_NAMES.includes?(name)
-        actions = extract_actions(lines, index, content, offsets)
-        channels << ChannelInfo.new(name, actions, path, index + 1)
-      end
-    end
-
-    # Collects the public, non-lifecycle method names declared in the
-    # channel class body starting at `class_line`, bounded by the matching
-    # `end` at the class's indentation. Methods below a bare `private` /
-    # `protected` are helpers, not actions.
-    private def extract_actions(lines : Array(String), class_line : Int32, content : String,
-                                offsets : Array(Int32)) : Array(Tuple(String, Int32))
-      actions = [] of Tuple(String, Int32)
-      seen = Set(String).new
-
-      class_indent = lines[class_line][/\A\s*/].size
-      is_private = false
-      private_methods = Set(String).new
-
-      idx = class_line + 1
-      while idx < lines.size
-        line = lines[idx]
-        stripped = line.strip
-        code_offset = offsets[idx] + (line.size - line.lstrip.size)
-        code_line = ruby_code_position?(content, code_offset)
-
-        # Close the class body at the `end` that returns to the class's
-        # own indentation.
-        if code_line && stripped == "end" && line[/\A\s*/].size <= class_indent
-          break
-        end
-
-        if code_line && (stripped == "private" || stripped == "protected")
-          is_private = true
-        elsif code_line && (visibility = stripped.match(/^(?:private|protected)\s+(.+)$/))
-          visibility[1].scan(/:([a-z_]\w*[!?]?)/) do |match|
-            name = match[1]
-            private_methods << name
-            actions.reject! { |action, _| action == name }
-          end
-        elsif code_line && stripped == "public"
-          is_private = false
-        elsif code_line && !is_private && (m = line.match(DEF_RE))
-          action = m[1]
-          unless NON_ACTION_METHODS.includes?(action) || private_methods.includes?(action) || seen.includes?(action)
-            seen << action
-            actions << {action, idx + 1}
-          end
-        end
-
-        idx += 1
-      end
-
-      actions
-    end
 
     private def emit(channels : Array(ChannelInfo), surface_prefixes : Array(String))
       channels.each do |channel|

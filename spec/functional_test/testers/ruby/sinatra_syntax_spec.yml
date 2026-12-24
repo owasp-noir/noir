@@ -1,0 +1,33 @@
+fixture: fixtures/ruby/sinatra_syntax/
+counts: {techs: 1, endpoints: 7}
+endpoints:
+  - url: "/api/one"
+    method: "GET"
+    params:
+      - {name: "first", type: "query"}
+  - url: "/api/two"
+    method: "POST"
+    params:
+      - {name: "second", type: "query"}
+  - url: "/api/shared"
+    method: "GET"
+    params:
+      - {name: "X-Trace-Id", type: "header"}
+      - {name: "cursor", type: "query"}
+  - url: "/api/shared"
+    method: "POST"
+    params:
+      - {name: "X-Trace-Id", type: "header"}
+      - {name: "cursor", type: "query"}
+  - url: "/outside"
+    method: "GET"
+    params:
+      - {name: "session_id", type: "cookie"}
+  - url: "/brief/inside"
+    method: "GET"
+    params:
+      - {name: "mini", type: "query"}
+  - url: "/only/inline"
+    method: "GET"
+    params:
+      - {name: "inline", type: "query"}

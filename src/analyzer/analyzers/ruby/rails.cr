@@ -1,7 +1,7 @@
 require "../../../utils/line_comment"
 require "../../engines/ruby_engine"
-require "../../../utils/top_level_split"
-require "../../../utils/call_fold"
+require "../../../miniparsers/rails_route_syntax"
+require "../../../miniparsers/rails_controller_syntax"
 require "../../../miniparsers/rails_callback_chain"
 require "../../../miniparsers/ruby_constant_list"
 require "../../../miniparsers/rails_devise_providers"
@@ -70,12 +70,11 @@ module Analyzer::Ruby
                          "registration" => "", "edit" => "edit", "cancel" => "cancel"}
     # A Devise action override still reads Devise's params when it calls
     # `super`, a sanitizer helper or `warden.authenticate`.
-    DEVISE_READS = /(?<![\w.:@])(?:super|sign_in_params|sign_up_params|account_update_params|resource_params)\b|\bwarden\.authenticate/
     # Parameters Devise's built-in controllers read per `{group, action}`,
     # paired with the helper method that sanitizes them (`user[...]` nesting
     # dropped, matching `permit` extraction). Attached when the action is
     # handled by Devise itself or by a subclass that does not redefine that
-    # helper, and whose own action, if any, reaches them (`DEVISE_READS`).
+    # helper, and whose own action, if any, reaches them.
     DEVISE_ACTION_PARAMS = {
       {"sessions", "create"}      => {"sign_in_params", %w[email password]},
       {"registrations", "create"} => {"sign_up_params", %w[email password password_confirmation]},
@@ -114,17 +113,8 @@ module Analyzer::Ruby
       {"DELETE", "/oauth/authorized_applications/:id", "authorized_applications", "destroy"},
     ]
 
-    # `parse_options` runs on most DSL lines of every routes.rb file (scope,
-    # namespace, resources, member/collection actions, verb routes, match) —
-    # i.e. once per line in the main route-parsing hot loop. It used to build
-    # two `Regex.new("...#{value_pattern}...")` regexes from scratch on every
-    # call even though `value_pattern` is a fixed literal that never varies —
-    # Crystal doesn't cache/memoize a `Regex.new(String)` call the way it
-    # embeds a non-interpolated regex *literal* at compile time. Precompile
-    # both patterns once at class load instead.
-    PARSE_OPTIONS_VALUE_PATTERN = "nil|true\\b|false\\b|['\"][^'\"]*['\"]|:[a-zA-Z_]\\w*|\\[[^\\]]*\\]|%i[\\[\\(][^\\]\\)]*[\\]\\)]|%w[\\[\\(][^\\]\\)]*[\\]\\)]"
-    PARSE_OPTIONS_KEY_VALUE_RE  = Regex.new("(\\w+):\\s*(#{PARSE_OPTIONS_VALUE_PATTERN})")
-    PARSE_OPTIONS_HASHROCKET_RE = Regex.new(":(\\w+)\\s*=>\\s*(#{PARSE_OPTIONS_VALUE_PATTERN})")
+    alias Routes = Noir::RailsRouteSyntax
+    alias RouteLine = Noir::RailsRouteSyntax::Statement
 
     struct Frame
       property kind : Symbol
@@ -168,7 +158,7 @@ module Analyzer::Ruby
       action_lines : Hash(String, Int32),
       # Per method, the helpers it reads only by `[:key]`, with those keys.
       helper_keys_by_action : Hash(String, Hash(String, Set(String))) = Hash(String, Hash(String, Set(String))).new,
-      # Methods whose body still runs Devise's param reads (see `DEVISE_READS`).
+      # Methods whose body still runs Devise's param reads.
       devise_reads : Set(String) = Set(String).new,
       # Per method, the bare identifiers it names that this file defines no
       # method for: calls an ancestor or concern may answer.
@@ -222,14 +212,6 @@ module Analyzer::Ruby
       # array by reference across every endpoint of the file.
       def details : Details
         Details.new(PathInfo.new(@routes_path, @current_line))
-      end
-    end
-
-    # One logical routing directive: the joined text of a (possibly
-    # multi-line) statement plus the 1-based line its first token sits on.
-    record RouteLine, text : String, line : Int32 do
-      def with_text(new_text : String) : RouteLine
-        RouteLine.new(new_text, @line)
       end
     end
 
@@ -348,9 +330,12 @@ module Analyzer::Ruby
     private def engine_routes_const(framework_root : String) : String?
       routes_path = "#{framework_root}/config/routes.rb"
       return unless known_file?(routes_path)
-      content = ruby_source(routes_path)
-      return if content.includes?("Rails.application.routes")
-      consts = content.scan(/^\s*(?:::)?([A-Z][\w:]*)\.routes\.draw\b/m).map(&.[1]).uniq!
+      index = Noir::RubySourceIndex.parse(read_file_content(routes_path))
+      consts = index.calls.compact_map do |call|
+        next unless call.name == "draw" && call.receiver.ends_with?(".routes")
+        return if call.receiver == "Rails.application.routes"
+        call.receiver.rchop(".routes").lchop("::")
+      end.uniq!
       consts.first if consts.size == 1 && @engine_namespaces.has_key?(consts.first)
     end
 
@@ -504,7 +489,7 @@ module Analyzer::Ruby
 
       scan = RouteFileState.new(framework_root, routes_path,
         parsed_route_files, inherited_stack.dup, concerns)
-      walk_route_lines(expand_inline_route_blocks(expand_static_loops(logical_route_lines(routes_path))), scan)
+      walk_route_lines(expand_static_loops(Routes.statements(read_file_content(routes_path))), scan)
     end
 
     # Handles each logical routes.rb statement against the walk's state.
@@ -518,12 +503,12 @@ module Analyzer::Ruby
         line = resolve_local_string_vars(line, local_string_vars, scan.framework_root)
 
         if name = current_concern_definition(scan.stack)
-          record_concern_line(name, line, scan)
+          record_concern_line(name, route_line.with_text(line), scan)
           next
         end
 
         # Handle `end` (top of stack pops one).
-        if end_line?(line)
+        if route_line.closes
           close_route_block(scan)
           next
         end
@@ -536,7 +521,7 @@ module Analyzer::Ruby
           next
         end
 
-        opens_block = opens_do_block?(line) || opens_keyword_block?(line)
+        opens_block = route_line.opens
 
         # `if Rails.env.test?` / `unless Rails.env.production?` blocks and
         # `get "x" if Rails.env.development?` lines draw nothing in
@@ -584,13 +569,9 @@ module Analyzer::Ruby
           next
         end
 
-        # A routing directive is a bare word at the head of the line, so the
-        # head token alone decides which handler runs — no two of the names
-        # below can ever claim the same line (see `route_directive`). Anything
-        # else is not routing DSL and only matters if it opens a block.
         track_route_glob(line, scan)
-
-        directive, args = route_directive(line)
+        directive = route_line.directive
+        args = route_line.args(line)
         case directive
         when "draw"           then handle_draw(args, scan)
         when "concern"        then handle_concern(args, opens_block, scan)
@@ -637,31 +618,6 @@ module Analyzer::Ruby
     NON_PRODUCTION_COND     = /(?:if\s+(?:#{NON_PRODUCTION_ENV.source})|unless\s+Rails\.env\.production\?)\s*\z/
     NON_PRODUCTION_BLOCK    = /\A#{NON_PRODUCTION_COND.source}/
     NON_PRODUCTION_MODIFIER = /\s#{NON_PRODUCTION_COND.source}/
-
-    # Splits a routes.rb line into its leading directive name and the rest of
-    # the line: `namespace :admin do` -> {"namespace", ":admin do"} and
-    # `draw(:api)` -> {"draw", ":api)"}. A line that does not start with an
-    # identifier yields an empty name, which matches no directive.
-    #
-    # The head token is the whole dispatch key. Every directive name is made of
-    # word characters and the token stops at the first non-word character, so
-    # two names can never both match one line (the shorter would have to be a
-    # prefix of the longer, which would put a word character exactly where the
-    # shorter one ends). That is why `parse_routes_file` may resolve the
-    # directive once and `case` on it rather than testing each name in turn.
-    private def route_directive(line : String) : Tuple(String, String)
-      name_size = 0
-      line.each_char do |char|
-        break unless char.ascii_letter? || char == '_' || (name_size > 0 && char.ascii_number?)
-        name_size += 1
-      end
-      return {"", ""} if name_size == 0
-
-      name = line[0, name_size]
-      rest = line[name_size, line.size - name_size].lstrip
-      return {name, rest[1, rest.size - 1].strip} if rest.starts_with?("(")
-      {name, rest.strip}
-    end
 
     # Records `name = "literal"` assignments at any nesting and expands
     # `#{name}` interpolations with the ones seen so far.
@@ -760,18 +716,9 @@ module Analyzer::Ruby
       end
     end
 
-    CONFIG_ASSIGN  = /^\s*config\.([a-z_][a-z0-9_]*)\s*(=(?![=~>])|\|\|=|&&=|\+=|<<)(.*)$/
-    CONFIG_LITERAL = /\A\s*["']([^"'#]*)["']\s*(?:#.*)?\z/
-
     private def config_file_values(path : String) : Hash(String, String?)
-      values = Hash(String, String?).new
-      return values unless known_file?(path)
-      ruby_source(path).each_line do |raw|
-        next unless m = raw.match(CONFIG_ASSIGN)
-        value = m[2] == "=" ? m[3].match(CONFIG_LITERAL).try(&.[1]) : nil
-        values[m[1]] = values.has_key?(m[1]) && values[m[1]] != value ? nil : value
-      end
-      values
+      return Hash(String, String?).new unless known_file?(path)
+      Routes.config_values(read_file_content(path))
     end
 
     # `end` pops the frame on top of the stack. Closing a `use_doorkeeper`
@@ -793,7 +740,7 @@ module Analyzer::Ruby
       if line.starts_with?("skip_controllers")
         parse_symbol_list(line["skip_controllers".size..]).each { |group| scan.doorkeeper_skip << group }
       elsif line.starts_with?("controllers")
-        parse_options(line).each { |group, ctrl| scan.doorkeeper_controllers[group] = ctrl }
+        parse_options(line.lchop("controllers").strip).each { |group, ctrl| scan.doorkeeper_controllers[group] = ctrl }
       end
     end
 
@@ -876,21 +823,21 @@ module Analyzer::Ruby
 
     # concern :commentable do
     private def handle_concern(args : String, opens_block : Bool, scan : RouteFileState)
-      return unless opens_block && (m = args.match(/^\s*:(\w+)/))
-      scan.concerns[m[1]] = ConcernBody.new(scan.routes_path, [] of RouteLine)
-      scan.stack << Frame.new(:concern, resource_name: m[1])
+      return unless opens_block && (name = parse_first_route_name(args))
+      scan.concerns[name] = ConcernBody.new(scan.routes_path, [] of RouteLine)
+      scan.stack << Frame.new(:concern, resource_name: name)
     end
 
     # A line inside a `concern` block is kept for replay, not routed: the
     # block's own `end` closes it, inner blocks are tracked so their `end`s
     # stay in the body.
-    private def record_concern_line(name : String, line : String, scan : RouteFileState)
-      if end_line?(line)
+    private def record_concern_line(name : String, line : RouteLine, scan : RouteFileState)
+      if line.closes
         return if scan.stack.pop.kind == :concern
-      elsif opens_do_block?(line) || opens_keyword_block?(line)
+      elsif line.opens
         scan.stack << Frame.new(:neutral)
       end
-      scan.concerns[name].lines << RouteLine.new(line, scan.current_line || 0)
+      scan.concerns[name].lines << line
     end
 
     # Runs the named concerns' bodies at `stack`, each line attributed to
@@ -910,8 +857,7 @@ module Analyzer::Ruby
 
     # namespace :foo do
     private def handle_namespace(args : String, opens_block : Bool, scan : RouteFileState)
-      return unless m = args.match(/^\s*(?::(\w+)|['"]([^'"]+)['"])/)
-      name = m[1]? || m[2]? || ""
+      name = parse_first_route_name(args) || return
       options = parse_options(args)
       namespace_path = normalize_route_prefix(options.has_key?("path") ? options["path"] : name)
       # `module:` overrides the controller namespace the name implies
@@ -922,15 +868,7 @@ module Analyzer::Ruby
     # scope :name / scope "/admin" / scope path: ...
     private def handle_scope(args : String, opens_block : Bool, scan : RouteFileState)
       options = parse_options(args)
-      scope_path = ""
-      # A leading `:module => :x` is an option, not a scope name.
-      if m = args.match(/^\s*:(\w+)\b(?!\s*=>)/)
-        scope_path = m[1]
-      elsif m = args.match(/^\s*['"]([^'"]+)['"]/)
-        scope_path = normalize_route_prefix(m[1])
-      elsif path_option = options["path"]?
-        scope_path = normalize_route_prefix(path_option)
-      end
+      scope_path = normalize_route_prefix(parse_first_route_name(args) || options["path"]? || "")
       controller_subdir = options["module"]? || ""
       controller_scope = options["controller"]?
       scan.stack << Frame.new(:scope, path: scope_path, controller_subdir: controller_subdir,
@@ -950,8 +888,9 @@ module Analyzer::Ruby
       url = prefix.empty? ? "/" : "/#{prefix}"
       ctrl_action = parse_controller_action(rest, current_controller_scope(stack))
       # `root "pages#dashboard"`: the positional argument is the `to:`.
-      if ctrl_action.nil? && (m = rest.match(/\A\s*['"]([^'"#]+)#(\w+[?!]?)['"]/))
-        ctrl_action = {m[1], m[2]}
+      if ctrl_action.nil? && (target = parse_first_route_name(rest)) && target.includes?('#')
+        controller, _, action = target.partition('#')
+        ctrl_action = {controller, action}
       end
       ctrl_path = nil.as(String?)
       action_name = nil.as(String?)
@@ -974,8 +913,7 @@ module Analyzer::Ruby
     #                    skip: [:registrations], only: [:sessions]
     private def handle_devise_for(args : String, opens_block : Bool, scan : RouteFileState)
       scan.stack << Frame.new(:neutral) if opens_block
-      return unless m = args.match(/^\s*:(\w+)/)
-      scope_name = m[1]
+      scope_name = parse_first_route_name(args) || return
       # One flat parse: the keys inside Devise's `path_names:` and
       # `controllers:` hashes (sign_in, sessions, ...) never collide with
       # its top-level options, so nested hashes need no parser of their own.
@@ -1080,8 +1018,9 @@ module Analyzer::Ruby
       end
       app_ctrl = "#{framework_root}/app/controllers/application_controller.rb"
       if known_file?(app_ctrl)
-        source = ruby_source(app_ctrl)
-        return "json" if source.matches?(/\brespond_to\s+:json\b|<\s*ActionController::API\b/)
+        syntax = Noir::RubySourceIndex.parse(read_file_content(app_ctrl))
+        return "json" if syntax.types.any?(&.superclass.==("ActionController::API"))
+        return "json" if syntax.calls.any? { |call| call.name == "respond_to" && call.arguments.any?(&.value.==("json")) }
       end
       "form"
     end
@@ -1103,8 +1042,9 @@ module Analyzer::Ruby
 
       init_path = "#{framework_root}/config/initializers/devise.rb"
       if known_file?(init_path)
-        if m = ruby_source(init_path).match(/^\s*(?:config|Devise)\.sign_out_via\s*=\s*([^\n#]+)/m)
-          verbs = parse_symbol_list(m[1]).map(&.upcase).uniq!
+        assignments = Noir::RubySourceIndex.parse(read_file_content(init_path)).assignments
+        if value = assignments["config.sign_out_via"]? || assignments["Devise.sign_out_via"]?
+          verbs = value.values.map(&.upcase).uniq!
           return verbs unless verbs.empty?
         end
       end
@@ -1122,39 +1062,25 @@ module Analyzer::Ruby
         # defines the top-level class; take the first one that declares devise.
         dir = "#{framework_root}/app/models/"
         model_path = @known_files.select { |f| f.starts_with?(dir) && f.ends_with?("/#{model}.rb") }
-          .sort!.find { |f| top_level_class_with_devise?(ruby_source(f), model.camelcase) }
+          .sort!.find { |f| top_level_class_with_devise?(read_file_content(f), model.camelcase) }
         return unless model_path
       end
-      source = ruby_source(model_path)
-      concerns = source.scan(/^\s*include\s+([A-Z][\w:]*)/m).compact_map do |inc|
-        path = "#{framework_root}/app/models/concerns/#{inc[1].gsub("::", "/").underscore}.rb"
-        ruby_source(path) if known_file?(path)
+      source = read_file_content(model_path)
+      concerns = Noir::RubySourceIndex.parse(source).calls.compact_map do |call|
+        next unless call.name == "include" && (ref = call.arguments.first?) && ref.kind.in?("constant", "scope_resolution")
+        path = "#{framework_root}/app/models/concerns/#{ref.text.lchop("::").gsub("::", "/").underscore}.rb"
+        read_file_content(path) if known_file?(path)
       end
       source = concerns.unshift(source).join('\n')
-      mods = [] of String
-      source.scan(/^\s*devise\s*\(?\s*((?::\w+\s*,?\s*(?:#[^\n]*)?\s*)+)/m) do |m|
-        mods.concat(parse_symbol_list(m[1].gsub(/#[^\n]*/, "")))
-      end
+      declarations = Noir::RubySourceIndex.parse(source).calls.select(&.name.==("devise"))
+      mods = declarations.flat_map(&.arguments).select(&.kind.==("simple_symbol")).compact_map(&.value)
       return if mods.empty?
-      mods << "omniauthable" if source.matches?(/\bomniauth_providers\s*:/) && !mods.includes?("omniauthable")
+      mods << "omniauthable" if declarations.any?(&.keyword("omniauth_providers")) && !mods.includes?("omniauthable")
       {mods, Noir::RailsDeviseProviders.resolve(source, model.camelcase)}
     end
 
-    # A subfolder model counts only when it defines the top-level class
-    # (`class User` at column 0, no `module` line before it) and declares
-    # devise: `class Admin::User` / `module Admin` must not stand in for `User`.
     private def top_level_class_with_devise?(source : String, camel : String) : Bool
-      header = "class #{camel}"
-      seen_class = false
-      source.each_line do |line|
-        return false if !seen_class && line.starts_with?("module ")
-        if !seen_class && line.starts_with?(header) && !(line[header.size]?.try { |c| c.alphanumeric? || c == '_' || c == ':' })
-          seen_class = true
-        elsif seen_class && line.matches?(/^\s*devise\b/)
-          return true
-        end
-      end
-      false
+      Noir::RubySourceIndex.parse(source).calls.any? { |call| call.name == "devise" && call.owner == camel }
     end
 
     private def singularize(name : String) : String
@@ -1175,13 +1101,10 @@ module Analyzer::Ruby
 
     # mount Engine, at: "/path"  /  mount Engine => "/path"
     private def handle_mount(rest : String, scan : RouteFileState)
-      at_path = nil
-      if m = rest.match(/at:\s*['"]([^'"]+)['"]/)
-        at_path = m[1]
-      elsif m = rest.match(/=>\s*['"]([^'"]+)['"]/)
-        at_path = m[1]
-      end
-      const = rest.match(/\A\s*\(?\s*(?:::)?([A-Z][\w:]*)\s*(?:,|=>)/).try(&.[1])
+      args = Routes.arguments(rest)
+      target = Routes.target(args)
+      const = target.text.lchop("::") if target && target.kind.in?("constant", "scope_resolution")
+      at_path = parse_options(rest)["at"]? || Routes.destination(args).try(&.string_template)
       if const && (at_path.nil? || at_path.includes?("\#{"))
         (@walked_mounts[const] ||= [] of Tuple(String, String?)) << {scan.framework_root, nil}
       end
@@ -1204,15 +1127,10 @@ module Analyzer::Ruby
     # resources :foo / resource :foo / resources :photos, :books
     private def handle_resources(kind_kw : String, args : String, opens_block : Bool, scan : RouteFileState)
       stack = scan.stack
-      return unless first = parse_first_route_name(args)
+      names = Routes.arguments(args).take_while(&.kind.in?("simple_symbol", "string")).compact_map(&.string_template).to_a
+      return if names.empty?
       options = with_options_for(stack).merge(parse_options(args))
       concern_names = parse_symbol_list(options["concerns"]?)
-      names = [first]
-      rest = args.sub(/\A\s*(?::[A-Za-z_]\w*|['"][^'"]+['"])/, "")
-      while m = rest.match(/\A\s*,\s*(?::([A-Za-z_]\w*)|['"]([^'"]+)['"])(?![\w:]|\s*=>)/)
-        names << (m[1]? || m[2]).to_s
-        rest = m.post_match
-      end
 
       # Only the first name in a multi-name block contributes a prefix. Rails runs the block once
       # per name.
@@ -1269,8 +1187,9 @@ module Analyzer::Ruby
 
       # `get :action` form inside member/collection/new blocks, inline
       # `on:` declarations, or directly nested in a resources block.
-      if (am = rest.match(/^\s*:(\w+)\b/)) && (in_member || in_collection || in_new || parent_resources_frame(stack))
-        segment = am[1]
+      target = Routes.target(Routes.arguments(rest)) || return
+      if target.kind == "simple_symbol" && (in_member || in_collection || in_new || parent_resources_frame(stack))
+        segment = target.value || return
         url = custom_resource_action_url(stack, segment, route_scope)
         if url
           parent = parent_resources_frame(stack)
@@ -1301,8 +1220,8 @@ module Analyzer::Ruby
       # `controller :pages do` / `scope controller: :pages do` block is that
       # context: `get :privacy` there is `pages#privacy`.
       scoped_controller = current_controller_scope(stack)
-      if (am = rest.match(/^\s*:(\w+)\b/)) && (scoped_controller || explicit_route_destination?(rest))
-        segment = am[1]
+      if target.kind == "simple_symbol" && (scoped_controller || explicit_route_destination?(rest))
+        segment = target.value || return
         prefix = current_path_prefix(stack, route_scope)
         url = prefix.empty? ? "/#{segment}" : "/#{prefix}/#{segment}"
 
@@ -1325,17 +1244,10 @@ module Analyzer::Ruby
         return
       end
 
-      # `get "path"` / `get "path" => "..."` / `get "path", to: "..."`.
-      # The path literal may be empty (`get "" => "admin#index"` maps a
-      # namespace to its bare prefix), so accept `*` not `+`. A `#{...}`
-      # interpolation can embed its own quotes (`get
-      # "/#{ENV.fetch('X', 'bb')}/:area"`), so consume those blocks
-      # wholesale instead of stopping at the first inner quote — that
-      # truncation surfaced a malformed `/#{ENV.fetch('` route.
-      return unless sm = rest.match(/^\s*(['"])((?:\#\{[^}]*\}|(?!\1).)*)\1/)
+      return unless target.kind == "string" && (literal = target.string_template)
 
       # `/s/:id(/:title)` answers both `/s/:id` and `/s/:id/:title`.
-      optional_route_variants(sm[2]).each do |raw_path|
+      optional_route_variants(literal).each do |raw_path|
         path = normalize_ruby_interpolation(raw_path)
         prefix = current_path_prefix(stack, route_scope)
         path_part = path.starts_with?("/") ? path : "/#{path}"
@@ -1386,13 +1298,14 @@ module Analyzer::Ruby
       stack = scan.stack
       # `match :search, via: %i[get post]` inside a collection/member: the
       # symbol form of each listed verb route.
-      if rest.matches?(/^\s*:\w/)
+      target = Routes.target(Routes.arguments(rest)) || return
+      if target.kind == "simple_symbol"
         parse_match_verbs(rest).each { |verb| handle_verb_route(verb, rest, scan) }
         return
       end
-      return unless sm = rest.match(/^\s*['"]([^'"]*)['"]/)
+      return unless target.kind == "string" && (literal = target.string_template)
 
-      optional_route_variants(sm[1]).each do |raw_path|
+      optional_route_variants(literal).each do |raw_path|
         path = normalize_ruby_interpolation(raw_path)
         prefix = current_path_prefix(stack, parse_options(rest)["on"]?)
         path_part = path.starts_with?("/") ? path : "/#{path}"
@@ -1476,16 +1389,14 @@ module Analyzer::Ruby
     # to values at parse time, so it is left for the normal parser (its block
     # opens a neutral frame). The brace form `RECV.each { |x| get "#{x}" }` is
     # the same block on one line.
-    LOOP_RECEIVER        = /(?:%[wi][\[\(\{][^\]\)\}]*[\]\)\}]|(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\.[a-z_]\w*|\[[^\]]*\])/
-    LOOP_LEGACY_RECEIVER = /\A#{LOOP_RECEIVER}\z/
-    LOOP_LIST_LITERAL    = /(?:%[wi][\[\(\{][^\]\)\}]*[\]\)\}]|\[[^\]]*\]|\{[^{}]*\}|\(\s*-?\d+\s*\.\.\.?\s*-?\d+\s*\))/
-    LOOP_ANY_RECEIVER    = /(?:#{LOOP_RECEIVER}|#{LOOP_LIST_LITERAL}|(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*|[a-z_]\w*)/
-    LOOP_OPENER          = /^(#{LOOP_ANY_RECEIVER})\s*\.(each(?:_with_index|_pair)?)\s+do\s*\|([^|]*)\|\s*$/
-    LOOP_ONE_LINER       = /^(#{LOOP_ANY_RECEIVER})\s*\.(each(?:_with_index|_pair)?)\s*\{\s*\|([^|]*)\|\s*(.+?)\s*\}\s*$/
-    LOOP_LOCAL_ASSIGN    = /\A([A-Za-z_]\w*)\s*=\s*(#{LOOP_LIST_LITERAL})\s*(?:\.freeze)?\s*\z/
-    LOOP_LOCAL_NAME      = /\A(?:[a-z_]\w*|(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)\z/
-    LOOP_PARAM           = /\A[a-z_]\w*\z/
-    LOOP_CONST_METHOD    = /\A(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\.[a-z_]\w*\z/
+    LOOP_RECEIVER     = /(?:%[wi][\[\(\{][^\]\)\}]*[\]\)\}]|(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\.[a-z_]\w*|\[[^\]]*\])/
+    LOOP_LIST_LITERAL = /(?:%[wi][\[\(\{][^\]\)\}]*[\]\)\}]|\[[^\]]*\]|\{[^{}]*\}|\(\s*-?\d+\s*\.\.\.?\s*-?\d+\s*\))/
+    LOOP_ANY_RECEIVER = /(?:#{LOOP_RECEIVER}|#{LOOP_LIST_LITERAL}|(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*|[a-z_]\w*)/
+    LOOP_OPENER       = /^(#{LOOP_ANY_RECEIVER})\s*\.(each(?:_with_index|_pair)?)\s+do\s*\|([^|]*)\|\s*$/
+    LOOP_LOCAL_ASSIGN = /\A([A-Za-z_]\w*)\s*=\s*(#{LOOP_LIST_LITERAL})\s*(?:\.freeze)?\s*\z/
+    LOOP_LOCAL_NAME   = /\A(?:[a-z_]\w*|(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)\z/
+    LOOP_PARAM        = /\A[a-z_]\w*\z/
+    LOOP_CONST_METHOD = /\A(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\.[a-z_]\w*\z/
     # The only methods a bound variable may be called with and still be a
     # known value (`"#{kind.pluralize}"`); any other call stays unresolved.
     LOOP_VAR_METHODS = {"to_s", "to_sym", "pluralize", "singularize"}
@@ -1507,10 +1418,9 @@ module Analyzer::Ruby
     private def expand_static_loops(lines : Array(RouteLine), depth : Int32 = 0,
                                     locals : Hash(String, RouteLine)? = nil) : Array(RouteLine)
       return lines if depth > MAX_LOOP_DEPTH
-      return lines unless lines.any? { |l| l.text.includes?(".each") && (l.text.matches?(LOOP_OPENER) || l.text.matches?(LOOP_ONE_LINER)) }
+      return lines unless lines.any? { |l| l.text.includes?(".each") && l.text.matches?(LOOP_OPENER) }
 
       locals ||= loop_locals(lines)
-      lines = lines.flat_map { |l| one_line_loop(l, locals) }
       result = [] of RouteLine
       index = 0
       while index < lines.size
@@ -1528,10 +1438,10 @@ module Analyzer::Ruby
           cursor = index + 1
           while cursor < lines.size && block_depth > 0
             body_line = lines[cursor]
-            if end_line?(body_line.text)
+            if body_line.closes
               block_depth -= 1
               break if block_depth == 0
-            elsif opens_do_block?(body_line.text) || opens_keyword_block?(body_line.text)
+            elsif body_line.opens
               block_depth += 1
             end
             body << body_line
@@ -1653,15 +1563,6 @@ module Analyzer::Ruby
       found
     end
 
-    # `RECV.each { |x| stmt }` as the `do` / `end` block `expand_static_loops`
-    # unrolls, when `RECV` is a list it can resolve.
-    private def one_line_loop(line : RouteLine, locals : Hash(String, RouteLine)) : Array(RouteLine)
-      return [line] unless line.text.includes?(".each") && (m = line.text.match(LOOP_ONE_LINER))
-      legacy = m[2] != "each_pair" && m[1].matches?(LOOP_LEGACY_RECEIVER) && m[3].matches?(/\A\s*[a-z_]\w*/)
-      return [line] unless legacy || loop_rows(m[1], m[2], m[3], line.line, locals)
-      [line.with_text("#{m[1]}.#{m[2]} do |#{m[3].strip}|"), line.with_text(m[4]), line.with_text("end")]
-    end
-
     # One unrolled copy of a loop body: every use of a block param that is
     # certainly that param becomes its value. A nested block that rebinds
     # the same name (`|name|`) shadows it for the lines it covers.
@@ -1688,9 +1589,9 @@ module Analyzer::Ruby
         own = [] of String
         text.scan(/\|([^|]*)\|/) { |pm| pm[1].scan(/[a-z_]\w*/) { |n| own << n[0] if env.has_key?(n[0]) } }
         hidden = shadows.flatten + own + rebound.to_a
-        if end_line?(text)
+        if line.closes
           shadows.pop?
-        elsif opens_do_block?(text) || opens_keyword_block?(text)
+        elsif line.opens
           shadows << own
         end
         live = hidden.empty? ? env : env.reject { |name, _| hidden.includes?(name) }
@@ -1823,44 +1724,8 @@ module Analyzer::Ruby
     # (see `Noir::RubyConstantList`), with plugin `push` / `<<` additions.
     private def constant_list(receiver : String) : Noir::RubyConstantList::Result?
       @constant_lists.put_if_absent(receiver) do
-        Noir::RubyConstantList.resolve(receiver, @known_files) { |file| ruby_source(file) }
+        Noir::RubyConstantList.resolve(receiver, @known_files) { |file| read_file_content(file) }
       end
-    end
-
-    # Rails commonly writes compact inline route scopes:
-    # `collection { get "preview" }` / `member { post :use }` /
-    # `devise_scope :user do get "login", to: "devise/sessions#new" end`.
-    # The parser is stack-based, so normalize these to the same do/end
-    # structure before route extraction.
-    INLINE_ROUTE_BLOCK  = /^(member|collection|new)\s*\{\s*(.+?)\s*\}\s*$/
-    INLINE_DEVISE_SCOPE = /^devise_scope\b\s*\(?\s*(?::\w+|['"][^'"]+['"])\s*\)?\s*(?:\bdo\b\s*(.+?)\s*\bend|\{\s*(.+?)\s*\})\s*$/
-
-    private def expand_inline_route_blocks(lines : Array(RouteLine)) : Array(RouteLine)
-      result = [] of RouteLine
-      lines.each do |line|
-        if m = line.text.match(INLINE_ROUTE_BLOCK)
-          # All three synthesized statements come from the one source line,
-          # so they all report it.
-          result << line.with_text("#{m[1]} do")
-          result << line.with_text(m[2].strip)
-          result << line.with_text("end")
-        elsif m = line.text.match(INLINE_DEVISE_SCOPE)
-          body = (m[1]? || m[2]?).to_s
-          result << line.with_text("devise_scope do")
-          Noir::TopLevelSplit.split(body, ';', PERMIT_SPLIT).each do |stmt|
-            stripped = stmt.strip
-            result << line.with_text(stripped) unless stripped.empty?
-          end
-          result << line.with_text("end")
-        else
-          result << line
-        end
-      end
-      result
-    end
-
-    private def end_line?(line : String) : Bool
-      line == "end" || line.starts_with?("end ") || line.starts_with?("end;") || line.starts_with?("end#")
     end
 
     # Scan the files that declare engine mounts (`config/routes.rb`,
@@ -1873,17 +1738,15 @@ module Analyzer::Ruby
       files.each do |file|
         base = File.basename(file)
         next unless base == "plugin.rb" || base.ends_with?("routes.rb")
-        content = ruby_source(file)
+        content = read_file_content(file)
         next unless content.includes?("mount")
-
-        content.each_line do |raw|
-          line = Noir::LineComment.strip(raw, '#')
-          next unless line.includes?("mount")
-          if m = line.match(/\bmount\b\s*\(?\s*(?:::)?([A-Z][A-Za-z0-9_:]*)\s*(?:,\s*at:\s*|=>\s*)['"]([^'"]+)['"]/)
-            const = m[1]
-            key = {configured_base_for(file), const}
-            map[key] = normalize_mount_prefix(m[2]) unless map.has_key?(key)
-          end
+        Noir::RubySourceIndex.parse(content).calls.each do |call|
+          next unless call.name == "mount" && call.receiver.empty?
+          target = Routes.target(call.arguments) || next
+          next unless target.kind.in?("constant", "scope_resolution")
+          at = (call.keyword("at") || Routes.destination(call.arguments)).try(&.value) || next
+          key = {configured_base_for(file), target.text.lchop("::")}
+          map[key] ||= normalize_mount_prefix(at)
         end
       end
       map
@@ -1895,19 +1758,20 @@ module Analyzer::Ruby
       @engine_namespaces = Hash(String, String).new
       @isolated_namespaces = Hash(String, String).new
       files.sort.each do |file|
-        # Checked on the raw text first: this loop sees every Ruby file in
-        # the scan, and `ruby_source` masks heredocs again on each call.
-        next unless read_file_content(file).includes?("Rails::Engine")
-        content = ruby_source(file)
-        next unless klass = content.match(/^\s*class\s+(?:::)?([A-Z][\w:]*)\s*<\s*(?:::)?Rails::Engine\b/m)
-        isolated = content.match(/^\s*isolate_namespace\s+(?:::)?([A-Z][\w:]*)/m).try(&.[1].gsub("::", "/").underscore) || ""
-        isolated = "" if content.matches?(/^\s*routes\.default_scope\s*=\s*\{\s*\}/m)
-        modules = content.scan(/^\s*module\s+(?:::)?([A-Z][\w:]*)/m).map(&.[1])
-        @engine_namespaces[(modules << klass[1]).join("::")] = isolated
-        next if isolated.empty?
-        next unless file.ends_with?("engine.rb") && file.includes?("/lib/")
-        next unless root = roots.select { |r| file.starts_with?("#{r}/lib/") }.max_by?(&.size)
-        @isolated_namespaces[root] ||= isolated
+        content = read_file_content(file)
+        next unless content.includes?("Rails::Engine")
+        syntax = Noir::RubySourceIndex.parse(content)
+        syntax.types.each do |klass|
+          next unless klass.superclass == "Rails::Engine"
+          declaration = syntax.calls.find { |call| call.name == "isolate_namespace" && call.scope == klass.scope }
+          isolated = declaration.try(&.arguments.first?).try(&.text).to_s.lchop("::").gsub("::", "/").underscore
+          default_scope = syntax.assignments["routes.default_scope"]?
+          isolated = "" if default_scope && default_scope.kind == "hash" && default_scope.elements.empty?
+          @engine_namespaces[klass.name] = isolated
+          next if isolated.empty? || !file.ends_with?("engine.rb") || !file.includes?("/lib/")
+          root = roots.select { |r| file.starts_with?("#{r}/lib/") }.max_by?(&.size) || next
+          @isolated_namespaces[root] ||= isolated
+        end
       end
     end
 
@@ -1918,97 +1782,8 @@ module Analyzer::Ruby
       prefix.lchop('/')
     end
 
-    # Joins continuation lines into one logical directive, keeping the
-    # 1-based line the directive *starts* on — `get "/x",\n  to: "y#z"` is
-    # declared on the `get` line, not on the `to:` line that closes it.
-    private def logical_route_lines(routes_path : String) : Array(RouteLine)
-      lines = [] of RouteLine
-      buffer = ""
-      buffer_line = 0
-      paren_depth = 0
-      bracket_depth = 0
-      brace_depth = 0
-
-      ruby_source(routes_path).each_line.with_index(1) do |raw_line, line_number|
-        stripped = Noir::LineComment.strip(raw_line, '#').strip
-        next if stripped.empty?
-
-        if buffer.empty?
-          buffer = stripped
-          buffer_line = line_number
-        else
-          buffer = "#{buffer} #{stripped}"
-        end
-        delta = delimiter_delta(stripped)
-        paren_depth += delta[0]
-        bracket_depth += delta[1]
-        brace_depth += delta[2]
-
-        next if paren_depth > 0 || bracket_depth > 0 || brace_depth > 0
-        # `put "x" =>\n  "ctrl#act"`: the hash-rocket value is on the next line.
-        next if stripped.ends_with?(",") || stripped.ends_with?("=>")
-
-        lines << RouteLine.new(buffer, buffer_line)
-        buffer = ""
-        paren_depth = 0
-        bracket_depth = 0
-        brace_depth = 0
-      end
-
-      lines << RouteLine.new(buffer, buffer_line) unless buffer.empty?
-      lines
-    end
-
-    private def delimiter_delta(line : String) : Tuple(Int32, Int32, Int32)
-      paren = 0
-      bracket = 0
-      brace = 0
-      in_str = false
-      escaped = false
-      quote = '\0'
-
-      line.each_char do |c|
-        if in_str
-          if escaped
-            escaped = false
-          elsif c == '\\'
-            escaped = true
-          elsif c == quote
-            in_str = false
-          end
-          next
-        end
-
-        if c == '"' || c == '\''
-          in_str = true
-          quote = c
-          next
-        end
-
-        case c
-        when '('
-          paren += 1
-        when ')'
-          paren -= 1
-        when '['
-          bracket += 1
-        when ']'
-          bracket -= 1
-        when '{'
-          brace += 1
-        when '}'
-          brace -= 1
-        end
-      end
-
-      {paren, bracket, brace}
-    end
-
     private def parse_first_route_name(args : String) : String?
-      if m = args.match(/^\s*(?::([A-Za-z_]\w*)|['"]([^'"]+)['"])/)
-        return (m[1]? || m[2]?).to_s
-      end
-      nil
+      Routes.arguments(args).first?.try(&.string_template)
     end
 
     private def current_custom_route_scope(stack : Array(Frame)) : String?
@@ -2155,9 +1930,7 @@ module Analyzer::Ruby
     end
 
     private def parse_route_verbs(rest : String, default_verbs : Array(String)) : Array(String)
-      via_match = rest.match(/:?via\s*(?:=>|:)\s*(\[[^\]]+\]|%i[\[\(][^\]\)]*[\]\)]|:\w+|['"][A-Za-z_]+['"])/)
-      return default_verbs unless via_match
-      tail = via_match[1]
+      tail = parse_options(rest)["via"]? || return default_verbs
       verbs = [] of String
       parse_symbol_list(tail).each do |verb|
         normalized = verb.upcase
@@ -2165,29 +1938,6 @@ module Analyzer::Ruby
         verbs << normalized
       end
       verbs.empty? ? default_verbs : verbs.uniq
-    end
-
-    private def opens_do_block?(line : String) : Bool
-      !!line.match(/\bdo\b\s*(\|[^|]*\|)?\s*\z/)
-    end
-
-    # Statement-position `if`/`unless`/`case`/`begin`/`while`/`until`/`for`
-    # open a block that a later bare `end` closes. The `end` handler always
-    # pops one stack frame, so without crediting these openers a conditional
-    # like `if Rails.env.test? ... end` wrapped around routes pops a *real*
-    # scope (Spree's `POST /admin/table_columns` leaked out as
-    # `/table_columns` once the `if` block above it closed). They carry no
-    # path/module of their own, so a transparent `:neutral` frame keeps the
-    # surrounding prefix intact for routes inside and restores it after.
-    # Modifier forms (`get 'x' if cond`, `redirect_to y unless z`) keep the
-    # keyword mid-line, never at the anchored start, so they stay uncounted.
-    #
-    # A `def`/`class`/`module` body closes with its own `end` too; an endless
-    # `def patch(*) = nil` has none.
-    private def opens_keyword_block?(line : String) : Bool
-      return false unless line.matches?(/^(?:if|unless|case|begin|while|until|for|def|class|module)\b/)
-      return false if line.matches?(/\Adef\s+[\w.]+[?!]?(?:\([^)]*\)\s*|\s+)=(?![=~])/)
-      !line.matches?(/\bend\b/)
     end
 
     # Every path a route with optional segments answers, shortest first:
@@ -2257,32 +2007,7 @@ module Analyzer::Ruby
     end
 
     private def parse_options(line : String) : Hash(String, String)
-      result = {} of String => String
-      # capture key: "value", key: :symbol, key: [..], key: %i[..], and
-      # older hash-rocket forms like :only => [:index].
-      line.scan(PARSE_OPTIONS_KEY_VALUE_RE) do |m|
-        key = m[1]
-        result[key] = normalize_option_value(m[2])
-      end
-      line.scan(PARSE_OPTIONS_HASHROCKET_RE) do |m|
-        key = m[1]
-        result[key] = normalize_option_value(m[2])
-      end
-      result
-    end
-
-    private def normalize_option_value(raw : String) : String
-      return "" if raw == "nil"
-      return raw if raw == "true" || raw == "false"
-      if raw.starts_with?('"') || raw.starts_with?('\'')
-        raw[1, raw.size - 2]
-      elsif raw.starts_with?(':')
-        raw[1, raw.size - 1]
-      elsif raw.starts_with?("%i") || raw.starts_with?("%w")
-        raw[3, raw.size - 4]
-      else
-        raw[1, raw.size - 2] # strip [ ]
-      end
+      Routes.options(line)
     end
 
     private def parse_symbol_list(raw : String?) : Array(String)
@@ -2429,12 +2154,10 @@ module Analyzer::Ruby
       params_method = Hash(String, Array(Param)).new
       params_body_by_action = Hash(String, Array(Param)).new
       params_query_by_action = Hash(String, Array(Param)).new
-      json_params_by_action = Hash(String, Array(Param)).new
       defined_actions = Set(String).new
       helper_calls_by_action = Hash(String, Array(String)).new
       callees_by_action = Hash(String, Array(Noir::RubyCalleeExtractor::Entry)).new
       action_lines = Hash(String, Int32).new
-      method_bodies = Hash(String, Array(String)).new
       param_type = "form"
 
       unless known_file?(path)
@@ -2444,275 +2167,47 @@ module Analyzer::Ruby
         return empty
       end
 
-      controller_content = ruby_source(path)
-      param_type = "json" if controller_content.includes?("render json:")
-      callees_by_action = Noir::RubyCalleeExtractor.callees_by_method(read_file_content(path), path) if callees_needed?
-
-      this_method = ""
-      # `params.require(:article).permit(...)` roots, and the reads that use
-      # a key as a hash (`params[:article].is_a?(Hash)`, `&.key?(:x)`): such a
-      # read of a permit root is the list's container, whose fields the list
-      # already names. A plain `params[:page]` read stays a field.
-      permit_roots = Set(String).new
-      container_reads = Set({String, String}).new
-      plain_reads = Set({String, String}).new
-      permit_buf : String? = nil
-      permit_mask = ""
-      permit_lines = 0
-      class_heads : Hash(String, Array(Int32))? = nil
-
-      controller_lines = controller_content.lines
-      class_body = own_class_body(controller_lines)
-      # Subscript reads wrapped over lines (`request.headers[` / `"X-Key"` /
-      # `]`) are read off this folded view; see the `'['` scans below.
-      folded_lines = Noir::CallFold.fold(controller_lines) { |l| Noir::LineComment.strip(l, '#') }
-      json_body = RubyJsonBody.new
-      # Names that stand for `params` (see `spell_out_params`): helpers
-      # returning `params.require(key)`, and the current method's locals
-      # bound to `params.require(:x)` / `params[:x]`. A binding's own read of
-      # `x` waits in `bound_reads` until the local is used as a container
-      # (`local_roots`) or not.
-      wrappers = controller_content.matches?(WRAPPER_USE) ? params_wrappers(path) : Set(String).new
-      locals = Hash(String, String).new
-      bound_reads = Set({String, String}).new
-      local_roots = Set({String, String}).new
-
-      controller_lines.each_with_index do |raw_line, index|
-        line = spell_out_params(Noir::LineComment.strip(raw_line, '#'), wrappers, locals) { |key| local_roots << {this_method, key} }
-
-        # A setter's `=` is glued to the name (`def name=(v)`); the endless
-        # `def index = render(...)` has a space before it.
-        if line.includes?("def ") && (def_match = line.match(METHOD_DEF))
-          this_method = func_name = def_match[1]
-          json_body = RubyJsonBody.new
-          # An unclosed `permit(` must not swallow the next action's permits.
-          permit_buf = nil
-          locals.clear
-          defined_actions << func_name
-          action_lines[func_name] = index + 1
-          method_bodies[this_method] ||= [] of String
-        end
-
-        unless this_method.empty?
-          ruby_json_body_params(folded_lines[index], json_body).each do |param|
-            json_params_by_action[this_method] ||= [] of Param
-            push_unique_param(json_params_by_action[this_method], param)
-          end
-        end
-
-        unless this_method.empty?
-          method_bodies[this_method] ||= [] of String
-          method_bodies[this_method] << line
-        end
-
-        # `permit(...)` may wrap across lines, so collect lines until its parens
-        # balance (bounded: an unbalanced `permit(` must not swallow the file).
-        # Parens and the `permit(` itself are found on a quote-blanked twin of
-        # the buffer, so `"calling permit( now"` neither opens nor closes it.
-        if buf = permit_buf
-          permit_buf = "#{buf} #{line}"
-          permit_mask = "#{permit_mask} #{blank_quoted(line)}"
-          permit_lines += 1
-        elsif (line.includes?("permit") || line.includes?("expect")) && (opener = permit_opener(line, controller_lines, index)) &&
-              (masked = blank_quoted(opener)).matches?(PERMIT_OPEN)
-          permit_buf = opener
-          permit_mask = masked
-          permit_lines = 1
-        end
-        if buf = permit_buf
-          if args = permit_args(buf, permit_mask)
-            permit_buf = nil
-            heads = class_heads ||= permit_heads(class_body)
-            scope = PermitScope.new(method_bodies[this_method]? || [] of String, class_body, heads)
-            names = permit_mask.match(PERMIT_OPEN).try(&.[0].matches?(/expect\s*\(\z/)) ? expect_names(args, scope) : permit_names(args, scope)
-            if !names.empty? && (root = permit_mask.match(/params(?:\.require\s*\(|\[)\s*:(\w+)/))
-              permit_roots << root[1]
-            end
-            names.each do |name|
-              next if this_method.empty?
-              params_body_by_action[this_method] ||= [] of Param
-              params_body_by_action[this_method] << Param.new(name, "", param_type)
-              params_query_by_action[this_method] ||= [] of Param
-              params_query_by_action[this_method] << Param.new(name, "", "query")
-            end
-          elsif permit_lines >= PERMIT_MAX_LINES
-            permit_buf = nil
-          end
-        end
-
-        if !this_method.empty? && line.includes?("permitted_attributes") && (pm = line.match(PUNDIT_PERMITTED))
-          pundit_permitted_names(path, pm[1], this_method).each do |name|
-            params_body_by_action[this_method] ||= [] of Param
-            params_body_by_action[this_method] << Param.new(name, "", param_type)
-            params_query_by_action[this_method] ||= [] of Param
-            params_query_by_action[this_method] << Param.new(name, "", "query")
-          end
-        end
-
-        # Every param source below is a `[ ... ]` subscript or a
-        # `params.fetch(` / `params.dig(` / `headers.fetch(` call (on bare
-        # `params` only: `sign_in_params[:x]` / `source_params.fetch(:x)` read
-        # a nested key). A line with none cannot match any of them, so skip
-        # the regex ops — this runs on every line of every controller in the app.
-        line = spell_out_params(folded_lines[index], wrappers, locals) { |key| local_roots << {this_method, key} }
-        bound = nil
-        if !this_method.empty? && line.includes?('=')
-          if bind = line.match(LOCAL_BINDING)
-            locals[bind[1]] = bound = (bind[2]? || bind[3]).to_s
-          elsif !locals.empty?
-            line.scan(LOCAL_ASSIGN) { |assign| locals.delete(assign[1]) }
-          end
-        end
-        # The http_accept_language gem's controller helper parses the
-        # `Accept-Language` header.
-        if !this_method.empty? && line.includes?("http_accept_language") &&
-           (language_match = line.match(/(?<![\w.@:])http_accept_language\b/)) &&
-           ruby_code_position?(line, language_match.byte_begin(0))
-          params_method[this_method] ||= [] of Param
-          params_method[this_method] << Param.new("Accept-Language", "", "header")
-        end
-        if line.includes?('[') || line.includes?("params.") || line.includes?("headers.")
-          line.scan(/(?<![\w.])params(?:\[|\.(?:fetch|dig|require)\s*\()\s*(?::(\w+)|['"]([^'"]+)['"])\s*[\],)]/) do |m|
-            next unless ruby_code_position?(line, m.byte_begin(0))
-
-            name = (m[1]? || m[2]?).to_s.strip
-            # `params[:user][:password]` reads `password` (the leaf, as a
-            # permit list names it); `params.require(:post).permit(...)` is
-            # the permit list's, and `params.require(:url)` alone reads `url`.
-            tail = line[m.end..]
-            if m[0].includes?("require")
-              chained = tail.strip.empty? ? controller_lines[index + 1]?.to_s : tail
-              next if chained.matches?(/\A\s*\.\s*(?:permit|expect|fetch|dig|require)\b/)
-            end
-            while nested = tail.match(/\A\s*\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/)
-              name = (nested[1]? || nested[2]?).to_s
-              tail = tail[nested.end..]
-            end
-            # `params.dig(:page, :slug_suffix)` reads the leaf too.
-            if m[0].includes?("dig") && m[0].ends_with?(',')
-              while nested = tail.match(/\A\s*(?::(\w+)|['"]([^'"]+)['"])\s*([,)])/)
-                name = (nested[1]? || nested[2]?).to_s
-                tail = tail[nested.end..]
-                break if nested[3] == ")"
-              end
-            end
-            # `params[:controller]` / `params[:action]` are the router's own keys.
-            next if name.empty? || this_method.empty? || name == "controller" || name == "action"
-            read = {this_method, name}
-            if name == bound
-              bound_reads << read
-            elsif tail.matches?(CONTAINER_USE)
-              container_reads << read
-            else
-              plain_reads << read
-            end
-            params_body_by_action[this_method] ||= [] of Param
-            params_body_by_action[this_method] << Param.new(name, "", param_type)
-            params_query_by_action[this_method] ||= [] of Param
-            params_query_by_action[this_method] << Param.new(name, "", "query")
-          end
-
-          # `request.headers["X-Key"]`, `request.headers.fetch("X-Key")`, and
-          # the Rack spelling `request.env["HTTP_X_KEY"]` (named `X-Key`),
-          # which `request.headers["HTTP_X_KEY"]` also accepts.
-          line.scan(/request\.(?:headers(?:\[|\.fetch\s*\()\s*['"](?:HTTP_(\w+)|([^'"]+))['"]|env\[\s*['"]HTTP_(\w+)['"]\s*\])/) do |hm|
-            next unless ruby_code_position?(line, hm.byte_begin(0))
-
-            # `HTTP_VERSION` is the server's protocol variable, not a header;
-            # `CONTENT_TYPE` / `CONTENT_LENGTH` are the CGI spellings of theirs.
-            next if hm[1]? == "VERSION" || hm[3]? == "VERSION"
-            raw = hm[2]?
-            raw = raw.split('_').join('-', &.capitalize) if raw && raw.in?("CONTENT_TYPE", "CONTENT_LENGTH")
-            name = (raw || (hm[1]? || hm[3]).split('_').join('-', &.capitalize)).strip
-            next if name.empty? || this_method.empty?
-            params_method[this_method] ||= [] of Param
-            params_method[this_method] << Param.new(name, "", "header")
-          end
-
-          line.scan(/cookies(?:\.(?:signed|encrypted))?\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |cm|
-            next unless ruby_code_position?(line, cm.byte_begin(0))
-
-            name = (cm[1]? || cm[2]?).to_s.strip
-            next if name.empty? || this_method.empty?
-            params_method[this_method] ||= [] of Param
-            params_method[this_method] << Param.new(name, "", "cookie")
-          end
-        end
-      end
-
-      bound_reads.each { |read| (local_roots.includes?(read) ? container_reads : plain_reads) << read }
-      unless permit_roots.empty? && local_roots.empty?
-        {params_body_by_action, params_query_by_action}.each do |by_action|
-          by_action.each do |method, list|
-            list.reject! do |param|
-              read = {method, param.name}
-              next false if plain_reads.includes?(read)
-              local_roots.includes?(read) || (permit_roots.includes?(param.name) && container_reads.includes?(read))
-            end
-          end
-        end
-      end
-
-      json_params_by_action.each do |method, params|
-        body_params = params_body_by_action[method] ||= [] of Param
-        params.each { |param| push_unique_param(body_params, param) }
-      end
-
+      controller_content = read_file_content(path)
+      syntax = Noir::RailsControllerSyntax.extract(controller_content, params_wrappers(path))
+      param_type = "json" if syntax.json
+      callees_by_action = Noir::RubyCalleeExtractor.callees_by_method(controller_content, path) if callees_needed?
       helper_keys_by_action = Hash(String, Hash(String, Set(String))).new
       external_calls_by_action = Hash(String, Set(String)).new
-      helper_calls_by_action = build_helper_call_map(method_bodies, defined_actions, helper_keys_by_action, external_calls_by_action)
-
       devise_reads = Set(String).new
-      method_bodies.each { |name, body| devise_reads << name if body.any?(&.matches?(DEVISE_READS)) }
+      syntax.actions.each { |action| defined_actions << action.name }
+      action_order = defined_actions.to_a.map_with_index { |name, i| {name, i} }.to_h
+      syntax.actions.each do |action|
+        name = action.name
+        action_lines[name] = action.line
+        devise_reads << name if action.devise?
+        fields = action.fields.dup
+        action.policies.each { |record| fields.concat(pundit_permitted_names(path, record, name)) }
+        params_body_by_action[name] = fields.uniq.map { |key| Param.new(key, "", param_type) }
+        params_query_by_action[name] = fields.uniq.map { |key| Param.new(key, "", "query") }
+        action.parameters.each do |input|
+          params = input.type.in?("json", "form") ? params_body_by_action[name] : (params_method[name] ||= [] of Param)
+          push_unique_param(params, Param.new(input.name, "", input.type))
+        end
+        helpers = [] of String
+        action.helpers.group_by(&.[0]).each do |helper, reads|
+          if defined_actions.includes?(helper)
+            helpers << helper
+            if reads.all?(&.[1])
+              keys = helper_keys_by_action[name] ||= Hash(String, Set(String)).new
+              keys[helper] = reads.compact_map(&.[1]).to_set
+            end
+          else
+            (external_calls_by_action[name] ||= Set(String).new) << helper
+          end
+        end
+        helper_calls_by_action[name] = helpers.sort_by! { |helper| action_order[helper] }
+      end
 
       data = ControllerData.new(path, param_type, params_method, params_body_by_action, params_query_by_action,
         defined_actions, helper_calls_by_action, callees_by_action, action_lines, helper_keys_by_action, devise_reads,
         external_calls_by_action)
       @controller_data_cache[path] = data
       data
-    end
-
-    # The line a permit list opens on, with the `params.require(:post)` a
-    # chained `.permit(` on its own line continues, over any `.require(...)`
-    # lines between them (`params` / `.require(:post)` / `.permit(...)`).
-    private def permit_opener(line : String, lines : Array(String), index : Int32) : String
-      return line unless index > 0 && line.matches?(/\A\s*\.\s*(?:permit|expect)\s*\(/)
-      joined = line.lstrip
-      (index - 1).downto(Math.max(0, index - 4)) do |i|
-        previous = Noir::LineComment.strip(lines[i], '#').strip
-        joined = "#{previous}#{joined}"
-        return joined if previous.matches?(PERMIT_RECEIVER_END)
-        break unless previous.starts_with?('.')
-      end
-      line
-    end
-
-    # A helper call `params_for(:post)` or a local `post` read as params
-    # (`.permit(` / `[`); see `spell_out_params`.
-    PARAMS_ALIAS = /(?<![\w.@:$])([a-z_]\w*[!?]?)(?:\s*\(\s*(?::(\w+)|['"](\w+)['"])\s*\))?(?=\s*(?:\.\s*permit\s*\(|\[))/
-    WRAPPER_USE  = /(?<![\w.])[a-z_]\w*[!?]?\s*\(\s*(?::\w+|['"]\w+['"])\s*\)\s*(?:\.\s*permit\s*\(|\[)/
-    WRAPPER_DEF  = /\bdef\s+(?:self\.)?([a-z_]\w*[!?]?)\s*\(\s*(\w+)/
-    # `post = params.require(:post)` / `post = params[:post]`, alone on its line.
-    LOCAL_BINDING = /\A\s*([a-z_]\w*)\s*=\s*params(?:\[|\.require\s*\()\s*(?::(\w+)|['"](\w+)['"])\s*[\])]\s*\z/
-    LOCAL_ASSIGN  = /(?<![\w.@:$])([a-z_]\w*)\s*(?:\|\||&&|[-+*\/])?=(?![=~>])/
-
-    # `line` with what stands for `params` spelled out as the read it is:
-    # `params_for(:post).permit(` (a helper of `wrappers`) and `post.permit(`
-    # / `post[:title]` (a local of `locals`, bound to `:post`) become
-    # `params.require(:post).permit(` / `params.require(:post)[:title]`, so
-    # the permit and subscript scans read them like the plain spelling.
-    # Yields the key of each local used.
-    private def spell_out_params(line : String, wrappers : Set(String), locals : Hash(String, String), & : String ->) : String
-      return line if wrappers.empty? && locals.empty?
-      line.gsub(PARAMS_ALIAS) do |text, m|
-        if key = m[2]? || m[3]?
-          next text unless wrappers.includes?(m[1])
-        else
-          next text unless key = locals[m[1]]?
-          yield key
-        end
-        "params.require(:#{key})"
-      end
     end
 
     # Helpers returning `params.require(key)` for the key they are passed
@@ -2731,100 +2226,18 @@ module Analyzer::Ruby
     private def file_params_wrappers(path : String) : Set(String)
       found = Set(String).new
       return found unless known_file?(path)
-      name = nil
-      returns = nil
-      ruby_source(path).each_line do |raw|
-        line = Noir::LineComment.strip(raw, '#')
-        if line.includes?("def ")
-          m = line.match(WRAPPER_DEF)
-          name = m.try(&.[1])
-          returns = m.try { |d| /(?<![\w.])params\.require\s*\(\s*#{d[2]}\s*\)/ }
+      syntax = Noir::RubySourceIndex.parse(read_file_content(path))
+      syntax.types.each do |type|
+        type.methods.each do |method|
+          key = method.parameters.first? || next
+          next unless method.body.includes?("require")
+          if Noir::RubySourceIndex.parse(method.body).calls.any? { |call| call.receiver == "params" && call.name == "require" && call.arguments.first?.try(&.text) == key }
+            found << method.name
+          end
         end
-        found << name if name && returns && line.includes?("params.require") && line.matches?(returns)
       end
       found
     end
-
-    PERMIT_MAX_LINES = 200
-    PERMIT_SPLIT     = Noir::TopLevelSplit::Rules.new
-    # `params.permit(`, `.permit(` after any chain of `.require(...)`,
-    # `.fetch(...)`, `.slice(...)`, `.except(...)` and `[:key]` on bare
-    # `params`, or Rails 8's `params.expect(`.
-    PERMIT_CHAIN        = %q{(?:\s*\.\s*(?:require|fetch|slice|except)\s*\([^)]*\)|\s*\[[^\]]*\])}
-    PERMIT_OPEN         = /(?<![\w.])params(?:\s*\.\s*expect\s*\(|#{PERMIT_CHAIN}*\s*\.\s*permit\s*\()|(?<![\w.])permit\s*\(/
-    PERMIT_RECEIVER_END = /(?<![\w.])params#{PERMIT_CHAIN}*\z/
-
-    # Text between the parens of the first `permit(` / `params.expect(`, or nil
-    # while unbalanced. `mask` is `text` with string literals blanked (see
-    # `blank_quoted`); the parens are counted on it and the result is sliced
-    # from `text`.
-    private def permit_args(text : String, mask : String) : String?
-      return unless m = mask.match(PERMIT_OPEN)
-      open = m.byte_end(0)
-      depth = 0
-      mask.to_slice[open..].each_with_index do |b, i|
-        depth += 1 if b == '('.ord
-        if b == ')'.ord
-          return text.byte_slice(open, i) if depth == 0
-          depth -= 1
-        end
-      end
-      nil
-    end
-
-    # `line` with the inside of '...' / "..." literals blanked byte-for-byte,
-    # so byte offsets still line up with `line`.
-    private def blank_quoted(line : String) : String
-      return line unless line.includes?('"') || line.includes?('\'')
-      bytes = line.to_slice.dup
-      quote = 0_u8
-      escaped = false
-      bytes.each_with_index do |b, i|
-        if quote == 0
-          quote = b if b == '"'.ord || b == '\''.ord
-          next
-        end
-        if escaped
-          escaped = false
-        elsif b == '\\'.ord
-          escaped = true
-        elsif b == quote
-          quote = 0_u8
-          next
-        end
-        bytes[i] = ' '.ord.to_u8
-      end
-      String.new(bytes)
-    end
-
-    # A read that treats the value as a hash rather than a field.
-    # `is_a?(String)` asks whether the value is a scalar, which is a field.
-    CONTAINER_USE = /\A\s*&?\.\s*(?:(?:is_a\?|kind_of\?|instance_of\?)\s*\(?\s*(?:Hash|ActionController::Parameters|Array)\b|key\?|has_key\?|keys\b|each\b|to_unsafe_h\b|to_h\b|slice\b|except\b|permit\b|require\b)/
-
-    # `lines` with the bodies of classes and modules nested in the file's
-    # first class blanked: a `class Serializer` inside a controller holds
-    # its own `ALLOWED` and `def permitted`, which the controller's bare
-    # `permitted` never names.
-    private def own_class_body(lines : Array(String)) : Array(String)
-      return lines unless first = lines.index(&.matches?(/\A\s*class\s/))
-      outer = lines[first].size - lines[first].lstrip.size
-      nested : Int32? = nil
-      lines.map_with_index do |line, idx|
-        indent = line.size - line.lstrip.size
-        if open = nested
-          nested = nil if indent == open && line.strip == "end"
-          next ""
-        end
-        if idx > first && indent > outer && line.matches?(/\A\s*(?:class|module)\s+[A-Z]/) && !line.matches?(/\bend\s*\z/)
-          nested = indent
-          next ""
-        end
-        line
-      end
-    end
-
-    # Pundit's `permitted_attributes(@comment)` / `permitted_attributes(Comment)`.
-    PUNDIT_PERMITTED = /(?<![\w.])permitted_attributes\s*\(\s*(@\w+|[A-Z][\w:]*)\s*[,)]/
 
     # The keys Pundit's `permitted_attributes(record)` permits in `action`:
     # the record's policy's `permitted_attributes_for_<action>`, else its
@@ -2835,157 +2248,7 @@ module Analyzer::Ruby
       return [] of String unless idx = controller_path.rindex("/app/controllers/")
       policy = "#{controller_path[0, idx]}/app/policies/#{record.lchop('@').camelcase.underscore.gsub("::", "/")}_policy.rb"
       return [] of String unless known_file?(policy)
-      lines = ruby_source(policy).lines
-      scope = PermitScope.new([] of String, lines, permit_heads(lines))
-      names = permit_list_names("permitted_attributes_for_#{action}", scope, 0)
-      names.empty? ? permit_list_names("permitted_attributes", scope, 0) : names
-    end
-
-    # Where a permit list's bare names are looked up: the lines of its method
-    # so far (a local list) and the whole controller file (a constant or a
-    # method that returns one). `heads` indexes `file` by the name a line
-    # defines (`def name` / `NAME =`), so a lookup does not rescan the file.
-    private record PermitScope, body : Array(String), file : Array(String), heads : Hash(String, Array(Int32))
-    private alias PermitNameRegexes = NamedTuple(assign: Regex, append: Regex, definition: Regex)
-
-    METHOD_DEF  = /(?<![\w.:])def\s+(?:self\.)?([A-Za-z_]\w*[?!=]?)/
-    PERMIT_HEAD = /\A\s*(?:def\s+(?:self\.)?)?([A-Za-z_]\w*)/
-
-    private def permit_heads(lines : Array(String)) : Hash(String, Array(Int32))
-      heads = Hash(String, Array(Int32)).new
-      lines.each_with_index do |line, idx|
-        next unless m = line.match(PERMIT_HEAD)
-        (heads[m[1]] ||= [] of Int32) << idx
-      end
-      heads
-    end
-
-    # Param names from a permit argument list: the leading key of each
-    # top-level entry (`:title`, `"title"`, `tags: []`, `a: {b: 1}`, `:a => []`,
-    # `{ tags: [] }`). A bare name (`permit(allowed_params)`, `*BASE`,
-    # `ALLOWED`) is a local, constant or method holding the list, read from
-    # `scope`; one that resolves to no list literal yields nothing.
-    private def permit_names(args : String, scope : PermitScope? = nil, depth : Int32 = 0) : Array(String)
-      names = [] of String
-      Noir::TopLevelSplit.split(args, ',', PERMIT_SPLIT).each do |entry|
-        entry = entry.strip
-        if entry.starts_with?('{') && entry.ends_with?('}')
-          names.concat(permit_names(entry[1...-1], scope, depth))
-        elsif m = entry.match(/\A\*?([A-Za-z_]\w*)\z/)
-          names.concat(permit_list_names(m[1], scope, depth)) if scope
-        elsif m = entry.match(/\A:?(?:"([a-z_][a-z0-9_]*)"|'([a-z_][a-z0-9_]*)'|([a-z_][a-z0-9_]*))\s*(?::(?!:)|=>|\z)/)
-          names << (m[1]? || m[2]? || m[3]).to_s
-        elsif m = entry.match(/\?\s*:([a-z_]\w*)\s*:\s*(?::([a-z_]\w*)|nil)\s*\z/)
-          # `@user.admin? ? :role : nil`: a key permitted for some callers.
-          names << m[1]
-          names << m[2] if m[2]?
-        end
-      end
-      names
-    end
-
-    # Param names from a `params.expect(...)` argument list. `product: [ :name ]`
-    # (and the array-of-hashes form `comments: [[ :body ]]`) names the root key
-    # whose inner list holds the fields, so the fields are the params; a bare
-    # `:id` / `tags: []` is a param itself.
-    private def expect_names(args : String, scope : PermitScope? = nil) : Array(String)
-      names = [] of String
-      Noir::TopLevelSplit.split(args, ',', PERMIT_SPLIT).each do |entry|
-        if (m = entry.match(/\A:?["']?[a-z_][a-z0-9_]*["']?\s*(?::(?!:)|=>)\s*\[(.*)\]\s*\z/m)) &&
-           !(inner = m[1].strip.lchop('[').rchop(']').strip).empty?
-          names.concat(permit_names(inner, scope))
-        else
-          names.concat(permit_names(entry, scope))
-        end
-      end
-      names
-    end
-
-    # The keys the list `name` holds: a local assigned earlier in the method
-    # (with what `<<` / `push` / `concat` / `+=` add to it later, under any
-    # condition — a key permitted for some callers), else a constant or a
-    # method of the controller file.
-    # Lists defined in concerns or parent classes are unresolved.
-    private def permit_list_names(name : String, scope : PermitScope, depth : Int32) : Array(String)
-      return [] of String if depth > 3
-      names = [] of String
-      regexes = (@permit_name_regexes ||= Hash(String, PermitNameRegexes).new)
-      matchers = regexes[name]? || begin
-        escaped = Regex.escape(name)
-        regexes[name] = {
-          assign:     Regex.new("\\A\\s*#{escaped}\\s*=(?![=~>])\\s*(.*)\\z"),
-          append:     Regex.new("\\A\\s*#{escaped}\\s*(?:<<|\\+=|\\.(?:push|concat|append)\\b\\s*\\(?)\\s*(.+)\\z"),
-          definition: Regex.new("\\A\\s*def\\s+(?:self\\.)?#{escaped}\\s*(?:\\(\\s*\\))?\\s*(?:=(?![=~>])\\s*(.*))?\\z"),
-        }
-      end
-      assign = matchers[:assign]
-      if name[0].ascii_lowercase? && (idx = scope.body.rindex(&.matches?(assign)))
-        names.concat(list_literal_names(statement_from(scope.body, idx, assign), scope, depth + 1))
-        append = matchers[:append]
-        ((idx + 1)...scope.body.size).each do |i|
-          next unless m = scope.body[i].match(append)
-          item = m[1].sub(/\s+(?:if|unless)\s+.*\z/, "").strip
-          item = item.rchop(')') if item.count('(') < item.count(')')
-          names.concat(list_literal_names(item.starts_with?('[') || item.starts_with?('%') ? item : "[#{item}]", scope, depth + 1))
-        end
-      elsif name[0].ascii_uppercase? && (idx = scope.heads[name]?.try(&.find { |i| scope.file[i].matches?(assign) }))
-        names.concat(list_literal_names(statement_from(scope.file, idx, assign), scope, depth + 1))
-      elsif (definition = matchers[:definition]) &&
-            (idx = scope.heads[name]?.try(&.find { |i| scope.file[i].matches?(definition) }))
-        # An endless `def allowed = %i[title body]` is its own value.
-        if scope.file[idx].match(definition).try(&.[1]?)
-          return list_literal_names(statement_from(scope.file, idx, definition), scope, depth + 1)
-        end
-        # A method's value is its last statement: from the last body line at
-        # the body's own indent to its end.
-        indent = scope.file[idx].size - scope.file[idx].lstrip.size
-        body = scope.file[(idx + 1)..].take_while { |l| l.strip.empty? || l.size - l.lstrip.size > indent }
-          .map { |l| Noir::LineComment.strip(l, '#') }.reject(&.strip.empty?)
-        unless body.empty?
-          base = body.min_of { |l| l.size - l.lstrip.size }
-          start = body.rindex { |l| l.size - l.lstrip.size == base && !l.lstrip.matches?(/\A[\])}]/) } || 0
-          if body[start].strip == "end"
-            # An `if`/`case` ends it: each branch's list is a value it returns.
-            body.each do |l|
-              names.concat(list_literal_names(l, PermitScope.new(body, scope.file, scope.heads), depth + 1)) if l.lstrip.matches?(/\A(?:\[|%[iwIW][\[(])/)
-            end
-          else
-            names.concat(list_literal_names(body[start..].join(" "), PermitScope.new(body, scope.file, scope.heads), depth + 1))
-          end
-        end
-      end
-      names
-    end
-
-    # The value of the assignment at `lines[idx]`, joined over the lines its
-    # brackets stay open on.
-    private def statement_from(lines : Array(String), idx : Int32, assign : Regex) : String
-      text = Noir::LineComment.strip(lines[idx], '#').match(assign).try(&.[1]).to_s
-      j = idx + 1
-      while text.count("[({") > text.count("])}") && j < lines.size && j - idx < 100
-        text = "#{text} #{Noir::LineComment.strip(lines[j], '#')}"
-        j += 1
-      end
-      text
-    end
-
-    # The keys a list expression names: `[:a, { tags: [] }, *BASE]`,
-    # `%i[a b]`, `BASE + %i[c]`, a bare constant or local; `.freeze` and
-    # friends dropped.
-    private def list_literal_names(text : String, scope : PermitScope, depth : Int32) : Array(String)
-      text = text.strip.sub(/(?:\.(?:freeze|dup|uniq|compact|flatten)\b)+\s*\z/, "").strip
-      names = [] of String
-      parts = Noir::TopLevelSplit.split(text, '+', PERMIT_SPLIT)
-      if parts.size > 1
-        parts.each { |part| names.concat(list_literal_names(part, scope, depth)) }
-      elsif m = text.match(/\A%[iwIW][\[(](.*)[\])]\z/m)
-        names.concat(m[1].split.select(&.matches?(/\A[a-z_]\w*\z/)))
-      elsif text.starts_with?('[') && text.ends_with?(']')
-        names.concat(permit_names(text[1...-1], scope, depth))
-      elsif text.matches?(/\A[A-Za-z_]\w*\z/)
-        names.concat(permit_list_names(text, scope, depth))
-      end
-      names
+      Noir::RailsControllerSyntax.policy(read_file_content(policy), action)
     end
 
     private def dedup_by_name(params : Array(Param)) : Array(Param)
@@ -3199,62 +2462,6 @@ module Analyzer::Ruby
       Param.new(param.name, param.value, param.param_type)
     end
 
-    private def build_helper_call_map(method_bodies : Hash(String, Array(String)), defined_actions : Set(String),
-                                      helper_keys : Hash(String, Hash(String, Set(String))),
-                                      external_calls : Hash(String, Set(String))) : Hash(String, Array(String))
-      helper_calls = Hash(String, Array(String)).new
-
-      # Tokenize each method body once into the set of identifiers it
-      # references, then test action names by set membership. The previous
-      # shape compiled an interpolated `/\b#{candidate}\b/` and rescanned
-      # the whole body for every (method × action) pair — O(M·A) recompiled
-      # regexes per controller, quadratic in the action count. Whole-token
-      # set membership is equivalent to the `\b…\b` word-boundary match for
-      # identifier names. Testing every action against every body was
-      # still O(M·A) set lookups — 256M for a 16k-action controller — so
-      # look the body's tokens up among the actions instead, and put the
-      # matches back in action order (it is the params' order).
-      action_order = Hash(String, Int32).new
-      defined_actions.each_with_index { |action, index| action_order[action] = index }
-      method_bodies.each do |method_name, body_lines|
-        matches = Set(String).new
-        keys = Hash(String, Set(String)).new
-        whole = Set(String).new
-        external = Set(String).new
-        body_lines.each do |line|
-          # `render :show` / `render "posts/show"` name a view, not a call,
-          # so symbol and string tokens must not pull `show`'s params in.
-          blank_quoted(line).scan(HELPER_TOKEN) do |m|
-            token = m[1]
-            next if token == method_name
-            unless action_order.has_key?(token)
-              external << token
-              next
-            end
-            matches << token
-            if key = m[2]?
-              (keys[token] ||= Set(String).new) << key
-            else
-              whole << token
-            end
-          end
-        end
-        whole.each { |token| keys.delete(token) }
-        external_calls[method_name] = external unless external.empty?
-        helper_keys[method_name] = keys unless keys.empty?
-        helper_calls[method_name] = matches.to_a.sort_by! { |action| action_order[action] } unless matches.empty?
-      end
-
-      helper_calls
-    end
-
-    # A call to a method of this controller: a bare or `self.` identifier,
-    # never `@ivar` (`@note` is not the `note` callback) or a method on
-    # another receiver (`@contact.notes`). A trailing `[:key]` is captured:
-    # `profile_params[:account_id]` reads one field of what the helper
-    # permits.
-    HELPER_TOKEN = /(?:(?<=self\.)|(?<![:\w@.]))([A-Za-z_]\w*[!?=]?)(?:\s*\[\s*:(\w+)\s*\])?/
-
     # `articles#show` at the action's `def` line — in the routed controller,
     # or in the ancestor it inherits the action from — the file an agent
     # opens after the route. nil when the controller file was not found; the
@@ -3296,26 +2503,20 @@ module Analyzer::Ruby
     # `controller: "ctrl", action: :show`, and controller-block
     # `get "path" => :action` forms.
     private def parse_controller_action(rest : String, scoped_controller : String? = nil) : Tuple(String, String)?
-      # Ruby method names may end in `?`/`!` (`to: 'requests#merged?'`).
-      if m = rest.match(/=>\s*['"]([^'"#]+)#(\w+[?!]?)['"]/)
-        return {m[1], m[2]}
-      end
-      if m = rest.match(/to:\s*['"]([^'"#]+)#(\w+[?!]?)['"]/)
-        return {m[1], m[2]}
-      end
+      args = Routes.arguments(rest)
       options = parse_options(rest)
-      if controller = options["controller"]?
-        if action = options["action"]?
-          return {controller, action}
+      target = Routes.destination(args) || args.find { |arg| arg.kind == "pair" && arg.elements.first?.try(&.value) == "to" }.try(&.elements.last?)
+      if destination = target.try(&.value)
+        if destination.includes?('#')
+          controller, _, action = destination.partition('#')
+          return {controller, action} unless controller.empty? || action.empty?
+        elsif scoped_controller && target.try(&.kind) == "simple_symbol"
+          return {scoped_controller, destination}
         end
       end
-      if scoped_controller
-        if action = options["action"]?
-          return {scoped_controller, action}
-        end
-        if m = rest.match(/(?:=>|to:)\s*:(\w+[?!]?)/)
-          return {scoped_controller, m[1]}
-        end
+      controller = options["controller"]? || scoped_controller
+      if controller && (action = options["action"]?)
+        return {controller, action}
       end
       nil
     end
@@ -3365,11 +2566,11 @@ module Analyzer::Ruby
     end
 
     private def explicit_route_destination?(rest : String) : Bool
-      !!rest.match(/^\s*['"][^'"]+['"]\s*=>/) ||
-        !!rest.match(/\bto\s*:/) ||
-        !!rest.match(/:?to\s*=>/) ||
-        !!rest.match(/:?controller\s*(?:=>|:)/) ||
-        !!rest.match(/:?action\s*(?:=>|:)/)
+      arguments = Routes.arguments(rest)
+      return true if Routes.destination(arguments)
+      arguments.any? do |arg|
+        arg.kind == "pair" && arg.elements.first?.try(&.value).in?("to", "controller", "action")
+      end
     end
 
     private def static_route_segments(path : String) : Array(String)

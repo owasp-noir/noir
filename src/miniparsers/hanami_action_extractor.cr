@@ -1,0 +1,33 @@
+require "./ruby_request_extractor"
+
+module Noir::HanamiActionExtractor
+  extend self
+
+  record Body, source : String, line : Int32
+  record Action, declared : Array(String), reads : Array(RubyRequestExtractor::Parameter), bodies : Array(Body)
+  COLLECTIONS = {"params" => "query", "request.params" => "query", "request.headers" => "header", "request.cookies" => "cookie"}
+
+  def extract(source : String) : Action
+    index = RubySourceIndex.parse(source)
+    declared = [] of String
+    index.calls.each do |call|
+      next unless call.receiver.empty? && call.name.in?("required", "optional")
+      next unless call.ancestors.any? { |parent| index.calls[parent].name == "params" }
+      name = call.arguments.first?.try(&.value)
+      declared << name if name
+    end
+    methods = index.types.flat_map(&.methods)
+    bodies = [] of Body
+    if handler = methods.find(&.name.in?("handle", "call"))
+      bodies << Body.new(handler.body, handler.body_line)
+    end
+    index.calls.each do |call|
+      next unless call.receiver.empty? && call.name == "plug"
+      name = call.arguments.first?.try(&.value)
+      if method = methods.find { |candidate| candidate.name == name }
+        bodies << Body.new(method.body, method.body_line)
+      end
+    end
+    Action.new(declared.uniq!, RubyRequestExtractor.extract(source, COLLECTIONS), bodies)
+  end
+end

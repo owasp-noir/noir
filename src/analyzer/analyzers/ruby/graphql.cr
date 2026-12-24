@@ -1,5 +1,5 @@
 require "../../../models/analyzer"
-require "../../../utils/top_level_split"
+require "../../../miniparsers/ruby_source_index"
 require "../../engines/ruby_engine"
 require "../specification/graphql_sdl_parser"
 
@@ -11,10 +11,8 @@ module Analyzer::Ruby
   # `resolver:` / `mutation:` class that declares its own `argument`s. Each
   # root field becomes one endpoint in the shape the SDL analyzers emit.
   #
-  # Two passes: every `.rb` file is line-scanned into class/module bodies
-  # (fields, arguments, includes, superclass), then roots, resolvers and
-  # mixins are resolved across files by constant name. Class bodies are
-  # closed by indentation, which holds for conventionally formatted Ruby.
+  # Index lexical declarations first, then resolve roots, resolvers and
+  # mixins by constant name across files.
   class Graphql < RubyEngine
     analyzer_for "ruby_graphql"
 
@@ -23,25 +21,9 @@ module Analyzer::Ruby
     # A file carries something this analyzer reads only if it names
     # graphql-ruby, declares a field/argument, or routes to a GraphQL
     # controller.
-    FILE_GATE_RE = /GraphQL::|graphql#|^\s*(?:field|argument)\b/m
-
-    CLASS_RE        = /^\s*(?:class|module)\s+((?:::)?[A-Z][\w:]*)(?:\s*<\s*((?:::)?[A-Z][\w:]*))?/
-    FIELD_RE        = /^\s*field[\s(]/
-    ARGUMENT_RE     = /^\s*argument[\s(]/
-    INCLUDE_RE      = /^\s*(?:include|implements|add_field)\s*\(?\s*((?:::)?[A-Z][\w:]*)/
-    GRAPHQL_NAME_RE = /^\s*graphql_name\s*\(?\s*["']([^"']+)["']/
-    TYPE_DECL_RE    = /^\s*type\s*\(?\s*([\["'A-Z:].*)$/
-    ROOT_RE         = /^\s*(query|mutation|subscription)\s*\(?\s*((?:::)?[A-Z][\w:]*)/
-    END_RE          = /^\s*end\b/
-    ONE_LINE_END_RE = /;\s*end\s*$/
-    DO_TAIL_RE      = /\s+do(?:\s*\|[^|]*\|)?\s*\z/
-    CALL_HEAD_RE    = /\A\s*(?:field|argument)\s*(\()?/
-    KWARG_RE        = /\A(\w+):(?!:)\s*(.*)\z/m
-    SYMBOL_NAME_RE  = /\A:(\w+[?!]?)\z|\A["'](\w+)["']\z/
-    NULL_TRUE_RE    = /\Anull:\s*true\z/
-
-    # Rails: `post "/graphql", to: "graphql#execute"` (or the `=>` form).
-    MOUNT_RE = /^\s*(?:get|post|put|patch|delete|match)\s*\(?\s*["']([^"'\s]+)["']\s*(?:,\s*to:\s*|=>\s*)["'][\w\/]*graphql#\w+["']/
+    FILE_GATE_RE = Regex.union("GraphQL::", "graphql#", "field", "argument", "implements", "include", "graphql_name")
+    alias Argument = Noir::RubySourceIndex::Argument
+    alias Call = Noir::RubySourceIndex::Call
 
     ROOT_KINDS     = {"query" => "Query", "mutation" => "Mutation", "subscription" => "Subscription"}
     FALLBACK_ROOTS = {
@@ -83,7 +65,7 @@ module Analyzer::Ruby
       getter includes = [] of Tuple(String, Int32)
       getter roots = {} of String => String
       property graphql_name : String?
-      property type : String?
+      property type : Argument?
 
       def initialize(@name, @nesting, @superclass, @path)
       end
@@ -95,7 +77,7 @@ module Analyzer::Ruby
     def analyze
       parsed = ordered_scan_files(get_files_by_extension(".rb")) do |path|
         next if ruby_non_production_path?(path)
-        content = ruby_source(path)
+        content = read_file_content(path)
         next unless content_matches?(content, FILE_GATE_RE)
         parse_file(path, content)
       end
@@ -141,129 +123,77 @@ module Analyzer::Ruby
     end
 
     private def parse_file(path : String, content : String) : Tuple(Array(Unit), String?)?
-      units = [] of Unit
-      stack = [] of Tuple(Unit, Int32)
-      field_block = nil.as(Tuple(Array(Arg), Int32)?)
-      lines = content.lines
-      i = 0
-      while i < lines.size
-        line = Noir::RubyCalleeExtractor.strip_comment(lines[i], preserve_strings: true)
-        indent = line.size - line.lstrip.size
-
-        if line.matches?(END_RE)
-          if (block = field_block) && indent <= block[1]
-            field_block = nil
-          elsif (top = stack.last?) && indent <= top[1]
-            stack.pop
-          end
-        elsif m = line.match(CLASS_RE)
-          parent = stack.last?.try(&.[0])
-          raw = m[1]
-          name = raw.starts_with?("::") || parent.nil? ? raw.lchop("::") : "#{parent.name}::#{raw}"
-          unit = Unit.new(name, [name] + (parent.try(&.nesting) || [] of String), m[2]?, path)
-          units << unit
-          stack << {unit, indent} unless line.matches?(ONE_LINE_END_RE)
-        elsif top = stack.last?.try(&.[0])
-          if line.matches?(FIELD_RE)
-            stmt, i = statement(lines, i)
-            if field = parse_field(stmt, path, i + 1 - stmt.count('\n'))
-              top.fields << field
-              field_block = {field.args, indent} if stmt.matches?(DO_TAIL_RE)
-            end
-          elsif line.matches?(ARGUMENT_RE)
-            stmt, i = statement(lines, i)
-            if arg = parse_argument(stmt)
-              (field_block.try(&.[0]) || top.args) << arg
-            end
-          elsif m = line.match(INCLUDE_RE)
-            top.includes << {m[1], i + 1}
-          elsif m = line.match(GRAPHQL_NAME_RE)
-            top.graphql_name = m[1]
-          elsif m = line.match(ROOT_RE)
-            top.roots[ROOT_KINDS[m[1]]] = m[2]
-          elsif m = line.match(TYPE_DECL_RE)
-            top.type ||= split_call(m[1]).first?
-          end
-        end
-        i += 1
+      index = Noir::RubySourceIndex.parse(content)
+      units = index.scopes.map do |scope|
+        Unit.new(scope.name, scope.nesting, scope.superclass.presence, path)
       end
-
+      fields = {} of Int32 => Field
       mount = nil.as(String?)
-      if content.includes?("graphql#")
-        content.each_line do |raw_line|
-          line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
-          if match = line.match(MOUNT_RE)
-            mount = match[1]
-            break
+      index.calls.each_with_index do |call, id|
+        next if call.in_method || !call.receiver.empty?
+        first = call.arguments.first? || next
+        if call.name.in?("get", "post", "put", "patch", "delete", "match")
+          path_arg = first.kind == "pair" ? first.elements.first? : first
+          target = first.kind == "pair" ? first.elements.last? : call.keyword("to")
+          mount ||= path_arg.try(&.value) if target.try(&.value).try(&.matches?(/\A(?:\w+\/)*graphql#\w+\z/))
+          next
+        end
+        scope = call.scope || next
+        unit = units[scope]
+        case call.name
+        when "field"
+          if field = parse_field(call, path)
+            unit.fields << field
+            fields[id] = field
           end
+        when "argument"
+          if arg = parse_argument(call)
+            parent = call.ancestors.reverse_each.find { |ancestor| index.calls[ancestor].name == "field" }
+            if parent
+              fields[parent]?.try(&.args.<<(arg))
+            else
+              unit.args << arg
+            end
+          end
+        when "include", "implements", "add_field"
+          call.arguments.each do |ref|
+            unit.includes << {ref.text, call.line} if ref.kind.in?("constant", "scope_resolution")
+          end
+        when "graphql_name"
+          unit.graphql_name = first.value
+        when "query", "mutation", "subscription"
+          unit.roots[ROOT_KINDS[call.name]] = first.text if first.kind.in?("constant", "scope_resolution")
+        when "type"
+          unit.type ||= first
         end
       end
-      return if units.empty? && mount.nil?
-      {units, mount}
+      {units, mount} unless units.empty? && mount.nil?
     end
 
-    # The statement starting at `start`, joined across continuation lines
-    # (a trailing comma or an unclosed paren/bracket), and the index of its
-    # last line.
-    private def statement(lines : Array(String), start : Int32) : Tuple(String, Int32)
-      stmt = Noir::RubyCalleeExtractor.strip_comment(lines[start], preserve_strings: true).rstrip
-      i = start
-      # The 20-line cap bounds raw delimiter counting when a description contains an unmatched
-      # parenthesis or bracket.
-      while i + 1 < lines.size && i - start < 20 && (stmt.ends_with?(',') || stmt.ends_with?('\\') ||
-            stmt.count('(') > stmt.count(')') || stmt.count('[') > stmt.count(']'))
-        i += 1
-        stmt = "#{stmt.rchop('\\')}\n#{Noir::RubyCalleeExtractor.strip_comment(lines[i], preserve_strings: true).rstrip}"
-      end
-      {stmt, i}
+    private def type_argument(call : Call) : Argument?
+      call.keyword("type") || call.arguments[1]?.try { |arg| arg unless arg.kind.in?("pair", "hash") }
     end
 
-    # `field :name, Type, "desc", null: false, camelize: false, resolver: R`
-    private def parse_field(stmt : String, path : String, line : Int32) : Field?
-      name, positional, kwargs = parse_call(stmt) || return
-      resolver = kwargs["resolver"]? || kwargs["mutation"]? || kwargs["subscription"]?
-      type_expr = kwargs["type"]? || positional.first?
-      # With a resolver, a string second positional is the description.
-      type_expr = nil if resolver && type_expr && type_expr.starts_with?('"')
-      type = type_expr ? graphql_type(type_expr, kwargs["null"]? == "false") : ""
-      connection = kwargs["connection"]?.try(&.==("true"))
-      Field.new(wire_name(name, kwargs), type, [] of Arg, resolver, connection, path, line)
+    private def parse_field(call : Call, path : String) : Field?
+      name = wire_name(call) || return
+      resolver = (call.keyword("resolver") || call.keyword("mutation") || call.keyword("subscription")).try(&.text)
+      expr = type_argument(call)
+      expr = nil if resolver && expr.try(&.kind) == "string"
+      type = expr ? graphql_type(expr, call.keyword("null").try(&.kind) == "false") : ""
+      connection = call.keyword("connection").try(&.kind.==("true"))
+      Field.new(name, type, [] of Arg, resolver, connection, path, call.line)
     end
 
-    # `argument :id, ID, required: false, camelize: false`
-    private def parse_argument(stmt : String) : Arg?
-      name, positional, kwargs = parse_call(stmt) || return
-      type_expr = kwargs["type"]? || positional.first? || return
-      required = kwargs["required"]?
-      {name: wire_name(name, kwargs), type: graphql_type(type_expr, required.nil? || required == "true")}
+    private def parse_argument(call : Call) : Arg?
+      name = wire_name(call) || return
+      expr = type_argument(call) || return
+      required = call.keyword("required").try(&.kind)
+      {name: name, type: graphql_type(expr, required.nil? || required == "true")}
     end
 
-    # Name, positional arguments and keyword arguments of a `field` /
-    # `argument` call.
-    private def parse_call(stmt : String) : Tuple(String, Array(String), Hash(String, String))?
-      head = stmt.match(CALL_HEAD_RE) || return
-      body = head.post_match.sub(DO_TAIL_RE, "").strip
-      body = body.rchop(')') if head[1]?
-      parts = split_call(body)
-      name_m = parts.first?.try(&.match(SYMBOL_NAME_RE)) || return
-      positional = [] of String
-      kwargs = {} of String => String
-      parts.skip(1).each do |part|
-        if m = part.match(KWARG_RE)
-          kwargs[m[1]] = m[2].strip
-        else
-          positional << part
-        end
-      end
-      {name_m[1]? || name_m[2], positional, kwargs}
-    end
-
-    private def split_call(text : String) : Array(String)
-      Noir::TopLevelSplit.split(text, ',', Noir::TopLevelSplit::Rules.new)
-    end
-
-    private def wire_name(name : String, kwargs : Hash(String, String)) : String
-      kwargs["camelize"]? == "false" ? name : camelize(name)
+    private def wire_name(call : Call) : String?
+      name = call.arguments.first?.try(&.value) || return
+      call.keyword("camelize").try(&.kind) == "false" ? name : camelize(name)
     end
 
     # graphql-ruby's `Member::BuildType.camelize`: `user_ID` → `userId`,
@@ -277,14 +207,14 @@ module Analyzer::Ruby
 
     # Ruby type expression → GraphQL type string: `[Types::PostType]` →
     # `[Post!]`, `String` + required → `String!`.
-    private def graphql_type(expr : String, non_null : Bool) : String
-      expr = expr.strip
-      type = if expr.starts_with?('[') && expr.ends_with?(']')
-               inner = split_call(expr[1...-1])
-               element_null = inner.skip(1).any?(&.matches?(NULL_TRUE_RE))
-               "[#{graphql_type(inner.first? || "", !element_null)}]"
+    private def graphql_type(expr : Argument, non_null : Bool) : String
+      type = if expr.kind == "array" && (element = expr.elements.first?)
+               nullable = expr.elements.any? do |arg|
+                 arg.kind == "pair" && arg.elements.first?.try(&.text) == "null" && arg.elements.last?.try(&.kind) == "true"
+               end
+               "[#{graphql_type(element, !nullable)}]"
              else
-               graphql_name_of(expr)
+               graphql_name_of(expr.text)
              end
       non_null ? "#{type}!" : type
     end
@@ -359,6 +289,7 @@ module Analyzer::Ruby
     # top level, then any class whose qualified name ends with `ref` (Rails
     # autoloading makes `Types::Foo` reachable from anywhere).
     private def resolve(ref : String, nesting : Array(String)) : String?
+      return ref.lchop("::") if ref.starts_with?("::") && @units.has_key?(ref.lchop("::"))
       ref = ref.lchop("::")
       nesting.each do |scope|
         candidate = "#{scope}::#{ref}"

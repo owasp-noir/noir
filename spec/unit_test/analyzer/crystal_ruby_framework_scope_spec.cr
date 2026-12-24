@@ -188,3 +188,20 @@ describe "analyzer project scoping (crystal, ruby)" do
     end
   end
 end
+
+describe RubyRouterHarness do
+  it "distinguishes wrapped router calls from heredoc examples" do
+    harness = RubyRouterHarness.new(create_test_options)
+    source = <<-RUBY
+      example = <<~DOC
+        Rails.application.routes.draw do
+        class Example < Hanami::Routes
+      DOC
+      get('/active') { 'ok' }
+      RUBY
+    harness.rails?(source).should be_false
+    harness.hanami?(source).should be_false
+    harness.rails?("Rails.application\n .routes\n .draw do end").should be_true
+    harness.hanami?("::Hanami\n .routes do end").should be_true
+  end
+end

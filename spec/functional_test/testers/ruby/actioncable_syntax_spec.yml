@@ -1,0 +1,7 @@
+fixture: fixtures/ruby/actioncable_syntax/
+counts: {techs: 2, endpoints: 4}
+endpoints:
+  - {url: "/events", method: "GET"}
+  - {url: "ws://events/ChatChannel/speak", method: "SEND", protocol: "ws"}
+  - {url: "ws://events/ChatChannel/announce", method: "SEND", protocol: "ws"}
+  - {url: "ws://events/OtherChannel/notify", method: "SEND", protocol: "ws"}
