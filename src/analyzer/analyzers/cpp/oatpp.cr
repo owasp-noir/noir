@@ -1,7 +1,7 @@
 require "../../../models/analyzer"
 require "../../../miniparsers/cpp_callee_extractor"
 require "../../engines/c_engine"
-require "../../../utils/top_level_split"
+require "../../../miniparsers/cpp_call_parser"
 
 module Analyzer::Cpp
   # oat++ (oatpp) — routes are declared inside an `ApiController` subclass with
@@ -99,10 +99,9 @@ module Analyzer::Cpp
       Noir::CppCalleeExtractor.each_code_match(source, ENDPOINT_CALL_RE) do |match|
         call_start = match.byte_begin(0)
         open_paren = match.byte_end(0) - 1
-        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')')
-        next unless close_paren
-
-        args = split_top_level_args(source.byte_slice(open_paren + 1, close_paren - open_paren - 1))
+        call = Noir::CppCallParser.parse(source, open_paren) || next
+        close_paren = call.finish
+        args = call.arguments
         block.call(args, close_paren, call_start, match[1] == "ENDPOINT_ASYNC")
       end
     end
@@ -132,7 +131,7 @@ module Analyzer::Cpp
       macro_name = stripped[0...open].strip
       close = stripped.rindex(')')
       return unless close && close > open
-      inner = split_top_level_args(stripped[(open + 1)...close])
+      inner = Noir::CppCallParser.arguments(stripped[(open + 1)...close])
 
       case macro_name
       when "PATH"
@@ -161,13 +160,6 @@ module Analyzer::Cpp
     private def push_unique(endpoint : Endpoint, param : Param)
       return if param.name.empty?
       endpoint.push_param(param)
-    end
-
-    # Delegates to the shared splitter; `Rules::CPP` reproduces this file's
-    # previous hand-rolled loop exactly (double quotes only, backslash escapes
-    # inside quotes, per-kind clamped depth, trailing empty dropped).
-    private def split_top_level_args(raw : String) : Array(String)
-      Noir::TopLevelSplit.split(raw, ',', Noir::TopLevelSplit::Rules::CPP)
     end
   end
 end

@@ -1,3 +1,4 @@
+require "../../../miniparsers/cpp_call_parser"
 require "../../../models/analyzer"
 require "../../engines/cli_endpoint_support"
 
@@ -9,7 +10,7 @@ module Analyzer::Cpp
   # boost::program_options, gflags, Abseil Flags and p-ranav/argparse, plus
   # gated getenv reads.
   #
-  # Line-scan analyzer (Go/Ruby/Rust CLI house style) merging endpoints by
+  # Statement-based analyzer merging endpoints by
   # URL. There is no C++ engine, so it subclasses Analyzer directly.
   class Cli < Analyzer
     analyzer_for "cpp_cli"
@@ -93,7 +94,7 @@ module Analyzer::Cpp
             binary = cpp_binary_name(path)
             root_url = "cli://#{binary}"
             emit_env = !content.matches?(WEB_RE)
-            scan(content.lines, path, root_url, endpoints, emit_env)
+            scan(Noir::CppCallParser.statements(content), path, root_url, endpoints, emit_env)
           rescue e
             logger.debug "Error analyzing #{path}: #{e}"
             next
@@ -116,15 +117,16 @@ module Analyzer::Cpp
       stem
     end
 
-    private def scan(lines : Array(String), path : String, root_url : String,
+    private def scan(lines : Array(Noir::CppCallParser::Statement), path : String, root_url : String,
                      endpoints : Hash(String, Endpoint), emit_env : Bool)
       current_url = root_url            # cursor for bare add_subcommand chains
       var_urls = {} of String => String # CLI11 App / subcommand variables
       argparse_var_urls = resolve_argparse_vars(lines, path, root_url, endpoints)
       in_opts_block = false
 
-      lines.each_with_index do |line, index|
-        line_no = index + 1
+      lines.each do |statement|
+        line = statement.text
+        line_no = statement.row
 
         # CLI11 variables: `CLI::App app{...}` -> root; `auto* x = ....add_subcommand("y")` -> sub.
         if m = line.match(APP_DECL)
@@ -221,18 +223,19 @@ module Analyzer::Cpp
     # A parser var that resolves to neither role (e.g. a factory helper's
     # local parser, never linked or parsed) is left unbound — its
     # add_argument calls are dropped in `scan` rather than mis-attributed.
-    private def resolve_argparse_vars(lines : Array(String), path : String, root_url : String,
+    private def resolve_argparse_vars(lines : Array(Noir::CppCallParser::Statement), path : String, root_url : String,
                                       endpoints : Hash(String, Endpoint)) : Hash(String, String)
       declared = {} of String => String          # var -> display name
       links = [] of Tuple(String, String, Int32) # parent_var, child_var, line_no
       parse_vars = [] of String
 
-      lines.each_with_index do |line, index|
+      lines.each do |statement|
+        line = statement.text
         if m = line.match(ARGPARSE_DECL)
           declared[m[1]] = m[2] unless declared.has_key?(m[1])
         end
         if m = line.match(ARGPARSE_SUBPARSER)
-          links << {m[1], m[2], index + 1}
+          links << {m[1], m[2], statement.row}
         end
         if m = line.match(ARGPARSE_PARSE)
           parse_vars << m[1]

@@ -12,7 +12,8 @@ void delete_user(const httplib::Request& req, httplib::Response& res)
 // Trailing return type and noexcept between `)` and `{`.
 auto get_report(const httplib::Request& req, httplib::Response& res) noexcept(true) -> void
 {
-    auto fmt = req.get_param_value("format");
+    auto fmt = req.get_param_value(
+            "format");
 }
 
 int main()

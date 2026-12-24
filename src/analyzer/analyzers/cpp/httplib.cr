@@ -1,7 +1,7 @@
 require "../../../models/analyzer"
 require "../../../miniparsers/cpp_callee_extractor"
 require "../../engines/c_engine"
-require "../../../utils/top_level_split"
+require "../../../miniparsers/cpp_call_parser"
 
 module Analyzer::Cpp
   # cpp-httplib (yhirose/cpp-httplib) — a header-only HTTP/HTTPS server & client
@@ -85,12 +85,10 @@ module Analyzer::Cpp
 
         verb = VERBS[match[2]]? || next
         call_start = match.byte_begin(0)
-        open_paren = Noir::CppCalleeExtractor.find_next_code_char(source, '(', call_start)
-        next unless open_paren
-        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')')
-        next unless close_paren
-
-        args = split_top_level_args(source.byte_slice(open_paren + 1, close_paren - open_paren - 1))
+        open_paren = match.byte_end(0) - 1
+        call = Noir::CppCallParser.parse(source, open_paren) || next
+        close_paren = call.finish
+        args = call.arguments
         raw_path = parse_path_arg(args[0]?)
         next unless raw_path
 
@@ -150,7 +148,8 @@ module Analyzer::Cpp
 
     private def collect_params(body : String) : Array(Param)
       params = [] of Param
-      body.each_line do |line|
+      Noir::CppCallParser.statements(body).each do |statement|
+        line = statement.text
         next unless line.includes?("param") ||
                     line.includes?("value") ||
                     line.includes?("header") ||
@@ -171,13 +170,6 @@ module Analyzer::Cpp
       return if param.name.empty?
       return if params.any? { |p| p.name == param.name && p.param_type == param.param_type }
       params << param
-    end
-
-    # Delegates to the shared splitter; `Rules::CPP` reproduces this file's
-    # previous hand-rolled loop exactly (double quotes only, backslash escapes
-    # inside quotes, per-kind clamped depth, trailing empty dropped).
-    private def split_top_level_args(raw : String) : Array(String)
-      Noir::TopLevelSplit.split(raw, ',', Noir::TopLevelSplit::Rules::CPP)
     end
   end
 end
