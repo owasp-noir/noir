@@ -1,6 +1,4 @@
-# Exclude non-source trees from GitHub's language stats so the main repo
-# language reflects actual noir code. Everything else is detected by file
-# extension as usual.
+# Include selected sources in GitHub's language statistics.
 * linguist-vendored
 *.cr linguist-vendored=false
 *.nix linguist-vendored=false
@@ -11,7 +9,11 @@ docs/tools/cli-capture/**/*.py linguist-vendored=false
 docs/tools/cli-capture/**/*.py linguist-documentation=false
 docs/tools/cli-capture/**/*.sh linguist-vendored=false
 docs/tools/cli-capture/**/*.sh linguist-documentation=false
-src/ext/tree_sitter/runtime/src/*.c linguist-vendored=false
+
+# Count extension sources and C headers, excluding generated grammar parsers.
+src/ext/** linguist-vendored=false
+src/ext/tree_sitter/grammars/*/parser.c linguist-vendored
+src/ext/**/*.h linguist-language=C
 
 # Check out LF everywhere, Windows included. Git for Windows defaults to
 # core.autocrlf=true: a CRLF build.sh makes `sh` fail at `set -eu` (no
