@@ -113,6 +113,10 @@ module Noir
     KOTLIN_TYPE_DECL_RE = /^\s*(?:(?:public|private|protected|internal|data|enum|sealed|abstract|open|inner|annotation|value|inline|fun|expect|actual|final)\s+)*(?:class|object|interface)\s+([A-Za-z_][A-Za-z0-9_]*)/
 
     def extract_string_constants(source : String) : Hash(String, String)
+      # Both supported declaration forms need `val` and an assignment.
+      # Skip hashing and masking files without assignments or declarations.
+      return Hash(String, String).new unless source.includes?('=') && source.includes?("val")
+
       key = ExtractionResultCache.key(source, "kotlin_string_constants")
       cached = ExtractionResultCache.fetch(@@string_constants_memo, key, mutex: @@string_constants_mutex) do
         extract_string_constants_uncached(source)
@@ -130,27 +134,26 @@ module Noir
       # A type whose header has not reached its `{` yet: name, open parens.
       pending : Tuple(String, Int32)? = nil
       depth = 0
-      # Scrubbed copy (strings/comments blanked, newlines preserved) for brace
-      # counting, so a `}` inside a const string value can't close the type early.
-      scrubbed_lines = visible_kotlin_code(source).lines
-      # Comment-free copy that still carries the literal values, so the
-      # declaration regexes below read real code only. Running them on the
-      # raw source let a commented-out `const val PATH = "/old"` above the
-      # live one win the `||=` and permanently shadow it — every route built
-      # from that constant then reported a URL that does not exist while the
-      # real one was lost.
+      # Read declarations and structure from the string/comment-blanked view.
+      # Literal examples must not declare constants, packages or enclosing types.
+      scrubbed_lines = Noir::KotlinSourceMask.visible(source, include_template_code: true).lines
+      # Keep literal values separately and slice them only after locating a
+      # visible declaration. Both views line up by character, not UTF-8 byte.
       code_lines = Noir::KotlinSourceMask.code_only(source).lines
 
       code_lines.each_with_index do |line, idx|
+        structural = scrubbed_lines[idx]? || line
+        next if structural.blank?
+
         if package_name.empty?
-          if match = line.match(/^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)/)
+          if match = structural.match(/^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)/)
             package_name = match[1]
           end
         end
 
         # One line can hold several declarations (`object P { const val
         # A = "/a"; const val B = "/b" }`), so scan it statement by statement.
-        each_statement(line, scrubbed_lines[idx]? || line) do |statement, delimiter|
+        each_statement(line, structural) do |statement, value_range, delimiter|
           # A type is a parent only once its own `{` opens: a body-less
           # `data class Dto(val id: Long)` encloses nothing after it. The
           # header may run over several lines (constructor parameters,
@@ -180,10 +183,11 @@ module Noir
           end
 
           name = value = nil
-          if (match = statement.match(CONST_DECL_RE)) && (template = concat_as_template(statement.byte_slice(match.byte_end(0))))
-            name, value = match[1], template
-          elsif match = statement.match(/\b(?:const\s+)?val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String)?\s*=\s*"([^"]*)"/)
-            name, value = match[1], match[2]
+          if declaration = statement.match(STRING_DECL_RE)
+            expression = line.byte_slice(value_range)[declaration.end(0)..].lstrip
+            name = declaration[2]
+            value = concat_as_template(expression) if declaration[1]?
+            value ||= expression.match(/\A"([^"]*)"/).try(&.[1])
           end
 
           if name && value
@@ -217,21 +221,25 @@ module Noir
       expand_constant_interpolations(constants)
     end
 
-    # Yield `line` cut at each `{`, `}` and `;` of `structural`, its
-    # char-aligned string/comment-blanked mask, with the delimiter that
-    # ended each piece (nil for the tail).
+    # Yield each structural statement, its byte range in the char-aligned
+    # value view, and its ending delimiter (nil for the tail). Only a real
+    # constant needs to copy its value view; other statements use the mask.
     private def each_statement(line : String, structural : String, &)
       reader = Char::Reader.new(line)
       start = 0
+      structural_start = structural_offset = 0
       structural.each_char do |char|
         break unless reader.has_next?
         pos = reader.pos
         reader.next_char
+        structural_end = structural_offset
+        structural_offset += char.bytesize
         next unless char.in?('{', '}', ';')
-        yield line.byte_slice(start, pos - start), char
+        yield structural.byte_slice(structural_start, structural_end - structural_start), start...pos, char
         start = reader.pos
+        structural_start = structural_offset
       end
-      yield line.byte_slice(start), nil
+      yield structural.byte_slice(structural_start), start...line.bytesize, nil
     end
 
     # `const val X = A + "/b" + Paths.C`: string literals and (dotted)
@@ -239,7 +247,8 @@ module Noir
     # must be compile-time constants, so a plain `val` concatenation can
     # never reach a mapping path. The literal-only regex below would
     # otherwise keep just the first literal of such a line.
-    CONST_DECL_RE = /\bconst\s+val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String)?\s*=\s*/
+    # Stop at `=`: whitespace after it in the mask also covers the literal.
+    STRING_DECL_RE = /\b(?:(const)\s+)?val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String)?\s*=/
 
     # `A + "/b"` means exactly `"${A}/b"` in Kotlin, so return it in
     # template form for the interpolation pass to resolve. Nil unless

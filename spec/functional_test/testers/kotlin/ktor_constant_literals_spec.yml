@@ -1,0 +1,7 @@
+fixture: fixtures/kotlin/ktor_constant_literals/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/live/items"
+    method: "GET"
+  - url: "/template"
+    method: "GET"
