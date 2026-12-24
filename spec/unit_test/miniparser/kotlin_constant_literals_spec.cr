@@ -2,6 +2,17 @@ require "spec"
 require "../../../src/miniparsers/kotlin_route_extractor_ts"
 
 describe "Kotlin constant declaration visibility" do
+  it "keeps declarations in executable string templates" do
+    source = <<-KT
+      package com.example
+      fun install() { println("${run { val API = "/template"; API }}") }
+      KT
+
+    constants = Noir::TreeSitterKotlinRouteExtractor.extract_string_constants(source)
+    constants["API"]?.should eq("/template")
+    constants.has_key?("com.example.API").should be_false
+  end
+
   it "ignores declarations and type headers inside raw documentation strings" do
     source = <<-KT
       package com.example

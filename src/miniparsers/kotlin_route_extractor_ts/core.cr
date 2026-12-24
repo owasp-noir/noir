@@ -136,7 +136,7 @@ module Noir
       depth = 0
       # Read declarations and structure from the string/comment-blanked view.
       # Literal examples must not declare constants, packages or enclosing types.
-      scrubbed_lines = visible_kotlin_code(source).lines
+      scrubbed_lines = Noir::KotlinSourceMask.visible(source, include_template_code: true).lines
       # Keep literal values separately and slice them only after locating a
       # visible declaration. Both views line up by character, not UTF-8 byte.
       code_lines = Noir::KotlinSourceMask.code_only(source).lines

@@ -16,5 +16,6 @@ fun Application.configureRouting() {
                 call.respondText("ok")
             }
         }
+        println("${run { val TEMPLATE = "/template"; get(TEMPLATE) {} }}")
     }
 }
