@@ -198,13 +198,23 @@ module Analyzer::Python
     # Adapters reuse the same read-only source lines for every decorator in
     # a file. Avoid joining and hashing that file for each handler lookup.
     @last_python_source : Tuple(Array(::String), Noir::PythonSourceIndex)?
+    @python_syntax_sources = Hash(UInt64, Tuple(Array(::String), Noir::PythonSourceIndex)).new
 
     protected def python_syntax(lines : Array(::String)) : Noir::PythonSourceIndex
       if (last = @last_python_source) && last[0].same?(lines)
         return last[1]
       end
+      # Imported handlers often alternate between a few modules. A single
+      # last-file entry re-joined and hashed each entire module per route.
+      # Keep a small bounded working set; retaining each array with its index
+      # prevents object-id reuse from returning another source's syntax.
+      key = lines.object_id
+      if cached = @python_syntax_sources[key]?
+        @last_python_source = cached
+        return cached[1]
+      end
       syntax = Noir::PythonSourceIndex.parse(lines.join('\n'))
-      @last_python_source = {lines, syntax}
+      @last_python_source = Noir::ExtractionResultCache.store_capped(@python_syntax_sources, key, {lines, syntax}, 8)
       syntax
     end
 

@@ -1,0 +1,11 @@
+fixture: fixtures/python/aiohttp_request_bindings/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /payload
+    method: POST
+    params:
+      - {name: name, type: json}
+  - url: /query
+    method: GET
+    params:
+      - {name: q, type: query}

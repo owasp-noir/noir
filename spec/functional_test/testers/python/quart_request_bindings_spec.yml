@@ -1,0 +1,11 @@
+fixture: fixtures/python/quart_request_bindings/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /payload
+    method: POST
+    params:
+      - {name: name, type: json}
+  - url: /decoded
+    method: POST
+    params:
+      - {name: email, type: json}

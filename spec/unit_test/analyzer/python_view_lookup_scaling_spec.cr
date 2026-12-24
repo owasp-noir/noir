@@ -48,6 +48,25 @@ describe "Python per-route handler lookup scaling" do
     end
   end
 
+  it "stays linear when Django routes alternate between handler modules" do
+    assert_linear do |n|
+      files = {
+        "manage.py"        => "import os\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\n",
+        "proj/__init__.py" => "",
+        "proj/settings.py" => "ROOT_URLCONF = \"proj.urls\"\n",
+        "proj/urls.py"     => "from django.urls import path\nfrom app import left, right\nurlpatterns = [\n" +
+                          (0...n).join { |i| "    path(\"r#{i}/\", #{i.even? ? "left" : "right"}.v#{i}),\n" } + "]\n",
+        "app/__init__.py" => "",
+      }
+      %w[left right].each_with_index do |name, parity|
+        files["app/#{name}.py"] = (0...n).select { |i| i % 2 == parity }.join do |i|
+          "def v#{i}(request):\n    return request.GET.get(\"q#{i}\")\n\n"
+        end
+      end
+      files
+    end
+  end
+
   it "stays linear for Tornado handlers in one module" do
     assert_linear do |n|
       {
