@@ -1,6 +1,7 @@
 require "../../utils/char_offsets"
 require "../../models/analyzer"
 require "../../miniparsers/js_callee_extractor"
+require "../../miniparsers/js_handler_table"
 
 module Analyzer::Javascript
   abstract class JavascriptEngine < Analyzer
@@ -167,45 +168,30 @@ module Analyzer::Javascript
     # advertise its verbs explicitly. Mirrors the Next.js fallback.
     FALLBACK_API_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH"]
 
-    # Compiled once per verb — interpolated regex literals would otherwise
-    # be rebuilt (full PCRE2 compile) for every method on every file.
-    # Exports that answer every method without its own export: Astro's
-    # `ALL`, SvelteKit's `fallback`.
-    CATCH_ALL_EXPORTS = ["ALL", "fallback"]
-
-    EXPORT_FUNCTION_RES = (FILE_ROUTE_METHODS + CATCH_ALL_EXPORTS).map { |m| {m, /export\s+(?:async\s+)?function\s+#{m}\b/} }.to_h
-    EXPORT_CONST_RES    = (FILE_ROUTE_METHODS + CATCH_ALL_EXPORTS).map { |m| {m, /export\s+(?:const|let|var)\s+#{m}\b\s*(?::[^=]+)?=/} }.to_h
-    EXPORT_BRACE_RES    = (FILE_ROUTE_METHODS + CATCH_ALL_EXPORTS).map { |m| {m, /export\s+\{\s*[^}]*\b#{m}\b[^}]*\}/} }.to_h
+    # HonoX's legacy handler slicing still consumes match offsets.
+    EXPORT_FUNCTION_RES = FILE_ROUTE_METHODS.map { |m| {m, /export\s+(?:async\s+)?function\s+#{m}\b/} }.to_h
+    EXPORT_CONST_RES    = FILE_ROUTE_METHODS.map { |m| {m, /export\s+(?:const|let|var)\s+#{m}\b\s*(?::[^=]+)?=/} }.to_h
 
     # Look for explicit verb exports first
     # (`export const GET = ...` / `export async function POST() {}`),
     # then fall back to the cross-method catch-all set. An exported
     # `catch_all` adds the fallback verbs that have no export of their own.
-    protected def detect_api_methods(content : String, catch_all : String? = nil) : Array(String)
-      explicit = explicit_api_methods(content)
-      catch_all_exported = if catch_all
-                             exports_handler?(content, catch_all) ||
-                               (catch_all == "fallback" && exports_handler?(content, "ALL"))
-                           else
-                             false
-                           end
+    protected def detect_api_methods(content : String, catch_all : String? = nil, path : String = "route.tsx") : Array(String)
+      exports = Noir::JSHandlerTable.export_lines(content, path)
+      explicit = FILE_ROUTE_METHODS.select { |method| exports.has_key?(method) }
+      catch_all_exported = catch_all ? exports.has_key?(catch_all) : false
       return [] of String if explicit.empty? && !catch_all_exported
       return explicit unless catch_all_exported
-      explicit + (FALLBACK_API_METHODS - explicit)
+      explicit + (FILE_ROUTE_METHODS - explicit)
     end
 
     # `export async function GET(...)`, `export function GET(...)`,
     # `export const GET = ...`, `export const GET: APIRoute = ...`
     # (the trailing TypeScript type annotation is optional), and
     # the `export { GET }` re-export form.
-    protected def explicit_api_methods(content : String) : Array(String)
-      FILE_ROUTE_METHODS.select { |m| exports_handler?(content, m) }
-    end
-
-    private def exports_handler?(content : String, name : String) : Bool
-      content.matches?(EXPORT_FUNCTION_RES[name]) ||
-        content.matches?(EXPORT_CONST_RES[name]) ||
-        content.matches?(EXPORT_BRACE_RES[name])
+    protected def explicit_api_methods(content : String, path : String = "route.tsx") : Array(String)
+      exports = Noir::JSHandlerTable.export_lines(content, path)
+      FILE_ROUTE_METHODS.select { |method| exports.has_key?(method) }
     end
 
     # A route module's page component (SolidStart, Qwik City). Line-anchored
@@ -292,17 +278,7 @@ module Analyzer::Javascript
     end
 
     protected def api_method_line(content : String, path : String, verb : String) : Int32?
-      if match = content.match(EXPORT_FUNCTION_RES[verb])
-        return line_for_match(content, match)
-      end
-
-      if match = content.match(EXPORT_CONST_RES[verb])
-        return line_for_match(content, match)
-      end
-
-      if content.includes?("export {") && content.includes?(verb)
-        Noir::JSCalleeExtractor.exported_function_line(content, path, verb)
-      end
+      Noir::JSHandlerTable.export_lines(content, path)[verb]?
     end
 
     protected def collect_static_paths(source_path : String, content : String, static_dirs : Array(Hash(String, String)), framework : Symbol? = nil, *, include_site : Bool = false) : Nil

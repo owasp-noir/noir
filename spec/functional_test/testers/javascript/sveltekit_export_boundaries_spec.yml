@@ -1,0 +1,11 @@
+fixture: fixtures/javascript/sveltekit_export_boundaries/
+counts: {techs: 1, endpoints: 8}
+endpoints:
+  - {url: /aliases, method: GET}
+  - {url: /fallback, method: GET}
+  - {url: /fallback, method: POST}
+  - {url: /fallback, method: PUT}
+  - {url: /fallback, method: DELETE}
+  - {url: /fallback, method: PATCH}
+  - {url: /fallback, method: HEAD}
+  - {url: /fallback, method: OPTIONS}

@@ -2679,7 +2679,7 @@ module Noir
     # emitted as code. The decision itself belongs to JSLiteralScanner so
     # the stripper, the literal scanners and JSLexer cannot drift apart.
     private def self.regex_literal_start?(chars : Array(Char), last_sig : Int32) : Bool
-      return false if last_sig < 0
+      return true if last_sig < 0
 
       prev_char = chars[last_sig]
       prev_word = if prev_char.alphanumeric? || prev_char == '_' || prev_char == '$'

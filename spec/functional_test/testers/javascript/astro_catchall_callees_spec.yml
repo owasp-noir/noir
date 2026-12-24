@@ -1,0 +1,17 @@
+fixture: fixtures/javascript/astro_export_boundaries/
+counts: {techs: 1, endpoints: 10}
+options:
+  include_callee: true
+endpoints:
+  - url: /all
+    method: GET
+    callees:
+      - {name: readResponse}
+  - url: /all
+    method: HEAD
+    callees:
+      - {name: respond}
+  - url: /all
+    method: OPTIONS
+    callees:
+      - {name: respond}

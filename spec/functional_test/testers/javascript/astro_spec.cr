@@ -21,12 +21,14 @@ expected_endpoints = [
   Endpoint.new("/api/users/{id}", "DELETE", [
     Param.new("id", "", "path"),
   ]),
-  # No explicit verb exports → falls back to GET / POST / PUT / DELETE / PATCH.
+  # ALL answers every supported method, including HEAD and OPTIONS.
   Endpoint.new("/api/health", "GET"),
   Endpoint.new("/api/health", "POST"),
   Endpoint.new("/api/health", "PUT"),
   Endpoint.new("/api/health", "DELETE"),
   Endpoint.new("/api/health", "PATCH"),
+  Endpoint.new("/api/health", "HEAD"),
+  Endpoint.new("/api/health", "OPTIONS"),
 ]
 
 FunctionalTester.new("fixtures/javascript/astro/", {

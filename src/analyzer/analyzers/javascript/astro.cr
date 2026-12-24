@@ -18,9 +18,8 @@ module Analyzer::Javascript
   # `.mjs`, `.tsx`, `.jsx`) is an endpoint, `api/` or not, exporting
   # named verb handlers
   # (`export async function GET(...)`, `export const POST = ...`).
-  # When no explicit verb export is found we fall back to the
-  # standard handler set (GET / POST / PUT / DELETE / PATCH) — same
-  # heuristic the Next.js analyzer uses for catch-all handlers.
+  # An ALL export covers each supported method without its own handler,
+  # including HEAD and OPTIONS.
   #
   # Out of scope for this first cut:
   #   * Astro endpoints under non-conventional `src/pages/` roots
@@ -116,12 +115,14 @@ module Analyzer::Javascript
         return
       end
 
-      methods = detect_api_methods(content, "ALL")
+      methods = detect_api_methods(content, "ALL", path)
+      exports = Noir::JSHandlerTable.export_lines(content, path)
       mutex.synchronize do
         methods.each do |verb|
-          line = api_method_line(content, path, verb) || api_method_line(content, path, "ALL") || 1
+          handler_name = exports.has_key?(verb) ? verb : "ALL"
+          line = exports[handler_name]? || 1
           endpoint = file_route_endpoint(url, verb, path, line)
-          attach_exported_callees(endpoint, content, path, verb) if callees_needed?
+          attach_exported_callees(endpoint, content, path, handler_name) if callees_needed?
           result << endpoint
         end
       end

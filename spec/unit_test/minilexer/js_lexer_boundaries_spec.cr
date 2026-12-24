@@ -1,0 +1,83 @@
+require "spec"
+require "../../../src/minilexers/js_lexer"
+
+describe "JavaScript lexer source boundaries" do
+  it "locates punctuation at its source character on ASCII and Unicode input" do
+    ["a", "한"].each do |prefix|
+      source = prefix + "(){}[],:;.+="
+      tokens = Noir::JSLexer.new(source).tokenize
+      tokens.skip(1).each do |token|
+        source[token.position].to_s.should eq(token.value)
+      end
+    end
+  end
+
+  it "locates literals at their opening delimiter despite decoded escapes" do
+    source = %(한 'a\\'b' `a\\`b`; /x/)
+    literals = Noir::JSLexer.new(source).tokenize.select(&.type.in?(:string, :template_literal, :regex))
+    literals.map(&.position).should eq([2, 9, 17])
+    literals.map { |token| source[token.position] }.should eq(['\'', '`', '/'])
+  end
+
+  it "removes escaped line continuations from the actual route value" do
+    ["\n", "\r", "\r\n", "\u2028", "\u2029"].each do |ending|
+      source = "app.get('/items\\#{ending}/list', handler)"
+      literal = Noir::JSLexer.new(source).tokenize.find!(&.type.==(:string))
+      literal.value.should eq("/items/list")
+      literal.position.should eq(8)
+    end
+  end
+
+  it "keeps empty and leading-escape strings aligned on both source paths" do
+    {"''" => "", "'\\\\'" => "\\", "'\\''" => "'", "\"\\\"\"" => "\""}.each do |literal, value|
+      ["", "/* 한 */ "].each do |prefix|
+        source = prefix + literal + ";next"
+        tokens = Noir::JSLexer.new(source).tokenize
+        string = tokens.find!(&.type.==(:string))
+        string.value.should eq(value)
+        string.position.should eq(prefix.size)
+        tokens.last.value.should eq("next")
+        tokens.last.position.should eq(prefix.size + literal.size + 1)
+      end
+    end
+  end
+
+  it "recognizes a leading regex without leaking its quotes into later routes" do
+    source = %(/["']/.test(value); app.get('/live', handler))
+    tokens = Noir::JSLexer.new(source).tokenize
+    tokens.first.type.should eq(:regex)
+    tokens.select(&.type.==(:string)).map(&.value).should eq(["/live"])
+  end
+
+  it "recognizes regex operands after yield and await" do
+    %w[yield await].each do |keyword|
+      tokens = Noir::JSLexer.new("#{keyword} /[\"']/; app.get('/live', handler)").tokenize
+      tokens[1].type.should eq(:regex)
+      tokens.select(&.type.==(:string)).map(&.value).should eq(["/live"])
+    end
+  end
+
+  it "keeps the Unicode sets flag attached to its regex literal" do
+    tokens = Noir::JSLexer.new("const re = /[a-z]/v; next()").tokenize
+    tokens.find!(&.type.==(:regex)).value.should eq("[a-z]\x00v")
+    tokens.select(&.type.==(:identifier)).map(&.value).should eq(%w[re next])
+  end
+
+  it "keeps long unescaped string values and following source positions" do
+    ["a", "한"].each do |unit|
+      text = unit * 20_000
+      tokens = Noir::JSLexer.new("'#{text}';next").tokenize
+      tokens.first.value.should eq(text)
+      tokens.first.position.should eq(0)
+      tokens.last.position.should eq(text.size + 3)
+    end
+  end
+
+  it "keeps raw nested template text and decodes escaped backticks and backslashes" do
+    source = "`a${items.map(i => `x${i}`)}\\`b\\\\c`;next"
+    tokens = Noir::JSLexer.new(source).tokenize
+    tokens.first.value.should eq("a${items.map(i => `x${i}`)}`b\\c")
+    tokens.first.position.should eq(0)
+    tokens.last.value.should eq("next")
+  end
+end

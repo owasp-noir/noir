@@ -1,0 +1,13 @@
+fixture: fixtures/javascript/sveltekit_export_boundaries/
+counts: {techs: 1, endpoints: 8}
+options:
+  include_callee: true
+endpoints:
+  - url: /fallback
+    method: HEAD
+    callees:
+      - {name: respond}
+  - url: /fallback
+    method: DELETE
+    callees:
+      - {name: respond}

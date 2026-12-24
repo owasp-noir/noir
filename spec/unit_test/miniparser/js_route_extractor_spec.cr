@@ -941,6 +941,14 @@ describe Noir::JSRouteExtractor do
   end
 
   describe "strip_js_comments" do
+    it "keeps a leading regex character class from opening a comment" do
+      source = "/[//]/.test(value); // gone\napp.get('/live', handler)"
+      stripped = Noir::JSRouteExtractor.strip_js_comments(source)
+      stripped.should contain("/[//]/.test(value)")
+      stripped.should contain("app.get('/live', handler)")
+      stripped.should_not contain("gone")
+    end
+
     it "ends line comments at every ECMAScript line terminator in JS and TS" do
       {"\n", "\r", "\r\n", "\u2028", "\u2029"}.each do |terminator|
         {"app.get('/live', h);", "@Get('/live')"}.each do |route|

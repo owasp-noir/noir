@@ -1,0 +1,13 @@
+fixture: fixtures/javascript/astro_export_boundaries/
+counts: {techs: 1, endpoints: 10}
+endpoints:
+  - {url: /aliases, method: POST}
+  - {url: /multiple, method: PUT}
+  - {url: /typed, method: GET}
+  - {url: /all, method: GET}
+  - {url: /all, method: POST}
+  - {url: /all, method: PUT}
+  - {url: /all, method: DELETE}
+  - {url: /all, method: PATCH}
+  - {url: /all, method: HEAD}
+  - {url: /all, method: OPTIONS}

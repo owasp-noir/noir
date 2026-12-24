@@ -1,5 +1,5 @@
 fixture: fixtures/javascript/astro/
-counts: {techs: 1, endpoints: 15}
+counts: {techs: 1, endpoints: 17}
 options:
   include_callee: true
 endpoints:
