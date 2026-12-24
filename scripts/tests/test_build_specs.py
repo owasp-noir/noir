@@ -15,7 +15,8 @@ class SpecBuildTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
-                        NOIR_COMPILE_SLOTS="0", NOIR_REBUILD_SPECS="0", CRYSTAL_PATH="")
+                        NOIR_COMPILE_SLOTS="0", NOIR_REBUILD_SPECS="0", CRYSTAL_PATH="",
+                        NOIR_SPEC_DATA_PATH="")
         (self.root / "scripts").mkdir()
         for name in ("justfile", "scripts/compile_gate.sh", "scripts/build_specs.py"):
             shutil.copy(Path(__file__).resolve().parents[2] / name, self.root / name)
@@ -24,11 +25,15 @@ class SpecBuildTest(unittest.TestCase):
         self.write("crystal", """#!/bin/sh
 set -eu
 if [ "$1" = --version ]; then echo "${VERSION:-1}"; exit 0; fi
-[ "$1" = build ] && [ "$2" = spec/suite.cr ] && [ "$3" = -o ] || exit 2
-echo build >> builds
+[ "$1" = build ] && [ "$3" = -o ] || exit 2
+case "$2" in
+  spec/suite.cr|spec/functional_test/data_testers_spec.cr) ;;
+  *) exit 2 ;;
+esac
+echo "$2" >> builds
 cat > "$4" <<'SCRIPT'
 #!/bin/sh
-echo "$@" >> runs
+echo "${NOIR_SPEC_DATA_PATH:-$*}" >> runs
 SCRIPT
 chmod +x "$4"
 case "${ACTION:-}" in
@@ -44,8 +49,8 @@ esac
         path.write_text(text)
         return path
 
-    def build(self, success=True, recipe="spec-build", **env):
-        result = subprocess.run(["just", recipe], cwd=self.root,
+    def build(self, success=True, recipe="spec-build", args=(), **env):
+        result = subprocess.run(["just", recipe, *args], cwd=self.root,
                                 env={**self.env, **env}, capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return len((self.root / "builds").read_text().splitlines())
@@ -63,6 +68,28 @@ esac
             self.assertEqual(self.build(), count, name)
         (self.root / "src/app.cr").unlink()
         self.assertEqual(self.build(), count + 1)
+
+    def test_yaml_testers_share_a_runner_separate_from_the_full_suite(self):
+        def run(name, **kwargs):
+            return self.build(recipe="test-func-one", args=[name], **kwargs)
+
+        first = self.write("spec/functional_test/testers/js/a_spec.yml")
+        second = self.write("spec/functional_test/testers/js/b_spec.yml")
+        self.assertEqual(self.build(), 1)
+        self.assertEqual(run("js/a"), 2)
+        self.assertEqual(run("js/b"), 2)
+        self.assertEqual(self.build(), 2)
+        first.write_text("new expectation")
+        self.write("spec/functional_test/fixtures/js/a/app.cr")
+        self.write("spec/unit_test/example_spec.cr")
+        self.assertEqual(run("js/a"), 2)
+        self.write("spec/support/data_testers.cr")
+        self.assertEqual(run("js/b", success=False, ACTION="fail"), 3)
+        self.assertEqual(run("js/b"), 4)
+        self.assertEqual((self.root / "builds").read_text().splitlines(),
+                         ["spec/suite.cr"] + ["spec/functional_test/data_testers_spec.cr"] * 3)
+        self.assertEqual((self.root / "runs").read_text().splitlines(),
+                         [str(path.relative_to(self.root)) for path in (first, second, first, second)])
 
     def test_partial_last_chunk_invalidates_with_same_size_and_mtime(self):
         path = self.write("src/nested/parser.c", "a" * (256 * 1024) + "b")

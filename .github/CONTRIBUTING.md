@@ -73,7 +73,9 @@ If you expect to run tests many times, build the suite once and filter it. The b
 
 `just test-unit` and `just test-func` run one half of the same suite as `just test`. The first build compiles both halves. To compile only one directory in isolation, use `crystal spec spec/unit_test` or `crystal spec spec/functional_test` (on Linux add `--link-flags=-Wl,--no-export-dynamic`).
 
-On Unix with Python 3 and the default Crystal search path, `just spec-build`, `just test`, `just test-unit`, `just test-func`, `just test-random` and `just test-seed` reuse `bin/noir_spec` when the inputs match. Tests still run on every request. Use `NOIR_REBUILD_SPECS=1 just spec-build` to force compilation, for example after changing system libraries. These recipes always compile when `CRYSTAL_PATH` is set, the input tree contains symbolic links, or Python 3 is unavailable.
+For a YAML tester, `just test-func-one` builds a smaller runner in `bin/noir_data_spec`. It reuses that runner across YAML testers, even when the expectations or fixtures change. Handwritten Crystal testers still compile separately.
+
+On Unix with Python 3 and the default Crystal search path, `just spec-build`, `just test`, `just test-unit`, `just test-func`, `just test-random` and `just test-seed` reuse `bin/noir_spec` when the inputs match. Tests still run on every request. Set `NOIR_REBUILD_SPECS=1` on the recipe you run to force compilation, for example after changing system libraries. These recipes and the YAML runner always compile when `CRYSTAL_PATH` is set, the input tree contains symbolic links, or Python 3 is unavailable.
 
 ```bash
 just spec-build

@@ -85,6 +85,8 @@ jobs:
               - *crystal
               - spec/**
               - scripts/ci_specs.sh
+              - scripts/ci_binary_keys.sh
+              - scripts/tests/test_ci_binary_keys.py
               # Published contracts the specs and the report check read.
               - docs/static/schemas/**
               - scripts/validate_report_schema.sh
@@ -394,6 +396,33 @@ jobs:
         crystal-version: ${{ fromJSON(needs.changes.outputs.test_versions) }}
     steps:
       - uses: actions/checkout@v7
+      # Only main writes linked binaries. Unlike the compiler cache, these
+      # require an exact match, including the runner image and build flags.
+      # Manual runs always exercise both builds.
+      - name: Check binary cache invalidation
+        if: strategy.job-index == 0
+        run: python3 -m unittest scripts.tests.test_ci_binary_keys
+      - name: Identify compiled inputs
+        id: inputs
+        run: |
+          bash scripts/ci_binary_keys.sh >> "$GITHUB_OUTPUT"
+          if [[ -n "$ImageOS" && -n "$ImageVersion" ]]; then
+            echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore spec binary
+        id: spec-cache
+        if: github.event_name != 'workflow_dispatch' && steps.inputs.outputs.image != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: bin/noir_spec
+          key: spec-${{ runner.arch }}-${{ steps.inputs.outputs.image }}-${{ matrix.crystal-version }}-${{ steps.inputs.outputs.spec }}
+      - name: Restore CLI binary
+        id: app-cache
+        if: github.event_name != 'workflow_dispatch' && steps.inputs.outputs.image != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: bin/noir
+          key: cli-${{ runner.arch }}-${{ steps.inputs.outputs.image }}-${{ matrix.crystal-version }}-${{ steps.inputs.outputs.app }}
       - name: Refresh Ubuntu package indexes
         run: sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
       - uses: crystal-lang/install-crystal@v1
@@ -407,6 +436,7 @@ jobs:
           key: shards-${{ runner.os }}-${{ hashFiles('shard.yml', 'shard.lock') }}
       - name: Cache tree-sitter objects
         id: ts-cache
+        if: steps.spec-cache.outputs.cache-hit != 'true' || steps.app-cache.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: |
@@ -425,7 +455,7 @@ jobs:
         # missed), so a hit means the inputs are byte-identical to when these
         # objects were compiled.
         run: find src/ext/tree_sitter -name '*.o' -exec touch {} +
-      # Restored on every run, saved only from main (the save step is at the
+      # Restored when compiling, saved only from main (the save step is at the
       # end of the job). A cache saved by a pull request can be read by that
       # pull request alone, so it only ever helped a second push to the same
       # branch, and each one is 190-250 MB per Crystal version against the
@@ -435,6 +465,7 @@ jobs:
       # version.
       - name: Restore Crystal compiler cache
         id: crystal-cache
+        if: steps.spec-cache.outputs.cache-hit != 'true' || steps.app-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/crystal
@@ -477,6 +508,7 @@ jobs:
       # `just spec-build`, which keeps debug info on purpose.
       - name: Build the spec binary
         id: spec-build
+        if: steps.spec-cache.outputs.cache-hit != 'true'
         # `--no-export-dynamic` is load-bearing, not tidiness. Crystal passes
         # `-rdynamic` so backtraces can symbolize, which exports every Crystal
         # symbol into `.dynsym`. For this binary that was 133,142 entries in
@@ -519,6 +551,7 @@ jobs:
       # Crystal version and never run it.
       - name: Build noir for the CLI specs
         id: app-build
+        if: steps.app-cache.outputs.cache-hit != 'true'
         run: shards build --no-debug --link-flags="-Wl,--no-export-dynamic"
       # Keep two spec processes per runner. The first leg runs independent
       # groups and validates reports. The second checks cross-group state
@@ -529,6 +562,8 @@ jobs:
             ${{ (github.event_name == 'workflow_dispatch' || strategy.job-total == 1) && 'full'
             || strategy.job-index == 0 && 'split' || 'order' }}
         run: |
+          # Missing CLI binaries make the CLI examples pending.
+          test -x ./bin/noir
           # The top-level spec frame has outgrown the Linux default stack.
           ulimit -s 65536
           bash scripts/ci_specs.sh ./bin/noir_spec "$SPEC_MODE"
@@ -538,10 +573,28 @@ jobs:
       # result, so one failure does not hide the other. The report does not
       # depend on the Crystal version, so the first matrix leg is enough.
       - name: Validate JSON reports against the published schema
-        if: always() && steps.app-build.outcome == 'success' && strategy.job-index == 0
+        if: >-
+          always() && strategy.job-index == 0 &&
+          (steps.app-build.outcome == 'success' || steps.app-cache.outputs.cache-hit == 'true')
         run: |
           pipx install check-jsonschema==0.40.0
           scripts/validate_report_schema.sh
+      - name: Save spec binary
+        if: >-
+          github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+          steps.spec-build.outcome == 'success' && steps.spec-cache.outputs.cache-primary-key != ''
+        uses: actions/cache/save@v6
+        with:
+          path: bin/noir_spec
+          key: ${{ steps.spec-cache.outputs.cache-primary-key }}
+      - name: Save CLI binary
+        if: >-
+          github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+          steps.app-build.outcome == 'success' && steps.app-cache.outputs.cache-primary-key != ''
+        uses: actions/cache/save@v6
+        with:
+          path: bin/noir
+          key: ${{ steps.app-cache.outputs.cache-primary-key }}
       - name: Save Crystal compiler cache
         # From main only (a push or a manual run there), and only once both
         # programs were built: a key is written once, so a save after one
