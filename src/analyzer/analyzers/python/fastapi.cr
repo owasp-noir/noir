@@ -583,12 +583,8 @@ module Analyzer::Python
       end
     end
 
-    HELPER_DEF    = /^(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/
-    INCLUDE_PARAM = /\.\s*include_router\s*\(\s*([A-Za-z_]\w*)\s*[,)]/
-
-    # The routers passed, as an argument a function includes into an app or
-    # router (`def add_routers(app, api_router): app.include_router(api_router)`),
-    # at one of that function's call sites.
+    # Identify the parameter passed to include_router within its owning
+    # function, then bind that parameter at the helper's call sites.
     private def routers_handed_to_include_helpers(include_router_map : Hash(::String, Hash(::String, Router)),
                                                   project_roots : Array(::String)) : Set(Tuple(::String, ::String))
       handed = Set(Tuple(::String, ::String)).new
@@ -596,49 +592,30 @@ module Analyzer::Python
       python_source_files.each do |path|
         source = read_file_content(path)
         next unless source.includes?("include_router")
-        lines = source.split("\n")
-        lines.each_with_index do |line, idx|
-          next unless m = line.match(HELPER_DEF)
-          header = join_until_python_call_closes(lines, idx, line)
-          params = split_python_arguments(header.partition('(')[2].rpartition(')')[0]).compact_map do |arg|
-            arg.strip.lstrip('*').match(/\A[A-Za-z_]\w*/).try(&.[0])
-          end
-          indent = m[1].size
-          # The body starts past the signature, whose `) -> None:` may sit
-          # back at the `def`'s indent.
-          body_start = idx
-          while body_start < lines.size && !strip_python_comment(lines[body_start]).rstrip.ends_with?(':')
-            body_start += 1
-          end
-          lines[(body_start + 1)..].each do |body_line|
-            next if body_line.blank?
-            break if body_line.size - body_line.lstrip.size <= indent
-            if (included = body_line.match(INCLUDE_PARAM)) && (position = params.index(included[1]))
-              (helpers[m[2]] ||= [] of Tuple(Int32, ::String)) << {position, included[1]}
-            end
-          end
+        syntax = Noir::PythonSourceIndex.parse(source)
+        syntax.calls.each do |call|
+          next if call.name != "include_router" || call.receiver.empty?
+          scope = call.scope || next
+          function = syntax.function_rows[scope]? || next
+          router = call.argument(0, "router") || next
+          next unless router.kind == "identifier"
+          position = function.params.index { |param| param.name == router.value } || next
+          (helpers[function.name] ||= [] of Tuple(Int32, ::String)) << {position, router.value}
         end
       end
       return handed if helpers.empty?
-      call_re = /(?<![\w.])(?:[A-Za-z_]\w*\.)?(#{helpers.keys.map { |name| Regex.escape(name) }.join('|')})\s*\(/
+      names = Regex.union(helpers.keys)
       python_source_files.each do |path|
         source = read_file_content(path)
-        next unless source.matches?(call_re)
+        next unless source.matches?(names)
         import_modules : Hash(::String, Tuple(::String, Int32))? = nil
-        lines = source.split("\n")
-        lines.each_with_index do |line, idx|
-          next if line.lstrip.starts_with?("def ") || line.lstrip.starts_with?("async def ")
-          next unless call = line.match(call_re)
-          text = join_until_python_call_closes(lines, idx, line)
-          tail = text[(text.index(call[0]) || 0) + call[0].size..]
-          args = split_python_arguments(tail.rpartition(')')[0])
-          helpers[call[1]].each do |position, param|
-            arg = args.find(&.strip.starts_with?("#{param}=")).try(&.partition('=')[2]) ||
-                  (args[position]?.try { |positional| positional.includes?('=') ? nil : positional })
-            name = arg.try(&.strip) || next
-            next unless name.matches?(/\A[A-Za-z_]\w*\z/)
+        Noir::PythonSourceIndex.parse(source).calls.each do |call|
+          bindings = helpers[call.name]? || next
+          bindings.each do |position, param|
+            arg = call.argument(position, param) || next
+            next unless arg.kind == "identifier"
             import_modules ||= find_fastapi_imported_modules(fastapi_base_path_for(path, project_roots), path, source)
-            if target = resolve_router_reference(path, source, import_modules, include_router_map, name)
+            if target = resolve_router_reference(path, source, import_modules, include_router_map, arg.value)
               handed << target.key
             end
           end

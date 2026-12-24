@@ -5,7 +5,7 @@ from versioning import add_routers
 
 app = FastAPI()
 
-add_routers(app, router)
+add_routers(app, api_router = router)
 
 
 def browse(limit: int = 10):
