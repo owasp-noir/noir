@@ -1,3 +1,4 @@
+require "./haskell_helper"
 require "../../../models/analyzer"
 require "../../../miniparsers/haskell_callee_extractor"
 require "set"
@@ -41,12 +42,13 @@ module Analyzer::Haskell
         next unless content.includes?("parseRoutes")
         next if file_role(path, Noir::FileRole::HASKELL_TEST_FILE, content: content).test?
 
-        cleaned = Helper.strip_haskell_comments(content)
-        extract_inline_route_blocks(cleaned).each do |block|
-          process_route_content(path, block[:text], include_callee, handler_bodies, block[:line_offset])
+        syntax = Helper.source_index(content)
+        syntax.each_quasiquote do |name, body, row|
+          next unless name.in?("parseRoutes", "parseRoutesNoCheck")
+          process_route_content(path, body, include_callee, handler_bodies, row - 1)
         end
 
-        extract_external_route_paths(cleaned).each do |relative_path|
+        extract_external_route_paths(syntax.text).each do |relative_path|
           referenced_path = resolve_external_route_path(relative_path, path)
           next unless referenced_path
           next if processed_route_files.includes?(referenced_path)
@@ -110,28 +112,6 @@ module Analyzer::Haskell
 
     private def handler_key(base_path : String, name : String) : HandlerKey
       {base_path, name}
-    end
-
-    # The quasi-quoted route table plus the count of lines that precede it in
-    # the file. The block is processed as a standalone document, so its own
-    # line numbering starts at 1 — without the offset every route declared in
-    # an inline `[parseRoutes| ... |]` was reported at its position *within
-    # the quote*, which for the usual `Foundation.hs` layout pointed at the
-    # module header instead of the route.
-    private alias InlineRouteBlock = NamedTuple(text: String, line_offset: Int32)
-
-    private def extract_inline_route_blocks(content : String) : Array(InlineRouteBlock)
-      blocks = [] of InlineRouteBlock
-
-      content.scan(/\[(?:parseRoutes|parseRoutesNoCheck)\|([\s\S]*?)\|\]/) do |match|
-        next if match.size < 2
-        body_start = match.begin(1) || 0
-        # `line_number_for_index` walks the byte buffer; `content[0...i]` would
-        # copy the whole prefix per block.
-        blocks << {text: match[1], line_offset: line_number_for_index(content, body_start) - 1}
-      end
-
-      blocks
     end
 
     private def extract_external_route_paths(content : String) : Array(String)

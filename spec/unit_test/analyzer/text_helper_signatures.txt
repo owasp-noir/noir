@@ -218,7 +218,7 @@ src/analyzer/analyzers/specification/grpc.cr: private def find_matching_delimite
 # Mask
 src/analyzer/analyzers/haskell/haskell_helper.cr: def strip_haskell_comments(text : String) : String
 src/analyzer/analyzers/haskell/yesod.cr: private def strip_route_comment(line : String) : String
-src/miniparsers/haskell_callee_extractor.cr: private def strip_non_code(source : String) : String
+src/miniparsers/haskell_callee_extractor.cr: def strip_non_code(source : String, quotes : Array(Tuple(Int32, Int32))? = nil) : String
 # Split
 src/analyzer/analyzers/haskell/servant.cr: private def split_head_args(segment : String) : Tuple(String, String)
 src/analyzer/analyzers/haskell/servant.cr: private def split_top_level(input : String, separator : String) : Array(String)

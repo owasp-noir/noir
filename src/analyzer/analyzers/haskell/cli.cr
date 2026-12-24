@@ -1,3 +1,4 @@
+require "./haskell_helper"
 require "../../../models/analyzer"
 require "../../engines/cli_endpoint_support"
 
@@ -5,7 +6,7 @@ module Analyzer::Haskell
   # Surfaces the command-line attack surface of Haskell programs as `cli://`
   # endpoints: optparse-applicative (long/argument/command), turtle
   # (Turtle.Options: optText/optInt/optPath/switch/arg/argText) plus getEnv
-  # reads. Line-scan, merged by URL.
+  # reads. Merged by URL.
   class Cli < Analyzer
     analyzer_for "haskell_cli"
 
@@ -68,14 +69,13 @@ module Analyzer::Haskell
             has_getopt = content.matches?(GETOPT_MARKER)
             # Strip both `--` line comments and nested `{- -}` block comments
             # while preserving line numbers so commented-out options never leak.
-            cleaned = Helper.strip_haskell_comments(content)
+            syntax = Helper.source_index(content)
 
-            cleaned.each_line.with_index do |line, index|
-              line_no = index + 1
+            syntax.each_application do |line, line_no|
               # optparse-applicative defines subcommand option parsers in
               # separate top-level bindings, so a sticky cursor would
               # misattribute later root globals. Scope a `command "x"` only to
-              # options on the SAME line (the common inline shape); otherwise
+              # options in the same application (the common inline shape); otherwise
               # attribute to the root.
               target = root_url
               if cmd = line.match(COMMAND)

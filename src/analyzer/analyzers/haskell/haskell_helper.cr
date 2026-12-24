@@ -1,9 +1,14 @@
+require "../../../miniparsers/haskell_source_index"
 require "../../../models/analyzer"
 
 module Analyzer::Haskell
   # Shared helpers for the Haskell framework analyzers (Scotty, Servant).
   module Helper
     extend self
+
+    def source_index(content : String) : Noir::HaskellSourceIndex
+      Noir::HaskellSourceIndex.new(strip_haskell_comments(content))
+    end
 
     # Blank out `--` line comments and nested `{- -}` block comments while
     # PRESERVING newlines/offsets, so a multi-line comment doesn't collapse
