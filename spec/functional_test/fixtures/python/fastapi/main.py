@@ -32,3 +32,12 @@ def local_status(region: str = Query()):
 @app.get("/main")
 def main():
     return "Hello World"
+
+
+example = """
+@app.get("/documented-only")
+def example_handler(): pass
+"""
+
+
+def ping(): pass
