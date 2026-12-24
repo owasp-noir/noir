@@ -1,6 +1,6 @@
 require "../../../models/analyzer"
 require "../../../miniparsers/groovy_callee_extractor"
-require "../../../utils/groovy_literal_scanner"
+require "../../../miniparsers/groovy_source_index"
 
 module Analyzer::Groovy
   # Grails follows a convention-over-configuration layout where each
@@ -84,15 +84,11 @@ module Analyzer::Groovy
 
     # One precompiled `Regex.union` scan (PCRE2 JIT) replaces the four OR-ed
     # `String#includes?` scans that used to gate every verbless paren-form
-    # mapping match in emit_mapping_endpoints (runs once per match, so a
+    # mapping match in process_url_mappings (runs once per match, so a
     # UrlMappings file with many entries repeats this often). `union`
     # auto-escapes each literal, so this is exactly equivalent to the
     # OR-chain it replaces.
     BODY_ARGS_KEY_RE = Regex.union("controller:", "action:", "view:", "uri:")
-
-    # Opening of a closure-form mapping, `'/path' {`; the body is brace-matched
-    # from the `{` (see emit_mapping_endpoints).
-    CLOSURE_MAPPING_HEADER = /^[ \t]*(['"])([^'"]+)\1\s*\{/m
 
     def analyze
       include_callee = callees_needed?
@@ -129,9 +125,8 @@ module Analyzer::Groovy
     end
 
     private def process_controller(path : String, content : String, include_callee : Bool)
-      cleaned = strip_groovy_comments(content)
-
-      cleaned.scan(/((?:(?:public|protected|private|abstract|final|static)\s+)*)class\s+([A-Z][A-Za-z0-9_]*Controller)\b([^\{]*)\{/) do |match|
+      index = Noir::GroovySourceIndex.new(content)
+      index.code.scan(/((?:(?:public|protected|private|abstract|final|static)\s+)*)class\s+([A-Z][A-Za-z0-9_]*Controller)\b([^\{]*)\{/) do |match|
         modifiers = match[1]
         class_name = match[2]
         extends_clause = match[3]
@@ -142,13 +137,13 @@ module Analyzer::Groovy
         # directly addressable endpoints — skip them.
         next if modifiers.includes?("abstract")
 
-        body_info = extract_braced_block(cleaned, match_end - 1)
-        next unless body_info
-        body, body_start = body_info
-
+        body = index.body(match_end - 1)
+        next unless body
+        body_start = match_end
+        controller = Noir::GroovySourceIndex.new(body)
         controller_name = controller_name_for(class_name)
-        allowed_methods = parse_allowed_methods(body)
-        actions = extract_actions(body)
+        allowed_methods = parse_allowed_methods(controller)
+        actions = extract_actions(controller)
         existing_action_names = actions.map { |a| a[:name] }.to_set
 
         # Inherited actions from a `RestfulController<T>` superclass.
@@ -163,7 +158,7 @@ module Analyzer::Groovy
         end
 
         # Implicit CRUD added by `static scaffold = X`.
-        if has_scaffold?(body)
+        if has_scaffold?(controller.code)
           SCAFFOLD_ACTIONS.each do |scaff|
             next if existing_action_names.includes?(scaff[:name])
             emit_inherited_action(path, content, controller_name,
@@ -264,176 +259,32 @@ module Analyzer::Groovy
 
     alias Action = NamedTuple(name: String, offset: Int32, body: String, body_start: Int32)
 
-    # `\G`: anchored at the byte offset passed to `match_at_byte_index`.
-    # Matched with NO_UTF_CHECK, or PCRE2 revalidates the whole body per
-    # call; the body is built char by char, so it is valid UTF-8.
-    DEF_ACTION_RE       = /\G(public\s+|protected\s+|private\s+)?def\s+([a-z_][A-Za-z0-9_]*)\s*(?:\(|=\s*(?=\{))/
-    TYPED_ACTION_RE     = /\G((?:(?:public|protected|private|static|final|synchronized)\s+)*)([A-Z][A-Za-z0-9_]*(?:\s*<[^<>]+>)?(?:\s*\[\s*\])?)\s+([a-z_][A-Za-z0-9_]*)\s*\([^)]*\)\s*(?:throws\s+[A-Za-z0-9_,\s.]+)?\s*\{/
-    PRIMITIVE_ACTION_RE = /\G((?:(?:public|protected|private|static|final|synchronized)\s+)*)(void|int|long|boolean|byte|short|float|double|char)\s+([a-z_][A-Za-z0-9_]*)\s*\([^)]*\)\s*(?:throws\s+[A-Za-z0-9_,\s.]+)?\s*\{/
+    # Only direct members of the controller can be actions. The source
+    # index has paired the parameter list and body before we inspect the
+    # declaration, including any nested calls in default arguments.
+    ACTION_HEADER = /(?:\A|\s)((?:(?:public|protected|private|static|final|synchronized)\s+)*)(?:def|void|int|long|boolean|byte|short|float|double|char|[A-Z]\w*(?:\s*<[^;{}]+>)?(?:\s*\[\s*\])?)\s+([a-z_]\w*)\s*(?:\(|=\s*\z)/
 
-    # Byte offset of each char of `chars` (plus the end), for matching a
-    # regex in place at a char position of a non-ASCII string.
-    private def char_byte_offsets(chars : Array(Char)) : Array(Int32)
-      offsets = Array(Int32).new(chars.size + 1)
-      offset = 0
-      chars.each do |char|
-        offsets << offset
-        offset += char.bytesize
-      end
-      offsets << offset
-    end
-
-    private def extract_actions(body : String) : Array(Action)
+    private def extract_actions(index : Noir::GroovySourceIndex) : Array(Action)
       actions = [] of Action
-      depth = 0
-      i = 0
-      # `String#[](Int)` walks from byte 0 on every call once `body` holds any
-      # multi-byte UTF-8 char (no cached char->byte index), so indexing it on
-      # every position of this brace-depth scan was O(n) per access -- O(n^2)
-      # overall on a non-ASCII controller body. Materialize once and index
-      # the array instead; char offsets (and thus `action[:offset]`) are
-      # unchanged.
-      chars = body.chars
-      # The action regexes are `\G`-anchored and matched in place at the
-      # current position. Slicing `body[i..]` for every depth-0 char copied
-      # the rest of the body each time: quadratic on a long top-level
-      # line such as a 4000-entry `allowedMethods` map.
-      byte_offsets = body.bytesize == chars.size ? nil : char_byte_offsets(chars)
-
-      while i < chars.size
-        c = chars[i]
-
-        if literal_end = Noir::GroovyLiteralScanner.skip_literal(chars, i)
-          i = literal_end
-          next
-        end
-
-        case c
-        when '{'
-          depth += 1
-          i += 1
-          next
-        when '}'
-          depth -= 1 if depth > 0
-          i += 1
-          next
-        else
-          # fall through
-        end
-
-        if depth == 0
-          byte_i = byte_offsets ? byte_offsets[i] : i
-          # Method form: `def name(...)`
-          # Closure form: `def name = { ... }` — explicitly require the
-          # closure brace via lookahead so plain field assignments like
-          # `def cache = [:]` or `def bookService = new BookService()`
-          # are not mistaken for actions.
-          m = DEF_ACTION_RE.match_at_byte_index(body, byte_i, Noir::TextFile::MATCH_OPTIONS)
-          if m
-            modifier = m[1]?
-            name = m[2]
-            match_size = m[0].size
-            unless nonpublic_modifier?(modifier) || SKIP_ACTION_NAMES.includes?(name) || accessor_name?(name)
-              if action_body = extract_braced_block(body, i + match_size, chars)
-                action_body_text, action_body_start = action_body
-                actions << {name: name, offset: i, body: action_body_text, body_start: action_body_start}
-              end
-            end
-            i += match_size
-            next
-          end
-
-          # Typed-return method form: `<Type> name(...) { ... }`.
-          # Grails 3+ allows actions with explicit return types. We
-          # require the trailing `{` to avoid matching field declarations
-          # like `String name = "x"` or method calls.
-          # Void / primitive-return method form: `void name(...) { ... }`,
-          # `int count(...) { ... }`. Distinct from the uppercase-return
-          # pattern to avoid colliding with field declarations and `def`
-          # actions.
-          if m2 = TYPED_ACTION_RE.match_at_byte_index(body, byte_i, Noir::TextFile::MATCH_OPTIONS) ||
-                  PRIMITIVE_ACTION_RE.match_at_byte_index(body, byte_i, Noir::TextFile::MATCH_OPTIONS)
-            name = m2[3]
-            match_size = m2[0].size
-            unless nonpublic_modifier?(m2[1]?) || SKIP_ACTION_NAMES.includes?(name) || accessor_name?(name)
-              if action_body = extract_braced_block(body, i + match_size - 1, chars)
-                action_body_text, action_body_start = action_body
-                actions << {name: name, offset: i, body: action_body_text, body_start: action_body_start}
-              end
-            end
-            i += match_size
-            next
-          end
-        end
-
-        i += 1
-      end
-
-      # De-duplicate while preserving order (multiple matches can occur if
-      # a closure-style action is followed by a method-style override).
       seen = Set(String).new
-      actions.select do |entry|
-        if seen.includes?(entry[:name])
-          false
-        else
-          seen << entry[:name]
-          true
-        end
+      index.statements.each do |statement|
+        next if statement.scope
+        open = statement.block
+        next unless open && (match = statement.code.match(ACTION_HEADER))
+        name = match[2]
+        next if nonpublic_modifier?(match[1]) || SKIP_ACTION_NAMES.includes?(name) || accessor_name?(name)
+        body = index.body(open)
+        next unless body && seen.add?(name)
+        actions << {name: name, offset: statement.start, body: body, body_start: open + 1}
       end
+      actions
     end
 
-    private def parse_allowed_methods(body : String) : Hash(String, Array(String))
+    private def parse_allowed_methods(index : Noir::GroovySourceIndex) : Hash(String, Array(String))
       mapping = {} of String => Array(String)
-      header = body.match(/static\s+allowedMethods\s*=\s*\[/)
+      header = index.code.match(/static\s+allowedMethods\s*=\s*\[/)
       return mapping unless header
-      header_end = header.end(0)
-      return mapping unless header_end
-
-      depth = 1
-      i = header_end
-      # Same non-ASCII O(n) `String#[]` concern as elsewhere in this file:
-      # materialize once and index the array instead of re-indexing `body`.
-      chars = body.chars
-      while i < chars.size && depth > 0
-        c = chars[i]
-        case c
-        when '['
-          depth += 1
-        when ']'
-          depth -= 1
-          break if depth == 0
-        else
-          # ignore
-        end
-        i += 1
-      end
-      return mapping if depth != 0
-      inner = body[header_end...i]
-      buffer = String::Builder.new
-      entries = [] of String
-      list_depth = 0
-      inner.each_char do |ch|
-        case ch
-        when '['
-          list_depth += 1
-          buffer << ch
-        when ']'
-          list_depth -= 1 if list_depth > 0
-          buffer << ch
-        when ','
-          if list_depth == 0
-            entries << buffer.to_s
-            buffer = String::Builder.new
-          else
-            buffer << ch
-          end
-        else
-          buffer << ch
-        end
-      end
-      tail = buffer.to_s.strip
-      entries << tail unless tail.empty?
-
+      entries = index.arguments(header.end(0) - 1)
       entries.each do |entry|
         pair = entry.strip
         next if pair.empty?
@@ -458,179 +309,43 @@ module Analyzer::Groovy
       end
     end
 
+    MAPPING = /\A(?:name\s+[A-Za-z_]\w*\s*:\s*)?(?:(get|post|put|delete|patch|head|options)\s+)?(['"])([^'"]+)\2\s*(\(|\z)/
+    GROUP   = /\Agroup\s*(?:\(\s*)?(['"])([^'"]+)\1\s*\)?\s*,?\s*\z/
+
     private def process_url_mappings(path : String, content : String)
-      cleaned = strip_groovy_comments(content)
-      emit_mapping_endpoints(path, content, cleaned, "")
-    end
-
-    # Recursively walks a URL mappings closure body, surfacing endpoints
-    # for every recognized DSL form. `prefix` accumulates `group` blocks
-    # so nested mappings inherit the outer URL prefix.
-    private def emit_mapping_endpoints(path : String, content : String,
-                                       text : String, prefix : String, base_offset : Int32 = 0)
-      # `text` may be a group-body SUBSTRING; base_offset is its start offset in
-      # `content` so match offsets resolve to real file line numbers.
-      remaining = consume_groups(path, content, text, prefix, base_offset)
-
-      # Verb-prefixed mappings: `get '/users'(controller: ..., action: ...)`.
-      # An optional `name <id>:` prefix names the mapping for reverse URL
-      # lookup; it does not affect the URL itself but must be tolerated
-      # so we don't drop the endpoint.
-      pattern = /(?:\bname\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*)?\b(get|post|put|delete|patch|head|options)\s+(['"])([^'"]+)\2\s*\((.*?)\)/m
-      remaining.scan(pattern) do |match|
-        verb = match[1].upcase
-        url_pattern = prefix + match[3]
-        # Every form below takes its line from the opening quote of the URL
-        # literal, which is the one token guaranteed to sit on the mapping's
-        # own line. `match.begin(0)` does not: the optional `name <id>:` prefix
-        # is separated by `\s*`, so `name reports:` on the line above pulls the
-        # reported line up with it.
-        line = line_number_for_index(content, base_offset + (match.begin(2) || 0))
-        @result << Endpoint.new(translate_pattern(url_pattern), verb,
-          Noir::URLPath.params(strip_format_suffix(url_pattern), Noir::URLPath::DOLLAR_OPTIONAL_BRACES),
-          Details.new(PathInfo.new(path, line)))
-      end
-
-      # Verbless paren-form: `'/path'(controller: ..., action: ...,
-      # method: 'POST')`, the `(resources: 'name')` / `(resource: 'name')`
-      # REST shortcut, and `'/path'(uri: '/some/where')` redirect-style
-      # mappings.
-      # `^` is already line-anchored (`/m`), so the `(?:^|\n)\s*` this
-      # replaces only added a consumed leading newline — which made
-      # `match.begin(0)` the END of the previous line, with greedy `\s*` then
-      # swallowing every blank and comment-blanked line after it.
-      simple_pattern = /^[ \t]*(?:name\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*)?(['"])([^'"]+)\1\s*\(([^)]*?)\)/m
-      remaining.scan(simple_pattern) do |match|
-        # Response-code mappings (`"404"(...)`, `"500"(...)`) reuse the same
-        # paren-form syntax but the "path" is an HTTP status code, not a URL.
-        # They are error-page handlers, not addressable endpoints.
-        next if status_code_mapping?(match[2])
-
-        url_pattern = prefix + match[2]
-        body_args = match[3]
-        line = line_number_for_index(content, base_offset + (match.begin(1) || 0))
-
-        if body_args.match(/\bresources:\s*['"]/)
-          RESOURCES_ENDPOINTS.each do |ep|
-            full = url_pattern + ep[:suffix]
-            @result << Endpoint.new(translate_pattern(full), ep[:method],
-              Noir::URLPath.params(strip_format_suffix(full), Noir::URLPath::DOLLAR_OPTIONAL_BRACES),
-              Details.new(PathInfo.new(path, line)))
-          end
+      index = Noir::GroovySourceIndex.new(content)
+      prefixes = {} of Int32 => String
+      index.statements.each do |statement|
+        prefix = statement.scope.try { |scope| prefixes[scope]? } || ""
+        if (open = statement.block) && (group = statement.text.match(GROUP))
+          prefixes[open] = prefix + group[2]
           next
         end
-
-        # Singular `resource:` (single REST resource — no list endpoint,
-        # no `:id`-keyed entries). Common in Grails for singleton resources.
-        if body_args.match(/\bresource:\s*['"]/)
-          {"GET", "POST", "PUT", "PATCH", "DELETE"}.each do |verb|
-            @result << Endpoint.new(translate_pattern(url_pattern), verb,
-              Noir::URLPath.params(strip_format_suffix(url_pattern), Noir::URLPath::DOLLAR_OPTIONAL_BRACES),
-              Details.new(PathInfo.new(path, line)))
-          end
-          next
-        end
-
-        next unless body_args.matches?(BODY_ARGS_KEY_RE)
-
-        # A trailing closure block may declare per-verb action dispatch via
-        # `action = [GET: "show", PUT: "apiUpdate"]`. When present, surface one
-        # endpoint per HTTP verb rather than the single GET fallback.
-        verbs = action_map_verbs_after(remaining, match.end(0))
-        if verbs
-          verbs.each do |verb|
-            @result << Endpoint.new(translate_pattern(url_pattern), verb,
-              Noir::URLPath.params(strip_format_suffix(url_pattern), Noir::URLPath::DOLLAR_OPTIONAL_BRACES),
-              Details.new(PathInfo.new(path, line)))
-          end
-          next
-        end
-
-        verb = extract_method_arg(body_args) || "GET"
-        @result << Endpoint.new(translate_pattern(url_pattern), verb,
-          Noir::URLPath.params(strip_format_suffix(url_pattern), Noir::URLPath::DOLLAR_OPTIONAL_BRACES),
-          Details.new(PathInfo.new(path, line)))
-      end
-
-      # Closure-form mapping: `'/path' { controller = 'foo'; method = 'POST' }`.
-      # The body is brace-matched, not cut at the first `}`: `controller =
-      # { "x" }` nests a closure, and the `action = [POST: "save"]` verb map
-      # that follows it must still be read.
-      remaining_chars : Array(Char)? = nil
-      remaining.scan(CLOSURE_MAPPING_HEADER) do |match|
-        next if status_code_mapping?(match[2])
-        url_pattern = prefix + match[2]
-        chars = (remaining_chars ||= remaining.chars)
-        braced = extract_braced_block(remaining, match.end(0) - 1, chars)
-        next unless braced
-        body_block = braced[0]
-        next unless body_block.match(/\b(controller|action|method|view)\s*=/)
-        line = line_number_for_index(content, base_offset + (match.begin(1) || 0))
-        verbs = action_map_verbs(body_block) || [extract_method_assignment(body_block) || "GET"]
-        verbs.each do |verb|
-          @result << Endpoint.new(translate_pattern(url_pattern), verb,
-            Noir::URLPath.params(strip_format_suffix(url_pattern), Noir::URLPath::DOLLAR_OPTIONAL_BRACES),
-            Details.new(PathInfo.new(path, line)))
+        match = statement.text.match(MAPPING)
+        next unless match
+        next if status_code_mapping?(match[3])
+        pattern = prefix + match[3]
+        line = index.offsets.line(statement.start + match.begin(2))
+        closure = statement.block.try { |pos| index.body(pos) }
+        args = match[4] == "(" ? index.body(statement.start + match.end(0) - 1) : nil
+        if verb = match[1]?
+          emit_mapping(path, line, pattern, verb.upcase) if args || closure
+        elsif args && args.matches?(/\bresources:\s*['"]/)
+          RESOURCES_ENDPOINTS.each { |ep| emit_mapping(path, line, pattern + ep[:suffix], ep[:method]) }
+        elsif args && args.matches?(/\bresource:\s*['"]/)
+          %w[GET POST PUT PATCH DELETE].each { |method| emit_mapping(path, line, pattern, method) }
+        elsif args.try(&.matches?(BODY_ARGS_KEY_RE)) || closure.try(&.matches?(/\b(controller|action|method|view)\s*=/))
+          verbs = closure.try { |body| action_map_verbs(body) }
+          fallback = args.try { |body| extract_method_arg(body) } || closure.try { |body| extract_method_assignment(body) }
+          (verbs || [fallback || "GET"]).each { |method| emit_mapping(path, line, pattern, method) }
         end
       end
     end
 
-    # Finds every `group "/prefix", { ... }` block, recursively emits
-    # endpoints from its body with the prefix applied, and returns a
-    # copy of `text` with those blocks blanked out so the caller's
-    # subsequent regex passes do not double-process them.
-    private def consume_groups(path : String, content : String,
-                               text : String, prefix : String, base_offset : Int32 = 0) : String
-      mutable = text
-      cursor = 0
-      while m = mutable.match(/group\s+(['"])([^'"]+)\1\s*,?\s*\{/, cursor)
-        group_prefix = m[2]
-        match_start = m.begin(0)
-        match_end = m.end(0)
-        break unless match_start && match_end
-
-        open_brace = match_end - 1 # position of `{`
-        close_brace = find_matching_brace(mutable, open_brace)
-
-        if close_brace
-          block_body = mutable[(open_brace + 1)...close_brace]
-          emit_mapping_endpoints(path, content, block_body, prefix + group_prefix, base_offset + open_brace + 1)
-          replacement = " " * (close_brace + 1 - match_start)
-          mutable = mutable[0...match_start] + replacement + mutable[(close_brace + 1)..]
-          cursor = match_start + replacement.size
-        else
-          cursor = match_end
-        end
-      end
-      mutable
-    end
-
-    private def find_matching_brace(text : String, open_idx : Int32) : Int32?
-      # Same non-ASCII O(n) `String#[]` concern as elsewhere in this file:
-      # materialize once and index the array instead of re-indexing `text`.
-      chars = text.chars
-      return unless open_idx < chars.size && chars[open_idx] == '{'
-      depth = 1
-      i = open_idx + 1
-      while i < chars.size && depth > 0
-        if literal_end = Noir::GroovyLiteralScanner.skip_literal(chars, i)
-          i = literal_end
-          next
-        end
-
-        c = chars[i]
-        case c
-        when '{'
-          depth += 1
-        when '}'
-          depth -= 1
-          return i if depth == 0
-        else
-          # ignore
-        end
-        i += 1
-      end
-      nil
+    private def emit_mapping(path : String, line : Int32, pattern : String, method : String)
+      @result << Endpoint.new(translate_pattern(pattern), method,
+        Noir::URLPath.params(strip_format_suffix(pattern), Noir::URLPath::DOLLAR_OPTIONAL_BRACES),
+        Details.new(PathInfo.new(path, line)))
     end
 
     private def extract_method_assignment(body : String) : String?
@@ -652,24 +367,6 @@ module Analyzer::Groovy
     # error pages, not routable endpoints, so they must not be surfaced.
     private def status_code_mapping?(raw : String) : Bool
       raw.matches?(/\A\d{3}\z/)
-    end
-
-    # Parses the `action = [GET: "show", PUT: "apiUpdate"]` per-verb dispatch
-    # map from a closure block that trails a paren-form mapping. `match_end`
-    # is the offset just past the closing `)` of the paren form; we only look
-    # ahead when the very next token is the opening `{` of that block.
-    private def action_map_verbs_after(text : String, match_end : Int32?) : Array(String)?
-      return unless match_end
-      return if match_end >= text.size
-
-      lead = text[match_end..].match(/\A\s*\{/)
-      return unless lead
-
-      brace_pos = match_end + (lead.end(0) || 1) - 1
-      close = find_matching_brace(text, brace_pos)
-      return unless close
-
-      action_map_verbs(text[(brace_pos + 1)...close])
     end
 
     # The HTTP verbs of an `action = [GET: "show", PUT: "apiUpdate"]` map in a
@@ -698,115 +395,6 @@ module Analyzer::Groovy
     # (`.json`, `.xml`), not an actual path component.
     private def strip_format_suffix(pattern : String) : String
       pattern.gsub(/\(\.\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\)\??/, "")
-    end
-
-    # `chars` is `text.chars`; a caller extracting many blocks from one
-    # text passes it in rather than re-materializing it per block.
-    private def extract_braced_block(text : String, start : Int32, chars : Array(Char) = text.chars) : Tuple(String, Int32)?
-      # Same non-ASCII O(n) `String#[]` concern as elsewhere in this file:
-      # index the char array instead of re-indexing `text`.
-      i = start
-      while i < chars.size && chars[i] != '{'
-        i += 1
-      end
-      return if i >= chars.size
-
-      body_start = i + 1
-      depth = 1
-      i += 1
-
-      while i < chars.size && depth > 0
-        if literal_end = Noir::GroovyLiteralScanner.skip_literal(chars, i)
-          i = literal_end
-          next
-        end
-
-        c = chars[i]
-        case c
-        when '{'
-          depth += 1
-        when '}'
-          depth -= 1
-          break if depth == 0
-        else
-          # ignore
-        end
-        i += 1
-      end
-
-      return if depth != 0
-      # Joined from `chars`: slicing a non-ASCII `text` by char index
-      # rescans it from the head, once per action.
-      {chars[body_start...i].join, body_start}
-    end
-
-    private def strip_groovy_comments(text : String) : String
-      result = String::Builder.new
-      # This walks the *entire* file once per analyzed controller/mappings
-      # file. `String#[](Int)` walks from byte 0 on every call once `text`
-      # holds any multi-byte UTF-8 char (no cached char->byte index), so
-      # per-char indexing here was O(n) per access -- O(n^2) overall on a
-      # non-ASCII source file. Materialize once and index the array instead
-      # (including inside `append_source_range`, which copies a literal's
-      # span and would otherwise be its own O(n^2) hot spot on a large
-      # string literal).
-      chars = text.chars
-      size = chars.size
-      i = 0
-
-      while i < size
-        c = chars[i]
-
-        if literal_end = Noir::GroovyLiteralScanner.skip_literal(chars, i)
-          append_source_range(result, chars, i, literal_end)
-          i = literal_end
-          next
-        end
-
-        if i + 1 < size && c == '/' && chars[i + 1] == '/'
-          result << ' '
-          result << ' '
-          i += 2
-          while i < size && chars[i] != '\n'
-            result << ' '
-            i += 1
-          end
-          if i < size
-            result << chars[i]
-            i += 1
-          end
-          next
-        end
-
-        if i + 1 < size && c == '/' && chars[i + 1] == '*'
-          result << ' '
-          result << ' '
-          i += 2
-          while i + 1 < size && !(chars[i] == '*' && chars[i + 1] == '/')
-            result << (chars[i] == '\n' ? '\n' : ' ')
-            i += 1
-          end
-          if i + 1 < size
-            result << ' '
-            result << ' '
-            i += 2
-          end
-          next
-        end
-
-        result << c
-        i += 1
-      end
-
-      result.to_s
-    end
-
-    private def append_source_range(result : String::Builder, chars : Array(Char), start : Int32, finish : Int32)
-      index = start
-      while index < finish && index < chars.size
-        result << chars[index]
-        index += 1
-      end
     end
   end
 end
