@@ -20,7 +20,8 @@ module Analyzer::Crystal
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
 
-      lines = mask_crystal_heredocs(read_file_content(path).lines)
+      source = Noir::CrystalSourceIndex.new(read_file_content(path))
+      lines = source.lines
 
       include_callee = callees_needed?
       last_endpoint = Endpoint.new("", "")
@@ -57,14 +58,14 @@ module Analyzer::Crystal
         inferred = infer_lucky_action_route(stripped, current_class)
         endpoint = inferred ? Endpoint.new(inferred[1], inferred[0]) : line_to_endpoint(line)
         if !endpoint.method.empty? && valid_crystal_route_path?(endpoint.url)
-          endpoint.details = Details.new(PathInfo.new(path, index + 1))
+          endpoint.details = Details.new(PathInfo.new(path, source.rows[index]))
           pending_params.each { |p| endpoint.push_param(p) }
           pending_params.clear
           route_body_end = -1
-          if (include_callee || endpoint.url.includes?("/:")) && (block = extract_crystal_do_block(lines, index))
+          if (include_callee || endpoint.url.includes?("/:")) && (block = source.body(index, true))
             body, first_line = block
             # Reads in helpers after this block have no definite route binding.
-            route_body_end = first_line - 1 + body.count('\n')
+            route_body_end = (source.ends[index]? || index) - 1
             if include_callee
               callees = Noir::CrystalCalleeExtractor.callees_for_body(body, path, first_line)
               attach_crystal_callees(endpoint, callees)

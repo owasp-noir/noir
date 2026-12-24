@@ -27,68 +27,30 @@ module Analyzer::Crystal
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
 
-      lines = mask_crystal_heredocs(read_file_content(path).lines)
+      source = Noir::CrystalSourceIndex.new(read_file_content(path))
+      lines = source.lines
 
       last_endpoints = [] of Endpoint
 
-      # Indent-based tracking for `case ... request.path` (and similar) blocks so that
-      # bare `when "/..."` only produces endpoints when it is actually a route guard.
-      # This prevents false positives from unrelated `case` statements (e.g. on enums,
-      # strings, or other values) that happen to contain path-like literals.
-      # Pattern mirrors the namespace/scope indent stacks used in kemal/grip/lucky/etc.
-      path_case_stack = [] of NamedTuple(indent: Int32, column: Int32, branch_indent: Int32?)
+      path_cases = [] of Tuple(Int32, Int32)
       lines = as_context_receiver(lines)
       param_lines = crystal_param_lines(lines)
-
-      lines.each_with_index do |line, index|
-        raw = line
-        stripped = Noir::CrystalCalleeExtractor.strip_comment(line)
-        indent = raw.size - raw.lstrip.size
-
-        # Enter a request.path case, as a statement or as a value
-        # (`body = case ctx.request.path`, `return case ...`, `print(case ...`).
-        # Its `end` sits under `case` (formatter layout) or at the line's
-        # indent, so the scope keeps both columns. A case that also ends on
-        # this line closes once the line is scanned.
-        one_line_case = false
-        if stripped.includes?("case") && (case_match = stripped.match(PATH_CASE_RE)) &&
-           crystal_code_position?(stripped, case_match.begin(1)) &&
-           (request_match = stripped.match(REQUEST_PATH_RE)) && crystal_code_position?(stripped, request_match.begin(0))
-          case_column = case_match.begin(1)
-          path_case_stack << {indent: indent, column: case_column, branch_indent: nil}
-          one_line_case = stripped[case_column..].matches?(END_WORD_RE)
+      lines.each_with_index do |stripped, index|
+        while (active = path_cases.last?) && active[0] < index
+          path_cases.pop
+          last_endpoints.clear if last_endpoints.size > 1
         end
-
-        # Pop scopes on an `end` under their `case`, or dedented to or past
-        # the line that opened them.
-        unless path_case_stack.empty?
-          if end_match = stripped.match(/^(\s*)end\b/)
-            end_indent = end_match[1].size
-            while (open_case = path_case_stack.last?) &&
-                  (end_indent == open_case[:column] || end_indent <= open_case[:indent])
-              path_case_stack.pop
-              last_endpoints.clear if last_endpoints.size > 1
-            end
-          end
+        if (case_match = stripped.match(PATH_CASE_RE)) &&
+           crystal_code_position?(stripped, case_match.byte_begin(1)) &&
+           (request_match = stripped.match(REQUEST_PATH_RE)) && crystal_code_position?(stripped, request_match.byte_begin(0))
+          path_cases << {source.ends[index]? || index, source.depths[index]}
         end
-
-        if (open_case = path_case_stack.last?) && stripped.matches?(PATH_BRANCH_RE)
-          same_level = if branch_indent = open_case[:branch_indent]
-                         indent == branch_indent
-                       else
-                         indent == open_case[:indent] || indent == open_case[:column]
-                       end
-          if same_level
-            path_case_stack[-1] = {indent: open_case[:indent], column: open_case[:column], branch_indent: indent}
-            last_endpoints.clear
-          end
-        end
-
-        line_endpoints = line_to_endpoints(stripped, !path_case_stack.empty?)
-        path_case_stack.pop if one_line_case
+        in_path_case = path_cases.last?.try { |scope| scope[1] == source.depths[index] } || false
+        last_endpoints.clear if in_path_case && stripped.matches?(PATH_BRANCH_RE)
+        line_endpoints = line_to_endpoints(stripped, in_path_case)
         line_endpoints.select! { |endpoint| valid_crystal_route_path?(endpoint.url) }
         unless line_endpoints.empty?
-          details = Details.new(PathInfo.new(path, index + 1))
+          details = Details.new(PathInfo.new(path, source.rows[index]))
           line_endpoints.map! do |endpoint|
             endpoint.details = details
             endpoint
@@ -101,7 +63,6 @@ module Analyzer::Crystal
         unless param.name.empty?
           last_endpoints.each(&.push_param(param))
         end
-        last_endpoints.clear if one_line_case && last_endpoints.size > 1
       end
 
       endpoints

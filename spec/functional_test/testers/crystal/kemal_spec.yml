@@ -1,5 +1,5 @@
 fixture: fixtures/crystal/kemal/
-counts: {techs: 1, endpoints: 12}
+counts: {techs: 1, endpoints: 14}
 endpoints:
   - url: "/"
     method: "GET"
@@ -48,4 +48,10 @@ endpoints:
   - url: "/1.html"
     method: "GET"
   - url: "/2.html"
+    method: "GET"
+  - url: "/api/wrapped"
+    method: "GET"
+    params:
+      - {name: "q", type: "query"}
+  - url: "/outside"
     method: "GET"
