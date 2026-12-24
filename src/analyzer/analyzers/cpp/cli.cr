@@ -129,54 +129,54 @@ module Analyzer::Cpp
         line_no = statement.row
 
         # CLI11 variables: `CLI::App app{...}` -> root; `auto* x = ....add_subcommand("y")` -> sub.
-        if m = line.match(APP_DECL)
+        if m = statement.code_match(APP_DECL)
           var_urls[m[1]] = root_url
         end
-        if m = line.match(SUBCOMMAND_VAR)
+        if m = statement.code_match(SUBCOMMAND_VAR)
           url = "#{root_url}/#{m[2]}"
           var_urls[m[1]] = url
           current_url = url
           fetch_endpoint(endpoints, url, path, line_no)
-        elsif m = line.match(SUBCOMMAND)
+        elsif m = statement.code_match(SUBCOMMAND)
           current_url = "#{root_url}/#{m[1]}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
 
         # CLI11 add_option("-p,--port" | "config") / add_flag("-v,--verbose"),
         # attributed by the receiver variable.
-        if m = line.match(ADD_OPTION)
+        if m = statement.code_match(ADD_OPTION)
           push_named(endpoints, var_urls[m[1]]? || current_url, path, line_no, m[2])
         end
-        if m = line.match(ADD_FLAG)
+        if m = statement.code_match(ADD_FLAG)
           name = opt_long(m[2])
           fetch_endpoint(endpoints, var_urls[m[1]]? || current_url, path, line_no).push_param(Param.new(name, "", "flag")) unless name.empty?
         end
 
         # getopt_long struct option entries + short spec (root flags).
-        if m = line.match(LONG_OPT_ENTRY)
+        if m = statement.code_match(LONG_OPT_ENTRY)
           fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
         end
-        if m = line.match(GETOPT_CALL)
+        if m = statement.code_match(GETOPT_CALL)
           parse_getopt_short(m[1], fetch_endpoint(endpoints, root_url, path, line_no))
         end
 
         # cxxopts / boost::program_options option pairs — `scan` so every pair
         # on a chained line is captured.
-        in_opts_block = true if line.matches?(OPTS_CALL)
+        in_opts_block = true if statement.code_match(OPTS_CALL)
         if in_opts_block
-          line.scan(OPTS_PAIR) do |om|
+          Noir::CppCalleeExtractor.each_code_match(line, OPTS_PAIR) do |om|
             name = opt_long(om[1])
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(name, "", "flag")) unless name.empty?
           end
         end
-        in_opts_block = false if in_opts_block && line.includes?(";")
+        in_opts_block = false if in_opts_block && line.ends_with?(';')
 
         # p-ranav/argparse add_argument("-v","--verbose") / add_argument("input"),
         # attributed by the receiver variable. Strict lookup: a receiver that
         # `resolve_argparse_vars` never bound to a root/subcommand url (e.g. a
         # parser built by an unrelated helper function) is dropped rather than
         # falling back to the file's root — no stray-match root fallback.
-        if m = line.match(ARGPARSE_ADD_ARG)
+        if m = statement.code_match(ARGPARSE_ADD_ARG)
           if url = argparse_var_urls[m[1]]?
             raw = m[3]? ? "#{m[2]},#{m[3]}" : m[2]
             push_named(endpoints, url, path, line_no, raw)
@@ -184,7 +184,7 @@ module Analyzer::Cpp
         end
 
         # gflags.
-        if m = line.match(GFLAGS_DEF)
+        if m = statement.code_match(GFLAGS_DEF)
           fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
         end
 
@@ -196,13 +196,13 @@ module Analyzer::Cpp
         # raw argv positionals. `scan` so every argv[N] on one line surfaces
         # and the argv[0]-program-name skip is applied per index, not just to
         # the first match (`execl(argv[0], argv[1], ...)` must still yield arg1).
-        line.scan(ARGV_IDX) do |am|
+        Noir::CppCalleeExtractor.each_code_match(line, ARGV_IDX) do |am|
           next if am[1] == "0"
           fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{am[1]}", "", "argument"))
         end
 
         if emit_env
-          line.scan(GETENV) do |em|
+          Noir::CppCalleeExtractor.each_code_match(line, GETENV) do |em|
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
         end
@@ -230,14 +230,13 @@ module Analyzer::Cpp
       parse_vars = [] of String
 
       lines.each do |statement|
-        line = statement.text
-        if m = line.match(ARGPARSE_DECL)
+        if m = statement.code_match(ARGPARSE_DECL)
           declared[m[1]] = m[2] unless declared.has_key?(m[1])
         end
-        if m = line.match(ARGPARSE_SUBPARSER)
+        if m = statement.code_match(ARGPARSE_SUBPARSER)
           links << {m[1], m[2], statement.row}
         end
-        if m = line.match(ARGPARSE_PARSE)
+        if m = statement.code_match(ARGPARSE_PARSE)
           parse_vars << m[1]
         end
       end
@@ -286,7 +285,8 @@ module Analyzer::Cpp
       # the array allocation at all.
       chars = nil
 
-      while offset <= line.size && (m = line.match(ABSL_FLAG_MARK, offset))
+      Noir::CppCalleeExtractor.each_code_match(line, ABSL_FLAG_MARK) do |m|
+        next if m.begin(0) < offset
         chars ||= line.chars
         args_start = m.end
         fields = [] of String

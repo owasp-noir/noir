@@ -6,7 +6,13 @@ module Noir::CppCallParser
   extend self
 
   record Call, arguments : Array(String), finish : Int32
-  record Statement, text : String, row : Int32
+  record Statement, text : String, row : Int32 do
+    # Keep quoted argument values, but require the match to start in code.
+    def code_match(pattern : Regex) : Regex::MatchData?
+      CppCalleeExtractor.each_code_match(text, pattern) { |match| return match }
+      nil
+    end
+  end
 
   def parse(source : String, open : Int32, limit : Int32 = source.bytesize) : Call?
     finish = CppCalleeExtractor.find_matching_delimiter(source, open, '(', ')', limit) || return
