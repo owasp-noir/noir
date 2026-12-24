@@ -1,0 +1,201 @@
+require "../minilexers/swift_lexer"
+require "../utils/top_level_split"
+
+module Noir
+  # A call may own both a parenthesized argument list and a trailing
+  # closure. Index them by character position in SwiftLexer's aligned views
+  # so a chain can continue after either closing delimiter.
+  class SwiftSourceIndex
+    record Argument, label : String?, text : String do
+      def literal : String?
+        text[1...-1] if text.size >= 2 && text.starts_with?('"') && text.ends_with?('"')
+      end
+    end
+
+    record Call, name : String, receiver : String, start : Int32, row : Int32, scope : Int32?,
+      previous : Int32?, assignment : String?, arguments : String, args : Array(Argument),
+      body : Int32?, finish : Int32, declaration : Bool do
+      def argument(label : String) : String?
+        args.find { |arg| arg.label == label }.try(&.text)
+      end
+    end
+
+    getter calls = [] of Call
+    getter parents = {} of Int32 => Int32?
+    getter types = {} of Int32 => String
+    getter lexer : SwiftLexer
+    @code : Array(Char)
+    @masked : Array(Char)
+    @rows = [0]
+    @close = {} of Int32 => Int32
+    @by_end = {} of Int32 => Int32
+    @scopes = [] of Int32
+
+    def initialize(source : String)
+      @lexer = SwiftLexer.for(source)
+      @masked = @lexer.masked
+      @code = @lexer.code_source.chars
+      openings = [] of Int32
+      scope = nil.as(Int32?)
+      @masked.each_with_index do |char, i|
+        case char
+        when '\n' then @rows << i + 1
+        when '(', '[', '{'
+          openings << i
+          if char == '{'
+            @parents[i] = scope
+            scope = i
+            @scopes << i
+          end
+        when ')', ']', '}'
+          if start = openings.pop?
+            @close[start] = i
+            scope = @parents[start]? if char == '}'
+          end
+        end
+      end
+      @lexer.masked_source.scan(/\b(?:struct|class|actor|enum|extension)\s+([A-Za-z_]\w*)[^{};]*\{/) do |match|
+        @types[match.end - 1] = match[1]
+      end
+      @lexer.masked_source.scan(/\b([A-Za-z_]\w*)\s*(?:<[^{};()]*>\s*)?[(\{]/) do |match|
+        name = match[1]
+        next if name.in?("if", "guard", "for", "switch", "while", "catch", "else", "do", "in")
+        read_call(name, match.begin, match.end - 1)
+      end
+    end
+
+    def row(offset : Int32) : Int32
+      (@rows.bsearch_index { |start| start > offset } || @rows.size) - 1
+    end
+
+    def scope_at(offset : Int32) : Int32?
+      i = (@scopes.bsearch_index { |start| start >= offset } || @scopes.size) - 1
+      return if i < 0
+      scope = @scopes[i].as(Int32?)
+      while scope && (@close[scope]? || @code.size) < offset
+        scope = parents[scope]?
+      end
+      scope
+    end
+
+    def enclosing_type(scope : Int32?) : String?
+      while scope
+        if name = types[scope]?
+          return name
+        end
+        scope = parents[scope]?
+      end
+    end
+
+    def body(open : Int32) : Tuple(String, Int32)
+      finish = @close[open]? || @code.size
+      {@code[(open + 1)...finish].join, row(open) + 1}
+    end
+
+    def closure_param(open : Int32) : String
+      header = @masked[open, Math.min(160, @masked.size - open)].join
+      header.match(/\A\{\s*(\w+)\s+in\b/).try(&.[1]) || "$0"
+    end
+
+    def header(open : Int32) : String
+      @masked[Math.max(0, open - 160)...open].join
+    end
+
+    record Property, wrapper : String, arguments : String, name : String, scope : Int32?, row : Int32
+
+    # Property wrappers can span many lines. Only bind the immediately
+    # following declaration and keep the enclosing type's scope.
+    def properties : Array(Property)
+      result = [] of Property
+      @lexer.masked_source.scan(/@(\w+)\s*(\()?/) do |match|
+        finish = if match[2]?
+                   (@close[match.end - 1]? || next) + 1
+                 else
+                   match.end
+                 end
+        text = @masked[finish, Math.min(@masked.size - finish, 256)].join
+        member = text.match(/\A\s*(?:(?:public|private|fileprivate|internal|static|final|lazy)\s+)*var\s+(\w+)/) || next
+        args = match[2]? ? @code[match.end...(finish - 1)].join : ""
+        result << Property.new(match[1], args, member[1], scope_at(match.begin), row(finish + member.begin(1)))
+      end
+      result
+    end
+
+    def handlers : Hash(String, Tuple(String, Int32))
+      handlers = {} of String => Tuple(String, Int32)
+      calls.each do |call|
+        next unless call.declaration && (open = call.body)
+        value = body(open)
+        handlers[call.name] ||= value
+        if type = enclosing_type(call.scope)
+          handlers["#{type}.#{call.name}"] = value
+        end
+      end
+      handlers
+    end
+
+    private def previous_token(i : Int32) : Int32
+      while i >= 0 && @code[i].whitespace?
+        i -= 1
+      end
+      i
+    end
+
+    private def read_call(name : String, start : Int32, open : Int32) : Nil
+      close = @close[open]? || return
+      receiver = ""
+      previous = nil
+      pos = previous_token(start - 1)
+      prefix = @masked[Math.max(0, start - 250)...start].join
+      declaration = prefix.matches?(/\bfunc\s+\z/)
+      if pos >= 0 && @masked[pos] == '.'
+        end_at = previous_token(pos - 1)
+        previous = @by_end[end_at]?
+        receiver = prefix.match(/([\w$]+(?:\.[\w$]+)*)\s*\.\s*\z/).try(&.[1]) || "" unless previous
+      end
+      binding = prefix.match(/\b(?:let|var)\s+(\w+)(?:\s*:[^;={}]+)?\s*=\s*(?:(?:try[?!]?|await)\s+)*(?:[\w$]+\s*\.\s*)*\z/).try(&.[1])
+      arguments = ""
+      if @masked[open] == '{'
+        block = open
+      else
+        arguments = @code[(open + 1)...close].join
+        after = close + 1
+        if declaration
+          while after < @masked.size && !@masked[after].in?('{', '}', ';')
+            after += 1
+          end
+        else
+          while after < @code.size && @code[after].whitespace?
+            after += 1
+          end
+        end
+        block = after if @masked[after]? == '{'
+      end
+      args = SwiftSourceIndex.arguments(arguments)
+      finish = block.try { |b| @close[b]? } || close
+      @by_end[finish] = calls.size
+      calls << Call.new(name, receiver, start, row(start), scope_at(start), previous, binding,
+        arguments, args, block, finish, declaration)
+    end
+
+    ARGUMENTS = TopLevelSplit::Rules.new(
+      nest: TopLevelSplit::Nest::Paren | TopLevelSplit::Nest::Bracket |
+            TopLevelSplit::Nest::Brace | TopLevelSplit::Nest::Angle,
+      per_kind: true, clamp: true)
+
+    def self.arguments(text : String) : Array(Argument)
+      return [] of Argument if text.empty?
+      chars = text.chars
+      mask = SwiftLexer.for(text).masked_source
+      TopLevelSplit.split_spans(mask, ',', ARGUMENTS).compact_map do |part, start|
+        source = chars[start, part.size].join.strip
+        next if source.empty?
+        if match = source.match(/\A(\w+)\s*:/)
+          Argument.new(match[1], source[match.end..].strip)
+        else
+          Argument.new(nil, source)
+        end
+      end
+    end
+  end
+end
