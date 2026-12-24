@@ -20,7 +20,7 @@ module Noir
     CALL      = /(?<![.\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(['"])(.*?)\2/
 
     def initialize(source : String)
-      raw = CrystalLexer.mask_heredoc_bodies(source.lines)
+      raw = CrystalLexer.statement_lines(source)
       pending = [] of String
       first = depth = 0
       raw.each_with_index do |raw_line, row|

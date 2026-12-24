@@ -30,6 +30,24 @@ module Noir::CrystalLexer
     end
   end
 
+  # Carry percent delimiters across physical lines before the statement
+  # pass. Preserve code after the closing delimiter on the very same row.
+  def statement_lines(source : String) : Array(String)
+    lines = mask_heredoc_bodies(source.lines)
+    return lines unless source.includes?('%')
+    text = lines.join('\n')
+    spans = [] of Tuple(Int32, Int32)
+    walk_code(text, text.bytesize, spans) { }
+    return lines if spans.empty?
+
+    bytes = text.to_slice.dup
+    spans.each do |start, finish|
+      (start..finish).each { |i| bytes[i] = ' '.ord.to_u8 unless bytes[i] == '\n'.ord }
+      bytes[start] = bytes[start + 1] = '"'.ord.to_u8
+    end
+    String.new(bytes).lines
+  end
+
   # True when a byte offset is executable code, including a Crystal string
   # interpolation, rather than literal string or percent-string content.
   def code_position?(content : String, byte_offset : Int32) : Bool
@@ -38,13 +56,14 @@ module Noir::CrystalLexer
 
   # Expose code positions to the statement parser in the same pass that
   # tracks percent strings, interpolation and escaped delimiters.
-  def walk_code(content : String, byte_offset : Int32, &) : Bool
+  def walk_code(content : String, byte_offset : Int32, multiline : Array(Tuple(Int32, Int32))? = nil, &) : Bool
     quote = nil.as(UInt8?)
     triple_quoted = false
     escaped = false
     percent_open = nil.as(UInt8?)
     percent_close = nil.as(UInt8?)
     percent_depth = 0
+    percent_start = 0
     percent_escaped = false
     interpolation_depths = [] of Int32
     outer_strings = [] of NamedTuple(quote: UInt8, triple_quoted: Bool)
@@ -64,6 +83,9 @@ module Noir::CrystalLexer
         elsif byte == percent_close
           percent_depth -= 1
           if percent_depth == 0
+            if multiline && content.to_slice[percent_start, offset - percent_start].includes?('\n'.ord.to_u8)
+              multiline << {percent_start, offset}
+            end
             percent_open = nil
             percent_close = nil
           end
@@ -95,6 +117,9 @@ module Noir::CrystalLexer
         next
       elsif byte == '"'.ord || byte == '\''.ord
         quote = byte
+      elsif multiline && byte == '#'.ord
+        offset = content.byte_index('\n', offset) || byte_offset
+        next
       elsif byte == '%'.ord
         delimiter_offset = offset + 1
         if delimiter_offset < byte_offset && content.byte_at(delimiter_offset).in?('q'.ord, 'Q'.ord, 'w'.ord, 'i'.ord, 'r'.ord, 'x'.ord)
@@ -110,6 +135,7 @@ module Noir::CrystalLexer
                    when '/'.ord, '|'.ord then opener
                    end
           if closer
+            percent_start = offset
             percent_open = opener if opener != closer
             percent_close = closer
             percent_depth = 1

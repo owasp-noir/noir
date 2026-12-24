@@ -41,4 +41,20 @@ describe Noir::CrystalSourceIndex do
       SOURCE
     index.lines.compact_map { |line| Noir::CrystalSourceIndex.literal_call(line, ["get"]) }.should eq [{"get", "/ok"}]
   end
+
+  it "keeps multiline percent examples out of blocks and resumes at the closing delimiter" do
+    index = Noir::CrystalSourceIndex.new(<<-SOURCE)
+      # ignore %q{ and "
+      doc = %q{
+        get "/ghost" do
+          { "예시" }
+        end
+      }; get "/real" do
+        show()
+      end
+      SOURCE
+    index.lines.compact_map { |line| Noir::CrystalSourceIndex.literal_call(line, ["get"]) }.should eq [{"get", "/real"}]
+    index.rows.should eq [2, 6, 7, 8]
+    index.body(1, true).should eq({"  show()", 7})
+  end
 end
