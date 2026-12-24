@@ -1,0 +1,5 @@
+fixture: fixtures/kotlin/spring_constant_literals/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/live/users"
+    method: "GET"
