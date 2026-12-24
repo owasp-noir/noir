@@ -21,6 +21,24 @@
         let
           inherit (pkgs) lib;
 
+          # Compile the vendored runtime and grammars once per toolchain and
+          # native source revision. Keep the sources as symlinks so build.sh
+          # can check timestamps at link time without storing a second copy.
+          treeSitterDir = ./src/ext/tree_sitter;
+          treeSitter = pkgs.runCommandCC "noir-tree-sitter" {
+            src = lib.fileset.toSource {
+              root = treeSitterDir;
+              fileset = lib.fileset.fileFilter (
+                file: !(file.hasExt "cr" || file.hasExt "o")
+              ) treeSitterDir;
+            };
+          } ''
+            mkdir -p "$out"
+            cp -rs "$src"/. "$out"/
+            chmod -R u+w "$out"
+            sh "$out/build.sh" >/dev/null
+          '';
+
           # Only the files the compiler actually reads. `./.` pulls the whole
           # tree into the store — including the 16MB spec fixture corpus and
           # the docs site — so a docs-only commit changed the derivation hash
@@ -28,7 +46,8 @@
           source = lib.fileset.toSource {
             root = ./.;
             fileset = lib.fileset.unions [
-              ./src
+              (lib.fileset.difference ./src treeSitterDir)
+              (lib.fileset.fileFilter (file: file.hasExt "cr") treeSitterDir)
               ./shard.yml
               ./shard.lock
               ./README.md
@@ -41,6 +60,9 @@
           version = "1.6.0";
 
           src = source;
+          postPatch = ''
+            ln -s ${treeSitter}/{build.sh,runtime,grammars} src/ext/tree_sitter/
+          '';
 
           # Build through shards rather than a hand-written `crystal build`, so
           # the target list stays in shard.yml alone. `shardsFile` pins every

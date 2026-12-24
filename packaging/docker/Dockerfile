@@ -1,28 +1,30 @@
+# syntax=docker/dockerfile:1.19
+
 ##= BUILDER =##
 FROM crystallang/crystal:1.22.3-alpine AS builder
 WORKDIR /noir
 
-# Packages and shards come before the source so a source-only change reuses
-# both layers instead of reinstalling them.
-RUN apk add --no-cache yaml-dev zstd-dev git
+# The Crystal Alpine image includes git and the static YAML library.
 COPY shard.yml shard.lock ./
 RUN shards install --production
+
+# Cache native objects independently of Crystal edits and release flags.
+# Keep the original C sources with their objects so build.sh's timestamp
+# checks still hit on a fresh checkout with newer file mtimes.
+COPY --exclude=*.cr src/ext/tree_sitter/ src/ext/tree_sitter/
+RUN sh src/ext/tree_sitter/build.sh >/dev/null
+COPY --exclude=ext/tree_sitter/runtime --exclude=ext/tree_sitter/grammars src/ src/
 
 # `--release` is ~10x the compile time of a plain build (most of a 14-minute
 # image build). CI's pull-request image checks pass NOIR_BUILD_FLAGS= to skip
 # it: they prove the Dockerfile, static link and entrypoint, not optimizer
 # output. Published images keep the default.
 ARG NOIR_BUILD_FLAGS="--release"
-COPY . .
-RUN shards build $NOIR_BUILD_FLAGS --no-debug --production --static
+ARG TARGETARCH
+RUN --mount=type=cache,id=noir-crystal-${TARGETARCH},target=/root/.cache/crystal,sharing=locked \
+    shards build --local $NOIR_BUILD_FLAGS --no-debug --production --static && \
+    strip --strip-unneeded bin/noir
 # Ref: https://crystal-lang.org/reference/1.15/guides/static_linking.html
-
-# Snapshot the passive-rules repo so the runner stage can ship them
-# pre-baked at `/opt/noir/passive_rules`. `--depth=1` keeps the
-# tarball-sized clone tiny, then we drop `.git` so the runtime image
-# doesn't carry repo metadata it has no use for.
-RUN git clone --depth=1 https://github.com/owasp-noir/noir-passive-rules.git /noir-passive-rules && \
-    rm -rf /noir-passive-rules/.git
 
 ##= RUNNER =##
 FROM debian:13-slim
@@ -55,14 +57,16 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends jq ca-certificates git && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /noir/bin/noir /usr/local/bin/noir
-COPY --chmod=755 github-action/entrypoint.sh /entrypoint.sh
 # Image-baked default ruleset. `noir scan -P` resolves to this when the
 # user's $NOIR_HOME/passive_rules tree is empty — see
 # PassiveRulesUpdater.effective_rules_path. Users who want fresh rules
 # can still pull the upstream repo into their config dir or pass
 # `--passive-scan-path`.
-COPY --from=builder /noir-passive-rules /opt/noir/passive_rules
+# BuildKit resolves the upstream HEAD independently of compilation and
+# leaves out .git. A rules update only replaces this layer.
+ADD --link https://github.com/owasp-noir/noir-passive-rules.git /opt/noir/passive_rules/
+COPY --link --chmod=755 github-action/entrypoint.sh /entrypoint.sh
+COPY --link --from=builder /noir/bin/noir /usr/local/bin/noir
 
 # Default to `noir` so `docker run ghcr.io/owasp-noir/noir` keeps the
 # CLI-as-usual behaviour. The GitHub Action composite invokes
