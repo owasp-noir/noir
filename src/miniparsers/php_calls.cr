@@ -1,0 +1,217 @@
+require "./php_block_parser"
+
+# Calls use the same character offsets and delimiter table as declarations,
+# arrays and closures. No dependency on an analyzer or the filesystem.
+class Noir::PhpBlockParser
+  alias Span = Range(Int32, Int32)
+  record Argument, name : String?, value : Span
+  record Call, receiver : String, operator : String, name : String, start : Int32,
+    open : Int32, stop : Int32, args : Array(Argument) do
+    def argument(position : Int32, *names : String) : Span?
+      args.find { |arg| names.includes?(arg.name) }.try(&.value) ||
+        args[position]?.try { |arg| arg.value unless arg.name }
+    end
+  end
+
+  getter calls : Array(Call) { collect_calls }
+
+  # Attribute arguments and legacy annotations share expression boundaries.
+  # Doctrine's annotation syntax also accepts name=value.
+  def self.argument_values(args : String, annotations : Bool = false) : Tuple(Hash(String, String), Array(String))
+    named = {} of String => String
+    positional = [] of String
+    parser = new("_(" + args + ")", php_mode: true)
+    parser.calls.first?.try &.args.each do |arg|
+      value = parser.text(arg.value)
+      if key = arg.name
+        named[key] = value
+      elsif annotations && (match = value.match(/\A(\w+)\s*=(?![=>])\s*(.*)\z/m))
+        named[match[1]] = match[2]
+      else
+        positional << value
+      end
+    end
+    {named, positional}
+  end
+
+  def self.expressions(args : String) : Array(String)
+    parser = new("(" + args + ")", php_mode: true)
+    entries = parser.array_entries(0) || return [] of String
+    entries.map { |entry| parser.text((entry.key.try(&.begin) || entry.value.begin)...entry.value.end) }
+  end
+
+  def attribute_call(attr : Attribute) : Call?
+    args = attr.args || return
+    candidate = calls.bsearch { |call| call.open >= args.begin - 1 }
+    candidate if candidate && candidate.open == args.begin - 1
+  end
+
+  # The outer call beginning at a span, and fluent calls that immediately
+  # follow it. Arguments may themselves contain any number of calls.
+  def call_at(span : Span?) : Call?
+    return unless span
+    call = calls.bsearch { |candidate| candidate.start >= span.begin }
+    call if call && call.start == span.begin && call.stop == span.end
+  end
+
+  def chain(first : Call) : Array(Call)
+    result = [first]
+    loop do
+      pos = result.last.stop
+      following = calls.bsearch { |candidate| candidate.start >= pos }
+      break unless following && following.start == pos && following.operator == "->"
+      result << following
+    end
+    result
+  end
+
+  def text(span : Span) : String
+    @lexer.source(span)
+  end
+
+  # Require a single quoted token. In particular, '/prefix/' . $value
+  # and '/prefix/' . '/suffix' do not resolve to a literal.
+  def literal(span : Span?) : String?
+    return unless span && span.end >= span.begin + 2
+    spans = @lexer.spans
+    idx = spans.bsearch_index { |(_, start, _)| start >= span.begin } || return
+    kind, start, stop = spans[idx]
+    return unless kind == :string && start == span.begin && stop == span.end
+    quote = text(start...(start + 1))
+    return unless (quote == "'" || quote == "\"") && text((stop - 1)...stop) == quote
+    text((start + 1)...(stop - 1))
+  end
+
+  def array_body(span : Span) : Span?
+    pos = span.begin
+    pos = skip_blank(pos + 5, span.end) if kw?(pos, "array")
+    if @m[pos]?.in?('[', '(') && close_of(pos) == span.end - 1
+      (pos + 1)...(span.end - 1)
+    end
+  end
+
+  def entries(span : Span?) : Array(ArrayEntry)
+    if span
+      pos = span.begin
+      pos = skip_blank(pos + 5, span.end) if kw?(pos, "array")
+      if @m[pos]?.in?('[', '(') && close_of(pos) == span.end - 1
+        return array_entries(pos) || [] of ArrayEntry
+      end
+    end
+    [] of ArrayEntry
+  end
+
+  # A literal key followed by => and an array literal. Only inspect real
+  # string tokens, so text inside comments and quoted examples is inert.
+  def keyed_array(key : String) : Span?
+    @lexer.spans.each do |kind, start, stop|
+      next unless kind == :string && stop - start == key.size + 2
+      next unless text((start + 1)...(stop - 1)) == key
+      arrow = skip_blank(stop, @size)
+      next unless @m[arrow]? == '=' && @m[arrow + 1]? == '>'
+      first = skip_blank(arrow + 2, @size)
+      open = kw?(first, "array") ? skip_blank(first + 5, @size) : first
+      next unless @m[open]?.in?('[', '(') && (close = close_of(open))
+      return first...(close + 1)
+    end
+    nil
+  end
+
+  def fields(span : Span?) : Hash(String, String)
+    result = {} of String => String
+    entries(span).each do |entry|
+      key = literal(entry.key) || next
+      value = literal(entry.value) || next
+      result[key] ||= value
+    end
+    result
+  end
+
+  def strings(span : Span?) : Array(String)
+    if value = literal(span)
+      [value]
+    else
+      entries(span).compact_map { |item| literal(item.value) }
+    end
+  end
+
+  def closure(span : Span?) : Node?
+    return unless span
+    pos = span.begin
+    pos = skip_blank(pos + 6, span.end) if kw?(pos, "static")
+    return unless kw?(pos, "function") || kw?(pos, "fn")
+    path(pos).reverse_each.find { |node| (node.kind.closure? || node.kind.arrow_fn?) && node.start == pos }
+  end
+
+  # A simple variable on the left of an assignment to this call.
+  def binding(call : Call) : String?
+    pos = trim_blank(0, call.start)
+    return unless pos > 0 && @m[pos - 1] == '='
+    last = trim_blank(0, pos - 1)
+    first = last
+    while first > 0 && ident_char?(@m[first - 1])
+      first -= 1
+    end
+    return unless first > 0 && first < last && @m[first - 1] == '$'
+    text(first...last)
+  end
+
+  # The subscript immediately following a call or variable.
+  def key_after(stop : Int32) : String?
+    pos = skip_blank(stop, @size)
+    return unless @m[pos]? == '[' && (close = close_of(pos))
+    literal(skip_blank(pos + 1, close)...trim_blank(pos + 1, close))
+  end
+
+  private def collect_calls : Array(Call)
+    result = [] of Call
+    @m.each_with_index do |ch, open|
+      next unless ch == '(' && (close = close_of(open))
+      finish = trim_blank(0, open)
+      start = finish
+      while start > 0 && ident_char?(@m[start - 1])
+        start -= 1
+      end
+      next if start == finish || !ident_start?(@m[start])
+      name = text(start...finish)
+      before = trim_blank(0, start)
+      operator = ""
+      receiver = ""
+      if before >= 2 && (@m[before - 1] == '>' && @m[before - 2] == '-' || @m[before - 1] == ':' && @m[before - 2] == ':')
+        operator = text((before - 2)...before)
+        last = trim_blank(0, before - 2)
+        start = last
+        while start > 0 && (ident_char?(@m[start - 1]) || @m[start - 1] == '\\')
+          start -= 1
+        end
+        start -= 1 if start > 0 && @m[start - 1] == '$'
+        if start >= 7 && @m[start - 1] == '>' && text((start - 7)...start) == "$this->"
+          start -= 7
+        end
+        receiver = text(start...last)
+      else
+        next if name.downcase.in?("use", "if", "elseif", "for", "foreach", "while", "switch", "match", "catch", "function", "fn", "array", "isset", "unset", "empty")
+        next if before >= 8 && kw?(before - 8, "function")
+      end
+      args = [] of Argument
+      (array_entries(open) || [] of ArrayEntry).each do |entry|
+        # An arrow function can have a top-level => following a named argument.
+        first = entry.key.try(&.begin) || entry.value.begin
+        last = entry.value.end
+        next if first >= last
+        key = nil.as(String?)
+        if ident_start?(@m[first])
+          finish = word_end(first)
+          colon = skip_blank(finish, last)
+          if colon < last && @m[colon] == ':' && @m[colon + 1]? != ':'
+            key = text(first...finish)
+            first = skip_blank(colon + 1, last)
+          end
+        end
+        args << Argument.new(key, first...last)
+      end
+      result << Call.new(receiver, operator, name, start, open, close + 1, args)
+    end
+    result
+  end
+end

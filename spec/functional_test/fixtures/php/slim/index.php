@@ -79,6 +79,14 @@ $app->group('/accounts', function (\Slim\Routing\RouteCollectorProxy $group) {
 
 $app->any('/hook', HookAction::class);
 
+$app->get(
+    callable: static function ($request, $response) {
+        $request->getHeaderLine(name: 'X-Trace');
+        return $response;
+    },
+    pattern: '/health'
+);
+
 $app->run();
 // $app->get('/dead-line', fn() => 1);
 /*

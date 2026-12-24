@@ -412,7 +412,6 @@ src/miniparsers/perl_callee_extractor.cr: private def find_matching_sub_end(char
 # php (9 / 12 / 6)
 # PhpLexer handles comments, PHP 8 attributes, strings, heredoc/nowdoc and HTML boundaries. PhpBlockParser indexes the masked pairs. Laminas blanks comments byte-for-byte, while WordPress deletes them and its # scan includes attributes. Regex parentheses and PHP parentheses have distinct rules.
 # Mask
-src/analyzer/analyzers/php/laminas.cr: private def strip_php_comments(content : String) : String
 src/analyzer/analyzers/php/wordpress.cr: private def strip_php_comments(code : String) : String
 src/minilexers/php_lexer.cr: private def scan(php_mode : Bool)
 src/minilexers/php_lexer.cr: private def mask_line_comment(start : Int32) : Int32
@@ -422,12 +421,6 @@ src/minilexers/php_lexer.cr: private def mask_heredoc(start : Int32) : Int32?
 src/minilexers/php_lexer.cr: def without_comments(keep_docblocks : Bool = true) : String
 src/miniparsers/php_callee_extractor.cr: def strip_comments(content : String) : String
 # Match
-src/analyzer/analyzers/php/cli.cr: private def extract_brace_body(lines : Array(String), start_index : Int32) : {String, Int32}
-src/analyzer/analyzers/php/laminas.cr: private def find_matching_delimiter(bytes : Bytes, open_pos : Int32) : Int32?
-src/analyzer/analyzers/php/laminas.cr: private def find_matching_delimiter(content : String, open_pos : Int32) : Int32?
-src/analyzer/analyzers/php/lumen.cr: private def find_matching_bracket(content : String, open_pos : Int32) : Int32?
-src/analyzer/analyzers/php/phalcon.cr: private def find_matching_close_paren(content : String, start : Int32) : Int32?
-src/analyzer/analyzers/php/slim.cr: private def find_matching_close_brace(content : String, start : Int32) : Int32?
 src/analyzer/analyzers/php/wordpress.cr: private def matching_regex_paren(s : String, open : Int32) : Int32?
 src/analyzer/analyzers/php/wordpress.cr: private def find_matching_paren(content : String, open_pos : Int32) : Int32?
 src/analyzer/engines/php_engine.cr: protected def find_matching_php_close_brace(content : String, open_pos : Int32) : Int32?
@@ -435,10 +428,7 @@ src/analyzer/engines/php_engine.cr: protected def find_matching_php_close_brace_
 src/miniparsers/php_block_parser.cr: def close_of(open : Int32) : Int32?
 src/miniparsers/php_block_parser.cr: private def pair_delimiters : Array(Int32)
 # Split
-src/analyzer/analyzers/php/api_platform.cr: private def split_args(args : String) : Tuple(Hash(String, String), Array(String))
-src/analyzer/analyzers/php/laminas.cr: private def split_top_level_args(content : String) : Array(String)
 src/analyzer/analyzers/php/laravel_middleware.cr: private def split_condition(condition : String, op : String) : Array(String)
-src/analyzer/analyzers/php/symfony_route_attributes.cr: private def split_php_args(args : String) : Array(String)
 src/analyzer/analyzers/php/wordpress.cr: private def split_top_level_args(args : String) : Array(String)
 src/analyzer/engines/php_engine.cr: private def top_level_args(lexer : Noir::PhpLexer, source : String, from : Int32, to : Int32) : Array(String)
 

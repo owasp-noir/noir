@@ -1,3 +1,4 @@
+require "../../../miniparsers/php_calls"
 require "../../engines/php_engine"
 require "./symfony_route_attributes"
 require "../../../tagger/framework_taggers/php/php_access"
@@ -69,7 +70,8 @@ module Analyzer::Php
         methods = ["GET"] if methods.empty?
         requirements = {} of String => String
         if expr = attribute_args(attr.args)[0]["requirements"]?
-          expr.scan(/['"](\w+)['"]\s*=>\s*(?:'([^']*)'|"([^"]*)")/) { |m| requirements[m[1]] = m[2]? || m[3] }
+          values = Noir::PhpBlockParser.new(expr, php_mode: true)
+          requirements = values.fields(0...expr.size)
         end
         details = Details.new(PathInfo.new(path, line_number_for_index(content, attr.start)))
         methods.each do |method|
