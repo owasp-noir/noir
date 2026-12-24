@@ -198,7 +198,9 @@ nix run github:owasp-noir/noir -- -h
     [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
     ```
 
-    바뀐 `PATH`가 적용되도록 터미널을 새로 엽니다. 나중에 업데이트할 때는 새로 받은 파일로 `Move-Item` 줄만 다시 실행하면 됩니다(`-Force`가 기존 `noir.exe`를 교체합니다).
+    바뀐 `PATH`가 적용되도록 터미널을 새로 엽니다.
+
+    나중에 Noir를 업데이트하려면 새 파일을 내려받은 폴더에서 PowerShell을 엽니다. `$dir = ...` 줄을 다시 실행해 현재 세션에 설치 경로를 지정한 다음, `Move-Item` 줄을 실행해 기존 `noir.exe`를 교체합니다. 설치 경로를 `PATH`에 다시 추가할 필요는 없습니다.
 
 6. 설치를 확인합니다.
 
