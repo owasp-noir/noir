@@ -1,0 +1,15 @@
+fixture: fixtures/python/bottle_request_bindings/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /aliases
+    method: GET
+    params:
+      - {name: search, type: query}
+  - url: /order
+    method: GET
+    params:
+      - {name: term, type: query}
+  - url: /writes
+    method: GET
+    params:
+      - {name: read, type: query}

@@ -240,15 +240,16 @@ module Analyzer::Python
       imported_symbols(path).each_value.any? { |(file, _)| fetch_file_content(file).includes?("quart") }
     end
 
-    REQUEST_ATTRIBUTES = REQUEST_PARAM_FIELDS.transform_values(&.[1])
+    REQUEST_ATTRIBUTES = REQUEST_PARAM_FIELDS.transform_values(&.[1]).merge({"get_json()" => "json"})
 
     private def extract_request_params(codeblock_lines : Array(::String)) : Array(Param)
       body = codeblock_lines.join('\n')
-      fields = Noir::PythonRequestFields.extract(body, "request", REQUEST_ATTRIBUTES)
+      return [] of Param unless body.includes?("request")
       syntax = Noir::PythonSourceIndex.parse(body)
+      fields = Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES)
       syntax.assignments.each do |assignment|
         rhs = assignment.receiver
-        next unless rhs.starts_with?("request.get_json(") || (rhs.starts_with?("json.loads(") && rhs.includes?("request.data"))
+        next unless rhs.starts_with?("json.loads(") && rhs.includes?("request.data")
         syntax.reads.each { |read| fields << {read.key, "json"} if read.receiver == assignment.name }
       end
       fields.uniq.map { |name, type| Param.new(name, "", type) }
