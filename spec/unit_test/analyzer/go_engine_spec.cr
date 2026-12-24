@@ -7,8 +7,8 @@ class GoEngineSpecHarness < Analyzer::Go::GoEngine
   end
 
   def test_group_decl_file?(content : String, group_method : String, seed : Hash(String, String))
-    group_call = Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(")
-    group_seed_call = Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(\\s*([\\w.]+(?:\\s*\\(\\s*\\))?)")
+    group_call = Regex.new("\\.\\s*#{Regex.escape(group_method)}\\s*\\(")
+    group_seed_call = Regex.new("\\.\\s*#{Regex.escape(group_method)}\\s*\\(\\s*([\\w.]+(?:\\s*\\(\\s*\\))?)")
     group_decl_file?(content, group_method, seed, group_call, group_seed_call)
   end
 
@@ -98,6 +98,10 @@ describe Analyzer::Go::GoEngine do
   end
 
   describe "#group_decl_file?" do
+    it "admits a group split after the selector dot" do
+      harness.test_group_decl_file?("router.\n Group(\"/api\")", "Group", Hash(String, String).new).should be_true
+    end
+
     it "admits a group using an imported path seed" do
       harness.test_group_decl_file?("router.Group(paths.APIBase)", "Group", {"paths.APIBase" => "/api"}).should be_true
     end
@@ -112,6 +116,17 @@ describe Analyzer::Go::GoEngine do
 
     it "continues to admit literal group paths without a string seed" do
       harness.test_group_decl_file?("router.Group(\"/api\")", "Group", Hash(String, String).new).should be_true
+    end
+  end
+
+  describe "#go_route_source_candidate?" do
+    it "admits verb calls split after the selector dot" do
+      harness.go_route_source_candidate?("router.\n GET(\"/api\", h)", [] of String).should be_true
+      harness.go_route_source_candidate?("router. GET (\"/api\", h)", [] of String).should be_true
+    end
+
+    it "keeps handlers with non-verb accessors out of the route pass" do
+      harness.go_route_source_candidate?("func handler(c *gin.Context) { c.Param(\"x\") }", [] of String).should be_false
     end
   end
 

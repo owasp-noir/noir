@@ -1,0 +1,15 @@
+fixture: fixtures/go/gin_string_values/
+counts: {techs: 1, endpoints: 12}
+endpoints:
+  - {url: /const-a, method: GET, params: [{name: search, type: query}]}
+  - {url: /const-b, method: GET, params: [{name: search, type: query}]}
+  - {url: /var-c, method: GET, params: [{name: search, type: query}]}
+  - {url: /var-d, method: GET, params: [{name: search, type: query}]}
+  - {url: /local-e, method: GET, params: [{name: search, type: query}]}
+  - {url: /local-f, method: GET, params: [{name: search, type: query}]}
+  - {url: /export-a, method: GET, params: [{name: search, type: query}]}
+  - {url: /export-b, method: GET, params: [{name: search, type: query}]}
+  - {url: /repeated, method: GET, params: [{name: search, type: query}]}
+  - {url: /clean/item, method: GET, params: [{name: search, type: query}]}
+  - {url: /split-selector, method: GET, params: [{name: search, type: query}]}
+  - {url: /split-group/item, method: GET, params: [{name: search, type: query}]}

@@ -1594,34 +1594,12 @@ module Noir
     # direct return and a string result; ambiguous implementations stay
     # unresolved.
     private def collect_package_string_constants(root : LibTreeSitter::TSNode, source : String) : Hash(String, String)
-      values = Hash(String, String).new
-      specs = [] of LibTreeSitter::TSNode
+      assignments = [] of StringAssignment
       Noir::TreeSitter.each_named_child(root) do |declaration|
         next unless Noir::TreeSitter.node_type(declaration) == "const_declaration"
-        Noir::TreeSitter.each_named_child(declaration) do |spec|
-          specs << spec if Noir::TreeSitter.node_type(spec) == "const_spec"
-        end
+        assignments.concat(string_assignments(declaration, source))
       end
-
-      ambiguous = Set(String).new
-      loop do
-        changed = false
-        specs.each do |spec|
-          assignment = string_assignment(spec, source, values) || next
-          name, value, _ = assignment
-          next if ambiguous.includes?(name)
-          if old_value = values[name]?
-            next if old_value == value
-            values.delete(name)
-            ambiguous << name
-          else
-            values[name] = value
-          end
-          changed = true
-        end
-        break unless changed
-      end
-      values
+      resolve_string_assignments(assignments, source, Hash(String, String).new)
     end
 
     def extract_string_method_constant(source : String, receiver_type : String, method_name : String) : String?
@@ -2122,67 +2100,6 @@ module Noir
         true
       else
         false
-      end
-    end
-
-    private def collect_string_values(root : LibTreeSitter::TSNode, source : String, seed : Hash(String, String)? = nil,
-                                      top_level_only : Bool = false) : Hash(String, String)
-      values = seed ? seed.dup : Hash(String, String).new
-      collect_environment_defaults(root, source, values) if source.includes?("Getenv")
-      ambiguous = Set(String).new
-      loop do
-        changed = false
-        Noir::TreeSitter.walk(root) do |node|
-          local = top_level_only && !package_level?(node)
-          next if local && !values.has_key?(UNREAD_WRAPPERS)
-          name_value = string_assignment(node, source, values)
-          next unless name_value
-          name, value, expr = name_value
-          if values.has_key?(UNREAD_WRAPPERS) && !values.has_key?("#{UNREAD_PREFIX}#{name}") && uses_unread_wrapper?(expr, source, values)
-            values["#{UNREAD_PREFIX}#{name}"] = ""
-            changed = true
-          end
-          next if local || ambiguous.includes?(name)
-          if old_value = values[name]?
-            next if old_value == value
-            values.delete(name)
-            ambiguous.add(name)
-          else
-            values[name] = value
-          end
-          changed = true
-        end
-        break unless changed
-      end
-      values
-    end
-
-    private def string_assignment(node : LibTreeSitter::TSNode,
-                                  source : String,
-                                  values : Hash(String, String)) : Tuple(String, String, LibTreeSitter::TSNode)?
-      case Noir::TreeSitter.node_type(node)
-      when "const_spec", "var_spec"
-        name = Noir::TreeSitter.field(node, "name")
-        value = Noir::TreeSitter.field(node, "value")
-        return unless name && value
-        return unless Noir::TreeSitter.node_type(name) == "identifier"
-        expr = Noir::TreeSitter.first_named_child(value)
-        return unless expr
-        text = string_expr_text(expr, source, values)
-        return unless text
-        {Noir::TreeSitter.node_text(name, source), text, expr}
-      else
-        return unless group_assignment_node?(node)
-        left = Noir::TreeSitter.field(node, "left")
-        right = Noir::TreeSitter.field(node, "right")
-        return unless left && right
-        name = Noir::TreeSitter.first_named_child(left)
-        expr = Noir::TreeSitter.first_named_child(right)
-        return unless name && expr
-        return unless Noir::TreeSitter.node_type(name) == "identifier"
-        text = string_expr_text(expr, source, values)
-        return unless text
-        {Noir::TreeSitter.node_text(name, source), text, expr}
       end
     end
 
@@ -3583,8 +3500,8 @@ module Noir
             return unless part
             parts << part
           end
-          joined = parts.reject(&.empty?).join('/').squeeze('/')
-          return joined.size > 1 ? joined.rchop('/') : joined
+          joined = parts.reject(&.empty?).join('/')
+          return joined.empty? ? joined : Path.posix(joined).normalize.to_s
         end
         # `g.Group(fmt.Sprintf("/admin/%s", name))`. A path-shaped format
         # keeps its literal parts; a verb whose argument resolves is that
@@ -3905,10 +3822,6 @@ module Noir
     # `extract_string_exports` reads as a wrapper.
     WRAPPER_SIGNATURE = /\bfunc\b[^\n{]*\(\s*\w+\s+string\s*\)\s*string\s*\{/
 
-    # An exported name bound to a string literal at a line start: the gate
-    # for an exported string constant.
-    EXPORTED_STRING_CONST = /^\s*(?:const\s+)?[A-Z]\w*\s*(?:string\s*)?=\s*["`]/m
-
     # What this file lets other files resolve a path expression through:
     # `pkg.Name` for each exported top-level string constant, and `Name()`
     # for each function or method taking one string and returning a string,
@@ -3922,7 +3835,8 @@ module Noir
     def extract_string_exports(source : String) : Hash(String, String?)
       exports = Hash(String, String?).new
       Noir::TreeSitter.parse_go(source) do |root|
-        values = collect_string_values(root, source)
+        values = collect_package_string_constants(root, source)
+        wrapper_values = nil.as(Hash(String, String)?)
         package = nil
         Noir::TreeSitter.each_named_child(root) do |decl|
           case Noir::TreeSitter.node_type(decl)
@@ -3930,14 +3844,10 @@ module Noir
             package = Noir::TreeSitter.first_named_child(decl).try { |n| Noir::TreeSitter.node_text(n, source) }
           when "const_declaration"
             next unless pkg = package
-            Noir::TreeSitter.each_named_child(decl) do |spec|
-              next unless Noir::TreeSitter.node_type(spec) == "const_spec"
-              name = Noir::TreeSitter.field(spec, "name")
-              value = Noir::TreeSitter.field(spec, "value").try { |v| Noir::TreeSitter.first_named_child(v) }
-              next unless name && value
-              text = Noir::TreeSitter.node_text(name, source)
+            string_assignments(decl, source).each do |assignment|
+              text = assignment.name
               next unless text[0]?.try(&.uppercase?)
-              if literal = string_expr_text(value, source, values)
+              if literal = values[text]?
                 exports["#{pkg}.#{text}"] = literal
               end
             end
@@ -3946,7 +3856,8 @@ module Noir
             body = Noir::TreeSitter.field(decl, "body")
             next unless name && body && (param = sole_string_param(decl, source))
             key = "#{Noir::TreeSitter.node_text(name, source)}()"
-            template, incomplete = wrapper_template(body, source, values.merge({param => WRAPPER_ARG}))
+            wrapper_values ||= collect_string_values(root, source)
+            template, incomplete = wrapper_template(body, source, wrapper_values.merge({param => WRAPPER_ARG}))
             exports[key] = template
             exports["#{UNREAD_PREFIX}#{key}"] = "" if template && incomplete
           end
@@ -4033,7 +3944,7 @@ module Noir
         buf
       when "raw_string_literal"
         text = Noir::TreeSitter.node_text(node, source)
-        text.starts_with?('`') && text.ends_with?('`') ? text[1..-2] : text
+        text.starts_with?('`') && text.ends_with?('`') ? text[1..-2].delete('\r') : text
       else
         ""
       end
