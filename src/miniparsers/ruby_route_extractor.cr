@@ -4,7 +4,7 @@ module Noir::RubyRouteExtractor
   extend self
 
   HTTP_VERBS = %w[get post put delete patch head options trace]
-  CANDIDATE  = /(?<![\w.])(?:self\s*\.\s*)?(?:get|post|put|delete|patch|head|options|trace|route)\s*(?:\(|["':%\[])/
+  CANDIDATE  = /(?<![\w.])(?:self\s*\.\s*)?(?:get|post|put|delete|patch|head|options|trace|route)(?:\s|\\\r?\n)*(?:\(|["':%\[\/])/
   record Route, methods : Array(String), path : String, line : Int32, body : String,
     body_line : Int32, prefixes : Array(String), owner : String
 
@@ -45,11 +45,9 @@ module Noir::RubyRouteExtractor
     if argument.kind == "string"
       # Keep executable interpolation as a path placeholder, without
       # interpreting arbitrary Ruby. Ordinary literals are already decoded.
-      if text.nil? && argument.text.starts_with?('"') && argument.text.ends_with?('"')
-        text = argument.text[1...-1]
-      end
+      text ||= argument.string_template
       return unless text
-      text = normalize_interpolation(text)
+      text = normalize_interpolation(text) if argument.value.nil?
     elsif argument.kind == "regex"
       return unless text
       text = regex_path(normalize_interpolation(text))
