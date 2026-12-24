@@ -22,7 +22,8 @@ COPY --exclude=ext/tree_sitter/runtime --exclude=ext/tree_sitter/grammars src/ s
 ARG NOIR_BUILD_FLAGS="--release"
 ARG TARGETARCH
 RUN --mount=type=cache,id=noir-crystal-${TARGETARCH},target=/root/.cache/crystal,sharing=locked \
-    shards build --local $NOIR_BUILD_FLAGS --no-debug --production --static
+    shards build --local $NOIR_BUILD_FLAGS --no-debug --production --static && \
+    strip --strip-unneeded bin/noir
 # Ref: https://crystal-lang.org/reference/1.15/guides/static_linking.html
 
 ##= RUNNER =##
