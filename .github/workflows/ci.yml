@@ -562,8 +562,17 @@ jobs:
             ${{ (github.event_name == 'workflow_dispatch' || strategy.job-total == 1) && 'full'
             || strategy.job-index == 0 && 'split' || 'order' }}
         run: |
-          # Missing CLI binaries make the CLI examples pending.
+          # The CLI specs treat a binary older than any Crystal source as
+          # stale. Checkout stamps sources with today's date but the archive
+          # retains the build time. Only refresh an exact binary cache hit.
           test -x ./bin/noir
+          if [[ "${{ steps.app-cache.outputs.cache-hit }}" == true ]]; then
+            touch ./bin/noir
+          fi
+          if [[ -n "$(find src -name '*.cr' -newer ./bin/noir -print -quit)" ]]; then
+            echo "::error::Stale bin/noir would leave the CLI specs pending"
+            exit 1
+          fi
           # The top-level spec frame has outgrown the Linux default stack.
           ulimit -s 65536
           bash scripts/ci_specs.sh ./bin/noir_spec "$SPEC_MODE"
