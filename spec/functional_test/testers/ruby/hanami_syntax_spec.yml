@@ -1,0 +1,27 @@
+fixture: fixtures/ruby/hanami_syntax/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/v1/status"
+    method: "GET"
+    params:
+      - {name: "filter", type: "query"}
+      - {name: "name", type: "query"}
+      - {name: "page", type: "query"}
+      - {name: "X-Trace", type: "header"}
+      - {name: "page", type: "header"}
+  - url: "/v1/status"
+    method: "POST"
+    params:
+      - {name: "name", type: "json"}
+  - url: "/cafes/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/cafes/:cafe_id/reviews/new"
+    method: "GET"
+    params:
+      - {name: "cafe_id", type: "path"}
+  - url: "/cafes/:cafe_id/reviews"
+    method: "POST"
+    params:
+      - {name: "cafe_id", type: "path"}

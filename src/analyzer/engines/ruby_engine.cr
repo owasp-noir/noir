@@ -1,3 +1,4 @@
+require "../../miniparsers/ruby_source_index"
 require "../../models/analyzer"
 require "../../miniparsers/ruby_callee_extractor"
 require "../../miniparsers/extraction_result_cache"
@@ -152,32 +153,28 @@ module Analyzer::Ruby
     # else's. There is deliberately no Sinatra equivalent: a Sinatra route
     # file can be a bare `get "/x" do … end` with no framework reference at
     # all, which is why the checks run in this direction only.
-    RAILS_ROUTER_RE  = /\.routes\.draw\b|ActionDispatch::Routing/
-    HANAMI_ROUTER_RE = /Hanami::Rout|Hanami\.app\b|Hanami\.routes\b/
-
     protected def rails_router_source?(source : String) : Bool
-      ruby_router_marker?(source, RAILS_ROUTER_RE)
+      return false unless source.includes?("draw") || source.includes?("ActionDispatch")
+      index = Noir::RubySourceIndex.parse(source)
+      index.constants.includes?("ActionDispatch::Routing") ||
+        index.calls.any? { |call| call.name == "draw" && call.receiver.ends_with?(".routes") }
     end
 
     protected def hanami_router_source?(source : String) : Bool
-      ruby_router_marker?(source, HANAMI_ROUTER_RE)
-    end
-
-    private def ruby_router_marker?(source : String, matcher : Regex) : Bool
-      source.each_line.any? do |raw_line|
-        line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
-        line.scan(matcher).any? { |match| ruby_code_position?(line, match.byte_begin(0)) }
-      end
+      return false unless source.includes?("Hanami")
+      index = Noir::RubySourceIndex.parse(source)
+      index.constants.any?(&.starts_with?("Hanami::Rout")) ||
+        index.calls.any? { |call| call.receiver.lchop("::") == "Hanami" && call.name.in?("app", "routes") }
     end
 
     protected def rails_router_file?(path : String) : Bool
-      rails_router_source?(ruby_source(path))
+      rails_router_source?(read_file_content(path))
     rescue
       false
     end
 
     protected def hanami_router_file?(path : String) : Bool
-      hanami_router_source?(ruby_source(path))
+      hanami_router_source?(read_file_content(path))
     rescue
       false
     end

@@ -10,7 +10,7 @@ module Analyzer::Ruby
     def analyze
       ordered_scan_files(get_files_by_extension(".rb")) do |path|
         next if RubyEngine.ruby_test_path?(base_relative_path(path))
-        source = ruby_source(path)
+        source = read_file_content(path)
         next unless source.includes?("Sidekiq::")
         Noir::SidekiqExtractor.extract(source).map do |job|
           message_consumer("sidekiq", job.queue, job.resolved, path, job.line, job.params, handler: job.handler)
