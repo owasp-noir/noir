@@ -1,0 +1,42 @@
+require "spec"
+require "../../../src/miniparsers/scala_syntax"
+
+describe Noir::ScalaSyntax do
+  it "preserves chained calls, literal commas, and lambda parameters" do
+    calls = [] of String
+    Noir::ScalaSyntax.parse(%(path("café,users" / IntNumber) { id => (get & parameter("q")) { q => ok } })) do |root|
+      root.each("call_expression") do |call|
+        next unless call.body
+        calls.concat(call.function.operands("&").map(&.name))
+        if call.name == "path"
+          call.args.first.operands("/").map(&.text).should eq([%("café,users"), "IntNumber"])
+          call.lambda_params.should eq(["id"])
+        end
+      end
+    end
+    calls.should eq(["path", "get", "parameter"])
+  end
+
+  it "reads Scala 3 colon blocks and wrapped case patterns" do
+    cases = [] of String
+    Noir::ScalaSyntax.parse("object R:\n  val routes = serve:\n    case GET -> Root /\n      \"ok\" => success\n") do |root|
+      root.each("case_clause") { |clause| cases << clause.field("pattern").not_nil!.text }
+    end
+    cases.should eq(["GET -> Root /\n      \"ok\""])
+  end
+end
+
+describe "Scala 3 colon arguments" do
+  it "distinguishes a lambda parameter from the indented body" do
+    source = "def save = Action(parse.json): request =>\n  request.headers.get(\"Trace\")\n"
+    names = [] of String
+    Noir::ScalaSyntax.parse(source) do |root|
+      root.each_call do |call|
+        next unless call.name == "Action"
+        call.lambda_params.should eq(["request"])
+        call.body.not_nil!.each_call { |nested| names << nested.name }
+      end
+    end
+    names.should eq(["get"])
+  end
+end

@@ -69,7 +69,6 @@ src/analyzer/analyzers/rust/rocket.cr: private def canonicalize_rocket_path(rout
 src/analyzer/analyzers/rust/rwf.cr: private def join_engine_path(prefix : String, route_path : String) : String
 src/analyzer/analyzers/rust/salvo.cr: private def canonicalize_salvo_path(route : String) : String
 src/analyzer/analyzers/rust/salvo.cr: private def join_router_path(prefix : String, seg : String) : String
-src/analyzer/analyzers/scala/akka.cr: private def path_param_names(line : String) : Array(String)
 src/analyzer/analyzers/scala/play.cr: private def join_included_route(prefix : String, suffix : String) : String
 src/analyzer/analyzers/scala/play.cr: private def normalize_sird_path(pattern : String) : Tuple(String, Array(String))
 src/analyzer/analyzers/specification/har.cr: private def normalize_dynamic_path(path : String) : String

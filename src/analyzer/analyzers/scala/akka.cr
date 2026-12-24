@@ -1,5 +1,4 @@
 require "../../engines/scala_engine"
-require "../../../utils/top_level_split"
 
 module Analyzer::Scala
   class Akka < ScalaEngine
@@ -7,328 +6,79 @@ module Analyzer::Scala
 
     HTTP_METHODS = %w[get post put delete patch head options]
 
-    # Crystal recompiles an interpolated regex literal on every evaluation
-    # (a full PCRE2 JIT compile). `directive_args` runs twice per source
-    # line and the method matchers run once per HTTP verb per route, so
-    # precompile the fixed sets once at load time.
-    DIRECTIVE_ARGS_PATTERNS = {
-      "pathPrefix" => /(?<![.\w])pathPrefix\s*\(([^)]*)\)/,
-      "path"       => /(?<![.\w])path\s*\(([^)]*)\)/,
-    }
-    METHOD_BLOCK_PATTERNS = HTTP_METHODS.to_h do |method|
-      {method, /(?<![.\w])#{Regex.escape(method)}\s*\{/}
-    end
-    METHOD_SCOPE_PATTERNS = HTTP_METHODS.to_h do |method|
-      {method, /(?<![.\w])#{Regex.escape(method)}(?![\w])/}
-    end
-    # Any path-matching directive (path/pathPrefix/pathEnd/pathSingleSlash/…),
-    # used to keep a leaf-method emission from firing on a line that already
-    # carries its own path directive.
-    PATH_DIRECTIVE_RE = /(?<![.\w])path[A-Za-z]*/
-    # Directive name, then its balanced argument list.
-    PARAM_DIRECTIVE_RE    = /(?<![.\w])(parameters?|cookie|optionalCookie)\s*(\((?:[^()]|(?2))*\))/
+    alias Syntax = Noir::ScalaSyntax
+
     DIRECTIVE_ARG_NAME_RE = /\A(?:"([^"]+)"|'(\w+)|Symbol\s*\(\s*"([^"]+)")/
-    DIRECTIVE_ARG_RULES   = Noir::TopLevelSplit::Rules.new(quotes: "\"")
 
     def analyze_file(path : String) : Array(Endpoint)
       content = read_file_content(path)
-      extract_routes_from_content(path, content, callees_needed?)
-    end
-
-    # Extract routes from Akka HTTP DSL
-    private def extract_routes_from_content(path : String, content : String, include_callee : Bool) : Array(Endpoint)
-      # Every route emitted below is scoped by a `path*` directive. Check raw
-      # text first so files without route DSL don't pay for a full Scala lex.
-      # Comments and strings can pass this gate; the lexer still filters them.
-      return [] of Endpoint unless content.matches?(PATH_DIRECTIVE_RE)
-
+      return [] of Endpoint unless content.includes?("path")
       endpoints = [] of Endpoint
-      lexer = scala_lexer(content)
-      lines = scala_code_text(lexer).split('\n')
-      code_lines = lexer.code_lines
-      structural_lines = lexer.masked_lines
-      prefix_stack = [] of String
-      brace_depth = 0
-      prefix_depths = [] of Int32 # Track at which depth each prefix was added
-      # Line ranges already claimed by a `path(...)` block, and by any route
-      # block (path + pathEnd). A `pathEnd` redundant inside a `path(...)` must
-      # not re-emit at the bare prefix, and a leaf method must not double-emit a
-      # route already produced by an enclosing path/pathEnd block.
-      path_ranges = [] of Tuple(Int32, Int32)
-      route_ranges = [] of Tuple(Int32, Int32)
-
-      lines.each_with_index do |_line, index|
-        stripped_line = (code_lines[index]? || "").strip
-        structural_line = (structural_lines[index]? || "").strip
-
-        # Handle pathPrefix: pathPrefix("api" / "v1") { ... }
-        if path_prefix_args = directive_args(stripped_line, "pathPrefix")
-          prefix = akka_path_from_args(path_prefix_args, path_param_names(stripped_line))
-          prefix_stack.push(prefix)
-          # Record the depth at which this prefix was added (after we count the opening brace)
-          prefix_depths.push(brace_depth + 1)
-        end
-
-        # Handle path with potential matchers: path("users" / IntNumber) { userId => ... }
-        if path_args = directive_args(stripped_line, "path")
-          route_path = akka_path_from_args(path_args, path_param_names(stripped_line))
-
-          # Build full path with prefix
-          full_path = pathmatcher_stack_join(prefix_stack, route_path)
-
-          # Find HTTP methods in the following lines within the same block
-          block = extract_block_from_index(lines, structural_lines, index)
-          next unless block
-
-          block_content = block[0]
-          block_end = block[2]
-          path_ranges << {index, block_end}
-          route_ranges << {index, block_end}
-          route_scope = "#{stripped_line}\n#{block_content}"
-
-          HTTP_METHODS.each do |method|
-            method_param_scopes = extract_method_param_scopes(route_scope, method)
-            unless method_param_scopes.empty?
-              endpoint = create_endpoint(full_path, method.upcase, path, method_line(structural_lines, index, block_end, method))
-
-              Noir::URLPath.add_params(endpoint, full_path, Noir::URLPath::BRACE_WORD)
-
-              # Extract additional parameters from the block
-              extract_params_from_block(endpoint, method_param_scopes.join("\n"))
-              attach_method_callees(endpoint, lines, structural_lines, index, block_end, method, path) if include_callee
-
-              endpoints << endpoint
-            end
+      include_callee = callees_needed?
+      Syntax.parse(content) do |root|
+        root.each_call do |call|
+          directives = call.function.operands("&")
+          method = directives.find { |node| HTTP_METHODS.includes?(node.function.text) } || next
+          url = enclosing_path(call) || next
+          endpoint = create_endpoint(url, method.function.text.upcase, path, method.row + 1)
+          Noir::URLPath.add_params(endpoint, url, Noir::URLPath::BRACE_WORD)
+          call.each("call_expression") do |inner|
+            next unless inner.field("arguments").try(&.kind) == "arguments"
+            add_directive_params(endpoint, inner)
           end
-        end
-
-        if (stripped_line.includes?("pathEnd") || stripped_line.includes?("pathEndOrSingleSlash") || stripped_line.includes?("pathSingleSlash")) &&
-           !within_range?(path_ranges, index)
-          # `pathEnd*` matches the path accumulated so far. When it sits on (or
-          # inside) a `path(...)` line that path already carries the full route,
-          # so emitting at the bare prefix would be a wrong, prefix-only FP.
-          full_path = prefix_stack.empty? ? "/" : prefix_stack.join("")
-          block = extract_block_from_index(lines, structural_lines, index)
-          next unless block
-
-          block_content = block[0]
-          block_end = block[2]
-          route_ranges << {index, block_end}
-          route_scope = "#{stripped_line}\n#{block_content}"
-
-          HTTP_METHODS.each do |method|
-            method_param_scopes = extract_method_param_scopes(route_scope, method)
-            unless method_param_scopes.empty?
-              endpoint = create_endpoint(full_path, method.upcase, path, method_line(structural_lines, index, block_end, method))
-              Noir::URLPath.add_params(endpoint, full_path, Noir::URLPath::BRACE_WORD)
-              extract_params_from_block(endpoint, method_param_scopes.join("\n"))
-              attach_method_callees(endpoint, lines, structural_lines, index, block_end, method, path) if include_callee
-              endpoints << endpoint
-            end
+          if include_callee && (body = call.body)
+            callees = Noir::ScalaCalleeExtractor.callees_for_body(body.text.lchop('{').rchop('}'), path, body.row + 1)
+            attach_scala_callees(endpoint, callees)
           end
-        end
-
-        # Leaf method directive directly under a pathPrefix, with no inner
-        # `path(...)`/`pathEnd` of its own — e.g. `(post & entity(as[T])) { … }`
-        # under `pathPrefix("ip")` is `POST /ip`. Only when not already claimed
-        # by a path/pathEnd block and not itself a path/pathEnd line.
-        if !prefix_stack.empty? &&
-           !line_has_path_directive?(stripped_line) &&
-           !within_range?(route_ranges, index)
-          full_path = prefix_stack.join("")
-          block = extract_block_from_index(lines, structural_lines, index)
-          if block
-            block_content = block[0]
-            block_end = block[2]
-            route_scope = "#{stripped_line}\n#{block_content}"
-
-            HTTP_METHODS.each do |method|
-              method_param_scopes = extract_method_param_scopes(route_scope, method)
-              next if method_param_scopes.empty?
-
-              route_ranges << {index, block_end}
-              endpoint = create_endpoint(full_path, method.upcase, path, method_line(structural_lines, index, block_end, method))
-              Noir::URLPath.add_params(endpoint, full_path, Noir::URLPath::BRACE_WORD)
-              extract_params_from_block(endpoint, method_param_scopes.join("\n"))
-              attach_method_callees(endpoint, lines, structural_lines, index, block_end, method, path) if include_callee
-              endpoints << endpoint
-            end
-          end
-        end
-
-        # Track brace depth to manage prefix stack
-        opening_braces = structural_line.count('{')
-        closing_braces = structural_line.count('}')
-
-        brace_depth += opening_braces
-        brace_depth -= closing_braces
-
-        # Pop prefixes when we exit their depth level
-        while !prefix_depths.empty? && brace_depth < prefix_depths.last
-          prefix_stack.pop
-          prefix_depths.pop
+          endpoints << endpoint
         end
       end
-
       endpoints
     end
 
-    # Extract block content starting from a given index
-    private def extract_block_from_index(lines : Array(String), structural_lines : Array(String), start_index : Int32) : Tuple(String, Int32, Int32)?
-      extract_scala_brace_block_with_end(lines, structural_lines, start_index)
-    end
-
-    private def attach_method_callees(endpoint : Endpoint,
-                                      lines : Array(String),
-                                      structural_lines : Array(String),
-                                      route_start : Int32,
-                                      route_end : Int32,
-                                      method : String,
-                                      path : String)
-      extract_method_blocks(lines, structural_lines, route_start, route_end, method).each do |body, start_line|
-        callees = Noir::ScalaCalleeExtractor.callees_for_body(body, path, start_line)
-        attach_scala_callees(endpoint, callees)
-      end
-    end
-
-    private def extract_method_blocks(lines : Array(String),
-                                      structural_lines : Array(String),
-                                      route_start : Int32,
-                                      route_end : Int32,
-                                      method : String) : Array(Tuple(String, Int32))
-      blocks = [] of Tuple(String, Int32)
-      index = route_start
-      method_regex = METHOD_BLOCK_PATTERNS[method]? || /(?<![.\w])#{Regex.escape(method)}\s*\{/
-
-      while index <= route_end
-        stripped = structural_lines[index]? || ""
-        match = stripped.includes?(method) ? stripped.match(method_regex) : nil
-        unless match
-          index += 1
-          next
-        end
-
-        opening_brace = (match.end(0) || 1) - 1
-        if block = extract_scala_brace_block_with_end_at(lines, structural_lines, index, opening_brace)
-          blocks << {block[0], block[1]}
-          index = block[2] + 1
-          next
-        end
-
-        index += 1
-      end
-
-      blocks
-    end
-
-    # Extract parameters from a code block
-    private def extract_params_from_block(endpoint : Endpoint, block : String)
-      # parameter(s)("a", "b".as[Int], "c".withDefault("x"), 'd, Symbol("e")) and
-      # (optional)cookie("x"): only each argument's leading name is a parameter.
-      if block.includes?("parameter") || block.includes?("ookie")
-        block.scan(PARAM_DIRECTIVE_RE) do |match|
-          param_type = match[1].ends_with?("ookie") ? "cookie" : "query"
-          Noir::TopLevelSplit.split(match[2][1...-1], ',', DIRECTIVE_ARG_RULES).each do |arg|
-            if name = arg.match(DIRECTIVE_ARG_NAME_RE)
-              endpoint.push_param(Param.new(name[1]? || name[2]? || name[3], "", param_type))
+    # Lexical ancestors account for nested prefixes and for paths combined
+    # with verbs using &, regardless of where a call wraps across lines.
+    private def enclosing_path(call : Syntax) : String?
+      parts = [] of String
+      current = call.as(Syntax?)
+      while node = current
+        if node.kind == "call_expression"
+          node.function.operands("&").each do |part|
+            case part.function.text
+            when "path", "pathPrefix"
+              arg = (part.kind == "call_expression" ? part : node).args.first? || next
+              parts << akka_path_from_args(Noir::ScalaLexer.new(arg.text).code.join, node.lambda_params)
+            when "pathEnd", "pathSingleSlash", "pathEndOrSingleSlash"
+              parts << "/" if parts.empty?
             end
           end
         end
+        current = node.parent
       end
-
-      # Extract form fields: formField("name") / formFields("a", "b".as[Int]) { ... }
-      if block.includes?("formField")
-        block.scan(/formFields?\s*\(([^)]*)\)/) do |match|
-          match[1].scan(/"([^"]+)"|'(\w+)/) do |field|
-            endpoint.push_param(Param.new(field[1]? || field[2], "", "form"))
-          end
-        end
-      end
-
-      # Extract request body: entity(as[User]) { ... }
-      if block.includes?("entity")
-        if entity_match = block.match(/entity\s*\(\s*as\[([^\]]+)\]/)
-          endpoint.push_param(Param.new("body", entity_match[1], "json"))
-        end
-      end
-
-      # Extract headers: headerValueByName("Authorization") { ... }
-      if block.includes?("headerValue") || block.includes?("HeaderValue")
-        block.scan(/headerValueByName\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-          endpoint.push_param(Param.new(match[1], "", "header"))
-        end
-
-        # Extract optional headers: optionalHeaderValueByName("X-API-Key") { ... }
-        block.scan(/optionalHeaderValueByName\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-          endpoint.push_param(Param.new(match[1], "", "header"))
-        end
-      end
+      return if parts.empty?
+      url = parts.reverse.join.gsub(%r{/+}, "/")
+      url.size > 1 ? url.rstrip('/') : url
     end
 
-    private def directive_args(line : String, directive : String) : String?
-      return unless line.includes?(directive)
-      regex = DIRECTIVE_ARGS_PATTERNS[directive]? || /(?<![.\w])#{Regex.escape(directive)}\s*\(([^)]*)\)/
-      match = line.match(regex)
-      return unless match
-
-      match[1]
-    end
-
-    private def extract_method_param_scopes(content : String, method : String) : Array(String)
-      scopes = [] of String
-      regex = METHOD_SCOPE_PATTERNS[method]? || /(?<![.\w])#{Regex.escape(method)}(?![\w])/
-      search_from = 0
-      lexer = Noir::ScalaLexer.new(content)
-      chars = lexer.masked
-      masked = chars.join
-
-      while match = masked.match(regex, search_from)
-        method_start = match.begin || search_from
-        method_end = match.end || method_start
-        next_index = chars.index(method_end) { |c| !c.whitespace? } || chars.size
-
-        if next_index < chars.size
-          case chars[next_index]
-          when '{'
-            if close = lexer.matching_delimiter(next_index)
-              scopes << content[next_index..close]
-            end
-          when '('
-            if close_paren = lexer.matching_delimiter(next_index)
-              scope = content[next_index..close_paren]
-              after_args = chars.index(close_paren + 1) { |c| !c.whitespace? } || chars.size
-              if after_args < chars.size && chars[after_args] == '{'
-                if close_brace = lexer.matching_delimiter(after_args)
-                  scope = "#{scope}\n#{content[after_args..close_brace]}"
-                end
-              end
-              scopes << scope
-            end
-          else
-            if chain_block = chained_directive_scope(content, masked, lexer, method_start)
-              scopes << chain_block
-            end
-          end
-        elsif method_end == chars.size
-          scopes << method
+    private def add_directive_params(endpoint : Endpoint, call : Syntax)
+      type = case call.function.text
+             when "parameter", "parameters"                        then "query"
+             when "cookie", "optionalCookie"                       then "cookie"
+             when "formField", "formFields"                        then "form"
+             when "headerValueByName", "optionalHeaderValueByName" then "header"
+             when "entity"
+               if entity = call.args.first?.try(&.text.match(/as\[([^\]]+)\]/))
+                 endpoint.push_param(Param.new("body", entity[1], "json"))
+               end
+               return
+             else
+               return
+             end
+      call.args.each do |arg|
+        if name = arg.text.match(DIRECTIVE_ARG_NAME_RE)
+          endpoint.push_param(Param.new(name[1]? || name[2]? || name[3], "", type))
         end
-
-        search_from = method_end
       end
-
-      scopes
-    end
-
-    private def chained_directive_scope(content : String, masked : String, lexer : Noir::ScalaLexer, method_start : Int32) : String?
-      opening_brace = masked.index('{', method_start)
-      return unless opening_brace
-
-      header = content[method_start...opening_brace]
-      return unless header.includes?("&")
-      close = lexer.matching_delimiter(opening_brace)
-      block = close ? content[opening_brace..close] : content[opening_brace..]
-
-      "#{header}\n#{block}"
     end
 
     private def akka_path_from_args(args : String, param_names : Array(String)) : String
@@ -352,38 +102,6 @@ module Analyzer::Scala
 
     private def default_param_name(index : Int32) : String
       index == 0 ? "id" : "id#{index + 1}"
-    end
-
-    private def path_param_names(line : String) : Array(String)
-      match = line.match(/\{\s*\(?\s*([^=]+?)\s*\)?\s*=>/)
-      return [] of String unless match
-
-      match[1].split(',').map(&.strip).reject(&.empty?)
-    end
-
-    private def within_range?(ranges : Array(Tuple(Int32, Int32)), index : Int32) : Bool
-      ranges.any? { |range| index >= range[0] && index <= range[1] }
-    end
-
-    private def line_has_path_directive?(line : String) : Bool
-      line.matches?(PATH_DIRECTIVE_RE)
-    end
-
-    private def pathmatcher_stack_join(prefix_stack : Array(String), route_path : String) : String
-      parts = prefix_stack + [route_path]
-      normalized = parts.join("").gsub(%r{/+}, "/")
-      normalized = "/#{normalized}" unless normalized.starts_with?("/")
-      normalized
-    end
-
-    # 1-based line of the first `method` directive in the route block
-    # `[start, finish]`, or the route directive's own line.
-    private def method_line(structural_lines : Array(String), start : Int32, finish : Int32, method : String) : Int32
-      regex = METHOD_SCOPE_PATTERNS[method]
-      (start..finish).each do |i|
-        return i + 1 if (structural_lines[i]? || "").matches?(regex)
-      end
-      start + 1
     end
 
     # Create an endpoint with the given path and method

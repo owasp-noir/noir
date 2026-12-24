@@ -6,20 +6,6 @@ module Analyzer::Scala
 
     HTTP_METHODS = %w[get post put delete patch head options]
 
-    # Crystal recompiles an interpolated regex literal on every evaluation
-    # (a full PCRE2 JIT compile), and this matcher used to be rebuilt for
-    # every verb on every line — precompile the fixed set once at load time.
-    ROUTE_PATTERNS = HTTP_METHODS.map do |method|
-      {method, /(?<![.\w])#{method}\s*\(\s*(s)?"([^"]+)"/}
-    end
-    ROUTE_CANDIDATE_RE = /(?<![.\w])(?:get|post|put|delete|patch|head|options)\s*\(\s*s?"/
-
-    # One precompiled `Regex.union` scan replaces the three `includes?`
-    # calls gating the `class`/`object`/`trait` declaration scan in
-    # `single_mount_prefix` (Crystal's `includes?` is not Boyer-Moore
-    # accelerated).
-    CLASS_OBJECT_TRAIT_RE = Regex.union("class", "object", "trait")
-
     # Servlet/filter class name -> mount prefix, harvested from
     # `context.mount(new XController, "/prefix")` in ScalatraBootstrap.
     @mount_prefixes = {} of String => String
@@ -52,78 +38,42 @@ module Analyzer::Scala
         end
         next unless content.includes?("mount")
 
-        scala_code_lines(content).each do |line|
-          next unless line.includes?("mount")
-          line.scan(/\bmount\s*\(\s*(?:new\s+)?([A-Za-z_][\w.]*).*?"(\/[^"]*)"/) do |m|
-            cls = m[1].split('.').last
-            map[cls] ||= m[2].rstrip("/*")
+        Noir::ScalaSyntax.parse(content) do |root|
+          root.each_call do |call|
+            next unless call.name == "mount"
+            args = call.args
+            target = args.first?.try(&.text.match(/\A(?:new\s+)?([A-Za-z_][\w.]*)/)) || next
+            prefix = args[1]?.try(&.string_value) || next
+            map[target[1].split('.').last] ||= prefix.rstrip("/*")
           end
         end
       end
       map
     end
 
-    # Extract routes from Scalatra DSL
     private def extract_routes_from_content(path : String, content : String, include_callee : Bool) : Array(Endpoint)
-      return [] of Endpoint unless content.matches?(ROUTE_CANDIDATE_RE)
-
       endpoints = [] of Endpoint
-      lexer = scala_lexer(content)
-      lines = scala_code_text(lexer).split('\n')
-      code_lines = lexer.code_lines
-      masked_lines = lexer.masked_lines
-      mount_prefix = single_mount_prefix(code_lines)
-
-      lines.each_with_index do |_line, index|
-        code_line = code_lines[index]? || ""
-        stripped_line = code_line.strip
-        structural_line = masked_lines[index]? || ""
-
-        # Match Scalatra route definitions: get("/path") { ... }
-        ROUTE_PATTERNS.each do |method, route_pattern|
-          # Match: get("/users/:id") { ... } and get("/users", operation(...)) { ... }
-          # Ensure it's not a method call on an object (e.g., cookies.get)
-          next unless stripped_line.includes?(method)
-          code_line.scan(route_pattern) do |route_match|
-            route_path = route_match[2]
-            route_path = normalize_scala_route_interpolations(route_path) if route_match[1]?
-            # Only process if it looks like a URL path (starts with /)
-            next unless route_path.starts_with?("/")
-
-            full_path = apply_mount_prefix(mount_prefix, route_path)
-            endpoint = create_endpoint(full_path, method.upcase, path, index + 1)
-
-            # Extract path parameters from the route
-            Noir::URLPath.add_params(endpoint, route_path, Noir::URLPath::COLON_WORD)
-            endpoint.push_param(Param.new("splat", "", "path")) if route_path.includes?('*')
-
-            # Extract parameters from the route block
-            route_end = route_match.end(0) || 0
-            next_route = code_line.match(ROUTE_CANDIDATE_RE, route_end)
-            opening = structural_line.index('{', route_end)
-            opening = nil if opening && next_route && (next_route.begin(0) || 0) < opening
-            block = if opening
-                      extract_scala_brace_block_with_end_at(code_lines, masked_lines, index, opening).try { |found| {found[0], found[1]} }
-                    elsif next_route
-                      nil
-                    else
-                      extract_block_from_index(code_lines, masked_lines, index)
-                    end
-            block_content = block ? block[0] : ""
-            extract_params_from_block(endpoint, block_content)
-            attach_route_callees(endpoint, block_content, path, block[1]) if include_callee && block
-
-            endpoints << endpoint
+      Noir::ScalaSyntax.parse(content) do |root|
+        root.each_call do |call|
+          method = call.function.text
+          next unless HTTP_METHODS.includes?(method)
+          argument = call.args.first? || next
+          route_path = argument.string_value || next
+          next unless route_path.starts_with?("/")
+          route_path = normalize_scala_route_interpolations(route_path) unless argument.kind == "string"
+          owner = call.ancestor("class_definition", "object_definition", "trait_definition").try(&.field("name")).try(&.text)
+          full_path = apply_mount_prefix(@mount_prefixes[owner]? || "", route_path)
+          endpoint = create_endpoint(full_path, method.upcase, path, call.row + 1)
+          Noir::URLPath.add_params(endpoint, route_path, Noir::URLPath::COLON_WORD)
+          endpoint.push_param(Param.new("splat", "", "path")) if route_path.includes?('*')
+          if body = call.body
+            extract_params_from_block(endpoint, Noir::ScalaLexer.new(body.text).code.join)
+            attach_route_callees(endpoint, body.text.lchop('{').rchop('}'), path, body.row + 1) if include_callee
           end
+          endpoints << endpoint
         end
       end
-
       endpoints
-    end
-
-    # Extract block content starting from a given index
-    private def extract_block_from_index(code_lines : Array(String), structural_lines : Array(String), start_index : Int32) : Tuple(String, Int32)?
-      extract_scala_brace_block(code_lines, structural_lines, start_index)
     end
 
     private def attach_route_callees(endpoint : Endpoint, body : String, path : String, start_line : Int32)
@@ -176,26 +126,6 @@ module Analyzer::Scala
       end
 
       endpoint.params.uniq! { |param| {param.name, param.param_type} }
-    end
-
-    # A controller file usually declares one servlet; if exactly one class/object
-    # in it has a mount prefix, every route in the file is served under it. When
-    # the file holds several mounted classes the mapping is ambiguous, so fall
-    # back to no prefix rather than risk a wrong one.
-    private def single_mount_prefix(code_lines : Array(String)) : String
-      return "" if @mount_prefixes.empty?
-
-      prefixes = Set(String).new
-      code_lines.each do |line|
-        next unless line.matches?(CLASS_OBJECT_TRAIT_RE)
-        line.scan(/(?<![.\w])(?:class|object|trait)\s+(\w+)/) do |m|
-          if pfx = @mount_prefixes[m[1]]?
-            prefixes << pfx
-          end
-        end
-      end
-
-      prefixes.size == 1 ? prefixes.first : ""
     end
 
     private def apply_mount_prefix(prefix : String, route : String) : String

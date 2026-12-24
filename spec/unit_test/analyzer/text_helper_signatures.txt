@@ -508,8 +508,8 @@ src/tagger/framework_taggers/rust/rust_auth.cr: private def matching_brace(code 
 # Split
 src/miniparsers/rust_request_guards.cr: private def self.top_level_args(tree : String) : Array(String)
 
-# scala (8 / 8 / 0)
-# ScalaLexer tracks interpolation, triple strings, chars and nested block comments. Engine block extraction can consume masked lines. Play's local brace counter expects the caller's representation.
+# scala (8 / 0 / 0)
+# ScalaLexer tracks interpolation, triple strings, chars and nested block comments.
 # Mask
 src/minilexers/scala_lexer.cr: private def scan
 src/minilexers/scala_lexer.cr: private def mask_line_comment(start : Int32) : Int32
@@ -519,15 +519,6 @@ src/minilexers/scala_lexer.cr: private def mask_string(start : Int32) : Int32
 src/minilexers/scala_lexer.cr: private def mask_char_literal(start : Int32) : Int32
 src/minilexers/scala_lexer.cr: def masked_lines : Array(String)
 src/miniparsers/scala_callee_extractor.cr: def strip_non_code_with_state(line : String,
-# Match
-src/analyzer/analyzers/scala/play.cr: private def matching_brace(chars : Array(Char), open_index : Int32) : Int32?
-src/analyzer/engines/scala_engine.cr: protected def extract_scala_brace_block(lines : Array(String), start_index : Int32) : Tuple(String, Int32)?
-src/analyzer/engines/scala_engine.cr: protected def extract_scala_brace_block(code_lines : Array(String),
-src/analyzer/engines/scala_engine.cr: protected def extract_scala_brace_block_with_end(lines : Array(String), start_index : Int32) : Tuple(String, Int32, Int32)?
-src/analyzer/engines/scala_engine.cr: protected def extract_scala_brace_block_with_end(code_lines : Array(String),
-src/analyzer/engines/scala_engine.cr: protected def extract_scala_brace_block_with_end_at(lines : Array(String),
-src/analyzer/engines/scala_engine.cr: protected def extract_scala_brace_block_with_end_at(code_lines : Array(String),
-src/analyzer/engines/scala_engine.cr: private def body_after_scala_opening_brace(code_lines : Array(String),
 
 # shared (9 / 3 / 7)
 # CComments parameterizes normal and raw quotes and unterminated block tails. MaskedLexer matches pre-masked characters. TopLevelSplit parameterizes nesting, escapes, trimming and empty fields; it has no comment state. Context builders also have extension-specific masks.
