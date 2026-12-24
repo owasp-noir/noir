@@ -1,0 +1,59 @@
+fixture: fixtures/php/codeigniter_prefixes/
+counts: {techs: 1, endpoints: 39}
+options:
+  only_techs: php_codeigniter
+endpoints:
+  # Group prefix from a constant or a concatenation (issue 4632)
+  - {url: "/api/v2/status", method: "GET"}
+  - url: "/api/v2/accounts/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - {url: "/x/y/b", method: "GET"}
+  - {url: "/api/v2/d", method: "GET"}
+  - {url: "/api/v2/reports/daily", method: "POST"}
+  - {url: "/staff/login", method: "POST"}
+  - {url: "/mobile/v5/push", method: "POST"}
+  - {url: "/partner/v6/orders", method: "POST"}
+  # Variables, before and after a reassignment
+  - {url: "/shop/v1/shop/cart", method: "POST"}
+  - {url: "/store/cart", method: "POST"}
+  - {url: "/intp/v9/item", method: "POST"}
+  # Nesting
+  - {url: "/outer/api/v2/inner/leaf", method: "POST"}
+  - {url: "/outer/api/v2/live", method: "POST"}
+  - {url: "/outer/api/v2/flat", method: "POST"}
+  # Route paths
+  - {url: "/api/v2/sync", method: "POST"}
+  - {url: "/api/v2/sync", method: "PUT"}
+  - {url: "/any/api/v2", method: "GET"}
+  - {url: "/any/api/v2", method: "POST"}
+  - {url: "/any/api/v2", method: "PUT"}
+  - {url: "/any/api/v2", method: "PATCH"}
+  - {url: "/any/api/v2", method: "DELETE"}
+  - {url: "/any/api/v2", method: "HEAD"}
+  - {url: "/any/api/v2", method: "OPTIONS"}
+  - {url: "/api/v2/photos", method: "POST"}
+  - {url: "/cut/api/v2", method: "POST"}
+  - {url: "/api/v2/albums/create", method: "POST"}
+  - url: "/api/v2/users/{num}"
+    method: "GET"
+    params:
+      - {name: "num", type: "path"}
+  # Options in a variable, arrow function callback
+  - {url: "/opts/a", method: "POST"}
+  - {url: "/arrow/b", method: "POST"}
+  # A prefix that is not static is left out
+  - {url: "/by-config", method: "POST"}
+  - {url: "/by-branch", method: "POST"}
+  - {url: "/by-loop", method: "POST"}
+  # Literal groups
+  - {url: "/admin/users/list", method: "GET"}
+  # A closure in a variable, named arguments, resource options in a variable
+  - {url: "/left/shared", method: "POST"}
+  - {url: "/api/v2/shared", method: "POST"}
+  - {url: "/named/arg", method: "POST"}
+  - {url: "/api/v2/tags", method: "GET"}
+  # Module routes file with a constant of the same name
+  - {url: "/blog-api/entry", method: "POST"}
+  - {url: "/mobile/v5/entry", method: "POST"}

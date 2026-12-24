@@ -1,4 +1,6 @@
 require "../../engines/php_engine"
+require "./codeigniter_callbacks"
+require "./codeigniter_values"
 
 module Analyzer::Php
   class CodeIgniter < PhpEngine
@@ -26,7 +28,14 @@ module Analyzer::Php
       property? hit = false
     end
 
-    RESOURCE_CALL_RE = /\$routes->(resource|presenter)\s*\(\s*['"]([^'"]+)['"](#{CALL_ARGS_TAIL})/mi
+    ROUTE_CALL_RE = /\$routes->(group|environment|get|post|put|patch|delete|options|head|match|add|resource|presenter)\s*\(/i
+
+    # A `$routes->name(...)` call: where it starts and its arguments.
+    record RouteCall, name : String, start : Int32, args : Array(Range(Int32, Int32))
+
+    # What a group applies to the routes in it. `namespace` is nil when the
+    # group's options could not be read.
+    private record RouteScope, prefix : String, namespace : String?, depth : Int32
 
     # CI route declarations only live in these two conventional filenames.
     # The inherited PHP engine otherwise submits every source file to this
@@ -58,13 +67,18 @@ module Analyzer::Php
       endpoints = [] of Endpoint
       include_callee = callees_needed?
       begin
-        content = php_code(read_file_content(path))
+        content = read_file_content(path)
+        source = PhpSource.new(path, content)
         limit = DepthLimit.new
-        endpoints.concat(analyze_routes_content(content, "", path, include_callee, "App\\Controllers", 0, limit, 1))
+        limit.hit = source.truncated?
+        calls = route_calls(source)
+        callbacks = RouteCallbacks.new(source, calls)
+        calls = calls.reject { |call| callbacks.followed?(call.start) }
+        endpoints.concat(analyze_route_calls(calls, RouteScope.new("", "App\\Controllers", 0), RouteValues.new(source, callbacks), include_callee, limit))
         if limit.hit?
           Noir::SkippedFiles.record(tech, path, "route groups nested deeper than #{MAX_GROUP_DEPTH} levels were not followed")
         end
-        endpoints.concat(analyze_ci3_routes(content, path))
+        endpoints.concat(analyze_ci3_routes(php_code(content), path))
       rescue e
         logger.debug "Error analyzing routes file #{path}: #{e}"
         Noir::SkippedFiles.record(tech, path, e.message.presence || e.class.name)
@@ -72,158 +86,196 @@ module Analyzer::Php
       endpoints
     end
 
-    private def analyze_routes_content(content : String,
-                                       prefix : String,
-                                       file_path : String,
-                                       include_callee : Bool,
-                                       controller_namespace : String,
-                                       depth : Int32,
-                                       limit : DepthLimit,
-                                       base_line : Int32,
-                                       php_mode : Bool = false) : Array(Endpoint)
+    # Every router call of the file, in source order.
+    private def route_calls(source : PhpSource) : Array(RouteCall)
+      calls = [] of RouteCall
+      source.each_match(ROUTE_CALL_RE) do |match, start, stop|
+        next unless args = source.parser.array_entries(stop - 1)
+        args = args.map { |arg| (arg.key || arg.value).begin...arg.value.end }
+        name = match[1].downcase
+        args = without_labels(args, source) if name.in?("group", "environment", "resource", "presenter")
+        calls << RouteCall.new(name, start, args)
+      end
+      calls
+    end
+
+    # `group(callback: …, name: 'x')` as `group('x', …)`.
+    private def without_labels(args : Array(Range(Int32, Int32)), source : PhpSource) : Array(Range(Int32, Int32))
+      first = nil
+      rest = args.compact_map do |arg|
+        next arg unless label = source.text(arg).match(/\A([a-z_]\w*)\s*:(?!:)\s*/i)
+        value = (arg.begin + label.end(0))...arg.end
+        next value unless label[1].in?("name", "env")
+        first = value
+        nil
+      end
+      first ? rest.unshift(first) : rest
+    end
+
+    # The endpoints of `calls`, the ones written in `scope`. The kinds are
+    # read in a fixed order, which decides the row a duplicate route keeps.
+    private def analyze_route_calls(calls : Array(RouteCall), scope : RouteScope, values : RouteValues,
+                                    include_callee : Bool, limit : DepthLimit) : Array(Endpoint)
       endpoints = [] of Endpoint
 
-      working_content = content
-
-      # 1. Group routes: $routes->group('prefix', [opts]?, function($routes) { ... })
-      # Match only the header up to the opening `{`, then balance braces with the
-      # engine's matcher. The old fixed-depth regex silently failed on 4+ levels
-      # of brace nesting, so inner routes lost the group prefix entirely.
-      group_header = /\$routes->group\s*\(\s*['"]([^'"]+)['"]\s*(?:,\s*(\[(?:[^\[\]]|\[[^\[\]]*\])*\]))?\s*,\s*(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/mi
-      loop do
-        offsets = Noir::CharOffsets.new(working_content)
-        lexer = Noir::PhpLexer.new(working_content, php_mode: php_mode)
-        match = next_php_code_match(offsets, lexer, group_header, 0)
-        break unless match
-        start = offsets.begin(match)
-        brace_pos = offsets.end(match) - 1 # index of the opening '{'
-        close = lexer.matching_delimiter(brace_pos)
-        unless close
-          # Unbalanced/truncated source: drop just the header to avoid looping.
-          working_content = blank_span(working_content, start, offsets.end(match))
-          next
-        end
-        group_prefix = normalize_route(match[1])
-        group_options = match[2]?
-        group_content = offsets.slice(brace_pos + 1, close)
-        group_namespace = extract_group_namespace(group_options) || controller_namespace
-        new_prefix = build_full_path(prefix, group_prefix)
-        if depth < MAX_GROUP_DEPTH
-          group_line = base_line + newline_count_before(working_content, brace_pos)
-          endpoints.concat(analyze_routes_content(group_content, new_prefix, file_path, include_callee, group_namespace, depth + 1, limit, group_line, true))
-        else
-          limit.hit = true
-        end
-        # Strip the entire group call (through its closing brace) so step 3+
-        # never re-scans it. Its line breaks stay, so later lines still count.
-        working_content = blank_span(working_content, start, close + 1)
+      # 1. $routes->group('prefix', [opts]?, function($routes) { ... })
+      calls = split_callbacks(calls, "group", values, limit) do |call, options, inner|
+        next limit.hit = true if scope.depth >= MAX_GROUP_DEPTH
+        prefix = route_string(call.args[0], values)
+        inner_prefix = prefix ? build_full_path(scope.prefix, normalize_route(prefix)) : scope.prefix
+        inner_scope = RouteScope.new(inner_prefix, group_namespace(options, scope, values.routes), scope.depth + 1)
+        routes = analyze_route_calls(inner, inner_scope, values, include_callee, limit)
+        # Under a prefix that does not evaluate, a route keeps the path it
+        # adds but is marked: the URL it is served at is not known.
+        routes.map!(&.mark_resolution("prefix")) unless prefix
+        endpoints.concat(routes)
       end
 
-      # 2. Environment routes: $routes->environment('env', function($routes) { ... }) — preserve prefix
-      env_header = /\$routes->environment\s*\(\s*['"][^'"]+['"]\s*,\s*(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/mi
-      loop do
-        offsets = Noir::CharOffsets.new(working_content)
-        lexer = Noir::PhpLexer.new(working_content, php_mode: php_mode)
-        match = next_php_code_match(offsets, lexer, env_header, 0)
-        break unless match
-        start = offsets.begin(match)
-        brace_pos = offsets.end(match) - 1
-        close = lexer.matching_delimiter(brace_pos)
-        unless close
-          working_content = blank_span(working_content, start, offsets.end(match))
-          next
-        end
-        env_content = offsets.slice(brace_pos + 1, close)
-        if depth < MAX_GROUP_DEPTH
-          env_line = base_line + newline_count_before(working_content, brace_pos)
-          endpoints.concat(analyze_routes_content(env_content, prefix, file_path, include_callee, controller_namespace, depth + 1, limit, env_line, true))
-        else
-          limit.hit = true
-        end
-        working_content = blank_span(working_content, start, close + 1)
+      # 2. $routes->environment('env', function($routes) { ... }) keeps the prefix
+      calls = split_callbacks(calls, "environment", values, limit) do |_, _, inner|
+        next limit.hit = true if scope.depth >= MAX_GROUP_DEPTH
+        endpoints.concat(analyze_route_calls(inner, scope.copy_with(depth: scope.depth + 1), values, include_callee, limit))
       end
 
-      offsets = Noir::CharOffsets.new(working_content)
-      lexer = Noir::PhpLexer.new(working_content, php_mode: php_mode)
-
-      # 3. HTTP verb routes: $routes->get/post/put/patch/delete/options/head('path', ...)
-      verb_pattern = /\$routes->(get|post|put|patch|delete|options|head)\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*(.*?))?\s*\)/mi
-      pos = 0
-      while match = next_php_code_match(offsets, lexer, verb_pattern, pos)
-        method = match[1].upcase
-        route_path = match[2]
-        handler = extract_ci4_handler(match[3]?)
-        full_path = build_full_path(prefix, normalize_route(route_path))
-        params = extract_ci_path_params(full_path)
-        endpoint = Endpoint.new(full_path, method, params, route_details(file_path, offsets, match, base_line))
-        attach_route_target_callees(endpoint, handler, file_path, controller_namespace) if include_callee
-        endpoints << endpoint
-        pos = offsets.end(match)
+      # 3. $routes->get/post/put/patch/delete/options/head('path', ...)
+      calls.each do |call|
+        next unless ROUTE_VERBS.includes?(call.name)
+        endpoints.concat(route_endpoints(call, 0, [call.name.upcase], scope, values, include_callee))
       end
 
       # 4. $routes->match(['get','post'], 'path', ...)
-      match_pattern = /\$routes->match\s*\(\s*\[([^\]]+)\]\s*,\s*['"]([^'"]+)['"](?:\s*,\s*(.*?))?\s*\)/mi
-      pos = 0
-      while match = next_php_code_match(offsets, lexer, match_pattern, pos)
-        methods = extract_methods_from_array(match[1])
-        route_path = match[2]
-        handler = extract_ci4_handler(match[3]?)
-        full_path = build_full_path(prefix, normalize_route(route_path))
-        params = extract_ci_path_params(full_path)
-        details = route_details(file_path, offsets, match, base_line)
-        methods.each do |http_method|
-          endpoint = Endpoint.new(full_path, http_method, params, details.dup)
-          attach_route_target_callees(endpoint, handler, file_path, controller_namespace) if include_callee
-          endpoints << endpoint
-        end
-        pos = offsets.end(match)
+      calls.each do |call|
+        next unless call.name == "match" && call.args.size > 1
+        methods = values.routes.text(call.args[0])
+        next unless methods.starts_with?('[') && methods.ends_with?(']')
+        endpoints.concat(route_endpoints(call, 1, extract_methods_from_array(methods), scope, values, include_callee))
       end
 
       # 5. $routes->add('path', ...) — any HTTP verb
-      add_pattern = /\$routes->add\s*\(\s*['"]([^'"]+)['"](?:\s*,\s*(.*?))?\s*\)/mi
-      pos = 0
-      while match = next_php_code_match(offsets, lexer, add_pattern, pos)
-        route_path = match[1]
-        handler = extract_ci4_handler(match[2]?)
-        full_path = build_full_path(prefix, normalize_route(route_path))
-        params = extract_ci_path_params(full_path)
-        details = route_details(file_path, offsets, match, base_line)
-        ANY_ROUTE_HTTP_METHODS.each do |http_method|
-          endpoint = Endpoint.new(full_path, http_method, params, details.dup)
-          attach_route_target_callees(endpoint, handler, file_path, controller_namespace) if include_callee
-          endpoints << endpoint
-        end
-        pos = offsets.end(match)
+      calls.each do |call|
+        next unless call.name == "add"
+        endpoints.concat(route_endpoints(call, 0, ANY_ROUTE_HTTP_METHODS, scope, values, include_callee))
       end
 
       # 6. $routes->resource('photos', [...]) — RESTful API resource, and
       # $routes->presenter('photos', [...]) — controller-style HTML resource.
       # Both honour `only` / `except` in their options array.
-      pos = 0
-      while match = next_php_code_match(offsets, lexer, RESOURCE_CALL_RE, pos)
-        args = match[3]
-        full_resource_path = build_full_path(prefix, normalize_route(match[2]))
-        details = route_details(file_path, offsets, match, base_line)
-        resource_endpoints = if match[1].downcase == "resource"
-                               create_resource_endpoints(full_resource_path, details, args)
-                             else
-                               create_presenter_endpoints(full_resource_path, details, args)
-                             end
-        endpoints.concat(resource_endpoints)
-        pos = offsets.end(match)
+      calls.each do |call|
+        next unless call.name.in?("resource", "presenter") && (path = route_path(call, 0, scope, values))
+        next unless read = resource_options(call, values)
+        options, known = read
+        details = route_details(values.routes.path, values.routes.code, call.start)
+        routes = call.name == "resource" ? create_resource_endpoints(path, details, options) : create_presenter_endpoints(path, details, options)
+        # Which actions the options leave registered is not known.
+        routes.map!(&.mark_resolution("registration")) unless known
+        endpoints.concat(mark_detached(routes, call, values))
       end
 
       endpoints
     end
 
-    # `content` with `[from, to)` blanked down to its line breaks, so line
-    # numbers past the span are unchanged.
-    private def blank_span(content : String, from : Int32, to : Int32) : String
-      content[0...from] + "\n" * content[from...to].count('\n') + content[to..]
+    ROUTE_VERBS = {"get", "post", "put", "patch", "delete", "options", "head"}
+
+    # Yields each `name` call whose callback is known with the options before
+    # the callback and the calls inside it, and returns the calls outside all
+    # of them. A callback's routes never belong to the scope around it,
+    # whatever its other arguments are.
+    private def split_callbacks(calls : Array(RouteCall), name : String, values : RouteValues, limit : DepthLimit,
+                                & : RouteCall, Range(Int32, Int32)?, Array(RouteCall) ->) : Array(RouteCall)
+      outside = [] of RouteCall
+      index = 0
+      while call = calls[index]?
+        index += 1
+        callback = call.name == name ? values.callbacks.of(call) : nil
+        unless callback
+          outside << call
+          next
+        end
+        options = callback.position > 1 ? call.args[1] : nil
+        if callback.stored?
+          followed = values.callbacks.follow(callback) { |inner| yield call, options, inner }
+          limit.hit = true unless followed
+          next
+        end
+        inner = [] of RouteCall
+        while (nested = calls[index]?) && nested.start < callback.unit.stop
+          inner << nested
+          index += 1
+        end
+        yield call, options, inner
+      end
+      outside
     end
 
-    private def route_details(file_path : String, offsets : Noir::CharOffsets, match : Regex::MatchData, base_line : Int32) : Details
-      Details.new(PathInfo.new(file_path, base_line + offsets.line(offsets.begin(match)) - 1))
+    # The options of a resource or presenter call as written, through a
+    # variable too, and whether they say which actions are registered. When
+    # they do not, a literal path keeps the actions its text leaves and any
+    # other gives nil.
+    private def resource_options(call : RouteCall, values : RouteValues) : Tuple(String, Bool)?
+      return {"", true} unless range = call.args[1]?
+      source = values.routes
+      if name = source.text(range).match(/\A\$(\w+)\z/)
+        range = source.variable(name[1], range.begin).try(&.expr) || range
+      end
+      return {source.text(range), true} if source.array_entries(range).try(&.all? { |entry| readable_option?(entry, source) })
+      return unless lone_literal?(call.args[0], source)
+      {source.text(call.args[1].begin...call.args.last.end)[OPTIONS_TEXT_RE], false}
+    end
+
+    OPTIONS_TEXT_RE = /\A#{CALL_ARGS_TAIL}/m
+    # A string that is the same in PHP as it is written.
+    PLAIN_LITERAL_RE = /\A\s*(['"])([^'"\\$]+)\1\s*\z/
+
+    # Whether an entry of the options is known not to be an action filter, or
+    # is one written as a string or a list of strings.
+    private def readable_option?(entry : Noir::PhpBlockParser::ArrayEntry, source : PhpSource) : Bool
+      key = entry.key || return !source.text(entry.value).starts_with?("...")
+      return false unless name = source.text(key).match(PLAIN_LITERAL_RE)
+      return true unless name[2].in?("only", "except")
+      return true if source.text(entry.value).matches?(PLAIN_LITERAL_RE)
+      !!source.array_entries(entry.value).try(&.all? { |action| action.key.nil? && source.text(action.value).matches?(PLAIN_LITERAL_RE) })
+    end
+
+    # Marks the routes of a call in a function that a group may run: the
+    # prefix it adds is not known.
+    private def mark_detached(endpoints : Array(Endpoint), call : RouteCall, values : RouteValues) : Array(Endpoint)
+      return endpoints unless values.callbacks.detached?(call.start)
+      endpoints.map!(&.mark_resolution("prefix"))
+    end
+
+    # The namespace of a group's handlers: its `namespace` option, else the
+    # one around it. Unknown when the options are not an array literal.
+    private def group_namespace(options : Range(Int32, Int32)?, scope : RouteScope, source : PhpSource) : String?
+      return scope.namespace unless options
+      extract_group_namespace(source.text(options)) || scope.namespace if source.array_entries(options)
+    end
+
+    # The full path of the route whose path is argument `index`, or nil when
+    # it does not evaluate: no fragment of it is a route.
+    private def route_path(call : RouteCall, index : Int32, scope : RouteScope, values : RouteValues) : String?
+      path = call.args[index]?.try { |arg| route_string(arg, values) }.presence
+      build_full_path(scope.prefix, normalize_route(path)) if path
+    end
+
+    # One endpoint per method for a call whose path is argument `index` and
+    # whose handler is the next one.
+    private def route_endpoints(call : RouteCall, index : Int32, methods : Array(String), scope : RouteScope,
+                                values : RouteValues, include_callee : Bool) : Array(Endpoint)
+      return [] of Endpoint unless full_path = route_path(call, index, scope, values)
+      source = values.routes
+      params = extract_ci_path_params(full_path)
+      details = route_details(source.path, source.code, call.start)
+      handler = extract_ci4_handler(call.args[index + 1]?.try { |arg| source.text(arg) }) if include_callee
+      endpoints = methods.map do |method|
+        endpoint = Endpoint.new(full_path, method, params, details.dup)
+        scope.namespace.try { |namespace| attach_route_target_callees(endpoint, handler, source.path, namespace) } if include_callee
+        endpoint
+      end
+      mark_detached(endpoints, call, values)
+    end
+
+    private def route_details(file_path : String, offsets : Noir::CharOffsets, start : Int32) : Details
+      Details.new(PathInfo.new(file_path, offsets.line(start)))
     end
 
     private def attach_route_target_callees(endpoint : Endpoint,
@@ -356,7 +408,7 @@ module Analyzer::Php
 
         normalized = normalize_route(route_path)
         params = extract_ci_path_params(normalized)
-        details = route_details(file_path, offsets, match, 1)
+        details = route_details(file_path, offsets, offsets.begin(match))
         methods.each do |http_method|
           endpoints << Endpoint.new(normalized, http_method, params, details.dup)
         end
