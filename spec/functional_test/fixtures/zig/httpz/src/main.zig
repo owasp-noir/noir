@@ -35,6 +35,7 @@ pub fn main() !void {
     // Routes registered from a helper module that doesn't import httpz.
     api.items.registerItems(router);
 
+    registerPublic(router);
     try server.listen();
 }
 
@@ -83,4 +84,9 @@ fn adminStats(_: *httpz.Request, res: *httpz.Response) !void {
 
 fn v1Ping(_: *httpz.Request, res: *httpz.Response) !void {
     try res.write("pong");
+}
+
+// The parameter name also occurs as a local group in main.
+fn registerPublic(admin: anytype) void {
+    admin.get("/public", health, .{});
 }

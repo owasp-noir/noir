@@ -1,3 +1,4 @@
+require "../../../miniparsers/zig_source_index"
 require "../../../models/analyzer"
 require "../../engines/cli_endpoint_support"
 
@@ -70,10 +71,9 @@ module Analyzer::Zig
         begin
           content = read_file_content(path)
           next unless content.matches?(MARKERS)
-          prepared = Noir::ZigCalleeExtractor.prepare(content)
-          code = prepared[:non_code]
-          comment_stripped = prepared[:comments]
-          line_starts = prepared[:line_starts]
+          syntax = Noir::ZigSourceIndex.new(content)
+          code = syntax.code
+          comment_stripped = syntax.text
           imports = Set(String).new
           code.scan(IMPORT_CALL_RE) do |m|
             offset = m.begin(0) || 0
@@ -99,7 +99,7 @@ module Analyzer::Zig
           fetch_endpoint(endpoints, root_url, path, 1) if has_strong_marker
 
           args_alias = has_args_import ? zig_args_alias(code, comment_stripped) : nil
-          scan_zig_args(code, line_starts, code_lines, path, root_url, endpoints, args_alias) if args_alias
+          scan_zig_args(syntax, path, root_url, endpoints, args_alias) if args_alias
           yazap_cmd_urls = {} of String => String
 
           raw_lines.each_with_index do |line, index|
@@ -194,15 +194,17 @@ module Analyzer::Zig
     # name+type) instead of keeping only the first match, so a file with
     # more than one legitimate parse call doesn't silently drop fields from
     # the others.
-    private def scan_zig_args(code : String, line_starts : Array(Int32), lines : Array(String), path : String, root_url : String,
+    private def scan_zig_args(syntax : Noir::ZigSourceIndex, path : String, root_url : String,
                               endpoints : Hash(String, Endpoint), alias_name : String)
+      code = syntax.code
+      line_starts = syntax.line_starts
       named_re = Regex.new("\\b#{Regex.escape(alias_name)}\\.(?:parseForCurrentProcess|parse)\\s*\\(\\s*([A-Za-z_]\\w*)\\s*[,)]")
       inline_re = Regex.new("\\b#{Regex.escape(alias_name)}\\.(?:parseForCurrentProcess|parse)\\s*\\(\\s*struct\\s*\\{")
 
       code.scan(named_re) do |m|
-        struct_start = find_struct_start(lines, m[1])
+        struct_start = find_struct_start(code, m[1])
         next unless struct_start
-        fields = zig_args_struct_fields(lines, struct_start)
+        fields = syntax.field_names(struct_start)
         next if fields.empty?
         line_no = Noir::ZigCalleeExtractor.line_at(line_starts, m.begin(0) || 0)
         ep = fetch_endpoint(endpoints, root_url, path, line_no)
@@ -211,82 +213,19 @@ module Analyzer::Zig
 
       code.scan(inline_re) do |m|
         line_no = Noir::ZigCalleeExtractor.line_at(line_starts, m.begin(0) || 0)
-        fields = zig_args_struct_fields(lines, line_no - 1)
+        fields = syntax.field_names(m.end(0) - 1)
         next if fields.empty?
         ep = fetch_endpoint(endpoints, root_url, path, line_no)
         fields.each { |f| ep.push_param(Param.new(f, "", "flag")) }
       end
     end
 
-    # Finds the line index of `const <type_name> = struct {` (optionally
+    # Finds the opening brace of `const <type_name> = struct {` (optionally
     # `pub`/`packed`/`extern`), scanning the whole file since the type is
     # usually declared above the parse call that references it.
-    private def find_struct_start(lines : Array(String), type_name : String) : Int32?
+    private def find_struct_start(code : String, type_name : String) : Int32?
       pattern = Regex.new("\\bconst\\s+#{Regex.escape(type_name)}\\b\\s*=\\s*(?:packed\\s+|extern\\s+)?struct\\s*\\{")
-      lines.each_with_index do |line, index|
-        return index if line.matches?(pattern)
-      end
-      nil
-    end
-
-    # Collects top-level field names of the struct literal opening on
-    # `start_index`, stopping at the matching closing brace so nested blocks
-    # (e.g. `pub const shorthands = .{...}`) never contribute a field.
-    private def zig_args_struct_fields(lines : Array(String), start_index : Int32) : Array(String)
-      fields = [] of String
-      return fields if start_index < 0 || start_index >= lines.size
-
-      source = lines[start_index..].join("\n")
-      chars = source.chars
-      open = chars.index('{')
-      return fields unless open
-      close = Noir::ZigCalleeExtractor.find_matching(chars, open, '{', '}')
-      return fields unless close
-
-      curly_depth = 1
-      paren_depth = 0
-      bracket_depth = 0
-      index = open + 1
-      while index < close
-        case chars[index]
-        when '{'
-          curly_depth += 1
-        when '}'
-          curly_depth -= 1
-        when '('
-          paren_depth += 1
-        when ')'
-          paren_depth -= 1 if paren_depth > 0
-        when '['
-          bracket_depth += 1
-        when ']'
-          bracket_depth -= 1 if bracket_depth > 0
-        end
-
-        if curly_depth == 1 && paren_depth == 0 && bracket_depth == 0 && (chars[index].ascii_letter? || chars[index] == '_')
-          previous = index - 1
-          while previous >= 0 && chars[previous].whitespace?
-            previous -= 1
-          end
-          if previous >= open && (chars[previous] == '{' || chars[previous] == ',')
-            finish = index + 1
-            while finish < close && (chars[finish].ascii_alphanumeric? || chars[finish] == '_')
-              finish += 1
-            end
-            colon = finish
-            while colon < close && chars[colon].whitespace?
-              colon += 1
-            end
-            if colon < close && chars[colon] == ':'
-              fields << chars[index...finish].join
-              index = finish
-              next
-            end
-          end
-        end
-        index += 1
-      end
-      fields
+      code.match(pattern).try { |m| m.end(0) - 1 }
     end
 
     private def cli_binary_name(path : String) : String

@@ -1,5 +1,5 @@
 require "../../../models/analyzer"
-require "../../../miniparsers/zig_callee_extractor"
+require "../../../miniparsers/zig_source_index"
 
 module Analyzer::Zig
   # zap exposes routes two ways:
@@ -97,8 +97,8 @@ module Analyzer::Zig
         need_paths = content.matches?(PATH_OR_INIT_RE)
         next unless need_import || need_paths
 
-        prepared = Noir::ZigCalleeExtractor.prepare(content)
-        text = prepared[:comments]
+        syntax = Noir::ZigSourceIndex.new(content)
+        text = syntax.text
         imported_files = {} of String => String
 
         if need_import
@@ -117,7 +117,7 @@ module Analyzer::Zig
         # fixtures (the zap framework's own `test_auth.zig` binds `.path =
         # "/test"`); excluding them keeps those phantom paths off real
         # endpoint structs that happen to share a type name.
-        test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(prepared[:non_code])
+        test_blocks = syntax.tests
 
         text.scan(INIT_RE) do |m|
           next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0) || 0, test_blocks)
@@ -172,30 +172,30 @@ module Analyzer::Zig
     end
 
     private def process_file(path : String, content : String, bindings : PathBindings, include_callee : Bool)
-      prepared = Noir::ZigCalleeExtractor.prepare(content)
-      comment_stripped = prepared[:comments]
+      syntax = Noir::ZigSourceIndex.new(content)
+      comment_stripped = syntax.text
       # Comments + all literals blanked once; reused for struct-region brace
       # matching and the `@This()` file-struct scan.
-      stripped = prepared[:non_code]
-      code_chars = prepared[:non_code_chars]
-      line_starts = prepared[:line_starts]
-      test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(stripped)
-      all_fns = Noir::ZigCalleeExtractor.function_table_from(code_chars, path, line_starts)
+      stripped = syntax.code
+      code_chars = syntax.chars
+      line_starts = syntax.line_starts
+      test_blocks = syntax.tests
+      all_fns = syntax.functions(path)
       functions_by_name = {} of String => Noir::ZigCalleeExtractor::FunctionInfo
       all_fns.each { |fn| functions_by_name[fn[:name]] ||= fn }
       callee_cache = {} of Int32 => Array(Noir::ZigCalleeExtractor::Entry)
 
-      explicit = explicit_struct_regions(stripped, code_chars)
+      explicit = explicit_struct_regions(syntax)
       emit_endpoint_structs(path, content, stripped, code_chars, line_starts, comment_stripped, bindings, explicit, all_fns, functions_by_name, callee_cache, test_blocks, include_callee)
       emit_router_routes(path, comment_stripped, code_chars, line_starts, functions_by_name, test_blocks, callee_cache, include_callee)
     end
 
-    private def explicit_struct_regions(stripped : String, chars : Array(Char)) : Array(StructRegion)
+    private def explicit_struct_regions(syntax : Noir::ZigSourceIndex) : Array(StructRegion)
       regions = [] of StructRegion
-      stripped.scan(STRUCT_DECL_RE) do |m|
+      syntax.code.scan(STRUCT_DECL_RE) do |m|
         name = m[1]
         brace = (m.end(0) || 0) - 1
-        close = Noir::ZigCalleeExtractor.find_matching(chars, brace, '{', '}')
+        close = syntax.pairs[brace]?
         next if close.nil?
         regions << StructRegion.new(name, brace, close)
       end

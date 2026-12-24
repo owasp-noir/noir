@@ -1,5 +1,5 @@
 require "../../../models/analyzer"
-require "../../../miniparsers/zig_callee_extractor"
+require "../../../miniparsers/zig_source_index"
 
 module Analyzer::Zig
   # Jetzig uses filesystem-based "resourceful" routing (Rails-style). A view
@@ -84,16 +84,17 @@ module Analyzer::Zig
       resource = resource_for(path)
       return if resource.nil?
 
-      prepared = Noir::ZigCalleeExtractor.prepare(content)
-      stripped = prepared[:non_code]
-      line_starts = prepared[:line_starts]
+      syntax = Noir::ZigSourceIndex.new(content)
+      stripped = syntax.code
+      line_starts = syntax.line_starts
       # Strings preserved — `params.get("foo")` reads need the literal name.
-      comment_stripped = prepared[:comments]
-      table = Noir::ZigCalleeExtractor.function_table_from(prepared[:non_code_chars], path, line_starts)
+      comment_stripped = syntax.text
+      table = syntax.functions(path)
       by_name = {} of String => Noir::ZigCalleeExtractor::FunctionInfo
       table.each { |info| by_name[info[:name]] ||= info }
 
       stripped.scan(ACTION_FN_RE) do |match|
+        next if Noir::ZigCalleeExtractor.in_test_block?(match.begin(0), syntax.tests)
         action = match[1]
         spec = ACTIONS[action]?
         next if spec.nil?
@@ -131,12 +132,13 @@ module Analyzer::Zig
     private def process_custom_routes(path : String, content : String, include_callee : Bool,
                                       action_bodies : Hash(String, Hash(String, Noir::ZigCalleeExtractor::FunctionBody)),
                                       action_callee_cache : Hash(Tuple(String, String), Array(Noir::ZigCalleeExtractor::Entry)))
-      prepared = Noir::ZigCalleeExtractor.prepare(content)
-      text = prepared[:comments]
-      line_starts = prepared[:line_starts]
+      syntax = Noir::ZigSourceIndex.new(content)
+      text = syntax.text
+      line_starts = syntax.line_starts
       dir = File.dirname(path)
 
       text.scan(CUSTOM_ROUTE_RE) do |m|
+        next if Noir::ZigCalleeExtractor.in_test_block?(m.begin(0), syntax.tests)
         method = m[1]
         url = m[2]
         import_rel = m[3]
@@ -174,7 +176,8 @@ module Analyzer::Zig
           return callee_cache[cache_key] = [] of Noir::ZigCalleeExtractor::Entry
         end
         content = read_file_content(view_path)
-        bodies = Noir::ZigCalleeExtractor.function_bodies(content, view_path)
+        functions = Noir::ZigSourceIndex.new(content).functions(view_path)
+        bodies = Noir::ZigCalleeExtractor.function_bodies_from(functions, view_path)
         body_cache[view_path] = bodies
       end
 

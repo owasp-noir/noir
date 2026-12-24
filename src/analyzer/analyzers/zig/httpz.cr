@@ -1,5 +1,5 @@
 require "../../../models/analyzer"
-require "../../../miniparsers/zig_callee_extractor"
+require "../../../miniparsers/zig_source_index"
 require "../../../utils/url_path"
 
 module Analyzer::Zig
@@ -56,15 +56,15 @@ module Analyzer::Zig
     end
 
     private def process_file(path : String, content : String, include_callee : Bool)
-      prepared = Noir::ZigCalleeExtractor.prepare(content)
-      text = prepared[:comments]
-      line_starts = prepared[:line_starts]
+      syntax = Noir::ZigSourceIndex.new(content)
+      text = syntax.text
+      line_starts = syntax.line_starts
       # Routes registered inside `test { … }` blocks are test fixtures (and, in
       # an httpz framework source vendored as a loose file, its own self-tests),
       # not runtime endpoints. Reuse the non-code strip from `prepare`.
-      test_blocks = Noir::ZigCalleeExtractor.test_block_ranges(prepared[:non_code])
+      test_blocks = syntax.tests
       bodies = if include_callee
-                 table = Noir::ZigCalleeExtractor.function_table_from(prepared[:non_code_chars], path, line_starts)
+                 table = syntax.functions(path)
                  Noir::ZigCalleeExtractor.function_bodies_from(table, path)
                else
                  {} of String => Noir::ZigCalleeExtractor::FunctionBody
@@ -83,17 +83,24 @@ module Analyzer::Zig
       end
       events.sort_by! { |event| event[:off] }
 
-      group_prefixes = {} of String => String
+      # A group binding can be inherited by inner blocks but must never
+      # leak to a sibling function that reuses the receiver's name.
+      group_prefixes = {} of Tuple(Int32, String) => String
       events.each do |event|
+        offset = event[:off]
+        next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
+        prefix = ""
+        syntax.each_scope(offset) do |scope|
+          if bound = group_prefixes[{scope, event[:receiver]}]?
+            prefix = bound
+            break
+          end
+        end
         if event[:kind] == :group
-          parent_prefix = group_prefixes[event[:receiver]]? || ""
-          group_prefixes[event[:name]] = Noir::URLPath.join(parent_prefix, event[:prefix])
+          group_prefixes[{syntax.scope_at(offset), event[:name]}] = Noir::URLPath.join(prefix, event[:prefix])
           next
         end
 
-        offset = event[:off]
-        next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
-        prefix = group_prefixes[event[:receiver]]? || ""
         url = Noir::URLPath.join(prefix, event[:route])
         emit(path, line_starts, offset, url, event[:method], event[:handler], bodies, callee_cache, include_callee)
       end
