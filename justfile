@@ -12,7 +12,7 @@ default:
     @just --list
 
 # Every compiling recipe below runs through scripts/compile_gate.sh, which caps
-# concurrent compiles across worktrees (each peaks at 6-11GB RSS). Set
+# concurrent compiles across worktrees based on available memory. Set
 # NOIR_COMPILE_SLOTS to change the cap, or 0 to turn it off.
 #
 # On Linux, Crystal links with `-rdynamic`, which exports every Crystal symbol
@@ -230,7 +230,15 @@ test-func-one TESTER:
     set -eu
     tester=spec/functional_test/testers/{{quote(TESTER)}}_spec
     if [[ -f "$tester.yml" ]]; then
-      NOIR_SPEC_DATA_PATH="$tester.yml" scripts/compile_gate.sh crystal spec {{linux_link_flags}} spec/functional_test/data_testers_spec.cr
+      # All YAML testers use one small entry point. Only the runtime path
+      # changes when switching testers, so keep the compiled runner.
+      export NOIR_SPEC_DATA_PATH="$tester.yml"
+      if [[ "{{os_family()}}" == unix ]] && command -v python3 >/dev/null; then
+        mkdir -p bin
+        python3 scripts/build_specs.py --data-only {{linux_link_flags}}
+        exec ./bin/noir_data_spec
+      fi
+      scripts/compile_gate.sh crystal spec {{linux_link_flags}} spec/functional_test/data_testers_spec.cr
     else
       scripts/compile_gate.sh crystal spec {{linux_link_flags}} "$tester.cr"
     fi

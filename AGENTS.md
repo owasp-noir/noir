@@ -24,7 +24,7 @@ On Linux the bare alternatives need `--link-flags=-Wl,--no-export-dynamic`, or t
 A compile is the expensive step, and it is memory-bound: the suite with YAML testers peaked at 10.6 GB RSS on macOS, compared with ~6 GB for `src/noir.cr`. Running the examples is cheap (~0.3GB).
 
 - **Compile the spec binary once, then filter it.** Run `just spec-build` (or `just test`), then iterate with `./bin/noir_spec -e hono`, `--location spec/...:42` or `--tag functional`. The binary reads YAML testers at startup, so edits to their expectations take effect on the next run. Do not run `crystal spec <file>` per change: each invocation compiles `src/` and gets its own compiler cache.
-- **Go through `just`.** Compiling recipes run under `scripts/compile_gate.sh`, which caps concurrent compiles across all worktrees (`NOIR_COMPILE_SLOTS`, default 2, `0` disables). A bare `crystal build` bypasses the cap.
+- **Go through `just`.** Compiling recipes run under `scripts/compile_gate.sh`, which caps concurrent compiles across all worktrees (`NOIR_COMPILE_SLOTS`, default 1 on Linux below 30 GiB of RAM or cgroup v2 memory, otherwise 2, `0` disables). A bare `crystal build` bypasses the cap.
 - **Lint with the built Ameba.** `just check` builds `bin/ameba` once per worktree. Don't add a rule-level `Excluded:` glob that walks `spec/functional_test/fixtures` in `.ameba.yml`: Ameba re-expands those per (rule, file), which once made a full lint take ~10 minutes. Fixtures are excluded at the top level instead.
 
 ### Run one thing, and read the result
@@ -40,7 +40,7 @@ Use `just` when it is installed; the Alternative column above is for when it is 
 | A unit spec | `./bin/noir_spec -e "PiiTagger"` | The `describe` text. |
 | A tag rule (`src/tagger/rules/*.yml`) | `crystal run scripts/check_tag_rules.cr` | Seconds, no suite build. CI runs the same script. |
 | A spec that requires only `spec` and the file under test (several under `spec/unit_test/utils/`) | `crystal spec spec/unit_test/utils/call_fold_spec.cr` | Compiles only that file, so the rule against `crystal spec <file>` below does not apply. |
-| One tester without a built suite | `just test-func-one javascript/hono` | Compiles `src/`; `just test-func-lang python` does a whole language. |
+| One tester without a built suite | `just test-func-one javascript/hono` | YAML testers share a cached runner on Unix with Python 3. `just test-func-lang python` runs a whole language. |
 
 A functional tester names what is wrong: `MISSING PARAM [orderId] on [POST::/confirm.php] in tester: fixtures/php/php/`, `UNASSERTED PARAMS [coupon (form)] ...`, or a count mismatch (`counts` in the YAML must match the scan). After changing `src/`, rebuild with `just spec-build` before trusting any of these.
 

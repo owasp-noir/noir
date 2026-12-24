@@ -115,28 +115,19 @@ to run unit, functional, and both again randomized.
 Don't run the whole suite on every edit. Target the one tester:
 
 ```bash
-just test-func-one javascript/hono    # crystal spec spec/functional_test/testers/javascript/hono_spec.cr
+just test-func-one javascript/hono    # runs hono_spec.yml
 just test-func-lang python            # every tester under testers/python/
 ```
 
-Measured on this repo: one tester **~8.5s**, one language directory ~10.5s.
-Compiling one file is still ~10s cheaper than compiling the suite, so these
-recipes stay on `crystal spec`. If `bin/noir_spec` is already built and your
-change is in a spec rather than in `src/`, `./bin/noir_spec -e hono` beats both.
+On Unix with Python 3, `just test-func-one` caches `bin/noir_data_spec` for
+YAML testers. Switching YAML files or editing a fixture reuses the same
+runner. Handwritten testers and language-wide runs still use `crystal spec`.
+If the full suite is already built, `./bin/noir_spec -e hono` also works
+and matches all examples whose description contains `hono`.
 
-Two things worth knowing before you try to make that faster:
-
-- **Compiling `src/` is essentially the whole cost.** The single-tester run
-  above executes its 78 examples in ~0.06s; the other ~8.5s is the compiler.
-  The number of spec files barely matters: 55 python testers compile in about
-  the same time as all 576. So narrowing the target below one file, or sharding
-  the suite across jobs, buys nothing.
-- **`--example` works too, and is cheap.** `FunctionalTester` scans lazily: the
-  first example to run triggers its tester's scan, so a filter only pays for the
-  testers it selects. `--example hono` costs ~0.2s of run time against ~6.9s
-  before the scans moved out of collection time. It still pays the ~8.5s
-  compile, so a path and a filter cost about the same with `crystal spec`; use
-  whichever names what you want.
+`FunctionalTester` runs each fixture on its first selected example. A
+filter on the built suite therefore skips unrelated scans. With
+`crystal spec`, filtering still pays for compilation.
 
 ### Assertions go inside the example
 

@@ -1,14 +1,13 @@
 #!/bin/sh
 # Run a compile while holding one of a few machine-wide slots.
 #
-# A compile of noir is memory-bound, not CPU-bound: the spec suite peaks at
-# ~11GB RSS and src/noir.cr at ~6GB, and `--threads` barely moves either. So
-# three worktrees compiling at once push a 36GB machine into swap, and every
-# build slows down together. Queueing behind a slot finishes sooner.
+# The spec compiler can exceed 14 GiB RSS on Linux. Limiting concurrent
+# builds across worktrees avoids swapping without reducing the number of
+# threads available to an individual compile.
 #
 #   scripts/compile_gate.sh crystal build spec/suite.cr -o bin/noir_spec
 #
-# NOIR_COMPILE_SLOTS sets the slot count (default 2; 0 disables the gate).
+# NOIR_COMPILE_SLOTS overrides the default slot count (0 disables the gate).
 # Slots live under $TMPDIR, so every worktree of the same user shares them.
 # A slot whose holder died is reclaimed by the next waiter.
 #
@@ -16,7 +15,26 @@
 # admit an extra compile.
 set -eu
 
-slots="${NOIR_COMPILE_SLOTS:-2}"
+# Two suite builds can exhaust a 24 GiB runner. Budget 15 GiB per slot
+# on Linux, using the lower of physical RAM and a cgroup v2 container cap.
+# Keep the two-slot default when no limit is known.
+slots=${NOIR_COMPILE_SLOTS:-}
+if [ -z "$slots" ]; then
+  slots=2
+  two_slots_kb=$((30 * 1024 * 1024))
+  if [ -r /proc/meminfo ]; then
+    total_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
+    if [ "${total_kb:-0}" -gt 0 ] && [ "$total_kb" -lt "$two_slots_kb" ]; then
+      slots=1
+    fi
+  fi
+  if [ -r /sys/fs/cgroup/memory.max ]; then
+    limit=$(cat /sys/fs/cgroup/memory.max)
+    if [ "$limit" != max ] && [ "$limit" -lt "$((two_slots_kb * 1024))" ]; then
+      slots=1
+    fi
+  fi
+fi
 [ "$slots" -gt 0 ] || exec "$@"
 
 dir="${TMPDIR:-/tmp}/noir-compile-gate"

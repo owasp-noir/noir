@@ -1,4 +1,4 @@
-"""Reuse the local spec binary across just invocations with unchanged inputs."""
+"""Reuse local spec binaries across just invocations with unchanged inputs."""
 
 import fcntl
 import hashlib
@@ -9,7 +9,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-BINARY = Path("bin/noir_spec")
+SUITE = "spec/suite.cr"
+DATA = "spec/functional_test/data_testers_spec.cr"
 
 
 def tree_inputs(root, suffix=None):
@@ -31,7 +32,7 @@ def tree_inputs(root, suffix=None):
                     yield path
 
 
-def inputs():
+def inputs(entry):
     yield Path(__file__)
     yield Path("shard.yml")
     yield Path("shard.lock")
@@ -42,15 +43,18 @@ def inputs():
     # files inside fixture applications.
     yield from Path("spec").glob("*.cr")
     yield from Path("spec/functional_test").glob("*.cr")
-    # Some unit specs also require Crystal code from scripts/.
-    for root in ("spec/support", "spec/unit_test", "spec/functional_test/testers", "scripts"):
-        yield from tree_inputs(root, ".cr")
+    yield from tree_inputs("spec/support", ".cr")
+    # The standalone YAML runner does not require handwritten examples.
+    if entry == SUITE:
+        # Some unit specs also require Crystal code from scripts/.
+        for root in ("spec/unit_test", "spec/functional_test/testers", "scripts"):
+            yield from tree_inputs(root, ".cr")
     yield from Path("lib").glob("*/shard.yml")
     for root in Path("lib").glob("*/src"):
         yield from tree_inputs(root)
 
 
-def fingerprint(flags):
+def fingerprint(entry, flags):
     if os.getenv("CRYSTAL_PATH"):
         return None
     keys = ("CC", "CRYSTAL_OPTS", "CRYSTAL_LIBRARY_PATH", "LIBRARY_PATH",
@@ -58,9 +62,9 @@ def fingerprint(flags):
     env = {key: os.getenv(key) for key in keys}
     compiler = subprocess.check_output(["crystal", "--version"])
     digest = hashlib.sha256(compiler)
-    digest.update(repr((os.getcwd(), shutil.which("crystal"), flags, env)).encode())
+    digest.update(repr((os.getcwd(), shutil.which("crystal"), entry, flags, env)).encode())
     buffer = memoryview(bytearray(256 * 1024))
-    for path in sorted(inputs()):
+    for path in sorted(inputs(entry)):
         if path.is_symlink():
             return None
         digest.update(os.fsencode(path) + b"\0")
@@ -72,39 +76,45 @@ def fingerprint(flags):
     return digest.hexdigest()
 
 
-def stamp(key):
-    if not BINARY.is_file() or not os.access(BINARY, os.X_OK):
+def stamp(binary, key):
+    if not binary.is_file() or not os.access(binary, os.X_OK):
         return None
-    info = BINARY.stat()
+    info = binary.stat()
     return f"{key} {info.st_ino} {info.st_size} {info.st_ctime_ns}"
 
 
 def build(flags):
+    if flags[:1] == ["--data-only"]:
+        entry, binary = DATA, Path("bin/noir_data_spec")
+        flags = flags[1:]
+    else:
+        entry, binary = SUITE, Path("bin/noir_spec")
+
     # Serialize requests for the same output before taking a machine-wide
     # compile slot. A second waiter can use the first one's completed build.
-    with Path("bin/noir_spec.stamp").open("a+") as cache:
+    with binary.with_suffix(".stamp").open("a+") as cache:
         fcntl.flock(cache, fcntl.LOCK_EX)
         cache.seek(0)
-        key = fingerprint(flags)
-        if key and os.getenv("NOIR_REBUILD_SPECS") != "1" and cache.read() == stamp(key):
-            print(f"{BINARY} is up to date")
+        key = fingerprint(entry, flags)
+        if key and os.getenv("NOIR_REBUILD_SPECS") != "1" and cache.read() == stamp(binary, key):
+            print(f"{binary} is up to date")
             return 0
 
         # Keep the previous binary usable until the replacement is complete.
         with TemporaryDirectory(dir="bin") as tmp:
-            output = Path(tmp) / BINARY.name
+            output = Path(tmp) / binary.name
             result = subprocess.run([
                 "scripts/compile_gate.sh", "crystal", "build",
-                "spec/suite.cr", "-o", output, *flags,
+                entry, "-o", output, *flags,
             ])
             if result.returncode:
                 return result.returncode
-            if key and key != fingerprint(flags):
+            if key and key != fingerprint(entry, flags):
                 sys.exit("Spec inputs changed during compilation. Run just spec-build again.")
-            output.replace(BINARY)
+            output.replace(binary)
         cache.truncate(0)
         if key:
-            cache.write(stamp(key))
+            cache.write(stamp(binary, key))
         return 0
 
 
