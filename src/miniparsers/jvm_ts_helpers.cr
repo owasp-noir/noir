@@ -478,6 +478,42 @@ module Noir
       end
     end
 
+    KOTLIN_EXPRESSION_DEPTH =   64
+    KOTLIN_EXPRESSION_SIZE  = 4096
+
+    def self.kotlin_array_constructor?(node : LibTreeSitter::TSNode, source : String) : Bool
+      first = Noir::TreeSitter.first_named_child(node)
+      return false unless first
+      case Noir::TreeSitter.node_type(first)
+      when "simple_identifier"
+        Noir::TreeSitter.node_text(first, source) == "arrayOf"
+      when "navigation_expression"
+        receiver = Noir::TreeSitter.first_named_child(first)
+        return false unless receiver && Noir::TreeSitter.node_type(receiver) == "simple_identifier"
+        return false unless Noir::TreeSitter.node_text(receiver, source) == "kotlin"
+        suffixes = 0
+        name = ""
+        Noir::TreeSitter.each_named_child(first) do |child|
+          next unless Noir::TreeSitter.node_type(child) == "navigation_suffix"
+          suffixes += 1
+          Noir::TreeSitter.each_named_child(child) do |part|
+            name = Noir::TreeSitter.node_text(part, source) if Noir::TreeSitter.node_type(part) == "simple_identifier"
+          end
+        end
+        suffixes == 1 && name == "arrayOf"
+      else
+        false
+      end
+    end
+
+    def self.kotlin_string_addition?(node : LibTreeSitter::TSNode) : Bool
+      LibTreeSitter.ts_node_child_count(node).times do |i|
+        child = LibTreeSitter.ts_node_child(node, i.to_u32)
+        return false if Noir::TreeSitter.node_type(child) == "-"
+      end
+      true
+    end
+
     # Ktor and http4k expressions share constant/concatenation resolution,
     # but each keeps its own decode_string_literal for template placeholders;
     # it gets both tables so `"$CONST/x"` resolves like `CONST + "/x"`.
@@ -485,7 +521,9 @@ module Noir
       private def resolve_string_value(node : LibTreeSitter::TSNode,
                                        source : String,
                                        string_constants : Hash(String, String),
-                                       local_string_constants : Hash(String, String)) : String?
+                                       local_string_constants : Hash(String, String),
+                                       depth : Int32 = 0) : String?
+        return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
         case Noir::TreeSitter.node_type(node)
         when "string_literal"
           decode_string_literal(node, source, string_constants, local_string_constants)
@@ -496,13 +534,17 @@ module Noir
           local_string_constants[text]? || string_constants[text]?
         when "parenthesized_expression"
           Noir::TreeSitter.each_named_child(node) do |child|
-            return resolve_string_value(child, source, string_constants, local_string_constants)
+            return resolve_string_value(child, source, string_constants, local_string_constants, depth + 1)
           end
         when "additive_expression"
+          return unless JvmTsHelpers.kotlin_string_addition?(node)
+          size = 0
           parts = [] of String
           Noir::TreeSitter.each_named_child(node) do |child|
-            part = resolve_string_value(child, source, string_constants, local_string_constants)
+            part = resolve_string_value(child, source, string_constants, local_string_constants, depth + 1)
             return unless part
+            size += part.bytesize
+            return if size > JvmTsHelpers::KOTLIN_EXPRESSION_SIZE
             parts << part
           end
           parts.join

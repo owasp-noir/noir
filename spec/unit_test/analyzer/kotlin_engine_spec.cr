@@ -65,3 +65,35 @@ describe Analyzer::Kotlin::KotlinEngine do
     end
   end
 end
+
+describe "Kotlin source gate regressions" do
+  it "keeps Route extensions with whitespace around the receiver separator" do
+    Analyzer::Kotlin::KotlinEngine.ktor_source_roles("fun Route . api() { get(\"/live\") {} }")[1].should be_true
+  end
+
+  it "keeps fully qualified Ktor resource annotations" do
+    Analyzer::Kotlin::KotlinEngine.ktor_source_roles("@io.ktor.resources.Resource(\"/users\") data class Users(val id: String)")[0].should be_true
+  end
+
+  it "rejects route marker lookalikes without constructing Kotlin trees" do
+    Analyzer::Kotlin::KotlinEngine.ktor_source_roles("val rerouting = true\nfun OtherRoute.api() {}")[1].should be_false
+  end
+end
+
+describe "Kotlin Java constant import aliases" do
+  it "finds the declaring Java type behind a Kotlin import alias" do
+    source = "import com.example.Paths as ApiPaths\nfun route() = ApiPaths.ROOT + com.other.ApiPaths.OTHER"
+    Analyzer::Kotlin::KotlinEngine.referenced_java_type_names(source).should eq(Set{"Paths", "ApiPaths"})
+  end
+
+  it "does not use commented Java type aliases" do
+    source = "// import com.example.Paths as ApiPaths\nfun route() = ApiPaths.ROOT"
+    Analyzer::Kotlin::KotlinEngine.referenced_java_type_names(source).should eq(Set{"ApiPaths"})
+  end
+end
+
+describe "Kotlin Routing receiver source gates" do
+  it "keeps the Routing receiver supported by the Ktor extractor" do
+    Analyzer::Kotlin::KotlinEngine.ktor_source_roles("fun Routing . api() { get(\"/live\") {} }")[1].should be_true
+  end
+end

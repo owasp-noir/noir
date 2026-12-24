@@ -1,5 +1,6 @@
 require "../../models/analyzer"
 require "../../miniparsers/kotlin_source_mask"
+require "../../miniparsers/kotlin_source_patterns"
 
 # Shared helpers for Kotlin analyzers (CLI / ktor / spring / http4k).
 # They each extend `Analyzer` directly rather than a
@@ -52,7 +53,8 @@ module Analyzer::Kotlin
 
     TEST_SOURCES               = Noir::FileRole::Convention.new(:test, path: TEST_PATH_RE, name: /Tests?\.kt\z/)
     JAVA_TYPE_REFERENCE_RE     = /\b([A-Z][A-Za-z0-9_]*)\./
-    POTENTIAL_KTOR_ROUTE_RE    = Regex.union("routing", "io.ktor.server.routing", "Route.")
+    JAVA_TYPE_ALIAS_RE         = /^[ \t]*import[ \t]+[\w.]+\.([A-Z][A-Za-z0-9_]*)[ \t]+as[ \t]+([A-Za-z_][A-Za-z0-9_]*)/m
+    POTENTIAL_KTOR_ROUTE_RE    = /\brouting\b|\b(?:Route|Routing)\s*\./
     KOTLIN_TYPE_DECLARATION_RE = /\b(?:class|object)\b/
 
     def self.test_path?(relative_path : String) : Bool
@@ -88,8 +90,16 @@ module Analyzer::Kotlin
       return Set(String).new unless source.matches?(JAVA_TYPE_REFERENCE_RE)
 
       names = Set(String).new
-      Noir::KotlinSourceMask.visible(source).scan(JAVA_TYPE_REFERENCE_RE) do |match|
+      visible = Noir::KotlinSourceMask.visible(source)
+      visible.scan(JAVA_TYPE_REFERENCE_RE) do |match|
         names << match[1]
+      end
+      if visible.includes?("as")
+        visible.scan(JAVA_TYPE_ALIAS_RE) do |match|
+          # A fully qualified use can name a real Java class with the alias's
+          # spelling too. Preserve that candidate while adding the import owner.
+          names << match[1] if names.includes?(match[2])
+        end
       end
       names
     end
@@ -113,16 +123,24 @@ module Analyzer::Kotlin
     # Ktor builds three indexes over the same files. Resolve their gates
     # together so a route file with models and resources is masked once.
     def self.ktor_source_roles(content : String) : Tuple(Bool, Bool, Bool)
-      resource = content.includes?("@Resource")
+      ktor_source_roles(content) { |_visible| }
+    end
+
+    # Yield the shared mask for model declarations while it is still local,
+    # so adapters can index names without retaining a captured source buffer.
+    def self.ktor_source_roles(content : String, & : String ->) : Tuple(Bool, Bool, Bool)
+      resource = Noir::KotlinSourcePatterns.ktor_resource_annotation?(content)
       routes = content.matches?(POTENTIAL_KTOR_ROUTE_RE)
       models = content.matches?(KOTLIN_TYPE_DECLARATION_RE)
       return {false, false, false} unless resource || routes || models
 
       visible = Noir::KotlinSourceMask.visible(content)
+      model_source = models && visible.matches?(KOTLIN_TYPE_DECLARATION_RE)
+      yield visible if model_source
       {
-        resource && visible.includes?("@Resource"),
+        resource && Noir::KotlinSourcePatterns.ktor_resource_annotation?(visible),
         routes && visible.matches?(POTENTIAL_KTOR_ROUTE_RE),
-        models && visible.matches?(KOTLIN_TYPE_DECLARATION_RE),
+        model_source,
       }
     end
   end

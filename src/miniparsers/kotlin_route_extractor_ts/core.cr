@@ -3,6 +3,7 @@ require "../../ext/tree_sitter/tree_sitter"
 require "../kotlin_source_mask"
 require "../jvm_ts_helpers"
 require "../extraction_result_cache"
+require "../../utils/kotlin_string_literal"
 
 module Noir
   # Tree-sitter-backed Kotlin route extractor.
@@ -187,7 +188,7 @@ module Noir
             expression = line.byte_slice(value_range)[declaration.end(0)..].lstrip
             name = declaration[2]
             value = concat_as_template(expression) if declaration[1]?
-            value ||= expression.match(/\A"([^"]*)"/).try(&.[1])
+            value ||= KotlinStringLiteral.value(expression)
           end
 
           if name && value
@@ -267,10 +268,10 @@ module Noir
           return if i >= bytes.size
           start = i
           if bytes[i] === '"'
-            close = expression.byte_index('"'.ord.to_u8, i + 1)
-            return unless close
-            io.write(bytes[(start + 1)...close])
-            i = close + 1
+            literal = KotlinStringLiteral.read(expression, i)
+            return unless literal
+            io << literal[0]
+            i = literal[1]
           elsif bytes[i].unsafe_chr.ascii_letter? || bytes[i] === '_'
             while i < bytes.size && (bytes[i].unsafe_chr.ascii_alphanumeric? || bytes[i] === '_' || bytes[i] === '.')
               i += 1
