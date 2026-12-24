@@ -1,7 +1,7 @@
 require "../../../models/analyzer"
 require "../../../miniparsers/cpp_callee_extractor"
 require "../../engines/c_engine"
-require "../../../utils/top_level_split"
+require "../../../miniparsers/cpp_call_parser"
 require "wait_group"
 
 module Analyzer::Cpp
@@ -116,14 +116,9 @@ module Analyzer::Cpp
         match_start = match.byte_begin(0)
         limit = matches[match_index + 1]?.try(&.byte_begin(0)) || content.bytesize
         open_paren = match.byte_end(0) - 1
-        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(content, open_paren, '(', ')', limit)
-        call_end = close_paren || limit
-
-        args = if close_paren
-                 split_top_level_args(content.byte_slice(open_paren + 1, close_paren - open_paren - 1))
-               else
-                 [] of String
-               end
+        call = Noir::CppCallParser.parse(content, open_paren, limit) || next
+        call_end = call.finish
+        args = call.arguments
         raw_route = unquote(args.first? || "") || next
         via_regex = match[1].includes?("ViaRegex")
         clean_path, path_params, query_params = normalize_drogon_path(raw_route, via_regex)
@@ -243,7 +238,7 @@ module Analyzer::Cpp
       handler_callees = [] of Noir::CppCalleeExtractor::Entry
       if handler_body
         body, start_line = handler_body
-        handler_params = extract_params(body.lines)
+        handler_params = extract_params(body)
         handler_callees = Noir::CppCalleeExtractor.callees_for_body(body, path, start_line) if include_callee
       end
 
@@ -264,8 +259,8 @@ module Analyzer::Cpp
       Noir::CppCalleeExtractor.each_code_match(content, MACRO_CALL_RE) do |match|
         call_start = match.byte_begin(0)
         open_paren = match.byte_end(0) - 1
-        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(content, open_paren, '(', ')') || next
-        args = split_top_level_args(content.byte_slice(open_paren + 1, close_paren - open_paren - 1))
+        call = Noir::CppCallParser.parse(content, open_paren) || next
+        args = call.arguments
         (calls[match[1]] ||= [] of MacroCall) << {args, call_start}
       end
       calls
@@ -375,7 +370,7 @@ module Analyzer::Cpp
     private def params_for_register_handler(content : String, search_start : Int32, limit : Int32, args : Array(String),
                                             line_index : Noir::CppCalleeExtractor::LineIndex) : Array(Param)
       if block = Noir::CppCalleeExtractor.extract_block_after(content, search_start, limit, line_index: line_index)
-        params = extract_params(block[0].lines)
+        params = extract_params(block[0])
         return params unless params.empty?
       end
 
@@ -391,7 +386,7 @@ module Analyzer::Cpp
       return [] of Param unless block
 
       body, _ = block
-      extract_params(body.lines)
+      extract_params(body)
     end
 
     private def handler_target_for_register_handler(args : Array(String)) : HandlerTarget?
@@ -402,13 +397,6 @@ module Analyzer::Cpp
       return if raw_handler.includes?("[]") || raw_handler.includes?("lambda")
 
       normalize_handler_target(raw_handler)
-    end
-
-    # Delegates to the shared splitter; `Rules::CPP` reproduces this file's
-    # previous hand-rolled loop exactly (double quotes only, backslash escapes
-    # inside quotes, per-kind clamped depth, trailing empty dropped).
-    private def split_top_level_args(raw : String) : Array(String)
-      Noir::TopLevelSplit.split(raw, ',', Noir::TopLevelSplit::Rules::CPP)
     end
 
     private def extract_method_body(content : String, handler_target : HandlerTarget,
@@ -591,10 +579,11 @@ module Analyzer::Cpp
       params
     end
 
-    private def extract_params(lines : Array(String)) : Array(Param)
+    private def extract_params(body : String) : Array(Param)
       params = [] of Param
 
-      lines.each do |line|
+      Noir::CppCallParser.statements(body).each do |statement|
+        line = statement.text
         next unless line.includes?("->")
 
         PARAM_ACCESSORS.each_with_index do |regex, index|

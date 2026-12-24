@@ -14,7 +14,8 @@ int main() {
         "/ping",
         [](const HttpRequestPtr &req,
            std::function<void(const HttpResponsePtr &)> &&callback) {
-            auto name = req->getParameter("name");
+            auto name = req->getParameter(
+            "name");
             auto age = req->getParameter("age");
             auto resp = HttpResponse::newHttpResponse();
             callback(resp);

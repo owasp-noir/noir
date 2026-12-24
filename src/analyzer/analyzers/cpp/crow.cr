@@ -1,6 +1,6 @@
 require "../../../models/analyzer"
 require "../../../miniparsers/cpp_callee_extractor"
-require "../../../utils/top_level_split"
+require "../../../miniparsers/cpp_call_parser"
 require "../../engines/c_engine"
 
 module Analyzer::Cpp
@@ -68,8 +68,9 @@ module Analyzer::Cpp
       route_matches = [] of RouteMatch
       Noir::CppCalleeExtractor.each_code_match(source, ROUTE_CALL_RE) do |match|
         open_paren = match.byte_end(0) - 1
-        close_paren = Noir::CppCalleeExtractor.find_matching_delimiter(source, open_paren, '(', ')') || next
-        args = Noir::TopLevelSplit.split(source.byte_slice(open_paren + 1, close_paren - open_paren - 1), ',', Noir::TopLevelSplit::Rules::CPP)
+        call = Noir::CppCallParser.parse(source, open_paren) || next
+        close_paren = call.finish
+        args = call.arguments
         route_call = match[1]? || match[2]? || next
         kind, route_arg, blueprint_name = case route_call
                                           when "CROW_BP_ROUTE"
@@ -234,7 +235,8 @@ module Analyzer::Cpp
 
     private def collect_params_from_block(block : String) : Array(Param)
       params = [] of Param
-      block.each_line do |line|
+      Noir::CppCallParser.statements(block).each do |statement|
+        line = statement.text
         collect_params(line).each do |param|
           next if params.any? { |existing| existing.name == param.name && existing.param_type == param.param_type }
           params << param

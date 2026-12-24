@@ -9,7 +9,8 @@ int main() {
 
     CROW_ROUTE(app, "/update").methods("POST"_method)
     ([](const crow::request& req) {
-        auto name = req.url_params.get("name");
+        auto name = req.url_params.get(
+            "name");
         auto token = req.get_header_value("X-Token");
         return crow::response(200, req.body);
     });
