@@ -1,3 +1,4 @@
+require "../../../miniparsers/csharp_calls"
 require "../../../models/analyzer"
 require "./common"
 require "../../../minilexers/csharp_lexer"
@@ -30,13 +31,7 @@ module Analyzer::CSharp
     ROOT_KINDS = %w[Query Mutation Subscription]
     # `AddQueryType<Query>()`, `.AddMutationType<Mutations.Mutation>()`, and the
     # pre-v11 `RegisterQueryType<QueryType>()`.
-    ADD_ROOT = /\b(?:Add|Register)(Query|Mutation|Subscription)Type\s*<\s*([\w.]+)\s*>/
-    # `app.MapGraphQL()` / `app.MapGraphQL("/api/graphql")` (HC 11+), and the
-    # older `app.UseGraphQL("/graphql")` middleware.
-    MOUNT        = /\b(?:MapGraphQL(?:Http)?|UseGraphQL)\s*\(\s*(?:path\s*:\s*)?@?"([^"]+)"/
-    MUTATION_CON = /\bAddMutationConventions\s*\(([^)]*)\)/
-    # Relay `node(id:)` / `nodes(ids:)` query fields.
-    GLOBAL_ID   = /\bAddGlobalObjectIdentification\s*\(/
+    WIRING      = %w[AddQueryType AddMutationType AddSubscriptionType RegisterQueryType RegisterMutationType RegisterSubscriptionType MapGraphQL MapGraphQLHttp UseGraphQL AddMutationConventions AddGlobalObjectIdentification]
     WIRING_GATE = /\b(?:Add|Register)(?:Query|Mutation|Subscription)Type\b|\bMapGraphQL|\bUseGraphQL\b|\bAddMutationConventions\b|\bAddGlobalObjectIdentification\b/
     # `[Subscribe(With = nameof(SubscribeToX))]`: the stream method is not a field.
     SUBSCRIBE_WITH = /\bSubscribe\s*\(\s*With\s*=\s*(?:nameof\s*\(\s*(\w+)\s*\)|"(\w+)")/
@@ -44,7 +39,6 @@ module Analyzer::CSharp
     # Files worth lexing for root classes, besides those naming a registered type.
     CLASS_GATE = /\b(?:Query|Mutation|Subscription)Type\b|\bExtendObjectType\b|\bObjectType\s*<|\[\s*(?:Query|Mutation|Subscription)\s*[\](,]/
 
-    CLASS_DECL = /\bclass\s+(\w+)(?:\s*<[^>]*>)?\s*(?::\s*([^{]*))?/
     # `[QueryType]`, `[HotChocolate.Types.MutationType]`, `[QueryType, Foo]`.
     ROOT_ATTR = /(?:\[|,)\s*(?:[\w.]+\.)?(Query|Mutation|Subscription)Type(?:Attribute)?\s*[\](,]/
     # HC 14+ source generator: `[Query] public static Book GetBook()` in any
@@ -55,18 +49,12 @@ module Analyzer::CSharp
     EXTEND_ATTR    = /\bExtendObjectType\s*(?:<\s*(?:[\w.]+\.)?(\w+)\s*>|\(\s*(?:Name\s*=\s*)?(?:typeof\s*\(\s*(?:[\w.]+\.)?(\w+)\s*\)|"(\w+)"|(?:[\w.]+\.)?OperationTypeNames\.(\w+)))/
     OBJECT_TYPE_OF = /\A\s*(?:[\w.]+\.)?ObjectType\s*(?:<\s*(?:[\w.]+\.)?(\w+)\s*>)?\s*(?:,|\z)/
 
-    # A public member: `public static async Task<Book> GetBookAsync(` or
-    # `public string Name { get; }` / `public string Hello => "x";`.
-    MEMBER        = /\A\s*public\s+((?:(?:static|async|virtual|override|sealed|new|partial|required|readonly|unsafe|extern)\s+)*)([\w<>\[\],.?\s]+?)\s+@?(\w+)\s*(\(|<|\{|=>)/
-    LEADING_ATTRS = /\A\s*(?:\[(?:[^\[\]"]|"[^"]*")+\]\s*)+/
-    ATTRIBUTE     = /\[(?:[^\[\]"]|"[^"]*")+\]/
-    GRAPHQL_NAME  = /\bGraphQLName\s*\(\s*@?"([^"]+)"/
+    GRAPHQL_NAME = /\bGraphQLName\s*\(\s*@?"([^"]+)"/
 
     # Members HotChocolate never binds (`DefaultTypeInspector.CanBeHandled`)
     # or that source generators claim (`[DataLoader]`).
     SKIP_MEMBER_ATTR = /\b(?:GraphQLIgnore|DataLoader)\b/
     SYSTEM_MEMBERS   = Set{"ToString", "GetHashCode", "Equals", "CompareTo", "Clone", "GetType"}
-    NON_MEMBER_TYPES = Set{"class", "record", "struct", "interface", "enum", "delegate", "event", "const"}
     NO_FIELD_RETURNS = Set{"void", "Task", "ValueTask", "object", "Task<object>", "ValueTask<object>"}
 
     # Parameters HotChocolate resolves itself instead of exposing as
@@ -130,12 +118,19 @@ module Analyzer::CSharp
         content = read_file_content(path)
         next unless content_matches?(content, WIRING_GATE)
         # Comments blanked: `MapGraphQL(/* x */ "/api/graphql")` must match.
-        content = Noir::CSharpLexer.new(content).code_source
-        content.scan(ADD_ROOT) { |m| registered[m[2].split('.').last] = m[1] }
-        mount ||= content.match(MOUNT).try(&.[1])
-        content.scan(MUTATION_CON) { |m| conventions ||= !m[1].includes?("false") }
-        if node.nil? && (gm = content.match(GLOBAL_ID))
-          node = {path, content[0...gm.begin(0)].count('\n') + 1}
+        Noir::CSharpDeclParser.calls(content, WIRING).each do |call|
+          case call.name
+          when "MapGraphQL", "MapGraphQLHttp", "UseGraphQL"
+            mount ||= call.argument("path").try(&.literal)
+          when "AddMutationConventions"
+            conventions ||= call.args.none?(&.text.includes?("false"))
+          when "AddGlobalObjectIdentification"
+            node ||= {path, call.row + 1}
+          else
+            if target = call.type_args
+              registered[target.split('.').last] = call.name.lchop("Register").lchop("Add").rchop("Type")
+            end
+          end
         end
       rescue e
         logger.debug "Error scanning HotChocolate wiring in #{path}: #{e}"
@@ -175,107 +170,38 @@ module Analyzer::CSharp
       end
     end
 
-    private record Frame, info : ClassInfo?, body_depth : Int32, body : String::Builder?
-
-    # One linear walk over the masked lines: a stack of open classes, the
-    # pending attribute text, and members read only at a root class's own
-    # body depth (nested blocks and types never leak fields).
     private def collect_file(content : String, path : String, names : Set(String), markers : Bool,
                              classes : Hash(String, Array(ClassInfo)))
-      # Comments blanked in both views: after `[GraphQLName("x")] // note`
-      # the comment read as the declaration and the attribute was dropped.
       lexer = Noir::CSharpLexer.new(content)
-      lines = lexer.code_lines
-      masked = lexer.masked_lines
-      frames = [] of Frame
-      opened = [] of Bool
-      attrs = ""
-      attr_depth = 0
-      depth = 0
-      i = 0
-
-      while i < lines.size
-        raw = lines[i]
-        m = masked[i]? || raw
-        start_depth = depth
-        last_line = i
-        frame = frames.last?
-        frame.try(&.body).try { |io| io << raw << '\n' }
-        attr_line = m.lstrip.starts_with?('[')
-        am = attr_line ? LEADING_ATTRS.match(raw) : nil
-        pushed = false
-
-        if attr_depth > 0
-          attrs += raw
-          attr_depth += m.count('[') - m.count(']')
-        elsif attr_line && am.nil?
-          # A multi-line attribute (`[UsePaging(\n IncludeTotalCount = true)]`).
-          attrs += raw
-          attr_depth = m.count('[') - m.count(']')
-        elsif !m.blank?
-          decl = raw
-          if am
-            attrs += am[0]
-            decl = am.post_match
-          end
-          unless decl.blank?
-            if m.includes?("class") && (cm = CLASS_DECL.match(class_header(decl, lines, masked, i)))
-              info = class_info(cm, decl, attrs, path, i + 1, names, markers)
-              classes.put_if_absent(info.name) { [] of ClassInfo } << info if info
-              body = info && info.descriptor ? String::Builder.new : nil
-              frames << Frame.new(info, start_depth + 1, body)
-              opened << false
-              pushed = true
-            elsif frame && (info = frame.info) && start_depth == frame.body_depth &&
-                  !info.descriptor && (mm = MEMBER.match(decl))
-              member, last_line = parse_member(mm, attrs, lines, masked, i, info.static_members)
-              info.members << member if member
-              attrs.match(SUBSCRIBE_WITH).try { |sw| info.ignored_names << (sw[1]? || sw[2]) }
-            end
-            attrs = ""
-          end
+      Noir::CSharpDeclParser.parse(lexer).types.each do |type|
+        next unless type.kind == "class"
+        info = class_info(type, path, names, markers) || next
+        classes.put_if_absent(info.name) { [] of ClassInfo } << info
+        if info.descriptor
+          read_descriptor(info, lexer.code_lines[type.line..type.end_line].join('\n'))
+          next
         end
-
-        (i..last_line).each do |j|
-          depth += (masked[j]? || lines[j]).count('{') - (masked[j]? || lines[j]).count('}')
-        end
-        # A class is open once its `{` appears, even when the body closes on
-        # the same line (`class Empty { }`).
-        frames.each_index { |k| opened[k] ||= depth >= frames[k].body_depth }
-        opened[-1] ||= m.includes?('{') if pushed
-        while (top = frames.last?) && opened.last && depth < top.body_depth
-          frames.pop
-          opened.pop
-          if (info = top.info) && (io = top.body)
-            read_descriptor(info, io.to_s)
+        type.members.each do |member|
+          next unless member.public? && member.kind.in?(:method, :property)
+          attrs = member.attributes.join(" ") { |attr| "[#{attr.text}]" }
+          if parsed = parse_member(member, attrs, info.static_members)
+            info.members << parsed
           end
+          attrs.match(SUBSCRIBE_WITH).try { |sw| info.ignored_names << (sw[1]? || sw[2]) }
         end
-        i = last_line + 1
       end
     end
 
-    # The declaration plus the lines up to its `{`: the base list often sits
-    # on its own line (`class QueryType\n    : ObjectType<Query>`).
-    private def class_header(decl : String, lines : Array(String), masked : Array(String), index : Int32) : String
-      header = decl
-      k = index
-      while !(masked[k]? || "").includes?('{') && k < index + 4 && k + 1 < lines.size
-        k += 1
-        header += " " + lines[k]
-      end
-      header
-    end
-
-    private def class_info(cm : Regex::MatchData, decl : String, attrs : String, path : String,
-                           line : Int32, names : Set(String), markers : Bool) : ClassInfo?
-      name = cm[1]
+    private def class_info(type : Noir::CSharpDecl::TypeDecl, path : String, names : Set(String), markers : Bool) : ClassInfo?
+      name = type.name
+      attrs = type.attributes.join(" ") { |attr| "[#{attr.text}]" }
       attr_kind = markers ? attrs.match(ROOT_ATTR).try(&.[1]) : nil
       extend_target = markers ? attrs.match(EXTEND_ATTR).try { |em| em[1]? || em[2]? || em[3]? || em[4]? } : nil
-      static_class = decl.matches?(/\bstatic\s+(?:partial\s+)?class\b/)
+      static_class = type.modifiers.includes?("static")
       return unless attr_kind || extend_target || names.includes?(name) || (markers && static_class)
 
-      object_type = (cm[2]? || "").match(OBJECT_TYPE_OF)
-      ClassInfo.new(name, path, line, attr_kind, extend_target, object_type.try(&.[1]?), !object_type.nil?,
+      object_type = type.bases.join(",").match(OBJECT_TYPE_OF)
+      ClassInfo.new(name, path, type.line + 1, attr_kind, extend_target, object_type.try(&.[1]?), !object_type.nil?,
         static_class || !attr_kind.nil?)
     end
 
@@ -285,66 +211,58 @@ module Analyzer::CSharp
     # Lambda-bound fields keep their member-derived names, and literal arguments are typed as
     # String. `.Name(...)` overrides are ignored.
     private def read_descriptor(info : ClassInfo, body : String)
-      body.scan(/\.Field\s*\(\s*@?"(\w+)"/) do |lm|
-        start = lm.end(0)
-        chunk = body[start...(body.index(".Field", start) || body.size)]
-        args = chunk.scan(/\.Argument\s*\(\s*@?"(\w+)"/).map { |a| {name: a[1], type: "String"} }
-        line = info.line + 1 + body[0...lm.begin(0)].count('\n')
-        info.literal_fields << Member.new(lm[1], lm[1], line, args, "", false, nil)
+      explicit = body.matches?(/\bBindFieldsExplicitly\b|\bBindingBehavior\.Explicit\b/)
+      fields = Set(String).new
+      current = nil.as(Member?)
+      Noir::CSharpDeclParser.calls(body, %w[Field Argument Ignore]).each do |call|
+        if call.name == "Argument"
+          if (member = current) && (name = call.literal)
+            member.args << {name: name, type: "String"}
+          end
+          next
+        end
+        current = nil
+        if name = call.literal
+          next unless call.name == "Field"
+          current = Member.new(name, name, info.line + call.row, [] of Arg, "", false, nil)
+          info.literal_fields << current
+        elsif ref = call.args.first?.try(&.text.match(/=>\s*\w+\.(\w+)/))
+          (call.name == "Ignore" ? info.ignored_names : fields) << ref[1]
+        end
       end
-      if body.matches?(/\bBindFieldsExplicitly\b|\bBindingBehavior\.Explicit\b/)
-        info.explicit_names = body.scan(/\.Field\s*\(\s*\w+\s*=>\s*\w+\.(\w+)/).map(&.[1]).to_set
-      end
-      body.scan(/\.Ignore\s*\(\s*\w+\s*=>\s*\w+\.(\w+)/) { |im| info.ignored_names << im[1] }
+      info.explicit_names = fields if explicit
     end
 
-    # Returns the member (nil when HotChocolate would not bind it) and the
-    # last line its declaration spans.
-    private def parse_member(mm : Regex::MatchData, attrs : String, lines : Array(String),
-                             masked : Array(String), index : Int32, static_members : Bool) : Tuple(Member?, Int32)
-      modifiers, type, cs_name, opener = mm[1], mm[2].strip, mm[3], mm[4]
-      return {nil, index} if opener == "<" # generic method definition
-      return {nil, index} if NON_MEMBER_TYPES.includes?(type.split.first) || type.includes?("operator")
-      return {nil, index} if modifiers.includes?("static") && !static_members
-      return {nil, index} if NO_FIELD_RETURNS.includes?(type.gsub(/\s+/, ""))
-      return {nil, index} if SYSTEM_MEMBERS.includes?(cs_name) || attrs.matches?(SKIP_MEMBER_ATTR)
-
-      last = index
+    private def parse_member(decl : Noir::CSharpDecl::Member, attrs : String, static_members : Bool) : Member?
+      type = decl.return_type
+      cs_name = decl.name
+      return if decl.type_params || (decl.static? && !static_members)
+      return if NO_FIELD_RETURNS.includes?(type.gsub(/\s+/, ""))
+      return if SYSTEM_MEMBERS.includes?(cs_name) || attrs.matches?(SKIP_MEMBER_ATTR)
+      method = decl.kind == :method
       args = [] of Arg
-      method = opener == "("
-      if method
-        signature, last = build_signature(lines, masked, index)
-        if list = extract_balanced_param_list(signature)
-          split_csharp_parameters(list).each do |decl|
-            return {nil, last} if decl.matches?(/\A\s*(?:\[[^\]]*\]\s*)*(?:ref|out)\s/)
-            arg = parse_argument(decl)
-            args << arg if arg
-          end
-        end
+      decl.params.each do |param|
+        return if param.modifiers.any?(&.in?("ref", "out"))
+        parse_argument(param).try { |arg| args << arg }
       end
 
       name = attrs.match(GRAPHQL_NAME).try(&.[1]) || field_name(cs_name, method, type)
       args[0] = {name: args[0][:name], type: "ID!"} if !args.empty? && attrs.includes?("NodeResolver")
       args.concat(middleware_args(attrs, type))
-      member = Member.new(cs_name, name, index + 1, args, graphql_type(type),
+      Member.new(cs_name, name, decl.line + 1, args, graphql_type(type),
         attrs.matches?(/\bUseMutationConvention\b/), attrs.match(MEMBER_ROOT_ATTR).try(&.[1]))
-      {member, last}
     end
 
-    private def parse_argument(decl : String) : Arg?
-      attrs = decl.scan(ATTRIBUTE).join(" ", &.[0])
+    private def parse_argument(param : Noir::CSharpDecl::Parameter) : Arg?
+      attrs = param.attributes.join(" ") { |attr| "[#{attr.text}]" }
       return if attrs.matches?(INJECTED_ATTR)
-      body = decl.gsub(ATTRIBUTE, " ").split('=').first.strip
-      body = body.sub(/\A(?:params|in|this|scoped)\s+/, "")
-      dm = body.match(/\A(.+?)\s+@?(\w+)\z/m)
-      return unless dm
-      type = dm[1].strip
+      type = param.type
       base = type.rchop('?').gsub(/<.*>/m, "").split('.').last
       # `IFile` is the Upload scalar: an interface, but sent by the client.
       return if INJECTED_TYPES.includes?(base) || base.ends_with?("DataLoader") ||
                 (base != "IFile" && Common.csharp_service_type?(type))
 
-      name = attrs.match(GRAPHQL_NAME).try(&.[1]) || format_field_name(dm[2])
+      name = attrs.match(GRAPHQL_NAME).try(&.[1]) || format_field_name(param.name)
       gtype = attrs.matches?(/(?:\[|,)\s*ID\b/) ? graphql_type(type).gsub(/\b(?!ID\b)\w+\b/, "ID") : graphql_type(type)
       {name: name, type: gtype}
     end

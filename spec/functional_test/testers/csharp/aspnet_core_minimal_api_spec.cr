@@ -1,6 +1,7 @@
 require "../../func_spec.cr"
 
 expected_endpoints = [
+  Endpoint.new("/named", "GET", [Param.new("q", "", "query")]),
   Endpoint.new("/one", "GET", [
     Param.new("y", "", "query"),
   ]),

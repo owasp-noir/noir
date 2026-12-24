@@ -99,7 +99,7 @@ src/analyzer/analyzers/cpp/oatpp.cr: private def split_top_level_args(raw : Stri
 src/analyzer/engines/crystal_engine.cr: protected def mask_crystal_heredocs(lines : Array(String)) : Array(String)
 src/miniparsers/crystal_callee_extractor.cr: def strip_comment(line : String) : String
 
-# csharp (12 / 9 / 6)
+# csharp (12 / 7 / 4)
 # The masking lexer understands chars, verbatim, interpolated and fenced raw strings plus // and block comments. Several matchers consume previously masked text. The parameter splitter protects double quotes and counts angle brackets. Razor has a separate comment grammar.
 # Mask
 src/analyzer/analyzers/csharp/razor.cr: private def strip_comments(source : String) : String
@@ -115,19 +115,15 @@ src/minilexers/csharp_lexer.cr: def masked_source : String
 src/miniparsers/csharp_callee_extractor.cr: private def strip_line_comment(line : String) : String
 src/miniparsers/csharp_decl_parser.cr: private def masked_text(from : Int32, to : Int32) : String
 # Match
-src/analyzer/analyzers/csharp/abp.cr: private def attribute_end(masked : String, bracket : Int32) : Tuple(Int32, Int32)
 src/analyzer/analyzers/csharp/common.cr: protected def extract_balanced_param_list(signature : String) : String?
 src/analyzer/analyzers/csharp/common.cr: private def accessor_list(masked : Array(Char), open : Int32) : Tuple(String, Int32)
 src/analyzer/analyzers/csharp/common.cr: protected def gather_balanced_parens(lines : Array(String), masked : Array(String), start_index : Int32, open_pos : Int32) : String
 src/analyzer/analyzers/csharp/minimal_api_support.cr: private def extract_lambda_param_list(block : String) : String
-src/analyzer/analyzers/csharp/servicestack.cr: private def attribute_section_end(masked_lines : Array(String), start : Int32) : Tuple(Int32, Int32)
 src/miniparsers/csharp_decl_parser.cr: private def matching(open : Int32, stop : Int32) : Int32?
 src/miniparsers/csharp_decl_parser.cr: private def matching_angle(open : Int32, stop : Int32) : Int32?
 src/tagger/framework_taggers/csharp/aspnet_auth.cr: private def closing_brace(text : String, open : Int32) : Int32?
 # Split
-src/analyzer/analyzers/csharp/aspnet_core_mvc.cr: private def top_level_args(code : String, masked : String) : Array(String)
 src/analyzer/analyzers/csharp/common.cr: protected def split_csharp_parameters(param_list : String) : Array(String)
-src/analyzer/analyzers/csharp/minimal_api_support.cr: private def map_call_arguments(block : String) : Array(String)
 src/miniparsers/csharp_decl_parser.cr: private def split_top(open : Int32, close : Int32, angles : Bool = false) : Array(Tuple(Int32, Int32))
 src/tagger/framework_taggers/csharp/aspnet_auth.cr: private def top_level_statements(body : String) : Array(String)
 src/tagger/framework_taggers/csharp/aspnet_auth.cr: private def split_top(condition : String, operator : String) : Array(String)

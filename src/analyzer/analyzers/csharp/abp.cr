@@ -1,3 +1,4 @@
+require "../../../miniparsers/csharp_calls"
 require "../../../models/analyzer"
 require "../../../miniparsers/csharp_type_extractor"
 require "./common"
@@ -53,14 +54,11 @@ module Analyzer::CSharp
     # Verbs whose complex parameters ABP does *not* bind from the body.
     NO_BODY_VERBS = Set{"GET", "DELETE", "HEAD", "TRACE"}
 
-    CREATE_CALL_RE = /ConventionalControllers\s*\.\s*Create\s*\(\s*typeof\s*\(\s*(?:global::)?(?:\w+\.)*(\w+)\s*\)/
-    ROOT_PATH_RE   = /\bRootPath\s*=\s*@?"([^"]*)"/
-    REMOTE_OFF_RE  = /\bRemoteService(?:Attribute)?\s*\(\s*(?:isEnabled\s*:\s*)?false\b|\bRemoteService(?:Attribute)?\s*\([^)]*\bIsEnabled\s*=\s*false\b/
-    NON_ACTION_RE  = /\[\s*NonAction\b/
-    HTTP_ATTR_RE   = /\bHttp(Get|Post|Put|Delete|Patch|Head|Options)(?:Attribute)?\s*(?:\(\s*@?"([^"]*)")?/
-    ROUTE_ATTR_RE  = /\bRoute(?:Attribute)?\s*\(\s*@?"([^"]*)"/
-    # The return type may be a tuple: `Task<(int Count, string Name)>`.
-    METHOD_RE = /^\s*public\s+(?:(?:virtual|override|async|new|sealed)\s+)*(?!static\b|abstract\b|class\b|record\b|struct\b|interface\b|enum\b|event\b|const\b|delegate\b)(?:[\w<>\[\],.?\s]|\([^()]*\))+?\s+(\w+)\s*(?:<[^()]*>)?\s*\(/
+    ROOT_PATH_RE  = /\bRootPath\s*=\s*@?"([^"]*)"/
+    REMOTE_OFF_RE = /\bRemoteService(?:Attribute)?\s*\(\s*(?:isEnabled\s*:\s*)?false\b|\bRemoteService(?:Attribute)?\s*\([^)]*\bIsEnabled\s*=\s*false\b/
+    NON_ACTION_RE = /\[\s*NonAction\b/
+    HTTP_ATTR_RE  = /\bHttp(Get|Post|Put|Delete|Patch|Head|Options)(?:Attribute)?\s*(?:\(\s*@?"([^"]*)")?/
+    ROUTE_ATTR_RE = /\bRoute(?:Attribute)?\s*\(\s*@?"([^"]*)"/
 
     PRIMITIVE_TYPES = Set{
       "string", "int", "long", "short", "byte", "sbyte", "uint", "ulong", "ushort",
@@ -140,11 +138,11 @@ module Analyzer::CSharp
     end
 
     private def collect_creates(lexer : Noir::CSharpLexer, creates : Array(Tuple(String, String)))
-      lexer.masked_source.scan(CREATE_CALL_RE) do |match|
-        open = lexer.masked_source.index('(', match.begin(0)) || next
-        close = lexer.matching_delimiter(open) || next
-        call = lexer.code_source[open..close]
-        creates << {match[1], ROOT_PATH_RE.match(call).try(&.[1]) || "app"}
+      Noir::CSharpDeclParser.new(lexer).calls(["Create"]).each do |call|
+        next unless call.receiver == "ConventionalControllers"
+        arg = call.args.first?.try(&.text) || next
+        name = arg.match(/typeof\s*\(\s*(?:global::)?(?:\w+\.)*(\w+)\s*\)/).try(&.[1]) || next
+        creates << {name, ROOT_PATH_RE.match(lexer.code_source[call.open..call.close]).try(&.[1]) || "app"}
       end
     end
 
@@ -166,71 +164,22 @@ module Analyzer::CSharp
     # Public instance methods declared directly in the class body, each with
     # its attribute lines and parameters `{name, type, binding}`.
     private def collect_methods(type : Noir::CSharpType, lexer : Noir::CSharpLexer, include_callee : Bool) : Array(Method)
-      lines = lexer.code_lines
-      masked = lexer.masked_lines
-      methods = [] of Method
-      header_end = type.start_line + type.header.count('\n')
-      depth = 0
-      bracket = 0 # an attribute list still open from a previous line
-      attributes = ""
-      i = header_end
-      while i <= type.end_line && i < lines.size
-        m = masked[i]
-        if i > header_end && depth == 1 && !m.blank?
-          code = m
-          if bracket > 0 || m.lstrip.starts_with?('[')
-            column, bracket = attribute_end(m, bracket)
-            attributes += lines[i][0, column] + " "
-            code = m[column..]
-          end
-          if bracket == 0 && !code.blank?
-            match = METHOD_RE.match(code)
-            if match && match[1] != type.name
-              signature, sig_end = build_signature(lines, masked, i)
-              params = parse_params(extract_balanced_param_list(signature) || "")
-              method = Method.new(match[1], params, attributes, i + 1)
-              if include_callee
-                body, body_line, skip = extract_callable_body(lines, masked, sig_end)
-                method = method.copy_with(body: body, body_line: body_line + 1, skip_first: skip)
-              end
-              methods << method
-              (i..sig_end).each { |j| depth += masked[j].count('{') - masked[j].count('}') }
-              i = sig_end + 1
-              attributes = ""
-              next
-            end
-            attributes = ""
-          end
+      type.decl.methods.compact_map do |decl|
+        next unless decl.public?
+        next if decl.static? || decl.modifiers.includes?("abstract")
+        params = decl.params.compact_map do |param|
+          binding = Common.binding_attribute_type(param.text) || ""
+          ptype = param.type.gsub(/\s+/, "").rstrip('?')
+          next if binding == "service" || Common.csharp_service_type?(ptype)
+          {Common.explicit_binding_name(param.text) || param.name, ptype, binding}
         end
-        depth += m.count('{') - m.count('}')
-        i += 1
-      end
-      methods
-    end
-
-    # `{column, open brackets}` just past the attribute groups on a masked
-    # line, starting `bracket` deep (an attribute list continued from above).
-    private def attribute_end(masked : String, bracket : Int32) : Tuple(Int32, Int32)
-      masked.each_char_with_index do |char, column|
-        case char
-        when '[' then bracket += 1
-        when ']' then bracket -= 1
-        else
-          return {column, 0} if bracket <= 0 && !char.ascii_whitespace?
+        attributes = decl.attributes.join(" ") { |attr| "[#{attr.text}]" }
+        method = Method.new(decl.name, params, attributes, decl.line + 1)
+        if include_callee && (start = decl.body_open || decl.arrow)
+          body = lexer.code_source[start...decl.finish]
+          method = method.copy_with(body: body, body_line: decl.header_end + 1, skip_first: false)
         end
-      end
-      {masked.size, Math.max(bracket, 0)}
-    end
-
-    private def parse_params(list : String) : Array(Tuple(String, String, String))
-      split_csharp_parameters(list).compact_map do |raw|
-        binding = Common.binding_attribute_type(raw) || ""
-        decl = raw.gsub(/\[[^\]]*\]/, "").split('=').first.strip
-        parts = decl.split(/\s+/).reject { |word| %w[this params ref out in scoped].includes?(word) }
-        next if parts.size < 2
-        ptype = parts[0..-2].join.rstrip('?')
-        next if binding == "service" || Common.csharp_service_type?(ptype)
-        {Common.explicit_binding_name(raw) || parts.last.lstrip('@'), ptype, binding}
+        method
       end
     end
 
