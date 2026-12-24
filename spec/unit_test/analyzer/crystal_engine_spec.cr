@@ -19,15 +19,15 @@ class CrystalEngineSpecHarness < Analyzer::Crystal::CrystalEngine
   end
 
   def test_crystal_do_block_open_delta(line : String) : Int32
-    crystal_do_block_open_delta(line)
+    Noir::CrystalSourceIndex.new(line).open_count
   end
 
   def test_extract_crystal_do_block(lines : Array(String), start_index : Int32) : Tuple(String, Int32)?
-    extract_crystal_do_block(lines, start_index)
+    Noir::CrystalSourceIndex.new(lines.join('\n')).body(start_index, true)
   end
 
   def test_extract_crystal_def_block(lines : Array(String), start_index : Int32) : Tuple(String, Int32)?
-    extract_crystal_def_block(lines, start_index)
+    Noir::CrystalSourceIndex.new(lines.join('\n')).body(start_index)
   end
 
   def test_valid_crystal_route_path?(path : String) : Bool
@@ -36,7 +36,7 @@ class CrystalEngineSpecHarness < Analyzer::Crystal::CrystalEngine
 
   def test_collect_actions(lines : Array(String), path : String) : ActionIndex
     index = ActionIndex.new
-    collect_actions_into(index, lines, path)
+    collect_actions_into(index, Noir::CrystalSourceIndex.new(lines.join('\n')), path)
     index
   end
 

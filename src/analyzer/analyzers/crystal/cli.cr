@@ -2,6 +2,7 @@ require "yaml"
 require "../../../models/analyzer"
 require "../../engines/cli_endpoint_support"
 require "../../../miniparsers/crystal_callee_extractor"
+require "../../../miniparsers/crystal_source_index"
 require "../../../detector/rule_detector"
 
 module Analyzer::Crystal
@@ -59,8 +60,8 @@ module Analyzer::Crystal
         begin
           # Comment-cut first: a doc comment's `ARGV[0]` or `parser.on`
           # example is not the program reading input.
-          source_lines = Noir::CrystalCalleeExtractor.mask_heredoc_bodies(read_file_content(path).lines)
-          lines = source_lines.map { |line| Noir::CrystalCalleeExtractor.strip_comment(line) }
+          source = Noir::CrystalSourceIndex.new(read_file_content(path))
+          lines = source.lines
           content = lines.join('\n')
           next unless source_detector.detect(path, content)
           root_url = "cli://#{cli_binary_name(path)}"
@@ -68,7 +69,7 @@ module Analyzer::Crystal
             (match = line.match(WEB_RE)) && Noir::CrystalCalleeExtractor.code_position?(line, match.begin(0))
           end
           emit_env = !has_web_entry
-          scan(lines, path, root_url, endpoints, emit_env)
+          scan(source, path, root_url, endpoints, emit_env)
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
           next
@@ -104,15 +105,14 @@ module Analyzer::Crystal
       end
     end
 
-    private def scan(lines, path, root_url, endpoints, emit_env)
+    private def scan(source, path, root_url, endpoints, emit_env)
       current_url = root_url
       cases = [] of ArgvCase
       guards = {} of String => Array(String)
-      lines.each_with_index do |line, index|
-        line_no = index + 1
+      source.lines.each_with_index do |line, index|
+        line_no = source.rows[index]
 
-        # Indentation scopes each case arm. Unformatted arms can leave parameters on the parent
-        # command.
+        # Case arms and their bodies use the structural depth of the parser.
         unless cases.empty? || line.blank?
           indent = line.size - line.lstrip.size
           while frame = cases.last?

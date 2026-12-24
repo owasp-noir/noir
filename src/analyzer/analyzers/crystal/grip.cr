@@ -26,41 +26,28 @@ module Analyzer::Crystal
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
 
-      lines = mask_crystal_heredocs(read_file_content(path).lines)
+      source = Noir::CrystalSourceIndex.new(read_file_content(path))
+      lines = source.lines
 
       include_callee = callees_needed?
-      actions = include_callee ? collect_controller_actions(lines, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
+      actions = include_callee ? collect_controller_actions(source, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       last_endpoint = Endpoint.new("", "")
-      scope_stack = [] of NamedTuple(prefix: String, indent: Int32)
+      scope_stack = [] of NamedTuple(prefix: String, finish: Int32)
       param_lines = crystal_param_lines(lines)
 
       lines.each_with_index do |raw_line, index|
-        # Grip was the one Crystal analyzer matching routes on raw source:
-        # a comment like `# TODO: add a delete "/users/:id" route` parsed as
-        # a live route, and `context.fetch_query_params["x"]` written in a
-        # comment became a real param. Every sibling analyzer (kemal, amber,
-        # lucky, marten, http) strips first — and this file already did so
-        # for callee collection below, just not here. `strip_comment` keeps
-        # leading whitespace, so the scope-indentation match still lines up.
         line = Noir::CrystalCalleeExtractor.strip_comment(raw_line)
-        details = Details.new(PathInfo.new(path, index + 1))
+        details = Details.new(PathInfo.new(path, source.rows[index]))
 
-        # Open a scope block, recording its indentation.
+        # Open a scope block, recording its closing statement.
         if line.includes?("scope") && (scope_match = line.match(SCOPE_OPEN_RE))
-          scope_stack << {prefix: scope_match[2], indent: scope_match[1].size}
+          scope_stack << {prefix: scope_match[2], finish: source.ends[index]? || lines.size}
           next
         end
 
-        # Close the innermost scope only when an `end` lines up with the
-        # indentation of the `scope ... do` that opened it; inner if/case/def/do
-        # `end`s sit at a deeper indent and must not pop the scope.
-        unless scope_stack.empty?
-          if line.includes?("end") && (end_match = line.match(SCOPE_END_RE))
-            if end_match[1].size == scope_stack.last[:indent]
-              scope_stack.pop
-              next
-            end
-          end
+        if scope_stack.last?.try(&.[:finish]) == index
+          scope_stack.pop
+          next
         end
 
         current_scopes = scope_stack.map(&.[:prefix])
@@ -94,7 +81,8 @@ module Analyzer::Crystal
       endpoints
     end
 
-    private def collect_controller_actions(lines : Array(String), path : String) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry))
+    private def collect_controller_actions(source : Noir::CrystalSourceIndex, path : String) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry))
+      lines = source.lines
       actions = Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       scope_stack = [] of Tuple(String, String)
 
@@ -118,7 +106,7 @@ module Analyzer::Crystal
 
         if (current_class = current_direct_crystal_class(scope_stack)) &&
            (def_match = stripped.match(/^(?:(?:private|protected)\s+)?def\s+([A-Za-z_]\w*[!?=]?)/))
-          method_body = extract_crystal_def_block(lines, index)
+          method_body = source.body(index)
           if method_body
             body, body_start_line = method_body
             callees = Noir::CrystalCalleeExtractor.callees_for_body(body, path, body_start_line)
@@ -128,7 +116,7 @@ module Analyzer::Crystal
           next
         end
 
-        crystal_do_block_open_delta(stripped).times do
+        if source.ends.has_key?(index)
           scope_stack << {"block", ""}
         end
       end

@@ -93,11 +93,10 @@ src/analyzer/analyzers/cpp/drogon.cr: private def split_top_level_args(raw : Str
 src/analyzer/analyzers/cpp/httplib.cr: private def split_top_level_args(raw : String) : Array(String)
 src/analyzer/analyzers/cpp/oatpp.cr: private def split_top_level_args(raw : String) : Array(String)
 
-# crystal (2 / 0 / 0)
-# The line scanner preserves both simple quotes and escapes around #. The engine masks heredoc lines separately. A call on an isolated heredoc line has no delimiter state.
+# crystal (1 / 0 / 0)
+# The line scanner preserves both simple quotes and escapes around #. CrystalLexer masks heredoc lines separately. A call on an isolated heredoc line has no delimiter state.
 # Mask
-src/analyzer/engines/crystal_engine.cr: protected def mask_crystal_heredocs(lines : Array(String)) : Array(String)
-src/miniparsers/crystal_callee_extractor.cr: def strip_comment(line : String) : String
+src/miniparsers/crystal_lexer.cr: def strip_comment(line : String) : String
 
 # csharp (12 / 7 / 4)
 # The masking lexer understands chars, verbatim, interpolated and fenced raw strings plus // and block comments. Several matchers consume previously masked text. The parameter splitter protects double quotes and counts angle brackets. Razor has a separate comment grammar.

@@ -83,7 +83,8 @@ module Analyzer::Crystal
         content = read_file_content(path) rescue next
         next unless content.includes?("mount") || content.includes?("Kemal::Router")
         wiring = @project_wiring[project_key_for(path)] ||= Wiring.new
-        mask_crystal_heredocs(content.lines).each do |line|
+        statements = Noir::CrystalSourceIndex.new(content).lines
+        statements.each do |line|
           read_router_wiring(line, wiring, constants_only: true)
         end
       end
@@ -155,7 +156,8 @@ module Analyzer::Crystal
       # UTF-8 is byte-identical to the previous File.read_lines path;
       # invalid bytes now skip (matching every other Crystal analyzer)
       # instead of raising.
-      lines = mask_crystal_heredocs(read_file_content(path).lines)
+      source = Noir::CrystalSourceIndex.new(read_file_content(path))
+      lines = source.lines
       file_base = configured_base_for(path)
       include_callee = callees_needed?
 
@@ -182,7 +184,7 @@ module Analyzer::Crystal
       end
 
       # Main scan with namespace stack
-      namespace_stack = [] of NamedTuple(prefix: String, indent: Int32, router_var: String)
+      namespace_stack = [] of NamedTuple(prefix: String, finish: Int32, router_var: String)
       # {endpoint index, another route its line registers, line}: a router
       # mounted at several paths, or a route inside a loop over literals.
       extra_routes = [] of Tuple(Int32, Endpoint, Int32)
@@ -190,7 +192,7 @@ module Analyzer::Crystal
       # The route block's argument, which its param reads go through.
       param_receiver = "env"
       param_lines = crystal_param_lines(lines)
-      loop_bindings = crystal_loop_bindings(lines)
+      loop_bindings = crystal_loop_bindings(source)
       path_constants = crystal_path_constants(lines)
 
       lines.each_with_index do |line, index|
@@ -226,28 +228,19 @@ module Analyzer::Crystal
 
         # Check for namespace open
         if match = line.match(NAMESPACE_PATTERN)
-          indent = match[1].size
           router_var = match[2]? || ""
           prefix = match[3]
-          namespace_stack << {prefix: prefix, indent: indent, router_var: router_var}
+          namespace_stack << {prefix: prefix, finish: source.ends[index]? || lines.size, router_var: router_var}
           next
         end
 
         # Check for end that closes a namespace
-        unless namespace_stack.empty?
-          if end_match = line.match(/^(\s*)end\b/)
-            end_indent = end_match[1].size
-            if end_indent == namespace_stack.last[:indent]
-              namespace_stack.pop
-              next
-            end
-          end
+        if namespace_stack.last?.try(&.[:finish]) == index
+          namespace_stack.pop
+          next
         end
 
-        # Parse endpoint
-        # `get "/x",` + `do |env|` puts the handler on the next line.
-        route_line = line.rstrip.ends_with?(',') ? "#{line} #{lines[index + 1]?}" : line
-        route_line = expand_crystal_route_constant(route_line, path_constants)
+        route_line = expand_crystal_route_constant(line, path_constants)
         variants = loop_bindings[index]?.try(&.map { |binding| substitute_loop_vars(route_line, binding) }.uniq!) || [route_line]
         routes = variants.compact_map do |variant|
           endpoint = line_to_endpoint(variant)
@@ -281,13 +274,13 @@ module Analyzer::Crystal
         end.flatten
         unless routes.empty?
           endpoint = routes.first
-          details = Details.new(PathInfo.new(path, index + 1))
+          details = Details.new(PathInfo.new(path, source.rows[index]))
           endpoint.details = details
-          attach_route_callees(endpoint, lines, index, path, macro_vars) if include_callee
+          attach_route_callees(endpoint, source, index, path, macro_vars) if include_callee
           endpoints << endpoint
           last_endpoint = endpoint
           param_receiver = route_line.match(BLOCK_ARG_RE).try(&.[1]) || "env"
-          routes[1..].each { |route| extra_routes << {endpoints.size - 1, route, index + 1} }
+          routes[1..].each { |route| extra_routes << {endpoints.size - 1, route, source.rows[index]} }
         end
 
         # A method definition ends the route above it: its reads are the
@@ -323,9 +316,9 @@ module Analyzer::Crystal
       endpoints
     end
 
-    private def attach_route_callees(endpoint : Endpoint, lines : Array(String), index : Int32, path : String, macro_vars : Hash(String, String))
+    private def attach_route_callees(endpoint : Endpoint, source : Noir::CrystalSourceIndex, index : Int32, path : String, macro_vars : Hash(String, String))
       # Preferred source: the inline `do … end` route block.
-      if route_body = extract_crystal_do_block(lines, index)
+      if route_body = source.body(index, true)
         body, body_start_line = route_body
         callees = Noir::CrystalCalleeExtractor.callees_for_body(body, path, body_start_line)
         attach_crystal_callees(endpoint, callees)
@@ -334,7 +327,7 @@ module Analyzer::Crystal
 
       # Fallback: `get "/path", Controller, :action` dispatches to a handler
       # in another file — resolve it through the cross-file action index.
-      if target = extract_route_target(substitute_macro_vars(lines[index], macro_vars))
+      if target = extract_route_target(substitute_macro_vars(source.lines[index], macro_vars))
         controller, action = target
         if callees = resolve_action_callees(@action_index, controller, action, configured_base_for(path))
           attach_crystal_callees(endpoint, callees)

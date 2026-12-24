@@ -65,10 +65,11 @@ module Analyzer::Crystal
     end
 
     # Walk a file, collecting each routing map (main or named) it declares.
-    private def parse_route_maps_in_file(lines : Array(String),
+    private def parse_route_maps_in_file(source : Noir::CrystalSourceIndex,
                                          path : String,
                                          main_maps : Array(MartenRouteMap),
                                          named_maps : Hash(String, MartenRouteMap)) : Nil
+      lines = source.lines
       module_stack = [] of NamedTuple(name: String, indent: Int32)
       index = 0
 
@@ -92,7 +93,7 @@ module Analyzer::Crystal
         end
 
         if content.matches?(/^Marten\.routes\.draw\b/)
-          entries, index = parse_draw_block(lines, index, indent, path)
+          entries, index = parse_draw_block(source, index, path)
           main_maps << MartenRouteMap.new(MAIN_MAP_FQN, entries)
           next
         end
@@ -100,7 +101,7 @@ module Analyzer::Crystal
         if const = content.match(/^([A-Z]\w*)\s*=\s*Marten::Routing::Map\.draw\b/)
           scope = module_stack.map(&.[:name]).join("::")
           fqn = scope.empty? ? const[1] : "#{scope}::#{const[1]}"
-          entries, index = parse_draw_block(lines, index, indent, path)
+          entries, index = parse_draw_block(source, index, path)
           named_maps[fqn] = MartenRouteMap.new(fqn, entries)
           next
         end
@@ -111,39 +112,20 @@ module Analyzer::Crystal
 
     # Collect the `path` entries of a `…draw do … end` block opened at
     # `start_index`. Returns the entries and the index just past the
-    # block's closing `end`. Routes nested in an `if Marten.env.…` guard
-    # sit at a deeper indent and are still collected; the block closes at
-    # the first `end` back at (or shallower than) the opener's column.
-    private def parse_draw_block(lines : Array(String),
+    # block's closing `end`, including routes nested in conditional guards.
+    private def parse_draw_block(source : Noir::CrystalSourceIndex,
                                  start_index : Int32,
-                                 opener_indent : Int32,
                                  path : String) : Tuple(Array(MartenMapEntry), Int32)
       entries = [] of MartenMapEntry
-      index = start_index + 1
-
-      while index < lines.size
-        line = Noir::CrystalCalleeExtractor.strip_comment(lines[index])
-        content = line.lstrip
-        if content.empty?
-          index += 1
-          next
-        end
-        indent = line.size - content.size
-
-        if indent <= opener_indent && content.matches?(/^end\b/)
-          index += 1
-          break
-        end
-
-        if route = content.match(/^path\s+['"](.*?)['"]\s*,\s*((?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)/)
+      finish = source.ends[start_index]? || source.lines.size
+      (start_index + 1...finish).each do |index|
+        content = source.lines[index].lstrip
+        if route = content.match(/^path\s*(?:\(\s*)?['"](.*?)['"]\s*,\s*((?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)/)
           route_path = normalize_crystal_interpolation(route[1])
-          entries << MartenMapEntry.new(route_path, route[2], path, index + 1)
+          entries << MartenMapEntry.new(route_path, route[2], path, source.rows[index])
         end
-
-        index += 1
       end
-
-      {entries, index}
+      {entries, finish + 1}
     end
 
     # Emit endpoints by walking each main map and composing mount prefixes
@@ -211,8 +193,8 @@ module Analyzer::Crystal
       callees_needed?
     end
 
-    private def read_source_lines(path : String) : Array(String)
-      mask_crystal_heredocs(read_file_content(path).lines)
+    private def read_source_lines(path : String) : Noir::CrystalSourceIndex
+      Noir::CrystalSourceIndex.new(read_file_content(path))
     end
 
     private def collect_handler_callees : Hash(HandlerActionKey, Array(Noir::CrystalCalleeExtractor::Entry))
@@ -230,9 +212,10 @@ module Analyzer::Crystal
       actions
     end
 
-    private def collect_handler_callees_from_lines(lines : Array(String),
+    private def collect_handler_callees_from_lines(source : Noir::CrystalSourceIndex,
                                                    path : String,
                                                    actions : Hash(HandlerActionKey, Array(Noir::CrystalCalleeExtractor::Entry)))
+      lines = source.lines
       scope_stack = [] of Tuple(String, String)
       base = configured_base_for(path)
 
@@ -256,7 +239,7 @@ module Analyzer::Crystal
 
         if (current_class = current_direct_crystal_class(scope_stack)) &&
            (def_match = stripped.match(/^(?:(?:private|protected)\s+)?def\s+(get)\b/))
-          method_body = extract_crystal_def_block(lines, index)
+          method_body = source.body(index)
           if method_body
             body, body_start_line = method_body
             callees = Noir::CrystalCalleeExtractor.callees_for_body(body, path, body_start_line)
@@ -266,7 +249,7 @@ module Analyzer::Crystal
           next
         end
 
-        crystal_do_block_open_delta(stripped).times do
+        if source.ends.has_key?(index)
           scope_stack << {"block", ""}
         end
       end
