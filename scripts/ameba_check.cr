@@ -2,6 +2,33 @@ require "ameba"
 require "digest/sha256"
 require "json"
 
+# Ameba 1.7 expands each rule's exclusion globs inside the per-source
+# loop. Snapshot both branches of Rule::Base#excluded? once, before the
+# worker fibers start. Direct CLI invocations keep Ameba's own lookup.
+abstract class Ameba::Rule::Base
+  @[YAML::Field(ignore: true)]
+  @lint_exclusions : Set(String)?
+
+  def prepare_lint_exclusions(root : Path)
+    return unless patterns = excluded
+    paths = Set(String).new
+    patterns.each do |pattern|
+      path = Path.posix(pattern).to_native.expand(root)
+      paths << path.to_s
+      paths.concat(Dir[path.to_posix])
+    end
+    @lint_exclusions = paths
+  end
+
+  def excluded?(source, root = Dir.current)
+    if paths = @lint_exclusions
+      paths.includes?(source.fullpath)
+    else
+      previous_def
+    end
+  end
+end
+
 # The pinned Ameba runs its rules independently on each source. Let it
 # resolve paths, exclusions and file contents on every run. Only reuse a
 # clean result for the same path, source, config and linter executable.
@@ -9,15 +36,16 @@ private module LintCache
   extend self
 
   CACHE      = "bin/ameba-clean.json"
-  BATCH_SIZE = 512
+  BATCH_SIZE = 96
 
   def check : Bool
-    config = File.read(".ameba.yml")
+    config_text = File.read(".ameba.yml")
     settings = Digest::SHA256.hexdigest do |hash|
       hash.file(PROGRAM_NAME)
-      hash << config
+      hash << config_text
     end
-    runner = Ameba::Runner.new(Ameba::Config.load(path: ".ameba.yml"))
+    config = Ameba::Config.load(path: ".ameba.yml")
+    runner = Ameba::Runner.new(config)
     previous = load
     current = {} of String => String
     runner.sources.reject! do |source|
@@ -31,6 +59,10 @@ private module LintCache
     total = current.size
     cached = total - runner.sources.size
 
+    unless runner.sources.empty?
+      config.rules.each(&.prepare_lint_exclusions(runner.root))
+    end
+
     # Each Source holds its parsed tree until released. Drop completed batches
     # so a full check does not keep the whole project's trees in memory.
     pending = runner.sources.dup
@@ -41,7 +73,7 @@ private module LintCache
         current.delete(source.path) unless source.valid?
       end
     end
-    unless config == File.read(".ameba.yml")
+    unless config_text == File.read(".ameba.yml")
       abort "Ameba configuration changed during inspection. Run just check again."
     end
     save(current) unless current == previous

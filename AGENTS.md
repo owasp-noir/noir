@@ -40,7 +40,7 @@ Use `just` when it is installed; the Alternative column above is for when it is 
 | A unit spec | `./bin/noir_spec -e "PiiTagger"` | The `describe` text. |
 | A tag rule (`src/tagger/rules/*.yml`) | `crystal run scripts/check_tag_rules.cr` | Seconds, no suite build. CI runs the same script. |
 | A spec that requires only `spec` and the file under test (several under `spec/unit_test/utils/`) | `crystal spec spec/unit_test/utils/call_fold_spec.cr` | Compiles only that file, so the rule against `crystal spec <file>` below does not apply. |
-| One tester without a built suite | `just test-func-one javascript/hono` | YAML testers share a cached runner on Unix with Python 3. `just test-func-lang python` runs a whole language. |
+| One tester without a built suite | `just test-func-one javascript/hono` | On Unix with Python 3, YAML testers share a runner. Handwritten testers and language groups (`just test-func-lang python`) cache the most recent selection. |
 
 A functional tester names what is wrong: `MISSING PARAM [orderId] on [POST::/confirm.php] in tester: fixtures/php/php/`, `UNASSERTED PARAMS [coupon (form)] ...`, or a count mismatch (`counts` in the YAML must match the scan). After changing `src/`, rebuild with `just spec-build` before trusting any of these.
 

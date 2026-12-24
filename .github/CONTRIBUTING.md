@@ -73,9 +73,9 @@ If you expect to run tests many times, build the suite once and filter it. The b
 
 `just test-unit` and `just test-func` run one half of the same suite as `just test`. The first build compiles both halves. To compile only one directory in isolation, use `crystal spec spec/unit_test` or `crystal spec spec/functional_test` (on Linux add `--link-flags=-Wl,--no-export-dynamic`).
 
-For a YAML tester, `just test-func-one` builds a smaller runner in `bin/noir_data_spec`. It reuses that runner across YAML testers, even when the expectations or fixtures change. Handwritten Crystal testers still compile separately.
+On Unix with Python 3, `just test-func-one` and `just test-func-lang` reuse the most recent handwritten tester or language group in `bin/noir_focused_spec`. Switching to another Crystal target replaces that binary. YAML testers and languages with only YAML testers share `bin/noir_data_spec`. Both runners read YAML expectations and fixtures on every run.
 
-On Unix with Python 3 and the default Crystal search path, `just spec-build`, `just test`, `just test-unit`, `just test-func`, `just test-random` and `just test-seed` reuse `bin/noir_spec` when the inputs match. Tests still run on every request. Set `NOIR_REBUILD_SPECS=1` on the recipe you run to force compilation, for example after changing system libraries. These recipes and the YAML runner always compile when `CRYSTAL_PATH` is set, the input tree contains symbolic links, or Python 3 is unavailable.
+On Unix with Python 3 and the default Crystal search path, `just spec-build`, `just test`, `just test-unit`, `just test-func`, `just test-random` and `just test-seed` reuse `bin/noir_spec` when the inputs match. Tests still run on every request. Set `NOIR_REBUILD_SPECS=1` on the recipe you run to force compilation, for example after changing system libraries. These recipes and both focused runners always compile when `CRYSTAL_PATH` is set, the input tree contains symbolic links, or Python 3 is unavailable.
 
 ```bash
 just spec-build
@@ -104,9 +104,10 @@ just fix                      # fix what can be fixed automatically
 `just check` always checks formatting. It reuses clean Ameba results from
 `bin/ameba-clean.json` when the file path, contents, linter binary and
 `.ameba.yml` match. Failed files run again on every check. The first run
-inspects files in batches to limit memory use. Pull requests and merge
-queues reuse clean results from `main`. Pushes to `main`, manual CI runs
-and `just fix` check every file when lint runs.
+expands rule exclusions once and inspects files in batches of up to 96 to
+limit memory use. Pull requests and merge queues reuse clean results from
+`main`. Pushes to `main`, manual CI runs and `just fix` check every file
+when lint runs.
 
 Without `just`:
 
