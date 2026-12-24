@@ -283,9 +283,9 @@ module Analyzer::Go
       package_groups = Hash(String, Hash(String, String)).new
       files_by_dir = Hash(String, Array(String)).new
       file_contents = cached_go_sources.dup
-      group_call = Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(")
+      group_call = Regex.new("\\.\\s*#{Regex.escape(group_method)}\\s*\\(")
       group_seed_call = if string_seed && !string_seed.empty?
-                          Regex.new("\\.#{Regex.escape(group_method)}\\s*\\(\\s*([\\w.]+(?:\\s*\\(\\s*\\))?)")
+                          Regex.new("\\.\\s*#{Regex.escape(group_method)}\\s*\\(\\s*([\\w.]+(?:\\s*\\(\\s*\\))?)")
                         end
 
       file_contents.each_key do |path|
@@ -433,7 +433,6 @@ module Analyzer::Go
     # counts. `.Group(fn)` middleware wrappers have no path literal and
     # stay out. This only admits the file to the group pre-pass.
     private def group_decl_file?(content : String, group_method : String, string_seed : Hash(String, String)?, group_call : Regex, group_seed_call : Regex?) : Bool
-      return false unless content.includes?(".#{group_method}")
       return false unless group_call.matches?(content)
       return true if content.includes?("\"/") || content.includes?("`/")
 
@@ -1302,8 +1301,8 @@ module Analyzer::Go
       end
     end
 
-    GO_HTTP_ROUTE_CALL_RE    = /\.(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|QUERY|Get|Post|Put|Delete|Patch|Head|Options|Query|ANY|Any|All)\s*\(/
-    GO_STRING_SEED_SOURCE_RE = /(?:\bfunc\b[^\n{]*\(\s*\w+\s+string\s*\)\s*string\s*\{|^\s*(?:const\s+)?[A-Z]\w*\s*(?:string\s*)?=\s*["`])/m
+    GO_HTTP_ROUTE_CALL_RE    = /\.\s*(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|QUERY|Get|Post|Put|Delete|Patch|Head|Options|Query|ANY|Any|All)\s*\(/
+    GO_STRING_SEED_SOURCE_RE = /(?:\bfunc\b[^\n{]*\(\s*\w+\s+string\s*\)\s*string\s*\{|^\s*(?:const\s+)?(?:[A-Za-z_]\w*\s*,\s*)*[A-Z]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*(?:string\s*)?(?:=|$))/m
 
     # Crystal recompiles an interpolated regex literal on every evaluation
     # (a full PCRE2 JIT compile); the per-framework extra route methods are

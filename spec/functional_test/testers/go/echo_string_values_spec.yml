@@ -1,0 +1,7 @@
+fixture: fixtures/go/echo_string_values/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - {url: /first, method: GET, params: [{name: search, type: query}]}
+  - {url: /second, method: GET, params: [{name: search, type: query}]}
+  - {url: /split, method: GET, params: [{name: search, type: query}]}
+  - {url: /old/copied, method: GET, params: [{name: search, type: query}]}
