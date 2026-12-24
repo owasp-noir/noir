@@ -1,3 +1,4 @@
+require "../../../miniparsers/php_calls"
 require "../../engines/php_engine"
 require "./codeigniter_callbacks"
 require "./codeigniter_values"
@@ -27,8 +28,6 @@ module Analyzer::Php
     private class DepthLimit
       property? hit = false
     end
-
-    ROUTE_CALL_RE = /\$routes->(group|environment|get|post|put|patch|delete|options|head|match|add|resource|presenter)\s*\(/i
 
     # A `$routes->name(...)` call: where it starts and its arguments.
     record RouteCall, name : String, start : Int32, args : Array(Range(Int32, Int32))
@@ -88,28 +87,24 @@ module Analyzer::Php
 
     # Every router call of the file, in source order.
     private def route_calls(source : PhpSource) : Array(RouteCall)
-      calls = [] of RouteCall
-      source.each_match(ROUTE_CALL_RE) do |match, start, stop|
-        next unless args = source.parser.array_entries(stop - 1)
-        args = args.map { |arg| (arg.key || arg.value).begin...arg.value.end }
-        name = match[1].downcase
-        args = without_labels(args, source) if name.in?("group", "environment", "resource", "presenter")
-        calls << RouteCall.new(name, start, args)
+      source.parser.calls.compact_map do |call|
+        next unless call.operator == "->" && call.receiver == "$routes"
+        name = call.name.downcase
+        next unless ROUTE_VERBS.includes?(name) || name.in?("group", "environment", "resource", "presenter", "match", "add")
+        args = call.args.map(&.value)
+        if call.args.any?(&.name)
+          # PHP 8 permits named arguments in any order.
+          order = case name
+                  when "group"                 then %w[name options callback]
+                  when "environment"           then %w[env callback]
+                  when "resource", "presenter" then %w[name options]
+                  when "match"                 then %w[match from to options]
+                  else                              %w[from to options]
+                  end
+          args = call.args.map_with_index { |arg, i| {order.index(arg.name) || i, arg.value} }.sort_by!(&.first).map(&.last)
+        end
+        RouteCall.new(name, call.start, args)
       end
-      calls
-    end
-
-    # `group(callback: …, name: 'x')` as `group('x', …)`.
-    private def without_labels(args : Array(Range(Int32, Int32)), source : PhpSource) : Array(Range(Int32, Int32))
-      first = nil
-      rest = args.compact_map do |arg|
-        next arg unless label = source.text(arg).match(/\A([a-z_]\w*)\s*:(?!:)\s*/i)
-        value = (arg.begin + label.end(0))...arg.end
-        next value unless label[1].in?("name", "env")
-        first = value
-        nil
-      end
-      first ? rest.unshift(first) : rest
     end
 
     # The endpoints of `calls`, the ones written in `scope`. The kinds are

@@ -1,3 +1,4 @@
+require "../../../miniparsers/php_calls"
 require "../../engines/php_engine"
 require "../../../utils/top_level_split"
 require "../../../tagger/framework_taggers/php/php_access"
@@ -48,7 +49,16 @@ module Analyzer::Php
     # prefix+variable concatenation like `'wp_ajax_myplugin_' . $tab`,
     # whose closing quote is followed by `.` — otherwise we would emit the
     # truncated phantom action `myplugin_`.
-    HOOK_RE = /add_action\s*\(\s*['"](wp_ajax_(?:nopriv_)?|admin_post_(?:nopriv_)?)([A-Za-z0-9_\-]+)['"]\s*,/i
+    HOOK_RE = /\A(wp_ajax_(?:nopriv_)?|admin_post_(?:nopriv_)?)([A-Za-z0-9_\-]+)\z/i
+
+    private def each_hook(parser : Noir::PhpBlockParser, &)
+      parser.calls.each do |call|
+        next unless call.operator.empty? && call.name.downcase == "add_action"
+        hook = parser.literal(call.argument(0, "hook_name")) || next
+        match = hook.match(HOOK_RE) || next
+        yield call, match
+      end
+    end
 
     # URLs some file of the scan registers a `nopriv_` hook for: the
     # dispatcher serves those to anyone, whichever file adds the hook.
@@ -59,9 +69,8 @@ module Analyzer::Php
         next unless path.ends_with?(".php")
         content = read_file_content(path)
         next unless content.includes?("nopriv_")
-        lexer = Noir::PhpLexer.new(content)
-        lexer.without_comments.scan(HOOK_RE) do |m|
-          @public_hook_urls << hook_url(m[1], m[2]) if lexer.in_code?(m.begin(0)) && m[1].downcase.ends_with?("nopriv_")
+        each_hook(Noir::PhpBlockParser.new(content)) do |_, m|
+          @public_hook_urls << hook_url(m[1], m[2]) if m[1].downcase.ends_with?("nopriv_")
         end
       end
       super
@@ -90,88 +99,66 @@ module Analyzer::Php
     # One file's classes, functions and `define()` constants, indexed once so
     # per-route lookups do not rescan the file.
     private record Source, content : String, offsets : Noir::CharOffsets, lexer : Noir::PhpLexer,
-      classes : Array(ClassScope), functions : Array(FunctionDecl), constants : Hash(String, String)
+      classes : Array(ClassScope), functions : Array(FunctionDecl), constants : Hash(String, String), parser : Noir::PhpBlockParser
 
-    FUNCTION_DECL_RE = /\bfunction\b\s*&?\s*(\w*)\s*\(([^{;]*?)\)[^{;]*\{/
-    DEFINE_RE        = /\bdefine\s*\(\s*['"](\w+)['"]\s*,\s*(?:'([^'\\]*)'|"([^"\\$]*)")\s*\)/
-    CONST_RE         = /\bconst\s+(?:\??[\w\\]+\s+)?(\w+)\s*=\s*(?:'([^'\\]*)'|"([^"\\$]*)")\s*;/
+    CONST_RE = /\bconst\s+(?:\??[\w\\]+\s+)?(\w+)\s*=\s*(?:'([^'\\]*)'|"([^"\\$]*)")\s*;/
 
     private def index_source(content : String, lexer : Noir::PhpLexer) : Source
       offsets = Noir::CharOffsets.new(content)
       classes = class_scopes(content, lexer, offsets)
       functions = [] of FunctionDecl
-      content.scan(FUNCTION_DECL_RE) do |m|
-        start = offsets.begin(m)
-        next unless lexer.in_code?(start)
-        open = offsets.end(m) - 1
-        close = lexer.matching_delimiter(open) || next
-        functions << FunctionDecl.new(m[1], m[2], start, open, close)
+      parser = Noir::PhpBlockParser.new(lexer)
+      parser.each_node do |node|
+        next unless node.code_unit? && node.braced?
+        params = node.head.try { |head| parser.text(head) } || ""
+        functions << FunctionDecl.new(node.name.to_s, params, node.start, node.body.begin - 1, node.body.end)
       end
       constants = {} of String => String
-      content.scan(DEFINE_RE) { |m| constants[m[1]] ||= m[2]? || m[3] if lexer.in_code?(offsets.begin(m)) }
+      parser.calls.each do |call|
+        next unless call.operator.empty? && call.name == "define"
+        key = parser.literal(call.argument(0, "constant_name")) || next
+        value = parser.literal(call.argument(1, "value")) || next
+        constants[key] ||= value unless value.includes?('$') || value.includes?('\\')
+      end
       content.scan(CONST_RE) do |m|
         start = offsets.begin(m)
         constants[m[1]] ||= m[2]? || m[3] if lexer.in_code?(start) && classes.none?(&.range.includes?(start))
       end
-      Source.new(content, offsets, lexer, classes, functions, constants)
+      Source.new(content, offsets, lexer, classes, functions, constants, parser)
     end
 
     # -- REST API --------------------------------------------------------
 
     private def analyze_rest_routes(src : Source, path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
-      content = src.content
       offsets = src.offsets
+      src.parser.calls.each do |call|
+        next unless call.operator.empty? && call.name == "register_rest_route"
+        call_start = call.start
+        klass = src.classes.find(&.range.includes?(call_start))
+        ns_arg = call.argument(0, "route_namespace", "namespace") || next
+        route_arg = call.argument(1, "route") || next
+        namespace = resolve_string_expr(src.parser.text(ns_arg), src, klass, call_start) || next
+        route = resolve_string_expr(src.parser.text(route_arg), src, klass, call_start) || next
+        handlers = call.argument(2, "args").try { |arg| src.offsets.slice(arg.begin, arg.end) } || ""
+        full_path = build_rest_path(namespace, route)
+        path_params = Noir::URLPath.params(full_path, Noir::URLPath::BRACE_WORD, unique: true)
+        details = Details.new(PathInfo.new(path, offsets.line(call_start)))
 
-      offset = 0
-      while call_start = content.index("register_rest_route", offset)
-        if !src.lexer.in_code?(call_start)
-          offset = call_start + "register_rest_route".size
-        else
-          paren_open = content.index('(', call_start)
-          paren_close = paren_open ? find_matching_paren(content, paren_open) : nil
-
-          if paren_open && paren_close
-            # Advance past the whole balanced call for the next iteration.
-            offset = paren_close + 1
-            args = content[(paren_open + 1)...paren_close]
-
-            parts = split_top_level_args(args)
-            klass = src.classes.find(&.range.includes?(call_start))
-            # The namespace/route are the first two *positional* args, each a
-            # string expression `resolve_string_expr` can evaluate.
-            # Anything else can't be resolved statically — skip rather than emit
-            # a bogus URL such as /wp-json/books/{id}/GET (which is what naively
-            # scanning for the first two literals anywhere would produce).
-            namespace = parts[0]?.try { |arg| resolve_string_expr(arg, src, klass, call_start) }
-            route = parts[1]?.try { |arg| resolve_string_expr(arg, src, klass, call_start) }
-            if namespace && route
-              full_path = build_rest_path(namespace, route)
-              path_params = Noir::URLPath.params(full_path, Noir::URLPath::BRACE_WORD, unique: true)
-              details = Details.new(PathInfo.new(path, offsets.line(call_start)))
-
-              rest_handlers(parts[2]? || "", src, klass).each do |method, (arg_names, typed, guard)|
-                params = path_params.dup
-                type = method == "GET" || method == "DELETE" ? "query" : "form"
-                arg_names.each do |name|
-                  params << Param.new(name, "", type) unless params.any? { |param| param.name == name }
-                end
-                typed.each do |param|
-                  params << param unless params.any? { |known| known.name == param.name }
-                end
-                endpoint = Endpoint.new(full_path, method, params, details.dup)
-                guard.try { |found| endpoint.add_tag(Tag.new(found.kind, "Protected by #{found.name}", TAGGER, requires: found.requires)) }
-                endpoints << endpoint
-              end
-            end
-          else
-            # Malformed/unbalanced call — skip past this occurrence so the
-            # scan makes progress instead of re-matching the same position.
-            offset = call_start + "register_rest_route".size
+        rest_handlers(handlers, src, klass).each do |method, (arg_names, typed, guard)|
+          params = path_params.dup
+          type = method == "GET" || method == "DELETE" ? "query" : "form"
+          arg_names.each do |name|
+            params << Param.new(name, "", type) unless params.any? { |param| param.name == name }
           end
+          typed.each do |param|
+            params << param unless params.any? { |known| known.name == param.name }
+          end
+          endpoint = Endpoint.new(full_path, method, params, details.dup)
+          guard.try { |found| endpoint.add_tag(Tag.new(found.kind, "Protected by #{found.name}", TAGGER, requires: found.requires)) }
+          endpoints << endpoint
         end
       end
-
       endpoints
     end
 
@@ -499,15 +486,14 @@ module Analyzer::Php
 
       # The dispatcher runs `wp_ajax_<action>` / `admin_post_<action>` for a
       # logged-in user only; the `nopriv_` hook is what serves anyone else.
-      src.content.scan(HOOK_RE) do |match|
+      each_hook(src.parser) do |call, match|
         action = match[2]
         next if action.empty?
 
         url = hook_url(match[1], action)
-        call_start = offsets.begin(match)
-        next unless src.lexer.in_code?(call_start)
+        call_start = call.start
         details = Details.new(PathInfo.new(path, offsets.line(call_start)))
-        code = hook_callback_code(src, call_start)
+        code = hook_callback_code(src, call)
 
         DISPATCH_METHODS.each do |method|
           dedup_key = "#{method} #{url}"
@@ -538,10 +524,10 @@ module Analyzer::Php
 
     # The code of the callback (second argument) of the `add_action(` call
     # at `call_start`.
-    private def hook_callback_code(src : Source, call_start : Int32) : String?
-      open = src.offsets.index('(', call_start) || return
-      close = src.lexer.matching_delimiter(open) || return
-      value = split_top_level_args(src.offsets.slice(open + 1, close))[1]?.try(&.strip) || return
+    private def hook_callback_code(src : Source, call : Noir::PhpBlockParser::Call) : String?
+      call_start = call.start
+      span = call.argument(1, "callback") || return
+      value = src.offsets.slice(span.begin, span.end)
       callable_code(value, src, src.classes.find(&.range.includes?(call_start))).try(&.[0])
     end
 

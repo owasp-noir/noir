@@ -1,3 +1,4 @@
+require "../../miniparsers/php_calls"
 require "../../models/analyzer"
 require "../../utils/char_offsets"
 require "../../miniparsers/php_callee_extractor"
@@ -359,6 +360,28 @@ module Analyzer::Php
 
     protected def attach_php_callees(endpoint : Endpoint, callees : Array(Noir::PhpCalleeExtractor::Entry))
       Noir::PhpCalleeExtractor.attach_to(endpoint, callees)
+    end
+
+    SUBSCRIPT_TYPES = {"getQueryParams" => "query", "getParsedBody" => "form", "getUploadedFiles" => "form", "getCookieParams" => "cookie"}
+
+    protected def psr_request_params(body : String, route_args : Bool = false) : Array(Param)
+      params = [] of Param
+      parser = Noir::PhpBlockParser.new(body, php_mode: true)
+      parser.calls.each do |call|
+        if type = SUBSCRIPT_TYPES[call.name]?
+          key = parser.key_after(call.stop) || next
+          params << Param.new(key, "", type)
+        elsif call.name.in?("getHeaderLine", "getHeader")
+          key = parser.literal(call.argument(0, "name")) || next
+          params << Param.new(key, "", "header")
+        end
+      end
+      return params unless route_args
+      body.scan(/\$args\b/) do |match|
+        next unless parser.lexer.in_code?(match.begin(0))
+        parser.key_after(match.end(0)).try { |name| params << Param.new(name, "", "path") }
+      end
+      params
     end
 
     # Callees of an inline handler body, when there is one.

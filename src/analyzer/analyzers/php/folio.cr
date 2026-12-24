@@ -1,3 +1,4 @@
+require "../../../miniparsers/php_calls"
 require "../../engines/php_engine"
 
 module Analyzer::Php
@@ -25,15 +26,7 @@ module Analyzer::Php
     # scan has no `composer.json` to anchor on.
     record Mount, root : String, dir : String, uri : String, middleware : Array(Tuple(Regex, Array(String)))
 
-    DEFAULT_DIR = "resources/views/pages"
-    # `Folio::path(...)`, or `Folio::domain('admin.example.com')->path(...)`
-    # for a subdomain mount.
-    PATH_CALL_RE         = /\bFolio::(?:domain\s*\(\s*(?:'[^']*'|"[^"]*")\s*\)\s*->\s*)?path\s*\(\s*(resource_path|base_path|app_path)\s*\(\s*['"]([^'"]*)['"]\s*\)/
-    URI_RE               = /->\s*uri\s*\(\s*['"]([^'"]*)['"]/
-    MOUNT_MIDDLEWARE_RE  = /->\s*middleware\s*\(\s*\[/
-    PATTERN_ENTRY_RE     = /['"]([^'"]+)['"]\s*=>\s*(\[[^\]]*\]|'[^']*'|"[^"]*")/
-    PAGE_MIDDLEWARE_RE   = /(?<![\w>:$])middleware\s*\(\s*(\[[^\]]*\]|'[^']*'|"[^"]*")/
-    STRING_RE            = /'([^']*)'|"([^"]*)"/
+    DEFAULT_DIR          = "resources/views/pages"
     DYNAMIC_SEGMENT_RE   = /\A\[(?:\.\.\.)?([^\]:]+)(?::[^\]]*)?\]\z/
     PATH_HELPER_PREFIXES = {"resource_path" => "resources", "base_path" => "", "app_path" => "app"}
 
@@ -103,19 +96,23 @@ module Analyzer::Php
     end
 
     private def mounts_in(path : String, content : String) : Array(Mount)
-      code = php_code(content)
-      lexer = Noir::PhpLexer.new(code)
+      parser = Noir::PhpBlockParser.new(content)
       mounts = [] of Mount
-      code.scan(PATH_CALL_RE) do |m|
-        next unless lexer.in_code?(m.begin(0))
-        chain = code[m.begin(0)...lexer.statement_end(m.begin(0))]
-        dir = File.join(PATH_HELPER_PREFIXES[m[1]], m[2]).strip('/')
-        uri = chain.match(URI_RE).try(&.[1]) || "/"
+      parser.calls.each do |first|
+        next unless first.receiver.split('\\').last == "Folio" && first.operator == "::"
+        chain = parser.chain(first)
+        call = chain.find(&.name.==("path")) || next
+        helper = parser.call_at(call.argument(0, "path")) || next
+        prefix = PATH_HELPER_PREFIXES[helper.name]? || next
+        subdir = parser.literal(helper.argument(0, "path")) || next
+        dir = File.join(prefix, subdir).strip('/')
+        uri = chain.find(&.name.==("uri")).try { |link| parser.literal(link.argument(0, "uri")) } || "/"
         patterns = [] of Tuple(Regex, Array(String))
-        if mw = chain.match(MOUNT_MIDDLEWARE_RE)
-          chain[mw.end(0)..].scan(PATTERN_ENTRY_RE) do |entry|
-            pattern = Regex.new("\\A#{Regex.escape(entry[1].strip('/')).gsub("\\*", ".*")}\\z")
-            patterns << {pattern, strings(entry[2])}
+        if mw = chain.find(&.name.==("middleware"))
+          parser.entries(mw.argument(0, "middleware")).each do |entry|
+            key = parser.literal(entry.key) || next
+            pattern = Regex.new("\\A#{Regex.escape(key.strip('/')).gsub("\\*", ".*")}\\z")
+            patterns << {pattern, parser.strings(entry.value)}
           end
         end
         mounts << Mount.new(composer_project_root(path), dir, uri, patterns)
@@ -132,16 +129,13 @@ module Analyzer::Php
     # `middleware(['auth', 'verified'])` inside the page's PHP block.
     private def page_middleware(content : String) : Array(String)
       return [] of String unless content.includes?("middleware")
-      lexer = Noir::PhpLexer.new(content)
+      parser = Noir::PhpBlockParser.new(content)
       found = [] of String
-      content.scan(PAGE_MIDDLEWARE_RE) do |m|
-        found.concat(strings(m[1])) if lexer.in_code?(m.begin(0))
+      parser.calls.each do |call|
+        next unless call.operator.empty? && call.name == "middleware"
+        found.concat(parser.strings(call.argument(0, "middleware")))
       end
       found
-    end
-
-    private def strings(text : String) : Array(String)
-      text.scan(STRING_RE).map { |m| m[1]? || m[2] }
     end
 
     # `users/[User]` → `/users/{user}`; a trailing `index` is the directory.

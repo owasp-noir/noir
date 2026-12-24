@@ -32,7 +32,7 @@ module Analyzer::Php
       content = lexer.without_comments
       # The rules parser reads source slices for scalar options, so it must
       # see the same comment-masked text it did before this lexical guard.
-      endpoints.concat(analyze_url_manager(path, content, Noir::PhpLexer.new(content))) if url_manager
+      endpoints.concat(analyze_url_manager(path, content, Noir::PhpBlockParser.new(content))) if url_manager
       endpoints.concat(analyze_controller(path, content, lexer, include_callee)) if controller
 
       endpoints
@@ -46,7 +46,6 @@ module Analyzer::Php
     # yii\rest\UrlRule pattern keys, where the pattern part is optional
     # (`'POST' => 'create'`).
     REST_VERB_RE = /\A((?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS),)*(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS))(?:\s+(.*))?\z/
-    RULES_KEY_RE = /["']rules["']\s*=>\s*(?:\[|array\s*\()/
 
     # yii\rest\UrlRule's default `patterns`. A verb-less entry matches any
     # verb; it serves the `options` action.
@@ -85,28 +84,18 @@ module Analyzer::Php
     #
     # Only the rules array's own entries are rules: the `'k' => 'v'` pairs
     # inside an array-style rule are its options, not routes.
-    private def analyze_url_manager(path : String, content : String, lexer : Noir::PhpLexer) : Array(Endpoint)
-      offsets = Noir::CharOffsets.new(content)
-      pos = 0
-      while key = offsets.match(RULES_KEY_RE, pos)
-        open = offsets.end(key) - 1
-        pos = open + 1
-        if lexer.in_code?(open)
-          if close = lexer.matching_delimiter(open)
-            return rules_endpoints(lexer, (open + 1)...close, "", RuleSource.new(path, offsets), 0)
-          end
-        end
-      end
-      [] of Endpoint
+    private def analyze_url_manager(path : String, content : String, parser : Noir::PhpBlockParser) : Array(Endpoint)
+      routes = parser.keyed_array("rules") || return [] of Endpoint
+      body = parser.array_body(routes) || return [] of Endpoint
+      rules_endpoints(parser, body, "", RuleSource.new(path, Noir::CharOffsets.new(content)), 0)
     end
 
-    # GroupUrlRule nesting beyond this is not followed.
     MAX_RULE_GROUP_DEPTH = 16
 
-    private def rules_endpoints(lexer : Noir::PhpLexer, range : Range(Int32, Int32), prefix : String,
+    private def rules_endpoints(parser : Noir::PhpBlockParser, range : Range(Int32, Int32), prefix : String,
                                 src : RuleSource, depth : Int32) : Array(Endpoint)
       endpoints = [] of Endpoint
-      array_entries(lexer, range).each do |entry|
+      array_entries(parser, range).each do |entry|
         if (key = entry.key) && (route = entry.string)
           next if route.empty?
           methods, pattern = split_rule_key(key)
@@ -114,16 +103,16 @@ module Analyzer::Php
         elsif inner = entry.inner
           # An array value is a rule config whatever its key: UrlManager
           # only reads a string key as the pattern of a string rule.
-          endpoints.concat(array_rule_endpoints(lexer, inner, prefix, src, depth))
+          endpoints.concat(array_rule_endpoints(parser, inner, prefix, src, depth))
         end
       end
       endpoints
     end
 
-    private def array_rule_endpoints(lexer : Noir::PhpLexer, range : Range(Int32, Int32), prefix : String,
+    private def array_rule_endpoints(parser : Noir::PhpBlockParser, range : Range(Int32, Int32), prefix : String,
                                      src : RuleSource, depth : Int32) : Array(Endpoint)
       options = {} of String => ArrayEntry
-      array_entries(lexer, range).each { |entry| entry.key.try { |k| options[k] ||= entry } }
+      array_entries(parser, range).each { |entry| entry.key.try { |k| options[k] ||= entry } }
 
       if rules = options["rules"]?.try(&.inner)
         # yii\web\GroupUrlRule: `prefix` leads every pattern declared inside.
@@ -132,11 +121,11 @@ module Analyzer::Php
           return [] of Endpoint
         end
         group_prefix = Noir::URLPath.join(prefix, options["prefix"]?.try(&.string) || "", :trim_seam)
-        rules_endpoints(lexer, rules, group_prefix, src, depth + 1)
+        rules_endpoints(parser, rules, group_prefix, src, depth + 1)
       elsif options.has_key?("controller")
-        rest_rule_endpoints(lexer, range, options, src.at(range.begin))
+        rest_rule_endpoints(parser, range, options, src.at(range.begin))
       elsif pattern = options["pattern"]?.try(&.string)
-        verbs = option_strings(lexer, options["verb"]?).map(&.upcase)
+        verbs = option_strings(parser, options["verb"]?).map(&.upcase)
         verbs = ["GET"] if verbs.empty?
         rule_endpoints(verbs, Noir::URLPath.join(prefix, pattern, :trim_seam), src.at(range.begin))
       else
@@ -148,14 +137,14 @@ module Analyzer::Php
     # `extraPatterns`, filtered by `only`/`except`. `'controller' => 'user'`
     # or `['user', 'v1/post']` serves the pluralized name unless
     # `'pluralize' => false`; `['u' => 'user']` serves the key as given.
-    private def rest_rule_endpoints(lexer : Noir::PhpLexer, range : Range(Int32, Int32),
+    private def rest_rule_endpoints(parser : Noir::PhpBlockParser, range : Range(Int32, Int32),
                                     options : Hash(String, ArrayEntry), details : Details) : Array(Endpoint)
       controller = options["controller"]
       plural = !{"false", "0"}.includes?(options["pluralize"]?.try(&.raw).try(&.downcase))
       url_names = if name = controller.string
                     [plural ? pluralize(name) : name]
                   elsif inner = controller.inner
-                    array_entries(lexer, inner).compact_map do |entry|
+                    array_entries(parser, inner).compact_map do |entry|
                       next unless name = entry.string
                       entry.key || (plural ? pluralize(name) : name)
                     end
@@ -168,7 +157,7 @@ module Analyzer::Php
       patterns = {} of String => String
       {"extraPatterns", "patterns"}.each do |option|
         next unless inner = options[option]?.try(&.inner)
-        array_entries(lexer, inner).each do |entry|
+        array_entries(parser, inner).each do |entry|
           key, action = entry.key, entry.string
           patterns[key] = action if key && action && !patterns.has_key?(key)
         end
@@ -177,7 +166,7 @@ module Analyzer::Php
         REST_RULE_PATTERNS.each { |key, action| patterns[key] = action unless patterns.has_key?(key) }
       end
 
-      rule_text = lexer.source(range)
+      rule_text = parser.text(range)
       prefix = options["prefix"]?.try(&.string) || ""
       endpoints = [] of Endpoint
       url_names.each do |url_name|
@@ -197,81 +186,24 @@ module Analyzer::Php
       endpoints
     end
 
-    # Top-level entries of the PHP array whose interior is `range`. Walks the
-    # lexer's masked text once: strings come from its spans, nested arrays
-    # (`[...]` / `array(...)`) are skipped whole via `matching_delimiter`.
-    private def array_entries(lexer : Noir::PhpLexer, range : Range(Int32, Int32)) : Array(ArrayEntry)
-      entries = [] of ArrayEntry
-      spans = lexer.spans
-      span_index = spans.bsearch_index { |(_, s, _)| s >= range.begin } || spans.size
-      key = nil
-      key_pos = nil
-      value_start = nil
-      i = range.begin
-      stop = range.end
-      while i < stop
-        while span_index < spans.size && spans[span_index][1] < i
-          span_index += 1
-        end
-        span = spans[span_index]?
-        if span && span[1] == i
-          kind, s, e = span
-          if kind == :string
-            text = lexer.source((s + 1)...(e - 1))
-            j = e
-            while j < stop && lexer.masked[j].whitespace?
-              j += 1
-            end
-            if key.nil? && lexer.masked[j]? == '=' && lexer.masked[j + 1]? == '>'
-              key = text
-              key_pos = s
-              i = j + 2
-              value_start = i
-            else
-              entries << ArrayEntry.new(key, text, nil, nil, key_pos || s)
-              key = nil
-              key_pos = nil
-              value_start = nil
-              i = e
-            end
-          else
-            i = e
-          end
-          next
-        end
-
-        c = lexer.masked[i]
-        if c == '[' || c == '('
-          close = lexer.matching_delimiter(i) || stop
-          entries << ArrayEntry.new(key, nil, (i + 1)...close, nil, key_pos || i)
-          key = nil
-          key_pos = nil
-          value_start = nil
-          i = close + 1
-          next
-        elsif c == ','
-          if (k = key) && (from = value_start)
-            entries << ArrayEntry.new(k, nil, nil, lexer.source(from...i).strip, key_pos || from)
-          end
-          key = nil
-          key_pos = nil
-          value_start = nil
-        end
-        i += 1
+    private def array_entries(parser : Noir::PhpBlockParser, range : Range(Int32, Int32)) : Array(ArrayEntry)
+      entries = parser.array_entries(range.begin - 1) || return [] of ArrayEntry
+      entries.map do |entry|
+        key = parser.literal(entry.key)
+        value = parser.literal(entry.value)
+        body = parser.array_body(entry.value)
+        raw = parser.text(entry.value) unless value || body
+        ArrayEntry.new(key, value, body, raw, (entry.key || entry.value).begin)
       end
-      if (k = key) && (from = value_start)
-        entries << ArrayEntry.new(k, nil, nil, lexer.source(from...stop).strip, key_pos || from)
-      end
-      entries
     end
 
     # String values of an option given as one string or a list of them.
-    private def option_strings(lexer : Noir::PhpLexer, entry : ArrayEntry?) : Array(String)
+    private def option_strings(parser : Noir::PhpBlockParser, entry : ArrayEntry?) : Array(String)
       return [] of String unless entry
       if value = entry.string
         [value]
       elsif inner = entry.inner
-        array_entries(lexer, inner).compact_map(&.string)
+        array_entries(parser, inner).compact_map(&.string)
       else
         [] of String
       end
@@ -351,20 +283,23 @@ module Analyzer::Php
       # Scan action*() methods — the standard Yii2 controller action pattern.
       # Only public methods are actions; Yii never routes to a protected or
       # private `actionX()`.
-      content.scan(/(?:^|[\s;{}])((?:(?:public|protected|private|static|final|abstract)\s+)*)function\s+action([A-Z]\w*)\s*\(([^)]*)\)\s*(?::\s*[^{;]+)?\{/) do |match|
-        method_start = offsets.begin(match)
-        next unless lexer.in_code?(offsets.begin(match, 2))
-        next if match[1].matches?(/\b(?:protected|private)\b/)
-        action_name = match[2]
-        param_sig = match[3]
+      parser = Noir::PhpBlockParser.new(lexer)
+      parser.declarations.flat_map(&.children).each do |node|
+        next unless node.kind.method? && node.braced?
+        next if node.modifiers.any?(&.in?("protected", "private"))
+        name = node.name || next
+        next unless name.starts_with?("action") && name[6]?.try(&.uppercase?)
+        action_name = name.lchop("action")
+        method_start = node.start
+        param_sig = node.head.try { |head| parser.text(head) } || ""
 
         route_action = camel_to_dashed(action_name)
         route_path = "/#{controller_name}/#{route_action}"
 
         params = extract_action_signature_params(param_sig)
 
-        method_body_info = extract_php_method_body_after(content, method_start)
-        method_body = method_body_info ? method_body_info[0] : ""
+        method_body = parser.text(node.body)
+        method_body_info = {method_body, offsets.line(node.body.begin)}
         body_params = extract_request_params(method_body)
 
         seen = Set(String).new(params.map(&.name))
@@ -436,7 +371,7 @@ module Analyzer::Php
       params = [] of Param
       return params if signature.strip.empty?
 
-      signature.split(',').each do |part|
+      Noir::PhpBlockParser.expressions(signature).each do |part|
         cleaned = part.strip
         next if cleaned.empty?
         if match = cleaned.match(/\$(\w+)/)
@@ -447,61 +382,20 @@ module Analyzer::Php
     end
 
     private def extract_request_params(context : String) : Array(Param)
-      params = [] of Param
-      seen = Set(String).new
-
-      # Yii::$app->request->get("name") -> query
-      context.scan(/Yii::\$app->request->get\s*\(\s*['"]([^'"]+)['"]/) do |match|
-        name = match[1]
-        next if seen.includes?(name)
-        params << Param.new(name, "", "query")
-        seen.add(name)
+      parser = Noir::PhpBlockParser.new(context, php_mode: true)
+      parser.calls.compact_map do |call|
+        next unless call.operator == "->" && call.name.in?("get", "post")
+        kind = case call.receiver
+               when "$request", "request" then call.name == "post" ? "form" : "query"
+               when "headers"             then "header"
+               when "cookies"             then "cookie"
+               else                            next
+               end
+        key = parser.literal(call.argument(0, "name")) || next
+        Param.new(key, "", kind)
       end
-
-      # Yii::$app->request->post("name") -> form
-      context.scan(/Yii::\$app->request->post\s*\(\s*['"]([^'"]+)['"]/) do |match|
-        name = match[1]
-        next if seen.includes?(name)
-        params << Param.new(name, "", "form")
-        seen.add(name)
-      end
-
-      # $request->get("name") / post("name") inside controllers
-      context.scan(/\$request->get\s*\(\s*['"]([^'"]+)['"]/) do |match|
-        name = match[1]
-        next if seen.includes?(name)
-        params << Param.new(name, "", "query")
-        seen.add(name)
-      end
-
-      context.scan(/\$request->post\s*\(\s*['"]([^'"]+)['"]/) do |match|
-        name = match[1]
-        next if seen.includes?(name)
-        params << Param.new(name, "", "form")
-        seen.add(name)
-      end
-
-      # Yii::$app->request->headers->get("X-Header")
-      context.scan(/Yii::\$app->request->headers->get\s*\(\s*['"]([^'"]+)['"]/) do |match|
-        name = match[1]
-        next if seen.includes?(name)
-        params << Param.new(name, "", "header")
-        seen.add(name)
-      end
-
-      # Yii::$app->request->cookies->get("name")
-      context.scan(/Yii::\$app->request->cookies->get\s*\(\s*['"]([^'"]+)['"]/) do |match|
-        name = match[1]
-        next if seen.includes?(name)
-        params << Param.new(name, "", "cookie")
-        seen.add(name)
-      end
-
-      params
     end
 
-    # Default a Yii2 action to GET. Bump to GET+POST when the body touches post/form data
-    # (typical "handles both" pattern) so we don't miss form submissions.
     private def infer_methods_from_body(context : String) : Array(String)
       touches_post = context.includes?("->post(") ||
                      context.includes?("isPost") ||

@@ -15,16 +15,6 @@ module Analyzer::Php
   class Phalcon < PhpEngine
     analyzer_for "php_phalcon"
 
-    # ASCII byte values for the paren matcher below. Both are < 0x80, so
-    # they can never collide with a UTF-8 multi-byte continuation/lead byte
-    # (>= 0x80) — same invariant `PhpEngine#find_matching_php_close_brace`
-    # relies on.
-    private BYTE_LPAREN    = '('.ord.to_u8
-    private BYTE_RPAREN    = ')'.ord.to_u8
-    private BYTE_DQUOTE    = '"'.ord.to_u8
-    private BYTE_SQUOTE    = '\''.ord.to_u8
-    private BYTE_BACKSLASH = '\\'.ord.to_u8
-
     def analyze
       @phalcon_controller_base_names = build_phalcon_controller_base_names
       super
@@ -39,14 +29,7 @@ module Analyzer::Php
       return endpoints unless phalcon_relevant?(content) || extends_phalcon_controller_base?(path, content)
       content = php_code(content)
 
-      offsets = Noir::CharOffsets.new(content)
-      lexer = Noir::PhpLexer.new(content)
-      prefixes = extract_prefixes(content, offsets, lexer)
-
-      endpoints.concat(analyze_verb_routes(content, offsets, lexer, prefixes, path, include_callee))
-      endpoints.concat(analyze_map_routes(content, offsets, lexer, prefixes, path, include_callee))
-      endpoints.concat(analyze_add_verb_routes(content, offsets, lexer, prefixes, path))
-      endpoints.concat(analyze_generic_add_routes(content, offsets, lexer, prefixes, path))
+      endpoints.concat(programmatic_routes(content, path, include_callee))
       endpoints.concat(analyze_annotation_routes(path, content, include_callee))
       endpoints.concat(analyze_convention_routes(path, content, include_callee))
 
@@ -126,25 +109,6 @@ module Analyzer::Php
       false
     end
 
-    # `$var->setPrefix('/prefix')` applies to both `Phalcon\Mvc\Micro\
-    # Collection` (Micro route groups) and `Phalcon\Mvc\Router\Group` (MVC
-    # router groups) — same call shape, different consumer. Track it once
-    # per variable name rather than telling the two apart.
-    private def extract_prefixes(content : String, offsets : Noir::CharOffsets, lexer : Noir::PhpLexer) : Hash(String, String)
-      prefixes = {} of String => String
-      pattern = /\$(\w+)\s*->\s*setPrefix\s*\(\s*['"]([^'"\r\n]*)['"]\s*\)/i
-      pos = 0
-      while m = next_php_code_match(offsets, lexer, pattern, pos)
-        prefixes[m[1]] ||= m[2]
-        pos = offsets.end(m)
-      end
-      prefixes
-    end
-
-    private def prefix_for(prefixes : Hash(String, String), receiver : String) : String
-      prefixes[receiver]? || ""
-    end
-
     # `->get(...)`/`->add(...)` are not unique to routing in a Phalcon app:
     # `Phalcon\Config`/`Phalcon\Di` objects answer to `->get($key, $default)`
     # (a 2-arg call shape identical to a route registration) and
@@ -167,198 +131,47 @@ module Analyzer::Php
       !NON_ROUTE_RECEIVERS.includes?(name.downcase)
     end
 
-    # 1. Micro app / Collection direct verb calls:
-    #    $app->get('/path', function () {...});
-    #    $invoices->post('/add', 'add');
-    VERB_REGEX = /\$(\w+)->(get|post|put|patch|delete|options|head)\s*\(\s*['"]([^'"\r\n]+)['"]\s*,/i
-
-    private def analyze_verb_routes(content : String,
-                                    offsets : Noir::CharOffsets,
-                                    lexer : Noir::PhpLexer,
-                                    prefixes : Hash(String, String),
-                                    path : String,
-                                    include_callee : Bool) : Array(Endpoint)
+    # Micro collections and MVC router groups both use setPrefix.
+    private def programmatic_routes(content : String, path : String, include_callee : Bool) : Array(Endpoint)
+      parser = Noir::PhpBlockParser.new(content)
+      offsets = Noir::CharOffsets.new(content)
+      prefixes = {} of String => String
+      parser.calls.each do |call|
+        next unless call.name.downcase == "setprefix"
+        prefix = parser.literal(call.argument(0, "prefix")) || next
+        prefixes[call.receiver] ||= prefix
+      end
       endpoints = [] of Endpoint
-      details = Details.new(PathInfo.new(path))
-
-      byte_pos = 0
-      while m = next_php_code_match(offsets, lexer, VERB_REGEX, offsets.char(byte_pos))
-        after_args = m.byte_end(0)
-        receiver = m[1]
-        handler_body, next_pos, body_start_line = extract_handler_body_with_end(content, after_args)
-
-        if route_receiver?(receiver)
-          method = m[2].upcase
-          full_path = build_full_path(prefix_for(prefixes, receiver), normalize_phalcon_route_path(m[3]))
-
-          params = extract_brace_path_params(full_path)
-          params.concat(extract_handler_params(handler_body)) if handler_body
-          params = dedup_params(params)
-
-          endpoint = Endpoint.new(full_path, method, params, details.dup)
-          attach_handler_callees(endpoint, handler_body, path, body_start_line) if include_callee && handler_body
+      skip_to = 0
+      parser.calls.each do |call|
+        next if call.start < skip_to || call.operator != "->" || !call.receiver.starts_with?('$')
+        next unless route_receiver?(call.receiver.lchop('$'))
+        verb = call.name.upcase
+        method = verb.lchop("ADD")
+        next unless verb.in?("MAP", "ADD") || ANY_ROUTE_HTTP_METHODS.includes?(method)
+        route = parser.literal(call.argument(0, "pattern", "routePattern")) || next
+        handler = call.argument(1, "handler", "paths")
+        next if !handler && !verb.starts_with?("ADD")
+        skip_to = call.stop
+        url = build_full_path(prefixes[call.receiver]? || "", normalize_phalcon_route_path(route))
+        methods = [method]
+        if verb.in?("MAP", "ADD")
+          via = parser.chain(call).find { |link| link.name.downcase == "via" }
+          spec = via.try(&.argument(0, "httpMethods")) || call.argument(2, "httpMethods")
+          methods = spec ? extract_http_methods(parser.text(spec)) : [] of String
+          methods << "GET" if methods.empty?
+        end
+        closure = parser.closure(handler)
+        body = closure.try { |node| parser.text(node.body) }
+        params = extract_brace_path_params(url)
+        params.concat(extract_handler_params(body)) if body
+        methods.each do |http_method|
+          endpoint = Endpoint.new(url, http_method, dedup_params(params), Details.new(PathInfo.new(path)))
+          attach_handler_callees(endpoint, body, path, closure.try { |node| offsets.line(node.body.begin) }) if include_callee
           endpoints << endpoint
         end
-
-        byte_pos = next_pos
       end
-
       endpoints
-    end
-
-    # 2. map()/via(): $app->map('/repos/store/refs', 'actionProduct')->via(['GET', 'POST']);
-    # Matched by call boundary (not a single-line path+comma regex) because
-    # the trailing `->via(...)` lookup needs the position right after the
-    # map() call's own closing paren — which a non-closure handler (a bare
-    # string/callable-array, with no body to bound) doesn't otherwise give us.
-    MAP_CALL_RE = /\$(\w+)->map\s*\(/i
-
-    private def analyze_map_routes(content : String,
-                                   offsets : Noir::CharOffsets,
-                                   lexer : Noir::PhpLexer,
-                                   prefixes : Hash(String, String),
-                                   path : String,
-                                   include_callee : Bool) : Array(Endpoint)
-      endpoints = [] of Endpoint
-      details = Details.new(PathInfo.new(path))
-
-      byte_pos = 0
-      while m = next_php_code_match(offsets, lexer, MAP_CALL_RE, offsets.char(byte_pos))
-        open_paren = m.byte_end(0) - 1
-        call_close = find_matching_close_paren(content, open_paren)
-
-        if call_close
-          args_str = content.byte_slice(open_paren + 1, call_close - open_paren - 1)
-          path_match = args_str.match(/\A\s*['"]([^'"\r\n]+)['"]\s*,/)
-
-          if path_match && route_receiver?(m[1])
-            receiver = m[1]
-            full_path = build_full_path(prefix_for(prefixes, receiver), normalize_phalcon_route_path(path_match[1]))
-
-            handler_abs_pos = open_paren + 1 + path_match.byte_end(0)
-            handler_body, _, body_start_line = extract_handler_body_with_end(content, handler_abs_pos)
-
-            methods = methods_from_via(content, call_close + 1)
-            methods = ["GET"] if methods.empty?
-
-            params = extract_brace_path_params(full_path)
-            params.concat(extract_handler_params(handler_body)) if handler_body
-            params = dedup_params(params)
-
-            methods.each do |http_method|
-              endpoint = Endpoint.new(full_path, http_method, params, details.dup)
-              attach_handler_callees(endpoint, handler_body, path, body_start_line) if include_callee && handler_body
-              endpoints << endpoint
-            end
-          end
-
-          byte_pos = call_close + 1
-        else
-          byte_pos = m.byte_end(0)
-        end
-      end
-
-      endpoints
-    end
-
-    # 3. MVC Router explicit-verb helpers: $router->addGet('/path', 'Products::edit');
-    ADD_VERB_REGEX = /\$(\w+)->add(Get|Post|Put|Patch|Delete|Options|Head)\s*\(\s*['"]([^'"\r\n]+)['"]/i
-
-    private def analyze_add_verb_routes(content : String,
-                                        offsets : Noir::CharOffsets,
-                                        lexer : Noir::PhpLexer,
-                                        prefixes : Hash(String, String),
-                                        path : String) : Array(Endpoint)
-      endpoints = [] of Endpoint
-      details = Details.new(PathInfo.new(path))
-
-      pos = 0
-      while m = next_php_code_match(offsets, lexer, ADD_VERB_REGEX, pos)
-        receiver = m[1]
-        if route_receiver?(receiver)
-          method = m[2].upcase
-          full_path = build_full_path(prefix_for(prefixes, receiver), normalize_phalcon_route_path(m[3]))
-          params = extract_brace_path_params(full_path)
-          endpoints << Endpoint.new(full_path, method, params, details.dup)
-        end
-        pos = offsets.end(m)
-      end
-
-      endpoints
-    end
-
-    # 4. MVC Router / Group generic add(), optionally chained with via():
-    #    $router->add('/products/update', 'Products::update')->via(['POST', 'PUT']);
-    #    $blog->add('/save', ['action' => 'save']);
-    # Negative lookahead excludes addGet/addPost/... (case 3 above) and
-    # addPurge (a real Phalcon Router method for the non-standard PURGE
-    # verb, which this analyzer doesn't otherwise model — better to emit
-    # nothing for it than to mis-report it as an unrestricted GET route).
-    ADD_REGEX = /\$(\w+)->add(?!Get|Post|Put|Patch|Delete|Options|Head|Purge)\s*\(/i
-
-    private def analyze_generic_add_routes(content : String,
-                                           offsets : Noir::CharOffsets,
-                                           lexer : Noir::PhpLexer,
-                                           prefixes : Hash(String, String),
-                                           path : String) : Array(Endpoint)
-      endpoints = [] of Endpoint
-      details = Details.new(PathInfo.new(path))
-
-      byte_pos = 0
-      while m = next_php_code_match(offsets, lexer, ADD_REGEX, offsets.char(byte_pos))
-        open_paren = m.byte_end(0) - 1
-        call_close = find_matching_close_paren(content, open_paren)
-
-        if call_close
-          args_str = content.byte_slice(open_paren + 1, call_close - open_paren - 1)
-          path_match = args_str.match(/\A\s*['"]([^'"\r\n]+)['"]/)
-
-          if path_match && route_receiver?(m[1])
-            receiver = m[1]
-            full_path = build_full_path(prefix_for(prefixes, receiver), normalize_phalcon_route_path(path_match[1]))
-
-            # An unrestricted `add()` genuinely matches any HTTP verb at
-            # runtime. Defaulting to GET here (rather than emitting all
-            # seven methods) keeps output readable for the common case —
-            # most unrestricted routes in real apps are simple content
-            # pages — at the cost of under-reporting verb-agnostic routes
-            # that also accept POST/PUT/etc. Documented as a known
-            # limitation.
-            methods = methods_from_via(content, call_close + 1)
-            methods = ["GET"] if methods.empty?
-
-            params = extract_brace_path_params(full_path)
-            methods.each do |method|
-              endpoints << Endpoint.new(full_path, method, params, details.dup)
-            end
-          end
-
-          byte_pos = call_close + 1
-        else
-          byte_pos = m.byte_end(0)
-        end
-      end
-
-      endpoints
-    end
-
-    # Looks for an immediately-chained `->via(['GET', 'POST'])` right after
-    # `after_call_pos` (the position right after a call's closing `)`).
-    # Bounded lookahead keeps this a cheap, local check instead of a
-    # full-file scan.
-    VIA_CALL_RE = /\G\s*->via\s*\(/i
-
-    private def methods_from_via(content : String, after_call_pos : Int32) : Array(String)
-      return [] of String unless after_call_pos < content.bytesize
-
-      via_match = VIA_CALL_RE.match_at_byte_index(content, after_call_pos)
-      return [] of String unless via_match && via_match[0].size <= 40
-
-      via_open = via_match.byte_end(0) - 1
-      via_close = find_matching_close_paren(content, via_open)
-      return [] of String unless via_close
-
-      extract_http_methods(content.byte_slice(via_open + 1, via_close - via_open - 1))
     end
 
     private def extract_http_methods(text : String) : Array(String)
@@ -569,108 +382,20 @@ module Analyzer::Php
     # of those contexts — Phalcon binds Micro closures to the application
     # instance, so `$this` resolves the same way it does inside a
     # controller action.
-    PARAM_PATTERNS = [
-      {/->request->getQuery\s*\(\s*['"]([^'"]+)['"]/, "query"},
-      {/->request->getPost\s*\(\s*['"]([^'"]+)['"]/, "form"},
-      {/->request->getPut\s*\(\s*['"]([^'"]+)['"]/, "form"},
-      {/->request->getPatch\s*\(\s*['"]([^'"]+)['"]/, "form"},
-      {/->request->get\s*\(\s*['"]([^'"]+)['"]/, "query"},
-      {/->request->getHeader\s*\(\s*['"]([^'"]+)['"]/, "header"},
-      {/->cookies->get\s*\(\s*['"]([^'"]+)['"]/, "cookie"},
-      {/->dispatcher->getParam\s*\(\s*['"]([^'"]+)['"]/, "path"},
-    ]
+    INPUTS = {
+      "request"    => {"getQuery" => "query", "getPost" => "form", "getPut" => "form", "getPatch" => "form", "get" => "query", "getHeader" => "header"},
+      "cookies"    => {"get" => "cookie"},
+      "dispatcher" => {"getParam" => "path"},
+    }
 
     private def extract_handler_params(body : String) : Array(Param)
-      params = [] of Param
-      seen = Set(String).new
-
-      PARAM_PATTERNS.each do |entry|
-        pattern, type = entry
-        body.scan(pattern) do |m|
-          name = m[1]
-          key = "#{type}\0#{name}"
-          next if seen.includes?(key)
-
-          params << Param.new(name, "", type)
-          seen.add(key)
-        end
+      parser = Noir::PhpBlockParser.new(body, php_mode: true)
+      parser.calls.compact_map do |call|
+        owner = call.receiver.split("->").last
+        type = INPUTS[owner]?.try(&.[call.name]?) || next
+        key = parser.literal(call.argument(0, "name")) || next
+        Param.new(key, "", type)
       end
-
-      params
-    end
-
-    # Scans forward from `pos` for an immediate handler closure
-    # (`function (...) {...}`). Returns the body text (or nil when the
-    # handler is a string/callable-array reference, or brace matching
-    # fails) together with the position after the handler so the caller
-    # can resume scanning past it.
-    CLOSURE_HEAD_RE = /\G(?:static\s+)?function\s*\([^)]*\)\s*(?:use\s*\([^)]*\)\s*)?(?::\s*[^{=]+)?\{/i
-
-    # Takes and returns BYTE offsets: it runs once per route, and every
-    # char-indexed op here walks from byte 0 on a non-ASCII file.
-    private def extract_handler_body_with_end(content : String, pos : Int32) : Tuple(String?, Int32, Int32?)
-      bytes = content.to_slice
-      return {nil, pos, nil} unless pos < bytes.size
-
-      scan_pos = pos
-      while scan_pos < bytes.size && bytes[scan_pos].unsafe_chr.ascii_whitespace?
-        scan_pos += 1
-      end
-      return {nil, pos, nil} unless scan_pos < bytes.size
-
-      m = CLOSURE_HEAD_RE.match_at_byte_index(content, scan_pos)
-      return {nil, pos, nil} unless m
-
-      brace_pos = m.byte_end(0) - 1
-      body_end = find_matching_php_close_brace_at_byte(content, brace_pos)
-      return {nil, pos, nil} unless body_end
-
-      body_start_line = bytes[0, brace_pos].count('\n'.ord.to_u8) + 1
-      {content.byte_slice(brace_pos + 1, body_end - brace_pos - 1), body_end + 1, body_start_line}
-    end
-
-    # Byte-level scan for O(1) positional access instead of `String#[](Int)`,
-    # which is O(n) on strings containing multi-byte characters — see
-    # `PhpEngine#find_matching_php_close_brace` for the same fix applied to
-    # brace matching. Comment-agnostic by design: call argument lists don't
-    # carry inline `//`/`/* */` comments in practice, so unlike the brace
-    # matcher this doesn't need to skip them, and nested `(`/`)` inside a
-    # PHP `array(...)` literal balance correctly since every paren — code or
-    # array — is counted the same way. Takes and returns BYTE offsets.
-    private def find_matching_close_paren(content : String, start : Int32) : Int32?
-      bytes = content.to_slice
-      return unless start < bytes.size && bytes[start] == BYTE_LPAREN
-
-      depth = 0
-      in_string = false
-      quote = 0_u8
-      escaped = false
-      pos = start
-      size = bytes.size
-
-      while pos < size
-        byte = bytes[pos]
-        if in_string
-          if escaped
-            escaped = false
-          elsif byte == BYTE_BACKSLASH
-            escaped = true
-          elsif byte == quote
-            in_string = false
-          end
-        elsif byte == BYTE_DQUOTE || byte == BYTE_SQUOTE
-          in_string = true
-          quote = byte
-        elsif byte == BYTE_LPAREN
-          depth += 1
-        elsif byte == BYTE_RPAREN
-          depth -= 1
-          return pos if depth == 0
-        end
-        pos += 1
-      end
-
-      nil
     end
   end
 end

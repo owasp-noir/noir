@@ -18,26 +18,12 @@ module Analyzer::Php
 
     include CliEndpointSupport
 
-    SET_NAME = /\$this->setName\s*\(\s*['"]([^'"]+)['"]/
-    # `->setName('…')` on its own line. The receiver is resolved by walking
-    # the fluent chain back to `$this`.
-    CHAINED_SET_NAME = /\A\s*->\s*setName\s*\(\s*['"]([^'"]+)['"]/
-    DEFAULT_NAME     = /protected\s+(?:static\s+)?\$defaultName\s*=\s*['"]([^'"]+)['"]/
-    # Positional name only: `#[AsCommand('app:x', …)]`. A named argument
-    # such as `description:` or `aliases:` must not lend its string.
-    AS_COMMAND_POSITIONAL = /#\[\s*AsCommand\s*\(\s*['"]([^'"]+)['"]/
-    # `name: 'app:x'` after other arguments, over one line or several.
-    AS_COMMAND_NAMED = /#\[\s*AsCommand\s*\([\s\S]*?\bname\s*:\s*['"]([^'"]+)['"]/
-    AS_COMMAND_OPEN  = /#\[\s*AsCommand\s*\(/
-    ARGUMENT_ACCESS  = /(?:->\s*addArgument|\$input->getArgument)\s*\(\s*['"]([^'"]+)['"]/
-    OPTION_ACCESS    = /(?:->\s*addOption|\$input->getOption)\s*\(\s*['"]([^'"]+)['"]/
-
-    GETOPT     = /\bgetopt\s*\(\s*(['"])([^'"]*)\1\s*(?:,\s*\[([^\]]*)\])?/
-    ARGV_INDEX = /\$argv\s*\[\s*(\d+)\s*\]/
+    DEFAULT_NAME    = /protected\s+(?:static\s+)?\$defaultName\s*=\s*['"]([^'"]+)['"]/
+    AS_COMMAND_OPEN = /#\[\s*AsCommand\s*\(/
+    ARGV_INDEX      = /\$argv\s*\[\s*(\d+)\s*\]/
     # `$_ENV['X'] = v` (plain assignment) is a write, not input; `==`,
     # `??=` and `.=` still read or keep it.
     ENV_BRACKET = /\$_ENV\s*\[\s*['"]([^'"]+)['"]\s*\](?!\s*=(?![=>]))/
-    GETENV      = /\bgetenv\s*\(\s*['"]([^'"]+)['"]/
 
     WEB_FRAMEWORK_RE = /\buse\s+(?:Illuminate\\(?:Foundation|Http|Routing)|Symfony\\Bundle\\FrameworkBundle|Symfony\\Component\\HttpFoundation|Symfony\\Component\\HttpKernel|Slim\\(?:App|Factory)|Laminas\\(?:Mvc|Mezzio)|Mezzio\\|Cake\\(?:Routing|Http)|Hyperf\\HttpServer)\b|extends\s+AbstractController\b/
 
@@ -59,9 +45,6 @@ module Analyzer::Php
     # conventional `($args, $assoc_args)` callback is scanned for params —
     # never the whole class body.
     WP_MARKER            = /WP_CLI(?:_Command)?\b/
-    WP_ADD_COMMAND       = /WP_CLI::add_command\s*\(\s*(['"])((?:\\.|(?!\1).)*)\1\s*,\s*(?:new\s+)?['"]?(\w+)/
-    WP_CLASS_LINE        = /\bclass\s+(\w+)/
-    WP_METHOD_LINE       = /\bfunction\s+\w+\s*\((?=[^)]*\$args\b)(?=[^)]*\$assoc_args\b)[^)]*\)/
     WP_ARGS_INDEX        = /\$args\s*\[\s*(\d+)\s*\]/
     WP_ASSOC_ARG_BRACKET = /\$assoc_args\s*\[\s*['"]([^'"]+)['"]\s*\]/
     WP_FLAG_VALUE        = /get_flag_value\s*\(\s*\$assoc_args\s*,\s*['"]([^'"]+)['"]/
@@ -111,10 +94,11 @@ module Analyzer::Php
           offsets = Noir::CharOffsets.new(content)
           line_starts = line_start_bytes(content)
 
-          scan(lines, path, root_url, endpoints, emit_env, lexer, offsets, line_starts)
+          parser = Noir::PhpBlockParser.new(lexer)
+          scan(lines, path, root_url, endpoints, emit_env, parser, offsets, line_starts)
           scan_artisan(lines, path, root_url, endpoints, lexer, offsets, line_starts) if has_artisan
           scan_robo(raw.lines, path, root_url, endpoints) if has_robo
-          scan_wp_cli(lines, path, root_url, endpoints, lexer, offsets, line_starts) if has_wp
+          scan_wp_cli(parser, path, root_url, endpoints, offsets) if has_wp
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
           next
@@ -133,66 +117,6 @@ module Analyzer::Php
         code.matches?(WP_MARKER) || code.matches?(/extends\s+WP_CLI_Command\b/)
     end
 
-    # `->setName(...)` names the command when the fluent chain starts at
-    # `$this`, including a call in between (`->setDescription()->setName()`).
-    # Another object's chain (`$entry->setName()`) does not.
-    private def chained_set_name(lines : Array(String), index : Int32, lexer : Noir::PhpLexer,
-                                 offsets : Noir::CharOffsets, line_start_byte : Int32) : String?
-      match = lines[index].match(CHAINED_SET_NAME)
-      return unless match && executable_at?(lexer, offsets, line_start_byte, match)
-      name = match[1]
-      cursor = index - 1
-      while cursor >= 0 && index - cursor <= 16
-        line = lines[cursor].strip
-        cursor -= 1
-        next if line.empty?
-        return name if line == "$this" || line.starts_with?("$this->")
-        # The inside of a call started on `$this` or `->`: a string or a `)`.
-        next if line.starts_with?("->") || line.starts_with?(")") || line.starts_with?("'") || line.starts_with?("\"")
-        return
-      end
-      nil
-    end
-
-    # The `#[AsCommand(...)]` that starts on this line, through the `)` that
-    # closes it. A `name:` past a long `aliases:` list still belongs to it.
-    private def as_command_attribute(lines : Array(String), index : Int32) : String?
-      return unless lines[index].matches?(AS_COMMAND_OPEN)
-      last = index
-      depth = 0
-      started = false
-      while last < lines.size
-        lines[last].each_char do |char|
-          case char
-          when '('
-            depth += 1
-            started = true
-          when ')'
-            depth -= 1 if started && depth > 0
-          end
-        end
-        break if started && depth == 0
-        break if last - index >= 40
-        last += 1
-      end
-      lines[index..last].join("\n")
-    end
-
-    # The command name an `#[AsCommand(...)]` declares. A quoted `name:` wins.
-    # Otherwise only a positional string does: `description:` or `aliases:`
-    # is not the name, and neither is `name: self::NAME`. The Command
-    # constructor splits the literal on `|`: the first part is the name and
-    # the rest are aliases, and an empty first part hides the command under
-    # the next one.
-    private def as_command_name(lines : Array(String), index : Int32) : String?
-      return unless attribute = as_command_attribute(lines, index)
-      declared = attribute.match(AS_COMMAND_NAMED).try(&.[1]) ||
-                 attribute.match(AS_COMMAND_POSITIONAL).try(&.[1])
-      return unless declared
-      parts = declared.split('|')
-      parts.first.empty? && parts.size > 1 ? parts[1] : parts.first
-    end
-
     private def php_binary_name(path : String) : String
       base = @base_path.empty? ? File.dirname(path) : @base_path
       name = File.basename(Noir::PathScope.expand(base))
@@ -201,45 +125,56 @@ module Analyzer::Php
 
     private def scan(lines : Array(String), path : String, root_url : String,
                      endpoints : Hash(String, Endpoint), emit_env : Bool,
-                     lexer : Noir::PhpLexer, offsets : Noir::CharOffsets,
+                     parser : Noir::PhpBlockParser, offsets : Noir::CharOffsets,
                      line_starts : Array(Int32))
       current_url = root_url
-
+      lexer = parser.lexer
+      commands = {} of Int32 => String
+      parser.attributes.each do |attr|
+        next unless attr.name.split('\\').last == "AsCommand"
+        call = parser.attribute_call(attr) || next
+        declared = parser.literal(call.argument(0, "name")) || next
+        parts = declared.split('|')
+        commands[offsets.line(attr.start)] = parts.first.empty? && parts.size > 1 ? parts[1] : parts.first
+      end
+      calls = parser.calls.group_by { |call| offsets.line(call.open) }
+      parser.calls.each do |first|
+        next unless first.receiver == "$this"
+        parser.chain(first).each do |link|
+          next unless link.name == "setName"
+          name = parser.literal(link.argument(0, "name")) || next
+          commands[offsets.line(link.open)] = name
+        end
+      end
       lines.each_with_index do |line, index|
         line_no = index + 1
         line_start_byte = line_starts[index]
-
-        # Symfony command name (setName / $defaultName / #[AsCommand]).
-        set_name = line.match(SET_NAME).try { |m| m[1] if executable_at?(lexer, offsets, line_start_byte, m) }
         default_name = line.match(DEFAULT_NAME).try { |m| m[1] if executable_at?(lexer, offsets, line_start_byte, m) }
-        attribute_name = line.match(AS_COMMAND_OPEN).try do |m|
-          as_command_name(lines, index) if executable_at?(lexer, offsets, line_start_byte, m)
-        end
-        chained_name = chained_set_name(lines, index, lexer, offsets, line_start_byte)
-        if name = set_name || chained_name || default_name || attribute_name
+        if name = commands[line_no]? || default_name
           current_url = "#{root_url}/#{name}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
-
-        line.scan(OPTION_ACCESS) do |option_match|
-          next unless executable_at?(lexer, offsets, line_start_byte, option_match)
-          fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(option_match[1], "", "flag"))
-        end
-        line.scan(ARGUMENT_ACCESS) do |argument_match|
-          next unless executable_at?(lexer, offsets, line_start_byte, argument_match)
-          fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(argument_match[1], "", "argument"))
-        end
-
-        # builtin getopt: short spec + optional long-opt array (root flags).
-        if m = line.match(GETOPT).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
-          parse_getopt_short(m[2], fetch_endpoint(endpoints, root_url, path, line_no))
-          if longs = m[3]?
-            longs.scan(/['"]([^'"]+)['"]/) do |lm|
-              fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(lm[1].rstrip(':'), "", "flag"))
+        calls[line_no]?.try &.each do |call|
+          case call.name
+          when "addOption", "addArgument", "getOption", "getArgument"
+            next unless call.operator == "->"
+            next if call.name.starts_with?("get") && call.receiver != "$input"
+            key = parser.literal(call.argument(0, "name")) || next
+            type = call.name.ends_with?("Option") ? "flag" : "argument"
+            fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(key, "", type))
+          when "getopt"
+            next unless call.operator.empty?
+            short = parser.literal(call.argument(0, "short_options")) || next
+            parse_getopt_short(short, fetch_endpoint(endpoints, root_url, path, line_no))
+            parser.strings(call.argument(1, "long_options")).each do |flag|
+              fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(flag.rstrip(':'), "", "flag"))
             end
+          when "getenv"
+            next unless emit_env && call.operator.empty?
+            key = parser.literal(call.argument(0, "name")) || next
+            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(key, "", "env"))
           end
         end
-
         line.scan(ARGV_INDEX) do |arg_match|
           next unless executable_at?(lexer, offsets, line_start_byte, arg_match)
           # $argv[0] is the script name, not input.
@@ -250,10 +185,6 @@ module Analyzer::Php
 
         if emit_env
           line.scan(ENV_BRACKET) do |em|
-            next unless executable_at?(lexer, offsets, line_start_byte, em)
-            fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
-          end
-          line.scan(GETENV) do |em|
             next unless executable_at?(lexer, offsets, line_start_byte, em)
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
@@ -362,78 +293,32 @@ module Analyzer::Php
     # Params are only ever read from the method whose own parameter list
     # is the conventional `($args, $assoc_args)` callback signature —
     # never from unrelated methods elsewhere in the same class.
-    private def scan_wp_cli(lines : Array(String), path : String, root_url : String,
-                            endpoints : Hash(String, Endpoint), lexer : Noir::PhpLexer,
-                            offsets : Noir::CharOffsets, line_starts : Array(Int32))
-      registrations = [] of {String, String, Int32}
+    private def scan_wp_cli(parser : Noir::PhpBlockParser, path : String, root_url : String,
+                            endpoints : Hash(String, Endpoint), offsets : Noir::CharOffsets)
       class_params = Hash(String, Array(Param)).new
-
-      current_class : String? = nil
-      index = 0
-      while index < lines.size
-        line = lines[index]
-        line_start_byte = line_starts[index]
-
-        if m = line.match(WP_CLASS_LINE).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
-          current_class = m[1]
+      parser.declarations.each do |klass|
+        name = klass.name || next
+        klass.children.each do |method|
+          next unless method.kind.method? && (head = method.head)
+          signature = parser.text(head)
+          next unless signature.includes?("$args") && signature.includes?("$assoc_args")
+          params = class_params[name] ||= [] of Param
+          body = parser.text(method.body)
+          lexer = Noir::PhpLexer.new(body, php_mode: true)
+          body.scan(WP_ARGS_INDEX) { |m| params << Param.new("arg#{m[1]}", "", "argument") if lexer.in_code?(m.begin(0)) }
+          body.scan(WP_ASSOC_ARG_BRACKET) { |m| params << Param.new(m[1], "", "flag") if lexer.in_code?(m.begin(0)) }
+          body.scan(WP_FLAG_VALUE) { |m| params << Param.new(m[1], "", "flag") if lexer.in_code?(m.begin(0)) }
         end
-
-        method_match = line.match(WP_METHOD_LINE).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
-        if (cls = current_class) && method_match
-          body, consumed = extract_brace_body(lines, index)
-          params = class_params[cls] ||= [] of Param
-          body.each_line do |body_line|
-            body_line.scan(WP_ARGS_INDEX) { |am| params << Param.new("arg#{am[1]}", "", "argument") }
-            body_line.scan(WP_ASSOC_ARG_BRACKET) { |am| params << Param.new(am[1], "", "flag") }
-            body_line.scan(WP_FLAG_VALUE) { |am| params << Param.new(am[1], "", "flag") }
-          end
-          index += consumed
-          next
-        end
-
-        if m = line.match(WP_ADD_COMMAND).try { |match| match if executable_at?(lexer, offsets, line_start_byte, match) }
-          registrations << {m[2], m[3], index + 1}
-        end
-
-        index += 1
       end
-
-      registrations.each do |(cmd_name, cls, reg_line_no)|
-        params = class_params[cls]?
-        next unless params
-
-        url = "#{root_url}/#{cmd_name}"
-        endpoint = fetch_endpoint(endpoints, url, path, reg_line_no)
-        params.each { |p| endpoint.push_param(p) }
+      parser.calls.each do |call|
+        next unless call.receiver.lchop('\\') == "WP_CLI" && call.name == "add_command"
+        command = parser.literal(call.argument(0, "name")) || next
+        target = call.argument(1, "callable") || next
+        cls = parser.literal(target) || parser.text(target).lchop("new ").partition('(').first.rchop("::class")
+        params = class_params[cls]? || next
+        endpoint = fetch_endpoint(endpoints, "#{root_url}/#{command}", path, offsets.line(call.start))
+        params.each { |param| endpoint.push_param(param) }
       end
-    end
-
-    # Char-level brace matcher starting at `lines[start_index]`. Returns
-    # the `{...}` body text (including braces) and the number of lines it
-    # spans, so single-line method bodies (`function bar(...) { ... }`,
-    # the common WP-CLI style) are handled the same as multi-line ones.
-    private def extract_brace_body(lines : Array(String), start_index : Int32) : {String, Int32}
-      depth = 0
-      started = false
-      body = String::Builder.new
-      idx = start_index
-
-      while idx < lines.size
-        lines[idx].each_char do |ch|
-          if ch == '{'
-            depth += 1
-            started = true
-          elsif ch == '}'
-            depth -= 1
-          end
-          body << ch if started
-        end
-        body << '\n'
-        idx += 1
-        break if started && depth <= 0
-      end
-
-      {body.to_s, idx - start_index}
     end
 
     private def parse_getopt_short(spec : String, endpoint : Endpoint)

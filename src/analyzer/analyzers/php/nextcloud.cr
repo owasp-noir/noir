@@ -1,3 +1,4 @@
+require "../../../miniparsers/php_calls"
 require "../../engines/php_engine"
 require "../../../miniparsers/php_class_members"
 require "../../../tagger/framework_taggers/php/php_access"
@@ -36,13 +37,8 @@ module Analyzer::Php
       {"update", "PUT", true}, {"destroy", "DELETE", true},
     ]
 
-    APP_ID_RE     = /<id>\s*([^<\s]+)\s*<\/id>/
-    NAMESPACE_RE  = /\bnamespace\s+OCA\\(\w+)/
-    ENTRY_KEY_RE  = /['"](name|url|verb|root)['"]\s*=>\s*['"]([^'"]*)['"]/
-    RESOURCE_KEY  = /['"]([^'"]+)['"]\s*=>\s*\z/
-    ROUTE_ATTR_RE = /\b(FrontpageRoute|ApiRoute)\s*\(([^)]*)\)/
-    NAMED_ARG_RE  = /\b(verb|url|root)\s*:\s*['"]([^'"]*)['"]/
-    STRING_RE     = /'([^']*)'|"([^"]*)"/
+    APP_ID_RE    = /<id>\s*([^<\s]+)\s*<\/id>/
+    NAMESPACE_RE = /\bnamespace\s+OCA\\(\w+)/
 
     alias Methods = Hash(String, Noir::PhpClassMembers::Member)
 
@@ -96,28 +92,29 @@ module Analyzer::Php
     end
 
     private def routes_file(endpoints : Array(Endpoint), path : String, root : String, id : String)
-      content = php_code(read_file_content(path))
-      lexer = Noir::PhpLexer.new(content)
+      content = read_file_content(path)
+      parser = Noir::PhpBlockParser.new(content)
+      offsets = Noir::CharOffsets.new(content)
       controllers = {} of String => Methods
 
       ROUTE_GROUPS.each do |group, ocs|
-        each_group_entry(content, lexer, group) do |entry_open, entry_close, _|
-          fields = entry_fields(lexer.source(entry_open..entry_close))
+        parser.entries(parser.keyed_array(group)).each do |entry|
+          fields = parser.fields(entry.value)
           url = fields["url"]? || next
           controller, _, action = (fields["name"]? || "").partition('#')
           method = find_method(controllers, root, controller, action)
-          details = Details.new(PathInfo.new(path, line_number_for_index(content, entry_open)))
+          details = Details.new(PathInfo.new(path, offsets.line(entry.value.begin)))
           endpoints << endpoint(route_url(id, ocs, fields["root"]?, url), (fields["verb"]? || "GET").upcase, details, method, ocs)
         end
       end
 
       RESOURCE_GROUPS.each do |group, ocs|
-        each_group_entry(content, lexer, group) do |entry_open, entry_close, resource|
-          next unless resource
-          fields = entry_fields(lexer.source(entry_open..entry_close))
+        parser.entries(parser.keyed_array(group)).each do |entry|
+          resource = parser.literal(entry.key) || next
+          fields = parser.fields(entry.value)
           url = fields["url"]? || next
           base = route_url(id, ocs, fields["root"]?, url)
-          line = line_number_for_index(content, entry_open)
+          line = offsets.line(entry.value.begin)
           RESOURCE_ACTIONS.each do |action, verb, member|
             method = find_method(controllers, root, resource, action)
             details = Details.new(PathInfo.new(path, line))
@@ -129,14 +126,16 @@ module Analyzer::Php
 
     private def attribute_routes(endpoints : Array(Endpoint), path : String, content : String, id : String)
       each_method(content) do |method|
-        method.prelude.scan(ROUTE_ATTR_RE) do |attr|
-          named = attr[2].scan(NAMED_ARG_RE).to_h { |m| {m[1], m[2]} }
-          positional = named.empty? ? attr[2].scan(STRING_RE).map { |m| m[1]? || m[2] } : [] of String
-          verb = named["verb"]? || positional[0]?
-          url = named["url"]? || positional[1]?
-          next unless verb && url
-          ocs = attr[1] == "ApiRoute"
-          url = route_url(id, ocs, named["root"]?, url)
+        parser = Noir::PhpBlockParser.new(method.prelude, php_mode: true)
+        parser.attributes.each do |attr|
+          name = attr.name.split('\\').last
+          next unless name.in?("FrontpageRoute", "ApiRoute")
+          call = parser.attribute_call(attr) || next
+          verb = parser.literal(call.argument(0, "verb")) || next
+          url = parser.literal(call.argument(1, "url")) || next
+          root = call.args.find(&.name.==("root")).try { |arg| parser.literal(arg.value) }
+          ocs = name == "ApiRoute"
+          url = route_url(id, ocs, root, url)
           endpoints << endpoint(url, verb.upcase, Details.new(PathInfo.new(path, method.line)), {path, method}, ocs)
         end
       end
@@ -190,34 +189,6 @@ module Analyzer::Php
     private def route_url(id : String, ocs : Bool, root : String?, url : String) : String
       root = nil unless ocs || ROOT_URL_APPS.includes?(id)
       "#{ocs ? OCS : ""}#{(root || "/apps/#{id}").rstrip('/')}/#{url.lchop('/')}"
-    end
-
-    # Each `[...]` element of the `'<group>' => [...]` array, with the
-    # `'name' =>` key in front of it when the array is keyed (resources).
-    private def each_group_entry(content : String, lexer : Noir::PhpLexer, group : String, &)
-      open = find_key_array_open(content, lexer, group, 0, content.size) || return
-      close = lexer.matching_delimiter(open) || return
-      chars = lexer.masked
-      i = open + 1
-      key_start = i
-      while i < close
-        if chars[i] == '['
-          entry_close = lexer.matching_delimiter(i) || return
-          # Comments and whitespace between a resource key and '[' are unbounded.
-          key = lexer.source(key_start...i).match(RESOURCE_KEY).try(&.[1])
-          yield i, entry_close, key
-          i = entry_close + 1
-          key_start = i
-        else
-          i += 1
-        end
-      end
-    end
-
-    private def entry_fields(entry : String) : Hash(String, String)
-      fields = {} of String => String
-      entry.scan(ENTRY_KEY_RE) { |m| fields[m[1]] ||= m[2] }
-      fields
     end
 
     # How a route's action resolved: `{controller file, method}` in the app;

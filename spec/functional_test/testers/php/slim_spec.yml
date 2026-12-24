@@ -1,6 +1,10 @@
 fixture: fixtures/php/slim/
-counts: {techs: 2, endpoints: 19}
+counts: {techs: 2, endpoints: 20}
 endpoints:
+  - url: "/health"
+    method: "GET"
+    params:
+      - {name: "X-Trace", type: "header"}
   - url: "/"
     method: "GET"
   - url: "/search"
