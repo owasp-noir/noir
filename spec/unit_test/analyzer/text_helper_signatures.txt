@@ -216,15 +216,6 @@ src/analyzer/analyzers/specification/graphql_sdl_parser.cr: private def matching
 # Match
 src/analyzer/analyzers/specification/graphql_typedefs.cr: private def find_closing_backtick(chars : Array(Char), start : Int32) : Int32?
 
-# groovy (2 / 2 / 0)
-# Grails and the callee extractor consult GroovyLiteralScanner for slashy, dollar-slashy and quoted literals. One preserves literal text while the other masks it.
-# Mask
-src/analyzer/analyzers/groovy/grails.cr: private def strip_groovy_comments(text : String) : String
-src/miniparsers/groovy_callee_extractor.cr: private def strip_non_code(body : String) : String
-# Match
-src/analyzer/analyzers/groovy/grails.cr: private def find_matching_brace(text : String, open_idx : Int32) : Int32?
-src/analyzer/analyzers/groovy/grails.cr: private def extract_braced_block(text : String, start : Int32, chars : Array(Char) = text.chars) : Tuple(String, Int32)?
-
 # grpc (0 / 3 / 0)
 # The character-indexed matcher skips double quotes with even/odd backslash parity, // lines and non-nesting /* */ blocks. Single-quoted literals do not hide delimiters.
 # Match
