@@ -12,18 +12,7 @@ module Analyzer::Python
     include FlaskFamily
     analyzer_for "python_flask"
 
-    # Per-line route-discovery patterns. These interpolate only the
-    # PYTHON_VAR_NAME_REGEX/DOT_NATION constants, so the inline literals
-    # were recompiling identical PCRE2 patterns on every source line of
-    # every file (`analyze` runs them per line). Compile once here; the
-    # `.to_s` expansion of the interpolated constants is byte-identical
-    # to the previous inline form, so matching behaviour is unchanged.
-    FLASK_INSTANCE_RE = /(#{PYTHON_VAR_NAME_REGEX})(?::#{DOT_NATION})?=(?:flask\.)?Flask\(/
-    INIT_APP_RE       = /(#{PYTHON_VAR_NAME_REGEX})\.init_app\((#{PYTHON_VAR_NAME_REGEX})/
-    # fastopenapi's `<router>.include_router(child, prefix="/x")`. The
-    # receiver is often an expression (Dify's `cast(..., router)`), so only
-    # the child is captured.
-    INCLUDE_ROUTER_RE = /\.include_router\((#{DOT_NATION})/
+    alias Registration = Noir::PythonSourceIndex::Call
 
     # Source-ownership and add_url_rule helpers — same constant-only
     # interpolation (DOT_NATION), hoisted so the per-file/per-call sites
@@ -34,57 +23,20 @@ module Analyzer::Python
     ROUTE_REGISTRAR_RE  = /\b#{DOT_NATION}\s*\.\s*(?:add_url_rule|register_blueprint)\s*\(/
     VIEW_FUNC_KWARG_RE  = /view_func=(#{DOT_NATION})(?:,|\)|$)/
     DOTTED_REFERENCE_RE = /^#{DOT_NATION}$/
-    VIEW_ASSIGN_RE      = /(#{PYTHON_VAR_NAME_REGEX})(?::#{DOT_NATION})?=(#{PYTHON_VAR_NAME_REGEX})\.as_view\(/
-    ADD_URL_RULE_RE     = /(#{PYTHON_VAR_NAME_REGEX})\.add_url_rule\((.+)\)/m
     # `view_func=` extractors for the add_url_rule scan below — same
     # constant-only interpolation, hoisted so they aren't rebuilt on every
     # `add_url_rule(...)` match found in a file.
     VIEW_FUNC_AS_VIEW_RE = /view_func=(#{PYTHON_VAR_NAME_REGEX})\.as_view\([rf]?['"]([^'"]*)['"][,)]/
     VIEW_FUNC_VAR_RE     = /view_func=(#{PYTHON_VAR_NAME_REGEX})[,\)]/
 
-    # flask_restful / flask-restx register class-based `Resource`s with
-    # `api.add_resource(ResourceClass, "/url"[, "/url2"], endpoint=...)`.
-    # Each Resource exposes one endpoint per HTTP-verb method it defines.
-    # Hoisted for the common (alias-free) case so the per-file regex isn't
-    # recompiled; `ADD_RESOURCE_SUBSTRING` is the cheap per-line guard.
-    ADD_RESOURCE_RE         = /(#{PYTHON_VAR_NAME_REGEX})\s*\.\s*add_resource\s*\((.+)\)/m
-    ADD_RESOURCE_SUBSTRINGS = [".add_resource("]
-    FLASK_REST_IMPORT_RE    = /\bflask_(?:restx|restful)\b/
-    # `name = Api(host, ...)` / `name = Api(prefix=...)` on a space-stripped
-    # line; the host is captured when the first argument is a bare name.
-    API_ASSIGN_RE = /(#{PYTHON_VAR_NAME_REGEX})(?::#{DOT_NATION})?=(?:flask_restx\.|flask_restful\.)?\w*Api\((?:(?:app=)?(#{DOT_NATION})(?=[,)]))?/
-    # `def add_x(self, resource, ...)` head of an Api-subclass method that
-    # may wrap `add_resource` (e.g. redash's `add_org_resource`).
-    RESOURCE_REGISTRAR_DEF_RE = /^(\s*)(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(\s*self\s*,\s*resource\b/
-
-    @routes = Hash(::String, Array(Tuple(Int32, ::String, ::String, ::String))).new
+    private record DecoratedRoute, line : Int32, path : ::String, url : ::String, methods : Array(::String), definition : Int32
+    @routes = Hash(::String, Array(DecoratedRoute)).new
     # {line, file, rule, class name, view name, methods, resolved class}:
     # the resolved `{file, class line}` is set when the registration names
     # its view class by an expression `resolve_view_target` followed.
     alias ClassView = Tuple(Int32, ::String, ::String, ::String, ::String, Array(::String), Tuple(::String, Int32)?)
     @class_views = Hash(::String, Array(ClassView)).new
     @function_views = [] of Tuple(Endpoint, ::String, ::String)
-
-    # `Api(...)`/`add_namespace(...)`/`routes=` registration matchers
-    # interpolate a discovered instance/blueprint name, so they can't be
-    # hoisted to class constants. They used to be rebuilt from scratch for
-    # every (matching line x known-instance) pair; the discovered-name set
-    # is small and stable per scan, so memoize the compiled regex per name
-    # instead (mirrors FastAPI's `instance_regexes` cache).
-    @api_from_instance_regex_cache = Hash(::String, Regex).new
-    @add_namespace_call_regex_cache = Hash(::String, Regex).new
-
-    # `\w*Api` also takes in-repo subclasses (`class ExternalApi(Api)`),
-    # whose constructor keeps the Api's app/blueprint argument.
-    private def api_from_instance_regex(instance_name : ::String) : Regex
-      @api_from_instance_regex_cache[instance_name] ||=
-        /(#{PYTHON_VAR_NAME_REGEX})(?::#{DOT_NATION})?=(?:flask_restx\.|flask_restful\.)?\w*Api\((app=)?#{instance_name}[,)]/
-    end
-
-    private def add_namespace_call_regex(api_instance_name : ::String) : Regex
-      @add_namespace_call_regex_cache[api_instance_name] ||=
-        /(?<![\w.])(#{api_instance_name})\.add_namespace\((#{PYTHON_VAR_NAME_REGEX})/
-    end
 
     def analyze
       state = BlueprintScanState.empty
@@ -127,27 +79,15 @@ module Analyzer::Python
       getter lines : Array(::String)
       # Flask / Blueprint / Api instance name -> URL prefix, for this file.
       getter api_instances : Hash(::String, ::String)
-      getter decorations_by_line : Hash(Int32, Array(Noir::TreeSitterPythonRouteExtractor::Decoration))
-      getter add_resource_re : Regex
-      getter registrar_substrings : Array(::String)
-      # Maps view_var -> ClassName (per-file scope)
       getter view_assignments = Hash(::String, ::String).new
       property import_map_cache : Hash(::String, Tuple(::String, Int32))? = nil
       # Whether a `routes=` keyword can occur anywhere in the file.
-      getter? routes_keyword : Bool
       getter docstring_flags : Array(Bool) { Helper.docstring_line_flags(@lines) }
 
-      def initialize(@path, @base_path, @source, @lines, @api_instances,
-                     @decorations_by_line, @add_resource_re, @registrar_substrings)
-        @routes_keyword = @source.includes?("routes")
+      def initialize(@path, @base_path, @source, @lines, @api_instances)
       end
     end
 
-    # Scan one Flask-relevant source file: record the instances,
-    # blueprints, namespaces and view registrations it declares into
-    # `state`, and emit the endpoints this file alone already resolves.
-    # Mutates the shared maps, which is why the caller walks the files
-    # sequentially.
     private def analyze_flask_source(path : ::String, current_base_path : ::String,
                                      file_content : ::String, state : BlueprintScanState) : Nil
       lines = fetch_file_lines(path)
@@ -163,240 +103,113 @@ module Analyzer::Python
       # Api-subclass wrapper methods defined in this file. Alias-free
       # files (the overwhelming majority) reuse the hoisted constants
       # so nothing is recompiled or allocated per file.
-      registrar_aliases = collect_resource_registrar_aliases(file_content)
-      if registrar_aliases.nil?
-        add_resource_re = ADD_RESOURCE_RE
-        registrar_substrings = ADD_RESOURCE_SUBSTRINGS
-      else
-        alt = (["add_resource"] + registrar_aliases).map { |r| Regex.escape(r) }.join("|")
-        add_resource_re = /(#{PYTHON_VAR_NAME_REGEX})\s*\.\s*(?:#{alt})\s*\((.+)\)/m
-        registrar_substrings = (["add_resource"] + registrar_aliases).map { |r| ".#{r}(" }
-      end
-
-      # Tree-sitter pre-pass: one parse yields every
-      # `@<router>.route(...)`/`@<router>.<method>(...)` decorator and
-      # every `<name> = (flask.)?Blueprint(url_prefix=...)` declaration.
-      # The AST also covers multiline decorators.
       ts_decorations, ts_blueprints = Noir::TreeSitterPythonRouteExtractor.extract_decorations_and_blueprints(
         file_content, ["flask"], rule_wrappers: true
       )
-      decorations_by_line = Hash(Int32, Array(Noir::TreeSitterPythonRouteExtractor::Decoration)).new
-      ts_decorations.each do |d|
-        decorations_by_line[d.decorator_line] ||= [] of Noir::TreeSitterPythonRouteExtractor::Decoration
-        decorations_by_line[d.decorator_line] << d
+      ts_decorations.each do |decoration|
+        next unless decoration.rule_wrapper.empty? || serves_rule_unchanged?(path, decoration.rule_wrapper)
+        decoration.paths.each do |url|
+          entry = DecoratedRoute.new(decoration.decorator_line, path, url, decoration.methods, decoration.def_line)
+          (@routes[decoration.router_name] ||= [] of DecoratedRoute) << entry
+        end
       end
+
       ts_blueprints.each do |bp|
         state.blueprint_prefixes[{current_base_path, bp.name}] ||= bp.prefix
         api_instances[bp.name] ||= bp.prefix
       end
 
-      fs = SourceScan.new(path, current_base_path, file_content, lines, api_instances,
-        decorations_by_line, add_resource_re, registrar_substrings)
-
-      lines.each_with_index do |original_line, line_index|
-        next if original_line.lstrip.starts_with?("#")
-
-        line = original_line.gsub(" ", "") # remove spaces for easier regex matching
-
-        record_flask_instance(fs, state, line_index, original_line, line)
-        # (Blueprint discovery moved to the tree-sitter pre-pass above.)
-        record_init_app_instance(fs, line)
-        record_api_instances(fs, state, line_index, original_line, line)
-        record_api_namespaces(fs, state, line_index, original_line, line)
-        emit_view_registration_routes(fs, state, line_index, original_line, line)
-        record_blueprint_registration(fs, state, line_index, original_line, line)
-        record_decorated_routes(fs, line_index)
-        record_view_assignment(fs, line)
-        scan_add_url_rule_registrations(fs, state, line_index, original_line, line)
-        record_resource_registrations(fs, line_index, original_line, line)
+      fs = SourceScan.new(path, current_base_path, file_content, lines, api_instances)
+      syntax = python_syntax(lines)
+      restful = syntax.imports.any? { |item| item.target.split('.').first.in?("flask_restx", "flask_restful") }
+      registrars = Set{"add_resource"}
+      syntax.calls.each do |call|
+        next unless call.name == "add_resource" && (owner = call.scope) && (function = syntax.function_rows[owner]?)
+        registrars << function.name if function.params.first(2).map(&.name) == %w[self resource]
+      end
+      syntax.calls.each do |call|
+        if call.name.ends_with?("Api") && call.binding
+          record_api_instance(fs, state, call, restful)
+        elsif registrars.includes?(call.name)
+          record_resource(fs, call)
+        elsif call.keyword("routes")
+          emit_view_registration_routes(fs, state, call)
+        end
+        case call.name
+        when "Flask"
+          name = call.binding || next
+          api_instances[name] ||= ""
+          state.app_instances[{current_base_path, name}] ||= ""
+          next if call.keyword("static_folder") == "None"
+          static = call.args.find(&.keyword.==("static_url_path")).try(&.literal) || next
+          result << Endpoint.new(static_route_path(static), "GET", Details.new(PathInfo.new(path, call.row + 1)))
+        when "init_app"
+          if get_parser(path).@global_variables.has_key?(call.receiver)
+            api_instances[call.receiver] ||= ""
+          end
+        when "add_namespace"
+          record_namespace(fs, state, call)
+        when "as_view"
+          call.binding.try { |name| fs.view_assignments[name] = call.receiver }
+        when "add_url_rule"
+          record_url_rule(fs, state, call)
+        when "register_blueprint"
+          record_family_blueprint_registration(path, current_base_path, lines, api_instances, state, call)
+        when "include_router"
+          name = call.argument(0, "router").try(&.reference) || next
+          prefix = call.args.find(&.keyword.==("prefix")).try(&.literal) || next
+          declaration = blueprint_declaration(path, name) || next
+          add_registered_prefix(state.register_blueprint, declaration[0], declaration[1], prefix)
+        end
       end
     end
 
     # Identify Flask instance assignments
-    private def record_flask_instance(fs : SourceScan, state : BlueprintScanState, line_index : Int32,
-                                      original_line : ::String, line : ::String) : Nil
-      flask_match = line.includes?("Flask(") ? line.match(FLASK_INSTANCE_RE) : nil
-      if flask_match
-        flask_instance_name = flask_match[1]
-        fs.api_instances[flask_instance_name] ||= ""
-        state.app_instances[{fs.base_path, flask_instance_name}] ||= ""
-
-        effective_constructor = if python_paren_delta(original_line) > 0
-                                  join_until_python_call_closes(fs.lines, line_index, original_line)
-                                else
-                                  original_line
-                                end
-        if static_url_path = extract_flask_static_url_path(effective_constructor)
-          result << Endpoint.new(static_route_path(static_url_path), "GET", Details.new(PathInfo.new(fs.path, line_index + 1)))
-        end
+    private def record_api_instance(fs : SourceScan, state : BlueprintScanState, call : Registration, restful : Bool) : Nil
+      name = call.binding || return
+      host = call.argument(0, "app").try(&.reference)
+      prefix = call.args.find(&.keyword.==("prefix")).try(&.literal).to_s
+      state.api_hosts << {fs.path, name, host, prefix} if restful
+      parent = if host
+                 fs.api_instances[host]? || state.app_instances[{fs.base_path, host}]? || state.blueprint_prefixes[{fs.base_path, host}]?
+               end
+      if parent
+        fs.api_instances[name] ||= join_flask_paths(parent, prefix)
+      elsif restful
+        fs.api_instances[name] ||= prefix
       end
     end
 
-    # Identify Api instance assignments
-    private def record_init_app_instance(fs : SourceScan, line : ::String) : Nil
-      init_app_match = line.includes?(".init_app(") ? line.match(INIT_APP_RE) : nil
-      if init_app_match
-        api_instance_name = init_app_match[1]
-        parser = get_parser(fs.path)
-        # Existence in the parser globals is the whole test here: unlike
-        # the Blueprint/Namespace handlers below, this one never looks at
-        # the global's type or path, it just seeds an empty prefix.
-        if parser.@global_variables.has_key?(api_instance_name)
-          fs.api_instances[api_instance_name] ||= ""
-        end
-      end
-    end
-
-    # `Api(app|blueprint, prefix=...)` instantiations: bind the new Api
-    # instance name to the prefix its host app/blueprint contributes.
-    private def record_api_instances(fs : SourceScan, state : BlueprintScanState, line_index : Int32,
-                                     original_line : ::String, line : ::String) : Nil
-      # `Api(...)` and `add_namespace(...)` calls routinely wrap
-      # across lines (`X = Api(\n  blueprint,\n  ...\n)`), which
-      # hid the blueprint/app argument from the single-line regex
-      # and broke the whole `blueprint url_prefix -> Api -> namespace`
-      # chain. Coalesce continuation lines when the call is
-      # unbalanced so the argument is visible.
-      api_line = if line.includes?("Api(") && python_paren_delta(original_line) > 0
-                   join_until_python_call_closes(fs.lines, line_index, original_line).gsub(" ", "")
+    private def record_namespace(fs : SourceScan, state : BlueprintScanState, call : Registration) : Nil
+      parent = fs.api_instances[call.receiver]? || return
+      name = call.argument(0, "ns").try(&.reference) || return
+      parser = get_parser(fs.path)
+      variable = parser.@global_variables[name]? || return
+      return unless variable.type == "Namespace"
+      mount = call.argument(1, "path").try(&.literal)
+      resolved = if mount
+                   joined = File.join(parent, mount)
+                   joined.starts_with?("/") ? joined : "/#{joined}"
                  else
-                   line
+                   extract_namespace_prefix(parser, name, parent)
                  end
-
-      # `Api(...)` registration matchers interpolate the discovered
-      # instance name, so they can't be hoisted to a constant.
-      # Most lines never mention `Api(`; skip the per-instance
-      # regex builds entirely unless the call is present (the
-      # match itself requires the literal `Api(`).
-      if api_line.includes?("Api(")
-        # flask_restful / flask-restx `Api(app, prefix="/api/v1")`
-        # prepends the prefix to every resource. The kwarg sits on
-        # the same (coalesced) Api(...) call; anchor on `(`/`,` so
-        # Blueprint's `url_prefix=` can't be mistaken for it.
-        api_kwarg_prefix = api_line.match(/[,(]prefix=[rf]?['"]([^'"]*)['"]/).try(&.[1]) || ""
-        if (assign = api_line.match(API_ASSIGN_RE)) && fs.source.matches?(FLASK_REST_IMPORT_RE)
-          # Re-read once every blueprint registration is known; until then
-          # an Api built without a known host (`Api(prefix=...)` bound later
-          # with `init_app`) serves under its own prefix.
-          state.api_hosts << {fs.path, assign[1], assign[2]?, api_kwarg_prefix}
-          fs.api_instances[assign[1]] ||= api_kwarg_prefix unless assign[2]?.try { |host| fs.api_instances.has_key?(host) || state.app_instances.has_key?({fs.base_path, host}) || state.blueprint_prefixes.has_key?({fs.base_path, host}) }
-        end
-
-        # Api from flask instance
-        state.app_instances.each do |key, _prefix|
-          next unless key[0] == fs.base_path
-          _flask_instance_name = key[1]
-          api_match = api_line.match api_from_instance_regex(_flask_instance_name)
-          if api_match
-            api_instance_name = api_match[1]
-            fs.api_instances[api_instance_name] ||= join_flask_paths(_prefix, api_kwarg_prefix)
-          end
-        end
-
-        # Api from blueprint instance
-        state.blueprint_prefixes.each do |key, _prefix|
-          next unless key[0] == fs.base_path
-          _blueprint_instance_name = key[1]
-          api_match = api_line.match api_from_instance_regex(_blueprint_instance_name)
-          if api_match
-            api_instance_name = api_match[1]
-            # A blueprint declared in this file shadows a same-named one
-            # from another file: every Dify package names its own `bp`.
-            bp_prefix = fs.api_instances[_blueprint_instance_name]? || _prefix
-            fs.api_instances[api_instance_name] ||= join_flask_paths(bp_prefix, api_kwarg_prefix)
-          end
-        end
-      end
+      fs.api_instances[variable.name] = resolved if variable.path == fs.path
+      state.namespace_mounts << {fs.path, call.receiver, name, variable.path, variable.name, mount}
     end
 
-    # Api Namespace
-    private def record_api_namespaces(fs : SourceScan, state : BlueprintScanState, line_index : Int32,
-                                      original_line : ::String, line : ::String) : Nil
-      ns_line = if line.includes?(".add_namespace(") && python_paren_delta(original_line) > 0
-                  join_until_python_call_closes(fs.lines, line_index, original_line).gsub(" ", "")
-                else
-                  line
-                end
-      # `add_namespace` matchers interpolate the instance name and
-      # can't be hoisted; skip the per-instance regex builds unless
-      # the call is present on this line (the match requires it).
-      if ns_line.includes?(".add_namespace(")
-        fs.api_instances.each do |_api_instance_name, _prefix|
-          add_namespace_match = ns_line.match add_namespace_call_regex(_api_instance_name)
-          if add_namespace_match
-            parser = get_parser(fs.path)
-            if parser.@global_variables.has_key?(add_namespace_match[2])
-              gv = parser.@global_variables[add_namespace_match[2]]
-              if gv.type == "Namespace"
-                # Prefer the explicit mount path on
-                # `add_namespace(ns, "/x")` (authoritative); fall
-                # back to the Namespace(...) definition's own
-                # path=/name when no positional path is given.
-                resolved = if mount_path = extract_add_namespace_path(ns_line, _api_instance_name, add_namespace_match[2])
-                             joined = File.join(_prefix, mount_path)
-                             joined.starts_with?("/") ? joined : "/#{joined}"
-                           else
-                             extract_namespace_prefix(parser, add_namespace_match[2], _prefix)
-                           end
-                # Every module names its namespace `api` or `ns`: only one
-                # declared here is this file's name, else it would replace
-                # the Api instance's own prefix.
-                fs.api_instances[gv.name] = resolved if gv.path == fs.path
-                # Bridge to the namespace's route-definition file, resolved
-                # once the Api's own prefix is final.
-                state.namespace_mounts << {fs.path, _api_instance_name, add_namespace_match[2], gv.path, gv.name,
-                                           extract_add_namespace_path(ns_line, _api_instance_name, add_namespace_match[2])}
-              end
-            end
-          end
-        end
-      end
-    end
-
-    # A registration helper called as `helper(bp, routes=[...],
-    # view_func=View.as_view("name"), **kwargs)` (FlaskBB's `register_view`):
-    # its body runs `bp.add_url_rule(route, view_func=view_func, **kwargs)`
-    # for each route, so each route is an `add_url_rule` on `bp` with the
-    # call's other arguments. A helper whose definition is found and never
-    # calls `add_url_rule` registers nothing.
-    private def emit_view_registration_routes(fs : SourceScan, state : BlueprintScanState, line_index : Int32,
-                                              original_line : ::String, line : ::String) : Nil
-      return unless fs.routes_keyword?
-      return unless line.matches?(VIEW_REGISTRATION_HEAD_RE)
-      return if fs.docstring_flags[line_index]?
-      call = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(fs.lines, line_index, original_line) : original_line
-      return unless call.includes?("routes")
-      match = call.match(VIEW_REGISTRATION_CALL_RE) || return
-      helper, router_name = match[1], match[2]
+    private def emit_view_registration_routes(fs : SourceScan, state : BlueprintScanState, call : Registration) : Nil
+      router_name = call.args.first?.try(&.reference) || return
       return unless state.blueprint_prefixes.has_key?({fs.base_path, router_name}) || fs.api_instances.has_key?(router_name)
-      kind = registration_helper(fs, helper)
-      return if kind.nil?
-
-      args = split_python_arguments(match[3])
-      # Taken at its call shape, an unread helper must at least be handed
-      # the view it registers.
-      return if kind == :unresolved && args.none?(&.strip.starts_with?("view_func"))
-      routes_arg = args.find(&.strip.starts_with?("routes")) || return
-      routes_list = routes_arg.strip.lchop("routes").lstrip.lchop("=").strip
-      return unless routes_list.starts_with?('[') || routes_list.starts_with?('(')
-      # Only a list of plain literals: a comprehension, `%` / `.format`,
-      # an f-string or a concatenation builds URLs this does not evaluate.
-      return unless routes_list.gsub(PLAIN_ROUTE_LITERAL_RE, "").matches?(/\A[\[\]()\s,]*\z/)
-      rest = args.reject { |arg| arg.same?(routes_arg) || arg.strip.empty? }.join(",").gsub(" ", "")
-      routes_list.scan(/[rf]?['"]([^'"]*)['"]/) do |route_match|
-        route_path = route_match[1]
-        record_add_url_rule_view(fs, state, line_index, router_name, route_path, rest, resolve_view_target(fs, rest, line_index))
+      kind = registration_helper(fs, call.callee) || return
+      return if kind == :unresolved && !call.keyword("view_func")
+      routes = call.args.find(&.keyword.==("routes")) || return
+      paths = routes.strings || return
+      return unless paths.size == routes.elements.try(&.size)
+      rest = call.args[1..].reject(&.keyword.==("routes")).join(",", &.text).gsub(" ", "")
+      paths.each do |url|
+        record_add_url_rule_view(fs, state, call.row, router_name, url, rest, resolve_view_target(fs, rest, call.row))
       end
     end
-
-    # A statement that opens a call handing a name first: `helper(bp, ...`
-    # or `helper(` with the arguments on the next lines (space-stripped).
-    VIEW_REGISTRATION_HEAD_RE = /\A#{DOT_NATION}\((?:#{PYTHON_VAR_NAME_REGEX},|\z)/
-    # `helper(bp, ..., routes=[...], ...)`: the helper, the router it is
-    # handed first, and the argument list.
-    VIEW_REGISTRATION_CALL_RE = /(?:^|[^\w.])(#{DOT_NATION})\s*\(\s*(#{PYTHON_VAR_NAME_REGEX})\s*,(.*\broutes\s*=.*)\)/m
-
-    PLAIN_ROUTE_LITERAL_RE = /(?<![\w%])[rR]?(['"])[^'"\\]*\1(?!\s*(?:%|\.|\+|\[))/
 
     @registration_helper_cache = Hash(::String, Symbol?).new
 
@@ -451,40 +264,6 @@ module Analyzer::Python
       false
     end
 
-    # Identify Blueprint registration
-    private def record_blueprint_registration(fs : SourceScan, state : BlueprintScanState, line_index : Int32,
-                                              original_line : ::String, line : ::String) : Nil
-      record_family_blueprint_registration(fs.path, fs.base_path, fs.lines, fs.api_instances,
-        state, line_index, original_line, line)
-
-      include_router_match = line.includes?(".include_router(") ? line.match(INCLUDE_ROUTER_RE) : nil
-      if include_router_match
-        prefix_match = original_line.match /\bprefix\s*=\s*[rf]?['"]([^'"]*)['"]/
-        if prefix_match && (declaration = blueprint_declaration(fs.path, include_router_match[1]))
-          add_registered_prefix(state.register_blueprint, declaration[0], declaration[1], prefix_match[1])
-        end
-      end
-    end
-
-    # Flask route decorators (`@<router>.route(...)`,
-    # `@<router>.<method>(...)`) are discovered in the tree-sitter
-    # pre-pass above. Look up this line in the resulting map;
-    # the downstream consumer still expects an `extra_params`
-    # string of the shape `methods=['GET','POST']`, so we
-    # synthesise it from the structured method list here.
-    private def record_decorated_routes(fs : SourceScan, line_index : Int32) : Nil
-      if ts_hits = fs.decorations_by_line[line_index]?
-        ts_hits.each do |decoration|
-          next unless decoration.rule_wrapper.empty? || serves_rule_unchanged?(fs.path, decoration.rule_wrapper)
-          methods_literal = decoration.methods.map { |m| "'#{m}'" }.join(",")
-          extra_params = "methods=[#{methods_literal}]"
-          router_info = Tuple(Int32, ::String, ::String, ::String).new(line_index, fs.path, decoration.path, extra_params)
-          @routes[decoration.router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String)
-          @routes[decoration.router_name] << router_info
-        end
-      end
-    end
-
     @rule_wrapper_verdicts = Hash(Tuple(::String, ::String), Bool).new
 
     # Whether `name` (called in `path` to wrap a route rule) is defined to
@@ -532,49 +311,16 @@ module Analyzer::Python
 
     # Identify view assignments: view_var = ClassName.as_view('name')
     # Note: spaces are already removed from line at this point
-    private def record_view_assignment(fs : SourceScan, line : ::String) : Nil
-      view_assign_match = line.includes?(".as_view(") ? line.match(VIEW_ASSIGN_RE) : nil
-      if view_assign_match
-        view_var = view_assign_match[1]
-        class_name = view_assign_match[2]
-        fs.view_assignments[view_var] = class_name
-      end
-    end
-
-    # Identify add_url_rule() registrations for class-based views
-    # Match the call generically, then extract rule/view_func from any argument position
-    private def scan_add_url_rule_registrations(fs : SourceScan, state : BlueprintScanState, line_index : Int32,
-                                                original_line : ::String, line : ::String) : Nil
-      has_add_url_rule = line.includes?(".add_url_rule(")
-      effective_add_url_rule = if has_add_url_rule && python_paren_delta(original_line) > 0
-                                 join_until_python_call_closes(fs.lines, line_index, original_line)
-                               else
-                                 original_line
-                               end
-      # `line` is already original_line space-stripped, so only
-      # re-strip when we coalesced continuation lines; otherwise
-      # reuse it instead of allocating a new gsub copy per line.
-      effective_add_url_rule_stripped = has_add_url_rule ? effective_add_url_rule.gsub(" ", "") : line
-      effective_add_url_rule_stripped.scan(ADD_URL_RULE_RE) do |match_data|
-        handle_add_url_rule_match(fs, state, line_index, match_data, effective_add_url_rule)
-      end
-    end
-
-    # One `add_url_rule(...)` call: either a class-based view (recorded for
-    # the `@class_views` pass) or a plain function view (emitted here).
-    private def handle_add_url_rule_match(fs : SourceScan, state : BlueprintScanState, line_index : Int32,
-                                          match_data : Regex::MatchData, effective_add_url_rule : ::String) : Nil
-      return if match_data.size.zero?
-      router_name = match_data[1]
-      args_str = match_data[2]
-
-      route_path = extract_add_url_rule_route_path(effective_add_url_rule, args_str)
+    private def record_url_rule(fs : SourceScan, state : BlueprintScanState, call : Registration) : Nil
+      line_index = call.row
+      router_name = call.receiver
+      return if router_name.empty?
+      arg = call.argument(0, "rule") || return
+      return unless arg.kind.in?("string", "concatenated_string")
+      route_path = arg.literal || Helper.extract_python_string(arg.value) || return
       return if route_path.empty?
-
-      # An f-string rule (`f"/api/{name}"`) is served once per value its
-      # fields take; one that cannot be evaluated keeps the raw rule and
-      # the registration read as before.
-      rule = f_string_rule(effective_add_url_rule)
+      args_str = call.args.join(",", &.text).gsub(" ", "")
+      rule = arg.value if arg.value.starts_with?('f') && arg.value.gsub(/\{\{|\}\}/, "").includes?('{')
       rules = rule ? expand_rule_fields(fs, line_index, rule, router_name) : [{route_path, fs.path, router_name}]
       target = resolve_view_target(fs, args_str, line_index)
       # A view read by name resolves in this file, so its router must too.
@@ -603,23 +349,6 @@ module Analyzer::Python
       else
         record_add_url_rule_class_view(fs, line_index, router_name, route_path, class_name, view_name, args_str)
       end
-    end
-
-    private def extract_add_url_rule_route_path(effective_add_url_rule : ::String, args_str : ::String) : ::String
-      # Extract route path from original line to preserve spaces in paths
-      # Try rule= keyword first, then first positional string arg
-      route_path = ""
-      original_args_match = effective_add_url_rule.match /\.add_url_rule\((.+)\)/m
-      original_args = original_args_match ? original_args_match[1] : args_str
-      rule_match = original_args.match /rule\s*=\s*[rf]?['"]([^'"]*)['"]/
-      if rule_match
-        route_path = rule_match[1]
-      else
-        # Not a literal the call builds on (`"/v2" + rule`, `"/%s" % x`).
-        first_str_match = original_args.match /^\s*[rf]?['"]([^'"]*)['"](?!\s*(?:\+|%|\.\w))/
-        route_path = first_str_match[1] if first_str_match
-      end
-      route_path
     end
 
     # Resolve the view an `add_url_rule(...)` call registers, as
@@ -743,13 +472,6 @@ module Analyzer::Python
 
     # The `f'...'` rule literal of an `add_url_rule(...)` call, read where
     # `extract_add_url_rule_route_path` reads the rule, when it has fields.
-    private def f_string_rule(call : ::String) : ::String?
-      args = call.match(/\.add_url_rule\((.+)\)/m).try(&.[1]) || return
-      token = args.match(/rule\s*=\s*([rf]?['"][^'"]*['"])/).try(&.[1]) ||
-              args.match(/^\s*([rf]?['"][^'"]*['"])(?!\s*(?:\+|%|\.\w))/).try(&.[1])
-      token if token && token.starts_with?('f') && token.gsub(/\{\{|\}\}/, "").includes?('{')
-    end
-
     # The rules an f-string `rule` on `router` at `line_index` is served
     # under: one per binding of its fields, taken from the literal-table
     # `for` loop the call sits directly in, or from every call of the
@@ -1001,38 +723,15 @@ module Analyzer::Python
     # against the api instance; the @class_views consumer below
     # then resolves the Resource class (cross-file aware) and
     # infers one endpoint per HTTP-verb method it defines.
-    private def record_resource_registrations(fs : SourceScan, line_index : Int32,
-                                              original_line : ::String, line : ::String) : Nil
-      if fs.registrar_substrings.any? { |s| line.includes?(s) }
-        effective_add_resource = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(fs.lines, line_index, original_line) : original_line
-        if ar_match = effective_add_resource.match(fs.add_resource_re)
-          router_name = ar_match[1]
-          arg_parts = split_python_call_args(ar_match[2])
-          unless arg_parts.empty?
-            resource_class = arg_parts[0].strip
-            resource_class = resource_class.split(".").last if resource_class.includes?(".")
-            if resource_class.matches?(/\A[A-Za-z_][A-Za-z0-9_]*\z/)
-              arg_parts[1..].each do |raw_part|
-                part = raw_part.strip
-                break if part.matches?(/\A#{PYTHON_VAR_NAME_REGEX}\s*=/) # keyword args terminate the URL list
-                url_match = part.match(/\A[rf]?['"]([^'"]*)['"]\z/)
-                next unless url_match
-                @class_views[router_name] ||= [] of ClassView
-                @class_views[router_name] << ClassView.new(
-                  line_index, fs.path, url_match[1], resource_class, "", [] of ::String, nil
-                )
-              end
-            end
-          end
-        end
+    private def record_resource(fs : SourceScan, call : Registration) : Nil
+      resource = call.args.first?.try(&.reference).try(&.split('.').last) || return
+      call.args[1..].each do |arg|
+        break if arg.keyword
+        url = arg.literal || next
+        (@class_views[call.receiver] ||= [] of ClassView) << ClassView.new(call.row, fs.path, url, resource, "", [] of ::String, nil)
       end
     end
 
-    # Apply each `register_blueprint(bp, url_prefix=...)` mount as the
-    # blueprint's prefix (it replaces the blueprint's own url_prefix),
-    # then resolve blueprints mounted on other blueprints. Runs after the
-    # whole walk because the registering file may be scanned before the
-    # file that declares the blueprint.
     private def resolve_blueprint_prefixes(state : BlueprintScanState) : Nil
       resolve_family_blueprint_prefixes(state)
     end
@@ -1070,9 +769,12 @@ module Analyzer::Python
       # Iterate through the routes and extract endpoints
       @routes.each do |router_name, router_info_list|
         router_info_list.each do |router_info|
-          line_index, path, route_path, extra_params = router_info
+          line_index, path, route_path = router_info.line, router_info.path, router_info.url
+          extra_params = router_info.methods
           lines = fetch_file_lines(path)
-          expect_params, class_def_index = extract_params_from_decorator(path, lines, line_index)
+          expect_params, _ = extract_params_from_decorator(path, lines, line_index)
+          class_def_index = router_info.definition
+          syntax = python_syntax(lines)
           api_instances = state.path_api_instances[path]
           namespace_prefix = state.namespace_prefixes[{path, router_name}]? ||
                              imported_declaration(path, router_name).try { |declaration| state.namespace_prefixes[declaration]? }
@@ -1091,42 +793,15 @@ module Analyzer::Python
             prefix = extract_namespace_prefix(parser, router_name, "")
           end
 
-          is_class_router = false
-          indent = lines[class_def_index].size - lines[class_def_index].lstrip.size
-          unless lines[class_def_index].lstrip.starts_with?("def ") || lines[class_def_index].lstrip.starts_with?("async def ")
-            if lines[class_def_index].lstrip.starts_with?("class ")
-              indent = lines[class_def_index].size - lines[class_def_index].lstrip.size
-              is_class_router = true
-            else
-              next # Skip if not a function and not a class
-            end
-          end
-
-          i = class_def_index
-          function_name_locations = Array(Tuple(Int32, ::String)).new
-          while i < lines.size
-            def_match = lines[i].match /(\s*)(async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/
-            if def_match
-              # Stop when the indentation is less than or equal to the class indentation
-              break if is_class_router && def_match[1].size <= indent
-
-              # Stop when the first function is found
-              function_name_locations << Tuple.new(i, def_match[3])
-              break unless is_class_router
-            end
-
-            # Stop when the next class definition is found
-            if is_class_router && i != class_def_index
-              class_match = lines[i].match /(\s*)class\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*/
-              if class_match
-                break if class_match[1].size <= indent
-              end
-            end
-
-            i += 1
-          end
-
-          function_name_locations.each do |_class_def_index, _function_name|
+          is_class_router = syntax.class_rows.has_key?(class_def_index)
+          members = if is_class_router
+                      syntax.methods_by_scope[class_def_index]? || next
+                    else
+                      [syntax.function_rows[class_def_index]? || next]
+                    end
+          members.each do |member|
+            _class_def_index = member.row
+            _function_name = member.name
             http_verb = HTTP_METHODS.find { |http_method| _function_name.downcase == http_method.downcase }
 
             if is_class_router
@@ -1147,16 +822,15 @@ module Analyzer::Python
               end
             end
 
-            codeblock = parse_code_block(lines[_class_def_index..])
-            next if codeblock.nil?
-            codeblock_lines = codeblock.split("\n")
+            codeblock_lines = lines[member.row..member.end_row]
+            codeblock = codeblock_lines.join('\n')
 
             # Get the HTTP method from the function name when it is not specified in the route decorator
             method = http_verb ? http_verb.upcase : "GET"
             # For class routers the per-method verb is authoritative; the
             # decorator's synthesized `methods=['GET']` default must not
             # override it (function routers still honour `methods=`).
-            method_extra_params = is_class_router ? "" : extra_params
+            method_extra_params = is_class_router ? [method] : extra_params
             (prefixes || [prefix]).flat_map { |p| get_endpoints(method, route_path, method_extra_params, codeblock_lines, p, path) }.each do |endpoint|
               details = Details.new(PathInfo.new(path, line_index + 1))
               endpoint.details = details
@@ -1324,41 +998,6 @@ module Analyzer::Python
       end
     end
 
-    # Apps routinely wrap `add_resource` in an `Api` subclass method so the
-    # registration also applies an app-specific prefix transform — redash's
-    # `add_org_resource` is the canonical example. Collect those wrapper
-    # method names (defined in this file) so `<api>.add_org_resource(...)`
-    # is treated like `add_resource`. Returns nil for the common case (no
-    # such wrapper) so callers can reuse the hoisted alias-free constants.
-    private def collect_resource_registrar_aliases(source : ::String) : Array(::String)?
-      return unless source.includes?(".add_resource(")
-      aliases = nil
-      lines = source.lines
-      lines.each_with_index do |line, idx|
-        def_match = line.match(RESOURCE_REGISTRAR_DEF_RE)
-        next unless def_match
-        name = def_match[2]
-        next if name == "add_resource"
-        def_indent = def_match[1].size
-        # Scan the bounded method body for a delegating `.add_resource(`.
-        j = idx + 1
-        while j < lines.size && j < idx + 40
-          body_line = lines[j]
-          stripped = body_line.strip
-          unless stripped.empty?
-            indent = body_line.size - body_line.lstrip.size
-            break if indent <= def_indent # left the method body
-            if stripped.includes?(".add_resource(")
-              (aliases ||= [] of ::String) << name
-              break
-            end
-          end
-          j += 1
-        end
-      end
-      aliases
-    end
-
     # A class in the base chain of a class view: its file, lines, `class`
     # line and indent.
     private record ClassLink, file : ::String, lines : Array(::String), def_index : Int32, indent : Int32
@@ -1512,18 +1151,6 @@ module Analyzer::Python
       return false if clean.matches?(ROUTE_REGISTRAR_RE)
 
       true
-    end
-
-    private def extract_flask_static_url_path(constructor_line : ::String) : ::String?
-      match = constructor_line.match(/(?:flask\.)?Flask\s*\((.*)\)\s*$/m)
-      return unless match
-
-      args = match[1]
-      return if args.match(/\bstatic_folder\s*=\s*None\b/)
-      return unless args.includes?("static_url_path")
-
-      static_url_match = args.match(/\bstatic_url_path\s*=\s*[rf]?['"]([^'"]+)['"]/)
-      static_url_match ? static_url_match[1] : nil
     end
 
     # Flask-AppBuilder composes a URL from a class-level base and the
@@ -2206,17 +1833,6 @@ module Analyzer::Python
       view_arg.matches?(DOTTED_REFERENCE_RE) ? view_arg : ""
     end
 
-    REQUEST_MEMBERSHIP_RE = /['"]([^'"]+)['"]\s+(?:not\s+)?in\s+request\.(\w+)\b/
-    # `helper(body, ("a", "b"))`: a JSON body handed to a call with a
-    # literal tuple or list of key names.
-    KEYS_CALL_RE = /(?<![\w.])([A-Za-z_][\w.]*)\(\s*([A-Za-z_]\w*)\s*,\s*[(\[]((?:\s*[rbu]?['"][^'"]*['"]\s*,?)+)[)\]]/
-    # `Form(request.form)`: a WTForms form bound to the posted form data.
-    FORM_BIND_RE = /(?<![\w.])([A-Za-z_][\w.]*)\(\s*(?:formdata\s*=\s*)?request\.form\b/
-    # `LoginForm()`: a Flask-WTF form binds the posted form data itself,
-    # unless handed its source (`formdata=None`, `request.args`).
-    FORM_CALL_RE  = /(?<![\w.])([A-Za-z_][\w.]*)\((?!(?:[^()\n]|\([^()\n]*\))*\bformdata\s*=)(?!\s*request\.)/
-    FORM_FIELD_RE = /^\s+([A-Za-z_]\w*)\s*=\s*(?:[A-Za-z_]\w*\.)*\w*Field\s*\(/
-
     # Request params the handler body reads through code it calls, judged
     # by that code's definition: a project function it calls by name that
     # reads `request.*` itself (redash's `order_results` reading
@@ -2226,34 +1842,29 @@ module Analyzer::Python
     # to `request.form`. One hop: the helper's own calls are not followed.
     private def indirect_request_params(codeblock_lines : Array(::String), path : ::String) : Array(Param)
       params = [] of Param
-      lines = fold_python_continuations(codeblock_lines)
-      json_vars = json_variable_names(lines)
-      helper_request_params(codeblock_lines.join("\n"), path, 0, Set(Tuple(::String, Int32)).new, params)
-      body = lines.map { |line| strip_python_comment(line) }.join("\n")
-      unless json_vars.empty?
-        body.scan(KEYS_CALL_RE) do |m|
-          next unless json_vars.includes?(m[2]) && reads_listed_keys?(path, m[1])
-          m[3].scan(/['"]([^'"]*)['"]/) { |k| params << Param.new(k[1], "", "json") }
+      body = codeblock_lines.join("\n")
+      syntax = Noir::PythonSourceIndex.parse(body)
+      json_vars = json_variable_names(syntax)
+      helper_request_params(body, path, 0, Set(Tuple(::String, Int32)).new, params)
+      forms = Set(::String).new
+      syntax.calls.each do |call|
+        first = call.args.first?.try(&.value)
+        if first && json_vars.includes?(first) && (keys = call.args[1]?.try(&.strings)) && reads_listed_keys?(path, call.callee)
+          keys.each { |key| params << Param.new(key, "", "json") }
+        end
+        if call.argument(0, "formdata").try(&.value) == "request.form"
+          forms << call.callee
+        elsif !call.keyword("formdata") && !first.try(&.starts_with?("request.")) && call.name[0]?.try(&.uppercase?) && flask_form?(path, call.callee)
+          forms << call.callee
         end
       end
-      forms = Set(::String).new
-      body.scan(FORM_BIND_RE) { |m| forms << m[1] } if body.includes?("request.form")
-      body.scan(FORM_CALL_RE) { |m| forms << m[1] if m[1].rpartition('.')[2][0]?.try(&.uppercase?) && flask_form?(path, m[1]) }
       forms.each do |form|
         form_lines, class_index, form_path = class_definition(path, form) || next
         # The fields of the form and of the project forms it inherits.
         class_view_chain(form_path, form_lines, class_index).each do |link|
-          _, header_end = python_class_header(link.lines, link.def_index)
-          body_indent = nil
-          link.lines[(header_end + 1)..].each do |line|
-            next if line.blank?
-            line_indent = line.size - line.lstrip.size
-            break if line_indent <= link.indent
-            # The form's own fields: a nested `class Meta:` is not one.
-            next unless line_indent == (body_indent ||= line_indent)
-            if field = line.match(FORM_FIELD_RE)
-              params << Param.new(field[1], "", "form")
-            end
+          Noir::PythonSourceIndex.parse(link.lines.join("\n")).calls.each do |call|
+            next unless call.scope == link.def_index && call.name.ends_with?("Field")
+            call.binding.try { |field| params << Param.new(field, "", "form") }
           end
         end
       end
@@ -2415,31 +2026,17 @@ module Analyzer::Python
     end
 
     # Names bound to the request's JSON body in `codeblock_lines`.
-    private def json_variable_names(codeblock_lines : Array(::String)) : Array(::String)
-      # Parse JSON variable names (e.g. data = json.loads(request.data), data = request.json).
-      # `request.get_data()` returns the same body bytes as `request.data`, with
-      # or without arguments such as `as_text=True`.
-      #
-      # The `(ident).*=` shape backtracks catastrophically over a long run of word
-      # characters (the trailing literal's required code unit is a plain letter, so
-      # PCRE2 can't pre-reject). Gate each regex on a cheap substring check so a
-      # multi-kilobyte line that lacks the marker never reaches the matcher.
-      json_variable_names = [] of ::String
-      codeblock_lines.each do |codeblock_line|
-        if codeblock_line.includes?("json.loads")
-          match = codeblock_line.match /([a-zA-Z_][a-zA-Z0-9_]*).*=\s*json\.loads\s*\(\s*(?:s\s*=\s*)?request\.(?:data\b|get_data\s*\()/
-          if !match.nil? && match.size == 2 && !json_variable_names.includes?(match[1])
-            json_variable_names << match[1]
-          end
-        end
-        if codeblock_line.includes?("request.json") || codeblock_line.includes?("request.get_json")
-          match = codeblock_line.match /([a-zA-Z_][a-zA-Z0-9_]*).*=\s*request\.(?:get_json\([^)]*\)|json)/
-          if !match.nil? && match.size == 2 && !json_variable_names.includes?(match[1])
-            json_variable_names << match[1]
-          end
-        end
+    private def json_variable_names(syntax : Noir::PythonSourceIndex) : Array(::String)
+      names = syntax.assignments.compact_map do |assignment|
+        assignment.name if assignment.receiver == "request.json" || assignment.receiver.starts_with?("request.get_json(")
       end
-      json_variable_names
+      syntax.calls.each do |call|
+        next unless call.callee == "json.loads"
+        value = call.argument(0, "s").try(&.reference)
+        next unless value.in?("request.get_data", "request.data")
+        call.binding.try { |binding| names << binding }
+      end
+      names.uniq!
     end
 
     private def extract_request_params(lines : Array(::String), method : ::String, path : ::String?) : Array(Param)
@@ -2454,30 +2051,30 @@ module Analyzer::Python
     # Extracts request parameters from a code block by detecting JSON variable
     # assignments and scanning for request.field access patterns.
     private def extract_request_params(codeblock_lines : Array(::String)) : Array(Param)
+      body = codeblock_lines.join("\n")
+      syntax = Noir::PythonSourceIndex.parse(body)
+      aliases = {} of ::String => ::String
+      json_variable_names(syntax).each { |name| aliases[name] = "json" }
+      syntax.assignments.each do |assignment|
+        receiver = assignment.receiver.partition(".to_dict(").first
+        next unless receiver.starts_with?("request.")
+        if field = REQUEST_PARAM_FIELDS[receiver.lchop("request.")]?
+          aliases[assignment.name] = field[1]
+        end
+      end
       params = [] of Param
-      if codeblock_lines.any?(&.includes?("get_json"))
-        Noir::TreeSitterPythonRouteExtractor.extract_request_params(codeblock_lines.join("\n"), "request", direct_json_method: "get_json").each do |name, type|
+      if body.includes?("get_json")
+        Noir::TreeSitterPythonRouteExtractor.extract_request_params(body, "request", direct_json_method: "get_json").each do |name, type|
           params << Param.new(name, "", type) if type == "json"
         end
       end
-
-      codeblock_lines = fold_python_continuations(codeblock_lines)
-      aliases = json_variable_names(codeblock_lines).map { |name| {name, "json"} } + request_field_aliases(codeblock_lines)
-
-      codeblock_lines.each do |codeblock_line|
-        next unless codeblock_line.includes?(" in request.")
-        # `"remember" in request.form`: a membership test reads the key.
-        codeblock_line.scan(REQUEST_MEMBERSHIP_RE) do |m|
-          if field = REQUEST_PARAM_FIELDS[m[2]]?
-            params << Param.new(m[1], "", field[1])
-          end
+      syntax.reads.each do |read|
+        type = aliases[read.receiver]?
+        if read.receiver.starts_with?("request.")
+          type = REQUEST_PARAM_FIELDS[read.receiver.lchop("request.")]?.try(&.[1])
         end
+        params << Param.new(read.key, "", type) if type
       end
-
-      # Parse declared parameters from request field access patterns.
-      # Patterns are precompiled in REQUEST_PARAM_FIELD_PATTERNS so this
-      # per-route loop never recompiles a PCRE2 regex.
-      codeblock_lines.each { |line| scan_request_reads(line, aliases, params) }
       params
     end
 
@@ -2577,63 +2174,12 @@ module Analyzer::Python
       return params, [lines.size - 1, codeline_index].min
     end
 
-    # Pull the explicit mount path off an `<api>.add_namespace(ns, "/x")`
-    # call (or `path="/x"` kwarg). `ns_line` is the space-stripped,
-    # paren-balanced call text. Returns nil when no positional path /
-    # `path=` is given, so the caller falls back to the Namespace's own
-    # `path=`/name. This is the authoritative mount point in flask-restx
-    # and overrides the namespace definition's default.
-    # Memoized `<api>.add_namespace(<ns>, ...)` patterns — the interpolated
-    # literal used to recompile on every occurrence, while the
-    # (api instance, namespace var) pairs of an app are a small set.
-    @@add_namespace_res = {} of ::String => Regex
-    @@add_namespace_mutex = Mutex.new
-
-    private def extract_add_namespace_path(ns_line : ::String, api_instance_name : ::String, ns_var : ::String) : ::String?
-      call_re = @@add_namespace_mutex.synchronize do
-        @@add_namespace_res["#{api_instance_name} #{ns_var}"] ||=
-          /#{Regex.escape(api_instance_name)}\.add_namespace\(#{Regex.escape(ns_var)},(.*)\)/
-      end
-      call_match = ns_line.match(call_re)
-      return unless call_match
-      args = call_match[1]
-      if kw = args.match /path=[rf]?['"]([^'"]*)['"]/
-        return kw[1]
-      end
-      if pos = args.match /^[rf]?['"]([^'"]*)['"]/
-        return pos[1]
-      end
-      nil
-    end
-
-    # Function to extract namespace from the parser and update the prefix
-    private def extract_namespace_prefix(parser : PythonParser, key : ::String, _prefix : ::String) : ::String
-      # Check if the parser's global variables contain the given key
-      if parser.@global_variables.has_key?(key)
-        gv = parser.@global_variables[key]
-
-        # If the global variable is of type "Namespace"
-        if gv.type == "Namespace"
-          # Extract namespace value from the global variable
-          namespace = gv.value.split("Namespace(", 2)[1]
-          if namespace.includes?("path=")
-            namespace = namespace.split("path=")[1].split(")")[0].split(",")[0]
-          else
-            namespace = namespace.split(",")[0].split(")")[0].strip
-          end
-
-          # Clean up the namespace string by removing surrounding quotes
-          if namespace.starts_with?("'") || namespace.starts_with?("\"")
-            namespace = namespace[1..]
-          end
-          if namespace.ends_with?("'") || namespace.ends_with?("\"")
-            namespace = namespace[..-2]
-          end
-
-          _prefix = File.join(_prefix, namespace)
-        end
-      end
-      _prefix
+    private def extract_namespace_prefix(parser : PythonParser, key : ::String, prefix : ::String) : ::String
+      variable = parser.@global_variables[key]? || return prefix
+      return prefix unless variable.type == "Namespace"
+      call = Noir::PythonSourceIndex.parse(variable.value).calls.find(&.name.==("Namespace")) || return prefix
+      namespace = call.args.find(&.keyword.==("path")).try(&.literal) || call.argument(0, "name").try(&.literal) || return prefix
+      File.join(prefix, namespace)
     end
   end
 end

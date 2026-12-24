@@ -450,7 +450,7 @@ src/miniparsers/postgres_ddl_parser.cr: def mask(content : String) : String
 src/miniparsers/postgres_ddl_parser.cr: private def each_statement(masked : String, &)
 src/miniparsers/postgres_ddl_parser.cr: private def column_list(statement : String) : Array(String)
 
-# python (5 / 6 / 16)
+# python (5 / 4 / 14)
 # Line helpers protect ordinary single/double quotes and escapes before #. Flask's local helper truncates and rstrips even inside quotes. The shared AST view handles triple strings and comments with file context. Argument splitters differ on independent vs shared bracket depth, escapes and preservation of empty slots.
 # Mask
 src/miniparsers/python_route_extractor_ts.cr: def mask_triple_quoted_strings(source : String, strip_comments : Bool = false) : String
@@ -462,13 +462,9 @@ src/tagger/framework_taggers/python/django_middleware_guard.cr: private def mw_m
 src/analyzer/analyzers/python/django.cr: private def python_close_paren_byte(bytes : Bytes, open : Int32) : Int32?
 src/analyzer/analyzers/python/django.cr: private def django_named_group_end(route : ::String, start_index : Int32) : Int32?
 src/analyzer/analyzers/python/django_view_registry.cr: private def matching_brace(text : ::String, open : Int32) : Int32?
-src/analyzer/analyzers/python/litestar.cr: private def python_call_body(source : ::String, open : Int32) : ::String?
-src/analyzer/analyzers/python/masonite.cr: private def matching_close(text : ::String, open_index : Int32, open_char : Char, close_char : Char) : Int32?
 src/tagger/framework_taggers/python/flask_auth.cr: private def call_arguments_after(code : String, index : Int32) : String?
 # Split
 src/analyzer/analyzers/python/django.cr: private def split_python_expression_terms(expression : ::String) : Array(::String)
-src/analyzer/analyzers/python/django_ninja.cr: private def split_python_arguments(args : ::String) : Array(::String)
-src/analyzer/analyzers/python/falcon.cr: private def split_python_arguments(args : ::String) : Array(::String)
 src/analyzer/analyzers/python/fastapi.cr: private def split_python_arguments(args : ::String) : Array(::String)
 src/analyzer/analyzers/python/fastapi.cr: private def split_python_expression(expression : ::String, delimiter : Char) : Array(::String)?
 src/analyzer/analyzers/python/fastapi.cr: private def split_python_top_level(input : ::String, delimiter : Char) : Array(::String)

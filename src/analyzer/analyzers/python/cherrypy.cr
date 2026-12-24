@@ -91,26 +91,10 @@ module Analyzer::Python
     # excluded from the body-less set even though it's a "read" verb.
     NON_BODY_VERBS = Set{"GET", "HEAD", "DELETE", "OPTIONS"}
 
-    MAX_DEPTH = 8
+    MAX_DEPTH      = 8
+    REQUEST_FIELDS = {"cherrypy.request.headers" => "header", "cherrypy.request.cookie" => "cookie",
+                      "cherrypy.request.json" => "json", "cherrypy.request.params" => "query"}
 
-    # Group 1 (optional `self.`) tells the class-body walk whether this is
-    # a bare class-attribute assignment or a `self.`-attribute assignment,
-    # which matters for scoping nested-router discovery (see `walk_class`).
-    CALL_ASSIGN_RE  = /^\s*(self\.)?([A-Za-z_]\w*)\s*=\s*((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\s*\(/
-    ALIAS_ASSIGN_RE = /^\s*(self\.)?([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*$/
-    # Whole-file variant (no self.-scoping needed): used only to resolve
-    # the object expression passed to quickstart()/tree.mount(), which is
-    # always a plain module-level assignment, never a `self.` attribute.
-    ROOT_VAR_CALL_ASSIGN_RE  = /^\s*([A-Za-z_]\w*)\s*=\s*((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\s*\(/
-    ROOT_VAR_ALIAS_ASSIGN_RE = /^\s*([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*$/
-    CLASS_DEF_RE             = /^\s*class\s+([A-Za-z_]\w*)\s*[\(:]/
-    DEF_RE                   = /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/
-    EXPOSE_DECO_RE           = /^@(?:cherrypy\.)?expose\b/
-
-    # Per-file/per-project caches, built once and shared across the whole
-    # walk so cross-file class resolution (imported nested resource
-    # classes, à la the Falcon analyzer) doesn't re-read/re-parse a file
-    # for every reference to it.
     class ProjectIndex
       getter class_registry = Hash(::String, Hash(::String, Int32)).new
       getter instance_registry = Hash(::String, Hash(::String, ::String)).new
@@ -128,7 +112,7 @@ module Analyzer::Python
         next unless content.includes?("cherrypy")
 
         reg.source_cache[path] = content
-        lines = Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(content, strip_comments: true).lines
+        lines = content.lines
         reg.lines_cache[path] = lines
         reg.class_registry[path] = collect_classes(lines)
         reg.instance_registry[path] = collect_instance_registry(lines)
@@ -157,7 +141,7 @@ module Analyzer::Python
         bare_root_var = root_expr.strip
         if !bare_root_var.empty? && !bare_root_var.includes?('(') && !bare_root_var.includes?('.')
           origin_source = reg.source_cache[origin_file]? || read_file_content(origin_file)
-          origin_lines = reg.lines_cache[origin_file] ||= Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(origin_source, strip_comments: true).lines
+          origin_lines = reg.lines_cache[origin_file] ||= origin_source.lines
           extra_attr_targets = collect_external_attr_assignments(origin_lines, bare_root_var)
         end
 
@@ -173,42 +157,12 @@ module Analyzer::Python
     # --- Root-object discovery -------------------------------------------
 
     private def find_root_calls(lines : Array(::String)) : Array(Tuple(::String, ::String))
-      calls = [] of Tuple(::String, ::String)
-
-      lines.each_with_index do |line, index|
-        next unless line.includes?("cherrypy.quickstart(") ||
-                    line.includes?("cherrypy.tree.mount(") ||
-                    line.includes?("cherrypy.Application(")
-
-        effective_line = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, index, line) : line
-        call_match = effective_line.match(/cherrypy\.(?:quickstart|tree\.mount|Application)\s*\((.*)\)\s*$/m)
-        next unless call_match
-
-        args = split_python_arguments(call_match[1])
-        next if args.empty?
-
-        root_expr = args[0].strip
-        next if root_expr.empty?
-
-        prefix = ""
-        if second = args[1]?
-          second = second.strip
-          if kw = second.match(/^script_name\s*=\s*(.+)$/m)
-            prefix = Helper.extract_python_string(kw[1]) || ""
-          elsif str = Helper.extract_python_string(second)
-            prefix = str
-          end
-        end
-        args.each do |arg|
-          if kw = arg.match(/^\s*script_name\s*=\s*(.+)$/m)
-            prefix = Helper.extract_python_string(kw[1]) || prefix
-          end
-        end
-
-        calls << {root_expr, prefix}
+      python_syntax(lines).calls.compact_map do |call|
+        next unless call.callee.in?("cherrypy.quickstart", "cherrypy.tree.mount", "cherrypy.Application")
+        root = call.argument(0, "root").try(&.value) || next
+        prefix = call.argument(1, "script_name").try(&.literal).to_s
+        {root, prefix}
       end
-
-      calls
     end
 
     # --- Cross-file class resolution --------------------------------------
@@ -252,7 +206,7 @@ module Analyzer::Python
       return if file_path.empty? || !File.exists?(file_path)
 
       source = reg.source_cache[file_path] ||= read_file_content(file_path)
-      lines = reg.lines_cache[file_path] ||= Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(source, strip_comments: true).lines
+      lines = reg.lines_cache[file_path] ||= source.lines
       classes = reg.class_registry[file_path] ||= collect_classes(lines)
       return unless start_line = classes[class_name]?
 
@@ -260,51 +214,24 @@ module Analyzer::Python
     end
 
     private def collect_classes(lines : Array(::String)) : Hash(::String, Int32)
-      classes = Hash(::String, Int32).new
-      lines.each_with_index do |line, index|
-        if m = line.match(CLASS_DEF_RE)
-          classes[m[1]] = index
-        end
-      end
-      classes
+      python_syntax(lines).classes.to_h { |klass| {klass.name, klass.row} }
     end
 
-    # `var = SomeClass(...)` (direct instantiation, class-body or
-    # `self.` attribute form) and `var = other_var` (aliasing an
-    # already-instantiated object) — used both to resolve the object
-    # passed to `quickstart`/`tree.mount` and to resolve `attr = existing`
-    # nested-router assignments inside a class body.
     private def collect_instance_registry(lines : Array(::String)) : Hash(::String, ::String)
-      registry = Hash(::String, ::String).new
-      lines.each do |line|
-        next if line.lstrip.starts_with?('#')
-
-        if m = line.match(ROOT_VAR_CALL_ASSIGN_RE)
-          registry[m[1]] = m[2]
-        elsif m = line.match(ROOT_VAR_ALIAS_ASSIGN_RE)
-          registry[m[1]] ||= m[2]
-        end
+      instances = {} of ::String => ::String
+      python_syntax(lines).assignments.each do |item|
+        next if item.name.includes?('.') || !item.kind.in?("identifier", "call")
+        instances[item.name] = item.value.partition('(').first.strip
       end
-      registry
+      instances
     end
 
-    # `<receiver>.<attr> = SomeClass(...)` at module level — the
-    # post-hoc composition style used by CherryPy's own tutorials
-    # (`root = HomePage(); root.joke = JokePage()`), as opposed to a
-    # class-body attribute or a `self.` assignment inside `__init__`.
     private def collect_external_attr_assignments(lines : Array(::String), receiver : ::String) : Array(Tuple(::String, ::String))
-      targets = [] of Tuple(::String, ::String)
-      re = /^\s*#{Regex.escape(receiver)}\.([A-Za-z_]\w*)\s*=\s*((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\s*\(/
-      lines.each do |line|
-        next if line.lstrip.starts_with?('#')
-        if m = line.match(re)
-          targets << {m[1], m[2]}
-        end
+      python_syntax(lines).assignments.compact_map do |item|
+        next unless item.name.starts_with?("#{receiver}.") && item.kind.in?("identifier", "call")
+        {item.name.lchop("#{receiver}."), item.value}
       end
-      targets
     end
-
-    # --- The traversal walk ------------------------------------------------
 
     private def walk_class(reg : ProjectIndex,
                            file_path : ::String,
@@ -320,78 +247,28 @@ module Analyzer::Python
       return unless visited.add?(key)
 
       source = reg.source_cache[file_path] ||= read_file_content(file_path)
-      lines = reg.lines_cache[file_path] ||= Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(source, strip_comments: true).lines
+      lines = reg.lines_cache[file_path] ||= source.lines
       return if class_start_line >= lines.size
 
-      class_indent = indent_level(lines[class_start_line])
-      class_level_expose_all = class_decorated_expose?(lines, class_start_line)
-
-      exposed_defs = Hash(Int32, ::String).new
-      attr_targets = [] of Tuple(::String, ::String)
-      header_region = true
-
-      # Nested-router discovery (`attr = SomeClass()`) is scoped to avoid
-      # mistaking an ordinary local variable inside a request handler for
-      # a router attribute: a bare `attr = SomeClass()` is only accepted
-      # directly in the class body (not inside any `def`), and a
-      # `self.attr = SomeClass()` form is only accepted inside `__init__`
-      # — the two idiomatic places CherryPy apps build the object tree.
-      current_def_name : ::String? = nil
-      current_def_indent : Int32? = nil
-
-      i = class_start_line + 1
-      while i < lines.size
-        line = lines[i]
-        stripped = line.lstrip
-
-        unless stripped.empty? || stripped.starts_with?('#')
-          break if indent_level(line) <= class_indent
-
-          if def_indent = current_def_indent
-            if indent_level(line) <= def_indent
-              current_def_name = nil
-              current_def_indent = nil
-            end
-          end
-
-          if def_match = stripped.match(DEF_RE)
-            header_region = false
-            method_name = def_match[1]
-            if class_level_expose_all && HTTP_VERB_NAMES.includes?(method_name)
-              exposed_defs[i] = method_name
-            end
-            current_def_name = method_name
-            current_def_indent = indent_level(line)
-          elsif stripped.match(EXPOSE_DECO_RE)
-            if (def_line = find_def_line(lines, i)) && (dm = lines[def_line].lstrip.match(DEF_RE))
-              exposed_defs[def_line] = dm[1]
-            end
-          elsif header_region && stripped.match(/^exposed\s*=\s*True\b/)
-            class_level_expose_all = true
-          end
-
-          in_init = current_def_name == "__init__"
-          at_class_level = current_def_name.nil?
-          if at_class_level || in_init
-            if attr_match = line.match(CALL_ASSIGN_RE)
-              self_prefixed = !attr_match[1]?.nil?
-              if (at_class_level && !self_prefixed) || (in_init && self_prefixed)
-                attr_targets << {attr_match[2], attr_match[3]}
-              end
-            elsif attr_match = line.match(ALIAS_ASSIGN_RE)
-              self_prefixed = !attr_match[1]?.nil?
-              if (at_class_level && !self_prefixed) || (in_init && self_prefixed)
-                attr_targets << {attr_match[2], attr_match[3]}
-              end
-            end
-          end
-        end
-
-        i += 1
+      syntax = python_syntax(lines)
+      expose = ->(row : Int32) { syntax.decorators[row]?.try(&.any?(&.in?("expose", "cherrypy.expose"))) }
+      expose_all = expose.call(class_start_line) || syntax.assignments.any? do |item|
+        item.scope == class_start_line && item.name == "exposed" && item.value == "True"
+      end
+      members = syntax.methods_by_scope[class_start_line]? || [] of Noir::PythonSourceIndex::Declaration
+      members.each do |member|
+        next unless expose.call(member.row) || (expose_all && HTTP_VERB_NAMES.includes?(member.name))
+        emit_endpoint(reg, file_path, source, lines, member.row, member.name, url_path, definition_base_path)
       end
 
-      exposed_defs.each do |exposed_def_line, exposed_method_name|
-        emit_endpoint(reg, file_path, source, lines, exposed_def_line, exposed_method_name, url_path, definition_base_path)
+      initializer = members.find(&.name.==("__init__")).try(&.row)
+      attr_targets = syntax.assignments.compact_map do |item|
+        next unless item.kind.in?("identifier", "call")
+        if item.scope == class_start_line && !item.name.includes?('.')
+          {item.name, item.value}
+        elsif initializer && item.scope == initializer && item.name.starts_with?("self.")
+          {item.name.lchop("self."), item.value}
+        end
       end
 
       attr_targets.concat(extra_attr_targets)
@@ -410,26 +287,6 @@ module Analyzer::Python
         walk_class(reg, target_file, target_start_line, child_path, depth + 1, definition_base_path, visited)
       end
     end
-
-    private def class_decorated_expose?(lines : Array(::String), class_start_line : Int32) : Bool
-      idx = class_start_line - 1
-      checked = 0
-      while idx >= 0 && checked < 8
-        stripped = lines[idx].lstrip
-        if stripped.empty?
-          idx -= 1
-          checked += 1
-          next
-        end
-        return true if stripped.match(EXPOSE_DECO_RE)
-        break unless stripped.starts_with?('@')
-        idx -= 1
-        checked += 1
-      end
-      false
-    end
-
-    # --- Endpoint emission ---------------------------------------------------
 
     private def emit_endpoint(reg : ProjectIndex,
                               file_path : ::String,
@@ -497,13 +354,14 @@ module Analyzer::Python
       optional_names.each { |name| endpoint.push_param(Param.new(name, "", kwarg_type)) }
       folded_query_names.each { |name| endpoint.push_param(Param.new(name, "", kwarg_type)) }
 
-      body = extract_function_body(lines, def_line)
+      function = python_syntax(lines).function_rows[def_line]
+      body = function.body
       extract_request_params(body, uses_kwargs, kwarg_type).each { |p| endpoint.push_param(p) }
 
       push_callees_from(
         endpoint,
         body,
-        def_line + 1,
+        function.body_row,
         file_path,
         definition_base_path: definition_base_path,
         source: source
@@ -521,31 +379,10 @@ module Analyzer::Python
     # dict, so it's reported as "query" (matching every other analyzer's
     # convention for an ambiguous combined accessor).
     private def extract_request_params(body : ::String, uses_kwargs : Bool, kwarg_type : ::String) : Array(Param)
-      params = [] of Param
-      seen = Set(::String).new
-      record = ->(name : ::String, type : ::String) do
-        key = "#{type}:#{name}"
-        params << Param.new(name, "", type) if seen.add?(key)
-      end
-
-      body.scan(/cherrypy\.request\.headers\s*\[\s*['"]([^'"]+)['"]\s*\]/) { |m| record.call(m[1], "header") }
-      body.scan(/cherrypy\.request\.headers\.get\s*\(\s*['"]([^'"]+)['"]/) { |m| record.call(m[1], "header") }
-      body.scan(/cherrypy\.request\.cookie\s*\[\s*['"]([^'"]+)['"]\s*\]/) { |m| record.call(m[1], "cookie") }
-      body.scan(/cherrypy\.request\.json\s*\[\s*['"]([^'"]+)['"]\s*\]/) { |m| record.call(m[1], "json") }
-      body.scan(/cherrypy\.request\.json\.get\s*\(\s*['"]([^'"]+)['"]/) { |m| record.call(m[1], "json") }
-      body.scan(/cherrypy\.request\.params\s*\[\s*['"]([^'"]+)['"]\s*\]/) { |m| record.call(m[1], "query") }
-      body.scan(/cherrypy\.request\.params\.get\s*\(\s*['"]([^'"]+)['"]/) { |m| record.call(m[1], "query") }
-
-      if uses_kwargs
-        body.scan(/(?:^|[^a-zA-Z0-9_])kwargs\s*\[\s*['"]([^'"]+)['"]\s*\]/) { |m| record.call(m[1], kwarg_type) }
-        body.scan(/(?:^|[^a-zA-Z0-9_])kwargs\.get\s*\(\s*['"]([^'"]+)['"]/) { |m| record.call(m[1], kwarg_type) }
-      end
-
-      params
-    end
-
-    private def indent_level(line : ::String) : Int32
-      line.size - line.lstrip.size
+      Noir::PythonSourceIndex.parse(body).reads.compact_map do |read|
+        type = uses_kwargs && read.receiver == "kwargs" ? kwarg_type : REQUEST_FIELDS[read.receiver]?
+        Param.new(read.key, "", type) if type
+      end.uniq! { |param| {param.name, param.param_type} }
     end
   end
 end

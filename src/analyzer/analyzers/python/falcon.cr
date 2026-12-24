@@ -1,5 +1,5 @@
 require "../../engines/python_engine"
-require "../../../utils/top_level_split"
+require "../../../miniparsers/python_request_fields"
 
 module Analyzer::Python
   class Falcon < PythonEngine
@@ -30,7 +30,8 @@ module Analyzer::Python
       "on_options" => "OPTIONS",
     }
 
-    @media_var_regex_cache = Hash(::String, Tuple(Regex, Regex)).new
+    ATTRIBUTES = {"params" => "query", "cookies" => "cookie", "media" => "json"}
+    GETTERS    = {"get_param" => "query", "get_header" => "header", "get_cookie_values" => "cookie"}
 
     def analyze
       parallel_python_sources do |path, current_base_path|
@@ -45,92 +46,29 @@ module Analyzer::Python
       source = read_file_content(path)
       return unless source.includes?("falcon")
       lines = source.lines
-      docstrings = Helper.docstring_line_flags(lines)
-      scan_lines = lines.map_with_index do |line, index|
-        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
-          ""
-        else
-          strip_python_comment(line)
-        end
-      end
-      return unless scan_lines.any?(&.includes?("falcon"))
-
-      routes = [] of Tuple(Int32, ::String, ::String, ::String)
-      classes = Hash(::String, Int32).new
-      resource_instances = Hash(::String, ::String).new
+      syntax = Noir::PythonSourceIndex.parse(source)
+      classes = syntax.classes.to_h { |klass| {klass.name, klass.row} }
+      resource_instances = {} of ::String => ::String
+      syntax.calls.each { |call| call.binding.try { |name| resource_instances[name] = call.callee } }
       import_map = find_imported_modules(definition_base_path, path, source)
       source_cache = Hash(::String, ::String).new
       source_cache[path] = source
       class_cache = Hash(::String, Hash(::String, Int32)).new
 
-      scan_lines.each_with_index do |line, line_index|
-        # Record class definitions for later responder lookup.
-        if class_match = line.match(/^\s*class\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*[\(:]/)
-          classes[class_match[1]] = line_index
+      syntax.calls.each do |call|
+        next if call.receiver.empty?
+        if call.name == "add_static_route"
+          static_path = call.argument(0, "prefix").try(&.literal) || next
+          details = Details.new(PathInfo.new(path, call.row + 1))
+          result << Endpoint.new(static_route_path(static_path), "GET", details)
+          next
         end
-
-        if instance_match = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)(?::[^=]+)?\s*=\s*((?:[a-zA-Z_][a-zA-Z0-9_]*\.)*[a-zA-Z_][a-zA-Z0-9_]*)\s*\(/)
-          instance_name = instance_match[1]
-          resource_ref = instance_match[2]
-          resource_instances[instance_name] = resource_ref
-        end
-
-        # `xxx.add_route('/path', ResourceClass(), suffix='item')`
-        #
-        # Multi-line variants:
-        #   app.add_route(
-        #     "/path",
-        #     ResourceClass(),
-        #   )
-        #
-        # Keyword variants (Falcon 2/3+):
-        #   app.add_route(uri_template="/path", resource=ResourceClass())
-        #
-        # Coalesce continuation lines so the path/class regex sees
-        # them on the same logical line, then run the existing
-        # positional regex *and* a keyword-form regex.
-        if line.includes?(".add_route") && line.includes?("(")
-          effective_line = python_paren_delta(line) > 0 ? join_until_python_call_closes(scan_lines, line_index, line) : line
-
-          route_match = effective_line.match(/\.add_route\s*\(\s*[rf]?['"]([^'"]*)['"]\s*,\s*((?:[a-zA-Z_][a-zA-Z0-9_]*\.)*[a-zA-Z_][a-zA-Z0-9_]*)/)
-          if route_match
-            route_path = route_match[1]
-            resource_ref = route_match[2]
-            suffix = ""
-            if suffix_match = effective_line.match(/suffix\s*=\s*['"]([^'"]*)['"]/)
-              suffix = suffix_match[1]
-            end
-            routes << {line_index, route_path, resource_ref, suffix}
-          else
-            # Keyword form. `uri_template=` / `path=` for the path
-            # (`path=` accepted because some Falcon helper APIs and
-            # older docs use it interchangeably); `resource=` for the
-            # responder.
-            kw_path_match = effective_line.match(/(?:uri_template|path)\s*=\s*[rf]?['"]([^'"]*)['"]/)
-            kw_resource_match = effective_line.match(/resource\s*=\s*((?:[a-zA-Z_][a-zA-Z0-9_]*\.)*[a-zA-Z_][a-zA-Z0-9_]*)/)
-            if kw_path_match && kw_resource_match
-              route_path = kw_path_match[1]
-              resource_ref = kw_resource_match[1]
-              suffix = ""
-              if suffix_match = effective_line.match(/suffix\s*=\s*['"]([^'"]*)['"]/)
-                suffix = suffix_match[1]
-              end
-              routes << {line_index, route_path, resource_ref, suffix}
-            end
-          end
-        end
-
-        if line.includes?(".add_static_route") && line.includes?("(")
-          effective_line = python_paren_delta(line) > 0 ? join_until_python_call_closes(scan_lines, line_index, line) : line
-          if static_path = extract_static_route_path(effective_line)
-            details = Details.new(PathInfo.new(path, line_index + 1))
-            result << Endpoint.new(static_route_path(static_path), "GET", details)
-          end
-        end
-      end
-
-      routes.each do |route_info|
-        line_index, route_path, resource_ref, suffix = route_info
+        next unless call.name == "add_route"
+        path_arg = call.argument(0, "uri_template") || call.argument(0, "path") || next
+        route_path = path_arg.literal || next
+        resource = call.argument(1, "resource") || next
+        resource_ref = resource.reference || next
+        suffix = call.args.find(&.keyword.==("suffix")).try(&.literal)
         resource_ref = resource_instances[resource_ref]? || resource_ref
         resolved_class = resolve_resource_class(
           resource_ref,
@@ -146,15 +84,14 @@ module Analyzer::Python
 
         class_path, class_source, class_lines, class_line = resolved_class
 
-        responder_name = suffix.empty? ? nil : suffix
         emit_endpoints_for_class(
           route_file_path: path,
           class_file_path: class_path,
           lines: class_lines,
           class_line: class_line,
           route_path: route_path,
-          route_line: line_index,
-          suffix: responder_name,
+          route_line: call.row,
+          suffix: suffix.presence,
           definition_base_path: definition_base_path,
           source: class_source
         )
@@ -171,46 +108,15 @@ module Analyzer::Python
                                          suffix : ::String?,
                                          definition_base_path : ::String,
                                          source : ::String)
-      class_indent = indent_level(lines[class_line])
-
-      i = class_line + 1
-      while i < lines.size
-        line = lines[i]
-        stripped = line.lstrip
-
-        unless stripped.empty? || stripped.starts_with?("#")
-          # Stop at any line that is not more indented than the class definition
-          # (next class, top-level def, module-level statement, etc.).
-          break if indent_level(line) <= class_indent
-
-          if def_match = line.match(/^\s*(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/)
-            method_name = def_match[1]
-            http_method = resolve_responder(method_name, suffix)
-            if http_method
-              codeblock = parse_code_block(lines[i..])
-              body_lines = codeblock ? codeblock.split("\n") : [] of ::String
-              params = extract_request_params(body_lines, http_method)
-              Noir::URLPath.params(route_path, Noir::URLPath::BRACE_WITH_CONSTRAINT).each { |p| params << p }
-
-              details = Details.new(PathInfo.new(route_file_path, route_line + 1))
-              endpoint = Endpoint.new(Noir::URLPath.normalize(route_path, Noir::URLPath::BRACE_TYPED_ASCII, rooted: false), http_method, params)
-              endpoint.details = details
-
-              push_callees_from(
-                endpoint,
-                codeblock || "",
-                i,
-                class_file_path,
-                definition_base_path: definition_base_path,
-                source: source
-              )
-
-              result << endpoint
-            end
-          end
-        end
-
-        i += 1
+      python_syntax(lines).methods_by_scope[class_line]?.try &.each do |function|
+        http_method = resolve_responder(function.name, suffix) || next
+        codeblock = lines[function.row..function.end_row].join('\n')
+        params = extract_request_params(codeblock, http_method)
+        params.concat(Noir::URLPath.params(route_path, Noir::URLPath::BRACE_WITH_CONSTRAINT))
+        details = Details.new(PathInfo.new(route_file_path, route_line + 1))
+        endpoint = Endpoint.new(Noir::URLPath.normalize(route_path, Noir::URLPath::BRACE_TYPED_ASCII, rooted: false), http_method, params, details)
+        push_callees_from(endpoint, codeblock, function.row, class_file_path, definition_base_path: definition_base_path, source: source)
+        result << endpoint
       end
     end
 
@@ -267,37 +173,10 @@ module Analyzer::Python
 
       source = source_cache[file_path] ||= read_file_content(file_path)
       lines = source.lines
-      classes = class_cache[file_path] ||= collect_classes(lines)
+      classes = class_cache[file_path] ||= python_syntax(lines).classes.to_h { |klass| {klass.name, klass.row} }
       return unless class_line = classes[class_name]?
 
       {file_path, source, lines, class_line}
-    end
-
-    private def collect_classes(lines : Array(::String)) : Hash(::String, Int32)
-      classes = Hash(::String, Int32).new
-      lines.each_with_index do |line, line_index|
-        if class_match = line.match(/^\s*class\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*[\(:]/)
-          classes[class_match[1]] = line_index
-        end
-      end
-      classes
-    end
-
-    private def extract_static_route_path(line : ::String) : ::String?
-      call_match = line.match(/\.add_static_route\s*\((.*)\)\s*$/m)
-      return unless call_match
-
-      args = split_python_arguments(call_match[1])
-      extract_python_keyword_string(args, "prefix") || args[0]?.try { |arg| Helper.extract_python_string(arg) }
-    end
-
-    # Delegates to the shared splitter. `Rules::SHARED_DEPTH_RAW`, not
-    # `Rules::PYTHON`: this loop counted `(`, `[` and `{` on ONE depth
-    # counter, which is observable on the unbalanced fragments the route
-    # regexes actually hand it — `"[a)b, c"` splits here, but would not
-    # under per-kind counters.
-    private def split_python_arguments(args : ::String) : Array(::String)
-      Noir::TopLevelSplit.split(args, ',', Noir::TopLevelSplit::Rules::SHARED_DEPTH_RAW)
     end
 
     private def static_route_path(route_path : ::String) : ::String
@@ -308,118 +187,24 @@ module Analyzer::Python
       normalized == "/" ? "/*" : "#{normalized}/*"
     end
 
-    # Memoized per media-variable name (`data`, `body`, ...): the patterns
-    # interpolate a discovered name so they can't be class constants, but
-    # responder bodies reuse the same few names across a whole project.
-    private def media_var_regexes(var : ::String) : Tuple(Regex, Regex)
-      @media_var_regex_cache[var] ||= begin
-        v = Regex.escape(var)
-        {/(?:^|[^a-zA-Z0-9_])#{v}\s*\[\s*['"]([^'"]+)['"]\s*\]/,
-         /(?:^|[^a-zA-Z0-9_])#{v}\.get\s*\(\s*['"]([^'"]+)['"]/}
-      end
-    end
-
-    private def extract_request_params(body_lines : Array(::String), http_method : ::String) : Array(Param)
-      docstrings = Helper.docstring_line_flags(body_lines)
-      body_lines = body_lines.map_with_index do |line, index|
-        if docstrings[index]? || line.lstrip.starts_with?("\"\"\"") || line.lstrip.starts_with?("'''")
-          ""
-        else
-          strip_python_comment(line)
+    private def extract_request_params(body : ::String, http_method : ::String) : Array(Param)
+      syntax = Noir::PythonSourceIndex.parse(body)
+      getters = GETTERS.dup
+      syntax.calls.each { |call| getters[call.name] = "query" if call.name.starts_with?("get_param_as_") }
+      fields = Noir::PythonRequestFields.extract(body, "req", ATTRIBUTES, getters)
+      if http_method.in?("GET", "HEAD", "OPTIONS")
+        fields.reject! { |_, type| type == "json" }
+      else
+        attributes = syntax.attributes.select(&.receiver.==("req")).map(&.name)
+        fields << {"body", "form"} if attributes.includes?("bounded_stream")
+        if attributes.includes?("get_media")
+          fields.concat(Noir::TreeSitterPythonRouteExtractor.extract_request_params(body, "req", direct_json_method: "get_media").select { |_, type| type == "json" })
+        end
+        if (attributes.includes?("media") || attributes.includes?("get_media")) && fields.none? { |_, type| type == "json" }
+          fields << {"body", "json"}
         end
       end
-      params = [] of Param
-      seen = Set(::String).new
-      media_vars = [] of ::String
-      media_access_seen = false
-      media_field_seen = false
-      body_method = http_method != "GET" && http_method != "HEAD" && http_method != "OPTIONS"
-
-      record = ->(name : ::String, type : ::String) do
-        key = "#{type}:#{name}"
-        params << Param.new(name, "", type) if seen.add?(key)
-      end
-
-      body_lines.each do |line|
-        line.scan(/([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:await\s+)?req\.media\b/) do |m|
-          media_vars << m[1] unless media_vars.includes?(m[1])
-          media_access_seen = true
-        end
-        line.scan(/([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:await\s+)?req\.get_media\s*\(/) do |m|
-          media_vars << m[1] unless media_vars.includes?(m[1])
-          media_access_seen = true
-        end
-        media_access_seen = true if line.matches?(/req\.media\b/) || line.matches?(/req\.get_media\s*\(/)
-      end
-
-      body_lines.each do |line|
-        # req.get_param("key"), req.get_param_as_int("key"), etc.
-        line.scan(/req\.get_param(?:_as_[a-zA-Z_]+)?\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          record.call(m[1], "query")
-        end
-        # req.params["key"] / req.params.get("key")
-        line.scan(/req\.params\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |m|
-          record.call(m[1], "query")
-        end
-        line.scan(/req\.params\.get\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          record.call(m[1], "query")
-        end
-
-        # req.get_header("X-Foo")
-        line.scan(/req\.get_header\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          record.call(m[1], "header")
-        end
-
-        # req.cookies["name"] / req.cookies.get("name")
-        line.scan(/req\.cookies\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |m|
-          record.call(m[1], "cookie")
-        end
-        line.scan(/req\.cookies\.get\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          record.call(m[1], "cookie")
-        end
-        line.scan(/req\.get_cookie_values\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          record.call(m[1], "cookie")
-        end
-
-        # req.media["name"] / req.media.get("name") and variables assigned
-        # from req.media / await req.get_media().
-        if body_method
-          line.scan(/req\.media\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |m|
-            media_field_seen = true
-            record.call(m[1], "json")
-          end
-          line.scan(/req\.media\.get\s*\(\s*['"]([^'"]+)['"]/) do |m|
-            media_field_seen = true
-            record.call(m[1], "json")
-          end
-          media_vars.each do |var|
-            # The var name is a necessary substring for either pattern.
-            next unless line.includes?(var)
-            bracket_re, get_re = media_var_regexes(var)
-            line.scan(bracket_re) do |m|
-              media_field_seen = true
-              record.call(m[1], "json")
-            end
-            line.scan(get_re) do |m|
-              media_field_seen = true
-              record.call(m[1], "json")
-            end
-          end
-        end
-
-        # req.bounded_stream — raw body, treat as form for write methods.
-        if line.includes?("req.bounded_stream")
-          record.call("body", "form") if body_method
-        end
-      end
-
-      record.call("body", "json") if body_method && media_access_seen && !media_field_seen
-
-      params
-    end
-
-    private def indent_level(line : ::String) : Int32
-      line.size - line.lstrip.size
+      fields.uniq.map { |name, type| Param.new(name, "", type) }
     end
   end
 end

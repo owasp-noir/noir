@@ -18,8 +18,6 @@ module Analyzer::Python
 
     TAGGER = "frappe_analyzer"
     TRUTHY = %w[True 1]
-    # `frappe.form_dict.member` — attribute reads of the request dict.
-    FORM_DICT_ATTR_RE = /\bfrappe\.(?:local\.)?form_dict\.([A-Za-z_]\w*)\b(?!\s*\()/
 
     private def analyze_file(path : ::String, base_path : ::String) : Array(Endpoint)?
       source = read_file_content(path)
@@ -30,7 +28,7 @@ module Analyzer::Python
       endpoints = [] of Endpoint
       Noir::TreeSitterPythonRouteExtractor.extract_decorations(source, ["frappe"], {"whitelist" => "GET"}, pathless: true).each do |deco|
         def_line = deco.def_line
-        next if deco.attribute_name != "whitelist" || def_line < 0 || lines[def_line].starts_with?(/\s/)
+        next if deco.attribute_name != "whitelist" || def_line < 0 || python_syntax(lines).function_rows[def_line]?.try(&.scope)
 
         mod ||= module_name(path)
         url = "/api/method/#{mod}.#{deco.def_name}"
@@ -42,7 +40,10 @@ module Analyzer::Python
 
         body = extract_function_body(lines, def_line)
         arg_names = handler_kwarg_names(lines, def_line, body, ["frappe.form_dict", "frappe.local.form_dict"])
-        body.scan(FORM_DICT_ATTR_RE) { |m| arg_names << m[1] unless arg_names.includes?(m[1]) }
+        Noir::PythonSourceIndex.parse(body).attributes.each do |attr|
+          next if attr.invoked || !attr.receiver.in?("frappe.form_dict", "frappe.local.form_dict")
+          arg_names << attr.name unless arg_names.includes?(attr.name)
+        end
         callees = build_callees_from(body, def_line + 1, path, definition_base_path: base_path, source: source)
         requires = access(guest, guest_unread?(deco.keywords["allow_guest"]?, lines[deco.decorator_line]),
           body, lines[(deco.decorator_line + 1)...def_line])

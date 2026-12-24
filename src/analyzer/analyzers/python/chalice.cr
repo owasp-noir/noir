@@ -19,7 +19,6 @@ module Analyzer::Python
     # handlers (`@app.lambda_function`, `@app.schedule`, event sources) are
     # not routes.
 
-    ALIAS_RE      = /\b([A-Za-z_]\w*)\s*=\s*(?:\w+\.)*current_request\b(?!\s*\.)/
     REQUEST_ATTRS = {"query_params" => "query", "json_body" => "json", "headers" => "header"}
     TAGGER        = "chalice_analyzer"
 
@@ -44,7 +43,9 @@ module Analyzer::Python
 
         body, callees = handler_body(lines, deco.def_line, path, base_path, source)
         params = Noir::URLPath.params(deco.path, Noir::URLPath::BRACE_IDENT)
-        params.concat(request_params(body, "current_request", ALIAS_RE, REQUEST_ATTRS))
+        Noir::PythonRequestFields.extract(body, "current_request", REQUEST_ATTRS).each do |name, type|
+          params << Param.new(name, "", type)
+        end
 
         settings = [] of ::String
         if (authorizer = deco.keywords["authorizer"]?) && authorizer != "None"

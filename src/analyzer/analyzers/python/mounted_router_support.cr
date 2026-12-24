@@ -1,3 +1,4 @@
+require "../../../miniparsers/python_request_fields"
 require "../../../miniparsers/python_route_extractor_ts"
 require "../../engines/python_engine"
 require "./python_helper"
@@ -45,7 +46,7 @@ module Analyzer::Python
 
     private def string_constant(source : ::String, name : ::String) : ::String?
       return unless name.matches?(/\A[A-Za-z_]\w*\z/)
-      source.match(/^#{name}\s*(?::[^=\n]+)?=\s*[rRuU]?(["'])([^"'\n]*)\1/m).try(&.[2])
+      Noir::TreeSitterPythonRouteExtractor.module_string_constants(source)[name]?
     end
 
     # Imports resolved from the scan base, then from the file's own
@@ -75,49 +76,14 @@ module Analyzer::Python
       end
     end
 
-    # The decorated handler's body (comments stripped, for param scans) and
+    # The decorated handler's body and
     # its callees.
     private def handler_body(lines : Array(::String), def_line : Int32, path : ::String,
                              base_path : ::String, source : ::String) : Tuple(::String, Array(Callee))
       return {"", [] of Callee} if def_line < 0
       body = extract_function_body(lines, def_line)
       callees = build_callees_from(body, def_line + 1, path, definition_base_path: base_path, source: source)
-      {body.lines.map { |line| strip_python_comment(line) }.join('\n'), callees}
-    end
-
-    # `<accessor>.<attr>.get("k")` / `["k"]` reads (also through a local
-    # alias of the accessor), typed by `attrs`; a bare `.json_body` read with
-    # no keyed access becomes one `body` JSON param.
-    # `x.query_params or {}`: Chalice leaves an absent query dict as `None`.
-    OR_EMPTY_RE   = /\(\s*((?:\w+\.)*\w+)\s+or\s+\{\s*\}\s*\)/
-    ATTR_ALIAS_RE = /\b([A-Za-z_]\w*)\s*=\s*((?:\w+\.)*\w+)\.(\w+)\s*(?:or\s*\{\s*\}\s*)?$/m
-    JSON_BODY_RE  = /\b((?:\w+\.)*\w+)\.json_body\b/
-
-    private def request_params(body : ::String, accessor : ::String, alias_re : Regex,
-                               attrs : Hash(::String, ::String)) : Array(Param)
-      return [] of Param unless body.includes?(accessor)
-      readers = [accessor]
-      body.scan(alias_re) { |m| readers << m[1] }
-      reads_from = ->(receiver : ::String) { readers.any? { |r| receiver == r || receiver.ends_with?(".#{r}") } }
-      body = body.gsub(OR_EMPTY_RE, "\\1")
-      # `params = app.current_request.query_params`: the alias reads `attr`.
-      attr_aliases = {} of ::String => ::String
-      body.scan(ATTR_ALIAS_RE) do |m|
-        type = attrs[m[3]]?
-        attr_aliases[m[1]] = type if type && reads_from.call(m[2])
-      end
-      params = [] of Param
-      body.scan(PythonEngine::DICT_READ_RE) do |m|
-        receiver, _, attr = m[1].rpartition('.')
-        type = attr_aliases[m[1]]? || (attrs[attr]?.try { |t| t if reads_from.call(receiver) })
-        params << Param.new(m[2]? || m[3], "", type) if type
-      end
-      if body.includes?(".json_body") && params.none? { |p| p.param_type == "json" }
-        has_body = false
-        body.scan(JSON_BODY_RE) { |match| has_body = true if reads_from.call(match[1]) }
-        params << Param.new("body", "", "json") if has_body
-      end
-      params
+      {body, callees}
     end
 
     private def emit_mounted_routes(scans : Array(FileScan)) : Nil

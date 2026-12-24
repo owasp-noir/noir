@@ -1,3 +1,4 @@
+require "../../../miniparsers/python_registration_extractor"
 require "../../engines/python_engine"
 require "../../../miniparsers/python_method_guard"
 require "json"
@@ -396,7 +397,7 @@ module Analyzer::Python
       end
 
       list_start = content.index(list) || 0
-      extract_route_mappings(list).each do |route, view, _offset|
+      extract_route_mappings(list, content).each do |route, view, _offset|
         url = join_url_parts(prefix, normalize_django_route(route))
         line = route.empty? ? nil : content.index(route, list_start).try { |idx| content[0, idx].count('\n') + 1 }
         if router = view.index("URLRouter(")
@@ -614,7 +615,7 @@ module Analyzer::Python
           endpoints.concat extract_drf_router_endpoints_for_router(django_urls, "", router_name, drf_router_registrations,
             package_map, import_aliases, route_path)
         end
-        extract_route_mappings(urlpatterns_content).each do |route_mapping|
+        extract_route_mappings(urlpatterns_content, original_content).each do |route_mapping|
           route, view, offset, verb = route_mapping
           entry_path = route_entry_path(route_path, list_line, offset)
           route = normalize_django_route(route)
@@ -979,7 +980,7 @@ module Analyzer::Python
           next
         end
 
-        if term.matches?(/\b(?:url|path|re_path)\s*\(/)
+        if term.includes?('(') && !Noir::PythonRegistrationExtractor.django_mappings(term, lines.join('\n')).empty?
           contents << term
           next
         end
@@ -1338,7 +1339,7 @@ module Analyzer::Python
       endpoints = [] of Endpoint
 
       list_line = list_start_line(read_file_content(current_app_config_path), pattern_content)
-      extract_route_mappings(pattern_content).each do |route_mapping|
+      extract_route_mappings(pattern_content, read_file_content(current_app_config_path)).each do |route_mapping|
         route, view, offset, verb = route_mapping
         entry_path = route_entry_path(route_path, list_line, offset)
         route = normalize_django_route(route)
@@ -1445,32 +1446,9 @@ module Analyzer::Python
       nil
     end
 
-    # Argument lists of each top-level `url|path|re_path|register(...)` call
-    # in `text`. A call nested in another's arguments (an inline
-    # `include([...])` body) is skipped here and read when that include is
-    # expanded. Scans bytes: every delimiter is ASCII, so UTF-8 is safe and
-    # each call costs one forward pass.
-    # `url|path|re_path|register(`, or a project wrapper named `*_path(`
-    # (Zulip's `rest_path`); group 1 is set for the wrapper.
-    ROUTE_CALL_RE = /\b(?:url|path|re_path|register|([A-Za-z_]\w*_path))\s*\(/
     # `rest_path("users/me", GET=get_me, PATCH=update_me)`: the keyword
     # names the verb, its value the view serving it.
     VERB_KEYWORD_RE = /\A\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*=(?!=)\s*(.+)\z/m
-
-    # `{args, wrapper?}` per top-level route call in `text`.
-    private def route_call_args(text : ::String) : Array(Tuple(Array(::String), Bool))
-      calls = [] of Tuple(Array(::String), Bool)
-      bytes = text.to_slice
-      pos = 0
-      while call = ROUTE_CALL_RE.match_at_byte_index(text, pos)
-        open = call.byte_end(0) - 1
-        close = python_close_paren_byte(bytes, open)
-        break unless close
-        calls << {split_python_arguments(text.byte_slice(open + 1, close - open - 1)), !call[1]?.nil?}
-        pos = close + 1
-      end
-      calls
-    end
 
     # A wrapper route serves each verb's view for that verb only.
     private def with_route_verb(endpoints : Array(Endpoint), verb : ::String?) : Array(Endpoint)
@@ -1510,93 +1488,69 @@ module Analyzer::Python
     # `{route, view, line offset}` per `path|re_path|url(...)` entry in
     # `content`; the offset is the entry's 0-based line within `content`,
     # for `route_entry_path` to turn into a file line.
-    private def extract_route_mappings(content : ::String) : Array(Tuple(::String, ::String, Int32, ::String?))
+    private def extract_route_mappings(content : ::String, source : ::String = content) : Array(Tuple(::String, ::String, Int32, ::String?))
       mappings = [] of Tuple(::String, ::String, Int32, ::String?)
-      # Comments go first: a commented-out `path(...)` or a `(` in a
-      # trailing comment would otherwise be read as code once lines are
-      # joined into one logical call.
-      lines = content.split("\n").map { |line| strip_python_comment(line) }
-      # Last line of the call just read: every top-level call on it is
-      # already mapped, and a call nested in its arguments (an inline
-      # `include([...])` or Channels `URLRouter([...])` body, however its
-      # brackets wrap) is read when that include is expanded.
-      skip_through = -1
-      # `i18n_patterns(path(...), ...)` serves everything it holds under a
-      # language-code segment (`/en/basket/`); `{lang}` stands for it.
-      # With `prefix_default_language=False`, Django also serves a bare default-language path. Only
-      # the prefixed path is emitted.
       i18n = content.lstrip.starts_with?("i18n_patterns")
+      Noir::PythonRegistrationExtractor.django_mappings(content, source).each do |mapping|
+        args = mapping.call.args.map(&.text)
+        index = mapping.call.row
+        wrapper = mapping.wrapper
+        next if args.size < 2
 
-      lines.each_with_index do |line, index|
-        next if index <= skip_through
-        next if line.lstrip.starts_with?("#")
-        next unless line.matches?(ROUTE_CALL_RE)
-
-        logical_line, call_end = python_paren_delta(line) > 0 ? python_call_span(lines, index, line) : {line, index}
-        mapped_before = mappings.size
-
-        # One line can hold several sibling calls (`[path('a', v), path('b', w)]`,
-        # or an inline `include([...])` body), so read every top-level call.
-        route_call_args(logical_line).each do |args, wrapper|
-          next if args.size < 2
-
-          # A wrapper without verb keywords (`distill_path("about/", view)`)
-          # reads like `path(...)`.
-          verbs = wrapper ? args.compact_map(&.match(VERB_KEYWORD_RE)) : [] of Regex::MatchData
-          unless verbs.empty?
-            next unless route = Helper.extract_python_string(args[0])
-            route = "{lang}/#{route.lchop('^')}" if i18n
-            verbs.each do |keyword|
-              view = keyword[2].strip
-              # Zulip's `POST=(view, {"allow_anonymous_user_web"})`.
-              view = split_python_arguments(view[1...-1]).first?.try(&.strip) || view if view.starts_with?('(') && view.ends_with?(')')
-              mappings << {route, view, index, keyword[1]}
-            end
-            next
-          end
-
-          view_expr = extract_python_keyword_expression(args, "view")
-          view_expr ||= args[1]?.try do |candidate|
-            if keyword_view = candidate.match(/^\s*view\s*=\s*(.+)$/m)
-              keyword_view[1].strip
-            else
-              candidate.strip
-            end
-          end
-          view_expr ||= ""
-
-          route = Helper.extract_python_string(args[0])
-          route ||= extract_python_keyword_string(args, "route")
-          route ||= extract_python_keyword_string(args, "regex")
-
-          # A route prefix that isn't a string literal — the canonical shape is
-          # a deployment sub-path pulled from settings, e.g. NetBox's root
-          # urlconf, which is nothing but
-          # `urlpatterns = [path(settings.BASE_PATH, include(_patterns))]`.
-          # Skipping the whole entry threw away not just the prefix but every
-          # route the `include()` mounts: NetBox's entire URL tree hung off
-          # that one line, so the ROOT_URLCONF pass returned zero and the
-          # orphan-urlconf fallback re-derived each app's routes app-relative,
-          # dropping the `/api/<app>/` mount that distinguishes the REST API
-          # from the web UI.
-          #
-          # Mounting the subtree at the empty prefix is the right recovery:
-          # these settings-driven prefixes are empty in the default deployment
-          # (BASE_PATH is `''` unless the operator serves NetBox under a
-          # sub-path), so the paths are exactly right far more often than not,
-          # and a missing leading segment is a much smaller error than a
-          # missing API. The tolerance is deliberately limited to `include()`
-          # views: for a leaf `path(some_var, view)` there is no subtree to
-          # rescue, and guessing `/` for it would invent an endpoint.
-          route ||= "" if view_expr.matches?(/\binclude\s*\(/)
-          next unless route
-
-          # Only `^` goes: `normalize_django_route` still reads the `$`.
+        # A wrapper without verb keywords (`distill_path("about/", view)`)
+        # reads like `path(...)`.
+        verbs = wrapper ? args.compact_map(&.match(VERB_KEYWORD_RE)) : [] of Regex::MatchData
+        unless verbs.empty?
+          next unless route = Helper.extract_python_string(args[0])
           route = "{lang}/#{route.lchop('^')}" if i18n
-          mappings << {route, view_expr, index, nil}
+          verbs.each do |keyword|
+            view = keyword[2].strip
+            # Zulip's `POST=(view, {"allow_anonymous_user_web"})`.
+            view = split_python_arguments(view[1...-1]).first?.try(&.strip) || view if view.starts_with?('(') && view.ends_with?(')')
+            mappings << {route, view, index, keyword[1]}
+          end
+          next
         end
 
-        skip_through = call_end if mappings.size > mapped_before
+        view_expr = extract_python_keyword_expression(args, "view")
+        view_expr ||= args[1]?.try do |candidate|
+          if keyword_view = candidate.match(/^\s*view\s*=\s*(.+)$/m)
+            keyword_view[1].strip
+          else
+            candidate.strip
+          end
+        end
+        view_expr ||= ""
+
+        route = Helper.extract_python_string(args[0])
+        route ||= extract_python_keyword_string(args, "route")
+        route ||= extract_python_keyword_string(args, "regex")
+
+        # A route prefix that isn't a string literal — the canonical shape is
+        # a deployment sub-path pulled from settings, e.g. NetBox's root
+        # urlconf, which is nothing but
+        # `urlpatterns = [path(settings.BASE_PATH, include(_patterns))]`.
+        # Skipping the whole entry threw away not just the prefix but every
+        # route the `include()` mounts: NetBox's entire URL tree hung off
+        # that one line, so the ROOT_URLCONF pass returned zero and the
+        # orphan-urlconf fallback re-derived each app's routes app-relative,
+        # dropping the `/api/<app>/` mount that distinguishes the REST API
+        # from the web UI.
+        #
+        # Mounting the subtree at the empty prefix is the right recovery:
+        # these settings-driven prefixes are empty in the default deployment
+        # (BASE_PATH is `''` unless the operator serves NetBox under a
+        # sub-path), so the paths are exactly right far more often than not,
+        # and a missing leading segment is a much smaller error than a
+        # missing API. The tolerance is deliberately limited to `include()`
+        # views: for a leaf `path(some_var, view)` there is no subtree to
+        # rescue, and guessing `/` for it would invent an endpoint.
+        route ||= "" if view_expr.matches?(/\binclude\s*\(/)
+        next unless route
+
+        # Only `^` goes: `normalize_django_route` still reads the `$`.
+        route = "{lang}/#{route.lchop('^')}" if i18n
+        mappings << {route, view_expr, index, nil}
       end
 
       mappings
@@ -1925,7 +1879,7 @@ module Analyzer::Python
         endpoints.concat extract_drf_router_endpoints_for_router(django_urls, mount_route, router_name, drf_router_registrations,
           package_map, import_aliases, route_path)
       end
-      extract_route_mappings(pattern_content).each do |route_mapping|
+      extract_route_mappings(pattern_content, read_file_content(django_urls.filepath)).each do |route_mapping|
         route, view, offset, verb = route_mapping
         entry_path = route_entry_path(route_path, list_line, offset)
         route = normalize_django_route(route)

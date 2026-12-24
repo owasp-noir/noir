@@ -20,77 +20,8 @@ module Analyzer::Python
       "headers" => {nil, "header"},
     }
 
-    # `extract_request_params` runs once per route and used to rebuild
-    # two PCRE2 patterns per request field on every call (8 fields × 2 =
-    # 16 regex compilations per endpoint). PCRE2 JIT-compilation of an
-    # interpolated regex literal is ~3µs and dominated Flask scan time
-    # (profiling: ~50% of the analyzer). The field names are a fixed set,
-    # so precompile the access patterns once here and reuse them.
-    # Tuple shape: {noir_param_type, bracket_access_regex, get_access_regex}
-    # The get-access pattern accepts `.get(` and `.getlist(`: Werkzeug's
-    # request MultiDicts (`request.args`, `request.form`, …) expose
-    # `getlist("key")` as the standard accessor for repeated keys
-    # (`?tag=a&tag=b`), and it reads the same first string argument as the
-    # key — so `.get(?:list)?` captures both without a separate pattern.
-    REQUEST_PARAM_FIELD_PATTERNS = REQUEST_PARAM_FIELDS.map do |field_name, tuple|
-      {
-        tuple[1],
-        Regex.new("request\\.#{field_name}\\[[rf]?['\"]([^'\"]*)['\"]\\]"),
-        Regex.new("request\\.#{field_name}\\.get(?:list)?\\([rf]?['\"]([^'\"]*)['\"]"),
-      }
-    end
-
     @file_content_cache = Hash(::String, ::String).new
     @parsers = Hash(::String, PythonParser).new
-
-    # JSON-variable access patterns interpolate a discovered (dynamic but
-    # low-cardinality) identifier, so they can't be hoisted to constants —
-    # memoize them per variable name instead.
-    @json_param_regex_cache = Hash(::String, Tuple(Regex, Regex)).new
-
-    private def json_param_regexes(json_variable_name : ::String) : Tuple(Regex, Regex)
-      @json_param_regex_cache[json_variable_name] ||= {
-        # Not `request.args[...]` for a variable named `args`.
-        /(?<![\w.])#{Regex.escape(json_variable_name)}\[[rf]?['"]([^'"]*)['"]\]/,
-        /(?<![\w.])#{Regex.escape(json_variable_name)}\.get(?:list)?\([rf]?['"]([^'"]*)['"]/,
-      }
-    end
-
-    # `data = request.form` (or `await request.form`, `.to_dict()`,
-    # `request.form or {}`): reads through `data[...]` / `data.get(...)` are
-    # that field's params. Not `name = request.form.get("name")`, which binds
-    # one value, nor a `form=request.form` keyword argument.
-    REQUEST_FIELD_ALIAS_RE = /\A\s*([a-zA-Z_]\w*)\s*(?::[^=]+)?=\s*(?:await\s+)?request\.(form|args|values|files|headers|cookies)(?:\.to_dict\([^)]*\))?(?![\w.\[(]|\s+[.\[(])/
-
-    # `request.form["a"]` / `request.form.get("b")` reads on `line`, and the
-    # same reads through each `{variable, param_type}` alias (a JSON body
-    # variable, `data = request.form`). Bracket and `.get` reads both count:
-    # `"{} {}".format(data["a"], data.get("b"))` reads two fields.
-    # (Alias regexes are memoized in @json_param_regex_cache: they
-    # interpolate a discovered identifier so they can't be consts.)
-    private def scan_request_reads(line : ::String, aliases : Array(Tuple(::String, ::String)), params : Array(Param))
-      REQUEST_PARAM_FIELD_PATTERNS.each do |param_type, bracket_re, get_re|
-        line.scan(bracket_re) { |m| params << Param.new(m[1], "", param_type) }
-        line.scan(get_re) { |m| params << Param.new(m[1], "", param_type) }
-      end
-      aliases.each do |name, param_type|
-        bracket_re, get_re = json_param_regexes(name)
-        line.scan(bracket_re) { |m| params << Param.new(m[1], "", param_type) }
-        line.scan(get_re) { |m| params << Param.new(m[1], "", param_type) }
-      end
-    end
-
-    # `{variable, param_type}` for each such alias in `codeblock_lines`.
-    private def request_field_aliases(codeblock_lines : Array(::String)) : Array(Tuple(::String, ::String))
-      aliases = [] of Tuple(::String, ::String)
-      codeblock_lines.each do |line|
-        next unless line.includes?("request.")
-        if m = line.match(REQUEST_FIELD_ALIAS_RE)
-          aliases << {m[1], REQUEST_PARAM_FIELDS[m[2]][1]}
-        end
-      end
-      aliases.uniq
-    end
 
     # Fetch file content, preferring the detector-populated global
     # cache. The per-analyzer `@file_content_cache` is kept on top to
@@ -128,21 +59,18 @@ module Analyzer::Python
     # Build endpoints from a single route decoration: split on declared
     # `methods=[...]`, default to `method`, run the analyzer's own
     # parameter extractor over the lines reachable for each verb.
-    def get_endpoints(method : ::String, route_path : ::String, extra_params : ::String, codeblock_lines : Array(::String), prefix : ::String, path : ::String? = nil)
+    def get_endpoints(method : ::String, route_path : ::String, extra_params : ::String | Array(::String), codeblock_lines : Array(::String), prefix : ::String, path : ::String? = nil)
       endpoints = [] of Endpoint
-      methods = [] of ::String
 
       # `route("")` is the prefix itself: no slash is added.
       if !prefix.ends_with?("/") && !route_path.starts_with?("/") && !route_path.empty?
         prefix = "#{prefix}/"
       end
 
-      methods_match = extra_params.match /methods\s*=\s*(.*)/
-      if !methods_match.nil? && methods_match.size == 2
-        methods_match[1].scan(/['"]([^'"]*)['"']/) do |m|
-          method_name = m[1].upcase
-          methods << method_name if PythonEngine::HTTP_METHODS.any? { |hm| hm.upcase == method_name }
-        end
+      if extra_params.is_a?(Array(::String))
+        methods = extra_params.select { |verb| PythonEngine::HTTP_METHODS.includes?(verb.downcase) }
+      else
+        methods = Noir::PythonSourceIndex.parse("route(#{extra_params})").calls.first?.try(&.methods) || [] of ::String
       end
       methods << method.upcase if methods.empty?
 
@@ -422,12 +350,7 @@ module Analyzer::Python
     private def find_function_def(lines : Array(::String), function_name : ::String) : Int32?
       index = @function_def_index[lines] ||= begin
         defs = Hash(::String, Int32).new
-        lines.each_with_index do |line, line_index|
-          next unless line.includes?("def")
-          if match = line.match(FUNCTION_DEF_RE)
-            defs[match[1]] = line_index unless defs.has_key?(match[1])
-          end
-        end
+        python_syntax(lines).functions.each { |decl| defs[decl.name] ||= decl.row }
         defs
       end
       index[function_name]?
@@ -435,43 +358,15 @@ module Analyzer::Python
 
     # Locate `class <name>(...):` in a file's lines (-1 when absent).
     private def find_python_class_def(class_lines : Array(::String), class_name : ::String) : Int32
-      class_prefix = "class #{class_name}"
-      class_lines.each_with_index do |line, idx|
-        stripped = line.lstrip
-        if stripped.starts_with?(class_prefix) &&
-           (stripped.size == class_prefix.size || stripped[class_prefix.size].in?('(', ':', ' ', '\t'))
-          return idx
-        end
-      end
-      -1
+      python_syntax(class_lines).classes.find(&.name.==(class_name)).try(&.row) || -1
     end
 
     private def extract_class_declared_methods(class_lines : Array(::String), class_def_index : Int32, class_indent : Int32) : Array(::String)
-      methods = [] of ::String
-      i = class_def_index + 1
-      while i < class_lines.size
-        line = class_lines[i]
-        stripped = line.strip
-        unless stripped.empty?
-          indent = line.size - line.lstrip.size
-          break if indent <= class_indent
-
-          if stripped.match(/^methods\s*=/)
-            declaration = collect_python_collection_assignment(class_lines, i, line)
-            declaration.scan(/['"]([A-Za-z]+)['"]/) do |m|
-              method = m[1].upcase
-              methods << method if PythonEngine::HTTP_METHODS.any? { |known| known.upcase == method }
-            end
-            break
-          end
-        end
-        i += 1
-      end
-
-      methods.uniq
+      item = python_syntax(class_lines).assignments.find { |assignment| assignment.scope == class_def_index && assignment.name == "methods" }
+      return [] of ::String unless item
+      methods = Noir::PythonSourceIndex.parse("view(methods=#{item.value})").calls.first?.try(&.methods) || [] of ::String
+      methods.select { |verb| PythonEngine::HTTP_METHODS.includes?(verb.downcase) }
     end
-
-    REGISTER_BLUEPRINT_RE = /(#{PythonEngine::DOT_NATION})\.register_blueprint\(\s*(?:blueprint\s*=\s*)?(#{PythonEngine::DOT_NATION})/
 
     alias ScopedNameKey = Tuple(::String, ::String)
 
@@ -755,33 +650,26 @@ module Analyzer::Python
 
     private def record_family_blueprint_registration(path : ::String, base_path : ::String,
                                                      lines : Array(::String), api_instances : Hash(::String, ::String),
-                                                     state : BlueprintScanState, line_index : Int32,
-                                                     original_line : ::String, line : ::String) : Nil
-      # `app.register_blueprint(\n    views.construct_blueprint(), url_prefix="/x"\n)`
-      if line.includes?(".register_blueprint(") && python_paren_delta(original_line) > 0
-        original_line = join_until_python_call_closes(lines, line_index, original_line)
-        line = original_line.gsub(" ", "")
+                                                     state : BlueprintScanState, call : Noir::PythonSourceIndex::Call) : Nil
+      parent_name = call.receiver
+      blueprint_name = call.argument(0, "blueprint").try(&.reference) || return
+      line_index = call.row
+      original_line = "#{call.callee}(#{call.arguments})"
+      # `url_prefix=API_PREFIX + "/users"` / `f"{API_PREFIX}/items"`: the
+      # string the expression evaluates to, else the literal it starts with.
+      mount_prefix = Noir::TreeSitterPythonRouteExtractor.call_url_prefix(original_line.strip, visible_strings(path)) if original_line.includes?("url_prefix")
+      mount_prefix ||= call.args.find(&.keyword.==("url_prefix")).try(&.literal)
+      mount_prefixes = mount_prefix ? [mount_prefix] : config_url_prefixes(original_line, base_path)
+      # Keep declarations, not call-site spellings. Classify the parent only
+      # after every file's Blueprint declarations have been discovered.
+      parent = registered_blueprint_declaration(path, lines, api_instances, parent_name, line_index) || {path, parent_name}
+      if entries = loop_table_registrations(path, lines, line_index, original_line)
+        entries.each { |child, mount| state.cross_file_mounts << {parent[0], parent[1], child[0], child[1], mount} }
+        return
       end
-      register_blueprint_match = line.includes?(".register_blueprint(") ? line.match(REGISTER_BLUEPRINT_RE) : nil
-      if register_blueprint_match
-        parent_name = register_blueprint_match[1]
-        blueprint_name = register_blueprint_match[2]
-        # `url_prefix=API_PREFIX + "/users"` / `f"{API_PREFIX}/items"`: the
-        # string the expression evaluates to, else the literal it starts with.
-        mount_prefix = Noir::TreeSitterPythonRouteExtractor.call_url_prefix(original_line.strip, visible_strings(path)) if original_line.includes?("url_prefix")
-        mount_prefix ||= original_line.match(/url_prefix\s*=\s*[rf]?['"]([^'"]*)['"]/).try(&.[1])
-        mount_prefixes = mount_prefix ? [mount_prefix] : config_url_prefixes(original_line, base_path)
-        # Keep declarations, not call-site spellings. Classify the parent only
-        # after every file's Blueprint declarations have been discovered.
-        parent = registered_blueprint_declaration(path, lines, api_instances, parent_name, line_index) || {path, parent_name}
-        if entries = loop_table_registrations(path, lines, line_index, original_line)
-          entries.each { |child, mount| state.cross_file_mounts << {parent[0], parent[1], child[0], child[1], mount} }
-          return
-        end
-        child = registered_blueprint_declaration(path, lines, api_instances, blueprint_name, line_index) || {path, blueprint_name}
-        (mount_prefixes.empty? ? [nil] : mount_prefixes).each do |mount|
-          state.cross_file_mounts << {parent[0], parent[1], child[0], child[1], mount}
-        end
+      child = registered_blueprint_declaration(path, lines, api_instances, blueprint_name, line_index) || {path, blueprint_name}
+      (mount_prefixes.empty? ? [nil] : mount_prefixes).each do |mount|
+        state.cross_file_mounts << {parent[0], parent[1], child[0], child[1], mount}
       end
     end
 

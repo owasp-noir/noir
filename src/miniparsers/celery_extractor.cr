@@ -1,5 +1,5 @@
 require "./entry_point_syntax"
-require "./python_declarations"
+require "./python_source_index"
 
 module Noir::CeleryExtractor
   extend self
@@ -16,24 +16,22 @@ module Noir::CeleryExtractor
       modules = [] of String
       constructors = [] of String
       decorators = [] of String
-      TS.each_named_child(root) do |item|
-        case TS.node_type(item)
-        when "import_statement"
-          TS.node_text(item, source).scan(/\bcelery\b(?:\s+as\s+(\w+))?/) do |match|
-            modules << (match[1]? || "celery")
-          end
-        when "import_from_statement"
-          text = TS.node_text(item, source)
-          next unless text.matches?(/\Afrom\s+celery(?:\.app|\.app\.base)?\s+import\b/)
-          text.scan(/\b(Celery|shared_task)\b(?:\s+as\s+(\w+))?/) do |match|
-            (match[1] == "Celery" ? constructors : decorators) << (match[2]? || match[1])
-          end
+      syntax = PythonSourceIndex.parse(source)
+      syntax.imports.each do |item|
+        next if item.scope
+        case item.target
+        when "celery"
+          modules << item.name
+        when "celery.Celery", "celery.app.Celery", "celery.app.base.Celery"
+          constructors << item.name
+        when "celery.shared_task", "celery.app.shared_task", "celery.app.base.shared_task"
+          decorators << item.name
         end
       end
       constructors.concat(modules.map { |owner| "#{owner}.Celery" })
       decorators.concat(modules.map { |owner| "#{owner}.shared_task" })
       if !constructors.empty? && source.includes?(".task")
-        bindings = PythonDeclarations.parse(source).attributes
+        bindings = syntax.assignments.select(&.scope.nil?).to_h { |item| {item.name, item.value} }
         apps = Set(String).new
         aliases = Hash(String, Array(String)).new
         bindings.each do |name, value|

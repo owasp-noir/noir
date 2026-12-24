@@ -25,10 +25,7 @@ module Analyzer::Python
     SPEC_METHODS    = %w[get post put delete patch options head]
     CONTROLLER_KEYS = %w[x-openapi-router-controller x-swagger-router-controller]
     FORM_CONTENT    = %w[application/x-www-form-urlencoded multipart/form-data]
-    ADD_API_RE      = /\.add_api\(\s*[^)]*?["']([^"']+\.(?:ya?ml|json))["']/
-    SPEC_DIR_RE     = /\bspecification_dir\s*=\s*(?:["']([^"']*)["'])?/
     HANDLER_RE      = /\A[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\z/
-    SIGNATURE_END   = /\)\s*(?:->[^:]*)?:\s*(?:#.*)?\z/
 
     # The request-body argument of a handler and the param type of its keys.
     alias BodyArgument = Tuple(::String, ::String)
@@ -64,18 +61,19 @@ module Analyzer::Python
       documents = [] of LoadedDocument
       python_source_files.each do |path|
         source = fetch_file_content(path)
-        next unless source.includes?("connexion") && source.includes?(".add_api(")
-        lines = source.split("\n")
-        docstrings = Helper.docstring_line_flags(lines)
-        code = lines.map_with_index do |line, index|
-          docstrings[index] ? "" : strip_python_comment(line)
-        end.join("\n")
-        next unless code.includes?("connexion") && code.includes?(".add_api(")
-        spec_dir = ""
-        if m = code.match(SPEC_DIR_RE)
-          spec_dir = m[1]?.try { |dir| dir unless dir.starts_with?('/') }
+        next unless source.includes?("connexion") && source.includes?("add_api")
+        syntax = Noir::PythonSourceIndex.parse(source)
+        next unless syntax.imports.any? { |item| item.target.split('.').first == "connexion" }
+        directories = {} of ::String => ::String?
+        syntax.calls.each do |call|
+          if (binding = call.binding) && (arg = call.args.find(&.keyword.==("specification_dir")))
+            directories[binding] = arg.literal.try { |dir| dir unless dir.starts_with?('/') }
+          end
+          next if call.name != "add_api" || call.receiver.empty?
+          name = call.argument(0, "specification").try(&.literal) || next
+          next unless File.extname(name).in?(".json", ".yml", ".yaml")
+          documents << {File.dirname(path), directories.fetch(call.receiver, ""), name}
         end
-        code.scan(ADD_API_RE) { |call| documents << {File.dirname(path), spec_dir, call[1]} }
       end
       documents
     end
@@ -173,11 +171,12 @@ module Analyzer::Python
                                body : BodyArgument?) : Nil
       return unless handler = resolve_handler(app_dir, target)
       lines, def_index, handler_path = handler
-      return unless codeblock = parse_code_block(lines[def_index..])
-      codeblock_lines = codeblock.split("\n")
+      function = python_syntax(lines).function_rows[def_index]
+      codeblock_lines = lines[def_index..function.end_row]
+      codeblock = codeblock_lines.join('\n')
 
       params = handler_request_params(codeblock_lines, method, handler_path)
-      params.concat(body_argument_params(codeblock_lines, body)) if body
+      params.concat(body_argument_params(function, body)) if body
       params.uniq! { |param| {param.name, param.param_type} }
 
       endpoint = Endpoint.new(url, method, params)
@@ -190,22 +189,12 @@ module Analyzer::Python
     end
 
     # Keys read off the body argument: `body["email"]`, `body.get("admin")`.
-    private def body_argument_params(codeblock_lines : Array(::String), body : BodyArgument) : Array(Param)
+    private def body_argument_params(function : Noir::PythonSourceIndex::Declaration, body : BodyArgument) : Array(Param)
       name, param_type = body
-      params = [] of Param
-      return params unless handler_signature(codeblock_lines).matches?(/[(,]\s*#{Regex.escape(name)}\s*[,):=]/)
-      bracket_re, get_re = json_param_regexes(name)
-      fold_python_continuations(codeblock_lines).each do |line|
-        line.scan(bracket_re) { |m| params << Param.new(m[1], "", param_type) }
-        line.scan(get_re) { |m| params << Param.new(m[1], "", param_type) }
+      return [] of Param unless function.params.any?(&.name.==(name))
+      Noir::PythonSourceIndex.parse(function.body).reads.compact_map do |read|
+        Param.new(read.key, "", param_type) if read.receiver == name
       end
-      params
-    end
-
-    # The `def` header, which a formatter may spread over several lines.
-    private def handler_signature(codeblock_lines : Array(::String)) : ::String
-      last = codeblock_lines.first(40).index(&.rstrip.matches?(SIGNATURE_END)) || 0
-      codeblock_lines[0..last].join(" ")
     end
 
     # `pkg.views.create` is `create` in `pkg/views.py`; `pkg.views.Users.post`
@@ -216,20 +205,18 @@ module Analyzer::Python
       name = parts.pop
       if file = module_file(app_dir, parts)
         lines = fetch_file_lines(file)
-        # Not `find_function_def`: a method of that name earlier in the file
-        # is not the module's function.
-        if idx = lines.index(&.matches?(/\A(?:async\s+)?def\s+#{Regex.escape(name)}\s*\(/))
-          return {lines, idx, file}
+        if function = python_syntax(lines).functions.find { |decl| decl.scope.nil? && decl.name == name }
+          return {lines, function.row, file}
         end
       end
       return if parts.size < 2
       class_name = parts.pop
       return unless file = module_file(app_dir, parts)
       lines = fetch_file_lines(file)
-      class_index = find_python_class_def(lines, class_name)
-      return if class_index < 0 || lines[class_index][0]?.try(&.ascii_whitespace?)
-      idx = find_class_method_def(lines, class_index, 0, name)
-      {lines, idx, file} if idx >= 0
+      syntax = python_syntax(lines)
+      klass = syntax.classes.find { |decl| decl.scope.nil? && decl.name == class_name } || return
+      function = syntax.functions.find { |decl| decl.scope == klass.row && decl.name == name } || return
+      {lines, function.row, file}
     end
 
     private def module_file(app_dir : ::String, parts : Array(::String)) : ::String?
