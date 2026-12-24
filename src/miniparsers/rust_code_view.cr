@@ -1,116 +1,153 @@
-# Lexical view of Rust source with comments and string literals masked while
-# preserving character offsets and line breaks for source-oriented scanners.
+# Lexical views share one byte scanner. The character view is for regex callers
+# that slice source by character; the byte view is for tree-sitter locations.
 module Noir::RustCodeView
   def self.mask_comments_and_strings(source : String) : String
-    chars = source.chars
-    masked = chars.dup
-    mask = ->(from : Int32, to : Int32) do
-      (from...to).each { |index| masked[index] = ' ' unless chars[index].in?('\n', '\r') }
-    end
-    i = 0
-    while i < chars.size
-      if raw_end = raw_string_end(chars, i)
-        mask.call(i, raw_end)
-        i = raw_end
-      elsif char_end = char_literal_end(chars, i)
-        i = char_end
-      elsif chars[i] == '"'
-        start = i
-        i += 1
-        while i < chars.size
-          if chars[i] == '\\'
-            i += 2
-          elsif chars[i] == '"'
-            i += 1
-            break
-          else
-            i += 1
-          end
+    String.build(source.bytesize) do |output|
+      previous = 0
+      each_non_code_span(source.to_slice) do |start, finish|
+        output.write(source.to_slice[previous, start - previous])
+        reader = Char::Reader.new(source, start)
+        while reader.pos < finish
+          char = reader.current_char
+          output << (char.in?('\n', '\r') ? char : ' ')
+          reader.next_char
         end
-        mask.call(start, i)
-      elsif chars[i] == '/' && chars[i + 1]? == '/'
-        start = i
+        previous = finish
+      end
+      output.write(source.to_slice[previous, source.bytesize - previous])
+    end
+  end
+
+  # Mask literals (including chars) without allocating arrays of codepoints.
+  # Every original byte keeps its position, including CRLF and non-ASCII text.
+  def self.byte_view(source : String) : String
+    String.new(source.bytesize) do |buffer|
+      bytes = Slice.new(buffer, source.bytesize)
+      source.to_slice.copy_to(bytes)
+      each_non_code_span(source.to_slice) do |start, finish|
+        (start...finish).each do |index|
+          bytes[index] = ' '.ord.to_u8 unless bytes[index].in?('\n'.ord, '\r'.ord)
+        end
+      end
+      {source.bytesize, 0}
+    end
+  end
+
+  # Strict end of a complete normal/raw string. Unlike a lexical view, a cfg
+  # predicate must reject an unterminated value rather than mask the rest.
+  def self.string_literal_end(bytes : Bytes, start : Int32) : Int32?
+    opening = string_opening(bytes, start) || return
+    string_end(bytes, opening[0], opening[1])
+  end
+
+  private def self.each_non_code_span(bytes : Bytes, &)
+    i = 0
+    while i < bytes.size
+      start = i
+      if opening = string_opening(bytes, i)
+        i = string_end(bytes, opening[0], opening[1]) || bytes.size
+      elsif finish = char_literal_end(bytes, i)
+        i = finish
+      elsif bytes[i] == '/'.ord && bytes[i + 1]? == '/'.ord
         i += 2
-        while i < chars.size && chars[i] != '\n'
+        while i < bytes.size && bytes[i] != '\n'.ord && bytes[i] != '\r'.ord
           i += 1
         end
-        mask.call(start, i)
-      elsif chars[i] == '/' && chars[i + 1]? == '*'
-        start = i
+      elsif bytes[i] == '/'.ord && bytes[i + 1]? == '*'.ord
         i += 2
         depth = 1
-        while i < chars.size && depth > 0
-          if chars[i] == '/' && chars[i + 1]? == '*'
+        while i < bytes.size && depth > 0
+          if bytes[i] == '/'.ord && bytes[i + 1]? == '*'.ord
             depth += 1
             i += 2
-          elsif chars[i] == '*' && chars[i + 1]? == '/'
+          elsif bytes[i] == '*'.ord && bytes[i + 1]? == '/'.ord
             depth -= 1
             i += 2
           else
             i += 1
           end
         end
-        mask.call(start, i)
       else
         i += 1
+        next
       end
+      yield start, i
     end
-    masked.join
   end
 
-  private def self.raw_string_end(chars : Array(Char), start : Int32) : Int32?
+  # Return the opening quote and raw hash count (-1 for escaped strings).
+  private def self.string_opening(bytes : Bytes, start : Int32) : Tuple(Int32, Int32)?
     i = start
-    i += 1 if chars[i]? == 'b' && chars[i + 1]? == 'r'
-    return unless chars[i]? == 'r'
+    i += 1 if bytes[i]?.in?('b'.ord, 'c'.ord)
+    return {i, -1} if bytes[i]? == '"'.ord
+    return unless bytes[i]? == 'r'.ord
     i += 1
     hashes = 0
-    while chars[i]? == '#'
+    while bytes[i]? == '#'.ord
       hashes += 1
       i += 1
     end
-    return unless chars[i]? == '"'
-    i += 1
-    while i < chars.size
-      if chars[i] == '"'
-        closing_hashes = 0
-        while closing_hashes < hashes && chars[i + closing_hashes + 1]? == '#'
-          closing_hashes += 1
+    {i, hashes} if bytes[i]? == '"'.ord
+  end
+
+  private def self.string_end(bytes : Bytes, quote : Int32, hashes : Int32) : Int32?
+    i = quote + 1
+    while i < bytes.size
+      if hashes < 0 && bytes[i] == '\\'.ord
+        i += 2
+        next
+      end
+      if bytes[i] == '"'.ord
+        return i + 1 if hashes < 0
+        count = 0
+        while count < hashes && bytes[i + 1 + count]? == '#'.ord
+          count += 1
         end
-        return i + 1 + hashes if closing_hashes == hashes
+        return i + 1 + hashes if count == hashes
       end
       i += 1
     end
-    chars.size
+    nil
   end
 
-  private def self.char_literal_end(chars : Array(Char), start : Int32) : Int32?
+  private def self.char_literal_end(bytes : Bytes, start : Int32) : Int32?
     i = start
-    i += 1 if chars[i]? == 'b' && chars[i + 1]? == '\''
-    return unless chars[i]? == '\''
-
+    i += 1 if bytes[i]? == 'b'.ord && bytes[i + 1]? == '\''.ord
+    return unless bytes[i]? == '\''.ord
     i += 1
-    return if chars[i]?.nil? || chars[i] == '\n' || chars[i] == '\r'
-    if chars[i] == '\\'
+    byte = bytes[i]? || return
+    return if byte.in?('\n'.ord, '\r'.ord)
+    if byte == '\\'.ord
       i += 1
-      case chars[i]?
-      when 'u'
-        if chars[i + 1]? == '{'
-          i += 2
-          while i < chars.size && chars[i] != '}'
-            i += 1
-          end
-          i += 1 if chars[i]? == '}'
-        else
+      case bytes[i]?
+      when 'u'.ord
+        return unless bytes[i + 1]? == '{'.ord
+        i += 2
+        while i < bytes.size && bytes[i] != '}'.ord
+          byte = bytes[i]
+          return unless byte == '_'.ord || ('0'.ord..'9'.ord).includes?(byte) ||
+                        ('a'.ord..'f'.ord).includes?(byte) || ('A'.ord..'F'.ord).includes?(byte)
           i += 1
         end
-      when 'x'
+        return unless bytes[i]? == '}'.ord
+        i += 1
+      when 'x'.ord
         i += 3
       else
         i += 1
       end
     else
-      i += 1
+      # A Rust char holds one UTF-8 codepoint; lifetimes have no closing quote.
+      i += if byte < 0x80
+             1
+           elsif byte < 0xE0
+             2
+           elsif byte < 0xF0
+             3
+           else
+             4
+           end
     end
-    i + 1 if chars[i]? == '\''
+    i + 1 if bytes[i]? == '\''.ord
   end
 end
