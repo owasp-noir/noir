@@ -1,0 +1,25 @@
+fixture: fixtures/kotlin/ktor_constant_accuracy/
+counts: {techs: 1, endpoints: 8}
+endpoints:
+  - url: "/raw"
+    method: "GET"
+  - url: "/api/users"
+    method: "GET"
+  - url: '/say/"hi"'
+    method: "GET"
+  - url: "/scopes"
+    method: "GET"
+    params:
+      - {name: "X-Token", type: "header"}
+  - url: "/typed"
+    method: "GET"
+    params:
+      - {name: "search", type: "query"}
+  - url: "/shadow-read"
+    method: "GET"
+    params:
+      - {name: "X-Read", type: "header"}
+  - url: "/java/public"
+    method: "GET"
+  - url: "/java/admin"
+    method: "GET"

@@ -100,6 +100,9 @@ module Analyzer::Kotlin
     def for_source(base : String, source : String, source_constants : Hash(String, String)) : Hash(String, String)
       local = source_constants.dup
       project_constants = constants_for(base)
+      # No project constants means no import can contribute a value. Keep
+      # the caller's table independent, without scanning or copying source.
+      return Noir::TreeSitterKotlinRouteExtractor.expand_constant_interpolations(local) if project_constants.empty?
       owners = @owners_by_base[base]? || Hash(String, Hash(String, String)).new
       package_constants = @package_constants_by_base[base]? || Hash(String, Hash(String, String)).new
       code = Noir::KotlinSourceMask.visible_declarations(source)
@@ -133,14 +136,6 @@ module Analyzer::Kotlin
         end
       end
 
-      star_imports.each do |owner|
-        navigations.each do |navigation|
-          if value = project_constants["#{owner}.#{navigation}"]?
-            local[navigation] ||= value
-          end
-        end
-      end
-
       package = code.match(KOTLIN_PACKAGE_RE).try(&.[1]) || ""
       unless package.empty?
         navigations.each do |navigation|
@@ -149,26 +144,53 @@ module Analyzer::Kotlin
           end
         end
       end
+      same_package_scope : Hash(String, String)? = nil
       if constants = package_constants[package]?
         navigations.each do |navigation|
           if value = constants[navigation]?
             local[navigation] ||= value
           end
         end
-        scopes.unshift(constants)
+        same_package_scope = constants
       end
 
-      unless scopes.empty?
+      unless star_imports.empty? || navigations.empty?
+        navigations.each do |navigation|
+          next if local.has_key?(navigation)
+          candidate : String? = nil
+          ambiguous = false
+          star_imports.each do |owner|
+            next unless value = project_constants["#{owner}.#{navigation}"]?
+            if candidate && candidate != value
+              ambiguous = true
+              break
+            end
+            candidate = value
+          end
+          local[navigation] = candidate if candidate && !ambiguous
+        end
+      end
+
+      unless scopes.empty? && same_package_scope.nil?
         identifiers = Set(String).new
         code.scan(KOTLIN_IDENTIFIER_RE) { |match| identifiers << match[0] }
         identifiers.each do |name|
           next if local.has_key?(name)
+          if value = same_package_scope.try(&.[name]?)
+            local[name] = value
+            next
+          end
+          candidate : String? = nil
+          ambiguous = false
           scopes.each do |scope|
-            if value = scope[name]?
-              local[name] = value
+            next unless value = scope[name]?
+            if candidate && candidate != value
+              ambiguous = true
               break
             end
+            candidate = value
           end
+          local[name] = candidate if candidate && !ambiguous
         end
       end
 

@@ -159,7 +159,9 @@ module Noir
           collect_string_values(elem, source, sink, string_constants, local_string_constants, depth + 1, unread_paths)
         end
       when "call_expression"
-        # `arrayOf("/a", "/b")` — walk the value_arguments.
+        # Only array constructors denote their arguments. Arbitrary calls
+        # can return a different path, so their string arguments are not paths.
+        return unless JvmTsHelpers.kotlin_array_constructor?(node, source)
         Noir::TreeSitter.each_named_child(node) do |child|
           if Noir::TreeSitter.node_type(child) == "call_suffix"
             Noir::TreeSitter.each_named_child(child) do |suf|
@@ -190,7 +192,9 @@ module Noir
     private def resolve_string_value(node : LibTreeSitter::TSNode,
                                      source : String,
                                      string_constants : Hash(String, String),
-                                     local_string_constants : Hash(String, String)) : String?
+                                     local_string_constants : Hash(String, String),
+                                     depth : Int32 = 0) : String?
+      return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
       case Noir::TreeSitter.node_type(node)
       when "string_literal"
         decode_string_literal(node, source, string_constants, local_string_constants)
@@ -206,13 +210,17 @@ module Noir
         local_string_constants[text]? || fully_qualified_constant(text, string_constants)
       when "parenthesized_expression"
         Noir::TreeSitter.each_named_child(node) do |child|
-          return resolve_string_value(child, source, string_constants, local_string_constants)
+          return resolve_string_value(child, source, string_constants, local_string_constants, depth + 1)
         end
       when "additive_expression"
+        return unless JvmTsHelpers.kotlin_string_addition?(node)
+        size = 0
         parts = [] of String
         Noir::TreeSitter.each_named_child(node) do |child|
-          part = resolve_string_value(child, source, string_constants, local_string_constants)
+          part = resolve_string_value(child, source, string_constants, local_string_constants, depth + 1)
           return unless part
+          size += part.bytesize
+          return if size > JvmTsHelpers::KOTLIN_EXPRESSION_SIZE
           parts << part
         end
         parts.join
@@ -295,26 +303,22 @@ module Noir
       value = expression.strip
       return if value.empty?
 
-      if value.starts_with?('"') && value.ends_with?('"')
-        return value[1...-1]
+      if literal = KotlinStringLiteral.value(value)
+        return literal
       end
 
-      if value.starts_with?("arrayOf(") && value.ends_with?(")")
-        inner = value["arrayOf(".size...-1]
-        values = top_level_arguments(inner).compact_map do |entry|
-          resolve_route_expression(entry, string_constants, local_string_constants, depth + 1)
+      parts = TopLevelSplit.split(value, '+', TopLevelSplit::Rules::JVM_STRINGS)
+      if parts.size > 1
+        resolved_parts = [] of String
+        size = 0
+        parts.each do |part|
+          resolved = resolve_route_expression(part, string_constants, local_string_constants, depth + 1)
+          return unless resolved
+          size += resolved.bytesize
+          return if size > JvmTsHelpers::KOTLIN_EXPRESSION_SIZE
+          resolved_parts << resolved
         end
-        return values.first?
-      end
-
-      if value.includes?('+')
-        parts = TopLevelSplit.split(value, '+', TopLevelSplit::Rules::JVM_STRINGS)
-        if parts.size > 1
-          resolved_parts = parts.compact_map do |part|
-            resolve_route_expression(part, string_constants, local_string_constants, depth + 1)
-          end
-          return resolved_parts.join if resolved_parts.size == parts.size
-        end
+        return resolved_parts.join
       end
 
       if resolved = local_string_constants[value]?
@@ -324,17 +328,9 @@ module Noir
         return resolved
       end
 
-      if idx = value.rindex('.')
-        short_name = value[(idx + 1)..]
-        if resolved = local_string_constants[short_name]?
-          return resolved
-        end
-        if resolved = string_constants[short_name]?
-          return resolved
-        end
-      end
-
-      nil
+      return unless value.includes?('.')
+      reference = value.gsub(/\s*\.\s*/, ".")
+      local_string_constants[reference]? || string_constants[reference]?
     end
 
     # Resolve an argument to every string value it denotes. `arrayOf(a, b)`
@@ -380,6 +376,7 @@ module Noir
           collect_request_method_values(elem, source, sink, depth + 1)
         end
       when "call_expression"
+        return unless JvmTsHelpers.kotlin_array_constructor?(node, source)
         Noir::TreeSitter.each_named_child(node) do |child|
           next unless Noir::TreeSitter.node_type(child) == "call_suffix"
           Noir::TreeSitter.each_named_child(child) do |suf|

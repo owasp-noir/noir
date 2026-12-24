@@ -3,6 +3,7 @@ require "../models/endpoint"
 require "./kotlin_callee_extractor"
 require "./jvm_ts_helpers"
 require "./kotlin_route_extractor_ts"
+require "./kotlin_source_patterns"
 
 module Noir
   # Tree-sitter-backed Ktor DSL route extractor.
@@ -222,7 +223,7 @@ module Noir
         end
       end
 
-      if resources.empty? && source.includes?("@Resource")
+      if resources.empty? && Noir::KotlinSourcePatterns.ktor_resource_annotation?(source)
         local_raws = extract_resource_classes(source)
         local_resources = compose_resources(local_raws)
         local_resources.each do |k, v|
@@ -761,6 +762,9 @@ module Noir
       end
 
       query_params.uniq!
+      header_params.uniq!
+      form_params.uniq!
+      cookie_params.uniq!
       routes << Route.new(verb, full_path, line, receive_type, has_body, query_params, header_params, form_params, callees, start_byte(node), cookie_params)
     end
 
@@ -954,6 +958,9 @@ module Noir
       end
 
       query_params.uniq!
+      header_params.uniq!
+      form_params.uniq!
+      cookie_params.uniq!
       routes << Route.new(verb, full_path, line, receive_type, has_body, query_params, header_params, form_params, callees, start_byte(node), cookie_params)
     end
 
@@ -988,6 +995,9 @@ module Noir
       end
 
       query_params.uniq!
+      header_params.uniq!
+      form_params.uniq!
+      cookie_params.uniq!
       routes << Route.new(verb, full_path, line, receive_type, has_body, query_params, header_params, form_params, callees, start_byte(node), cookie_params)
     end
 
@@ -1414,19 +1424,21 @@ module Noir
 
       ty = Noir::TreeSitter.node_type(node)
 
+      # A nested block can shadow a request alias, but must not alter its
+      # enclosing block's bindings. Copy only at lexical scope boundaries.
+      aliases = aliases.dup if ty == "statements"
+
+      binding : Tuple(String, Symbol?)? = nil
       case ty
       when "property_declaration"
         if name = property_name(node, source)
-          if receive_parameters_assignment?(node, source)
-            aliases[name] = :form
-          else
-            Noir::TreeSitter.each_named_child(node) do |child|
-              next unless Noir::TreeSitter.node_type(child) == "navigation_expression"
-              if kind = input_kind(child, source, aliases)
-                aliases[name] = kind
-              end
+          kind : Symbol? = nil
+          Noir::TreeSitter.each_named_child(node) do |child|
+            if Noir::TreeSitter.node_type(child).in?("navigation_expression", "simple_identifier", "call_expression")
+              kind = input_kind(child, source, aliases)
             end
           end
+          binding = {name, kind}
         end
       when "call_expression"
         if call_is_call_receive?(node, source)
@@ -1458,6 +1470,17 @@ module Noir
 
       Noir::TreeSitter.each_named_child(node) do |child|
         walk_handler(child, source, sinks, aliases, depth + 1, &block)
+      end
+
+      # The initializer sees the previous binding: `val headers =
+      # headers["X-Read"]` reads the outer collection before shadowing it.
+      if pending = binding
+        name, kind = pending
+        if kind
+          aliases[name] = kind
+        else
+          aliases.delete(name)
+        end
       end
     end
 
@@ -1505,14 +1528,6 @@ module Noir
       end
       Noir::TreeSitter.each_named_child(node) do |child|
         return true if body_reader?(child, source, depth + 1)
-      end
-      false
-    end
-
-    private def receive_parameters_assignment?(node : LibTreeSitter::TSNode, source : String) : Bool
-      Noir::TreeSitter.each_named_child(node) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "call_expression"
-        return true if call_receives_parameters?(child, source)
       end
       false
     end

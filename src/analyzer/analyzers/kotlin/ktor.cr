@@ -35,7 +35,9 @@ module Analyzer::Kotlin
         kotlin_sources << {path, base, content}
         local_constants = Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content)
         project_constants.add(base, content, local_constants)
-        resource_source, route_source, model_source = KotlinEngine.ktor_source_roles(content)
+        resource_source, route_source, _model_source = KotlinEngine.ktor_source_roles(content) do |visible|
+          index_model_source(model_sources_by_base[base], module_root_for(path, base), content, visible)
+        end
 
         # `@Resource` classes may live in a shared module separate from
         # the route files (Ktor KMP `commonMain`), so collect them across
@@ -49,10 +51,6 @@ module Analyzer::Kotlin
         if route_source
           route_sources << {path, base, content}
           local_constants_by_path[path] = local_constants
-        end
-        # The later model lookup only matches class/object declarations.
-        if model_source
-          index_model_source(model_sources_by_base[base], module_root_for(path, base), content)
         end
       end
       KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
@@ -171,10 +169,10 @@ module Analyzer::Kotlin
     # Index declarations once per base. DTO names are usually sparse relative
     # to the source tree, so repeatedly scanning every model file for every
     # route module and body type wastes time and creates throwaway regex work.
-    private def index_model_source(index : Hash(String, Array({String, String})), root : String, content : String) : Nil
+    private def index_model_source(index : Hash(String, Array({String, String})), root : String, content : String, visible : String) : Nil
       declaration = /\b(?:class|object)\s+([A-Za-z_][A-Za-z0-9_]*)/
       names = Set(String).new
-      Noir::KotlinSourceMask.visible(content).scan(declaration) do |match|
+      visible.scan(declaration) do |match|
         names << match[1]
       end
       names.each { |name| index[name] << {root, content} }
