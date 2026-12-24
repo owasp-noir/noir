@@ -21,12 +21,7 @@ module Analyzer::Scala
     @query_matcher_keys = Hash(String, Hash(String, String)).new
     @local_query_matcher_keys = Hash(String, Hash(String, String)).new
 
-    # `"/p" -> Owner.member(...)` / `"/p" -> inst.member` (with `val inst =
-    # new Owner(...)` beside it) mounts, keyed `Owner.member`, per configured
-    # base: the routes and the `Router` usually live in different files.
-    QUALIFIED_MOUNT_RE = /"(\/[^"]*)"\s*->\s*([A-Za-z_]\w*)\.([A-Za-z_]\w*)/
-    INSTANCE_DECL_RE   = /(?<![.\w])(?:val|var|lazy\s+val)\s+(\w+)\s*(?::\s*[\w\[\], ]+)?=\s*(?:new\s+)?([A-Z]\w*)/
-    TYPE_DECL_RE       = /(?<![.\w])(?:object|class|trait)\s+([A-Z]\w*)/
+    INSTANCE_DECL_RE = /(?:new\s+)?([A-Z]\w*)/
     @qualified_mounts = Hash(String, Hash(String, String)).new
 
     def analyze
@@ -50,13 +45,26 @@ module Analyzer::Scala
     end
 
     private def qualified_mounts(content : String) : Hash(String, String)
-      code = scala_code_lines(content).join('\n')
-      instances = Hash(String, String).new
-      code.scan(INSTANCE_DECL_RE) { |m| instances[m[1]] ||= m[2] }
       mounts = Hash(String, String).new
-      code.scan(QUALIFIED_MOUNT_RE) do |m|
-        owner = instances[m[2]]? || m[2]
-        mounts["#{owner}.#{m[3]}"] ||= m[1]
+      Noir::ScalaSyntax.parse(content) do |root|
+        instances = Hash(String, String).new
+        root.each("val_definition", "var_definition") do |node|
+          name = node.field("pattern").try(&.text) || next
+          value = node.field("value").try(&.text) || next
+          if match = value.match(INSTANCE_DECL_RE)
+            instances[name] ||= match[1]
+          end
+        end
+        root.each("infix_expression") do |node|
+          next unless node.operator == "->"
+          prefix = node.field("left") || next
+          next unless prefix.kind == "string" && prefix.text.starts_with?(%("/))
+          target = node.field("right").try(&.function) || next
+          member = target.field("field").try(&.text)
+          receiver = target.field("value").try(&.text) || target.text
+          key = member ? "#{instances[receiver]? || receiver}.#{member}" : receiver
+          mounts[key] ||= prefix.text[1...-1]
+        end
       end
       mounts
     end
@@ -68,55 +76,33 @@ module Analyzer::Scala
 
     private def query_matcher_keys(content : String) : Hash(String, String)
       keys = Hash(String, String).new
-      scala_code_lines(content).join('\n').scan(QUERY_MATCHER_DECL_RE) { |m| keys[m[1]] = m[2] }
+      Noir::ScalaLexer.new(content).code.join.scan(QUERY_MATCHER_DECL_RE) { |m| keys[m[1]] = m[2] }
       keys
     end
 
     private def extract_routes_from_content(path : String, content : String, include_callee : Bool) : Array(Endpoint)
-      # The parser only accepts same-line `case ... -> Root` headers. Avoid
-      # building masked line views when the raw source has no route shape.
-      return [] of Endpoint unless content.includes?("case ") && content.includes?("->") && content.includes?("Root")
+      return [] of Endpoint unless content.includes?("case") && content.includes?("->") && content.includes?("Root")
 
       endpoints = [] of Endpoint
-      lexer = scala_lexer(content)
-      lines = content.split('\n')
-      code_lines = lexer.code_lines
-      masked_lines = lexer.masked_lines
       # This file's own declarations win over the project-wide index.
       local_keys = @local_query_matcher_keys[path]? || (content.includes?("QueryParam") ? query_matcher_keys(content) : Hash(String, String).new)
       matcher_keys = (@query_matcher_keys[configured_base_for(path)]? || Hash(String, String).new).merge(local_keys)
 
-      routes_names = collect_routes_bindings(code_lines)
-      mount_prefixes = collect_mount_prefixes(code_lines, routes_names)
-      qualified = @qualified_mounts[configured_base_for(path)]?
-      declared_types = [] of String
-
-      current_prefix : String? = nil
-      pending_def_name : String? = nil
-
-      i = 0
-      while i < lines.size
-        stripped = code_lines[i]? || ""
-        trimmed = stripped.strip
-
-        # The routes value/def header and the `HttpRoutes.of`/`AuthedRoutes.of`
-        # builder may sit on different lines (and the builder may be wrapped, as
-        # in `def authRoutes = basicAuth(AuthedRoutes.of { … })`), so remember
-        # the most recent binding name and attach it when the builder appears.
-        stripped.scan(TYPE_DECL_RE) { |m| declared_types << m[1] } if qualified
-        if dm = stripped.match(/(?<![.\w])(?:val|def|lazy\s+val)\s+(\w+)\b/)
-          pending_def_name = dm[1]
-        end
-        if (routes_name = pending_def_name) && stripped.matches?(/(?:HttpRoutes|AuthedRoutes)\.of\b/)
-          current_prefix = mount_prefixes[routes_name]? || qualified.try { |index| qualified_prefix(index, declared_types, routes_name) }
-        end
-
-        if case_line?(trimmed)
-          header, end_index = collect_case_header(lines, code_lines, i)
+      local_mounts = qualified_mounts(content)
+      mounts = @qualified_mounts[configured_base_for(path)]? || local_mounts
+      Noir::ScalaSyntax.parse(content) do |root|
+        root.each("case_clause") do |clause|
+          pattern = clause.field("pattern") || next
+          header = "case #{Noir::ScalaLexer.new(pattern.text).code.join.gsub(/\s+/, " ")}"
           if data = parse_case_header(header, matcher_keys)
             methods, segments, path_params, query_params, binding_name = data
-            full_path = build_full_path(segments, current_prefix)
-            body_text = extract_case_body(lines, code_lines, masked_lines, end_index)
+            route_name = clause.binding
+            owner = clause.ancestor("object_definition", "class_definition", "trait_definition").try(&.field("name")).try(&.text)
+            prefix = route_name && (mounts["#{owner}.#{route_name}"]? || local_mounts[route_name]?)
+            full_path = build_full_path(segments, prefix)
+            body = clause.field("body")
+            body_text = body ? content.byte_slice(body.start, clause.stop - body.start) : ""
+            i = clause.row
             body_type : String? = nil
             if binding_name
               body_as_regex = @body_as_regexes[binding_name] ||= /#{Regex.escape(binding_name)}\s*\.\s*as\s*\[\s*([^\]\s]+)\s*\]/
@@ -148,43 +134,9 @@ module Analyzer::Scala
               endpoints << endpoint
             end
           end
-
-          i = end_index + 1
-          next
         end
-
-        i += 1
       end
-
       endpoints
-    end
-
-    private def case_line?(trimmed : String) : Bool
-      return false unless trimmed.starts_with?("case ")
-      return false unless trimmed.includes?("->")
-      !!(trimmed =~ /->\s*Root\b/)
-    end
-
-    # Join continuation lines until we find the `=>` that ends the case pattern.
-    private def collect_case_header(lines : Array(String), code_lines : Array(String), start : Int32) : Tuple(String, Int32)
-      buffer = String.build do |io|
-        idx = start
-        while idx < lines.size
-          stripped = code_lines[idx]? || ""
-          io << stripped
-          io << ' '
-          if stripped.includes?("=>")
-            return {buffer_to_header(io.to_s), idx}
-          end
-          idx += 1
-        end
-      end
-      {buffer_to_header(buffer), lines.size - 1}
-    end
-
-    private def buffer_to_header(text : String) : String
-      arrow = text.index("=>")
-      arrow ? text[0...arrow] : text
     end
 
     # Parse a joined case header like:
@@ -274,18 +226,6 @@ module Analyzer::Scala
       params
     end
 
-    # `Owner.name` mounted anywhere in the base. The nearest type declared
-    # above the binding is tried first; a `case class` in between only costs
-    # one miss.
-    private def qualified_prefix(index : Hash(String, String), declared_types : Array(String), name : String) : String?
-      declared_types.reverse_each do |owner|
-        if prefix = index["#{owner}.#{name}"]?
-          return prefix
-        end
-      end
-      nil
-    end
-
     private def build_full_path(segments : Array(String), prefix : String?) : String
       route_path = segments.empty? ? "/" : "/" + segments.join("/")
       if prefix
@@ -295,67 +235,6 @@ module Analyzer::Scala
         return normalized.gsub(%r{/+}, "/")
       end
       route_path
-    end
-
-    private def collect_routes_bindings(code_lines : Array(String)) : Set(String)
-      names = Set(String).new
-      pending : String? = nil
-      code_lines.each do |line|
-        if dm = line.match(/(?<![.\w])(?:val|def|lazy\s+val)\s+(\w+)\b/)
-          pending = dm[1]
-        end
-        if pending && line.matches?(/(?:HttpRoutes|AuthedRoutes)\.of\b/)
-          names << pending
-        end
-      end
-      names
-    end
-
-    private def collect_mount_prefixes(code_lines : Array(String), routes_names : Set(String)) : Hash(String, String)
-      prefixes = {} of String => String
-      # Scan the (already-computed) code-masked view so a `"/x" -> name` that
-      # lives inside a `"""…"""` doc or a `/* … */` comment can't register a
-      # phantom prefix.
-      code_lines.join('\n').scan(/"(\/[^"]*)"\s*->\s*(\w+)/) do |m|
-        prefix = m[1]
-        name = m[2]
-        next unless routes_names.includes?(name)
-        prefixes[name] = prefix unless prefixes.has_key?(name)
-      end
-      prefixes
-    end
-
-    # Pull case body text from the line after the `=>` until the next `case ` at the same level
-    # or the close of the enclosing brace. Used for body-type and callee extraction.
-    private def extract_case_body(lines : Array(String), code_lines : Array(String), masked_lines : Array(String), header_end_index : Int32) : String
-      body_lines = [] of String
-      brace_depth = 0
-
-      tail = lines[header_end_index]? || ""
-      if arrow = tail.index("=>")
-        inline = tail[(arrow + 2)..]
-        body_lines << inline
-        inline_struct = (masked_lines[header_end_index]? || "")[(arrow + 2)..]? || ""
-        brace_depth += inline_struct.count('{') - inline_struct.count('}')
-      end
-
-      idx = header_end_index + 1
-      while idx < lines.size
-        line = lines[idx]
-        masked = masked_lines[idx]? || ""
-        trimmed_masked = masked.strip
-
-        if brace_depth <= 0 && (trimmed_masked.starts_with?("case ") || trimmed_masked == "}")
-          break
-        end
-
-        body_lines << line
-        brace_depth += masked.count('{') - masked.count('}')
-        break if brace_depth < 0
-        idx += 1
-      end
-
-      body_lines.join("\n")
     end
   end
 end
