@@ -25,10 +25,6 @@ module Analyzer::Dart
   class Alfred < Analyzer
     analyzer_for "dart_alfred"
 
-    # Combined receiver matchers repeat across files, so cache by receiver
-    # set to avoid recompiling the interpolated regex for each scan.
-    @call_regexes = Hash(String, Regex).new
-
     HTTP_METHOD_MAP = {
       "get"     => "GET",
       "post"    => "POST",
@@ -79,7 +75,7 @@ module Analyzer::Dart
     # registration often happens in a controller that receives the
     # instance as a constructor field — these files import a barrel that
     # re-exports `package:alfred/`, not the package directly). The real
-    # gate is `router_bindings`: nothing is emitted without an `Alfred`
+    # gate is `receiver binding`: nothing is emitted without an `Alfred`
     # instance/typed variable and a verb call.
     private def alfred_file?(content : String) : Bool
       content.includes?("package:alfred/") || content.matches?(/\bAlfred\b/)
@@ -88,39 +84,62 @@ module Analyzer::Dart
     # Discover variables that hold an `Alfred` instance (or a `route()`
     # child), then collect the verb calls (direct or cascade) attached to
     # each. Operates on a comment-stripped copy so offsets in the original
-    # line up byte-for-byte.
+    # line up by character.
     private def scan_file(content : String, path : String, include_callee : Bool) : Array(Endpoint)
-      cleaned = Noir::DartComments.strip(content)
-      code = Noir::DartComments.strip(cleaned, mask_literals: true)
+      index = Noir::DartSourceIndex.new(content)
       lines = Helper::LineIndex.new(content)
-      bindings = router_bindings(cleaned, code)
-      return [] of Endpoint if bindings.empty?
+      bindings = Bindings.new
+      index.code.scan(ALFRED_TYPED_REGEX) { |m| bind(bindings, m[1], m.begin(0), "") }
+      prefixes = {} of Int32 => String
+      index.calls.each do |call|
+        if call.name == "Alfred"
+          prefixes[call.open] = ""
+          call.assigned.try { |name| bind(bindings, name, call.start, "") }
+        end
+      end
+
+      # Fields may reference routers declared later. Revisit only unresolved
+      # route calls, stopping at a fixed point even for cyclic bindings.
+      pending = index.calls.select { |call| call.name == "route" }
+      until pending.empty?
+        before = pending.size
+        pending.reject! do |call|
+          prefix = receiver_prefix(call, bindings, prefixes)
+          next false unless prefix
+          sub = index.arguments(call).first?.try { |arg| Helper.extract_string_literal(arg) }
+          if sub
+            child = Noir::URLPath.join(prefix, sub, :require_seam)
+            prefixes[call.open] = child
+            call.assigned.try { |name| bind(bindings, name, call.start, child) }
+          end
+          true
+        end
+        break if before == pending.size
+      end
 
       endpoints = [] of Endpoint
-      seen = Set({String, String}).new # (verb, path) within this file
-
-      # Direct verb calls on a router variable (`app.get('/x', h)`); the
-      # variable's prefix is empty for the top-level `Alfred` instance and
-      # the composed base for a `route()`-assigned child router.
-      scan_calls(cleaned, code, bindings, content, lines, path, include_callee, endpoints, seen)
-
-      # Cascade-nested routes: `app.route('/base')..get('sub', h)..post(...)`.
-      scan_route_cascades(cleaned, code, bindings, content, lines, path, include_callee, endpoints, seen)
-
+      seen = Set({String, String}).new
+      index.calls.each do |call|
+        next unless relevant_method?(call.name)
+        prefix = receiver_prefix(call, bindings, prefixes)
+        next unless prefix
+        handle_call(index, call, prefix, content, lines, path, include_callee, endpoints, seen)
+      end
       endpoints
     end
 
-    # Names bound to an `Alfred()` instance, plus parameters/fields whose
-    # declared type is `Alfred` (so `void configure(Alfred app)` route
-    # registration is picked up too).
-    ALFRED_ASSIGN_REGEX = /(?:^|[;{}=(,\s])(?:final|var|const|late)\s+(?:Alfred\s+)?([A-Za-z_]\w*)\s*=\s*Alfred\s*\(/
+    private def receiver_prefix(call : Noir::DartSourceIndex::Call, bindings : Bindings, prefixes : Hash(Int32, String)) : String?
+      if target = call.target
+        prefixes[target]?
+      elsif receiver = call.receiver
+        prefix_at(bindings, receiver, call.start)
+      end
+    end
+
     # An `Alfred`-typed parameter (`void f(Alfred app)`) or field
     # (`final Alfred app;`), so route registration that reaches `Alfred`
     # through a constructor/parameter is picked up.
     ALFRED_TYPED_REGEX = /(?:[;{}(,]\s*|\b(?:final|late|const|var|required)\s+)Alfred\s+([A-Za-z_]\w*)\b/
-    # `final r = app.route('/base', ...)` — a NestedRoute child bound to a
-    # variable. Capture 1 is the new variable, capture 2 its receiver.
-    ROUTE_ASSIGN_REGEX = /(?:^|[;{}=(,\s])(?:final|var|const|late)\s+(?:[A-Za-z_][\w<>,\s?]*\s+)?([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\.\s*route\s*\(/
 
     # Router variable → every binding of it, as {offset, raw base prefix}.
     # Top-level `Alfred` instances and `Alfred`-typed parameters bind ""
@@ -128,44 +147,6 @@ module Analyzer::Dart
     # same name may be rebound in several functions (`final r = app.route(..)`
     # in each), so a use resolves against its nearest preceding binding.
     alias Bindings = Hash(String, Array({Int32, String}))
-
-    private def router_bindings(cleaned : String, code : String) : Bindings
-      bindings = Bindings.new
-      code.scan(ALFRED_ASSIGN_REGEX) do |m|
-        bind(bindings, m[1], m.begin(0), "")
-      end
-      code.scan(ALFRED_TYPED_REGEX) do |m|
-        bind(bindings, m[1], m.begin(0), "")
-      end
-
-      # Resolve `var r = <router>.route('/base')` assignments until all
-      # reachable aliases settle; forward references can be several hops deep.
-      resolved = Set(Int32).new
-      loop do
-        added = false
-        code.scan(ROUTE_ASSIGN_REGEX) do |m|
-          name = m[1]
-          recv = m[2]
-          pos = m.begin(0)
-          next if resolved.includes?(pos)
-          base = prefix_at(bindings, recv, pos)
-          next unless base
-          open_paren = (m.end(0) || 0) - 1
-          close_paren = Helper.find_matching_paren(cleaned, open_paren)
-          next unless close_paren
-          args = Helper.split_top_level_args(cleaned[(open_paren + 1)...close_paren])
-          next if args.empty?
-          sub = Helper.extract_string_literal(args[0])
-          next unless sub
-          bind(bindings, name, pos, Noir::URLPath.join(base, sub, :require_seam))
-          resolved << pos
-          added = true
-        end
-        break unless added
-      end
-
-      bindings
-    end
 
     private def bind(bindings : Bindings, name : String, pos : Int32, prefix : String)
       return if name.empty?
@@ -181,141 +162,12 @@ module Analyzer::Dart
       (before.max_by?(&.[0]) || list.min_by(&.[0]))[1]
     end
 
-    # Direct `app.get('/x', h)` verb calls on the router variable. `route`
-    # and other non-verb members are filtered by `relevant_method?`.
-    private def scan_calls(cleaned : String,
-                           code : String,
-                           bindings : Bindings,
-                           content : String,
-                           lines : Helper::LineIndex,
-                           path : String,
-                           include_callee : Bool,
-                           endpoints : Array(Endpoint),
-                           seen : Set({String, String}))
-      names = bindings.keys.sort_by! { |name| -name.size }
-      return if names.empty?
-      key = names.join("\0")
-      alternatives = names.map { |name| Regex.escape(name) }.join('|')
-      pattern = @call_regexes[key] ||= /(?<![\w$])(#{alternatives})\s*\.\s*([a-zA-Z]+)\s*\(/
-      code.scan(pattern) do |m|
-        var_name = m[1]
-        method = m[2]
-        next unless relevant_method?(method)
-        prefix = prefix_at(bindings, var_name, m.begin(0))
-        next unless prefix
-        match_end = m.end(0)
-        next unless match_end
-        open_paren = match_end - 1
-        close_paren = Helper.find_matching_paren(cleaned, open_paren)
-        next unless close_paren
-        handle_call(method, cleaned, open_paren, close_paren, prefix, content, lines, path, include_callee, endpoints, seen)
-      end
-    end
-
-    # A `route()` call whose result a cascade/chain of verb calls is
-    # attached to: `app.route('/base')..get('sub', h)..post('sub2', h)`.
-    ROUTE_CALL_REGEX = /(?<![\w$.])([A-Za-z_]\w*)\s*\.\s*route\s*\(/
-
-    private def scan_route_cascades(cleaned : String,
-                                    code : String,
-                                    bindings : Bindings,
-                                    content : String,
-                                    lines : Helper::LineIndex,
-                                    path : String,
-                                    include_callee : Bool,
-                                    endpoints : Array(Endpoint),
-                                    seen : Set({String, String}))
-      code.scan(ROUTE_CALL_REGEX) do |m|
-        rvar = m[1]
-        base = prefix_at(bindings, rvar, m.begin(0))
-        next unless base
-        open_paren = (m.end(0) || 0) - 1
-        close_paren = Helper.find_matching_paren(cleaned, open_paren)
-        next unless close_paren
-        args = Helper.split_top_level_args(cleaned[(open_paren + 1)...close_paren])
-        next if args.empty?
-        sub = Helper.extract_string_literal(args[0])
-        next unless sub
-
-        base_prefix = Noir::URLPath.join(base, sub, :require_seam)
-        scan_chain(cleaned, code, close_paren + 1, base_prefix, content, lines, path, include_callee, endpoints, seen)
-      end
-    end
-
-    # Walk the cascade/chain of calls following a `route()` result,
-    # structurally skipping each call's handler body. A `..verb('sub', h)`
-    # registers `compose(base, sub)`; a single-dot `.route('/x')` chains a
-    # deeper base, while a cascade `..route('/x')` is discarded (its result
-    # isn't the chain's value). The walk stops at the statement terminator.
-    private def scan_chain(cleaned : String,
-                           code : String,
-                           start : Int32,
-                           base_prefix : String,
-                           content : String,
-                           lines : Helper::LineIndex,
-                           path : String,
-                           include_callee : Bool,
-                           endpoints : Array(Endpoint),
-                           seen : Set({String, String}))
-      stmt_end = find_statement_end(code, start)
-      prefix = base_prefix
-      i = start
-      # `String#[]` re-walks from byte 0 on every call once the source
-      # contains any multi-byte char, turning this scan O(n^2); index a
-      # materialized Array(Char) instead (O(1) per access).
-      chars = code.chars
-
-      while i < stmt_end
-        while i < stmt_end && chars[i].whitespace?
-          i += 1
-        end
-        break unless i < stmt_end && chars[i] == '.'
-        i += 1
-        cascade = false
-        if i < stmt_end && chars[i] == '.'
-          cascade = true
-          i += 1
-        end
-        while i < stmt_end && chars[i].whitespace?
-          i += 1
-        end
-
-        name_start = i
-        while i < stmt_end && (chars[i].alphanumeric? || chars[i] == '_')
-          i += 1
-        end
-        name = chars[name_start...i].join
-        while i < stmt_end && chars[i].whitespace?
-          i += 1
-        end
-        break unless i < stmt_end && chars[i] == '('
-
-        open_paren = i
-        close_paren = Helper.find_matching_paren(cleaned, open_paren)
-        break unless close_paren && close_paren <= stmt_end
-
-        if relevant_method?(name)
-          handle_call(name, cleaned, open_paren, close_paren, prefix, content, lines, path, include_callee, endpoints, seen)
-        elsif name == "route" && !cascade
-          # `.route('/x')` (chained, not a cascade) deepens the base.
-          inner = Helper.split_top_level_args(cleaned[(open_paren + 1)...close_paren])
-          if sub = (inner.empty? ? nil : Helper.extract_string_literal(inner[0]))
-            prefix = Noir::URLPath.join(prefix, sub, :require_seam)
-          end
-        end
-
-        i = close_paren + 1
-      end
-    end
-
     private def relevant_method?(name : String) : Bool
       HTTP_METHOD_MAP.has_key?(name) || name == "all"
     end
 
-    private def handle_call(method : String,
-                            source : String,
-                            open_paren : Int32,
-                            close_paren : Int32,
+    private def handle_call(index : Noir::DartSourceIndex,
+                            call : Noir::DartSourceIndex::Call,
                             prefix : String,
                             content : String,
                             lines : Helper::LineIndex,
@@ -323,76 +175,25 @@ module Analyzer::Dart
                             include_callee : Bool,
                             endpoints : Array(Endpoint),
                             seen : Set({String, String}))
-      return if open_paren >= close_paren
-      args = Helper.split_top_level_args(source[(open_paren + 1)...close_paren])
-      # A route always carries a handler, so a single-arg call (e.g. a
-      # stray `obj.get('key')`) is not a route.
+      method = call.name
+      args = index.arguments(call)
       return if args.size < 2
 
       literal = Helper.extract_string_literal(args[0])
       return unless literal
-
       route_path = prefix.empty? ? literal : Noir::URLPath.join(prefix, literal, :require_seam)
       url = Noir::URLPath.normalize(route_path, Noir::URLPath::COLON_TYPED)
-      line = lines.line_for(open_paren)
-
+      line = lines.line_for(call.open)
       callees = [] of Noir::DartCalleeExtractor::Entry
       if include_callee
-        # The handler is the second argument: it begins right after the
-        # first top-level comma. Pinning the start here (rather than
-        # `close_paren - handler.size`) keeps body extraction correct when
-        # a trailing `middleware: [...]` argument follows the handler.
-        comma = Helper.first_top_level_comma(source, open_paren + 1, close_paren)
-        callees = Helper.handler_callees(args[1], content, comma + 1, path, line) if comma
+        start = index.argument_starts(call)[1]
+        callees = Helper.handler_callees(args[1], content, start, path, line)
       end
-
       verbs = method == "all" ? ANY_ROUTE_HTTP_METHODS : [HTTP_METHOD_MAP[method]]
       verbs.each do |verb|
         next unless seen.add?({verb, url})
         endpoints << Helper.build_endpoint(url, verb, path, line, callees)
       end
-    end
-
-    # ---------- Source-string utilities ----------
-
-    # Char index just past the end of the statement beginning at `start`:
-    # the first `;` at bracket depth zero (or end of source). Used to bound
-    # a `route()` cascade/chain walk so it can't run into the next statement.
-    private def find_statement_end(text : String, start : Int32) : Int32
-      chars = text.chars
-      depth = 0
-      i = start
-      in_string = false
-      string_quote = '\0'
-
-      while i < chars.size
-        c = chars[i]
-        if in_string
-          if c == '\\' && i + 1 < chars.size
-            i += 2
-            next
-          end
-          in_string = false if c == string_quote
-          i += 1
-          next
-        end
-
-        case c
-        when '"', '\''
-          in_string = true
-          string_quote = c
-        when '(', '{', '['
-          depth += 1
-        when ')', '}', ']'
-          depth -= 1 if depth > 0
-        when ';'
-          return i if depth == 0
-        else
-          # ignore
-        end
-        i += 1
-      end
-      chars.size
     end
   end
 end

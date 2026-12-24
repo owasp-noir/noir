@@ -27,12 +27,6 @@ module Analyzer::Dart
   class Shelf < Analyzer
     analyzer_for "dart_shelf"
 
-    # Crystal recompiles an interpolated regex literal on every evaluation
-    # (a full PCRE2 JIT compile); the router-variable matcher interpolates
-    # a discovered name (`router`, `app`, ...) that repeats across files,
-    # so memoize it per name.
-    @direct_call_regexes = Hash(String, Regex).new
-
     HTTP_METHOD_MAP = {
       "get"     => "GET",
       "post"    => "POST",
@@ -132,54 +126,34 @@ module Analyzer::Dart
                           path : String,
                           include_callee : Bool) : Hash(String, RouterInfo)
       result = {} of String => RouterInfo
-      cleaned = Noir::DartComments.strip(content)
-      co = Noir::CharOffsets.new(cleaned)
-      code_chars = Noir::DartComments.strip(cleaned, mask_literals: true).chars
-      source_chars = co.chars
-      fco = include_callee ? (cleaned.same?(content) ? co : Noir::CharOffsets.new(content)) : nil
-      classes = class_ranges(cleaned, source_chars, code_chars, co)
-      defs = function_defs(cleaned, source_chars, code_chars, co)
-
+      index = Noir::DartSourceIndex.new(content)
+      co = index.offsets
+      fco = include_callee ? (index.source.same?(content) ? co : Noir::CharOffsets.new(content)) : nil
+      classes = class_ranges(index)
+      defs = {} of String => Int32
       decls = [] of RouterDecl
-      cleaned.scan(/(?:^|[;{}=(,\s])(?:final|var|const|late)\s+(?:[A-Za-z_][\w<>,\s\?]*\s+)?([A-Za-z_]\w*)\s*=\s*Router\s*\(\s*\)/) do |match|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(match, 1))
-
-        var_name = match[1]
-        next if var_name.empty?
-        end_idx = co.end(match)
-        owner = enclosing_class(classes, end_idx)
-        # A field sits directly in its class body, not inside a member's braces.
-        range = owner ? classes.find { |r| r[:name] == owner && r[:start] <= end_idx && end_idx <= r[:finish] } : nil
-        body = range ? co.slice(range[:start] + 1, end_idx) : nil
-        field = body ? body.count('{') == body.count('}') : false
-        decls << {name: var_name, pos: end_idx, owner: owner, field: field}
+      index.calls.each do |call|
+        defs[call.name] ||= co.byte(call.start) if index.declaration?(call)
+        next unless call.name == "Router" && (name = call.assigned)
+        owner = enclosing_class(classes, call.start)
+        field = !owner.nil? && classes.any? { |range| range[:start] == call.scope }
+        decls << {name: name, pos: call.close + 1, owner: owner, field: field}
       end
 
       decls.each do |decl|
-        var_name = decl[:name]
-        end_idx = decl[:pos]
-        cascade_end = find_statement_end(code_chars, end_idx)
-
         routes = [] of Route
         mounts = [] of Mount
-
-        # Cascades attached directly to the `Router()` expression.
-        scan_cascades(cleaned, code_chars, co, end_idx, cascade_end, fco, defs, path, routes, mounts)
-
-        # Direct method calls referencing the router variable elsewhere
-        # in the file. We scan the cleaned source so refs inside
-        # strings or comments are ignored.
-        scan_direct_calls(cleaned, source_chars, code_chars, co, decl, decls, classes, fco, defs, path, routes, mounts)
-
-        # A router built inside a class (e.g. a `Router get router =>`
-        # getter) is reached from the outside as `ClassName().router`,
-        # so key it under the class name — that's what a parent's
-        # `mount('/prefix', ClassName().router)` resolves against. The
-        # internal local name (`app`, `router`, ...) is only meaningful
-        # within the class and would otherwise be emitted, unmounted, as
-        # a duplicate root with no prefix.
-        key = decl[:owner] || var_name
-
+        index.calls.each do |call|
+          next unless relevant_method?(call.name)
+          if target = call.target
+            next unless call.cascade && index.pairs[target]? == decl[:pos] - 1
+          else
+            next unless call.receiver == decl[:name]
+            next unless call.qualified ? decl[:field] : owning_decl(decls, decl[:name], call.start, classes) == decl
+          end
+          handle_call(index, call, fco, defs, path, routes, mounts)
+        end
+        key = decl[:owner] || decl[:name]
         existing = result[key]?
         if existing
           result[key] = {
@@ -194,41 +168,24 @@ module Analyzer::Dart
       # `shelf_router` also supports a code-gen style where handlers are
       # annotated with `@Route.<verb>('/path')` inside a controller class
       # and wired up by a generated `_$ClassRouter`. Surface those too.
-      scan_route_annotations(cleaned, source_chars, code_chars, co, fco, path, classes, result)
-
+      scan_route_annotations(index, fco, path, classes, result)
       result
     end
 
-    # Matches the official `@Route.<verb>('/path')` annotation and the
-    # `shelf_router_classes` `@Route('VERB', '/path')` variant. Capture 1
-    # is the dotted verb (nil for the string-arg form).
-    ROUTE_ANNOTATION_REGEX = /@Route\s*(?:\.\s*([A-Za-z]+))?\s*\(/
-    ROUTE_PREFIX_REGEX     = /@RoutePrefix\s*\(/
-
-    # Collect `@Route...`-annotated handlers, keyed by their enclosing
-    # controller class so a parent `mount('/p', Ctrl().router)` lines up.
-    private def scan_route_annotations(cleaned : String,
-                                       source_chars : Array(Char),
-                                       code_chars : Array(Char),
-                                       co : Noir::CharOffsets,
+    # Both @Route.verb(path) and @Route(verb, path).
+    private def scan_route_annotations(index : Noir::DartSourceIndex,
                                        fco : Noir::CharOffsets?,
                                        path : String,
                                        classes : Array(ClassRange),
                                        result : Hash(String, RouterInfo))
-      prefixes = route_prefixes(cleaned, source_chars, code_chars, co, classes)
-
-      cleaned.scan(ROUTE_ANNOTATION_REGEX) do |m|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(m))
-
-        match_begin = co.begin(m)
-        open_paren = co.end(m) - 1
-        close_paren = Helper.find_matching_paren(cleaned, open_paren, co)
-        next unless close_paren
-
-        args = Helper.split_top_level_args(co.slice(open_paren + 1, close_paren))
+      cleaned, co = index.source, index.offsets
+      prefixes = route_prefixes(index, classes)
+      index.calls.each do |call|
+        next unless call.annotated && (call.name == "Route" || call.receiver == "Route")
+        match_begin, close_paren = call.start, call.close
+        args = index.arguments(call)
         next if args.empty?
-
-        verbs, path_arg = annotation_verbs_and_path(m[1]?, args)
+        verbs, path_arg = annotation_verbs_and_path(call.receiver ? call.name : nil, args)
         next if verbs.empty? || path_arg.nil?
 
         literal = Helper.extract_string_literal(path_arg)
@@ -258,20 +215,12 @@ module Analyzer::Dart
 
     # `@RoutePrefix('/prefix')` (shelf_router_classes) applies a common
     # prefix to every annotated route in its class.
-    private def route_prefixes(cleaned : String,
-                               source_chars : Array(Char),
-                               code_chars : Array(Char),
-                               co : Noir::CharOffsets,
-                               classes : Array(ClassRange)) : Hash(String, String)
+    private def route_prefixes(index : Noir::DartSourceIndex, classes : Array(ClassRange)) : Hash(String, String)
       prefixes = {} of String => String
-      cleaned.scan(ROUTE_PREFIX_REGEX) do |m|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(m))
-
-        match_begin = co.begin(m)
-        open_paren = co.end(m) - 1
-        close_paren = Helper.find_matching_paren(cleaned, open_paren, co)
-        next unless close_paren
-        args = Helper.split_top_level_args(co.slice(open_paren + 1, close_paren))
+      index.calls.each do |call|
+        next unless call.annotated && call.name == "RoutePrefix"
+        match_begin = call.start
+        args = index.arguments(call)
         next if args.empty?
         literal = Helper.extract_string_literal(args[0])
         next unless literal
@@ -345,26 +294,12 @@ module Analyzer::Dart
     # left to its `class` keyword, and unnamed `extension on T` has no name.
     CLASS_HEADER_REGEX = /\b(?:class|mixin|extension(?:\s+type)?)\s+(?!(?:on|class)\b)([A-Za-z_]\w*)/
 
-    # Locate every `class Name { ... }` block (and mixin/extension body) and
-    # its byte range so a `Router()` instantiation can be attributed to it.
-    private def class_ranges(cleaned : String,
-                             source_chars : Array(Char),
-                             code_chars : Array(Char),
-                             co : Noir::CharOffsets) : Array(ClassRange)
+    private def class_ranges(index : Noir::DartSourceIndex) : Array(ClassRange)
       ranges = [] of ClassRange
-      cleaned.scan(CLASS_HEADER_REGEX) do |m|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(m, 1))
-
-        name = m[1]
-        # DartCalleeExtractor scans/returns BYTE offsets; convert byte->char
-        # coming out so the stored ranges stay in CHAR space and line up with
-        # the char-based match offsets compared in enclosing_class.
-        header_end_b = m.byte_end(0)
-        open_b = Noir::DartCalleeExtractor.find_next_code_char(cleaned, '{', header_end_b)
-        next unless open_b
-        close_b = Noir::DartCalleeExtractor.find_matching_delimiter(cleaned, open_b, '{', '}')
-        next unless close_b
-        ranges << {name: name, start: co.char(open_b), finish: co.char(close_b)}
+      index.code.scan(CLASS_HEADER_REGEX) do |m|
+        start = index.code.index('{', m.end(0))
+        next unless start && (finish = index.pairs[start]?)
+        ranges << {name: m[1], start: start, finish: finish}
       end
       ranges
     end
@@ -384,89 +319,7 @@ module Analyzer::Dart
       best
     end
 
-    private def scan_cascades(cleaned : String,
-                              code_chars : Array(Char),
-                              co : Noir::CharOffsets,
-                              start_idx : Int32,
-                              end_idx : Int32,
-                              fco : Noir::CharOffsets?,
-                              defs : Hash(String, Int32),
-                              path : String,
-                              routes : Array(Route),
-                              mounts : Array(Mount))
-      # `String#[]` re-walks from byte 0 on every call once the source
-      # contains any multi-byte char, turning this scan O(n^2); index a
-      # materialized Array(Char) instead (O(1) per access).
-      chars = code_chars
-      i = start_idx
-      while i < end_idx - 1
-        # Match `..name(` while ignoring `...` (spread).
-        if chars[i] == '.' && chars[i + 1] == '.' &&
-           !(i + 2 < chars.size && chars[i + 2] == '.')
-          j = i + 2
-          j += 1 if j < chars.size && chars[j] == '?' # `..?name`
-          name_start = j
-          while j < chars.size && (chars[j].alphanumeric? || chars[j] == '_')
-            j += 1
-          end
-          name = chars[name_start...j].join
-          while j < chars.size && chars[j].whitespace?
-            j += 1
-          end
-          if j < chars.size && chars[j] == '(' && relevant_method?(name)
-            close_paren = Helper.find_matching_paren(cleaned, j, co)
-            if close_paren && close_paren < end_idx
-              handle_call(name, co, j, close_paren, fco, defs, path, routes, mounts)
-              i = close_paren + 1
-              next
-            end
-          end
-        end
-        i += 1
-      end
-    end
-
-    # A `Router()` bound to a variable: its name, the offset just past the
-    # declaration, the class it is declared in (nil at top level) and
-    # whether it is a field of that class.
     alias RouterDecl = NamedTuple(name: String, pos: Int32, owner: String?, field: Bool)
-
-    private def scan_direct_calls(cleaned : String,
-                                  source_chars : Array(Char),
-                                  code_chars : Array(Char),
-                                  co : Noir::CharOffsets,
-                                  decl : RouterDecl,
-                                  decls : Array(RouterDecl),
-                                  classes : Array(ClassRange),
-                                  fco : Noir::CharOffsets?,
-                                  defs : Hash(String, Int32),
-                                  path : String,
-                                  routes : Array(Route),
-                                  mounts : Array(Mount))
-      var_name = decl[:name]
-      # Group 1: a `this.` qualifier; group 2: any other `x.` qualifier.
-      pattern = @direct_call_regexes[var_name] ||= /(?:(\bthis\s*\.\s*)|(\.\s*)|(?<![\w$.]))#{Regex.escape(var_name)}\s*\.\s*([a-zA-Z_]\w*)\s*\(/
-      cleaned.scan(pattern) do |m|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(m, 3))
-
-        method = m[3]
-        next unless relevant_method?(method)
-        match_end = co.end(m)
-        if m[2]?
-          # `api.router.get(...)` reaches some object's router field, never a
-          # local or top-level variable of that name.
-          next unless decl[:field]
-        else
-          # Two classes (or a class and main()) may each name a local router
-          # `router`/`app`; a call belongs only to the declaration in its scope.
-          next unless owning_decl(decls, var_name, match_end, classes) == decl
-        end
-        open_paren = match_end - 1
-        close_paren = Helper.find_matching_paren(cleaned, open_paren, co)
-        next unless close_paren
-        handle_call(method, co, open_paren, close_paren, fco, defs, path, routes, mounts)
-      end
-    end
 
     # The declaration a `var_name.x(...)` call at `offset` refers to: one in
     # the call's own class (or top level), else a top-level one, else any;
@@ -484,18 +337,15 @@ module Analyzer::Dart
       HTTP_METHOD_MAP.has_key?(name) || name == "all" || name == "mount"
     end
 
-    private def handle_call(method : String,
-                            co : Noir::CharOffsets,
-                            open_paren : Int32,
-                            close_paren : Int32,
+    private def handle_call(index : Noir::DartSourceIndex,
+                            call : Noir::DartSourceIndex::Call,
                             fco : Noir::CharOffsets?,
                             defs : Hash(String, Int32),
                             path : String,
                             routes : Array(Route),
                             mounts : Array(Mount))
-      return if open_paren >= close_paren
-      args_text = co.slice(open_paren + 1, close_paren)
-      args = Helper.split_top_level_args(args_text)
+      co, method, open_paren, close_paren = index.offsets, call.name, call.open, call.close
+      args = index.arguments(call)
       return if args.empty?
 
       literal = Helper.extract_string_literal(args[0])
@@ -512,32 +362,13 @@ module Analyzer::Dart
       else
         verbs = method == "all" ? ANY_ROUTE_HTTP_METHODS : [HTTP_METHOD_MAP[method]?].compact
         return if verbs.empty?
-        handler_start = Helper.first_top_level_comma(co.content, open_paren + 1, close_paren, co).try { |comma| comma + 1 }
+        handler_start = index.argument_starts(call)[1]?
         callees = fco && args.size >= 2 && handler_start ? handler_callees(args[1], fco, handler_start, close_paren, path, line) : [] of Noir::DartCalleeExtractor::Entry
         params = args.size >= 2 && handler_start ? handler_params(args[1], co, handler_start, close_paren, defs) : [] of Param
         verbs.each do |verb|
           routes << {verb: verb, path: Noir::URLPath.normalize(literal, Noir::URLPath::ANGLE_PIPE), line: line, file: path, callees: callees, params: params}
         end
       end
-    end
-
-    # A named function or method declaration (`Response _echo(Request r) {`,
-    # `Future<Response> _list(Request r) async =>`): name to the BYTE offset
-    # of its name in the cleaned source. Built once per file so a handler
-    # reference is a lookup, not a rescan.
-    FUNCTION_DEF_REGEX = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\([^(){};]*\)\s*(?:async\*?|sync\*)?\s*(?:\{|=>)/
-
-    private def function_defs(cleaned : String,
-                              source_chars : Array(Char),
-                              code_chars : Array(Char),
-                              co : Noir::CharOffsets) : Hash(String, Int32)
-      defs = {} of String => Int32
-      cleaned.scan(FUNCTION_DEF_REGEX) do |m|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, co.begin(m, 1))
-
-        defs[m[1]] = m.byte_begin(0) unless defs.has_key?(m[1])
-      end
-      defs
     end
 
     # Request inputs the route's handler reads: an inline lambda's body
@@ -639,56 +470,6 @@ module Analyzer::Dart
         end
       end
       visited.delete(key)
-    end
-
-    # ---------- Source-string utilities ----------
-
-    # Takes the source as a materialized Array(Char) (see scan_cascades) so
-    # this stays O(n) instead of O(n^2) on any source with multi-byte chars.
-    private def find_statement_end(chars : Array(Char), start : Int32) : Int32
-      depth_paren = 0
-      depth_brace = 0
-      depth_bracket = 0
-      i = start
-      in_string = false
-      string_quote = '\0'
-
-      while i < chars.size
-        c = chars[i]
-        if in_string
-          if c == '\\' && i + 1 < chars.size
-            i += 2
-            next
-          end
-          in_string = false if c == string_quote
-          i += 1
-          next
-        end
-
-        case c
-        when '"', '\''
-          in_string = true
-          string_quote = c
-        when '('
-          depth_paren += 1
-        when ')'
-          depth_paren -= 1 if depth_paren > 0
-        when '{'
-          depth_brace += 1
-        when '}'
-          depth_brace -= 1 if depth_brace > 0
-        when '['
-          depth_bracket += 1
-        when ']'
-          depth_bracket -= 1 if depth_bracket > 0
-        when ';'
-          return i if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0
-        else
-          # ignore
-        end
-        i += 1
-      end
-      chars.size
     end
   end
 end
