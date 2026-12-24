@@ -49,4 +49,15 @@ describe "Python triple-quoted string masking" do
     source = "cherrypy.quickstart(Root(), script_name=((r\"\"\"/api\"\"\")))\n"
     Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(source).should eq(source)
   end
+
+  it "keeps prefix checks valid when the byte window cuts a UTF-8 character" do
+    %w[r R u U f F rf fr].each do |prefix|
+      source = "text = #{prefix}\"\"\"한글 설명\"\"\"\npath = '/한글'\nkeep()\n"
+      masked = Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(source)
+      masked.should_not contain("설명")
+      masked.should contain("'/한글'")
+      masked.should contain("keep()")
+      masked.bytesize.should eq(source.bytesize)
+    end
+  end
 end

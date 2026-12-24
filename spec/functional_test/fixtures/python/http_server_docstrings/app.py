@@ -1,6 +1,6 @@
 from http.server import BaseHTTPRequestHandler
 
-DOCUMENTATION = """
+DOCUMENTATION = r"""한글 설명
 class Example(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/documented-only":

@@ -31,7 +31,7 @@ module Noir
           from = LibTreeSitter.ts_node_start_byte(node).to_i
           to = LibTreeSitter.ts_node_end_byte(node).to_i
           if kind == "string"
-            head = source.byte_slice(from, Math.min(to - from, 6))
+            head = source.byte_slice(from, Math.min(to - from, 6)).scrub
             next unless head.matches?(/\A(?:[rRuUbBfF]|[rR][bBfF]|[bBfF][rR])?(?:"""|''')/)
             if LibTreeSitter.ts_node_start_point(node).row == LibTreeSitter.ts_node_end_point(node).row
               parent = LibTreeSitter.ts_node_parent(node)
