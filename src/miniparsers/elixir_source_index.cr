@@ -1,0 +1,181 @@
+require "../ext/tree_sitter/tree_sitter"
+require "./extraction_result_cache"
+
+module Noir
+  # The Elixir grammar represents definitions, aliases and DSL declarations
+  # as calls. Keep the lexical owner of a do-block separate from ordinary
+  # argument nesting, including the keyword form `scope ..., do: ...`.
+  class ElixirSourceIndex
+    alias TS = TreeSitter
+    alias Node = LibTreeSitter::TSNode
+
+    record Argument, text : String, kind : String, literal : String?, keys : Array(String)
+    record Read, target : String, key : String, row : Int32, owner : Int32?
+    record Binding, name : String, value : String, row : Int32, owner : Int32?
+    record Call, id : Int32, target : String, args : Array(Argument), options : Hash(String, Argument),
+      row : Int32, end_row : Int32, owner : Int32?, nested : Bool, block : Bool, inline : Bool, body : String, body_row : Int32 do
+      def name : String
+        target.rpartition('.').last
+      end
+
+      def value(index : Int32) : String?
+        args[index]?.try(&.text)
+      end
+
+      def literal(index : Int32) : String?
+        args[index]?.try(&.literal)
+      end
+
+      def definition_name : String?
+        value(0).try(&.match(/\A([a-z_]\w*[!?]?)/)).try(&.[1])
+      end
+
+      # A single normalized call head for DSL-specific value interpreters.
+      def header : String
+        parts = args.map(&.text)
+        options.each { |key, value| parts << "#{key}: #{value.text}" }
+        line = parts.empty? ? target : "#{target} #{parts.join(", ")}"
+        block ? "#{line} do" : line
+      end
+    end
+
+    getter calls = [] of Call
+    getter reads = [] of Read
+    getter bindings = [] of Binding
+    getter children = {} of Int32 => Array(Call)
+
+    @@cache = Hash(UInt64, ElixirSourceIndex).new
+    @@mutex = Mutex.new
+
+    ExtractionResultCache.register_clearer do
+      @@mutex.synchronize { @@cache.clear }
+    end
+
+    def self.parse(source : String) : ElixirSourceIndex
+      key = ExtractionResultCache.source_fingerprint(source)
+      ExtractionResultCache.fetch(@@cache, key, @@mutex) { new(source) }
+    end
+
+    def initialize(source : String)
+      TS.parse_elixir(source) { |root| visit(root, source, nil, false) }
+    end
+
+    def owner(call : Call, names : Array(String)) : Call?
+      current = call.owner
+      while current
+        enclosing = calls[current]
+        return enclosing if names.includes?(enclosing.target)
+        current = enclosing.owner
+      end
+    end
+
+    # The head of a def or defmacro is the first nested call. Guards
+    # and default arguments follow it in preorder.
+    def head(call : Call) : Call?
+      first = calls[call.id + 1]? || return
+      first if first.nested && first.target == call.definition_name
+    end
+
+    private def visit(node : Node, source : String, owner : Int32?, nested : Bool) : Nil
+      kind = TS.node_type(node)
+      case kind
+      when "comment", "string", "charlist", "sigil"
+        return
+      when "call"
+        visit_call(node, source, owner, nested)
+        return
+      when "access_call"
+        if (target = TS.field(node, "target")) && (key = TS.field(node, "key")) && (name = literal(key, source))
+          @reads << Read.new(TS.node_text(target, source), name, TS.node_start_row(node), owner)
+        end
+      when "binary_operator"
+        if (op = TS.field(node, "operator")) && TS.node_text(op, source) == "=" &&
+           (left = TS.field(node, "left")) && (right = TS.field(node, "right"))
+          @bindings << Binding.new(TS.node_text(left, source), TS.node_text(right, source), TS.node_start_row(node), owner)
+        end
+      when "unary_operator"
+        if (operand = TS.field(node, "operand")) && TS.node_text(node, source).starts_with?('@')
+          @bindings << Binding.new("@", TS.node_text(operand, source), TS.node_start_row(node), owner)
+          nested = true
+        end
+      end
+      TS.each_named_child(node) do |child|
+        if kind.in?("source", "do_block") && TS.node_type(child) == "identifier"
+          # A bare identifier in statement position can invoke a zero-arity macro.
+          row = TS.node_start_row(child)
+          @calls << Call.new(@calls.size, TS.node_text(child, source), [] of Argument, {} of String => Argument,
+            row, row, owner, nested, false, false, "", row)
+        else
+          visit(child, source, owner, nested)
+        end
+      end
+    end
+
+    private def visit_call(node : Node, source : String, owner : Int32?, nested : Bool) : Nil
+      target = TS.field(node, "target") || return
+      args = [] of Argument
+      options = {} of String => Argument
+      inner = [] of Node
+      block = nil.as(Node?)
+      inline = false
+      TS.each_named_child(node) do |child|
+        case TS.node_type(child)
+        when "do_block"
+          block = child
+        when "arguments"
+          TS.each_named_child(child) do |arg|
+            next if TS.node_type(arg) == "comment"
+            if TS.node_type(arg) == "keywords"
+              TS.each_named_child(arg) do |pair|
+                key = keyword(pair, source) || next
+                value = TS.field(pair, "value") || next
+                if key == "do"
+                  block = value
+                  inline = true
+                else
+                  options[key] = argument(value, source)
+                  inner << value
+                end
+              end
+            else
+              args << argument(arg, source)
+              inner << arg
+            end
+          end
+        end
+      end
+      row = TS.node_start_row(node)
+      body = block.try { |part| TS.node_text(part, source) } || ""
+      body_row = block.try { |part| TS.node_start_row(part) } || row
+      call = Call.new(@calls.size, TS.node_text(target, source), args, options, row, TS.node_end_row(node),
+        owner, nested, !block.nil?, inline, body, body_row)
+      @calls << call
+      (@children[owner] ||= [] of Call) << call if owner && !nested
+      inner.each { |arg| visit(arg, source, owner, true) }
+      block.try { |part| visit(part, source, call.id, false) }
+    end
+
+    private def keyword(pair : Node, source : String) : String?
+      key = TS.field(pair, "key") || return
+      TS.node_text(key, source).strip.rchop(':')
+    end
+
+    private def argument(node : Node, source : String) : Argument
+      keys = [] of String
+      if TS.node_type(node) == "list"
+        TS.each_named_child(node) do |items|
+          next unless TS.node_type(items) == "keywords"
+          TS.each_named_child(items) { |pair| keyword(pair, source).try { |key| keys << key } }
+        end
+      end
+      Argument.new(TS.node_text(node, source), TS.node_type(node), literal(node, source), keys)
+    end
+
+    private def literal(node : Node, source : String) : String?
+      return unless TS.node_type(node).in?("string", "charlist")
+      value = TS.node_text(node, source)
+      return if value.size < 2 || value.includes?(%q(#{)) || value.starts_with?("\"\"\"")
+      value[1...-1]
+    end
+  end
+end

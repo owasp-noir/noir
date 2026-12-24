@@ -1,3 +1,4 @@
+require "../../miniparsers/elixir_source_index"
 require "../../utils/line_comment"
 require "../../models/analyzer"
 require "./file_scan_engine"
@@ -196,20 +197,18 @@ module Analyzer::Elixir
       Noir::URLPath.add_params(endpoint, url, Noir::URLPath::PLUG_SEGMENT_PARAM)
     end
 
-    PLUG_ROUTER_USE_RE = /^\s*use\s+Plug\.Router\b/m
-    DEFMODULE_RE       = /\bdefmodule\s+([A-Z]\w*(?:\.[A-Z]\w*)*)\s+do\b/
-
-    # Every scanned Plug.Router module (`use Plug.Router`), keyed by the
-    # file's first `defmodule` name, mapped to its path. A `forward` to one
-    # of these mounts its routes under the forward path (Plug and Phoenix).
+    # Associate each use with its enclosing module, even in multi-module files.
     protected def plug_router_modules : Hash(String, String)
       modules = {} of String => String
       (get_files_by_extension(".ex") + get_files_by_extension(".exs")).each do |path|
         next if elixir_test_path?(path)
         content = read_file_content(path)
-        next unless content.includes?("Plug.Router") && content.matches?(PLUG_ROUTER_USE_RE)
-        if match = content.match(DEFMODULE_RE)
-          modules[match[1]] = path
+        next unless content.includes?("Plug.Router")
+        syntax = Noir::ElixirSourceIndex.parse(content)
+        syntax.calls.each do |call|
+          next unless call.target == "use" && call.value(0) == "Plug.Router"
+          name = syntax.owner(call, ["defmodule"]).try(&.value(0)) || next
+          modules[name] = path
         end
       end
       modules

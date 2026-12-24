@@ -1,3 +1,4 @@
+require "../../../miniparsers/elixir_source_index"
 require "../../../models/analyzer"
 require "../../engines/elixir_engine"
 require "../../../utils/line_comment"
@@ -13,57 +14,16 @@ module Analyzer::Elixir
   # no `handle_in` clauses), method "SEND", protocol "ws" — so the existing
   # websocket tagger tags them.
   #
-  # Line-scan analyzer. Socket topic mappings and channel modules can live in
+  # Socket topic mappings and channel modules can live in
   # different source files, so gather both before joining them by module name.
   class PhoenixChannel < Analyzer
     analyzer_for "elixir_phoenix_channel"
 
     alias TopicKey = Tuple(String, String)
 
-    # `channel "room:*", RoomChannel` / `channel "room:" <> _, MyApp.RoomChannel`
-    # and the `mix format` paren form `channel("room:*", RoomChannel)`, which
-    # `mix format` also spreads over several lines past 98 columns:
-    # `channel(\n  "room:*",\n  MyApp.RoomChannel\n)`. Run over the whole
-    # file (`/m` anchors `^` at each line start); only the keyword has to
-    # start its line.
-    CHANNEL_DECL = /^[ \t]*channel\s*\(?\s*["']([^"']+)["'](\s*<>\s*[^,\n]+)?\s*,\s*([\w.]+)/m
-
-    # `defmodule MyAppWeb.RoomChannel do`.
-    DEFMODULE = /^\s*defmodule\s+([\w.]+)\s+do\b/
-
-    # Only a named def handle_in clause contributes an event. Calls, comments,
-    # documentation, and catch-all clauses are not endpoint declarations.
-    HANDLE_IN = /^\s*def\s+handle_in\s*\(?\s*["']([^"']+)["']/
-
-    # A channel module opts into the behaviour with one of these.
-    CHANNEL_USE          = /^\s*use\s*\(?\s*Phoenix\.Channel\b|^\s*use\s*\(?\s*[A-Z][\w.]*\s*,\s*:channel\b/
-    CHANNEL_USE_EVIDENCE = /\buse\s*\(?\s*(?:Phoenix\.Channel\b|[A-Z][\w.]*\s*,\s*:channel\b)/
-    SOCKET_USE_EVIDENCE  = /^[ \t]*use\s*\(?\s*(?:Phoenix\.Socket\b|[A-Z][\w.]*\s*,\s*:socket\b)/m
-
+    HANDLE_IN    = /\Ahandle_in\s*\(?\s*["']([^"']+)["']/
+    TOPIC_PREFIX = /\A["']([^"']+)["']\s*<>/
     @mix_dirs = [] of String
-
-    private class ModuleState
-      getter full_name : String
-      getter depth : Int32
-      getter path : String
-      getter line : Int32
-      getter events : Array(Tuple(String, Int32))
-      getter seen : Set(String)
-      property? channel : Bool
-
-      def initialize(@full_name : String, @depth : Int32, @path : String, @line : Int32)
-        @events = [] of Tuple(String, Int32)
-        @seen = Set(String).new
-        @channel = false
-      end
-
-      def add_event(event : String, line : Int32) : Nil
-        unless @seen.includes?(event)
-          @seen << event
-          @events << {event, line}
-        end
-      end
-    end
 
     def analyze
       @mix_dirs = get_files_by_basename("mix.exs")
@@ -82,22 +42,30 @@ module Analyzer::Elixir
         file_topics = Hash(TopicKey, Array(String)).new { |hash, key| hash[key] = [] of String }
         file_modules = [] of ChannelModule
         content = read_file_content(path)
-        if content.includes?("channel")
-          source = if content.includes?("\"\"\"") || content.includes?("'''")
-                     topic_source(content)
-                   else
-                     content
-                   end
-          if source.matches?(SOCKET_USE_EVIDENCE)
-            source.scan(CHANNEL_DECL) do |m|
-              topic = m[2]? ? "#{m[1]}*" : m[1]
-              declared_topics = file_topics[{root, m[3]}]
-              declared_topics << topic unless declared_topics.includes?(topic)
+        if content.includes?("channel") || content.includes?("Channel")
+          syntax = Noir::ElixirSourceIndex.parse(content)
+          syntax.calls.each do |mod|
+            next unless mod.target == "defmodule" && (name = mod.value(0))
+            declarations = syntax.children[mod.id]? || next
+            if uses?(declarations, "Phoenix.Socket", ":socket")
+              declarations.each do |call|
+                next unless call.target == "channel" && (module_name = call.value(1))
+                topic = call.literal(0) || call.value(0).try(&.match(TOPIC_PREFIX)).try { |m| "#{m[1]}*" }
+                next unless topic
+                declared = file_topics[{root, module_name}]
+                declared << topic unless declared.includes?(topic)
+              end
             end
+            next unless uses?(declarations, "Phoenix.Channel", ":channel")
+            seen = Set(String).new
+            events = [] of Tuple(String, Int32)
+            declarations.each do |call|
+              next unless call.target == "def"
+              event = call.value(0).try(&.match(HANDLE_IN)).try(&.[1]) || next
+              events << {event, call.row + 1} if seen.add?(event)
+            end
+            file_modules << ChannelModule.new(name, root, events, path, mod.row + 1)
           end
-        end
-        if content.matches?(CHANNEL_USE_EVIDENCE)
-          collect_modules(content, path, root, file_modules)
         end
         {file_topics, file_modules}
       rescue e
@@ -123,45 +91,8 @@ module Analyzer::Elixir
       path : String,
       line : Int32
 
-    # Socket examples in docstrings are not declarations. Keep line breaks so
-    # CHANNEL_DECL can still match formatted multi-line calls. Comment lines
-    # cannot match its line-anchored pattern and need no filtering pass.
-    private def topic_source(content : String) : String
-      source = String::Builder.new(content.bytesize)
-      in_triple_double = false
-      in_triple_single = false
-
-      content.each_line do |line|
-        if in_triple_double
-          line.scan("\"\"\"") { in_triple_double = !in_triple_double }
-          source << '\n'
-          next
-        end
-        if in_triple_single
-          line.scan("'''") { in_triple_single = !in_triple_single }
-          source << '\n'
-          next
-        end
-
-        code = Noir::LineComment.strip(line, '#')
-        if code.includes?("\"\"\"")
-          code.scan("\"\"\"") { in_triple_double = !in_triple_double }
-          source << '\n'
-          next
-        end
-        if code.includes?("'''")
-          code.scan("'''") { in_triple_single = !in_triple_single }
-          source << '\n'
-          next
-        end
-
-        # `code` detects doc delimiters; retain the original line so hashes in
-        # valid topic strings are not mistaken for comments.
-        source << line
-        source << '\n'
-      end
-
-      source.to_s
+    private def uses?(calls : Array(Noir::ElixirSourceIndex::Call), mod : String, kind : String) : Bool
+      calls.any? { |call| call.target == "use" && (call.value(0) == mod || call.value(1) == kind) }
     end
 
     private def mix_project_root(path : String) : String
@@ -172,65 +103,6 @@ module Analyzer::Elixir
       configured_base_for(path)
     end
 
-    private def collect_modules(content : String, path : String, mix_root : String, modules : Array(ChannelModule))
-      lines = content.lines
-      module_stack = [] of ModuleState
-      collected = [] of ChannelModule
-      depth = 0
-      in_triple_double = false
-      in_triple_single = false
-      lines.each_with_index do |line, index|
-        if line.includes?("\"\"\"")
-          line.scan("\"\"\"") { in_triple_double = !in_triple_double }
-          next
-        end
-        if line.includes?("'''")
-          line.scan("'''") { in_triple_single = !in_triple_single }
-          next
-        end
-        next if in_triple_double || in_triple_single
-
-        code = Noir::LineComment.strip(line, '#').strip
-        next if code.empty?
-
-        if m = code.match(DEFMODULE)
-          depth += ElixirEngine.block_depth_delta(code)
-          module_stack << ModuleState.new(m[1], depth, path, index + 1) if depth > 0
-          next
-        end
-
-        if current = module_stack.last?
-          if code.matches?(CHANNEL_USE)
-            current.channel = true
-          elsif current.channel?
-            if m = code.match(HANDLE_IN)
-              current.add_event(m[1], index + 1)
-            end
-          end
-        end
-
-        depth += ElixirEngine.block_depth_delta(code)
-        while (current = module_stack.last?) && depth < current.depth
-          module_stack.pop
-          if current.channel?
-            collected << ChannelModule.new(current.full_name, mix_root, current.events, current.path, current.line)
-          end
-        end
-      end
-
-      module_stack.each do |current|
-        if current.channel?
-          collected << ChannelModule.new(current.full_name, mix_root, current.events, current.path, current.line)
-        end
-      end
-      collected.sort_by!(&.line)
-      modules.concat(collected)
-    end
-
-    # The topic a socket mapped to `mod`: the declared name equal to its
-    # full name, else one that is a dotted suffix of it (an `alias`ed
-    # `Channels.RoomChannel` or bare `RoomChannel`). A suffix must identify
-    # exactly one scanned module; otherwise the topic is ambiguous.
     private def mapped_topics(modules : Array(ChannelModule), topics : Hash(TopicKey, Array(String))) : Hash(TopicKey, Array(String))
       module_names = Hash(String, Set(String)).new { |hash, root| hash[root] = Set(String).new }
       suffixes = Hash(TopicKey, Array(String)).new { |hash, key| hash[key] = [] of String }
