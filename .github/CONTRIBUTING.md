@@ -105,9 +105,10 @@ just fix                      # fix what can be fixed automatically
 `bin/ameba-clean.json` when the file path, contents, linter binary and
 `.ameba.yml` match. Failed files run again on every check. The first run
 expands rule exclusions once and inspects files in batches of up to 96 to
-limit memory use. Pull requests and merge queues reuse clean results from
-`main`. Pushes to `main`, manual CI runs and `just fix` check every file
-when lint runs.
+limit memory use. With a cache, the linter still reads every file to check
+its contents but retains only the sources that need inspection. Pull
+requests and merge queues reuse clean results from `main`. Pushes to `main`,
+manual CI runs and `just fix` check every file when lint runs.
 
 Without `just`:
 

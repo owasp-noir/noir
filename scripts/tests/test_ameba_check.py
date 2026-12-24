@@ -88,6 +88,23 @@ class AmebaCheckTest(unittest.TestCase):
         self.assertIn("sample.cr", output)
         self.assertIn("other.cr", output)
 
+    def test_partial_snapshot_keeps_nested_paths_and_rule_exclusions(self):
+        self.config.write_text("Lint/NotNil:\n  Excluded: [nested/allowed.cr]\n")
+        self.check()
+        nested = self.root / "nested"
+        nested.mkdir()
+        allowed = nested / "allowed.cr"
+        denied = nested / "denied.cr"
+        for path in (allowed, denied):
+            path.write_text("puts nil.not_nil!\n")
+        output = self.check(False)
+        self.assertIn("checked 2  |  cached 1", output)
+        self.assertIn("nested/denied.cr", output)
+        self.assertNotIn("nested/allowed.cr", output)
+        denied.write_text("puts 42\n")
+        self.assertIn("checked 1  |  cached 2", self.check())
+        self.assertIn("checked 0  |  cached 3", self.check())
+
     def test_cache_damage_and_forced_full_run(self):
         self.check()
         self.cache.write_text('{"sample.cr":')
