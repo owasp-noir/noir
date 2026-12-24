@@ -43,6 +43,7 @@ module Noir
       # `export { a as B } from "./x"` included). A name here without an
       # `exports` entry is exported but has no function this reader can open.
       getter export_names = Set(String).new
+      getter export_lines = {} of String => Int32
       # The file did not parse cleanly; the tables may be incomplete.
       property? parse_error = false
     end
@@ -55,10 +56,14 @@ module Noir
     FUNCTION_TYPES    = Set{"function_declaration", "generator_function_declaration", "function_expression", "generator_function", "arrow_function"}
 
     @@memo = Hash(UInt64, Table).new
+    @@export_memo = Hash(UInt64, Hash(String, Int32)).new
     @@mutex = Mutex.new
 
     Noir::ExtractionResultCache.register_clearer do
-      @@mutex.synchronize { @@memo.clear }
+      @@mutex.synchronize do
+        @@memo.clear
+        @@export_memo.clear
+      end
     end
 
     # The module's table. `callees` also records each function's callees
@@ -66,6 +71,21 @@ module Noir
     def for(source : String, path : String, callees : Bool = false) : Table
       key = Noir::ExtractionResultCache.key(source, "js_handler_table", path, callees ? "c" : "n")
       Noir::ExtractionResultCache.fetch(@@memo, key, @@mutex) { build(source, path, callees) }
+    end
+
+    # Read runtime export names and declaration/re-export lines. File-routed
+    # adapters need this table before they decide whether to open a handler;
+    # do not copy every local function body just to discover seven verbs.
+    def export_lines(source : String, path : String) : Hash(String, Int32)
+      return {} of String => Int32 unless source.includes?("export")
+      key = Noir::ExtractionResultCache.key(source, "js_export_lines", path)
+      Noir::ExtractionResultCache.fetch(@@export_memo, key, @@mutex) do
+        table = Table.new
+        Noir::TreeSitter.parse_js_family(source, path) do |root|
+          Reader.new(source, path, false, table).read_export_names(root)
+        end
+        table.export_lines
+      end
     end
 
     private def build(source : String, path : String, callees : Bool) : Table
@@ -99,6 +119,15 @@ module Noir
           end
         end
         statements.each { |statement| register(statement) }
+      end
+
+      def read_export_names(root : Node) : Nil
+        # Collect nodes and locations only; resolving alias locations does
+        # not require copying local function bodies into the handler table.
+        Noir::TreeSitter.each_named_child(root) { |statement| collect(statement) }
+        Noir::TreeSitter.each_named_child(root) do |statement|
+          record_export_names(statement) if type(statement) == "export_statement"
+        end
       end
 
       # Declarations first, so exports can point at a local declared later.
@@ -135,7 +164,9 @@ module Noir
       end
 
       private def register_export(statement : Node, line : Int32) : Nil
+        return if keyword?(statement, "type")
         record_export_names(statement)
+        return if Noir::TreeSitter.field(statement, "source")
         if default_export?(statement)
           node = Noir::TreeSitter.field(statement, "value") || Noir::TreeSitter.field(statement, "declaration")
           if node
@@ -176,13 +207,12 @@ module Noir
             next unless type(clause) == "export_clause"
             Noir::TreeSitter.each_named_child(clause) do |specifier|
               next unless type(specifier) == "export_specifier"
-              local = Noir::TreeSitter.field(specifier, "name") || next
-              exported = Noir::TreeSitter.field(specifier, "alias") || local
-              fn = @table.locals[text(local)]? || next
-              if text(exported) == "default"
+              local, exported = specifier_names(specifier) || next
+              fn = @table.locals[local]? || next
+              if exported == "default"
                 @table.default ||= fn
               else
-                @table.exports[text(exported)] ||= fn
+                @table.exports[exported] ||= fn
               end
             end
           end
@@ -190,26 +220,17 @@ module Noir
       end
 
       private def record_export_names(statement : Node) : Nil
+        return if keyword?(statement, "default") || keyword?(statement, "type")
+        line = Noir::TreeSitter.node_start_row(statement) + 1
         if declaration = Noir::TreeSitter.field(statement, "declaration")
           case type(declaration)
           when "function_declaration", "generator_function_declaration"
-            Noir::TreeSitter.field(declaration, "name").try { |name| @table.export_names << text(name) }
+            Noir::TreeSitter.field(declaration, "name").try { |name| record_export_name(text(name), line) }
           when "lexical_declaration", "variable_declaration"
             Noir::TreeSitter.each_named_child(declaration) do |declarator|
               next unless type(declarator) == "variable_declarator"
               name = Noir::TreeSitter.field(declarator, "name") || next
-              if type(name) == "identifier"
-                @table.export_names << text(name)
-              else
-                Noir::TreeSitter.walk(name) do |node|
-                  case type(node)
-                  when "shorthand_property_identifier_pattern"
-                    @table.export_names << text(node)
-                  when "pair_pattern"
-                    Noir::TreeSitter.field(node, "value").try { |value| @table.export_names << text(value) if type(value) == "identifier" }
-                  end
-                end
-              end
+              record_binding_exports(name, line)
             end
           end
         end
@@ -217,10 +238,60 @@ module Noir
           next unless type(clause) == "export_clause"
           Noir::TreeSitter.each_named_child(clause) do |specifier|
             next unless type(specifier) == "export_specifier"
-            exported = Noir::TreeSitter.field(specifier, "alias") || Noir::TreeSitter.field(specifier, "name")
-            @table.export_names << text(exported).strip("'\"") if exported
+            names = specifier_names(specifier) || next
+            declaration = if Noir::TreeSitter.field(statement, "source").nil?
+                            @decl_fns[names[0]]? || @decl_values[names[0]]?
+                          end
+            record_export_name(names[1], declaration.try(&.[1]) || line)
           end
         end
+      end
+
+      private def specifier_names(node : Node) : Tuple(String, String)?
+        local = Noir::TreeSitter.field(node, "name") || return
+        exported = Noir::TreeSitter.field(node, "alias")
+        if keyword?(node, "type")
+          # The vendored TS grammar parses runtime `type as GET` as a
+          # type modifier plus ERROR("as") and name GET. Keep that exact
+          # contextual-keyword case without accepting type-only exports.
+          return if exported
+          Noir::TreeSitter.each_named_child(node) do |child|
+            return {"type", export_name(local)} if type(child) == "ERROR" && text(child).strip == "as"
+          end
+          return
+        end
+        {text(local), export_name(exported || local)}
+      end
+
+      private def export_name(node : Node) : String
+        value = text(node)
+        type(node) == "string" ? Noir::TreeSitter.unescape(value[1..-2]) : value
+      end
+
+      private def record_export_name(name : String, line : Int32) : Nil
+        @table.export_names << name
+        @table.export_lines[name] ||= line
+      end
+
+      private def record_binding_exports(node : Node, line : Int32) : Nil
+        case type(node)
+        when "identifier", "shorthand_property_identifier_pattern"
+          record_export_name(text(node), line)
+        when "pair_pattern"
+          Noir::TreeSitter.field(node, "value").try { |value| record_binding_exports(value, line) }
+        when "assignment_pattern", "object_assignment_pattern"
+          Noir::TreeSitter.field(node, "left").try { |left| record_binding_exports(left, line) }
+        when "array_pattern", "object_pattern", "rest_pattern"
+          Noir::TreeSitter.each_named_child(node) { |child| record_binding_exports(child, line) }
+        end
+      end
+
+      private def keyword?(node : Node, keyword : String) : Bool
+        LibTreeSitter.ts_node_child_count(node).times do |index|
+          child = LibTreeSitter.ts_node_child(node, index)
+          return true if !LibTreeSitter.ts_node_is_named(child) && type(child) == keyword
+        end
+        false
       end
 
       # `exports.GET = ...`, `module.exports.GET = ...`, `module.exports = ...`.

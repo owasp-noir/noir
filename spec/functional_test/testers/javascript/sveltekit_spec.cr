@@ -23,12 +23,14 @@ expected_endpoints = [
   Endpoint.new("/api/users/{id}", "DELETE", [
     Param.new("id", "", "path"),
   ]),
-  # Fallback: no explicit verb exports → GET / POST / PUT / DELETE / PATCH.
+  # fallback answers every supported method, including HEAD and OPTIONS.
   Endpoint.new("/api/auth", "GET"),
   Endpoint.new("/api/auth", "POST"),
   Endpoint.new("/api/auth", "PUT"),
   Endpoint.new("/api/auth", "DELETE"),
   Endpoint.new("/api/auth", "PATCH"),
+  Endpoint.new("/api/auth", "HEAD"),
+  Endpoint.new("/api/auth", "OPTIONS"),
 ]
 
 FunctionalTester.new("fixtures/javascript/sveltekit/", {

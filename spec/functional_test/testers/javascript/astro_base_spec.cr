@@ -6,7 +6,7 @@ require "../../func_spec.cr"
 expected_endpoints = [
   Endpoint.new("/docs", "GET"),
   Endpoint.new("/docs/api/search", "GET"),
-] + %w[GET POST PUT DELETE PATCH].map { |method| Endpoint.new("/docs/api/proxy", method) }
+] + %w[GET POST PUT DELETE PATCH HEAD OPTIONS].map { |method| Endpoint.new("/docs/api/proxy", method) }
 
 tester = FunctionalTester.new("fixtures/javascript/astro_base/", {
   :techs     => 1,

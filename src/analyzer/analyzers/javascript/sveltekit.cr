@@ -20,9 +20,8 @@ module Analyzer::Javascript
   #     URL.
   #   * `+server.{js,ts,mjs}` — API endpoints. Each named verb
   #     export (`export async function GET`, `export const POST =
-  #     ...`) registers a route. Falls back to GET / POST / PUT /
-  #     DELETE / PATCH when no explicit verb is found, mirroring
-  #     the Astro / Next.js heuristic.
+  #     ...`) registers a route. An exported fallback covers every
+  #     supported method without an explicit handler.
   #
   # Out of scope for this first cut: per-handler request-helper
   # scanning (SvelteKit endpoints take `{ request, params, cookies,
@@ -203,11 +202,19 @@ module Analyzer::Javascript
         return
       end
 
-      methods = detect_api_methods(content, "fallback")
+      methods = detect_api_methods(content, "fallback", path)
+      exports = Noir::JSHandlerTable.export_lines(content, path)
       endpoints = methods.map do |verb|
-        line = api_method_line(content, path, verb) || api_method_line(content, path, "fallback") || 1
+        handler_name = if exports.has_key?(verb)
+                         verb
+                       elsif verb == "HEAD" && exports.has_key?("GET")
+                         "GET"
+                       else
+                         "fallback"
+                       end
+        line = exports[handler_name]? || 1
         endpoint = file_route_endpoint(url, verb, path, line)
-        attach_callees(endpoint, path, content, verb) if include_callee
+        attach_callees(endpoint, path, content, handler_name) if include_callee
         endpoint
       end
 

@@ -48,7 +48,7 @@ module Analyzer::Javascript
           next
         end
 
-        verbs = explicit_api_methods(content)
+        verbs = explicit_api_methods(content, path)
         page = page_export_match(content) unless Dir.exists?(path.rchop(File.extname(path)))
         next if verbs.empty? && page.nil?
 

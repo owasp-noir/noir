@@ -25,12 +25,12 @@ module Noir
     end
 
     # Keywords that can precede a regex literal in JavaScript
-    REGEX_PRECEDING_KEYWORDS = ["return", "case", "throw", "in", "of", "typeof", "instanceof", "void", "delete", "new"]
+    REGEX_PRECEDING_KEYWORDS = ["return", "case", "throw", "in", "of", "typeof", "instanceof", "void", "delete", "new", "yield", "await"]
 
     # Words a string operand may follow with no space between (minified
     # `import{a}from"./x"`, `export*from"./x"`, `await"x"`). Not `else`/`do`:
     # JSX prose writes `else's` and `do's` far more often than code does.
-    STRING_PRECEDING_KEYWORDS = REGEX_PRECEDING_KEYWORDS + ["from", "import", "export", "yield", "await"]
+    STRING_PRECEDING_KEYWORDS = REGEX_PRECEDING_KEYWORDS + ["from", "import", "export"]
 
     # Characters that can precede a regex literal (operators/punctuation expecting expression).
     # '<' is deliberately absent: `a < /re/` is never written, while JSX
@@ -50,7 +50,7 @@ module Noir
     # Extract content between parentheses while skipping literals
     # Returns the content inside the parentheses (not including the parens)
     def self.extract_paren_content(content : String, start_pos : Int32) : ScanResult?
-      return unless start_pos < content.size
+      return unless 0 <= start_pos < content.size
 
       if single_byte?(content)
         extract_paren_content_impl(content.to_slice, start_pos)
@@ -182,7 +182,7 @@ module Noir
     # too. The byte walk emits each byte of a multi-byte char as its own
     # U+0080..U+00FF char, so fold those back into the source bytes.
     def self.extract_paren_content_at_byte(content : String, start_byte : Int32) : ScanResult?
-      return unless start_byte < content.bytesize
+      return unless 0 <= start_byte < content.bytesize
 
       result = extract_paren_content_impl(content.to_slice, start_byte)
       text = result.content
@@ -212,6 +212,16 @@ module Noir
 
     private def self.chr(src : Array(Char), i : Int32) : Char
       src[i]
+    end
+
+    private def self.line_terminator?(src : Bytes, pos : Int32) : Bool
+      byte = src[pos]
+      byte == 0x0a || byte == 0x0d ||
+        (byte == 0xe2 && pos + 2 < src.size && src[pos + 1] == 0x80 && src[pos + 2].in?(0xa8, 0xa9))
+    end
+
+    private def self.line_terminator?(src : Array(Char), pos : Int32) : Bool
+      src[pos].in?('\n', '\r', '\u2028', '\u2029')
     end
 
     private def self.word_string(src : Bytes, from : Int32, to : Int32) : String
@@ -284,7 +294,7 @@ module Noir
 
       # Skip single-line comments
       if char == '/' && pos + 1 < size && chr(src, pos + 1) == '/' && !url_slashes?(src, pos)
-        while pos < size && chr(src, pos) != '\n'
+        while pos < size && !line_terminator?(src, pos)
           pos += 1
         end
         return pos
@@ -292,12 +302,7 @@ module Noir
 
       # Skip multi-line comments
       if char == '/' && pos + 1 < size && chr(src, pos + 1) == '*'
-        pos += 2
-        while pos + 1 < size && !(chr(src, pos) == '*' && chr(src, pos + 1) == '/')
-          pos += 1
-        end
-        pos += 2 if pos + 1 < size
-        return pos
+        return block_comment_end(src, size, pos)
       end
 
       # Skip string literals (single/double quotes). The literal ends at an
@@ -376,15 +381,11 @@ module Noir
             end
           when '/'
             if pos + 1 < size && chr(src, pos + 1) == '/'
-              while pos < size && chr(src, pos) != '\n'
+              while pos < size && !line_terminator?(src, pos)
                 pos += 1
               end
             elsif pos + 1 < size && chr(src, pos + 1) == '*'
-              pos += 2
-              while pos + 1 < size && !(chr(src, pos) == '*' && chr(src, pos + 1) == '/')
-                pos += 1
-              end
-              pos += 1
+              pos = block_comment_end(src, size, pos) - 1
             elsif pos >= regex_floor && regex_start?(src, pos)
               # `${ s.replace(/'/g, "") }` — the quote or brace in the
               # regex body must not open a string or shift the depth.
@@ -422,8 +423,9 @@ module Noir
       in_char_class = false
       while pos < size
         c = chr(src, pos)
-        return {pos, false} if c == '\n'
+        return {pos, false} if line_terminator?(src, pos)
         if c == '\\'
+          return {pos + 1, false} if pos + 1 < size && line_terminator?(src, pos + 1)
           pos += 2
           next
         elsif c == '[' && !in_char_class
@@ -432,7 +434,7 @@ module Noir
           in_char_class = false
         elsif c == '/' && !in_char_class
           pos += 1
-          while pos < size && chr(src, pos).in?('g', 'i', 'm', 's', 'u', 'y', 'd')
+          while pos < size && regex_flag?(chr(src, pos))
             pos += 1
           end
           return {pos, true}
@@ -440,6 +442,10 @@ module Noir
         pos += 1
       end
       {size, false}
+    end
+
+    def self.regex_flag?(char : Char) : Bool
+      char.in?('g', 'i', 'm', 's', 'u', 'y', 'd', 'v')
     end
 
     # Appends `char` to the output and keeps the regex-context window
@@ -513,6 +519,7 @@ module Noir
 
     private def self.find_matching_impl(src, open_idx : Int32, open_char : Char, close_char : Char) : Int32?
       size = src.size
+      return unless 0 <= open_idx < size && chr(src, open_idx) == open_char
       count = 1
       idx = open_idx + 1
       regex_floor = 0
@@ -556,7 +563,7 @@ module Noir
 
       # Skip single-line comments
       if char == '/' && pos + 1 < size && chr(src, pos + 1) == '/' && !url_slashes?(src, pos)
-        while pos < size && chr(src, pos) != '\n'
+        while pos < size && !line_terminator?(src, pos)
           pos += 1
         end
         return pos
@@ -564,12 +571,7 @@ module Noir
 
       # Skip multi-line comments
       if char == '/' && pos + 1 < size && chr(src, pos + 1) == '*'
-        pos += 2
-        while pos + 1 < size && !(chr(src, pos) == '*' && chr(src, pos + 1) == '/')
-          pos += 1
-        end
-        pos += 2 if pos + 1 < size
-        return pos
+        return block_comment_end(src, size, pos)
       end
 
       # Skip string literals, which end at an unescaped newline too
@@ -595,6 +597,15 @@ module Noir
       return template_literal_end(src, size, pos) if char == '`'
 
       nil
+    end
+
+    private def self.block_comment_end(src, size : Int32, pos : Int32) : Int32
+      pos += 2
+      while pos + 1 < size
+        return pos + 2 if chr(src, pos) == '*' && chr(src, pos + 1) == '/'
+        pos += 1
+      end
+      size
     end
 
     # Does the quote at `pos` open a string literal? JavaScript never puts
@@ -640,10 +651,11 @@ module Noir
     private def self.regex_start?(src, pos : Int32) : Bool
       # Look back for regex-preceding context
       prev_idx = pos - 1
-      while prev_idx > 0 && chr(src, prev_idx).whitespace?
+      while prev_idx >= 0 && chr(src, prev_idx).whitespace?
         prev_idx -= 1
       end
-      prev_char = prev_idx >= 0 ? chr(src, prev_idx) : '('
+      return true if prev_idx < 0
+      prev_char = chr(src, prev_idx)
 
       # Extract the identifier ending at prev_char so the shared rule can
       # do the keyword probe; punctuation carries no word.

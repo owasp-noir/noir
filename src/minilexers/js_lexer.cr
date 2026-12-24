@@ -1,7 +1,7 @@
 require "../utils/js_literal_scanner"
 
 module Noir
-  # MiniToken represents a simple token in JavaScript code
+  # JSToken represents a simple token in JavaScript code.
   class JSToken
     getter type : Symbol
     getter value : String
@@ -151,8 +151,8 @@ module Noir
       @tokens
     end
 
-    private def add_token(type : Symbol, value : String)
-      @tokens << JSToken.new(type, value, @position - value.size)
+    private def add_token(type : Symbol, value : String, position : Int32 = @position)
+      @tokens << JSToken.new(type, value, position)
     end
 
     private def advance
@@ -200,34 +200,40 @@ module Noir
 
     private def tokenize_string
       quote_char = @current_char
-      # start_pos = @position
-      advance # Skip the opening quote
-
-      # String::Builder instead of per-char `String#+` — the concat form
-      # reallocated the whole accumulated value on every char, turning long
-      # literals quadratic.
+      start = @position
+      # Scan only this literal's byte range. Do not allocate a prefix
+      # before discovering an escape that needs the builder fallback.
+      if source = @ascii_source
+        if stop = source.byte_index(quote_char, start + 1)
+          raw = source.to_slice[start + 1, stop - start - 1]
+          unless raw.index(0x5c_u8) || raw.index(0x0a_u8) || raw.index(0x0d_u8)
+            @position = stop + 1
+            @current_char = @position < @size ? char_at(@position) : '\0'
+            add_token(:string, source.byte_slice(start + 1, raw.size), start)
+            return
+          end
+        end
+      end
+      advance
       string_value = String.build do |io|
-        # An unescaped newline ends it too: string literals cannot span
-        # lines, so a stray quote costs one line rather than the file.
         while @current_char != quote_char && @current_char != '\0' && @current_char != '\n'
-          # Handle escape sequences (a `\` before a newline continues the line)
-          if @current_char == '\\' && (peek == quote_char || peek == '\\' || peek == '\n' || peek == '\r')
-            advance
-            # CRLF line continuation: the `\r` was escaped, the `\n` with it.
-            if @current_char == '\r' && peek == '\n'
+          if @current_char == '\\'
+            escaped = peek
+            if escaped == quote_char || escaped == '\\'
               advance
+            elsif escaped.in?('\n', '\r', '\u2028', '\u2029')
+              advance
+              advance if @current_char == '\r' && peek == '\n'
+              advance
+              next
             end
           end
-
           io << @current_char
           advance
         end
       end
-
-      # Skip the closing quote
       advance if @current_char == quote_char
-
-      add_token(:string, string_value)
+      add_token(:string, string_value, start)
     end
 
     # Keep the original spelling, including separators and BigInt suffixes.
@@ -249,7 +255,7 @@ module Noir
         end
         consume_exponent
       end
-      add_token(:number, token_text(start))
+      add_token(:number, token_text(start), start)
     end
 
     private def radix_prefix : Int32?
@@ -283,45 +289,33 @@ module Noir
     end
 
     private def tokenize_template_literal
+      start = @position
       # The end comes from the shared scanner, which tracks `${ … }`
       # nesting: stopping at the first backtick cut
       # `${items.map(i => `<li>${i}</li>`)}` in two and lexed the rest of
       # the file out of phase.
       stop = JSLiteralScanner.template_literal_end(@chars, @size, @position)
       body_end = stop > @position + 1 && char_at(stop - 1) == '`' ? stop - 1 : stop
-      advance # Skip the opening backtick
+      # The scanner already visited the body. Slice it once instead of
+      # emitting it character by character in a second full pass.
+      template_value = token_text(start + 1, body_end)
+      template_value = template_value.gsub(/\\([`\\])/, "\\1") if template_value.includes?('\\')
+      @position = stop
+      @current_char = @position < @size ? char_at(@position) : '\0'
 
-      # Template literals carry the largest payloads (CSS-in-JS, GraphQL,
-      # inline HTML can be tens of KB) — per-char `String#+` made them
-      # quadratic.
-      template_value = String.build do |io|
-        while @position < body_end
-          # Handle escape sequences
-          if @current_char == '\\' && (peek == '`' || peek == '\\')
-            advance
-          end
-
-          io << @current_char
-          advance
-        end
-      end
-
-      # Skip the closing backtick
-      advance if @position < stop
-
-      add_token(:template_literal, template_value)
+      add_token(:template_literal, template_value, start)
     end
 
     # On ASCII input the character offsets are also byte offsets.
     # Otherwise copy just this token from the indexed chars to avoid
     # walking the source prefix.
-    private def token_text(start : Int32) : String
-      length = @position - start
+    private def token_text(start : Int32, stop : Int32 = @position) : String
+      length = stop - start
       if source = @ascii_source
         return source.byte_slice(start, length)
       end
       String.build(length) do |io|
-        (start...@position).each { |i| io << char_at(i) }
+        (start...stop).each { |i| io << char_at(i) }
       end
     end
 
@@ -350,7 +344,7 @@ module Noir
       end
       identifier = token_text(start)
       if private_name
-        add_token(:private_identifier, identifier)
+        add_token(:private_identifier, identifier, start)
         return
       end
 
@@ -360,9 +354,9 @@ module Noir
            "case", "default", "break", "continue", "switch", "try", "catch", "finally", "throw",
            "new", "delete", "typeof", "instanceof", "void", "in", "of", "do", "class", "extends",
            "super", "this", "import", "export", "from", "as", "yield", "await", "static"
-        add_token(:keyword, identifier)
+        add_token(:keyword, identifier, start)
       when "true", "false", "null", "undefined"
-        add_token(:literal, identifier)
+        add_token(:literal, identifier, start)
       else
         # Check for HTTP methods case-insensitively
         lower_identifier = identifier.downcase(:ascii)
@@ -370,9 +364,9 @@ module Noir
            lower_identifier == "delete" || lower_identifier == "options" || lower_identifier == "head" ||
            lower_identifier == "patch" || lower_identifier == "del" || lower_identifier == "all" ||
            lower_identifier == "query"
-          add_token(:http_method, identifier)
+          add_token(:http_method, identifier, start)
         else
-          add_token(:identifier, identifier)
+          add_token(:identifier, identifier, start)
         end
       end
     end
@@ -387,7 +381,7 @@ module Noir
     # quote opened a string token that ran to EOF, losing every route in
     # the file.
     private def looks_like_regex? : Bool
-      return false if @tokens.empty?
+      return true if @tokens.empty?
 
       last_token = @tokens.last
 
@@ -423,6 +417,7 @@ module Noir
 
     # Tokenize a regex literal
     private def tokenize_regex
+      start = @position
       advance # Skip opening /
 
       in_char_class = false
@@ -454,17 +449,16 @@ module Noir
 
       advance if @current_char == '/' # Skip closing /
 
-      # Read regex flags (g, i, m, s, u, y, d)
-      regex_flags = ""
-      while @current_char == 'g' || @current_char == 'i' ||
-            @current_char == 'm' || @current_char == 's' ||
-            @current_char == 'u' || @current_char == 'y' || @current_char == 'd'
-        regex_flags += @current_char
+      # Read the same flags the shared literal scanner consumes.
+      flag_start = @position
+      while JSLiteralScanner.regex_flag?(@current_char)
         advance
       end
+      regex_flags = token_text(flag_start)
 
       # Store pattern and flags using \x00 delimiter (cannot appear in valid regex)
-      add_token(:regex, "#{regex_pattern}\x00#{regex_flags}")
+      value = "#{regex_pattern}\x00#{regex_flags}"
+      add_token(:regex, value, start)
     end
   end
 end

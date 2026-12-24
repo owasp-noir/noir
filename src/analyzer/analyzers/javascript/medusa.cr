@@ -36,7 +36,7 @@ module Analyzer::Javascript
 
       segments = api_segments(relative) || return
       content = Noir::JSRouteExtractor.strip_js_comments(read_file_content(path))
-      verbs = explicit_api_methods(content)
+      verbs = explicit_api_methods(content, path)
       return if verbs.empty?
 
       url = file_route_url(segments)

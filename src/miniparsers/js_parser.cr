@@ -334,7 +334,7 @@ module Noir
           prefixes = route_path_entries_from_args(idx + 4).map(&.path)
           resolve_prefix = (@resolve_mount_prefixes && @tokens[idx + 2].value == "use") || (@on_routes && @tokens[idx + 2].value == "route")
           if resolve_prefix && next_top_level_arg_index(idx + 4)
-            args = JSLiteralScanner.extract_paren_content(@source, @tokens[idx + 3].position + 2)
+            args = JSLiteralScanner.extract_paren_content(@source, @tokens[idx + 3].position + 1)
             first = args.try { |a| TopLevelSplit.split(a.content, ',', TopLevelSplit::Rules::JS_POSITIONAL_ARGS).first? }
             if first && !first.starts_with?('[') && !(@mount_middleware.try(&.call(first)) || JSMountPrefix.middleware?(first, @source))
               # Unresolved mounts retain the prefix the lexer used to see
@@ -770,7 +770,7 @@ module Noir
       return unless open.type == :lparen && @tokens[index + 1]?.try(&.type) == :comma
       return if nested_loop_expression?(index - 4)
       calls = @loop_calls ||= JSRegistrarDefaults.loop_calls(@source, @source_path)
-      binding = calls[open.position + 1]? || return
+      binding = calls[open.position]? || return
       paths = binding.expand(arg.value) || return
       paths.map do |path|
         path = path.gsub(CONSTANT_PLACEHOLDER_RE) { |whole, m| @constants[m[1]]? || whole } if arg.type == :template_literal
