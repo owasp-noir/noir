@@ -1,3 +1,4 @@
+require "../../../miniparsers/elixir_source_index"
 require "../../engines/elixir_engine"
 require "../specification/graphql_sdl_parser"
 require "../../../utils/url_path"
@@ -19,24 +20,13 @@ module Analyzer::Elixir
     # `Absinthe.Schema`'s `@default_query_name` and siblings.
     DEFAULT_ROOT_NAMES = {"Query" => "RootQueryType", "Mutation" => "RootMutationType", "Subscription" => "RootSubscriptionType"}
 
-    # `query do` / `query name: "RootQuery" do` / `mutation(name: "M") do`,
-    # matched on the string-stripped line (the name is read off the raw one).
-    ROOT_OPEN = /^\s*(query|mutation|subscription)\s*(?:\((?=[^)]*\bname:\s*["'])[^)]*\)|name:\s*["'][^"']+["'])?\s*do\s*$/
     # `extend object(:query) do` / `extend object :mutation do`.
     EXTEND_ROOT = /^\s*extend\s+object\s*\(?\s*:(query|mutation|subscription)\s*\)?\s*do\s*$/
-    OBJECT_OPEN = /^\s*object\s*\(?\s*:(\w+)\b.*\bdo\s*$/
     # `field :posts, …` or Absinthe.Relay's `connection field :posts, node_type: :post`.
     FIELD       = /^\s*(connection\s+)?field\s*\(?\s*:(\w+)(.*)$/
     ARG         = /^\s*arg\s*\(?\s*:(\w+)(.*)$/
-    IMPORT      = /^\s*import_fields\s*\(?\s*:(\w+)/
     NAME_OPTION = /\bname:\s*"([^"]+)"/
     TYPE_TOKEN  = /\bnon_null\b|\blist_of\b|:(\w+)|\)/
-    SCOPE       = /^\s*scope\s*\(?\s*"([^"]*)"/
-    # `forward "/api", Absinthe.Plug, schema: …` (Phoenix) or
-    # `forward "/api", to: Absinthe.Plug, …` (Plug.Router). The GraphiQL
-    # plug (`Absinthe.Plug.GraphiQL`) is the IDE, not the API mount.
-    FORWARD = /^\s*forward\s*\(?\s*"([^"]*)"\s*,\s*(?:to:\s*)?Absinthe\.Plug\b(?!\.)/
-
     # Arguments Absinthe.Relay adds to every `connection field`.
     RELAY_PAGINATION_ARGS = [
       {name: "after", type: "String"}, {name: "first", type: "Int"},
@@ -136,64 +126,51 @@ module Analyzer::Elixir
       mount = nil.as(String?)
       # The open block / `scope`s with the depth their body sits at; each
       # closes once depth drops below it.
-      current = nil.as(Tuple(Block, Int32)?)
-      scopes = [] of Tuple(String, Int32)
-      depth = 0
-      in_triple_double = false
-      in_triple_single = false
-
-      content.each_line.with_index do |raw, index|
-        # Keep quoted delimiters visible while removing comments, so the
-        # options (`name: "…"`, scope and forward paths) are read off `raw`.
-        comment_stripped = Noir::LineComment.strip(raw, '#')
-        if comment_stripped.includes?("\"\"\"")
-          comment_stripped.scan("\"\"\"") { in_triple_double = !in_triple_double }
-          next
-        end
-        if comment_stripped.includes?("'''")
-          comment_stripped.scan("'''") { in_triple_single = !in_triple_single }
-          next
-        end
-        next if in_triple_double || in_triple_single
-
-        line = Noir::ElixirCalleeExtractor.strip_comment(comment_stripped)
-
-        if current
-          block, body_depth = current
-          if depth == body_depth
-            if m = line.match(FIELD)
-              name = raw.match(NAME_OPTION).try(&.[1]) || m[2]
-              block.fields << if m[1]?
-                # Only the default `paginate: :both` arguments are emitted.
-                Field.new(name, "#{graphql_type(m[3])}Connection", RELAY_PAGINATION_ARGS.dup, path, index + 1)
-              else
-                Field.new(name, graphql_type(m[3]), [] of NamedTuple(name: String, type: String), path, index + 1)
-              end
-            elsif m = line.match(IMPORT)
-              block.imports << m[1]
-            end
-          elsif depth == body_depth + 1 && (field = block.fields.last?) && (m = line.match(ARG))
-            field.args << {name: m[1], type: graphql_type(m[2])}
+      syntax = Noir::ElixirSourceIndex.parse(content)
+      syntax.calls.each do |call|
+        next if call.nested
+        if call.target == "forward" && !mount
+          destination = call.value(1) || call.options["to"]?.try(&.text)
+          next unless destination == "Absinthe.Plug" && (url = call.literal(0))
+          scopes = [] of String
+          scope = syntax.owner(call, ["scope"])
+          while scope
+            scopes << scope.literal(0).to_s
+            scope = syntax.owner(scope, ["scope"])
           end
-        elsif m = comment_stripped.match(ROOT_OPEN)
-          current = {Block.new(ROOT_KINDS[m[1]], true, raw.match(NAME_OPTION).try(&.[1]), [] of Field, [] of String), depth + 1}
-        elsif m = line.match(EXTEND_ROOT)
-          current = {Block.new(ROOT_KINDS[m[1]], true, nil, [] of Field, [] of String), depth + 1}
-        elsif m = line.match(OBJECT_OPEN)
-          current = {Block.new(m[1], false, nil, [] of Field, [] of String), depth + 1}
-        elsif raw.includes?("scope") && (m = raw.match(SCOPE))
-          scopes << {m[1], depth + 1}
-        elsif mount.nil? && raw.includes?("Absinthe.Plug") && (m = raw.match(FORWARD))
-          prefix = scopes.reduce("") { |acc, scope| Noir::URLPath.join_absorbing(acc, scope[0]) }
-          mount = Noir::URLPath.join_rooted(prefix, m[1].lstrip('/'))
+          prefix = scopes.reverse_each.reduce("") { |acc, part| Noir::URLPath.join_absorbing(acc, part) }
+          mount = Noir::URLPath.join_rooted(prefix, url.lchop('/'))
+          next
         end
-
-        depth += elixir_block_depth_delta(raw)
-        if current && depth < current[1]
-          blocks << current[0]
-          current = nil
+        next unless call.block
+        root = ROOT_KINDS[call.target]?
+        if call.target == "extend" && (extension = call.header.match(EXTEND_ROOT))
+          root = ROOT_KINDS[extension[1]]
         end
-        scopes.pop if (scope = scopes.last?) && depth < scope[1]
+        object = call.value(0) if call.target == "object"
+        next unless root || object.try(&.starts_with?(':'))
+        block = Block.new(root || object.to_s.lchop(':'), !!root, call.options["name"]?.try(&.literal), [] of Field, [] of String)
+        blocks << block
+        syntax.children[call.id]?.try &.each do |child|
+          if child.target == "import_fields"
+            child.value(0).try { |value| block.imports << value.lchop(':') }
+            next
+          end
+          next unless child.target.in?("connection", "field")
+          head = child.header
+          match = head.match(FIELD) || next
+          field_name = head.match(NAME_OPTION).try(&.[1]) || match[2]
+          field = if match[1]?
+                    Field.new(field_name, "#{graphql_type(match[3])}Connection", RELAY_PAGINATION_ARGS.dup, path, child.row + 1)
+                  else
+                    Field.new(field_name, graphql_type(match[3]), [] of NamedTuple(name: String, type: String), path, child.row + 1)
+                  end
+          syntax.children[child.id]?.try &.each do |arg|
+            next unless arg.target == "arg" && (param = arg.header.match(ARG))
+            field.args << {name: param[1], type: graphql_type(param[2])}
+          end
+          block.fields << field
+        end
       end
 
       passthrough = content.includes?("Absinthe.Adapter.Passthrough") || content.includes?("Absinthe.Adapter.Underscore")
