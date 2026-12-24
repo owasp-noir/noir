@@ -1103,3 +1103,86 @@ describe "Ruby route gaps" do
     (large_time / small_time).should be < 10
   end
 end
+
+describe "Ruby precision integration" do
+  it "scans percent and regex Sinatra routes with request and JSON alias fields" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => SINATRA_GEMFILE,
+      "app.rb"  => <<-RUBY,
+        require 'sinatra'
+        get %q{/search} do
+          params.dig(:filter, :name)
+          cookies.fetch(:session)
+          headers['X-Response'] = 'set'
+        end
+        post /\\/payload/ do
+          io = request.body
+          data = JSON.parse(io.read)
+          rows.each { |data| data[:local] }
+          data[:server] = data[:title]
+        end
+        RUBY
+    })
+    endpoints.size.should eq(2)
+    search = find_ep(endpoints, "GET", "/search")
+    param_names(search, "query").should eq(["filter"])
+    param_names(search, "cookie").should eq(["session"])
+    param_names(search, "header").should be_empty
+    param_names(find_ep(endpoints, "POST", "/payload"), "json").should eq(["title"])
+  end
+
+  it "maps Grape dig and header fetch reads without response writes" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => "gem 'grape'\n",
+      "api.rb"  => <<-RUBY,
+        class API < Grape::API
+          get '/search' do
+            params.dig(:filter, :name)
+            headers.fetch('X-Trace')
+            headers['X-Response'] = 'set'
+          end
+        end
+        RUBY
+    })
+    search = find_ep(endpoints, "GET", "/search")
+    param_names(search, "query").should eq(["filter"])
+    param_names(search, "header").should eq(["X-Trace"])
+  end
+
+  it "reads custom Roda request chains with dig and fetch" do
+    endpoints = scan_ruby_tree({
+      "Gemfile" => "gem 'roda'\n",
+      "app.rb"  => <<-RUBY,
+        require 'roda'
+        class App < Roda
+          route do |r|
+            r.get 'search' do
+              r.params.dig(:filter, :name)
+              r.cookies.fetch(:session)
+            end
+          end
+        end
+        RUBY
+    })
+    search = find_ep(endpoints, "GET", "/search")
+    param_names(search, "query").should eq(["filter"])
+    param_names(search, "cookie").should eq(["session"])
+  end
+
+  it "retains WEBrick request parameter names and excludes response header writes" do
+    endpoints = scan_ruby_tree({
+      "app.rb" => <<-RUBY,
+        require 'webrick'
+        server = WEBrick::HTTPServer.new
+        server.mount_proc('/search') do |req, res|
+          req.query.dig('filter')
+          req.header.fetch('x-trace')
+          res['x-response'] = 'set'
+        end
+        RUBY
+    })
+    search = find_ep(endpoints, "GET", "/search")
+    param_names(search, "query").should eq(["filter"])
+    param_names(search, "header").should eq(["x-trace"])
+  end
+end

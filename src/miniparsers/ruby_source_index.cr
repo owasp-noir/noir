@@ -11,8 +11,8 @@ module Noir
     record Argument, kind : String, text : String, value : String?, elements : Array(Argument) do
       def string_template : String?
         return value if value
-        return unless kind == "string" && text.starts_with?('"') && text.ends_with?('"')
-        text[1...-1]
+        return unless kind == "string"
+        RubySourceIndex.string_contents(text)
       end
 
       def values : Array(String)
@@ -138,24 +138,82 @@ module Noir
 
     # Normalize wrapped receiver chains without touching literal contents.
     def self.receiver_name(node : LibTreeSitter::TSNode, source : String) : String
+      if TS.node_type(node) == "parenthesized_statements"
+        inner = nil.as(LibTreeSitter::TSNode?)
+        count = 0
+        TS.each_named_child(node) do |child|
+          next if TS.node_type(child) == "comment"
+          inner = child
+          count += 1
+        end
+        if inner && count == 1 && TS.node_type(inner).in?("identifier", "constant", "self", "scope_resolution", "call", "parenthesized_statements")
+          return receiver_name(inner, source)
+        end
+      end
       if TS.node_type(node) == "call" && !TS.field(node, "arguments") && !TS.field(node, "block") && (receiver = TS.field(node, "receiver"))
         return "#{receiver_name(receiver, source)}.#{AST.field_text(node, "method", source)}"
       end
       TS.node_text(node, source)
     end
 
+    # Parallel assignment wraps its targets in a list. Compound assignment
+    # still reads the old value and deliberately does not count as write-only.
+    def self.write_only?(node : LibTreeSitter::TSNode) : Bool
+      target = node
+      parent = TS.parent(target)
+      while parent && TS.node_type(parent).in?("left_assignment_list", "rest_assignment")
+        target = parent
+        parent = TS.parent(target)
+      end
+      !!(parent && TS.node_type(parent) == "assignment" && TS.field(parent, "left").try(&.id) == target.id)
+    end
+
     def self.literal(node : LibTreeSitter::TSNode, source : String) : String?
       kind = TS.node_type(node)
       text = TS.node_text(node, source)
       value = case kind
-              when "string"                                        then AST.quoted(text)
+              when "string"                                        then string_literal(text)
+              when "delimited_symbol"                              then string_literal(text.lchop(':'))
               when "simple_symbol"                                 then text.lchop(':')
               when "bare_symbol", "bare_string", "hash_key_symbol" then text
               end
-      if kind == "string"
+      if kind.in?("string", "delimited_symbol")
         TS.each_named_child(node) { |child| value = nil if TS.node_type(child) == "interpolation" }
       end
       value
+    end
+
+    # Ruby percent strings have the same string node as ordinary quotes.
+    # Strip delimiters without evaluating Ruby code.
+    def self.string_contents(text : String) : String?
+      return text[1...-1] if text.size >= 2 && ((text.starts_with?('"') && text.ends_with?('"')) || (text.starts_with?('\'') && text.ends_with?('\'')))
+      return unless text.starts_with?('%')
+      offset = text.starts_with?("%q") || text.starts_with?("%Q") || text.starts_with?("%s") ? 2 : 1
+      return if text.size <= offset + 1
+      text[offset + 1...-1]
+    end
+
+    private def self.string_literal(text : String) : String?
+      body = string_contents(text) || return
+      if text.starts_with?('\'') || text.starts_with?("%q") || text.starts_with?("%s")
+        # Single quotes only interpret a backslash and the quote/delimiter.
+        delimiter = text.starts_with?('\'') ? '\'' : text[2]
+        close = case delimiter
+                when '(' then ')'
+                when '[' then ']'
+                when '{' then '}'
+                when '<' then '>'
+                else          delimiter
+                end
+        body.gsub(/\\./m) do |escape|
+          escaped = escape[1]
+          escaped == '\\' || escaped == delimiter || escaped == close ? escaped.to_s : escape
+        end
+      elsif !body.includes?('\\')
+        body
+      elsif text.starts_with?('"')
+        AST.quoted(text.gsub(/\\./m) { |escape| escape == "\\#" ? "#" : escape })
+      end
     end
 
     private def argument(node : LibTreeSitter::TSNode, source : String) : Argument

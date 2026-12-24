@@ -28,6 +28,9 @@ module Noir::HanamiActionExtractor
         bodies << Body.new(method.body, method.body_line)
       end
     end
-    Action.new(declared.uniq!, RubyRequestExtractor.extract(source, COLLECTIONS), bodies)
+    # RequestExtractor consumes handler fragments. Keep Hanami's existing
+    # whole-action coverage, including helper methods, by passing each body.
+    reads = methods.flat_map { |method| RubyRequestExtractor.extract(method.body, COLLECTIONS) }.uniq!
+    Action.new(declared.uniq!, reads, bodies)
   end
 end
