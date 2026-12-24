@@ -375,10 +375,9 @@ src/miniparsers/kotlin_route_extractor_ts/core.cr: private def each_statement(li
 src/miniparsers/kotlin_route_extractor_ts/helpers.cr: private def top_level_arguments(args : String) : Array(String)
 src/tagger/framework_taggers/kotlin/ktor_auth.cr: private def top_level_statements(text : String) : Array(String)
 
-# lua (5 / 3 / 0)
-# The callee scanner understands -- comments, quoted strings and long brackets. Lapis maintains a separate source-preserving comment walk. Some overloads take an already-indexed array and a limit.
+# lua (4 / 3 / 0)
+# The callee scanner understands -- comments, quoted strings and long brackets. LuaSourceIndex shares its aligned source and masked views. Some overloads take an already-indexed array and a limit.
 # Mask
-src/analyzer/analyzers/lua/lapis.cr: private def strip_lua_comments(text : String) : String
 src/miniparsers/lua_callee_extractor.cr: def strip_non_code(source : String) : String
 src/miniparsers/lua_callee_extractor.cr: def strip_non_code(chars : Array(Char)) : String
 src/miniparsers/lua_callee_extractor.cr: def strip_comments(source : String) : String

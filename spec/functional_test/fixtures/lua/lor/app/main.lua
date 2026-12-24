@@ -18,4 +18,10 @@ app:use("/api", apiRouter())
 -- cross-file business routers
 router(app)
 
+local doc = [=[app:get("/not-a-call", example)]=]
+app:get(
+    "/wrapped",
+    function(req, res) res:send(doc) end
+)
+
 app:run()
