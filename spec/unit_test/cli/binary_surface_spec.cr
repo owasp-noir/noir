@@ -94,6 +94,36 @@ describe "noir CLI surface (built binary)" do
     next
   end
 
+  describe "noir tui" do
+    it "rejects a missing, unreadable or malformed report" do
+      broken = File.tempfile("noir-tui", ".json") { |file| file << "{not json" }
+      begin
+        [["tui"], ["tui", "--from"], ["tui", "--from", "/nonexistent.json"],
+         ["tui", "--from", broken.path]].each do |args|
+          result = run_noir(args)
+          result.exit_code.should eq(2)
+          result.stdout.should be_empty
+          result.stderr.should_not be_empty
+        end
+      ensure
+        broken.delete
+      end
+    end
+
+    it "refuses redirected input without writing to stdout" do
+      scan = run_noir(["scan", FIXTURE, "-f", "json", "--no-log"])
+      report = File.tempfile("noir-tui", ".json") { |file| file << scan.stdout }
+      begin
+        result = run_noir(["tui", "--from", report.path])
+        result.exit_code.should eq(2)
+        result.stdout.should be_empty
+        result.stderr.should contain("interactive terminal")
+      ensure
+        report.delete
+      end
+    end
+  end
+
   describe "noir compare" do
     root = File.join(REPO_ROOT, "spec/functional_test/fixtures/compare")
 

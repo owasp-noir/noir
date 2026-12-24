@@ -36,6 +36,7 @@ noir <command> [arguments] [flags]
 | `noir check --policy FILE PATHS...` | [API 정책](@/usage/policies/index.ko.md) |
 | `noir compare PATH --spec FILE` | 구현과 OpenAPI의 요청 필드 비교 |
 | `noir diff BEFORE.json AFTER.json` | [저장된 JSON 리포트 두 개 비교](@/usage/more_features/diff/index.ko.md#저장된-리포트-비교하기) |
+| `noir tui --from FILE` | 저장된 JSON 리포트를 터미널에서 열기 |
 
 **관리**
 
@@ -458,6 +459,17 @@ noir compare . --spec docs/api.json -f json
 `summary`에는 일치한 쌍(`matches`), 한쪽에만 있는 경로(`code_only`, `spec_only`), 차이가 확인된 쌍(`mismatched`), 정보가 부족해 판정하지 못한 쌍(`incomplete`), 모호한 후보 그룹 수가 나옵니다. 각 차이에서 양쪽 파일과 확인 가능한 줄 번호, 필드 이름과 위치, 타입, 필수 여부, 허용값을 확인할 수 있습니다. 필드가 없으면 JSON에 `null`로 표시합니다. 분석기가 확인하지 못한 속성은 `unknown`에 나열하며, 같은 필드에서 확인한 차이는 `changed`에 남깁니다.
 
 차이 유무와 관계없이 보고서를 생성하면 종료 코드는 0입니다. 소스 경로 검증 실패는 1, 잘못된 인자, 명세 읽기 실패, 해석할 수 없는 참조 또는 분석 오류는 2입니다. 입력 오류가 발생하면 표준 오류로 원인을 알리고 보고서를 출력하지 않습니다.
+
+## TUI
+
+`noir tui`는 저장된 JSON 또는 JSONL 리포트를 터미널에서 엽니다. 해당 파일만 읽고 스캔하지 않으므로 오프라인에서도 동작합니다.
+
+```bash
+noir scan ./app -f json -o report.json
+noir tui --from report.json
+```
+
+엔드포인트 수를 보여주며 `q`를 누르면 종료합니다. 대화형 터미널이 필요하며, 입력이나 출력이 리디렉션되었거나 리포트를 읽을 수 없으면 종료 코드 2로 끝납니다.
 
 ## List
 

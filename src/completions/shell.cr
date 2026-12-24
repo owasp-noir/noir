@@ -33,6 +33,8 @@ module Noir::Completions
             when "diff"
               [format_flag(Noir::CLI::Catalog::DIFF_FORMATS), scan_flag("--output"), scan_flag("--fail-on"),
                Flag.new("--strict", "Exit 2 unless both reports record a complete scan"), scan_flag("--no-log")]
+            when "tui"
+              [Flag.new("--from", "Saved JSON report", Arg::File, hint: "path")]
             when "list"
               [format_flag(Noir::CLI::Catalog::LIST_FORMATS), scan_flag("--tagger-rules")]
             when "config"

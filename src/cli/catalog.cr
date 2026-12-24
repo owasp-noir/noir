@@ -55,6 +55,7 @@ module Noir::CLI::Catalog
     Command.new("check", "QUERY", "Check API routes against a YAML policy", args: "--policy FILE [PATHS...]"),
     Command.new("compare", "QUERY", "Compare HTTP requests with an OpenAPI document", args: "PATH --spec FILE"),
     Command.new("diff", "QUERY", "Compare two saved JSON reports without scanning", args: "BEFORE.json AFTER.json"),
+    Command.new("tui", "QUERY", "Open a saved JSON report in the terminal", args: "--from FILE"),
     Command.new("list", "MANAGEMENT", "Enumerate built-in catalogs", LIST_SUBJECTS),
     Command.new("cache", "MANAGEMENT", "Manage the on-disk LLM response cache", CACHE_ACTIONS),
     Command.new("doctor", "MANAGEMENT", "Check the local Noir setup without making changes", args: "[--help]"),

@@ -36,6 +36,7 @@ noir <command> [arguments] [flags]
 | `noir check --policy FILE PATHS...` | [API policies](@/usage/policies/index.md) |
 | `noir compare PATH --spec FILE` | Compare request fields in code and OpenAPI |
 | `noir diff BEFORE.json AFTER.json` | [Compare two saved JSON reports](@/usage/more_features/diff/index.md#comparing-saved-reports) |
+| `noir tui --from FILE` | Open a saved JSON report in the terminal |
 
 **Management**
 
@@ -464,6 +465,17 @@ Exact method and path pairs take priority. The remaining routes can match by tem
 The `summary` counts matching pairs (`matches`), routes found on one side (`code_only`, `spec_only`), confirmed differences (`mismatched`), pairs with insufficient evidence (`incomplete`) and ambiguous groups. Each difference shows the files and available line numbers, field names, locations, types, required flags and enum choices. In JSON, a missing field is `null`. Facts the analyzer could not establish appear under `unknown`, even when `changed` lists confirmed differences on the same field.
 
 A completed report exits with 0 even when requests differ. Source path validation errors exit with 1. Invalid arguments, unreadable documents, unresolved references and analysis errors exit with 2. Input errors go to stderr and produce no report.
+
+## TUI
+
+`noir tui` opens a saved JSON or JSONL report in the terminal. It reads that file only and does not scan, so it works offline.
+
+```bash
+noir scan ./app -f json -o report.json
+noir tui --from report.json
+```
+
+It shows the number of endpoints; press `q` to quit. It needs an interactive terminal, and exits with 2 when input or output is redirected or the report cannot be read.
 
 ## List
 
