@@ -77,7 +77,7 @@ fi
 #   typescript,tsx/scanner.c      point #include at ts_common/scanner.h.
 GRAMMARS="python go java kotlin javascript rust typescript tsx ruby"
 OBJS="$RUNTIME_OBJ"
-for g in $GRAMMARS; do
+for g in $GRAMMARS scala; do
   GD="$D/grammars/$g"
   for src in parser scanner; do
     SRC="$GD/$src.c"

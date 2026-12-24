@@ -9,6 +9,7 @@
 # sibling project `hwaro/src/ext/stb_bindings.cr`.
 #
 # Upstream versions currently vendored:
+#   tree-sitter-scala       v0.26.15 (tree-sitter/tree-sitter-scala)
 #   tree-sitter-python      v0.23.6
 #   tree-sitter-typescript  v0.23.2
 #   tree-sitter-tsx         v0.23.2
@@ -90,6 +91,7 @@ lib LibTreeSitter
 
   # ----- Grammars (linked from vendored parser.o) -----
   fun tree_sitter_python : TSLanguage
+  fun tree_sitter_scala : TSLanguage
   fun tree_sitter_go : TSLanguage
   fun tree_sitter_java : TSLanguage
   fun tree_sitter_kotlin : TSLanguage
@@ -309,6 +311,11 @@ module Noir::TreeSitter
         fiber.noir_go_tree = previous
       end
     end
+  end
+
+  # Scala 2 and Scala 3 source files.
+  def self.parse_scala(source : String, &)
+    parse(source, LibTreeSitter.tree_sitter_scala) { |root| yield root }
   end
 
   # Parses `source` with the Go grammar and yields the root node.
