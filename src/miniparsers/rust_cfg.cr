@@ -158,8 +158,8 @@ module Noir::RustCfg
       when ')'.ord, ']'.ord
         return if nesting == 0
         nesting -= 1
-      when '<'.ord then angles += 1
-      when '>'.ord then angles -= 1 if angles > 0 && bytes[i - 1]? != '-'.ord
+      when '<'.ord then angles += 1 if nesting == 0
+      when '>'.ord then angles -= 1 if nesting == 0 && angles > 0 && bytes[i - 1]? != '-'.ord
       when 'w'.ord
         if nesting == 0 && angles == 0 && i + 5 <= bytes.size && bytes[i, 5] == "where".to_slice
           previous = i > 0 ? bytes[i - 1] : ' '.ord.to_u8

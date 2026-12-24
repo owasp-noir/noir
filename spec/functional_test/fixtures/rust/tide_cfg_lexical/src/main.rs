@@ -38,4 +38,11 @@ fn generic_routes<T>() where T: Send, T: Sync {
     app.at("/where-hidden").get(handler);
 }
 
+#[cfg(test)]
+fn array_routes(_: [u8; (1 < 2) as usize]) -> [u8; (1 < 2) as usize] {
+    let mut app = tide::new();
+    app.at("/array-hidden").get(handler);
+    [0]
+}
+
 fn main() {}

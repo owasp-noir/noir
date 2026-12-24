@@ -98,7 +98,7 @@ describe "Rust cfg test regions" do
   end
 
   it "skips braced expressions inside an attributed function parameter list" do
-    source = %q(#[cfg(test)] fn hidden(x: [u8; { 2 }]) { route("/hidden"); } fn live() {})
+    source = %q(#[cfg(test)] fn hidden(x: [u8; { 2 }], y: [u8; (1 < 2) as usize]) -> [u8; (1 < 2) as usize] { route("/hidden"); [0] } fn live() {})
     regions = Noir::RustCfg.test_regions(source)
     Noir::RustCfg.region_contains_byte?(source.byte_index("/hidden").not_nil!, regions).should be_true
     Noir::RustCfg.region_contains_byte?(source.byte_index("fn live").not_nil!, regions).should be_false
