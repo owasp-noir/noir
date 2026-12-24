@@ -1,3 +1,4 @@
+require "../../../miniparsers/dart_source_index"
 require "../../../utils/path_scope"
 require "../../../utils/top_level_split"
 require "../../../utils/char_offsets"

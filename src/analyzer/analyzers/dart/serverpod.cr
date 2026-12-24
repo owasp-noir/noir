@@ -48,13 +48,9 @@ module Analyzer::Dart
         next if Helper.test_path?(path, base_paths)
 
         content = read_file_content(path)
-        # Strip comments once and share the cleaned copy between the RPC
-        # scan and the web-route scan.
-        cleaned = Noir::DartComments.strip(content)
-        source_chars = cleaned.chars
-        code_chars = Noir::DartComments.strip(cleaned, mask_literals: true).chars
-        process_file(path, content, cleaned, source_chars, code_chars, include_callee)
-        collect_web_routes(path, content, cleaned, source_chars, code_chars, include_callee, route_classes, registrations)
+        index = Noir::DartSourceIndex.new(content)
+        process_file(path, content, index, include_callee)
+        collect_web_routes(path, content, index, include_callee, route_classes, registrations)
       end
 
       emit_web_routes(route_classes, registrations)
@@ -69,24 +65,18 @@ module Analyzer::Dart
     # both halves here and join them in `emit_web_routes`.
     private def collect_web_routes(path : String,
                                    content : String,
-                                   cleaned : String,
-                                   source_chars : Array(Char),
-                                   code_chars : Array(Char),
+                                   index : Noir::DartSourceIndex,
                                    include_callee : Bool,
                                    route_classes : Hash(RouteClassKey, RouteClass),
                                    registrations : Array(Registration))
       base_path = configured_base_for(path)
-      cleaned.scan(/class\s+([A-Z][A-Za-z0-9_]*)(?:\s*<[^>]*>)?\s+extends\s+(?:Widget|Component)?Route\b/) do |match|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, match.begin(1))
-
+      index.code.scan(/class\s+([A-Z][A-Za-z0-9_]*)(?:\s*<[^>]*>)?\s+extends\s+(?:Widget|Component)?Route\b/) do |match|
         class_name = match[1]
-        match_end = match.end(0)
         match_start = match.begin(0)
-        next unless match_end && match_start
-
-        body_info = extract_braced_block(source_chars, code_chars, match_end)
-        next unless body_info
-        body, body_start = body_info
+        brace = index.code.index('{', match.end(0))
+        next unless brace && (finish = index.pairs[brace]?)
+        body_start = brace + 1
+        body = index.offsets.slice(body_start, finish)
 
         line = line_number_for_index(content, match_start)
         methods = web_route_methods(body)
@@ -94,13 +84,9 @@ module Analyzer::Dart
         route_classes[{base_path, class_name}] = {methods: methods, file: path, line: line, callees: callees}
       end
 
-      cleaned.scan(/\baddRoute\s*\(/) do |match|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, match.begin(0))
-
-        open_paren = (match.end(0) || 0) - 1
-        close_paren = Helper.find_matching_paren(cleaned, open_paren)
-        next unless close_paren
-        args = Helper.split_top_level_args(cleaned[(open_paren + 1)...close_paren])
+      index.calls.each do |call|
+        next unless call.name == "addRoute"
+        args = index.arguments(call)
         next if args.size < 2
 
         class_name = registered_class_name(args[0])
@@ -151,25 +137,10 @@ module Analyzer::Dart
                                     class_body : String,
                                     class_body_start : Int32,
                                     file_content : String) : Array(Noir::DartCalleeExtractor::Entry)
-      source_chars = class_body.chars
-      code_chars = Noir::DartComments.strip(class_body, mask_literals: true).chars
-      m = nil.as(Regex::MatchData?)
-      class_body.scan(/\b(?:handleCall|build)\s*\(/) do |match|
-        if Noir::DartComments.code_at?(source_chars, code_chars, match.begin(0))
-          m = match
-          break
-        end
-      end
-      return [] of Noir::DartCalleeExtractor::Entry unless m
-      open_paren = (m.end(0) || 0) - 1
-      close_paren = Helper.find_matching_paren(class_body, open_paren)
-      return [] of Noir::DartCalleeExtractor::Entry unless close_paren
-
-      # close_paren is a CHAR index (Helper.find_matching_paren is char-based); the
-      # extractor scans/returns BYTE offsets. Convert at the boundary so the
-      # body slice is correct and line_number_for_index (char-based) gets char offsets.
-      start_byte = class_body.char_index_to_byte_index(close_paren + 1)
-      return [] of Noir::DartCalleeExtractor::Entry unless start_byte
+      index = Noir::DartSourceIndex.new(class_body)
+      handler = index.calls.find { |call| call.name.in?("handleCall", "build") && index.declaration?(call) }
+      return [] of Noir::DartCalleeExtractor::Entry unless handler
+      start_byte = index.offsets.byte(handler.close + 1)
       body_info = Noir::DartCalleeExtractor.extract_body_after(class_body, start_byte)
       return [] of Noir::DartCalleeExtractor::Entry unless body_info
       body, body_start, _ = body_info
@@ -196,23 +167,16 @@ module Analyzer::Dart
 
     private def process_file(path : String,
                              content : String,
-                             cleaned : String,
-                             source_chars : Array(Char),
-                             code_chars : Array(Char),
+                             index : Noir::DartSourceIndex,
                              include_callee : Bool)
       lines = Helper::LineIndex.new(content)
-      cleaned.scan(/class\s+([A-Z][A-Za-z0-9_]*)(?:\s*<[^>]*>)?\s+extends\s+(?:StreamingEndpoint|Endpoint)\b/) do |match|
-        next unless Noir::DartComments.code_at?(source_chars, code_chars, match.begin(1))
-
+      index.code.scan(/class\s+([A-Z][A-Za-z0-9_]*)(?:\s*<[^>]*>)?\s+extends\s+(?:StreamingEndpoint|Endpoint)\b/) do |match|
         class_name = match[1]
-        match_end = match.end(0)
         match_start = match.begin(0)
-        next unless match_end && match_start
-
-        body_info = extract_braced_block(source_chars, code_chars, match_end)
-        next unless body_info
-
-        body, body_start = body_info
+        brace = index.code.index('{', match.end(0))
+        next unless brace && (finish = index.pairs[brace]?)
+        body_start = brace + 1
+        body = index.offsets.slice(body_start, finish)
         line_number = lines.line_for(match_start)
         endpoint_name = endpoint_name_for(class_name)
         process_class_body(path, endpoint_name, body, body_start, content, lines, line_number, include_callee)
@@ -234,49 +198,16 @@ module Analyzer::Dart
                                    lines : Helper::LineIndex,
                                    fallback_line : Int32,
                                    include_callee : Bool)
-      depth = 0
-      i = 0
-      offsets = Noir::CharOffsets.new(body)
-      code = Noir::DartComments.strip(body, mask_literals: true)
-      code_offsets = Noir::CharOffsets.new(code)
-      chars = code_offsets.chars
-
-      while i < chars.size
-        c = chars[i]
-
-        case c
-        when '{'
-          depth += 1
-          i += 1
-          next
-        when '}'
-          depth -= 1 if depth > 0
-          i += 1
-          next
-        else
-          # fall through
-        end
-
-        if depth == 0 && c == '('
-          if session_parameter?(chars, i + 1)
-            method_name = method_name_before(chars, i)
-            if method_name && !method_name.empty? && !method_name.starts_with?("_")
-              close_paren = Helper.find_matching_paren(code, i, code_offsets)
-              if close_paren
-                params_text = offsets.slice(i + 1, close_paren)
-                params = parse_method_params(params_text)
-                line = lines.line_for(body_start + i)
-                line = fallback_line if line <= 0
-                callees = include_callee ? callees_for_method_body(path, body, body_start, close_paren, file_content) : [] of Noir::DartCalleeExtractor::Entry
-                emit_endpoint(path, endpoint_name, method_name, params, line, callees)
-                i = close_paren + 1
-                next
-              end
-            end
-          end
-        end
-
-        i += 1
+      index = Noir::DartSourceIndex.new(body)
+      chars = index.code.chars
+      index.calls.each do |call|
+        next if call.scope || call.receiver || call.name.starts_with?("_")
+        next unless session_parameter?(chars, call.open + 1)
+        params = parse_method_params(index.offsets.slice(call.open + 1, call.close))
+        line = lines.line_for(body_start + call.open)
+        line = fallback_line if line <= 0
+        callees = include_callee ? callees_for_method_body(path, body, body_start, call.close, file_content) : [] of Noir::DartCalleeExtractor::Entry
+        emit_endpoint(path, endpoint_name, call.name, params, line, callees)
       end
     end
 
@@ -301,24 +232,6 @@ module Analyzer::Dart
 
       char = chars[index]
       char == '_' || ('A' <= char && char <= 'Z') || ('a' <= char && char <= 'z')
-    end
-
-    private def method_name_before(chars : Array(Char), paren_idx : Int32) : String?
-      back = paren_idx - 1
-      while back >= 0 && chars[back].whitespace?
-        back -= 1
-      end
-      name_end = back
-      while back >= 0 && (chars[back].alphanumeric? || chars[back] == '_')
-        back -= 1
-      end
-      name_start = back + 1
-      return if name_start > name_end
-      candidate = chars[name_start..name_end].join
-      return if candidate.empty?
-      return unless candidate[0].lowercase? || candidate[0] == '_'
-      return if RESERVED_DART_NAMES.includes?(candidate)
-      candidate
     end
 
     private def parse_method_params(params_text : String) : Array(MethodParam)
@@ -394,38 +307,6 @@ module Analyzer::Dart
       body_start_char = class_body.byte_index_to_char_index(body_start) || 0
       start_line = line_number_for_index(file_content, class_body_start + body_start_char)
       Noir::DartCalleeExtractor.callees_for_body(body, path, start_line)
-    end
-
-    private def extract_braced_block(source_chars : Array(Char),
-                                     code_chars : Array(Char),
-                                     start : Int32) : Tuple(String, Int32)?
-      chars = code_chars
-      i = start
-      while i < chars.size && chars[i] != '{'
-        i += 1
-      end
-      return if i >= chars.size
-
-      body_start = i + 1
-      depth = 1
-      i += 1
-
-      while i < chars.size && depth > 0
-        c = chars[i]
-        case c
-        when '{'
-          depth += 1
-        when '}'
-          depth -= 1
-          break if depth == 0
-        else
-          # ignore
-        end
-        i += 1
-      end
-
-      return if depth != 0
-      {source_chars[body_start...i].join, body_start}
     end
   end
 end

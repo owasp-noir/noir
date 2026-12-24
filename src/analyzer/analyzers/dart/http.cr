@@ -80,10 +80,9 @@ module Analyzer::Dart
     end
 
     private def scan_file(content : String, path : String, include_callee : Bool) : Array(Endpoint)
-      cleaned = Noir::DartComments.strip(content)
-      lines = cleaned.lines
-      code_lines = Noir::DartComments.strip(cleaned, mask_literals: true).lines
-      offsets = line_offsets(content)
+      source = Noir::DartSourceIndex.new(content)
+      statements = source.statements
+      offsets = Noir::CharOffsets.new(content)
       endpoints = [] of Endpoint
       seen = Set(String).new
       method_contexts = [] of MethodContext
@@ -91,15 +90,11 @@ module Analyzer::Dart
       route_contexts = [] of RouteContext
       method_switches = [] of SwitchContext
       path_switches = [] of SwitchContext
-      brace_depth = 0
-
-      lines.each_with_index do |line, index|
-        code_line = code_lines[index]? || line
+      statements.each_with_index do |statement, index|
+        line, code_line = statement.text, statement.code
         source_chars = line.chars
         code_chars = code_line.chars
-        scan_depth = brace_depth - leading_closing_braces(code_line)
-        scan_depth = 0 if scan_depth < 0
-
+        scan_depth = statement.depth
         pop_contexts(method_contexts, scan_depth)
         pop_contexts(path_contexts, scan_depth)
         pop_route_contexts(route_contexts, scan_depth)
@@ -117,12 +112,11 @@ module Analyzer::Dart
         current_method = line_method || method_contexts.last?.try &.[:method]
         current_path = path_contexts.last?.try &.[:path]
         paths = paths_from_line(line, source_chars, code_chars, !path_switches.empty?)
-        next_depth = brace_depth + brace_delta(code_line)
-        next_depth = 0 if next_depth < 0
+        next_depth = scan_depth + 1
         scoped_path_with_inner_methods = current_method.nil? &&
                                          !paths.empty? &&
-                                         opens_scope?(code_line, scan_depth, next_depth) &&
-                                         block_contains_method?(lines, code_lines, index, next_depth)
+                                         statement.opens &&
+                                         block_contains_method?(statements, index, next_depth)
 
         routes = [] of Tuple(String, String)
         if current_path && line_method
@@ -140,12 +134,14 @@ module Analyzer::Dart
           normalized = Noir::URLPath.normalize(Noir::URLPath.request_path(route_path), *Noir::URLPath::DOLLAR_SLOTS)
           next unless valid_route_path?(normalized)
 
-          key = "#{method}:#{normalized}:#{index + 1}"
+          key = "#{method}:#{normalized}:#{statement.start}"
           next if seen.includes?(key)
           seen.add(key)
 
-          callees = include_callee ? callees_for_line(content, offsets[index]? || 0, path) : [] of Noir::DartCalleeExtractor::Entry
-          endpoint = build_endpoint(normalized, method, path, index + 1, inherited_params(method_contexts, path_contexts), callees)
+          finish = statement.start + line.size
+          finish = source.pairs[finish - 1]?.try(&.+(1)) || finish if statement.opens
+          callees = include_callee ? callees_for_line(content, offsets.byte(statement.start), offsets.byte(finish), path) : [] of Noir::DartCalleeExtractor::Entry
+          endpoint = build_endpoint(normalized, method, path, statement.line, inherited_params(method_contexts, path_contexts), callees)
           endpoints << endpoint
           new_endpoints << endpoint
         end
@@ -153,7 +149,7 @@ module Analyzer::Dart
         line_params = params_from_line(line, source_chars, code_chars)
         attach_or_defer_params(line_params, new_endpoints, route_contexts, method_contexts, path_contexts)
 
-        if opens_scope?(code_line, scan_depth, next_depth)
+        if statement.opens
           if guard_method
             method_contexts << {method: guard_method, depth: next_depth, params: [] of Param, switch_case: false}
           end
@@ -171,8 +167,6 @@ module Analyzer::Dart
             path_switches << {depth: next_depth}
           end
         end
-
-        brace_depth = next_depth
       end
 
       endpoints
@@ -228,26 +222,13 @@ module Analyzer::Dart
       paths.uniq
     end
 
-    private def block_contains_method?(source_lines : Array(String), code_lines : Array(String), start_index : Int32, context_depth : Int32) : Bool
-      depth = context_depth
-      index = start_index + 1
-
-      while index < source_lines.size
-        line = source_lines[index]
-        code_line = code_lines[index]? || line
-        source_chars = line.chars
-        code_chars = code_line.chars
-        scan_depth = depth - leading_closing_braces(code_line)
-        scan_depth = 0 if scan_depth < 0
-        return false if scan_depth < context_depth
-        return true if method_from_line(line, source_chars, code_chars) ||
-                       code_line.matches?(SWITCH_METHOD_RE)
-
-        depth += brace_delta(code_line)
-        depth = 0 if depth < 0
-        index += 1
+    private def block_contains_method?(statements : Array(Noir::DartSourceIndex::Statement), start_index : Int32, context_depth : Int32) : Bool
+      i = start_index + 1
+      while statement = statements[i]?
+        return false if statement.depth < context_depth
+        return true if method_from_line(statement.text, statement.text.chars, statement.code.chars) || statement.code.matches?(SWITCH_METHOD_RE)
+        i += 1
       end
-
       false
     end
 
@@ -343,24 +324,13 @@ module Analyzer::Dart
       path.size <= 200
     end
 
-    private def callees_for_line(content : String, line_start : Int32, path : String) : Array(Noir::DartCalleeExtractor::Entry)
-      line_end = content.index('\n', line_start) || content.bytesize
+    private def callees_for_line(content : String, line_start : Int32, line_end : Int32, path : String) : Array(Noir::DartCalleeExtractor::Entry)
       body_info = Noir::DartCalleeExtractor.extract_body_after(content, line_start, line_end)
       return [] of Noir::DartCalleeExtractor::Entry unless body_info
 
       body, body_start, _ = body_info
       start_line = Noir::DartCalleeExtractor.line_number_for(content, body_start)
       Noir::DartCalleeExtractor.callees_for_body(body, path, start_line)
-    end
-
-    private def line_offsets(content : String) : Array(Int32)
-      offsets = [] of Int32
-      offset = 0
-      content.each_line(chomp: false) do |line|
-        offsets << offset
-        offset += line.bytesize
-      end
-      offsets
     end
 
     private def pop_contexts(contexts : Array(MethodContext), depth : Int32)
@@ -390,59 +360,6 @@ module Analyzer::Dart
         normalized = Noir::URLPath.normalize(Noir::URLPath.request_path(route_path), *Noir::URLPath::DOLLAR_SLOTS)
         contexts << {path: normalized, depth: depth, params: [] of Param, switch_case: true} if valid_route_path?(normalized)
       end
-    end
-
-    private def opens_scope?(line : String, current_depth : Int32, next_depth : Int32) : Bool
-      next_depth > current_depth && line.includes?("{")
-    end
-
-    private def leading_closing_braces(line : String) : Int32
-      count = 0
-      line.each_char do |char|
-        if char.whitespace?
-          next
-        elsif char == '}'
-          count += 1
-        else
-          break
-        end
-      end
-      count
-    end
-
-    private def brace_delta(line : String) : Int32
-      delta = 0
-      in_string = false
-      quote = '\0'
-      escaped = false
-
-      line.each_char do |char|
-        if escaped
-          escaped = false
-          next
-        end
-
-        if in_string
-          if char == '\\'
-            escaped = true
-          elsif char == quote
-            in_string = false
-          end
-          next
-        end
-
-        case char
-        when '"', '\''
-          in_string = true
-          quote = char
-        when '{'
-          delta += 1
-        when '}'
-          delta -= 1
-        end
-      end
-
-      delta
     end
   end
 end

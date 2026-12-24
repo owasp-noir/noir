@@ -132,18 +132,16 @@ src/miniparsers/csharp_decl_parser.cr: private def split_top(open : Int32, close
 src/tagger/framework_taggers/csharp/aspnet_auth.cr: private def top_level_statements(body : String) : Array(String)
 src/tagger/framework_taggers/csharp/aspnet_auth.cr: private def split_top(condition : String, operator : String) : Array(String)
 
-# dart (1 / 3 / 4)
+# dart (1 / 2 / 3)
 # The shared Dart scanner handles nested comments, raw/triple strings, and interpolation. The callee extractor recognizes raw prefixes and triple quotes; the Serverpod type splitter counts angle brackets and parentheses without string protection.
 # Mask
 src/miniparsers/dart_comments.cr: def self.strip(text : String, mask_literals : Bool = false) : String
 # Match
 src/analyzer/analyzers/dart/dart_helper.cr: def find_matching_paren(text : String, open_idx : Int32, offsets : Noir::CharOffsets? = nil) : Int32?
-src/analyzer/analyzers/dart/serverpod.cr: private def extract_braced_block(source_chars : Array(Char),
 src/miniparsers/dart_callee_extractor.cr: def find_matching_delimiter(source : String,
 # Split
 src/analyzer/analyzers/dart/dart_helper.cr: def first_top_level_comma(text : String,
 src/analyzer/analyzers/dart/dart_helper.cr: def split_top_level_args(text : String) : Array(String)
-src/analyzer/analyzers/dart/get_server.cr: private def top_level_colon(text : String) : Int32?
 src/analyzer/analyzers/dart/serverpod.cr: private def last_top_level_space(text : String) : Int32?
 
 # elixir (2 / 1 / 1)

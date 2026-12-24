@@ -37,6 +37,10 @@ Future<void> main() async {
       }
     }
 
+    if (request.method ==
+            'PUT' &&
+        request.uri.path == '/wrapped') { _writeText(request, 'ok'); }
+
     switch (request.method) {
       case 'PUT':
         if (request.uri.path == '/switch-users') {
