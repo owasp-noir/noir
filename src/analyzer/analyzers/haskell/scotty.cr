@@ -1,3 +1,4 @@
+require "./haskell_helper"
 require "../../../models/analyzer"
 require "../../../miniparsers/haskell_callee_extractor"
 require "set"
@@ -102,22 +103,25 @@ module Analyzer::Haskell
                                 handler_bodies : HandlerBodies?,
                                 prod_files : Array(Tuple(String, String)),
                                 content_by_path : Hash(String, String)) : HandlerBodies?
-      cleaned = Helper.strip_haskell_comments(content)
-      lines = cleaned.lines
+      syntax = Helper.source_index(content)
+      lines = syntax.lines
       idx = 0
 
       while idx < lines.size
         line = lines[idx]
+        last = idx
+        if line.matches?(/\A\s*(?:[A-Z][\w']*\.)?(?:get|post|put|patch|delete|options|head|addroute)\b/)
+          line, last = syntax.literal_head(idx)
+        end
         route = match_route(line, qualifiers)
         if route
           method = route[:method]
           path_template = route[:path]
-          indent = route[:indent]
           body_start_line = idx + 1
           body_first_line_rest = route[:rest]
 
-          body_end_idx = find_block_end(lines, idx, indent)
-          body_text = collect_body(body_first_line_rest, lines, idx + 1, body_end_idx)
+          body_end_idx = syntax.ends[idx] - 1
+          body_text = "\n" * (last - idx) + collect_body(body_first_line_rest, lines, last + 1, body_end_idx)
 
           named_handler : HandlerBody? = nil
           if named = inline_handler_name(body_first_line_rest)
@@ -168,7 +172,7 @@ module Analyzer::Haskell
       cleaned_lines[start_idx..end_idx].join("\n")
     end
 
-    private def match_route(line : String, qualifiers : Set(String)) : NamedTuple(indent: Int32, method: String, path: String, rest: String)?
+    private def match_route(line : String, qualifiers : Set(String)) : NamedTuple(method: String, path: String, rest: String)?
       if m = line.match(ROUTE_LINE_REGEX)
         qualifier = m[2]?
         return if qualifier && !qualifiers.includes?(qualifier)
@@ -177,7 +181,6 @@ module Analyzer::Haskell
         method = HTTP_VERBS[verb]?
         return unless method
         return {
-          indent: m[1].size,
           method: method,
           path:   m[4],
           rest:   m[5],
@@ -190,7 +193,6 @@ module Analyzer::Haskell
 
         method = m[3].upcase
         return {
-          indent: m[1].size,
           method: method,
           path:   m[4],
           rest:   m[5],
@@ -198,20 +200,6 @@ module Analyzer::Haskell
       end
 
       nil
-    end
-
-    private def find_block_end(lines : Array(String), start_idx : Int32, indent : Int32) : Int32
-      i = start_idx + 1
-      while i < lines.size
-        line = lines[i]
-        stripped = line.strip
-        unless stripped.empty?
-          line_indent = leading_indent(line)
-          break if line_indent <= indent
-        end
-        i += 1
-      end
-      i - 1
     end
 
     private def collect_body(first_rest : String, lines : Array(String), from : Int32, to_inclusive : Int32) : String
@@ -223,15 +211,6 @@ module Analyzer::Haskell
         i += 1
       end
       parts.join("\n")
-    end
-
-    private def leading_indent(line : String) : Int32
-      count = 0
-      line.each_byte do |b|
-        break unless b == ' '.ord || b == '\t'.ord
-        count += 1
-      end
-      count
     end
 
     private def build_url_and_params(path_template : String) : Tuple(String, Array(Param))

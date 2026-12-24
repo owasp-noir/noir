@@ -9,6 +9,7 @@ main = do
   _ <- lookupEnv "API_TOKEN"
   return ()
   where
-    parser = (,) <$> option auto ( long "port" <> short 'p' )
+    parser = (,) <$> option auto ( long
+                                    "port" <> short 'p' )
                  <*> switch ( long "verbose" )
     serveCmd = command "serve" (info (strOption ( long "host" )) fullDesc)

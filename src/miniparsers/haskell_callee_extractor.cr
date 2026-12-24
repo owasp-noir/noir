@@ -203,7 +203,7 @@ module Noir::HaskellCalleeExtractor
   # is O(n) on a string that is not single-byte-optimizable (any non-ASCII
   # character — e.g. an em-dash in a comment), which made this per-character
   # loop O(n²) and able to hang the scan on a large file.
-  private def strip_non_code(source : String) : String
+  def strip_non_code(source : String, quotes : Array(Tuple(Int32, Int32))? = nil) : String
     unless source.includes?("--") || source.includes?("{-") ||
            source.includes?('"') || source.includes?('\'') || source.includes?('|')
       return source
@@ -257,6 +257,7 @@ module Noir::HaskellCalleeExtractor
 
       if quasiquote_start?(chars, index)
         finish = skip_quasiquote(chars, index)
+        quotes.try(&.push({index, finish}))
         append_blanks(stripped, chars, index, finish)
         index = finish
         next

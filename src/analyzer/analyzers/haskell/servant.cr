@@ -1,3 +1,4 @@
+require "./haskell_helper"
 require "../../../models/analyzer"
 require "../../../miniparsers/haskell_callee_extractor"
 require "../../../utils/top_level_split"
@@ -51,7 +52,8 @@ module Analyzer::Haskell
 
         next unless has_type_decl || has_record_route || (include_callee && content.includes?("Server"))
 
-        cleaned = Helper.strip_haskell_comments(content)
+        syntax = Helper.source_index(content)
+        cleaned = syntax.text
 
         if include_callee && cleaned.includes?("Server")
           extract_server_binding_targets_from_cleaned(cleaned).each do |entry|
@@ -61,11 +63,10 @@ module Analyzer::Haskell
 
         next unless has_type_decl || has_record_route
 
-        lines = cleaned.lines
         names_set = (alias_names_by_base[base_path] ||= Set(String).new)
 
         if has_type_decl
-          extract_type_aliases(lines).each do |entry|
+          extract_type_aliases(syntax).each do |entry|
             record_alias(
               {base_path: base_path, source: path, name: entry[:name], body: entry[:body], line: entry[:line]},
               all_aliases, local_aliases, base_alias_lists, names_set
@@ -78,7 +79,7 @@ module Analyzer::Haskell
         # whose body is the fields joined with `:<|>`, so the existing
         # expansion/processing pipeline handles it like any other API.
         if has_record_route && cleaned.includes?(":-")
-          extract_record_routes(lines).each do |entry|
+          extract_record_routes(syntax).each do |entry|
             record_alias(
               {base_path: base_path, source: path, name: entry[:name], body: entry[:body], line: entry[:line]},
               all_aliases, local_aliases, base_alias_lists, names_set
@@ -161,44 +162,26 @@ module Analyzer::Haskell
       targets.uniq
     end
 
-    private def extract_type_aliases(lines : Array(String)) : Array(NamedTuple(name: String, body: String, line: Int32))
+    private def extract_type_aliases(syntax : Noir::HaskellSourceIndex) : Array(NamedTuple(name: String, body: String, line: Int32))
+      lines = syntax.lines
       results = [] of NamedTuple(name: String, body: String, line: Int32)
 
       i = 0
       while i < lines.size
         line = lines[i]
-        if line.starts_with?("type ") && (match = line.match(/^type\s+([A-Z][A-Za-z0-9_']*)(?:\s+[a-z][A-Za-z0-9_']*)*\s*=\s*(.*)$/))
-          name = match[1]
-          first_body = match[2]
-          start_line = i + 1
-          body_parts = [first_body]
-          j = i + 1
-          while j < lines.size
-            next_line = lines[j]
-            if next_line.lstrip.empty?
-              # A blank line — which may be a stripped full-line comment sitting
-              # between routes — does not necessarily terminate the alias. Peek
-              # past the blank run: keep collecting only when a real
-              # continuation line follows, otherwise the declaration has ended.
-              k = j + 1
-              while k < lines.size && lines[k].lstrip.empty?
-                k += 1
-              end
-              break unless k < lines.size && continuation_line?(lines[k])
-              j = k
-            elsif continuation_line?(next_line)
-              body_parts << next_line
-              j += 1
-            else
-              break
-            end
-          end
-          body = body_parts.join("\n").strip
-          results << {name: name, body: body, line: start_line}
-          i = j
-        else
+        unless line.starts_with?("type ")
           i += 1
+          next
         end
+        finish = syntax.ends[i]
+        while finish < lines.size && lines[finish].matches?(/^\s*:(?:<\|>|>)/)
+          finish = syntax.ends[finish]
+        end
+        declaration = lines[i...finish].join("\n")
+        if match = declaration.match(/\Atype\s+([A-Z][A-Za-z0-9_']*)(?:\s+[a-z][A-Za-z0-9_']*)*\s*=\s*([\s\S]*)\z/)
+          results << {name: match[1], body: match[2].strip, line: i + 1}
+        end
+        i = finish
       end
 
       results
@@ -215,7 +198,8 @@ module Analyzer::Haskell
     # as a pseudo type alias whose body is the routes joined with `:<|>`, so the
     # downstream alias machinery (reference counting, expansion, processing)
     # treats it exactly like a `type X = ...` API.
-    private def extract_record_routes(lines : Array(String)) : Array(NamedTuple(name: String, body: String, line: Int32))
+    private def extract_record_routes(syntax : Noir::HaskellSourceIndex) : Array(NamedTuple(name: String, body: String, line: Int32))
+      lines = syntax.lines
       results = [] of NamedTuple(name: String, body: String, line: Int32)
 
       i = 0
@@ -231,13 +215,11 @@ module Analyzer::Haskell
         start_line = i + 1
 
         # Collect from the declaration through the closing brace of the record.
-        open_index = find_record_open_brace(lines, i)
-        unless open_index
+        unless record = syntax.record_body(i)
           i += 1
           next
         end
-
-        block, next_index = collect_record_block(lines, open_index)
+        block, next_index = record
         routes = record_field_routes(block)
         unless routes.empty?
           results << {name: name, body: routes.join(" :<|> "), line: start_line}
@@ -246,49 +228,6 @@ module Analyzer::Haskell
       end
 
       results
-    end
-
-    # Locate the `{` that opens the record's field list, scanning at most a few
-    # lines past the `data`/`newtype` head (the brace is often on the next line).
-    private def find_record_open_brace(lines : Array(String), decl_index : Int32) : Int32?
-      i = decl_index
-      limit = Math.min(lines.size, decl_index + 4)
-      while i < limit
-        return i if lines[i].includes?('{')
-        # Stop if another top-level declaration starts before any brace.
-        return if i > decl_index && !lines[i].lstrip.empty? && !starts_with_whitespace?(lines[i]) && !lines[i].lstrip.starts_with?("=")
-        i += 1
-      end
-      nil
-    end
-
-    # Return the text between the record's outermost `{` and matching `}` plus
-    # the index of the line after the closing brace.
-    private def collect_record_block(lines : Array(String), open_index : Int32) : Tuple(String, Int32)
-      buffer = String::Builder.new
-      depth = 0
-      started = false
-      i = open_index
-      while i < lines.size
-        line = lines[i]
-        line.each_char do |char|
-          if char == '{'
-            depth += 1
-            started = true
-            next
-          elsif char == '}'
-            depth -= 1
-            next if depth <= 0
-          end
-          buffer << char if started && depth >= 1
-        end
-        if started && depth <= 0
-          return {buffer.to_s, i + 1}
-        end
-        buffer << '\n' if started
-        i += 1
-      end
-      {buffer.to_s, i}
     end
 
     # Split a record body into its per-field route types, keeping only fields of
@@ -312,18 +251,6 @@ module Analyzer::Haskell
       body.gsub(/"(?:[^"\\]|\\.)*"|\b(NamedRoutes|ToServantApi)\b/) do |token, match|
         match[1]? ? " " : token
       end
-    end
-
-    private def starts_with_whitespace?(line : String) : Bool
-      first = line.byte_at?(0)
-      return false unless first
-      first == ' '.ord || first == '\t'.ord
-    end
-
-    private def continuation_line?(line : String) : Bool
-      return true if starts_with_whitespace?(line)
-      stripped = line.lstrip
-      stripped.starts_with?(":<|>") || stripped.starts_with?(":>")
     end
 
     private def referenced_aliases(body : String, known_names : Set(String)) : Array(String)

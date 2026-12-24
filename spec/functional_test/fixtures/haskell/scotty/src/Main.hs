@@ -10,7 +10,8 @@ main = scotty 3000 $ do
   get "/" $ do
     text "ok"
 
-  get "/users" $ do
+  get
+    "/users" $ do
     q <- queryParam "q"
     json q
 

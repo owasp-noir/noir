@@ -14,3 +14,5 @@ mkYesodData "App" [parseRoutes|
     /health HealthR GET
     /users/#UserId UserR PUT DELETE
 |]
+
+example = "[parseRoutes| /example ExampleR GET |]"
