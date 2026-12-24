@@ -28,6 +28,22 @@ describe Noir::HaskellSourceIndex do
     found.should eq [{"parseRoutes", "/ HomeR GET", 2}]
   end
 
+  it "hides quoted examples from application and layout scans while retaining the original spans" do
+    syntax = Analyzer::Haskell::Helper.source_index(<<-HS)
+      main = scotty 3000 $ do
+        get "/real" $ do
+          let doc = [r|
+      get "/ghost" $ text "예시"
+      |]
+          text doc
+        get "/next" $ text "ok"
+      HS
+    syntax.ends[1].should eq 6
+    syntax.text.should_not contain("/ghost")
+    syntax.lines[6].should contain("/next")
+    syntax.each_quasiquote { |_, body, _| body.should contain("/ghost") }
+  end
+
   it "counts record delimiters outside type literals" do
     syntax = Analyzer::Haskell::Helper.source_index("data Routes a = Routes\n  { field :: a :- \"}\" :> Get\n  }")
     syntax.record_body(0).try(&.[0].strip).should eq "field :: a :- \"}\" :> Get"
