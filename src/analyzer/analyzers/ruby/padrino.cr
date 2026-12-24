@@ -233,14 +233,14 @@ module Analyzer::Ruby
       return params unless content.includes?('[') || content.includes?("fetch")
 
       content.scan(/params\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
-        next unless ruby_code_position?(content, m.begin(0))
+        next unless ruby_code_position?(content, m.byte_begin(0))
 
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "query") unless name.empty? || PADRINO_RESERVED_PARAMS.includes?(name)
       end
 
       content.scan(/params\.fetch\s*\(\s*(?::(\w+)|['"]([^'"]+)['"])/) do |m|
-        next unless ruby_code_position?(content, m.begin(0))
+        next unless ruby_code_position?(content, m.byte_begin(0))
 
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "query") unless name.empty?
@@ -251,14 +251,14 @@ module Analyzer::Ruby
       end
 
       content.scan(/headers\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
-        next unless ruby_code_position?(content, m.begin(0))
+        next unless ruby_code_position?(content, m.byte_begin(0))
 
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "header") unless name.empty?
       end
 
       content.scan(/cookies\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |m|
-        next unless ruby_code_position?(content, m.begin(0))
+        next unless ruby_code_position?(content, m.byte_begin(0))
 
         name = (m[1]? || m[2]?).to_s.strip
         params << Param.new(name, "", "cookie") unless name.empty?
@@ -299,7 +299,7 @@ module Analyzer::Ruby
           line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
           next unless line.includes?("Padrino.mount")
           next unless m = line.match(MOUNT_LINE_RE)
-          next unless ruby_code_position?(line, m.begin(0))
+          next unless ruby_code_position?(line, m.byte_begin(0))
 
           name = m[1].strip
           prefix = normalize_padrino_mount_prefix(m[3])
@@ -329,13 +329,13 @@ module Analyzer::Ruby
       controller_prefix = ""
       content.each_line do |raw_line|
         line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
-        if (m = line.match(CLASS_APP_RE)) && ruby_code_position?(line, m.begin(0))
+        if (m = line.match(CLASS_APP_RE)) && ruby_code_position?(line, m.byte_begin(0))
           prefix = lookup_mount_prefix(mount_prefixes, m[1])
           return prefix unless prefix.empty?
         end
 
         if controller_prefix.empty? && (m = line.match(/([\w:]+)\s*\.\s*controllers?\b/)) &&
-           ruby_code_position?(line, m.begin(0))
+           ruby_code_position?(line, m.byte_begin(0))
           controller_prefix = lookup_mount_prefix(mount_prefixes, m[1])
         end
       end

@@ -17,6 +17,7 @@
 # src/analyzer/analyzers/python/masonite.cr: private def split_masonite_args(text : ::String) : Array(::String)
 # src/analyzer/analyzers/ruby/rails.cr: private def strip_inline_comment(line : String) : String
 # src/analyzer/analyzers/ruby/grape.cr: private def split_grape_top_level_args(text : String) : Array(String)
+# src/analyzer/analyzers/python/cherrypy.cr: private def sanitize_python_lines(lines : Array(::String)) : Array(::String)
 # Remove signatures as helpers migrate. Never admit a new copy here.
 
 # apache_httpd (0 / 0 / 1)
@@ -450,9 +451,9 @@ src/miniparsers/postgres_ddl_parser.cr: private def each_statement(masked : Stri
 src/miniparsers/postgres_ddl_parser.cr: private def column_list(statement : String) : Array(String)
 
 # python (5 / 6 / 16)
-# Line helpers protect ordinary single/double quotes and escapes before #. Flask's local helper truncates and rstrips even inside quotes. Triple strings require file context. Argument splitters differ on independent vs shared bracket depth, escapes and preservation of empty slots.
+# Line helpers protect ordinary single/double quotes and escapes before #. Flask's local helper truncates and rstrips even inside quotes. The shared AST view handles triple strings and comments with file context. Argument splitters differ on independent vs shared bracket depth, escapes and preservation of empty slots.
 # Mask
-src/analyzer/analyzers/python/cherrypy.cr: private def sanitize_python_lines(lines : Array(::String)) : Array(::String)
+src/miniparsers/python_route_extractor_ts.cr: def mask_triple_quoted_strings(source : String, strip_comments : Bool = false) : String
 src/analyzer/analyzers/python/flask.cr: private def strip_python_line_comment(line : ::String) : ::String
 src/analyzer/analyzers/python/python_helper.cr: def strip_python_comment(line : ::String) : ::String
 src/analyzer/engines/python_engine.cr: def strip_python_comment(line : ::String) : ::String

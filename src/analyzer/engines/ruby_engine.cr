@@ -166,7 +166,7 @@ module Analyzer::Ruby
     private def ruby_router_marker?(source : String, matcher : Regex) : Bool
       source.each_line.any? do |raw_line|
         line = Noir::RubyCalleeExtractor.strip_comment(raw_line, preserve_strings: true)
-        line.scan(matcher).any? { |match| ruby_code_position?(line, match.begin(0)) }
+        line.scan(matcher).any? { |match| ruby_code_position?(line, match.byte_begin(0)) }
       end
     end
 
@@ -194,7 +194,7 @@ module Analyzer::Ruby
       return unless source.includes?("request.env")
 
       source.scan(RACK_ENV_HEADER_RE) do |m|
-        next unless ruby_code_position?(source, m.begin(0))
+        next unless ruby_code_position?(source, m.byte_begin(0))
 
         # `HTTP_VERSION` is the server's protocol variable, not a header.
         next if m[1] == "VERSION"
@@ -206,7 +206,8 @@ module Analyzer::Ruby
     # them against a string-preserving line also sees examples in messages.
     # Check only candidate matches and reject positions inside ordinary Ruby
     # strings. Double-quoted interpolation remains executable:
-    # `"#{params[:id]}"` is still a real request read.
+    # `"#{params[:id]}"` is still a real request read. Takes a byte offset,
+    # including when the candidate comes from Regex::MatchData#byte_begin.
     protected def ruby_code_position?(source : String, offset : Int32) : Bool
       return false if offset >= source.bytesize
 
@@ -392,7 +393,7 @@ module Analyzer::Ruby
       return false unless content_matches?(source, matcher)
 
       source.each_line.any? do |line|
-        line.scan(matcher).any? { |match| ruby_code_position?(line, match.begin(0)) }
+        line.scan(matcher).any? { |match| ruby_code_position?(line, match.byte_begin(0)) }
       end
     end
 
@@ -507,7 +508,7 @@ module Analyzer::Ruby
         if body.parsed.any? { |var| statement.includes?(var) }
           references = Hash(String, Array(Int32)).new
           statement.scan(JSON_BODY_PARSED_VAR_RE) do |match|
-            next unless ruby_code_position?(statement, match.begin(0))
+            next unless ruby_code_position?(statement, match.byte_begin(0))
 
             name = match[1]
             next unless body.parsed.includes?(name)

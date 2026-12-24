@@ -1,0 +1,6 @@
+fixture: fixtures/rust/tide_trace/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - {url: "/direct", method: "TRACE"}
+  - {url: "/bound", method: "TRACE"}
+  - {url: "/tunnel", method: "CONNECT"}

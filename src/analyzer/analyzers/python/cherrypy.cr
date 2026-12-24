@@ -1,4 +1,5 @@
 require "../../engines/python_engine"
+require "../../../miniparsers/python_route_extractor_ts"
 require "./python_helper"
 require "../../../utils/top_level_split"
 
@@ -127,7 +128,7 @@ module Analyzer::Python
         next unless content.includes?("cherrypy")
 
         reg.source_cache[path] = content
-        lines = sanitize_python_lines(content.lines)
+        lines = Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(content, strip_comments: true).lines
         reg.lines_cache[path] = lines
         reg.class_registry[path] = collect_classes(lines)
         reg.instance_registry[path] = collect_instance_registry(lines)
@@ -156,7 +157,7 @@ module Analyzer::Python
         bare_root_var = root_expr.strip
         if !bare_root_var.empty? && !bare_root_var.includes?('(') && !bare_root_var.includes?('.')
           origin_source = reg.source_cache[origin_file]? || read_file_content(origin_file)
-          origin_lines = reg.lines_cache[origin_file] ||= sanitize_python_lines(origin_source.lines)
+          origin_lines = reg.lines_cache[origin_file] ||= Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(origin_source, strip_comments: true).lines
           extra_attr_targets = collect_external_attr_assignments(origin_lines, bare_root_var)
         end
 
@@ -167,56 +168,6 @@ module Analyzer::Python
       end
 
       result
-    end
-
-    # Blank out (replace with "") every line that falls inside a
-    # triple-quoted string, and strip ordinary Python comments. Library and
-    # application code commonly embed example snippets in a module/class
-    # docstring (CherryPy's own `cherrypy/lib/profiler.py` has a
-    # `class Root: ... cherrypy.tree.
-    # mount(Root())` usage example in its module docstring) — without this,
-    # every regex-based structural scan below (`class` detection, root-call
-    # detection, `@expose`d-method detection, nested-attribute detection)
-    # would treat that documentation text as real code and synthesize
-    # phantom endpoints from it.
-    #
-    # Deliberately simple: tracks only triple-quote (`'''`/`"""`) regions
-    # spanning one or more lines, doesn't special-case a triple-quote
-    # delimiter appearing inside a single-line non-triple string (rare),
-    # and blanks the *whole* line a docstring closes on even if real code
-    # follows the closing delimiter on that same line (rare style). Good
-    # enough to eliminate the common multi-line-docstring false positive
-    # without a full tokenizer.
-    private def sanitize_python_lines(lines : Array(::String)) : Array(::String)
-      in_triple : ::String? = nil
-      lines.map do |line|
-        if current = in_triple
-          close_index = line.index(current)
-          if close_index
-            in_triple = nil
-          end
-          next ""
-        end
-
-        pos = 0
-        while pos < line.size
-          double_index = line.index("\"\"\"", pos)
-          single_index = line.index("'''", pos)
-          open_index = [double_index, single_index].compact.min?
-          break unless open_index
-
-          delimiter = line[open_index, 3]
-          close_index = line.index(delimiter, open_index + 3)
-          if close_index
-            pos = close_index + 3
-          else
-            in_triple = delimiter
-            break
-          end
-        end
-
-        line.includes?('#') ? strip_python_comment(line) : line
-      end
     end
 
     # --- Root-object discovery -------------------------------------------
@@ -301,7 +252,7 @@ module Analyzer::Python
       return if file_path.empty? || !File.exists?(file_path)
 
       source = reg.source_cache[file_path] ||= read_file_content(file_path)
-      lines = reg.lines_cache[file_path] ||= sanitize_python_lines(source.lines)
+      lines = reg.lines_cache[file_path] ||= Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(source, strip_comments: true).lines
       classes = reg.class_registry[file_path] ||= collect_classes(lines)
       return unless start_line = classes[class_name]?
 
@@ -369,7 +320,7 @@ module Analyzer::Python
       return unless visited.add?(key)
 
       source = reg.source_cache[file_path] ||= read_file_content(file_path)
-      lines = reg.lines_cache[file_path] ||= sanitize_python_lines(source.lines)
+      lines = reg.lines_cache[file_path] ||= Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(source, strip_comments: true).lines
       return if class_start_line >= lines.size
 
       class_indent = indent_level(lines[class_start_line])

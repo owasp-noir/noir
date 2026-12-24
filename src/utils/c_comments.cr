@@ -20,15 +20,14 @@ module Noir
                    mask_literals : Bool = false) : String
       return text unless mask_literals || text.includes?("//") || text.includes?("/*")
 
-      result = String::Builder.new
-      chars = text.chars
-      i = 0
+      result = String::Builder.new(text.bytesize)
+      reader = Char::Reader.new(text)
       escaped = false
       in_string = false
       string_quote = '\0'
 
-      while i < chars.size
-        c = chars[i]
+      while reader.has_next?
+        c = reader.current_char
 
         if in_string
           if escaped
@@ -39,7 +38,7 @@ module Noir
             in_string = false
           end
           result << (mask_literals && c != '\n' ? ' ' : c)
-          i += 1
+          reader.next_char
           next
         end
 
@@ -47,35 +46,37 @@ module Noir
           in_string = true
           string_quote = c
           result << (mask_literals ? ' ' : c)
-          i += 1
+          reader.next_char
           next
         end
 
-        if c == '/' && i + 1 < chars.size && chars[i + 1] == '/'
-          while i < chars.size && chars[i] != '\n'
+        if c == '/' && reader.peek_next_char == '/'
+          while reader.has_next? && reader.current_char != '\n'
             result << ' '
-            i += 1
+            reader.next_char
           end
           next
         end
 
-        if c == '/' && i + 1 < chars.size && chars[i + 1] == '*'
+        if c == '/' && reader.peek_next_char == '*'
           result << "  "
-          i += 2
-          limit = leak_unterminated_tail ? chars.size - 1 : chars.size
-          while i < limit && !(i + 1 < chars.size && chars[i] == '*' && chars[i + 1] == '/')
-            result << (chars[i] == '\n' ? '\n' : ' ')
-            i += 1
+          reader.next_char
+          reader.next_char
+          while reader.has_next? && !(reader.current_char == '*' && reader.peek_next_char == '/')
+            break if leak_unterminated_tail && reader.pos + reader.current_char_width == text.bytesize
+            result << (reader.current_char == '\n' ? '\n' : ' ')
+            reader.next_char
           end
-          if i + 1 < chars.size
+          if reader.has_next? && reader.current_char == '*' && reader.peek_next_char == '/'
             result << "  "
-            i += 2
+            reader.next_char
+            reader.next_char
           end
           next
         end
 
         result << c
-        i += 1
+        reader.next_char
       end
 
       result.to_s

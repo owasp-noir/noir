@@ -180,10 +180,10 @@ module Analyzer::Ruby
 
     private def ruby_binary_name(content : String, path : String) : String
       content.scan(COMMANDER_PROGRAM) do |m|
-        return m[1] if ruby_code_position?(content, m.begin(0))
+        return m[1] if ruby_code_position?(content, m.byte_begin(0))
       end
       content.scan(OPTPARSE_BANNER) do |m|
-        return m[1] if ruby_code_position?(content, m.begin(0))
+        return m[1] if ruby_code_position?(content, m.byte_begin(0))
       end
       stem = File.basename(path, ".rb")
       if stem == "main" || stem == "cli" || stem == "app"
@@ -346,23 +346,23 @@ module Analyzer::Ruby
           fetch_endpoint(endpoints, block_cmd_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
         end
         if m = line.match(COMMANDER_OPT)
-          if ruby_code_position?(line, m.begin(0))
+          if ruby_code_position?(line, m.byte_begin(0))
             fetch_endpoint(endpoints, block_cmd_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
           end
         end
 
         # OptionParser + Slop options -> root.
         if m = line.match(OPTPARSE_LONG)
-          if ruby_code_position?(line, m.begin(0))
+          if ruby_code_position?(line, m.byte_begin(0))
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
           end
         elsif m = line.match(OPTPARSE_SHORT)
-          if ruby_code_position?(line, m.begin(0))
+          if ruby_code_position?(line, m.byte_begin(0))
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
           end
         end
         if m = line.match(SLOP_LONG)
-          if ruby_code_position?(line, m.begin(0))
+          if ruby_code_position?(line, m.byte_begin(0))
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
           end
         end
@@ -370,7 +370,7 @@ module Analyzer::Ruby
         # builtin argv positionals (ARGV excludes the program name, so ARGV[0]
         # is a real input argument).
         if m = line.match(ARGV_ARGUMENT_READ)
-          if ruby_code_position?(line, m.begin(0))
+          if ruby_code_position?(line, m.byte_begin(0))
             index = m[1]? || m[2]? || "0"
             name = index.matches?(/\A\d+\z/) ? "arg#{index}" : "arg"
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(name, "", "argument"))
@@ -380,11 +380,11 @@ module Analyzer::Ruby
         # env reads -> root (gated to non-web files).
         if emit_env
           line.scan(ENV_INDEX) do |env_match|
-            next unless ruby_code_position?(line, env_match.begin(0))
+            next unless ruby_code_position?(line, env_match.byte_begin(0))
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(env_match[1], "", "env"))
           end
           line.scan(ENV_FETCH) do |env_match|
-            next unless ruby_code_position?(line, env_match.begin(0))
+            next unless ruby_code_position?(line, env_match.byte_begin(0))
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(env_match[1], "", "env"))
           end
         end

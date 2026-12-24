@@ -2625,7 +2625,7 @@ module Noir
             escaped = false
           elsif char == '\\'
             escaped = true
-          elsif char == '\n'
+          elsif js_line_terminator?(char)
             # A JavaScript regex literal cannot span lines. Resyncing here
             # keeps a misjudged '/' (a JSX `</tag>`, say) from swallowing
             # the rest of the file.
@@ -2638,9 +2638,9 @@ module Noir
             state = :code
           end
         when :line_comment
-          if char == '\n'
+          if js_line_terminator?(char)
             state = :code
-            builder << '\n'
+            builder << char
           else
             builder << ' '
           end
@@ -2657,6 +2657,10 @@ module Noir
       end
 
       builder.to_s
+    end
+
+    private def self.js_line_terminator?(char : Char) : Bool
+      char.in?('\n', '\r', '\u2028', '\u2029')
     end
 
     # 1-based line number for a CHAR index into `content`.

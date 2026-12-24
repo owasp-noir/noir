@@ -35,22 +35,23 @@ module Analyzer::Kotlin
         kotlin_sources << {path, base, content}
         local_constants = Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content)
         project_constants.add(base, content, local_constants)
+        resource_source, route_source, model_source = KotlinEngine.ktor_source_roles(content)
 
         # `@Resource` classes may live in a shared module separate from
         # the route files (Ktor KMP `commonMain`), so collect them across
         # the configured base before composing type-safe-route paths.
-        if content.includes?("@Resource") && Noir::KotlinSourceMask.visible(content).includes?("@Resource")
+        if resource_source
           module_root = module_root_for(path, base)
           Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(content).each do |resource|
             resource_sources_by_base[base][resource.qualified_name] << {resource, module_root}
           end
         end
-        if KotlinEngine.potential_ktor_route_file?(content)
+        if route_source
           route_sources << {path, base, content}
           local_constants_by_path[path] = local_constants
         end
         # The later model lookup only matches class/object declarations.
-        if KotlinEngine.potential_type_declaration_file?(content)
+        if model_source
           index_model_source(model_sources_by_base[base], module_root_for(path, base), content)
         end
       end

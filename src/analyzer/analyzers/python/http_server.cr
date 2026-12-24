@@ -1,4 +1,5 @@
 require "../../engines/python_engine"
+require "../../../miniparsers/python_route_extractor_ts"
 
 module Analyzer::Python
   class HttpServer < PythonEngine
@@ -67,7 +68,7 @@ module Analyzer::Python
         # `String#includes?` scans per line, and the `lines` array is only
         # built for files that actually pass.
         next unless content_matches?(source, STDLIB_SERVER_MARKERS_RE)
-        lines = source.lines
+        lines = Noir::TreeSitterPythonRouteExtractor.mask_triple_quoted_strings(source).lines
 
         analyze_file(path, lines, source, current_base_path)
       end

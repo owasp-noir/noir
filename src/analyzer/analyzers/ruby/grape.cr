@@ -499,21 +499,21 @@ module Analyzer::Ruby
           # subscript like `headers[key]` (where `key` is a local) was
           # mis-captured as a literal header named `key`.
           line.scan(/\bparams\[\s*(?::([\w-]+)|['"]([\w-]+)['"])\s*\]/) do |match|
-            next unless ruby_code_position?(line, match.begin(0))
+            next unless ruby_code_position?(line, match.byte_begin(0))
 
             name = (match[1]? || match[2]?).to_s
             next if name.empty?
             last_endpoints.each { |le| push_grape_param(le, Param.new(name, "", "query")) }
           end
           line.scan(/\bheaders\[\s*(?::([\w-]+)|['"]([\w-]+)['"])\s*\]/) do |match|
-            next unless ruby_code_position?(line, match.begin(0))
+            next unless ruby_code_position?(line, match.byte_begin(0))
 
             name = (match[1]? || match[2]?).to_s
             next if name.empty?
             last_endpoints.each { |le| push_grape_param(le, Param.new(name, "", "header")) }
           end
           line.scan(/\bcookies\[\s*(?::([\w-]+)|['"]([\w-]+)['"])\s*\]/) do |match|
-            next unless ruby_code_position?(line, match.begin(0))
+            next unless ruby_code_position?(line, match.byte_begin(0))
 
             name = (match[1]? || match[2]?).to_s
             next if name.empty?

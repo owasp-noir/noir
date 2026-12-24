@@ -18,6 +18,8 @@ module Analyzer::Rust
   class Tide < RustEngine
     analyzer_for "rust_tide"
 
+    HTTP_VERBS = RustEngine::HTTP_VERBS + Set{"trace", "connect"}
+
     # Only files inside a crate that depends on `tide`. See
     # `RustEngine#crate_dependencies` — without this every Rust analyzer
     # sees every `.rs` file in the scan.

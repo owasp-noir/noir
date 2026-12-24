@@ -1,0 +1,5 @@
+fixture: fixtures/javascript/express_line_terminators/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - {url: "/live", method: "GET"}
+  - {url: "/after-cr", method: "POST"}

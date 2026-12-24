@@ -279,6 +279,8 @@ class Analyzer
   # running fiber" under Crystal ≥1.20's M:N scheduler when multiple
   # analyzers ran concurrently.
   def parallel_analyze(files : Array(String), &block : String -> Nil)
+    return if files.empty?
+
     channel = Channel(String).new(DEFAULT_CHANNEL_CAPACITY)
     WaitGroup.wait do |wg|
       # Producer — tracked by the WaitGroup.
@@ -296,7 +298,7 @@ class Analyzer
         channel.close
       end
 
-      bounded_worker_count.times do
+      Math.min(bounded_worker_count, files.size).times do
         wg.spawn do
           loop do
             path = channel.receive?

@@ -2567,13 +2567,13 @@ module Analyzer::Ruby
         # `Accept-Language` header.
         if !this_method.empty? && line.includes?("http_accept_language") &&
            (language_match = line.match(/(?<![\w.@:])http_accept_language\b/)) &&
-           ruby_code_position?(line, language_match.begin(0))
+           ruby_code_position?(line, language_match.byte_begin(0))
           params_method[this_method] ||= [] of Param
           params_method[this_method] << Param.new("Accept-Language", "", "header")
         end
         if line.includes?('[') || line.includes?("params.") || line.includes?("headers.")
           line.scan(/(?<![\w.])params(?:\[|\.(?:fetch|dig|require)\s*\()\s*(?::(\w+)|['"]([^'"]+)['"])\s*[\],)]/) do |m|
-            next unless ruby_code_position?(line, m.begin(0))
+            next unless ruby_code_position?(line, m.byte_begin(0))
 
             name = (m[1]? || m[2]?).to_s.strip
             # `params[:user][:password]` reads `password` (the leaf, as a
@@ -2616,7 +2616,7 @@ module Analyzer::Ruby
           # the Rack spelling `request.env["HTTP_X_KEY"]` (named `X-Key`),
           # which `request.headers["HTTP_X_KEY"]` also accepts.
           line.scan(/request\.(?:headers(?:\[|\.fetch\s*\()\s*['"](?:HTTP_(\w+)|([^'"]+))['"]|env\[\s*['"]HTTP_(\w+)['"]\s*\])/) do |hm|
-            next unless ruby_code_position?(line, hm.begin(0))
+            next unless ruby_code_position?(line, hm.byte_begin(0))
 
             # `HTTP_VERSION` is the server's protocol variable, not a header;
             # `CONTENT_TYPE` / `CONTENT_LENGTH` are the CGI spellings of theirs.
@@ -2630,7 +2630,7 @@ module Analyzer::Ruby
           end
 
           line.scan(/cookies(?:\.(?:signed|encrypted))?\[\s*(?::(\w+)|['"]([^'"]+)['"])\s*\]/) do |cm|
-            next unless ruby_code_position?(line, cm.begin(0))
+            next unless ruby_code_position?(line, cm.byte_begin(0))
 
             name = (cm[1]? || cm[2]?).to_s.strip
             next if name.empty? || this_method.empty?
