@@ -546,11 +546,9 @@ src/utils/top_level_split.cr: private def scan(
 # Match
 src/analyzer/analyzers/specification/smithy.cr: private def take_brace_block(text : String) : String
 
-# swift (10 / 4 / 1)
+# swift (8 / 1 / 0)
 # SwiftLexer tracks hash-counted raw and multiline strings, interpolation and nested block comments. Body helpers can receive a mask or individual lines with different offset and recovery contracts.
 # Mask
-src/analyzer/engines/swift_engine.cr: protected def strip_code_lines(lines : Array(String), keep_strings : Bool = false) : Array(String)
-src/analyzer/engines/swift_engine.cr: protected def strip_code_lines(content : String, keep_strings : Bool = false) : Array(String)
 src/minilexers/swift_lexer.cr: private def scan
 src/minilexers/swift_lexer.cr: private def mask_line_comment(start : Int32) : Int32
 src/minilexers/swift_lexer.cr: private def mask_block_comment(start : Int32) : Int32
@@ -560,12 +558,7 @@ src/minilexers/swift_lexer.cr: def masked_source : String
 src/minilexers/swift_lexer.cr: def masked_lines : Array(String)
 src/miniparsers/swift_callee_extractor.cr: def strip_non_code_with_state(line : String,
 # Match
-src/analyzer/engines/swift_engine.cr: private def call_arguments(line : String, args_start : Int32, masked_line : String? = nil) : Tuple(String, Int32)?
-src/analyzer/engines/swift_engine.cr: private def body_after_opening_brace(lines : Array(String), opening_index : Int32, opening_brace : Int32) : Tuple(String, Int32)
-src/analyzer/engines/swift_engine.cr: private def body_after_opening_brace(lines : Array(String), mlines : Array(String), opening_index : Int32, opening_brace : Int32) : Tuple(String, Int32)
 src/mobile/swift_body.cr: def body_after_opening_brace(lines : Array(String), opening_index : Int32, col : Int32) : Tuple(String, Int32)
-# Split
-src/analyzer/analyzers/swift/hummingbird.cr: private def first_positional_arg(args : String) : String?
 
 # terraform (0 / 2 / 0)
 # Both HCL walkers skip # and // lines, flat /* */ blocks, double-quoted strings and heredocs. A missing closer consumes the available suffix; read_block returns its contents and the position after it.

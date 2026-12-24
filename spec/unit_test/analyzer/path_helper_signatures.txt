@@ -77,7 +77,6 @@ src/analyzer/analyzers/specification/nginx.cr: private def normalize_location_pa
 src/analyzer/analyzers/specification/postman.cr: private def normalize_path(path : String) : String
 src/analyzer/analyzers/specification/schema_api_common.cr: def normalize_colon_path(path : String) : String
 src/analyzer/analyzers/specification/typespec.cr: private def join_route(parent : String, segment : String) : String
-src/analyzer/analyzers/swift/vapor.cr: private def joined_route_call(masked_lines : Array(String), code_lines : Array(String), index : Int32) : Tuple(String, String)
 src/analyzer/analyzers/typescript/tanstack_router.cr: private def combine_route_paths(parent : String, child : String) : String
 src/analyzer/analyzers/typescript/tanstack_router.cr: private def normalize_path(path : String) : String
 src/analyzer/analyzers/typescript/trpc.cr: private def normalize_v9_merge_prefix(prefix : String?, child : String) : String
