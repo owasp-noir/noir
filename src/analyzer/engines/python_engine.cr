@@ -1,3 +1,4 @@
+require "../../miniparsers/python_source_index"
 require "../../models/analyzer"
 require "../../miniparsers/import_graph"
 require "../../miniparsers/python_callee_extractor"
@@ -194,34 +195,25 @@ module Analyzer::Python
       Noir::TopLevelSplit.split(args, ',', Noir::TopLevelSplit::Rules::PYTHON)
     end
 
-    # Walk forward from `def_index` collecting lines at strictly greater
-    # indentation than the def line — that's the function body. The def
-    # line itself is not included.
-    protected def extract_function_body(lines : Array(::String), def_index : Int32) : ::String
-      return "" if def_index >= lines.size
-      def_line = lines[def_index]
-      base_indent = def_line.size - def_line.lstrip.size
+    # Adapters reuse the same read-only source lines for every decorator in
+    # a file. Avoid joining and hashing that file for each handler lookup.
+    @last_python_source : Tuple(Array(::String), Noir::PythonSourceIndex)?
 
-      body = [] of ::String
-      i = def_index + 1
-      while i < lines.size
-        line = lines[i]
-        if line.strip.empty?
-          body << line
-          i += 1
-          next
-        end
-        current_indent = line.size - line.lstrip.size
-        break if current_indent <= base_indent
-        body << line
-        i += 1
+    protected def python_syntax(lines : Array(::String)) : Noir::PythonSourceIndex
+      if (last = @last_python_source) && last[0].same?(lines)
+        return last[1]
       end
-      body.join("\n")
+      syntax = Noir::PythonSourceIndex.parse(lines.join('\n'))
+      @last_python_source = {lines, syntax}
+      syntax
     end
 
-    # `<receiver>.get("x")` / `.pop("x")` / `["x"]`, capturing the whole
-    # dotted receiver (the lookbehind keeps a long chain linear).
-    DICT_READ_RE = /(?<![\w.])((?:\w+\.)*\w+)(?:\.(?:get|pop)\(\s*['"]([^'"]+)['"]|\[\s*['"]([^'"]+)['"]\s*\])/
+    # Preserve the original rows for callees even for wrapped headers.
+    protected def extract_function_body(lines : Array(::String), def_index : Int32) : ::String
+      function = python_syntax(lines).function_rows[def_index]? || return ""
+      return function.body if function.body_row == def_index
+      "\n" * (function.body_row - def_index - 1) + lines[function.body_row..function.end_row].join('\n')
+    end
 
     # Request parameters of a handler whose keyword arguments are the
     # request's: its named arguments plus the keys read off its `**kwargs`
@@ -240,159 +232,17 @@ module Analyzer::Python
         end
       end
 
-      body.scan(DICT_READ_RE) do |m|
-        receiver = m[1]
-        names << (m[2]? || m[3]) if receiver == kwargs || request_dicts.any? { |d| receiver == d || receiver.ends_with?(".#{d}") }
+      Noir::PythonSourceIndex.parse(body).reads.each do |read|
+        receiver = read.receiver
+        names << read.key if receiver == kwargs || request_dicts.any? { |d| receiver == d || receiver.ends_with?(".#{d}") }
       end
       names.uniq
     end
 
-    # Parses the definition of a function from the source lines starting at a given index
     def parse_function_def(source_lines : Array(::String), start_index : Int32) : FunctionDefinition?
-      parameters = [] of FunctionParameter
-      def_line = source_lines[start_index]?
-      # A real `def`/`async def` header always contains `(`; requiring it (and
-      # guarding the out-of-range index) prevents `split("(", 2)[1]` IndexError
-      # when a bogus fallback line merely contains the substring "def ".
-      return unless def_line && def_line.includes?("def ") && def_line.includes?("(")
-
-      # Extract the function name and parameter line
-      name = def_line.split("def ", 2)[1].split("(", 2)[0].strip
-      # Indexed as a Char array: `String#[]` is O(index) on non-ASCII text,
-      # which made a long non-ASCII default quadratic.
-      param_line = def_line.split("(", 2)[1].chars
-
-      index = 0
-      # Accumulate field text in builders rather than `String += Char`: a single
-      # giant parameter default (e.g. a multi-kilobyte literal) otherwise makes the
-      # per-character append O(n²) and can hang the scan.
-      param_name = String::Builder.new
-      param_type = String::Builder.new
-      param_default = String::Builder.new
-
-      is_option = false
-      is_default = false
-      bracket_count = 0
-      # `{` / `}` needs the same depth tracking `[` / `]` gets. Without it a
-      # dict or set default leaks its separators into the parameter loop:
-      # `def f(tags: set = {"x", "y"}, after: str = "t")` split on the comma
-      # inside the braces and produced a parameter literally named `"y"}`.
-      brace_count = 0
-      parentheses_count = 1
-
-      # Quoted runs, tracked exactly as `python_delimiter_delta` does it (same
-      # escape rule, same "only same-line quoting is modelled" limit — the
-      # reset below restores it per line).
-      #
-      # Nothing here was quote-aware before, so every delimiter inside a
-      # string default was counted as structure: `def f(a: str = "(", b: int
-      # = 1)` lost both parameters because the `(` was never closed, and
-      # `def f(a: str = "x,y", b: str = "t")` split mid-literal into a
-      # parameter named `y"`. The depth counters also ran negative on a
-      # stray closer, and since the split guard demands EXACTLY zero, one
-      # unbalanced character disabled every remaining split in the header —
-      # so both counters are clamped at zero, the same rule
-      # `Noir::TopLevelSplit::Rules::PYTHON` already applies.
-      in_quote : Char? = nil
-      escaped = false
-
-      line_index = start_index
-      # Iterate over the parameter line to parse each parameter
-      while parentheses_count != 0
-        while index < param_line.size
-          char = param_line[index]
-          if in_quote
-            # Inside a quoted run every delimiter is literal text. This must
-            # not skip the append below — the characters are still part of
-            # the name/type/default being built.
-            if escaped
-              escaped = false
-            elsif char == '\\'
-              escaped = true
-            elsif char == in_quote
-              in_quote = nil
-            end
-          elsif char == '\'' || char == '"'
-            in_quote = char
-          elsif char == '#'
-            # A comment runs to the end of the line. Read as text it glued
-            # onto the next parameter's name (`q: str = None,  # search`
-            # lost the parameter on the following line).
-            break
-          elsif char == '['
-            bracket_count += 1
-          elsif char == ']'
-            bracket_count -= 1 if bracket_count > 0
-          elsif char == '{'
-            brace_count += 1
-          elsif char == '}'
-            brace_count -= 1 if brace_count > 0
-          elsif bracket_count == 0 && brace_count == 0
-            if char == '('
-              parentheses_count += 1
-            elsif parentheses_count == 1 && char == '='
-              is_default = true
-              index += 1
-              next
-            elsif parentheses_count == 1 && char == ','
-              parameters << FunctionParameter.new(param_name.to_s.strip, param_type.to_s.strip, param_default.to_s.strip)
-
-              param_name = String::Builder.new
-              param_type = String::Builder.new
-              param_default = String::Builder.new
-              is_option = false
-              is_default = false
-              index += 1
-              next
-            elsif char == ')'
-              parentheses_count -= 1
-              if parentheses_count == 0
-                name_text = param_name.to_s
-                if name_text.bytesize != 0
-                  parameters << FunctionParameter.new(name_text.strip, param_type.to_s.strip, param_default.to_s.strip)
-                end
-                break
-              end
-            elsif parentheses_count == 1 && !is_default && char == ':'
-              # Only the annotation colon separates name from type, and it is
-              # always at depth 1 before any `=`. A `:` seen anywhere else
-              # belongs to the text it sits in — `Query(description="a: b")`,
-              # a nested dict, a lambda — and used to be dropped on the floor,
-              # which is what mangled a multi-line `Cookie(openapi_examples=
-              # {"Cookie One": {...}})` default into `"Cookie One" {...}`.
-              is_option = true
-              index += 1
-              next
-            end
-          end
-
-          if is_default
-            param_default << char
-          elsif is_option
-            param_type << char
-          else
-            param_name << char
-          end
-
-          index += 1
-        end
-
-        line_index += 1
-        if line_index < source_lines.size
-          param_line = source_lines[line_index].chars
-          index = 0
-          # An unterminated quote is a same-line artefact (a `#` comment, a
-          # triple-quoted opener), not a run that should swallow the rest of
-          # the header — reset with the line, as `python_delimiter_delta` does.
-          in_quote = nil
-          escaped = false
-          next
-        end
-
-        break
-      end
-
-      FunctionDefinition.new(name, parameters)
+      decl = python_syntax(source_lines).function_rows[start_index]? || return
+      parameters = decl.params.map { |param| FunctionParameter.new(param.name, param.type, param.default) }
+      FunctionDefinition.new(decl.name, parameters)
     end
 
     # Resolve every `import` and `from … import …` in the file to
@@ -850,25 +700,12 @@ module Analyzer::Python
       nil
     end
 
-    # The handler whose `def` sits at 0-based `def_index`: its name, the
-    # file and the 1-based def line. A method is reported as
-    # `Class.method` (Flask `MethodView`, aiohttp `View`), found by walking
-    # up to the first less-indented statement.
-    # A function nested in another function is reported by its bare name.
+    # A method belongs to its immediate class. Nested functions keep their bare name.
     def handler_at(lines : Array(::String), def_index : Int32, path : ::String) : Handler?
-      def_match = lines[def_index]?.try(&.match(/\A(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)/)) || return
-      indent, name = def_match[1].size, def_match[2]
-      i = def_index - 1
-      while indent > 0 && i >= 0
-        line = lines[i]
-        i -= 1
-        stripped = line.lstrip
-        # `):` closes a wrapped `class X(\n    Base,\n):` header.
-        next if stripped.empty? || stripped.starts_with?('#') || stripped.starts_with?('@') || stripped.starts_with?(')') || line.size - stripped.size >= indent
-        name = "#{$1}.#{name}" if stripped =~ /\Aclass\s+([A-Za-z_]\w*)/
-        break
-      end
-      Handler.new(name, path, def_index + 1)
+      syntax = python_syntax(lines)
+      function = syntax.function_rows[def_index]? || return
+      owner = function.scope.try { |row| syntax.class_rows[row]? }
+      Handler.new(owner ? "#{owner.name}.#{function.name}" : function.name, path, def_index + 1)
     end
 
     # Build 1-hop callees observed in `body` (a handler's Python

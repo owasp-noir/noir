@@ -52,12 +52,10 @@ src/analyzer/analyzers/python/django_ninja.cr: private def normalize_mount_prefi
 src/analyzer/analyzers/python/fastapi.cr: def join_prefix(url : ::String) : ::String
 src/analyzer/analyzers/python/fastapi.cr: private def combine_fastapi_router_prefixes(parent : ::String, own : ::String) : ::String
 src/analyzer/analyzers/python/flask.cr: private def join_flask_paths(prefix : ::String, path : ::String) : ::String
-src/analyzer/analyzers/python/http_server.cr: private def find_path_param_in_branch(body_lines : Array(::String), branch_line_idx : Int32) : ::String?
 src/analyzer/analyzers/python/python_helper.cr: def normalize_path(path : ::String) : ::String
 src/analyzer/analyzers/python/starlette.cr: private def normalize_route_prefix(parent_prefix : ::String, child_prefix : ::String) : ::String
 src/analyzer/analyzers/python/starlette_endpoint_support.cr: private def extract_path_params(route_path : ::String) : Array(Param)
 src/analyzer/analyzers/python/starlette_endpoint_support.cr: private def normalize_route_url(prefix : ::String, route_path : ::String) : ::String
-src/analyzer/analyzers/python/tornado.cr: private def extract_path_params_from_method_signature(def_line : ::String, route_path : ::String) : Array(Param)
 src/analyzer/analyzers/r/plumber.cr: private def normalize_path(raw_path : String) : Tuple(String, Array(String))
 src/analyzer/analyzers/ruby/grape.cr: private def extract_path_params(raw : String) : Array(String)
 src/analyzer/analyzers/ruby/grape.cr: private def normalize_grape_route_method(raw : String) : String

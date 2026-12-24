@@ -1,5 +1,5 @@
 require "../../../miniparsers/python"
-require "../../../miniparsers/python_route_extractor"
+require "../../../miniparsers/python_request_fields"
 require "../../../miniparsers/python_route_extractor_ts"
 require "../../engines/python_engine"
 require "./flask_family"
@@ -27,21 +27,8 @@ module Analyzer::Python
     # working; the analyzer rewrites `protocol` to `"ws"` later.
     WEBSOCKET_ATTRIBUTES = {"websocket" => "GET"}
 
-    # Per-line route-discovery patterns. These interpolate only the
-    # PYTHON_VAR_NAME_REGEX/DOT_NATION constants, so an inline literal
-    # inside the per-line analyze loop recompiled an identical PCRE2
-    # pattern on every source line of every file. Compile once here; the
-    # `.to_s` expansion of the interpolated constants is byte-identical
-    # to the previous inline form, so matching behaviour is unchanged.
-    QUART_INSTANCE_RE       = /(#{PYTHON_VAR_NAME_REGEX})(?::#{PYTHON_VAR_NAME_REGEX})?=(?:quart\.)?Quart\(/
-    VIEW_ASSIGN_RE          = /(#{PYTHON_VAR_NAME_REGEX})=(#{PYTHON_VAR_NAME_REGEX})\.as_view\(/
-    ADD_URL_RULE_SCAN_RE    = /(#{PYTHON_VAR_NAME_REGEX})\.add_url_rule\s*\((.*)\)\s*$/m
-    METHOD_VIEW_DIRECT_RE   = /view_func\s*=\s*(#{PYTHON_VAR_NAME_REGEX})\.as_view\s*\(/
-    METHOD_VIEW_VAR_RE      = /view_func\s*=\s*(#{PYTHON_VAR_NAME_REGEX})/
-    METHOD_VIEW_POS_VIEW_RE = /^\s*[rf]?['"][^'"]*['"]\s*,\s*[rf]?['"][^'"]*['"]\s*,\s*(#{PYTHON_VAR_NAME_REGEX})\.as_view\s*\(/
-    METHOD_VIEW_POS_VAR_RE  = /^\s*[rf]?['"][^'"]*['"]\s*,\s*[rf]?['"][^'"]*['"]\s*,\s*(#{PYTHON_VAR_NAME_REGEX})(?:\s*,|\s*$)/
-
-    @routes = Hash(::String, Array(Tuple(Int32, ::String, ::String, ::String, Bool))).new
+    private record Route, line : Int32, path : ::String, url : ::String, methods : Array(::String), ws : Bool, handler : Int32
+    @routes = Hash(::String, Array(Route)).new
     @method_view_routes = Hash(::String, Array(Tuple(Int32, ::String, ::String, ::String, Array(::String)))).new
     @function_view_routes = Hash(::String, Array(Tuple(Int32, ::String, ::String, ::String, Array(::String)))).new
 
@@ -69,13 +56,10 @@ module Analyzer::Python
         )
         ts_decorations.each do |decoration|
           is_ws = decoration.attribute_name == "websocket"
-          methods_literal = decoration.methods.map { |m| "'#{m}'" }.join(",")
-          extra_params = "methods=[#{methods_literal}]"
-          router_info = Tuple(Int32, ::String, ::String, ::String, Bool).new(
-            decoration.decorator_line, path, decoration.path, extra_params, is_ws
-          )
-          @routes[decoration.router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, Bool)
-          @routes[decoration.router_name] << router_info
+          decoration.paths.each do |url|
+            route = Route.new(decoration.decorator_line, path, url, decoration.methods, is_ws, decoration.def_line)
+            (@routes[decoration.router_name] ||= [] of Route) << route
+          end
         end
 
         ts_blueprints.each do |bp|
@@ -83,54 +67,25 @@ module Analyzer::Python
           api_instances[bp.name] ||= bp.prefix
         end
 
-        lines.each_with_index do |original_line, line_index|
-          next if original_line.lstrip.starts_with?("#")
-          line = original_line.gsub(" ", "")
-
-          # Identify Quart instance assignments: `app = Quart(__name__)`
-          quart_match = line.match QUART_INSTANCE_RE
-          if quart_match
-            quart_instance_name = quart_match[1]
-            api_instances[quart_instance_name] ||= ""
-            state.app_instances[{current_base_path, quart_instance_name}] ||= ""
+        python_syntax(lines).calls.each do |call|
+          case call.name
+          when "Quart"
+            name = call.binding || next
+            api_instances[name] ||= ""
+            state.app_instances[{current_base_path, name}] ||= ""
+          when "as_view"
+            call.binding.try { |name| view_assignments[name] = call.receiver }
+          when "register_blueprint"
+            record_family_blueprint_registration(path, current_base_path, lines, api_instances, state, call)
+          when "add_url_rule"
+            rule = call.argument(0, "rule") || call.argument(0, "path") || next
+            route_path = rule.literal || next
+            view = call.argument(2, "view_func") || call.args[1]? || next
+            target = view.reference || next
+            class_name = target.ends_with?(".as_view") ? target.rchop(".as_view") : view_assignments[target]?
+            views = class_name ? @method_view_routes : @function_view_routes
+            (views[call.receiver] ||= [] of Tuple(Int32, ::String, ::String, ::String, Array(::String))) << {call.row, path, route_path, class_name || target, call.methods}
           end
-
-          if view_assign_match = line.match(VIEW_ASSIGN_RE)
-            view_assignments[view_assign_match[1]] = view_assign_match[2]
-          end
-
-          if line.includes?(".add_url_rule(")
-            effective_line = python_paren_delta(original_line) > 0 ? join_until_python_call_closes(lines, line_index, original_line) : original_line
-            effective_line.scan(ADD_URL_RULE_SCAN_RE) do |rule_match|
-              next if rule_match.size < 3
-              router_name = rule_match[1]
-              args = rule_match[2]
-              route_path = extract_add_url_rule_path(args)
-              next if route_path.empty?
-
-              class_name = extract_method_view_class(args, view_assignments)
-              methods = extract_add_url_rule_methods(args)
-              if class_name.empty?
-                function_name = extract_add_url_rule_function_name(args)
-                next if function_name.empty?
-
-                route_info = Tuple(Int32, ::String, ::String, ::String, Array(::String)).new(
-                  line_index, path, route_path, function_name, methods
-                )
-                @function_view_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, Array(::String))
-                @function_view_routes[router_name] << route_info
-              else
-                route_info = Tuple(Int32, ::String, ::String, ::String, Array(::String)).new(
-                  line_index, path, route_path, class_name, methods
-                )
-                @method_view_routes[router_name] ||= [] of Tuple(Int32, ::String, ::String, ::String, Array(::String))
-                @method_view_routes[router_name] << route_info
-              end
-            end
-          end
-
-          record_family_blueprint_registration(path, current_base_path, lines, api_instances,
-            state, line_index, original_line, line)
         end
       end
 
@@ -139,24 +94,17 @@ module Analyzer::Python
       # Iterate through the collected route decorations and extract endpoints
       @routes.each do |router_name, router_info_list|
         router_info_list.each do |router_info|
-          line_index, path, route_path, extra_params, is_ws = router_info
+          line_index, path, route_path = router_info.line, router_info.path, router_info.url
+          is_ws = router_info.ws
           source = fetch_file_content(path)
           lines = fetch_file_lines(path)
           prefixes = router_prefixes(path_api_instances, register_blueprint, path, router_name)
 
-          class_def_index = Noir::PythonRouteExtractor.find_def_line(lines, line_index, :down)
-          next if class_def_index >= lines.size
-          next unless lines[class_def_index].lstrip.starts_with?("def ") ||
-                      lines[class_def_index].lstrip.starts_with?("async def ")
-
-          def_match = lines[class_def_index].match /(\s*)(async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/
-          next unless def_match
-          function_name = def_match[3]
-
-          codeblock = parse_code_block(lines[class_def_index..])
-          next if codeblock.nil?
-          codeblock_lines = codeblock.split("\n")
-
+          class_def_index = router_info.handler
+          function = python_syntax(lines).function_rows[class_def_index]? || next
+          function_name = function.name
+          codeblock_lines = lines[class_def_index..function.end_row]
+          codeblock = codeblock_lines.join('\n')
           handler_callees = build_callees_from(
             codeblock,
             class_def_index,
@@ -185,7 +133,7 @@ module Analyzer::Python
           end
 
           default_method = HTTP_METHODS.find { |http_method| function_name.downcase == http_method.downcase } || "GET"
-          prefixes.flat_map { |p| get_endpoints(default_method, route_path, extra_params, codeblock_lines, p) }.each do |route_endpoint|
+          prefixes.flat_map { |p| get_endpoints(default_method, route_path, router_info.methods, codeblock_lines, p) }.each do |route_endpoint|
             route_endpoint.details = Details.new(PathInfo.new(path, line_index + 1))
             route_endpoint.handler = handler
             handler_callees.each { |c| route_endpoint.push_callee(c) }
@@ -219,11 +167,10 @@ module Analyzer::Python
             next unless function_def_index
           end
 
-          codeblock = parse_code_block(function_lines[function_def_index..])
-          next if codeblock.nil?
-          codeblock_lines = codeblock.split("\n")
+          function = python_syntax(function_lines).function_rows[function_def_index]? || next
+          codeblock_lines = function_lines[function_def_index..function.end_row]
+          codeblock = codeblock_lines.join('\n')
           route_methods = methods.empty? ? ["GET"] : methods
-          extra_params = "methods=[#{route_methods.map { |m| "'#{m.upcase}'" }.join(",")}]"
 
           handler_callees = build_callees_from(
             codeblock,
@@ -233,7 +180,7 @@ module Analyzer::Python
             source: function_source,
           )
 
-          prefixes.flat_map { |p| get_endpoints(route_methods.first, route_path, extra_params, codeblock_lines, p) }.each do |route_endpoint|
+          prefixes.flat_map { |p| get_endpoints(route_methods.first, route_path, route_methods, codeblock_lines, p) }.each do |route_endpoint|
             route_endpoint.details = Details.new(PathInfo.new(path, line_index + 1))
             handler_callees.each { |c| route_endpoint.push_callee(c) }
             result << route_endpoint
@@ -251,20 +198,18 @@ module Analyzer::Python
           class_def_index = find_python_class_def(lines, class_name)
           next if class_def_index < 0
 
-          class_indent = lines[class_def_index].size - lines[class_def_index].lstrip.size
-          route_methods = methods.empty? ? infer_method_view_methods(lines, class_def_index, class_indent) : methods
+          members = python_syntax(lines).methods_by_scope[class_def_index]? || next
+          route_methods = methods.dup
+          if route_methods.empty?
+            route_methods.concat(extract_class_declared_methods(lines, class_def_index, 0))
+            members.each { |decl| route_methods << decl.name.upcase if HTTP_METHODS.includes?(decl.name) }
+          end
           route_methods << "GET" if route_methods.empty?
-
           route_methods.uniq.each do |http_method|
-            method_def_index = find_method_def(lines, class_def_index, class_indent, http_method.downcase)
-            method_def_index = find_method_def(lines, class_def_index, class_indent, "dispatch_request") if method_def_index < 0
-            next if method_def_index < 0
-
-            codeblock = parse_code_block(lines[method_def_index..])
-            next if codeblock.nil?
-            codeblock_lines = codeblock.split("\n")
-            extra_params = "methods=['#{http_method.upcase}']"
-
+            function = members.find(&.name.==(http_method.downcase)) || members.find(&.name.==("dispatch_request")) || next
+            method_def_index = function.row
+            codeblock_lines = lines[function.row..function.end_row]
+            codeblock = codeblock_lines.join('\n')
             handler_callees = build_callees_from(
               codeblock,
               method_def_index,
@@ -273,7 +218,7 @@ module Analyzer::Python
               source: source,
             )
 
-            prefixes.flat_map { |p| get_endpoints(http_method, route_path, extra_params, codeblock_lines, p) }.each do |route_endpoint|
+            prefixes.flat_map { |p| get_endpoints(http_method, route_path, [http_method], codeblock_lines, p) }.each do |route_endpoint|
               route_endpoint.details = Details.new(PathInfo.new(path, line_index + 1))
               handler_callees.each { |c| route_endpoint.push_callee(c) }
               result << route_endpoint
@@ -295,135 +240,18 @@ module Analyzer::Python
       imported_symbols(path).each_value.any? { |(file, _)| fetch_file_content(file).includes?("quart") }
     end
 
-    private def extract_add_url_rule_path(args : ::String) : ::String
-      if keyword_match = args.match(/(?:rule|path)\s*=\s*[rf]?['"]([^'"]*)['"]/)
-        return keyword_match[1]
-      end
+    REQUEST_ATTRIBUTES = REQUEST_PARAM_FIELDS.transform_values(&.[1])
 
-      if positional_match = args.match(/^\s*[rf]?['"]([^'"]*)['"]/)
-        return positional_match[1]
-      end
-
-      ""
-    end
-
-    private def extract_method_view_class(args : ::String, view_assignments : Hash(::String, ::String)) : ::String
-      if direct_match = args.match(METHOD_VIEW_DIRECT_RE)
-        return direct_match[1]
-      end
-
-      if variable_match = args.match(METHOD_VIEW_VAR_RE)
-        return view_assignments[variable_match[1]]? || ""
-      end
-
-      if positional_match = args.match(METHOD_VIEW_POS_VIEW_RE)
-        return positional_match[1]
-      end
-
-      if positional_variable_match = args.match(METHOD_VIEW_POS_VAR_RE)
-        return view_assignments[positional_variable_match[1]]? || ""
-      end
-
-      ""
-    end
-
-    # Constant-only interpolation (DOT_NATION) — hoisted so the per-call
-    # sites don't recompile them.
-    VIEW_FUNC_KWARG_RE  = /view_func\s*=\s*(#{DOT_NATION})(?:\s*,|\s*\)|\s*$)/
-    DOTTED_REFERENCE_RE = /^#{DOT_NATION}$/
-
-    private def extract_add_url_rule_function_name(args : ::String) : ::String
-      if view_func_match = args.match(VIEW_FUNC_KWARG_RE)
-        return view_func_match[1]
-      end
-
-      positional_parts = split_python_call_args(args)
-      view_arg = if positional_parts.size >= 3
-                   positional_parts[2]
-                 elsif positional_parts.size == 2
-                   positional_parts[1]
-                 else
-                   ""
-                 end
-      view_arg.matches?(DOTTED_REFERENCE_RE) ? view_arg : ""
-    end
-
-    private def extract_add_url_rule_methods(args : ::String) : Array(::String)
-      methods = [] of ::String
-      methods_match = args.match(/methods\s*=\s*[\[\(](.*?)[\]\)]/m)
-      return methods unless methods_match
-
-      methods_match[1].scan(/['"]([A-Za-z]+)['"]/) do |method_match|
-        method = method_match[1].upcase
-        methods << method if HTTP_METHODS.any? { |hm| hm.upcase == method }
-      end
-      methods
-    end
-
-    private def infer_method_view_methods(lines : Array(::String), class_def_index : Int32, class_indent : Int32) : Array(::String)
-      methods = extract_class_declared_methods(lines, class_def_index, class_indent)
-      i = class_def_index + 1
-      while i < lines.size
-        line = lines[i]
-        if class_match = line.match(/(\s*)class\s+/)
-          break if class_match[1].size <= class_indent
-        end
-
-        if method_match = line.match(/(\s*)(async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/)
-          if method_match[1].size > class_indent
-            method = HTTP_METHODS.find { |http_method| http_method.downcase == method_match[3].downcase }
-            methods << method.upcase if method
-          end
-        end
-        i += 1
-      end
-
-      methods
-    end
-
-    private def find_method_def(lines : Array(::String), class_def_index : Int32, class_indent : Int32, method_name : ::String) : Int32
-      # Compile once per call; an interpolated literal inside the loop
-      # would be recompiled on every line.
-      method_def_re = /(\s*)(async\s+)?def\s+#{Regex.escape(method_name)}\s*\(/
-      i = class_def_index + 1
-      while i < lines.size
-        line = lines[i]
-        if class_match = line.match(/(\s*)class\s+/)
-          break if class_match[1].size <= class_indent
-        end
-
-        if method_match = line.match(method_def_re)
-          return i if method_match[1].size > class_indent
-        end
-        i += 1
-      end
-
-      -1
-    end
-
-    # Scans a handler body for `request.<field>` access patterns and
-    # `data = await request.get_json()` / `data = request.json`
-    # assignments, then emits a `Param` per discovered key. The
-    # `await` keyword is invisible to the access shape so the same
-    # regexes work for sync Flask and async Quart.
     private def extract_request_params(codeblock_lines : Array(::String)) : Array(Param)
-      codeblock_lines = fold_python_continuations(codeblock_lines)
-      params = [] of Param
-      json_variable_names = [] of ::String
-      codeblock_lines.each do |codeblock_line|
-        match = codeblock_line.match /([a-zA-Z_][a-zA-Z0-9_]*).*=\s*(?:await\s+)?json\.loads\((?:await\s+)?request\.data/
-        if !match.nil? && match.size == 2 && !json_variable_names.includes?(match[1])
-          json_variable_names << match[1]
-        end
-        match = codeblock_line.match /([a-zA-Z_][a-zA-Z0-9_]*).*=\s*(?:await\s+)?request\.(?:get_json\([^)]*\)|json)/
-        if !match.nil? && match.size == 2 && !json_variable_names.includes?(match[1])
-          json_variable_names << match[1]
-        end
+      body = codeblock_lines.join('\n')
+      fields = Noir::PythonRequestFields.extract(body, "request", REQUEST_ATTRIBUTES)
+      syntax = Noir::PythonSourceIndex.parse(body)
+      syntax.assignments.each do |assignment|
+        rhs = assignment.receiver
+        next unless rhs.starts_with?("request.get_json(") || (rhs.starts_with?("json.loads(") && rhs.includes?("request.data"))
+        syntax.reads.each { |read| fields << {read.key, "json"} if read.receiver == assignment.name }
       end
-
-      aliases = json_variable_names.map { |name| {name, "json"} } + request_field_aliases(codeblock_lines)
-      codeblock_lines.each { |line| scan_request_reads(line, aliases, params) }
-      params
+      fields.uniq.map { |name, type| Param.new(name, "", type) }
     end
   end
 end

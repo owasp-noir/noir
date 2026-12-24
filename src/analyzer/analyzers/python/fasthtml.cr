@@ -25,23 +25,27 @@ module Analyzer::Python
     # Annotations FastHTML fills from the request itself.
     INJECTED_TYPE_RE = /\b(?:Request|HtmxHeaders|Starlette|FastHTML)\b/
     PATH_PARAM_RE    = /\{([A-Za-z_]\w*)(?::[^}]*)?\}/
-    # `app, rt = fast_app()` may name the route decorator something else.
-    RT_NAME_RE = /^\s*\w+\s*,\s*(\w+)\s*=\s*fast_app\s*\(/m
     # `@app.ws("/ws")`: a WebSocket route, emitted as GET + protocol "ws".
     # Its handler arguments are message fields, not query/form params.
     WS_ATTRIBUTES = {"ws" => "GET"}
-    # `ar = APIRouter(prefix="/products")`: `@ar(...)` / `@ar.get(...)` routes
-    # sit under the prefix, which FastHTML prepends as-is.
-    API_ROUTER_RE = /^\s*(\w+)\s*=\s*(?:\w+\.)?APIRouter\s*\(\s*(?:prefix\s*=\s*)?(?:(['"])(.*?)\2)?/m
 
     private def analyze_file(path : ::String, base_path : ::String) : Array(Endpoint)?
       source = read_file_content(path)
       return unless source_detector.detect(path, source)
 
       rt_names = ["rt"]
-      source.scan(RT_NAME_RE) { |m| rt_names << m[1] }
+      syntax = Noir::PythonSourceIndex.parse(source)
+      bindings = syntax.assignments.to_h { |assignment| {assignment.name, assignment.targets} }
       routers = {} of ::String => ::String
-      source.scan(API_ROUTER_RE) { |m| routers[m[1]] = m[3]? || "" }
+      syntax.calls.each do |call|
+        binding = call.binding || next
+        case call.name
+        when "fast_app"
+          bindings[binding]?.try(&.[1]?).try { |name| rt_names << name }
+        when "APIRouter"
+          routers[binding] = call.argument(0, "prefix").try(&.literal).to_s
+        end
+      end
       rt_names.concat(routers.keys)
       lines = source.lines
       endpoints = [] of Endpoint
