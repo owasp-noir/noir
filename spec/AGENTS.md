@@ -119,9 +119,11 @@ just test-func-one javascript/hono    # runs hono_spec.yml
 just test-func-lang python            # every tester under testers/python/
 ```
 
-On Unix with Python 3, `just test-func-one` caches `bin/noir_data_spec` for
-YAML testers. Switching YAML files or editing a fixture reuses the same
-runner. Handwritten testers and language-wide runs still use `crystal spec`.
+On Unix with Python 3, the two recipes reuse `bin/noir_data_spec` for
+YAML testers and languages with only YAML testers. They keep the last
+handwritten tester or mixed language group in `bin/noir_focused_spec`.
+Changing a fixture or YAML expectation reruns the selected tests without
+recompiling. Use `NOIR_REBUILD_SPECS=1` to force a rebuild.
 If the full suite is already built, `./bin/noir_spec -e hono` also works
 and matches all examples whose description contains `hono`.
 

@@ -25,17 +25,24 @@ class SpecBuildTest(unittest.TestCase):
         self.write("crystal", """#!/bin/sh
 set -eu
 if [ "$1" = --version ]; then echo "${VERSION:-1}"; exit 0; fi
-[ "$1" = build ] && [ "$3" = -o ] || exit 2
+[ "$1" = build ] || exit 2
 case "$2" in
-  spec/suite.cr|spec/functional_test/data_testers_spec.cr) ;;
+  spec/suite.cr|spec/functional_test/data_testers_spec.cr)
+    echo "$2" >> builds
+    shift 2 ;;
+  --stdin-filename)
+    [ "$3" = "$PWD/spec" ] || exit 2
+    cat > entry
+    echo focused >> builds
+    shift 3 ;;
   *) exit 2 ;;
 esac
-echo "$2" >> builds
-cat > "$4" <<'SCRIPT'
+[ "$1" = -o ] || exit 2
+cat > "$2" <<'SCRIPT'
 #!/bin/sh
 echo "${NOIR_SPEC_DATA_PATH:-$*}" >> runs
 SCRIPT
-chmod +x "$4"
+chmod +x "$2"
 case "${ACTION:-}" in
   fail) exit 3 ;;
   edit) echo changed >> spec/suite.cr ;;
@@ -90,6 +97,58 @@ esac
                          ["spec/suite.cr"] + ["spec/functional_test/data_testers_spec.cr"] * 3)
         self.assertEqual((self.root / "runs").read_text().splitlines(),
                          [str(path.relative_to(self.root)) for path in (first, second, first, second)])
+
+    def test_focused_crystal_runner_uses_only_the_requested_tester(self):
+        def run(tester, **kwargs):
+            return self.build(recipe="test-func-one", args=[tester], **kwargs)
+
+        first = self.write("spec/functional_test/testers/js/a_spec.cr")
+        self.write("spec/functional_test/testers/js/b_spec.cr")
+        self.assertEqual(run("js/a"), 1)
+        self.assertEqual((self.root / "entry").read_text(),
+                         'require "./spec/functional_test/testers/js/a_spec.cr"')
+        self.assertEqual(run("js/a"), 1)
+        first.write_text("changed")
+        self.assertEqual(run("js/a"), 2)
+        self.assertEqual(run("js/b"), 3)
+        self.assertEqual(run("js/a"), 4)
+        self.assertEqual(run("js/a", NOIR_REBUILD_SPECS="1"), 5)
+        self.assertEqual(run("js/missing", success=False), 5)
+        self.assertEqual(len((self.root / "runs").read_text().splitlines()), 6)
+
+    def test_focused_runner_rejects_untracked_entries(self):
+        self.write("spec/functional_test/testers/js/a_spec.cr")
+        self.write("spec/functional_test/fixtures/app_spec.cr")
+        self.assertEqual(self.build(recipe="test-func-one", args=["js/a"]), 1)
+        self.assertEqual(self.build(False, recipe="test-func-one", args=["../fixtures/app"]), 1)
+        self.assertEqual(self.build(False, recipe="test-func-lang", args=["../fixtures"]), 1)
+        self.assertEqual(len((self.root / "runs").read_text().splitlines()), 1)
+
+    def test_mixed_language_runner_reloads_yaml_and_tracks_crystal_files(self):
+        def run(**kwargs):
+            return self.build(recipe="test-func-lang", args=["js"], **kwargs)
+
+        yaml = self.write("spec/functional_test/testers/js/a_spec.yml")
+        self.write("spec/functional_test/testers/other/c_spec.cr")
+        self.assertEqual(run(), 1)
+        self.assertEqual(self.build(recipe="test-func-one", args=["js/a"]), 1)
+        tester = self.write("spec/functional_test/testers/js/sub/b_spec.cr")
+        self.assertEqual(run(), 2)
+        self.assertEqual((self.root / "entry").read_text().splitlines(), [
+            'require "./spec/functional_test/data_testers_spec.cr"',
+            'require "./spec/functional_test/testers/js/sub/b_spec.cr"',
+        ])
+        yaml.write_text("new expectations")
+        self.write("spec/functional_test/fixtures/js/sub/app.cr")
+        self.assertEqual(run(), 2)
+        tester.write_text("updated")
+        self.assertEqual(run(success=False, ACTION="fail"), 3)
+        self.assertEqual(run(), 4)
+        tester.unlink()
+        self.assertEqual(run(), 4)
+        group = "spec/functional_test/testers/js"
+        self.assertEqual((self.root / "runs").read_text().splitlines(),
+                         [group, group + "/a_spec.yml"] + [group] * 4)
 
     def test_partial_last_chunk_invalidates_with_same_size_and_mtime(self):
         path = self.write("src/nested/parser.c", "a" * (256 * 1024) + "b")

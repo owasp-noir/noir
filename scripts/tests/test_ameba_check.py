@@ -71,6 +71,23 @@ class AmebaCheckTest(unittest.TestCase):
         self.source.rename(path)
         self.assertIn("Naming/Filename", self.check(False))
 
+    def test_rule_exclusions_match_direct_cli_and_respect_config_changes(self):
+        self.config.write_text("Lint/NotNil:\n  Excluded: [sample.cr, 'nested/**/*.cr']\n")
+        (self.root / "nested").mkdir()
+        for path in (self.source, self.root / "nested/other.cr", self.root / "outside.cr"):
+            path.write_text("puts nil.not_nil!\n")
+        for cached in (False, True):
+            output = self.check(False, cached=cached)
+            self.assertIn("outside.cr", output)
+            self.assertNotIn("sample.cr", output)
+            self.assertNotIn("other.cr", output)
+        (self.root / "outside.cr").unlink()
+        self.check()
+        self.config.write_text("{}\n")
+        output = self.check(False)
+        self.assertIn("sample.cr", output)
+        self.assertIn("other.cr", output)
+
     def test_cache_damage_and_forced_full_run(self):
         self.check()
         self.cache.write_text('{"sample.cr":')

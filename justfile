@@ -223,30 +223,40 @@ test-unit: (_test-group "~functional")
 [group('development')]
 test-func: (_test-group "functional")
 
-# Run one functional tester, e.g. `just test-func-one javascript/hono`.
-[group('development')]
-test-func-one TESTER:
+# A focused run caches one Crystal scope plus a shared YAML runner.
+_run-tester NAME MODE:
     #!/usr/bin/env bash
     set -eu
-    tester=spec/functional_test/testers/{{quote(TESTER)}}_spec
-    if [[ -f "$tester.yml" ]]; then
-      # All YAML testers use one small entry point. Only the runtime path
-      # changes when switching testers, so keep the compiled runner.
-      export NOIR_SPEC_DATA_PATH="$tester.yml"
-      if [[ "{{os_family()}}" == unix ]] && command -v python3 >/dev/null; then
-        mkdir -p bin
-        python3 scripts/build_specs.py --data-only {{linux_link_flags}}
-        exec ./bin/noir_data_spec
+    target=spec/functional_test/testers/{{quote(NAME)}}
+    if [[ {{quote(MODE)}} == one ]]; then
+      if [[ -f "${target}_spec.yml" ]]; then
+        target="${target}_spec.yml"
+      else
+        target="${target}_spec.cr"
       fi
-      scripts/compile_gate.sh crystal spec {{linux_link_flags}} spec/functional_test/data_testers_spec.cr
-    else
-      scripts/compile_gate.sh crystal spec {{linux_link_flags}} "$tester.cr"
+    elif [[ ! -d "$target" ]]; then
+      echo "Unknown tester directory: $target" >&2
+      exit 1
     fi
+    if [[ "{{os_family()}}" == unix ]] && command -v python3 >/dev/null; then
+      mkdir -p bin
+      exec python3 scripts/build_specs.py --run "$target" {{linux_link_flags}}
+    fi
+    if [[ -d "$target" ]]; then
+      NOIR_SPEC_DATA_PATH="$target" scripts/compile_gate.sh crystal spec {{linux_link_flags}} spec/functional_test/data_testers_spec.cr "$target"
+    elif [[ "$target" == *.yml ]]; then
+      NOIR_SPEC_DATA_PATH="$target" scripts/compile_gate.sh crystal spec {{linux_link_flags}} spec/functional_test/data_testers_spec.cr
+    else
+      scripts/compile_gate.sh crystal spec {{linux_link_flags}} "$target"
+    fi
+
+# Run one functional tester, e.g. `just test-func-one javascript/hono`.
+[group('development')]
+test-func-one TESTER: (_run-tester TESTER "one")
 
 # Run every functional tester for one language: `just test-func-lang python`.
 [group('development')]
-test-func-lang LANG:
-    NOIR_SPEC_DATA_PATH=spec/functional_test/testers/{{quote(LANG)}} scripts/compile_gate.sh crystal spec {{linux_link_flags}} spec/functional_test/data_testers_spec.cr spec/functional_test/testers/{{quote(LANG)}}
+test-func-lang LANG: (_run-tester LANG "lang")
 
 # Validate real `-f json` reports against docs/static/schemas/report-v1.schema.json
 # (needs check-jsonschema: `pipx install check-jsonschema`).

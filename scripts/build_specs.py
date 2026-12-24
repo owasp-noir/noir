@@ -2,6 +2,7 @@
 
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 SUITE = "spec/suite.cr"
 DATA = "spec/functional_test/data_testers_spec.cr"
+TESTERS = Path("spec/functional_test/testers")
 
 
 def tree_inputs(root, suffix=None):
@@ -44,10 +46,11 @@ def inputs(entry):
     yield from Path("spec").glob("*.cr")
     yield from Path("spec/functional_test").glob("*.cr")
     yield from tree_inputs("spec/support", ".cr")
-    # The standalone YAML runner does not require handwritten examples.
+    if entry != DATA:
+        yield from tree_inputs(TESTERS, ".cr")
     if entry == SUITE:
         # Some unit specs also require Crystal code from scripts/.
-        for root in ("spec/unit_test", "spec/functional_test/testers", "scripts"):
+        for root in ("spec/unit_test", "scripts"):
             yield from tree_inputs(root, ".cr")
     yield from Path("lib").glob("*/shard.yml")
     for root in Path("lib").glob("*/src"):
@@ -83,39 +86,84 @@ def stamp(binary, key):
     return f"{key} {info.st_ino} {info.st_size} {info.st_ctime_ns}"
 
 
+def compile_specs(entry, output, flags):
+    command = ["scripts/compile_gate.sh", "crystal", "build"]
+    source = None
+    if entry in (SUITE, DATA):
+        command.append(entry)
+    else:
+        # Mirror Crystal's spec command: one virtual file named "spec"
+        # requires the selected examples. Keep its compiler cache across
+        # changes of language without writing a generated file in the repo.
+        paths = [entry]
+        if Path(entry).is_dir():
+            paths = [DATA, *sorted(str(p) for p in Path(entry).rglob("*_spec.cr"))]
+        lines = []
+        for path in paths:
+            literal = json.dumps("./" + path, ensure_ascii=False).replace("#{", r"\#{")
+            lines.append("require " + literal)
+        source = "\n".join(lines).encode()
+        command.extend(["--stdin-filename", str(Path("spec").absolute())])
+    return subprocess.run([*command, "-o", output, *flags], input=source).returncode
+
+
+def build_locked(entry, binary, flags, cache):
+    key = fingerprint(entry, flags)
+    cache.seek(0)
+    if key and os.getenv("NOIR_REBUILD_SPECS") != "1" and cache.read() == stamp(binary, key):
+        print(f"{binary} is up to date", flush=True)
+        return 0
+
+    # Keep the previous binary usable until the replacement is complete.
+    with TemporaryDirectory(dir="bin") as tmp:
+        output = Path(tmp) / binary.name
+        status = compile_specs(entry, output, flags)
+        if status:
+            return status
+        if key and key != fingerprint(entry, flags):
+            sys.exit("Spec inputs changed during compilation. Run the recipe again.")
+        output.replace(binary)
+    cache.truncate(0)
+    if key:
+        cache.write(stamp(binary, key))
+    return 0
+
+
 def build(flags):
+    run = flags[:1] == ["--run"]
+    entry, binary = SUITE, Path("bin/noir_spec")
     if flags[:1] == ["--data-only"]:
         entry, binary = DATA, Path("bin/noir_data_spec")
         flags = flags[1:]
-    else:
-        entry, binary = SUITE, Path("bin/noir_spec")
+    elif run:
+        if len(flags) < 2:
+            sys.exit("--run requires a tester or language directory")
+        target = Path(flags[1])
+        flags = flags[2:]
+        # Never cache a compiled entry outside the fingerprinted tester tree.
+        if TESTERS not in target.parents or ".." in target.parts:
+            sys.exit(f"Expected a tester under {TESTERS}: {target}")
+        language = target.is_dir()
+        if not language and not (target.is_file() and target.name.endswith(("_spec.cr", "_spec.yml"))):
+            sys.exit(f"Unknown tester: {target}")
+        yaml = not language and target.suffix == ".yml"
+        if language or yaml:
+            os.environ["NOIR_SPEC_DATA_PATH"] = str(target)
+        if yaml or (language and not any(target.rglob("*_spec.cr"))):
+            entry, binary = DATA, Path("bin/noir_data_spec")
+        else:
+            entry, binary = str(target), Path("bin/noir_focused_spec")
 
-    # Serialize requests for the same output before taking a machine-wide
-    # compile slot. A second waiter can use the first one's completed build.
+    # One slot for the last handwritten tester or language keeps disk use
+    # bounded. Exec under the lock so another scope cannot swap in its
+    # binary between validation and launch. Python closes the lock on exec.
     with binary.with_suffix(".stamp").open("a+") as cache:
         fcntl.flock(cache, fcntl.LOCK_EX)
-        cache.seek(0)
-        key = fingerprint(entry, flags)
-        if key and os.getenv("NOIR_REBUILD_SPECS") != "1" and cache.read() == stamp(binary, key):
-            print(f"{binary} is up to date")
-            return 0
-
-        # Keep the previous binary usable until the replacement is complete.
-        with TemporaryDirectory(dir="bin") as tmp:
-            output = Path(tmp) / binary.name
-            result = subprocess.run([
-                "scripts/compile_gate.sh", "crystal", "build",
-                entry, "-o", output, *flags,
-            ])
-            if result.returncode:
-                return result.returncode
-            if key and key != fingerprint(entry, flags):
-                sys.exit("Spec inputs changed during compilation. Run just spec-build again.")
-            output.replace(binary)
-        cache.truncate(0)
-        if key:
-            cache.write(stamp(binary, key))
-        return 0
+        status = build_locked(entry, binary, flags, cache)
+        if run and not status:
+            cache.flush()
+            os.execv(binary, [str(binary)])
+        return status
 
 
 if __name__ == "__main__":
