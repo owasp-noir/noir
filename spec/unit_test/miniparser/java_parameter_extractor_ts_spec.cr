@@ -935,3 +935,30 @@ describe Noir::TreeSitterJavaParameterExtractor do
     end
   end
 end
+
+describe "Spring request accessor arguments" do
+  it "skips comments and resolves literal expressions at direct and forwarded reads" do
+    source = <<-JAVA
+      class Controller {
+          @GetMapping("/pick")
+          String pick(HttpServletRequest req, @RequestParam Map<String,String> map) {
+              (req).getHeader(/* client */ ("X-" + "Id"));
+              req.getParameterValues("tags");
+              req.getHeaders("Accept");
+              req.getParameter("prefix" + dynamic);
+              map.getOrDefault(/* key */ ("pa" + "ge"), "fallback");
+              map.getOrDefault(dynamic, "wrong");
+              return read("text", /* forward */ (req));
+          }
+          String read(String label, HttpServletRequest request) {
+              return request.getParameter(/* input */ "mode");
+          }
+      }
+      JAVA
+    fields = Hash(String, Array(Noir::TreeSitterJavaParameterExtractor::FieldInfo)).new
+    params = method_params(source, "Controller", "pick", "GET", nil, fields)
+    params.map { |p| {p.name, p.param_type} }.sort!.should eq([
+      {"Accept", "header"}, {"X-Id", "header"}, {"mode", "query"}, {"page", "query"}, {"tags", "query"},
+    ])
+  end
+end

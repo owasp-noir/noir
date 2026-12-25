@@ -1270,7 +1270,14 @@ module Noir
         param.required = default_value ? false : required
         sink << param
       elsif SERVLET_REQUEST_TYPES.includes?(type_name)
-        scan_accessor_calls(method, source, arg_name, {"getParameter" => effective_format, "getHeader" => "header"}, sink)
+        scan_accessor_calls(method, source, arg_name, {
+          "getParameter"       => effective_format,
+          "getParameterValues" => effective_format,
+          "getHeader"          => "header",
+          "getHeaders"         => "header",
+          "getIntHeader"       => "header",
+          "getDateHeader"      => "header",
+        }, sink)
       elsif (ann_kind == :query || ann_kind == :header || ann_kind == :body) && MAP_LIKE_TYPES.includes?(simple_type_name(type_name))
         # A `@RequestParam Map` / `@RequestHeader HttpHeaders` / `@RequestBody
         # Map` holds every value; the ones the handler reads by literal key
@@ -1451,10 +1458,12 @@ module Noir
       base.rstrip(". ")
     end
 
+    # Request accessors use the same literal expressions as annotations.
+    # Without an annotation constant table, require an entirely literal key.
     private def resolve_annotation_string_value(node : LibTreeSitter::TSNode,
                                                 source : String,
-                                                constants : Hash(String, String),
-                                                current_class : String,
+                                                constants : Hash(String, String)? = nil,
+                                                current_class : String = "",
                                                 depth = 0) : String?
       return if depth > 16
 
@@ -1462,12 +1471,14 @@ module Noir
       when "string_literal"
         decode_string_literal(node, source)
       when "identifier", "field_access", "scoped_identifier"
+        return unless constants
         text = Noir::TreeSitter.node_text(node, source)
         return normalise_http_header_constant(text) if text.starts_with?("HttpHeaders.")
 
         resolve_constant_reference(text, constants, current_class)
       when "binary_expression"
-        return unless Noir::TreeSitter.node_text(node, source).includes?("+")
+        operator = Noir::TreeSitter.field(node, "operator") || return
+        return unless Noir::TreeSitter.node_text(operator, source) == "+"
         left = Noir::TreeSitter.field(node, "left")
         right = Noir::TreeSitter.field(node, "right")
         return unless left && right
@@ -1590,13 +1601,12 @@ module Noir
         args = Noir::TreeSitter.field(node, "arguments")
         next unless name && args
         method_name = Noir::TreeSitter.node_text(name, source)
-        obj = Noir::TreeSitter.field(node, "object")
+        obj = Noir::TreeSitter.field(node, "object").try { |receiver| Noir::TreeSitter.unwrap_expression(receiver) }
 
         if obj && Noir::TreeSitter.node_type(obj) == "identifier" && Noir::TreeSitter.node_text(obj, source) == arg_name
           next unless format = accessors[method_name]?
-          next unless key = Noir::TreeSitter.first_named_child(args)
-          next unless Noir::TreeSitter.node_type(key) == "string_literal"
-          param_name = decode_string_literal(key, source)
+          next unless key = Noir::TreeSitter.first_named_arg(args)
+          next unless param_name = resolve_annotation_string_value(key, source)
           next if param_name.empty?
           # Match legacy dedupe: same-name params collapse.
           next if sink.any? { |p| p.name == param_name && p.param_type == format }
@@ -1604,7 +1614,8 @@ module Noir
         elsif depth == 0 && (obj.nil? || Noir::TreeSitter.node_type(obj) == "this")
           positions = [] of Int32
           count = 0
-          Noir::TreeSitter.each_named_child(args) do |arg|
+          Noir::TreeSitter.each_named_arg(args) do |arg|
+            arg = Noir::TreeSitter.unwrap_expression(arg)
             positions << count if Noir::TreeSitter.node_type(arg) == "identifier" && Noir::TreeSitter.node_text(arg, source) == arg_name
             count += 1
           end
