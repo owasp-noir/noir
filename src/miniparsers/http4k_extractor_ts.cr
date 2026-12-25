@@ -615,11 +615,7 @@ module Noir
       return unless args && Noir::TreeSitter.named_arg_count(args) == 1
       Noir::TreeSitter.each_named_child(args) do |arg|
         next unless Noir::TreeSitter.node_type(arg) == "value_argument"
-        Noir::TreeSitter.each_named_child(arg) do |child|
-          if Noir::TreeSitter.node_type(child) == "string_literal"
-            return request_key(child, source)
-          end
-        end
+        return request_argument_key(arg, source)
       end
       nil
     end

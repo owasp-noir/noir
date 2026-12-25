@@ -946,3 +946,25 @@ describe Noir::TreeSitterKotlinKtorRouteExtractor do
     ])
   end
 end
+
+describe "Ktor literal expressions" do
+  it "reads commented paths and static keys without using dynamic fragments or defaults" do
+    source = <<-KT
+      routing {
+          get("/" + /* comment */ "lookup") {
+              call.request.queryParameters[("pa" + "ge")]
+              call.request.header(("X-" + /* key */ "ID"))
+              call.request.cookies[("sid")]
+              call.request.headers.get(key, "fallback")
+              call.request.queryParameters["prefix" + runtime]
+              call.request.cookies["a" + "$dynamic"]
+          }
+      }
+      KT
+    routes = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(source)
+    routes.map(&.path).should eq(["/lookup"])
+    routes.first.query_params.should eq(["page"])
+    routes.first.header_params.should eq(["X-ID"])
+    routes.first.cookie_params.should eq(["sid"])
+  end
+end

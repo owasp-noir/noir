@@ -1483,10 +1483,7 @@ module Noir
           next unless Noir::TreeSitter.node_type(args) == "value_arguments"
           Noir::TreeSitter.each_named_child(args) do |arg|
             next unless Noir::TreeSitter.node_type(arg) == "value_argument"
-            Noir::TreeSitter.each_named_child(arg) do |value|
-              return request_key(value, source) if Noir::TreeSitter.node_type(value) == "string_literal"
-            end
-            return
+            return request_argument_key(arg, source)
           end
         end
       end
@@ -1525,16 +1522,12 @@ module Noir
       nil
     end
 
-    # `["x"]` → `"x"`. Anything else (interpolated string, identifier
-    # key) returns nil so the caller skips emitting a param.
     private def indexing_string_key(idx : LibTreeSitter::TSNode, source : String) : String?
       Noir::TreeSitter.each_named_child(idx) do |child|
         next unless Noir::TreeSitter.node_type(child) == "indexing_suffix"
-        Noir::TreeSitter.each_named_child(child) do |sub|
-          if Noir::TreeSitter.node_type(sub) == "string_literal"
-            return request_key(sub, source)
-          end
-        end
+        return unless Noir::TreeSitter.named_arg_count(child) == 1
+        key = Noir::TreeSitter.first_named_arg(child) || return
+        return resolve_string_value(key, source)
       end
       nil
     end

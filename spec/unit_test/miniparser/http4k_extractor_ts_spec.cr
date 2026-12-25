@@ -284,3 +284,23 @@ describe Noir::TreeSitterHttp4kExtractor do
     ])
   end
 end
+
+describe "http4k literal expressions" do
+  it "reads parenthesized keys and static sums but skips setters and dynamic sums" do
+    source = <<-KT
+      val app = routes("/find" bind GET to { req ->
+          req.query(("page"))
+          req.header("X-" + /* name */ "ID")
+          req.form(name = ("user" + "_id"))
+          req.query("sort-" + suffix)
+          req.header("X-" + "$runtime")
+          req.query(("write"), "value")
+          Response(OK)
+      })
+      KT
+    route = Noir::TreeSitterHttp4kExtractor.extract_routes(source).first
+    route.query_params.should eq(["page"])
+    route.header_params.should eq(["X-ID"])
+    route.form_params.should eq(["user_id"])
+  end
+end

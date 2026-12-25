@@ -14,7 +14,7 @@ val app = routes(
         response.bodyString()
         val alias = input
         listOf(response).map { input -> input.header("X-Output") }
-        alias.query("term")
+        alias.query(("te" + /* field */ "rm"))
         response
     },
     "/events" /* stream */ bind GET to { req: Request ->
