@@ -3,6 +3,7 @@ require "../../../models/analyzer"
 require "../../engines/java_engine"
 require "xml"
 require "../../../utils/xml_comments"
+require "../../../miniparsers/jsp_source"
 
 module Analyzer::Java
   class Jsp < Analyzer
@@ -54,7 +55,7 @@ module Analyzer::Java
           relative_path = get_relative_path(configured_base_for(path), path)
           next if web_inf_jsp?(relative_path)
 
-          content = read_file_content(path)
+          content = Noir::JspSource.for_analysis(read_file_content(path))
           params_query = extract_params(content)
           details = Details.new(PathInfo.new(path))
           page_path = jsp_request_path(relative_path)
@@ -94,6 +95,7 @@ module Analyzer::Java
       java_files.each do |path|
         content = read_file_content(path)
         next unless servlet_source?(content)
+        content = JavaEngine.strip_comments(content)
 
         base_path = configured_base_for(path)
         package_name = java_package_name(content)
@@ -378,7 +380,7 @@ module Analyzer::Java
           next if web_inf_jsp?(relative_path)
           next unless jsp_request_path(relative_path) == expected_path
 
-          jsp_content = read_file_content(jsp_path)
+          jsp_content = Noir::JspSource.for_analysis(read_file_content(jsp_path))
           params = extract_params(jsp_content)
           add_endpoint(endpoints, "/", "GET", params, details)
           matched = true
