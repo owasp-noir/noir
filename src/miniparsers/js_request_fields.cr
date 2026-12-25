@@ -1,0 +1,292 @@
+require "../utils/js_literal_scanner"
+require "../utils/top_level_split"
+
+module Noir
+  # Collect the reads once in source order. The route extractor emits them in
+  # the order expected by each framework. Offsets always refer to UTF-8 bytes.
+  struct JSRequestFields
+    record Field, name : String, type : String, unresolved : Bool = false
+    include Enumerable(Field)
+
+    @fields : Array(Field)?
+
+    def each(& : Field ->)
+      @fields.try &.each { |field| yield field }
+    end
+
+    private def add(field : Field)
+      (@fields ||= [] of Field) << field
+    end
+
+    TYPES = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "params" => "path"}
+
+    # Only the first parameter of a handler can stand for the request.
+    # A call like res.json({query: ...}) is not a parameter list.
+    SIGNATURE = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
+    ARROW     = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
+    TARGET    = /\G\s*(\{|[A-Za-z_$][\w$]*)/
+    HONO      = /\G\s*\??\.\s*req\s*\??\.\s*(queries|query|header|param)(?![\w$])/
+    COOKIE    = /\G\s*\(\s*[\w$]+\s*,/
+    ASSIGN    = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
+    SOURCE    = /\G(request|req|(?:this\s*\??\.\s*)?ctx(?:\s*\??\.\s*request)?)(?:\s*\??\.\s*(body|query|headers|cookies|params))?(?![\w$]|\s*(?:[.\[(]|\?\.))/
+    READER    = /\G(?:[\w$]+\s*\.\s*req\s*\.\s*(?:(json|parseBody)\s*(?:<[^()]*?>\s*)?\([^()]*\)|(query)\s*\(\s*\))|ctx\.request\.body\.json\s*\(\s*\))(?!\s*(?:[.\[(]|\?\.))/
+    LOCAL     = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
+    WRITE     = /\G\s*=(?![=>])/
+    KEY       = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\])])/
+    BINDING   = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
+    RENAMED   = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
+    @pattern_end = 0
+    @aliases : Hash(String, String)?
+    @options : Regex::MatchOptions
+
+    def initialize(@source : String)
+      # Mask once, leaving the original literal keys addressable by byte.
+      @code = @source.matches?(/['"\x60\/]/) ? JSLiteralScanner.blank_literals(@source, preserve_template_expressions: true) : @source
+      @options = @source.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
+      signature if @code.includes?('{')
+      scan_reads
+    end
+
+    private def identifier_end(pos)
+      bytes = @code.to_slice
+      while pos < bytes.size
+        char = bytes[pos].unsafe_chr
+        break unless char.ascii_alphanumeric? || char.in?('_', '$') || bytes[pos] >= 128
+        pos += 1
+      end
+      pos
+    end
+
+    private def skip_space(pos)
+      bytes = @code.to_slice
+      while pos < bytes.size && bytes[pos].unsafe_chr.ascii_whitespace?
+        pos += 1
+      end
+      pos
+    end
+
+    # Walk the masked bytes once. Keep names as slices until a declaration
+    # or a potential member read needs them, including for non-ASCII input.
+    private def scan_reads
+      bytes = @code.to_slice
+      pos = 0
+      deleting = false
+      while pos < bytes.size
+        start = pos
+        pos = identifier_end(start)
+        if start == pos
+          deleting = false unless bytes[pos].unsafe_chr.ascii_whitespace?
+          pos += 1
+          next
+        end
+        delete_target = deleting
+        deleting = false
+        next if dotted?(start)
+        word = bytes[start...pos]
+        case word
+        when "delete".to_slice
+          deleting = true
+        when "const".to_slice, "let".to_slice, "var".to_slice
+          if target = TARGET.match_at_byte_index(@code, pos, @options)
+            pos = target.byte_end(0)
+            declaration(target[1], pos)
+          end
+        when "getCookie".to_slice
+          if cookie = COOKIE.match_at_byte_index(@code, pos, @options)
+            key(cookie.byte_end(0), "cookie", call: true)
+          end
+        else
+          next unless bytes[skip_space(pos)]?.try(&.unsafe_chr.in?('.', '?', '[', '='))
+          receiver(word, pos, delete_target)
+        end
+      end
+    end
+
+    private def dotted?(start)
+      while start > 0
+        start -= 1
+        byte = @code.byte_at(start)
+        next if byte.unsafe_chr.ascii_whitespace?
+        return byte == '.'.ord && !(start >= 2 && @code.byte_at(start - 1) == '.'.ord && @code.byte_at(start - 2) == '.'.ord)
+      end
+      false
+    end
+
+    private def signature
+      match = @code.match(SIGNATURE) || return
+      open = match.byte_end(0) - 1
+      unless match[1]?
+        paren = @code.byte_index('(') || return
+        close = JSLiteralScanner.find_matching_paren_at_byte(@code, paren) || return
+        return unless ARROW.match_at_byte_index(@code, close + 1, @options)
+      end
+      last = JSLiteralScanner.find_matching_brace_at_byte(@code, open) || return
+      # Defaults inside a pattern do not reassign the new alias.
+      @pattern_end = last
+      destructure(@source.byte_slice(open + 1, last - open - 1), nil)
+    end
+
+    private def declaration(target, pos)
+      object = target == "{"
+      last = object ? (JSLiteralScanner.find_matching_brace_at_byte(@code, pos - 1) || return) : pos - 1
+      assignment = ASSIGN.match_at_byte_index(@code, last + 1, @options) || return
+      rhs = assignment.byte_end(0)
+      if source = SOURCE.match_at_byte_index(@code, rhs, @options)
+        # Both ctx.body and Egg's this.ctx.body are response data.
+        context = source[1].ends_with?("ctx")
+        return if context && source[2]? == "body"
+        type = TYPES[source[2]?]?
+        response_body = context && !type
+      elsif reader = READER.match_at_byte_index(@source, rhs, @options)
+        type = reader[2]? ? "query" : (reader[1]? == "parseBody" ? "form" : "json")
+      elsif (aliases = @aliases) && (local = LOCAL.match_at_byte_index(@code, rhs, @options))
+        type = aliases[local[1]]? || return
+      else
+        @aliases.try &.delete(target)
+        return
+      end
+
+      if object
+        @pattern_end = last
+        destructure(@source.byte_slice(pos, last - pos), type, skip_body: !!response_body)
+      elsif type
+        bind(target, type)
+      end
+    end
+
+    private def bind(name, type)
+      (@aliases ||= {} of String => String)[name] = type
+    end
+
+    # Split only the top level. A nested pattern reads its outer key, while
+    # a rest binding names a new local and supplies no input key of its own.
+    private def destructure(pattern : String, type : String?, skip_body = false) : Nil
+      TopLevelSplit.split(pattern, ',', TopLevelSplit::Rules::JS_POSITIONAL_ARGS).each do |part|
+        match = part.match(BINDING) || next
+        name = match[1]? || match[2]? || match[3]? || match[4]? || match[5]
+        next if skip_body && name == "body"
+        if type
+          add Field.new(name, type)
+        elsif container = TYPES[name]?
+          if local = RENAMED.match_at_byte_index(part, match.byte_end(0))
+            if local[1] == "{"
+              start = local.byte_end(0)
+              last = JSLiteralScanner.find_matching_brace_at_byte(part, start - 1) || next
+              destructure(part.byte_slice(start, last - start), container)
+            else
+              bind(local[1], container)
+            end
+          elsif match[1]?
+            bind(name, container)
+          end
+        end
+      end
+    end
+
+    # Property reads dominate typical handlers. Read an identifier in place
+    # instead of allocating regex match data for each dot in the chain.
+    private def property_at(pos)
+      bytes = @code.to_slice
+      pos = skip_space(pos)
+      pos += 1 if bytes[pos]? == '?'.ord
+      return unless bytes[pos]? == '.'.ord
+      start = skip_space(pos + 1)
+      pos = identifier_end(start)
+      return if start == pos
+      {@code.byte_slice(start, pos - start), pos}
+    end
+
+    private def receiver(word, pos, deleting)
+      if aliases = @aliases
+        name = String.new(word)
+        if type = aliases[name]?
+          if WRITE.match_at_byte_index(@code, pos, @options)
+            aliases.delete(name) if pos > @pattern_end
+          else
+            member(type, pos, deleting)
+          end
+          return
+        end
+      end
+
+      # A framework context may have any name, but Hono requires .req.
+      if hono = HONO.match_at_byte_index(@code, pos, @options)
+        case hono[1]
+        when "query", "queries" then accessor("query", hono.byte_end(0))
+        when "header"           then accessor("header", hono.byte_end(0))
+        when "param"            then accessor("path", hono.byte_end(0))
+        end
+        return
+      end
+      # Egg controllers expose the Koa context on this.ctx. Keep other
+      # object chains out, including unrelated cache.ctx and cache.req.
+      context = word == "ctx".to_slice
+      if word == "this".to_slice
+        member_name, pos = property_at(pos) || return
+        return unless member_name == "ctx"
+        context = true
+      end
+      return unless context || word == "req".to_slice || word == "request".to_slice
+      prop, pos = property_at(pos) || return
+      if context && prop == "request"
+        prop, pos = property_at(pos) || return
+        if prop == "url"
+          if search = /\G\s*\.searchParams\.(?:getAll|get|has)/.match_at_byte_index(@code, pos, @options)
+            accessor("query", search.byte_end(0))
+          end
+          return
+        end
+      elsif context
+        return if prop == "body"
+        prop = "headers" if prop == "header"
+      end
+      if type = TYPES[prop]?
+        member(type, pos, deleting)
+      elsif prop.in?("header", "get")
+        accessor("header", pos)
+      end
+    end
+
+    private def member(type, pos, deleting)
+      return if deleting
+      if property = property_at(pos)
+        name, stop = property
+        return if WRITE.match_at_byte_index(@code, stop, @options)
+        if call = opening(stop, '(')
+          if type.in?("header", "cookie") && name.in?("get", "has")
+            key(call, type, call: true)
+          end
+          return
+        end
+        return if name == "length" && type == "json"
+        add Field.new(name, type)
+      elsif bracket = opening(pos, '[')
+        key(bracket, type, call: false)
+      end
+    end
+
+    private def opening(pos, delimiter)
+      bytes = @code.to_slice
+      pos = skip_space(pos)
+      if bytes[pos]? == '?'.ord && bytes[pos + 1]? == '.'.ord
+        pos = skip_space(pos + 2)
+      end
+      pos + 1 if bytes[pos]? == delimiter.ord
+    end
+
+    private def accessor(type, pos)
+      call = opening(pos, '(') || return
+      key(call, type, call: true)
+    end
+
+    private def key(pos, type, call)
+      match = KEY.match_at_byte_index(@source, pos, @options) || return
+      return unless match[5] == (call ? ")" : "]")
+      return if !call && WRITE.match_at_byte_index(@code, match.byte_end(0), @options)
+      return if match[3]?.try &.includes?("${")
+      unresolved = !match[4]?.nil?
+      return if unresolved && !type.in?("cookie", "header")
+      add Field.new(match[1]? || match[2]? || match[3]? || match[4], type, unresolved)
+    end
+  end
+end

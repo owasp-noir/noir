@@ -790,58 +790,7 @@ module Analyzer::Javascript
 
       return if handler_body.empty?
 
-      # Extract query parameters
-      handler_body.scan(/req\.query\.(\w+)|req\.query\[['"](\w+)['"]\]/) do |m|
-        param_name = m[1] || m[2] || ""
-        endpoint.push_param(Param.new(param_name, "", "query")) unless param_name.empty?
-      end
-
-      # Extract query parameters from destructuring
-      handler_body.scan(/(?:const|let|var)?\s*\{\s*([^}]+)\s*\}\s*=\s*req\.query/) do |m|
-        param_list = m[1].split(",").map(&.strip)
-        param_list.each do |param_var|
-          clean_param = param_var.split("=").first.strip.split(":").first.strip
-          endpoint.push_param(Param.new(clean_param, "", "query")) unless clean_param.empty?
-        end
-      end
-
-      # Extract body parameters
-      handler_body.scan(/req\.body\.(\w+)|req\.body\[['"](\w+)['"]\]/) do |m|
-        param_name = m[1] || m[2] || ""
-        endpoint.push_param(Param.new(param_name, "", "json")) unless param_name.empty?
-      end
-
-      # Extract body parameters from destructuring
-      handler_body.scan(/(?:const|let|var)?\s*\{\s*([^}]+)\s*\}\s*=\s*req\.body/) do |m|
-        param_list = m[1].split(",").map(&.strip)
-        param_list.each do |param_var|
-          clean_param = param_var.split("=").first.strip.split(":").first.strip
-          endpoint.push_param(Param.new(clean_param, "", "json")) unless clean_param.empty?
-        end
-      end
-
-      # Extract header parameters - improved pattern
-      handler_body.scan(/req\.headers(?:\[['"]([^'"]+)['"]\]|\.(\w+))/) do |m|
-        param_name = m[1] || m[2] || ""
-        endpoint.push_param(Param.new(param_name, "", "header")) unless param_name.empty?
-      end
-
-      # Handle req.header pattern
-      handler_body.scan(/req\.header\s*\(\s*['"]([^'"]+)['"]/) do |m|
-        endpoint.push_param(Param.new(m[1], "", "header"))
-      end
-
-      # Extract cookie parameters
-      handler_body.scan(/req\.cookies\.(\w+)|req\.cookies\[['"](\w+)['"]\]/) do |m|
-        param_name = m[1] || m[2] || ""
-        endpoint.push_param(Param.new(param_name, "", "cookie")) unless param_name.empty?
-      end
-
-      # Extract path parameters
-      handler_body.scan(/req\.params\.(\w+)|req\.params\[['"](\w+)['"]\]/) do |m|
-        param_name = m[1] || m[2] || ""
-        endpoint.push_param(Param.new(param_name, "", "path")) unless param_name.empty?
-      end
+      Noir::JSRouteExtractor.extract_request_params(handler_body, endpoint, Noir::JSRouteExtractor::QUERY_FIRST_WITH_PATH)
     end
 
     def line_to_param(line : String) : Param
@@ -1090,10 +1039,7 @@ module Analyzer::Javascript
     # Delegates to JSRouteExtractor to avoid duplication
     private def extract_params_from_handler(handler_body : String, endpoint : Endpoint)
       # Use the static methods from JSRouteExtractor for consistency
-      Noir::JSRouteExtractor.extract_query_params(handler_body, endpoint)
-      Noir::JSRouteExtractor.extract_body_params(handler_body, endpoint)
-      Noir::JSRouteExtractor.extract_header_params(handler_body, endpoint)
-      Noir::JSRouteExtractor.extract_cookie_params(handler_body, endpoint)
+      Noir::JSRouteExtractor.extract_request_params(handler_body, endpoint, Noir::JSRouteExtractor::QUERY_FIRST)
     end
 
     private def collect_express_static_paths(path : String, content : String, static_dirs : Array(Hash(String, String))) : Nil

@@ -12,6 +12,7 @@ require "../analyzer/analyzers/javascript/express_constants"
 require "../utils/text_file"
 require "./ts_class_fields"
 require "./express_middleware"
+require "./js_request_fields"
 require "./fastify_static"
 require "./express_route_class_mounts"
 
@@ -1538,11 +1539,7 @@ module Noir
       return empty_handler_facts unless responds
 
       context = Endpoint.new("", "")
-      extract_body_params(stripped, context)
-      extract_query_params(stripped, context)
-      extract_header_params(stripped, context)
-      extract_cookie_params(stripped, context)
-      extract_path_params(stripped, context)
+      extract_request_params(stripped, context)
 
       callees = if include_callees
                   JSCalleeExtractor.callees_for_function_body(body, path, line)
@@ -1598,11 +1595,7 @@ module Noir
       end
 
       context = Endpoint.new("", "")
-      extract_body_params(signature_and_body, context)
-      extract_query_params(signature_and_body, context)
-      extract_header_params(signature_and_body, context)
-      extract_cookie_params(signature_and_body, context)
-      extract_path_params(signature_and_body, context)
+      extract_request_params(signature_and_body, context)
 
       guard = guard_definition?(body)
       request_callee_reads(body, content, path, line, context) unless guard
@@ -1703,10 +1696,7 @@ module Noir
           reads = reads.gsub(/(?<![\w$.])#{formal}\b/, "otherObject")
         end
         reads = reads.gsub(/(?<![\w$.])#{Regex.escape(name)}(?=\s*\??\.)/, "req") unless name.matches?(REQUEST_RECEIVER_NAME)
-        extract_body_params(reads, context)
-        extract_query_params(reads, context)
-        extract_header_params(reads, context)
-        extract_cookie_params(reads, context)
+        extract_request_params(reads, context, REQUEST_WITHOUT_PATH)
       end
     rescue
       nil
@@ -2351,11 +2341,7 @@ module Noir
       handler_body = args_slice.byte_slice(handler[0], handler[1] - handler[0])
 
       # Now analyze the handler body for req.body, req.query, etc.
-      extract_body_params(handler_body, endpoint)
-      extract_query_params(handler_body, endpoint)
-      extract_header_params(handler_body, endpoint)
-      extract_cookie_params(handler_body, endpoint)
-      extract_path_params(handler_body, endpoint)
+      extract_request_params(handler_body, endpoint)
       # An inline closure hands its request to helpers as a named one does
       # (`setReturnToFromReferer(req)` reads the referer header).
       request_callee_reads(handler_body, content, file_path, -1, endpoint) if file_path
@@ -2565,15 +2551,6 @@ module Noir
       content.to_slice[0, byte_pos].count('\n'.ord.to_u8) + 1
     end
 
-    # `delete req.query.lang` drops an input and `req.body.sort = 'asc'` or
-    # `req.headers['x-tenant'] = 'default'` sets one; neither reads what the
-    # client sent. `req.query.page ||= '1'` does read it, and is kept.
-    REQUEST_WRITE_RE = /\bdelete\s+[\w$.?\[\]'"]+|(?<![\w$.])(?:req|request|ctx(?:\s*\.\s*request)?)\s*\??\.\s*(?:body|query|headers|cookies|params)\s*\??(?:\.\s*[\w$]+|\[[^\]]+\])\s*=(?![=>])/
-
-    private def self.strip_request_writes(text : String) : String
-      text.gsub(REQUEST_WRITE_RE, "")
-    end
-
     # multer (and @koa/multer) middleware names the multipart file fields:
     # `upload.single('avatar')`, `upload.array('photos', 3)`,
     # `upload.fields([{ name: 'icon' }])`.
@@ -2618,52 +2595,44 @@ module Noir
       [] of String
     end
 
+    REQUEST_ORDER         = {"json", "form", "query", "header", "cookie", "path"}
+    REQUEST_WITHOUT_PATH  = {"json", "form", "query", "header", "cookie"}
+    QUERY_FIRST           = {"query", "json", "form", "header", "cookie"}
+    QUERY_FIRST_WITH_PATH = QUERY_FIRST + {"path"}
+
+    def self.extract_request_params(handler_body : String, endpoint : Endpoint, order = REQUEST_ORDER)
+      fields = JSRequestFields.new(handler_body)
+      order.each do |type|
+        extract_multipart_params(handler_body, endpoint) if type == "json"
+        fields.each do |field|
+          next unless type == field.type
+          if field.unresolved
+            push_unresolved_param(endpoint, field.name, type)
+          else
+            endpoint.push_param(Param.new(field.name, "", type))
+          end
+        end
+      end
+    end
+
     def self.extract_body_params(handler_body : String, endpoint : Endpoint)
-      handler_body = strip_request_writes(handler_body)
-      # Look for req.body.X or const/let/var { X } = req.body
-      # First check the destructuring pattern
-      handler_body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*(?:req|request)\??\.body/) do |match|
-        params = match[1].split(",").map(&.strip)
-        params.each do |param|
-          clean_param = clean_destructured_param(param)
-          endpoint.push_param(Param.new(clean_param, "", "json")) unless clean_param.empty?
-        end
-      end
+      extract_request_params(handler_body, endpoint, {"json", "form"})
+    end
 
-      handler_body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*ctx\.request\.body/) do |match|
-        params = match[1].split(",").map(&.strip)
-        params.each do |param|
-          clean_param = clean_destructured_param(param)
-          endpoint.push_param(Param.new(clean_param, "", "json")) unless clean_param.empty?
-        end
-      end
+    def self.extract_query_params(handler_body : String, endpoint : Endpoint)
+      extract_request_params(handler_body, endpoint, {"query"})
+    end
 
-      # Check direct property access: req.body.X / req.body?.X. A text or
-      # array body's `length` and methods (`req.body.forEach(`) are not fields.
-      handler_body.scan(/(?:req|request)\??\.body\??\.(\w+)\b(?!\s*\()/) do |match|
-        next if match[1] == "length"
-        endpoint.push_param(Param.new(match[1], "", "json"))
-      end
+    def self.extract_header_params(handler_body : String, endpoint : Endpoint)
+      extract_request_params(handler_body, endpoint, {"header"})
+    end
 
-      extract_multipart_params(handler_body, endpoint)
+    def self.extract_cookie_params(handler_body : String, endpoint : Endpoint)
+      extract_request_params(handler_body, endpoint, {"cookie"})
+    end
 
-      # Check array access: req.body['X'] or req.body["X"]
-      handler_body.scan(/(?:req|request)\??\.body(?:\?\.)?\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "json"))
-      end
-
-      extract_destructured_prop_params(handler_body, "body", "json", endpoint)
-
-      extract_hono_request_reads(handler_body, endpoint, query: false)
-
-      # Oak-style: const { X } = await ctx.request.body.json()
-      handler_body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*await\s+ctx\.request\.body\.json\s*\(/) do |match|
-        params = match[1].split(",").map(&.strip)
-        params.each do |param|
-          clean_param = clean_destructured_param(param)
-          endpoint.push_param(Param.new(clean_param, "", "json")) unless clean_param.empty?
-        end
-      end
+    def self.extract_path_params(handler_body : String, endpoint : Endpoint)
+      extract_request_params(handler_body, endpoint, {"path"})
     end
 
     # formidable hands the parsed multipart body to a callback, `form.parse(req,
@@ -2685,319 +2654,6 @@ module Noir
           end
         end
       end
-    end
-
-    def self.extract_query_params(handler_body : String, endpoint : Endpoint)
-      handler_body = strip_request_writes(handler_body)
-      # Look for destructuring: const/let/var { X } = req.query
-      handler_body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*(?:req|request)\??\.query/) do |match|
-        params = match[1].split(",").map(&.strip)
-        params.each do |param|
-          clean_param = clean_destructured_param(param)
-          endpoint.push_param(Param.new(clean_param, "", "query")) unless clean_param.empty?
-        end
-      end
-
-      handler_body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*ctx(?:\.request)?\.query/) do |match|
-        params = match[1].split(",").map(&.strip)
-        params.each do |param|
-          clean_param = clean_destructured_param(param)
-          endpoint.push_param(Param.new(clean_param, "", "query")) unless clean_param.empty?
-        end
-      end
-
-      # Look for req.query.X / req.query?.X
-      handler_body.scan(/(?:req|request)\??\.query\??\.(\w+)/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "query"))
-      end
-
-      handler_body.scan(/(?:req|request)\??\.query(?:\?\.)?\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "query"))
-      end
-
-      extract_destructured_prop_params(handler_body, "query", "query", endpoint)
-
-      handler_body.scan(/ctx(?:\.request)?\.query\.(\w+)/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "query"))
-      end
-
-      handler_body.scan(/ctx(?:\.request)?\.query\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "query"))
-      end
-
-      # Hono-style: c.req.query('param')
-      handler_body.scan(/\w+\.req\.query\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "query"))
-      end
-      extract_hono_request_reads(handler_body, endpoint, query: true)
-
-      # Hono-style: c.req.queries('param')
-      handler_body.scan(/\w+\.req\.queries\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "query"))
-      end
-
-      # Oak/Fetch-API-style: ctx.request.url.searchParams.get('param')
-      handler_body.scan(/ctx\.request\.url\.searchParams\.get\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "query"))
-      end
-    end
-
-    def self.extract_header_params(handler_body : String, endpoint : Endpoint)
-      handler_body = strip_request_writes(handler_body)
-      # Destructuring: const/let/var { authorization } = req.headers
-      handler_body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*(?:req|request|ctx(?:\.request)?)\??\.headers/) do |match|
-        match[1].split(",").each do |param|
-          clean_param = clean_destructured_param(param.strip)
-          endpoint.push_param(Param.new(clean_param, "", "header")) unless clean_param.empty?
-        end
-      end
-
-      # Express/Fastify-style: req.headers / req.header
-      handler_body.scan(/(?:req|request)\??\.headers(?:\?\.)?\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match| # req.headers["x-token"]
-        endpoint.push_param(Param.new(match[1], "", "header"))
-      end
-      handler_body.scan(/(?:req|request)\??\.headers(?:\?\.)?\s*\[\s*([A-Za-z_$]\w*)\s*\]/) do |match| # req.headers[CONST] — unresolved
-        push_unresolved_param(endpoint, match[1], "header")
-      end
-      handler_body.scan(/(?:req|request)\??\.headers\??\.(\w++)(?!\s*\()/) do |match| # req.headers.authorization
-        endpoint.push_param(Param.new(match[1], "", "header"))
-      end
-      handler_body.scan(/(?:req|request)\??\.headers\??\.get\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match| # Fetch API: req.headers.get("x-token")
-        endpoint.push_param(Param.new(match[1], "", "header"))
-      end
-      handler_body.scan(/(?:req|request)\??\.header\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match| # req.header("x-token")
-        endpoint.push_param(Param.new(match[1], "", "header"))
-      end
-      handler_body.scan(/(?:req|request)\??\.header\s*\(\s*([A-Za-z_$]\w*)\s*\)/) do |match| # req.header(CONST) — unresolved
-        push_unresolved_param(endpoint, match[1], "header")
-      end
-      handler_body.scan(/(?:req|request)\??\.get\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match| # req.get("x-token")
-        endpoint.push_param(Param.new(match[1], "", "header"))
-      end
-
-      extract_destructured_prop_params(handler_body, "headers", "header", endpoint)
-
-      # Koa-style: ctx.headers / ctx.header / ctx.get
-      handler_body.scan(/ctx\.headers\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match| # ctx.headers["x-token"]
-        endpoint.push_param(Param.new(match[1], "", "header"))
-      end
-      handler_body.scan(/ctx\.headers\s*\[\s*([A-Za-z_$]\w*)\s*\]/) do |match| # ctx.headers[CONST] — unresolved
-        push_unresolved_param(endpoint, match[1], "header")
-      end
-      handler_body.scan(/ctx\.header\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match| # ctx.header["x-token"]
-        endpoint.push_param(Param.new(match[1], "", "header"))
-      end
-      handler_body.scan(/ctx\.get\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match| # ctx.get("x-token")
-        endpoint.push_param(Param.new(match[1], "", "header"))
-      end
-
-      # Hono-style: c.req.header
-      handler_body.scan(/\w+\.req\.header\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match| # c.req.header("x-token")
-        endpoint.push_param(Param.new(match[1], "", "header"))
-      end
-      handler_body.scan(/\w+\.req\.header\s*\(\s*([A-Za-z_$]\w*)\s*\)/) do |match| # c.req.header(CONST) — unresolved
-        push_unresolved_param(endpoint, match[1], "header")
-      end
-
-      # Oak/Fetch-API-style: ctx.request.headers.get('x-token')
-      handler_body.scan(/ctx\.request\.headers\.get\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "header"))
-      end
-      handler_body.scan(/ctx\.request\.headers\.get\s*\(\s*([A-Za-z_$]\w*)\s*\)/) do |match| # unresolved
-        push_unresolved_param(endpoint, match[1], "header")
-      end
-    end
-
-    def self.extract_cookie_params(handler_body : String, endpoint : Endpoint)
-      handler_body = strip_request_writes(handler_body)
-      # Destructuring: const/let/var { token } = req.cookies
-      handler_body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*(?:req|request|ctx)\??\.cookies/) do |match|
-        match[1].split(",").each do |param|
-          clean_param = clean_destructured_param(param.strip)
-          endpoint.push_param(Param.new(clean_param, "", "cookie")) unless clean_param.empty?
-        end
-      end
-
-      # Express/Fastify-style: req.cookies
-      handler_body.scan(/(?:req|request)\??\.cookies(?:\?\.)?\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match| # req.cookies["session"]
-        endpoint.push_param(Param.new(match[1], "", "cookie"))
-      end
-      handler_body.scan(/(?:req|request)\??\.cookies(?:\?\.)?\s*\[\s*([A-Za-z_$]\w*)\s*\]/) do |match| # req.cookies[CONST] — unresolved
-        push_unresolved_param(endpoint, match[1], "cookie")
-      end
-      handler_body.scan(/(?:req|request)\??\.cookies\??\.(\w++)(?!\s*\()/) do |match| # req.cookies.session
-        endpoint.push_param(Param.new(match[1], "", "cookie"))
-      end
-      handler_body.scan(/(?:req|request)\??\.cookies\??\.get\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match| # Bun: req.cookies.get("session")
-        endpoint.push_param(Param.new(match[1], "", "cookie"))
-      end
-
-      extract_destructured_prop_params(handler_body, "cookies", "cookie", endpoint)
-
-      # Koa-style: ctx.cookies.get
-      handler_body.scan(/ctx\.cookies\.get\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match| # ctx.cookies.get("session")
-        endpoint.push_param(Param.new(match[1], "", "cookie"))
-      end
-      handler_body.scan(/ctx\.cookies\.get\s*\(\s*([A-Za-z_$]\w*)\s*\)/) do |match| # ctx.cookies.get(CONST) — unresolved
-        push_unresolved_param(endpoint, match[1], "cookie")
-      end
-
-      # Hono-style: getCookie(c, 'name')
-      handler_body.scan(/getCookie\s*\(\s*\w+\s*,\s*['"]([^'"]+)['"]\s*\)/) do |match| # getCookie(c, "name")
-        endpoint.push_param(Param.new(match[1], "", "cookie"))
-      end
-      handler_body.scan(/getCookie\s*\(\s*\w+\s*,\s*([A-Za-z_$]\w*)\s*\)/) do |match| # getCookie(c, CONST) — unresolved
-        push_unresolved_param(endpoint, match[1], "cookie")
-      end
-    end
-
-    def self.extract_path_params(handler_body : String, endpoint : Endpoint)
-      handler_body = strip_request_writes(handler_body)
-      # Destructuring: const/let/var { id } = req.params
-      handler_body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*(?:req|request|ctx)\??\.params/) do |match|
-        match[1].split(",").each do |param|
-          clean_param = clean_destructured_param(param.strip)
-          endpoint.push_param(Param.new(clean_param, "", "path")) unless clean_param.empty?
-        end
-      end
-
-      # Express/Fastify-style: req.params.X
-      handler_body.scan(/(?:req|request)\??\.params\??\.(\w+)/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "path"))
-      end
-
-      # Express/Fastify-style: req.params['X']
-      handler_body.scan(/(?:req|request)\??\.params(?:\?\.)?\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "path"))
-      end
-
-      extract_destructured_prop_params(handler_body, "params", "path", endpoint)
-
-      # Hono-style: c.req.param('id')
-      handler_body.scan(/\w+\.req\.param\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "path"))
-      end
-
-      # Koa-style: ctx.params.X / ctx.params['X']
-      handler_body.scan(/ctx\.params\.(\w+)/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "path"))
-      end
-      handler_body.scan(/ctx\.params\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "path"))
-      end
-    end
-
-    # `const body = req.body`, `const query = ctx.query || {}`: a local bound
-    # to the whole request property, read below like a destructured one.
-    # Koa's `ctx.body` is the response, so a body alias needs `ctx.request`.
-    REQUEST_ALIAS_RES = {"body", "query", "headers", "cookies", "params"}.to_h do |prop|
-      receiver = prop == "body" ? "req|request|ctx\\s*\\.\\s*request" : "req|request|ctx(?:\\s*\\.\\s*request)?"
-      {prop, /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*(?:#{receiver})\s*\??\.\s*#{prop}\b(?:\s*(?:\|\||\?\?)\s*\{\s*\})?(?!\s*(?:[.\[(]|\?\.))/}
-    end
-
-    # Extracts parameters when a request property (`body`, `query`, `params`,
-    # `headers`, `cookies`) is destructured in a handler's parameter signature
-    # (`({ body: { name } }) => …`, `({ query, headers }) => { query.q }`),
-    # from `req`/`request` (`const { body, query } = req`), or bound whole to
-    # a local (`const body = req.body`).
-    private def self.extract_destructured_prop_params(handler_body : String, prop : String, param_type : String, endpoint : Endpoint)
-      return unless handler_body.includes?(prop)
-      bound_vars = Set(String).new
-      handler_body.scan(REQUEST_ALIAS_RES[prop]) { |match| bound_vars << match[1] }
-
-      clauses = handler_body.includes?('{') ? request_destructured_clauses(handler_body) : [] of String
-      clauses.each do |clause|
-        next unless clause.includes?(prop)
-        clause.scan(/\b#{prop}\s*:\s*\{\s*([^}]+)\s*\}/) do |match|
-          match[1].split(",").each do |param|
-            clean_param = clean_destructured_param(param.strip)
-            endpoint.push_param(Param.new(clean_param, "", param_type)) unless clean_param.empty?
-          end
-        end
-        bound_vars << prop if clause.matches?(/\b#{prop}\b(?!\s*:)/)
-        clause.scan(/\b#{prop}\s*:\s*([A-Za-z_$][\w$]*)\b/) do |match|
-          bound_vars << match[1]
-        end
-      end
-
-      bound_vars.each { |var_name| extract_bound_var_reads(handler_body, var_name, param_type, endpoint) }
-    end
-
-    # Reads of a local holding request data: `const { a } = v`, `v.a`, `v['a']`.
-    private def self.extract_bound_var_reads(handler_body : String, var_name : String, param_type : String, endpoint : Endpoint)
-      escaped = Regex.escape(var_name)
-      handler_body.scan(/(?:const|let|var)\s*\{\s*([^}]+)\s*\}\s*=\s*#{escaped}\b(?!\s*\.)/) do |match|
-        match[1].split(",").each do |param|
-          clean_param = clean_destructured_param(param.strip)
-          endpoint.push_param(Param.new(clean_param, "", param_type)) unless clean_param.empty?
-        end
-      end
-      # `headers['accept'] = …` writes through the alias; `==`, `=>` and `||=` still read.
-      handler_body.scan(/(?<![.\w$])#{escaped}\??\.(\w++)(?!\s*\()(?!\s*=(?![=>]))/) do |match|
-        endpoint.push_param(Param.new(match[1], "", param_type))
-      end
-      handler_body.scan(/(?<![.\w$])#{escaped}(?:\?\.)?\s*\[\s*['"]([^'"]+)['"]\s*\](?!\s*=(?![=>]))/) do |match|
-        endpoint.push_param(Param.new(match[1], "", param_type))
-      end
-    end
-
-    # Hono's request readers, destructured or bound to a local, with an
-    # optional type argument: `const { a } = await c.req.json<T>()`,
-    # `const body = await c.req.parseBody()`, `const q = c.req.query()`.
-    HONO_REQUEST_READ_RE = /\b(?:const|let|var)(?:\s*\{\s*([^}]+)\s*\}|\s+([A-Za-z_$][\w$]*))\s*(?::[^=;]+)?=\s*(?:await\s+)?\w+\.req\.(?:(json|parseBody)\s*(?:<[^()]*?>\s*)?\([^()]*\)|(query)\s*\(\s*\))/
-
-    private def self.extract_hono_request_reads(handler_body : String, endpoint : Endpoint, query : Bool)
-      return unless handler_body.includes?(".req.")
-      handler_body.scan(HONO_REQUEST_READ_RE) do |match|
-        next unless query == !match[4]?.nil?
-        param_type = query ? "query" : (match[3]? == "json" ? "json" : "form")
-        if names = match[1]?
-          names.split(",").each do |param|
-            clean_param = clean_destructured_param(param.strip)
-            endpoint.push_param(Param.new(clean_param, "", param_type)) unless clean_param.empty?
-          end
-        elsif var_name = match[2]?
-          extract_bound_var_reads(handler_body, var_name, param_type, endpoint)
-        end
-      end
-    end
-
-    # Object-destructuring clauses `{ … }` that sit in a function signature's
-    # first parameter (`({ query, headers }: Request, res: Response) => …`) or
-    # destructure `req`/`request` directly (`const { body, query } = req`).
-    private def self.request_destructured_clauses(handler_body : String) : Array(String)
-      clauses = [] of String
-      handler_body.scan(/\(\s*\{/) do |match|
-        open_paren = match.byte_begin(0)
-        open_brace = match.byte_end(0) - 1
-        close_brace = JSLiteralScanner.find_matching_brace_at_byte(handler_body, open_brace) || next
-        close_paren = JSLiteralScanner.find_matching_paren_at_byte(handler_body, open_paren) || next
-        after_paren = Noir::TextFile.byte_window(handler_body, close_paren + 1, 120)
-        before_paren = handler_body.byte_slice(0, open_paren)
-        if after_paren.matches?(/\A(?:\s*:\s*[^{=;]+)?\s*=>/m) ||
-           before_paren.matches?(/\bfunction(?:\s+[A-Za-z_$][\w$]*)?\s*\z/)
-          clauses << handler_body.byte_slice(open_brace + 1, close_brace - open_brace - 1)
-        end
-      end
-      handler_body.scan(/(?:const|let|var)\s*\{/) do |match|
-        open_brace = match.byte_end(0) - 1
-        close_brace = JSLiteralScanner.find_matching_brace_at_byte(handler_body, open_brace) || next
-        after_brace = Noir::TextFile.byte_window(handler_body, close_brace + 1, 120)
-        if after_brace.matches?(/\A(?:\s*:\s*[^=;]+)?\s*=\s*(?:req|request|ctx(?:\.request)?)\b(?!\s*[\.\[])/)
-          clauses << handler_body.byte_slice(open_brace + 1, close_brace - open_brace - 1)
-        end
-      end
-      clauses
-    end
-
-    private def self.clean_destructured_param(param : String) : String
-      clean_param = param.split("=").first.strip
-      clean_param = clean_param.lchop("...").strip
-      clean_param = clean_param.split(":").first.strip if clean_param.includes?(":")
-      clean_param = clean_param[1..-2] if clean_param.size >= 2 &&
-                                          ((clean_param.starts_with?("'") && clean_param.ends_with?("'")) ||
-                                          (clean_param.starts_with?("\"") && clean_param.ends_with?("\"")))
-      clean_param
     end
 
     # Extract static path declarations from JavaScript content

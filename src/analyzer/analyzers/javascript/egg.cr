@@ -103,11 +103,7 @@ module Analyzer::Javascript
       endpoint = Endpoint.new(url, verb, details)
       return endpoint unless handler
 
-      Noir::JSRouteExtractor.extract_query_params(handler.body, endpoint)
-      Noir::JSRouteExtractor.extract_body_params(handler.body, endpoint)
-      Noir::JSRouteExtractor.extract_header_params(handler.body, endpoint)
-      Noir::JSRouteExtractor.extract_cookie_params(handler.body, endpoint)
-      Noir::JSRouteExtractor.extract_path_params(handler.body, endpoint)
+      Noir::JSRouteExtractor.extract_request_params(handler.body, endpoint, Noir::JSRouteExtractor::QUERY_FIRST_WITH_PATH)
       if include_callee && !handler.path.empty?
         attach_js_callees(endpoint, Noir::JSCalleeExtractor.callees_for_function_body(handler.body, handler.path, handler.line))
       end

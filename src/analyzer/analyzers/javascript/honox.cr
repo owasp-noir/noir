@@ -102,10 +102,7 @@ module Analyzer::Javascript
         handler = content[match.end(0)...(exports[i + 1]?.try(&.[1].begin(0)) || content.size)]
         line = line_for_match(content, match)
         endpoint = file_route_endpoint(url, verb, path, line)
-        Noir::JSRouteExtractor.extract_query_params(handler, endpoint)
-        Noir::JSRouteExtractor.extract_body_params(handler, endpoint)
-        Noir::JSRouteExtractor.extract_header_params(handler, endpoint)
-        Noir::JSRouteExtractor.extract_cookie_params(handler, endpoint)
+        Noir::JSRouteExtractor.extract_request_params(handler, endpoint, Noir::JSRouteExtractor::QUERY_FIRST)
         if include_callee
           callees = Noir::JSCalleeExtractor.callees_for_function_body(handler, path, line)
           attach_js_callees(endpoint, callees.reject { |name, _, _| name == "createRoute" })

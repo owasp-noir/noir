@@ -77,10 +77,7 @@ module Noir
       body = normalized_body(handler, style)
       return if body.empty?
 
-      JSRouteExtractor.extract_header_params(body, endpoint)
-      JSRouteExtractor.extract_cookie_params(body, endpoint)
-      JSRouteExtractor.extract_query_params(body, endpoint)
-      JSRouteExtractor.extract_body_params(body, endpoint)
+      JSRouteExtractor.extract_request_params(body, endpoint, {"header", "cookie", "query", "json", "form"})
       JSHttpRouteExtractor.extract_fetch_request_params(body, endpoint)
       extract_lambda_query_params(body, endpoint) if style == :lambda
     end
@@ -119,16 +116,18 @@ module Noir
     end
 
     private def extract_lambda_query_params(body : String, endpoint : Endpoint) : Nil
+      # Keep destructured query fields first. The shared reader matches
+      # only the exact property "query", so Lambda owns this order.
+      body.scan(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*req\s*\.\s*(?:multiValue)?queryStringParameters\b/) do |m|
+        destructured_bindings(m[1]).each do |key, _|
+          endpoint.push_param(Param.new(key, "", "query"))
+        end
+      end
       body.scan(/\breq\s*\.\s*(?:multiValue)?queryStringParameters\s*\??\.\s*([A-Za-z_$][\w$]*)/) do |m|
         endpoint.push_param(Param.new(m[1], "", "query"))
       end
       body.scan(/\breq\s*\.\s*(?:multiValue)?queryStringParameters\s*\??\.?\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |m|
         endpoint.push_param(Param.new(m[1], "", "query"))
-      end
-      body.scan(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*req\s*\.\s*(?:multiValue)?queryStringParameters\b/) do |m|
-        destructured_bindings(m[1]).each do |key, _|
-          endpoint.push_param(Param.new(key, "", "query"))
-        end
       end
     end
 

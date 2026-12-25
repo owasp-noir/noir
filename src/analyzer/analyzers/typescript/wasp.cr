@@ -130,10 +130,7 @@ module Analyzer::Typescript
         Noir::URLPath.add_params(endpoint, api.path, Noir::URLPath::SEGMENT_COLON_IDENT)
         if found = handler
           body = found[:handler].body
-          Noir::JSRouteExtractor.extract_query_params(body, endpoint)
-          Noir::JSRouteExtractor.extract_body_params(body, endpoint)
-          Noir::JSRouteExtractor.extract_header_params(body, endpoint)
-          Noir::JSRouteExtractor.extract_cookie_params(body, endpoint)
+          Noir::JSRouteExtractor.extract_request_params(body, endpoint, Noir::JSRouteExtractor::QUERY_FIRST)
           attach_callees(endpoint, found)
         end
         endpoint.add_tag(Tag.new("wasp-api", api.name, TAGGER))
