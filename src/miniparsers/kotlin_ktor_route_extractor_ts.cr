@@ -1,6 +1,7 @@
 require "../ext/tree_sitter/tree_sitter"
 require "../models/endpoint"
 require "./kotlin_callee_extractor"
+require "./kotlin_handler_bindings"
 require "./jvm_ts_helpers"
 require "./kotlin_route_extractor_ts"
 require "./kotlin_source_patterns"
@@ -44,6 +45,7 @@ module Noir
   #   * `install(plugin) { ... }` plugin scoping that affects routing.
   module TreeSitterKotlinKtorRouteExtractor
     extend self
+    include KotlinHandlerBindings
     extend JvmTsHelpers::KotlinStringValues
     extend JvmTsHelpers::KotlinNavigation
 
@@ -64,7 +66,6 @@ module Noir
       "webSocketRaw" => "GET",
       "sse"          => "GET",
     }
-    RESOURCE_IMPORT_ALIAS_RE = /(?m)^[ \t]*import[ \t]+([A-Za-z_][A-Za-z0-9_.]*)[ \t]+as[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*$/
 
     # Pass-through DSL calls — descend into their lambda body without
     # changing the path prefix. `routing` is the entry point;
@@ -172,11 +173,11 @@ module Noir
       getter lexical_name : String
       getter package_name : String
       getter qualified_name : String
-      getter imported_types : Hash(String, String)
+      getter imports : ResourceImports
       getter own_path : String
       getter ctor_params : Array(ResourceParam)
 
-      def initialize(@simple_name, @lexical_name, @package_name, @qualified_name, @imported_types, @own_path, @ctor_params)
+      def initialize(@simple_name, @lexical_name, @package_name, @qualified_name, @imports, @own_path, @ctor_params)
       end
     end
 
@@ -213,98 +214,86 @@ module Noir
       routes = file.routes
       local_string_constants = local_constants || extract_string_constants(source)
 
-      resources = Hash(String, ResolvedResource).new
-      resource_paths.each do |k, v|
-        case v
-        in ResolvedResource
-          resources[k] = v
-        in String
-          resources[k] = ResolvedResource.new(v, [] of String)
-        end
-      end
-
+      resources = case resource_paths
+                  in Hash(String, String)
+                    resource_paths.transform_values { |path| ResolvedResource.new(path) }
+                  in Hash(String, ResolvedResource)
+                    resource_paths
+                  end
       if resources.empty? && Noir::KotlinSourcePatterns.ktor_resource_annotation?(source)
-        local_raws = extract_resource_classes(source)
-        local_resources = compose_resources(local_raws)
-        local_resources.each do |k, v|
-          resources[k] ||= v
-        end
+        resources = compose_resources(extract_resource_classes(source))
       end
 
       Noir::TreeSitter.parse_kotlin(source) do |root|
-        imported_resources = resources_for_imports(root, source, resources)
-        walk(root, source, "", routes, string_constants, local_string_constants, 0, include_callees, false, imported_resources, [] of String, file)
+        scope = ResourceScope.new(resources, ResourceImports.new(root, source)) unless resources.empty?
+        walk(root, source, "", routes, string_constants, local_string_constants, 0, include_callees, false, scope, [] of String, file)
       end
       file
     end
 
-    # A route module can import one resource type from among several modules
-    # that declare the same simple name. Add only unambiguous imported aliases
-    # to the per-file lookup table; the shared project index stays unchanged.
-    private def resources_for_imports(root : LibTreeSitter::TSNode,
-                                      source : String,
-                                      resources : Hash(String, ResolvedResource)) : Hash(String, ResolvedResource)
-      aliases = Hash(String, ResolvedResource).new
-      ambiguous = Set(String).new
-      package_name = TreeSitterKotlinParameterExtractor.extract_package_name_from(root, source)
-      resolved = Hash(String, ResolvedResource).new
-      resources.each do |key, resource|
-        if resource.qualified_name.empty?
-          resolved[key] = resource
-          next
-        end
-        next unless key == resource.qualified_name
-        resolved[key] = resource
-        next if package_name.empty?
-        prefix = "#{package_name}."
-        next unless key.starts_with?(prefix)
-        add_resource_import_alias(aliases, ambiguous, key[prefix.size..], resource)
-      end
+    # Resolve only types that are actually referenced. A wildcard costs
+    # one qualified lookup per use, independent of the project table size.
+    class ResourceImports
+      getter package_name : String
+      @explicit = Hash(String, String).new
+      @stars = [] of String
 
-      aliases_by_path = Hash(String, String).new
-      Noir::KotlinSourceMask.visible(source).scan(RESOURCE_IMPORT_ALIAS_RE) do |match|
-        aliases_by_path[match[1]] = match[2]
-      end
-      TreeSitterKotlinParameterExtractor.extract_imports_from(root, source).each do |import|
-        if import.wildcard?
-          prefix = "#{import.path}."
-          resources.each do |key, resource|
-            next unless key == resource.qualified_name && key.starts_with?(prefix)
-            suffix = key[prefix.size..]
-            add_resource_import_alias(aliases, ambiguous, suffix, resource)
-            add_resource_import_alias(aliases, ambiguous, suffix.split('.').last, resource)
+      def initialize(root : LibTreeSitter::TSNode, source : String)
+        @package_name = TreeSitterKotlinParameterExtractor.extract_package_name_from(root, source)
+        TreeSitterKotlinParameterExtractor.each_import_from(root, source) do |path, wildcard, alias_name|
+          if wildcard
+            @stars << path
+          else
+            local = alias_name || path.rpartition('.')[2]
+            existing = @explicit[local]?
+            @explicit[local] = existing && existing != path ? "" : path
           end
-        else
-          resource = resources[import.path]?
-          next unless resource
-          name = aliases_by_path[import.path]? || import.path.split('.').last
-          add_resource_import_alias(aliases, ambiguous, name, resource)
         end
       end
 
-      aliases.each do |name, resource|
-        if existing = resolved[name]?
-          next if existing == resource
-          resolved.delete(name)
-        else
-          resolved[name] = resource
+      # An empty key signals ambiguity. A missing explicit target shadows
+      # wildcard matches even when it is not itself a resource.
+      def resolve(type : String, enclosing : String = "", &) : String?
+        until enclosing.empty? || enclosing == @package_name
+          key = "#{enclosing}.#{type}"
+          return key if yield key
+          enclosing = enclosing.rpartition('.')[0]
         end
+        head, dot, tail = type.partition('.')
+        if path = @explicit[head]?
+          return "" if path.empty?
+          key = dot.empty? ? path : "#{path}.#{tail}"
+          return (yield key) ? key : nil
+        end
+        local = @package_name.empty? ? type : "#{@package_name}.#{type}"
+        return local if yield local
+        return type if !dot.empty? && yield type
+
+        match = nil
+        @stars.each do |owner|
+          key = "#{owner}.#{type}"
+          next unless yield key
+          return "" if match && match != key
+          match = key
+        end
+        match
       end
-      resolved
     end
 
-    private def add_resource_import_alias(aliases : Hash(String, ResolvedResource),
-                                          ambiguous : Set(String),
-                                          name : String,
-                                          resource : ResolvedResource)
-      return if ambiguous.includes?(name)
-      if existing = aliases[name]?
-        unless existing == resource
-          aliases.delete(name)
-          ambiguous << name
+    private class ResourceScope
+      def initialize(@table : Hash(String, ResolvedResource), @imports : ResourceImports)
+      end
+
+      def lookup(type : String) : ResolvedResource?
+        # Plain path maps have no declaration metadata. Preserve their
+        # caller-supplied names, but never promote global short aliases.
+        direct = @table[type]?
+        return direct if direct && direct.qualified_name.empty?
+        key = @imports.resolve(type) do |candidate|
+          item = @table[candidate]?
+          !!item && (item.qualified_name.empty? || item.qualified_name == candidate)
         end
-      else
-        aliases[name] = resource
+        @table[key]? if key && !key.empty?
       end
     end
 
@@ -325,23 +314,8 @@ module Noir
     def extract_resource_classes(source : String) : Array(RawResource)
       result = [] of RawResource
       Noir::TreeSitter.parse_kotlin(source) do |root|
-        package_name = TreeSitterKotlinParameterExtractor.extract_package_name_from(root, source)
-        imported_types = Hash(String, String).new
-        ambiguous_imports = Set(String).new
-        TreeSitterKotlinParameterExtractor.extract_imports_from(root, source).each do |import|
-          next if import.wildcard?
-          name = import.path.split('.').last
-          next if ambiguous_imports.includes?(name)
-          if existing = imported_types[name]?
-            unless existing == import.path
-              imported_types.delete(name)
-              ambiguous_imports << name
-            end
-          else
-            imported_types[name] = import.path
-          end
-        end
-        collect_resource_classes(root, source, "", package_name, imported_types, result, 0)
+        imports = ResourceImports.new(root, source)
+        collect_resource_classes(root, source, "", imports.package_name, imports, result, 0)
       end
       result
     end
@@ -352,19 +326,9 @@ module Noir
     # Results include fully-qualified keys, plus unqualified aliases only
     # when those names identify one resource across the configured base.
     def compose_resources(raws : Array(RawResource)) : Hash(String, ResolvedResource)
-      by_simple = Hash(String, RawResource).new
-      ambiguous_simple = Set(String).new
       by_qualified = Hash(String, RawResource).new
       ambiguous_qualified = Set(String).new
       raws.each do |resource|
-        unless ambiguous_simple.includes?(resource.simple_name)
-          if by_simple.has_key?(resource.simple_name)
-            by_simple.delete(resource.simple_name)
-            ambiguous_simple << resource.simple_name
-          else
-            by_simple[resource.simple_name] = resource
-          end
-        end
         unless ambiguous_qualified.includes?(resource.qualified_name)
           if by_qualified.has_key?(resource.qualified_name)
             by_qualified.delete(resource.qualified_name)
@@ -378,10 +342,13 @@ module Noir
       result = Hash(String, ResolvedResource).new
       ambiguous_keys = Set(String).new
       raws.each do |r|
-        resolved = compose_resource(r, by_simple, ambiguous_simple, by_qualified, ambiguous_qualified, Set(String).new, 0)
+        resolved = compose_resource(r, by_qualified, ambiguous_qualified, Set(String).new, 0)
         next if resolved.path.empty?
-        [r.qualified_name, r.lexical_name, r.simple_name].uniq.each do |key|
-          next if ambiguous_keys.includes?(key)
+        result[r.qualified_name] = resolved unless ambiguous_qualified.includes?(r.qualified_name)
+        # A global short alias must never displace a real declaration in
+        # the default package, even when the alias was encountered first.
+        [r.lexical_name, r.simple_name].uniq.each do |key|
+          next if by_qualified.has_key?(key) || ambiguous_qualified.includes?(key) || ambiguous_keys.includes?(key)
           if result.has_key?(key)
             result.delete(key)
             ambiguous_keys << key
@@ -398,8 +365,6 @@ module Noir
     end
 
     private def compose_resource(r : RawResource,
-                                 by_simple : Hash(String, RawResource),
-                                 ambiguous_simple : Set(String),
                                  by_qualified : Hash(String, RawResource),
                                  ambiguous_qualified : Set(String),
                                  visiting : Set(String),
@@ -412,27 +377,19 @@ module Noir
       parent_resolved : ResolvedResource? = nil
       parent_param_name : String? = nil
 
+      enclosing = r.lexical_name.includes?('.') ? r.qualified_name.rpartition('.')[0] : ""
       r.ctor_params.each do |param|
-        next if param.type_name == r.simple_name
-        lexical_parent = r.lexical_name.rpartition('.')[0]
-        qualified_candidates = [] of String
-        if imported_type = r.imported_types[param.type_name]?
-          qualified_candidates << imported_type
+        next if param.type_name.empty? || param.type_name == r.simple_name
+        key = r.imports.resolve(param.type_name, enclosing) do |candidate|
+          by_qualified.has_key?(candidate) || ambiguous_qualified.includes?(candidate)
         end
-        qualified_candidates << "#{r.package_name}.#{lexical_parent}.#{param.type_name}" unless lexical_parent.empty? || r.package_name.empty?
-        qualified_candidates << "#{r.package_name}.#{param.type_name}" unless r.package_name.empty?
-        parent = qualified_candidates.compact_map { |key| by_qualified[key]? }.first? || by_simple[param.type_name]?
-        ambiguous_parent = qualified_candidates.any? { |key| ambiguous_qualified.includes?(key) }
-        if parent
-          parent_resolved = compose_resource(parent, by_simple, ambiguous_simple, by_qualified, ambiguous_qualified, visiting, depth + 1)
-          parent_param_name = param.name
-          break
-        elsif ambiguous_parent || ambiguous_simple.includes?(param.type_name)
-          # Keep the child path when the parent type name identifies more
-          # than one resource, and do not report the parent as a query input.
-          parent_param_name = param.name
-          break
+        next unless key
+        # Even an ambiguous resource parent is not a query parameter.
+        parent_param_name = param.name
+        if parent = by_qualified[key]?
+          parent_resolved = compose_resource(parent, by_qualified, ambiguous_qualified, visiting, depth + 1)
         end
+        break
       end
 
       visiting.delete(r.qualified_name)
@@ -484,14 +441,14 @@ module Noir
                                          source : String,
                                          lexical_prefix : String,
                                          package_name : String,
-                                         imported_types : Hash(String, String),
+                                         imports : ResourceImports,
                                          sink : Array(RawResource),
                                          depth : Int32)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       ty = Noir::TreeSitter.node_type(node)
 
       if ty == "class_declaration" || ty == "object_declaration"
-        add_resource_class(node, source, lexical_prefix, package_name, imported_types, sink, depth, nil)
+        add_resource_class(node, source, lexical_prefix, package_name, imports, sink, depth, nil)
         return
       end
 
@@ -507,7 +464,7 @@ module Noir
       Noir::TreeSitter.each_named_child(node) do |child|
         cty = Noir::TreeSitter.node_type(child)
         if cty == "class_declaration" || cty == "object_declaration"
-          add_resource_class(child, source, lexical_prefix, package_name, imported_types, sink, depth + 1, pending)
+          add_resource_class(child, source, lexical_prefix, package_name, imports, sink, depth + 1, pending)
           pending = nil
         elsif dp = detached_resource_path(child, source)
           pending = dp
@@ -515,7 +472,7 @@ module Noir
           # transparent — keep the carried path
         else
           pending = nil
-          collect_resource_classes(child, source, lexical_prefix, package_name, imported_types, sink, depth + 1)
+          collect_resource_classes(child, source, lexical_prefix, package_name, imports, sink, depth + 1)
         end
       end
     end
@@ -527,7 +484,7 @@ module Noir
                                    source : String,
                                    lexical_prefix : String,
                                    package_name : String,
-                                   imported_types : Hash(String, String),
+                                   imports : ResourceImports,
                                    sink : Array(RawResource),
                                    depth : Int32,
                                    fallback_path : String?)
@@ -537,10 +494,10 @@ module Noir
       lexical = lexical_prefix.empty? ? name : "#{lexical_prefix}.#{name}"
       if own = (resource_annotation_path(node, source) || fallback_path)
         qualified = package_name.empty? ? lexical : "#{package_name}.#{lexical}"
-        sink << RawResource.new(name, lexical, package_name, qualified, imported_types, own, ctor_params(node, source))
+        sink << RawResource.new(name, lexical, package_name, qualified, imports, own, ctor_params(node, source))
       end
       if body = resource_class_body(node)
-        collect_resource_classes(body, source, lexical, package_name, imported_types, sink, depth + 1)
+        collect_resource_classes(body, source, lexical, package_name, imports, sink, depth + 1)
       end
     end
 
@@ -655,8 +612,10 @@ module Noir
             if ty == "simple_identifier" && name.empty?
               name = Noir::TreeSitter.node_text(c, source)
             elsif ty == "user_type" || ty == "nullable_type" || ty == "type_identifier"
-              if type_name.empty? && (leaf = type_leaf(c, source))
-                type_name = leaf
+              if type_name.empty?
+                parts = [] of String
+                collect_type_identifiers(c, source, parts, 0)
+                type_name = parts.join(".")
               end
             end
           end
@@ -708,14 +667,16 @@ module Noir
 
     private def collect_type_identifiers(node : LibTreeSitter::TSNode, source : String, parts : Array(String), depth : Int32)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      parts << Noir::TreeSitter.node_text(node, source) if Noir::TreeSitter.node_type(node) == "type_identifier"
+      case Noir::TreeSitter.node_type(node)
+      when "type_arguments"
+        return
+      when "type_identifier"
+        parts << Noir::TreeSitter.node_text(node, source)
+        return
+      end
       Noir::TreeSitter.each_named_child(node) do |child|
         collect_type_identifiers(child, source, parts, depth + 1)
       end
-    end
-
-    private def resolve_resource(type_name : String, resources : Hash(String, ResolvedResource)) : ResolvedResource?
-      resources[type_name]? || resources[type_name.split('.').last]?
     end
 
     private def handle_type_argument_name(node : LibTreeSitter::TSNode, source : String, depth : Int32 = 0) : String?
@@ -778,7 +739,7 @@ module Noir
                      depth : Int32,
                      include_callees : Bool,
                      active : Bool,
-                     resources : Hash(String, ResolvedResource),
+                     resources : ResourceScope?,
                      resource_query_params : Array(String),
                      file : FileRoutes)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
@@ -817,7 +778,7 @@ module Noir
             # a `<Type>` argument and NO string path. Resolve the type to
             # its @Resource-composed path; if it can't be resolved, skip
             # rather than emit the bare routing prefix (a misleading "/").
-            if rp = resolve_resource(type_name, resources)
+            if rp = resources.try(&.lookup(type_name))
               emit_resource_route(node, source, HTTP_VERB_NAMES[name], route_scope_join(prefix, rp.path), routes, include_callees, rp.query_params)
             end
             return
@@ -853,7 +814,7 @@ module Noir
           # fall through to a best-effort walk at the current prefix rather
           # than dropping the whole sub-tree.
           type_name = call_type_argument_name(node, source)
-          if type_name && (rp = resolve_resource(type_name, resources))
+          if type_name && (rp = resources.try(&.lookup(type_name)))
             if body = call_lambda_body(node)
               walk(body, source, route_scope_join(prefix, rp.path), routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, rp.query_params, file)
             end
@@ -969,12 +930,12 @@ module Noir
                                   full_path : String,
                                   routes : Array(Route),
                                   include_callees : Bool,
-                                  resource_query_params : Array(String) = [] of String,
-                                  resources : Hash(String, ResolvedResource) = Hash(String, ResolvedResource).new)
+                                  resource_query_params : Array(String),
+                                  resources : ResourceScope?)
       line = Noir::TreeSitter.node_start_row(node)
       query_params = resource_query_params.dup
       if query_params.empty? && (ht = handle_type_argument_name(body, source))
-        if hr = resolve_resource(ht, resources)
+        if hr = resources.try(&.lookup(ht))
           query_params = hr.query_params.dup
         end
       end
@@ -1504,38 +1465,12 @@ module Noir
       end
     end
 
-    private def binding_name(node : LibTreeSitter::TSNode, ty : String, source : String) : String?
-      if ty == "property_declaration"
-        return property_name(node, source)
-      end
-      return unless target = Noir::TreeSitter.first_named_child(node)
-      return unless Noir::TreeSitter.node_type(target) == "directly_assignable_expression"
-      # Only a direct assignment to a name can replace its binding.
-      return unless LibTreeSitter.ts_node_named_child_count(target) == 1
-      return unless ident = Noir::TreeSitter.first_named_child(target)
-      return unless Noir::TreeSitter.node_type(ident) == "simple_identifier"
-      LibTreeSitter.ts_node_child_count(node).times do |i|
-        if Noir::TreeSitter.node_type(LibTreeSitter.ts_node_child(node, i.to_u32)) == "="
-          return Noir::TreeSitter.node_text(ident, source)
-        end
-      end
-      nil
-    end
-
     private def shadow_parameters(params : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol))
-      Noir::TreeSitter.each_named_child(params) do |param|
-        case Noir::TreeSitter.node_type(param)
-        when "multi_variable_declaration"
-          shadow_parameters(param, source, aliases)
-        when "variable_declaration"
-          if ident = Noir::TreeSitter.first_named_child(param)
-            name = Noir::TreeSitter.node_text(ident, source)
-            if name == "call"
-              aliases[name] = :shadowed
-            else
-              aliases.delete(name)
-            end
-          end
+      each_parameter_name(params, source) do |name|
+        if name == "call"
+          aliases[name] = :shadowed
+        else
+          aliases.delete(name)
         end
       end
     end
@@ -1553,16 +1488,6 @@ module Noir
             end
             return
           end
-        end
-      end
-      nil
-    end
-
-    private def property_name(node : LibTreeSitter::TSNode, source : String) : String?
-      Noir::TreeSitter.each_named_child(node) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "variable_declaration"
-        Noir::TreeSitter.each_named_child(child) do |sub|
-          return Noir::TreeSitter.node_text(sub, source) if Noir::TreeSitter.node_type(sub) == "simple_identifier"
         end
       end
       nil

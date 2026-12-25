@@ -105,7 +105,7 @@ module Analyzer::Kotlin
       return Noir::TreeSitterKotlinRouteExtractor.expand_constant_interpolations(local) if project_constants.empty?
       owners = @owners_by_base[base]? || Hash(String, Hash(String, String)).new
       package_constants = @package_constants_by_base[base]? || Hash(String, Hash(String, String)).new
-      code = Noir::KotlinSourceMask.visible_declarations(source)
+      code = Noir::KotlinSourceMask.visible_declarations(source, include_template_code: true)
       scopes = [] of Hash(String, String)
       navigations = Set(String).new
       star_imports = [] of String

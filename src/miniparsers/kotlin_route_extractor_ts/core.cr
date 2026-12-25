@@ -120,6 +120,12 @@ module Noir
       # A constant may concatenate only references, without any quotes.
       return Hash(String, String).new unless source.includes?('"') || source.includes?('+')
 
+      # Ordinary vals must start with a literal. Handler locals like
+      # val page = req.query("page") have quotes only inside calls. Keep
+      # comments and line breaks after '=' eligible, and let const
+      # concatenations start with a reference.
+      return Hash(String, String).new unless source.includes?("const") || source.matches?(/=\s*["\/]/)
+
       key = ExtractionResultCache.key(source, "kotlin_string_constants")
       cached = ExtractionResultCache.fetch(@@string_constants_memo, key, mutex: @@string_constants_mutex) do
         extract_string_constants_uncached(source)

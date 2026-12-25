@@ -12,6 +12,14 @@ describe Noir::KotlinSourceMask do
     Noir::KotlinSourceMask.visible(source).should_not contain("call.principal")
   end
 
+  it "keeps only short template names and preserves offsets" do
+    source = %q(val url = "한글 $BASE.suffix/\$SKIP/$ID")
+    visible = Noir::KotlinSourceMask.visible(source, include_template_code: true)
+    visible.size.should eq(source.size)
+    visible.split.should eq(["val", "url", "=", "BASE", "ID"])
+    Noir::KotlinSourceMask.visible(source).should_not contain("BASE")
+  end
+
   it "preserves the character count of a non-ASCII comment" do
     # One space per *character*, not per byte. `String#[]` and
     # `MatchData#begin/#end` are char-indexed, so a byte-per-space mask

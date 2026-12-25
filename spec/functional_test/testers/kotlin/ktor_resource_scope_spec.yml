@@ -1,0 +1,17 @@
+fixture: fixtures/kotlin/ktor_resource_scope/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: /library
+    method: GET
+    params:
+      - {name: lang, type: query}
+  - url: /detail
+    method: GET
+    params:
+      - {name: page, type: query}
+  - url: /library/books
+    method: GET
+    params:
+      - {name: lang, type: query}
+      - {name: term, type: query}
+  - {url: /v2/health, method: GET}

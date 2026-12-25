@@ -4,6 +4,7 @@
 No Kotlin dependencies are installed or executed. Both binaries should report
 GET /health and POST /body, with --fields JSON parameters on the latter.
 Each optional GET handler adds one query, one header and one cookie.
+Each resource adds a typed GET with a page query, four routes per file.
 """
 
 import argparse
@@ -16,7 +17,10 @@ def main():
     parser.add_argument("--models", type=int, default=4000)
     parser.add_argument("--fields", type=int, default=50)
     parser.add_argument("--handlers", type=int, default=0)
+    parser.add_argument("--resources", type=int, default=0)
     args = parser.parse_args()
+    if args.resources < 0:
+        parser.error("resource count cannot be negative")
     if args.handlers < 0:
         parser.error("handler count cannot be negative")
     if args.models < 1 or args.fields < 1:
@@ -57,6 +61,27 @@ def main():
             encoding="utf-8",
         )
 
+    for start in range(0, args.resources, 50):
+        definitions = "".join(
+            f'@Resource("/resource/{i}") class Item{i}(val page: Int)\n'
+            for i in range(start, min(start + 50, args.resources))
+        )
+        (destination / f"Resources{start}.kt").write_text(
+            "package model\nimport io.ktor.resources.Resource\n" + definitions,
+            encoding="utf-8",
+        )
+    for start in range(0, args.resources, 4):
+        routes = "".join(
+            f"    get<Item{i}> {{}}\n"
+            for i in range(start, min(start + 4, args.resources))
+        )
+        (destination / f"Typed{start}.kt").write_text(
+            "package bench\nimport io.ktor.server.routing.*\n"
+            "import io.ktor.server.resources.*\nimport model.*\n"
+            f"fun Route.typed{start}() {{\n" + routes + "}\n",
+            encoding="utf-8",
+        )
+
     fields = ",\n".join(f"    val field{i}: String" for i in range(args.fields))
     comment = "// model 데이터 " + "x" * 1024 + "\n"
     for index in range(args.models):
@@ -64,7 +89,7 @@ def main():
             f"package bench\n{comment}data class Payload{index}(\n{fields}\n)\n",
             encoding="utf-8",
         )
-    print(f"Generated {args.models} models and {args.handlers} item handlers in {destination}")
+    print(f"Generated {args.models} models and {args.handlers} item handlers and {args.resources} resources in {destination}")
 
 
 if __name__ == "__main__":
