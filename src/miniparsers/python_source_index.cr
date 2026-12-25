@@ -339,7 +339,11 @@ module Noir
       if kind == "call" && !value.ends_with?("()")
         if function = TS.field(expr, "function")
           method = AST.field_text(function, "attribute", source)
-          return "#{TS.node_text(function, source)}()" if method.in?("json", "get_json", "post")
+          if method.in?("json", "get_json", "post", "to_dict")
+            return "#{TS.node_text(function, source)}()"
+          elsif method == "loads" && AST.field_text(function, "object", source) == "json"
+            return json_receiver(expr, source) || value
+          end
         end
       elsif kind == "attribute" && (value.includes?('(') || value.includes?(' ') || value.includes?('\n') || value.includes?('\t'))
         if (owner = TS.field(expr, "object")) && (member = TS.field(expr, "attribute"))
@@ -347,6 +351,30 @@ module Noir
         end
       end
       value
+    end
+
+    # Canonicalize the input to json.loads, including s=, await and
+    # get_data options. A literal mentioning request.data is not an input.
+    private def json_receiver(node : Node, source : String) : String?
+      arguments = TS.field(node, "arguments") || return
+      TS.each_named_arg(arguments) do |arg|
+        if TS.node_type(arg) == "keyword_argument"
+          next unless AST.field_text(arg, "name", source) == "s"
+          arg = TS.field(arg, "value") || return
+        end
+        expr = TS.unwrap_expression(arg)
+        if TS.node_type(expr) == "await"
+          expr = TS.unwrap_expression(TS.first_named_arg(expr) || return)
+        end
+        if TS.node_type(expr) == "call"
+          function = TS.field(expr, "function") || return
+          return unless AST.field_text(function, "attribute", source) == "get_data"
+          return "json.loads(#{TS.node_text(function, source)}())"
+        end
+        return unless TS.node_type(expr) == "attribute" && AST.field_text(expr, "attribute", source) == "data"
+        return "json.loads(#{TS.node_text(expr, source)})"
+      end
+      nil
     end
 
     private def definition_row(node : Node, decorator : Bool) : Int32?

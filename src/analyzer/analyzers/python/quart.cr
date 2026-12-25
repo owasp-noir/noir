@@ -1,5 +1,4 @@
 require "../../../miniparsers/python"
-require "../../../miniparsers/python_request_fields"
 require "../../../miniparsers/python_route_extractor_ts"
 require "../../engines/python_engine"
 require "./flask_family"
@@ -13,9 +12,7 @@ module Analyzer::Python
   #   * `@app.websocket("/ws")` — surfaced as `GET` + `protocol = "ws"`
   #     so the existing endpoint pipeline carries it through unchanged
   #   * `await request.get_json()` / `request.json` body extraction —
-  #     the same patterns Flask uses; nothing extra is needed because
-  #     parameter extraction reads the function body line-by-line and
-  #     the `await` prefix doesn't change the access shape.
+  #     the shared request extractor unwraps awaited expressions.
   class Quart < PythonEngine
     include FlaskFamily
     analyzer_for "python_quart"
@@ -238,21 +235,6 @@ module Analyzer::Python
     private def quart_blueprint_module?(path : ::String, source : ::String) : Bool
       return false unless source.matches?(Flask::ROUTE_DECORATOR_RE)
       imported_symbols(path).each_value.any? { |(file, _)| fetch_file_content(file).includes?("quart") }
-    end
-
-    REQUEST_ATTRIBUTES = REQUEST_PARAM_FIELDS.transform_values(&.[1]).merge({"get_json()" => "json"})
-
-    private def extract_request_params(codeblock_lines : Array(::String)) : Array(Param)
-      body = codeblock_lines.join('\n')
-      return [] of Param unless body.includes?("request")
-      syntax = Noir::PythonSourceIndex.parse(body)
-      fields = Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES)
-      syntax.assignments.each do |assignment|
-        rhs = assignment.receiver
-        next unless rhs.starts_with?("json.loads(") && rhs.includes?("request.data")
-        syntax.reads.each { |read| fields << {read.key, "json"} if read.receiver == assignment.name }
-      end
-      fields.uniq.map { |name, type| Param.new(name, "", type) }
     end
   end
 end
