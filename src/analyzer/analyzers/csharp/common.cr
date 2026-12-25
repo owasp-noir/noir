@@ -1,5 +1,6 @@
 require "../../../models/file_role"
 require "../../../miniparsers/csharp_callee_extractor"
+require "../../../miniparsers/csharp_decl_parser"
 require "../../../minilexers/csharp_lexer"
 require "../../../utils/top_level_split"
 
@@ -580,13 +581,12 @@ module Analyzer::CSharp::Common
   # setting-gated early returns), or a `+` concatenation of readable
   # operands. Anything else (a parameter, a ternary, a call with arguments)
   # is nil, and the caller keeps its old behaviour.
-  MAX_STRING_VALUE_DEPTH    =    6
-  MAX_STRING_VALUE_STEPS    =   64
-  MAX_STRING_VALUE_SIZE     = 1024
-  STRING_TYPE_PATTERN       = "(?:string|String|(?:global::)?System\\.String)"
-  STRING_LITERAL_VALUE_RE   = /\A"((?:[^"\\\n]|\\.)*)"\z/
-  VERBATIM_LITERAL_VALUE_RE = /\A@"((?:[^"]|"")*)"\z/
-  INTERPOLATED_PREFIX_RE    = /\A(?:\$@?|@\$)"/
+  MAX_STRING_VALUE_DEPTH =    6
+  MAX_STRING_VALUE_STEPS =   64
+  MAX_STRING_VALUE_SIZE  = 1024
+  STRING_TYPE_PATTERN    = "(?:string|String|(?:global::)?System\\.String)"
+
+  INTERPOLATED_PREFIX_RE = /\A(?:\$@?|@\$)"/
   # A block opener that is not a member body: locals of the enclosing
   # member stay visible inside it.
   STATEMENT_BLOCK_RE          = /\b(?:if|else|for|foreach|while|do|switch|using|lock|catch|try|finally|fixed|checked|unchecked)\s*(?:\([^{};]*\))?\s*\z|=>\s*\z/
@@ -613,10 +613,8 @@ module Analyzer::CSharp::Common
       io = String::Builder.new
       operands.each { |operand| io << (csharp_string_value(operand, file, before, depth + 1) || return) }
       io.to_s
-    elsif m = expr.match(STRING_LITERAL_VALUE_RE)
-      m[1].gsub(/\\(.)/) { |_, esc| esc[1] }
-    elsif m = expr.match(VERBATIM_LITERAL_VALUE_RE)
-      m[1].gsub("\"\"", "\"")
+    elsif literal = Noir::CSharpDecl.literal(expr)
+      literal
     elsif expr.matches?(INTERPOLATED_PREFIX_RE)
       interpolated_body(expr).try { |body| interpolated_string_value(body, file, before, depth) }
     elsif expr.matches?(EMPTY_STRING_VALUE_RE)

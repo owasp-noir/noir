@@ -92,8 +92,10 @@ module Analyzer::CSharp
       # we avoid lexing the source twice.
       lexer = Noir::CSharpLexer.new(content)
       branches = Noir::CSharpBranches.new(lexer)
-      clean_lines = branches.code
       masked_lines = branches.masked
+      # Branches already joined multiline guards. Remaining rows with no
+      # code can include complete example requests inside raw strings.
+      clean_lines = branches.code.map_with_index { |line, row| masked_lines[row]?.try(&.blank?) ? "" : line }
       method_vars, path_vars = extract_request_aliases(clean_lines)
 
       branch_stack = [] of BranchContext

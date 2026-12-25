@@ -26,6 +26,9 @@ public static class Program
         var method = request.HttpMethod;
         var path = request.Url?.AbsolutePath ?? "/";
 
+        const string example = """
+            if (method == "GET" && path == "/example") { }
+            """;
         if (method == "GET" && path == "/health")
         {
             var trace = request.Headers["X-Trace-Id"];
