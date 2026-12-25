@@ -1,11 +1,11 @@
 from fastapi import FastAPI
 
 from api import router
-from versioning import add_routers
+from versioning import add_routers as mount
 
 app = FastAPI()
 
-add_routers(app, api_router = router)
+mount(app, api_router=router)
 
 
 def browse(limit: int = 10):

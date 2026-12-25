@@ -588,7 +588,7 @@ module Analyzer::Python
     private def routers_handed_to_include_helpers(include_router_map : Hash(::String, Hash(::String, Router)),
                                                   project_roots : Array(::String)) : Set(Tuple(::String, ::String))
       handed = Set(Tuple(::String, ::String)).new
-      helpers = Hash(::String, Array(Tuple(Int32, ::String))).new
+      helpers = Hash(Tuple(::String, ::String), Array(Tuple(Int32, ::String))).new
       python_source_files.each do |path|
         source = read_file_content(path)
         next unless source.includes?("include_router")
@@ -600,17 +600,27 @@ module Analyzer::Python
           router = call.argument(0, "router") || next
           next unless router.kind == "identifier"
           position = function.params.index { |param| param.name == router.value } || next
-          (helpers[function.name] ||= [] of Tuple(Int32, ::String)) << {position, router.value}
+          (helpers[{path, function.name}] ||= [] of Tuple(Int32, ::String)) << {position, router.value}
         end
       end
       return handed if helpers.empty?
-      names = Regex.union(helpers.keys)
+      names = helpers.keys.map(&.[1]).to_set
+      mentions_helper = Regex.union(names)
       python_source_files.each do |path|
         source = read_file_content(path)
-        next unless source.matches?(names)
+        next unless source.matches?(mentions_helper)
+        syntax = Noir::PythonSourceIndex.parse(source)
+        candidates = names.dup
+        syntax.imports.each do |item|
+          candidates << item.name if names.includes?(item.target.rpartition('.')[2])
+        end
         import_modules : Hash(::String, Tuple(::String, Int32))? = nil
-        Noir::PythonSourceIndex.parse(source).calls.each do |call|
-          bindings = helpers[call.name]? || next
+        syntax.calls.each do |call|
+          next unless candidates.includes?(call.name)
+          # A helper imported under an alias still belongs to its defining
+          # module. An unrelated same-named function must not mount a router.
+          definition = resolve_factory_definition(path, source, call.callee) || next
+          bindings = helpers[definition]? || next
           bindings.each do |position, param|
             arg = call.argument(position, param) || next
             next unless arg.kind == "identifier"
@@ -868,7 +878,7 @@ module Analyzer::Python
                                            source : ::String,
                                            callee : ::String) : Tuple(::String, ::String)?
       module_name, _, name = callee.rpartition('.')
-      if module_name.empty? && source.matches?(/^\s*(?:async\s+)?def\s+#{Regex.escape(name)}\s*\(/)
+      if module_name.empty? && Noir::PythonSourceIndex.parse(source).functions.any? { |decl| decl.name == name }
         return {file, name}
       end
 
