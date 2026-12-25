@@ -355,3 +355,83 @@ describe "Python request mapping expressions" do
     call.args.map(&.keyword).should eq([nil, nil, "key", "other"])
   end
 end
+
+describe "Python decoded request fields" do
+  attrs = {"json.loads()" => "json", "get_json()" => "json", "args" => "query", "form" => "form"}
+
+  it "requires the decoded input itself to come from the request" do
+    source = <<-PYTHON
+      a = json.loads(example, object_hook=request.data)
+      b = json.loads("request.data")
+      c = other.loads(request.data)
+      d = json.loads(request.database)
+      return a["hook"], b["text"], c["other"], d["prefix"]
+      PYTHON
+    Noir::PythonRequestFields.extract(source, "request", attrs).should be_empty
+  end
+
+  it "uses the keyword payload even when decoder options come first" do
+    source = <<-PYTHON
+      payload = json.loads(cls=Custom, s=(await request.get_data(cache=False)))
+      return payload.get("label")
+      PYTHON
+    Noir::PythonRequestFields.extract(source, "request", attrs).should eq([{"label", "json"}])
+  end
+
+  it "keeps the original request alias but respects a new local receiver" do
+    source = <<-PYTHON
+      req = request
+      request = local
+      return json.loads(req.data)["real"], json.loads(request.data)["fake"]
+      PYTHON
+    Noir::PythonRequestFields.extract(source, "request", attrs).should eq([{"real", "json"}])
+  end
+
+  it "keeps JSON decoding opt-in" do
+    request_fields(%q(json.loads(request.data)["key"])).should be_empty
+  end
+
+  it "keeps the outer key when a decoded JSON child is read" do
+    source = %q(item = json.loads(request.data).get("user"); return item["name"])
+    Noir::PythonRequestFields.extract(source, "request", attrs).should eq([{"user", "json"}])
+  end
+
+  it "tracks only helper calls that receive a live body at the call site" do
+    syntax = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      data = {}
+      before(data, ("internal",))
+      data = request.get_json()
+      during(data, ("real",))
+      data = {}
+      after(data, ("internal",))
+      direct(request.get_json(force=True), ("other",))
+      PYTHON
+    helpers = [] of Noir::PythonSourceIndex::Call
+    Noir::PythonRequestFields.extract(syntax, "request", attrs, json_helpers: helpers).should be_empty
+    helpers.map(&.callee).should eq(%w[during direct])
+  end
+
+  it "tracks conditional helper input without retaining it across extractions" do
+    syntax = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      data = request.form
+      if enabled:
+          data = request.get_json()
+      project(data, ("label",))
+      PYTHON
+    helpers = [] of Noir::PythonSourceIndex::Call
+    Noir::PythonRequestFields.extract(syntax, "request", attrs, json_helpers: helpers)
+    helpers.map(&.callee).should eq(["project"])
+    helpers.clear
+    Noir::PythonRequestFields.extract(syntax, "unrelated", attrs, json_helpers: helpers)
+    helpers.should be_empty
+  end
+
+  it "preserves keys through a conversion and ignores later reads on the result of get" do
+    source = <<-PYTHON
+      values = request.form.copy().to_dict(flat=False)
+      child = values.get("first")
+      return child.get("inner"), request.args.to_dict()["second"]
+      PYTHON
+    Noir::PythonRequestFields.extract(source, "request", attrs).should eq([{"first", "form"}, {"second", "query"}])
+  end
+end

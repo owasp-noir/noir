@@ -20,10 +20,11 @@ module Noir::PythonRequestFields
   # the handler text again. Bindings are local to this extraction, so cached
   # indexes remain read-only and safe to share between framework analyzers.
   def extract(index : PythonSourceIndex, accessor : String, attrs : Hash(String, String),
-              getters = EMPTY_GETTERS, *, attribute_methods : Set(String)? = nil) : Array(Tuple(String, String))
+              getters = EMPTY_GETTERS, *, attribute_methods : Set(String)? = nil,
+              json_helpers : Array(PythonSourceIndex::Call)? = nil) : Array(Tuple(String, String))
     result = [] of Tuple(String, String)
     check_body = attrs["json_body"]? == "json"
-    return result if index.reads.empty? && getters.empty? && !check_body && !attribute_methods
+    return result if index.reads.empty? && getters.empty? && !check_body && !attribute_methods && !json_helpers
     states = {} of Int32? => State
     suffix = ".#{accessor}"
     body_read = false
@@ -47,8 +48,20 @@ module Noir::PythonRequestFields
         type = binding_type(read.receiver, state, accessor, suffix, attrs)
         each_type(type) { |kind| result << {read.key, kind} unless kind.in?(REQUEST, REL_URL) }
       when .call?
-        next if getters.empty?
+        next if getters.empty? && !json_helpers
         call = index.calls[event.index]
+        # Capture the argument's binding at this call site, before a later
+        # reassignment can change which mapping the helper received.
+        if json_helpers && call.args[1]?.try(&.strings)
+          state = state_for(index, call.scope, states, accessor)
+          first = call.args.first
+          value = first.value
+          if first.kind == "call" && (callee = first.reference) && callee.ends_with?(".get_json")
+            value = "#{callee}()"
+          end
+          type = binding_type(value, state, accessor, suffix, attrs)
+          json_helpers << call if type.is_a?(Array) ? type.includes?("json") : type == "json"
+        end
         type = getters[call.name]? || next
         state = state_for(index, call.scope, states, accessor)
         next unless reader?(call.receiver, state, accessor, suffix)
@@ -108,10 +121,15 @@ module Noir::PythonRequestFields
                            attrs : Hash(String, String)) : Binding
     # A shallow copy retains the keys of a mapping, but does not
     # preserve a request object or URL as an alias.
-    if receiver.ends_with?(".copy()")
+    if receiver.ends_with?(".copy()") || receiver.ends_with?(".to_dict()")
       32.times do
-        receiver = receiver.rchop(".copy()")
-        break unless receiver.ends_with?(".copy()")
+        if receiver.ends_with?(".copy()")
+          receiver = receiver.rchop(".copy()")
+        elsif receiver.ends_with?(".to_dict()")
+          receiver = receiver.rchop(".to_dict()")
+        else
+          break
+        end
       end
       source = resolve(receiver, state, accessor, suffix, attrs)
       return source.reject(&.in?(REQUEST, REL_URL)) if source.is_a?(Array)
@@ -126,6 +144,11 @@ module Noir::PythonRequestFields
     state.fetch(receiver) do
       return REQUEST if receiver == accessor || receiver.ends_with?(suffix)
       return unless receiver.includes?('.')
+      if receiver.starts_with?("json.loads(") && receiver.ends_with?(')') && (decoded = attrs["json.loads()"]?)
+        owner, _, member = receiver.lchop("json.loads(").rchop(')').rpartition('.')
+        return decoded if member.in?("data", "get_data()") && reader?(owner, state, accessor, suffix)
+        return
+      end
       owner, _, attr = receiver.rpartition('.')
       if reader?(owner, state, accessor, suffix)
         return REL_URL if attr == "rel_url" && attrs.has_key?("rel_url.query")

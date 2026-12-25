@@ -1,5 +1,6 @@
 require "../../../miniparsers/python"
 require "../../../miniparsers/python_method_guard"
+require "../../../miniparsers/python_request_fields"
 require "../../engines/python_engine"
 
 module Analyzer::Python
@@ -7,18 +8,17 @@ module Analyzer::Python
   # re-implements Flask's API 1:1 (request object, Blueprints,
   # `add_url_rule`, class-based views), so both read sources the same way.
   module FlaskFamily
-    # Reference: https://stackoverflow.com/a/16664376
-    # Reference: https://tedboy.github.io/flask/generated/generated/flask.Request.html
-    REQUEST_PARAM_FIELDS = {
-      "data"    => {["POST", "PUT", "PATCH", "DELETE"], "form"},
-      "args"    => {["GET"], "query"},
-      "form"    => {["POST", "PUT", "PATCH", "DELETE"], "form"},
-      "files"   => {["POST", "PUT", "PATCH", "DELETE"], "form"},
-      "values"  => {["GET", "POST", "PUT", "PATCH", "DELETE"], "query"},
-      "json"    => {["POST", "PUT", "PATCH", "DELETE"], "json"},
-      "cookies" => {nil, "cookie"},
-      "headers" => {nil, "header"},
+    # Method filtering is shared with other Python handlers in PythonEngine.
+    REQUEST_ATTRIBUTES = {
+      "data" => "form", "args" => "query", "form" => "form", "files" => "form",
+      "values" => "query", "cookies" => "cookie", "headers" => "header",
+      "json" => "json", "get_json()" => "json", "json.loads()" => "json",
     }
+
+    private def request_fields(syntax : Noir::PythonSourceIndex, json_helpers : Array(Noir::PythonSourceIndex::Call)? = nil) : Array(Param)
+      Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES, json_helpers: json_helpers)
+        .map { |name, type| Param.new(name, "", type) }
+    end
 
     @file_content_cache = Hash(::String, ::String).new
     @parsers = Hash(::String, PythonParser).new
@@ -94,7 +94,8 @@ module Analyzer::Python
     end
 
     private def extract_request_params(lines : Array(::String), method : ::String, path : ::String?) : Array(Param)
-      extract_request_params(lines)
+      return [] of Param unless lines.any?(&.includes?("request"))
+      request_fields(Noir::PythonSourceIndex.parse(lines.join('\n')))
     end
 
     private def split_python_call_args(args_str : ::String) : Array(::String)

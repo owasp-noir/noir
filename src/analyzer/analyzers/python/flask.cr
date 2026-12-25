@@ -3,6 +3,7 @@ require "../../../miniparsers/python_route_extractor"
 require "../../../miniparsers/python_route_extractor_ts"
 require "../../engines/python_engine"
 require "./flask_family"
+require "./flask_reqparse"
 require "../../../utils/worker_threads"
 require "../../../utils/python_mro"
 require "../../../tagger/framework_taggers/python/python_auth_access"
@@ -10,6 +11,7 @@ require "../../../tagger/framework_taggers/python/python_auth_access"
 module Analyzer::Python
   class Flask < PythonEngine
     include FlaskFamily
+    include FlaskReqparse
     analyzer_for "python_flask"
 
     alias Registration = Noir::PythonSourceIndex::Call
@@ -80,6 +82,7 @@ module Analyzer::Python
       # Flask / Blueprint / Api instance name -> URL prefix, for this file.
       getter api_instances : Hash(::String, ::String)
       getter view_assignments = Hash(::String, ::String).new
+      getter class_view_candidates = Set(::String).new
       property import_map_cache : Hash(::String, Tuple(::String, Int32))? = nil
       # Whether a `routes=` keyword can occur anywhere in the file.
       getter docstring_flags : Array(Bool) { Helper.docstring_line_flags(@lines) }
@@ -124,6 +127,11 @@ module Analyzer::Python
       restful = syntax.imports.any? { |item| item.target.split('.').first.in?("flask_restx", "flask_restful") }
       registrars = Set{"add_resource"}
       syntax.calls.each do |call|
+        # A registration inside a function can see a module binding
+        # below its definition. Collect candidates before resolving views.
+        if call.name == "as_view"
+          call.binding.try { |name| fs.class_view_candidates << name }
+        end
         next unless call.name == "add_resource" && (owner = call.scope) && (function = syntax.function_rows[owner]?)
         registrars << function.name if function.params.first(2).map(&.name) == %w[self resource]
       end
@@ -455,6 +463,10 @@ module Analyzer::Python
     # before the use, or the only module-level one when a top-level
     # function neither binds nor takes it.
     private def scoped_view_binding(fs : SourceScan, name : ::String, line_index : Int32) : ::String?
+      # Checking every source line for each ordinary function view makes
+      # a file of add_url_rule calls quadratic. Only as_view assignments
+      # can satisfy this lookup. Candidates still need the scope checks.
+      return unless fs.class_view_candidates.includes?(name)
       scope = Noir::PythonCallBindings.enclosing_scope(fs.lines, line_index, fs.docstring_flags)
       bindings = Noir::PythonCallBindings.bindings(fs.lines, name, scope, fs.docstring_flags)
       if scope && bindings.empty?
@@ -645,8 +657,11 @@ module Analyzer::Python
         end
       end
 
-      fn_codeblock = fn_def_index.nil? ? nil : parse_code_block(fn_lines[fn_def_index..])
-      fn_codeblock_lines = fn_codeblock.nil? ? [] of ::String : fn_codeblock.split("\n")
+      fn_codeblock_lines = if fn_def_index && (function = python_syntax(fn_lines).function_rows[fn_def_index]?)
+                             fn_lines[fn_def_index..function.end_row]
+                           else
+                             [] of ::String
+                           end
 
       fn_methods = [] of ::String
       fn_methods_match = args_str.match /methods=[\[\(](.*?)[\]\)]/m
@@ -660,15 +675,15 @@ module Analyzer::Python
 
       fn_methods.each do |m|
         fn_details = Details.new(PathInfo.new(fs.path, line_index + 1))
-        fn_params = handler_request_params(fn_codeblock_lines, m)
+        fn_params = handler_request_params(fn_codeblock_lines, m, fn_path)
         endpoint = Endpoint.new(route_path, m, fn_params)
         endpoint.details = fn_details
         endpoint.handler = handler_at(fn_lines, fn_def_index, fn_path) if fn_def_index
 
-        unless fn_codeblock.nil? || fn_def_index.nil?
+        if fn_def_index && callees_needed?
           push_callees_from(
             endpoint,
-            fn_codeblock,
+            fn_codeblock_lines.join('\n'),
             fn_def_index,
             fn_path,
             definition_base_path: python_base_path_for(fn_path),
@@ -1833,25 +1848,29 @@ module Analyzer::Python
       view_arg.matches?(DOTTED_REFERENCE_RE) ? view_arg : ""
     end
 
-    # Request params the handler body reads through code it calls, judged
-    # by that code's definition: a project function it calls by name that
-    # reads `request.*` itself (redash's `order_results` reading
-    # `request.args["order"]`), a helper handed the JSON body with a tuple
-    # of key names that it reads or tests (`require_fields(req, ("a",))`,
-    # funcy's `project(req, keys)`), and the fields of a WTForms form bound
-    # to `request.form`. One hop: the helper's own calls are not followed.
-    private def indirect_request_params(codeblock_lines : Array(::String), path : ::String) : Array(Param)
-      params = [] of Param
-      body = codeblock_lines.join("\n")
-      syntax = Noir::PythonSourceIndex.parse(body)
-      json_vars = json_variable_names(syntax)
-      helper_request_params(body, path, 0, Set(Tuple(::String, Int32)).new, params)
+    # Use the same syntax for direct reads, helper calls, forms and
+    # reqparse. The JSON helper list contains only calls reached with
+    # a live request-body binding and a literal key collection.
+    private def extract_request_params(lines : Array(::String), method : ::String, path : ::String?) : Array(Param)
+      syntax = Noir::PythonSourceIndex.parse(lines.join('\n'))
+      return request_fields(syntax) unless path
+      helpers = [] of Noir::PythonSourceIndex::Call if syntax.calls.any? { |call| call.args[1]?.try(&.strings) }
+      params = request_fields(syntax, helpers)
+      helpers.try &.each do |call|
+        next unless reads_listed_keys?(path, call.callee)
+        call.args[1].strings.try &.each { |key| params << Param.new(key, "", "json") }
+      end
+      return params if syntax.calls.empty?
+      helper_request_params(syntax, path, 0, Set(Tuple(::String, Int32)).new, params)
+      reqparse_params(syntax, path, method, params)
+      form_request_params(syntax, path, params)
+      params
+    end
+
+    private def form_request_params(syntax : Noir::PythonSourceIndex, path : ::String, params : Array(Param)) : Nil
       forms = Set(::String).new
       syntax.calls.each do |call|
         first = call.args.first?.try(&.value)
-        if first && json_vars.includes?(first) && (keys = call.args[1]?.try(&.strings)) && reads_listed_keys?(path, call.callee)
-          keys.each { |key| params << Param.new(key, "", "json") }
-        end
         if call.argument(0, "formdata").try(&.value) == "request.form"
           forms << call.callee
         elsif !call.keyword("formdata") && !first.try(&.starts_with?("request.")) && call.name[0]?.try(&.uppercase?) && flask_form?(path, call.callee)
@@ -1862,94 +1881,38 @@ module Analyzer::Python
         form_lines, class_index, form_path = class_definition(path, form) || next
         # The fields of the form and of the project forms it inherits.
         class_view_chain(form_path, form_lines, class_index).each do |link|
-          Noir::PythonSourceIndex.parse(link.lines.join("\n")).calls.each do |call|
+          python_syntax(link.lines).calls.each do |call|
             next unless call.scope == link.def_index && call.name.ends_with?("Field")
             call.binding.try { |field| params << Param.new(field, "", "form") }
           end
         end
       end
-      params
     end
 
-    REQPARSE_RECEIVER_RE = /\b((?:self\.)?[A-Za-z_]\w*)\.parse_args\s*\(/
-    # reqparse `location=` -> param type (`values` is args on GET, form else).
-    REQPARSE_LOCATIONS = {"args" => "query", "form" => "form", "files" => "form", "json" => "json",
-                          "headers" => "header", "cookies" => "cookie"}
-    @reqparse_binding_res = Hash(::String, Regex).new
-    @module_reqparse_args = Hash(Tuple(::String, ::String), Array(Tuple(::String, Array(::String)))?).new
+    @helper_syntax = Hash(Tuple(::String, Int32), Noir::PythonSourceIndex).new
 
-    # flask-restful / flask-restx `reqparse` arguments a handler reads with
-    # `<parser>.parse_args()`, the parser built in the handler, at module
-    # level (in `path` or imported) or as `self.<parser>` in the class. An
-    # argument without `location=` is a query param on GET, JSON otherwise.
-    private def reqparse_params(codeblock_lines : Array(::String), path : ::String, method : ::String) : Array(Param)
-      params = [] of Param
-      return params unless codeblock_lines.any?(&.includes?(".parse_args("))
-      # Dedented, so the syntax tree reads the handler's own calls.
-      margin = codeblock_lines.reject(&.blank?).min_of? { |line| line.size - line.lstrip.size } || 0
-      body = codeblock_lines.map { |line| line.blank? ? "" : line[margin..] }.join("\n")
-      body.scan(REQPARSE_RECEIVER_RE) do |match|
-        receiver = match[1]
-        arguments = reqparse_arguments(body, receiver) || module_reqparse_arguments(path, receiver) || next
-        arguments.each do |name, locations|
-          types = locations.empty? ? [method == "GET" ? "query" : "json"] : locations.compact_map { |location| location == "values" ? (method == "GET" ? "query" : "form") : REQPARSE_LOCATIONS[location]? }
-          types.uniq.each { |type| params << Param.new(name, "", type) }
-        end
-      end
-      params
-    end
-
-    # {wire name, locations} of each `add_argument` on `receiver` in
-    # `source`, or nil when `source` does not bind `receiver` to a
-    # `RequestParser(...)`, `<api>.parser()` or `<parser>.copy()` (whose
-    # arguments it inherits).
-    private def reqparse_arguments(source : ::String, receiver : ::String, depth : Int32 = 0) : Array(Tuple(::String, Array(::String)))?
-      binding_re = @reqparse_binding_res[receiver] ||=
-        /^[ \t]*#{Regex.escape(receiver)}[ \t]*(?::[^=\n]*)?=[ \t]*(?:[\w.]*RequestParser[ \t]*\(|[\w.]+\.parser[ \t]*\(|((?:self\.)?[A-Za-z_]\w*)\.copy[ \t]*\()/m
-      binding = source.match(binding_re) || return
-      arguments = [] of Tuple(::String, Array(::String))
-      if (parent = binding[1]?) && depth < 3
-        reqparse_arguments(source, parent, depth + 1).try { |inherited| arguments.concat(inherited) }
-      end
-      Noir::TreeSitterPythonRouteExtractor.extract_attribute_calls(source, ["add_argument"]).each do |call|
-        next unless call.receiver == receiver && call.literals.includes?("#0")
-        locations = call.keywords["location"]?.try(&.scan(/\w+/).map(&.[0])) || [] of ::String
-        arguments << {call.args[0], locations}
-      end
-      arguments
-    end
-
-    # A parser declared at module level in `path` or in the module it is
-    # imported from; `self.<parser>` is read off the whole file.
-    # Classes in the same file share parser arguments for identical `self.<parser>` names.
-    private def module_reqparse_arguments(path : ::String, receiver : ::String) : Array(Tuple(::String, Array(::String)))?
-      file, name = receiver.starts_with?("self.") ? {path, receiver} : imported_declaration(path, receiver) || {path, receiver}
-      key = {file, name}
-      return @module_reqparse_args[key] if @module_reqparse_args.has_key?(key)
-      source = if name.starts_with?("self.")
-                 fetch_file_content(file)
-               else
-                 fold_python_continuations(fetch_file_lines(file)).reject { |line| line.empty? || line[0].ascii_whitespace? }.join("\n")
-               end
-      @module_reqparse_args[key] = reqparse_arguments(source, name)
-    end
-
-    # `request.*` reads in the functions the `def` in `source` (in `path`)
+    # `request.*` reads in the functions the handler in `path`
     # calls by name, and in theirs: two hops, so a module's thin wrapper
     # over a shared helper (`order_results` → `base.order_results`) still
     # counts. Calls are read off the syntax tree, so a name in a comment or
     # string, or the `def` line itself, is not a call.
-    private def helper_request_params(source : ::String, path : ::String, depth : Int32,
+    private def helper_request_params(syntax : Noir::PythonSourceIndex, path : ::String, depth : Int32,
                                       seen : Set(Tuple(::String, Int32)), params : Array(Param)) : Nil
-      margin = source.size - source.lstrip.size
-      source = source.lines.map { |line| line.lchop(line[0, Math.min(margin, line.size - line.lstrip.size)]) }.join('\n') if margin > 0
-      Noir::PythonCalleeExtractor.calls_in(source).each do |name, _|
-        next if name.includes?('.')
+      syntax.calls.each do |call|
+        name = call.callee
+        next unless call.receiver.empty? && name.matches?(/\A[A-Za-z_]\w*\z/)
+        next if name.starts_with?("__") || Noir::PythonCalleeExtractor::BUILTINS.includes?(name)
         next unless target = function_definition(path, name)
-        next unless seen.add?({target[2], target[1]})
-        helper_source = parse_code_block(target[0][target[1]..]) || next
-        params.concat(extract_request_params(helper_source.lines)) if helper_source.includes?("request.")
-        helper_request_params(helper_source, target[2], depth + 1, seen, params) if depth < 1
+        lines, row, file = target
+        key = {file, row}
+        next unless seen.add?(key)
+        unless helper = @helper_syntax[key]?
+          declaration = python_syntax(lines).function_rows[row]? || next
+          helper = Noir::PythonSourceIndex.parse(lines[row..declaration.end_row].join('\n'))
+          Noir::ExtractionResultCache.store_capped(@helper_syntax, key, helper, 256)
+        end
+        params.concat(request_fields(helper))
+        helper_request_params(helper, file, depth + 1, seen, params) if depth < 1
       end
     end
 
@@ -2023,59 +1986,6 @@ module Analyzer::Python
         key = loop[1]
         helper_body.matches?(/\b#{key}\s+(?:not\s+)?in\s+#{mapping}\b|\b#{mapping}\s*\[\s*#{key}\s*\]|\b#{mapping}\.get\(\s*#{key}\b/)
       end
-    end
-
-    # Names bound to the request's JSON body in `codeblock_lines`.
-    private def json_variable_names(syntax : Noir::PythonSourceIndex) : Array(::String)
-      names = syntax.assignments.compact_map do |assignment|
-        assignment.name if assignment.receiver == "request.json" || assignment.receiver.starts_with?("request.get_json(")
-      end
-      syntax.calls.each do |call|
-        next unless call.callee == "json.loads"
-        value = call.argument(0, "s").try(&.reference)
-        next unless value.in?("request.get_data", "request.data")
-        call.binding.try { |binding| names << binding }
-      end
-      names.uniq!
-    end
-
-    private def extract_request_params(lines : Array(::String), method : ::String, path : ::String?) : Array(Param)
-      params = extract_request_params(lines)
-      if path
-        params.concat indirect_request_params(lines, path)
-        params.concat reqparse_params(lines, path, method)
-      end
-      params
-    end
-
-    # Extracts request parameters from a code block by detecting JSON variable
-    # assignments and scanning for request.field access patterns.
-    private def extract_request_params(codeblock_lines : Array(::String)) : Array(Param)
-      body = codeblock_lines.join("\n")
-      syntax = Noir::PythonSourceIndex.parse(body)
-      aliases = {} of ::String => ::String
-      json_variable_names(syntax).each { |name| aliases[name] = "json" }
-      syntax.assignments.each do |assignment|
-        receiver = assignment.receiver.partition(".to_dict(").first
-        next unless receiver.starts_with?("request.")
-        if field = REQUEST_PARAM_FIELDS[receiver.lchop("request.")]?
-          aliases[assignment.name] = field[1]
-        end
-      end
-      params = [] of Param
-      if body.includes?("get_json")
-        Noir::TreeSitterPythonRouteExtractor.extract_request_params(body, "request", direct_json_method: "get_json").each do |name, type|
-          params << Param.new(name, "", type) if type == "json"
-        end
-      end
-      syntax.reads.each do |read|
-        type = aliases[read.receiver]?
-        if read.receiver.starts_with?("request.")
-          type = REQUEST_PARAM_FIELDS[read.receiver.lchop("request.")]?.try(&.[1])
-        end
-        params << Param.new(read.key, "", type) if type
-      end
-      params
     end
 
     # Extracts parameters from the decorator
