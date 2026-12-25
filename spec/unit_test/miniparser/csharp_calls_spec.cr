@@ -3,6 +3,13 @@ require "../../../src/miniparsers/csharp_calls"
 require "../../../src/miniparsers/csharp_branches"
 
 describe Noir::CSharpDeclParser do
+  it "reads raw strings with matching quote counts and rejects expressions" do
+    Noir::CSharpDecl.literal(%q(""""a"""b"""")).should eq(%q(a"""b))
+    Noir::CSharpDecl.literal(%q("""/가""")).should eq("/가")
+    Noir::CSharpDecl.literal(%q("""/a""" + """b""")).should be_nil
+    Noir::CSharpDecl.literal(%q("""/a"")).should be_nil
+  end
+
   it "indexes named and generic calls across lines, ignoring comments and strings" do
     source = <<-CS
       // group.MapGet("/ignored", f);

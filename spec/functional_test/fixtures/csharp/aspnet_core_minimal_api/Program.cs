@@ -18,7 +18,7 @@ var app = builder.Build();
 /// </example>
 // app.MapPost("/commented-out", () => Results.Ok());
 
-app.MapGet("/users", () => Results.Ok());
+app.MapGet("""/users""", () => Results.Ok());
 app.MapGet("/users/{id:int}", (int id) => Results.Ok(id));
 app.MapPost("/users", (CreateUserRequest req) => Results.Created($"/users/{req.Name}", req));
 app.MapPut("/users/{id}", (int id, UpdateUserRequest req) => Results.Ok(req));
@@ -86,6 +86,11 @@ static async Task<IResult> ReadWebhook(Microsoft.AspNetCore.Http.HttpContext con
 app.MapGet(
     handler: (string q) => Results.Ok(q),
     pattern: "/named");
+
+var example = """
+    var api = app.MapGroup("/example");
+    var v1 = api.MapGroup("/fake");
+    """;
 
 app.Run();
 

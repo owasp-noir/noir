@@ -448,22 +448,30 @@ module Analyzer::CSharp::MinimalApiSupport
   private def extract_map_group_prefixes(content : String, file : String, first_line : Int32) : Hash(String, RoutePart)
     prefixes = Hash(String, RoutePart).new
     line = first_line
-    content.split(';').each do |statement|
+    # Split at code semicolons only. A raw string can contain an entire
+    # second set of MapGroup assignments with the same variable names.
+    chars = content.chars
+    start = 0
+    Noir::CSharpLexer.new(content).masked_source.split(';').each do |code|
       statement_line = line
-      line += statement.count('\n')
+      line += code.count('\n')
+      offset = start
+      start += code.size + 1
+      next unless code.includes?("ApiVersion") || code.includes?("MapGroup")
+      statement = chars[offset, code.size].join
       if statement.includes?("ApiVersion") && (call = statement.match(/\A\s*(\w+)\s*\.\s*(?:Has(?:Deprecated)?ApiVersion|WithApiVersionSet|IsApiVersionNeutral)\s*\(/))
         if group = prefixes[call[1]]?
           prefixes[call[1]] = group.copy_with(versioned: version_metadata(Noir::CSharpLexer.new(statement).masked_source))
         end
       end
-      next unless statement.includes?("=") && statement.includes?("MapGroup")
+      next unless code.includes?("=") && code.includes?("MapGroup")
 
       left, right = statement.split("=", 2)
       variable = left.strip.split(/\s+/).last?
       next unless variable && variable.matches?(/^[A-Za-z_][A-Za-z0-9_]*$/)
 
       parent_prefix = RoutePart.new
-      if parent_match = right.match(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*MapGroup\s*\(/)
+      if parent_match = code.partition('=').last.match(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*MapGroup\s*\(/)
         parent_prefix = prefixes[parent_match[1]]? || RoutePart.new
       end
 

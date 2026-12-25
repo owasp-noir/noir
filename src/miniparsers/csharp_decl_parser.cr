@@ -196,7 +196,18 @@ module Noir
 
     def self.literal(text : String) : String?
       text = text.strip
-      if m = text.match(LITERAL_RE)
+      if text.starts_with?(%("""))
+        # Single-line raw strings use a fence of three or more quotes.
+        width = 3
+        while text.byte_at?(width) == '"'.ord
+          width += 1
+        end
+        return if text.bytesize < width * 2 || text.includes?('\n') || text.includes?('\r')
+        fence = text.byte_slice(0, width)
+        return unless text.ends_with?(fence)
+        body = text.byte_slice(width, text.bytesize - width * 2)
+        body unless body.includes?(fence) || body.ends_with?('"')
+      elsif m = text.match(LITERAL_RE)
         m[1].gsub(/\\(.)/) { |_, esc| esc[1] }
       elsif m = text.match(VERBATIM_RE)
         m[1].gsub("\"\"", "\"")
