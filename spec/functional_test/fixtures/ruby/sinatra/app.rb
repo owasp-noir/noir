@@ -87,7 +87,7 @@ namespace "/admin" do
     params[:since]
   end
 end
-get "/files/*" do
+get "/files" "/*" do
   params[:splat]
   params[:real]
 end

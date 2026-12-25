@@ -198,6 +198,14 @@ module Noir
       case kind
       when "string", "delimited_symbol"
         RubyStringLiteral.static_value(node, source)
+      when "chained_string"
+        String.build do |io|
+          TS.each_named_child(node) do |part|
+            next if TS.node_type(part) == "comment"
+            return unless TS.node_type(part) == "string"
+            io << (RubyStringLiteral.static_value(part, source) || return)
+          end
+        end
       when "simple_symbol"
         TS.node_text(node, source).lchop(':')
       when "bare_symbol", "bare_string", "hash_key_symbol"
@@ -223,6 +231,7 @@ module Noir
               else
                 RubySourceIndex.literal(node, source)
               end
+      kind = "string" if kind == "chained_string" && value
       elements = nil.as(Array(Argument)?)
       if kind.in?("array", "hash", "pair", "string_array", "symbol_array")
         elements = [] of Argument
