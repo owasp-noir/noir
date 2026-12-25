@@ -14,6 +14,8 @@ module Analyzer::Go
     # Struct field types that hold a router (`s.router.GET(...)`).
     ROUTER_TYPES = {IMPORT_MARKER => %w[Engine RouterGroup IRouter IRoutes]}
 
+    STATIC_METHODS = %w[Static StaticFile StaticFileFS]
+
     def analyze
       # Source Analysis
       public_dirs = [] of (Hash(String, String))
@@ -44,7 +46,7 @@ module Analyzer::Go
       field_prefixes = BuilderFieldIndex.new
       builder_prefixes_by_dir = resolve_router_builder_prefixes(file_contents, package_groups, BUILDER_TYPES, uncalled, router_fields, field_prefixes)
       package_paths = file_contents.keys.group_by { |file| File.dirname(file) }
-      each_framework_route_file(file_contents, framework_dirs, ["Handle", "Static"]) do |path, content, dir|
+      each_framework_route_file(file_contents, framework_dirs, ["Handle", "Match"] + STATIC_METHODS) do |path, content, dir|
         lines = GoEngine.strip_comments(content).lines
         last_endpoints = [] of Endpoint
 
@@ -78,13 +80,14 @@ module Analyzer::Go
         ts_routes = Noir::TreeSitterGoRouteExtractor.extract_routes(content, cross_file_groups, handle_method: "Handle",
           handle_many_methods: ["Match"], string_seed: string_seed, router_fields: receivers,
           package_sources: package_paths[dir].compact_map { |other| file_contents[other] unless other == path },
-          method_values: true)
+          method_values: true, static_methods: STATIC_METHODS)
         if fields = field_prefixes[dir]?
           ts_routes = Noir::TreeSitterGoRouteExtractor.place_field_routes(content, ts_routes, fields)
         end
         # A helper's routes on a group no call site gave a readable prefix (#3567).
-        unread = unread_builder_routes(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups, "Handle", string_seed)
+        unread = unread_builder_routes(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups, "Handle", string_seed, static_methods: STATIC_METHODS)
         ts_routes.map! { |r| unread.includes?({r.line, r.path}) ? r.unresolve_prefix! : r } unless unread.empty?
+        take_static_mounts(ts_routes, path, public_dirs, suppress_ranges)
         routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
         ts_routes.each do |r|
           routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route
@@ -110,25 +113,6 @@ module Analyzer::Go
           imported_functions: import_path_function_bodies,
           imported_methods: import_path_method_bodies
         )
-
-        # Gin uses `r.Static("/url", "./dir")`. Pick these up
-        # in a single tree-sitter pass up front; downstream
-        # `resolve_public_dirs` still expects the legacy hash
-        # shape, so we convert here.
-        Noir::TreeSitterGoRouteExtractor.extract_simple_statics(content).each do |sp|
-          public_dirs << static_dir_entry(path, sp.url_prefix, sp.disk_path)
-        end
-
-        # StaticFile / StaticFileFS register a single file URL —
-        # emit the route directly. Do not feed them through
-        # resolve_public_dirs (directory glob), which drops "/"
-        # prefixes and skips common media extensions like .ico.
-        ["StaticFile", "StaticFileFS"].each do |mn|
-          Noir::TreeSitterGoRouteExtractor.extract_simple_statics(content, method_name: mn).each do |sp|
-            sf_details = Details.new(PathInfo.new(path, sp.line + 1))
-            result << Endpoint.new(sp.url_prefix, "GET", sf_details)
-          end
-        end
 
         # The lines credited to `last_endpoint` since their route, read as one
         # body when the next route starts (or the file ends).
@@ -187,7 +171,8 @@ module Analyzer::Go
         # Each expanded endpoint's lines are read as one body (keyed by its
         # params array, which every copy of the struct shares).
         builder_bodies = Hash(UInt64, Tuple(Endpoint, Array(String))).new
-        expand_router_builders(content, path, expand_builders, callees_by_route, named, "Handle", string_seed: string_seed, any_verbs: ANY_VERBS) do |line, ep|
+        expand_router_builders(content, path, expand_builders, callees_by_route, named, "Handle", string_seed: string_seed, any_verbs: ANY_VERBS,
+          static_methods: STATIC_METHODS, public_dirs: public_dirs) do |line, ep|
           (builder_bodies[ep.params.object_id] ||= {ep, [] of String})[1] << line
         end
         builder_bodies.each_value { |(ep, body_lines)| add_gin_body_params(body_lines, path, [ep], resolver) }
@@ -196,7 +181,7 @@ module Analyzer::Go
         named.each_bound_body(direct_only: true) { |file, body_lines, eps| add_binding_params(body_lines, file, eps, resolver) }
       end
 
-      resolve_public_dirs(public_dirs)
+      resolve_public_dirs(public_dirs, STATIC_GET_HEAD)
 
       result
     end

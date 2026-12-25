@@ -2,7 +2,7 @@
 # that reaches it, instead of any same-named binding in the package.
 module Noir::TreeSitterGoRouteExtractor
   # Seeded by an analyzer whose string map holds package-level bindings
-  # only (chi). An identifier is then read from the declaration in scope at
+  # only (chi and static mounts). An identifier is then read from the declaration in scope at
   # its use: `base := cfg.Load().BasePath + "/v1"` keeps its literal tail
   # for `r.Route(base, ...)`, and `base := "/lita"` in another function no
   # longer stands in for it. Package constants and variables, other
@@ -108,6 +108,7 @@ module Noir::TreeSitterGoRouteExtractor
       LexicalBinding.new(statement, lexical_value(LexicalAST.field(statement, "right"), index, LexicalAST.named_arg_count(left)))
     when "var_declaration", "const_declaration", "var_spec_list"
       found = nil
+      previous = nil
       LexicalAST.each_named_child(statement) do |spec|
         case LexicalAST.node_type(spec)
         when "var_spec", "const_spec"
@@ -115,8 +116,13 @@ module Noir::TreeSitterGoRouteExtractor
           LexicalAST.each_named_child(spec) do |id|
             names << LexicalAST.node_text(id, source) if LexicalAST.node_type(id) == "identifier"
           end
+          value = LexicalAST.field(spec, "value")
+          if LexicalAST.node_type(spec) == "const_spec"
+            value ||= previous
+            previous = value
+          end
           if index = names.index(name)
-            found = LexicalBinding.new(spec, lexical_value(LexicalAST.field(spec, "value"), index, names.size))
+            found = LexicalBinding.new(spec, lexical_value(value, index, names.size))
           end
         when "var_spec_list"
           statement_binding(spec, name, source).try { |binding| found = binding }
@@ -128,7 +134,7 @@ module Noir::TreeSitterGoRouteExtractor
 
   private def lexical_index(list : LibTreeSitter::TSNode, name : String, source : String) : Int32?
     index = 0
-    LexicalAST.each_named_child(list) do |id|
+    LexicalAST.each_named_arg(list) do |id|
       return index if LexicalAST.node_type(id) == "identifier" && LexicalAST.node_text(id, source) == name
       index += 1
     end
@@ -139,7 +145,7 @@ module Noir::TreeSitterGoRouteExtractor
   private def lexical_value(list : LibTreeSitter::TSNode?, index : Int32, names : Int32) : LibTreeSitter::TSNode?
     return unless list && LexicalAST.named_arg_count(list) == names
     position = 0
-    LexicalAST.each_named_child(list) do |expr|
+    LexicalAST.each_named_arg(list) do |expr|
       return expr if position == index
       position += 1
     end

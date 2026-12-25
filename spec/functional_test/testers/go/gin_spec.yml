@@ -1,5 +1,5 @@
 fixture: fixtures/go/gin/
-counts: {techs: 1, endpoints: 22}
+counts: {techs: 1, endpoints: 24}
 endpoints:
   - url: "/ping"
     method: "GET"
@@ -90,3 +90,5 @@ endpoints:
   # server.go: StaticFile single-file registration
   - url: "/favicon.ico"
     method: "GET"
+  - {url: "/public/secret.html", method: "HEAD"}
+  - {url: "/favicon.ico", method: "HEAD"}

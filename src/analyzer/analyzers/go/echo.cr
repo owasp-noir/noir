@@ -10,7 +10,6 @@ module Analyzer::Go
     ROUTER_TYPES = {IMPORT_MARKER => %w[Echo Group]}
     # Mounts a group registers as `g.prefix + path`, the way it does a verb.
     STATIC_METHODS = %w[Static File]
-    STATIC_VERBS   = STATIC_METHODS.map(&.upcase)
 
     def analyze
       # Source Analysis
@@ -64,7 +63,9 @@ module Analyzer::Go
           route.prefix_heuristic = true if by_name.includes?(key)
           route
         end unless unread.empty? && by_name.empty?
-        static_routes, ts_routes = ts_routes.partition { |route| STATIC_VERBS.includes?(route.verb) }
+        expand_builders = router_builder_expansions(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups)
+        suppress_ranges = expand_builders.map { |_, rb, _| rb.start_row..rb.end_row }
+        take_static_mounts(ts_routes, path, public_dirs, suppress_ranges)
         routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
         ts_routes.each do |r|
           routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route
@@ -73,8 +74,6 @@ module Analyzer::Go
 
         # Echo takes `GET(path, h, m...)`: the handler comes first.
         named = go_named_handler(content, path, ts_routes, named_scope, handler_first: true)
-        expand_builders = router_builder_expansions(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups)
-        suppress_ranges = expand_builders.map { |_, rb, _| rb.start_row..rb.end_row }
 
         # Resolve 1-hop callees for every route in this file.
         # Inline-closure handlers walk in place; bare
@@ -93,17 +92,6 @@ module Analyzer::Go
           imported_functions: import_path_function_bodies,
           imported_methods: import_path_method_bodies
         )
-
-        # `e.Static("/url", "./dir")` — same shape as Gin/Fiber/etc. — and
-        # `e.File("/url", "disk/path")`, a single-file static route. A group
-        # receiver's prefix is applied where the verb path reads it.
-        STATIC_METHODS.each do |method_name|
-          Noir::TreeSitterGoRouteExtractor.extract_simple_statics(content, method_name: method_name).each do |sp|
-            group_static_urls(sp, method_name.upcase, static_routes, content, expand_builders, string_seed).each do |url|
-              public_dirs << static_dir_entry(path, url, sp.disk_path)
-            end
-          end
-        end
 
         # The lines credited to `last_endpoints` since their route, read as
         # one body when the next route starts (or the file ends).
@@ -145,7 +133,8 @@ module Analyzer::Go
         add_echo_body_params(segment, path, last_endpoints, resolver)
 
         builder_bodies = Hash(UInt64, Tuple(Endpoint, Array(String))).new
-        expand_router_builders(content, path, expand_builders, callees_by_route, named, "Add", string_seed: string_seed, literal_join: true) do |line, ep|
+        expand_router_builders(content, path, expand_builders, callees_by_route, named, "Add", string_seed: string_seed, literal_join: true,
+          static_methods: STATIC_METHODS, public_dirs: public_dirs) do |line, ep|
           (builder_bodies[ep.params.object_id] ||= {ep, [] of String})[1] << line
         end
         builder_bodies.each_value { |(ep, body_lines)| add_echo_body_params(body_lines, path, [ep], resolver) }
@@ -157,31 +146,6 @@ module Analyzer::Go
       resolve_public_dirs(public_dirs)
 
       result
-    end
-
-    # The URLs a static mount serves: under the group prefix its receiver
-    # gives a verb on the same line (once per call-site prefix inside a
-    # router-builder helper), when every such prefix is read in full.
-    # Otherwise the path as written, as for the root router.
-    private def group_static_urls(sp, verb, static_routes, content, expansions, string_seed) : Array(String)
-      fallback = [sp.url_prefix]
-      if expansion = expansions.find { |_, rb, _| rb.start_row <= sp.line <= rb.end_row }
-        fn, rb, pset = expansion
-        routes = pset.map do |prefix|
-          Noir::TreeSitterGoRouteExtractor.extract_routes_from_function(content, fn, {rb.param => prefix},
-            handle_method: "Add", string_seed: string_seed, literal_join: true, static_methods: STATIC_METHODS)
-        end
-      else
-        routes = [static_routes]
-      end
-      urls = routes.map do |found|
-        found = found.select { |r| r.line == sp.line && r.verb == verb && r.raw_path == sp.url_prefix }
-        return fallback unless found.size == 1
-        route = found.first
-        return fallback if route.prefix_unresolved? || route.prefix_heuristic? || (sp.url_prefix.empty? && route.path == "/")
-        route.path
-      end
-      urls.uniq
     end
 
     private def add_echo_body_params(lines, file, eps, resolver)

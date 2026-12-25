@@ -1,0 +1,24 @@
+fixture: fixtures/go/gin_static_mounts/
+counts: {techs: 1, endpoints: 21}
+endpoints:
+  - {url: /api/assets/index.txt, method: GET}
+  - {url: /api/manual, method: GET}
+  - {url: /v2/archive, method: GET}
+  - {url: /one/docs/index.txt, method: GET}
+  - {url: /two/docs/index.txt, method: GET}
+  - {url: /one/readme, method: GET}
+  - {url: /two/readme, method: GET}
+  - {url: /only, method: GET}
+  - {url: /fs-only, method: GET}
+  - {url: /health, method: GET, params: [{name: mode, type: query}]}
+  - {url: /both, method: GET, params: [{name: X-Source, type: header}]}
+  - {url: /both, method: POST, params: [{name: X-Source, type: header}]}
+  - {url: "/api/assets/index.txt", method: "HEAD"}
+  - {url: "/api/manual", method: "HEAD"}
+  - {url: "/v2/archive", method: "HEAD"}
+  - {url: "/one/docs/index.txt", method: "HEAD"}
+  - {url: "/two/docs/index.txt", method: "HEAD"}
+  - {url: "/one/readme", method: "HEAD"}
+  - {url: "/two/readme", method: "HEAD"}
+  - {url: "/only", method: "HEAD"}
+  - {url: "/fs-only", method: "HEAD"}

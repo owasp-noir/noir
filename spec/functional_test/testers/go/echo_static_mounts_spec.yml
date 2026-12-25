@@ -1,0 +1,7 @@
+fixture: fixtures/go/echo_static_mounts/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - {url: /left/doc/one.txt, method: GET}
+  - {url: /right/doc/two.txt, method: GET}
+  - {url: /right/manual, method: GET}
+  - {url: /left/literal, method: GET}

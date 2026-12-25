@@ -1251,6 +1251,8 @@ module Analyzer::Go
                                handlefunc_methods : Bool = false,
                                literal_join : Bool = false,
                                any_verbs : Array(String) = Noir::TreeSitterGoRouteExtractor::ANY_FAN_OUT_VERBS,
+                               static_methods : Array(String) = [] of String,
+                               public_dirs : Array(Hash(String, String))? = nil,
                                & : String, Endpoint ->)
       expansions.each do |fn, rb, pset|
         pset.each do |prefix|
@@ -1270,8 +1272,13 @@ module Analyzer::Go
           route_seeds.each do |route_seed|
             Noir::TreeSitterGoRouteExtractor.extract_routes_from_function(
               content, fn, {rb.param => prefix}, handle_method: handle_method, string_seed: route_seed,
-              group_method: group_method, handlefunc_methods: handlefunc_methods, literal_join: literal_join
+              group_method: group_method, handlefunc_methods: handlefunc_methods, literal_join: literal_join,
+              static_methods: static_methods
             ).each do |route|
+              if public_dirs && route.static_disk_path
+                collect_static_mount(route, path, public_dirs, emitted_to)
+                next
+              end
               details = go_route_details(route, path, content)
               if inherited = @builder_middleware[{File.dirname(path), fn, prefix}]?
                 details.code_paths.map! do |location|
@@ -1889,6 +1896,33 @@ module Analyzer::Go
       Noir::GoNamedHandler.path_slot?(url, name)
     end
 
+    # Remove mounts before handler attribution. A helper expanded under
+    # one or more prefixes emits its mounts in expand_router_builders.
+    private def take_static_mounts(routes, path, public_dirs, suppress_ranges, into emitted_to = result)
+      routes.reject! do |route|
+        next false unless route.static_disk_path
+        unless suppress_ranges.any?(&.includes?(route.line))
+          collect_static_mount(route, path, public_dirs, emitted_to)
+        end
+        true
+      end
+    end
+
+    private def collect_static_mount(route, path, public_dirs, emitted_to)
+      disk = route.static_disk_path || return
+      # If the receiver's prefix is uncertain, retain the original URL.
+      url = route.prefix_unresolved? || route.prefix_heuristic? ? route.raw_path : route.path
+      if {"STATICFILE", "STATICFILEFS"}.includes?(route.verb)
+        # Gin and Hertz register GET and HEAD even for a target absent
+        # from the scan (for instance an embedded filesystem).
+        STATIC_GET_HEAD.each do |verb|
+          emitted_to << Endpoint.new(url, verb, Details.new(PathInfo.new(path, route.line + 1)))
+        end
+      else
+        public_dirs << static_dir_entry(path, url, disk)
+      end
+    end
+
     def static_dir_entry(source_path : String, static_path : String, file_path : String) : Hash(String, String)
       {
         "static_path" => static_path,
@@ -1897,6 +1931,11 @@ module Analyzer::Go
       }
     end
 
+    # Gin, Fiber v2 and Hertz explicitly register both methods. Echo's
+    # static and single-file registrations only add GET.
+    STATIC_GET_HEAD = %w[GET HEAD]
+    STATIC_GET      = %w[GET]
+
     # A static mount's endpoint set is every file under its directory,
     # images, fonts and SVGs included. Those come from the walk's media list
     # (`CodeLocator#media_files`; the media filter keeps them out of the index);
@@ -1904,21 +1943,28 @@ module Analyzer::Go
     # skip the subtrees and `--exclude-path` entries the walk prunes. A
     # single-file target (`e.File("/robots.txt", "static/robots.txt")`) is
     # matched as is.
-    def resolve_public_dirs(public_dirs : Array(Hash(String, String)))
+    def resolve_public_dirs(public_dirs : Array(Hash(String, String)), verbs : Array(String) = STATIC_GET)
+      return if public_dirs.empty?
       media_files = CodeLocator.instance.media_files
+      # Helpers mounted under several prefixes share the same disk tree.
+      # Cache only matching files, preserving walk order for every URL.
+      targets = Hash(String, Array(String)).new
       public_dirs.each do |p_dir|
         full_path = resolve_public_dir_path(p_dir)
-        dir_prefix = full_path.ends_with?("/") ? full_path : "#{full_path}/"
+        files = targets.put_if_absent(full_path) do
+          paths = get_files_by_prefix(full_path)
+          dir_prefix = full_path.ends_with?("/") ? full_path : "#{full_path}/"
+          paths.select! { |path| path == full_path || path.starts_with?(dir_prefix) }
+          media_files.each do |path|
+            paths << path if path == full_path || path.starts_with?(dir_prefix)
+          end
+          paths
+        end
         static_url = p_dir["static_path"].chomp('/')
-        get_files_by_prefix(full_path).concat(media_files).each do |path|
-          # `get_files_by_prefix` matches any file starting with the prefix
-          # ("public" matches "public2"), so require a directory boundary.
-          next unless path == full_path || path.starts_with?(dir_prefix)
-          # A single file served at the root (`e.File("/", "index.html")`)
-          # leaves no path once the mount's trailing slash is chomped.
+        files.each do |path|
           url = "#{static_url}#{path.lchop(full_path)}"
           url = "/" if url.empty?
-          result << Endpoint.new(url, "GET", Details.new(PathInfo.new(path)))
+          verbs.each { |verb| result << Endpoint.new(url, verb, Details.new(PathInfo.new(path))) }
         end
       end
     end
