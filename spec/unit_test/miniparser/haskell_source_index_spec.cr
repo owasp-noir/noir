@@ -48,4 +48,19 @@ describe Noir::HaskellSourceIndex do
     syntax = Analyzer::Haskell::Helper.source_index("data Routes a = Routes\n  { field :: a :- \"}\" :> Get\n  }")
     syntax.record_body(0).try(&.[0].strip).should eq "field :: a :- \"}\" :> Get"
   end
+
+  it "keeps comment markers inside adjacent quasiquotes from swallowing real code" do
+    syntax = Analyzer::Haskell::Helper.source_index(<<-HS)
+      doc = [r|예시 -- text|] -- outside
+      get "/live" $ text "ok"
+      other = [r|{- data|]
+      get "/last" $ text "ok"
+      HS
+    syntax.lines[1].should contain("/live")
+    syntax.lines[3].should contain("/last")
+    syntax.text.should_not contain("outside")
+    bodies = [] of String
+    syntax.each_quasiquote { |_, body, _| bodies << body }
+    bodies.should eq ["예시 -- text", "{- data"]
+  end
 end
