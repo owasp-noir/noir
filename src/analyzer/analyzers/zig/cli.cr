@@ -49,7 +49,7 @@ module Analyzer::Zig
     YAZAP_SUBCMD_CODE_RE  = /(\w+)\s*=\s*\w+\.createCommand\s*\(/
     YAZAP_ADD_ARG_CODE_RE = /(\w+)\.addArg\s*\(\s*Arg\.(positional|booleanOption|singleValueOption)\s*\(/
 
-    MARKERS = /@import\s*\(\s*"cli"\s*\)|@import\s*\(\s*"clap"\s*\)|@import\s*\(\s*"args"\s*\)|@import\s*\(\s*"yazap"\s*\)|\b(?:std\.)?process\.argsAlloc\s*\(|\bclap\.(?:parseParamsComptime|parse)\b|\bcli\.(?:Command|App|Runner)\b/
+    MARKERS = /@import\s*\((?:\s|\/\/[^\n]*\n)*"(?:cli|clap|args|yazap)"(?:\s|\/\/[^\n]*\n)*\)|\b(?:std\.)?process\.argsAlloc\s*\(|\bclap\.(?:parseParamsComptime|parse)\b|\bcli\.(?:Command|App|Runner)\b/
     # Run evidence checks against comment/string-masked code. Imports are
     # resolved separately from the comment-stripped view because their module
     # names live inside string literals.
@@ -132,7 +132,7 @@ module Analyzer::Zig
             if m = code_line.match(YAZAP_ROOT_RE)
               yazap_cmd_urls[m[1]] = root_url
             elsif code_match = code_line.match(YAZAP_SUBCMD_CODE_RE)
-              source_fragment = comment_line[(code_match.begin(0) || 0)..]? || ""
+              source_fragment = syntax.call_text(index, code_match) || next
               if m = source_fragment.match(YAZAP_SUBCMD_RE)
                 if m[1] == code_match[1]
                   cmd_url = "#{root_url}/#{m[2]}"
@@ -142,7 +142,7 @@ module Analyzer::Zig
               end
             end
             if code_match = code_line.match(YAZAP_ADD_ARG_CODE_RE)
-              source_fragment = comment_line[(code_match.begin(0) || 0)..]? || ""
+              source_fragment = syntax.call_text(index, code_match) || next
               if m = source_fragment.match(YAZAP_ADD_ARG_RE)
                 if m[1] == code_match[1] && m[2] == code_match[2]
                   url = yazap_cmd_urls[m[1]]? || root_url
@@ -154,7 +154,7 @@ module Analyzer::Zig
             end
             if emit_env
               code_line.scan(GET_ENV_CODE_RE) do |env_call|
-                source_fragment = comment_line[(env_call.begin(0) || 0)..]? || ""
+                source_fragment = syntax.call_text(index, env_call) || next
                 if em = source_fragment.match(GET_ENV)
                   name = em[1]? || em[2]?
                   fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(name, "", "env")) if name

@@ -30,9 +30,6 @@ module Analyzer::Zig
     # is idiomatic. The `@"…"` alternative keeps that form from being dropped.
     ROUTE_RE  = /(\w+)\s*\.\s*(get|post|put|delete|head|patch|trace|options|connect|all)\s*\(\s*"(\/[^"]*)"\s*,\s*(@"[^"]*"|[A-Za-z_][\w.]*)/
     METHOD_RE = /(\w+)\s*\.\s*method\s*\(\s*"([^"]*)"\s*,\s*"(\/[^"]*)"\s*,\s*(@"[^"]*"|[A-Za-z_][\w.]*)/
-    # Route gate tolerates common Zig whitespace before route paths and group
-    # calls, as the route patterns themselves do.
-    ROUTE_SIGNAL_RE = /\(\s*"\/|\.group\s*\(/
 
     def analyze
       include_callee = callees_needed?
@@ -41,14 +38,9 @@ module Analyzer::Zig
         next unless path.ends_with?(".zig")
         next if Noir::ZigCalleeExtractor.vendored_framework_path?(base_relative_path(path))
         content = read_file_content(path)
-        # Route-bearing files don't always reference `httpz` literally — a
-        # common layout registers routes in a helper `fn group(router: *Foo)`
-        # whose file only imports an app-local `Router` alias (book-store's
-        # `api/category.zig`). Gate on a cheap routing signal (a `/…` string
-        # argument, or a `.group(` call) instead of the framework name so
-        # those files are still scanned. The analyzer only runs at all when
-        # the project is already detected as httpz.
-        next unless content.matches?(ROUTE_SIGNAL_RE)
+        # Helper files may not import httpz. Look for the path itself so
+        # a line comment between the opening parenthesis and path is harmless.
+        next unless content.includes?("\"/")
         process_file(path, content, include_callee)
       end
 

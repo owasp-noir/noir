@@ -1,5 +1,6 @@
 const std = @import("std");
-const yazap = @import("yazap");
+const yazap = @import( // command library
+    "yazap");
 const App = yazap.App;
 const Arg = yazap.Arg;
 
@@ -14,8 +15,10 @@ pub fn main() !void {
     try root_cmd.addArg(Arg.booleanOption("verbose", 'v', "Enable verbose output"));
     try root_cmd.addArg(Arg.positional("input", "Input file", null));
 
-    var build_cmd = app.createCommand("build", "Build the project");
-    try build_cmd.addArg(Arg.booleanOption("release", 'r', "Build in release mode"));
+    var build_cmd = app.createCommand( // subcommand
+        "build", "Build the project");
+    try build_cmd.addArg(Arg.booleanOption( // flag
+        "release", 'r', "Build in release mode"));
     try build_cmd.addArg(Arg.singleValueOption("output", 'o', "Output path"));
     try root_cmd.addSubcommand(build_cmd);
 
