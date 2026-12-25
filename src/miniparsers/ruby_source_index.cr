@@ -98,9 +98,9 @@ module Noir
 
     private def collect(node : LibTreeSitter::TSNode, source : String, ancestors : Array(Int32), scope : Int32?, in_method : Bool)
       kind = TS.node_type(node)
-      nesting = scope ? @scopes[scope].nesting : [] of String
-      owner = nesting.first? || ""
+      owner = scope ? @scopes[scope].name : ""
       if kind.in?("class", "module")
+        nesting = scope ? @scopes[scope].nesting : [] of String
         local = AST.field_text(node, "name", source)
         owner = local.starts_with?("::") || owner.empty? ? local.lchop("::") : "#{owner}::#{local}"
         superclass = AST.field_text(node, "superclass", source).lchop('<').strip
@@ -117,16 +117,21 @@ module Noir
       elsif kind == "scope_resolution"
         @constants << TS.node_text(node, source).lchop("::")
       elsif kind == "call"
-        args = AST.arguments(node).map { |arg| argument(arg, source) }
+        if list = TS.field(node, "arguments")
+          args = Array(Argument).new(LibTreeSitter.ts_node_named_child_count(list))
+          TS.each_named_arg(list) { |arg| args << argument(arg, source) }
+        else
+          args = [] of Argument
+        end
         block = TS.field(node, "block")
         body = block.try { |part| TS.field(part, "body") }
         receiver = TS.field(node, "receiver")
         collection = argument(receiver, source) if receiver && TS.node_type(receiver).in?("array", "string_array", "symbol_array", "hash")
         index = @calls.size
-        @calls << Call.new(AST.field_text(node, "method", source), TS.field(node, "receiver").try { |part| RubySourceIndex.receiver_name(part, source) }.to_s, args,
+        @calls << Call.new(AST.field_text(node, "method", source), receiver.try { |part| RubySourceIndex.receiver_name(part, source) }.to_s, args,
           line(node), LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i,
-          body.try { |part| TS.node_text(part, source) }, body.try { |part| line(part) } || line(node), ancestors, owner, parameters(block, source), scope, in_method, !block.nil?, collection)
-        ancestors = ancestors + [index]
+          body.try { |part| TS.node_text(part, source) }, body.try { |part| line(part) } || line(node), ancestors.dup, owner, parameters(block, source), scope, in_method, !block.nil?, collection)
+        ancestors << index
       elsif kind == "assignment"
         if (right = TS.field(node, "right")) && TS.node_type(right).in?("string", "simple_symbol", "array", "symbol_array", "string_array", "hash")
           @assignments[AST.field_text(node, "left", source)] = argument(right, source)
@@ -145,6 +150,7 @@ module Noir
       end
 
       TS.each_named_child(node) { |child| collect(child, source, ancestors, scope, in_method) }
+      ancestors.pop if kind == "call"
     end
 
     private def parameters(node : LibTreeSitter::TSNode?, source : String) : Array(String)
