@@ -37,9 +37,9 @@ module Noir::HanamiRouteExtractor
 
       name = call.arguments.first?.try(&.value)
       if VERBS.includes?(call.name)
-        name = call.arguments.first?.try(&.string_template)
+        name = call.arguments.first?.try(&.path_template)
         next unless name
-        routes << Route.new(route_scope_path(prefixes + [URLPath.brace_interpolation(name)]), call.name.upcase,
+        routes << Route.new(route_scope_path(prefixes + [name]), call.name.upcase,
           call.line, call.keyword("to").try(&.value), slice)
       elsif call.name == "root"
         routes << Route.new(route_scope_path(prefixes), "GET", call.line, call.keyword("to").try(&.value), slice)

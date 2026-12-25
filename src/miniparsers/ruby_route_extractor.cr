@@ -41,16 +41,14 @@ module Noir::RubyRouteExtractor
   end
 
   def path_value(argument : Noir::RubySourceIndex::Argument) : String?
-    text = argument.value
+    text = argument.path_template
     if argument.kind == "string"
       # Keep executable interpolation as a path placeholder, without
       # interpreting arbitrary Ruby. Ordinary literals are already decoded.
-      text ||= argument.string_template
       return unless text
-      text = normalize_interpolation(text) if argument.value.nil?
     elsif argument.kind == "regex"
       return unless text
-      text = regex_path(normalize_interpolation(text))
+      text = regex_path(text)
     else
       return
     end
@@ -65,11 +63,6 @@ module Noir::RubyRouteExtractor
     else
       [] of String
     end
-  end
-
-  private def normalize_interpolation(path : String) : String
-    path = path.gsub(/\#\{([^}]+)\}/) { |_| "{#{$~[1].strip}}" }
-    path.gsub(/\#[@$]([A-Za-z_]\w*)/) { |_| "{#{$~[1]}}" }
   end
 
   private def regex_path(pattern : String) : String

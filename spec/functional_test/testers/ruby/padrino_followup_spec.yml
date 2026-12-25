@@ -1,0 +1,12 @@
+fixture: fixtures/ruby/padrino_followup/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /v1/items/a
+    method: GET
+    params:
+      - {name: q, type: query}
+      - {name: page, type: query}
+  - url: /mapped/b
+    method: GET
+    params:
+      - {name: search, type: query}

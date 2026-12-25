@@ -1,0 +1,4 @@
+fixture: fixtures/ruby/actioncable_followup/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - {url: "ws://cable/QuoteChannel/shown", method: SEND, protocol: ws}
