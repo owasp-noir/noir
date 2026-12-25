@@ -5,6 +5,28 @@ module Noir
   # Source character offsets match PerlCalleeExtractor, including in UTF-8
   # files. All separators are read from the literal-free view.
   class PerlSourceIndex
+    # Match the original arguments but check the receiver or arrow in
+    # the literal-free view. Perl offsets count characters in both views.
+    class Expression
+      getter code : String { PerlCalleeExtractor.strip_non_code(@text) }
+      private getter chars : Array(Char) { code.chars }
+
+      def initialize(@text : String)
+      end
+
+      def each_match(pattern : Regex, &)
+        @text.scan(pattern) do |match|
+          next if chars[match.begin(0)].whitespace?
+          yield match
+        end
+      end
+
+      def match(pattern : Regex) : Regex::MatchData?
+        each_match(pattern) { |match| return match }
+        nil
+      end
+    end
+
     record Statement, text : String, start : Int32, row : Int32, depth : Int32
     getter statements = [] of Statement
     getter ends = {} of Int32 => Int32

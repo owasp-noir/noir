@@ -55,6 +55,7 @@ module Analyzer::Perl
     # Plugin/Controller base classes; `Mojo::Base` covers a controller that
     # subclasses another one of the app's controllers.
     MOJO_MARKERS = ["Mojolicious", "Mojo::Base"]
+    private alias Expression = Noir::PerlSourceIndex::Expression
     alias ControllerActionKey = Tuple(String, String)
     alias ControllerCalleeIndex = Hash(ControllerActionKey, Array(Noir::PerlCalleeExtractor::Entry))
 
@@ -244,8 +245,9 @@ module Analyzer::Perl
       # Full-app DSL always uses `->verb(…)`.
       return result unless line.includes?("->")
 
+      expression = Expression.new(line)
       # Full app: `$r->get('/path')` etc.
-      if (m = line.match(FULL_VERB_RE)) && route_receiver?(line, m.begin(0) || 0, route_vars)
+      if (m = expression.match(FULL_VERB_RE)) && route_receiver?(expression.code, m.begin(0) || 0, route_vars)
         leaf = m[2]
         unless disallowed_route_url?(leaf)
           prefix = compute_chain_prefix(line, m.begin(0) || 0, var_prefix, path_vars)
@@ -258,7 +260,7 @@ module Analyzer::Perl
       end
 
       # Full app: `$r->any(['GET','POST'] => '/path')` or `$r->any('/path')`
-      if (m = line.match(FULL_ANY_RE)) && route_receiver?(line, m.begin(0) || 0, route_vars)
+      if (m = expression.match(FULL_ANY_RE)) && route_receiver?(expression.code, m.begin(0) || 0, route_vars)
         leaf = m[2]
         unless disallowed_route_url?(leaf)
           methods_str = m[1]?
@@ -271,7 +273,7 @@ module Analyzer::Perl
       end
 
       # Full app: `$r->route('/path')->via('GET')` or `via(qw(GET POST))`
-      if (m = line.match(FULL_ROUTE_RE)) && route_receiver?(line, m.begin(0) || 0, route_vars)
+      if (m = expression.match(FULL_ROUTE_RE)) && route_receiver?(expression.code, m.begin(0) || 0, route_vars)
         leaf = m[1]
         unless disallowed_route_url?(leaf)
           via_str = m[2]?
@@ -383,7 +385,7 @@ module Analyzer::Perl
       return parents if route_vars.empty?
       lines.each do |line|
         next unless line.includes?("->")
-        line.scan(NESTED_RECEIVER_RE) { |m| parents << m[1] if route_vars.includes?(m[1]) }
+        Expression.new(line).code.scan(NESTED_RECEIVER_RE) { |m| parents << m[1] if route_vars.includes?(m[1]) }
       end
       parents
     end
@@ -420,9 +422,10 @@ module Analyzer::Perl
       # `my $sub = $admin->under('/x')->to(...)` — anything whose right-hand
       # side names the router or continues a route chain hands back a route
       # object. Recorded even when the resulting prefix is empty.
-      if rhs.matches?(ROUTES_ACCESSOR_RE) || rhs.matches?(CHAIN_ROUTE_CALL_RE)
+      code = Expression.new(rhs).code
+      if code.matches?(ROUTES_ACCESSOR_RE) || code.matches?(CHAIN_ROUTE_CALL_RE)
         route_vars << var
-      elsif (rm = rhs.match(CHAIN_RECEIVER_RE)) && route_vars.includes?(rm[1])
+      elsif (rm = code.match(CHAIN_RECEIVER_RE)) && route_vars.includes?(rm[1])
         route_vars << var
       end
 
@@ -431,7 +434,7 @@ module Analyzer::Perl
       return if segments.empty?
 
       receiver_prefix = ""
-      if rm = rhs.match(CHAIN_RECEIVER_RE)
+      if rm = code.match(CHAIN_RECEIVER_RE)
         if existing = var_prefix[rm[1]]?
           receiver_prefix = existing
         end
@@ -444,7 +447,7 @@ module Analyzer::Perl
     # Yield each `->under/any/route(...)` prefix segment in `text`, resolving
     # a `$var` argument against `path_vars` (skipped when unknown).
     private def each_prefix_segment(text : String, path_vars : Hash(String, String), &)
-      text.scan(PREFIX_SEGMENT_RE) do |m|
+      Expression.new(text).each_match(PREFIX_SEGMENT_RE) do |m|
         if literal = m[2]?
           yield literal
         elsif var = m[3]?
@@ -474,7 +477,7 @@ module Analyzer::Perl
       # The variable immediately preceding the leaf `->` is the last
       # `$var` token in the prelude — `$prefix` and `$r` respectively.
       last_var : String? = nil
-      prelude.scan(PRELUDE_VAR_RE) { |m| last_var = m[1] }
+      Expression.new(prelude).code.scan(PRELUDE_VAR_RE) { |m| last_var = m[1] }
       if name = last_var
         if vp = var_prefix[name]?
           prefix = vp
@@ -544,32 +547,33 @@ module Analyzer::Perl
       # Param accessors all go through `->…param` / header / cookie.
       return params unless line.includes?("->")
 
+      expression = Expression.new(line)
       if line.includes?("query_params")
-        line.scan(/->\s*req\s*->\s*query_params\s*->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
+        expression.each_match(/->\s*req\s*->\s*query_params\s*->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
           params << Param.new(m[1], "", "query")
         end
       end
 
       if line.includes?("body_params")
-        line.scan(/->\s*req\s*->\s*body_params\s*->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
+        expression.each_match(/->\s*req\s*->\s*body_params\s*->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
           params << Param.new(m[1], "", "form")
         end
       end
 
       if line.includes?("header")
-        line.scan(/->\s*req\s*->\s*headers\s*->\s*header\s*\(\s*['"]([^'"]+)['"]/) do |m|
+        expression.each_match(/->\s*req\s*->\s*headers\s*->\s*header\s*\(\s*['"]([^'"]+)['"]/) do |m|
           params << Param.new(m[1], "", "header")
         end
       end
 
       if line.includes?("cookie")
-        line.scan(/->\s*(?:req\s*->\s*)?cookie\s*\(\s*['"]([^'"]+)['"]/) do |m|
+        expression.each_match(/->\s*(?:req\s*->\s*)?cookie\s*\(\s*['"]([^'"]+)['"]/) do |m|
           params << Param.new(m[1], "", "cookie")
         end
       end
 
       if line.includes?("param")
-        line.scan(/->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
+        expression.each_match(/->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
           param_type = (method == "GET" || method == "HEAD" || method == "OPTIONS") ? "query" : "form"
           params << Param.new(m[1], "", param_type)
         end
