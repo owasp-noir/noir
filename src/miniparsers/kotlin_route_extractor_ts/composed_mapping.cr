@@ -289,7 +289,7 @@ module Noir
                                      unread : Set(String)) : Array(String)?
       if kind == :bare_identifier
         value = local_string_constants[Noir::TreeSitter.node_text(node, source)]?
-        return value ? [value].reject(&.empty?) : nil
+        return value ? [KotlinStringLiteral.render(value)].reject(&.empty?) : nil
       end
       elements = composed_array_elements(node, source)
       return unless elements

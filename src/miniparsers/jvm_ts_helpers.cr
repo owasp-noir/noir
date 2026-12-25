@@ -1,5 +1,6 @@
 require "../ext/tree_sitter/tree_sitter"
 require "../utils/c_comments"
+require "../utils/kotlin_string_literal"
 
 module Noir
   # Private tree-sitter helpers that several JVM extractors used to carry
@@ -518,6 +519,18 @@ module Noir
     # but each keeps its own decode_string_literal for template placeholders;
     # it gets both tables so `"$CONST/x"` resolves like `CONST + "/x"`.
     module KotlinStringValues
+      # A request key with a runtime substitution has no known wire name.
+      private def request_key(node : LibTreeSitter::TSNode, source : String) : String?
+        Noir::TreeSitter.each_named_child(node) do |child|
+          case Noir::TreeSitter.node_type(child)
+          when "interpolated_identifier" then return
+          when "interpolated_expression"
+            return unless Noir::TreeSitter.node_text(child, source).strip == "'$'"
+          end
+        end
+        decode_string_literal(node, source)
+      end
+
       private def resolve_string_value(node : LibTreeSitter::TSNode,
                                        source : String,
                                        string_constants : Hash(String, String),
@@ -528,10 +541,10 @@ module Noir
         when "string_literal"
           decode_string_literal(node, source, string_constants, local_string_constants)
         when "simple_identifier"
-          local_string_constants[Noir::TreeSitter.node_text(node, source)]?
+          KotlinStringLiteral.render(local_string_constants[Noir::TreeSitter.node_text(node, source)]?)
         when "navigation_expression"
           text = Noir::TreeSitter.node_text(node, source)
-          local_string_constants[text]? || string_constants[text]?
+          KotlinStringLiteral.render(local_string_constants[text]? || string_constants[text]?)
         when "parenthesized_expression"
           Noir::TreeSitter.each_named_child(node) do |child|
             return resolve_string_value(child, source, string_constants, local_string_constants, depth + 1)

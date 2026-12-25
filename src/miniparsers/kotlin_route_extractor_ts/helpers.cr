@@ -83,7 +83,7 @@ module Noir
           collect_string_values(value_node, source, keyword, string_constants, local_string_constants, unread_paths: unread_paths)
         elsif kind == :bare_identifier
           if value = local_string_constants[key]?
-            positional_values << value unless value.empty?
+            positional_values << KotlinStringLiteral.render(value) unless value.empty?
           end
         else
           collect_string_values(value_node, source, positional_values, string_constants, local_string_constants, unread_paths: unread_paths)
@@ -204,10 +204,10 @@ module Noir
         # unqualified (`@RequestMapping(path = [PUBLIC_URL])`), so fall
         # back to the cross-file constant map when the name isn't local.
         name = Noir::TreeSitter.node_text(node, source)
-        local_string_constants[name]? || string_constants[name]?
+        KotlinStringLiteral.render(local_string_constants[name]? || string_constants[name]?)
       when "navigation_expression"
         text = Noir::TreeSitter.node_text(node, source)
-        local_string_constants[text]? || fully_qualified_constant(text, string_constants)
+        KotlinStringLiteral.render(local_string_constants[text]? || fully_qualified_constant(text, string_constants))
       when "parenthesized_expression"
         Noir::TreeSitter.each_named_child(node) do |child|
           return resolve_string_value(child, source, string_constants, local_string_constants, depth + 1)
@@ -322,15 +322,15 @@ module Noir
       end
 
       if resolved = local_string_constants[value]?
-        return resolved
+        return KotlinStringLiteral.render(resolved)
       end
       if resolved = string_constants[value]?
-        return resolved
+        return KotlinStringLiteral.render(resolved)
       end
 
       return unless value.includes?('.')
       reference = value.gsub(/\s*\.\s*/, ".")
-      local_string_constants[reference]? || string_constants[reference]?
+      KotlinStringLiteral.render(local_string_constants[reference]? || string_constants[reference]?)
     end
 
     # Resolve an argument to every string value it denotes. `arrayOf(a, b)`
@@ -411,8 +411,10 @@ module Noir
           when "interpolated_identifier", "interpolated_expression"
             ident = Noir::TreeSitter.node_text(child, source).strip
             resolved = (local_constants.try &.[ident]?) || (constants.try &.[ident]?)
-            if resolved
-              io << resolved
+            if ident == "'$'"
+              io << '$'
+            elsif resolved
+              io << KotlinStringLiteral.render(resolved)
             else
               io << '{' << ident << '}'
             end

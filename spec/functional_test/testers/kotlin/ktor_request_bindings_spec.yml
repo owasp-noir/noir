@@ -1,0 +1,16 @@
+fixture: fixtures/kotlin/ktor_request_bindings/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - {url: "/billing/$ITEM", method: GET}
+  - url: "/change"
+    method: POST
+    params:
+      - {name: "before", type: "query"}
+      - {name: "after", type: "form"}
+  - url: "/inputs"
+    method: GET
+    params:
+      - {name: "page", type: "query"}
+      - {name: "sid", type: "cookie"}
+      - {name: "X-Token", type: "header"}
+      - {name: "X-Live", type: "header"}
