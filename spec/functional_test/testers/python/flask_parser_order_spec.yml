@@ -1,0 +1,58 @@
+fixture: fixtures/python/flask_parser_order/
+counts: {techs: 1, endpoints: 12}
+endpoints:
+  - url: /parser-snapshot
+    method: GET
+    params:
+      - {name: term, type: query}
+      - {name: cursor, type: query}
+  - url: /parser-string
+    method: GET
+    params: []
+  - url: /parser-space
+    method: GET
+    params:
+      - {name: term, type: query}
+      - {name: late, type: query}
+  - url: /parser-alias
+    method: GET
+    params:
+      - {name: term, type: query}
+      - {name: late, type: query}
+  - url: /parser-local
+    method: POST
+    params:
+      - {name: email, type: json}
+      - {name: email, type: form}
+  - url: /parser-shadow
+    method: GET
+    params: []
+  - url: /parser-copied
+    method: GET
+    params:
+      - {name: term, type: query}
+      - {name: cursor, type: query}
+      - {name: limit, type: query}
+  - url: /parser-replace
+    method: GET
+    params:
+      - {name: new, type: query}
+  - url: /parser-mutation
+    method: GET
+    params:
+      - {name: term, type: query}
+      - {name: late, type: query}
+      - {name: temporary, type: query}
+  - url: /parser-isolation
+    method: GET
+    params:
+      - {name: term, type: query}
+      - {name: late, type: query}
+  - url: /parser-location
+    method: GET
+    params:
+      - {name: language, type: header}
+      - {name: language, type: query}
+  - url: /parser-nested
+    method: GET
+    params: []

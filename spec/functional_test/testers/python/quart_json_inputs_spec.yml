@@ -1,0 +1,18 @@
+fixture: fixtures/python/quart_json_inputs/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: /quart-json-alias
+    method: POST
+    params:
+      - {name: token, type: json}
+  - url: /quart-json-get-data
+    method: POST
+    params:
+      - {name: title, type: json}
+  - url: /quart-json-string
+    method: POST
+    params: []
+  - url: /quart-json-rebind
+    method: POST
+    params:
+      - {name: kind, type: json}

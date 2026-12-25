@@ -1,0 +1,82 @@
+fixture: fixtures/python/flask_request_bindings/
+counts: {techs: 1, endpoints: 18}
+endpoints:
+  - url: /binding-order
+    method: GET
+    params:
+      - {name: q, type: query}
+  - url: /binding-switch
+    method: POST
+    params:
+      - {name: search, type: query}
+      - {name: name, type: form}
+  - url: /binding-copy
+    method: GET
+    params:
+      - {name: tag, type: query}
+  - url: /binding-request
+    method: GET
+    params:
+      - {name: sid, type: cookie}
+      - {name: X-Token, type: header}
+  - url: /binding-factory
+    method: POST
+    params:
+      - {name: email, type: json}
+  - url: /binding-nested
+    method: POST
+    params:
+      - {name: profile, type: json}
+  - url: /binding-json-writes
+    method: POST
+    params:
+      - {name: amount, type: json}
+  - url: /binding-decode
+    method: POST
+    params:
+      - {name: total, type: json}
+  - url: /binding-inline
+    method: POST
+    params:
+      - {name: title, type: json}
+  - url: /binding-to-dict
+    method: POST
+    params:
+      - {name: names, type: form}
+      - {name: limit, type: query}
+  - url: /binding-conversion
+    method: POST
+    params:
+      - {name: record, type: form}
+  - url: /binding-scope
+    method: GET
+    params:
+      - {name: page, type: query}
+  - url: /binding-branches
+    method: POST
+    params:
+      - {name: mode, type: query}
+      - {name: token, type: form}
+      - {name: token, type: json}
+  - url: /binding-walrus
+    method: GET
+    params:
+      - {name: limit, type: query}
+      - {name: offset, type: query}
+  - url: /binding-helper
+    method: GET
+    params:
+      - {name: filter, type: query}
+  - url: /binding-required
+    method: POST
+    params:
+      - {name: username, type: json}
+      - {name: realm, type: json}
+  - url: /binding-direct-helper
+    method: POST
+    params:
+      - {name: user, type: json}
+      - {name: group, type: json}
+  - url: /binding-dynamic
+    method: POST
+    params: []
