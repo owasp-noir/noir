@@ -2,10 +2,8 @@ require "../utils/url_path"
 require "../ext/tree_sitter/tree_sitter"
 require "../models/endpoint"
 require "./kotlin_callee_extractor"
-require "./kotlin_source_mask"
 require "./jvm_ts_helpers"
 require "./kotlin_route_extractor_ts"
-require "./extraction_result_cache"
 
 module Noir
   # Tree-sitter-backed http4k extractor.
@@ -59,13 +57,6 @@ module Noir
       "GET", "POST", "PUT", "DELETE", "PATCH",
       "HEAD", "OPTIONS", "TRACE", "CONNECT", "QUERY",
     }
-
-    @@string_constants = Hash(UInt64, Hash(String, String)).new
-    @@constants_mutex = Mutex.new
-
-    ExtractionResultCache.register_clearer do
-      @@constants_mutex.synchronize { @@string_constants.clear }
-    end
 
     struct Route
       getter verb : String
@@ -126,65 +117,7 @@ module Noir
     end
 
     def extract_string_constants(source : String) : Hash(String, String)
-      return Hash(String, String).new unless source.includes?("val") && source.includes?('"')
-      key = ExtractionResultCache.key(source, "http4k_string_constants")
-      ExtractionResultCache.fetch(@@string_constants, key, @@constants_mutex) do
-        collect_string_constants(source)
-      end.dup
-    end
-
-    private def collect_string_constants(source : String) : Hash(String, String)
-      constants = Hash(String, String).new
-      package_name = ""
-      current_type = ""
-      current_depth = 0
-
-      # Comment-free copy that still carries the literal values. Read the
-      # raw source instead and a commented-out `const val PATH = "/old"`
-      # above the live declaration wins the `||=` below and permanently
-      # shadows it, so every route built from that constant reports a URL
-      # that does not exist while the real one is lost.
-      visible_lines = Noir::KotlinSourceMask.visible(source).lines
-      Noir::KotlinSourceMask.code_only(source).each_line.with_index do |line, index|
-        code = visible_lines[index]
-        if package_name.empty?
-          if match = code.match(/^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)/)
-            package_name = match[1]
-          end
-        end
-
-        if match = code.match(/^\s*(?:class|object|interface)\s+([A-Za-z_][A-Za-z0-9_]*)/)
-          current_type = match[1]
-          current_depth = 0
-        end
-
-        code.scan(/\b(?:const\s+)?val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String)?\s*=/) do |declaration|
-          if literal = line[declaration.end(0)..].match(/^\s*"([^"]*)"/)
-            name = declaration[1]
-            value = literal[1]
-            constants[name] ||= value
-            if current_type.empty?
-              if !package_name.empty? && declaration[0].lstrip.starts_with?("const ")
-                constants["#{package_name}.#{name}"] ||= value
-              end
-            else
-              constants["#{current_type}.#{name}"] ||= value
-              constants["#{package_name}.#{current_type}.#{name}"] ||= value unless package_name.empty?
-            end
-          end
-        end
-
-        unless current_type.empty?
-          current_depth += code.count("{")
-          current_depth -= code.count("}")
-          if current_depth <= 0 && code.includes?("}")
-            current_type = ""
-            current_depth = 0
-          end
-        end
-      end
-
-      TreeSitterKotlinRouteExtractor.expand_constant_interpolations(constants)
+      TreeSitterKotlinRouteExtractor.extract_string_constants(source)
     end
 
     # ---- traversal --------------------------------------------------
@@ -385,6 +318,9 @@ module Noir
         end
       end
 
+      query.uniq!
+      header.uniq!
+      form.uniq!
       routes << Route.new(verb, full, line, has_body, query, header, form, callees, owner)
     end
 
@@ -517,10 +453,10 @@ module Noir
             block.call(:form, value)
           end
         when "bodyString", "body"
-          # `req.body()` returns a Body, `req.bodyString()` returns
-          # a String — both indicate the handler reads the request
-          # body.
-          block.call(:body, "")
+          # The overload with an argument writes a body.
+          if (args = call_value_arguments(node)) && Noir::TreeSitter.named_arg_count(args) == 0
+            block.call(:body, "")
+          end
         end
       end
 
@@ -603,12 +539,13 @@ module Noir
 
     private def first_string_argument(call : LibTreeSitter::TSNode, source : String) : String?
       args = call_value_arguments(call)
-      return unless args
+      # Two-argument overloads write a query, header or form value.
+      return unless args && Noir::TreeSitter.named_arg_count(args) == 1
       Noir::TreeSitter.each_named_child(args) do |arg|
         next unless Noir::TreeSitter.node_type(arg) == "value_argument"
         Noir::TreeSitter.each_named_child(arg) do |child|
           if Noir::TreeSitter.node_type(child) == "string_literal"
-            return decode_string_literal(child, source)
+            return request_key(child, source)
           end
         end
       end
@@ -626,8 +563,10 @@ module Noir
             io << Noir::TreeSitter.kotlin_string_content(child, node, source)
           when "interpolated_identifier", "interpolated_expression"
             ident = Noir::TreeSitter.node_text(child, source).strip
-            if value = local_constants.try(&.[ident]?) || constants.try(&.[ident]?)
-              io << value
+            if ident == "'$'"
+              io << '$'
+            elsif value = local_constants.try(&.[ident]?) || constants.try(&.[ident]?)
+              io << KotlinStringLiteral.render(value)
             else
               io << '{' << ident << '}'
             end

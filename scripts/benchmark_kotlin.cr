@@ -1,5 +1,6 @@
 # Run through scripts/compile_gate.sh; build with --release for comparisons.
 # Pure analyzer workloads, with deterministic checksums and allocation totals.
+require "../src/miniparsers/kotlin_ktor_route_extractor_ts"
 require "../src/analyzer/engines/kotlin_engine"
 require "../src/analyzer/engines/kotlin_constant_index"
 
@@ -45,4 +46,29 @@ end
 lookalike_source = (0...100).map { |i| "val rerouting#{i} = true; fun OtherRoute.helper#{i}() {}" }.join('\n')
 measure_kotlin("route_marker_lookalikes", iterations) do
   Analyzer::Kotlin::KotlinEngine.ktor_source_roles(lookalike_source)[1] ? 1 : 0
+end
+
+# Model-heavy files and request handlers exercise the mask and AST walk
+# separately. The handler checksum includes each expected input location.
+model = "package bench\n// 모델 " + "x" * 1024 + "\ndata class Payload(\n" +
+        (0...50).map { |i| "    val field#{i}: String" }.join(",\n") + "\n)"
+measure_kotlin("model_mask", iterations) do
+  Noir::KotlinSourceMask.visible(model).bytesize
+end
+
+handler = String.build do |io|
+  io << "fun Route.api() {\n"
+  20.times do |i|
+    io << "get(\"/items/#{i}\") {\n"
+    io << "val params = call.request.queryParameters\n"
+    io << "val page = params.get(\"page\")\n"
+    io << "val auth = call.request.header(\"Authorization\")\n"
+    io << "val session = call.request.cookies[\"session\"]\n"
+    io << "call.respond(repository.fetch(page, auth, session))\n}\n"
+  end
+  io << "}\n"
+end
+measure_kotlin("ktor_handlers", Math.max(1, iterations // 20)) do
+  routes = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(handler)
+  routes.sum { |r| 1 + r.query_params.size + r.header_params.size + r.cookie_params.size }
 end

@@ -21,6 +21,7 @@ module Noir
     # line regex that has to read a literal value — `const val PATH =
     # "/mcp"` — without also harvesting a commented-out declaration.
     def code_only(source : String) : String
+      return source unless source.includes?("//") || source.includes?("/*")
       mask(source, mask_strings: false)
     end
 
@@ -31,6 +32,7 @@ module Noir
     # Auth evidence can opt into executable `${...}` expressions while
     # keeping the surrounding literal text hidden.
     def visible(source : String, *, include_template_code : Bool = false) : String
+      return source unless source.includes?('"') || source.includes?('\'') || source.includes?("//") || source.includes?("/*")
       mask(source, mask_strings: true, include_template_code: include_template_code)
     end
 
@@ -39,17 +41,7 @@ module Noir
     # triple-quoted raw strings can. Return the original buffer when none of
     # those markers occurs, avoiding a full copy on most small Kotlin files.
     def visible_declarations(source : String) : String
-      bytes = source.to_slice
-      i = 0
-      while i < bytes.size
-        if i + 1 < bytes.size && bytes[i] == SLASH && (bytes[i + 1] == SLASH || bytes[i + 1] == STAR)
-          return visible(source)
-        end
-        if i + 2 < bytes.size && bytes[i] == DOUBLE_QUOTE && bytes[i + 1] == DOUBLE_QUOTE && bytes[i + 2] == DOUBLE_QUOTE
-          return visible(source)
-        end
-        i += 1
-      end
+      return visible(source) if source.includes?("//") || source.includes?("/*") || source.includes?(%("""))
       source
     end
 
@@ -75,6 +67,20 @@ module Noir
       io.write_byte(byte == NEWLINE ? NEWLINE : SPACE)
     end
 
+    private BLANK_RUN = (" " * 1024).to_slice
+
+    # A line comment needs no further tokenization. Write its spaces in
+    # chunks, counting only leading UTF-8 bytes to preserve character offsets.
+    private def blank_line(io : IO, bytes : Bytes)
+      count = 0
+      bytes.each { |byte| count += 1 unless continuation?(byte) }
+      while count >= BLANK_RUN.size
+        io.write(BLANK_RUN)
+        count -= BLANK_RUN.size
+      end
+      io.write(BLANK_RUN[0, count])
+    end
+
     private def mask(source : String, mask_strings : Bool, include_template_code : Bool = false) : String
       bytes = source.to_slice
       mode = :code
@@ -94,14 +100,6 @@ module Noir
           byte = bytes[i]
 
           case mode
-          when :line_comment
-            if byte == NEWLINE
-              io.write_byte(byte)
-              mode = :code
-            else
-              blank(io, byte)
-            end
-            i += 1
           when :block_comment
             if byte == NEWLINE
               io.write_byte(byte)
@@ -157,10 +155,9 @@ module Noir
             end
           else
             if i + 1 < bytes.size && byte == SLASH && bytes[i + 1] == SLASH
-              io.write_byte(SPACE)
-              io.write_byte(SPACE)
-              i += 2
-              mode = :line_comment
+              finish = source.byte_index(NEWLINE, i + 2) || bytes.size
+              blank_line(io, bytes[i...finish])
+              i = finish
             elsif i + 1 < bytes.size && byte == SLASH && bytes[i + 1] == STAR
               io.write_byte(SPACE)
               io.write_byte(SPACE)
@@ -179,7 +176,16 @@ module Noir
               escaped = false
               i += 1
               mode = :string
-            elsif !templates.empty? && byte == CLOSE_BRACE && template_depths.last == 0
+            elsif templates.empty?
+              # Copy ordinary code as a span. A slash not followed by a
+              # comment opener was already checked above.
+              start = i
+              i += 1
+              while i < bytes.size && bytes[i] != SLASH && bytes[i] != DOUBLE_QUOTE && bytes[i] != SINGLE_QUOTE
+                i += 1
+              end
+              io.write(bytes[start...i])
+            elsif byte == CLOSE_BRACE && template_depths.last == 0
               io.write_byte(mask_strings ? SPACE : byte)
               i += 1
               quote, raw_string = templates.pop
@@ -187,11 +193,9 @@ module Noir
               escaped = false
               mode = :string
             else
-              unless templates.empty?
-                template_depths[-1] += 1 if byte == OPEN_BRACE
-                template_depths[-1] -= 1 if byte == CLOSE_BRACE
-              end
-              if mask_strings && !templates.empty? && !include_template_code
+              template_depths[-1] += 1 if byte == OPEN_BRACE
+              template_depths[-1] -= 1 if byte == CLOSE_BRACE
+              if mask_strings && !include_template_code
                 blank(io, byte)
               else
                 io.write_byte(byte)

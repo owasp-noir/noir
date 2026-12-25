@@ -94,13 +94,13 @@ module Noir
       end
 
       if resolved = string_constants[value]?
-        return resolved
+        return KotlinStringLiteral.render(resolved)
       end
 
       if idx = value.rindex('.')
         short_name = value[(idx + 1)..]
         if resolved = string_constants[short_name]?
-          return resolved
+          return KotlinStringLiteral.render(resolved)
         end
       end
 

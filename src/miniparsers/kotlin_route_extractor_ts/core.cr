@@ -117,6 +117,8 @@ module Noir
       # Both supported declaration forms need `val` and an assignment.
       # Skip hashing and masking files without assignments or declarations.
       return Hash(String, String).new unless source.includes?('=') && source.includes?("val")
+      # A constant may concatenate only references, without any quotes.
+      return Hash(String, String).new unless source.includes?('"') || source.includes?('+')
 
       key = ExtractionResultCache.key(source, "kotlin_string_constants")
       cached = ExtractionResultCache.fetch(@@string_constants_memo, key, mutex: @@string_constants_mutex) do
@@ -187,8 +189,11 @@ module Noir
           if declaration = statement.match(STRING_DECL_RE)
             expression = line.byte_slice(value_range)[declaration.end(0)..].lstrip
             name = declaration[2]
-            value = concat_as_template(expression) if declaration[1]?
-            value ||= KotlinStringLiteral.value(expression)
+            expression = continued_initializer(expression, idx, code_lines, scrubbed_lines) unless delimiter
+            if expression
+              value = concat_as_template(expression) if declaration[1]?
+              value ||= KotlinStringLiteral.value(expression, template: true)
+            end
           end
 
           if name && value
@@ -220,6 +225,50 @@ module Noir
       # Same-file references resolve here; cross-file ones stay as `$REF`
       # for the analyzer's second pass over every file's constants.
       expand_constant_interpolations(constants)
+    end
+
+    # Follow only an unfinished initializer. The outer statement scan still
+    # owns type scopes and any declarations after the terminating delimiter.
+    # Use the character-aligned structural view for delimiters: semicolons
+    # and braces inside a raw string are part of its value.
+    private def continued_initializer(first : String, index : Int32, lines : Array(String), masks : Array(String)) : String?
+      part = first
+      raw = false
+      buffer : String::Builder? = nil
+      start = index
+      loop do
+        offset = 0
+        while quote = part.byte_index(%("""), offset)
+          raw = !raw
+          offset = quote + 3
+        end
+        break unless raw || part.blank? || part.rstrip.ends_with?('+')
+        buffer ||= String::Builder.new
+        return if buffer.bytesize + part.bytesize >= 16_384
+        buffer << part << '\n'
+        index += 1
+        return if index >= lines.size || index - start > 64
+        line = lines[index]
+        each_statement(line, masks[index]) do |_, range, delimiter|
+          return if buffer.bytesize + range.end > 16_384
+          part = line.byte_slice(range)
+          return (buffer << part).to_s if delimiter
+          break
+        end
+      end
+
+      # A dot can legally start a new Kotlin line. A transformed literal
+      # such as "/X"\n.lowercase() is not a complete path.
+      index += 1
+      while following = lines[index]?
+        unless following.blank?
+          tail = following.lstrip
+          return if tail.starts_with?('.') || tail.starts_with?("?.")
+          break
+        end
+        index += 1
+      end
+      buffer ? (buffer << part).to_s : first
     end
 
     # Yield each structural statement, its byte range in the char-aligned
@@ -268,10 +317,15 @@ module Noir
           return if i >= bytes.size
           start = i
           if bytes[i] === '"'
-            literal = KotlinStringLiteral.read(expression, i)
+            literal = KotlinStringLiteral.read(expression, i, template: true)
             return unless literal
-            io << literal[0]
-            i = literal[1]
+            # A short reference ends at the closing quote, even if the
+            # next literal begins with another identifier character.
+            text, i = literal
+            if text.includes?('$')
+              text = text.sub(/\$([A-Za-z_][A-Za-z0-9_]*)\z/) { |_, match| "${#{match[1]}}" }
+            end
+            io << text
           elsif bytes[i].unsafe_chr.ascii_letter? || bytes[i] === '_'
             while i < bytes.size && (bytes[i].unsafe_chr.ascii_alphanumeric? || bytes[i] === '_' || bytes[i] === '.')
               i += 1
@@ -342,11 +396,11 @@ module Noir
       # Size the result before building it: a value of many refs to
       # near-cap values would otherwise allocate megabytes per pass only
       # to be thrown away.
-      size = value.size
+      size = value.bytesize
       value.scan(TEMPLATE_REF_RE) do |match|
         ident = match[1]? || match[2]
         if resolved = constants[ident]? || fallback.try(&.[ident]?)
-          size += resolved.size - match[0].size
+          size += resolved.bytesize - match[0].bytesize
           return value if size > MAX_EXPANDED_CONSTANT_SIZE
         end
       end

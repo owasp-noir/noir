@@ -1,0 +1,10 @@
+fixture: fixtures/kotlin/http4k_route_literals/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - {url: "/v2/users", method: GET}
+  - url: "/health"
+    method: GET
+    params:
+      - {name: "page", type: "query"}
+  - {url: "/raw", method: GET}
+  - {url: '/say/"yes"', method: GET}

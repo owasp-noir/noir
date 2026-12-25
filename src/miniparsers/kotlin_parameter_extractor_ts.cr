@@ -1544,10 +1544,10 @@ module Noir
         decode_string_literal(value, source)
       when "simple_identifier"
         name = Noir::TreeSitter.node_text(value, source)
-        local_string_constants[name]? || string_constants[name]?
+        KotlinStringLiteral.render(local_string_constants[name]? || string_constants[name]?)
       when "navigation_expression"
         text = Noir::TreeSitter.node_text(value, source)
-        local_string_constants[text]? || string_constants[text]? ||
+        KotlinStringLiteral.render(local_string_constants[text]? || string_constants[text]?) ||
           (normalise_http_header_constant(text) if text.starts_with?("HttpHeaders."))
       else
         Noir::TreeSitter.node_text(value, source)

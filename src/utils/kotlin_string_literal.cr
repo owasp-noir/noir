@@ -6,7 +6,7 @@ module Noir::KotlinStringLiteral
   # Read one complete Kotlin quoted token using byte offsets. Raw strings
   # keep their backslashes; ordinary strings skip escaped quotes and decode
   # escapes with the same helper the AST extractors use.
-  def read(source : String, start : Int32 = 0) : {String, Int32}?
+  def read(source : String, start : Int32 = 0, *, template : Bool = false) : {String, Int32}?
     bytes = source.to_slice
     return unless 0 <= start < bytes.size && bytes[start] === '"'
     raw = start + 2 < bytes.size && bytes[start + 1] === '"' && bytes[start + 2] === '"'
@@ -22,6 +22,14 @@ module Noir::KotlinStringLiteral
         next
       elsif bytes[i] === '"'
         text = source.byte_slice(start + width, i - start - width)
+        # Keep the Kotlin spelling of a literal dollar through every local
+        # and cross-file expansion pass. Consume escaped backslashes in
+        # pairs so "\\$NAME" still interpolates NAME.
+        if template && (text.includes?("\\$") || text.includes?("\\u0024"))
+          text = text.gsub(/\\(?:u0024|.)/m) do |escape|
+            escape.in?("\\$", "\\u0024") ? LITERAL_DOLLAR : escape
+          end
+        end
         return {Noir::TreeSitter.unescape(text), i + width}
       end
       i += 1
@@ -29,10 +37,22 @@ module Noir::KotlinStringLiteral
     nil
   end
 
+  LITERAL_DOLLAR = "${'$'}"
+
+  # Constant tables hold Kotlin templates. Render only at the consumer,
+  # after the last opportunity to expand a reference.
+  def render(text : String) : String
+    text.includes?('$') ? text.gsub(LITERAL_DOLLAR, "$") : text
+  end
+
+  def render(text : Nil) : Nil
+    nil
+  end
+
   # A literal prefix of a call or concatenation does not describe its value.
-  def value(expression : String) : String?
+  def value(expression : String, *, template : Bool = false) : String?
     text = expression.strip
-    if literal = read(text)
+    if literal = read(text, template: template)
       return literal[0] if literal[1] == text.bytesize
     end
     nil
