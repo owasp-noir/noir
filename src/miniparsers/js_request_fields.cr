@@ -28,7 +28,7 @@ module Noir
     HONO      = /\G\s*\??\.\s*req\s*\??\.\s*(queries|query|header|param)(?![\w$])/
     COOKIE    = /\G\s*\(\s*[\w$]+\s*,/
     ASSIGN    = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
-    SOURCE    = /\G(req(?:uest)?|(?:this\s*\??\.\s*)?ctx(?:\s*\??\.\s*request)?)(?:\s*\??\.\s*(body|query|headers|cookies|params))?(?![\w$]|\s*(?:[.\[(]|\?\.))/
+    SOURCE    = /\G(request|req|(?:this\s*\??\.\s*)?ctx(?:\s*\??\.\s*request)?)(?:\s*\??\.\s*(body|query|headers|cookies|params))?(?![\w$]|\s*(?:[.\[(]|\?\.))/
     READER    = /\G(?:[\w$]+\s*\.\s*req\s*\.\s*(?:(json|parseBody)\s*(?:<[^()]*?>\s*)?\([^()]*\)|(query)\s*\(\s*\))|ctx\.request\.body\.json\s*\(\s*\))(?!\s*(?:[.\[(]|\?\.))/
     LOCAL     = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
     WRITE     = /\G\s*=(?![=>])/
