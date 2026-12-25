@@ -11,3 +11,11 @@ dead_router.include_router(items_router)
 @dead_router.get("/ping")
 async def ping():
     return "pong"
+
+
+# This helper shares a name with versioning.add_routers but never mounts anything.
+def add_routers(app, api_router):
+    return api_router
+
+
+add_routers(None, dead_router)
