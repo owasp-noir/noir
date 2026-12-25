@@ -1,7 +1,15 @@
 fixture: fixtures/go/echo_migration_factory/
-counts: {techs: 1, endpoints: 2}
+counts: {techs: 1, endpoints: 6}
 endpoints:
   - url: "/api/v1/migration/todoist/auth"
     method: "GET"
+  - url: "/api/v1/migration/todoist/status"
+    method: "GET"
+  - url: "/api/v1/migration/todoist/migrate"
+    method: "POST"
   - url: "/api/v1/migration/trello/auth"
     method: "GET"
+  - url: "/api/v1/migration/trello/status"
+    method: "GET"
+  - url: "/api/v1/migration/trello/migrate"
+    method: "POST"
