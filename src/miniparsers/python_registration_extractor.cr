@@ -35,7 +35,14 @@ module Noir::PythonRegistrationExtractor
 
   private def constructor(expression : String, aliases : Hash(String, String), module_name : String) : String
     head, dot, tail = expression.partition('.')
-    "#{aliases[head]? || head}#{dot}#{tail}".lchop("#{module_name}.")
+    qualified = "#{aliases[head]? || head}#{dot}#{tail}"
+    # FastAPI re-exports both classes at its package root. Resolve only
+    # the actual defining modules, not an arbitrary dotted suffix.
+    if module_name == "fastapi"
+      return "APIRouter" if qualified == "fastapi.routing.APIRouter"
+      return "FastAPI" if qualified == "fastapi.applications.FastAPI"
+    end
+    qualified.lchop("#{module_name}.")
   end
 
   # Retain immediate URL entries, leaving inline include lists for recursion.

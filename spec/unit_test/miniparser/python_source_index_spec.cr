@@ -71,6 +71,24 @@ describe Noir::PythonRegistrationExtractor do
     instances.map(&.module_level).should eq([true, false, false])
   end
 
+  it "recognizes FastAPI defining modules and aliases without accepting lookalike modules" do
+    index = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      from fastapi.routing import APIRouter as Routes
+      from fastapi.applications import FastAPI as App
+      import fastapi.routing as routing
+      from fastapi.other import APIRouter as Other
+      app = App()
+      api = Routes(prefix="/api")
+      files = routing.APIRouter()
+      other = Other()
+      unrelated = vendor.routing.APIRouter()
+      def setup(server: App): pass
+      PYTHON
+    instances = Noir::PythonRegistrationExtractor.instances(index, %w[FastAPI APIRouter], "fastapi", "FastAPI")
+    instances.map(&.name).should eq(%w[app api files server])
+    instances.map(&.constructor).should eq(%w[FastAPI APIRouter APIRouter FastAPI])
+  end
+
   it "resolves Django aliases and leaves nested inline URL lists for their own pass" do
     source = "from django.urls import path as route"
     fragment = "[route('a/', include([route('inner/', nested)])), route('b/', other)]"
