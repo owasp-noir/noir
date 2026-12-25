@@ -9,8 +9,7 @@ module Noir::CppCallParser
   record Statement, text : String, row : Int32 do
     # Keep quoted argument values, but require the match to start in code.
     def code_match(pattern : Regex) : Regex::MatchData?
-      CppCalleeExtractor.each_code_match(text, pattern) { |match| return match }
-      nil
+      CppCalleeExtractor.code_match(text, pattern)
     end
   end
 
