@@ -1190,7 +1190,7 @@ module Analyzer::Ruby
       target = Routes.target(Routes.arguments(rest)) || return
       if target.kind == "simple_symbol" && (in_member || in_collection || in_new || parent_resources_frame(stack))
         segment = target.value || return
-        url = custom_resource_action_url(stack, segment, route_scope)
+        url = custom_resource_action_url(stack, segment, route_scope, options["path"]?)
         if url
           parent = parent_resources_frame(stack)
           ctrl_path = parent.try(&.controller_path)
@@ -1793,10 +1793,23 @@ module Analyzer::Ruby
       nil
     end
 
-    private def custom_resource_action_url(stack : Array(Frame), action : String, route_scope : String?) : String?
+    # Rails Mapper#path_for_action appends no segment for a canonical
+    # symbol in a resource method scope. A literal path still wins. Bare
+    # routes inside a singular resource implicitly use the member scope.
+    CANONICAL_ACTIONS = %w[index create new show update destroy]
+
+    private def custom_resource_action_url(stack : Array(Frame), action : String, route_scope : String?, path : String?) : String?
       return unless resources_idx = stack.rindex { |f| f.kind == :resources }
       prefix = current_path_prefix(stack[0, resources_idx + 1], route_scope)
-      prefix.empty? ? "/#{action}" : "/#{prefix}/#{action}"
+      scoped = route_scope.in?("member", "collection", "new") || stack[resources_idx].param_name.nil?
+      segment = if path
+                  normalize_route_prefix(path)
+                elsif scoped && CANONICAL_ACTIONS.includes?(action)
+                  ""
+                else
+                  action
+                end
+      compose_url(prefix, segment.empty? ? "" : "/#{segment}").presence || "/"
     end
 
     private def current_controller_scope(stack : Array(Frame)) : String?
