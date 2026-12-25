@@ -309,8 +309,8 @@ module Analyzer::Groovy
       end
     end
 
-    MAPPING = /\A(?:name\s+[A-Za-z_]\w*\s*:\s*)?(?:(get|post|put|delete|patch|head|options)\s+)?(['"])([^'"]+)\2\s*(\(|\z)/
-    GROUP   = /\Agroup\s*(?:\(\s*)?(['"])([^'"]+)\1\s*\)?\s*,?\s*\z/
+    MAPPING = /\A(?:name\s+[A-Za-z_]\w*\s*:\s*)?(?:(get|post|put|delete|patch|head|options)\s+)?("""|'''|['"])([^'"]+)\2\s*(\(|\z)/
+    GROUP   = /\Agroup\s*(?:\(\s*)?("""|'''|['"])([^'"]+)\1\s*\)?\s*,?\s*\z/
 
     private def process_url_mappings(path : String, content : String)
       index = Noir::GroovySourceIndex.new(content)

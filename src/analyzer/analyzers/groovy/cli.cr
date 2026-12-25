@@ -85,13 +85,13 @@ module Analyzer::Groovy
             end
 
             if has_clibuilder
-              if m = line.match(CLI_OPT)
+              if m = statement.code_match(CLI_OPT)
                 unless NON_OPTION.includes?(m[1])
                   name = line.match(LONGOPT).try(&.[1]) || m[1]
                   fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(name, "", "flag"))
                 end
               end
-              if m = line.match(OPTION_ATTR)
+              if m = statement.code_match(OPTION_ATTR)
                 if name = picocli_name(m[1])
                   fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(name, "", "flag"))
                 end
@@ -99,7 +99,7 @@ module Analyzer::Groovy
             end
 
             if has_jcommander
-              if m = line.match(JC_PARAMETER)
+              if m = statement.code_match(JC_PARAMETER)
                 if name = picocli_name(m[1])
                   klass = statement.scope.try { |scope| classes[scope]? }
                   cmd = klass ? subcommand_for_class[klass]? : nil
@@ -110,16 +110,16 @@ module Analyzer::Groovy
             end
 
             if has_commonscli
-              commons_cli_option_names(line).each do |opt_name|
+              commons_cli_option_names(statement).each do |opt_name|
                 fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(opt_name, "", "flag"))
               end
-              line.scan(COMMONS_CLI_ADD_OPT) do |opt_match|
+              statement.each_code_match(COMMONS_CLI_ADD_OPT) do |opt_match|
                 fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(opt_match[2], "", "flag"))
               end
             end
 
             if emit_env
-              line.scan(GET_ENV) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
+              statement.each_code_match(GET_ENV) { |em| fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env")) }
             end
           end
         rescue e
@@ -163,10 +163,9 @@ module Analyzer::Groovy
       # present, for classes not already resolved above.
       pending_name = nil
       statements.each do |statement|
-        line = statement.text
-        if m = line.match(JC_COMMAND_NAMES)
+        if m = statement.code_match(JC_COMMAND_NAMES)
           pending_name = m[1]
-        elsif m = line.match(CLASS_DECL)
+        elsif m = statement.code_match(CLASS_DECL)
           if pending_name
             subcommand_for_class[m[1]] ||= pending_name
             pending_name = nil
@@ -181,11 +180,12 @@ module Analyzer::Groovy
     # (there may be several, chained with `;`), pairing each with its own
     # following `.longOpt("...")` call rather than the whole line's first
     # match. Prefers the long name; falls back to the short name.
-    private def commons_cli_option_names(line : String) : Array(String)
+    private def commons_cli_option_names(statement : Noir::GroovySourceIndex::Statement) : Array(String)
+      line = statement.text
       names = [] of String
       positions = [] of Int32
       cursor = 0
-      while idx = line.index("Option.builder", cursor)
+      while idx = statement.code.index("Option.builder", cursor)
         positions << idx
         cursor = idx + 1
       end

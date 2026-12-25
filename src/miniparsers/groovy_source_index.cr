@@ -6,7 +6,17 @@ module Noir
   # at most one trailing closure. Its children retain their original bounds.
   class GroovySourceIndex
     record Statement, text : String, code : String, start : Int32, row : Int32,
-      scope : Int32?, block : Int32?
+      scope : Int32?, block : Int32? do
+      # Keep literal arguments but require the call itself to start in code.
+      def code_match(pattern : Regex) : Regex::MatchData?
+        each_code_match(pattern) { |match| return match }
+        nil
+      end
+
+      def each_code_match(pattern : Regex, &) : Nil
+        text.scan(pattern) { |match| yield match unless code[match.begin(0)].whitespace? }
+      end
+    end
 
     getter source : String
     getter code : String
