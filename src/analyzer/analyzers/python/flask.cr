@@ -1803,11 +1803,17 @@ module Analyzer::Python
           codeblock = def_line.try { |index| parse_code_block(lines[index..]) }
           expose.methods.each do |method|
             params = path_params.dup
-            params.concat(handler_request_params(codeblock.lines, method)) if codeblock
+            if codeblock
+              scoped = scoped_handler_lines(codeblock.lines, method)
+              syntax = Noir::PythonSourceIndex.parse(scoped.join('\n'))
+              fields = fab_request_params(syntax, owner.path, method, owner)
+              params.concat(get_filtered_params(method, fields))
+              delegated = model_rest && fab_delegates_rison?(syntax, chain, owner)
+            end
 
             endpoint = Endpoint.new(normalized_path, method, params,
               Details.new(PathInfo.new(owner.path, expose.line_index + 1)))
-            endpoint.push_param(Param.new("q", "", "query")) if expose.rison
+            endpoint.push_param(Param.new("q", "", "query")) if expose.rison || delegated
             if def_line
               endpoint.handler = handler_at(lines, def_line, owner.path)
               if codeblock
@@ -1820,6 +1826,89 @@ module Analyzer::Python
           end
         end
       end
+    end
+
+    # An override can delegate to the decorated ModelRestApi implementation.
+    # Each intervening mixin must also delegate to the same method.
+    private def fab_delegates_rison?(syntax, chain, owner) : Bool
+      handler = syntax.functions.first? || return false
+      return false unless handler.name.in?("get_list", "get", "info")
+      return false unless syntax.calls.any? { |call| call.scope == handler.row && call.receiver == "super()" && call.name == handler.name }
+      start = chain.index(owner) || return false
+      chain.each_with_index do |link, index|
+        next if index <= start
+        if link.is_a?(FabClassDecl)
+          source = python_syntax(fetch_file_lines(link.path))
+          methods = source.methods_by_scope[link.line_index]?
+          override = methods.try(&.find { |decl| decl.name == handler.name }) || next
+          return false unless source.calls.any? { |call| call.scope == override.row && call.receiver == "super()" && call.name == handler.name }
+        elsif link == "ModelRestApi"
+          return true
+        end
+      end
+      false
+    end
+
+    # A local import in a different handler may bind the same name to a
+    # different parser. Resolve only imports visible at this call site.
+    private def fab_mapping_function(syntax, path, call)
+      source = python_syntax(fetch_file_lines(path))
+      local = syntax.imports.reverse_each.find { |item| item.scope == call.scope && item.name == call.name && item.row <= call.row }
+      imported = local || source.imports.reverse_each.find { |item| item.scope.nil? && item.name == call.name }
+      if imported
+        mod, _, name = imported.target.rpartition('.')
+        return if mod.empty?
+        statement = "from #{mod} import #{name}"
+        symbols = Noir::ImportGraph::Python.find_imported_symbols(python_package_root(path), path, statement)
+        path, name = symbols[name]? || return
+        source = python_syntax(fetch_file_lines(path))
+      else
+        name = call.name
+      end
+      helper = source.functions.find { |decl| decl.scope.nil? && decl.name == name } || return
+      {path, helper}
+    end
+
+    # FAB handlers commonly delegate to a method on the view, or pass a
+    # mapping through a module-level wrapper to a parser. Follow at most
+    # two calls, binding only arguments known to hold request mappings.
+    private def fab_request_params(syntax : Noir::PythonSourceIndex, path : ::String, method : ::String,
+                                   owner : FabClassDecl?, bindings = nil, depth : Int32 = 0) : Array(Param)
+      forwarded = Noir::PythonRequestFields::Forwarded.new if depth < 2
+      fields = Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
+        bindings: bindings, forwarded: forwarded).map { |key, type| Param.new(key, "", type) }
+      return fields unless forwarded && (function = syntax.functions.first?)
+      syntax.calls.each_with_index do |call, index|
+        next unless call.scope == function.row
+        if owner && call.receiver == "self" && function.params.first?.try(&.name) == "self"
+          methods = python_syntax(fetch_file_lines(path)).methods_by_scope[owner.line_index]?
+          helper = methods.try(&.find { |decl| decl.name == call.name }) || next
+          next if helper.name == function.name
+          file = path
+          inputs = nil
+        elsif args = forwarded[index]?
+          next if function.params.any? { |param| param.name == call.name }
+          next if syntax.assignments.any? { |item| item.scope == call.scope && item.name == call.name }
+          next if syntax.functions.any? { |decl| decl.scope == call.scope && decl.name == call.name }
+          file, helper = fab_mapping_function(syntax, path, call) || next
+          inputs = {} of ::String => ::String
+          args.each do |position, kind|
+            arg = call.args[position]
+            next if !arg.keyword && call.args.any?(&.kind.==("list_splat"))
+            name = arg.keyword || helper.params[position]?.try(&.name) || next
+            next unless helper.params.any? { |param| param.name == name && !name.starts_with?('*') }
+            inputs[name] = kind
+          end
+          next if inputs.empty?
+        else
+          next
+        end
+        lines = fetch_file_lines(file)[helper.row..helper.end_row]
+        scoped = Noir::PythonMethodGuard.lines_for(lines, method)
+        target = Noir::PythonSourceIndex.parse(scoped.join('\n'))
+        fields.concat(fab_request_params(target, file, method, nil, inputs, depth + 1))
+      end
+      fields
     end
 
     # FAB registers a method only if `include_route_methods` (when set)

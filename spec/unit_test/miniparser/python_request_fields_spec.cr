@@ -8,6 +8,33 @@ private def request_fields(source : String)
 end
 
 describe "Python request field bindings" do
+  it "captures forwarded argument types at each call site" do
+    source = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      def handler():
+          values = request.args
+          parse(None, values)
+          values = {}
+          parse(None, values)
+          parse(data=request.json)
+      PYTHON
+    forwarded = Noir::PythonRequestFields::Forwarded.new
+    Noir::PythonRequestFields.extract(source, "request", {"args" => "query", "json" => "json"}, forwarded: forwarded)
+    forwarded.should eq({0 => {1 => "query"}, 2 => {0 => "json"}})
+  end
+
+  it "keeps bindings local to a single invocation of the same parser" do
+    source = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      def parse(values):
+          return values.get("term")
+      PYTHON
+    attrs = {"args" => "query"}
+    {"query", "json"}.each do |kind|
+      fields = Noir::PythonRequestFields.extract(source, "request", attrs, bindings: {"values" => kind})
+      fields.should eq([{"term", kind}])
+    end
+    Noir::PythonRequestFields.extract(source, "request", attrs).should be_empty
+  end
+
   it "follows aliases of request mappings" do
     request_fields(<<-PYTHON).should eq([{"q", "query"}])
       query = request.args

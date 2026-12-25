@@ -21,6 +21,9 @@ expected_endpoints = crud.call("dashboard") + crud.call("css_template") + [
   Endpoint.new("/api/v1/dashboard/related/{column_name}", "GET", column + q),
   Endpoint.new("/api/v1/dashboard/distinct/{column_name}", "GET", column),
   Endpoint.new("/api/v1/dashboard/{pk}/charts", "GET", pk),
+  Endpoint.new("/api/v1/dashboard/activity/", "GET", q + [Param.new("page", "", "query")]),
+  Endpoint.new("/api/v1/dashboard/columns/", "GET", [Param.new("search", "", "query")]),
+  Endpoint.new("/api/v1/dashboard/plain/", "GET"),
   # `include_route_methods` names `related` but not `distinct`.
   Endpoint.new("/api/v1/css_template/related/{column_name}", "GET", column + q),
   # Stacked `@expose` on one method: both are served.
