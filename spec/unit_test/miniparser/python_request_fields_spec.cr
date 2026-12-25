@@ -210,3 +210,148 @@ describe "Python request field bindings" do
       PYTHON
   end
 end
+
+describe "Python request mapping expressions" do
+  it "does not promote a factory's nested result to the entire request" do
+    request_fields(<<-PYTHON).should eq([{"profile", "json"}])
+      profile = request.json().get("profile")
+      return profile.get("name"), request.json().get("profile").get("email")
+      PYTHON
+  end
+
+  it "does not follow unrelated calls after a JSON factory with options" do
+    request_fields(<<-PYTHON).should eq([{"config", "json"}])
+      config = request.json(loads=json.loads).get("config", {})
+      return "debug" in config
+      PYTHON
+  end
+
+  it "accepts a parenthesized request and multiline attribute access" do
+    request_fields(<<-PYTHON).should eq([{"X", "header"}, {"q", "query"}])
+      headers = (request).headers
+      return headers["X"], (request
+                            .args.get("q"))
+      PYTHON
+  end
+
+  it "keeps factory options containing nested calls and closing parentheses" do
+    request_fields(<<-PYTHON).should eq([{"id", "json"}])
+      data = request.json(loads=decoder(")", opts.value))
+      return data["id"]
+      PYTHON
+  end
+
+  it "follows a shallow copy independently of the original binding" do
+    request_fields(<<-PYTHON).should eq([{"q", "query"}, {"X", "header"}])
+      values = request.args
+      backup = values.copy()
+      values = {}
+      return backup.get("q"), request.headers.copy()["X"], values.get("local")
+      PYTHON
+  end
+
+  it "does not promote copied request objects or local mappings" do
+    request_fields(<<-PYTHON).should be_empty
+      data = request.copy()
+      other = local.copy()
+      return data.get("local"), data.args.get("ignored"), other.get("local")
+      PYTHON
+  end
+
+  it "does not leak a JSON body marker to unrelated frameworks" do
+    request_fields(%q(request.json_body)).should be_empty
+  end
+
+  it "does not treat calling a body property as reading a body" do
+    Noir::PythonRequestFields.extract(%q(request.json_body()), "request", {"json_body" => "json"}).should be_empty
+  end
+
+  it "preserves the configured body fallback and prefers named JSON fields" do
+    attrs = {"json_body" => "json"}
+    Noir::PythonRequestFields.extract(%q(request.json_body), "request", attrs).should eq([{"body", "json"}])
+    Noir::PythonRequestFields.extract(%q(request.json_body.get("id")), "request", attrs).should eq([{"id", "json"}])
+  end
+
+  it "distinguishes a plain alias from the shadowing kwargs parameter" do
+    request_fields(<<-PYTHON).should eq([{"q", "query"}])
+      options = request.args
+      def inner(**options):
+          return options.get("local")
+      return options.get("q")
+      PYTHON
+  end
+
+  it "tracks a named expression in evaluation order" do
+    request_fields(<<-PYTHON).should eq([{"first", "query"}, {"next", "query"}])
+      return (values := request.args).get("first"), values["next"]
+      PYTHON
+  end
+
+  it "updates a named expression after its own right hand side" do
+    request_fields(<<-PYTHON).should eq([{"key", "query"}])
+      values = request.args
+      return (values := values.get("key")), values.get("local")
+      PYTHON
+  end
+
+  it "keeps conditional bindings when a short-circuit operand may be skipped" do
+    request_fields(<<-PYTHON).should eq([{"q", "query"}])
+      values = request.args
+      enabled and (values := {})
+      return values["q"]
+      PYTHON
+  end
+
+  it "recognizes additional literal mapping operations" do
+    request_fields(<<-PYTHON).should eq([{"name", "json"}, {"q", "query"}])
+      return request.json.setdefault("name", ""), request.args.__contains__("q")
+      PYTHON
+  end
+
+  it "never reads computed keys or treats string examples as factories" do
+    request_fields(<<-PYTHON).should be_empty
+      return request.args.get(key), request.args[f"{name}"], "x" in 'request.json().copy()'
+      PYTHON
+  end
+
+  it "does not promote relative URLs to request objects" do
+    source = <<-PYTHON
+      req = request
+      url = req.rel_url
+      return url.headers.get("local"), url["ignored"], url.query.get("q")
+      PYTHON
+    Noir::PythonRequestFields.extract(source, "request", {"headers" => "header", "rel_url.query" => "query"}).should eq([{"q", "query"}])
+  end
+
+  it "respects request rebinding for relative URL query fields" do
+    source = <<-PYTHON
+      original = request.rel_url
+      request = other
+      return original.query["q"], request.rel_url.query["ignored"]
+      PYTHON
+    Noir::PythonRequestFields.extract(source, "request", {"rel_url.query" => "query"}).should eq([{"q", "query"}])
+  end
+
+  it "keeps relative URL alternatives across conditional rebinding" do
+    source = <<-PYTHON
+      url = self.request.rel_url
+      if enabled:
+          url = self.request.headers
+      return url.query["q"], url.get("X")
+      PYTHON
+    Noir::PythonRequestFields.extract(source, "self.request", {"headers" => "header", "rel_url.query" => "query"})
+      .should eq([{"q", "query"}, {"X", "header"}])
+  end
+
+  it "keeps raw and adjacent string keys but ignores bytes and formatted keys" do
+    request_fields(<<-PYTHON).should eq([{"user_id", "query"}, {"검색", "query"}])
+      return request.args[r"user" "_id"], request.args["검색"], request.args[B"bytes"], request.args[Fr"{key}"]
+      PYTHON
+  end
+
+  it "separates literal and dynamic arguments across a single call" do
+    call = Noir::PythonSourceIndex.parse(%q(send("one", value, key="two", other=dynamic))).calls.first
+    call.args.map(&.literal).should eq(["one", nil, "two", nil])
+    call.args.map(&.keyword).should eq([nil, nil, "key", "other"])
+  end
+end

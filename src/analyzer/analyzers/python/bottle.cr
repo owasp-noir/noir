@@ -127,16 +127,14 @@ module Analyzer::Python
       end
     end
 
+    # FormsDict falls back to a key only for attributes the object lacks.
+    FORM_METHODS = %w[allitems append clear copy decode dict get getall getlist getone getunicode
+      input_encoding items iterallitems keys recode_unicode
+      pop popitem setdefault update values].to_set
+
     private def extract_request_params(body : String) : Array(Param)
-      fields = Noir::PythonRequestFields.extract(body, "request", DICT_ACCESSORS, GETTERS)
-      Noir::PythonSourceIndex.parse(body).attributes.each do |attr|
-        next if attr.invoked
-        receiver, _, accessor = attr.receiver.rpartition('.')
-        next unless receiver == "request" || receiver.ends_with?(".request")
-        type = DICT_ACCESSORS[accessor]? || next
-        fields << {attr.name, type}
-      end
-      fields.uniq.map { |name, type| Param.new(name, "", type) }
+      Noir::PythonRequestFields.extract(body, "request", DICT_ACCESSORS, GETTERS, attribute_methods: FORM_METHODS)
+        .map { |name, type| Param.new(name, "", type) }
     end
   end
 end

@@ -110,7 +110,11 @@ module Noir
       TS.parse_python(source) { |root| visit(root, source, nil, nil, false) }
     end
 
-    private def visit(node : Node, source : String, scope : Int32?, parent : Int32?, decorator : Bool, container : String? = nil, conditional : Bool = false) : Nil
+    private def visit(node : Node, source : String, scope : Int32?, parent : Int32?, decorator : Bool, container : String? = nil, conditional : Bool = false,
+                      outer : Node? = nil, outer_kind : String? = nil) : Nil
+      # No indexed construct is a leaf. In particular, identifiers and
+      # string fragments need neither a type string nor a recursive visit.
+      return if LibTreeSitter.ts_node_named_child_count(node) == 0
       kind = TS.node_type(node)
       assignment_index = nil.as(Int32?)
       enclosing_scope = scope
@@ -152,8 +156,6 @@ module Noir
         end
       when "attribute"
         if object = TS.field(node, "object")
-          outer = TS.parent(node)
-          outer_kind = outer.try { |ancestor| TS.node_type(ancestor) }
           invoked = outer && outer_kind == "call" && TS.field(outer, "function").try(&.id) == node.id
           @attributes << Attribute.new(receiver_text(object, source), AST.field_text(node, "attribute", source), scope, TS.node_start_row(node), !!invoked)
           if read_context?(node, outer, outer_kind)
@@ -170,9 +172,9 @@ module Noir
         end
       when "subscript"
         if (object = TS.field(node, "value")) && (key = TS.field(node, "subscript"))
-          if (literal = TreeSitterPythonRouteExtractor.string_literal(key, source)) && read_context?(node)
+          if (literal = TreeSitterPythonRouteExtractor.string_literal(key, source)) && read_context?(node, outer, outer_kind)
             add_read(receiver_text(object, source), literal, scope, node)
-          elsif TS.node_type(key) == "integer" && read_context?(node)
+          elsif TS.node_type(key) == "integer" && read_context?(node, outer, outer_kind)
             @indices << Read.new(receiver_text(object, source), TS.node_text(key, source), scope, TS.node_start_row(node))
           end
         end
@@ -182,12 +184,13 @@ module Noir
             @pairs << Pair.new(literal, AST.field_text(node, "value", source), scope, TS.node_start_row(node))
           end
         end
-      when "assignment"
-        lhs = AST.field_text(node, "left", source)
+      when "assignment", "named_expression"
+        named = kind == "named_expression"
+        lhs = AST.field_text(node, named ? "name" : "left", source)
         if type = TS.field(node, "type")
           @fields << Field.new(lhs, TS.node_text(type, source), AST.field_text(node, "right", source), scope, TS.node_start_row(node))
         end
-        if right = TS.field(node, "right")
+        if right = TS.field(node, named ? "value" : "right")
           value = TS.unwrap_expression(right)
           # `first = second = request.args` binds both names to the same
           # value. The inner assignment is visited before the outer binding.
@@ -195,21 +198,24 @@ module Noir
             break unless TS.node_type(value) == "assignment"
             value = TS.unwrap_expression(TS.field(value, "right") || break)
           end
-          container = lhs if TS.node_type(value).in?("list", "tuple", "set")
+          value_kind = TS.node_type(value)
+          container = lhs if value_kind.in?("list", "tuple", "set")
           targets = [] of String
-          if (left = TS.field(node, "left")) && TS.node_type(left).in?("pattern_list", "tuple_pattern", "list_pattern")
+          if !named && (left = TS.field(node, "left")) && TS.node_type(left).in?("pattern_list", "tuple_pattern", "list_pattern")
             TS.each_named_arg(left) { |item| targets << TS.node_text(item, source) }
           end
           strings = nil.as(Array(String)?)
-          if TS.node_type(value).in?("list", "tuple", "set")
+          if value_kind.in?("list", "tuple", "set")
             literals = [] of String
             TS.each_named_arg(value) do |item|
               TreeSitterPythonRouteExtractor.string_literal(item, source).try { |text| literals << text }
             end
             strings = literals
           end
-          @assignments << Assignment.new(lhs, TS.node_start_row(node), scope, TS.node_type(value), TS.node_text(value, source),
-            targets, receiver_text(value, source), TreeSitterPythonRouteExtractor.string_literal(value, source), strings, conditional)
+          text = TS.node_text(value, source)
+          literal = TreeSitterPythonRouteExtractor.string_literal(value, source) if value_kind.in?("string", "concatenated_string")
+          @assignments << Assignment.new(lhs, TS.node_start_row(node), scope, value_kind, text,
+            targets, receiver_text(value, source, value_kind, text), literal, strings, conditional)
           assignment_index = @assignments.size - 1
         end
       when "call"
@@ -217,33 +223,16 @@ module Noir
           callee = TS.node_text(function, source)
           receiver = TS.field(function, "object").try { |object| receiver_text(object, source) }.to_s
           name = TS.field(function, "attribute").try { |part| TS.node_text(part, source) } || callee
-          args = AST.arguments(node).map do |arg|
-            kw = TS.node_type(arg) == "keyword_argument"
-            key = AST.field_text(arg, "name", source) if kw
-            expr = TS.unwrap_expression(kw ? TS.field(arg, "value") || arg : arg)
-            elements = nil.as(Array(String)?)
-            strings = case TS.node_type(expr)
-                      when "list", "tuple", "set"
-                        items = [] of String
-                        values = [] of String
-                        TS.each_named_arg(expr) do |element|
-                          items << TS.node_text(element, source)
-                          TreeSitterPythonRouteExtractor.string_literal(element, source).try { |value| values << value }
-                        end
-                        elements = items
-                        values
-                      end
-            reference = case TS.node_type(expr)
-                        when "identifier", "attribute" then TS.node_text(expr, source)
-                        when "call"                    then AST.field_text(expr, "function", source)
-                        end
-            Argument.new(TS.node_text(arg, source), key, TS.node_text(expr, source), TS.node_type(expr),
-              TreeSitterPythonRouteExtractor.string_literal(expr, source), strings, reference, elements)
+          args = [] of Argument
+          if arguments = TS.field(node, "arguments")
+            TS.each_named_arg(arguments) do |arg|
+              args << argument(arg, source)
+            end
           end
           call = Call.new(callee, receiver, name, args, TS.node_start_row(node), TS.node_end_row(node),
             LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i,
-            parent, binding(node, source), scope, definition_row(node, decorator), LibTreeSitter.ts_node_start_point(node).column.to_i, container)
-          if name.in?("get", "getlist", "getall", "getone", "pop", "__getitem__") && (literal = call.argument(0, "key").try(&.literal))
+            parent, binding(node, source, outer, outer_kind), scope, definition_row(node, decorator), LibTreeSitter.ts_node_start_point(node).column.to_i, container)
+          if name.in?("get", "getlist", "getall", "getone", "pop", "setdefault", "__getitem__", "__contains__") && (literal = call.argument(0, "key").try(&.literal))
             add_read(receiver, literal, scope, node)
           end
           parent = @calls.size
@@ -258,12 +247,45 @@ module Noir
           # declaration is defined. Only its body introduces the new scope.
           in_body = body.try(&.id) == child.id
           visit(child, source, in_body ? scope : enclosing_scope, parent, decorator, container,
-            in_body ? conditional : enclosing_conditional)
+            in_body ? conditional : enclosing_conditional, node, kind)
+        end
+      elsif kind == "boolean_operator"
+        # The right operand can be skipped, including any := inside it.
+        right_operand = TS.field(node, "right")
+        TS.each_named_child(node) do |child|
+          visit(child, source, scope, parent, decorator, container, conditional || child.id == right_operand.try(&.id), node, kind)
         end
       else
-        TS.each_named_child(node) { |child| visit(child, source, scope, parent, decorator, container, conditional) }
+        TS.each_named_child(node) { |child| visit(child, source, scope, parent, decorator, container, conditional, node, kind) }
       end
       @events << Event.new(EventKind::Assignment, assignment_index) if assignment_index
+    end
+
+    private def argument(arg : Node, source : String) : Argument
+      kw = TS.node_type(arg) == "keyword_argument"
+      key = AST.field_text(arg, "name", source) if kw
+      expr = TS.unwrap_expression(kw ? TS.field(arg, "value") || arg : arg)
+      elements = nil.as(Array(String)?)
+      expr_kind = TS.node_type(expr)
+      expr_text = TS.node_text(expr, source)
+      strings = case expr_kind
+                when "list", "tuple", "set"
+                  items = [] of String
+                  values = [] of String
+                  TS.each_named_arg(expr) do |element|
+                    items << TS.node_text(element, source)
+                    TreeSitterPythonRouteExtractor.string_literal(element, source).try { |value| values << value }
+                  end
+                  elements = items
+                  values
+                end
+      reference = case expr_kind
+                  when "identifier", "attribute" then expr_text
+                  when "call"                    then AST.field_text(expr, "function", source)
+                  end
+      literal = TreeSitterPythonRouteExtractor.string_literal(expr, source) if expr_kind.in?("string", "concatenated_string")
+      Argument.new(arg.id == expr.id ? expr_text : TS.node_text(arg, source), key, expr_text, expr_kind,
+        literal, strings, reference, elements)
     end
 
     private def add_read(receiver : String, key : String, scope : Int32?, node : Node) : Nil
@@ -273,7 +295,7 @@ module Noir
 
     # A write/delete target is not an input. Expressions used to compute
     # its object, key or RHS still contain ordinary reads of their own.
-    private def read_context?(node : Node, outer : Node? = TS.parent(node), outer_kind : String? = nil) : Bool
+    private def read_context?(node : Node, outer : Node?, outer_kind : String?) : Bool
       32.times do
         ancestor = outer || return true
         case outer_kind || TS.node_type(ancestor)
@@ -293,19 +315,38 @@ module Noir
     end
 
     # Optional request maps often have a fallback, e.g. (request.params or {}).
-    private def receiver_text(node : Node, source : String) : String
-      expr = TS.unwrap_expression(node)
+    private def receiver_text(node : Node, source : String, kind : String = TS.node_type(node), text : String? = nil) : String
+      expr = node
       32.times do
-        if TS.node_type(expr) == "await"
-          expr = TS.unwrap_expression(TS.first_named_arg(expr) || break)
-        elsif TS.node_type(expr) == "boolean_operator" && AST.field_text(expr, "operator", source) == "or" &&
-              (right = TS.field(expr, "right")) && TS.node_text(TS.unwrap_expression(right), source) == "{}"
-          expr = TS.unwrap_expression(TS.field(expr, "left") || break)
+        case kind
+        when "parenthesized_expression", "await"
+          expr = TS.first_named_arg(expr) || break
+        when "named_expression"
+          expr = TS.field(expr, "value") || break
+        when "boolean_operator"
+          break unless AST.field_text(expr, "operator", source) == "or" &&
+                       (right = TS.field(expr, "right")) && TS.node_text(TS.unwrap_expression(right), source) == "{}"
+          expr = TS.field(expr, "left") || break
         else
           break
         end
+        kind = TS.node_type(expr)
+        text = nil
       end
-      TS.node_text(expr, source)
+      value = text || TS.node_text(expr, source)
+      # Only the outer call can produce the mapping. Splitting at the
+      # first '(' would promote request.json().get("nested") to the body.
+      if kind == "call" && !value.ends_with?("()")
+        if function = TS.field(expr, "function")
+          method = AST.field_text(function, "attribute", source)
+          return "#{TS.node_text(function, source)}()" if method.in?("json", "get_json", "post")
+        end
+      elsif kind == "attribute" && (value.includes?('(') || value.includes?(' ') || value.includes?('\n') || value.includes?('\t'))
+        if (owner = TS.field(expr, "object")) && (member = TS.field(expr, "attribute"))
+          return "#{TS.node_text(TS.unwrap_expression(owner), source)}.#{TS.node_text(member, source)}"
+        end
+      end
+      value
     end
 
     private def definition_row(node : Node, decorator : Bool) : Int32?
@@ -316,13 +357,13 @@ module Noir
       TS.field(decorated, "definition").try { |definition| TS.node_start_row(definition) }
     end
 
-    private def binding(node : Node, source : String) : String?
-      parent = TS.parent(node)
-      while parent && TS.node_type(parent) == "parenthesized_expression"
+    private def binding(node : Node, source : String, parent : Node?, kind : String?) : String?
+      while parent && kind == "parenthesized_expression"
         node = parent
         parent = TS.parent(node)
+        kind = parent.try { |ancestor| TS.node_type(ancestor) }
       end
-      return unless parent && TS.node_type(parent) == "assignment" && TS.field(parent, "right").try(&.id) == node.id
+      return unless parent && kind == "assignment" && TS.field(parent, "right").try(&.id) == node.id
       AST.field_text(parent, "left", source)
     end
 

@@ -191,7 +191,7 @@ module Analyzer::Python
       syntax = Noir::PythonSourceIndex.parse(body)
       getters = GETTERS.dup
       syntax.calls.each { |call| getters[call.name] = "query" if call.name.starts_with?("get_param_as_") }
-      fields = Noir::PythonRequestFields.extract(body, "req", ATTRIBUTES, getters)
+      fields = Noir::PythonRequestFields.extract(syntax, "req", ATTRIBUTES, getters)
       if http_method.in?("GET", "HEAD", "OPTIONS")
         fields.reject! { |_, type| type == "json" }
       else
