@@ -1821,7 +1821,12 @@ module Analyzer::Go
     # Framework-specific accessors remain in the adapter. Binding and helper
     # traversal use the same language-level resolver as net/http and chi.
     def add_binding_params(lines, file, endpoints, resolver)
-      return if endpoints.empty?
+      return if endpoints.empty? || lines.empty?
+      # When the project has no binding helpers, skip grouping endpoints
+      # and joining the same body for each verb unless a direct read exists.
+      if resolver.binding_helpers.try(&.empty?) && lines.none?(&.matches?(Noir::GoRequestParamExtractor::BINDING_READ))
+        return
+      end
       recv = lines.first?.try(&.match(Noir::GoNamedHandler::RECEIVER_RE)).try(&.[1]?)
       if recv
         factory_call = /:=\s*#{Regex.escape(recv)}\.\w+\(\)/

@@ -1,3 +1,4 @@
+require "../../utils/go_string_literal"
 require "../go_binding"
 require "../../ext/tree_sitter/tree_sitter"
 require "../../utils/http_symbols"
@@ -3989,7 +3990,7 @@ module Noir
             when "interpreted_string_literal_content"
               io << Noir::TreeSitter.node_text(child, source)
             when "escape_sequence"
-              decode_escape(Noir::TreeSitter.node_text(child, source), io)
+              Noir::GoStringLiteral.decode_escape(Noir::TreeSitter.node_text(child, source), io)
             end
           end
         end
@@ -3999,28 +4000,6 @@ module Noir
         text.starts_with?('`') && text.ends_with?('`') ? text[1..-2].delete('\r') : text
       else
         ""
-      end
-    end
-
-    GO_SIMPLE_ESCAPES = {'n' => "\n", 't' => "\t", 'r' => "\r", 'a' => "\a", 'b' => "\b", 'f' => "\f", 'v' => "\v"}
-
-    # Writes what one Go escape sequence (`\\`, `\"`, `\n`, `\x41`, `\u00e9`)
-    # stands for to `io`. `\xNN` and octal escapes are single bytes, as in Go
-    # (`"\xc3\xa9"` is `é`); `\u`/`\U` are code points.
-    private def decode_escape(text : String, io : IO)
-      kind = text[1]?
-      if kind.nil?
-        io << text
-      elsif simple = GO_SIMPLE_ESCAPES[kind]?
-        io << simple
-      elsif kind == 'x' || kind.ascii_number?
-        byte = kind == 'x' ? text[2..].to_u8?(16) : text[1..].to_u8?(8)
-        byte ? io.write_byte(byte) : (io << text)
-      elsif kind == 'u' || kind == 'U'
-        code = text[2..].to_i?(16)
-        code && code <= 0x10FFFF && !(0xD800..0xDFFF).includes?(code) ? (io << code.chr) : (io << text)
-      else
-        io << text[1..] # `\\`, `\"`, `\'`
       end
     end
 
