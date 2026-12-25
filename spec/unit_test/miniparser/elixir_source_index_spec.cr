@@ -2,6 +2,16 @@ require "spec"
 require "../../../src/miniparsers/elixir_source_index"
 
 describe Noir::ElixirSourceIndex do
+  it "only reads plain and raw string sigils as static paths" do
+    index = Noir::ElixirSourceIndex.parse(<<-'EX')
+      get ~s(/hello)
+      get ~S|/한글|
+      get ~s|/users/#{id}|
+      get ~r|/regex|
+      EX
+    index.calls.select(&.target.==("get")).map(&.literal(0)).should eq(["/hello", "/한글", nil, nil])
+  end
+
   it "uses block ownership instead of indentation and handles inline scopes" do
     index = Noir::ElixirSourceIndex.parse(<<-EX)
       defmodule Router do

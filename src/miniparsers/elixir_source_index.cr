@@ -172,6 +172,22 @@ module Noir
     end
 
     private def literal(node : Node, source : String) : String?
+      if TS.node_type(node) == "sigil"
+        sigil = TS.node_text(node, source)
+        return unless sigil.size >= 4 && (sigil.starts_with?("~s") || sigil.starts_with?("~S"))
+        return if sigil.starts_with?("~s") && sigil.includes?(%q(#{))
+        delimiter = sigil[2]
+        closing = case delimiter
+                  when '(' then ')'
+                  when '[' then ']'
+                  when '{' then '}'
+                  when '<' then '>'
+                  else          delimiter
+                  end
+        return unless sigil.ends_with?(closing)
+        return if sigil[2, 3] == delimiter.to_s * 3
+        return sigil[3...-1]
+      end
       return unless TS.node_type(node).in?("string", "charlist")
       value = TS.node_text(node, source)
       return if value.size < 2 || value.includes?(%q(#{)) || value.starts_with?("\"\"\"")

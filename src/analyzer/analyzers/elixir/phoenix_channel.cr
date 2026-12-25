@@ -21,7 +21,6 @@ module Analyzer::Elixir
 
     alias TopicKey = Tuple(String, String)
 
-    HANDLE_IN    = /\Ahandle_in\s*\(?\s*["']([^"']+)["']/
     TOPIC_PREFIX = /\A["']([^"']+)["']\s*<>/
     @mix_dirs = [] of String
 
@@ -61,7 +60,9 @@ module Analyzer::Elixir
             events = [] of Tuple(String, Int32)
             declarations.each do |call|
               next unless call.target == "def"
-              event = call.value(0).try(&.match(HANDLE_IN)).try(&.[1]) || next
+              head = syntax.head(call) || next
+              next unless head.target == "handle_in"
+              event = head.literal(0) || next
               events << {event, call.row + 1} if seen.add?(event)
             end
             file_modules << ChannelModule.new(name, root, events, path, mod.row + 1)
