@@ -2,6 +2,16 @@ require "spec"
 require "../../../src/miniparsers/scala_syntax"
 
 describe Noir::ScalaSyntax do
+  it "removes the full triple-quote delimiter" do
+    values = [] of String
+    Noir::ScalaSyntax.parse(%q(get("""/users"""); post(s"""/orders"""))) do |root|
+      root.each("call_expression") do |call|
+        call.args.first.string_value.try { |value| values << value }
+      end
+    end
+    values.should eq(["/users", "/orders"])
+  end
+
   it "preserves chained calls, literal commas, and lambda parameters" do
     calls = [] of String
     Noir::ScalaSyntax.parse(%(path("café,users" / IntNumber) { id => (get & parameter("q")) { q => ok } })) do |root|
