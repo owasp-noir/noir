@@ -18,7 +18,7 @@ module Noir::PadrinoRouteExtractor
       call.ancestors.each do |parent|
         scope = index.calls[parent]
         if scope.name == "namespace" && scope.receiver.empty?
-          scope.arguments.first?.try(&.string_template).try { |value| prefixes << value }
+          scope.arguments.first?.try(&.path_template).try { |value| prefixes << value }
         elsif scope.name.in?("controllers", "controller")
           app = scope.receiver unless scope.receiver.empty?
           if name = scope.keyword("parent").try(&.value)
@@ -29,7 +29,7 @@ module Noir::PadrinoRouteExtractor
       end
       path = if argument.kind == "simple_symbol"
                name = argument.value || next
-               if map = call.keyword("map").try(&.string_template)
+               if map = call.keyword("map").try(&.path_template)
                  controller_path([map])
                else
                  prefixes << name unless name == "index"

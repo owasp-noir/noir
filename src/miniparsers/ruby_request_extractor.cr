@@ -8,6 +8,7 @@ module Noir::RubyRequestExtractor
   alias Node = LibTreeSitter::TSNode
 
   record Parameter, name : String, type : String
+  ACCESSORS   = {"fetch", "dig", "fetch_values", "values_at"}
   COLLECTIONS = {"param" => "query", "params" => "query", "headers" => "header", "cookies" => "cookie"}
 
   @@cache = Hash({UInt64, UInt64}, Array(Parameter)).new
@@ -51,10 +52,7 @@ module Noir::RubyRequestExtractor
     return if kind.in?("method", "singleton_method", "class", "module")
 
     if kind.in?("block", "do_block", "lambda") && (parameters = TS.field(node, "parameters"))
-      shadowed = shadowed.dup
-      TS.each_named_child(parameters) do |param|
-        shadowed << TS.node_text(param, source) if TS.node_type(param) == "identifier"
-      end
+      shadowed = shadowed + RubyParameterBindings.names(parameters, source)
     end
 
     if kind == "element_reference"
@@ -62,21 +60,34 @@ module Noir::RubyRequestExtractor
         if object = TS.field(node, "object")
           key = nil.as(Node?)
           TS.each_named_arg(node) { |child| key ||= child unless child.id == object.id }
-          if key && (param = parameter(object, key, source, collections, shadowed))
+          if key && (param = parameter(RubySourceIndex.receiver_name(object, source), key, source, collections, shadowed))
             reads << param
           end
         end
       end
-    elsif kind == "call" && AST.field_text(node, "method", source).in?("fetch", "dig")
-      if (object = TS.field(node, "receiver")) && (key = AST.arguments(node).first?) && (param = parameter(object, key, source, collections, shadowed))
-        calls << param
+    elsif kind == "call"
+      method = AST.field_text(node, "method", source)
+      if ACCESSORS.includes?(method) && (object = TS.field(node, "receiver"))
+        receiver = RubySourceIndex.receiver_name(object, source)
+        each_accessor_key(node, method) do |key|
+          parameter(receiver, key, source, collections, shadowed).try { |param| calls << param }
+        end
       end
     end
     TS.each_named_child(node) { |child| visit(child, source, collections, reads, calls, shadowed) }
   end
 
-  private def parameter(object : Node, key : Node, source : String, collections : Hash(String, String), shadowed : Array(String)) : Parameter?
-    receiver = RubySourceIndex.receiver_name(object, source)
+  # Hash#dig/fetch identify one top-level key; the plural accessors read all.
+  def each_accessor_key(node : Node, method : String, & : Node ->)
+    arguments = TS.field(node, "arguments") || return
+    multiple = method.in?("fetch_values", "values_at")
+    TS.each_named_arg(arguments) do |key|
+      yield key
+      break unless multiple
+    end
+  end
+
+  private def parameter(receiver : String, key : Node, source : String, collections : Hash(String, String), shadowed : Array(String)) : Parameter?
     return if shadowed.any? { |name| receiver == name || receiver.starts_with?("#{name}.") }
     type = collections[receiver]?
     return unless type || receiver == "request.env"

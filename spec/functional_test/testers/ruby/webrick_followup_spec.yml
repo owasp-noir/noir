@@ -1,0 +1,15 @@
+fixture: fixtures/ruby/webrick_followup/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /lookup/a
+    method: GET
+    params:
+      - {name: q, type: query}
+      - {name: page, type: query}
+      - {name: X-One, type: header}
+      - {name: X-Two, type: header}
+  - url: /payload
+    method: POST
+    params:
+      - {name: title, type: json}
+      - {name: author, type: json}

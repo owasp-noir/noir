@@ -1,0 +1,10 @@
+fixture: fixtures/ruby/hanami_followup/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: /items/a
+    method: GET
+    params:
+      - {name: q, type: query}
+      - {name: page, type: query}
+      - {name: X-One, type: header}
+      - {name: X-Two, type: header}

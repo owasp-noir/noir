@@ -1,4 +1,6 @@
 require "./entry_point_syntax"
+require "./ruby_string_literal"
+require "./ruby_parameter_bindings"
 require "./extraction_result_cache"
 
 module Noir
@@ -8,11 +10,30 @@ module Noir
     alias TS = TreeSitter
     alias AST = EntryPointSyntax
 
-    record Argument, kind : String, text : String, value : String?, elements : Array(Argument) do
+    record Argument, kind : String, text : String, value : String?,
+      elements : (Array(Argument) | Array(RubyStringLiteral::Interpolation))? do
+      # Containers own argument arrays; dynamic literals own only byte spans.
+      # Leaf arguments need neither an empty array nor an extra metadata slot.
+      def elements : Array(Argument)
+        @elements.as?(Array(Argument)) || [] of Argument
+      end
+
+      def interpolations : Array(RubyStringLiteral::Interpolation)?
+        @elements.as?(Array(RubyStringLiteral::Interpolation))
+      end
+
       def string_template : String?
         return value if value
-        return unless kind == "string"
+        return unless kind == "string" && interpolations
         RubySourceIndex.string_contents(text)
+      end
+
+      def path_template : String?
+        if spans = interpolations
+          return RubyStringLiteral.decode(text, spans) if kind == "string"
+          return value.try { |pattern| RubyStringLiteral.regex_template(pattern, spans) } if kind == "regex"
+        end
+        value
       end
 
       def values : Array(String)
@@ -127,26 +148,13 @@ module Noir
     end
 
     private def parameters(node : LibTreeSitter::TSNode?, source : String) : Array(String)
-      names = [] of String
-      if node && (params = TS.field(node, "parameters"))
-        TS.each_named_child(params) do |child|
-          names << TS.node_text(child, source) if TS.node_type(child) == "identifier"
-        end
-      end
-      names
+      RubyParameterBindings.names(node.try { |part| TS.field(part, "parameters") }, source)
     end
 
     # Normalize wrapped receiver chains without touching literal contents.
     def self.receiver_name(node : LibTreeSitter::TSNode, source : String) : String
-      if TS.node_type(node) == "parenthesized_statements"
-        inner = nil.as(LibTreeSitter::TSNode?)
-        count = 0
-        TS.each_named_child(node) do |child|
-          next if TS.node_type(child) == "comment"
-          inner = child
-          count += 1
-        end
-        if inner && count == 1 && TS.node_type(inner).in?("identifier", "constant", "self", "scope_resolution", "call", "parenthesized_statements")
+      if TS.node_type(node) == "parenthesized_statements" && (inner = wrapped_expression(node))
+        if TS.node_type(inner).in?("identifier", "constant", "self", "scope_resolution", "call", "parenthesized_statements")
           return receiver_name(inner, source)
         end
       end
@@ -154,6 +162,17 @@ module Noir
         return "#{receiver_name(receiver, source)}.#{AST.field_text(node, "method", source)}"
       end
       TS.node_text(node, source)
+    end
+
+    def self.wrapped_expression(node : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
+      inner = nil.as(LibTreeSitter::TSNode?)
+      count = 0
+      TS.each_named_child(node) do |child|
+        next if TS.node_type(child) == "comment"
+        inner = child
+        count += 1
+      end
+      inner if count == 1
     end
 
     # Parallel assignment wraps its targets in a list. Compound assignment
@@ -170,65 +189,52 @@ module Noir
 
     def self.literal(node : LibTreeSitter::TSNode, source : String) : String?
       kind = TS.node_type(node)
-      text = TS.node_text(node, source)
-      value = case kind
-              when "string"                                        then string_literal(text)
-              when "delimited_symbol"                              then string_literal(text.lchop(':'))
-              when "simple_symbol"                                 then text.lchop(':')
-              when "bare_symbol", "bare_string", "hash_key_symbol" then text
-              end
-      if kind.in?("string", "delimited_symbol")
-        TS.each_named_child(node) { |child| value = nil if TS.node_type(child) == "interpolation" }
+      case kind
+      when "string", "delimited_symbol"
+        RubyStringLiteral.static_value(node, source)
+      when "simple_symbol"
+        TS.node_text(node, source).lchop(':')
+      when "bare_symbol", "bare_string", "hash_key_symbol"
+        TS.each_named_child(node) { |child| return if TS.node_type(child) == "interpolation" }
+        TS.node_text(node, source)
       end
-      value
     end
 
-    # Ruby percent strings have the same string node as ordinary quotes.
-    # Strip delimiters without evaluating Ruby code.
     def self.string_contents(text : String) : String?
-      return text[1...-1] if text.size >= 2 && ((text.starts_with?('"') && text.ends_with?('"')) || (text.starts_with?('\'') && text.ends_with?('\'')))
-      return unless text.starts_with?('%')
-      offset = text.starts_with?("%q") || text.starts_with?("%Q") || text.starts_with?("%s") ? 2 : 1
-      return if text.size <= offset + 1
-      text[offset + 1...-1]
-    end
-
-    private def self.string_literal(text : String) : String?
-      body = string_contents(text) || return
-      if text.starts_with?('\'') || text.starts_with?("%q") || text.starts_with?("%s")
-        # Single quotes only interpret a backslash and the quote/delimiter.
-        delimiter = text.starts_with?('\'') ? '\'' : text[2]
-        close = case delimiter
-                when '(' then ')'
-                when '[' then ']'
-                when '{' then '}'
-                when '<' then '>'
-                else          delimiter
-                end
-        body.gsub(/\\./m) do |escape|
-          escaped = escape[1]
-          escaped == '\\' || escaped == delimiter || escaped == close ? escaped.to_s : escape
-        end
-      elsif !body.includes?('\\')
-        body
-      elsif text.starts_with?('"')
-        AST.quoted(text.gsub(/\\./m) { |escape| escape == "\\#" ? "#" : escape })
-      end
+      RubyStringLiteral.contents(text)
     end
 
     private def argument(node : LibTreeSitter::TSNode, source : String) : Argument
       kind = TS.node_type(node)
       text = TS.node_text(node, source)
-      value = RubySourceIndex.literal(node, source)
-      elements = [] of Argument
+      spans = RubyStringLiteral.interpolations(node) if kind.in?("string", "delimited_symbol")
+      value = if kind.in?("string", "delimited_symbol")
+                RubyStringLiteral.decode(text) unless spans
+              elsif kind == "simple_symbol"
+                text.lchop(':')
+              elsif kind == "hash_key_symbol"
+                text
+              else
+                RubySourceIndex.literal(node, source)
+              end
+      elements = nil.as(Array(Argument)?)
       if kind.in?("array", "hash", "pair", "string_array", "symbol_array")
+        elements = [] of Argument
         TS.each_named_child(node) { |child| elements << argument(child, source) unless TS.node_type(child) == "comment" }
       elsif kind == "regex"
+        position = 0
         value = String.build do |io|
-          TS.each_named_child(node) { |child| io << TS.node_text(child, source) }
+          TS.each_named_child(node) do |child|
+            part = TS.node_text(child, source)
+            if TS.node_type(child) == "interpolation"
+              (spans ||= [] of RubyStringLiteral::Interpolation) << RubyStringLiteral::Interpolation.new(position, position + part.bytesize)
+            end
+            io << part
+            position += part.bytesize
+          end
         end
       end
-      Argument.new(kind, text, value, elements)
+      Argument.new(kind, text, value, spans || elements)
     end
 
     private def methods_in(body : LibTreeSitter::TSNode, source : String) : Array(Method)
@@ -251,8 +257,8 @@ module Noir
             args.each do |arg|
               if TS.node_type(arg) == "method"
                 methods << method(arg, source, name)
-              elsif TS.node_type(arg) == "simple_symbol"
-                overrides[TS.node_text(arg, source).lchop(':')] = name
+              elsif method_name = RubySourceIndex.literal(arg, source)
+                overrides[method_name] = name
               end
             end
           end

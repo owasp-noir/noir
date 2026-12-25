@@ -1,0 +1,15 @@
+fixture: fixtures/ruby/sinatra_followup/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /api/items/a
+    method: GET
+    params:
+      - {name: q, type: query}
+      - {name: page, type: query}
+      - {name: session, type: cookie}
+      - {name: csrf, type: cookie}
+  - url: /api/payload
+    method: POST
+    params:
+      - {name: title, type: json}
+      - {name: author, type: json}

@@ -18,8 +18,8 @@ module Analyzer::Ruby
         Noir::RubySourceIndex.parse(source).calls.each do |call|
           next if call.receiver.empty? || !call.name.in?("mount", "mount_proc")
           literal = call.arguments.first? || next
-          next unless literal.kind == "string" && (raw = literal.string_template)
-          url = Noir::URLPath.normalize(Noir::URLPath.brace_interpolation(raw), trim: true)
+          next unless literal.kind == "string" && (raw = literal.path_template)
+          url = Noir::URLPath.normalize(raw, trim: true)
           if call.name == "mount_proc"
             file = path
             handlers = Noir::WebrickExtractor.handlers(call)
