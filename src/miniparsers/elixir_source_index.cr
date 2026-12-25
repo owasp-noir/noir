@@ -9,7 +9,9 @@ module Noir
     alias TS = TreeSitter
     alias Node = LibTreeSitter::TSNode
 
-    record Argument, text : String, kind : String, literal : String?, keys : Array(String)
+    record ListItem, name : String, options : Hash(String, String)? = nil, args : Array(String)? = nil
+    record Argument, text : String, kind : String, literal : String?, keys : Array(String),
+      items : Array(ListItem)? = nil
     record Read, target : String, key : String, row : Int32, owner : Int32?
     record Binding, name : String, value : String, row : Int32, owner : Int32?
     record Call, id : Int32, target : String, args : Array(Argument), options : Hash(String, Argument),
@@ -133,7 +135,7 @@ module Noir
                   block = value
                   inline = true
                 else
-                  options[key] = argument(value, source)
+                  options[key] = argument(value, source, list_option: true)
                   inner << value
                 end
               end
@@ -160,15 +162,42 @@ module Noir
       TS.node_text(key, source).strip.rchop(':')
     end
 
-    private def argument(node : Node, source : String) : Argument
+    # Keep the immediate entries of list-valued DSL options. Nested
+    # calls and keys inside descriptions or schemas do not declare entries.
+    private def argument(node : Node, source : String, list_option : Bool = false) : Argument
       keys = [] of String
       if TS.node_type(node) == "list"
-        TS.each_named_child(node) do |items|
-          next unless TS.node_type(items) == "keywords"
-          TS.each_named_child(items) { |pair| keyword(pair, source).try { |key| keys << key } }
+        entries = [] of ListItem if list_option
+        TS.each_named_arg(node) do |item|
+          case TS.node_type(item)
+          when "keywords"
+            TS.each_named_arg(item) do |pair|
+              key = keyword(pair, source) || next
+              keys << key
+              next unless entries && (value = TS.field(pair, "value")) && TS.node_type(value) == "list"
+              opts = {} of String => String
+              TS.each_named_arg(value) do |group|
+                next unless TS.node_type(group) == "keywords"
+                TS.each_named_arg(group) do |option|
+                  name = keyword(option, source) || next
+                  atom = TS.field(option, "value") || next
+                  opts[name] = TS.node_text(atom, source) if TS.node_type(atom) == "atom"
+                end
+              end
+              entries << ListItem.new(key, options: opts)
+            end
+          when "call"
+            next unless entries && (target = TS.field(item, "target"))
+            args = [] of String
+            TS.each_named_arg(item) do |part|
+              next unless TS.node_type(part) == "arguments"
+              TS.each_named_arg(part) { |arg| args << TS.node_text(arg, source) }
+            end
+            entries << ListItem.new(TS.node_text(target, source), args: args)
+          end
         end
       end
-      Argument.new(TS.node_text(node, source), TS.node_type(node), literal(node, source), keys)
+      Argument.new(TS.node_text(node, source), TS.node_type(node), literal(node, source), keys, entries)
     end
 
     private def literal(node : Node, source : String) : String?

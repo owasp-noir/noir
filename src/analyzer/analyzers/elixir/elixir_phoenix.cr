@@ -362,8 +362,8 @@ module Analyzer::Elixir
       include_callee = callees_needed?
       endpoints_by_action = endpoints_for_controller(controller_name, controller_path, fq_only)
       return if endpoints_by_action.empty?
-      spec_params = open_api_spex_params(lines)
       syntax = Noir::ElixirSourceIndex.parse(content)
+      spec_params = open_api_spex_params(syntax, controller_name)
       defp_blocks = private_function_blocks(syntax)
       syntax.calls.each do |call|
         next unless call.target == "def" && call.block
@@ -442,29 +442,27 @@ module Analyzer::Elixir
     # `operation(:index, parameters: [limit: [in: :query, ...]])` or
     # `parameters: [Operation.parameter(:id, :path, :integer, "…")]`.
     # Returns action name -> declared query/path/header/cookie params.
-    private def open_api_spex_params(lines : Array(String)) : Hash(String, Array(Param))
+    private def open_api_spex_params(syntax : Noir::ElixirSourceIndex, controller : String) : Hash(String, Array(Param))
       found = Hash(String, Array(Param)).new
-      lines.each_with_index do |line, index|
-        next unless line.includes?("operation") && (m = line.match(/^\s*operation\s*\(?\s*:(\w+[!?]?)\s*,/))
-        buffer = String::Builder.new
-        depth = 0
-        lines[index, 80].each do |part|
-          code = Noir::ElixirCalleeExtractor.strip_comment(part)
-          buffer << code << ' '
-          depth += code.count("([{") - code.count(")]}")
-          break if depth <= 0
-        end
-        statement = buffer.to_s
-        next unless (at = statement.index(/\bparameters:\s*\[/)) && (list = enclosed_span(statement[at..], '[', ']'))
-        params = [] of Param
-        split_top_level_commas(list).each do |entry|
-          if kw = entry.match(/\A\s*(\w+):\s*\[.*?\bin:\s*:(query|path|header|cookie)\b/m)
-            params << Param.new(kw[1], "", kw[2])
-          elsif call = entry.match(/\bparameter\(\s*:(\w+)\s*,\s*:(query|path|header|cookie)\b/)
-            params << Param.new(call[1], "", call[2])
+      mod = syntax.calls.find { |call| call.target == "defmodule" && call.value(0) == controller } || return found
+      calls = syntax.children[mod.id]? || return found
+      calls.each do |call|
+        next unless call.target == "operation"
+        action = call.value(0).try(&.match(/\A:([a-z_]\w*[!?]?)\z/)).try(&.[1]) || next
+        items = call.options["parameters"]?.try(&.items) || next
+        items.each do |item|
+          if options = item.options
+            key = item.name
+            location = options["in"]? || next
+          elsif (args = item.args) && item.name.in?("parameter", "Operation.parameter", "OpenApiSpex.Operation.parameter")
+            key = args[0]?.try(&.match(/\A:(\w+)\z/)).try(&.[1]) || next
+            location = args[1]? || next
+          else
+            next
           end
+          next unless location.in?(":query", ":path", ":header", ":cookie")
+          (found[action] ||= [] of Param) << Param.new(key, "", location.lchop(':'))
         end
-        found[m[1]] = params unless params.empty?
       end
       found
     end
