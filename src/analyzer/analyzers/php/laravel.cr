@@ -1896,11 +1896,16 @@ module Analyzer::Php
       content = read_file_content(path)
       methods = [] of Regex::MatchData
       first_methods = {} of String => Regex::MatchData
+      offsets = Noir::CharOffsets.new(content)
+      # Match the original text for byte offsets. A signature inside a
+      # comment, literal or inline HTML must not claim the real action.
+      masked = Noir::PhpLexer.new(content).masked
       content.scan(METHOD_DEF_RE) do |m|
+        next if masked[offsets.begin(m)] == ' '
         methods << m
         first_methods[m[1]] ||= m
       end
-      source = ControllerSource.new(Noir::CharOffsets.new(content), parse_use_imports(content), methods, first_methods)
+      source = ControllerSource.new(offsets, parse_use_imports(content), methods, first_methods)
       @source_cache_mutex.synchronize { @controller_sources[path] ||= source }
     end
 
