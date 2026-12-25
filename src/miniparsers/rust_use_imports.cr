@@ -1,5 +1,6 @@
 require "../ext/tree_sitter/tree_sitter"
 require "./rust_cfg"
+require "./rust_string_literal"
 
 # What a Rust file's top-level items bring into scope, read from the tree:
 #
@@ -113,14 +114,8 @@ module Noir::RustUseImports
     Noir::TreeSitter.each_named_child(item) { |child| mutable ||= Noir::TreeSitter.node_type(child) == "mutable_specifier" }
     return if mutable || !Noir::TreeSitter.node_text(type, source).gsub(/\s+/, "").matches?(STR_TYPE_RE)
     case Noir::TreeSitter.node_type(value)
-    when "string_literal"
-      parts = [] of String
-      Noir::TreeSitter.each_named_child(value) do |child|
-        case Noir::TreeSitter.node_type(child)
-        when "string_content", "escape_sequence" then parts << Noir::TreeSitter.node_text(child, source)
-        end
-      end
-      ConstValue.new(parts.join, false)
+    when "string_literal", "raw_string_literal"
+      RustStringLiteral.from_node(value, source).try { |text| ConstValue.new(text, false) }
     when "identifier", "scoped_identifier"
       ConstValue.new(Noir::TreeSitter.node_text(value, source).gsub(/\s+/, ""), true)
     end

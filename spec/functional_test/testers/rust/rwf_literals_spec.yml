@@ -1,0 +1,7 @@
+fixture: fixtures/rust/rwf_literals/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/raw"
+    method: "GET"
+  - url: "/items"
+    method: "GET"

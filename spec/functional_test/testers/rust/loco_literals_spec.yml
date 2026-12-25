@@ -1,0 +1,5 @@
+fixture: fixtures/rust/loco_literals/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/api/ping"
+    method: "GET"

@@ -1,5 +1,7 @@
 require "../utils/top_level_split"
 require "./rust_code_view"
+require "./rust_string_literal"
+require "./rust_cfg"
 
 # Route tables declared through a project-local `#[routes::routes(...)]`
 # attribute (Meilisearch's actix-web DSL):
@@ -28,7 +30,6 @@ module Noir::RustRoutesMacro
   VERBS          = %w[get post put patch delete head options]
   RULES          = Noir::TopLevelSplit::Rules.new(quotes: "\"")
   ENTRY_ARROW_RE = /\A=>\s*(.+)\z/m
-  RUST_ESCAPE_RE = /\\(n|r|t|0|\\|"|'|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|\r?\n\s*)/
   CALL_RE        = /\A(\w+)\s*\(\s*([\w:]+)\s*\)\z/
   MACRO_RE       = /macro_rules!\s+(\w+)/
   MOD_VAR_RE     = /\bmod\s+\$(\w+)/
@@ -36,45 +37,61 @@ module Noir::RustRoutesMacro
 
   def self.extract(source : String) : Array(Table)
     tables = [] of Table
-    code = rust_code_view(source)
+    code = RustCodeView.byte_view(source)
+    bytes = code.to_slice
+    regions = RustCfg.test_regions(source, code)
     macro_definitions = code.scan(MACRO_RE).map do |m|
-      MacroDefinition.new(m.begin(0), m[1], m[0].size)
+      MacroDefinition.new(m.byte_begin, m[1], m.byte_end - m.byte_begin)
     end
+    # Advance the line counter across disjoint ranges, including comments
+    # and multiline strings. Never copy or recount a growing source prefix.
+    line = 1
+    counted = 0
     pos = 0
-    while m = ATTR_RE.match(code, pos)
-      attr_open = m.end(0) - 1
-      # `MAX_ATTR` bounds the cost of character indexing on non-ASCII attributes.
-      tail = source[attr_open, MAX_ATTR]
-      close_rel = matching_paren(tail, 0)
-      attr_close = attr_open + (close_rel || 1)
-      pos = attr_close
-      next unless close_rel
-      args = tail[1...close_rel]
+    utf = code.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
+    code.scan(ATTR_RE) do |m|
+      next if m.byte_begin < pos || RustCfg.region_contains_byte?(m.byte_begin, regions)
+      attr_open = m.byte_end - 1
+      attr_close = bounded_close(source, bytes, attr_open, attr_open, MAX_ATTR) || next
+      pos = attr_close + 1
+      owner = OWNER_RE.match_at_byte_index(code, pos, utf).try(&.[1]) || next
+      # Search only the masked attribute. A tag or doc string containing
+      # "routes(...)" cannot hide the actual table.
+      args = code.byte_slice(attr_open + 1, attr_close - attr_open - 1)
       r = ROUTES_RE.match(args) || next
-      r_open = (r.end(0) - 1)
-      r_close = matching_paren(args, r_open) || next
-      owner = OWNER_RE.match(code, attr_close + 1).try(&.[1]) || next
-      base_line = source[0, attr_open + 1 + r_open + 1].count('\n') + 1
-      body = args[(r_open + 1)...r_close]
+      open = attr_open + r.byte_end
+      close = RustCodeView.delimiter_close(bytes, open, attr_close) || next
       entries = [] of Entry
-      split_route_spans(body).each do |part, off|
-        clean = strip_comments(part)
-        leading_newlines = 0
+      each_part(source, bytes, open + 1, close) do |part, start|
+        line += bytes[counted, start - counted].count('\n'.ord.to_u8)
+        counted = start
+        clean = RustCodeView.byte_view(part, comments_only: true)
+        entry_line = line
         clean.each_char do |char|
           break unless char.whitespace?
-          leading_newlines += 1 if char == '\n'
+          entry_line += 1 if char == '\n'
         end
-        line = base_line + body[0, off.clamp(0, body.size)].count('\n') + leading_newlines
         text = clean.strip
+        next if text.empty?
         if text.starts_with?("$(")
-          expand_repetition(text, source, code, macro_definitions, attr_open, line, entries)
+          expand_repetition(text, source, code, macro_definitions, attr_open, entry_line, entries, regions)
         else
-          parse_entry(text, line, entries)
+          parse_entry(text, entry_line, entries)
         end
       end
       tables << Table.new(owner, entries)
     end
     tables
+  end
+
+  # A UTF-8 character occupies at most four bytes. Only count characters
+  # if the actual span could exceed the original character budget.
+  private def self.bounded_close(source : String, bytes : Bytes, open : Int32, start : Int32, budget : Int32) : Int32?
+    limit = start + Math.min(bytes.size - start, budget * 4)
+    close = RustCodeView.delimiter_close(bytes, open, limit) || return
+    size = close - start + 1
+    return if size > budget && source.byte_slice(start, size).size > budget
+    close
   end
 
   # What an arm of the enclosing `macro_rules!` accepts: records
@@ -90,26 +107,26 @@ module Noir::RustRoutesMacro
   # Matcher fragments are read as text, and only `{}` record delimiters are recognized.
   private def self.expand_repetition(text : String, source : String, code : String,
                                      macro_definitions : Array(MacroDefinition), attr_open : Int32,
-                                     line : Int32, entries : Array(Entry))
+                                     line : Int32, entries : Array(Entry), regions : Array(Tuple(Int32, Int32)))
     template = text[2...-1]? || return
     definition = macro_definition_before(macro_definitions, attr_open) || return
     start = definition.start
-    macro_text = source[start, MAX_INVOCATION]
-    arm = enclosing_arm(macro_text, definition.length, attr_open - start) || return
+    bytes = code.to_slice
+    body = bytes.index('{'.ord.to_u8, start + definition.length) || return
+    return unless body < attr_open
+    finish = bounded_close(source, bytes, body, start, MAX_INVOCATION) || return
+    arm = enclosing_arm(code, body, finish, attr_open) || return
     shape = arm_shape(arm) || return
-    macro_code = code[start, MAX_INVOCATION]
-    mod_vars = macro_code.scan(MOD_VAR_RE).map(&.[1])
-    pos = 0
+    mod_vars = code.byte_slice(body, finish - body).scan(MOD_VAR_RE).map(&.[1])
     inv = Regex.new("(?<![\\w])#{Regex.escape(definition.name)}!\\s*\\(")
-    while im = inv.match(code, pos)
-      open = im.end(0) - 1
-      pos = open + 1
-      itail = source[open, MAX_INVOCATION]
-      close = matching_paren(itail, 0) || next
-      args = itail[1...close]
+    code.scan(inv) do |im|
+      next if RustCfg.region_contains_byte?(im.byte_begin, regions)
+      open = im.byte_end - 1
+      close = bounded_close(source, bytes, open, open, MAX_INVOCATION) || next
+      args = code.byte_slice(open + 1, close - open - 1)
       next unless shape_accepts?(shape, args, args.rstrip.ends_with?(','))
-      split_route_spans(args).each do |rec, _|
-        rec = rec.strip
+      each_part(source, bytes, open + 1, close) do |rec, _|
+        rec = RustCodeView.byte_view(rec, comments_only: true).strip
         next if rec.empty?
         values = parse_record(rec, shape.keys) || next
         vars = {} of String => String
@@ -134,51 +151,43 @@ module Noir::RustRoutesMacro
     low > 0 ? definitions[low - 1] : nil
   end
 
-  # The matcher text of the arm of the macro (its text starts at
-  # `macro_rules! NAME`; `from` is past the name) whose transcriber contains
-  # char offset `at`.
-  private def self.enclosing_arm(macro_text : String, from : Int32, at : Int32) : String?
-    chars = macro_text.chars
-    body_open = (from...chars.size).find { |k| chars[k] == '{' } || return
-    body_close = matching_delim(chars, body_open, '{', '}') || return
+  # All offsets are bytes of the same masked source, even when a macro
+  # contains non-ASCII comments or raw strings before its route table.
+  private def self.enclosing_arm(code : String, body_open : Int32, body_close : Int32, at : Int32) : String?
+    bytes = code.to_slice
     i = body_open + 1
     while i < body_close
-      while i < body_close && (chars[i].whitespace? || chars[i] == ';')
+      while i < body_close && (bytes[i] <= 32 || bytes[i] == ';'.ord)
         i += 1
       end
       break if i >= body_close
-      m_open = i
-      m_close = matching_delim(chars, m_open, chars[m_open], closer(chars[m_open])) || return
+      m_close = RustCodeView.delimiter_close(bytes, i, body_close) || return
       j = m_close + 1
-      while j < body_close && chars[j].whitespace?
+      while j < body_close && bytes[j] <= 32
         j += 1
       end
-      return unless chars[j]? == '=' && chars[j + 1]? == '>'
+      return unless bytes[j]? == '='.ord && bytes[j + 1]? == '>'.ord
       j += 2
-      while j < body_close && chars[j].whitespace?
+      while j < body_close && bytes[j] <= 32
         j += 1
       end
-      t_close = matching_delim(chars, j, chars[j], closer(chars[j])) || return
-      return chars[(m_open + 1)...m_close].join if at > j && at < t_close
+      t_close = RustCodeView.delimiter_close(bytes, j, body_close) || return
+      return code.byte_slice(i + 1, m_close - i - 1) if at > j && at < t_close
       i = t_close + 1
     end
     nil
   end
 
-  private def self.closer(open : Char) : Char
-    open == '(' ? ')' : (open == '[' ? ']' : '}')
-  end
-
   private def self.arm_shape(matcher : String) : Shape?
-    if rep = matcher.index("$(")
-      r_close = matching_paren(matcher, rep + 1) || return
-      group = matcher[(rep + 2)...r_close]
-      rb_open = group.index('{') || return
-      rb_close = matching_delim(group.chars, rb_open, '{', '}') || return
-      pairs = group[rb_open..rb_close].scan(KEY_VAR_RE)
+    if rep = matcher.byte_index("$(")
+      r_close = RustCodeView.delimiter_close(matcher.to_slice, rep + 1) || return
+      group = matcher.byte_slice(rep + 2, r_close - rep - 2)
+      rb_open = group.byte_index("{") || return
+      rb_close = RustCodeView.delimiter_close(group.to_slice, rb_open) || return
+      pairs = group.byte_slice(rb_open, rb_close - rb_open + 1).scan(KEY_VAR_RE)
       return if pairs.empty?
-      outer = matcher[(r_close + 1)..].gsub(/[*+?]/, "").strip
-      Shape.new(pairs.map(&.[1]), pairs.map(&.[2]), true, group[(rb_close + 1)..].strip == ",", outer == ",")
+      outer = matcher.byte_slice(r_close + 1).gsub(/[*+?]/, "").strip
+      Shape.new(pairs.map(&.[1]), pairs.map(&.[2]), true, group.byte_slice(rb_close + 1).strip == ",", outer == ",")
     else
       pairs = matcher.scan(KEY_VAR_RE)
       return if pairs.empty?
@@ -199,74 +208,40 @@ module Noir::RustRoutesMacro
   # `<` in a value need no angle counting. Nil when the keys differ.
   private def self.parse_record(rec : String, keys : Array(String)) : Array(String)?
     return unless rec.starts_with?('{') && rec.ends_with?('}')
-    chars = rec[1...-1].chars
+    body = rec.byte_slice(1, rec.bytesize - 2)
+    bytes = RustCodeView.byte_view(body).to_slice
     i = 0
     values = [] of String
     keys.each_with_index do |key, ki|
-      while i < chars.size && chars[i].whitespace?
-        i += 1
-      end
-      return unless chars[i, key.size]? == key.chars
-      i += key.size
-      while i < chars.size && chars[i].whitespace?
-        i += 1
-      end
-      return unless chars[i]? == ':'
-      i += 1
+      i = value_start(bytes, i, key) || return
       from = i
       depth = 0
-      quote = false
-      stop = nil
-      while i < chars.size
-        c = chars[i]
-        if !quote
-          if raw_end = raw_string_end(chars, i)
-            i = raw_end
-            next
-          end
-        end
-        if !quote && c == '\''
-          if literal_end = char_literal_end(chars, i)
-            i = literal_end
-            next
-          end
-        end
-        if quote
-          i += 1 if c == '\\'
-          quote = false if c == '"'
-        elsif c == '"'
-          quote = true
-        elsif c == '(' || c == '[' || c == '{'
-          depth += 1
-        elsif c == ')' || c == ']' || c == '}'
-          depth -= 1
-        elsif c == ',' && depth == 0 && (ki == keys.size - 1 || key_follows?(chars, i + 1, keys[ki + 1]))
-          stop = i
-          break
+      while i < bytes.size
+        case bytes[i]
+        when '('.ord, '['.ord, '{'.ord then depth += 1
+        when ')'.ord, ']'.ord, '}'.ord then depth -= 1
+        when ','.ord
+          break if depth == 0 && (ki == keys.size - 1 || value_start(bytes, i + 1, keys[ki + 1]))
         end
         i += 1
       end
-      return if stop.nil? && ki < keys.size - 1
-      values << chars[from...(stop || chars.size)].join.strip
-      i = stop ? stop + 1 : chars.size
+      return if i == bytes.size && ki < keys.size - 1
+      values << body.byte_slice(from, i - from).strip
+      i += 1 if i < bytes.size
     end
-    while i < chars.size && (chars[i].whitespace? || chars[i] == ',')
-      i += 1
-    end
-    i == chars.size ? values : nil
+    body.byte_slice(i).strip.empty? ? values : nil
   end
 
-  private def self.key_follows?(chars : Array(Char), from : Int32, key : String) : Bool
-    i = from
-    while i < chars.size && chars[i].whitespace?
+  private def self.value_start(bytes : Bytes, i : Int32, key : String) : Int32?
+    while i < bytes.size && bytes[i] <= 32
       i += 1
     end
-    return false unless chars[i, key.size]? == key.chars
-    i += key.size
-    while i < chars.size && chars[i].whitespace?
+    return unless i + key.bytesize <= bytes.size && bytes[i, key.bytesize] == key.to_slice
+    i += key.bytesize
+    while i < bytes.size && bytes[i] <= 32
       i += 1
     end
-    chars[i]? == ':' && chars[i + 1]? != ':'
+    i + 1 if bytes[i]? == ':'.ord && bytes[i + 1]? != ':'.ord
   end
 
   private def self.parse_entry(text : String, line : Int32, entries : Array(Entry), modules : Set(String) = Set(String).new)
@@ -274,7 +249,7 @@ module Noir::RustRoutesMacro
     path, rhs = key
     items = rhs.starts_with?('[') && rhs.ends_with?(']') ? Noir::TopLevelSplit.split(rhs[1...-1], ',', RULES) : [rhs]
     items.each do |item|
-      cm = CALL_RE.match(strip_comments(item).strip) || next
+      cm = CALL_RE.match(item.strip) || next
       verb = cm[1]
       arg = cm[2]
       next if arg.includes?('$') # macro_rules! fragment, not a real name
@@ -286,325 +261,26 @@ module Noir::RustRoutesMacro
     end
   end
 
-  # Route entries are Rust fragments, so a generic quoted-string splitter
-  # mistakes quotes inside raw strings for their terminator. Keep offsets in
-  # character units, matching the rest of this extractor.
-  private def self.split_route_spans(text : String) : Array(Tuple(String, Int32))
-    chars = text.chars
-    spans = [] of Tuple(String, Int32)
-    stack = [] of Char
-    start = 0
-    i = 0
-    while i < chars.size
-      c = chars[i]
-      if raw_end = raw_string_end(chars, i)
-        i = raw_end
-        next
-      elsif c == '"'
-        i += 1
-        while i < chars.size
-          if chars[i] == '\\'
-            i += 2
-          elsif chars[i] == '"'
-            i += 1
-            break
-          else
-            i += 1
-          end
-        end
-        next
-      elsif c == '\''
-        if literal_end = char_literal_end(chars, i)
-          i = literal_end
-          next
-        end
-      elsif c == '/' && chars[i + 1]? == '/'
-        i += 2
-        while i < chars.size && chars[i] != '\n'
-          i += 1
-        end
-        next
-      elsif c == '/' && chars[i + 1]? == '*'
-        i += 2
-        depth = 1
-        while i < chars.size && depth > 0
-          if chars[i] == '/' && chars[i + 1]? == '*'
-            depth += 1
-            i += 2
-          elsif chars[i] == '*' && chars[i + 1]? == '/'
-            depth -= 1
-            i += 2
-          else
-            i += 1
-          end
-        end
-        next
-      elsif c.in?('(', '[', '{')
-        stack << (c == '(' ? ')' : c == '[' ? ']' : '}')
-      elsif c.in?(')', ']', '}')
-        stack.pop if stack.last? == c
-      elsif c == ',' && stack.empty?
-        spans << {chars[start...i].join, start}
+  # Split on visible commas, slicing only the original spans we consume.
+  private def self.each_part(source : String, bytes : Bytes, start : Int32, finish : Int32, &)
+    depth = 0
+    (start...finish).each do |i|
+      case bytes[i]
+      when '('.ord, '['.ord, '{'.ord then depth += 1
+      when ')'.ord, ']'.ord, '}'.ord then depth -= 1
+      when ','.ord
+        next unless depth == 0
+        yield source.byte_slice(start, i - start), start
         start = i + 1
       end
-      i += 1
     end
-    spans << {chars[start..].join, start}
-    spans
+    yield source.byte_slice(start, finish - start), start
   end
 
-  # `"/path" => ...` and Rust raw string keys (`r##"/path"## => ...`).
-  # The latter may contain quotes and comment markers without escapes.
   private def self.parse_entry_key(text : String) : Tuple(String, String)?
-    chars = text.chars
-    return if chars.empty?
-
-    if chars[0] == '"'
-      i = 1
-      while i < chars.size
-        if chars[i] == '\\'
-          i += 2
-        elsif chars[i] == '"'
-          path = decode_rust_string(chars[1...i].join)
-          tail = chars[(i + 1)..].join.strip
-          rhs = ENTRY_ARROW_RE.match(tail).try(&.[1]) || return
-          return {path, rhs.strip}
-        else
-          i += 1
-        end
-      end
-      return
-    end
-
-    return unless chars[0] == 'r'
-    i = 1
-    hashes = 0
-    while chars[i]? == '#'
-      hashes += 1
-      i += 1
-    end
-    return unless chars[i]? == '"'
-    content_start = i + 1
-    i = content_start
-    while i < chars.size
-      if chars[i] == '"'
-        closing_hashes = 0
-        while closing_hashes < hashes && chars[i + closing_hashes + 1]? == '#'
-          closing_hashes += 1
-        end
-        if closing_hashes == hashes
-          path = chars[content_start...i].join
-          tail = chars[(i + 1 + hashes)..].join.strip
-          rhs = ENTRY_ARROW_RE.match(tail).try(&.[1]) || return
-          return {path, rhs.strip}
-        end
-      end
-      i += 1
-    end
-    nil
-  end
-
-  private def self.decode_rust_string(text : String) : String
-    return text unless text.includes?('\\')
-    text.gsub(RUST_ESCAPE_RE) do |sequence, match|
-      escape = match[1]
-      if escape.starts_with?("\n") || escape.starts_with?("\r\n")
-        ""
-      else
-        case escape
-        when "n"  then "\n"
-        when "r"  then "\r"
-        when "t"  then "\t"
-        when "0"  then "\0"
-        when "\\" then "\\"
-        when "\"" then "\""
-        when "'"  then "'"
-        else
-          hex = escape.starts_with?("x") ? escape[1..] : escape[2...-1].gsub("_", "")
-          code = hex.to_i?(16)
-          if code.nil?
-            sequence
-          elsif code <= Char::MAX_CODEPOINT && !(0xD800..0xDFFF).includes?(code)
-            code.chr.to_s
-          else
-            sequence
-          end
-        end
-      end
-    end
-  end
-
-  # Mask comments and string literals without changing character offsets, so
-  # attribute discovery never treats examples or documentation as Rust code.
-  private def self.rust_code_view(source : String) : String
-    Noir::RustCodeView.mask_comments_and_strings(source)
-  end
-
-  private def self.strip_comments(text : String) : String
-    return text unless text.includes?("//") || text.includes?("/*")
-    chars = text.chars
-    String.build do |output|
-      i = 0
-      while i < chars.size
-        if raw_end = raw_string_end(chars, i)
-          output << chars[i...raw_end].join
-          i = raw_end
-        elsif chars[i] == '"'
-          start = i
-          i += 1
-          while i < chars.size
-            if chars[i] == '\\'
-              i += 2
-            elsif chars[i] == '"'
-              i += 1
-              break
-            else
-              i += 1
-            end
-          end
-          output << chars[start...i].join
-        elsif chars[i] == '/' && chars[i + 1]? == '/'
-          i += 2
-          while i < chars.size && chars[i] != '\n'
-            i += 1
-          end
-        elsif chars[i] == '/' && chars[i + 1]? == '*'
-          i += 2
-          depth = 1
-          while i < chars.size && depth > 0
-            if chars[i] == '/' && chars[i + 1]? == '*'
-              depth += 1
-              i += 2
-            elsif chars[i] == '*' && chars[i + 1]? == '/'
-              depth -= 1
-              i += 2
-            else
-              output << '\n' if chars[i] == '\n'
-              i += 1
-            end
-          end
-        else
-          output << chars[i]
-          i += 1
-        end
-      end
-    end
-  end
-
-  # Index of the `)` closing the `(` at `open`; skips string literals and
-  # Rust line and nested block comments.
-  private def self.matching_paren(text : String, open : Int32) : Int32?
-    matching_delim(text.chars, open, '(', ')')
-  end
-
-  private def self.matching_delim(chars : Array(Char), open : Int32, opener : Char, closer : Char) : Int32?
-    depth = 0
-    in_str = false
-    i = open
-    size = chars.size
-    while i < size
-      c = chars[i]
-      unless in_str
-        if raw_end = raw_string_end(chars, i)
-          i = raw_end
-          next
-        end
-        if c == '\''
-          if literal_end = char_literal_end(chars, i)
-            i = literal_end
-            next
-          end
-        end
-      end
-      if in_str
-        i += 1 if c == '\\'
-        in_str = false if c == '"'
-      elsif c == '"'
-        in_str = true
-      elsif c == '/' && i + 1 < size && chars[i + 1] == '/'
-        while i < size && chars[i] != '\n'
-          i += 1
-        end
-      elsif c == '/' && i + 1 < size && chars[i + 1] == '*'
-        i += 2
-        comment_depth = 1
-        while i < size && comment_depth > 0
-          if chars[i] == '/' && i + 1 < size && chars[i + 1] == '*'
-            comment_depth += 1
-            i += 2
-          elsif chars[i] == '*' && i + 1 < size && chars[i + 1] == '/'
-            comment_depth -= 1
-            i += 2
-          else
-            i += 1
-          end
-        end
-        next
-      elsif c == opener
-        depth += 1
-      elsif c == closer
-        depth -= 1
-        return i if depth == 0
-      end
-      i += 1
-    end
-    nil
-  end
-
-  # End offset of an `r#"…"#` / `br#"…"#` literal at `start`, retaining
-  # the raw string's quote delimiters and allowing quotes in its contents.
-  private def self.raw_string_end(chars : Array(Char), start : Int32) : Int32?
-    i = start
-    i += 1 if chars[i]? == 'b' && chars[i + 1]? == 'r'
-    return unless chars[i]? == 'r'
-    i += 1
-    hashes = 0
-    while chars[i]? == '#'
-      hashes += 1
-      i += 1
-    end
-    return unless chars[i]? == '"'
-    i += 1
-    while i < chars.size
-      if chars[i] == '"'
-        closing_hashes = 0
-        while closing_hashes < hashes && chars[i + closing_hashes + 1]? == '#'
-          closing_hashes += 1
-        end
-        return i + 1 + hashes if closing_hashes == hashes
-      end
-      i += 1
-    end
-    chars.size
-  end
-
-  # End offset of a Rust character literal. A lifetime such as `'static` has
-  # no closing quote at this position and is left to the regular scanner.
-  private def self.char_literal_end(chars : Array(Char), start : Int32) : Int32?
-    return unless chars[start]? == '\''
-    i = start + 1
-    if chars[i]? == '\\'
-      i += 1
-      case chars[i]?
-      when 'u'
-        if chars[i + 1]? == '{'
-          i += 2
-          while i < chars.size && chars[i] != '}'
-            i += 1
-          end
-          return unless chars[i]? == '}'
-          i += 1
-        else
-          i += 4
-        end
-      when 'x'
-        i += 3
-      else
-        i += 1
-      end
-    else
-      i += 1
-    end
-    chars[i]? == '\'' ? i + 1 : nil
+    finish = RustCodeView.string_literal_end(text.to_slice, 0) || return
+    path = RustStringLiteral.read(text, 0, finish) || return
+    rhs = ENTRY_ARROW_RE.match(text.byte_slice(finish).strip).try(&.[1]) || return
+    {path, rhs.strip}
   end
 end

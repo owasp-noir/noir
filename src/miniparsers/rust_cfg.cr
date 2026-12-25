@@ -34,10 +34,10 @@ module Noir::RustCfg
   # Sorted, disjoint byte ranges excluded by cfg when `test` is disabled.
   # Mask once, then skip attributes already covered by a parent region. Both
   # nested outer attributes and many disjoint inner attributes stay linear.
-  def self.test_regions(source : String) : Array(Tuple(Int32, Int32))
+  def self.test_regions(source : String, code : String? = nil) : Array(Tuple(Int32, Int32))
     regions = [] of Tuple(Int32, Int32)
     return regions unless source.includes?('#') && source.includes?("cfg")
-    code = RustCodeView.byte_view(source)
+    code ||= RustCodeView.byte_view(source)
     bytes = code.to_slice
     prefix_cursor = 0
     enclosing = [] of Int32
@@ -45,7 +45,7 @@ module Noir::RustCfg
       start = match.byte_begin
       next if regions.last?.try { |region| start < region[1] }
       open = start + match[0].bytesize - 1
-      close = predicate_end(bytes, open) || break
+      close = RustCodeView.delimiter_close(bytes, open) || break
       attr_end = close + 1
       while attr_end < bytes.size && bytes[attr_end] <= ' '.ord
         attr_end += 1
@@ -62,7 +62,7 @@ module Noir::RustCfg
                    prefix_cursor += 1
                  end
                  if brace = enclosing.last?
-                   block_end(bytes, brace) || TRUNCATED_ITEM
+                   RustCodeView.delimiter_close(bytes, brace).try(&.+(1)) || TRUNCATED_ITEM
                  else
                    bytes.size
                  end
@@ -114,37 +114,6 @@ module Noir::RustCfg
     start
   end
 
-  private def self.predicate_end(bytes : Bytes, open : Int32) : Int32?
-    nesting = 1
-    i = open + 1
-    while i < bytes.size
-      case bytes[i]
-      when '('.ord then nesting += 1
-      when ')'.ord
-        nesting -= 1
-        return i if nesting == 0
-      end
-      i += 1
-    end
-    nil
-  end
-
-  # Literals and comments have already been masked; only structure remains.
-  private def self.block_end(bytes : Bytes, open : Int32) : Int32?
-    nesting = 1
-    i = open + 1
-    while i < bytes.size
-      case bytes[i]
-      when '{'.ord then nesting += 1
-      when '}'.ord
-        nesting -= 1
-        return i + 1 if nesting == 0
-      end
-      i += 1
-    end
-    nil
-  end
-
   # nil marks a field/variant; TRUNCATED_ITEM stops classification of an
   # incomplete suffix instead of repeatedly scanning unclosed nested blocks.
   private def self.item_end(bytes : Bytes, from : Int32) : Int32?
@@ -169,7 +138,7 @@ module Noir::RustCfg
           where_clause ||= !preceding_word && !following_word
         end
       when '{'.ord
-        finish = block_end(bytes, i) || return TRUNCATED_ITEM
+        finish = (RustCodeView.delimiter_close(bytes, i) || return TRUNCATED_ITEM) + 1
         return finish if nesting == 0 && angles == 0
         i = finish
         next

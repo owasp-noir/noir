@@ -109,7 +109,7 @@ module Analyzer::Rust
 
       args = Noir::TreeSitter.field(call, "arguments")
       return unless args
-      seg = first_string_literal_text(args, source)
+      seg = first_string_arg(args, source)
       return unless seg
       block = closure_body(args)
       return unless block
@@ -217,13 +217,13 @@ module Analyzer::Rust
       name = mfr[0].downcase
 
       if HTTP_VERBS.includes?(name)
-        path = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+        path = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
         return unless path
         return {path, [name.upcase]}
       end
 
       if name == "get_or_head"
-        path = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+        path = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
         return unless path
         return {path, ["GET", "HEAD"]}
       end
@@ -236,7 +236,7 @@ module Analyzer::Rust
         return if named.size < 2
         methods = parse_method_vec(named[0], source)
         return if methods.empty?
-        path = first_string_literal_text(named[1], source)
+        path = string_literal_content(named[1], source)
         return unless path
         return {path, methods}
       end
@@ -266,7 +266,7 @@ module Analyzer::Rust
       return unless field && Noir::TreeSitter.node_text(field, source) == "associate"
       args = Noir::TreeSitter.field(call, "arguments")
       return unless args
-      assoc_path = first_string_literal_text(args, source)
+      assoc_path = first_string_arg(args, source)
       return unless assoc_path
       body = closure_body(args)
       return unless body
@@ -340,12 +340,12 @@ module Analyzer::Rust
           fn_text = call_function_text(node, source)
           next if fn_text.nil?
           if fn_text.ends_with?(".cookie")
-            name = first_string_literal_text(Noir::TreeSitter.field(node, "arguments"), source)
+            name = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
             if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "cookie" }
               endpoint.push_param(Param.new(name, "", "cookie"))
             end
           elsif fn_text.ends_with?(".headers().get")
-            name = first_string_literal_text(Noir::TreeSitter.field(node, "arguments"), source)
+            name = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
             if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "header" }
               endpoint.push_param(Param.new(name, "", "header"))
             end

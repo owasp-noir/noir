@@ -20,17 +20,43 @@ module Noir::RustCodeView
 
   # Mask literals (including chars) without allocating arrays of codepoints.
   # Every original byte keeps its position, including CRLF and non-ASCII text.
-  def self.byte_view(source : String) : String
+  def self.byte_view(source : String, *, comments_only : Bool = false) : String
+    return source if comments_only && !source.includes?("//") && !source.includes?("/*")
     String.new(source.bytesize) do |buffer|
       bytes = Slice.new(buffer, source.bytesize)
       source.to_slice.copy_to(bytes)
       each_non_code_span(source.to_slice) do |start, finish|
+        next if comments_only && bytes[start] != '/'.ord
         (start...finish).each do |index|
           bytes[index] = ' '.ord.to_u8 unless bytes[index].in?('\n'.ord, '\r'.ord)
         end
       end
       {source.bytesize, 0}
     end
+  end
+
+  # Byte index of the closing delimiter in a masked view. A caller may
+  # bound the search to a containing attribute or a macro's scan budget.
+  def self.delimiter_close(bytes : Bytes, open : Int32, limit : Int32 = bytes.size) : Int32?
+    opener = bytes[open]? || return
+    closer = case opener
+             when '('.ord then ')'.ord
+             when '['.ord then ']'.ord
+             when '{'.ord then '}'.ord
+             else              return
+             end
+    depth = 1
+    i = open + 1
+    while i < limit && i < bytes.size
+      if bytes[i] == opener
+        depth += 1
+      elsif bytes[i] == closer
+        depth -= 1
+        return i if depth == 0
+      end
+      i += 1
+    end
+    nil
   end
 
   # Strict end of a complete normal/raw string. Unlike a lexical view, a cfg

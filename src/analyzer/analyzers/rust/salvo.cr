@@ -76,8 +76,8 @@ module Analyzer::Rust
       params : Array(Param)
 
     def analyze
-      @fn_external_prefix = build_fn_external_prefixes
       @str_consts = build_str_consts
+      @fn_external_prefix = build_fn_external_prefixes
       @global_handler_info = callees_needed? ? build_global_handler_info : nil
       super
     end
@@ -463,7 +463,7 @@ module Analyzer::Rust
             method = name.upcase if saw_method
             saw_method = false
           end
-        when "string_literal"
+        when "string_literal", "raw_string_literal"
           if saw_path
             text = string_content(child, source)
             route_path = text if text
@@ -548,7 +548,7 @@ module Analyzer::Rust
           # field; `req.parse_queries::<T>()` binds a whole struct.
           if base == "req.query" || base.ends_with?(".parse_queries") || base == "req.form"
             type = base == "req.form" ? "form" : "query"
-            name = base.ends_with?(".parse_queries") ? nil : first_string_literal_text(Noir::TreeSitter.field(node, "arguments"), source)
+            name = base.ends_with?(".parse_queries") ? nil : first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
             name ||= type
             endpoint.push_param(Param.new(name, "", type)) unless endpoint.params.any? { |p| p.name == name && p.param_type == type }
           end
@@ -566,12 +566,12 @@ module Analyzer::Rust
             endpoint.push_param(Param.new("form", "", "form"))
           end
           if base == "req.header" || base.ends_with?("req.headers().get")
-            if name = first_string_literal_text(Noir::TreeSitter.field(node, "arguments"), source)
+            if name = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
               endpoint.push_param(Param.new(name, "", "header")) unless endpoint.params.any? { |p| p.name == name && p.param_type == "header" }
             end
           end
           if base == "req.cookie"
-            if name = first_string_literal_text(Noir::TreeSitter.field(node, "arguments"), source)
+            if name = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
               endpoint.push_param(Param.new(name, "", "cookie")) unless endpoint.params.any? { |p| p.name == name && p.param_type == "cookie" }
             end
           end
@@ -772,22 +772,26 @@ module Analyzer::Rust
       final
     end
 
-    # Collect `const NAME: &str = "..."` / `static NAME: &str = "..."` string
-    # constants across the project (regex over source; these are simple
-    # top-level declarations). Used to resolve concatenated path prefixes.
+    # Reuse the same top-level literal parser as other Rust builders.
+    # Resolve constants before indexing mounts, and avoid guessing between
+    # different values that share a leaf name in the same workspace.
+    STR_CONST_DECL = /\b(?:const|static)\s+[A-Z_][A-Z0-9_]*\s*:\s*&\s*(?:'static\s+)?str\b/
+
     private def build_str_consts : Hash(ScopedNameKey, String)
       consts = {} of ScopedNameKey => String
-      pattern = /(?:const|static)\s+([A-Z_][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]*)"/
-      get_files_by_extension(".rs").each do |fpath|
-        next if RustEngine.test_path?(base_relative_path(fpath))
-        base = crate_scope_for(fpath)
-        src = read_file_content(fpath)
-        next unless src.includes?(": &") && src.includes?("str")
-        test_regions = RustEngine.collect_cfg_test_regions(src)
-        src.scan(pattern) do |m|
-          next if RustEngine.test_region_contains_byte?(m.byte_begin, test_regions)
-          key = {base, m[1]}
-          consts[key] = m[2] unless consts.has_key?(key)
+      ambiguous = Set(ScopedNameKey).new
+      accepted_rust_files.each do |file|
+        next unless read_file_content(file).matches?(STR_CONST_DECL)
+        base = crate_scope_for(file)
+        rust_imports(file).consts.each do |name, value|
+          key = {base, name}
+          next if ambiguous.includes?(key)
+          if value.alias || ((existing = consts[key]?) && existing != value.text)
+            consts.delete(key)
+            ambiguous << key
+          else
+            consts[key] = value.text
+          end
         end
       end
       consts
@@ -795,24 +799,26 @@ module Analyzer::Rust
 
     # The path string of a `.path(...)` / `.with_path(...)` argument,
     # resolving string concatenation (`PREFIX.to_owned() + "user"`) and
-    # `const`-defined prefixes. Falls back to the first string literal in the
-    # subtree for shapes we don't model.
+    # `const`-defined prefixes.
     private def chain_path_arg(args : LibTreeSitter::TSNode?, source : String, base : String) : String?
       return unless args
-      first = nil.as(LibTreeSitter::TSNode?)
-      Noir::TreeSitter.each_named_arg(args) { |c| first ||= c }
-      (first ? eval_str_expr(first, source, base) : nil) || first_string_literal_text(args, source)
+      first = Noir::TreeSitter.first_named_arg(args) || return
+      eval_str_expr(first, source, base)
     end
 
-    private def eval_str_expr(node : LibTreeSitter::TSNode, source : String, base : String) : String?
+    private def eval_str_expr(node : LibTreeSitter::TSNode, source : String, base : String, depth : Int32 = 0) : String?
+      return if depth > 32
       case Noir::TreeSitter.node_type(node)
       when "string_literal", "raw_string_literal"
         string_content(node, source)
+      when "reference_expression", "parenthesized_expression"
+        inner = Noir::TreeSitter.first_named_arg(node) || return
+        eval_str_expr(inner, source, base, depth + 1)
       when "binary_expression"
         l = Noir::TreeSitter.field(node, "left")
         r = Noir::TreeSitter.field(node, "right")
-        lv = l ? eval_str_expr(l, source, base) : nil
-        rv = r ? eval_str_expr(r, source, base) : nil
+        lv = l ? eval_str_expr(l, source, base, depth + 1) : nil
+        rv = r ? eval_str_expr(r, source, base, depth + 1) : nil
         (lv || rv) ? "#{lv}#{rv}" : nil
       when "call_expression"
         fn = Noir::TreeSitter.field(node, "function")
@@ -820,7 +826,7 @@ module Analyzer::Rust
         fld = Noir::TreeSitter.field(fn, "field")
         return unless fld && {"to_owned", "to_string", "into", "as_str"}.includes?(Noir::TreeSitter.node_text(fld, source))
         recv = Noir::TreeSitter.field(fn, "value")
-        recv ? eval_str_expr(recv, source, base) : nil
+        recv ? eval_str_expr(recv, source, base, depth + 1) : nil
       when "identifier"
         @str_consts.try { |consts| consts[{base, Noir::TreeSitter.node_text(node, source)}]? }
       when "scoped_identifier"

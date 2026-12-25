@@ -19,3 +19,11 @@ pub struct RootApi;
 async fn health() -> HttpResponse {
     HttpResponse::Ok().finish()
 }
+
+// A test-only table must neither become a root nor mount production routes.
+#[routes::routes(routes(
+    "/hidden" => get(health),
+    "/mock" => sub(items::ItemsApi),
+))]
+#[cfg(test)]
+pub struct TestApi;

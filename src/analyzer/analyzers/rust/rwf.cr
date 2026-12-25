@@ -242,7 +242,7 @@ module Analyzer::Rust
         else                 return
         end
 
-      route_path = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+      route_path = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
       return unless route_path
 
       receiver = Noir::TreeSitter.field(fn_node, "value")
@@ -276,15 +276,8 @@ module Analyzer::Rust
       controller : String? = nil
       Noir::TreeSitter.each_named_child(tokens) do |child|
         case Noir::TreeSitter.node_type(child)
-        when "string_literal"
-          if route_path.nil?
-            Noir::TreeSitter.each_named_child(child) do |grand|
-              if Noir::TreeSitter.node_type(grand) == "string_content"
-                route_path = Noir::TreeSitter.node_text(grand, source)
-                break
-              end
-            end
-          end
+        when "string_literal", "raw_string_literal"
+          route_path ||= string_content(child, source)
         when "identifier", "type_identifier"
           controller = Noir::TreeSitter.node_text(child, source)
         when "scoped_identifier"
@@ -399,12 +392,12 @@ module Analyzer::Rust
 
         case method_name
         when "path_parameter"
-          name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+          name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
           if name && !existing_path_params.includes?(name)
             endpoint.push_param(Param.new(name, "", "path"))
           end
         when "query_parameter"
-          name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+          name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
           if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "query" }
             endpoint.push_param(Param.new(name, "", "query"))
           end
@@ -417,12 +410,12 @@ module Analyzer::Rust
             endpoint.push_param(Param.new("form", "", "form"))
           end
         when "header"
-          name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+          name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
           if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "header" }
             endpoint.push_param(Param.new(name, "", "header"))
           end
         when "cookie"
-          name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+          name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
           if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "cookie" }
             endpoint.push_param(Param.new(name, "", "cookie"))
           end

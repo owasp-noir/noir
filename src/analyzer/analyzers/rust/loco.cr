@@ -159,7 +159,7 @@ module Analyzer::Rust
 
         args = Noir::TreeSitter.field(node, "arguments")
         next unless args
-        route_path = first_string_literal_text(args, source)
+        route_path = first_string_arg(args, source)
         next unless route_path
 
         verb_handlers = collect_method_handlers(args, source)
@@ -231,7 +231,7 @@ module Analyzer::Rust
         name = (f = Noir::TreeSitter.field(fn, "field")) ? Noir::TreeSitter.node_text(f, source) : ""
         receiver = Noir::TreeSitter.field(fn, "value")
         if name == "prefix"
-          if pfx = first_string_literal_text(Noir::TreeSitter.field(node, "arguments"), source)
+          if pfx = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
             return pfx
           end
         end
@@ -400,12 +400,12 @@ module Analyzer::Rust
         next if fn_text.nil?
 
         if has_header_map && (fn_text.ends_with?(".get") || fn_text == "get")
-          name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+          name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
           if name && header_name?(name) && !endpoint.params.any? { |p| p.name == name && p.param_type == "header" }
             endpoint.push_param(Param.new(name, "", "header"))
           end
         elsif fn_text.ends_with?(".cookie") || fn_text == "cookie"
-          name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+          name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
           if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "cookie" }
             endpoint.push_param(Param.new(name, "", "cookie"))
           end

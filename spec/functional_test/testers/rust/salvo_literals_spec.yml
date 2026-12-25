@@ -1,0 +1,11 @@
+fixture: fixtures/rust/salvo_literals/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/api/v1/users"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/api/v1/health"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}

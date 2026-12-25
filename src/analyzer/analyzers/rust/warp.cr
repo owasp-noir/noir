@@ -583,7 +583,7 @@ module Analyzer::Rust
           parse_path_macro(n, source, parts, discard) if path_macro?(n, source)
         when "call_expression"
           if call_function_text(n, source) == "warp::path"
-            text = first_string_literal_text(Noir::TreeSitter.field(n, "arguments"), source)
+            text = first_string_arg(Noir::TreeSitter.field(n, "arguments"), source)
             parts << text if text
           end
         end
@@ -647,7 +647,7 @@ module Analyzer::Rust
             when "warp::head"    then method = "HEAD"
             when "warp::options" then method = "OPTIONS"
             when "warp::path"
-              text = first_string_literal_text(Noir::TreeSitter.field(node, "arguments"), source)
+              text = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
               path_parts << text if text
             when "warp::path::end"
               has_path_end = true
@@ -691,10 +691,10 @@ module Analyzer::Rust
 
           case fn_text
           when "warp::header"
-            name = first_string_literal_text(Noir::TreeSitter.field(node, "arguments"), source)
+            name = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
             late_params << Param.new(name, "", "header") if name && !late_params.any? { |p| p.name == name && p.param_type == "header" }
           when "warp::cookie"
-            name = first_string_literal_text(Noir::TreeSitter.field(node, "arguments"), source)
+            name = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
             late_params << Param.new(name, "", "cookie") if name && !late_params.any? { |p| p.name == name && p.param_type == "cookie" }
           end
         end
@@ -781,7 +781,7 @@ module Analyzer::Rust
       type_idx = 0
       Noir::TreeSitter.each_named_child(token_tree) do |child|
         case Noir::TreeSitter.node_type(child)
-        when "string_literal"
+        when "string_literal", "raw_string_literal"
           seg = string_content(child, source)
           if seg && !seg.empty?
             path_parts << seg

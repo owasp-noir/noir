@@ -1,3 +1,4 @@
+require "../../miniparsers/rust_string_literal"
 require "../../models/analyzer"
 require "./file_scan_engine"
 require "../../miniparsers/rust_callee_extractor"
@@ -500,37 +501,34 @@ module Analyzer::Rust
       nil
     end
 
-    # The full text of a `string_literal`, concatenating every
-    # `string_content` and `escape_sequence` child.
-    #
-    # tree-sitter-rust splits a literal at each escape — `"/page-{id:\d+}"`
-    # parses as string_content `/page-{id:`, escape_sequence `\d`,
-    # string_content `+}` — so reading only the first `string_content`
-    # truncates any path carrying one. That is what this method used to do,
-    # and it is why a route registered as `.at("/page-{id:\d+}")` was
-    # reported as `/page-{id:`.
-    #
-    # Returns nil for a literal with no content children (a genuinely empty
-    # `""`), which is what every caller's `|| ""` fallback expects.
-    protected def string_content(string_literal : LibTreeSitter::TSNode, source : String) : String?
-      parts = [] of String
-      Noir::TreeSitter.each_named_child(string_literal) do |child|
-        case Noir::TreeSitter.node_type(child)
-        when "string_content", "escape_sequence"
-          parts << Noir::TreeSitter.node_text(child, source)
-        end
-      end
-      parts.empty? ? nil : parts.join
+    # Most consumers treat an empty literal as absent. Actix also uses
+    # empty paths to register at the scope root and reads those directly.
+    protected def string_content(node : LibTreeSitter::TSNode, source : String) : String?
+      Noir::RustStringLiteral.from_node(node, source).try(&.presence)
     end
 
-    # `string_content` with a type guard, for callers that hand over an
-    # arbitrary argument node and want nil when it is not a literal (an
-    # identifier, a macro call, a method chain). Keeping this separate
-    # preserves the guard that `axum#string_literal_text` carried — its
-    # callers pass `args[0]` / `named[0]` straight from a call expression.
     protected def string_literal_content(node : LibTreeSitter::TSNode, source : String) : String?
-      return unless Noir::TreeSitter.node_type(node) == "string_literal"
-      string_content(node, source)
+      16.times do
+        case Noir::TreeSitter.node_type(node)
+        when "string_literal", "raw_string_literal"
+          return string_content(node, source)
+        when "reference_expression"
+          node = Noir::TreeSitter.field(node, "value") || return
+        when "parenthesized_expression"
+          node = Noir::TreeSitter.first_named_arg(node) || return
+        when "call_expression"
+          fn = Noir::TreeSitter.field(node, "function") || return
+          return unless Noir::TreeSitter.node_type(fn) == "field_expression"
+          field = Noir::TreeSitter.field(fn, "field") || return
+          return unless Noir::TreeSitter.node_text(field, source).in?("to_owned", "to_string", "as_str", "into")
+          args = Noir::TreeSitter.field(node, "arguments") || return
+          return if Noir::TreeSitter.first_named_arg(args)
+          node = Noir::TreeSitter.field(fn, "value") || return
+        else
+          return
+        end
+      end
+      nil
     end
 
     # `string_literal_content` that also reads a path naming a `&str`
@@ -540,8 +538,10 @@ module Analyzer::Rust
     # one outside the scan, one a block or inline `mod` may shadow) is nil.
     protected def resolve_rust_str(node : LibTreeSitter::TSNode, source : String, from_path : String) : String?
       case Noir::TreeSitter.node_type(node)
-      when "string_literal"
+      when "string_literal", "raw_string_literal"
         string_content(node, source)
+      when "parenthesized_expression", "reference_expression", "call_expression"
+        string_literal_content(node, source)
       when "identifier", "scoped_identifier"
         ref = Noir::TreeSitter.node_text(node, source).gsub(/\s+/, "")
         return if rust_block_scoped?(node, ref.lchop("::").split("::").first, source)
@@ -579,22 +579,12 @@ module Analyzer::Rust
       false
     end
 
-    # The first string literal anywhere under `node`, depth-first.
-    #
-    # Ten adapters carried their own copy of this walk. Eight read only the
-    # first `string_content` child and truncated at escapes; actix_web and
-    # axum had each independently found that bug and written their own
-    # escape-aware reader, complete with a comment explaining it — the
-    # knowledge existed twice in the tree and never reached the other eight.
-    protected def first_string_literal_text(node : LibTreeSitter::TSNode?, source : String) : String?
-      return unless node
-      result : String? = nil
-      walk(node) do |child|
-        next if result
-        next unless Noir::TreeSitter.node_type(child) == "string_literal"
-        result = string_content(child, source)
-      end
-      result
+    # A format template, a handler's response body or a route inside a
+    # scope closure is not the path. Only unwrap transparent expressions.
+    protected def first_string_arg(args : LibTreeSitter::TSNode?, source : String) : String?
+      return unless args
+      first = Noir::TreeSitter.first_named_arg(args) || return
+      string_literal_content(first, source)
     end
 
     # The `Handler` for a resolved `function_item`: its name and the line of

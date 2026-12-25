@@ -415,71 +415,47 @@ module Analyzer::Rust
       arguments = Noir::TreeSitter.field(attr, "arguments")
       return unless arguments
 
-      verb =
-        if HTTP_VERBS.includes?(attr_name)
-          attr_name
-        elsif attr_name == "route"
-          # Generic `#[route(GET, uri = "/p")]` / `#[route("/p",
-          # method = GET)]`. Only standard HTTP verbs are emitted; custom
-          # WebDAV-style methods (PROPFIND, VERSION-CONTROL) are skipped.
-          http_verb_in_token_tree(arguments, source)
-        end
-      return unless verb
-
-      route_path, data_param = parse_token_tree(arguments, source)
-      return unless route_path
+      return unless attr_name == "route" || HTTP_VERBS.includes?(attr_name)
+      route_path, verb, data_param = parse_token_tree(arguments, source, attr_name)
+      return unless route_path && verb && HTTP_VERBS.includes?(verb)
       {route_path, verb.upcase, data_param, Noir::TreeSitter.node_start_row(attr_item) + 1}
     end
 
-    # Walk the attribute's token_tree once. First `string_literal` is
-    # the route path. Any `identifier "data"` followed by a
-    # `string_literal` yields the data parameter variable name (the
-    # `<input>` form). Other keyword args are ignored — rocket's
-    # `format = "..."` / `rank = N` aren't endpoint-shaping.
-    private def parse_token_tree(token_tree : LibTreeSitter::TSNode,
-                                 source : String) : Tuple(String?, String?)
-      route_path : String? = nil
-      data_param : String? = nil
-      saw_data = false
-
-      Noir::TreeSitter.each_named_child(token_tree) do |child|
+    # Both #[route(GET, uri = "...")] and #[route("...", method = GET)]
+    # allow other metadata. Only the positional path or uri can set the
+    # URL, even when format or data comes first.
+    private def parse_token_tree(token_tree : LibTreeSitter::TSNode, source : String,
+                                 attr_name : String) : Tuple(String?, String?, String?)
+      route_path = nil.as(String?)
+      data_param = nil.as(String?)
+      verb = attr_name == "route" ? nil : attr_name
+      key = nil.as(String?)
+      first = true
+      Noir::TreeSitter.each_named_arg(token_tree) do |child|
         case Noir::TreeSitter.node_type(child)
-        when "string_literal"
-          text = string_content(child, source)
-          if route_path.nil?
-            route_path = text
-          elsif saw_data && data_param.nil?
-            # `data = "<input>"` — strip the angle brackets.
-            data_param = strip_angle_brackets(text) if text
-            saw_data = false
+        when "string_literal", "raw_string_literal"
+          if first || key == "uri"
+            route_path = string_content(child, source)
+          elsif key == "data"
+            data_param = strip_angle_brackets(string_content(child, source))
+          elsif key == "method" && attr_name == "route"
+            verb = string_content(child, source).try(&.downcase)
           end
-        when "identifier"
-          saw_data = true if Noir::TreeSitter.node_text(child, source) == "data"
-        end
-      end
-
-      {route_path, data_param}
-    end
-
-    # Find the first HTTP verb in a `#[route(...)]` argument list — the
-    # leading `GET` of the legacy form or the `method = GET` value of the
-    # modern form. Checks identifiers and verb-valued string literals;
-    # returns the lowercased verb or nil (custom non-HTTP methods skipped).
-    private def http_verb_in_token_tree(arguments : LibTreeSitter::TSNode, source : String) : String?
-      result : String? = nil
-      Noir::TreeSitter.each_named_child(arguments) do |child|
-        next if result
-        case Noir::TreeSitter.node_type(child)
+          key = nil
         when "identifier", "scoped_identifier"
-          v = Noir::TreeSitter.node_text(child, source).split("::").last.downcase
-          result = v if HTTP_VERBS.includes?(v)
-        when "string_literal"
-          if (s = string_content(child, source)) && HTTP_VERBS.includes?(s.downcase)
-            result = s.downcase
+          name = Noir::TreeSitter.node_text(child, source)
+          if attr_name == "route" && (first || key == "method") && HTTP_VERBS.includes?(name.downcase)
+            verb = name.downcase
+            key = nil
+          else
+            key = name
           end
+        else
+          key = nil
         end
+        first = false
       end
-      result
+      {route_path, verb, data_param}
     end
 
     private def strip_angle_brackets(value : String?) : String?
@@ -618,12 +594,12 @@ module Analyzer::Rust
         next if fn_text.nil?
 
         if has_cookie_jar && (fn_text.ends_with?(".get") || fn_text.ends_with?(".get_private"))
-          name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+          name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
           if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "cookie" }
             endpoint.push_param(Param.new(name, "", "cookie"))
           end
         elsif fn_text.ends_with?(".headers().get")
-          name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+          name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
           if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "header" }
             endpoint.push_param(Param.new(name, "", "header"))
           end
