@@ -1,0 +1,31 @@
+fixture: fixtures/javascript/express_request_fields/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/texts"
+    method: "GET"
+    params:
+      - {name: "live", type: "query"}
+  - url: "/names"
+    method: "GET"
+    params:
+      - {name: "$sort", type: "query"}
+      - {name: "page$size", type: "query"}
+  - url: "/bindings"
+    method: "POST"
+    params:
+      - {name: "limit", type: "query"}
+      - {name: "title", type: "json"}
+      - {name: "x:y", type: "json"}
+      - {name: "user", type: "json"}
+  - url: "/alias"
+    method: "GET"
+    params:
+      - {name: "filters", type: "query"}
+      - {name: "page-size", type: "query"}
+      - {name: "offset", type: "query"}
+  - url: "/writes"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "size", type: "query"}
+      - {name: "sort-order", type: "query"}

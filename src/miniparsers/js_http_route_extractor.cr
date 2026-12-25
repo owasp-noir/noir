@@ -1117,8 +1117,7 @@ module Noir
         body = body.gsub(/\b#{Regex.escape(handler.request_name)}\s*\./, "req.")
       end
 
-      JSRouteExtractor.extract_header_params(body, endpoint)
-      JSRouteExtractor.extract_cookie_params(body, endpoint)
+      JSRouteExtractor.extract_request_params(body, endpoint, {"header", "cookie"})
       extract_fetch_request_params(body, endpoint)
     end
 

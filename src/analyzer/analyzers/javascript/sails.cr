@@ -172,10 +172,7 @@ module Analyzer::Javascript
         end
       return unless body
 
-      Noir::JSRouteExtractor.extract_query_params(body, endpoint)
-      Noir::JSRouteExtractor.extract_body_params(body, endpoint)
-      Noir::JSRouteExtractor.extract_header_params(body, endpoint)
-      Noir::JSRouteExtractor.extract_cookie_params(body, endpoint)
+      Noir::JSRouteExtractor.extract_request_params(body, endpoint, Noir::JSRouteExtractor::QUERY_FIRST)
     end
 
     # Recognises `function(req, res) {...}` and brace-bodied arrow targets

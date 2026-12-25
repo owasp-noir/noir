@@ -26,10 +26,7 @@ module Analyzer::Javascript
       endpoint = Endpoint.new(url, "ANY", details)
       # An inline `(req, res) => ...` handler reads Express-style request
       # fields; a handler passed by name (an Express `app`) yields none.
-      Noir::JSRouteExtractor.extract_query_params(trigger.args, endpoint)
-      Noir::JSRouteExtractor.extract_body_params(trigger.args, endpoint)
-      Noir::JSRouteExtractor.extract_header_params(trigger.args, endpoint)
-      Noir::JSRouteExtractor.extract_cookie_params(trigger.args, endpoint)
+      Noir::JSRouteExtractor.extract_request_params(trigger.args, endpoint, Noir::JSRouteExtractor::QUERY_FIRST)
       endpoint
     end
   end
