@@ -26,6 +26,10 @@ c.Request.Header.Get("X-Ghost")`
 		}
 		c.String(200, "%s", result)
 	})
+	local := func(c *gin.Context) { _ = c.Query("own") }
+	r.GET("/local", local)
+	unused := func(c *gin.Context) { _ = c.Query("ghost") }
+	_ = unused
 	return r
 }
 

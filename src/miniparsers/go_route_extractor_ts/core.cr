@@ -357,6 +357,7 @@ module Noir
     end
 
     private def collect_handler_arg_texts(arg : LibTreeSitter::TSNode, source : String, sink : Array(String))
+      arg = Noir::TreeSitter.unwrap_expression(arg)
       case Noir::TreeSitter.node_type(arg)
       when "variadic_argument"
         Noir::TreeSitter.each_named_child(arg) { |child| collect_handler_arg_texts(child, source, sink) }

@@ -48,14 +48,6 @@ module Analyzer::Go
       builder_prefixes_by_dir = resolve_router_builder_prefixes(file_contents, package_groups, BUILDER_TYPES, uncalled, router_fields, field_prefixes)
       package_paths = file_contents.keys.group_by { |file| File.dirname(file) }
       each_framework_route_file(file_contents, framework_dirs, ["Handle", "Match"] + STATIC_METHODS) do |path, content, dir|
-        lines = GoEngine.strip_comments(content).lines
-        last_endpoints = [] of Endpoint
-
-        # Tree-sitter pre-pass: harvest every verb route with its
-        # group-resolved path in one go. Indexed by line so the
-        # line loop below can attribute body params (Query/PostForm
-        # /GetHeader/Cookie) to the most recently declared route —
-        # matching the legacy `last_endpoint` semantics.
         receivers, cross_file_groups = file_router_receivers(router_fields, path, content, ts_groups_for_directory(package_groups, dir))
 
         # Router-builder expansion: graft call-site prefixes onto
@@ -89,11 +81,6 @@ module Analyzer::Go
         unread = unread_builder_routes(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups, "Handle", string_seed, static_methods: STATIC_METHODS)
         ts_routes.map! { |r| unread.includes?({r.line, r.path}) ? r.unresolve_prefix! : r } unless unread.empty?
         take_static_mounts(ts_routes, path, public_dirs, suppress_ranges)
-        routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
-        ts_routes.each do |r|
-          routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route
-          routes_by_line[r.line] << r
-        end
 
         named = go_named_handler(content, path, ts_routes, named_scope)
 
@@ -115,53 +102,33 @@ module Analyzer::Go
           imported_methods: import_path_method_bodies
         )
 
-        # The lines credited to `last_endpoint` since their route, read as one
-        # body when the next route starts (or the file ends).
-        segment = [] of String
-        each_route_line(lines, routes_by_line) do |line, index, ts_hits|
-          # Skip lines inside an expanded router-builder body — its
-          # routes (and any params) are emitted, with the call-site
-          # prefix applied, by the expansion pass below.
-          next if suppress_ranges.any?(&.includes?(index))
-          # A named handler's body belongs to the route that names it.
-          next if named.claim?(index, line)
-
-          # Emit endpoints for any verb route that begins on this
-          # line. Gin allows the same verb method name upper/lower
-          # (`r.GET` vs `r.Get`); both are covered by the TS
-          # extractor's HTTP_VERB_METHODS set.
-          if ts_hits
-            add_gin_body_params(segment, path, last_endpoints, resolver)
-            segment = [] of String
-            last_endpoints = [] of Endpoint
-            ts_hits.each do |route|
-              details = go_route_details(route, path, content)
-              # `r.Any(...)` / `r.All(...)` register one route under
-              # every HTTP method. Fan out so downstream formats
-              # (SARIF / Postman / openapi) get a usable verb per
-              # endpoint instead of a non-HTTP "ANY" string they
-              # can't ingest.
-              Noir::TreeSitterGoRouteExtractor.fan_out_verbs(route.verb, ANY_VERBS).each do |verb|
-                new_endpoint = Endpoint.new(route.path, verb, details)
-                if entries = callees_by_route[route.offset]?
-                  entries.each do |entry|
-                    name, callee_path, callee_line = entry
-                    new_endpoint.push_callee(Callee.new(name, path: callee_path, line: callee_line))
-                  end
+        each_context_registration(content, ts_routes, named, suppress_ranges) do |group, body|
+          endpoints = [] of Endpoint
+          group.each do |route|
+            details = go_route_details(route, path, content)
+            # `r.Any(...)` / `r.All(...)` register one route under
+            # every HTTP method. Fan out so downstream formats
+            # (SARIF / Postman / openapi) get a usable verb per
+            # endpoint instead of a non-HTTP "ANY" string they
+            # can't ingest.
+            Noir::TreeSitterGoRouteExtractor.fan_out_verbs(route.verb, ANY_VERBS).each do |verb|
+              new_endpoint = Endpoint.new(route.path, verb, details)
+              if entries = callees_by_route[route.offset]?
+                entries.each do |entry|
+                  name, callee_path, callee_line = entry
+                  new_endpoint.push_callee(Callee.new(name, path: callee_path, line: callee_line))
                 end
-                new_endpoint.handler = named.handler_for(route)
-                new_endpoint.resolution = named.resolution_for(route)
-                new_endpoint.mark_resolution("registration") if uncalled[path]?.try(&.any?(&.includes?(index)))
-                result << new_endpoint
-                named.bind(route, new_endpoint)
-                last_endpoints << new_endpoint
               end
+              new_endpoint.handler = named.handler_for(route)
+              new_endpoint.resolution = named.resolution_for(route)
+              new_endpoint.mark_resolution("registration") if uncalled[path]?.try(&.any?(&.includes?(route.line)))
+              result << new_endpoint
+              named.bind(route, new_endpoint)
+              endpoints << new_endpoint
             end
           end
-
-          segment << line
+          add_gin_body_params(body, path, endpoints, resolver)
         end
-        add_gin_body_params(segment, path, last_endpoints, resolver)
 
         # Expansion pass: emit each suppressed router-builder's
         # routes once per resolved call-site prefix, with the

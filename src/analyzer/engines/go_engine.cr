@@ -124,7 +124,20 @@ module Analyzer::Go
 
     private def go_named_handler(content, path, routes, scope, handler_first = false)
       index = go_middleware(path, content) unless routes.empty? || tech == "go_http"
-      Noir::GoNamedHandler.new(content, path, routes, scope, handler_first, index)
+      closures = Noir::GoHandlerClosures.new(content, routes).resolved if tech.in?("go_gin", "go_echo")
+      Noir::GoNamedHandler.new(content, path, routes, scope, handler_first, index, closures)
+    end
+
+    # Named bodies still need their source lines. Inline reads belong only
+    # to the registered arguments, never to the code between registrations.
+    private def each_context_registration(content, routes, named, suppress_ranges, &)
+      GoEngine.strip_comments(content).each_line.each_with_index { |line, row| named.claim?(row, line) }
+      routes.group_by { |route| {route.offset, route.handler_args} }.each_value do |group|
+        first = group.first
+        next if suppress_ranges.any?(&.includes?(first.line))
+        body = named.registration_args(first).flat_map { |arg| GoEngine.strip_comments(arg).lines }
+        yield group, body
+      end
     end
 
     # Several verb rows may represent one call (Match/Any), or several
@@ -1300,7 +1313,7 @@ module Analyzer::Go
                 end
                 emitted_to << ep
                 named.try &.bind(route, ep)
-                route.handler_args.each { |arg| GoEngine.strip_comments(arg).each_line { |line| yield line, ep } }
+                (named ? named.registration_args(route) : route.handler_args).each { |arg| GoEngine.strip_comments(arg).each_line { |line| yield line, ep } }
               end
             end
           end
