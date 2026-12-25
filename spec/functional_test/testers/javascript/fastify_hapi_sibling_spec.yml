@@ -4,7 +4,7 @@
 # `POST /api/users/` beside Hapi's `POST /api/users`). The closest
 # package.json decides which framework owns the file.
 fixture: fixtures/javascript/fastify_hapi_sibling/
-counts: {techs: 2, endpoints: 6}
+counts: {techs: 2, endpoints: 7}
 endpoints:
   - url: "/api/orders/{orderId}"
     method: "DELETE"
@@ -23,6 +23,8 @@ endpoints:
     params:
       - {name: "id", type: "path"}
   - url: "/example/"
+    method: "GET"
+  - url: "/example"
     method: "GET"
   - url: "/"
     method: "GET"

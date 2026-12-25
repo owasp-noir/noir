@@ -3,7 +3,7 @@
 # as `app.get('/:id')` inside `routes/api/tasks/index.ts` is served at
 # `/api/tasks/:id`; a route file directly in `routes/` keeps `/`.
 fixture: fixtures/javascript/fastify_autoload/
-counts: {techs: 1}
+counts: {techs: 1, endpoints: 4}
 endpoints:
   - url: "/"
     method: "GET"
@@ -12,6 +12,10 @@ endpoints:
     params:
       - {name: "id", type: "path"}
   - url: "/api/tasks/"
+    method: "POST"
+    params:
+      - {name: "title", type: "json"}
+  - url: "/api/tasks"
     method: "POST"
     params:
       - {name: "title", type: "json"}
