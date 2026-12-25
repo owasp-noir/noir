@@ -6,6 +6,7 @@ require "../../../miniparsers/java_callee_extractor"
 require "../../../miniparsers/spring_path_prefix_extractor_ts"
 require "../../../miniparsers/java_loop_binding_ts"
 require "../../../miniparsers/java_router_suppliers"
+require "../../../miniparsers/java_router_handlers"
 require "../../../utils/spring_property_path"
 require "../../engines/java_engine"
 require "../../../utils/path_scope"
@@ -401,6 +402,9 @@ module Analyzer::Java
           # own offset is what turns a call position into a file line.
           route_blocks = [] of Tuple(Array(RouterCall), Array(NestRegion), Int32)
           reactive_callees = {} of String => Array(Callee)
+          handlers = {} of Int32 => Noir::JavaRouterHandlers::Definition
+          local_params = {} of UInt32 => Array(Param)
+          local_callees = {} of UInt32 => Array(Callee)
           # `{method name => params}` for `this::handler` references, and
           # `{block offset, call position} => params` for inline lambdas.
           handler_params = {} of String => Array(Param)
@@ -448,11 +452,12 @@ module Analyzer::Java
             route_blocks.each { |calls, _, _| calls.each { |call| wanted << call[3] unless call[3].empty? } }
             # Resolve same-file `this::handler` method bodies to 1-hop
             # callees so reactive endpoints carry handler context too.
-            reactive_callees = build_reactive_method_callees(root, content, path, wanted) if include_callee
+            reactive_callees = build_reactive_method_callees(root, content, path, wanted, local_callees) if include_callee
             # ...and to the request inputs they read off `ServerRequest`.
+            handlers = Noir::JavaRouterHandlers.bindings(root, content) unless wanted.empty?
             unless wanted.empty? && lambda_handler_texts.empty?
               dto_index = dto_builder.build_for_with_root(path, content, root)
-              handler_params = reactive_handler_params(root, content, wanted, dto_index)
+              handler_params = reactive_handler_params(root, content, wanted, dto_index, local_params)
               other_class_handler_params(path, content, root, wanted, dto_builder).each { |name, params| handler_params[name] ||= params }
               lambda_handler_texts.each { |key, handler| lambda_handler_params[key] = server_request_params(handler, dto_index) }
             end
@@ -479,13 +484,17 @@ module Analyzer::Java
                   method, details
                 )
 
-                if include_callee && !handler_ref.empty?
-                  if handler_callees = reactive_callees[handler_ref]?
-                    handler_callees.each { |callee| reactive_endpoint.push_callee(callee) }
-                  end
+                # Once this::name is bound, only use that declaration's
+                # inputs and callees. Other routers can reuse the same name.
+                if (definition = handlers[block_offset + verb_pos]?) && definition.name == handler_ref
+                  reactive_endpoint.handler = Handler.new("#{definition.owner}.#{definition.name}", path, definition.line)
+                  request_params = local_params[definition.offset]?
+                  handler_callees = local_callees[definition.offset]?
+                else
+                  request_params = handler_ref.empty? ? lambda_handler_params[{block_offset, pos}]? : handler_params[handler_ref]?
+                  handler_callees = reactive_callees[handler_ref]?
                 end
-
-                request_params = handler_ref.empty? ? lambda_handler_params[{block_offset, pos}]? : handler_params[handler_ref]?
+                handler_callees.try &.each { |callee| reactive_endpoint.push_callee(callee) }
                 if request_params
                   request_params.each { |param| reactive_endpoint.push_param(param) }
                 end
@@ -1107,7 +1116,17 @@ module Analyzer::Java
         # 1-hop callees out of that handler body (WebFlux/servlet-fn
         # RouterFunction handlers carry the real behaviour worth surfacing
         # for ai-context).
-        handler_arg = inherits && arg_list.size == 1 ? first_arg : arg_list[1]?
+        handler_arg = arg_list[1]?
+        if inherits
+          # Springdoc can follow a pattern-less handler with an operation
+          # customizer. A predicate followed by a handler also takes two args.
+          if arg_list.size == 1 || (first_arg.includes?("::") && handler_arg.try(&.matches?(OPERATION_CUSTOMIZER_RE)))
+            handler_arg = first_arg
+          end
+        elsif arg_list.size >= 3 && handler_arg.try(&.matches?(PATTERN_LESS_PREDICATE_RE))
+          # A media-type predicate can follow even an explicit empty path.
+          handler_arg = arg_list[2]
+        end
         if handler_arg.nil? && match[1] != "."
           outer_open = (match.end(1) || 0) - 1
           if outer_close = JavaEngine.find_matching_paren(code, outer_open)
@@ -1126,6 +1145,7 @@ module Analyzer::Java
       calls
     end
 
+    OPERATION_CUSTOMIZER_RE   = /\A\s*\(?\s*([\w$]+)\s*\)?\s*->\s*(?:\{\s*)?\1\s*\.\s*operationId\s*\(/
     PATTERN_LESS_PREDICATE_RE = /\A(?:RequestPredicates\s*\.\s*)?(?:accept|contentType|param|queryParam|headers|methods?|pathExtension|all)\s*\(/
 
     # A builder verb call `.GET(handler)` / `.GET(predicate, handler)` whose
@@ -1286,7 +1306,8 @@ module Analyzer::Java
     private def reactive_handler_params(root : LibTreeSitter::TSNode,
                                         content : String,
                                         wanted : Set(String),
-                                        dto_index : Noir::TreeSitterJavaDtoIndex::Index) : Hash(String, Array(Param))
+                                        dto_index : Noir::TreeSitterJavaDtoIndex::Index,
+                                        by_definition : Hash(UInt32, Array(Param))? = nil) : Hash(String, Array(Param))
       result = {} of String => Array(Param)
       # `users::get` / `orders::get` in one file: the bare name cannot say
       # which `get` a route uses, so neither lends its inputs.
@@ -1296,10 +1317,7 @@ module Analyzer::Java
         next unless name_node
         method_name = Noir::TreeSitter.node_text(name_node, content)
         next unless wanted.includes?(method_name)
-        if result.has_key?(method_name)
-          ambiguous << method_name
-          next
-        end
+        ambiguous << method_name if result.has_key?(method_name)
 
         receiver = nil
         if parameters = Noir::TreeSitter.field(method, "parameters")
@@ -1317,7 +1335,9 @@ module Analyzer::Java
           result[method_name] = [] of Param
           next
         end
-        result[method_name] = server_request_params(Noir::TreeSitter.node_text(body, content), dto_index, receiver)
+        params = server_request_params(Noir::TreeSitter.node_text(body, content), dto_index, receiver)
+        by_definition[LibTreeSitter.ts_node_start_byte(name_node)] = params if by_definition
+        result[method_name] = params
       end
       ambiguous.each { |name| result.delete(name) }
       result
@@ -1411,7 +1431,8 @@ module Analyzer::Java
     private def build_reactive_method_callees(root : LibTreeSitter::TSNode,
                                               content : String,
                                               path : String,
-                                              wanted : Set(String)) : Hash(String, Array(Callee))
+                                              wanted : Set(String),
+                                              by_definition : Hash(UInt32, Array(Callee))) : Hash(String, Array(Callee))
       result = {} of String => Array(Callee)
       return result if wanted.empty?
 
@@ -1420,13 +1441,14 @@ module Analyzer::Java
         next unless name_node
         method_name = Noir::TreeSitter.node_text(name_node, content)
         next unless wanted.includes?(method_name)
-        next if result.has_key?(method_name)
 
         body = Noir::TreeSitter.field(method, "body")
         next unless body
-        result[method_name] = Noir::JavaCalleeExtractor.callees_in_body(body, content, path).map do |(name, callee_path, callee_line)|
+        callees = Noir::JavaCalleeExtractor.callees_in_body(body, content, path).map do |(name, callee_path, callee_line)|
           Callee.new(name, path: callee_path, line: callee_line)
         end
+        by_definition[LibTreeSitter.ts_node_start_byte(name_node)] = callees
+        result[method_name] ||= callees
       end
 
       result
