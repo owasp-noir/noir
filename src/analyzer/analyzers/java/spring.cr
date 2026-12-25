@@ -5,6 +5,7 @@ require "../../../miniparsers/java_parameter_extractor_ts"
 require "../../../miniparsers/java_callee_extractor"
 require "../../../miniparsers/spring_path_prefix_extractor_ts"
 require "../../../miniparsers/java_loop_binding_ts"
+require "../../../miniparsers/java_router_suppliers"
 require "../../../utils/spring_property_path"
 require "../../engines/java_engine"
 require "../../../utils/path_scope"
@@ -439,6 +440,10 @@ module Analyzer::Java
               end
             end
 
+            if content.includes?("Supplier") && route_blocks.any? { |_, regions, _| !regions.empty? }
+              apply_supplier_mounts(route_blocks, Noir::JavaRouterSuppliers.bindings(root, content))
+            end
+
             wanted = Set(String).new
             route_blocks.each { |calls, _, _| calls.each { |call| wanted << call[3] unless call[3].empty? } }
             # Resolve same-file `this::handler` method bodies to 1-hop
@@ -465,12 +470,7 @@ module Analyzer::Java
               next if inherits && (enclosing.empty? || unresolved)
               # Outermost first; a region with several alternatives (a prefix
               # bound by a loop over a literal table) multiplies the URLs.
-              nest_options = [""]
-              enclosing.each do |region|
-                next unless prefixes = region[2]
-                nest_options = nest_options.flat_map { |base| prefixes.map { |prefix| Noir::URLPath.join_rooted(base, prefix) } }
-              end
-              nest_options.each do |nest_prefix|
+              nest_paths(enclosing).each do |nest_prefix|
                 composed = nest_prefix.empty? ? endpoint : Noir::URLPath.join_rooted(nest_prefix, endpoint)
                 composed = Noir::URLPath.join_rooted(mount, composed) if mount
                 details = Details.new(PathInfo.new(path, line_number_for_index(content, block_offset + verb_pos)))
@@ -1448,6 +1448,37 @@ module Analyzer::Java
     # over a literal table gives several) and is nil when a prefix exists
     # but cannot be evaluated.
     alias NestRegion = Tuple(Int32, Int32, Array(String)?)
+
+    # A supplier builds its routes outside the nest's argument range.
+    # Carry all enclosing prefixes to that builder as one outer region.
+    private def apply_supplier_mounts(blocks : Array(Tuple(Array(RouterCall), Array(NestRegion), Int32)),
+                                      bindings : Hash(Int32, Noir::JavaRouterSuppliers::Span))
+      return if bindings.empty?
+      mounts = Hash(Noir::JavaRouterSuppliers::Span, Array(String)).new { |hash, span| hash[span] = [] of String }
+      blocks.each do |_, regions, offset|
+        regions.each do |start, _, _|
+          span = bindings[offset + start]? || next
+          enclosing = regions.select { |left, right, _| left <= start && start < right }
+          next if enclosing.any? { |region| region[2].nil? }
+          mounts[span].concat(nest_paths(enclosing))
+        end
+      end
+      blocks.each do |calls, regions, offset|
+        next if calls.empty?
+        mounts.each do |span, paths|
+          regions.unshift({0, span.end - offset, paths.uniq}) if span.includes?(offset)
+        end
+      end
+    end
+
+    private def nest_paths(enclosing : Array(NestRegion)) : Array(String)
+      paths = [""]
+      enclosing.each do |region|
+        next unless prefixes = region[2]
+        paths = paths.flat_map { |base| prefixes.map { |prefix| Noir::URLPath.join_rooted(base, prefix) } }
+      end
+      paths
+    end
 
     private def collect_nest_prefixes(code : String,
                                       constants : Hash(String, String),

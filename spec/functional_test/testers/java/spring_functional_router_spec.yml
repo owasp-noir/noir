@@ -7,7 +7,7 @@
 # - A `@RequestMapping` meta-annotation declared in another Maven module
 #   (`common`) resolves for a controller in `app`.
 fixture: fixtures/java/spring_functional_router/
-counts: {techs: 1, endpoints: 19}
+counts: {techs: 1, endpoints: 24}
 endpoints:
   - url: "/users/{name}"
     method: "GET"
@@ -69,4 +69,23 @@ endpoints:
     params:
       - {name: "id", type: "path"}
   - url: "/plain"
+    method: "GET"
+  # A supplier may be mounted twice. A sibling's same-named method
+  # and a call on an external receiver must not share its prefixes.
+  - url: "/teams/{team}/messages"
+    method: "GET"
+    params:
+      - {name: "team", type: "path"}
+  - url: "/teams/{team}/inbox/{id}"
+    method: "DELETE"
+    params:
+      - {name: "team", type: "path"}
+      - {name: "id", type: "path"}
+  - url: "/mine/messages"
+    method: "GET"
+  - url: "/mine/inbox/{id}"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/second/sibling"
     method: "GET"
