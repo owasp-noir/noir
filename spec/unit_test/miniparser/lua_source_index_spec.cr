@@ -2,6 +2,11 @@ require "spec"
 require "../../../src/miniparsers/lua_source_index"
 
 describe Noir::LuaSourceIndex do
+  it "reads only closed long strings and discards the initial newline" do
+    index = Noir::LuaSourceIndex.new("require [[router]]\nr:get([==[\r\n/가]=]b]==], f)\nr:get([[/a]] .. id, f)\nr:get([=[/open]]")
+    index.calls.select(&.name.in?("require", "get")).map(&.first.try(&.text)).should eq(["router", "/가]=]b", nil, nil])
+  end
+
   it "bounds calls and strings in Lua source including call sugar" do
     index = Noir::LuaSourceIndex.new(<<-LUA)
       local r = require "routes"

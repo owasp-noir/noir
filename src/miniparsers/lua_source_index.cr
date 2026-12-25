@@ -25,10 +25,10 @@ module Noir
     getter offsets : CharOffsets
     getter mask : CharOffsets
 
-    CALL = /(?<![.\w:])(?:([A-Za-z_]\w*)\s*[:.]\s*)?([A-Za-z_]\w*)\s*(?=[("'\{])/
+    CALL = /(?<![.\w:])(?:([A-Za-z_]\w*)\s*[:.]\s*)?([A-Za-z_]\w*)\s*(?=[("'\{]|\[\[)/
 
     def initialize(content : String)
-      chars = content.chars
+      @raw = chars = content.chars
       @source = LuaCalleeExtractor.strip_comments(chars)
       @code = LuaCalleeExtractor.strip_non_code(chars)
       @offsets = CharOffsets.new(@source)
@@ -74,7 +74,7 @@ module Noir
 
     def skip_space(start : Int32) : Int32
       i = start
-      while @offsets.chars[i]?.try(&.whitespace?)
+      while @mask.chars[i]?.try(&.whitespace?)
         i += 1
       end
       i
@@ -82,7 +82,16 @@ module Noir
 
     private def literal_at(pos : Int32) : Literal?
       start = skip_space(pos)
-      chars = @offsets.chars
+      # The comment-free view hides long strings. Read them from the original
+      # input only after the masked view has identified the token position.
+      chars = @raw
+      if chars[start]? == '[' && (equals = LuaCalleeExtractor.long_bracket_equals(chars, start))
+        finish = LuaCalleeExtractor.long_bracket_end(chars, start, chars.size) || return
+        return if chars[skip_space(finish)]? == '.'
+        width = equals + 2
+        body = chars[(start + width)...(finish - width)].join
+        return Literal.new(body.gsub(/\r\n|\n\r|\r/, "\n").lchop('\n'), finish)
+      end
       quote = chars[start]?
       return unless quote == '"' || quote == '\''
       i = start + 1

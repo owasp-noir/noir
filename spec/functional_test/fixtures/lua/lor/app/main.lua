@@ -10,7 +10,7 @@ end)
 
 -- in-file router mount: apiRouter is a local lor:Router() mounted under /api
 local apiRouter = lor:Router()
-apiRouter:get("/ping", function(req, res, next)
+apiRouter:get([=[/ping]=], function(req, res, next)
     res:send("pong")
 end)
 app:use("/api", apiRouter())

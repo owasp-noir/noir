@@ -28,7 +28,7 @@ module Analyzer::Lua
         next if file_role(path, Noir::FileRole::CLI_SPEC).test?
         begin
           content = read_file_content(path)
-          next unless content.matches?(MARKERS)
+          next unless content.includes?("require") || content.matches?(MARKERS)
           index = Noir::LuaSourceIndex.new(content)
           # An OpenResty filter may also read environment variables. Require a
           # real argv read or a CLI library before attributing those reads.
