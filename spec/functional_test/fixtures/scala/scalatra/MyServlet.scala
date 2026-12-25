@@ -19,7 +19,7 @@ class MyServlet extends ScalatraServlet with JacksonJsonSupport {
     <html><body>Welcome to Scalatra</body></html>
   }
 
-  get("/hello") {
+  get("""/hello""") {
     "Hello World!"
   }
 

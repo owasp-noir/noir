@@ -82,11 +82,17 @@ module Noir
     end
 
     def string_value : String?
-      case kind
-      when "string"
-        text[1...-1] if text.size >= 2
-      when "interpolated_string_expression"
-        text[2...-1] if text.starts_with?(%(s"))
+      value = case kind
+              when "string" then text
+              when "interpolated_string_expression"
+                return unless text.starts_with?(%(s"))
+                text[1..]
+              else return
+              end
+      if value.starts_with?(%("""))
+        value[3...-3] if value.size >= 6 && value.ends_with?(%("""))
+      elsif value.size >= 2 && value.ends_with?('"')
+        value[1...-1]
       end
     end
 
