@@ -435,3 +435,22 @@ describe "Python decoded request fields" do
     Noir::PythonRequestFields.extract(source, "request", attrs).should eq([{"first", "form"}, {"second", "query"}])
   end
 end
+
+describe "Python request literal accuracy" do
+  it "decodes text escapes exactly once, preserving raw strings and unknown escapes" do
+    source = <<-'PYTHON'
+      return request.args["p\x61ge"], request.headers.get("X-\u0049D"), request.args["\160\141th"], request.args["\U0001F600"], request.args[r"raw\n"], request.args["\\n"], request.args["\q"]
+      PYTHON
+    request_fields(source).map(&.first).should eq(["page", "X-ID", "path", "😀", "raw\\n", "\\n", "\\q"])
+  end
+
+  it "recognizes spaced mapping receivers and keeps nested values separate" do
+    source = <<-PYTHON
+      body = (request) . json( loads=decoder )
+      values = request . args . copy( ).to_dict(flat=False)
+      child = body.get("item")
+      return values.get("term"), child.get("ghost"), request.args.copy(other).get("wrong")
+      PYTHON
+    request_fields(source).should eq([{"item", "json"}, {"term", "query"}])
+  end
+end

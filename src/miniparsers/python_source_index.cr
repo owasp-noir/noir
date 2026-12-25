@@ -315,7 +315,7 @@ module Noir
     end
 
     # Optional request maps often have a fallback, e.g. (request.params or {}).
-    private def receiver_text(node : Node, source : String, kind : String = TS.node_type(node), text : String? = nil) : String
+    private def receiver_text(node : Node, source : String, kind : String = TS.node_type(node), text : String? = nil, depth : Int32 = 0) : String
       expr = node
       32.times do
         case kind
@@ -336,18 +336,23 @@ module Noir
       value = text || TS.node_text(expr, source)
       # Only the outer call can produce the mapping. Splitting at the
       # first '(' would promote request.json().get("nested") to the body.
-      if kind == "call" && !value.ends_with?("()")
+      return value if depth >= 32
+      if kind == "call"
         if function = TS.field(expr, "function")
           method = AST.field_text(function, "attribute", source)
-          if method.in?("json", "get_json", "post", "to_dict")
-            return "#{TS.node_text(function, source)}()"
+          if method.in?("json", "get_json", "post", "to_dict") ||
+             (method == "copy" && TS.field(expr, "arguments").try { |args| TS.named_arg_count(args) == 0 })
+            return "#{receiver_text(function, source, depth: depth + 1)}()"
           elsif method == "loads" && AST.field_text(function, "object", source) == "json"
-            return json_receiver(expr, source) || value
+            return json_receiver(expr, source, depth + 1) || value
           end
         end
       elsif kind == "attribute" && (value.includes?('(') || value.includes?(' ') || value.includes?('\n') || value.includes?('\t'))
         if (owner = TS.field(expr, "object")) && (member = TS.field(expr, "attribute"))
-          return "#{TS.node_text(TS.unwrap_expression(owner), source)}.#{TS.node_text(member, source)}"
+          # Canonicalize one link at a time, including calls in a chain
+          # such as (request).args.copy( ).to_dict(flat=False).
+          normalized = receiver_text(owner, source, depth: depth + 1)
+          return "#{normalized}.#{TS.node_text(member, source)}"
         end
       end
       value
@@ -355,7 +360,7 @@ module Noir
 
     # Canonicalize the input to json.loads, including s=, await and
     # get_data options. A literal mentioning request.data is not an input.
-    private def json_receiver(node : Node, source : String) : String?
+    private def json_receiver(node : Node, source : String, depth : Int32) : String?
       arguments = TS.field(node, "arguments") || return
       TS.each_named_arg(arguments) do |arg|
         if TS.node_type(arg) == "keyword_argument"
@@ -369,10 +374,10 @@ module Noir
         if TS.node_type(expr) == "call"
           function = TS.field(expr, "function") || return
           return unless AST.field_text(function, "attribute", source) == "get_data"
-          return "json.loads(#{TS.node_text(function, source)}())"
+          return "json.loads(#{receiver_text(function, source, depth: depth)}())"
         end
         return unless TS.node_type(expr) == "attribute" && AST.field_text(expr, "attribute", source) == "data"
-        return "json.loads(#{TS.node_text(expr, source)})"
+        return "json.loads(#{receiver_text(expr, source, depth: depth)})"
       end
       nil
     end

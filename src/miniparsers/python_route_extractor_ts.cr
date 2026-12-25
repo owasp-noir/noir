@@ -504,10 +504,10 @@ module Noir
         decode_string(node, source)
       when "concatenated_string"
         parts = [] of String
-        Noir::TreeSitter.each_named_child(node) { |child| parts << (request_param_key(child, source, strings) || return) }
+        Noir::TreeSitter.each_named_arg(node) { |child| parts << (request_param_key(child, source, strings) || return) }
         parts.join unless parts.empty?
       when "parenthesized_expression"
-        Noir::TreeSitter.first_named_child(node).try do |child|
+        Noir::TreeSitter.first_named_arg(node).try do |child|
           Noir::TreeSitter.descend { request_param_key(child, source, strings) }
         end
       end
@@ -1064,7 +1064,9 @@ module Noir
         return if opener.includes?('f') || opener.includes?('F') || opener.includes?('b') || opener.includes?('B')
         if LibTreeSitter.ts_node_named_child_count(node) == 3
           content = LibTreeSitter.ts_node_named_child(node, 1_u32)
-          return Noir::TreeSitter.node_text(content, source) if Noir::TreeSitter.node_type(content) == "string_content"
+          if Noir::TreeSitter.node_type(content) == "string_content"
+            return string_content(Noir::TreeSitter.node_text(content, source), opener)
+          end
         end
         decode_string(node, source)
       when "concatenated_string"
@@ -1084,10 +1086,10 @@ module Noir
       when "identifier", "attribute"
         strings[Noir::TreeSitter.node_text(node, source)]?
       when "parenthesized_expression"
-        Noir::TreeSitter.first_named_child(node).try { |inner| static_string(inner, source, strings) }
+        Noir::TreeSitter.first_named_arg(node).try { |inner| static_string(inner, source, strings) }
       when "concatenated_string"
         parts = [] of String
-        Noir::TreeSitter.each_named_child(node) do |part|
+        Noir::TreeSitter.each_named_arg(node) do |part|
           parts << (static_string(part, source, strings) || return)
         end
         parts.join
@@ -1247,7 +1249,8 @@ module Noir
       positional_strings = [] of String
       positional_methods = [] of String
       wrapped = nil
-      Noir::TreeSitter.each_named_child(args) do |arg|
+      Noir::TreeSitter.each_named_arg(args) do |arg|
+        arg = Noir::TreeSitter.unwrap_expression(arg)
         case Noir::TreeSitter.node_type(arg)
         when "string"
           positional_strings << decode_string(arg, source, strings)
@@ -1368,11 +1371,37 @@ module Noir
       {Noir::TreeSitter.node_text(function, source), decode_string(only, source)}
     end
 
-    # Decodes a `string` node's content. Python strings are parsed as
-    #   (string (string_start) (string_content)+ (string_end))
-    # We concatenate every `string_content` child — handles implicit
-    # concatenation inside one literal (`"foo" "bar"` is a separate story
-    # at the argument level, not here).
+    # Decode Python text escapes once, before joining adjacent literals
+    # (each part can have its own raw prefix). Unknown escapes retain the
+    # backslash. Invalid code points must not abort the rest of the scan.
+    TEXT_ESCAPE = /\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|[0-7]{1,3}|\r\n|.)/m
+
+    private def string_content(text : String, opener : String) : String
+      return text unless text.includes?('\\')
+      return text if opener.includes?('r') || opener.includes?('R')
+      text.gsub(TEXT_ESCAPE) do |seq|
+        case seq
+        when "\\\n", "\\\r", "\\\r\n" then ""
+        when "\\\\"                   then "\\"
+        when "\\'"                    then "'"
+        when "\\\""                   then "\""
+        when "\\n"                    then "\n"
+        when "\\r"                    then "\r"
+        when "\\t"                    then "\t"
+        when "\\b"                    then "\b"
+        when "\\f"                    then "\f"
+        when "\\v"                    then "\v"
+        when "\\a"                    then "\a"
+        else
+          code = case seq[1]
+                 when 'x', 'u', 'U' then seq[2..].to_i64?(16)
+                 when '0'..'7'      then seq[1..].to_i64?(8)
+                 end
+          code && code <= Char::MAX_CODEPOINT && !(0xD800..0xDFFF).includes?(code) ? code.chr.to_s : seq
+        end
+      end
+    end
+
     private def decode_string(string_node : LibTreeSitter::TSNode, source : String,
                               strings : Hash(String, String) = NO_STRINGS) : String
       # Walk the string's children. A regular Python string has one
@@ -1389,11 +1418,14 @@ module Noir
       #     `<int:id>` or FastAPI `{id}` would)
       #   * the rendered URL keeps a faithful template of the route,
       #     not a misleading partial.
+      opener = ""
       buf = String.build do |io|
         Noir::TreeSitter.each_named_child(string_node) do |child|
           case Noir::TreeSitter.node_type(child)
+          when "string_start"
+            opener = Noir::TreeSitter.node_text(child, source)
           when "string_content"
-            io << Noir::TreeSitter.node_text(child, source)
+            io << string_content(Noir::TreeSitter.node_text(child, source), opener)
           when "interpolation"
             # Source text of an interpolation includes the braces
             # (`{VERSION}` / `{user.id}`). A field naming a module

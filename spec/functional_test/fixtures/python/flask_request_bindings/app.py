@@ -24,20 +24,20 @@ def binding_switch():
 @app.get("/binding-copy")
 def binding_copy():
     query = request.args
-    snapshot = query.copy()
+    snapshot = query.copy( )
     query = {}
     return snapshot.getlist("tag"), query.get("internal")
 
 
-@app.get("/binding-request")
+@app.get("/binding-\x72equest")
 def binding_request():
     req = request
-    return req.cookies.get("sid"), req.headers["X-Token"]
+    return req.cookies.get("sid"), req.headers["X-\u0054oken"]
 
 
 @app.post("/binding-factory")
 def binding_factory():
-    payload = request.get_json(silent=True) or {}
+    payload = (request) . get_json(silent=True) or {}
     saved = payload
     payload = {}
     return saved["email"], payload.get("local")
