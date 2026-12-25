@@ -1058,8 +1058,15 @@ module Noir
       case Noir::TreeSitter.node_type(node)
       when "string"
         start = Noir::TreeSitter.first_named_child(node) || return
-        prefix = Noir::TreeSitter.node_text(start, source).split(/['"]/, 2).first
-        decode_string(node, source) unless prefix.matches?(/[fb]/i)
+        # Most keys have no prefix and just one content node. Check the
+        # opener directly and avoid a regex split and a string builder.
+        opener = Noir::TreeSitter.node_text(start, source)
+        return if opener.includes?('f') || opener.includes?('F') || opener.includes?('b') || opener.includes?('B')
+        if LibTreeSitter.ts_node_named_child_count(node) == 3
+          content = LibTreeSitter.ts_node_named_child(node, 1_u32)
+          return Noir::TreeSitter.node_text(content, source) if Noir::TreeSitter.node_type(content) == "string_content"
+        end
+        decode_string(node, source)
       when "concatenated_string"
         parts = [] of String
         Noir::TreeSitter.each_named_arg(node) { |part| parts << (string_literal(part, source) || return) }
