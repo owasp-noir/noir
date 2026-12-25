@@ -90,3 +90,47 @@ describe "Hapi handler request bindings" do
     Noir::TreeSitterHapiExtractor.extract_routes(source).first.query_params.should eq(["captured", "direct"])
   end
 end
+
+describe "Hapi request field extraction" do
+  it "reads commented route values and a destructured request, ignoring the toolkit" do
+    source = <<-TS
+      server.route({method: /* verbs */ ['GET', 'POST'], path: /* path */ ('/lookup' as const),
+        options: /* config */ {handler: /* actual handler */ (
+          {query: q = {}, headers: {'x-id': id}, state: {session}}: Request, h: Toolkit
+        ) => [q.page, h.query.fake, id, session]}
+      });
+      TS
+    routes = Noir::TreeSitterHapiExtractor.extract_routes(source, path: "routes.ts")
+    routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/lookup"}, {"POST", "/lookup"}])
+    routes.first.query_params.should eq(["page"])
+    routes.first.header_params.should eq(["x-id"])
+    routes.first.cookie_params.should eq(["session"])
+  end
+
+  it "tracks block scoped aliases, defaults and captures without promoting writes or methods" do
+    source = <<-JS
+      server.route({method: 'GET', path: '/search', handler(req) {
+        const {query: q, headers} = req;
+        const {sort = 'asc', profile: {name}} = q;
+        { const q = other; log(q.hidden); }
+        values.map(({q}) => [q.fake, headers[`x-trace`]]);
+        delete q.removed; q.derived = 1; q.hasOwnProperty('name');
+        return [q.page, req.query[dynamic], req.query[`key-${id}`], name];
+      }});
+      JS
+    route = Noir::TreeSitterHapiExtractor.extract_routes(source).first
+    route.query_params.should eq(["sort", "profile", "page"])
+    route.header_params.should eq(["x-trace"])
+  end
+
+  it "skips comments between a spread and a route table or imported binding" do
+    source = <<-JS
+      const local = [{method: 'GET', path: '/one', handler: r => r.query.term}];
+      server.route([.../* here */local, .../* elsewhere */external]);
+      JS
+    refs = [] of String
+    routes = Noir::TreeSitterHapiExtractor.extract_routes(source, references: refs)
+    routes.map(&.path).should eq(["/one"])
+    refs.should eq(["external"])
+  end
+end

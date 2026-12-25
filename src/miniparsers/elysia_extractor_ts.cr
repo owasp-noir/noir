@@ -2,7 +2,7 @@ require "../utils/url_path"
 require "../ext/tree_sitter/tree_sitter"
 require "../models/endpoint"
 require "./js_callee_extractor"
-require "./js_ts_ast_helpers"
+require "./js_handler_request_fields"
 
 module Noir
   # Tree-sitter-backed Elysia extractor.
@@ -34,10 +34,8 @@ module Noir
   #   * Handler-body scanning for `query.X`, `headers.X`,
   #     `cookie.X`, and bare `body` access. `params.X` is
   #     intentionally skipped — the URL placeholder already gives
-  #     the path Param via the optimizer. Receiver name isn't
-  #     enforced (`(ctx) => ctx.query.foo`,
-  #     `({ query }) => query.foo`, and even `(c) => c.query.foo`
-  #     all surface signals).
+  #     the path Param via the optimizer. Only the handler context
+  #     and bindings derived from it contribute request fields.
   #
   # Out of scope for this first cut:
   #
@@ -53,6 +51,8 @@ module Noir
   module TreeSitterElysiaExtractor
     extend self
     include JSTSAstHelpers
+
+    REQUEST_GROUPS = {"query" => :query, "headers" => :header, "cookie" => :cookie, "body" => :body}
 
     HTTP_VERB_METHODS = {
       "get"     => "GET",
@@ -243,125 +243,12 @@ module Noir
       full_path = Noir::URLPath.join_trimmed(prefix, path)
       line = Noir::TreeSitter.call_name_row(call)
 
-      query_params = [] of String
-      header_params = [] of String
-      cookie_params = [] of String
-      has_body = false
+      fields = JSHandlerRequestFields.new(source, REQUEST_GROUPS, handler)
       callees = [] of JSCalleeExtractor::Entry
+      callees = JSCalleeExtractor.callees_for_handler_node(handler, source, "") if handler && include_callees
 
-      if handler
-        scan_handler(handler, source, 0) do |kind, value|
-          case kind
-          when :query  then query_params << value unless query_params.includes?(value)
-          when :header then header_params << value unless header_params.includes?(value)
-          when :cookie then cookie_params << value unless cookie_params.includes?(value)
-          when :body   then has_body = true
-          end
-        end
-        callees = JSCalleeExtractor.callees_for_handler_node(handler, source, "") if include_callees
-      end
-
-      routes << Route.new(verb, full_path, line, has_body,
-        query_params, header_params, cookie_params, callees)
-    end
-
-    # ---- handler-body scan ------------------------------------------
-
-    # Walk the arrow-function (parameters + body) for parameter
-    # signals. Both the destructuring pattern
-    # (`({ body, query, headers, cookie })`) and member-expression
-    # access (`query.foo`, `ctx.headers['x']`) contribute.
-    private def scan_handler(handler : LibTreeSitter::TSNode, source : String, depth : Int32, &block : Symbol, String ->)
-      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      Noir::TreeSitter.each_named_child(handler) do |child|
-        case Noir::TreeSitter.node_type(child)
-        when "formal_parameters"
-          scan_destructured_params(child, source, &block)
-        else
-          scan_handler_body(child, source, depth + 1, &block)
-        end
-      end
-    end
-
-    # `({ body, query, params })` style. `body` standalone in the
-    # destructure pattern is enough to surface a body Param —
-    # Elysia doesn't carry per-field info at the request type, so
-    # the body is a single opaque param.
-    private def scan_destructured_params(params : LibTreeSitter::TSNode, source : String, &block : Symbol, String ->)
-      Noir::TreeSitter.each_named_child(params) do |param|
-        # TypeScript wraps each parameter (`({ body }: Context)`) in a
-        # `required_parameter` / `optional_parameter` holding the pattern.
-        param = Noir::TreeSitter.field(param, "pattern") || param
-        next unless Noir::TreeSitter.node_type(param) == "object_pattern"
-        Noir::TreeSitter.each_named_child(param) do |entry|
-          name = destructure_key_name(entry, source)
-          next if name.empty?
-          block.call(:body, "") if name == "body"
-        end
-      end
-    end
-
-    private def destructure_key_name(entry : LibTreeSitter::TSNode, source : String) : String
-      case Noir::TreeSitter.node_type(entry)
-      when "shorthand_property_identifier_pattern", "shorthand_property_identifier", "identifier"
-        Noir::TreeSitter.node_text(entry, source)
-      when "pair_pattern"
-        Noir::TreeSitter.each_named_child(entry) do |child|
-          if Noir::TreeSitter.node_type(child) == "property_identifier"
-            return Noir::TreeSitter.node_text(child, source)
-          end
-        end
-        ""
-      else
-        ""
-      end
-    end
-
-    private def scan_handler_body(node : LibTreeSitter::TSNode, source : String, depth : Int32, &block : Symbol, String ->)
-      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      ty = Noir::TreeSitter.node_type(node)
-
-      case ty
-      when "member_expression"
-        chain = navigation_chain(node, source)
-        # The relevant categories appear at any position in the
-        # chain — `query.foo` / `ctx.query.foo` / `c.query.foo`
-        # all surface foo as a query param.
-        idx = chain.index { |seg| seg == "query" || seg == "headers" || seg == "cookie" }
-        if idx && idx + 1 < chain.size
-          tail = chain[idx + 1]
-          unless tail.empty?
-            case chain[idx]
-            when "query"   then block.call(:query, tail)
-            when "headers" then block.call(:header, tail)
-            when "cookie"  then block.call(:cookie, tail)
-            end
-          end
-        elsif chain.last == "body"
-          # `ctx.body` standalone access — request body indicator.
-          block.call(:body, "")
-        end
-      when "subscript_expression"
-        target = Noir::TreeSitter.first_named_child(node)
-        if target
-          base = navigation_chain(target, source)
-          idx = base.index { |seg| seg == "query" || seg == "headers" || seg == "cookie" }
-          if idx && idx == base.size - 1
-            key = subscript_string_key(node, source)
-            if key
-              case base[idx]
-              when "query"   then block.call(:query, key)
-              when "headers" then block.call(:header, key)
-              when "cookie"  then block.call(:cookie, key)
-              end
-            end
-          end
-        end
-      end
-
-      Noir::TreeSitter.each_named_child(node) do |child|
-        scan_handler_body(child, source, depth + 1, &block)
-      end
+      routes << Route.new(verb, full_path, line, fields.has_body?,
+        fields.query_params, fields.header_params, fields.cookie_params, callees)
     end
 
     # ---- shape helpers ----------------------------------------------

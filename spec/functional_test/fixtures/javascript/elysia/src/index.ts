@@ -17,9 +17,9 @@ const app = new Elysia()
                 const token = headers['x-token']
                 return body
             })
-            .get('/items/:itemId', ({ params, query }) => {
-                const category = query.category
-                return params.itemId
+            .get('/items/:itemId', ({ params, query: filters }) => {
+                const items = [{ query: { internal: 'hidden' } }]
+                return items.find(item => item.query.internal === filters.category && params.itemId)
             })
     )
     .delete('/sessions/:id', ({ params, cookie }) => {

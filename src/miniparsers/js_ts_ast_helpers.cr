@@ -18,54 +18,6 @@ module Noir
       ""
     end
 
-    # Collapse a `member_expression` chain into `["a", "b", "c"]`
-    # for `a.b.c`. Returns `[""]` on any non-identifier piece
-    # (function calls, computed properties, etc.).
-    private def navigation_chain(node : LibTreeSitter::TSNode, source : String) : Array(String)
-      chain = [] of String
-      collect_chain(node, source, chain)
-      chain
-    end
-
-    private def collect_chain(node : LibTreeSitter::TSNode, source : String, chain : Array(String))
-      case Noir::TreeSitter.node_type(node)
-      when "identifier"
-        chain << Noir::TreeSitter.node_text(node, source)
-      when "member_expression"
-        Noir::TreeSitter.each_named_child(node) do |child|
-          ty = Noir::TreeSitter.node_type(child)
-          case ty
-          when "identifier", "member_expression"
-            collect_chain(child, source, chain)
-          when "property_identifier"
-            chain << Noir::TreeSitter.node_text(child, source)
-          else
-            chain.clear
-            chain << ""
-            return
-          end
-        end
-      else
-        chain.clear
-        chain << ""
-      end
-    end
-
-    private def subscript_string_key(node : LibTreeSitter::TSNode, source : String) : String?
-      seen_target = false
-      Noir::TreeSitter.each_named_child(node) do |child|
-        if !seen_target
-          seen_target = true
-          next
-        end
-        child = Noir::TreeSitter.unwrap_expression(child)
-        if Noir::TreeSitter.node_type(child) == "string"
-          return decode_string(child, source)
-        end
-      end
-      nil
-    end
-
     private def arguments_node(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
       Noir::TreeSitter.each_named_child(call) do |child|
         return child if Noir::TreeSitter.node_type(child) == "arguments"

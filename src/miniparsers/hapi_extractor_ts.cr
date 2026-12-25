@@ -1,7 +1,7 @@
 require "../ext/tree_sitter/tree_sitter"
 require "../models/endpoint"
 require "./js_callee_extractor"
-require "./js_ts_ast_helpers"
+require "./js_handler_request_fields"
 
 module Noir
   # Tree-sitter-backed Hapi extractor.
@@ -42,6 +42,8 @@ module Noir
   module TreeSitterHapiExtractor
     extend self
     include JSTSAstHelpers
+
+    REQUEST_GROUPS = {"query" => :query, "headers" => :header, "state" => :cookie, "payload" => :body}
 
     ANY_METHOD_VERBS = ["GET", "POST", "PUT", "DELETE", "PATCH"]
 
@@ -236,7 +238,7 @@ module Noir
           end
         end
       when "spread_element"
-        Noir::TreeSitter.first_named_child(node).try { |inner| emit_config(inner, source, routes, include_callees, decls, refs, hops) }
+        Noir::TreeSitter.first_named_arg(node).try { |inner| emit_config(inner, source, routes, include_callees, decls, refs, hops) }
       when "identifier"
         name = Noir::TreeSitter.node_text(node, source)
         if value = decls[name]?
@@ -274,34 +276,13 @@ module Noir
       methods.uniq!
       line = Noir::TreeSitter.node_start_row(obj)
 
-      query_params = [] of String
-      header_params = [] of String
-      cookie_params = [] of String
-      has_body = false
+      fields = JSHandlerRequestFields.new(source, REQUEST_GROUPS, handler)
       callees = [] of JSCalleeExtractor::Entry
+      callees = JSCalleeExtractor.callees_for_handler_node(handler, source, "") if handler && include_callees
 
-      if handler
-        if receiver = handler_parameters(handler).first?.try { |param| parameter_name(param, source) }
-          if body = Noir::TreeSitter.field(handler, "body")
-            scan_handler(body, source, receiver, 0) do |kind, value|
-              case kind
-              when :query  then query_params << value
-              when :header then header_params << value
-              when :cookie then cookie_params << value
-              when :body   then has_body = true
-              end
-            end
-          end
-        end
-        callees = JSCalleeExtractor.callees_for_handler_node(handler, source, "") if include_callees
-      end
-
-      query_params.uniq!
-      header_params.uniq!
-      cookie_params.uniq!
       methods.each do |verb|
-        routes << Route.new(verb, resolved_path, line, has_body,
-          query_params, header_params, cookie_params, callees)
+        routes << Route.new(verb, resolved_path, line, fields.has_body?,
+          fields.query_params, fields.header_params, fields.cookie_params, callees)
       end
     end
 
@@ -323,23 +304,8 @@ module Noir
     end
 
     private def pair_key_value(pair : LibTreeSitter::TSNode, source : String) : Tuple(String, LibTreeSitter::TSNode?)
-      key = ""
-      value : LibTreeSitter::TSNode? = nil
-      Noir::TreeSitter.each_named_child(pair) do |child|
-        ty = Noir::TreeSitter.node_type(child)
-        case ty
-        when "property_identifier", "identifier"
-          key = Noir::TreeSitter.node_text(child, source) if key.empty?
-        when "string"
-          if key.empty?
-            key = decode_string(child, source)
-          else
-            value = child
-          end
-        else
-          value = Noir::TreeSitter.unwrap_expression(child) if value.nil?
-        end
-      end
+      key = Noir::TreeSitter.field(pair, "key").try { |k| decode_string(k, source) } || ""
+      value = Noir::TreeSitter.field(pair, "value").try { |v| Noir::TreeSitter.unwrap_expression(v) }
       {key, value}
     end
 
@@ -357,70 +323,6 @@ module Noir
           elem = Noir::TreeSitter.unwrap_expression(elem)
           collect_method_values(elem, source, sink) if Noir::TreeSitter.node_type(elem) == "string"
         end
-      end
-    end
-
-    # ---- handler-body scan ------------------------------------------
-
-    private def handler_parameters(handler : LibTreeSitter::TSNode) : Array(LibTreeSitter::TSNode)
-      params = [] of LibTreeSitter::TSNode
-      if single = Noir::TreeSitter.field(handler, "parameter")
-        params << single
-      elsif formal = Noir::TreeSitter.field(handler, "parameters")
-        Noir::TreeSitter.each_named_arg(formal) { |param| params << param }
-      end
-      params
-    end
-
-    private def parameter_name(param : LibTreeSitter::TSNode, source : String) : String?
-      param = Noir::TreeSitter.field(param, "pattern") || param
-      param = Noir::TreeSitter.field(param, "left") || param if Noir::TreeSitter.node_type(param) == "assignment_pattern"
-      Noir::TreeSitter.node_text(param, source) if Noir::TreeSitter.node_type(param) == "identifier"
-    end
-
-    private def member_key(node : LibTreeSitter::TSNode, source : String) : String?
-      case Noir::TreeSitter.node_type(node)
-      when "member_expression"
-        Noir::TreeSitter.field(node, "property").try { |property| Noir::TreeSitter.node_text(property, source) }
-      when "subscript_expression"
-        subscript_string_key(node, source)
-      end
-    end
-
-    # Exactly `req.query` (or `req['query']`), so a nested value's members
-    # cannot become additional request keys.
-    private def request_group(node : LibTreeSitter::TSNode, source : String, receiver : String) : String?
-      node = Noir::TreeSitter.unwrap_expression(node)
-      object = Noir::TreeSitter.field(node, "object").try { |value| Noir::TreeSitter.unwrap_expression(value) } || return
-      return unless Noir::TreeSitter.node_type(object) == "identifier" && Noir::TreeSitter.node_text(object, source) == receiver
-      member_key(node, source)
-    end
-
-    private def scan_handler(node : LibTreeSitter::TSNode, source : String, receiver : String, depth : Int32, &block : Symbol, String ->)
-      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      ty = Noir::TreeSitter.node_type(node)
-      case ty
-      when "arrow_function", "function_expression", "function_declaration",
-           "generator_function", "generator_function_declaration", "method_definition"
-        return if handler_parameters(node).any? { |param| parameter_name(param, source) == receiver }
-      end
-
-      if ty == "member_expression" || ty == "subscript_expression"
-        if key = member_key(node, source)
-          object = Noir::TreeSitter.field(node, "object")
-          group = object.try { |value| request_group(value, source, receiver) }
-          case group
-          when "query"   then block.call(:query, key)
-          when "headers" then block.call(:header, key)
-          when "state"   then block.call(:cookie, key)
-          when "payload" then block.call(:body, "")
-          end
-        end
-        block.call(:body, "") if request_group(node, source, receiver) == "payload"
-      end
-
-      Noir::TreeSitter.each_named_child(node) do |child|
-        scan_handler(child, source, receiver, depth + 1, &block)
       end
     end
   end
