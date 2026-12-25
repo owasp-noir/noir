@@ -6,6 +6,11 @@ use Phalcon\Mvc\Controller;
  */
 class ProductsController extends Controller
 {
+    private const EXAMPLE = <<<'DOC'
+    /** @Route('/example', 'GET') */
+    /** @Get('/other-example') */
+    DOC;
+
     /**
      * @Get('/search')
      */

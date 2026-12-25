@@ -60,8 +60,8 @@ module Analyzer::Php
 
       # 2. Implicit Controller auto-routing
       if is_controller
-        endpoints.concat(analyze_controller(path, content, include_callee))
-        endpoints.concat(analyze_annotation_routes(path, content, include_callee))
+        endpoints.concat(analyze_controller(path, content, lexer, include_callee))
+        endpoints.concat(analyze_annotation_routes(path, content, lexer, include_callee))
       end
 
       endpoints
@@ -229,24 +229,21 @@ module Analyzer::Php
     end
 
     # Implicit Controller Auto-Routing
-    private def analyze_controller(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+    private def analyze_controller(path : String, content : String, lexer : Noir::PhpLexer, include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
 
       info = extract_controller_info(path, content)
       return endpoints unless info
       module_slug, controller_slug_slash, controller_slug_dot = info
 
-      offset = 0
       content.scan(/(?:^|[\s;{}])(?:public\s+)?function\s+([A-Za-z_]\w*)\s*\(([^)]*)\)(?:\s*:\s*[^{]+)?\s*\{/) do |match|
         action_name = match[1]
         param_sig = match[2]
-        full_match = match[0]
 
         next if action_name.starts_with?("_")
 
-        method_start = content.index(full_match, offset)
-        next unless method_start
-        offset = method_start + full_match.size
+        next if lexer.literal?(match.begin(1))
+        method_start = match.begin(0)
 
         action_slug = camel_to_snake(action_name)
 
@@ -497,7 +494,7 @@ module Analyzer::Php
       touches_post ? ["GET", "POST"] : ["GET"]
     end
 
-    private def analyze_annotation_routes(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+    private def analyze_annotation_routes(path : String, content : String, lexer : Noir::PhpLexer, include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
 
       # Matches both #[Route("pattern", "method")] and /** @Route("pattern", "method") */
@@ -507,6 +504,8 @@ module Analyzer::Php
       loop do
         route_match = content.match(annotation_regex, offset)
         break unless route_match
+        offset = route_match.end(0)
+        next if lexer.literal?(route_match.begin(0))
 
         pattern = route_match[1]
         normalized_path = Noir::URLPath.normalize(pattern, *Noir::URLPath::OPTIONAL_THEN_COLON, collapse: true, trim: true)
@@ -543,8 +542,6 @@ module Analyzer::Php
           attach_method_callees(endpoint, method_body_info, path) if include_callee
           endpoints << endpoint
         end
-
-        offset = route_match.end(0)
       end
 
       endpoints

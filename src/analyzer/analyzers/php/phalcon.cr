@@ -27,10 +27,11 @@ module Analyzer::Php
       include_callee = callees_needed?
       content = read_file_content(path)
       return endpoints unless phalcon_relevant?(content) || extends_phalcon_controller_base?(path, content)
-      content = php_code(content)
+      lexer = Noir::PhpLexer.new(content)
+      content = lexer.without_comments
 
       endpoints.concat(programmatic_routes(content, path, include_callee))
-      endpoints.concat(analyze_annotation_routes(path, content, include_callee))
+      endpoints.concat(analyze_annotation_routes(path, content, lexer, include_callee))
       endpoints.concat(analyze_convention_routes(path, content, include_callee))
 
       endpoints.uniq { |endpoint| {endpoint.method, endpoint.url} }
@@ -197,7 +198,7 @@ module Analyzer::Php
 
     private record PhalconClassScope, path : String, body_start : Int32, body_end : Int32
 
-    private def analyze_annotation_routes(path : String, content : String, include_callee : Bool) : Array(Endpoint)
+    private def analyze_annotation_routes(path : String, content : String, lexer : Noir::PhpLexer, include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
       return endpoints unless content.includes?("@RoutePrefix") ||
                               content.includes?("@Route") ||
@@ -208,11 +209,12 @@ module Analyzer::Php
 
       pos = 0
       while m = content.match(ANNOTATION_VERB_RE, pos)
+        pos = m.end(0)
+        next if lexer.literal?(m.begin(0))
         method = m[1].upcase
         route_path = m[2]
-        after_annotation = m.end(0)
 
-        method_body = extract_php_method_body_after(content, after_annotation)
+        method_body = extract_php_method_body_after(content, pos)
         prefix = class_prefix_for_position(class_scopes, m.begin(0))
         full_path = build_full_path(prefix, normalize_phalcon_route_path(route_path))
 
@@ -223,20 +225,19 @@ module Analyzer::Php
         endpoint = Endpoint.new(full_path, method, params, details.dup)
         attach_method_callees(endpoint, method_body, path) if include_callee
         endpoints << endpoint
-
-        pos = after_annotation
       end
 
       pos = 0
       while m = content.match(ANNOTATION_ROUTE_RE, pos)
+        pos = m.end(0)
+        next if lexer.literal?(m.begin(0))
         route_path = m[1]
         rest = m[2]
-        after_annotation = m.end(0)
 
         methods = extract_http_methods(rest)
         methods = ["GET"] if methods.empty?
 
-        method_body = extract_php_method_body_after(content, after_annotation)
+        method_body = extract_php_method_body_after(content, pos)
         prefix = class_prefix_for_position(class_scopes, m.begin(0))
         full_path = build_full_path(prefix, normalize_phalcon_route_path(route_path))
 
@@ -249,8 +250,6 @@ module Analyzer::Php
           attach_method_callees(endpoint, method_body, path) if include_callee
           endpoints << endpoint
         end
-
-        pos = after_annotation
       end
 
       endpoints

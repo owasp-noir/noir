@@ -17,7 +17,7 @@ $app->get('/', function (Request $request, Response $response) {
     return $response;
 });
 
-$app->get('/search', function (Request $request, Response $response) {
+$app->get('/se' . 'arch', function (Request $request, Response $response) {
     $q = $request->getQueryParams()['q'];
     $example = '$request->getQueryParams()["ghost"]';
     return $response;

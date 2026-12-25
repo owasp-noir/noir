@@ -22,7 +22,7 @@ $router->delete('/users/{id}', 'UserController@destroy');
 
 $router->group(['prefix' => 'api/v1', 'middleware' => 'auth'], function () use ($router) {
     $router->get('/me', function () {
-        $session = $request->cookie('session');
+        $session = $request->cookie(/* key */ 'session');
         return response()->json(['session' => $session]);
     });
 

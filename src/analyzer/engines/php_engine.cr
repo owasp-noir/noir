@@ -634,6 +634,9 @@ module Analyzer::Php
     # to, lets a rules argument that is not a literal (`$this->rules['update']`)
     # be read.
     protected def illuminate_request_params(body : String, klass : String? = nil) : Array(Param)
+      if body.includes?("/*") || body.includes?("//") || body.includes?('#')
+        body = Noir::PhpLexer.new(body, php_mode: true).without_comments(keep_docblocks: false)
+      end
       params = [] of Param
       if klass && body.includes?("::") && (facade = klass.match(ILLUMINATE_FACADE_USE_RE))
         body = body.gsub(/(?<![\w\\$])#{facade[1]? || "Request"}::(?=\w+\s*\()/, "request()->")

@@ -2,6 +2,16 @@ require "spec"
 require "../../../src/miniparsers/php_calls"
 
 describe Noir::PhpBlockParser do
+  it "folds complete route strings while rejecting dynamic suffixes" do
+    parser = Noir::PhpBlockParser.new(<<-PHP)
+      <?php
+      $app->get('/가' /* note */ . '/b' . "/c", $handler);
+      $app->get('/users/' . $id, $handler);
+      $app->get('/users/' . "$id", $handler);
+      PHP
+    parser.calls.map { |call| parser.route_literal(call.argument(0, "pattern")) }.should eq(["/가/b/c", nil, nil])
+  end
+
   it "uses character spans for named arguments, nested calls and static closures" do
     parser = Noir::PhpBlockParser.new(<<-PHP)
       <div>$ignored->post('/example')</div>

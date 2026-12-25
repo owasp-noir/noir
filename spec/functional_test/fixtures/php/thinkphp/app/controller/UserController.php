@@ -7,6 +7,12 @@ use think\Request;
 
 class UserController extends Controller
 {
+    private const EXAMPLE = <<<'DOC'
+    /** @Route('/example', 'GET') */
+    /** @Get('/other-example') */
+    public function ghost() { return "example"; }
+    DOC;
+
     // Test: Return type hint & input suffix (/d) & Attribute Route
     // Exposes: GET /user/index (and fallback GET /user), GET /home
     // Params: page (query), limit (query)
