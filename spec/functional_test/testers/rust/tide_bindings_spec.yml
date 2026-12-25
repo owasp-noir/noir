@@ -1,0 +1,23 @@
+fixture: fixtures/rust/tide_bindings/
+counts: {techs: 1, endpoints: 7}
+options:
+  only_techs: "rust_tide"
+endpoints:
+  - url: "/health"
+    method: "GET"
+  - url: "/root"
+    method: "PUT"
+  - url: "/inner"
+    method: "POST"
+  - url: "/root"
+    method: "DELETE"
+  - url: "/api/v1/users/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/v1/users/:id/avatar"
+    method: "PUT"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/public/index"
+    method: "GET"

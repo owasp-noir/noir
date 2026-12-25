@@ -124,7 +124,7 @@ module Analyzer::Rust
         begin
           test_regions = RustEngine.collect_cfg_test_regions(src)
           Noir::TreeSitter.parse_rust(src) do |root|
-            collect_use_aliases(root, src, base, alias_map)
+            collect_use_aliases(root, src, base, test_regions, alias_map)
             collect_route_fns(root, src, base, path, file_mod, test_regions, fn_leaves, fn_appends)
             collect_mounts(root, src, base, path, test_regions, mounts)
           end
@@ -168,9 +168,10 @@ module Analyzer::Rust
 
     # `core::routes as core_routes` -> alias_map["core_routes"] = "core::routes"
     # (last two segments of the re-export path).
-    private def collect_use_aliases(node : LibTreeSitter::TSNode, source : String, base : String, alias_map : Hash(AliasKey, String))
+    private def collect_use_aliases(node : LibTreeSitter::TSNode, source : String, base : String, test_regions : Array(Tuple(Int32, Int32)), alias_map : Hash(AliasKey, String))
       walk(node) do |n|
         next unless Noir::TreeSitter.node_type(n) == "use_as_clause"
+        next if RustEngine.inside_test_region?(n, test_regions)
         path = Noir::TreeSitter.field(n, "path")
         ali = Noir::TreeSitter.field(n, "alias")
         next unless path && ali
@@ -198,6 +199,7 @@ module Analyzer::Rust
         leaves = [] of RouteLeaf
         appends = [] of String
         walk(body) do |b|
+          next if RustEngine.inside_test_region?(b, test_regions)
           case Noir::TreeSitter.node_type(b)
           when "macro_invocation"
             collect_routes_macro_leaves(b, source, path, leaves)
@@ -222,6 +224,7 @@ module Analyzer::Rust
     private def collect_mounts(node : LibTreeSitter::TSNode, source : String,
                                base : String, path : String, test_regions : Array(Tuple(Int32, Int32)),
                                mounts : Array(MountEntry))
+      bindings = Noir::RustBindings.new(source, test_regions)
       walk(node) do |n|
         next unless Noir::TreeSitter.node_type(n) == "call_expression"
         next if RustEngine.inside_test_region?(n, test_regions)
@@ -237,7 +240,7 @@ module Analyzer::Rust
 
         prefix = extract_mount_prefix(named[0], source)
         next unless prefix
-        arg = named[1]
+        arg = bindings.resolve(named[1])
         case Noir::TreeSitter.node_type(arg)
         when "macro_invocation"
           leaves = [] of RouteLeaf
@@ -248,13 +251,6 @@ module Analyzer::Rust
           if cfn && {"scoped_identifier", "identifier"}.includes?(Noir::TreeSitter.node_type(cfn))
             mounts << {prefix, :call, [] of RouteLeaf, Noir::TreeSitter.node_text(cfn, source), base}
           end
-        when "identifier"
-          name = Noir::TreeSitter.node_text(arg, source)
-          leaves = [] of RouteLeaf
-          if (init = let_initializer(n, name, source)) && Noir::TreeSitter.node_type(init) == "macro_invocation"
-            collect_routes_macro_leaves(init, source, path, leaves)
-          end
-          mounts << (leaves.empty? ? {prefix, :call, leaves, name, base} : {prefix, :list, leaves, nil, base})
         end
       end
     end

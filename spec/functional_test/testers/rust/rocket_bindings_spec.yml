@@ -1,0 +1,11 @@
+fixture: fixtures/rust/rocket_bindings/
+counts: {techs: 1, endpoints: 3}
+options:
+  only_techs: "rust_rocket"
+endpoints:
+  - url: "/outer/out"
+    method: "GET"
+  - url: "/inner/in"
+    method: "POST"
+  - url: "/api/leaf"
+    method: "GET"

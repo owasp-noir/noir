@@ -1,0 +1,13 @@
+fixture: fixtures/rust/poem_bindings/
+counts: {techs: 1, endpoints: 4}
+options:
+  only_techs: "rust_poem"
+endpoints:
+  - url: "/outer/outside"
+    method: "GET"
+  - url: "/inner/inside"
+    method: "GET"
+  - url: "/first/one"
+    method: "GET"
+  - url: "/second/two"
+    method: "POST"

@@ -1,0 +1,9 @@
+fixture: fixtures/rust/axum_bindings/
+counts: {techs: 1, endpoints: 2}
+options:
+  only_techs: "rust_axum"
+endpoints:
+  - url: "/a/one"
+    method: "GET"
+  - url: "/b/v2/two"
+    method: "POST"
