@@ -507,7 +507,7 @@ module Analyzer::Cfml
     private def module_entry_point(config : String) : String?
       return unless File.exists?(config)
 
-      content = read_file_content(config)
+      content = strip_all_comments(read_file_content(config))
       match = content.match(/this\s*\.\s*entryPoint\s*=\s*["']([^"']+)["']/i)
       return unless match
 
