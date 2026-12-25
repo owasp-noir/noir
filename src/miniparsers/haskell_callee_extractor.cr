@@ -199,11 +199,30 @@ module Noir::HaskellCalleeExtractor
     RESERVED.includes?(name.split('.').last)
   end
 
+  def strip_non_code(source : String, quotes : Array(Tuple(Int32, Int32))? = nil) : String
+    lexical_code(source, quotes) { }
+  end
+
+  # Both views share a lexer. A comment marker in a quasiquote is data,
+  # even when the closing |] sits later on the very same line.
+  def source_views(source : String, quotes : Array(Tuple(Int32, Int32))? = nil) : Tuple(String, String)
+    spans = [] of Tuple(Int32, Int32)
+    code = lexical_code(source, quotes) { |start, finish| spans << {start, finish} }
+    spans.concat(quotes) if quotes
+    return {code, source} if spans.empty?
+
+    text = source.chars
+    spans.each do |start, finish|
+      (start...finish).each { |i| text[i] = ' ' unless text[i] == '\n' }
+    end
+    {code, text.join}
+  end
+
   # Scans over an `Array(Char)` rather than `String#[](Int)`: integer indexing
   # is O(n) on a string that is not single-byte-optimizable (any non-ASCII
   # character — e.g. an em-dash in a comment), which made this per-character
   # loop O(n²) and able to hang the scan on a large file.
-  def strip_non_code(source : String, quotes : Array(Tuple(Int32, Int32))? = nil) : String
+  private def lexical_code(source : String, quotes : Array(Tuple(Int32, Int32))?, &) : String
     unless source.includes?("--") || source.includes?("{-") ||
            source.includes?('"') || source.includes?('\'') || source.includes?('|')
       return source
@@ -230,12 +249,15 @@ module Noir::HaskellCalleeExtractor
           end
           next
         end
-        index = append_blanks_until_line_end(stripped, chars, index)
+        finish = append_blanks_until_line_end(stripped, chars, index)
+        yield index, finish
+        index = finish
         next
       end
 
       if index + 1 < chars.size && char == '{' && chars[index + 1] == '-'
         finish = skip_block_comment(chars, index)
+        yield index, finish
         append_blanks(stripped, chars, index, finish)
         index = finish
         next
@@ -257,7 +279,7 @@ module Noir::HaskellCalleeExtractor
 
       if quasiquote_start?(chars, index)
         finish = skip_quasiquote(chars, index)
-        quotes.try(&.push({index, finish}))
+        quotes.try(&.push({index, finish})) if chars[finish - 2] == '|' && chars[finish - 1] == ']'
         append_blanks(stripped, chars, index, finish)
         index = finish
         next
