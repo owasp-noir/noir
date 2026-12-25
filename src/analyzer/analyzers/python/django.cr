@@ -2235,8 +2235,8 @@ module Analyzer::Python
       end
     end
 
-    VIEW_DEF_RE   = /(?:async\s+)?def\s+([^\s(]+)\s*\(/
-    VIEW_CLASS_RE = /class\s+([^\s(:]+)\s*[\(:]/
+    VIEW_DEF_RE   = /\A[ \t]*((?:async\s+)?def\s+([^\s(]+)\s*\()/
+    VIEW_CLASS_RE = /\A[ \t]*(class\s+([^\s(:]+)\s*[\(:])/
 
     @view_file_index = Hash(::String, ViewFileIndex).new
 
@@ -2246,12 +2246,15 @@ module Analyzer::Python
         lines = content.split("\n")
         defs = Hash(::String, Tuple(Int32, Int32)).new
         classes = Hash(::String, Tuple(Int32, Int32)).new
+        # Examples in module docstrings and commented-out definitions
+        # must not shadow the first real view. Keep the keyword column.
+        docstrings = Helper.docstring_line_flags(lines)
         lines.each_with_index do |line, index|
-          if line.includes?("def")
-            line.scan(VIEW_DEF_RE) { |m| defs.put_if_absent(m[1]) { {index, m.byte_begin(0)} } }
-          end
-          if line.includes?("class")
-            line.scan(VIEW_CLASS_RE) { |m| classes.put_if_absent(m[1]) { {index, m.byte_begin(0)} } }
+          next if docstrings[index]
+          if line.includes?("def") && (definition = line.match(VIEW_DEF_RE))
+            defs[definition[2]] ||= {index, definition.byte_begin(1)}
+          elsif line.includes?("class") && (klass = line.match(VIEW_CLASS_RE))
+            classes[klass[2]] ||= {index, klass.byte_begin(1)}
           end
         end
         ViewFileIndex.new(content, lines, defs, classes)

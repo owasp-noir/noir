@@ -27,8 +27,8 @@ from comments.forms import CommentForm
 from djangoblog.utils import cache, get_blog_setting, get_sha256
 
 logger = logging.getLogger(__name__)
-
-
+"""Retired endpoint example:
+class ArticleViewSet(ReadOnlyModelViewSet): pass"""
 class ArticleViewSet(ReadOnlyModelViewSet):
     lookup_url_kwarg = "article_id"
 
@@ -441,7 +441,7 @@ def test(request):
         return request.data.get('test_param', 'no params')
     
     return "test"
-
+# def delete_test(request): pass
 def delete_test(request):
     if request.method == 'DELETE':
         return 'delete'
