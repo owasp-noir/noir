@@ -44,10 +44,11 @@ module Analyzer::Rust
         test_regions = RustEngine.collect_cfg_test_regions(source)
         begin
           Noir::TreeSitter.parse_rust(source) do |root|
+            bindings = Noir::RustBindings.new(source, test_regions)
             walk(root) do |n|
               next if RustEngine.inside_test_region?(n, test_regions)
               prefix, arg = nest_call(n, source) || next
-              arg = nest_target(n, arg, source)
+              arg = bindings.resolve(arg)
               next unless Noir::TreeSitter.node_type(arg) == "call_expression"
               callee = Noir::TreeSitter.field(arg, "function") || next
               next unless {"identifier", "scoped_identifier"}.includes?(Noir::TreeSitter.node_type(callee))
@@ -74,7 +75,8 @@ module Analyzer::Rust
 
       Noir::TreeSitter.parse_rust(source) do |root|
         function_index = build_function_index(root, source, test_regions)
-        nest_ranges = collect_route_nest_ranges(root, source, path, function_index)
+        oai_prefixes = {} of String => Array(String)
+        nest_ranges = collect_route_nest_ranges(root, source, path, function_index, test_regions, oai_prefixes)
         # Enclosing nest ranges, innermost last, as `{end, composed prefix}`.
         # `walk` is pre-order, so node start bytes never decrease and a
         # stack over the start-sorted ranges stays linear.
@@ -123,7 +125,6 @@ module Analyzer::Rust
         # `api_service = OpenApiService::new(Api, ...)`. Resolve each impl
         # type's nest prefix so `#[oai(path = "/users")]` surfaces at its
         # real `/api/users` URL.
-        oai_prefixes = collect_oai_nest_prefixes(root, source)
         impl_ranges = source.includes?("oai") ? build_impl_ranges(root, source) : [] of Tuple(Int32, Int32, String, String?)
 
         each_routing_pair(root) do |attr_item, function|
@@ -371,12 +372,23 @@ module Analyzer::Rust
     # added.
     private def collect_route_nest_ranges(root : LibTreeSitter::TSNode,
                                           source : String, path : String,
-                                          function_index : Hash(String, LibTreeSitter::TSNode)) : Array(Tuple(Int32, Int32, String))
+                                          function_index : Hash(String, LibTreeSitter::TSNode),
+                                          test_regions : Array(Tuple(Int32, Int32)),
+                                          oai_prefixes : Hash(String, Array(String))) : Array(Tuple(Int32, Int32, String))
+      bindings = Noir::RustBindings.new(source, test_regions)
+      has_services = source.includes?("OpenApiService")
       ranges = [] of Tuple(Int32, Int32, String)
       span_prefixes = {} of Tuple(Int32, Int32) => Set(String)
       walk(root) do |n|
         prefix, arg = nest_call(n, source) || next
-        target = nest_target(n, arg, source)
+        next if RustEngine.inside_test_region?(n, test_regions)
+        target = bindings.resolve(arg)
+        if has_services
+          openapi_service_structs(target, source, bindings).each do |st|
+            bucket = oai_prefixes[st] ||= [] of String
+            bucket << prefix unless bucket.includes?(prefix)
+          end
+        end
         if name = local_fn_callee(target, source)
           function = function_index[name]?
           next unless function
@@ -415,12 +427,6 @@ module Analyzer::Rust
       {prefix, named[1]}
     end
 
-    # A nest argument naming a same-fn `let` stands for its initializer.
-    private def nest_target(call : LibTreeSitter::TSNode, arg : LibTreeSitter::TSNode, source : String) : LibTreeSitter::TSNode
-      return arg unless Noir::TreeSitter.node_type(arg) == "identifier"
-      let_initializer(call, Noir::TreeSitter.node_text(arg, source), source) || arg
-    end
-
     private def node_span(node : LibTreeSitter::TSNode) : Tuple(Int32, Int32)
       {LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i}
     end
@@ -431,75 +437,36 @@ module Analyzer::Rust
       return unless Noir::TreeSitter.node_type(arg) == "call_expression"
       callee = Noir::TreeSitter.field(arg, "function")
       return unless callee
-      text = Noir::TreeSitter.node_text(callee, source)
       case Noir::TreeSitter.node_type(callee)
-      when "identifier"        then text
-      when "scoped_identifier" then text.lchop?("self::")
+      when "identifier"        then Noir::TreeSitter.node_text(callee, source)
+      when "scoped_identifier" then Noir::TreeSitter.node_text(callee, source).lchop?("self::")
       end
     end
 
-    # ── poem-openapi nest prefix composition ─────────────────────────
-
-    # `{impl_type => [nest prefix]}` from `.nest("/api", api_service)` where
-    # `api_service` (or an inline `OpenApiService::new(Api, ...)`) wraps the
-    # `impl Api` whose `#[oai]` methods we emit. Only `let`s bound to an
-    # `OpenApiService::new(...)` map to a struct — `let ui =
-    # api_service.swagger_ui()` doesn't, so the swagger UI mounted at `/`
-    # never drags the API impl down to the root.
-    private def collect_oai_nest_prefixes(root : LibTreeSitter::TSNode, source : String) : Hash(String, Array(String))
-      var_struct = {} of String => Array(String)
-      walk(root) do |n|
-        next unless Noir::TreeSitter.node_type(n) == "let_declaration"
-        pat = Noir::TreeSitter.field(n, "pattern")
-        val = Noir::TreeSitter.field(n, "value")
-        next unless pat && val
-        next unless Noir::TreeSitter.node_text(val, source).includes?("OpenApiService::new")
-        structs = openapi_service_structs(val, source)
-        var_struct[Noir::TreeSitter.node_text(pat, source)] = structs unless structs.empty?
-      end
-
-      result = {} of String => Array(String)
-      walk(root) do |n|
-        next unless Noir::TreeSitter.node_type(n) == "call_expression"
-        fnf = Noir::TreeSitter.field(n, "function")
-        next unless fnf && Noir::TreeSitter.node_type(fnf) == "field_expression"
-        fld = Noir::TreeSitter.field(fnf, "field")
-        next unless fld && Noir::TreeSitter.node_text(fld, source) == "nest"
-        args = Noir::TreeSitter.field(n, "arguments")
-        next unless args
-        named = [] of LibTreeSitter::TSNode
-        Noir::TreeSitter.each_named_arg(args) { |c| named << c }
-        next if named.size < 2
-        prefix = string_literal_content(named[0], source)
-        next unless prefix
-        resolve_nest_structs(named[1], var_struct, source).each do |st|
-          bucket = (result[st] ||= [] of String)
-          bucket << prefix unless bucket.includes?(prefix)
-        end
-      end
-      result
-    end
-
-    # The struct(s) passed as the first argument of `OpenApiService::new(...)`
-    # found anywhere inside `node` (`OpenApiService::new(Api::default(), ...)`
-    # -> ["Api"], `OpenApiService::new((Api1, Api2), ...)` -> both).
-    private def openapi_service_structs(node : LibTreeSitter::TSNode, source : String) : Array(String)
+    # Follow the mounted service's builder chain, never an unrelated
+    # constructor in its arguments or a derived documentation endpoint.
+    private def openapi_service_structs(node : LibTreeSitter::TSNode, source : String,
+                                        bindings : Noir::RustBindings) : Array(String)
       found = [] of String
-      walk(node) do |c|
-        next unless found.empty?
-        next unless Noir::TreeSitter.node_type(c) == "call_expression"
-        fn = Noir::TreeSitter.field(c, "function")
-        next unless fn && Noir::TreeSitter.node_text(fn, source).split("::").last(2) == ["OpenApiService", "new"]
-        args = Noir::TreeSitter.field(c, "arguments")
-        next unless args
-        first = nil.as(LibTreeSitter::TSNode?)
-        Noir::TreeSitter.each_named_arg(args) { |a| first ||= a }
-        next unless first
+      32.times do
+        break unless Noir::TreeSitter.node_type(node) == "call_expression"
+        fn = Noir::TreeSitter.field(node, "function") || break
+        if Noir::TreeSitter.node_type(fn) == "field_expression"
+          field = Noir::TreeSitter.field(fn, "field") || break
+          break if {"swagger_ui", "rapidoc", "redoc", "scalar", "spec_endpoint", "spec_endpoint_yaml"}.includes?(Noir::TreeSitter.node_text(field, source))
+          receiver = Noir::TreeSitter.field(fn, "value") || break
+          node = bindings.resolve(receiver)
+          next
+        end
+        break unless Noir::TreeSitter.node_text(fn, source).split("::").last(2) == ["OpenApiService", "new"]
+        args = Noir::TreeSitter.field(node, "arguments") || break
+        first = Noir::TreeSitter.first_named_arg(args) || break
         if Noir::TreeSitter.node_type(first) == "tuple_expression"
-          Noir::TreeSitter.each_named_child(first) { |el| struct_type_of(el, source).try { |st| found << st } }
+          Noir::TreeSitter.each_named_arg(first) { |el| struct_type_of(el, source).try { |st| found << st } }
         elsif st = struct_type_of(first, source)
           found << st
         end
+        break
       end
       found
     end
@@ -514,14 +481,6 @@ module Analyzer::Rust
         fn = Noir::TreeSitter.field(node, "function")
         fn ? struct_type_of(fn, source) : nil
       end
-    end
-
-    private def resolve_nest_structs(arg : LibTreeSitter::TSNode, var_struct : Hash(String, Array(String)), source : String) : Array(String)
-      if Noir::TreeSitter.node_text(arg, source).includes?("OpenApiService::new")
-        return openapi_service_structs(arg, source)
-      end
-      base = base_identifier(arg, source)
-      (base && var_struct[base]?) || [] of String
     end
 
     OPENAPI_PREFIX_PATH_RE = /\A#\[\s*(?:poem_openapi::)?OpenApi\s*\([^\]]*\bprefix_path\s*=\s*"([^"]*)"/

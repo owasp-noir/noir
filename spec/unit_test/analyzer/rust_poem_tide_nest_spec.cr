@@ -76,6 +76,43 @@ describe "Rust nested route prefixes" do
     ])
   end
 
+  it "prefixes the returned server only, including routes added after a move" do
+    routes_of(Analyzer::Rust::Tide.new(options), <<-RUST).should eq([
+      fn main() {
+          let mut app = tide::new();
+          let sub = tide::new();
+          let mut moved = sub;
+          moved.at("/after").get(h);
+          app.at("/api").nest(moved);
+          app.at("/outer").nest({
+              let mut side = tide::new();
+              side.at("/independent").post(h);
+              let mut inner = tide::new();
+              inner.at("/child").nest({
+                  let mut leaf = tide::new();
+                  leaf.at("/deep").put(h);
+                  leaf
+              });
+              inner /* returned server */
+          });
+      }
+      RUST
+      "GET /api/after", "POST /independent", "PUT /outer/child/deep",
+    ])
+  end
+
+  it "traces a borrowed route but ignores an at call in an unrelated argument" do
+    routes_of(Analyzer::Rust::Tide.new(options), <<-RUST).should eq(["GET /users"])
+      fn main() {
+          let mut app = tide::new();
+          let mut route = app.at("/users");
+          (&mut route).get(h);
+          let table = wrap(app.at("/noise"));
+          table.get("key");
+      }
+      RUST
+  end
+
   it "bounds composed tide route-variable paths on long let chains" do
     lets = (1...5000).map { |i| "    let a#{i} = a#{i - 1}.at(\"/segment\");" }.join("\n")
     source = "fn main() {\n    let mut app = tide::new();\n    let a0 = app.at(\"/segment\");\n#{lets}\n    a4999.get(h);\n    a10.get(h);\n}\n"

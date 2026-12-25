@@ -353,6 +353,20 @@ describe Analyzer::Rust::Axum do
       end
     end
 
+    it "enters parenthesized and block-valued aliases only at their mount" do
+      endpoints = analyze_source.call(<<-RUST)
+        use axum::{routing::get, Router};
+
+        fn app() -> Router {
+            let routes = { Router::new().route("/health", get(h)) };
+            let inner = Router::new().nest("/v1", (routes));
+            Router::new().nest("/api", inner)
+        }
+        RUST
+
+      endpoints.map(&.url).should eq(["/api/v1/health"])
+    end
+
     it "does not resolve a shadowed binding into its own initializer" do
       endpoints = analyze_source.call(<<-RUST)
         use axum::{routing::get, Router};
