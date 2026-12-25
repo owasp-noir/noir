@@ -4,6 +4,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use handlers::login;
 use my_domain::caps::axum::get as capabilities_endpoint;
+use my_domain::{lookup, preview};
 
 fn main() {
     let _app: Router = Router::new()
@@ -15,5 +16,7 @@ fn main() {
         .route("/search", post(handlers::search))
         .route("/loose", post(handlers::loose))
         .route("/generic", post(handlers::generic::<String>))
+        .route("/lookup", get(lookup))
+        .route("/preview", get(preview))
         .route("/capabilities", get(capabilities_endpoint));
 }
