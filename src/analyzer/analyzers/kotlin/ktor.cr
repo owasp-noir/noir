@@ -10,6 +10,8 @@ module Analyzer::Kotlin
   class Ktor < Analyzer
     analyzer_for "kotlin_ktor"
 
+    private alias KtorRoutes = Noir::TreeSitterKotlinKtorRouteExtractor
+
     def analyze
       include_callee = callees_needed?
       kotlin_files = get_files_by_extension(".kt").select do |path|
@@ -24,6 +26,7 @@ module Analyzer::Kotlin
         end
       end
       project_constants = ConstantIndex.new
+      wrappers = Hash(Tuple(String, String), KtorRoutes::WrapperIndex).new { |hash, key| hash[key] = KtorRoutes::WrapperIndex.new }
       resource_sources_by_base = Hash(String, Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}))).new do |hash, base|
         hash[base] = Hash(String, Array({Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String})).new do |index, name|
           index[name] = [] of {Noir::TreeSitterKotlinKtorRouteExtractor::RawResource, String}
@@ -49,6 +52,7 @@ module Analyzer::Kotlin
           end
         end
         if route_source
+          KtorRoutes.index_wrappers(content, wrappers[{base, module_root_for(path, base)}])
           route_sources << {path, base, content}
           local_constants_by_path[path] = local_constants
         end
@@ -81,7 +85,7 @@ module Analyzer::Kotlin
         parsed_by_base[base] << MountPrefixes::Source.new(path, module_root,
           Noir::TreeSitterKotlinKtorRouteExtractor.extract_file_routes(
             content, string_constants, resource_paths,
-            include_callees: include_callee,
+            include_callees: include_callee, wrappers: wrappers[{base, module_root}],
             local_constants: project_constants.for_source(
               base, content, local_constants_by_path[path]? || Hash(String, String).new
             )

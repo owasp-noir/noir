@@ -1,0 +1,17 @@
+fixture: fixtures/kotlin/ktor_route_wrappers/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/api/users"
+    method: "GET"
+  - url: "/api/users"
+    method: "POST"
+  - url: "/api/users/{id}"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/users/{id}/status"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/settings"
+    method: "PATCH"
