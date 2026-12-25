@@ -3,7 +3,7 @@
 #include <string>
 
 int main(int argc, char** argv) {
-    CLI::App app{"My tool"};
+    CLI::App app{"Choose a crow or a sparrow"};
     const char* example = R"doc(
         app.add_subcommand("example");
         app.add_flag("--pretend");

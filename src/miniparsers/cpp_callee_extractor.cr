@@ -116,6 +116,11 @@ module Noir::CppCalleeExtractor
     nil
   end
 
+  def code_match(source : String, pattern : Regex) : Regex::MatchData?
+    each_code_match(source, pattern) { |match| return match }
+    nil
+  end
+
   # Yields matches whose start lies in code, not inside a string, character
   # literal, or comment. Match and source offsets remain byte-based. This
   # allows route scanners to preserve literal arguments while ignoring route-

@@ -72,7 +72,9 @@ module Analyzer::Cpp
     # one PCRE2 match instead of up to ten naive substring scans.
     CLI_MARKERS_RE = Regex.union("CLI::App", "getopt", "struct option", "cxxopts::", "program_options",
       "DEFINE_string", "DEFINE_int", "DEFINE_bool", "ABSL_FLAG", "argparse::ArgumentParser")
-    WEB_RE = /\b(?:Crow|crow|drogon|httplib|oatpp)\b|Crow::|drogon::|httplib::|oatpp::/
+    # A quoted header still names a dependency. Start that match at
+    # the directive so prose in an ordinary string stays invisible.
+    WEB_RE = /(?:^[ \t]*\#\s*include\s*"[^"\n]*)?\b(?:Crow|crow|drogon|httplib|oatpp)\b|Crow::|drogon::|httplib::|oatpp::/
 
     CLI_TEST_SOURCES = Noir::FileRole::Convention.new(:test, path: Regex.new(
       Regex.union("/test/", "/tests/", "_test.", "test_", ".test.").source,
@@ -89,11 +91,11 @@ module Analyzer::Cpp
 
           begin
             content = read_file_content(path)
-            next unless content.matches?(CLI_MARKERS_RE)
+            next unless Noir::CppCalleeExtractor.code_match(content, CLI_MARKERS_RE)
 
             binary = cpp_binary_name(path)
             root_url = "cli://#{binary}"
-            emit_env = !content.matches?(WEB_RE)
+            emit_env = Noir::CppCalleeExtractor.code_match(content, WEB_RE).nil?
             scan(Noir::CppCallParser.statements(content), path, root_url, endpoints, emit_env)
           rescue e
             logger.debug "Error analyzing #{path}: #{e}"
