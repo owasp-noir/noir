@@ -7,7 +7,7 @@ async fn main() {
     let routes = warp::path("hello")
         .and(warp::get())
         .map(|| "hi")
-        .or(warp::path("bye").and(warp::post()).map(|| "bye"));
+        .or(/* alternate route */ warp::path("bye").and(warp::post()).map(|| "bye"));
     warp::serve(routes).run(([127, 0, 0, 1], 3030)).await;
 }
 
@@ -23,7 +23,10 @@ fn api() -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection> + C
 // `.or` apply to every alternative.
 fn trailing_verb() -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection> + Clone {
     warp::path("x")
-        .or(warp::path("y"))
+        .or(
+            // alternate prefix
+            warp::path("y"),
+        )
         .unify()
         .and(warp::post())
         .and(warp::body::json::<Item>())

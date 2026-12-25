@@ -447,10 +447,10 @@ module Analyzer::Rust
           field = warp_field_name(cur, source)
           if field == "or"
             args = Noir::TreeSitter.field(cur, "arguments")
-            split = {recv, args ? Noir::TreeSitter.first_named_child(args) : nil}
+            split = {recv, args ? Noir::TreeSitter.first_named_arg(args) : nil}
             break
           end
-          if field == "and" && (arg = Noir::TreeSitter.field(cur, "arguments").try { |a| Noir::TreeSitter.first_named_child(a) }) &&
+          if field == "and" && (arg = Noir::TreeSitter.field(cur, "arguments").try { |a| Noir::TreeSitter.first_named_arg(a) }) &&
              Noir::TreeSitter.node_type(arg) == "call_expression" && warp_field_name(arg, source) == "or" &&
              Noir::TreeSitter.node_text(arg, source).matches?(ROUTE_FN_EVIDENCE_RE)
             and_or = {recv, arg}
