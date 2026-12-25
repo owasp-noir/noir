@@ -1,0 +1,10 @@
+fixture: fixtures/javascript/express_static_boundaries/
+counts: {techs: 1, endpoints: 7}
+endpoints:
+  - {method: GET, url: /live}
+  - {method: GET, url: /assets}
+  - {method: GET, url: /assets/public.txt}
+  - {method: GET, url: /docs}
+  - {method: GET, url: /docs/docs.txt}
+  - {method: GET, url: /images}
+  - {method: GET, url: /images/images.txt}

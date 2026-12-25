@@ -296,6 +296,30 @@ describe Noir::JSRouteExtractor do
   end
 
   describe "extract_static_paths" do
+    it "allows a comment or line break before the only static mount's arguments" do
+      [" /* note */ ", "\n  ", "\t"].each do |space|
+        source = "app.use#{space}('/files', express.static('public', {index: false}))"
+        paths = Noir::JSRouteExtractor.extract_static_paths(source, :express, include_site: true)
+        paths.size.should eq(1)
+        paths.first["file_path"].should eq("public")
+        paths.first["static_path"].should eq("/files")
+        paths.first["handler"].should eq("express.static('public', {index: false})")
+      end
+    end
+
+    it "does not invent an asset directory from a dynamic path or template text" do
+      source = <<-JS
+        app.use('/dynamic', express.static('files' + tenant))
+        const text = `app.use('/fake', express.static('example'))`
+        JS
+      Noir::JSRouteExtractor.extract_static_paths(source, :express).should be_empty
+    end
+
+    it "keeps executable static calls inside template expressions" do
+      source = "`text ${app.use('/files', express.static('assets'))}`"
+      Noir::JSRouteExtractor.extract_static_paths(source, :express).should eq([{"static_path" => "/files", "file_path" => "assets"}])
+    end
+
     it "extracts Express static with prefix" do
       content = "app.use('/static', express.static('public'))"
       paths = Noir::JSRouteExtractor.extract_static_paths(content)

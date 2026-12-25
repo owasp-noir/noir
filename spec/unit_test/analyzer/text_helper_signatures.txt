@@ -269,19 +269,19 @@ src/tagger/framework_taggers/java/spring_auth.cr: private def each_statement(cod
 src/analyzer/engines/play_route_support.cr: private def split_route_action_params(params_str : String) : Array(String)
 src/analyzer/engines/play_route_support.cr: private def top_level_operator_index(text : String, operator : String) : Int32?
 
-# javascript (10 / 22 / 20)
-# JSLiteralScanner handles regex context, character classes and nested template substitutions. JSRouteExtractor additionally handles URL slashes and line resynchronization. Positional splitting treats backticks as flat quotes and keeps empty slots. The CLI and parser also match already-tokenized input.
-# JSRouteExtractor's public comment stripper caches the result of its one private masking implementation.
+# javascript (10 / 21 / 20)
+# JSLiteralScanner handles regex context, character classes and nested template substitutions. The same scan handles URL slashes and line resynchronization. Positional splitting treats backticks as flat quotes and keeps empty slots. The CLI and parser also match already-tokenized input.
+# JSRouteExtractor caches JSLiteralScanner's character-preserving comment mask.
 # Mask
 src/analyzer/analyzers/javascript/egg.cr: private def controller_code(file : String) : String
 src/analyzer/engines/javascript_engine.cr: protected def string_literal_mask(content : String) : Array(Bool)
 src/miniparsers/js_route_extractor.cr: private def self.stripped_source(path : String) : String
 src/miniparsers/js_route_extractor.cr: def self.strip_js_comments(content : String) : String
-src/miniparsers/js_route_extractor.cr: private def self.mask_js_comments(content : String) : String
 src/tagger/framework_taggers/javascript/express_auth.cr: private def code_with_words(text : String) : String
 src/tagger/framework_taggers/javascript/js_read_shape.cr: private def blank_strings(code : String) : String
 src/tagger/framework_taggers/javascript/nextjs_auth.cr: private def typed_code(line : String) : String
 src/tagger/framework_taggers/javascript/socketio_auth.cr: private def stripped(path : String, raw : String) : String
+src/utils/js_literal_scanner.cr: def self.blank_comments(content : String) : String
 src/utils/js_literal_scanner.cr: def self.blank_literals(content : String, preserve_template_expressions : Bool = false) : String
 # Match
 src/analyzer/analyzers/javascript/cli.cr: private def matching_token(tokens : Array(Noir::JSToken), start : Int32, opening : Symbol, closing : Symbol) : Int32?
@@ -304,7 +304,6 @@ src/utils/js_literal_scanner.cr: def self.find_matching_paren(offsets : CharOffs
 src/utils/js_literal_scanner.cr: def self.find_matching_brace_at_byte(content : String, open_brace_byte : Int32) : Int32?
 src/utils/js_literal_scanner.cr: def self.find_matching_paren_at_byte(content : String, open_paren_byte : Int32) : Int32?
 src/utils/js_literal_scanner.cr: def self.extract_paren_content_at_byte(content : String, start_byte : Int32) : ScanResult?
-src/utils/js_literal_scanner.cr: private def self.extract_paren_content_impl(src, start_pos : Int32) : ScanResult
 src/utils/js_literal_scanner.cr: private def self.find_matching_impl(src, open_idx : Int32, open_char : Char, close_char : Char) : Int32?
 # Split
 src/analyzer/analyzers/javascript/express/router_mount_scanner.cr: private def first_top_level_argument(args : String) : String
