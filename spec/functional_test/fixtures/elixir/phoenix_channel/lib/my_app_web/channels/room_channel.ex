@@ -6,7 +6,8 @@ defmodule MyAppWeb.RoomChannel do
   end
 
   # Client-invocable events.
-  def handle_in("new_msg", %{"body" => body}, socket) do
+  def handle_in( # event
+    "new_msg", %{"body" => body}, socket) do
     broadcast!(socket, "new_msg", %{body: body})
     {:noreply, socket}
   end

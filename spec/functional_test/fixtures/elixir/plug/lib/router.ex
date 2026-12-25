@@ -22,7 +22,7 @@ defmodule ElixirPlug.Router do
   plug :dispatch
 
   # Basic route definitions
-  get "/hello" do
+  get ~S|/hello| do
     send_resp(conn, 200, "Hello World!")
   end
 
