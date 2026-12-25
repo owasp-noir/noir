@@ -2,6 +2,13 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "requires matching hash delimiters and skips interpolation" do
+    Noir::SwiftSourceIndex::Argument.new(nil, %q(##"한글"##)).literal.should eq("한글")
+    Noir::SwiftSourceIndex::Argument.new(nil, %q(#"a"# + #"b"#)).literal.should be_nil
+    Noir::SwiftSourceIndex::Argument.new(nil, %q(##"bad"#)).literal.should be_nil
+    Noir::SwiftSourceIndex::Argument.new(nil, %q(#"user\#(id)"#)).literal.should be_nil
+  end
+
   it "keeps trailing closures separate from nested calls and siblings" do
     syntax = Noir::SwiftSourceIndex.new(<<-SWIFT)
       let router = Router()
