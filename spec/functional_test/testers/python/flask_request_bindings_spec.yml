@@ -1,5 +1,5 @@
 fixture: fixtures/python/flask_request_bindings/
-counts: {techs: 1, endpoints: 18}
+counts: {techs: 1, endpoints: 19}
 endpoints:
   - url: /binding-order
     method: GET
@@ -80,3 +80,7 @@ endpoints:
   - url: /binding-dynamic
     method: POST
     params: []
+  - url: /binding-registered
+    method: GET
+    params:
+      - {name: filter, type: query}

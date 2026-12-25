@@ -93,3 +93,10 @@ def parser_nested():
         return page.parse_args()
 
     return "ok"
+
+
+def registered():
+    return page.parse_args()
+
+
+app.add_url_rule("/parser-registered", view_func=registered)

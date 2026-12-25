@@ -82,6 +82,7 @@ module Analyzer::Python
       # Flask / Blueprint / Api instance name -> URL prefix, for this file.
       getter api_instances : Hash(::String, ::String)
       getter view_assignments = Hash(::String, ::String).new
+      getter class_view_candidates = Set(::String).new
       property import_map_cache : Hash(::String, Tuple(::String, Int32))? = nil
       # Whether a `routes=` keyword can occur anywhere in the file.
       getter docstring_flags : Array(Bool) { Helper.docstring_line_flags(@lines) }
@@ -126,6 +127,11 @@ module Analyzer::Python
       restful = syntax.imports.any? { |item| item.target.split('.').first.in?("flask_restx", "flask_restful") }
       registrars = Set{"add_resource"}
       syntax.calls.each do |call|
+        # A registration inside a function can see a module binding
+        # below its definition. Collect candidates before resolving views.
+        if call.name == "as_view"
+          call.binding.try { |name| fs.class_view_candidates << name }
+        end
         next unless call.name == "add_resource" && (owner = call.scope) && (function = syntax.function_rows[owner]?)
         registrars << function.name if function.params.first(2).map(&.name) == %w[self resource]
       end
@@ -457,6 +463,10 @@ module Analyzer::Python
     # before the use, or the only module-level one when a top-level
     # function neither binds nor takes it.
     private def scoped_view_binding(fs : SourceScan, name : ::String, line_index : Int32) : ::String?
+      # Checking every source line for each ordinary function view makes
+      # a file of add_url_rule calls quadratic. Only as_view assignments
+      # can satisfy this lookup. Candidates still need the scope checks.
+      return unless fs.class_view_candidates.includes?(name)
       scope = Noir::PythonCallBindings.enclosing_scope(fs.lines, line_index, fs.docstring_flags)
       bindings = Noir::PythonCallBindings.bindings(fs.lines, name, scope, fs.docstring_flags)
       if scope && bindings.empty?
@@ -647,8 +657,11 @@ module Analyzer::Python
         end
       end
 
-      fn_codeblock = fn_def_index.nil? ? nil : parse_code_block(fn_lines[fn_def_index..])
-      fn_codeblock_lines = fn_codeblock.nil? ? [] of ::String : fn_codeblock.split("\n")
+      fn_codeblock_lines = if fn_def_index && (function = python_syntax(fn_lines).function_rows[fn_def_index]?)
+                             fn_lines[fn_def_index..function.end_row]
+                           else
+                             [] of ::String
+                           end
 
       fn_methods = [] of ::String
       fn_methods_match = args_str.match /methods=[\[\(](.*?)[\]\)]/m
@@ -662,15 +675,15 @@ module Analyzer::Python
 
       fn_methods.each do |m|
         fn_details = Details.new(PathInfo.new(fs.path, line_index + 1))
-        fn_params = handler_request_params(fn_codeblock_lines, m)
+        fn_params = handler_request_params(fn_codeblock_lines, m, fn_path)
         endpoint = Endpoint.new(route_path, m, fn_params)
         endpoint.details = fn_details
         endpoint.handler = handler_at(fn_lines, fn_def_index, fn_path) if fn_def_index
 
-        unless fn_codeblock.nil? || fn_def_index.nil?
+        if fn_def_index && callees_needed?
           push_callees_from(
             endpoint,
-            fn_codeblock,
+            fn_codeblock_lines.join('\n'),
             fn_def_index,
             fn_path,
             definition_base_path: python_base_path_for(fn_path),

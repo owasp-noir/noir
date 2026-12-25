@@ -146,3 +146,10 @@ def binding_dynamic():
     example = "request.get_json().get('quoted')"
     body = json.loads('{"local": true}')
     return example, body.get("local"), request.get_json().get(example.lower())
+
+
+def registered_filter():
+    return read_filter()
+
+
+app.add_url_rule("/binding-registered", view_func=registered_filter)

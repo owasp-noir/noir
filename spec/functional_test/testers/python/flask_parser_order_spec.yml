@@ -1,5 +1,5 @@
 fixture: fixtures/python/flask_parser_order/
-counts: {techs: 1, endpoints: 12}
+counts: {techs: 1, endpoints: 13}
 endpoints:
   - url: /parser-snapshot
     method: GET
@@ -56,3 +56,8 @@ endpoints:
   - url: /parser-nested
     method: GET
     params: []
+  - url: /parser-registered
+    method: GET
+    params:
+      - {name: term, type: query}
+      - {name: cursor, type: query}
