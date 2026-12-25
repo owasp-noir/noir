@@ -8,8 +8,22 @@ module Noir
   class SwiftSourceIndex
     record Argument, label : String?, text : String do
       def literal : String?
-        text[1...-1] if text.size >= 2 && text.starts_with?('"') && text.ends_with?('"')
+        SwiftSourceIndex.string_literal(text)
       end
+    end
+
+    def self.string_literal(text : String) : String?
+      if text.starts_with?('#')
+        hashes = text.index('"') || return
+        prefix = text[0, hashes]
+        return unless prefix.each_char.all? { |char| char == '#' } && text.size >= 2 * (hashes + 1)
+        closing = '"' + prefix
+        return unless text.ends_with?(closing)
+        body = text[(hashes + 1)...-(hashes + 1)]
+        return if body.includes?(closing) || body.starts_with?(%("")) || body.includes?("\\#{prefix}(")
+        return body
+      end
+      text[1...-1] if text.size >= 2 && text.starts_with?('"') && text.ends_with?('"')
     end
 
     record Call, name : String, receiver : String, start : Int32, row : Int32, scope : Int32?,

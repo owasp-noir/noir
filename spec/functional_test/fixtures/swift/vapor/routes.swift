@@ -7,7 +7,7 @@ func routes(_ app: Application) throws {
     _ = Environment.get("LOG_LEVEL")
 
     // Basic GET route
-    app.get("hello") { req -> String in
+    app.get(#"hello"#) { req -> String in
         return "Hello, world!"
     }
 
