@@ -3,6 +3,7 @@ package sample
 import io.ktor.server.application.*
 import io.ktor.server.routing.*
 import groups.group
+import groups.serve as serveBoth
 import groups.section as resourceGroup
 import groups.annotated
 
@@ -20,6 +21,12 @@ fun Application.configureRoutes() {
                 delete { }
                 get("/status") { }
             }
+            group(label = "not a path", path = "/named") { get { } }
+            serveBoth("$USERS/{id}/events/{filter?}") { call ->
+                call.request.headers["X-Client"]
+            }
+            serveBoth(path = "/empty") { }
+            serveBoth(dynamicPath()) { }
             annotated("/label") { patch("/settings") { } }
             group(dynamicPath(), "/description") { put { } }
         }

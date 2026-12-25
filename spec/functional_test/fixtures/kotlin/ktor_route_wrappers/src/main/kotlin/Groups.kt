@@ -18,3 +18,15 @@ fun Route.section(path: String, block: Route.() -> Unit) {
 fun Route.annotated(label: String, block: Route.() -> Unit) {
     block()
 }
+
+typealias Handler = suspend (io.ktor.server.application.ApplicationCall) -> Unit
+
+fun Route.serve(path: String, block: Handler): Route {
+    return route(path) {
+        get {
+            call.request.headers["X-Group"]
+            block(call)
+        }
+        post { block(call) }
+    }
+}

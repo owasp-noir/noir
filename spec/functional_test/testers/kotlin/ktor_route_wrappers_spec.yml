@@ -1,5 +1,5 @@
 fixture: fixtures/kotlin/ktor_route_wrappers/
-counts: {techs: 1, endpoints: 5}
+counts: {techs: 1, endpoints: 10}
 endpoints:
   - url: "/api/users"
     method: "GET"
@@ -15,3 +15,25 @@ endpoints:
       - {name: "id", type: "path"}
   - url: "/api/settings"
     method: "PATCH"
+  - url: "/api/named"
+    method: "GET"
+  # Both verbs invoke the handler. Only the GET wrapper reads X-Group.
+  - url: "/api/users/{id}/events/{filter?}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "filter", type: "path"}
+      - {name: "X-Client", type: "header"}
+      - {name: "X-Group", type: "header"}
+  - url: "/api/users/{id}/events/{filter?}"
+    method: "POST"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "filter", type: "path"}
+      - {name: "X-Client", type: "header"}
+  - url: "/api/empty"
+    method: "GET"
+    params:
+      - {name: "X-Group", type: "header"}
+  - url: "/api/empty"
+    method: "POST"
