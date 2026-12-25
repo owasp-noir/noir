@@ -1309,7 +1309,8 @@ module Analyzer::Python
       route_path : ::String,
       methods : Array(::String),
       line_index : Int32,
-      handler : ::String?
+      handler : ::String?,
+      rison : Bool
 
     # One `class Foo(Bar):` declaration that may take part in a
     # Flask-AppBuilder route chain. Collected for every class in a
@@ -1387,6 +1388,7 @@ module Analyzer::Python
       if aliases = flask_appbuilder_import_aliases(source)
         fab.aliases[path] = aliases
       end
+      rison_handlers = fab_rison_handlers(source) if source.includes?("rison") && source.includes?("@expose")
 
       lines = source.split("\n")
       docstring = Helper.docstring_line_flags(lines)
@@ -1472,11 +1474,45 @@ module Analyzer::Python
         expose_call = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, index, line) : line
         next unless expose = parse_flask_appbuilder_expose_call(expose_call)
 
-        handler = find_def_line(lines, index).try { |def_index| lines[def_index].match(/def\s+([A-Za-z_]\w*)/).try(&.[1]) }
-        exposes << FabExpose.new(expose[0], expose[1], index, handler)
+        def_index = find_def_line(lines, index)
+        handler = def_index.try { |row| lines[row].match(/def\s+([A-Za-z_]\w*)/).try(&.[1]) }
+        rison = def_index && rison_handlers.try(&.includes?(def_index))
+        exposes << FabExpose.new(expose[0], expose[1], index, handler, !!rison)
       end
 
       flush.call
+    end
+
+    # Flask-AppBuilder's @rison(schema) reads request.args["q"]. Match
+    # actual decorator calls on the definition, including a multiline
+    # import or an alias, before inherited exposes are expanded.
+    private def fab_rison_handlers(source : ::String) : Set(Int32)
+      syntax = Noir::PythonSourceIndex.parse(source)
+      names = Hash(::String, Int32).new
+      syntax.imports.each do |item|
+        next if item.scope
+        case item.target
+        when "flask_appbuilder.api.rison" then names[item.name] = item.row
+        when "flask_appbuilder.api"       then names["#{item.name}.rison"] = item.row
+        when "flask_appbuilder"           then names["#{item.name}.api.rison"] = item.row
+        end
+      end
+      rows = Set(Int32).new
+      return rows if names.empty?
+      # Do not follow an import past a rebinding at module scope.
+      bindings = Hash(::String, Array(Int32)).new { |hash, name| hash[name] = [] of Int32 }
+      syntax.imports.each { |item| bindings[item.name] << item.row unless item.scope }
+      syntax.functions.each { |fn| bindings[fn.name] << fn.row unless fn.scope }
+      syntax.assignments.each { |item| bindings[item.name] << item.row unless item.scope }
+      syntax.calls.each do |call|
+        row = call.definition_row || next
+        imported = names[call.callee]? || next
+        next unless imported < call.row
+        head = call.callee.partition('.')[0]
+        next if bindings[head].any? { |bound| imported < bound < call.row }
+        rows << row
+      end
+      rows
     end
 
     private def flask_appbuilder_import_aliases(source : ::String) : Hash(::String, ::String)?
@@ -1742,6 +1778,8 @@ module Analyzer::Python
             normalized_path, path_params = Noir::URLPath.rewrite_params(Helper.normalized_join(base, suffix), Noir::URLPath::ANGLE_CONVERTER_FIRST, unique: true)
             endpoint = Endpoint.new(normalized_path, method, path_params,
               Details.new(PathInfo.new(decl.path, decl.line_index + 1)))
+            # These three built-in handlers carry @rison in ModelRestApi.
+            endpoint.push_param(Param.new("q", "", "query")) if handler.in?("get_list", "get", "info")
             # Flask-AppBuilder stacks `@protect()` on each of these: a
             # permission check that admits anonymous callers only when the
             # Public role holds the permission.
@@ -1769,6 +1807,7 @@ module Analyzer::Python
 
             endpoint = Endpoint.new(normalized_path, method, params,
               Details.new(PathInfo.new(owner.path, expose.line_index + 1)))
+            endpoint.push_param(Param.new("q", "", "query")) if expose.rison
             if def_line
               endpoint.handler = handler_at(lines, def_line, owner.path)
               if codeblock
