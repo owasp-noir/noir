@@ -4,7 +4,7 @@
 # the file that assigns it), a same-file one, a `Query()` alias, and a
 # `typing_extensions.Annotated` one reached through a star import.
 fixture: fixtures/python/fastapi_annotated_alias/
-counts: {techs: 1, endpoints: 4}
+counts: {techs: 1, endpoints: 6}
 endpoints:
   - url: "/aliased"
     method: "GET"
@@ -27,3 +27,15 @@ endpoints:
     method: "GET"
     params:
       - {name: "x-tenant-id", type: "header"}
+  - url: "/defaults"
+    method: "GET"
+    params:
+      - {name: "mediaKind", type: "query"}
+      - {name: "X-Trace", type: "header"}
+      - {name: "label", type: "query"}
+  - url: "/cookie"
+    method: "GET"
+    params:
+      - {name: "session_token", type: "cookie"}
+      - {name: "label", type: "query"}
+      - {name: "note", type: "query"}

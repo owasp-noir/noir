@@ -1443,11 +1443,13 @@ module Analyzer::Python
         next if param.name.in?(%w[self cls])
         next if param.type == "WebSocket"
         source, path = handler_source, handler_path
+        expanded_annotation = false
         receiver, _, attribute = param.type.rpartition('.')
         binding = receiver.empty? ? attribute : receiver
         if depth < 3 && (VAR_NAME_FULL_RE.matches?(param.type) || QUALIFIED_NAME_RE.matches?(param.type)) &&
            (import_modules.has_key?(binding) || source.includes?("Annotated") || source.includes?("import *")) &&
            (alias_site = annotated_alias(param.type, source, path, base_path))
+          expanded_annotation = true
           expression, source, path = alias_site
           param = FunctionParameter.new(param.name, expression, param.default)
         end
@@ -1472,8 +1474,23 @@ module Analyzer::Python
           next
         end
 
+        # Defaults live in the handler's module even when the annotation
+        # came from an imported Annotated alias.
+        param_type = nil
+        alias_syntax = nil
+        alias_row = def_line
+        if param.default.matches?(VAR_NAME_FULL_RE) && !param.default.in?("None", "True", "False") &&
+           (marker = parameter_default(param.default, python_syntax(codelines), def_line, handler_source, handler_path, base_path))
+          alias_syntax = marker.syntax
+          alias_row = marker.binding.row
+          param = FunctionParameter.new(param.name, param.type, marker.binding.value)
+          # The declaration decides the location, even if its description
+          # mentions a different kind of parameter.
+          param_type = infer_parameter_type(marker.name + "(")
+        elsif !param.default.empty?
+          param_type = infer_parameter_type(param.default)
+        end
         default_value = return_literal_value(param.default)
-        param_type = infer_parameter_type(param.default) unless param.default.empty?
         if param_type.nil? && !param.type.empty?
           # `payload: dict[str, Any]` / `tags: list[str]` with no `Query()`
           # is a body field: only the outer type decides, not its `str`.
@@ -1540,7 +1557,10 @@ module Analyzer::Python
           end
         end
 
-        result = Param.new(fastapi_wire_name(param, param_type), default_value, param_type)
+        if param.default.includes?("alias") || (!expanded_annotation && param.type.includes?("alias"))
+          alias_syntax ||= python_syntax(codelines)
+        end
+        result = Param.new(fastapi_wire_name(param, param_type, alias_syntax, alias_row), default_value, param_type)
         if param_type == "json"
           embedded = fastapi_param_declaration(param).matches?(BODY_EMBED_RE)
           bodies[params.size] = embedded ? [] of Param : fields
@@ -1773,12 +1793,16 @@ module Analyzer::Python
     # is whichever of the default value or the annotation actually carries the
     # `Header(...)` / `Query(...)` call, since `Annotated[str, Header()]` puts
     # it in the annotation and `= Header()` puts it in the default.
-    private def fastapi_wire_name(param : FunctionParameter, param_type : ::String) : ::String
+    private def fastapi_wire_name(param : FunctionParameter, param_type : ::String,
+                                  syntax : Noir::PythonSourceIndex?, row : Int32) : ::String
       declaration = fastapi_param_declaration(param)
       return param.name if declaration.empty?
 
       if explicit = Helper.declared_alias(declaration)
         return explicit
+      end
+      if syntax && declaration.includes?("alias") && (constant = parameter_alias(declaration, syntax, row))
+        return constant
       end
 
       return param.name unless param_type == "header"
@@ -1998,6 +2022,57 @@ module Analyzer::Python
     end
 
     @annotated_aliases = Hash(Tuple(::String, ::String), Tuple(::String, ::String, ::String)?).new
+
+    private record ParameterDefault, name : ::String, binding : Noir::PythonSourceIndex::Assignment, syntax : Noir::PythonSourceIndex
+
+    private def module_assignment(name : ::String, syntax : Noir::PythonSourceIndex, row : Int32) : Noir::PythonSourceIndex::Assignment?
+      bindings = syntax.assignments.select { |item| !item.scope && item.row < row && item.name == name }
+      return if bindings.size != 1 || bindings.first.conditional
+      return if syntax.imports.any? { |item| !item.scope && item.row < row && item.name == name }
+      return if syntax.functions.any? { |fn| !fn.scope && fn.row < row && fn.name == name }
+      return if syntax.classes.any? { |klass| !klass.scope && klass.row < row && klass.name == name }
+      bindings.first
+    end
+
+    # Cookie(alias=COOKIE_NAME) captures the name when the marker is built.
+    # Only read a keyword directly on the marker, never a nested call.
+    private def parameter_alias(declaration : ::String, syntax : Noir::PythonSourceIndex, row : Int32) : ::String?
+      calls = Noir::PythonSourceIndex.parse(declaration).calls.select do |call|
+        !call.parent && call.receiver.empty? && call.name.in?("Query", "Header", "Cookie", "Path", "Body", "Form", "File")
+      end
+      return unless calls.size == 1
+      args = calls.first.args
+      arg = args.find(&.keyword.==("validation_alias")) || args.find(&.keyword.==("alias"))
+      return unless arg && arg.kind == "identifier"
+      module_assignment(arg.value, syntax, row).try(&.literal).try(&.presence)
+    end
+
+    # `limit: int = PageSize` evaluates PageSize when the def executes.
+    # Follow one explicit import and only an unambiguous module binding.
+    private def parameter_default(name : ::String, syntax : Noir::PythonSourceIndex, row : Int32,
+                                  source : ::String, path : ::String, base_path : ::String) : ParameterDefault?
+      imports = syntax.imports.select { |item| !item.scope && item.row < row && item.name == name }
+      if imports.size == 1
+        return if syntax.assignments.any? { |item| !item.scope && item.row < row && item.name == name }
+        file, _ = fastapi_import(name, path, source, base_path) || return
+        return if file == path
+        name = imports.first.target.rpartition('.').last
+        syntax = Noir::PythonSourceIndex.parse(read_file_content(file))
+        row = Int32::MAX
+      elsif !imports.empty?
+        return
+      end
+      binding = module_assignment(name, syntax, row) || return
+      return unless binding.kind == "call"
+      match = binding.value.match(/\A(Query|Header|Cookie|Path|Body|Form|File)\s*\(/) || return
+      marker = match[1]
+      providers = syntax.imports.select { |item| !item.scope && item.row < binding.row && item.name == marker }
+      return unless providers.size == 1 && providers.first.target.in?("fastapi.#{marker}", "fastapi.params.#{marker}")
+      return if syntax.assignments.any? { |item| !item.scope && item.row < binding.row && item.name == marker }
+      return if syntax.functions.any? { |fn| !fn.scope && fn.row < binding.row && fn.name == marker }
+      return if syntax.classes.any? { |klass| !klass.scope && klass.row < binding.row && klass.name == marker }
+      ParameterDefault.new(marker, binding, syntax)
+    end
 
     # The `Annotated[...]` expression a module-level alias names
     # (`CommonParameters = Annotated[dict, Depends(f)]`, possibly over
