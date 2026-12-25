@@ -17,7 +17,7 @@ module Analyzer::CSharp
     DEFAULT_PATTERNS   = [ConventionalRoute.new(DEFAULT_ROUTE), ConventionalRoute.new(DEFAULT_AREA_ROUTE)]
 
     TAGGER                       = "aspnet_core_mvc_analyzer"
-    UNRESOLVED_ROUTE_DESCRIPTION = "Route template is a constant the analyzer cannot read; reported at the controller route"
+    UNRESOLVED_ROUTE_DESCRIPTION = "The analyzer could not resolve the full route template and reported a fallback path"
 
     # Route value names are case-insensitive (`{Controller=Home}`).
     CONTROLLER_PLACEHOLDER_RE = /\{controller[=:?}]/i
@@ -703,8 +703,12 @@ module Analyzer::CSharp
           area ||= attr.argument("areaName").try { |arg| csharp_string_value(arg.text, file) }
         else
           found = custom_route(attr, scope) || next
-          template = found.template
-          custom << {template.empty? ? "/" : template, false} if found.verb.nil? && template
+          next if found.verb
+          if template = found.template
+            custom << {template.empty? ? "/" : template, false}
+          elsif found.unresolved
+            custom << {"", true}
+          end
         end
       end
       {routes + custom, area.presence}
@@ -826,7 +830,7 @@ module Analyzer::CSharp
           first = attr.positional.first?
           if template && !template.includes?('"') && !template.empty?
             templated << {verb, template, false}
-          elsif template.nil? && first && first.text.matches?(UNREAD_ROUTE_ARG_RE)
+          elsif found.unresolved || (template.nil? && first && first.text.matches?(UNREAD_ROUTE_ARG_RE))
             templated << {verb, nil, true}
           else
             bare_verbs << verb
@@ -884,7 +888,9 @@ module Analyzer::CSharp
             elsif !controller_route.empty? && controller_route == effective_action_route
               effective_action_route = ""
             end
-            overrides = effective_action_route.starts_with?('/') || effective_action_route.starts_with?("~/")
+            # Only an explicitly absolute template overrides a class
+            # prefix. The synthetic "/" for [HttpPost("")] still depends on it.
+            overrides = emit_route.try { |route| route.starts_with?('/') || route.starts_with?("~/") }
             resolve_routes(controller_route, effective_action_route, controller_name, action_name, parameters, route_patterns, area)
               .map { |route, shortened| {route, unread_class_route && !overrides, shortened} }
           end.uniq!(&.[0])

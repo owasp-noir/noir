@@ -58,6 +58,21 @@ describe Noir::CSharpAttributeRoutes do
     table.resolve(usage("V3ApiController", ["resource: \"queue\""])).should eq Noir::CSharpAttributeRoutes::Result.new(nil, "api/v3/queue")
   end
 
+  it "keeps escaped route slots distinct from C# expressions" do
+    routes = table_for(<<-CS)
+      public class VersionedAttribute : RouteAttribute
+      {
+          public VersionedAttribute(string path) : base($"v{{version:apiVersion}}/{path.TrimStart('/')}") { }
+      }
+      public class DynamicAttribute : RouteAttribute
+      {
+          public DynamicAttribute(string path) : base($"{Config.Prefix}/{path}") { }
+      }
+      CS
+    routes.resolve(usage("Versioned", [%q("///things")])).should eq Noir::CSharpAttributeRoutes::Result.new(nil, "v{version:apiVersion}/things")
+    routes.resolve(usage("Dynamic", [%q("things")])).should eq Noir::CSharpAttributeRoutes::Result.new(nil, nil, true)
+  end
+
   it "reads a verb and template from the provider interface members or the built-in base" do
     table.resolve(usage("RestGetById", [] of String)).should eq Noir::CSharpAttributeRoutes::Result.new("GET", "{id:int}")
     table.resolve(usage("RestPutById", [] of String)).should eq Noir::CSharpAttributeRoutes::Result.new("PUT", "{id:int?}")
