@@ -130,9 +130,7 @@ module Noir
             skip_line_comment
           elsif peek == '*' # Multi line comment
             skip_multiline_comment
-          elsif regex_literal_here?
-            tokenize_regex
-          else
+          elsif !tokenize_regex?
             add_token(:operator, "/")
             advance
           end
@@ -216,7 +214,7 @@ module Noir
       end
       advance
       string_value = String.build do |io|
-        while @current_char != quote_char && @current_char != '\0' && @current_char != '\n'
+        while @current_char != quote_char && @current_char != '\0' && @current_char != '\n' && @current_char != '\r'
           if @current_char == '\\'
             escaped = peek
             if escaped == quote_char || escaped == '\\'
@@ -392,6 +390,7 @@ module Noir
         # A '/' after a completed literal is always division.
         false
       when :keyword
+        return false if @tokens.size > 1 && @tokens[-2].type == :dot
         JSLiteralScanner.regex_context?(last_token.value[-1]?, last_token.value)
       when :plus, :unknown
         # An adjacent identical operator token makes `i++ /` division.
@@ -408,57 +407,37 @@ module Noir
     end
 
     # A '/' in regex context opens a regex only if it closes on its line.
-    private def regex_literal_here? : Bool
+    private def tokenize_regex? : Bool
       return false if @position < @regex_floor || !looks_like_regex?
-      stop, closed = JSLiteralScanner.regex_literal_end(@chars, @size, @position)
-      @regex_floor = stop unless closed
-      closed
-    end
-
-    # Tokenize a regex literal
-    private def tokenize_regex
       start = @position
-      advance # Skip opening /
-
-      in_char_class = false
-
-      regex_pattern = String.build do |io|
-        while @current_char != '\0'
-          # Check for end of regex (only if not in character class)
-          break if @current_char == '/' && !in_char_class
-
-          if @current_char == '\\' # Handle escape sequences
-            io << @current_char
-            advance
-            io << @current_char if @current_char != '\0'
-            advance
-          elsif @current_char == '[' && !in_char_class
-            in_char_class = true
-            io << @current_char
-            advance
-          elsif @current_char == ']' && in_char_class
-            in_char_class = false
-            io << @current_char
-            advance
-          else
-            io << @current_char
-            advance
-          end
-        end
+      stop, closed = JSLiteralScanner.regex_literal_end(@chars, @size, start)
+      unless closed
+        @regex_floor = stop
+        return false
       end
 
-      advance if @current_char == '/' # Skip closing /
-
-      # Read the same flags the shared literal scanner consumes.
-      flag_start = @position
-      while JSLiteralScanner.regex_flag?(@current_char)
-        advance
+      # The scanner already located the closing slash and flags. Replace
+      # only that slash with the token separator, leaving escapes intact.
+      slash = stop - 1
+      while char_at(slash) != '/'
+        slash -= 1
       end
-      regex_flags = token_text(flag_start)
-
-      # Store pattern and flags using \x00 delimiter (cannot appear in valid regex)
-      value = "#{regex_pattern}\x00#{regex_flags}"
+      value = if source = @ascii_source
+                length = stop - start - 1
+                String.new(length) do |buffer|
+                  source.to_slice[start + 1, length].copy_to(Bytes.new(buffer, length))
+                  buffer[slash - start - 1] = 0_u8
+                  {length, length}
+                end
+              else
+                String.build(stop - start - 1) do |io|
+                  (start + 1...stop).each { |i| io << (i == slash ? '\0' : char_at(i)) }
+                end
+              end
+      @position = stop
+      @current_char = stop < @size ? char_at(stop) : '\0'
       add_token(:regex, value, start)
+      true
     end
   end
 end

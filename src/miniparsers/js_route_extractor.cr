@@ -12,6 +12,7 @@ require "../analyzer/analyzers/javascript/express_constants"
 require "../utils/text_file"
 require "./ts_class_fields"
 require "./express_middleware"
+require "./fastify_static"
 require "./express_route_class_mounts"
 
 module Noir
@@ -2539,128 +2540,18 @@ module Noir
       # No `//` or `/*` anywhere means no comment: return the input as is.
       # Callers that hand already-blanked text on to `extract_routes` then
       # pay one scan instead of a second char-by-char rebuild.
-      return content unless content.matches?(COMMENT_OPENER_RE)
-      return mask_js_comments(content) if content.bytesize > COMMENT_MASK_CACHE_MAX_SIZE
+      return content unless content.starts_with?("#!") || content.matches?(COMMENT_OPENER_RE)
+      return JSLiteralScanner.blank_comments(content) if content.bytesize > COMMENT_MASK_CACHE_MAX_SIZE
 
       # Route, mount, helper and middleware passes reuse the same source.
       # Match the complete input because callers also pass transformed text.
       if masked = @@comment_masks_mutex.synchronize { @@comment_masks[content]? }
         return masked
       end
-      masked = mask_js_comments(content)
+      masked = JSLiteralScanner.blank_comments(content)
       @@comment_masks_mutex.synchronize do
         ExtractionResultCache.store_capped(@@comment_masks, content, masked, COMMENT_MASK_CACHE_ENTRIES)
       end
-    end
-
-    private def self.mask_js_comments(content : String) : String
-      builder = String::Builder.new(content.bytesize)
-      state = :code
-      escaped = false
-      in_char_class = false
-      # Index of the last non-whitespace character emitted outside a comment.
-      # Only consulted when a '/' shows up in code, so the backward word walk
-      # it feeds costs nothing on the common path.
-      last_sig = -1
-      chars = content.chars
-      i = 0
-      len = chars.size
-
-      while i < len
-        char = chars[i]
-        case state
-        when :code
-          if char == '/' && i + 1 < len
-            nxt = chars[i + 1]
-            if nxt == '/' && !JSLiteralScanner.url_slashes?(chars, i)
-              state = :line_comment
-              builder << "  "
-              i += 2
-              next
-            elsif nxt == '*'
-              state = :block_comment
-              builder << "  "
-              i += 2
-              next
-            end
-          end
-          if char == '`'
-            # Shared with JSLiteralScanner so `${ … }` nesting (a template
-            # inside a substitution) does not end the literal early.
-            stop = JSLiteralScanner.template_literal_end(chars, len, i)
-            (i...stop).each { |k| builder << chars[k] }
-            last_sig = stop - 1
-            i = stop
-            next
-          end
-          if char == '/' && regex_literal_start?(chars, last_sig)
-            state = :regex
-            escaped = false
-            in_char_class = false
-          else
-            if (char == '\'' || char == '"') && JSLiteralScanner.quote_opens_string?(chars, i)
-              state = char == '\'' ? :single : :double
-            end
-          end
-          builder << char
-          last_sig = i unless char.whitespace?
-        when :single, :double
-          builder << char
-          last_sig = i unless char.whitespace?
-          if escaped
-            # `\` + CRLF continues the line: the `\n` after the escaped `\r`
-            # is escaped too.
-            escaped = char == '\r'
-          elsif char == '\\'
-            escaped = true
-          elsif (state == :single && char == '\'') ||
-                (state == :double && char == '"') ||
-                char == '\n' # string literals cannot span lines unescaped
-            state = :code
-          end
-        when :regex
-          builder << char
-          last_sig = i unless char.whitespace?
-          if escaped
-            escaped = false
-          elsif char == '\\'
-            escaped = true
-          elsif js_line_terminator?(char)
-            # A JavaScript regex literal cannot span lines. Resyncing here
-            # keeps a misjudged '/' (a JSX `</tag>`, say) from swallowing
-            # the rest of the file.
-            state = :code
-          elsif char == '[' && !in_char_class
-            in_char_class = true
-          elsif char == ']' && in_char_class
-            in_char_class = false
-          elsif char == '/' && !in_char_class
-            state = :code
-          end
-        when :line_comment
-          if js_line_terminator?(char)
-            state = :code
-            builder << char
-          else
-            builder << ' '
-          end
-        when :block_comment
-          if char == '*' && i + 1 < len && chars[i + 1] == '/'
-            state = :code
-            builder << "  "
-            i += 2
-            next
-          end
-          builder << (char == '\n' ? '\n' : ' ')
-        end
-        i += 1
-      end
-
-      builder.to_s
-    end
-
-    private def self.js_line_terminator?(char : Char) : Bool
-      char.in?('\n', '\r', '\u2028', '\u2029')
     end
 
     # 1-based line number for a CHAR index into `content`.
@@ -2672,27 +2563,6 @@ module Noir
                  end
       byte_pos = content.bytesize if byte_pos > content.bytesize
       content.to_slice[0, byte_pos].count('\n'.ord.to_u8) + 1
-    end
-
-    # Does the '/' the stripper is looking at open a regex literal?
-    # `last_sig` is the index of the last non-whitespace character already
-    # emitted as code. The decision itself belongs to JSLiteralScanner so
-    # the stripper, the literal scanners and JSLexer cannot drift apart.
-    private def self.regex_literal_start?(chars : Array(Char), last_sig : Int32) : Bool
-      return true if last_sig < 0
-
-      prev_char = chars[last_sig]
-      prev_word = if prev_char.alphanumeric? || prev_char == '_' || prev_char == '$'
-                    start = last_sig
-                    while start > 0 && (chars[start - 1].alphanumeric? || chars[start - 1] == '_' || chars[start - 1] == '$')
-                      start -= 1
-                    end
-                    String.build { |io| (start..last_sig).each { |k| io << chars[k] } }
-                  else
-                    ""
-                  end
-
-      JSLiteralScanner.regex_context?(prev_char, prev_word, last_sig > 0 ? chars[last_sig - 1] : nil)
     end
 
     # `delete req.query.lang` drops an input and `req.body.sort = 'asc'` or
@@ -3145,11 +3015,11 @@ module Noir
     # framework's static declaration and re-emit it under the wrong tech.
     # `nil` runs every pattern (back-compat for un-scoped callers).
     STATIC_MOUNT_MARKER = Regex.union(
-      ".use(", ".use (", ".register(", ".register (",
+      ".use", ".register",
       "ServeStaticModule.forRoot", "serveStatic",
     )
 
-    def self.extract_static_paths(content : String, framework : Symbol? = nil, *, include_site : Bool = false) : Array(Hash(String, String))
+    def self.extract_static_paths(content : String, framework : Symbol? = nil, *, include_site : Bool = false, source_path : String = "route.tsx") : Array(Hash(String, String))
       static_paths = [] of Hash(String, String)
 
       # Cheap pre-filter: static-mount shapes use Express/Koa
@@ -3157,14 +3027,14 @@ module Noir
       # `ServeStaticModule.forRoot(...)`, or Restify `serveStatic(...)`.
       # Files without any of those markers cannot host one — skip the
       # regex scans on the vast majority of JS/TS files.
+      return static_paths if framework == :express && !content.includes?("static")
       return static_paths unless content_matches?(content, STATIC_MOUNT_MARKER)
-      code = Noir::JSLiteralScanner.blank_literals(content, preserve_template_expressions: true)
-      return static_paths unless content_matches?(code, STATIC_MOUNT_MARKER)
-
       # Bundled/minified assets occasionally carry a `.use(`/`.register(`
       # substring from packed library code; never run the static-mount
       # regexes across a multi-megabyte single line (issue #1903).
       return static_paths if minified_content?(content)
+      return FastifyStatic.extract(content, source_path) if framework == :fastify
+
       # The mount regexes read call arguments; a comment between them must
       # not hide the path (and a commented-out mount must not count).
       content = strip_js_comments(content)
@@ -3172,27 +3042,16 @@ module Noir
 
       want_express = framework.nil? || framework == :express
       want_koa = framework.nil? || framework == :koa
-      want_fastify = framework.nil? || framework == :fastify
       want_restify = framework.nil? || framework == :restify
       want_nestjs = framework.nil? || framework == :nestjs
 
       if want_express
-        # Express patterns:
-        # app.use('/static', express.static('public'))
-        # app.use(express.static('public'))
-        # router.use('/static', express.static('public'))
-        content.scan(/(\w+)\.use\s*\(\s*['"]([^'"]+)['"]\s*,\s*(?:express\.)?static\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-          next unless static_mount_match_in_code?(code, match, /(?:express\.)?static\s*\(/)
-          directory = {"static_path" => match[2], "file_path" => match[3]}
-          static_site(directory, content, match, true) if include_site
-          static_paths << directory
-        end
-
-        # app.use(express.static('public')) - no prefix, serves at root
-        content.scan(/(\w+)\.use\s*\(\s*(?:express\.)?static\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-          next unless static_mount_match_in_code?(code, match, /(?:express\.)?static\s*\(/)
-          directory = {"static_path" => "/", "file_path" => match[2]}
-          static_site(directory, content, match, false) if include_site
+        # A literal directory may be followed by an options argument.
+        # Keep dynamic concatenations out of the static file list.
+        content.scan(/([\w$]+)\.use\s*\(\s*(?:['"]([^'"]+)['"]\s*,\s*)?(?:express\s*\.\s*)?static\s*\(\s*['"]([^'"]+)['"]\s*[,)]/) do |match|
+          next unless static_mount_match_in_code?(code, match, /\bstatic\s*\(/)
+          directory = {"static_path" => match[2]? || "/", "file_path" => match[3]}
+          static_site(directory, content, match, !match[2]?.nil?) if include_site
           static_paths << directory
         end
       end
@@ -3220,26 +3079,7 @@ module Noir
         end
       end
 
-      if want_fastify
-        # Fastify patterns:
-        # fastify.register(require('@fastify/static'), { root: path.join(__dirname, 'public'), prefix: '/public/' })
-        content.scan(/(?:fastify|app|server)\.register\s*\([^{]*\{[^}]*root\s*:\s*[^,}]*['"]([^'"]+)['"][^}]*prefix\s*:\s*['"]([^'"]+)['"]/) do |match|
-          next unless static_mount_match_in_code?(code, match, /\.register\s*\([\s\S]*\broot\s*:[\s\S]*\bprefix\s*:/)
-          static_paths << {
-            "static_path" => match[2],
-            "file_path"   => match[1],
-          }
-        end
-
-        # Also try reverse order (prefix first, then root)
-        content.scan(/(?:fastify|app|server)\.register\s*\([^{]*\{[^}]*prefix\s*:\s*['"]([^'"]+)['"][^}]*root\s*:\s*[^,}]*['"]([^'"]+)['"]/) do |match|
-          next unless static_mount_match_in_code?(code, match, /\.register\s*\([\s\S]*\bprefix\s*:[\s\S]*\broot\s*:/)
-          static_paths << {
-            "static_path" => match[1],
-            "file_path"   => match[2],
-          }
-        end
-      end
+      static_paths.concat(FastifyStatic.extract(content, source_path)) if framework.nil?
 
       if want_restify
         # Restify patterns:

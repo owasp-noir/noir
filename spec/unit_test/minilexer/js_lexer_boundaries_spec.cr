@@ -81,3 +81,25 @@ describe "JavaScript lexer source boundaries" do
     tokens.last.value.should eq("next")
   end
 end
+
+describe "JavaScript regex payloads" do
+  it "retains slashes, escapes and flags on ASCII and Unicode paths" do
+    ["x", "한"].each do |part|
+      source = "/[//]#{part}\\/end/dgim;next"
+      tokens = Noir::JSLexer.new(source).tokenize
+      tokens.first.value.should eq("[//]#{part}\\/end\x00dgim")
+      tokens.last.position.should eq(source.index!("next"))
+    end
+  end
+
+  it "treats a keyword after member access as a value in division" do
+    tokens = Noir::JSLexer.new("obj.return / count / scale").tokenize
+    tokens.count(&.type.==(:operator)).should eq(2)
+    tokens.none?(&.type.==(:regex)).should be_true
+  end
+
+  it "resumes after a carriage return in an unfinished string" do
+    tokens = Noir::JSLexer.new("'cut\rapp.get('/live', handler)").tokenize
+    tokens.select(&.type.==(:string)).map(&.value).should eq(["cut", "/live"])
+  end
+end

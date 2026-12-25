@@ -306,7 +306,12 @@ module Analyzer::Javascript
       prefixes = CodeLocator.instance.all(ExpressConstants.file_key(Noir::PathScope.expand(path)))
       prefixes = [""] if prefixes.empty?
 
+      # Match paths on source text, but accept receivers only in code.
+      # Defer the mask until a path mount actually matches.
+      visible = nil
       content.scan(USE_PATH_RE) do |m|
+        code = visible ||= Noir::JSLiteralScanner.blank_literals(content, preserve_template_expressions: true)
+        next if code.byte_at(m.byte_begin(0)) == ' '.ord
         raw_path = m[2]? || Noir::JSRouteExtractor.resolve_mount_template(m[3], path, content, mark_defaults: true)
         call_start = m.begin(0)
         paren_open = content.index('(', call_start) || next

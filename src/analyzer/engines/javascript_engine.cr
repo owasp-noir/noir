@@ -282,7 +282,7 @@ module Analyzer::Javascript
     end
 
     protected def collect_static_paths(source_path : String, content : String, static_dirs : Array(Hash(String, String)), framework : Symbol? = nil, *, include_site : Bool = false) : Nil
-      Noir::JSRouteExtractor.extract_static_paths(content, framework, include_site: include_site).each do |static_path|
+      Noir::JSRouteExtractor.extract_static_paths(content, framework, include_site: include_site, source_path: source_path).each do |static_path|
         normalized = static_path.dup
         normalized["source"] = source_path if include_site
         normalized["file_path"] = resolve_static_file_path(source_path, normalized["file_path"])

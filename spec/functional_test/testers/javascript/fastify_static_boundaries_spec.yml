@@ -1,0 +1,6 @@
+fixture: fixtures/javascript/fastify_static_boundaries/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - {method: GET, url: /live}
+  - {method: GET, url: /assets/public.txt}
+  - {method: GET, url: /docs/docs.txt}
