@@ -16,11 +16,11 @@ module Noir::DartComments
     while i < chars.size
       if raw_string_prefix?(chars, i)
         quote_index = i + 1
-        finish = string_end(chars, quote_index, raw: true)
+        finish = string_end(chars, quote_index, raw: true) || chars.size
         append_range(result, chars, i, finish, mask_literals)
         i = finish
       elsif quote?(chars[i])
-        finish = string_end(chars, i, raw: false)
+        finish = string_end(chars, i, raw: false) || chars.size
         append_range(result, chars, i, finish, mask_literals)
         i = finish
       elsif chars[i] == '/' && chars[i + 1]? == '/'
@@ -74,7 +74,29 @@ module Noir::DartComments
     i
   end
 
-  private def self.string_end(chars : Array(Char), quote_index : Int32, raw : Bool) : Int32
+  # Adjacent string literals form one value, even with different delimiters.
+  # Callers may pass the remainder of a route declaration after the value.
+  def self.leading_string(text : String) : String?
+    chars = text.strip.chars
+    pos = 0
+    value = String::Builder.new
+    loop do
+      raw = raw_string_prefix?(chars, pos)
+      pos += 1 if raw
+      quote = chars[pos]?
+      break unless quote?(quote)
+      width = chars[pos + 1]? == quote && chars[pos + 2]? == quote ? 3 : 1
+      finish = string_end(chars, pos, raw) || return
+      (pos + width...finish - width).each { |i| value << chars[i] }
+      pos = finish
+      while chars[pos]?.try(&.whitespace?)
+        pos += 1
+      end
+    end
+    value.to_s if pos > 0
+  end
+
+  private def self.string_end(chars : Array(Char), quote_index : Int32, raw : Bool) : Int32?
     quote = chars[quote_index]
     triple = chars[quote_index + 1]? == quote && chars[quote_index + 2]? == quote
     i = quote_index + (triple ? 3 : 1)
@@ -97,7 +119,7 @@ module Noir::DartComments
       i += 1
     end
 
-    chars.size
+    nil
   end
 
   private def self.interpolation_end(chars : Array(Char), start : Int32) : Int32
@@ -106,9 +128,9 @@ module Noir::DartComments
 
     while i < chars.size
       if raw_string_prefix?(chars, i)
-        i = string_end(chars, i + 1, raw: true)
+        i = string_end(chars, i + 1, raw: true) || chars.size
       elsif quote?(chars[i])
-        i = string_end(chars, i, raw: false)
+        i = string_end(chars, i, raw: false) || chars.size
       elsif chars[i] == '/' && chars[i + 1]? == '/'
         i += 2
         while i < chars.size && chars[i] != '\n'
