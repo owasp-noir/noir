@@ -1,6 +1,6 @@
 # Any() expands to all seven HTTP methods for /health.
 fixture: fixtures/go/hertz/
-counts: {techs: 1, endpoints: 15}
+counts: {techs: 1, endpoints: 16}
 endpoints:
   - url: "/ping"
     method: "GET"
@@ -47,3 +47,4 @@ endpoints:
     method: "OPTIONS"
   - url: "/health"
     method: "HEAD"
+  - {url: "/public/index.html", method: "HEAD"}

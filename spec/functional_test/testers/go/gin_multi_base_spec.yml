@@ -1,5 +1,5 @@
 fixture: fixtures/go/gin_multi_base/
-counts: {techs: 1, endpoints: 4}
+counts: {techs: 1, endpoints: 6}
 options:
   base: ["./spec/functional_test/fixtures/go/gin_multi_base/service_a", "./spec/functional_test/fixtures/go/gin_multi_base/service_b"]
 endpoints:
@@ -11,3 +11,5 @@ endpoints:
     method: "GET"
   - url: "/assets/b.txt"
     method: "GET"
+  - {url: "/assets/a.txt", method: "HEAD"}
+  - {url: "/assets/b.txt", method: "HEAD"}

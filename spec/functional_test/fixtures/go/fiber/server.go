@@ -40,6 +40,7 @@ func main() {
 	})
 
 	app.Static("/", "/public")
+	v1.Static("/assets", "./public")
 
 	// Test additional HTTP methods
 	app.Put("/update-put", func(c *fiber.Ctx) error {

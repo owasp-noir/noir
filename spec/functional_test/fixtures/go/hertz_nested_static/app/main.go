@@ -13,5 +13,7 @@ func main() {
 		ctx.JSON(200, "pong")
 	})
 	h.Static("/static", "./public")
+	h.Group("/v1").Static("/docs", "./public")
+	h.Group("/v2").StaticFile("/readme", "public/ok.txt")
 	h.Spin()
 }

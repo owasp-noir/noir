@@ -9,6 +9,8 @@ module Analyzer::Go
     # Struct field types that hold a router (`s.app.Get(...)`).
     ROUTER_TYPES = {IMPORT_MARKER => %w[App Router Group]}
 
+    STATIC_METHODS = %w[Static]
+
     def analyze
       # Source Analysis
       public_dirs = [] of (Hash(String, String))
@@ -53,7 +55,11 @@ module Analyzer::Go
         ts_routes = Noir::TreeSitterGoRouteExtractor.extract_routes(
           content, cross_file_groups, handle_method: "Add",
           closure_group_methods: ["Route"], mount_methods: ["Mount"],
-          router_fields: receivers, mounted_apps: mounted_apps[path]?)
+          router_fields: receivers, mounted_apps: mounted_apps[path]?, static_methods: STATIC_METHODS)
+        expand_builders = router_builder_expansions(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups)
+        expand_builders += router_wrapper_expansions(content, path, wrappers, expand_builders) unless wrappers.empty?
+        suppress_ranges = expand_builders.map { |_, rb, _| rb.start_row..rb.end_row }
+        take_static_mounts(ts_routes, path, public_dirs, suppress_ranges)
         routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
         ts_routes.each do |r|
           routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route
@@ -61,9 +67,6 @@ module Analyzer::Go
         end
 
         named = go_named_handler(content, path, ts_routes, named_scope)
-        expand_builders = router_builder_expansions(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups)
-        expand_builders += router_wrapper_expansions(content, path, wrappers, expand_builders) unless wrappers.empty?
-        suppress_ranges = expand_builders.map { |_, rb, _| rb.start_row..rb.end_row }
 
         # Resolve 1-hop callees for every route (see Gin).
         route_offsets = ts_routes.map(&.offset).to_set
@@ -79,11 +82,6 @@ module Analyzer::Go
           imported_functions: import_path_function_bodies,
           imported_methods: import_path_method_bodies
         )
-
-        # `app.Static("/url", "./dir")`.
-        Noir::TreeSitterGoRouteExtractor.extract_simple_statics(content).each do |sp|
-          public_dirs << static_dir_entry(path, sp.url_prefix, sp.disk_path)
-        end
 
         # The lines credited to `last_endpoint` since its route, read as one
         # body when the next route starts (or the file ends).
@@ -121,14 +119,15 @@ module Analyzer::Go
         end
         add_fiber_body_params(segment, path, [last_endpoint], named_scope.structs)
 
-        expand_router_builders(content, path, expand_builders, callees_by_route, named, "Add") do |line, ep|
+        expand_router_builders(content, path, expand_builders, callees_by_route, named, "Add",
+          static_methods: STATIC_METHODS, public_dirs: public_dirs) do |line, ep|
           add_fiber_param_patterns(line, ep)
         end
 
         named.each_bound_body { |file, body_lines, eps| add_fiber_body_params(body_lines, file, eps, named_scope.structs) }
       end
 
-      resolve_public_dirs(public_dirs)
+      resolve_public_dirs(public_dirs, STATIC_GET_HEAD)
 
       result
     end

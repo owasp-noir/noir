@@ -1,20 +1,22 @@
 # Part of Noir::TreeSitterGoRouteExtractor: static-file registrations (gin/goyave/mux, http.Dir).
 module Noir
   module TreeSitterGoRouteExtractor
-    # `<router>.<method_name>("/prefix", "./dir", ...)`. The first two
-    # string args are taken as `(url_prefix, disk_path)`. Covers the
-    # Gin/Echo/Fiber/Hertz/GoZero shape.
-    def extract_simple_statics(source : String, method_name : String = "Static") : Array(StaticPath)
-      results = [] of StaticPath
-      Noir::TreeSitter.parse_go(source) do |root|
-        Noir::TreeSitter.walk(root) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "call_expression"
-          if sp = decode_simple_static(node, source, method_name)
-            results << sp
-          end
-        end
+    record StaticMethods, methods : Array(String), values : Hash(String, String) = Hash(String, String).new
+
+    # Literal mounts need no second lookup table. For expressions, resolve
+    # locals at this use, falling back only to package constants and seeded
+    # qualified names. Another handler's local must never select a directory.
+    private def static_argument(arg, source, values, strings) : String?
+      case Noir::TreeSitter.node_type(arg)
+      when "interpreted_string_literal", "raw_string_literal"
+        return decode_string_literal(arg, source)
       end
-      results
+      if values.empty?
+        values.merge!(collect_package_string_constants(tree_root(arg), source))
+        strings.each { |key, value| values[key] = value if key.includes?('.') }
+        values[LEXICAL_BINDINGS] = ""
+      end
+      string_expr_text(arg, source, values)
     end
 
     # Goyave-style `<router>.Static(&fs, "/prefix", false)`: the first
@@ -49,38 +51,6 @@ module Noir
         end
       end
       results
-    end
-
-    # Decode `<router>.<method_name>("/prefix", "./dir", ...)`. The legacy
-    # path extractor also stripped leading `./` and collapsed repeated
-    # slashes in the disk path; we reproduce that here to stay
-    # byte-compatible with downstream `resolve_public_dirs` behaviour.
-    private def decode_simple_static(call : LibTreeSitter::TSNode,
-                                     source : String,
-                                     method_name : String) : StaticPath?
-      function = Noir::TreeSitter.field(call, "function")
-      return unless function
-      return unless Noir::TreeSitter.node_type(function) == "selector_expression"
-      field = Noir::TreeSitter.field(function, "field")
-      return unless field
-      return unless Noir::TreeSitter.node_text(field, source) == method_name
-
-      args = Noir::TreeSitter.field(call, "arguments")
-      return unless args
-
-      strings = [] of String
-      Noir::TreeSitter.each_named_arg(args) do |arg|
-        case Noir::TreeSitter.node_type(arg)
-        when "interpreted_string_literal", "raw_string_literal"
-          strings << decode_string_literal(arg, source)
-          break if strings.size >= 2
-        end
-      end
-      return if strings.size < 2
-
-      url_prefix = strings[0]
-      disk_path = strings[1].gsub(%r{//+}, "/")
-      StaticPath.new(url_prefix, disk_path, Noir::TreeSitter.node_start_row(call))
     end
 
     # Decode goyave-style `<router>.Static(&fs, "/prefix", false)` — the

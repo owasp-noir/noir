@@ -1,7 +1,12 @@
 fixture: fixtures/go/hertz_nested_static/
-counts: {techs: 1, endpoints: 2}
+counts: {techs: 1, endpoints: 7}
 endpoints:
   - url: "/ping"
     method: "GET"
   - url: "/static/ok.txt"
     method: "GET"
+  - {url: "/v1/docs/ok.txt", method: "GET"}
+  - {url: "/v2/readme", method: "GET"}
+  - {url: "/static/ok.txt", method: "HEAD"}
+  - {url: "/v1/docs/ok.txt", method: "HEAD"}
+  - {url: "/v2/readme", method: "HEAD"}

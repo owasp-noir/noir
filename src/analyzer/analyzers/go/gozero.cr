@@ -65,13 +65,14 @@ module Analyzer::Go
         routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
         callees_by_route = Hash(Int32, Array(Tuple(String, String, Int32))).new
         if go_file
-          Noir::TreeSitterGoRouteExtractor.extract_routes(content).each do |r|
+          Noir::TreeSitterGoRouteExtractor.extract_routes(content, static_methods: %w[Static]).each do |r|
+            if r.static_disk_path
+              collect_static_mount(r, path, public_dirs, result)
+              next
+            end
             next unless r.raw_path.starts_with?("/")
             routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route
             routes_by_line[r.line] << r
-          end
-          Noir::TreeSitterGoRouteExtractor.extract_simple_statics(content).each do |sp|
-            public_dirs << static_dir_entry(path, sp.url_prefix, sp.disk_path)
           end
 
           # go-zero's canonical generated `routes.go`:

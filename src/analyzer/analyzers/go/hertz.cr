@@ -19,6 +19,9 @@ module Analyzer::Go
     ROUTER_TYPES = {"github.com/cloudwego/hertz/pkg/app/server" => %w[Hertz],
                     "github.com/cloudwego/hertz/pkg/route"      => %w[Engine RouterGroup IRouter IRoutes]}
 
+    STATIC_METHODS = %w[Static StaticFile]
+    ROUTE_METHODS  = ["Handle"] + STATIC_METHODS
+
     def analyze
       package_groups, file_contents = collect_package_groups_ts(import_marker: IMPORT_MARKER)
       # Pre-pass for cross-file identifier-handler resolution (see Gin).
@@ -38,7 +41,7 @@ module Analyzer::Go
         content = file_contents[path]?
         next unless content
         dir = File.dirname(path)
-        next unless framework_route_source_candidate?(content, dir, framework_dirs, ["Handle", "Static"])
+        next unless framework_route_source_candidate?(content, dir, framework_dirs, ROUTE_METHODS)
         file_endpoints = [] of Endpoint
         file_public_dirs = [] of Hash(String, String)
         lines = GoEngine.strip_comments(content).lines
@@ -50,11 +53,14 @@ module Analyzer::Go
         # behaviour.
         receivers, cross_file_groups = file_router_receivers(router_fields, path, content, ts_groups_for_directory(package_groups, dir))
         ts_routes = Noir::TreeSitterGoRouteExtractor.extract_routes(content, cross_file_groups, handle_method: "Handle",
-          router_fields: receivers)
-          .select { |route| HTTP_METHODS_ALLOWED.includes?(route.verb) }
+          router_fields: receivers, static_methods: STATIC_METHODS)
         # A helper's routes on a group no call site gave a readable prefix (#3567).
-        unread = unread_builder_routes(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups, "Handle")
+        unread = unread_builder_routes(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups, "Handle", static_methods: STATIC_METHODS)
         ts_routes.map! { |r| unread.includes?({r.line, r.path}) ? r.unresolve_prefix! : r } unless unread.empty?
+        expand_builders = router_builder_expansions(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups)
+        suppress_ranges = expand_builders.map { |_, rb, _| rb.start_row..rb.end_row }
+        take_static_mounts(ts_routes, path, file_public_dirs, suppress_ranges, into: file_endpoints)
+        ts_routes.select! { |route| HTTP_METHODS_ALLOWED.includes?(route.verb) }
         routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
         ts_routes.each do |r|
           routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route
@@ -62,8 +68,6 @@ module Analyzer::Go
         end
 
         named = go_named_handler(content, path, ts_routes, named_scope)
-        expand_builders = router_builder_expansions(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups)
-        suppress_ranges = expand_builders.map { |_, rb, _| rb.start_row..rb.end_row }
 
         # Resolve 1-hop callees for every route (see Gin).
         route_offsets = ts_routes.map(&.offset).to_set
@@ -76,11 +80,6 @@ module Analyzer::Go
           external_fns,
           imported_functions: import_path_function_bodies
         )
-
-        # `h.Static("/url", "./dir")`.
-        Noir::TreeSitterGoRouteExtractor.extract_simple_statics(content).each do |sp|
-          file_public_dirs << static_dir_entry(path, sp.url_prefix, sp.disk_path)
-        end
 
         each_route_line(lines, routes_by_line) do |line, index, ts_hits|
           # Expanded router-builder bodies are emitted below with their
@@ -123,7 +122,8 @@ module Analyzer::Go
           add_hertz_param_patterns(line, last_endpoint)
         end
 
-        expand_router_builders(content, path, expand_builders, callees_by_route, named, "Handle", file_endpoints) do |line, ep|
+        expand_router_builders(content, path, expand_builders, callees_by_route, named, "Handle", file_endpoints,
+          static_methods: STATIC_METHODS, public_dirs: file_public_dirs) do |line, ep|
           add_hertz_param_patterns(line, ep)
         end
 
@@ -132,7 +132,7 @@ module Analyzer::Go
       end
 
       per_file.each { |file_endpoints, _| result.concat(file_endpoints) }
-      resolve_public_dirs(per_file.flat_map(&.[1]))
+      resolve_public_dirs(per_file.flat_map(&.[1]), STATIC_GET_HEAD)
 
       result
     end

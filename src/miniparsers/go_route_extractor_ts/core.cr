@@ -201,6 +201,9 @@ module Noir
       # The file the route is registered in when that is not the walked
       # source: a route helper declared in another file (see `RouteHelperIndex#external`).
       property file : String? = nil
+      # The second positional argument of a static registration. Keep it
+      # with the URL even when two mounts share a line and a relative path.
+      property static_disk_path : String? = nil
       # 0-based row where the last handler argument starts (an inline
       # closure is declared there), when the decoder records it.
       property handler_row : Int32? = nil
@@ -260,6 +263,7 @@ module Noir
         placed.prefix_heuristic = true if prefix_heuristic?
         placed.handler_row = @handler_row
         placed.file = @file
+        placed.static_disk_path = @static_disk_path
         placed
       end
 
@@ -299,7 +303,7 @@ module Noir
       # with `append(mw, h)...` spreads flattened. Decoders that don't
       # record them fall back to the single `handler`.
       def handler_args : Array(String)
-        @handler_args.empty? ? [@handler] : @handler_args
+        @handler_args.empty? && !@static_disk_path ? [@handler] : @handler_args
       end
     end
 
@@ -477,9 +481,10 @@ module Noir
         end
 
         declarers = DeclarerCache.new
+        statics = StaticMethods.new(static_methods) unless static_methods.empty?
         decode = ->(node : LibTreeSitter::TSNode, values : Hash(String, String)) do
           found = [] of Route
-          if verb_calls && (route = decode_verb_call(node, source, group_prefixes, extra_verbs, group_method, group_aliases, values, closure_groups, literal_join, declarers, router_fields, static_methods))
+          if verb_calls && (route = decode_verb_call(node, source, group_prefixes, extra_verbs, group_method, group_aliases, values, closure_groups, literal_join, declarers, router_fields, statics))
             found << route
           elsif handle_method && (route = decode_handle_call(node, source, group_prefixes, handle_method, group_method, group_aliases, values, router_fields, method_reader))
             found << route
@@ -495,8 +500,15 @@ module Noir
         end
         string_calls = StringRangeCalls.new
         tables = collect_table_loops(root, source, string_values, string_calls)
+        # Reuse a group check only within the same statement list and
+        # until the next possible binding change in the pre-order walk.
+        static_bindings = Hash({UInt32, String}, Bool).new unless static_methods.empty? || group_prefixes.empty?
         Noir::TreeSitter.walk(root) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "call_expression"
+          kind = Noir::TreeSitter.node_type(node)
+          if static_bindings && !static_bindings.empty? && {"short_var_declaration", "assignment_statement", "var_spec"}.includes?(kind)
+            static_bindings.clear
+          end
+          next unless kind == "call_expression"
           found = decode_string_range(node, string_values, string_calls) { |values| decode.call(node, values) }
           if found.empty? && mux_helpers && mux_closures
             found = mux_forwarded_routes(node, source, group_prefixes, string_values, mux_helpers, mux_closures)
@@ -513,7 +525,11 @@ module Noir
             end
             route
           end unless conflicting.empty?
-          found.map! { |route| mark_unbound_static(route, node, root, source, declarations, group_prefixes, external_groups, static_methods, package_sources) } unless static_methods.empty?
+          if static_bindings
+            found.map! do |route|
+              mark_unbound_static(route, node, root, source, declarations, group_prefixes, external_groups, package_sources, static_bindings)
+            end
+          end
           if mounted_apps && !mounted_apps.empty?
             found.map! { |route| remount(route, node, source, group_prefixes, mounted_apps) }
           end
@@ -532,17 +548,24 @@ module Noir
     # of the package (`package_sources`) binds the name at all.
     private def mark_unbound_static(route : Route, node : LibTreeSitter::TSNode, root : LibTreeSitter::TSNode,
                                     source : String, declarations : Hash(UInt32, String), groups : Hash(String, String),
-                                    external : Hash(String, String), static_methods : Array(String),
-                                    package_sources : Array(String)) : Route
+                                    external : Hash(String, String),
+                                    package_sources : Array(String), bindings : Hash({UInt32, String}, Bool)) : Route
       name = route.router_name
-      return route unless static_methods.any? { |m| m.upcase == route.verb } && (prefix = groups[name]?)
-      if local = Noir::GoBinding.local(name, node, source)
-        return route if !local.parameter && declarations[LibTreeSitter.ts_node_start_byte(local.declaration)]? == prefix
-      elsif external.fetch(name, prefix) == prefix && only_group_bindings?(name, prefix, root, source, declarations) &&
+      return route unless route.static_disk_path && (prefix = groups[name]?)
+      parent = Noir::TreeSitter.parent(node)
+      scope = if parent && Noir::TreeSitter.node_type(parent) == "expression_statement"
+                Noir::TreeSitter.parent(parent)
+              end
+      key = {LibTreeSitter.ts_node_start_byte(scope || node), name}
+      bound = bindings.put_if_absent(key) do
+        if local = Noir::GoBinding.local(name, node, source)
+          !local.parameter && declarations[LibTreeSitter.ts_node_start_byte(local.declaration)]? == prefix
+        else
+          external.fetch(name, prefix) == prefix && only_group_bindings?(name, prefix, root, source, declarations) &&
             package_sources.none? { |other| binds_name?(name, other) }
-        return route
+        end
       end
-      route.prefix_heuristic = true
+      route.prefix_heuristic = true unless bound
       route
     end
 
@@ -1346,6 +1369,7 @@ module Noir
             end
           end
           declarers = DeclarerCache.new
+          statics = StaticMethods.new(static_methods) unless static_methods.empty?
           string_calls = StringRangeCalls.new
           tables = collect_table_loops(root, source, string_values, string_calls)
           Noir::TreeSitter.walk(body) do |node|
@@ -1353,7 +1377,7 @@ module Noir
             decode = ->(values : Hash(String, String)) do
               if handlefunc_methods
                 chained.includes?(node_key(node)) ? [] of Route : decode_handlefunc_methods_call(node, source, group_prefixes, values, subrouters)
-              elsif route = decode_verb_call(node, source, group_prefixes, [] of String, group_method, [] of String, values, literal_join: literal_join, declarers: declarers, static_methods: static_methods)
+              elsif route = decode_verb_call(node, source, group_prefixes, [] of String, group_method, [] of String, values, literal_join: literal_join, declarers: declarers, statics: statics)
                 [route]
               elsif handle_method && (route = decode_handle_call(node, source, group_prefixes, handle_method, string_values: values))
                 [route]
@@ -2279,7 +2303,7 @@ module Noir
                                  literal_join : Bool = false,
                                  declarers : DeclarerCache = DeclarerCache.new,
                                  router_fields : Set(String) = Set(String).new,
-                                 static_methods : Array(String) = [] of String) : Route?
+                                 statics : StaticMethods? = nil) : Route?
       function = Noir::TreeSitter.field(call, "function")
       return unless function
       return unless Noir::TreeSitter.node_type(function) == "selector_expression"
@@ -2289,10 +2313,22 @@ module Noir
       return unless operand && field
 
       verb = Noir::TreeSitter.node_text(field, source)
-      static = static_methods.includes?(verb)
+      static = statics if statics && statics.methods.includes?(verb)
       return unless static || HTTP_VERB_METHODS.includes?(verb) || extra_verbs.includes?(verb)
 
       router_info = router_operand_info(operand, source, groups, group_method, group_aliases, string_values, router_fields)
+      # Preserve unprefixed mounts on imported fields or constructors
+      # whose return type is unavailable in this package.
+      if static && !router_info
+        case Noir::TreeSitter.node_type(operand)
+        when "selector_expression"
+          member = Noir::TreeSitter.field(operand, "field") || return
+          return if NON_ROUTER_OPERANDS.includes?(Noir::TreeSitter.node_text(member, source))
+          router_info = {Noir::TreeSitter.node_text(operand, source), ""}
+        when "call_expression"
+          router_info = {Noir::TreeSitter.node_text(operand, source), ""}
+        end
+      end
       return unless router_info
       router_name, chain_prefix = router_info
       # Reject known non-router operands so call shapes like
@@ -2309,13 +2345,26 @@ module Noir
       return unless args
 
       raw_path = nil
+      disk_path = nil
       unread = false
       handler_text = ""
       handler_row = nil
       handler_args = [] of String
       arg_index = 0
       Noir::TreeSitter.each_named_arg(args) do |arg|
-        if arg_index == 0
+        if static
+          # A filesystem or middleware argument cannot stand in for a
+          # missing URL or directory. Neither one is a route handler.
+          value = static_argument(arg, source, static.values, string_values) || return
+          return if value.includes?('\0')
+          if arg_index == 0
+            raw_path = value
+          else
+            return if value.empty?
+            disk_path = value.squeeze('/')
+            break
+          end
+        elsif arg_index == 0
           # Only the first positional argument is a route path. A later string may belong
           # to an unrelated call such as `cache.Put(ctx, "key", val)`.
           raw_path = route_path_text(arg, source, string_values)
@@ -2351,7 +2400,8 @@ module Noir
       #     path; the lookup helpers take a single string and nothing
       #     else.
       return if raw_path.includes?("://")
-      return if handler_text.empty? && !static
+      return if static && !disk_path
+      return if !static && handler_text.empty?
 
       # A closure-scoped group binding (Iris `PartyFunc("/x",
       # func(p){...})`) takes precedence over the flat group map: the
@@ -2389,6 +2439,7 @@ module Noir
         prefix_unresolved: unread,
       )
       route.handler_row = handler_row
+      route.static_disk_path = disk_path
       route
     end
 
@@ -3389,6 +3440,7 @@ module Noir
           io << route.verb << '\0'
           io << route.path << '\0'
           io << route.handler << '\0'
+          io << route.static_disk_path << '\0' if route.static_disk_path
           route.query_params.each do |param|
             io << param << '\0'
           end
@@ -3460,7 +3512,7 @@ module Noir
           right_text
         end
       when "parenthesized_expression"
-        child = Noir::TreeSitter.first_named_child(node)
+        child = Noir::TreeSitter.first_named_arg(node)
         child ? string_expr_text(child, source, values, depth + 1, partial) : nil
       when "selector_expression"
         if values.has_key?(BOUND_SELECTORS) && (bound = values[selector_binding_key(node)]?)
