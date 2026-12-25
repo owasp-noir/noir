@@ -1,3 +1,4 @@
+require "../../../miniparsers/go_context_reads"
 require "../../engines/go_engine"
 
 module Analyzer::Go
@@ -139,7 +140,9 @@ module Analyzer::Go
         end
         builder_bodies.each_value { |(ep, body_lines)| add_echo_body_params(body_lines, path, [ep], resolver) }
 
-        named.each_attribution { |line, ep| add_echo_param_patterns(line, ep) }
+        named.each_target_body do |_, body_lines, eps, middleware|
+          Noir::GoContextReads.apply(body_lines, eps, :echo, middleware)
+        end
         named.each_bound_body(direct_only: true) { |file, body_lines, eps| add_binding_params(body_lines, file, eps, resolver) }
       end
 
@@ -149,52 +152,8 @@ module Analyzer::Go
     end
 
     private def add_echo_body_params(lines, file, eps, resolver)
-      lines.each { |line| eps.each { |ep| add_echo_param_patterns(line, ep) } }
+      Noir::GoContextReads.apply(lines, eps, :echo)
       add_binding_params(lines, file, eps, resolver)
-    end
-
-    private def add_echo_param_patterns(line : String, ep : Endpoint)
-      if line.includes?("Param(") || line.includes?("FormValue(") || line.includes?("FormFile(")
-        # Every accessor on the line (`f(c.QueryParam("a"), c.QueryParam("b"))`).
-        line.scan(ACCESSOR_RE) do |m|
-          param = Param.new(m[2].gsub("\"", "").strip, "", ACCESSOR_TYPES[m[1]])
-          # `FormValue` is net/http's: the body is parsed only for POST, PUT
-          # and PATCH, so on any other method it reads the query string.
-          param.param_type = "query" if m[1] == "FormValue" && !FORM_BODY_METHODS.includes?(ep.method)
-          # A shared helper may read a path variable this route has no slot for.
-          if param.param_type != "path" || ep.url.includes?(param.name == "*" ? "*" : ":#{param.name}")
-            add_param_to_endpoint(param, ep)
-          end
-        end
-      end
-      # `c.QueryParams().Get("from")`, `c.Request().URL.Query()["id"]`.
-      Noir::GoRequestParamExtractor.query_params(line).each { |param| add_param_to_endpoint(param, ep) }
-
-      Noir::GoRequestParamExtractor.header_params(line).each { |header| add_param_to_endpoint(header, ep) }
-
-      if line.includes?("Cookie(") &&
-         !line.includes?("Header.Get") && !line.includes?("Query().Get") &&
-         !line.includes?("Request().Header.Get")
-        match = line.match(/Cookie\(\s*\"(.*)\"\s*\)/)
-        if match
-          add_param_to_endpoint(Param.new(match[1], "", "cookie"), ep)
-        end
-      end
-    end
-
-    FORM_BODY_METHODS = %w[POST PUT PATCH]
-
-    ACCESSOR_RE    = /\b(QueryParam|FormValue|FormFile|Param)\s*\(([^()]*)\)/
-    ACCESSOR_TYPES = {"QueryParam" => "query", "FormValue" => "form", "FormFile" => "form", "Param" => "path"}
-
-    # The accessor's own argument, so one nested in another call
-    # (`c.String(200, c.QueryParam("color"))`) still resolves.
-    # `c.Param("id")` is Echo's path-variable accessor (`:id` segments).
-    def get_param(line : String) : Param
-      if m = line.match(ACCESSOR_RE)
-        return Param.new(m[2].gsub("\"", "").strip, "", ACCESSOR_TYPES[m[1]])
-      end
-      Param.new("", "", "")
     end
   end
 end

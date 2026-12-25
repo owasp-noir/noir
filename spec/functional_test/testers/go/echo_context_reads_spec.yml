@@ -1,0 +1,30 @@
+fixture: fixtures/go/echo_context_reads/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/inline"
+    method: "GET"
+    params:
+      - {name: "selector", type: "query"}
+      - {name: "raw", type: "query"}
+      - {name: 'say"hi', type: "query"}
+      - {name: "q", type: "query"}
+      - {name: "X-Check", type: "header"}
+      - {name: "X-Many", type: "header"}
+  - url: "/shared"
+    method: "GET"
+    params:
+      - {name: "mixed", type: "query"}
+      - {name: "first", type: "cookie"}
+      - {name: "X-Trace", type: "header"}
+      - {name: "second", type: "cookie"}
+      - {name: "flag", type: "query"}
+      - {name: "ids", type: "query"}
+  - url: "/shared"
+    method: "POST"
+    params:
+      - {name: "mixed", type: "form"}
+      - {name: "first", type: "cookie"}
+      - {name: "X-Trace", type: "header"}
+      - {name: "second", type: "cookie"}
+      - {name: "flag", type: "query"}
+      - {name: "ids", type: "query"}

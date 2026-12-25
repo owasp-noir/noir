@@ -890,28 +890,34 @@ class Noir::GoNamedHandler
     end
   end
 
+  # Body-aware readers can check path slots after decoding a key. Keep
+  # middleware shared here, including reads that span multiple lines.
+  def each_target_body(direct_only : Bool = false, & : String, Array(String), Array(Endpoint), Bool ->)
+    @lines.each do |key, lines|
+      eps = (direct_only ? @direct_targets : @targets)[key]? || next
+      yield key[0], lines, eps, @middleware_keys.includes?(key)
+    end
+  end
+
   # Yields each bound body's file and lines with the endpoints routed to it.
   # A middleware body is yielded once per endpoint, with path reads the URL
   # does not slot removed, so a shared `c.Params("userId")` is not a path
   # param of `/v1/users/`.
   def each_bound_body(direct_only : Bool = false, & : String, Array(String), Array(Endpoint) ->)
-    @lines.each do |key, lines|
-      eps = (direct_only ? @direct_targets : @targets)[key]? || next
-      if @middleware_keys.includes?(key)
+    each_target_body(direct_only) do |file, lines, eps, middleware|
+      if middleware
         eps.each do |ep|
-          yield key[0], lines.map { |line| scrub_unslotted_path_reads(line, ep.url) }, [ep]
+          yield file, lines.map { |line| scrub_unslotted_path_reads(line, ep.url) }, [ep]
         end
       else
-        yield key[0], lines, eps
+        yield file, lines, eps
       end
     end
   end
 
   # Yields every claimed line with each endpoint routed to its handler.
   def each_attribution(& : String, Endpoint ->)
-    @lines.each do |key, lines|
-      next unless eps = @targets[key]?
-      middleware = @middleware_keys.includes?(key)
+    each_target_body do |_, lines, eps, middleware|
       lines.each do |line|
         eps.each do |ep|
           yield middleware ? scrub_unslotted_path_reads(line, ep.url) : line, ep

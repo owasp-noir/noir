@@ -1,3 +1,4 @@
+require "../../../miniparsers/go_context_reads"
 require "../../engines/go_engine"
 
 module Analyzer::Go
@@ -177,7 +178,9 @@ module Analyzer::Go
         end
         builder_bodies.each_value { |(ep, body_lines)| add_gin_body_params(body_lines, path, [ep], resolver) }
 
-        named.each_attribution { |line, ep| add_gin_param_patterns(line, ep) }
+        named.each_target_body do |_, body_lines, eps, middleware|
+          Noir::GoContextReads.apply(body_lines, eps, :gin, middleware)
+        end
         named.each_bound_body(direct_only: true) { |file, body_lines, eps| add_binding_params(body_lines, file, eps, resolver) }
       end
 
@@ -187,32 +190,8 @@ module Analyzer::Go
     end
 
     private def add_gin_body_params(lines, file, eps, resolver)
-      lines.each { |line| eps.each { |ep| add_gin_param_patterns(line, ep) } }
+      Noir::GoContextReads.apply(lines, eps, :gin)
       add_binding_params(lines, file, eps, resolver)
-    end
-
-    private def add_gin_param_patterns(line : String, target : Endpoint)
-      line.scan(ACCESSOR_RE) { |m| add_param_to_endpoint(Param.new(m[2], "", accessor_type(m[1])), target) }
-      # `c.Cookie("name")`, and the stdlib request behind the context
-      # (`c.Request.URL.Query().Get("q")`, `c.Request.Header.Get("X")`).
-      Noir::GoRequestParamExtractor.line_params(line, target.method).each { |param| add_param_to_endpoint(param, target) }
-    end
-
-    # The context's readers, every one on the line: `Query` with its
-    # `Default` / `Get` / `Array` / `Map` forms, the same `PostForm` family,
-    # `FormFile`, `GetHeader` and `Param`.
-    ACCESSOR_RE = /\.((?:Default|Get)?Query(?:Array|Map)?|(?:Default|Get)?PostForm(?:Array|Map)?|FormFile|GetHeader|Param)\s*\(\s*"([^"]*)"/
-
-    private def accessor_type(accessor : String) : String
-      if accessor.includes?("Query")
-        "query"
-      elsif accessor == "GetHeader"
-        "header"
-      elsif accessor == "Param"
-        "path"
-      else
-        "form"
-      end
     end
   end
 end
