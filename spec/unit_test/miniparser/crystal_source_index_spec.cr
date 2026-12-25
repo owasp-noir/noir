@@ -57,4 +57,24 @@ describe Noir::CrystalSourceIndex do
     index.rows.should eq [2, 6, 7, 8]
     index.body(1, true).should eq({"  show()", 7})
   end
+
+  it "recognizes heredoc markers only in code and keeps subsequent routes" do
+    index = Noir::CrystalSourceIndex.new(<<-SOURCE)
+      doc = %q{
+        example = <<-FAKE
+      }
+      text = "
+        get '/ghost' do
+        end
+      "
+      notes = {"한글", <<-FIRST, <<-SECOND}
+      %q{
+      FIRST
+      get "/example" do
+      SECOND
+      get "/real" do; show(); end
+      SOURCE
+    index.lines.compact_map { |line| Noir::CrystalSourceIndex.literal_call(line, ["get"]) }.should eq [{"get", "/real"}]
+    index.rows.last.should eq 13
+  end
 end
