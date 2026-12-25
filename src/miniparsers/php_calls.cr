@@ -82,6 +82,28 @@ class Noir::PhpBlockParser
     text((start + 1)...(stop - 1))
   end
 
+  # Only route arguments accept concatenations. Consume the entire expression
+  # so a dynamic suffix cannot turn a path into a shorter, static endpoint.
+  def route_literal(span : Span?) : String?
+    return unless span
+    pos = span.begin
+    parts = String::Builder.new
+    loop do
+      index = @lexer.spans.bsearch_index { |(_, start, _)| start >= pos } || return
+      kind, start, stop = @lexer.spans[index]
+      return unless kind == :string && start == pos && stop <= span.end
+      return literal(span) if start == span.begin && stop == span.end
+      value = literal(start...stop) || return
+      return if text(start...(start + 1)) == "\"" && value.matches?(/\$(?:\w|\{)/)
+      parts << value
+      pos = skip_blank(stop, span.end)
+      break if pos == span.end
+      return unless @m[pos] == '.'
+      pos = skip_blank(pos + 1, span.end)
+    end
+    parts.to_s
+  end
+
   def array_body(span : Span) : Span?
     pos = span.begin
     pos = skip_blank(pos + 5, span.end) if kw?(pos, "array")

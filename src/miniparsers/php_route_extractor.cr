@@ -35,10 +35,10 @@ class Noir::PhpRouteExtractor
           next
         end
         attributes = call.argument(0, "pattern", "attributes", "prefix")
-        prefix = parser.literal(attributes)
+        prefix = parser.route_literal(attributes)
         unless prefix
           entry = parser.entries(attributes).find { |item| parser.literal(item.key) == "prefix" }
-          prefix = entry.try { |item| parser.literal(item.value) }
+          prefix = entry.try { |item| parser.route_literal(item.value) }
         end
         groups << {closure.stop, prefix.to_s}
         skip_to = closure.body.begin
@@ -49,7 +49,7 @@ class Noir::PhpRouteExtractor
       next unless methods.includes?(verb)
       verbs = multiple ? parser.strings(call.argument(0, "methods", "method")).map(&.upcase).uniq! : [verb]
       pos = multiple ? 1 : 0
-      path = parser.literal(call.argument(pos, "pattern", "uri", "rule", "path", "name", "route")) || next
+      path = parser.route_literal(call.argument(pos, "pattern", "uri", "rule", "path", "name", "route")) || next
       handler = call.argument(pos + 1, "callable", "action", "handler", "route", "controller") || next
       closure = parser.closure(handler)
       routes << Route.new(call, path, verbs, groups.map(&.last), @offsets.line(call.start),
