@@ -17,3 +17,14 @@ async def decoded():
     copied = data
     data = {}
     return copied["email"], data.get("local")
+
+
+@app.post("/nested")
+async def nested():
+    details = (await request.get_json()).get("details")
+    return details.get("inner")
+
+
+@app.get("/walrus")
+async def walrus():
+    return (args := request.args).get("first"), args["second"]

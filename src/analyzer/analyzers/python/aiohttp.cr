@@ -386,12 +386,12 @@ module Analyzer::Python
     end
 
     REQUEST_TYPES = {"match_info" => "path", "query" => "query", "headers" => "header", "cookies" => "cookie",
-                     "json()" => "json", "post()" => "form"}
+                     "json()" => "json", "post()" => "form", "rel_url.query" => "query"}
 
     private def extract_request_params(body : ::String, method : ::String, request_expr : ::String = "request") : Array(Param)
-      params = Noir::PythonRequestFields.extract(body, request_expr, REQUEST_TYPES)
-      params.concat(Noir::PythonRequestFields.extract(body, "#{request_expr}.rel_url", {"query" => "query"}))
+      return [] of Param unless body.includes?(request_expr)
       syntax = Noir::PythonSourceIndex.parse(body)
+      params = Noir::PythonRequestFields.extract(syntax, request_expr, REQUEST_TYPES)
       {"json" => "json", "post" => "form"}.each do |name, type|
         next unless syntax.calls.any? { |call| call.receiver == request_expr && call.name == name }
         next if syntax.assignments.any? { |assignment| assignment.receiver == "#{request_expr}.#{name}()" }

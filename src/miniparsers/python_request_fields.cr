@@ -6,20 +6,24 @@ module Noir::PythonRequestFields
 
   private alias Binding = (String | Array(String))?
   private alias State = Hash(String, Binding)
-  private REQUEST = "\u0000request"
+  private EMPTY_GETTERS = {} of String => String
+  private REL_URL       = "\u0000rel_url"
+  private REQUEST       = "\u0000request"
 
   def extract(body : String, accessor : String, attrs : Hash(String, String),
-              getters = {} of String => String) : Array(Tuple(String, String))
+              getters = EMPTY_GETTERS, *, attribute_methods : Set(String)? = nil) : Array(Tuple(String, String))
     return [] of Tuple(String, String) unless body.includes?(accessor)
-    extract(PythonSourceIndex.parse(body), accessor, attrs, getters)
+    extract(PythonSourceIndex.parse(body), accessor, attrs, getters, attribute_methods: attribute_methods)
   end
 
   # Callers that already need the source index can reuse it without hashing
   # the handler text again. Bindings are local to this extraction, so cached
   # indexes remain read-only and safe to share between framework analyzers.
   def extract(index : PythonSourceIndex, accessor : String, attrs : Hash(String, String),
-              getters = {} of String => String) : Array(Tuple(String, String))
+              getters = EMPTY_GETTERS, *, attribute_methods : Set(String)? = nil) : Array(Tuple(String, String))
     result = [] of Tuple(String, String)
+    check_body = attrs["json_body"]? == "json"
+    return result if index.reads.empty? && getters.empty? && !check_body && !attribute_methods
     states = {} of Int32? => State
     suffix = ".#{accessor}"
     body_read = false
@@ -41,8 +45,9 @@ module Noir::PythonRequestFields
         read = index.reads[event.index]
         state = state_for(index, read.scope, states, accessor)
         type = binding_type(read.receiver, state, accessor, suffix, attrs)
-        each_type(type) { |kind| result << {read.key, kind} unless kind == REQUEST }
+        each_type(type) { |kind| result << {read.key, kind} unless kind.in?(REQUEST, REL_URL) }
       when .call?
+        next if getters.empty?
         call = index.calls[event.index]
         type = getters[call.name]? || next
         state = state_for(index, call.scope, states, accessor)
@@ -50,14 +55,24 @@ module Noir::PythonRequestFields
         key = call.argument(0, "name").try(&.literal) || next
         result << {key, type}
       when .attribute?
+        next if !attribute_methods && (!check_body || body_read)
         attr = index.attributes[event.index]
-        next unless attr.name == "json_body"
-        state = state_for(index, attr.scope, states, accessor)
-        body_read ||= reader?(attr.receiver, state, accessor, suffix)
+        next if attr.invoked
+        if check_body && attr.name == "json_body"
+          state = state_for(index, attr.scope, states, accessor)
+          body_read ||= reader?(attr.receiver, state, accessor, suffix)
+        end
+        # Bottle's FormsDict exposes keys as attributes, except for its
+        # own methods. These reads need the same ordering as subscripts.
+        if attribute_methods && !attribute_methods.includes?(attr.name)
+          state = state_for(index, attr.scope, states, accessor)
+          type = binding_type(attr.receiver, state, accessor, suffix, attrs)
+          each_type(type) { |kind| result << {attr.name, kind} if kind.in?("query", "form") }
+        end
       end
     end
     result << {"body", "json"} if body_read && result.none? { |_, type| type == "json" }
-    result.uniq
+    result.uniq!
   end
 
   private def state_for(index : PythonSourceIndex, scope : Int32?, states : Hash(Int32?, State),
@@ -78,36 +93,58 @@ module Noir::PythonRequestFields
     declaration.try &.params.each do |param|
       # The framework's request parameter is a root reader; another parameter
       # of a nested helper shadows an inherited mapping or request alias.
-      state[param.name] = nil unless param.name == accessor
+      name = param.name.lchop("**").lchop('*')
+      state[name] = nil unless name == accessor
     end
     states[scope] = state
   end
 
   private def reader?(receiver : String, state : State, accessor : String, suffix : String) : Bool
-    if state.has_key?(receiver)
-      type = state[receiver]
-      return type.is_a?(Array) ? type.includes?(REQUEST) : type == REQUEST
-    end
-    receiver == accessor || receiver.ends_with?(suffix)
+    type = state.fetch(receiver) { return receiver == accessor || receiver.ends_with?(suffix) }
+    type.is_a?(Array) ? type.includes?(REQUEST) : type == REQUEST
   end
 
   private def binding_type(receiver : String, state : State, accessor : String, suffix : String,
                            attrs : Hash(String, String)) : Binding
-    return state[receiver] if state.has_key?(receiver)
-    return REQUEST if reader?(receiver, state, accessor, suffix)
-    owner, _, attr = receiver.rpartition('.')
-    if (type = attrs[attr]?) && reader?(owner, state, accessor, suffix)
-      return type
+    # A shallow copy retains the keys of a mapping, but does not
+    # preserve a request object or URL as an alias.
+    if receiver.ends_with?(".copy()")
+      32.times do
+        receiver = receiver.rchop(".copy()")
+        break unless receiver.ends_with?(".copy()")
+      end
+      source = resolve(receiver, state, accessor, suffix, attrs)
+      return source.reject(&.in?(REQUEST, REL_URL)) if source.is_a?(Array)
+      return source unless source.in?(REQUEST, REL_URL)
+      return
     end
-    # Mapping factories such as aiohttp's json(loads=decoder) and
-    # Quart's get_json(silent=True) return the same input mapping regardless
-    # of their options. Dots inside those options are not receiver members.
-    # Quoted examples end in a quote, not a call's closing parenthesis.
-    return unless receiver.ends_with?(')')
-    function, separator, _ = receiver.partition('(')
-    return if separator.empty?
-    owner, _, attr = function.rpartition('.')
-    attrs["#{attr.rstrip}()"]? if reader?(owner, state, accessor, suffix)
+    resolve(receiver, state, accessor, suffix, attrs)
+  end
+
+  private def resolve(receiver : String, state : State, accessor : String, suffix : String,
+                      attrs : Hash(String, String)) : Binding
+    state.fetch(receiver) do
+      return REQUEST if receiver == accessor || receiver.ends_with?(suffix)
+      return unless receiver.includes?('.')
+      owner, _, attr = receiver.rpartition('.')
+      if reader?(owner, state, accessor, suffix)
+        return REL_URL if attr == "rel_url" && attrs.has_key?("rel_url.query")
+        return attrs[attr]?
+      end
+      # A relative URL exposes its query but none of the other request
+      # members. Keep that distinction for direct reads and URL aliases.
+      if attr == "query" && (query = attrs["rel_url.query"]?)
+        return query if relative_url?(owner, state, accessor, suffix)
+      end
+      nil
+    end
+  end
+
+  private def relative_url?(owner : String, state : State, accessor : String, suffix : String) : Bool
+    type = state.fetch(owner) do
+      return owner.ends_with?(".rel_url") && reader?(owner.rchop(".rel_url"), state, accessor, suffix)
+    end
+    type.is_a?(Array) ? type.includes?(REL_URL) : type == REL_URL
   end
 
   # A branch or a zero-iteration loop may leave the old binding live. Only

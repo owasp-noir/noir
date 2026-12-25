@@ -1,5 +1,5 @@
 fixture: fixtures/python/quart_request_bindings/
-counts: {techs: 1, endpoints: 2}
+counts: {techs: 1, endpoints: 4}
 endpoints:
   - url: /payload
     method: POST
@@ -9,3 +9,12 @@ endpoints:
     method: POST
     params:
       - {name: email, type: json}
+  - url: /nested
+    method: POST
+    params:
+      - {name: details, type: json}
+  - url: /walrus
+    method: GET
+    params:
+      - {name: first, type: query}
+      - {name: second, type: query}

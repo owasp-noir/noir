@@ -1,5 +1,5 @@
 fixture: fixtures/python/aiohttp_request_bindings/
-counts: {techs: 1, endpoints: 2}
+counts: {techs: 1, endpoints: 5}
 endpoints:
   - url: /payload
     method: POST
@@ -9,3 +9,17 @@ endpoints:
     method: GET
     params:
       - {name: q, type: query}
+  - url: /url-alias
+    method: GET
+    params:
+      - {name: page, type: query}
+      - {name: limit, type: query}
+  - url: /url-rebound
+    method: GET
+    params:
+      - {name: original, type: query}
+  - url: /url-fields
+    method: GET
+    params:
+      - {name: lang, type: query}
+      - {name: sort, type: query}

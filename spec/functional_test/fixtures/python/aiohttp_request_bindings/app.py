@@ -21,5 +21,27 @@ async def query(request):
     return web.Response(text=copied.get("q") or params.get("local"))
 
 
+@routes.get("/url-alias")
+async def url_alias(request):
+    req = request
+    url = req.rel_url
+    params = url.query
+    return web.Response(text=params["page"] or req.rel_url.query.get("limit"))
+
+
+@routes.get("/url-rebound")
+async def url_rebound(request):
+    url = request.rel_url
+    first = url.query["original"]
+    url = url.with_query({"local": "internal"})
+    return web.Response(text=first or url.query["local"])
+
+
+@routes.get("/url-fields")
+async def url_fields(request):
+    params = request.rel_url.query.copy()
+    return web.Response(text=params.get("lang") or request.rel_url.query.get("sort"))
+
+
 app = web.Application()
 app.add_routes(routes)
