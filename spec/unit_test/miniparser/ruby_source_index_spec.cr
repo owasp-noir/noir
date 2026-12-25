@@ -4,6 +4,11 @@ require "../../../src/miniparsers/ruby_route_extractor"
 require "../../../src/miniparsers/ruby_request_extractor"
 
 describe Noir::RubySourceIndex do
+  it "combines adjacent strings only when every part is static" do
+    index = Noir::RubySourceIndex.parse(%q(get "/docs/" '한글'; post "/users/" "#{id}"))
+    index.calls.select(&.name.in?("get", "post")).map(&.arguments.first.value).should eq(["/docs/한글", nil])
+  end
+
   it "preserves lexical scopes and byte positions for wrapped and same-line calls" do
     source = <<-RUBY
       namespace('/한글') do
