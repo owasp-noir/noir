@@ -8,10 +8,13 @@ module Noir
     alias Parameter = RubyRequestExtractor::Parameter
     alias Helper = Tuple(String, String?)
 
+    record FieldGuard, primary : String? = nil, only_action : String? = nil
+
     class Action
       getter name : String
       getter line : Int32
       getter fields = [] of String
+      getter guards = {} of String => FieldGuard
       getter containers = Set(String).new
       getter parameters = [] of Parameter
       getter policies = [] of String
@@ -60,6 +63,9 @@ module Noir
         next unless TS.node_type(node) == "method"
         @locals.clear
         @aliases.clear
+        if TS.field(node, "parameters").try { |params| text(params).includes?("action_name") }
+          @locals["action_name"] = [] of Node
+        end
         action = Action.new(name, TS.node_start_row(node) + 1)
         if body = TS.field(node, "body")
           visit(body, action)
@@ -112,11 +118,17 @@ module Noir
     private def visit(node : Node, action : Action) : Nil
       kind = TS.node_type(node)
       return if kind.in?("method", "singleton_method", "class", "module")
+      start = action.fields.size
       TS.each_named_child(node) { |child| visit(child, action) }
       case kind
       when "assignment", "operator_assignment", "binary"
         left = TS.field(node, "left") || return
         right = TS.field(node, "right") || return
+        if kind == "binary" && start < action.fields.size && (required = required_action(node))
+          action.fields[start..].each do |key|
+            action.guards[key] = FieldGuard.new(action.guards[key]?.try(&.primary), required)
+          end
+        end
         return unless TS.node_type(left) == "identifier"
         name = text(left)
         if kind == "assignment"
@@ -189,9 +201,40 @@ module Noir
               return
             end
           end
+          if owner == "params" && kind == "element_reference" && (primary = fallback_primary(node, parent))
+            action.guards[key] = FieldGuard.new(primary)
+          end
           action.fields << key
         end
       end
+    end
+
+    # `action_name == "index" && ...` guards every subsequent operand
+    # of this conjunction. An OR, a dynamic name or a local proves nothing.
+    private def required_action(node : Node) : String?
+      return if @locals.has_key?("action_name") || AST.field_text(node, "operator", @source) != "&&"
+      # The outermost && already covers the prefix of a longer chain.
+      if (parent = TS.parent(node)) && TS.node_type(parent) == "binary" && AST.field_text(parent, "operator", @source) == "&&"
+        return if TS.field(parent, "left").try(&.id) == node.id
+      end
+      test = TS.field(node, "left") || return
+      while TS.node_type(test) == "binary" && AST.field_text(test, "operator", @source) == "&&"
+        test = TS.field(test, "left") || return
+      end
+      return unless TS.node_type(test) == "binary" && AST.field_text(test, "operator", @source) == "=="
+      return unless AST.field_text(test, "left", @source) == "action_name"
+      value = TS.field(test, "right") || return
+      literal(value) if TS.node_type(value) == "string"
+    end
+
+    # In `params[:id] || params[:other_id]`, the right key is read only
+    # when the path does not already supply the left key.
+    private def fallback_primary(node : Node, parent : Node?) : String?
+      return unless parent && TS.node_type(parent) == "binary" && AST.field_text(parent, "operator", @source) == "||"
+      return unless TS.field(parent, "right").try(&.id) == node.id
+      left = TS.field(parent, "left") || return
+      return unless TS.node_type(left) == "element_reference" && receiver(left).try { |obj| text(obj) } == "params"
+      param_key(left)
     end
 
     private def container?(node : Node) : Bool

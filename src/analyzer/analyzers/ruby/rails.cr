@@ -146,6 +146,8 @@ module Analyzer::Ruby
       end
     end
 
+    alias FieldGuards = Hash(Tuple(String, String), Noir::RailsControllerSyntax::FieldGuard)
+
     record ControllerData,
       path : String,
       param_type : String,
@@ -162,7 +164,9 @@ module Analyzer::Ruby
       devise_reads : Set(String) = Set(String).new,
       # Per method, the bare identifiers it names that this file defines no
       # method for: calls an ancestor or concern may answer.
-      external_calls_by_action : Hash(String, Set(String)) = Hash(String, Set(String)).new
+      external_calls_by_action : Hash(String, Set(String)) = Hash(String, Set(String)).new,
+      # Guards for a single field read, keyed by method and field.
+      guards : FieldGuards = FieldGuards.new
 
     # A `concern :name do ... end` body: its routing lines, replayed wherever
     # `resources ..., concerns: :name` or `concerns :name` names it. Rails
@@ -2187,6 +2191,7 @@ module Analyzer::Ruby
       helper_keys_by_action = Hash(String, Hash(String, Set(String))).new
       external_calls_by_action = Hash(String, Set(String)).new
       devise_reads = Set(String).new
+      guards = FieldGuards.new
       syntax.actions.each { |action| defined_actions << action.name }
       action_order = defined_actions.to_a.map_with_index { |name, i| {name, i} }.to_h
       syntax.actions.each do |action|
@@ -2195,6 +2200,9 @@ module Analyzer::Ruby
         devise_reads << name if action.devise?
         fields = action.fields.dup
         action.policies.each { |record| fields.concat(pundit_permitted_names(path, record, name)) }
+        action.guards.each do |key, guard|
+          guards[{name, key}] = guard if fields.count(key) == 1
+        end
         params_body_by_action[name] = fields.uniq.map { |key| Param.new(key, "", param_type) }
         params_query_by_action[name] = fields.uniq.map { |key| Param.new(key, "", "query") }
         action.parameters.each do |input|
@@ -2218,7 +2226,7 @@ module Analyzer::Ruby
 
       data = ControllerData.new(path, param_type, params_method, params_body_by_action, params_query_by_action,
         defined_actions, helper_calls_by_action, callees_by_action, action_lines, helper_keys_by_action, devise_reads,
-        external_calls_by_action)
+        external_calls_by_action, guards)
       @controller_data_cache[path] = data
       data
     end
@@ -2388,33 +2396,57 @@ module Analyzer::Ruby
         each_helper(data, callback) do |name, keys|
           data.params_method[name]?.try &.each { |p| push_unique_param(result, clone_param(p)) }
           request_params(data, name, verb, keys).each do |param|
-            next if result.any? { |existing| existing.name == param.name && existing.param_type == param.param_type }
+            guard = data.guards[{name, param.name}]?
+            next if guard && guard.only_action && guard.only_action != action
+            # Keep the callback read even if the action also reads this
+            # key. A shared path binding would otherwise go unrecorded.
             param = clone_param(param)
-            param.tags << CALLBACK_PARAM_TAG
+            # A concern can lack its controller's JSON rendering hint.
+            # Only infer the format for ordinary params reads, leaving
+            # explicitly parsed request bodies in their declared format.
+            if param.param_type == "form" && path != file && extract_controller_data(path).param_type == "json" &&
+               data.params_query_by_action[name]?.try(&.any? { |field| field.name == param.name })
+              param.param_type = "json"
+            end
+            param.tags << Tag.new(CALLBACK_PARAM_TAG, callback, "rails", path: file)
+            if primary = guard.try(&.primary)
+              param.tags << Tag.new(CALLBACK_FALLBACK_TAG, primary, "rails")
+            end
             result << param
           end
         end
       end
     end
 
-    CALLBACK_PARAM_TAG = Tag.new("rails_callback_param", "", "rails")
+    CALLBACK_PARAM_TAG    = "rails_callback_param"
+    CALLBACK_FALLBACK_TAG = "rails_callback_fallback"
 
     # A callback shared by a controller's routes reads every route's URL
     # keys: `set_contact` reads `params[:contact_id]`, a segment of the
     # nested routes and absent from the rest, where it is no client field.
-    # So a callback read named like a path key of some route, but not of
-    # this one, is dropped; the rest stay and lose their marker.
+    # Only the same callback definition provides evidence for this. An
+    # unrelated controller can bind a segment named like a real query field.
     private def drop_foreign_segment_params
-      segments = Set(String).new
-      @result.each { |endpoint| segments.concat(url_param_names(endpoint.url)) }
-      @result.each_with_index do |endpoint, index|
-        next unless endpoint.params.any?(&.tags.includes?(CALLBACK_PARAM_TAG))
-        endpoint.params = endpoint.params.compact_map do |param|
-          next param unless param.tags.includes?(CALLBACK_PARAM_TAG)
-          next if param.param_type != "path" && segments.includes?(param.name)
-          param.tags = param.tags - [CALLBACK_PARAM_TAG]
-          param
+      segments = Set(Tuple(Tag, String)).new
+      @result.each do |endpoint|
+        endpoint.params.each do |param|
+          next unless param.param_type == "path"
+          param.tags.each { |tag| segments << {tag, param.name} if tag.name == CALLBACK_PARAM_TAG }
         end
+      end
+      @result.each_with_index do |endpoint, index|
+        next unless endpoint.params.any? { |param| param.tags.any?(&.name.==(CALLBACK_PARAM_TAG)) }
+        names = url_param_names(endpoint.url)
+        endpoint.params = endpoint.params.compact_map do |param|
+          marker = param.tags.find { |tag| tag.name == CALLBACK_PARAM_TAG }
+          next param unless marker
+          if param.param_type != "path"
+            next if segments.includes?({marker, param.name})
+            next if param.tags.any? { |tag| tag.name == CALLBACK_FALLBACK_TAG && names.includes?(tag.description) }
+          end
+          param.tags.reject! { |tag| tag.name.in?(CALLBACK_PARAM_TAG, CALLBACK_FALLBACK_TAG) }
+          param
+        end.uniq! { |param| {param.name, param.param_type} }
         @result[index] = endpoint
       end
     end
