@@ -1,0 +1,9 @@
+fixture: fixtures/javascript/fastify_method_rejection/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - {method: GET, url: "/items"}
+  - {method: PUT, url: "/conditional"}
+  - {method: POST, url: "/other"}
+  - {method: DELETE, url: "/dynamic"}
+  - {method: GET, url: "/socket"}
+  - {method: POST, url: "/override"}

@@ -460,6 +460,7 @@ module Analyzer::Javascript
         end
 
         if contract || (!methods.empty? && !url.empty?)
+          return if source.includes?("405") && Contract::Syntax.new(source).method_rejection?(config_node)
           handler_node = nil.as(LibTreeSitter::TSNode?)
           if h_val = extract_prop_child(config_node, "handler", source) || extract_prop_child(config_node, "wsHandler", source)
             if Noir::TreeSitter.node_type(h_val) == "method_definition"

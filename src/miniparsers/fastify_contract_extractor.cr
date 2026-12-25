@@ -20,6 +20,41 @@ module Noir::FastifyContractExtractor
     def initialize(@source : String)
     end
 
+    # A route dedicated to replying 405 with an Allow header describes
+    # unsupported methods. Only accept a single, unconditional reply chain.
+    def method_rejection?(config : Node) : Bool
+      handler = property(config, "handler") || return false
+      return false unless node_type(handler) == "arrow_function"
+      reply = parameters(handler)[1]? || return false
+      return false unless node_type(reply) == "identifier"
+      body = TreeSitter.field(handler, "body") || return false
+      header = call_receiver(unwrap(body), "send") || return false
+      code = call_receiver(header, "header") || return false
+      target = call_receiver(code, "code") || return false
+      return false unless node_type(target) == "identifier" && text(target) == text(reply)
+      args = TreeSitter.field(code, "arguments") || return false
+      return false unless TreeSitter.named_arg_count(args) == 1 && TreeSitter.first_named_arg(args).try { |n| text(n) } == "405"
+      args = TreeSitter.field(header, "arguments") || return false
+      values = [] of String?
+      TreeSitter.each_named_arg(args) { |arg| values << literal(arg) }
+      return false unless values.size == 2 && values[0].try(&.downcase) == "allow" && values[1]
+      # A spread or computed key can override the handler at runtime.
+      handlers = 0
+      TreeSitter.each_named_child(config) do |item|
+        return false unless node_type(item) == "pair"
+        key = TreeSitter.field(item, "key").try { |k| property_name(k) } || return false
+        return false if key.in?("wsHandler", "websocket")
+        handlers += 1 if key == "handler"
+      end
+      handlers == 1
+    end
+
+    private def call_receiver(call : Node, name : String) : Node?
+      return unless node_type(call) == "call_expression"
+      parts = member(TreeSitter.field(call, "function")) || return
+      parts[0] if parts[1] == name
+    end
+
     def lookup(config : Node) : Lookup?
       method = member(property(config, "method")) || return
       url = member(property(config, "url") || property(config, "path")) || return
