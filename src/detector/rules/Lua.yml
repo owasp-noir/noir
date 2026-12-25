@@ -2,12 +2,13 @@ Cli:
   key: lua_cli
   files: {extensions: [.lua]}
   match:
-    regex: '\brequire\s*\(?\s*[''"]argparse[''"]|\bargparse\s*\(|(?<!\w)(?<!\w\.)arg\s*\[\s*\d+\s*\]|\brequire\s*\(?\s*[''"]cliargs[''"]'
+    regex: '\brequire(?:\s*\()?\s*(?:--\[\[(?s:.*?)\]\]\s*)?[''"](?:argparse|cliargs)[''"]|\bargparse\s*\(|(?<!\w)(?<!\w\.)arg\s*\[\s*\d+\s*\]'
   examples:
     match:
       - {path: 'tool.lua', content: "local argparse = require \"argparse\""}
       - {path: 'tool.lua', content: "local parser = argparse(\"tool\", \"A tool\")"}
       - {path: 'tool.lua', content: "local cli = require('cliargs')"}
+      - {path: 'tool.lua', content: "local cli = require( --[[library]] 'cliargs')"}
       - {path: 'script.lua', content: "local port = tonumber(arg[1])"}
       - {path: 'script.lua', content: "print(\"usage: \"..arg[0])"}
     no_match:

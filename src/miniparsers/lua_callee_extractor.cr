@@ -507,7 +507,7 @@ module Noir::LuaCalleeExtractor
     !!long_bracket_equals(chars, index)
   end
 
-  private def long_bracket_equals(chars : Array(Char), index : Int32) : Int32?
+  def long_bracket_equals(chars : Array(Char), index : Int32) : Int32?
     return unless index < chars.size && chars[index] == '['
 
     cursor = index + 1
@@ -522,8 +522,11 @@ module Noir::LuaCalleeExtractor
   end
 
   private def skip_long_bracket(chars : Array(Char), index : Int32, limit : Int32) : Int32
-    equals = long_bracket_equals(chars, index)
-    return index + 1 unless equals
+    long_bracket_end(chars, index, limit) || limit
+  end
+
+  def long_bracket_end(chars : Array(Char), index : Int32, limit : Int32) : Int32?
+    equals = long_bracket_equals(chars, index) || return
 
     cursor = index + equals + 2
     while cursor < limit && cursor < chars.size
@@ -539,7 +542,7 @@ module Noir::LuaCalleeExtractor
       cursor += 1
     end
 
-    limit
+    nil
   end
 
   private def append_string_placeholder(builder : String::Builder, chars : Array(Char),

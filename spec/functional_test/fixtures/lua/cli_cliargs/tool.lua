@@ -1,4 +1,4 @@
-local cli = require("cliargs")
+local cli = require( --[[ library ]] "cliargs")
 
 cli:set_name("mytool")
 cli:add_argument("INPUT", "path to input file")
