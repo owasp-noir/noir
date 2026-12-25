@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/miniparsers/dart_source_index"
 
 describe Noir::DartSourceIndex do
+  it "joins mixed adjacent strings and rejects unfinished parts" do
+    Noir::DartComments.leading_string(%q('/유저' r"/a" """b""", handler)).should eq("/유저/ab")
+    Noir::DartComments.leading_string(%q('/a' 'unfinished)).should be_nil
+    Noir::DartComments.leading_string("handler").should be_nil
+  end
+
   it "retains cascade receivers across nested calls and comments" do
     index = Noir::DartSourceIndex.new(<<-DART)
       /* 가 */ final r = Router()

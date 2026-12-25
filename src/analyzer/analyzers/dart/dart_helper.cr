@@ -59,31 +59,7 @@ module Analyzer::Dart
     # expression, including raw and triple-quoted forms. Returns nil when
     # the expression doesn't start with a string literal.
     def extract_string_literal(text : String) : String?
-      stripped = text.strip
-      return if stripped.empty?
-      chars = stripped.chars
-      raw = (chars[0] == 'r' || chars[0] == 'R') && (chars[1]? == '"' || chars[1]? == '\'')
-      quote_index = raw ? 1 : 0
-      quote = chars[quote_index]?
-      return unless quote == '"' || quote == '\''
-      triple = chars[quote_index + 1]? == quote && chars[quote_index + 2]? == quote
-      delimiter_size = triple ? 3 : 1
-      content_start = quote_index + delimiter_size
-      i = content_start
-      while i < chars.size
-        c = chars[i]
-        if !raw && c == '\\' && i + 1 < chars.size
-          i += 2
-          next
-        end
-        if triple
-          return chars[content_start...i].join if c == quote && chars[i + 1]? == quote && chars[i + 2]? == quote
-        elsif c == quote
-          return chars[content_start...i].join
-        end
-        i += 1
-      end
-      nil
+      Noir::DartComments.leading_string(text)
     end
 
     # Index of the `)` closing the `(` at `open_idx`, or nil when the

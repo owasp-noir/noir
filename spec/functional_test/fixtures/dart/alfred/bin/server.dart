@@ -7,7 +7,7 @@ void main() async {
   final app = Alfred();
 
   // Inline lambda handler — callees are extracted from the body.
-  app.get('/users', (req, res) async {
+  app.get('/us' 'ers', (req, res) async {
     final users = await userService.findAll();
     return res.json(users);
   });
