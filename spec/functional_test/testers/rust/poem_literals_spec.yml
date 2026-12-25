@@ -1,0 +1,7 @@
+fixture: fixtures/rust/poem_literals/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/pets"
+    method: "POST"
+  - url: "/api/status"
+    method: "GET"

@@ -281,7 +281,7 @@ module Analyzer::Rust
       return false unless recv
       case Noir::TreeSitter.node_type(recv)
       when "struct_expression", "array_expression",
-           "integer_literal", "float_literal", "string_literal",
+           "integer_literal", "float_literal", "string_literal", "raw_string_literal",
            "boolean_literal", "char_literal", "unit_expression"
         false
       else
@@ -1000,13 +1000,13 @@ module Analyzer::Rust
 
         if header_read_call?(fn_text, header_vars)
           args = Noir::TreeSitter.field(call, "arguments")
-          if name = first_string_literal_text(args, source)
+          if name = first_string_arg(args, source)
             endpoint.push_param(Param.new(name, "", "header")) if header_name?(name)
           elsif name = args.try { |a| first_named_child(a) }.try { |arg| header_constant_name(arg, source, path) }
             endpoint.push_param(Param.new(name, "", "header"))
           end
         elsif cookie_read_call?(fn_text, cookie_vars)
-          first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source).try do |name|
+          first_string_arg(Noir::TreeSitter.field(call, "arguments"), source).try do |name|
             endpoint.push_param(Param.new(name, "", "cookie"))
           end
         end

@@ -170,7 +170,7 @@ module Analyzer::Rust
       Noir::TreeSitter.each_named_arg(args) { |c| named << c }
       return if named.size < 2
 
-      route_path = string_content_from_string_literal(named[0], source)
+      route_path = string_literal_content(named[0], source)
       return unless route_path
 
       pairs = decode_method_handler_chain(named[1], source)
@@ -259,7 +259,7 @@ module Analyzer::Rust
         case Noir::TreeSitter.node_type(child)
         when "identifier"
           pending = Noir::TreeSitter.node_text(child, source)
-        when "string_literal"
+        when "string_literal", "raw_string_literal"
           value = string_content(child, source)
           case pending
           when "path"
@@ -343,7 +343,7 @@ module Analyzer::Rust
             endpoint.push_param(Param.new(name, "", "header"))
           end
         elsif fn_text.ends_with?(".cookie().get") || fn_text == "cookie"
-          name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+          name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
           if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "cookie" }
             endpoint.push_param(Param.new(name, "", "cookie"))
           end
@@ -351,21 +351,13 @@ module Analyzer::Rust
       end
     end
 
-    private def string_content_from_string_literal(node : LibTreeSitter::TSNode, source : String) : String?
-      return unless Noir::TreeSitter.node_type(node) == "string_literal"
-      string_content(node, source)
-    end
-
     # The header name from a single-argument header read (`req.header("X")`),
     # or nil when the call has zero or multiple arguments (a multi-arg
     # `.header(name, value)` is a response-builder set, not a request read).
     private def single_string_arg(args : LibTreeSitter::TSNode?, source : String) : String?
       return unless args
-      named = [] of LibTreeSitter::TSNode
-      Noir::TreeSitter.each_named_arg(args) { |c| named << c }
-      return unless named.size == 1
-      return unless Noir::TreeSitter.node_type(named[0]) == "string_literal"
-      string_content(named[0], source)
+      return unless Noir::TreeSitter.named_arg_count(args) == 1
+      first_string_arg(args, source)
     end
 
     # `.nest("/api", <endpoint>)` mounts as `{start, end, prefix}` byte
@@ -419,7 +411,7 @@ module Analyzer::Rust
       named = [] of LibTreeSitter::TSNode
       Noir::TreeSitter.each_named_arg(args) { |c| named << c }
       return if named.size < 2
-      prefix = string_content_from_string_literal(named[0], source) || return
+      prefix = string_literal_content(named[0], source) || return
       {prefix, named[1]}
     end
 
@@ -478,7 +470,7 @@ module Analyzer::Rust
         named = [] of LibTreeSitter::TSNode
         Noir::TreeSitter.each_named_arg(args) { |c| named << c }
         next if named.size < 2
-        prefix = string_content_from_string_literal(named[0], source)
+        prefix = string_literal_content(named[0], source)
         next unless prefix
         resolve_nest_structs(named[1], var_struct, source).each do |st|
           bucket = (result[st] ||= [] of String)

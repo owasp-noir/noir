@@ -266,4 +266,90 @@ describe Noir::RustRoutesMacro do
 
     Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/api/users"]
   end
+
+  it "does not take a table from tag text or a comment before the real routes" do
+    source = <<-RUST
+      #[routes::routes(
+        tag = r#"routes("/fake" => get(fake))"#,
+        /* routes("/comment" => get(wrong)) */
+        routes("/live" => get(real)),
+      )]
+      pub struct Live;
+      RUST
+    Noir::RustRoutesMacro.extract(source).flat_map(&.entries.map(&.path)).should eq ["/live"]
+  end
+
+  it "rejects test-only tables, including cfg placed after the table" do
+    source = <<-RUST
+      // 🦀
+      #[routes::routes(routes("/hidden" => get(hidden)))]
+      #[cfg(test)]
+      struct Hidden;
+      #[cfg(test)]
+      mod mocks {
+        #[routes::routes(routes("/mock" => get(mock)))]
+        struct Mock;
+      }
+      #[cfg(any(test, feature = "api"))]
+      #[routes::routes(routes("/live" => get(real)))]
+      pub struct Live;
+      RUST
+    Noir::RustRoutesMacro.extract(source).map(&.owner).should eq ["Live"]
+  end
+
+  it "ignores test-only invocations and comments inside records" do
+    source = <<-RUST
+      macro_rules! mk {
+          // 🦀
+          ($({route: $r:literal, attr: $a:ident},)*) => {
+              #[routes::routes(routes($( $r => get($a::get) ),*))]
+              pub struct Api;
+          };
+      }
+      #[cfg(test)]
+      mk!({route: "/hidden", attr: hidden},);
+      mk!(
+          /* 🦀 */ {route: r#"/한글,//raw"#, /* , attr: fake */ attr: hello},
+          {route: "/ok", attr: yes}, // trailing comment
+      );
+      RUST
+    entries = Noir::RustRoutesMacro.extract(source)[0].entries
+    entries.map { |e| {e.path, e.handler} }.should eq [{"/한글,//raw", "hello::get"}, {"/ok", "yes::get"}]
+  end
+
+  it "preserves byte alignment and source lines across tables and nested comments" do
+    source = <<-'RUST'
+      // 🦀
+      #[routes::routes(routes(
+          "/한글" => get(first),
+          /* outer
+             /* inner */ */
+          "/\u{1f980}" => post(second)
+      ))]
+      struct One;
+      #[routes::routes(routes(r#"/💡"# => get(third)))]
+      struct Two;
+      RUST
+    entries = Noir::RustRoutesMacro.extract(source.gsub("\n", "\r\n")).flat_map(&.entries)
+    entries.map { |e| {e.path, e.line} }.should eq [{"/한글", 3}, {"/🦀", 6}, {"/💡", 9}]
+  end
+
+  it "keeps the attribute budget in characters with UTF-8 comments" do
+    comment = "한" * 7_000
+    source = %Q(#[routes::routes(/* #{comment} */ routes("/ok" => get(show)))] struct Api;)
+    Noir::RustRoutesMacro.extract(source).map(&.owner).should eq ["Api"]
+  end
+
+  it "does not join tokens across comments or report invalid keys" do
+    source = <<-'RUST'
+      #[routes::routes(routes(
+        "/split" => ge/* comment */t(fake),
+        "/bad\xff" => get(fake),
+        br"/bytes" => get(fake),
+        "/ok" => get(real)
+      ))]
+      struct Api;
+      RUST
+    Noir::RustRoutesMacro.extract(source)[0].entries.map(&.path).should eq ["/ok"]
+  end
 end

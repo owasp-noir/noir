@@ -1,0 +1,9 @@
+fixture: fixtures/rust/warp_literals/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/users/:param"
+    method: "GET"
+    params:
+      - {name: "param", type: "path"}
+  - url: "/items"
+    method: "POST"

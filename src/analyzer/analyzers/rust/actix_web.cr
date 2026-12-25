@@ -69,13 +69,20 @@ module Analyzer::Rust
     # prefixes it is mounted at, composed through `sub(Owner)` entries.
     @routes_macro_prefixes : Hash(String, Array(String))? = nil
 
+    # Keep decoded entries only for this scan. Both mount resolution and
+    # endpoint emission consume the same tables.
+    @routes_macro_tables = {} of String => Array(Noir::RustRoutesMacro::Table)
+
     def analyze
+      @routes_macro_tables.clear
       @routes_macro_prefixes = build_routes_macro_prefixes
       # Configure prefixes first: the scope-registration pass threads them.
       @configure_fn_prefix = build_configure_fn_prefix
       @cross_file_scope_regs = build_cross_file_scope_registrations
       @global_function_index = nil
       super
+    ensure
+      @routes_macro_tables.clear
     end
 
     def analyze_file(path : String) : Array(Endpoint)
@@ -200,7 +207,10 @@ module Analyzer::Rust
         next unless scan_accepts?(file)
         src = read_file_content(file)
         next unless src.matches?(Noir::RustRoutesMacro::ATTR_RE)
-        Noir::RustRoutesMacro.extract(src).each do |t|
+        parsed = Noir::RustRoutesMacro.extract(src)
+        next if parsed.empty?
+        @routes_macro_tables[file] = parsed
+        parsed.each do |t|
           tables << {file, t}
           by_owner[t.owner] << {file, t}
         end
@@ -239,8 +249,9 @@ module Analyzer::Rust
     private def routes_macro_endpoints(path : String, source : String, include_callee : Bool) : Array(Endpoint)
       result = [] of Endpoint
       prefixes = @routes_macro_prefixes
-      return result if prefixes.nil? || prefixes.empty? || !source.matches?(Noir::RustRoutesMacro::ATTR_RE)
-      Noir::RustRoutesMacro.extract(source).each do |table|
+      return result if prefixes.nil? || prefixes.empty?
+      tables = @routes_macro_tables[path]? || return result
+      tables.each do |table|
         owner_prefixes = prefixes["#{path}\0#{table.owner}"]?
         next unless owner_prefixes
         table.entries.each do |entry|
@@ -1379,16 +1390,13 @@ module Analyzer::Rust
       end
       return unless name
 
-      arguments = Noir::TreeSitter.field(attr, "arguments")
-      # The path is the first literal even when empty (`#[get("")]` is the
-      # scope root); a later literal is a guard, name or method value.
-      return unless arguments
-      found = nil.as(String?)
-      walk(arguments) do |child|
-        next if found || Noir::TreeSitter.node_type(child) != "string_literal"
-        found = string_content(child, source) || "/"
-      end
-      return unless route_path = found
+      return unless name == "route" || HTTP_VERBS.includes?(name)
+      arguments = Noir::TreeSitter.field(attr, "arguments") || return
+      # Empty paths register at the scope root. Later literals name guards,
+      # methods or routes, and must never substitute for the path.
+      first = Noir::TreeSitter.first_named_arg(arguments) || return
+      route_path = Noir::RustStringLiteral.from_node(first, source) || return
+      route_path = "/" if route_path.empty?
       row = Noir::TreeSitter.node_start_row(attr_item) + 1
 
       if HTTP_VERBS.includes?(name)
@@ -1410,11 +1418,11 @@ module Analyzer::Rust
       methods = [] of String
       return methods unless arguments
       saw_method = false
-      walk_calls_all(arguments) do |child|
+      Noir::TreeSitter.each_named_child(arguments) do |child|
         case Noir::TreeSitter.node_type(child)
         when "identifier"
           saw_method = Noir::TreeSitter.node_text(child, source) == "method"
-        when "string_literal"
+        when "string_literal", "raw_string_literal"
           if saw_method
             if v = string_content(child, source)
               methods << v.upcase
@@ -1432,9 +1440,9 @@ module Analyzer::Rust
     # isn't a string literal yields nil so the route is skipped.
     private def path_arg_text(node : LibTreeSitter::TSNode, source : String, path : String) : String?
       case Noir::TreeSitter.node_type(node)
-      when "string_literal"
-        string_content(node, source) || ""
-      when "identifier", "scoped_identifier"
+      when "string_literal", "raw_string_literal"
+        Noir::RustStringLiteral.from_node(node, source)
+      else
         resolve_rust_str(node, source, path)
       end
     end
@@ -1446,23 +1454,16 @@ module Analyzer::Rust
     # cannot be pinned to one literal stays nil, as before.
     private def scope_call_segment(call : LibTreeSitter::TSNode, source : String, path : String) : String?
       args = Noir::TreeSitter.field(call, "arguments") || return
-      first = nil.as(LibTreeSitter::TSNode?)
-      Noir::TreeSitter.each_named_arg(args) { |arg| first ||= arg }
-      if first
-        case Noir::TreeSitter.node_type(first)
-        when "identifier", "scoped_identifier"
-          return resolve_rust_str(first, source, path)
+      first = Noir::TreeSitter.first_named_arg(args) || return
+      if Noir::TreeSitter.node_type(first) == "array_expression"
+        Noir::TreeSitter.each_named_arg(first) do |pattern|
+          if text = string_literal_content(pattern, source)
+            return text
+          end
         end
+        return
       end
-      first_string_literal_text(args, source)
-    end
-
-    # Walk every node (named children, any depth) and yield each.
-    private def walk_calls_all(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
-      block.call(node)
-      Noir::TreeSitter.each_named_child(node) do |child|
-        walk_calls_all(child, &block)
-      end
+      resolve_rust_str(first, source, path)
     end
 
     # Walk the function's `parameters` once and tag the endpoint with
@@ -1562,11 +1563,11 @@ module Analyzer::Rust
 
         if fn_text.ends_with?(".headers().get")
           args = Noir::TreeSitter.field(call, "arguments")
-          (first_string_literal_text(args, source) || header_constant_name(args, source)).try do |name|
+          (first_string_arg(args, source) || header_constant_name(args, source)).try do |name|
             endpoint.push_param(Param.new(name, "", "header"))
           end
         elsif fn_text.ends_with?(".cookie")
-          first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source).try do |name|
+          first_string_arg(Noir::TreeSitter.field(call, "arguments"), source).try do |name|
             endpoint.push_param(Param.new(name, "", "cookie"))
           end
         end

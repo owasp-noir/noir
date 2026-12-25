@@ -1,0 +1,7 @@
+fixture: fixtures/rust/gotham_literals/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/child"
+    method: "GET"
+  - url: "/api/status"
+    method: "GET"

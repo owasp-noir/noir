@@ -128,7 +128,7 @@ module Analyzer::Rust
           if cfn && Noir::TreeSitter.node_type(cfn) == "field_expression" && (receiver = Noir::TreeSitter.field(cfn, "value"))
             cfield = Noir::TreeSitter.field(cfn, "field")
             if cfield && Noir::TreeSitter.node_text(cfield, source) == "at"
-              segment = first_string_literal_text(Noir::TreeSitter.field(cursor, "arguments"), source)
+              segment = first_string_arg(Noir::TreeSitter.field(cursor, "arguments"), source)
               return path unless segment
               path = path ? join_at(segment, path) : segment
             end
@@ -249,7 +249,7 @@ module Analyzer::Rust
         next unless fn_node && Noir::TreeSitter.node_type(fn_node) == "field_expression"
         field = Noir::TreeSitter.field(fn_node, "field")
         next unless field && Noir::TreeSitter.node_text(field, source) == "at"
-        result = first_string_literal_text(Noir::TreeSitter.field(child, "arguments"), source)
+        result = first_string_arg(Noir::TreeSitter.field(child, "arguments"), source)
       end
       result
     end
@@ -364,12 +364,12 @@ module Analyzer::Rust
 
       case fn_text
       when "req.header"
-        name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+        name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
         if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "header" }
           endpoint.push_param(Param.new(name, "", "header"))
         end
       when "req.cookie"
-        name = first_string_literal_text(Noir::TreeSitter.field(call, "arguments"), source)
+        name = first_string_arg(Noir::TreeSitter.field(call, "arguments"), source)
         if name && !endpoint.params.any? { |p| p.name == name && p.param_type == "cookie" }
           endpoint.push_param(Param.new(name, "", "cookie"))
         end

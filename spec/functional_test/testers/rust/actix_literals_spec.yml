@@ -1,0 +1,19 @@
+fixture: fixtures/rust/actix_literals/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "/api/users/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/ping"
+    method: "GET"
+  - url: "/api/ping"
+    method: "POST"
+  - url: "/ready"
+    method: "GET"
+  - url: "/live"
+    method: "GET"
+  - url: "/items/{key}"
+    method: "GET"
+    params:
+      - {name: "key", type: "path"}

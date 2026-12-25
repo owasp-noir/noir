@@ -49,6 +49,20 @@ describe "Noir::TreeSitter.parse_rust" do
     extracted.should contain("/users")
   end
 
+  it "keeps Unicode digit separators inside character and string literals" do
+    source = <<-RS
+      #[get("/\\u{0_61}\\u{62_}")]
+      fn example() {
+          let crab = '\\u{1_f980}';
+          app.at("/\\u{63__}").get(handler);
+          app.at("/next").get(handler);
+      }
+      RS
+    Noir::TreeSitter.parse_rust(source) do |root|
+      Noir::TreeSitter.node_has_error?(root).should be_false
+    end
+  end
+
   it "exposes macro_invocation for rocket-style #[get(...)] attributes" do
     source = <<-RS
       #[get("/api/v1/health")]

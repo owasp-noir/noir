@@ -1,0 +1,11 @@
+fixture: fixtures/rust/axum_literals/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/api/item/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/health"
+    method: "GET"
+  - url: "/status"
+    method: "GET"

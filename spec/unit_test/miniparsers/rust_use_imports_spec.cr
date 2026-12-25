@@ -7,13 +7,15 @@ describe Noir::RustUseImports do
       imports = Noir::RustUseImports.parse(<<-'RUST')
         pub const API: &str = "/api/v1";
         const ESC: &'static str = "/a\tb";
+        const RAW: &str = r#"/raw\t"#;
         pub static STAT: &str = "/stat";
         pub const CHAINED: &str = crate::consts::BASE;
         const BARE: &str = API;
         fn handler() {}
         RUST
       imports.consts["API"].should eq(Noir::RustUseImports::ConstValue.new("/api/v1", false))
-      imports.consts["ESC"].should eq(Noir::RustUseImports::ConstValue.new("/a\\tb", false))
+      imports.consts["ESC"].should eq(Noir::RustUseImports::ConstValue.new("/a\tb", false))
+      imports.consts["RAW"].should eq(Noir::RustUseImports::ConstValue.new("/raw\\t", false))
       imports.consts["STAT"].should eq(Noir::RustUseImports::ConstValue.new("/stat", false))
       imports.consts["CHAINED"].should eq(Noir::RustUseImports::ConstValue.new("crate::consts::BASE", true))
       imports.consts["BARE"].should eq(Noir::RustUseImports::ConstValue.new("API", true))
@@ -25,7 +27,6 @@ describe Noir::RustUseImports do
         const JOINED: &str = concat!("/jo", "ined");
         const OWNED: String = String::new();
         const BYTES: &[u8] = b"/b";
-        const RAW: &str = r"/raw";
         static mut MUTABLE: &str = "/m";
         const N: usize = 3;
         struct Cfg;
