@@ -42,6 +42,14 @@ module Noir
       end
     end
 
+    # The code match ends at the opening parenthesis. The matching close
+    # bounds the source even when a comment forces the value to the next row.
+    def call_text(row : Int32, match : Regex::MatchData) : String?
+      start = @line_starts[row]? || return
+      finish = @pairs[start + match.end(0) - 1]? || return
+      @text[(start + match.begin(0))..finish]
+    end
+
     def functions(path : String)
       ZigCalleeExtractor.function_table_from(@chars, path, @line_starts, @pairs)
     end

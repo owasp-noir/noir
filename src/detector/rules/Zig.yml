@@ -2,7 +2,7 @@ Cli:
   key: zig_cli
   files: {extensions: [.zig]}
   match:
-    regex: '@import\s*\(\s*"cli"\s*\)|@import\s*\(\s*"clap"\s*\)|@import\s*\(\s*"args"\s*\)|@import\s*\(\s*"yazap"\s*\)|\b(?:std\.)?process\.argsAlloc\s*\(|\bclap\.(?:parseParamsComptime|parse)\b|\bcli\.(?:Command|App|Runner)\b'
+    regex: '@import\s*\((?:\s|//[^\n]*\n)*"(?:cli|clap|args|yazap)"(?:\s|//[^\n]*\n)*\)|\b(?:std\.)?process\.argsAlloc\s*\(|\bclap\.(?:parseParamsComptime|parse)\b|\bcli\.(?:Command|App|Runner)\b'
   examples:
     match:
       - {path: 'app.zig', content: "const clap = @import(\"clap\");"}
@@ -46,7 +46,7 @@ Httpz:
     any:
       - all:
           - files: {extensions: [.zig]}
-          - contains: '@import("httpz")'
+          - regex: '@import\s*\((?:\s|//[^\n]*\n)*"httpz"(?:\s|//[^\n]*\n)*\)'
       - all:
           - files: {basenames: [build.zig.zon]}
           - any:
@@ -55,6 +55,7 @@ Httpz:
   examples:
     match:
       - {path: 'src/main.zig', content: "const httpz = @import(\"httpz\");"}
+      - {path: 'src/main.zig', content: "const httpz = @import( // library\n  \"httpz\");"}
       - {path: 'build.zig.zon', content: ".httpz = .{ .url = \"x\" }"}
     no_match:
       - {path: 'src/main.zig', content: "const std = @import(\"std\");"}
@@ -66,7 +67,7 @@ Jetzig:
     any:
       - all:
           - files: {extensions: [.zig]}
-          - contains: '@import("jetzig")'
+          - regex: '@import\s*\((?:\s|//[^\n]*\n)*"jetzig"(?:\s|//[^\n]*\n)*\)'
       - all:
           - files: {basenames: [build.zig.zon]}
           - any:
@@ -87,7 +88,7 @@ Tokamak:
     any:
       - all:
           - files: {extensions: [.zig]}
-          - contains: '@import("tokamak")'
+          - regex: '@import\s*\((?:\s|//[^\n]*\n)*"tokamak"(?:\s|//[^\n]*\n)*\)'
       - all:
           - files: {basenames: [build.zig.zon]}
           - any:
@@ -107,7 +108,7 @@ Zap:
     any:
       - all:
           - files: {extensions: [.zig]}
-          - contains: '@import("zap")'
+          - regex: '@import\s*\((?:\s|//[^\n]*\n)*"zap"(?:\s|//[^\n]*\n)*\)'
       - all:
           - files: {basenames: [build.zig.zon]}
           - any:
