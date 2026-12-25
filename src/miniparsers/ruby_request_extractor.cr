@@ -18,10 +18,11 @@ module Noir::RubyRequestExtractor
     @@mutex.synchronize { @@cache.clear }
   end
 
-  def extract(source : String, collections : Hash(String, String) = COLLECTIONS) : Array(Parameter)
+  def extract(source : String, collections : Hash(String, String) = COLLECTIONS, *, shadowed : Array(String)? = nil) : Array(Parameter)
     # Cache only the extracted fields, not every call/body in the handler.
     # The mapping hash includes key/value associations and ignores order.
-    key = {ExtractionResultCache.source_fingerprint(source), collections.hash.to_u64!}
+    context = shadowed ? {collections, shadowed}.hash : collections.hash
+    key = {ExtractionResultCache.source_fingerprint(source), context.to_u64!}
     if cached = @@mutex.synchronize { @@cache[key]? }
       return cached.dup
     end
@@ -41,7 +42,7 @@ module Noir::RubyRequestExtractor
 
     reads = [] of Parameter
     calls = [] of Parameter
-    TS.parse_ruby(source) { |root| visit(root, source, collections, reads, calls, [] of String) }
+    TS.parse_ruby(source) { |root| visit(root, source, collections, reads, calls, shadowed || [] of String) }
     result = reads.concat(calls).uniq!
     @@mutex.synchronize { ExtractionResultCache.store_capped(@@cache, key, result) }.dup
   end
@@ -93,7 +94,7 @@ module Noir::RubyRequestExtractor
     return unless type || receiver == "request.env"
     name = RubySourceIndex.literal(key, source) || return
     return if name.empty?
-    return Parameter.new(name, type) if type
+    return Parameter.new(name, type) if type && type != "rack_env"
     if name.starts_with?("HTTP_") && name != "HTTP_VERSION"
       Parameter.new(name.lchop("HTTP_").split('_').map(&.capitalize).join('-'), "header")
     end

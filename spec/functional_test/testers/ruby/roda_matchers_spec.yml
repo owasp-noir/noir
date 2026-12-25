@@ -1,0 +1,34 @@
+fixture: fixtures/ruby/roda_matchers/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/users/{id}/details"
+    method: GET
+    params:
+      - {name: id, type: path}
+      - {name: page, type: query}
+      - {name: X-Token, type: header}
+      - {name: sid, type: cookie}
+  - url: "/groups/{id}/details"
+    method: GET
+    params:
+      - {name: id, type: path}
+      - {name: page, type: query}
+      - {name: X-Token, type: header}
+      - {name: sid, type: cookie}
+  - url: /api/save
+    method: POST
+    params:
+      - {name: source, type: form}
+      - {name: title, type: json}
+      - {name: author, type: json}
+  - url: /api/save/draft
+    method: POST
+    params:
+      - {name: source, type: form}
+      - {name: title, type: json}
+      - {name: author, type: json}
+  - url: "/items/{params}"
+    method: GET
+    params:
+      - {name: params, type: path}
+      - {name: real, type: query}
