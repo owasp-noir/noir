@@ -90,7 +90,7 @@ module Analyzer::Kotlin
       return Set(String).new unless source.matches?(JAVA_TYPE_REFERENCE_RE)
 
       names = Set(String).new
-      visible = Noir::KotlinSourceMask.visible(source)
+      visible = Noir::KotlinSourceMask.visible(source, include_template_code: true)
       visible.scan(JAVA_TYPE_REFERENCE_RE) do |match|
         names << match[1]
       end

@@ -86,6 +86,11 @@ describe "Kotlin Java constant import aliases" do
     Analyzer::Kotlin::KotlinEngine.referenced_java_type_names(source).should eq(Set{"Paths", "ApiPaths"})
   end
 
+  it "sees a Java constant inside a Kotlin template while ignoring surrounding prose" do
+    source = %(import api.Paths as P\nval route = """Demo.TEXT ${P.BASE}/x""")
+    Analyzer::Kotlin::KotlinEngine.referenced_java_type_names(source).should eq(Set{"Paths", "P"})
+  end
+
   it "does not use commented Java type aliases" do
     source = "// import com.example.Paths as ApiPaths\nfun route() = ApiPaths.ROOT"
     Analyzer::Kotlin::KotlinEngine.referenced_java_type_names(source).should eq(Set{"ApiPaths"})

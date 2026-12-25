@@ -2,6 +2,15 @@ require "spec"
 require "../../../src/miniparsers/kotlin_route_extractor_ts"
 
 describe "Kotlin constant declaration visibility" do
+  it "skips calls with quoted arguments but keeps plain literals after comments or newlines" do
+    calls = %(val page = req.query("page")\nval token = req.header("Authorization"))
+    Noir::TreeSitterKotlinRouteExtractor.extract_string_constants(calls).should be_empty
+    [" /* gap */ ", "\n", " // description\n"].each do |gap|
+      source = %(#{calls}\nval PATH =#{gap}"/live")
+      Noir::TreeSitterKotlinRouteExtractor.extract_string_constants(source)["PATH"]?.should eq("/live")
+    end
+  end
+
   it "keeps declarations in executable string templates" do
     source = <<-KT
       package com.example

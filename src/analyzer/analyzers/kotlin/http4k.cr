@@ -95,6 +95,11 @@ module Analyzer::Kotlin
       end
 
       routes_by_base.each do |base, routes|
+        if mounts_by_base[base].empty?
+          routes.each { |route, path, _module_root| @result << build_endpoint(route, path) }
+          next
+        end
+
         sites = Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Mount, String})).new
         mounts_by_base[base].each do |mount, module_root|
           (sites[mount.name] ||= [] of {Noir::TreeSitterHttp4kExtractor::Mount, String}) << {mount, module_root}

@@ -497,24 +497,37 @@ module Noir
 
     def extract_imports_from(root : LibTreeSitter::TSNode, source : String) : Array(ImportDecl)
       results = [] of ImportDecl
+      each_import_from(root, source) do |path, wildcard, _alias_name|
+        results << ImportDecl.new(path, wildcard)
+      end
+      results
+    end
+
+    # Keep the local Kotlin spelling available to type lookups without
+    # changing the language-neutral import graph.
+    def each_import_from(root : LibTreeSitter::TSNode, source : String, &)
       Noir::TreeSitter.each_named_child(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "import_list"
         Noir::TreeSitter.each_named_child(node) do |header|
           next unless Noir::TreeSitter.node_type(header) == "import_header"
           path = ""
           wildcard = false
+          alias_name = nil
           Noir::TreeSitter.each_named_child(header) do |child|
             case Noir::TreeSitter.node_type(child)
             when "identifier", "simple_identifier"
               path = Noir::TreeSitter.node_text(child, source) if path.empty?
             when "wildcard_import"
               wildcard = true
+            when "import_alias"
+              if ident = Noir::TreeSitter.first_named_arg(child)
+                alias_name = Noir::TreeSitter.node_text(ident, source)
+              end
             end
           end
-          results << ImportDecl.new(path, wildcard) unless path.empty?
+          yield path, wildcard, alias_name unless path.empty?
         end
       end
-      results
     end
 
     def index_functions_from(root : LibTreeSitter::TSNode, source : String) : Hash(String, LibTreeSitter::TSNode)

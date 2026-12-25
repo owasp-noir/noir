@@ -40,8 +40,8 @@ module Noir
     # cannot contain a line-start `package` or `import`; only comments and
     # triple-quoted raw strings can. Return the original buffer when none of
     # those markers occurs, avoiding a full copy on most small Kotlin files.
-    def visible_declarations(source : String) : String
-      return visible(source) if source.includes?("//") || source.includes?("/*") || source.includes?(%("""))
+    def visible_declarations(source : String, *, include_template_code : Bool = false) : String
+      return visible(source, include_template_code: include_template_code) if source.includes?("//") || source.includes?("/*") || source.includes?(%("""))
       source
     end
 
@@ -128,6 +128,15 @@ module Noir
               templates << {quote, raw_string}
               template_depths << 0
               mode = :code
+            elsif include_template_code && !escaped && (raw_string || quote == DOUBLE_QUOTE) && byte == DOLLAR
+              # Short templates expose the identifier only, never the literal
+              # suffix in "$ROOT/docs" or "$ROOT.name".
+              io.write_byte(SPACE)
+              i += 1
+              while i < bytes.size && (bytes[i].unsafe_chr.ascii_alphanumeric? || bytes[i] == '_'.ord)
+                io.write_byte(bytes[i])
+                i += 1
+              end
             elsif raw_string && i + 2 < bytes.size && byte == DOUBLE_QUOTE && bytes[i + 1] == DOUBLE_QUOTE && bytes[i + 2] == DOUBLE_QUOTE
               3.times { io.write_byte(mask_strings ? SPACE : DOUBLE_QUOTE) }
               i += 3

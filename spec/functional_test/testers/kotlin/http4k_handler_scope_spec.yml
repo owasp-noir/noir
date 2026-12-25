@@ -1,0 +1,15 @@
+fixture: fixtures/kotlin/http4k_handler_scope/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /search
+    method: GET
+    params:
+      - {name: term, type: query}
+  - url: /events
+    method: GET
+    params:
+      - {name: Last-Event-ID, type: header}
+  - url: /implicit
+    method: GET
+    params:
+      - {name: page, type: query}

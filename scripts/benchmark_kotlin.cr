@@ -72,3 +72,29 @@ measure_kotlin("ktor_handlers", Math.max(1, iterations // 20)) do
   routes = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(handler)
   routes.sum { |r| 1 + r.query_params.size + r.header_params.size + r.cookie_params.size }
 end
+
+# Model a shared module index reused by many small routing files. Build
+# both the qualified names and the short aliases outside the timed loop.
+raws = (0...16).to_a.flat_map do |file|
+  start = file * 50
+  definitions = (start...(start + 50)).map { |i| %(@Resource("/resource/#{i}") class Item#{i}(val page: Int)) }.join('\n')
+  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes("package model\n#{definitions}")
+end
+raise "missing benchmark resources" unless raws.size == 800
+resources = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resources(raws)
+typed = <<-KT
+  package bench
+  import io.ktor.server.resources.*
+  import io.ktor.server.routing.*
+  import model.*
+  fun Route.routes() {
+      get<Item1> {}
+      get<Item20> {}
+      get<Item300> {}
+      get<Item799> {}
+  }
+  KT
+measure_kotlin("ktor_resources", Math.max(1, iterations // 5)) do
+  routes = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(typed, resource_paths: resources)
+  routes.sum { |route| route.path.bytesize + route.query_params.size }
+end
