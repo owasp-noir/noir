@@ -7,7 +7,8 @@ module Noir
   # module's local spelling until the caller resolves its imports.
   class TsDtoModule
     alias Node = LibTreeSitter::TSNode
-    record Base, name : String, pick : Array(String)? = nil, omit : Array(String) = [] of String
+    record Base, name : String, pick : Array(String)? = nil, omit : Array(String) = [] of String,
+      factory : Bool = false, fallback : Shape? = nil
     # A wrapper must return its first argument's schema, or z.object of
     # that argument when the caller passed a raw shape.
     record Wrapper, name : String, raw_shape : Bool
@@ -20,9 +21,9 @@ module Noir
       def select_keys(keys : Array(String), pick : Bool) : Shape
         filtered = bases.map do |base|
           if pick
-            Base.new(base.name, base.pick.try { |previous| previous & keys } || keys, base.omit)
+            base.copy_with(pick: base.pick.try { |previous| previous & keys } || keys)
           else
-            Base.new(base.name, base.pick, base.omit | keys)
+            base.copy_with(omit: base.omit | keys)
           end
         end
         selected = pick ? fields & keys : fields - keys
@@ -34,6 +35,7 @@ module Noir
     getter declarations = {} of String => Shape
     getter imports = {} of String => Binding
     getter exports = {} of String => Binding
+    getter factories = {} of String => Shape
     getter wrappers = {} of String => Bool
     getter enums = {} of String => Array(ParamSchema::Scalar)
     getter stars = [] of String
@@ -93,14 +95,20 @@ module Noir
               type_shape(value).try { |shape| @table.declarations[name] = shape }
             end
           when "function_declaration"
-            record_wrapper(name, node) if name
+            if name
+              record_wrapper(name, node)
+              record_class_factory(name, node)
+            end
           when "lexical_declaration", "variable_declaration"
             TreeSitter.each_named_arg(node) do |decl|
               local = field_text(decl, "name") || next
               value = TreeSitter.field(decl, "value") || next
               values[local] = value
               @table.exports[local] = Binding.new(local) if exported
-              record_wrapper(local, value) if TreeSitter.node_type(value) == "arrow_function"
+              if TreeSitter.node_type(value) == "arrow_function"
+                record_wrapper(local, value)
+                record_class_factory(local, value)
+              end
             end
           end
         end
@@ -166,6 +174,41 @@ module Noir
         @table.enums[name] = values if complete && values.present?
       end
 
+      # Only a single local class followed by an unconditional return of
+      # that class proves the shape. Factory arguments configure defaults,
+      # they are not themselves DTOs.
+      private def record_class_factory(name : String, fn : Node) : Nil
+        body = TreeSitter.field(fn, "body") || return
+        return unless TreeSitter.node_type(body) == "statement_block"
+        return unless TreeSitter.named_arg_count(body) == 2
+        decl = TreeSitter.first_named_arg(body) || return
+        return unless TreeSitter.node_type(decl) == "class_declaration"
+        local = field_text(decl, "name") || return
+        TreeSitter.each_named_arg(body) do |stmt|
+          next unless TreeSitter.node_type(stmt) == "return_statement"
+          result = TreeSitter.first_named_arg(stmt) || return
+          next unless TreeSitter.node_type(result) == "identifier" && text(result) == local
+          shape = class_shape(decl) || return
+          # A parameter can hide a module-level base of the same name.
+          # Resolving that base would require evaluating the call arguments.
+          unless shape.bases.empty?
+            bound = Set{local}
+            if params = TreeSitter.field(fn, "parameters")
+              TreeSitter.each_named_arg(params) do |param|
+                pattern = TreeSitter.field(param, "pattern") || next
+                TreeSitter.walk(pattern) do |part|
+                  bound << text(part) if TreeSitter.node_type(part).in?("identifier", "shorthand_property_identifier_pattern")
+                end
+              end
+            elsif param = field_text(fn, "parameter")
+              bound << param
+            end
+            return if shape.bases.any? { |base| bound.includes?(base.name.partition('.').first) }
+          end
+          @table.factories[name] = shape
+        end
+      end
+
       private def class_shape(node : Node) : Shape?
         body = TreeSitter.field(node, "body") || return
         shape = member_shape(body) || return
@@ -175,7 +218,15 @@ module Noir
             TreeSitter.each_named_arg(heritage) do |clause|
               next unless TreeSitter.node_type(clause) == "extends_clause"
               base = TreeSitter.field(clause, "value") || return
-              shape += expression(base) || return
+              parent = expression(base)
+              # Keep recognized Nest mapped types intact. For other calls,
+              # resolve the callee in the declaring module before deciding
+              # between a class factory and a transparent schema wrapper.
+              if TreeSitter.node_type(base) == "call_expression" && (!parent || !parent.wrappers.empty?)
+                callee = TreeSitter.field(base, "function") || return
+                parent = Shape.new(bases: [Base.new(text(callee), factory: true, fallback: parent)])
+              end
+              shape += parent || return
             end
           when "extends_type_clause"
             TreeSitter.each_named_arg(heritage) { |base| shape += expression(base) || return }

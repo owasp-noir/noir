@@ -1,3 +1,4 @@
+import { PageDto } from './dtos/page.dto';
 import type * as Models from './dtos';
 import type { Update as ImportedUpdate } from './dtos';
 import type { CreateItemDto as Missing } from './not-present';
@@ -14,6 +15,11 @@ export class ItemsController {
 
   @Get()
   list(@Query() query: ListItemsQueryDto) {
+    return query;
+  }
+
+  @Get('page')
+  page(@Query() query: PageDto) {
     return query;
   }
 

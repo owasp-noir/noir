@@ -12,6 +12,7 @@ expected_endpoints = [
   Endpoint.new("/items", "GET", [Param.new("search", "", "query"), Param.new("after", "", "query"), Param.new("limit", "", "query"), Param.new("orderBy", "", "query")]),
   Endpoint.new("/items/:id", "PATCH", [Param.new("id", "", "path"), Param.new("name", "", "body")]),
   Endpoint.new("/items/:id/actions", "POST", [Param.new("id", "", "path"), Param.new("payload", "", "body"), Param.new("status", "", "body")]),
+  Endpoint.new("/items/page", "GET", [Param.new("page", "", "query"), Param.new("limit", "", "query"), Param.new("seen", "", "query")]),
   Endpoint.new("/items/shared", "GET", [Param.new("region", "", "query"), Param.new("owner", "", "query")]),
   Endpoint.new("/items/edit", "PATCH", [
     Param.new("name", "", "body"), Param.new("revision", "", "body"), Param.new("reason", "", "body"),
