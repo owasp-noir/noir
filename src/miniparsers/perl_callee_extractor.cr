@@ -565,6 +565,7 @@ module Noir::PerlCalleeExtractor
     return index + 1 unless close_char
 
     cursor += 1
+    depth = 1
     escaped = false
     while cursor < limit && cursor < chars.size
       char = chars[cursor]
@@ -573,7 +574,10 @@ module Noir::PerlCalleeExtractor
       elsif char == '\\'
         escaped = true
       elsif char == close_char
-        return cursor + 1
+        depth -= 1
+        return cursor + 1 if depth.zero?
+      elsif char == open_char
+        depth += 1
       end
       cursor += 1
     end

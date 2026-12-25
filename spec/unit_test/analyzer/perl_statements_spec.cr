@@ -58,4 +58,20 @@ describe Noir::PerlSourceIndex do
       "POST" => [{"shared", "form"}, {"session", "cookie"}],
     })
   end
+
+  it "keeps quoted router and parameter examples out of Mojolicious calls" do
+    source = <<-PERL
+      use Mojolicious::Lite;
+      my $doc = q{nested {예시} $r->get('/ghost')};
+      my $info = q{$r->under('/fake')};
+      $info->get('/not-a-route');
+      get '/live' => sub {
+        my $c = shift;
+        my @values = (q{예시 $c->param('ghost')}, $c->param('real'));
+      };
+      PERL
+    found = Analyzer::Perl::Mojolicious.new(create_test_options).analyze_content(source, "app.pl")
+    found.map(&.url).should eq ["/live"]
+    found.first.params.map(&.name).should eq ["real"]
+  end
 end
