@@ -28,6 +28,7 @@ module Analyzer::Go
       wrappers = resolve_router_wrappers(file_contents, BUILDER_TYPE)
       framework_dirs = framework_package_dirs(file_contents, IMPORT_MARKER)
       named_scope = named_handler_scope(file_contents)
+      resolver = Noir::GoRequestParamExtractor::Resolver.new(named_scope.bodies, file_contents, named_scope.import_dirs, "fiber", named_scope.structs)
       router_fields = package_router_fields(file_contents, ROUTER_TYPES, named_scope.import_dirs, package_groups)
       # `app.Use("/john", micro)` / `app.Mount(...)`: each package's sub-app
       # mounts, resolved by binding across its files.
@@ -41,8 +42,6 @@ module Analyzer::Go
         next unless content
         dir = File.dirname(path)
         next unless framework_route_source_candidate?(content, dir, framework_dirs, ["Add", "Static"])
-        lines = GoEngine.strip_comments(content).lines
-        last_endpoint = Endpoint.new("", "")
 
         # Tree-sitter pre-pass for Fiber's verb-method routes.
         # websocket.New(...) detection stays on the raw line text
@@ -60,12 +59,6 @@ module Analyzer::Go
         expand_builders += router_wrapper_expansions(content, path, wrappers, expand_builders) unless wrappers.empty?
         suppress_ranges = expand_builders.map { |_, rb, _| rb.start_row..rb.end_row }
         take_static_mounts(ts_routes, path, public_dirs, suppress_ranges)
-        routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
-        ts_routes.each do |r|
-          routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route
-          routes_by_line[r.line] << r
-        end
-
         named = go_named_handler(content, path, ts_routes, named_scope)
 
         # Resolve 1-hop callees for every route (see Gin).
@@ -83,48 +76,42 @@ module Analyzer::Go
           imported_methods: import_path_method_bodies
         )
 
-        # The lines credited to `last_endpoint` since its route, read as one
-        # body when the next route starts (or the file ends).
-        segment = [] of String
-        each_route_line(lines, routes_by_line) do |line, index, ts_hits|
-          # Expanded router-builder bodies are emitted below with their
-          # call-site prefix.
-          next if suppress_ranges.any?(&.includes?(index))
-          next if named.claim?(index, line)
-
-          if ts_hits
-            add_fiber_body_params(segment, path, [last_endpoint], named_scope.structs)
-            segment = [] of String
-            ts_hits.each do |route|
-              details = go_route_details(route, path, content)
-              Noir::TreeSitterGoRouteExtractor.fan_out_verbs(route.verb).each do |verb|
-                new_endpoint = Endpoint.new(route.path, verb, details)
-                new_endpoint.protocol = "ws" if route.handler.includes?("websocket.New(")
-                if entries = callees_by_route[route.offset]?
-                  entries.each do |entry|
-                    name, callee_path, callee_line = entry
-                    new_endpoint.push_callee(Callee.new(name, path: callee_path, line: callee_line))
-                  end
+        each_context_registration(content, ts_routes, named, suppress_ranges) do |group, body|
+          endpoints = [] of Endpoint
+          group.each do |route|
+            details = go_route_details(route, path, content)
+            Noir::TreeSitterGoRouteExtractor.fan_out_verbs(route.verb).each do |verb|
+              new_endpoint = Endpoint.new(route.path, verb, details)
+              new_endpoint.protocol = "ws" if route.handler.includes?("websocket.New(")
+              if entries = callees_by_route[route.offset]?
+                entries.each do |entry|
+                  name, callee_path, callee_line = entry
+                  new_endpoint.push_callee(Callee.new(name, path: callee_path, line: callee_line))
                 end
-                new_endpoint.handler = named.handler_for(route)
-                new_endpoint.resolution = named.resolution_for(route)
-                result << new_endpoint
-                named.bind(route, new_endpoint)
-                last_endpoint = new_endpoint
               end
+              new_endpoint.handler = named.handler_for(route)
+              new_endpoint.resolution = named.resolution_for(route)
+              result << new_endpoint
+              named.bind(route, new_endpoint)
+              endpoints << new_endpoint
             end
           end
-
-          segment << line
+          add_fiber_body_params(body, path, endpoints, named_scope.structs)
+          add_binding_params(body, path, endpoints, resolver)
         end
-        add_fiber_body_params(segment, path, [last_endpoint], named_scope.structs)
 
+        builder_bodies = Hash(UInt64, Tuple(Endpoint, Array(String))).new
         expand_router_builders(content, path, expand_builders, callees_by_route, named, "Add",
           static_methods: STATIC_METHODS, public_dirs: public_dirs) do |line, ep|
-          add_fiber_param_patterns(line, ep)
+          (builder_bodies[ep.params.object_id] ||= {ep, [] of String})[1] << line
+        end
+        builder_bodies.each_value do |(ep, body)|
+          add_fiber_body_params(body, path, [ep], named_scope.structs)
+          add_binding_params(body, path, [ep], resolver)
         end
 
         named.each_bound_body { |file, body_lines, eps| add_fiber_body_params(body_lines, file, eps, named_scope.structs) }
+        named.each_bound_body(direct_only: true) { |file, body_lines, eps| add_binding_params(body_lines, file, eps, resolver) }
       end
 
       resolve_public_dirs(public_dirs, STATIC_GET_HEAD)

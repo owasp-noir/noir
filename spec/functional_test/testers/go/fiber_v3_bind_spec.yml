@@ -1,0 +1,26 @@
+fixture: fixtures/go/fiber_v3_bind/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: /create
+    method: POST
+    params:
+      - {name: title, type: json}
+      - {name: form_title, type: form}
+  - url: /json
+    method: POST
+    params:
+      - {name: title, type: json}
+  - url: /books/:id
+    method: GET
+    params:
+      - {name: q, type: query}
+      - {name: id, type: path}
+  - url: /output
+    method: GET
+  - url: /submit
+    method: POST
+    params:
+      - {name: X-Request, type: header}
+      - {name: session, type: cookie}
+      - {name: form_title, type: form}
+      - {name: Skip, type: form}

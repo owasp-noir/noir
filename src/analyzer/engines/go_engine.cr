@@ -124,7 +124,7 @@ module Analyzer::Go
 
     private def go_named_handler(content, path, routes, scope, handler_first = false)
       index = go_middleware(path, content) unless routes.empty? || tech == "go_http"
-      closures = Noir::GoHandlerClosures.new(content, routes).resolved if tech.in?("go_gin", "go_echo")
+      closures = Noir::GoHandlerClosures.new(content, routes).resolved if tech.in?("go_gin", "go_echo", "go_fiber")
       Noir::GoNamedHandler.new(content, path, routes, scope, handler_first, index, closures)
     end
 
