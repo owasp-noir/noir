@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -16,9 +17,14 @@ class SpecBuildTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
                         NOIR_COMPILE_SLOTS="0", NOIR_REBUILD_SPECS="0", CRYSTAL_PATH="",
-                        NOIR_SPEC_DATA_PATH="")
+                        NOIR_SPEC_DATA_PATH="", NOIR_SPEC_DEBUG="0", CRYSTAL_OPTS="",
+                        NOIR_SPEC_JOBS="2")
+        self.env.pop("NOIR_SPEC_LOW_MEMORY", None)
+        self.env.pop("GC_FREE_SPACE_DIVISOR", None)
+        self.env.pop("GC_MARKERS", None)
         (self.root / "scripts").mkdir()
-        for name in ("justfile", "scripts/compile_gate.sh", "scripts/build_specs.py"):
+        for name in ("justfile", "scripts/compile_gate.sh", "scripts/build_specs.py",
+                     "scripts/ci_specs.sh"):
             shutil.copy(Path(__file__).resolve().parents[2] / name, self.root / name)
         for name in ("shard.yml", "shard.lock", "spec/suite.cr"):
             self.write(name)
@@ -38,6 +44,8 @@ case "$2" in
   *) exit 2 ;;
 esac
 [ "$1" = -o ] || exit 2
+echo "$@" >> build_args
+echo "${GC_FREE_SPACE_DIVISOR:-unset} ${GC_MARKERS:-unset}" >> build_gc
 cat > "$2" <<'SCRIPT'
 #!/bin/sh
 echo "${NOIR_SPEC_DATA_PATH:-$*}" >> runs
@@ -191,6 +199,43 @@ esac
         self.write("spec/support/data_testers.cr")
         self.assertEqual(self.build(False, recipe="test-func", ACTION="fail"), 2)
         self.assertEqual((self.root / "runs").read_text().splitlines(), ["--tag ~functional"])
+
+    def test_suite_debug_flags_invalidate_the_cached_binary(self):
+        self.assertEqual(self.build(), 1)
+        self.assertEqual(self.build(recipe="test-unit"), 1)
+        self.assertEqual(self.build(NOIR_SPEC_DEBUG="1"), 2)
+        self.assertEqual(self.build(NOIR_SPEC_DEBUG="1", recipe="test-func"), 2)
+        self.assertEqual(self.build(CRYSTAL_OPTS="--debug"), 3)
+        self.assertEqual(self.build(), 4)
+        builds = (self.root / "build_args").read_text().splitlines()
+        self.assertEqual(["--no-debug" in args.split() for args in builds],
+                         [True, False, False, True])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux suite compiler settings")
+    def test_suite_memory_flags_and_cache(self):
+        self.assertEqual(self.build(), 1)
+        self.assertEqual(self.build(recipe="test-func"), 1)
+        self.assertEqual(self.build(NOIR_SPEC_LOW_MEMORY="0"), 2)
+        self.assertEqual(self.build(CRYSTAL_OPTS="--threads 3"), 3)
+        self.assertEqual(self.build(NOIR_SPEC_LOW_MEMORY="1"), 4)
+        # Only compiler resource settings change, so the binary stays valid.
+        self.assertEqual(self.build(), 4)
+        self.assertEqual(self.build(NOIR_SPEC_LOW_MEMORY="1", NOIR_REBUILD_SPECS="1",
+                                    GC_FREE_SPACE_DIVISOR="6", GC_MARKERS="3"), 5)
+        builds = (self.root / "build_args").read_text().splitlines()
+        self.assertEqual(["--single-module" in args.split() for args in builds],
+                         [True, False, False, True, True])
+        self.assertEqual((self.root / "build_gc").read_text().splitlines(),
+                         ["8 unset", "unset unset", "unset unset", "32 2", "6 3"])
+
+    def test_focused_builds_keep_incremental_codegen(self):
+        self.write("spec/functional_test/testers/js/one_spec.cr")
+        self.write("spec/functional_test/testers/js/two_spec.yml")
+        for index, target in enumerate(("js/one", "js/two"), 1):
+            self.assertEqual(self.build(recipe="test-func-one", args=[target]), index)
+        self.assertNotIn("--single-module", (self.root / "build_args").read_text())
+        self.assertEqual((self.root / "build_gc").read_text().splitlines(),
+                         ["unset unset", "unset unset"])
 
     def test_toolchain_and_output_changes(self):
         self.assertEqual(self.build(), 1)

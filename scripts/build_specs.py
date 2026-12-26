@@ -34,13 +34,20 @@ def tree_inputs(root, suffix=None):
                     yield path
 
 
-def inputs(entry):
+def app_inputs():
     yield Path(__file__)
     yield Path("shard.yml")
     yield Path("shard.lock")
     # src includes the YAML embedded by macros and the native build script,
     # headers and C sources. Objects are outputs of the link step.
     yield from (path for path in tree_inputs("src") if path.suffix != ".o")
+    yield from Path("lib").glob("*/shard.yml")
+    for root in Path("lib").glob("*/src"):
+        yield from tree_inputs(root)
+
+
+def inputs(entry):
+    yield from app_inputs()
     # The suite loads YAML testers and fixtures at runtime, including .cr
     # files inside fixture applications.
     yield from Path("spec").glob("*.cr")
@@ -52,12 +59,9 @@ def inputs(entry):
         # Some unit specs also require Crystal code from scripts/.
         for root in ("spec/unit_test", "scripts"):
             yield from tree_inputs(root, ".cr")
-    yield from Path("lib").glob("*/shard.yml")
-    for root in Path("lib").glob("*/src"):
-        yield from tree_inputs(root)
 
 
-def fingerprint(entry, flags):
+def fingerprint(entry, flags, *, paths=None):
     if os.getenv("CRYSTAL_PATH"):
         return None
     keys = ("CC", "CRYSTAL_OPTS", "CRYSTAL_LIBRARY_PATH", "LIBRARY_PATH",
@@ -67,7 +71,7 @@ def fingerprint(entry, flags):
     digest = hashlib.sha256(compiler)
     digest.update(repr((os.getcwd(), shutil.which("crystal"), entry, flags, env)).encode())
     buffer = memoryview(bytearray(256 * 1024))
-    for path in sorted(inputs(entry)):
+    for path in sorted(inputs(entry) if paths is None else paths):
         if path.is_symlink():
             return None
         digest.update(os.fsencode(path) + b"\0")

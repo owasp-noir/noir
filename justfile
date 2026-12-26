@@ -38,6 +38,16 @@ linux_link_flags := if os() == "linux" { "--link-flags=-Wl,--no-export-dynamic" 
 build:
     scripts/compile_gate.sh shards build {{linux_link_flags}}
 
+# Build the CLI without debug symbols using the cached test-compact compiler.
+[group('build')]
+build-compact:
+    #!/usr/bin/env bash
+    set -eu
+    ulimit -s 65520 2>/dev/null || true
+    shards check
+    mkdir -p bin
+    exec python3 scripts/low_memory_specs.py --app
+
 # Build noir binary with --release (slower compile, 2–3x faster runtime; use for benchmarks).
 # Uses the same flags as production release builds (Homebrew, GitHub releases, Docker, Snap)
 # so that local benchmark comparisons against the global binary are fair.
@@ -141,11 +151,8 @@ check:
     just _ensure-ameba
     NOIR_LINT_CACHE="${NOIR_LINT_CACHE:-1}" ./bin/ameba
 
-# Compiling src/ is nearly the whole cost of a spec run, and that cost does not
-# grow when both suites go into one program: unit alone compiles in ~20s and
-# unit+functional together compiles in the same ~20s. Building once gives a
-# binary that runs all 20,807 examples in 17.5s on 0.3GB, so re-running in
-# randomized order or under a filter costs nothing more.
+# Share one binary so switching between unit and functional tests does
+# not recompile the application.
 #
 # Every spec file's top-level code lands in one `__crystal_main` frame, with a
 # stack slot per by-value struct (each `Endpoint.new` literal in a tester is
@@ -154,43 +161,72 @@ check:
 # the binary; on Linux it is `ulimit -s`, which `test` and CI raise.
 spec_stack_flags := if os() == "macos" { "--link-flags=-Wl,-stack_size,0x2000000" } else { "" }
 
+# The full test suite keeps assertion locations without DWARF. Leave
+# explicit compiler options alone and allow symbolic exception backtraces.
+spec_debug_flags := if env("NOIR_SPEC_DEBUG", "0") == "1" {
+    ""
+} else if env("CRYSTAL_OPTS", "") != "" {
+    ""
+} else {
+    "--no-debug"
+}
+
+# One LLVM module lowers peak RSS for the Linux suite. A source edit
+# rebuilds the whole object, so keep incremental codegen available.
+spec_codegen := if os() != "linux" {
+    ""
+} else if env("NOIR_SPEC_LOW_MEMORY", "auto") == "0" {
+    ""
+} else if env("CRYSTAL_OPTS", "") != "" {
+    ""
+} else {
+    "--single-module"
+}
+
 # The cache uses POSIX file locking. Keep the plain build on other platforms.
 #
 # Build bin/noir_spec if needed (NOIR_REBUILD_SPECS=1 forces a rebuild).
 [group('development')]
 spec-build:
     mkdir -p bin
-    @if [ "{{os_family()}}" = unix ] && command -v python3 >/dev/null; then \
-        python3 scripts/build_specs.py {{spec_stack_flags}} {{linux_link_flags}}; \
+    @if [ -n "{{spec_codegen}}" ]; then \
+        if [ "${NOIR_SPEC_LOW_MEMORY:-}" = 1 ]; then \
+            export GC_FREE_SPACE_DIVISOR="${GC_FREE_SPACE_DIVISOR:-32}" GC_MARKERS="${GC_MARKERS:-2}"; \
+        else \
+            export GC_FREE_SPACE_DIVISOR="${GC_FREE_SPACE_DIVISOR:-8}"; \
+        fi; \
+    fi; \
+    if [ "{{os_family()}}" = unix ] && command -v python3 >/dev/null; then \
+        python3 scripts/build_specs.py {{spec_debug_flags}} {{spec_codegen}} {{spec_stack_flags}} {{linux_link_flags}}; \
     else \
-        scripts/compile_gate.sh crystal build spec/suite.cr -o bin/noir_spec {{spec_stack_flags}} {{linux_link_flags}}; \
+        scripts/compile_gate.sh crystal build spec/suite.cr -o bin/noir_spec {{spec_debug_flags}} {{spec_codegen}} {{spec_stack_flags}} {{linux_link_flags}}; \
     fi
 
-# The run is single-threaded and takes only ~0.3GB, so splitting it on the
-# `functional` tag turns ~18s of examples into ~10s of wall time (the unit half
-# is the slower of the two, at 9.7s). Each half writes to its own log, because
-# two spec runners sharing a terminal interleave their progress dots and their
-# failure reports.
-#
-# Run all tests, as two parallel processes.
+# Run both halves in parallel with the same grouping and logs as CI.
 [group('development')]
 test: spec-build
     #!/usr/bin/env bash
-    set -uo pipefail
-    # See `spec_stack_flags`; macOS caps the soft limit at 65520 KB.
+    # See spec_stack_flags. macOS caps the soft limit at 65520 KB.
     ulimit -s 65520 2>/dev/null || true
-    logs=$(mktemp -d)
-    trap 'rm -rf "$logs"' EXIT
-    ./bin/noir_spec --tag '~functional' > "$logs/unit.log" 2>&1 & unit_pid=$!
-    ./bin/noir_spec --tag functional > "$logs/functional.log" 2>&1 & functional_pid=$!
-    failed=0
-    wait $unit_pid || failed=1
-    wait $functional_pid || failed=1
-    for half in unit functional; do
-      echo "--- $half half ---"
-      cat "$logs/$half.log"
-    done
-    exit $failed
+    exec bash scripts/ci_specs.sh ./bin/noir_spec split
+
+# Run all specs in smaller binaries (Linux with Python 3.9+).
+[group('development')]
+test-low-memory:
+    #!/usr/bin/env bash
+    set -eu
+    ulimit -s 65520 2>/dev/null || true
+    mkdir -p bin
+    exec python3 scripts/low_memory_specs.py
+
+# Compile and run all specs in stages (Linux x86-64, Crystal 1.22, libLLVM-19).
+[group('development')]
+test-compact:
+    #!/usr/bin/env bash
+    set -eu
+    ulimit -s 65520 2>/dev/null || true
+    mkdir -p bin
+    exec python3 scripts/low_memory_specs.py --staged
 
 # A randomized example order is how an accidental order dependency between
 # examples surfaces. Deliberately one process over the whole suite rather than
