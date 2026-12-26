@@ -234,8 +234,27 @@ module Analyzer::Lua
         prefix = local_mounts[var]? ? join_prefix(file_prefix, local_mounts[var]) : file_prefix
         url = join_prefix(prefix, literal.text)
         callees = include_callee ? route_callees(info.path, info.content, call, literal.finish) : [] of Noir::LuaCalleeExtractor::Entry
-        emit_endpoint(info.path, info.content, call.start, url, methods, callees)
+        emit_endpoint(info.path, info.content, call.start, url, methods, callees, request_params(info.index, call, literal.finish))
       end
+    end
+
+    CALLBACK      = /\G\s*,\s*(function)\s*(\()\s*([A-Za-z_]\w*)\s*[,)]/
+    REQUEST_FIELD = /(?<![.\w:])([A-Za-z_]\w*)\s*\.\s*(query|body)\s*\.\s*([A-Za-z_]\w*)\b(?!\s*=(?!=))/
+
+    # lor decodes both forms and JSON into req.body. The field read alone
+    # establishes the input location but does not tell us the media type.
+    private def request_params(index : Noir::LuaSourceIndex, call : Noir::LuaSourceIndex::Call, after_url : Int32) : Array(Param)
+      params = [] of Param
+      finish = call.close || return params
+      mask = index.mask
+      callback = mask.match(CALLBACK, after_url) || return params
+      start = index.pairs[mask.begin(callback, 2)]? || return params
+      code = Noir::LuaCalleeExtractor.callback_code(mask.chars, mask.begin(callback, 1), start + 1, finish) || return params
+      code.scan(REQUEST_FIELD) do |field|
+        next unless field[1] == callback[3]
+        params << Param.new(field[3], "", field[2])
+      end
+      params.uniq { |p| {p.name, p.param_type} }
     end
 
     private def route_callees(path : String, content : String, call : Noir::LuaSourceIndex::Call,
@@ -251,9 +270,9 @@ module Analyzer::Lua
 
     private def emit_endpoint(path : String, content : String, offset : Int32,
                               url : String, methods : Array(String),
-                              callees : Array(Noir::LuaCalleeExtractor::Entry))
+                              callees : Array(Noir::LuaCalleeExtractor::Entry), request_params : Array(Param))
       url = Noir::URLPath.normalize(url, rooted: false, collapse: true, trim: true, empty: "/")
-      params = Noir::URLPath.params(url, Noir::URLPath::COLON_OR_STAR)
+      params = Noir::URLPath.params(url, Noir::URLPath::COLON_OR_STAR) + request_params
       line = line_number_for_index(content, offset)
       details = Details.new(PathInfo.new(path, line))
       methods.each do |verb|

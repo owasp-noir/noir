@@ -21,8 +21,13 @@ todoRouter:delete("/delete", function(req, res, next)
     res:json({ ok = true })
 end)
 
-todoRouter:get("/find/:filter", function(req, res, next)
-    res:json({})
+todoRouter:get("/find/:filter", function(request, res, next)
+    -- request.query.comment
+    local label = "request.body.string"
+    local function inner(request) return request.query.hidden end
+    request.body.written = other.query.missing
+    if request.query.page == nil then return end
+    res:json({ page = request.query.page })
 end)
 
 -- relative path without a leading slash (served under the /todo mount)
