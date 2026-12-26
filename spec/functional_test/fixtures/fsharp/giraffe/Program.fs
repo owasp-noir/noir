@@ -46,12 +46,16 @@ let webApp =
 let endpoints =
     [
         GET [
+            routeWithExtensions (fun b -> b.WithName(makeName "/not-a-route"))
+                "/limited" handlerPing
+            // routeWithExtensions id "/comment" handlerPing
             route "/ping" handlerPing
             route "/status" handlerStatus
         ]
         POST [ route "/submit" handlerSubmit ]
         subRoute "/admin" [
             GET [ route "/dashboard" handlerDashboard ]
+            POST [ routefWithExtensions Config.configure "/jobs/%i:jobId" handlerJob ]
             DELETE [ routef "/sessions/%i" handlerKillSession ]
         ]
         // Giraffe's own combinator for [ GET; HEAD ]; the routes it wraps
