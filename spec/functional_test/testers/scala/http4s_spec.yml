@@ -1,5 +1,5 @@
 fixture: fixtures/scala/http4s/
-counts: {techs: 1, endpoints: 17}
+counts: {techs: 1, endpoints: 19}
 endpoints:
   - url: "/health"
     method: "GET"
@@ -56,3 +56,8 @@ endpoints:
     params:
       - {name: "q", type: "query"}
       - {name: "limit", type: "query"}
+  - url: "/calculate"
+    method: "POST"
+    params:
+      - {name: "amount", type: "form"}
+  - {url: "/other", method: "POST"}
