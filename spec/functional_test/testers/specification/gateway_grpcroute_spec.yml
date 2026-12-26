@@ -1,0 +1,17 @@
+fixture: fixtures/specification/gateway_grpcroute/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: /books.v1.Library/Read
+    method: POST
+    protocol: grpc
+    params:
+      - {name: x-version, type: header, value: canary}
+  - url: /books.v1.Index/*
+    method: POST
+    protocol: grpc
+  - url: /*/List
+    method: POST
+    protocol: grpc
+  - url: /*/*
+    method: POST
+    protocol: grpc

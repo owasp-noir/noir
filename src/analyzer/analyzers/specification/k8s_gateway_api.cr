@@ -20,7 +20,7 @@ module Analyzer::Specification
       return unless root
 
       kind = root[YAML::Any.new("kind")]?.try(&.as_s?)
-      return unless kind == "HTTPRoute"
+      return unless kind.in?("HTTPRoute", "GRPCRoute")
 
       api_version = root[YAML::Any.new("apiVersion")]?.try(&.as_s?)
       return unless api_version && api_version.starts_with?("gateway.networking.k8s.io/")
@@ -31,23 +31,69 @@ module Analyzer::Specification
       hosts = string_list(spec[YAML::Any.new("hostnames")]?)
 
       rules = spec[YAML::Any.new("rules")]?.try(&.as_a?) || [] of YAML::Any
-      rules.each { |rule| process_rule(rule, hosts, details) }
+      rules.each { |rule| process_rule(rule, hosts, details, grpc: kind == "GRPCRoute") }
     end
 
-    private def process_rule(rule : YAML::Any, hosts : Array(String), details : Details)
+    private def process_rule(rule : YAML::Any, hosts : Array(String), details : Details, grpc : Bool)
       rule_h = rule.as_h?
       return unless rule_h
 
       matches = rule_h[YAML::Any.new("matches")]?.try(&.as_a?) || [] of YAML::Any
-      # A rule without `matches` is one `PathPrefix /` match. A templated
-      # `matches:` (null once untemplated) is unknown, not absent.
+      # Absent matches select all paths or RPCs. Templated matches
+      # (null once untemplated) are unknown, not absent.
       matches = [YAML::Any.new({} of YAML::Any => YAML::Any)] unless rule_h.has_key?(YAML::Any.new("matches"))
+      if grpc
+        matches.each { |match| emit_grpc_match(match, hosts, details) }
+        return
+      end
+
       filters = rule_h[YAML::Any.new("filters")]?.try(&.as_a?) || [] of YAML::Any
       url_rewrite = url_rewrite_from(filters)
 
       matches.each do |match|
         emit_match(match, hosts, url_rewrite, details)
       end
+    end
+
+    # A GRPCRoute selects an RPC by its case-sensitive gRPC :path. Omitted
+    # selectors are wildcards, including a match made solely on metadata.
+    private def emit_grpc_match(match : YAML::Any, hosts : Array(String), details : Details)
+      fields = match.as_h? || return
+      service = method = ""
+      type = "Exact"
+      if selector = fields[YAML::Any.new("method")]?
+        h = selector.as_h? || return
+        if value = h[YAML::Any.new("type")]?
+          type = value.as_s? || return
+        end
+        if value = h[YAML::Any.new("service")]?
+          service = value.as_s? || return
+        end
+        if value = h[YAML::Any.new("method")]?
+          method = value.as_s? || return
+        end
+        return if service.empty? && method.empty?
+      end
+
+      case type
+      when "Exact"
+        return unless service.empty? || service.matches?(/\A[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\z/)
+        return unless method.empty? || method.matches?(/\A[A-Za-z_]\w*\z/)
+        type = "Wildcard" if service.empty? || method.empty?
+        path = "/#{service.presence || "*"}/#{method.presence || "*"}"
+      when "RegularExpression"
+        path = "/#{grpc_pattern(service)}/#{grpc_pattern(method)}"
+      else
+        return
+      end
+
+      params = [] of Param
+      collect_matcher_params(fields[YAML::Any.new("headers")]?, "header", params)
+      emit_endpoint(path, "POST", type, hosts, details, params, nil, grpc: true)
+    end
+
+    private def grpc_pattern(value : String) : String
+      value.empty? ? "[^/]+" : "(?:#{value.lchop('^').rchop('$')})"
     end
 
     private def url_rewrite_from(filters : Array(YAML::Any)) : String?
@@ -124,12 +170,13 @@ module Analyzer::Specification
       METHOD_ANY
     end
 
-    private def emit_endpoint(path : String, method : String, path_type : String, hosts : Array(String), details : Details, params : Array(Param), url_rewrite : String?)
-      regex = path_type.downcase == "regularexpression" && Noir::URLPath.regex_route?(path)
-      path = Noir::URLPath.strip_regex_anchors(path) if path_type.downcase == "regularexpression"
+    private def emit_endpoint(path : String, method : String, path_type : String, hosts : Array(String), details : Details, params : Array(Param), url_rewrite : String?, grpc : Bool = false)
+      regex = path_type.downcase == "regularexpression" && (grpc || Noir::URLPath.regex_route?(path))
+      path = Noir::URLPath.strip_regex_anchors(path) if !grpc && path_type.downcase == "regularexpression"
       hosts = [""] if hosts.empty?
       hosts.each do |host|
         endpoint = Endpoint.new(path, method, params.dup, details)
+        endpoint.protocol = "grpc" if grpc
         endpoint.kind = "regex" if regex
         endpoint.add_tag(Tag.new("gateway-path-type", path_type.downcase, "k8s_gateway_api_analyzer"))
         endpoint.add_tag(Tag.new("gateway-host", host, "k8s_gateway_api_analyzer")) unless host.empty?
