@@ -18,5 +18,6 @@ func buildApplication() -> some ApplicationProtocol {
     // Controller bound to a router group.
     TodoController().addRoutes(to: router.group(/* mount */ "api/todos"))
 
+    router.addRoutes(NoteController().endpoints, atPath: "/notes")
     return Application(router: router)
 }

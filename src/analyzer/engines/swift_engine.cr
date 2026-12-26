@@ -174,8 +174,12 @@ module Analyzer::Swift
         end
 
         if call.name.in?("Router", "Application", "RouteCollection")
+          prefix = call.name == "RouteCollection" ? controller_prefix(base, owner, nil) : ""
+          # Computed properties can return RouteCollection(...).get(...).post(...)
+          # directly, without assigning the collection to a local variable.
+          chains[id] = prefix if builder && call.name == "RouteCollection" && call.receiver.empty?
           if variable = call.assignment
-            bindings[{call.scope, variable}] = call.name == "RouteCollection" ? controller_prefix(base, owner, nil) : ""
+            bindings[{call.scope, variable}] = prefix
           end
           next
         end

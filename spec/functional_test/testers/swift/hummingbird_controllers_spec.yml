@@ -9,7 +9,7 @@
 # as endpoints, and a `vapor/*` ecosystem dependency that must NOT tag the
 # project as Vapor.
 fixture: fixtures/swift/hummingbird_controllers/
-counts: {techs: 1, endpoints: 14}
+counts: {techs: 1, endpoints: 17}
 endpoints:
   - url: "/health"
     method: "GET"
@@ -47,3 +47,9 @@ endpoints:
     method: "GET"
   - url: "/api/todos/logout"
     method: "POST"
+  - url: "/notes/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - {url: "/notes", method: "POST"}
+  - {url: "/notes", method: "DELETE"}
