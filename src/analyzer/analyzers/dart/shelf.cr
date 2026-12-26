@@ -60,6 +60,7 @@ module Analyzer::Dart
 
       begin
         files = get_files_by_extension(".dart")
+        known_files = files.to_set
 
         parallel_analyze(files) do |path|
           next unless path.ends_with?(".dart")
@@ -74,7 +75,7 @@ module Analyzer::Dart
             next
           end
 
-          next unless shelf_file?(content)
+          next unless shelf_file?(content) || shelf_part?(content, path, known_files)
 
           file_routers = scan_file(content, path, include_callee)
           next if file_routers.empty?
@@ -110,6 +111,27 @@ module Analyzer::Dart
       return true if content.includes?("package:shelf_router/")
       return true if content.includes?("package:shelf/shelf.dart") && content.includes?("Router(")
       false
+    end
+
+    # Generated router parts share the library's imports. Require both
+    # directives and keep lookups within the selected sibling files.
+    private def shelf_part?(content : String, path : String, files : Set(String)) : Bool
+      return false unless path.ends_with?(".g.dart") && content.includes?("Router(")
+      part = Noir::DartComments.strip(content)
+      match = part.match(/\A\s*part\s+of\s+['"]([\w.-]+\.dart)['"]\s*;/) || return false
+      owner = File.join(File.dirname(path), match[1])
+      return false unless files.includes?(owner)
+      source = read_file_content(owner)
+      return false unless shelf_file?(source)
+      library = Noir::DartSourceIndex.new(source)
+      # A ShelfRouterGenerator mirror would bypass the original class's
+      # @RoutePrefix and mount. Its @Route declarations are already read.
+      return false if library.calls.any? { |call| call.annotated && (call.name == "Route" || call.receiver == "Route") }
+      filename = File.basename(path)
+      library.statements.any? do |statement|
+        statement.depth == 0 && statement.code.starts_with?("part ") &&
+          statement.text.match(/\Apart\s+['"]([^'"]+)['"]\s*;\z/).try(&.[1]) == filename
+      end
     end
 
     # Locate every `Router()` instantiation bound to a variable and
@@ -334,7 +356,7 @@ module Analyzer::Dart
     end
 
     private def relevant_method?(name : String) : Bool
-      HTTP_METHOD_MAP.has_key?(name) || name == "all" || name == "mount"
+      HTTP_METHOD_MAP.has_key?(name) || name.in?("add", "all", "mount")
     end
 
     private def handle_call(index : Noir::DartSourceIndex,
@@ -348,7 +370,17 @@ module Analyzer::Dart
       args = index.arguments(call)
       return if args.empty?
 
-      literal = Helper.extract_string_literal(args[0])
+      # Router.add(method, route, handler) is also used by code generators.
+      explicit = method == "add"
+      if explicit
+        return unless args.size == 3 && args[0].matches?(/\A[rR]?['"][A-Za-z]+['"]\z/)
+        method = Helper.extract_string_literal(args[0]).to_s.downcase
+        return unless HTTP_METHOD_MAP.has_key?(method)
+        return unless args[1].matches?(/\A[rR]?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\z/m)
+        return if args[1].includes?('$') && !args[1].starts_with?('r')
+      end
+      position = explicit ? 2 : 1
+      literal = Helper.extract_string_literal(args[position - 1])
       return unless literal
 
       line = co.line(open_paren)
@@ -362,9 +394,10 @@ module Analyzer::Dart
       else
         verbs = method == "all" ? ANY_ROUTE_HTTP_METHODS : [HTTP_METHOD_MAP[method]?].compact
         return if verbs.empty?
-        handler_start = index.argument_starts(call)[1]?
-        callees = fco && args.size >= 2 && handler_start ? handler_callees(args[1], fco, handler_start, close_paren, path, line) : [] of Noir::DartCalleeExtractor::Entry
-        params = args.size >= 2 && handler_start ? handler_params(args[1], co, handler_start, close_paren, defs) : [] of Param
+        handler_start = index.argument_starts(call)[position]?
+        handler = args[position]?
+        callees = fco && handler && handler_start ? handler_callees(handler, fco, handler_start, close_paren, path, line) : [] of Noir::DartCalleeExtractor::Entry
+        params = handler && handler_start ? handler_params(handler, co, handler_start, close_paren, defs) : [] of Param
         verbs.each do |verb|
           routes << {verb: verb, path: Noir::URLPath.normalize(literal, Noir::URLPath::ANGLE_PIPE), line: line, file: path, callees: callees, params: params}
         end
