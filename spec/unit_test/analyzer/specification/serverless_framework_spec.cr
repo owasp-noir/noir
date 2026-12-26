@@ -151,3 +151,39 @@ describe "Serverless Framework Analyzer" do
     endpoints[0].method.should eq "POST"
   end
 end
+
+describe "Serverless Framework Analyzer (request parameters)" do
+  it "preserves required and optional REST inputs without copying integration mappings" do
+    yaml = <<-YAML
+      service: example
+      provider: {name: aws}
+      functions:
+        search:
+          handler: search
+          events:
+            - http:
+                method: get
+                path: /items/{id}
+                request:
+                  parameters:
+                    querystrings: {q: true, sort: false, invalid: null}
+                    headers:
+                      X-Mode: {required: false, mappedValue: 'context.stage'}
+                    paths: {id: true, missing: true}
+                  template: {internal: true}
+            - httpApi:
+                method: GET
+                path: /other
+                request:
+                  parameters:
+                    querystrings: {ignored: true}
+      YAML
+    [analyze_serverless(yaml), analyze_serverless(YAML.parse(yaml).to_json, ".json")].each do |endpoints|
+      endpoints.size.should eq(2)
+      endpoints.first.params.map { |p| {p.name, p.param_type, p.required} }.should eq([
+        {"q", "query", true}, {"sort", "query", false}, {"X-Mode", "header", false}, {"id", "path", true},
+      ])
+      endpoints.last.params.should be_empty
+    end
+  end
+end

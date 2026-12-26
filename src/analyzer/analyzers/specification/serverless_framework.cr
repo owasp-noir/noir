@@ -121,7 +121,7 @@ module Analyzer::Specification
         private_flag = bool_value(h[YAML::Any.new("private")]?)
       end
 
-      record_endpoint(method, path, authorizer, cors_flag, private_flag, details, stage, kind)
+      record_endpoint(method, path, authorizer, cors_flag, private_flag, details, stage, kind, node)
     end
 
     private def emit_event(node : JSON::Any, details : Details, stage : String, kind : String)
@@ -139,10 +139,34 @@ module Analyzer::Specification
         private_flag = h["private"]?.try(&.as_bool?) || false
       end
 
-      record_endpoint(method, path, authorizer, cors_flag, private_flag, details, stage, kind)
+      record_endpoint(method, path, authorizer, cors_flag, private_flag, details, stage, kind, node)
     end
 
-    private def record_endpoint(method : String?, path : String?, authorizer : String?, cors_flag : Bool, private_flag : Bool, details : Details, stage : String, kind : String)
+    # API Gateway REST events declare request parameters separately from
+    # integration mappings. A false flag declares an optional input.
+    REQUEST_PARAMETERS = {"querystrings" => "query", "headers" => "header", "paths" => "path"}
+
+    private def request_params(node, path : String) : Array(Param)
+      params = [] of Param
+      request = node.as_h?.try(&.["request"]?).try(&.as_h?)
+      groups = request.try(&.["parameters"]?).try(&.as_h?)
+      return params unless groups
+      REQUEST_PARAMETERS.each do |group, location|
+        entries = groups[group]?.try(&.as_h?) || next
+        entries.each do |key, value|
+          name = key.to_s
+          next if name.empty? || name.includes?("${")
+          next if location == "path" && !path.includes?("{#{name}}") && !path.includes?("{#{name}+}")
+          required = value.as_bool?
+          required = value.as_h?.try(&.["required"]?).try(&.as_bool?) if required.nil?
+          next if required.nil?
+          add_param(params, name, location, required: required)
+        end
+      end
+      params
+    end
+
+    private def record_endpoint(method : String?, path : String?, authorizer : String?, cors_flag : Bool, private_flag : Bool, details : Details, stage : String, kind : String, node)
       return if path.nil? || path.empty?
       # An HTTP API is served from its `$default` stage, whose URLs carry no
       # stage segment; only REST API (`http`) URLs start with `/<stage>`.
@@ -152,7 +176,8 @@ module Analyzer::Specification
       resolved_method = METHOD_ANY if resolved_method == "ANY" || resolved_method == "*"
       full_path = compose_path(stage, path)
 
-      endpoint = Endpoint.new(full_path, resolved_method, details)
+      params = kind == "rest" ? request_params(node, path) : [] of Param
+      endpoint = Endpoint.new(full_path, resolved_method, params, details)
       endpoint.add_tag(Tag.new("serverless-event", kind, "serverless_framework_analyzer"))
       endpoint.add_tag(Tag.new("serverless-stage", stage, "serverless_framework_analyzer")) unless stage.empty?
       endpoint.add_tag(Tag.new("serverless-auth", authorizer, "serverless_framework_analyzer", requires: [Access::Clause.unresolved(authorizer, "authorizer: #{authorizer}")])) if authorizer && !authorizer.empty?
