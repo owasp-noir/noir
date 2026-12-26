@@ -87,6 +87,10 @@ module Analyzer::Asp
     INCLUDE_DIR_RE  = /\/(?:includes?|inc)\//i
     INCLUDE_NAME_RE = /\A(?:lib|partial)\./i
 
+    @includes = {} of String => Array(String)
+    @form_fields = {} of String => Array(String)
+    FORM_CONTROL = /<(?:input|textarea|select)\b((?:[^"'<>]|"[^"]*"|'[^']*')*)>/i
+
     def analyze
       asp_files = get_files_by_extension(".asp")
       return @result if asp_files.empty?
@@ -109,6 +113,7 @@ module Analyzer::Asp
 
     private def collect_include_targets(files : Array(String)) : Set(String)
       targets = Set(String).new
+      files_by_key = files.to_h { |file| {include_target_key(file), file} }
 
       files.each do |path|
         content = read_file_content(path)
@@ -128,12 +133,23 @@ module Analyzer::Asp
               File.join(directory, reference)
             end
 
-          targets << include_target_key(resolved)
+          key = include_target_key(resolved)
+          targets << key
+          if child = files_by_key[key]?
+            next unless configured_base_for(child) == base
+            (@includes[path] ||= [] of String) << child
+          end
         end
       rescue e
         logger.debug "Error collecting includes from #{path}: #{e}"
       end
 
+      targets.each do |key|
+        if file = files_by_key[key]?
+          fields = included_form_fields(read_file_content(file))
+          @form_fields[file] = fields unless fields.empty?
+        end
+      end
       targets
     end
 
@@ -159,17 +175,56 @@ module Analyzer::Asp
       Noir::PathScope.expand(path).downcase
     end
 
+    # Some pages delegate both rendering and handling a form to a
+    # nested include. Require both the control and its literal Form read:
+    # shared library functions alone are not evidence of a submission.
+    private def included_form_fields(raw : String) : Array(String)
+      names = [] of String
+      return names unless raw.matches?(FORM_TAG_RE)
+      markup = raw.gsub(HTML_COMMENT_RE, " ").gsub(/<%.*?%>/m, " ")
+      controls = Set(String).new
+      markup.scan(FORM_TAG_RE) do |tag|
+        next unless form_method_and_action(tag[1])[0].try(&.strip.downcase) == "post"
+        start = tag.end(0)
+        finish = markup.index(/<\/form\s*>/i, start) || next
+        markup[start...finish].scan(FORM_CONTROL) do |control|
+          html_attribute(control[1], "name").try { |name| controls << name.downcase }
+        end
+      end
+      return names if controls.empty?
+      code = strip_vbscript_comments(server_code(raw)).gsub(CONTINUATION_RE, " ")
+      blanked = strip_vbscript_comments(code, blank_strings: true)
+      code.scan(REQUEST_CALL_RE) do |match|
+        next unless match[1]?.try(&.downcase) == "form" && (name = match[2]?)
+        next unless controls.includes?(name.downcase)
+        names << name if code.byte_at(match.byte_begin) == blanked.byte_at(match.byte_begin)
+      end
+      names.uniq
+    end
+
+    private def inherited_fields(path : String) : Array(Param)
+      fields = [] of Param
+      seen = Set{path}
+      queue = @includes[path]?.try(&.dup) || return fields
+      while child = queue.pop?
+        next unless seen.add?(child)
+        @form_fields[child]?.try(&.each { |name| fields << Param.new(name, "", "form") })
+        @includes[child]?.try { |children| queue.concat(children) }
+      end
+      fields
+    end
+
     private def analyze_page(path : String)
       raw = read_file_content(path)
       code = strip_vbscript_comments(server_code(raw)).gsub(CONTINUATION_RE, " ")
       code_without_strings = strip_vbscript_comments(code, blank_strings: true)
 
       query = [] of Param
-      body = [] of Param
+      body = inherited_fields(path)
       cookies = [] of Param
       headers = [] of Param
       ambiguous = [] of String
-      saw_form_read = false
+      saw_form_read = !body.empty?
       request_reads = [] of Tuple(Int32, String?, String)
       request_variables = [] of Tuple(Int32, String?, String)
 
