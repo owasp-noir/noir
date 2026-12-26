@@ -1,0 +1,70 @@
+# An aiohttp sub-app keeps its add_subapp() prefix when its routes are added
+# under another name: by a factory or setup function, in another module, on an
+# attribute, through a route table. Two objects that share a name stay apart.
+# The plain paths from /cached to /loose, the two /*-build and from /constant-prefix to /pair-two
+# belong to mounts that are not certain, and must not gain a prefix. A root app
+# keeps its plain path (/health) when a function that mounts a sub-app calls its
+# parameter by the root's name. /maybe/listed is the app really mounted there.
+fixture: fixtures/python/aiohttp_subapp_objects/
+counts: {techs: 1, endpoints: 60}
+endpoints:
+  - {url: "/same/factory", method: "GET"}
+  - {url: "/same2/setup", method: "GET"}
+  - {url: "/", method: "GET"}
+  - {url: "/api/v1/reports", method: "GET"}
+  - {url: "/api/status", method: "GET"}
+  - {url: "/one/pair/first", method: "GET"}
+  - {url: "/two/pair/second", method: "GET"}
+  - {url: "/object/init", method: "GET"}
+  - {url: "/method/built", method: "GET"}
+  - {url: "/class/subclass", method: "GET"}
+  - {url: "/server/panel/later", method: "GET"}
+  - {url: "/left/make-left", method: "GET"}
+  - {url: "/right/make-right", method: "GET"}
+  - {url: "/l/mount-left", method: "GET"}
+  - {url: "/r/mount-right", method: "GET"}
+  - {url: "/part-a/before", method: "GET"}
+  - {url: "/part-b/after", method: "GET"}
+  - {url: "/cached", method: "GET"}
+  - {url: "/called-elsewhere", method: "GET"}
+  - {url: "/loose", method: "GET"}
+  - {url: "/outer/inner/deep", method: "GET"}
+  - {url: "/outer/from-setup", method: "GET"}
+  - {url: "/attr/attribute", method: "GET"}
+  - {url: "/attrcall/made", method: "GET"}
+  - {url: "/outer/own", method: "GET"}
+  - {url: "/module-sub", method: "GET"}
+  - {url: "/made/made-invoices", method: "GET"}
+  - {url: "/alias/aliased", method: "GET"}
+  - {url: "/escaped", method: "GET"}
+  - {url: "/escaped-too/escaped", method: "GET"}
+  - {url: "/first-build", method: "GET"}
+  - {url: "/second-build", method: "GET"}
+  - {url: "/method-call/by-method", method: "GET"}
+  - {url: "/health", method: "GET"}
+  - {url: "/a/invoices", method: "GET"}
+  - {url: "/made-health", method: "GET"}
+  - {url: "/passed/other", method: "GET"}
+  - {url: "/billing/invoices/{invoice_id}", method: "GET", params: [{name: "invoice_id", type: "path"}]}
+  - {url: "/billing/invoices", method: "GET"}
+  - {url: "/admin/users", method: "GET"}
+  - {url: "/async/coroutine", method: "GET"}
+  - {url: "/imported/module", method: "GET"}
+  - {url: "/tables/table", method: "GET"}
+  - {url: "/tables/list", method: "GET"}
+  - {url: "/tables/returned", method: "GET"}
+  - {url: "/twice-a/twice", method: "GET"}
+  - {url: "/twice-b/twice", method: "GET"}
+  - {url: "/common", method: "GET"}
+  - {url: "/shared/common", method: "GET"}
+  - {url: "/router/routed", method: "GET"}
+  - {url: "/keyword/named", method: "GET"}
+  - {url: "/wired/through", method: "GET"}
+  - {url: "/maybe/listed", method: "GET"}
+  - {url: "/uncertain-root", method: "GET"}
+  - {url: "/known/known-prefix", method: "GET"}
+  - {url: "/constant-prefix", method: "GET"}
+  - {url: "/looped", method: "GET"}
+  - {url: "/pair-one", method: "GET"}
+  - {url: "/pair-two", method: "GET"}
+  - {url: "/service/nested-project", method: "GET"}
