@@ -38,6 +38,8 @@ Contains functional (integration) tests that verify end-to-end endpoint detectio
 ```bash
 just spec-build        # Build the whole suite as bin/noir_spec
 just test              # spec-build, then run both halves in parallel
+just test-low-memory   # all examples in smaller binaries (Linux, Python 3.9+)
+just test-compact      # staged build (Linux x86-64, Crystal 1.22, libLLVM-19, Python 3.9+)
 just test-random       # Re-run the built binary in randomized example order
 just test-seed 12345   # Re-run it in one specific order
 just test-unit         # Run the unit half of the shared suite
@@ -47,8 +49,33 @@ just test-func         # Run the functional half of the shared suite
 `spec/suite.cr` compiles both directories into the single `bin/noir_spec`
 binary CI uses for both test groups. The exact `--tag '~functional'` invocation
 skips loading YAML testers unless a benchmark manifest was requested.
+The shared binary omits debug symbols by default. Use `NOIR_SPEC_DEBUG=1 just test`
+when you need source locations in exception backtraces. Assertion failures
+still report spec file names and line numbers in both modes.
 
-Two constraints come with the binary:
+Linux builds the shared suite as one LLVM module to reduce peak compiler
+memory. Use `NOIR_SPEC_LOW_MEMORY=1 just test` for more frequent garbage
+collection during compilation, or `NOIR_SPEC_LOW_MEMORY=0 just test` for
+incremental builds. For lower memory during test execution, use
+`NOIR_SPEC_JOBS=1 just test` to run the two groups sequentially.
+
+`just test-low-memory` uses separate binaries for CLI, runner and core
+examples. It compiles one at a time and overlaps completed suites with the
+next build. `NOIR_SPEC_JOBS=1` serializes both compilation and execution.
+Use the shared suite for cross-group order checks and location filters.
+
+`just test-compact` groups independent analyzer tests with CLI and
+reporting tests in the components binary. It compiles runner, components
+and core in turn. Up to four workers compile bitcode batches after the
+compiler releases the typed program. `NOIR_SPEC_JOBS=1` keeps groups from
+overlapping and still allows parallel code generation within a build.
+Both memory-saving test recipes expect a current `bin/noir` for CLI coverage.
+After `shards install`, use `just build-compact` to build it without debug
+symbols. The two compact recipes share a cached helper built from Crystal
+compiler sources. Allow extra time and temporary disk space on first use.
+See `.github/CONTRIBUTING.md` for prerequisites.
+
+Two constraints come with the shared binary:
 
 - **Run it from the repository root.** `FunctionalTester` resolves fixtures
   through a relative `./spec/functional_test/...` path.
@@ -86,29 +113,11 @@ into it, so the split quietly stops being a split.
 
 ### Why one binary
 
-Compiling `src/` is essentially the whole cost of a spec run, and it does not
-grow when the suites are combined. Historical local measurements on a warm
-compiler cache, when the suite contained 20,807 examples:
-
-| Command | wall | running examples | peak RSS |
-|---|---|---|---|
-| `crystal spec spec/unit_test` | 28.7s | 9.1s | 6.1 GB |
-| `crystal spec spec/functional_test` | 23.5s | 8.3s | 5.2 GB |
-| both suites compiled together | 20.9s | - | 6.1 GB |
-| `crystal build spec/suite.cr -o bin/noir_spec` | 20.0s | - | 6.6 GB |
-| `./bin/noir_spec` (20,807 ex) | 17.5s | 17.4s | 0.3 GB |
-
-The two `crystal spec` rows were timed before the tautological url/method/name
-examples came out, when the same work registered 30,357 examples rather than
-20,807. The wall times did not move: the fixture scans dominate, and dropping
-9,550 examples took ~0.3s off the functional half.
-
-So the compile is paid once and every re-run after that is 18s on 0.3GB. Runs
-of the binary are single-threaded and cheap enough in memory to go in parallel:
-two at once finish in 19s wall against 36s sequential. CI builds once and then
-launches four (default order, randomized order, and each tag half on its own),
-where it previously compiled the same program four times, for about 90s each,
-to run unit, functional, and both again randomized.
+Both groups compile most of the same application code. Separate binaries
+duplicate that work and prevent randomized runs from checking shared state
+across groups. CI builds one suite per Crystal version. A full run executes
+the default and randomized orders first, then the two tagged halves. At most
+two suite processes run at once.
 
 ### While working on one analyzer
 

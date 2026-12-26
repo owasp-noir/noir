@@ -87,6 +87,11 @@ jobs:
               - scripts/ci_specs.sh
               - scripts/ci_binary_keys.sh
               - scripts/tests/test_ci_binary_keys.py
+              - scripts/tests/test_ci_specs.py
+              - scripts/build_specs.py
+              - scripts/low_memory_specs.py
+              - scripts/spec_compiler.cr
+              - scripts/tests/test_low_memory_specs.py
               # Published contracts the specs and the report check read.
               - docs/static/schemas/**
               - scripts/validate_report_schema.sh
@@ -94,6 +99,7 @@ jobs:
               - *crystal
               - .ameba.yml
               - scripts/ameba_check.cr
+              - scripts/spec_compiler.cr
             docker: &docker
               - .github/workflows/ci.yml
               - packaging/docker/**
@@ -399,9 +405,11 @@ jobs:
       # Only main writes linked binaries. Unlike the compiler cache, these
       # require an exact match, including the runner image and build flags.
       # Manual runs always exercise both builds.
-      - name: Check binary cache invalidation
+      - name: Check binary cache invalidation and suite scheduling
         if: strategy.job-index == 0
-        run: python3 -m unittest scripts.tests.test_ci_binary_keys
+        run: >-
+          python3 -m unittest scripts.tests.test_ci_binary_keys
+          scripts.tests.test_ci_specs scripts.tests.test_low_memory_specs
       - name: Identify compiled inputs
         id: inputs
         run: |
@@ -469,20 +477,12 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/crystal
-          # `spec/**/*.cr` is deliberately not in the key. Nearly every pull
-          # request that reaches this job touches a spec file, so including it
-          # meant the primary key essentially never hit and every run came in
-          # through the restore-keys ladder below. Crystal fingerprints its own
-          # cache entries by content, so restoring an entry set that is partly
-          # stale for the spec half is safe: it only ever means those entries
-          # recompile, which they were going to do anyway. Keying on
-          # `shard.lock` plus `src/**/*.cr` lets a run whose src/ is unchanged
-          # hit the primary key instead. Note that a primary-key hit also means
-          # the save step below is skipped, so the entry ages until src/ moves.
-          # Watch the `--stats` lines on the build step for the effect.
-          key: crystal-${{ runner.os }}-${{ matrix.crystal-version }}-spec-${{ hashFiles('shard.lock', 'src/**/*.cr') }}
+          # Start a fresh cache namespace so the old per-type suite
+          # objects do not travel alongside the single-module build.
+          # The CLI still reuses individual objects across source edits.
+          key: crystal-${{ runner.os }}-${{ matrix.crystal-version }}-single-${{ hashFiles('shard.lock', 'src/**/*.cr') }}
           restore-keys: |
-            crystal-${{ runner.os }}-${{ matrix.crystal-version }}-spec-
+            crystal-${{ runner.os }}-${{ matrix.crystal-version }}-single-
       - name: Install dependencies
         run: shards check || shards install
       # This job used to run four `crystal spec` steps (unit, functional, and
@@ -497,17 +497,15 @@ jobs:
       # is what makes a regression in the Crystal cache below visible in the
       # log rather than only in the job's total.
       #
-      # `--no-debug` is CI-only. Measured locally on this program: a cold build
-      # goes from 23.2s to 19.9s and 6.84GB to 6.59GB, and a warm one from 10.1s
-      # to 8.4s. It also takes the ~/.cache/crystal payload from 236MB to 195MB,
-      # though only on the runs where the step above re-saves it, which after
-      # the src-only key means the runs that changed src/. What it costs is
-      # file:line in the backtrace when an analyzer raises during a scan, so a
-      # raise here names the exception but not where it came from. Spec assertion failures are unaffected, because
-      # the spec DSL passes its own file and line. Reproduce such a failure with
-      # `just spec-build`, which keeps debug info on purpose.
+      # Skip debug symbols to reduce peak compiler memory and cache size.
+      # Assertions still identify their spec file and line. For source
+      # locations in exception backtraces, use NOIR_SPEC_DEBUG=1 just test.
       - name: Build the spec binary
         id: spec-build
+        # A single LLVM module keeps peak memory down. Keep the CLI
+        # and helpers on incremental compilation.
+        env:
+          GC_FREE_SPACE_DIVISOR: "8"
         if: steps.spec-cache.outputs.cache-hit != 'true'
         # `--no-export-dynamic` is load-bearing, not tidiness. Crystal passes
         # `-rdynamic` so backtraces can symbolize, which exports every Crystal
@@ -525,7 +523,7 @@ jobs:
         # cancels the one Crystal adds. Nothing dlopens this binary.
         run: |
           mkdir -p bin
-          crystal build spec/suite.cr -o bin/noir_spec --stats --no-debug \
+          crystal build spec/suite.cr -o bin/noir_spec --stats --no-debug --single-module \
             --link-flags="-Wl,--no-export-dynamic"
       # Guards the above: if `.dynsym` grows back, the suite starts failing at
       # exec with a message that looks like anything but its cause.

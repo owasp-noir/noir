@@ -73,6 +73,12 @@ If you expect to run tests many times, build the suite once and filter it. The b
 
 `just test-unit` and `just test-func` run one half of the same suite as `just test`. The first build compiles both halves. To compile only one directory in isolation, use `crystal spec spec/unit_test` or `crystal spec spec/functional_test` (on Linux add `--link-flags=-Wl,--no-export-dynamic`).
 
+The shared suite binary omits debug symbols by default to reduce compiler memory. Failed assertions still include the spec file and line. For exception backtraces with source locations, run `NOIR_SPEC_DEBUG=1 just test` or `NOIR_SPEC_DEBUG=1 just spec-build`. A nonempty `CRYSTAL_OPTS` also leaves debug settings to the compiler. Changing the flags rebuilds the shared binary. Focused testers and the application build keep their usual debug settings.
+
+On Linux the shared suite uses `--single-module` and defaults to `GC_FREE_SPACE_DIVISOR=8` for lower peak compiler memory. Unchanged builds still reuse the binary. A change to a compiled input can take longer to rebuild because Crystal generates one large object. For incremental compilation, run `NOIR_SPEC_LOW_MEMORY=0 just test`. A nonempty `CRYSTAL_OPTS` also disables these defaults. Focused testers and the CLI keep incremental compilation.
+
+For a lower peak during compilation, use `NOIR_SPEC_LOW_MEMORY=1 just test`. It runs the compiler with more frequent garbage collection (`GC_FREE_SPACE_DIVISOR=32`) and two marking threads (`GC_MARKERS=2`). This costs extra build time. Explicit GC settings take precedence. Changing only these GC settings reuses a valid binary.
+
 On Unix with Python 3, `just test-func-one` and `just test-func-lang` reuse the most recent handwritten tester or language group in `bin/noir_focused_spec`. Switching to another Crystal target replaces that binary. YAML testers and languages with only YAML testers share `bin/noir_data_spec`. Both runners read YAML expectations and fixtures on every run.
 
 On Unix with Python 3 and the default Crystal search path, `just spec-build`, `just test`, `just test-unit`, `just test-func`, `just test-random` and `just test-seed` reuse `bin/noir_spec` when the inputs match. Tests still run on every request. Set `NOIR_REBUILD_SPECS=1` on the recipe you run to force compilation, for example after changing system libraries. These recipes and both focused runners always compile when `CRYSTAL_PATH` is set, the input tree contains symbolic links, or Python 3 is unavailable.
@@ -89,9 +95,30 @@ just spec-build
 **The whole suite**
 
 ```bash
-just test         # with just
-crystal spec      # without
+just test              # shared binary
+just test-low-memory   # smaller binaries on Linux with Python 3.9+
+just build-compact     # build bin/noir for CLI coverage on x86-64 Linux
+just test-compact      # reuse the same compiler for the suite
+crystal spec           # without just
 ```
+
+`just test-low-memory` uses Crystal's dependency graph to split the suite into three binaries. Build the CLI with `just build` first to include the CLI examples. The recipe builds one binary at a time and runs completed groups alongside the next build. It lowers peak compiler memory, but the first build can take longer. It does not enforce a memory limit.
+
+- A unit test edit rebuilds the affected group. Shared source changes rebuild all groups. Set `NOIR_REBUILD_SPECS=1` to force a fresh build.
+- Use `NOIR_SPEC_JOBS=1 just test-low-memory` to avoid overlap if resources are tight or timing checks are unstable.
+- Use `just test-random` for a single randomized order across groups. This requires the larger shared binary.
+
+`just build-compact` and `just test-compact` are opt-in recipes for x86-64 Linux. They require Python 3.9+, Crystal 1.22 with compiler sources and the LLVM 19 shared library (`libllvm19` on Debian). Leave `CRYSTAL_OPTS` unset. After `shards install`, run `just build-compact` before `just test-compact` for full CLI coverage. A current `bin/noir` from `just build` also works.
+
+The first compact build creates a helper from a temporary copy of Crystal's compiler sources. The copy uses smaller lists to track syntax node dependencies. The installed toolchain stays unchanged. An unsupported binding layout stops the build. Both recipes reuse the helper under `bin/` and a separate macro cache under `CRYSTAL_CACHE_DIR/noir-compact`. The helper uses `libjemalloc.so.2` when available. Compact builds omit debug symbols and need temporary disk space. They do not impose a hard memory limit. Changes to tests alone leave the CLI build cached.
+
+`just test-compact` compiles three groups one at a time. The runner includes the functional tests and scan commands. The components group combines independent analyzer tests with CLI and reporting tests to avoid a separate CLI build. Editing a CLI example in that group rebuilds the components binary. The core group contains the remaining unit tests. Its test process runs after compilation and defaults to `GC_FREE_SPACE_DIVISOR=1` to collect less often during large parser examples.
+
+Both compact recipes write functions to temporary LLVM bitcode files in batches. They release the typed program before up to four workers compile the files to native objects. The regular suite and its cache remain available. Use `NOIR_SPEC_JOBS=1` to prevent test groups from overlapping with each other or with the next build. This setting leaves the LLVM workers enabled. Use `just test-random` to check ordering across groups.
+
+`just test` runs the two groups in parallel. Use `NOIR_SPEC_JOBS=1 just test` to run them sequentially on a memory-constrained machine. The CI runner also limits full runs to two processes at a time and reports all groups even if one fails.
+
+On Linux, `just test` and the parallel CI runner use two garbage collector marking threads per process so the runners share the available CPUs. Set `GC_MARKERS` explicitly to override the default. The runner sets this after the build.
 
 ### Lint
 
