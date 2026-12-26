@@ -25,8 +25,8 @@ Noir는 소스 코드 말고도 기존 API 문서나 캡처한 네트워크 트�
 | Apisix | YAML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ☑️ | ✗ |
 | App Links / Universal Links (server-side) | JSON | ☑️ | ✗ | ☑️ | ✗ | ✗ | ✗ | ✗ |
 | Appwrite (appwrite.json) | JSON | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ✗ |
-| Asyncapi | JSON | ☑️ | ☑️ | ✗ | ✗ | ☑️ | ✗ | ✗ |
-| Asyncapi | YAML | ☑️ | ☑️ | ✗ | ✗ | ☑️ | ✗ | ✗ |
+| AsyncAPI | JSON | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ✗ |
+| AsyncAPI | YAML | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ✗ |
 | Azure Functions | JSON | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Azure Functions | CS | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Azure Functions | PY | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
@@ -59,7 +59,7 @@ Noir는 소스 코드 말고도 기존 API 문서나 캡처한 네트워크 트�
 | Kamal | YAML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Kong | YAML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | KrakenD | JSON | ☑️ | ☑️ | ☑️ | ☑️ | ✗ | ☑️ | ✗ |
-| Kubernetes Gateway API (HTTPRoute) | YAML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| Kubernetes Gateway API (HTTPRoute, GRPCRoute) | YAML | ☑️ | ☑️ | ☑️ | ✗ | ✗ | ☑️ | ✗ |
 | Kubernetes Ingress | YAML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Netlify | TXT | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Netlify | TOML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |

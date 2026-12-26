@@ -41,7 +41,7 @@ asyncapi:
   supported:
     endpoint: true
     method: true
-    params: {query: false, path: false, body: true, header: false, cookie: false}
+    params: {query: true, path: true, body: true, header: true, cookie: false}
 
 aws_cdk:
   view: "gateway"
@@ -259,11 +259,11 @@ istio_virtualservice:
 k8s_gateway_api:
   view: "gateway"
   format: ["YAML"]
-  similar: ["kubernetes gateway api", "k8s gateway api", "httproute", "gateway.networking.k8s.io"]
+  similar: ["kubernetes gateway api", "k8s gateway api", "httproute", "grpcroute", "gateway.networking.k8s.io"]
   supported:
     endpoint: true
     method: true
-    params: {query: false, path: false, body: false, header: false, cookie: false}
+    params: {query: true, path: false, body: false, header: true, cookie: false}
 
 k8s_ingress:
   view: "gateway"
