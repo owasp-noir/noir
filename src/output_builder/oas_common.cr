@@ -715,6 +715,10 @@ module OutputBuilderOasCommon
     return json_any({"type" => "string"}) unless shape
 
     schema = {} of String => JSON::Any
+    if shape.data_type == "null" && schema_dialect == :openapi
+      # OpenAPI 3.0 lacks the null type. Limit a nullable scalar to null.
+      return json_any({"type" => "string", "nullable" => true, "enum" => [nil]})
+    end
     types = shape.types || [shape.data_type]
     case schema_dialect
     when :json_schema

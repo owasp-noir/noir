@@ -67,7 +67,10 @@ module Analyzer::Specification
         key = schema_ref_key(doc, ref)
         return unless @active_schema_refs.add?(key)
         begin
-          return super(doc, schema, location, depth)
+          target = super(doc, schema, location, depth)
+          # A 3.1 reference can have adjacent constraints. Never narrow
+          # the shared cached schema itself.
+          return target && @json_schema_types ? constrain_values(target, schema) : target
         ensure
           @active_schema_refs.delete(key)
         end
@@ -88,11 +91,14 @@ module Analyzer::Specification
         if @json_schema_types
           alternatives = schema["anyOf"]?.try(&.as_a?) || schema["oneOf"]?.try(&.as_a?)
           if alternatives && alternatives.any? { |branch| null_branch?(branch) }
-            nullable = true
+            nullable = true unless schema["type"]?
             concrete = alternatives.reject { |branch| null_branch?(branch) }
             if concrete.size == 1 && !schema["properties"]? && !schema["allOf"]? && !schema["type"]?
               result = request_schema(doc, concrete.first, location, depth + 1)
-              return result.try { |shape| nullable_schema(shape) }
+              return unless result
+              # With oneOf a null matching both branches is invalid.
+              nullable = !(schema["oneOf"]? && result.nullable)
+              return constrain_values(result, schema, nullable)
             end
           end
         end
@@ -101,24 +107,82 @@ module Analyzer::Specification
         result = ParamSchema.new("object", properties: children) unless children.empty?
       end
       result ||= super(doc, schema, location, depth)
-      if @json_schema_types && (constant = schema["const"]?)
-        value = constant.raw
-        type = case value
-               when String  then "string"
-               when Int64   then "integer"
-               when Float64 then "number"
-               when Bool    then "boolean"
-               end
-        if type && value.is_a?(ParamSchema::Scalar)
-          return ParamSchema.new(result.try(&.data_type) || type, enum_values: [value] of ParamSchema::Scalar)
-        end
+      if !result && @json_schema_types && (constant = schema["const"]?)
+        result = scalar_type(constant.raw).try { |type| ParamSchema.new(type) }
       end
       return unless result
-      if nullable && (values = schema["enum"]?.try(&.as_a?))
-        nullable = values.any?(&.raw.nil?)
+      constrain_values(result, schema, nullable, union)
+    end
+
+    private def scalar_type(value) : String?
+      case value
+      when String  then "string"
+      when Int64   then "integer"
+      when Float64 then "number"
+      when Bool    then "boolean"
+      when Nil     then "null"
       end
-      return result unless nullable || union
-      ParamSchema.new(result.data_type, enum_values: result.enum_values, properties: result.properties, items: result.items,
+    end
+
+    private def accepts_scalar?(type, value) : Bool
+      return true if type == "number" && value.is_a?(Int64)
+      return true if type == "integer" && value.is_a?(Float64) && value == value.floor
+      scalar_type(value) == type
+    end
+
+    # Apply only exclusions we can evaluate completely. For example,
+    # not: {type: string, enum: [x, null]} does not exclude null.
+    private def excludes_value?(rule, value) : Bool
+      fields = rule.as_h? || return false
+      return false if fields.empty? || !fields.keys.all?(&.to_s.in?("type", "enum", "const"))
+      if type = rule["type"]?
+        names = type.as_a? || [type]
+        return false unless names.any? { |name| accepts_scalar?(name.as_s?, value) }
+      end
+      if list = rule["enum"]?
+        return false unless list.as_a?.try(&.any? { |item| item.raw == value })
+      end
+      if constant = rule["const"]?
+        return false unless @json_schema_types && constant.raw == value
+      end
+      true
+    end
+
+    private def constrain_values(shape : ParamSchema, schema, nullable = shape.nullable == true, union = shape.types) : ParamSchema?
+      if !schema["enum"]? && !schema["not"]? && !schema["const"]? && union == shape.types && nullable == (shape.nullable == true)
+        return shape
+      end
+      values = shape.enum_values
+      allowed = union || [shape.data_type]
+      nullable ||= shape.data_type == "null"
+      if list = schema["enum"]?.try(&.as_a?)
+        nullable &&= list.any?(&.raw.nil?)
+        if list.all? { |item| item.raw.nil? || item.raw.is_a?(ParamSchema::Scalar) }
+          choices = list.compact_map { |item| item.raw.as?(ParamSchema::Scalar) }
+          values = values ? values & choices : choices
+        end
+      end
+      if @json_schema_types && (constant = schema["const"]?)
+        value = constant.raw
+        if value.nil?
+          return if schema["not"]?.try { |rule| excludes_value?(rule, nil) }
+          return nullable ? ParamSchema.new("null") : nil
+        elsif value.is_a?(ParamSchema::Scalar)
+          nullable = false
+          return if values && !values.includes?(value)
+          values = [value] of ParamSchema::Scalar
+        end
+      end
+      if exclusion = schema["not"]?
+        nullable = false if excludes_value?(exclusion, nil)
+        values = values.try &.reject { |item| excludes_value?(exclusion, item) }
+      end
+      if values
+        values = values.select { |item| allowed.any? { |type| accepts_scalar?(type, item) } }
+        return nullable ? ParamSchema.new("null") : nil if values.empty?
+      end
+      return shape if shape.data_type == "null" || (values == shape.enum_values && nullable == (shape.nullable == true) && union == shape.types)
+      ParamSchema.new(shape.data_type, enum_values: values, properties: shape.properties, items: shape.items,
         nullable: nullable ? true : nil, types: union)
     end
 
@@ -131,6 +195,10 @@ module Analyzer::Specification
         return types.uniq!
       end
       return if schema["type"]? || schema["properties"]? || schema["allOf"]? || schema["oneOf"]?
+      if @json_schema_types && !schema["anyOf"]? && (list = schema["enum"]?.try(&.as_a?))
+        inferred = list.compact_map { |item| scalar_type(item.raw) }
+        return inferred.uniq! if inferred.size == list.size
+      end
       branches = schema["anyOf"]?.try(&.as_a?) || return
       return if branches.size < 2
       types = [] of String

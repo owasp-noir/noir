@@ -431,3 +431,43 @@ describe "OAS request type lists and nullability" do
     field.schema.not_nil!.nullable.should be_true
   end
 end
+
+describe "OAS enum and null constraints" do
+  it "intersects the declared types, enclosing enums and simple exclusions without changing shared references" do
+    json = <<-JSON
+      {
+        "openapi":"3.1.0",
+        "info":{"title":"Choices","version":"1"},
+        "paths":{"/test":{"post":{"requestBody":{"content":{"application/json":{"schema":{
+          "type":"object","properties":{
+            "excluded":{"type":["string","null"],"not":{"enum":["known",null]}},
+            "filtered":{"type":["string","null"],"enum":["known","null",42,null],"not":{"enum":["known",null]}},
+            "guarded":{"type":["string","null"],"enum":["known","other",null],"not":{"type":"string","enum":["known",null]}},
+            "outer":{"anyOf":[{"type":"string"},{"type":"null"}],"enum":["x"]},
+            "one":{"oneOf":[{"$ref":"#/components/schemas/Kind"},{"type":"null"}]},
+            "some":{"$ref":"#/components/schemas/Kind","enum":["a"]},
+            "all":{"$ref":"#/components/schemas/Kind"},
+            "only":{"type":["string","null"],"enum":[null]},
+            "implicit":{"enum":[false,true,null]}
+          }
+        }}}}}}},
+        "components":{"schemas":{"Kind":{"type":["string","null"],"enum":["a","b",null]}}}
+      }
+      JSON
+    [{"kinds.json", json}, {"kinds.yaml", YAML.parse(json).to_yaml}].each do |file, content|
+      fields = analyze_oas3(file, content).first.params.to_h { |p| {p.name, p.schema.not_nil!} }
+      %w[excluded filtered outer one some].each { |key| fields[key].nullable.should be_nil }
+      fields["excluded"].enum_values.should be_nil
+      fields["filtered"].enum_values.should eq(["null"])
+      fields["guarded"].nullable.should be_true
+      fields["guarded"].enum_values.should eq(["other"])
+      fields["outer"].enum_values.should eq(["x"])
+      fields["some"].enum_values.should eq(["a"])
+      fields["all"].nullable.should be_true
+      fields["all"].enum_values.should eq(["a", "b"])
+      fields["only"].data_type.should eq("null")
+      fields["implicit"].enum_values.should eq([false, true])
+      fields["implicit"].nullable.should be_true
+    end
+  end
+end
