@@ -55,7 +55,7 @@ module Noir
     record Declaration, name : String, row : Int32, end_row : Int32, scope : Int32?,
       bases : Array(String), params : Array(Parameter), body : String, body_row : Int32, return_type : String
     record Assignment, name : String, row : Int32, scope : Int32?, kind : String, value : String, targets : Array(String), receiver : String, literal : String?, strings : Array(String)?, conditional : Bool = false, choices : Tuple(String, String)? = nil, branch : Branch = Branch::Always
-    record Import, name : String, target : String, row : Int32, scope : Int32?
+    record Import, name : String, target : String, row : Int32, scope : Int32?, branch : Branch = Branch::Always
 
     # Reads and calls occur before an assignment binds its targets. Keeping
     # this small index avoids sorting or re-walking the tree for each request
@@ -93,6 +93,47 @@ module Noir
     getter functions = [] of Declaration
     getter assignments = [] of Assignment
     getter imports = [] of Import
+
+    # A signed row identifies a runtime test and which arm led to
+    # this statement. An elif also needs every preceding test to fail.
+    private record Decision, start : Int32, body : Int32, last : Int32, finish : Int32
+    @decisions = [] of Decision
+
+    def branch_path(row : Int32) : Array(Int32)
+      @decisions.compact_map do |test|
+        next unless test.body <= row <= test.finish
+        row <= test.last ? test.start : -test.start
+      end
+    end
+
+    # Resolve a read at its evaluation site. A later local write makes
+    # the name local throughout a function, even before its first write.
+    # An uncertain value blocks fallback to a different namespace.
+    def visible_binding(name : String, scope : Int32?, row : Int32)
+      path = branch_path(row)
+      loop do
+        owner = scope.try { |id| @function_rows[id]? || @class_rows[id]? }
+        local = false
+        latest = nil
+        {@assignments, @imports, @functions, @classes}.each do |records|
+          records.each do |record|
+            next unless record.scope == scope && record.name == name
+            local = true
+            next if record.row >= row || (latest && latest.row > record.row)
+            next if record.is_a?(Assignment | Import) && record.branch.inactive?
+            next if branch_path(record.row).any? { |test| path.includes?(-test) }
+            latest = record
+          end
+        end
+        if latest
+          return :unknown unless branch_path(latest.row).all? { |test| path.includes?(test) }
+          return latest
+        end
+        return unless owner
+        return :unknown if local || owner.params.any? { |param| param.name.lstrip('*') == name }
+        scope = owner.scope
+      end
+    end
 
     @@cache = Hash(UInt64, PythonSourceIndex).new
     @@mutex = Mutex.new
@@ -162,7 +203,7 @@ module Noir
           (@decorators[TS.node_start_row(definition)] ||= [] of String) << TS.node_text(ref, source)
         end
       when "import_from_statement", "import_statement"
-        collect_imports(node, source, scope)
+        collect_imports(node, source, scope, branch)
         return
       when "if_statement"
         if condition = TS.field(node, "condition")
@@ -290,6 +331,10 @@ module Noir
         # Each elif is a sibling, evaluated only if all earlier tests
         # failed. Unknown flags keep both arms as possible registrations.
         test = TS.field(node, "condition").try { |condition_node| literal_condition(condition_node) }
+        if test.nil? && (body = TS.field(node, "consequence"))
+          finish = kind == "elif_clause" && outer ? TS.node_end_row(outer) : TS.node_end_row(node)
+          @decisions << Decision.new(TS.node_start_row(node) + 1, TS.node_start_row(body), TS.node_end_row(body), finish)
+        end
         remaining = branch.under(test.try { |v| !v })
         TS.each_named_child(node) do |child|
           child_kind = TS.node_type(child)
@@ -484,7 +529,7 @@ module Noir
         scope, bases, parameters, TS.node_text(body, source), TS.node_start_row(body), AST.field_text(node, "return_type", source))
     end
 
-    private def collect_imports(node : Node, source : String, scope : Int32?)
+    private def collect_imports(node : Node, source : String, scope : Int32?, branch : Branch)
       mod = TS.field(node, "module_name")
       prefix = mod.try { |part| TS.node_text(part, source) }
       TS.each_named_arg(node) do |item|
@@ -492,7 +537,7 @@ module Noir
         next unless TS.node_type(item).in?("aliased_import", "dotted_name")
         target = TS.node_text(TS.field(item, "name") || item, source)
         name = TS.field(item, "alias").try { |part| TS.node_text(part, source) } || target
-        @imports << Import.new(name, prefix ? "#{prefix}.#{target}" : target, TS.node_start_row(item), scope)
+        @imports << Import.new(name, prefix ? "#{prefix}.#{target}" : target, TS.node_start_row(item), scope, branch)
       end
     end
   end

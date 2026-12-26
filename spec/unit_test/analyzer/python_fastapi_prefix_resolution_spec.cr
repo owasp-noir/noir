@@ -207,3 +207,129 @@ describe "FastAPI prefix resolution" do
     FileUtils.rm_rf(root) if root && Dir.exists?(root)
   end
 end
+
+private def fastapi_binding_routes(source : String)
+  root = File.tempname("fastapi_bindings")
+  Dir.mkdir_p(root)
+  path = File.join(root, "main.py")
+  File.write(path, source)
+  CodeLocator.instance.clear_all
+  CodeLocator.instance.register_file(path, source)
+  options = create_test_options
+  options["base"] = YAML::Any.new([YAML::Any.new(root)])
+  Analyzer::Python::FastAPI.new(options).analyze.to_h { |endpoint| {endpoint.url, endpoint.resolution} }
+ensure
+  CodeLocator.instance.clear_all
+  FileUtils.rm_rf(root) if root && Dir.exists?(root)
+end
+
+describe "FastAPI scoped bindings" do
+  it "drops overwritten routers only on paths with a replacement, including nested elif and captured aliases" do
+    routes = fastapi_binding_routes(<<-PY)
+      from fastapi import FastAPI, APIRouter
+      app = FastAPI()
+      base = APIRouter()
+      first = APIRouter()
+      second = APIRouter()
+      first.include_router(base, prefix="/one")
+      second.include_router(base, prefix="/two")
+      @base.get("/items")
+      def items(): pass
+      selected = base
+      alias = base
+      if flag:
+          alias = first
+          if enabled:
+              selected = alias
+          else:
+              selected = second
+      elif other:
+          selected = first
+      else:
+          selected = second
+          app.include_router(selected, prefix="/inside")
+      app.include_router(selected, prefix="/all")
+      partial = base
+      if flag:
+          if enabled:
+              partial = first
+      else:
+          partial = second
+      app.include_router(partial, prefix="/partial")
+      PY
+    routes.keys.sort!.should eq(%w[/all/one/items /all/two/items /inside/two/items /partial/items /partial/one/items /partial/two/items])
+    routes.values.each { |resolution| resolution.should eq({"registration" => "unresolved"}) }
+  end
+
+  it "uses the nearest preceding prefix binding, including local imports and shadowing parameters" do
+    routes = fastapi_binding_routes(<<-PY)
+      from fastapi import FastAPI, APIRouter
+      from os import getenv as lookup
+      import os
+      app = FastAPI()
+      def unrelated():
+          lookup = other
+          PREFIX = "/wrong"
+      PREFIX = "/root"
+      router = APIRouter(prefix=PREFIX)
+      @router.get("/items")
+      def items(): pass
+      app.include_router(router, prefix=lookup("BASE", "/base"))
+      def configure():
+          from os import getenv as read
+          PREFIX = read("LOCAL", "/local")
+          app.include_router(router, prefix=f"{PREFIX}/v1")
+      def custom(os):
+          app.include_router(router, prefix=os.getenv("CUSTOM", "/wrong"))
+      lookup = other
+      if False:
+          from os import getenv as disabled
+      other = APIRouter(prefix=disabled("K", "/wrong"))
+      @other.get("/disabled")
+      def disabled_route(): pass
+      app.include_router(other)
+      PY
+    routes.should eq({
+      "/disabled"            => {"prefix" => "unresolved"},
+      "/base/root/items"     => {"prefix" => "heuristic"},
+      "/local/v1/root/items" => {"prefix" => "heuristic"},
+      "/root/items"          => {"prefix" => "unresolved"},
+    })
+  end
+
+  it "does not combine same-named local routers from different app builders" do
+    routes = fastapi_binding_routes(<<-PY)
+      import os
+      from fastapi import FastAPI, APIRouter
+      def first():
+          PREFIX = os.getenv("TEAM", "/teams")
+          router = APIRouter(prefix=PREFIX)
+          @router.get("/users")
+          def users(): pass
+          app = FastAPI()
+          app.include_router(router, prefix="/v1")
+          return app
+      def second():
+          class LocalRouter(APIRouter):
+              pass
+          PREFIX = "/public"
+          router = LocalRouter(prefix=PREFIX)
+          @router.get("/pages")
+          def pages(): pass
+          app = FastAPI()
+          app.include_router(router, prefix="/v2")
+          return app
+      def third(included):
+          app = FastAPI()
+          router = APIRouter() if included else app.router
+          @router.get("/info")
+          def info(): pass
+          if included:
+              app.include_router(router, prefix="/v3")
+          return app
+      PY
+    routes.keys.sort!.should eq(%w[/info /v1/teams/users /v2/public/pages /v3/info])
+    routes["/v1/teams/users"].should eq({"prefix" => "heuristic"})
+    routes["/v2/public/pages"].should be_nil
+  end
+end

@@ -13,11 +13,24 @@ module Noir::PythonRegistrationExtractor
       next if item.scope
       aliases[item.name] = item.target if item.target == module_name || item.target.starts_with?("#{module_name}.")
     end
+    # A framework router subclass declared inside a function belongs
+    # only to that function. Do not add its name to the project index.
+    local_routers = {} of Tuple(Int32, String) => Int32
+    if module_name == "fastapi" && constructors.includes?("APIRouter")
+      index.classes.each do |klass|
+        owner = klass.scope || next
+        next unless klass.bases.any? { |base| constructor(base, aliases, module_name) == "APIRouter" }
+        local_routers[{owner, klass.name}] = klass.row
+      end
+    end
     result = [] of Instance
     index.calls.each do |call|
       binding = call.binding || next
       next unless binding.matches?(/\A[A-Za-z_]\w*\z/)
       name = constructor(call.callee, aliases, module_name)
+      if (owner = call.scope) && (row = local_routers[{owner, call.callee}]?) && row < call.row
+        name = "APIRouter"
+      end
       next unless constructors.includes?(name)
       result << Instance.new(binding, name, call.scope.nil?, false, call)
     end
