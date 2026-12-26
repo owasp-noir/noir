@@ -1,3 +1,4 @@
+require "../../../miniparsers/python_route_expansion"
 require "../../../miniparsers/python_registration_extractor"
 require "../../engines/python_engine"
 require "../../../utils/top_level_split"
@@ -155,7 +156,7 @@ module Analyzer::Python
           definition_base_path = python_base_path_for(path)
           import_modules = find_fastapi_imported_modules(import_base_path, path, source)
           codelines = source.split("\n")
-          registrations = Noir::PythonSourceIndex.parse(source).calls.group_by(&.receiver)
+          registrations = Noir::PythonRouteExpansion.registrations(source, Noir::PythonSourceIndex.parse(source)).group_by(&.receiver)
           loop_calls = bound_route_calls(path, import_base_path, source, import_modules)
           instance_mounts.each do |instance_name, router_class|
             (registrations[instance_name]? || [] of Registration).each do |registration|
