@@ -1,6 +1,7 @@
 require "../../../models/analyzer"
 require "../../../miniparsers/zig_source_index"
 require "../../../utils/url_path"
+require "../../../utils/char_offsets"
 
 module Analyzer::Zig
   # http.zig (httpz) registers routes on a router object:
@@ -55,8 +56,10 @@ module Analyzer::Zig
       # an httpz framework source vendored as a loose file, its own self-tests),
       # not runtime endpoints. Reuse the non-code strip from `prepare`.
       test_blocks = syntax.tests
+      need_fields = syntax.code.matches?(COLLECTION)
+      table = include_callee || need_fields ? syntax.functions(path) : [] of Noir::ZigCalleeExtractor::FunctionInfo
+      inputs = request_fields(syntax, table)
       bodies = if include_callee
-                 table = syntax.functions(path)
                  Noir::ZigCalleeExtractor.function_bodies_from(table, path)
                else
                  {} of String => Noir::ZigCalleeExtractor::FunctionBody
@@ -80,7 +83,7 @@ module Analyzer::Zig
       group_prefixes = {} of Tuple(Int32, String) => String
       events.each do |event|
         offset = event[:off]
-        next if Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
+        next if syntax.chars[offset].whitespace? || Noir::ZigCalleeExtractor.in_test_block?(offset, test_blocks)
         prefix = ""
         syntax.each_scope(offset) do |scope|
           if bound = group_prefixes[{scope, event[:receiver]}]?
@@ -94,18 +97,55 @@ module Analyzer::Zig
         end
 
         url = Noir::URLPath.join(prefix, event[:route])
-        emit(path, line_starts, offset, url, event[:method], event[:handler], bodies, callee_cache, include_callee)
+        emit(path, line_starts, offset, url, event[:method], event[:handler], inputs, bodies, callee_cache, include_callee)
       end
     end
 
-    private def emit(path, line_starts, offset, url, method, handler, bodies, callee_cache, include_callee)
+    REQUEST_ARG  = /\b(\w+)\s*:\s*\*\s*(?:const\s+)?httpz\.Request\b/
+    COLLECTION   = /\b(?:const|var)\s+(\w+)\s*=\s*try\s+(\w+)\s*\.\s*(query|formData|multiFormData)\s*\(\s*\)/
+    FIELD_LOOKUP = /(?<![.\w])(\w+)\s*\.\s*get(?:All)?\s*\(/
+    FIELD_NAME   = /\G\s*"([^"\\]+)"\s*\)/
+
+    # Function bodies are masked by the Zig index. Resolve the collection
+    # against the typed request, then read just the key from the literal view.
+    private def request_fields(syntax, table)
+      fields = {} of String => Array(Param)
+      return fields if table.empty?
+      text = Noir::CharOffsets.new(syntax.text)
+      table.group_by(&.[:name]).each do |name, functions|
+        next unless functions.size == 1
+        fn = functions.first
+        next unless fn[:body].matches?(COLLECTION)
+        start = syntax.line_starts[fn[:declaration_line] - 1]
+        signature = syntax.chars[start...fn[:open]].join
+        request = signature.match(REQUEST_ARG).try(&.[1]) || next
+        bindings = {} of String => Tuple(Int32, Int32, String)
+        fn[:body].scan(COLLECTION) do |binding|
+          next unless binding[2] == request
+          pos = fn[:open] + 1 + binding.begin(0)
+          kind = binding[3] == "query" ? "query" : "form"
+          bindings[binding[1]] = {pos, syntax.scope_at(pos), kind}
+        end
+        fn[:body].scan(FIELD_LOOKUP) do |lookup|
+          binding = bindings[lookup[1]]? || next
+          pos = fn[:open] + 1 + lookup.begin(0)
+          next unless pos > binding[0] && pos < (syntax.pairs[binding[1]]? || 0)
+          key = text.match(FIELD_NAME, fn[:open] + 1 + lookup.end(0)) || next
+          (fields[name] ||= [] of Param) << Param.new(key[1], "", binding[2])
+        end
+      end
+      fields
+    end
+
+    private def emit(path, line_starts, offset, url, method, handler, inputs, bodies, callee_cache, include_callee)
       params = Noir::URLPath.params(url, Noir::URLPath::COLON_IDENT)
+      name = handler.includes?('.') ? handler.split('.').last : handler
+      inputs[name]?.try { |fields| params.concat(fields) }
       line = Noir::ZigCalleeExtractor.line_at(line_starts, offset)
       details = Details.new(PathInfo.new(path, line))
       endpoint = Endpoint.new(url, method, params, details)
 
       if include_callee
-        name = handler.includes?('.') ? handler.split('.').last : handler
         if body = bodies[name]?
           callees = callee_cache[name]? || (callee_cache[name] = Noir::ZigCalleeExtractor.callees_for_body(body[:body], body[:path], body[:start_line]))
           Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
