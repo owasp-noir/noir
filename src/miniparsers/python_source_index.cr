@@ -109,6 +109,25 @@ module Noir
       end
     end
 
+    # Do not use an earlier collection after a mutation, alias or escape.
+    def collection_binding(name, scope, row) : Assignment?
+      binding = visible_binding(name, scope, row)
+      return unless binding.is_a?(Assignment) && binding.scope == scope
+      return if binding.conditional
+      return if attributes.any? { |a| a.scope == scope && a.receiver == name && binding.row <= a.row <= row }
+      return if assignments.any? { |a| a.scope == scope && binding.row <= a.row <= row && (a.name.starts_with?("#{name}[") || a.value == name) }
+      return if calls.any? { |c| c.scope == scope && binding.row <= c.row < row && c.args.any?(&.value.==(name)) }
+      binding
+    end
+
+    # Resolve qualified names and import aliases at their use site.
+    def import_target(reference : String, scope : Int32?, row : Int32) : String?
+      head, _, tail = reference.partition('.')
+      binding = visible_binding(head, scope, row)
+      return unless binding.is_a?(Import) && binding.branch.always?
+      tail.empty? ? binding.target : "#{binding.target}.#{tail}"
+    end
+
     # Resolve a read at its evaluation site. A later local write makes
     # the name local throughout a function, even before its first write.
     # An uncertain value blocks fallback to a different namespace.
@@ -135,6 +154,11 @@ module Noir
         return unless owner
         return :unknown if local || owner.params.any? { |param| param.name.lstrip('*') == name }
         scope = owner.scope
+        # A class namespace is not a closure for its methods. An unqualified
+        # name there (e.g. create) can still name a module-level import.
+        while scope && (outer = @class_rows[scope]?)
+          scope = outer.scope
+        end
       end
     end
 
@@ -256,7 +280,7 @@ module Noir
       when "return_statement"
         if scope
           value = TS.first_named_arg(node).try { |expr| TS.unwrap_expression(expr) }
-          if !conditional && !@returned_calls.has_key?(scope) && value && TS.node_type(value).in?("identifier", "set", "attribute")
+          if !conditional && !@returned_calls.has_key?(scope) && value && TS.node_type(value).in?("identifier", "set", "attribute", "list", "tuple", "subscript")
             @returned_values[scope] = TS.node_text(value, source)
           else
             @returned_values.delete(scope)

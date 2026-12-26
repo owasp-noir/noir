@@ -9,8 +9,8 @@ module Noir
       Disabled
     end
 
-    private record ClassName, name : String, attributes : Hash(String, String), model : BodySource? = nil
-    private record TableName, name : String
+    private record ClassName, name : String, attributes : Hash(String, String), model : BodySource? = nil, primary_key : String? = nil
+    private record TableName, name : String, primary_key : String?
     private record Keywords, args : Array(Index::Argument)
     private record Definition, file : String, source : String, index : Index, decl : Index::Declaration
 
@@ -55,9 +55,10 @@ module Noir
     end
 
     private def table_name(call) : TableName?
-      binding = @index.visible_binding(call.callee, call.scope, call.row)
-      return unless binding.is_a?(Index::Import) && binding.target == "sqlalchemy.Table"
-      call.argument(0, "name").try(&.literal).try { |name| TableName.new(name) }
+      return unless @index.import_target(call.callee, call.scope, call.row) == "sqlalchemy.Table"
+      name = call.argument(0, "name").try(&.literal) || return
+      columns = call.args.compact_map { |arg| nested_call(call, arg) }
+      TableName.new(name, column_name(@index, columns))
     end
 
     private def lookup(key : String, env) : Value?
@@ -217,19 +218,58 @@ module Noir
       calls
     end
 
+    # Only expand a single unfiltered comprehension over a closed list
+    # of strings. A sampled subset or unknown list cannot enable defaults.
+    private def option_comprehension(dict, call) : Array(Index::Argument)?
+      nodes = parts(dict)
+      return unless nodes.size == 2
+      pair, clause = nodes
+      return unless TS.node_type(clause) == "for_in_clause"
+      target = TS.field(clause, "left") || return
+      return unless TS.node_type(target) == "identifier"
+      key = TS.field(pair, "key") || return
+      value = TS.field(pair, "value") || return
+      iterable = TS.field(clause, "right") || return
+      expr = text(iterable)
+      row = TS.node_start_row(dict)
+      if TS.node_type(iterable) == "identifier"
+        binding = @index.collection_binding(expr, call.scope, row) || return
+        expr = binding.value
+        row = binding.row
+      end
+      if match = expr.match(/\A(\w+)\.(\w+)\(\)\z/)
+        owner = definition(@path, @source, @index, match[1], call.scope, row) || return
+        return unless owner.index.class_rows.has_key?(owner.decl.row)
+        instance = Instance.new
+        ancestry(instance, owner)
+        fn, _ = instance.method(match[2]) || return
+        return unless fn.decl.params.empty? && fn.index.decorators[fn.decl.row]? == ["staticmethod"]
+        expr = fn.index.returned_values[fn.decl.row]? || return
+      end
+      return if expr.bytesize > MAX_PATH || !expr[0]?.in?('[', '(', '{')
+      items = Index.parse("f(#{expr})").calls.first?.try(&.args.first?) || return
+      values = items.strings || return
+      return if values.size > 64 || values.size != items.elements.try(&.size)
+      args = [] of Index::Argument
+      values.uniq.each do |item|
+        tick
+        env = Env.new
+        env[text(target)] = item
+        name = evaluate(key, env).as?(String) || return
+        args << (literal_option(name, value) || return)
+      end
+      args
+    end
+
     private def literal_keywords(arg, call) : Array(Index::Argument)?
       name = arg.value.lchop("**").strip
       if name.starts_with?('{')
         dict = @dictionaries[arg.start_byte + (arg.value.byte_index('{') || return)]? || return
       else
-        binding = @index.visible_binding(name, call.scope, call.row)
-        return unless binding.is_a?(Index::Assignment) && binding.kind == "dictionary"
-        return if binding.conditional || binding.scope != call.scope
-        return if @index.attributes.any? { |a| a.scope == call.scope && a.receiver == name && binding.row <= a.row <= call.row }
-        return if @index.assignments.any? { |a| a.scope == call.scope && binding.row <= a.row <= call.row && (a.name.starts_with?("#{name}[") || a.value == name) }
-        return if @index.calls.any? { |c| c.scope == call.scope && binding.row <= c.row < call.row && c.args.any?(&.value.==(name)) }
+        binding = @index.collection_binding(name, call.scope, call.row) || return
         dict = @dictionaries[binding.start_byte]? || return
       end
+      return option_comprehension(dict, call) if TS.node_type(dict) == "dictionary_comprehension"
       args = [] of Index::Argument
       TS.each_named_arg(dict) do |pair|
         return unless TS.node_type(pair) == "pair" && args.size < 64
@@ -319,6 +359,7 @@ module Noir
         if expr.matches?(/\A\w+ or [\w.]+\z/)
           left, _, right = expr.partition(" or ")
           value = lookup(left, env)
+          return value if value.is_a?(ClassName)
           return value if value.is_a?(String) && !value.empty?
           return lookup(right, env) if value == Flag::Disabled || value == ""
           return
@@ -361,11 +402,68 @@ module Noir
       HandlerRef.new(name, site)
     end
 
-    private def pydantic_base?(base, decl) : Bool
-      name, _, attr = base.partition('.')
-      binding = @index.visible_binding(name, decl.scope, decl.row)
-      binding.is_a?(Index::Import) && ((binding.target == "pydantic" && attr == "BaseModel") ||
-        (binding.target == "pydantic.BaseModel" && attr.empty?))
+    # The declared request model and the database table are independent.
+    # Only use the table to resolve an explicit projection in schema_factory.
+    private def column_name(index, calls) : String?
+      key = nil
+      calls.each do |call|
+        next unless flag = call.keyword("primary_key")
+        next unless index.import_target(call.callee, call.scope, call.row) == "sqlalchemy.Column"
+        next if flag == "False"
+        return if key || flag != "True" || !call.branch.always? || call.keyword("key")
+        key = call.argument(0, "name").try(&.literal) || call.binding || return
+      end
+      key
+    end
+
+    private def primary_key(owner) : String?
+      return unless owner.decl.body.includes?("primary_key")
+      columns = owner.index.calls.select { |c| c.scope == owner.decl.row && c.binding }
+      column_name(owner.index, columns)
+    end
+
+    private def column_key(node, env) : String?
+      case TS.node_type(node)
+      when "subscript"
+        if match = text(node).match(/\A(\w+)\.__table__\.primary_key\.columns\.keys\(\)\[0\]\z/)
+          env[match[1]]?.as?(ClassName).try(&.primary_key)
+        end
+      when "attribute"
+        if match = text(node).match(/\A(\w+)\.primary_key\.columns\.values\(\)\[0\]\.name\z/)
+          env[match[1]]?.as?(TableName).try(&.primary_key)
+        end
+      end
+    end
+
+    private def body_model(owner : Definition, depth = 0) : BodySource?
+      return if depth > 6
+      decl = owner.decl
+      decl.bases.each do |base|
+        tick
+        case owner.index.import_target(base, decl.scope, decl.row)
+        when "pydantic.BaseModel"
+          return BodySource.new(owner.file, decl.name)
+        when "ormar.Model"
+          return BodySource.new(owner.file, decl.name, ormar: true)
+        else
+          next unless base.matches?(/\A\w+\z/)
+          parent = owner.index.visible_binding(base, decl.scope, decl.row)
+          next unless parent.is_a?(Index::Declaration) && owner.index.class_rows.has_key?(parent.row)
+          if inherited = body_model(owner.copy_with(decl: parent), depth + 1)
+            return BodySource.new(owner.file, decl.name) unless inherited.ormar
+          end
+        end
+      end
+      nil
+    end
+
+    private def imported_model(arg, call) : ClassName?
+      return unless arg.kind.in?("identifier", "attribute") && @resolver
+      return unless @index.import_target(arg.value, call.scope, call.row)
+      owner = definition(@path, @source, @index, arg.value, call.scope, call.row) || return
+      return unless owner.index.class_rows.has_key?(owner.decl.row)
+      model = body_model(owner) || return
+      ClassName.new(owner.decl.name, {} of String => String, model)
     end
 
     # Only project fields for the simple Pydantic comprehension that
@@ -431,6 +529,7 @@ module Noir
         next if !arg && args.any?(&.kind.==("dictionary_splat"))
         expr = arg.try(&.value) || param.default
         value = actual(expr, arg ? env : Env.new)
+        value ||= imported_model(arg, call) if arg
         value ||= verbs_for(arg, env) if arg && arg.elements
         if !arg && (expr.starts_with?('(') || expr.starts_with?('['))
           value ||= Index.parse("f(#{expr})").calls.first?.try(&.args.first?).try { |a| verbs_for(a, env) }

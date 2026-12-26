@@ -239,6 +239,80 @@ describe "FastAPI factory registrations" do
     fastapi_linked_routes(popped + calls).size.should eq(4)
   end
 
+  it "expands closed option comprehensions and rejects escaped, filtered and sampled sources" do
+    code = factory.sub("read=True, write=True", "read_route=True, write_route=True").sub("if read:", "if read_route:").sub("if write:", "if write_route:")
+    fastapi_linked_routes(code + <<-PY).should eq(["GET /a/items", "POST /b/items"])
+      class Flags:
+          @staticmethod
+          def names():
+              return ["read"]
+      flags = ["write"]
+      make("/a", **{key + "_route": False for key in flags})
+      names = Flags.names()
+      options = {f"{r}_route": False for r in names}
+      make("/b", **options)
+      flags.append("read")
+      make("/mutated", **{key + "_route": False for key in flags})
+      make("/filtered", **{key + "_route": False for key in ["read"] if test(key)})
+      make("/random", **{key + "_route": False for key in sample()})
+      PY
+  end
+
+  it "uses a statically assigned inspect signature through a local alias" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from inspect import Parameter as P, Signature
+      from fastapi import FastAPI, Header, Depends
+      def dep(token: str = Header()): pass
+      def make():
+          args = [
+              P("page", P.KEYWORD_ONLY, annotation=int, default=3),
+              P(name="auth", kind=P.KEYWORD_ONLY, default=Depends(dep)),
+          ]
+          def endpoint(**kwargs): pass
+          alias = endpoint
+          alias.__signature__ = Signature(parameters=args)
+          return endpoint
+      app = FastAPI()
+      app.add_api_route("/items", make())
+      PY
+    endpoints.first.params.map { |p| {p.name, p.param_type, p.value} }.sort!.should eq([{"page", "query", "3"}, {"token", "header", ""}])
+  end
+
+  it "resolves copied signatures only on the returned function" do
+    code = <<-PY
+      import inspect
+      from fastapi import FastAPI
+      def make():
+          def original(size: int, lang: str = "en"): pass
+          def wrapper(**kwargs): pass
+          wrapper.__signature__ = inspect.signature(original)
+          return wrapper
+      app = FastAPI()
+      app.add_api_route("/items", make())
+      PY
+    fastapi_linked_endpoints(code).first.params.map(&.name).should eq(["size", "lang"])
+    fastapi_linked_endpoints(code.sub("wrapper.__", "other.__")).first.params.should be_empty
+    fastapi_linked_endpoints(code.sub("wrapper.__", "if mode: wrapper.__")).first.params.should be_empty
+    fastapi_linked_endpoints(code.sub("def original", "inspect = other\n    def original")).first.params.should be_empty
+  end
+
+  it "leaves ambiguous or mutated inspect parameter lists unresolved" do
+    code = <<-PY
+      import inspect
+      from fastapi import FastAPI
+      def make():
+          args = [inspect.Parameter("q", inspect.Parameter.KEYWORD_ONLY, annotation=str)]
+          args.extend(config)
+          def endpoint(**kwargs): pass
+          endpoint.__signature__ = inspect.Signature(args)
+          return endpoint
+      app = FastAPI()
+      app.add_api_route("/items", make())
+      PY
+    fastapi_linked_endpoints(code).first.params.should be_empty
+    fastapi_linked_endpoints(code.sub("args.extend(config)", "args[0] = other")).first.params.should be_empty
+  end
+
   it "does not report variadic closure placeholders as query parameters" do
     endpoints = fastapi_linked_endpoints(<<-PY)
       import inspect
@@ -366,6 +440,77 @@ describe "FastAPI factory registrations" do
     end
   end
 
+  it "uses the selected builder field only on apps returned with pagination" do
+    file = "from fastapi_pagination import Page, LimitOffsetPage, add_pagination\n" + builder.sub("class Catalog:", <<-PY).sub("methods=", "response_model=self.response(root), methods=").sub("configure(", "add_pagination(")
+      class Catalog:
+          left: type = Page
+          right: type = LimitOffsetPage
+          def response(self, root):
+              kind = self.select(root)
+              return kind[Row]
+          def select(self, root):
+              if root == "one":
+                  cls = self.left
+              else:
+                  cls = self.right
+              return cls
+      PY
+    source = <<-PY
+      import pytest
+      from builder import Catalog
+      class Example:
+          @pytest.fixture
+          def catalog(self):
+              return Catalog()
+          @pytest.fixture
+          def app(self, catalog):
+              @catalog.both.list
+              def items(): pass
+              return catalog.build()
+      PY
+    endpoints = fastapi_linked_endpoints(source, {"builder.py" => file}).sort_by(&.url)
+    endpoints.map { |ep| ep.params.map(&.name) }.should eq([%w[page size], %w[limit offset]])
+    fastapi_linked_endpoints(source, {"builder.py" => file.sub("add_pagination(", "configure(")}).flat_map(&.params).should be_empty
+  end
+
+  it "preserves the app on a model-only replacement and excludes injected fixture arguments" do
+    proxy = <<-PY
+      @dataclass
+      class Classes:
+          owner: object
+          def update(self, **kwargs):
+              return replace(self.owner, **{f"_{k}_cls": v for k, v in kwargs.items()})
+      @dataclass
+      class Catalog:
+          _page_cls: type = Page
+          _model_cls: type = Row
+          @property
+          def classes(self):
+              return Classes(self)
+      PY
+    file = "from fastapi_pagination import Page\n" + builder.sub("@dataclass\nclass Catalog:", proxy)
+    endpoints = fastapi_linked_endpoints(<<-PY, {"builder.py" => file})
+      import pytest
+      from fastapi import Depends
+      from builder import Catalog
+      @pytest.fixture
+      def context(session, is_async):
+          return build_context(session, is_async)
+      class Example:
+          @pytest.fixture
+          def catalog(self):
+              return Catalog()
+          @pytest.fixture
+          def app(self, catalog, context):
+              catalog = catalog.classes.update(model=Other)
+              @catalog.both.list
+              def items(q: str, db=Depends(context)): pass
+              return catalog.build()
+      PY
+    endpoints.map(&.url).sort!.should eq(%w[/one/list /two/list])
+    endpoints.flat_map(&.params).map(&.name).should eq(%w[q q])
+  end
+
   it "requires a proven app field and respects a shadowed fixture provider" do
     source = <<-PY
       import pytest
@@ -435,5 +580,154 @@ describe "FastAPI factory registrations" do
     endpoints.size.should eq(1)
     endpoints.first.handler.try(&.path).try(&.ends_with?("handlers.py")).should be_true
     endpoints.first.params.map(&.name).should eq(["search"])
+  end
+end
+
+describe "FastAPI factory registrations" do
+  it "keeps pagination dependencies scoped to the application and the response model" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI
+      from fastapi_pagination import Page as Default, LimitOffsetPage, add_pagination as enable
+      app = FastAPI()
+      other = FastAPI()
+      @app.get("/page", response_model=Default[str])
+      @app.get("/offset", response_model=LimitOffsetPage[str])
+      @other.get("/other", response_model=Default[str])
+      def records(): pass
+      @app.get("/typed")
+      def typed(page: int = 7) -> Default[str]: pass
+      @app.get("/ignored", response_model=None)
+      def ignored() -> Default[str]: pass
+      enable(app)
+      PY
+    endpoints.to_h { |ep| {ep.url, ep.params.map { |p| "#{p.name}=#{p.value}" }.sort!} }.should eq({
+      "/page"    => %w[page=1 size=50],
+      "/offset"  => %w[limit=50 offset=0],
+      "/typed"   => %w[page=7 size=50],
+      "/other"   => [] of String,
+      "/ignored" => [] of String,
+    })
+  end
+
+  it "follows pagination across nested router mounts without affecting siblings" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, APIRouter
+      from fastapi_pagination import Page, add_pagination
+      inner = APIRouter()
+      outer = APIRouter()
+      app = FastAPI()
+      @inner.get("/items", response_model=Page[int])
+      def items(): pass
+      @app.get("/plain", response_model=Page[int])
+      def plain(): pass
+      outer.include_router(inner, prefix="/inner")
+      app.include_router(outer, prefix="/outer")
+      add_pagination(outer)
+      PY
+    endpoints.to_h { |ep| {ep.url, ep.params.map(&.name)} }.should eq({"/outer/inner/items" => %w[page size], "/plain" => [] of String})
+  end
+
+  it "requires an imported extension and a matching application binding" do
+    code = <<-PY
+      from fastapi import FastAPI
+      from fastapi_pagination import Page, add_pagination
+      app = FastAPI()
+      @app.get("/page", response_model=Page[str])
+      def listing(): pass
+      add_pagination(app)
+      PY
+    ["add_pagination = noop", "app = FastAPI()"].each do |change|
+      fastapi_linked_endpoints(code.sub("add_pagination(app)", "#{change}\nadd_pagination(app)")).flat_map(&.params).should be_empty
+    end
+    fastapi_linked_endpoints(code.sub("fastapi_pagination", "unrelated")).first.params.should be_empty
+  end
+
+  it "honors explicit cursor dependencies and customized page sizes" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Depends
+      from fastapi_pagination.api import pagination_ctx
+      from fastapi_pagination.cursor import CursorPage
+      from fastapi_pagination.customization import CustomizedPage, UseParamsFields
+      Small = CustomizedPage[CursorPage, UseParamsFields(size=10)]
+      app = FastAPI()
+      @app.get("/items", dependencies=[Depends(pagination_ctx(Small[Row]))])
+      def items(): pass
+      PY
+    endpoints.first.params.map { |p| {p.name, p.value, p.required} }.should eq([{"cursor", "", false}, {"size", "10", false}])
+  end
+
+  it "uses the custom page parameter model's input locations" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Body, Header
+      from pydantic import BaseModel
+      from fastapi_pagination import add_pagination
+      from fastapi_pagination.bases import AbstractPage, AbstractParams
+      class Filters(BaseModel, AbstractParams):
+          page: int = Body(1)
+          size: int = Body(10)
+          language: str = Header(alias="lang")
+      class Results(AbstractPage[str]):
+          __params_type__ = Filters
+      app = FastAPI()
+      @app.post("/items", response_model=Results)
+      def items(): pass
+      add_pagination(app)
+      PY
+    endpoints.first.params.map { |p| {p.name, p.param_type} }.sort!.should eq([{"lang", "header"}, {"page", "json"}, {"size", "json"}])
+  end
+
+  it "projects imported inherited schemas using the selected table key and resets defaults" do
+    files = {"models.py" => <<-PY}
+      from pydantic import BaseModel, create_model
+      class Data(BaseModel):
+          title: str = "generated"
+      class Item(Data):
+          slug: str
+      def create(schema, key):
+          fields = {f.name: (f.type_, ...) for f in schema.__fields__.values() if f.name != key}
+          return create_model(__model_name="Input", **fields)
+      PY
+    code = <<-PY
+      from fastapi import FastAPI, APIRouter
+      from sqlalchemy import Table, Column, String
+      from models import Item as Row, create
+      class Routes(APIRouter):
+          def __init__(self, schema, table):
+              super().__init__()
+              self.key = table.primary_key.columns.values()[0].name
+              self.payload = create(schema, self.key)
+              self.add_api_route("/items", self.create(), methods=["POST"])
+          def create(self):
+              def route(item: self.payload): pass
+              return route
+      app = FastAPI()
+      table = Table("items", meta, Column("slug", String, primary_key=True))
+      app.include_router(Routes(Row, table))
+      PY
+    decl = "class Record(Base):\n    slug = Column(String, primary_key=True)\ntable = Record"
+    mapped = code.sub(/table = Table.+/, decl).sub("table.primary_key.columns.values()[0].name", "table.__table__.primary_key.columns.keys()[0]")
+    [code, mapped].each do |source|
+      endpoint = fastapi_linked_endpoints(source, files).first
+      endpoint.params.map { |p| {p.name, p.value, p.required} }.should eq([{"title", "", true}])
+      fastapi_linked_endpoints(source.sub("primary_key=True", "primary_key=flag"), files).first.params.map(&.name).should eq(["body"])
+    end
+  end
+
+  it "keeps Ormar input columns separate from metadata and unrelated constructors" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI
+      import ormar as db
+      class Item(db.Model):
+          class Meta:
+              table = "items"
+          id = db.Integer(primary_key=True)
+          label = db.String(max_length=128)
+          factor = db.Float(nullable=True)
+          ignored = other.String()
+      app = FastAPI()
+      @app.post("/items")
+      def create(item: Item): pass
+      PY
+    endpoints.first.params.map { |p| {p.name, p.required} }.should eq([{"id", false}, {"label", true}, {"factor", false}])
   end
 end

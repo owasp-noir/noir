@@ -109,13 +109,57 @@ module Noir
         builder = fixture_instance(owner, key) || next
         build, _ = builder.method(returned.name) || next
         result = build.index.returned_call(build.decl.row) || next
-        next unless result.args.any? { |arg| builder.fields[arg.value]?.is_a?(Target) }
+        target = result.args.compact_map { |arg| builder.fields[arg.value]?.as?(Target) }.first? || next
+        if result.args.size == 1
+          target.wrapper = build.index.import_target(result.callee, result.scope, result.row)
+        end
         node = @functions[consumer.row]? || next
         body = TS.field(node, "body") || next
         env = Env.new
         env[key] = builder
         visit(body, env, 0, false, true)
       end
+    end
+
+    # Follow a builder returning Selected[Row], where Selected is the
+    # result of a second method choosing one of its declared type fields.
+    # Do not carry the default through an unknown wrapper or replacement.
+    private def selected_response_model(call, env) : String?
+      arg = call.args.find(&.keyword.==("response_model")) || return
+      inner = nested_call(call, arg) || return
+      instance = env["self"]?.as?(Instance) || return
+      return unless inner.receiver == "self"
+      fn, owner = instance.method(inner.name) || return
+      return unless fn.file == @path
+      value = @index.returned_values[fn.decl.row]? || return
+      name = value.match(/\A(\w+)\[\w+\]\z/).try(&.[1]) || return
+      locals = arguments(fn, inner, env, instance, owner)
+      assignments = @index.assignments.select { |a| a.scope == fn.decl.row && a.name == name }
+      return if assignments.size != 1 || assignments.first.conditional
+      selector = @index.calls.find(&.start_byte.==(assignments.first.start_byte)) || return
+      return unless selector.receiver == "self"
+      method, base = instance.method(selector.name) || return
+      return unless method.file == @path
+      result = @index.returned_values[method.decl.row]? || return
+      body = TS.field(@functions[method.decl.row]? || return, "body") || return
+      inputs = arguments(method, selector, locals, instance, base)
+      inputs.delete(result)
+      parts(body).each do |statement|
+        case TS.node_type(statement)
+        when "if_statement"
+          branch = selected_body(statement, inputs) || next
+          statements = parts(branch)
+          return unless statements.size == 1
+          assignment = TS.first_named_arg(statements.first) || return
+          return unless TS.node_type(assignment) == "assignment" && text(TS.field(assignment, "left") || return) == result
+          inputs[result] = evaluate(TS.field(assignment, "right") || return, inputs).as?(ClassName) || return
+        when "return_statement"
+          return inputs[result]?.as?(ClassName).try(&.name)
+        else
+          return
+        end
+      end
+      nil
     end
 
     private def fixture_instance(owner, name) : Instance?
@@ -147,6 +191,15 @@ module Noir
         builder.fields["self.#{key}"] = Target.new("", "", false)
       end
       return if builder.fields.empty?
+      # A default type is safe only on an uncustomized constructor.
+      if constructor.receiver.empty? && constructor.args.empty?
+        cls.index.fields.each do |field|
+          next unless field.scope == cls.decl.row && field.default.matches?(/\A\w+\z/)
+          if symbol = cls.index.import_target(field.default, field.scope, field.row)
+            builder.fields["self.#{field.name}"] = ClassName.new(symbol, {} of String => String)
+          end
+        end
+      end
       if constructor.receiver.empty?
         return builder if constructor.args.empty?
       elsif method = builder.method(constructor.name)
@@ -163,7 +216,8 @@ module Noir
     private def metadata_keys?(arg, builder) : Bool
       return false unless arg.kind == "dictionary_splat"
       match = arg.value.match(/\A\*\*\{f["'](\w*)\{\w+\}(\w*)["']\s*:\s*\w+\s+for\b/) || return false
-      builder.fields.keys.none? do |key|
+      builder.fields.none? do |key, value|
+        next false unless value.is_a?(Target)
         name = key.lchop("self.")
         name.starts_with?(match[1]) && name.ends_with?(match[2])
       end
@@ -184,8 +238,20 @@ module Noir
       method, _ = proxy.method(call.name) || return false
       result = method.index.returned_call(method.decl.row) || return false
       binding = method.index.visible_binding(result.callee, result.scope, result.row)
-      binding.is_a?(Index::Import) && binding.target == "dataclasses.replace" && result.args.size == 2 &&
-        proxy.fields[result.args.first.value]? == builder && metadata_keys?(result.args.last, builder)
+      return false unless binding.is_a?(Index::Import) && binding.target == "dataclasses.replace" && result.args.size == 2 &&
+                          proxy.fields[result.args.first.value]? == builder && metadata_keys?(result.args.last, builder)
+      # Only discard type fields affected by this dataclass replacement.
+      # Unknown keys can change any type, but not the proven app field.
+      mask = result.args.last.value.match(/\A\*\*\{f["'](\w*)\{(\w+)\}(\w*)["']\s*:\s*(\w+)\s+for\s+\2,\s*\4\s+in\s+(\w+)\.items\(\)/)
+      if mask && method.decl.params.last?.try(&.name) == "**#{mask[5]}" && call.args.all?(&.keyword)
+        call.args.each do |arg|
+          field = "self.#{mask[1]}#{arg.keyword}#{mask[3]}"
+          builder.fields.delete(field) if builder.fields[field]?.is_a?(ClassName)
+        end
+      else
+        builder.fields.reject! { |_, v| v.is_a?(ClassName) }
+      end
+      true
     end
   end
 end

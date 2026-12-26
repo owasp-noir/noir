@@ -10,10 +10,11 @@ module Noir
     alias Node = LibTreeSitter::TSNode
     alias Index = PythonSourceIndex
     alias Call = Index::Call
-    record BodySource, path : String? = nil, model : String = "", excluded : String? = nil
+    record BodySource, path : String? = nil, model : String = "", excluded : String? = nil, ormar : Bool = false
     record HandlerSite, path : String, row : Int32,
       dependencies : Hash(String, Tuple(String, Int32)) = {} of String => Tuple(String, Int32),
-      bodies : Hash(String, BodySource) = {} of String => BodySource
+      bodies : Hash(String, BodySource) = {} of String => BodySource,
+      wrapped_model : Tuple(String, String)? = nil
     private record HandlerRef, name : String, site : HandlerSite? = nil
     alias Value = String | Int32 | Target | HandlerRef | Instance | Flag | Keywords | Array(String) | ClassName | TableName
     alias Env = Hash(String, Value)
@@ -23,6 +24,7 @@ module Noir
       property prefix : String?
       getter parents = [] of Tuple(Target, String)
       getter? temporary : Bool
+      property wrapper : String?
 
       def initialize(@name, @prefix, @temporary)
       end
@@ -79,7 +81,7 @@ module Noir
 
     protected def prepare(root : Node) : Nil
       TS.walk(root) do |fn|
-        if TS.node_type(fn) == "dictionary"
+        if TS.node_type(fn).in?("dictionary", "dictionary_comprehension")
           @dictionaries[LibTreeSitter.ts_node_start_byte(fn).to_i] = fn
           next
         end
@@ -217,10 +219,10 @@ module Noir
               end
             end
             decl = @index.class_rows[TS.node_start_row(statement)]?
-            model = if decl && decl.bases.any? { |base| pydantic_base?(base, decl) }
-                      BodySource.new(@path, decl.name)
-                    end
-            env[text(name)] = ClassName.new(text(name), attributes, model)
+            if decl
+              owner = Definition.new(@path, @source, @index, decl)
+              env[text(name)] = ClassName.new(decl.name, attributes, body_model(owner), primary_key(owner))
+            end
           end
         when "for_statement"
           expand_loop(statement, env, depth, guarded)
@@ -257,7 +259,7 @@ module Noir
             right = enabled ? choices.first : choices.last unless enabled.nil?
           end
         end
-        value = evaluate(right, env)
+        value = evaluate(right, env) || column_key(right, env)
         instance.assigned << key
         instance.dependencies.delete(key)
         instance.bodies.delete(key)
@@ -559,6 +561,9 @@ module Noir
       site = env[SITE]?.as?(Int32)
       endpoint = call.argument(1, "endpoint")
       handler = endpoint.try { |arg| env[arg.value]?.as?(HandlerRef).try(&.site) || returned_handler(arg, call, env).try(&.site) }
+      if handler && (wrapper = target.wrapper) && (model = selected_response_model(call, env))
+        handler = handler.copy_with(wrapped_model: {wrapper, model})
+      end
       @state.pending << {target, registration, value, guarded || (!site && call.branch.conditional?), @path, site, handler}
     end
 

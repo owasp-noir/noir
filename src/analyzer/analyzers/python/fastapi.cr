@@ -1,9 +1,11 @@
+require "../../../miniparsers/python_callable_signature"
 require "../../../miniparsers/python_route_expansion"
 require "../../../miniparsers/python_registration_extractor"
 require "../../engines/python_engine"
 require "../../../utils/top_level_split"
 require "../../../miniparsers/python_route_extractor_ts"
 require "./python_helper"
+require "./fastapi_pagination"
 require "../../../miniparsers/python_declarations"
 require "../../../miniparsers/python_factory_call"
 
@@ -190,6 +192,7 @@ module Analyzer::Python
           import_modules = find_fastapi_imported_modules(import_base_path, path, source)
           codelines = source.split("\n")
           loop_calls = bound_route_calls(path, import_base_path, source, import_modules)
+          pagination = source.includes?("fastapi_pagination") ? python_syntax(codelines) : nil
           groups.each do |router_class, registrations, handler_site|
             registrations.each do |registration|
               next if registration.branch.inactive?
@@ -225,6 +228,10 @@ module Analyzer::Python
                 # the decorator's method-list was discarded and a
                 # single GET endpoint was produced for what may be
                 # a multi-verb handler.
+                if pagination
+                  return_type = pagination.function_rows[def_line]?.try(&.return_type) || ""
+                  add_pagination_params(params, registration, pagination, return_type)
+                end
                 declared_methods = registration.methods
                 emit_methods = declared_methods.empty? ? [http_method_name] : declared_methods
 
@@ -309,6 +316,7 @@ module Analyzer::Python
                     end
                   end
                 end
+                add_pagination_params(prog_params, call, pagination, wrapped_model: handler_site.try(&.wrapped_model)) if pagination
                 prog_methods.each do |m|
                   endpoint = Endpoint.new(prog_full, m, prog_params, prog_details)
                   endpoint = mark_router_resolution(endpoint, router_class, registration)
@@ -1685,7 +1693,11 @@ module Analyzer::Python
       # Each body occupies one slot. Only a lone, unembedded slot can be
       # replaced with top-level fields once the whole signature is known.
       bodies = Hash(Int32, Array(Param)).new
-      function_definition.params.each do |param|
+      signature = function_definition.params
+      if factory && handler_source.includes?("__signature__") && (override = python_syntax(codelines).factory_signature(def_line))
+        signature = override.map { |p| FunctionParameter.new(p.name, p.type, p.default) }
+      end
+      signature.each do |param|
         # A variadic placeholder on a returned closure is not a literal
         # query key. The factory can supply its signature at runtime.
         next if factory && param.name.starts_with?('*')
@@ -1698,9 +1710,10 @@ module Analyzer::Python
             fields = find_base_model_params(read_file_content(file), body.model, param.name, path: file, base_path: base_path)
             if excluded = body.excluded
               fields.reject!(&.name.==(excluded))
-              fields.each do |field|
+              fields.map! do |field|
                 field.required = true
                 field.value = ""
+                field
               end
             end
           end
@@ -2476,6 +2489,15 @@ module Analyzer::Python
       def_re = /^(?:async\s+)?def\s+#{Regex.escape(name)}\s*\(/
       nested_re = /^\s+(?:async\s+)?def\s+#{Regex.escape(name)}\s*\(/
       return [] of Param unless def_idx = lines.index(&.matches?(def_re)) || lines.index(&.matches?(nested_re))
+      # A fixture supplies its return value to the enclosing app factory.
+      # Its own injected arguments are not request parameters.
+      if site[0].includes?("pytest")
+        syntax = python_syntax(lines)
+        if decorators = syntax.decorators[def_idx]?
+          scope = syntax.function_rows[def_idx]?.try(&.scope)
+          return [] of Param if decorators.any? { |d| syntax.import_target(d, scope, def_idx) == "pytest.fixture" }
+        end
+      end
       imports = find_fastapi_imported_modules(base_path, site[1], site[0])
       extract_fastapi_handler_params(lines, def_idx, route_path, site[0], imports, site[1], base_path, depth + 1)
     end
@@ -2583,10 +2605,43 @@ module Analyzer::Python
     # same source, else, given `path`, where the source imports them from.
     # Field names follow an inherited `alias_generator` named for camelCase
     # unless a `Field(alias=...)` names the field itself.
+    # Ormar models can declare request fields with unannotated column
+    # constructors. Resolve both the model and the constructor by import.
+    private def ormar_fields(source, class_name) : Array(Param)?
+      index = Noir::PythonSourceIndex.parse(source)
+      decl = index.visible_binding(class_name, nil, Int32::MAX)
+      return unless decl.is_a?(Noir::PythonSourceIndex::Declaration)
+      return unless decl.bases.any? { |base| index.import_target(base, decl.scope, decl.row) == "ormar.Model" }
+      fields = [] of Param
+      index.calls.each do |call|
+        next unless call.scope == decl.row && call.branch.always?
+        name = call.binding || next
+        next unless VAR_NAME_FULL_RE.matches?(name)
+        next unless index.visible_binding(name, decl.row, decl.end_row + 1).try { |a| a.is_a?(Noir::PythonSourceIndex::Assignment) && a.start_byte == call.start_byte }
+        type = case index.import_target(call.callee, call.scope, call.row)
+               when "ormar.Integer", "ormar.BigInteger" then "integer"
+               when "ormar.Float"                       then "number"
+               when "ormar.String", "ormar.Text"        then "string"
+               when "ormar.Boolean"                     then "boolean"
+               else                                          next
+               end
+        automatic = call.keyword("primary_key") == "True" && (call.keyword("autoincrement") || (type == "integer" ? "True" : "False")) == "True"
+        default = call.keyword("default")
+        param = Param.new(name, default ? return_literal_value(default) : "", "json")
+        param.schema = ParamSchema.new(type)
+        param.required = !automatic && !default && !call.keyword("server_default") && call.keyword("nullable") != "True"
+        fields << param
+      end
+      fields
+    end
+
     def find_base_model_params(source : ::String, class_name : ::String, param_name : ::String,
                                visited : Set(::String) = Set(::String).new,
                                path : ::String? = nil, base_path : ::String? = nil,
                                location : ::String = "json", schema_ancestors = [] of Tuple(::String?, ::String)) : Array(Param)
+      if location == "json" && source.includes?("ormar") && (orm = ormar_fields(source, class_name))
+        return orm
+      end
       fields = [] of ModelField
       result = collect_model_fields(source, class_name, param_name, visited, path, base_path, fields)
       return result if result.is_a?(Array(Param))
