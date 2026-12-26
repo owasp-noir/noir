@@ -275,6 +275,10 @@ Express:
             app\.use\(express\.json\(\)\)
           - >-
             app\.use\(express\.urlencoded\(\{ extended: true \}\)\)
+          # Express's in-tree examples import their own package root.
+          # Require both that binding and a router/app construction.
+          - >-
+            \b(?:var|const|let)\s+express\s*=\s*require\(\s*['"]\.\.(?:/\.\.)*['"]\s*\)\s*;?\s*(?:var|const|let)\s+\w+\s*=\s*(?:module\.exports\s*=\s*)?express(?:\.Router)?\(
   examples:
     match:
       - {path: index.js, content: "require('express')"}
@@ -291,7 +295,9 @@ Express:
       - {path: index.js, content: "import { Router } from \"express\""}
       - {path: index.js, content: "app.use(express.json())"}
       - {path: index.js, content: "app.use(express.urlencoded({ extended: true }))"}
+      - {path: routes.js, content: "var express = require('../../..'); var api = express.Router();"}
     no_match:
+      - {path: routes.js, content: "var express = require('../..'); var api = other.Router();"}
       - {path: index.js, content: "# unrelated framework"}
 
 Fastify:
