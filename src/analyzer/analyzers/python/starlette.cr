@@ -1,5 +1,6 @@
 require "../../engines/python_engine"
 require "./starlette_endpoint_support"
+require "../../../miniparsers/python_registration_extractor"
 
 module Analyzer::Python
   class Starlette < PythonEngine
@@ -24,7 +25,7 @@ module Analyzer::Python
     def analyze
       each_python_source do |path, base|
         source = read_file_content(path)
-        next unless source.includes?("starlette")
+        next unless source.includes?("starlette") || (source.includes?("fastapi") && source.includes?("include_router"))
         @sources[path] = source
         @symbols[path] = Noir::ImportGraph::Python.find_imported_symbols(base, path, source)
         collect(path, source)
@@ -56,13 +57,29 @@ module Analyzer::Python
     private def collect(path : ::String, source : ::String)
       syntax = @syntax[path] ||= Syntax.parse(source)
       apps = syntax.calls.compact_map { |call| call.binding if call.name.in?("Starlette", "Router") }.to_set
+      starlette = source.includes?("starlette")
+      fastapi = syntax.imports.any? { |item| item.target.partition('.').first == "fastapi" }
+      parents = if fastapi
+                  Noir::PythonRegistrationExtractor.instances(syntax, %w[FastAPI APIRouter], "fastapi", "FastAPI").map(&.name).to_set
+                end
       local = syntax.assignments.map(&.name).to_set
       owners = {} of Int32 => ::String
       inline_apps = {} of Int32 => ::String
       syntax.calls.each_with_index do |call, index|
         owner = call.parent.try { |parent| owners[parent]? } || "#{path}\0#{call.container}"
+        # A FastAPI-only parent file contributes inclusion edges. The
+        # actual Starlette routes may be declared in an imported module.
+        next unless starlette || call.name == "include_router"
         case call.name
-        when "Starlette", "Router"
+        when "include_router"
+          next unless parents.try(&.includes?(call.receiver))
+          target = call.argument(0, "router") || next
+          next unless target.kind.in?("identifier", "attribute")
+          prefix = call.args.find(&.keyword.==("prefix"))
+          url = prefix ? (prefix.literal || next) : ""
+          @edges << {"#{path}\0#{call.receiver}", url, resolve_node(path, target.value, local)}
+        when "Starlette", "Router", "APIRouter", "FastAPI"
+          next if call.name.in?("APIRouter", "FastAPI") && !fastapi
           node = "#{path}\0#{call.binding || "@#{call.start_byte}"}"
           # A Router or Starlette instance constructed in Mount's app
           # argument is itself the mounted child. Keep middleware and

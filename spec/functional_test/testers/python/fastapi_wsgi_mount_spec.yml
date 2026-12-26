@@ -1,0 +1,13 @@
+fixture: fixtures/python/fastapi_wsgi_mount/
+counts: {techs: 2, endpoints: 3}
+endpoints:
+  - url: /v1/
+    method: GET
+    params:
+      - {name: lang, type: query}
+  - url: /compat/
+    method: GET
+    params:
+      - {name: lang, type: query}
+  - url: /health
+    method: GET

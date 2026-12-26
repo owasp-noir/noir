@@ -91,6 +91,32 @@ module Analyzer::Python
       end
     end
 
+    # A FastAPI or Starlette parent can serve a Flask application via a
+    # WSGI adapter. Only accept a direct call to an imported adapter, and
+    # keep the parent's own decorators out of the Flask route set.
+    private def record_wsgi_mounts(path : ::String, syntax : Noir::PythonSourceIndex, state : BlueprintScanState)
+      adapters = syntax.imports.compact_map do |item|
+        item.name if item.target.in?("a2wsgi.WSGIMiddleware", "starlette.middleware.wsgi.WSGIMiddleware", "fastapi.middleware.wsgi.WSGIMiddleware")
+      end
+      return if adapters.empty?
+      constructors = syntax.imports.compact_map do |item|
+        item.name if item.target.in?("fastapi.FastAPI", "starlette.applications.Starlette")
+      end
+      parents = syntax.calls.compact_map { |call| call.binding if constructors.includes?(call.callee) }.to_set
+      children = syntax.calls.compact_map { |call| call.binding if call.name == "Flask" }.to_set
+      syntax.calls.each do |call|
+        next unless call.name == "mount" && parents.includes?(call.receiver)
+        url = call.argument(0, "path").try(&.literal) || next
+        target = call.argument(1, "app") || next
+        next unless target.kind == "call" && adapters.includes?(target.reference)
+        adapter = Noir::PythonSourceIndex.parse(target.value).calls.first? || next
+        child = adapter.argument(0, "app") || next
+        next unless child.kind == "identifier" && children.includes?(child.value)
+        add_registered_prefix(state.register_blueprint, path, child.value, url.rstrip('/'))
+      end
+      parents
+    end
+
     private def analyze_flask_source(path : ::String, current_base_path : ::String,
                                      file_content : ::String, state : BlueprintScanState) : Nil
       lines = fetch_file_lines(path)
@@ -109,7 +135,10 @@ module Analyzer::Python
       ts_decorations, ts_blueprints = Noir::TreeSitterPythonRouteExtractor.extract_decorations_and_blueprints(
         file_content, ["flask"], rule_wrappers: true
       )
+      syntax = python_syntax(lines)
+      asgi_apps = record_wsgi_mounts(path, syntax, state)
       ts_decorations.each do |decoration|
+        next if asgi_apps.try(&.includes?(decoration.router_name))
         next unless decoration.rule_wrapper.empty? || serves_rule_unchanged?(path, decoration.rule_wrapper)
         decoration.paths.each do |url|
           entry = DecoratedRoute.new(decoration.decorator_line, path, url, decoration.methods, decoration.def_line)
@@ -123,7 +152,6 @@ module Analyzer::Python
       end
 
       fs = SourceScan.new(path, current_base_path, file_content, lines, api_instances)
-      syntax = python_syntax(lines)
       restful = syntax.imports.any? { |item| item.target.split('.').first.in?("flask_restx", "flask_restful") }
       registrars = Set{"add_resource"}
       syntax.calls.each do |call|
