@@ -54,14 +54,15 @@ module Analyzer::Javascript
           config = begin
             source = read_file_content(config_path)
             auto_dirs << app_dir if auto_routes_call?(source)
-            Noir::TreeSitterReactRouterConfigExtractor.extract(source, config_path)
+            Noir::TreeSitterReactRouterConfigExtractor.extract(source, config_path, ->constant_module(String, String))
           rescue e
             logger.debug "Error reading route config #{config_path}: #{e.message}"
             Noir::SkippedFiles.record(tech, config_path, e.message.presence || e.class.name)
             next
           end
           flat ||= config.flat_routes?
-          declared ||= !config.routes.empty?
+          declared ||= config.declared?
+          logger.debug "Route config #{config_path} has a path that is not a constant" if config.unresolved?
 
           config.routes.each do |route|
             url = with_config_base(config_url(route.path), config_path, bases)
@@ -90,6 +91,13 @@ module Analyzer::Javascript
       end
 
       result
+    end
+
+    # The module a config imports a path constant from.
+    private def constant_module(from : String, specifier : String) : {String, String}?
+      path = Noir::JSHandlerResolver.resolve_specifier(from, specifier) || return
+      source = read_file_content(path)
+      {path, source} unless source.empty?
     end
 
     AUTO_ROUTES_RE = /\bautoRoutes\s*\(/

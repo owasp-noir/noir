@@ -1,0 +1,33 @@
+# `route()` / `prefix()` paths and files read from constants. The exact count
+# pins what must stay out: `/refunds`, `/status`, `/kit`, `/tours/old`,
+# `/tours/news`, `/news`, `/spring`, `/split-kid`, `/api-users`, `/api-cart`,
+# `/api/intro`.
+fixture: fixtures/javascript/react_router_constants/
+counts: {techs: 1, endpoints: 25}
+endpoints:
+  - {url: "/about", method: "GET"}
+  - {url: "/shows", method: "GET"}
+  - {url: "/shows/{city}", method: "GET", params: [{name: "city", type: "path"}]}
+  - {url: "/venues", method: "GET"}
+  - {url: "/venues/{venueId}", method: "GET", params: [{name: "venueId", type: "path"}]}
+  - {url: "/venues-map", method: "GET"}
+  - {url: "/venues/{venueId}/seats", method: "GET", params: [{name: "venueId", type: "path"}]}
+  - {url: "/tickets", method: "GET"}
+  - {url: "/tickets/refunds", method: "GET"}
+  - {url: "/api/status", method: "GET"}
+  - {url: "/api/v2/orders", method: "GET"}
+  - {url: "/artists", method: "GET"}
+  - {url: "/artists/{artistId}/edit", method: "GET", params: [{name: "artistId", type: "path"}]}
+  - {url: "/merch", method: "GET"}
+  - {url: "/catalog/labels", method: "GET"}
+  - {url: "/box-office", method: "GET"}
+  - {url: "/stages/{stageId}", method: "GET", params: [{name: "stageId", type: "path"}]}
+  - {url: "/api/concat", method: "GET"}
+  - {url: "/tours", method: "GET"}
+  - {url: "/archive/old", method: "GET"}
+  - {url: "/press/kit", method: "GET"}
+  # The verbs come from the module `FAQ_FILE` names.
+  - {url: "/faq", method: "POST"}
+  - {url: "/faq", method: "PUT"}
+  - {url: "/faq", method: "PATCH"}
+  - {url: "/faq", method: "DELETE"}
