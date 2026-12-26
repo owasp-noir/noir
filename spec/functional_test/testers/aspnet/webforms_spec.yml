@@ -45,6 +45,7 @@ endpoints:
     method: "GET"
     params:
       - {name: "topic", type: "query"}
+      - {name: "category", type: "query"}
   - url: "/Contact.aspx"
     method: "POST"
   # Generic handler, read through an aliased receiver
