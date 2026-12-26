@@ -374,11 +374,13 @@ module Analyzer::Php
       values.budget = VALUE_MAX_OPERANDS
       expr = values.routes.text(range)
       scope = ValueScope.new(values.routes, range.begin)
-      # A lone literal reads as written. A variable in it that does not
-      # resolve stays, and becomes a `{name}` placeholder of the URL.
+      # A lone literal reads as written, with `\\` as one backslash. A variable
+      # in it that does not resolve stays, and becomes a `{name}` placeholder
+      # of the URL.
       if lone = expr.match(LONE_LITERAL_RE)
-        return lone[2] unless lone[1] == "\"" && lone[2].includes?('$')
+        return lone[2].gsub("\\\\", "\\") unless lone[1] == "\"" && lone[2].includes?('$')
         return lone[2].gsub(INTERPOLATED_RE) do |written, match|
+          next "\\" if written == "\\\\"
           name = match[1]? || match[2]? || match[3]?
           value = name.try { |found| variable_value(found, scope, values, 0) }
           value && !value.matches?(DYNAMIC_VALUE_RE) ? value : written
