@@ -1,3 +1,4 @@
+require "../../../miniparsers/aiohttp_app_graph"
 require "../../../miniparsers/python_request_fields"
 require "../../engines/python_engine"
 require "./python_helper"
@@ -45,6 +46,7 @@ module Analyzer::Python
     end
 
     def analyze
+      graph = app_graph
       each_python_source do |path, base|
         source = read_file_content(path)
         next unless source.includes?("HomeAssistantView") || aiohttp_relevant_source?(source)
@@ -72,15 +74,17 @@ module Analyzer::Python
           next unless HTTP_METHOD_NAMES.includes?(verb) || verb.in?("route", "view", "static")
           if receiver || (call.name.starts_with?("add_") && !call.receiver.empty?) || call.definition_row
             owner = receiver || call.receiver
+            target = receiver ? call.callee : owner
           elsif web.includes?(call.receiver)
             parent = call.parent.try { |i| syntax.calls[i] }
-            owner = parent && parent.name == "add_routes" ? parent.receiver : call.container.to_s
+            site = parent if parent && parent.name == "add_routes"
+            owner = (target = site.try(&.receiver)) || call.container.to_s
           else
             next
           end
           pos = verb == "route" ? 1 : 0
           route = call.argument(pos, verb == "static" ? "prefix" : "path").try(&.literal) || next
-          prefixes_for_receiver(owner, prefixes).each do |prefix|
+          (graph.try(&.prefixes(path, site || call, target, normalize_receiver(owner))) || prefixes_for_receiver(owner, prefixes)).each do |prefix|
             url = Helper.normalized_join(prefix, route)
             if verb == "static"
               result << Endpoint.new(static_route_path(url), "GET", Details.new(PathInfo.new(path, call.row + 1)))
@@ -107,6 +111,29 @@ module Analyzer::Python
         end
       end
       result
+    end
+
+    # The mounts of the whole scan. A module that only imports aiohttp code may pass its apps on.
+    private def app_graph : Noir::AiohttpAppGraph?
+      return unless python_source_files.any? { |path| read_file_content(path).includes?(".add_subapp") }
+      symbols = {} of ::String => Hash(::String, Tuple(::String, ::String))
+      spelled = python_source_files.to_h { |path| {Noir::PathScope.expand(path), path} }
+      each_python_source do |path, base|
+        found = [File.dirname(path), python_project_root(path), base].flat_map { |root| Noir::ImportGraph::Python.find_imported_symbols(root, path, read_file_content(path)).to_a }
+        named = found.map { |name, target| {name, {spelled[Noir::PathScope.expand(target[0])]? || target[0], target[1]}} }.group_by(&.first)
+        # Two roots may both hold a module of that name.
+        symbols[path] = named.reject { |_, items| items.map(&.last.first).uniq!.count { |file| !file.ends_with?("__init__.py") } > 1 }.transform_values(&.last.last)
+      end
+      sources = {} of ::String => Noir::AiohttpAppGraph::Source
+      found = symbols.keys.select { |path| read_file_content(path).includes?(".add_subapp") || aiohttp_relevant_source?(read_file_content(path)) }
+      until found.empty?
+        found.each do |path|
+          syntax = Noir::PythonSourceIndex.parse(read_file_content(path))
+          sources[path] = Noir::AiohttpAppGraph::Source.new(syntax, Noir::PythonNameUses.new(read_file_content(path)), symbols[path], collect_app_prefixes(syntax))
+        end
+        found = symbols.keys.select { |path| !sources.has_key?(path) && symbols[path].each_value.any? { |target| sources.has_key?(target.first) } }
+      end
+      Noir::AiohttpAppGraph.new(sources) { |prefixes, edges| propagate_mount_prefixes(prefixes, edges) { |parent, mount| parent == Noir::AiohttpAppGraph::UNKNOWN ? parent : Helper.normalized_join(parent, mount) } }
     end
 
     # Both named route collections and sub-apps inherit their parent's prefixes.

@@ -1,0 +1,7 @@
+# The config holds only constant and unreadable prefixes. Neither its arrays
+# (`/kit`, `/news`, `/photos`) nor `app/routes/stray.tsx` may stand in for them.
+fixture: fixtures/javascript/react_router_constant_prefix/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - {url: "/press/kit", method: "GET"}
+  - {url: "/media/photos", method: "GET"}
