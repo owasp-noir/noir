@@ -79,7 +79,7 @@ module Analyzer::Specification
       if types = request_type_list(schema)
         return if types.empty?
         nullable = !!types.delete("null")
-        return ParamSchema.new("null") if types.empty?
+        return constrain_values(ParamSchema.new("null"), schema) if types.empty?
         types.delete("integer") if types.includes?("number")
         types.sort!
         primary = types.find(&.in?("array", "object")) || types.first
@@ -181,7 +181,8 @@ module Analyzer::Specification
         values = values.select { |item| allowed.any? { |type| accepts_scalar?(type, item) } }
         return nullable ? ParamSchema.new("null") : nil if values.empty?
       end
-      return shape if shape.data_type == "null" || (values == shape.enum_values && nullable == (shape.nullable == true) && union == shape.types)
+      return nullable ? shape : nil if shape.data_type == "null"
+      return shape if values == shape.enum_values && nullable == (shape.nullable == true) && union == shape.types
       ParamSchema.new(shape.data_type, enum_values: values, properties: shape.properties, items: shape.items,
         nullable: nullable ? true : nil, types: union)
     end

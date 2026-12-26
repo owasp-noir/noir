@@ -192,7 +192,7 @@ private def full_endpoint : Endpoint
   schema = ParamSchema.new("object",
     enum_values: ["a", 1_i64, true, 1.5] of ParamSchema::Scalar,
     properties: [inner],
-    items: ParamSchema.new("string"))
+    items: ParamSchema.new("string", nullable: true, types: %w[string integer]))
   param = Param.new("address", "", "json")
   param.schema = schema
   param.required = true

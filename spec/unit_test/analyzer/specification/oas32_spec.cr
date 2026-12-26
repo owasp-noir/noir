@@ -433,6 +433,29 @@ describe "OAS request type lists and nullability" do
 end
 
 describe "OAS enum and null constraints" do
+  it "keeps contradictory null-only fields untyped" do
+    doc = <<-YAML
+      openapi: 3.1.0
+      info: {title: Choices, version: "1"}
+      paths:
+        /test:
+          post:
+            requestBody:
+              content:
+                application/json:
+                  schema:
+                    type: object
+                    properties:
+                      scalar: {type: "null", not: {type: "null"}}
+                      listed: {type: ["null"], enum: ["text"]}
+                      valid: {type: ["null"], enum: [null]}
+      YAML
+    fields = analyze_oas3("null.yaml", doc).first.params.to_h { |p| {p.name, p.schema} }
+    fields["scalar"].should be_nil
+    fields["listed"].should be_nil
+    fields["valid"].not_nil!.data_type.should eq("null")
+  end
+
   it "intersects the declared types, enclosing enums and simple exclusions without changing shared references" do
     json = <<-JSON
       {

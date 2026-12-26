@@ -126,6 +126,15 @@ describe Noir::RequestSchemaDiff do
 end
 
 describe Noir::RequestSchemaDiff do
+  it "allows widening a null-only field to a nullable enum" do
+    only = request_field(type: "null")
+    widened = request_field
+    widened.schema = ParamSchema.new("string", nullable: true, enum_values: ["en"] of ParamSchema::Scalar)
+    Noir::RequestSchemaDiff.compare([only], [widened]).changes.first.classification.should eq("compatible")
+    Noir::RequestSchemaDiff.compare([widened], [only]).changes.first.breaking?.should be_true
+    Noir::RequestSchemaDiff.compare([only], [request_field]).changes.first.breaking?.should be_true
+  end
+
   it "distinguishes removing null or a type from widening a request field" do
     plain = request_field(type: "number")
     nullable = request_field

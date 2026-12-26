@@ -153,7 +153,7 @@ module Noir::RequestSchemaDiff
     if type_changed && before.data_type && after.data_type
       return "breaking" unless accepts_old_type?(before, after)
     end
-    if current && !old && before.data_type
+    if current && !old && before.data_type && before.data_type != "null"
       # Adding an enum limits a known type, except when it still covers
       # every possible boolean value.
       return "breaking" unless before.data_type == "boolean" && current.includes?(true) && current.includes?(false)
@@ -164,6 +164,8 @@ module Noir::RequestSchemaDiff
   end
 
   private def accepts_old_type?(before : Constraints, after : Constraints) : Bool
+    # Null-only schemas have no non-null alternatives to check.
+    return after.nullable == true if before.data_type == "null"
     if before.types || after.types
       accepted = after.types || [after.data_type]
       return (before.types || [before.data_type]).all? do |type|
