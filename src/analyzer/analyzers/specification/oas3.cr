@@ -48,139 +48,92 @@ module Analyzer::Specification
       end
     end
 
-    # Walks an OAS3 schema, emitting one Param per top-level property.
-    # Follows `$ref` and flattens `allOf` so referenced/composed schemas
-    # surface their members.
-    private def collect_schema_props_json(doc : SpecDoc(JSON::Any), schema : JSON::Any, param_type : String, params : Array(Param), seen : Set(String) = Set(String).new, schema_ref : String? = nil)
-      # JSON Schema allows boolean `items` etc.; a scalar node makes the
-      # `["..."]?` subscripts below raise "Expected Hash".
-      return unless schema.as_h?
+    # Properties are possible inputs across every branch. A field is
+    # required by an alternative only if every choice requires it.
+    private def collect_body_fields(doc : SpecDoc(T), schema : T, param_type : String, params : Array(Param)) : Nil forall T
+      start = params.size
+      required = collect_schema_props(doc, schema, param_type, params, {} of String => Set(String))
+      (start...params.size).each do |index|
+        param = params[index]
+        param.required = required.includes?(param.name)
+        params[index] = param
+      end
+    end
+
+    private def collect_schema_props(doc : SpecDoc(T), schema : T, param_type : String, params : Array(Param),
+                                     refs : Hash(String, Set(String)), schema_ref : String? = nil) : Set(String) forall T
+      return Set(String).new unless schema.as_h?
       if ref = schema["$ref"]?.try(&.as_s?)
-        follow_schema_ref_json(doc, ref, param_type, params, seen)
-        return
+        return follow_schema_ref(doc, ref, param_type, params, refs)
       end
 
+      required = string_set(schema["required"]?)
       if items = schema["items"]?
-        collect_schema_props_json(doc, items, param_type, params, seen)
+        required.concat(collect_schema_props(doc, items, param_type, params, refs))
       end
-
-      if props = schema["properties"]?.try(&.as_h?)
-        required_names = string_set(schema["required"]?)
-        props.each do |name, prop|
-          next if read_only_property?(prop)
-          add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),
-            required: required_names.includes?(name.to_s))
+      schema["properties"]?.try(&.as_h?).try &.each do |name, prop|
+        next if read_only_property?(prop)
+        add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type))
+      end
+      schema["allOf"]?.try(&.as_a?).try &.each do |branch|
+        required.concat(collect_schema_props(doc, branch, param_type, params, refs))
+      end
+      {"oneOf", "anyOf"}.each do |key|
+        next unless branches = schema[key]?.try(&.as_a?)
+        common = nil
+        branches.each do |branch|
+          names = collect_schema_props(doc, branch, param_type, params, refs)
+          common = common ? common & names : names
         end
+        required.concat(common) if common
       end
-
-      if all_of = schema["allOf"]?.try(&.as_a?)
-        all_of.each { |s| collect_schema_props_json(doc, s, param_type, params, seen) }
-      end
-
-      if one_of = schema["oneOf"]?.try(&.as_a?)
-        one_of.each { |s| collect_schema_props_json(doc, s, param_type, params, seen) }
-      end
-
-      if any_of = schema["anyOf"]?.try(&.as_a?)
-        any_of.each { |s| collect_schema_props_json(doc, s, param_type, params, seen) }
-      end
-
-      collect_discriminator_subtypes_json(doc, schema, param_type, params, seen, schema_ref)
+      collect_discriminator_subtypes(doc, schema, param_type, params, refs, schema_ref)
+      required
     end
 
-    private def collect_schema_props_yaml(doc : SpecDoc(YAML::Any), schema : YAML::Any, param_type : String, params : Array(Param), seen : Set(String) = Set(String).new, schema_ref : String? = nil)
-      # JSON Schema allows boolean `items` etc.; a scalar node makes the
-      # `[...]?` subscripts below raise "Expected Hash".
-      return unless schema.as_h?
-      if ref_node = schema[YAML::Any.new("$ref")]?
-        if ref = ref_node.as_s?
-          follow_schema_ref_yaml(doc, ref, param_type, params, seen)
-        end
-        return
+    # Cache the constraints as well as the visit. Two alternatives can
+    # inherit the same required properties through a shared reference.
+    private def follow_schema_ref(doc : SpecDoc(T), ref : String, param_type : String, params : Array(Param),
+                                  refs : Hash(String, Set(String))) : Set(String) forall T
+      key = ref_key(doc, ref)
+      return refs[key] if refs.has_key?(key)
+      refs[key] = Set(String).new
+      if resolved = resolve_request_schema(doc, ref)
+        node, ref_doc = resolved
+        refs[key] = collect_schema_props(ref_doc, node, param_type, params, refs, ref)
       end
-
-      if items_node = schema[YAML::Any.new("items")]?
-        collect_schema_props_yaml(doc, items_node, param_type, params, seen)
-      end
-
-      if props_node = schema[YAML::Any.new("properties")]?
-        if props = props_node.as_h?
-          required_names = string_set(schema[YAML::Any.new("required")]?)
-          props.each do |name, prop|
-            next if read_only_property?(prop)
-            add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),
-              required: required_names.includes?(name.to_s))
-          end
-        end
-      end
-
-      if all_of_node = schema[YAML::Any.new("allOf")]?
-        if all_of = all_of_node.as_a?
-          all_of.each { |s| collect_schema_props_yaml(doc, s, param_type, params, seen) }
-        end
-      end
-
-      if one_of_node = schema[YAML::Any.new("oneOf")]?
-        if one_of = one_of_node.as_a?
-          one_of.each { |s| collect_schema_props_yaml(doc, s, param_type, params, seen) }
-        end
-      end
-
-      if any_of_node = schema[YAML::Any.new("anyOf")]?
-        if any_of = any_of_node.as_a?
-          any_of.each { |s| collect_schema_props_yaml(doc, s, param_type, params, seen) }
-        end
-      end
-
-      collect_discriminator_subtypes_yaml(doc, schema, param_type, params, seen, schema_ref)
+      refs[key]
     end
 
-    # `seen` is the same set `$ref` walks already use. A mapping target that
-    # `allOf`s back to this schema, or a mapping that names a schema the
-    # implicit scan would also find, stops on the second visit.
-    private def follow_schema_ref_json(doc : SpecDoc(JSON::Any), ref : String, param_type : String, params : Array(Param), seen : Set(String)) : Nil
-      return unless seen.add?(ref_key(doc, ref))
-      return unless resolved = resolve_ref_json(doc, ref)
-      node, ref_doc = resolved
-      collect_schema_props_json(ref_doc, node, param_type, params, seen, ref)
-    end
-
-    private def follow_schema_ref_yaml(doc : SpecDoc(YAML::Any), ref : String, param_type : String, params : Array(Param), seen : Set(String)) : Nil
-      return unless seen.add?(ref_key(doc, ref))
-      return unless resolved = resolve_ref_yaml(doc, ref)
-      node, ref_doc = resolved
-      collect_schema_props_yaml(ref_doc, node, param_type, params, seen, ref)
-    end
-
-    private def collect_discriminator_subtypes_json(doc : SpecDoc(JSON::Any), schema : JSON::Any, param_type : String, params : Array(Param), seen : Set(String), schema_ref : String?) : Nil
+    private def collect_discriminator_subtypes(doc : SpecDoc(JSON::Any), schema : JSON::Any, param_type : String, params : Array(Param), refs : Hash(String, Set(String)), schema_ref : String?) : Nil
       return unless disc = schema["discriminator"]?.try(&.as_h?)
       mapped = [] of String
       if mapping = disc["mapping"]?.try(&.as_h?)
         mapping.each_value do |target|
           next unless ref = target.as_s?
           mapped << ref
-          follow_schema_ref_json(doc, ref, param_type, params, seen)
+          follow_schema_ref(doc, ref, param_type, params, refs)
         end
       end
       return unless base = schema_ref
       implicit_subtype_refs_json(doc, base, mapped).each do |ref|
-        follow_schema_ref_json(doc, ref, param_type, params, seen)
+        follow_schema_ref(doc, ref, param_type, params, refs)
       end
     end
 
-    private def collect_discriminator_subtypes_yaml(doc : SpecDoc(YAML::Any), schema : YAML::Any, param_type : String, params : Array(Param), seen : Set(String), schema_ref : String?) : Nil
+    private def collect_discriminator_subtypes(doc : SpecDoc(YAML::Any), schema : YAML::Any, param_type : String, params : Array(Param), refs : Hash(String, Set(String)), schema_ref : String?) : Nil
       return unless disc = schema[YAML::Any.new("discriminator")]?.try(&.as_h?)
       mapped = [] of String
       if mapping = disc[YAML::Any.new("mapping")]?.try(&.as_h?)
         mapping.each_value do |target|
           next unless ref = target.as_s?
           mapped << ref
-          follow_schema_ref_yaml(doc, ref, param_type, params, seen)
+          follow_schema_ref(doc, ref, param_type, params, refs)
         end
       end
       return unless base = schema_ref
       implicit_subtype_refs_yaml(doc, base, mapped).each do |ref|
-        follow_schema_ref_yaml(doc, ref, param_type, params, seen)
+        follow_schema_ref(doc, ref, param_type, params, refs)
       end
     end
 
@@ -493,7 +446,7 @@ module Analyzer::Specification
         # `application/json:` left empty declares the media type, no schema.
         next unless content_obj.as_h?
         if schema = content_obj["schema"]?
-          collect_schema_props_json(doc, schema, param_type, params)
+          collect_body_fields(doc, schema, param_type, params)
         end
       end
     end
@@ -517,7 +470,7 @@ module Analyzer::Specification
         # `application/json:` left empty declares the media type, no schema.
         next unless content_obj.as_h?
         if schema_node = content_obj[YAML::Any.new("schema")]?
-          collect_schema_props_yaml(doc, schema_node, param_type, params)
+          collect_body_fields(doc, schema_node, param_type, params)
         end
       end
     end

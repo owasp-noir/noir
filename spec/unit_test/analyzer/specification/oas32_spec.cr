@@ -154,3 +154,51 @@ describe "OAS 3.2 additionalOperations and discriminators" do
     end
   end
 end
+
+describe "OAS composed request properties" do
+  it "requires shared fields across alternatives and combines allOf requirements in YAML and JSON" do
+    spec = <<-JSON
+      {
+        "openapi": "3.1.0",
+        "info": {"title":"Catalog","version":"1"},
+        "paths": {
+          "/products": {
+            "post": {
+              "requestBody": {
+                "content": {
+                  "application/json": {
+                    "schema": {
+                      "required": ["kind"],
+                      "oneOf": [
+                        {"allOf": [{"$ref":"#/components/schemas/Base"}, {"properties":{"size":{"type":"integer"}}, "required":["size"]}]},
+                        {"allOf": [{"$ref":"#/components/schemas/Base"}, {"properties":{"weight":{"type":"integer"}}, "required":["weight"]}]}
+                      ],
+                      "anyOf": [
+                        {"properties":{"code":{}, "owner":{}}, "required":["code","owner"]},
+                        {"required":["code"]}
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "components": {
+          "schemas": {
+            "Base": {
+              "properties":{"name":{"type":"string"},"kind":{"type":"string"},"id":{"readOnly":true}},
+              "required":["name","id"]
+            }
+          }
+        }
+      }
+      JSON
+
+    {"oas.json", "oas.yaml"}.each do |file|
+      endpoint = analyze_oas3(file, spec).first
+      endpoint.params.select { |param| param.required == true }.map(&.name).sort!.should eq(%w[code kind name])
+      endpoint.params.select { |param| param.required == false }.map(&.name).sort!.should eq(%w[owner size weight])
+    end
+  end
+end
