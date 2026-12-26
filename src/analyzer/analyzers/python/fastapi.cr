@@ -99,8 +99,10 @@ module Analyzer::Python
         mounted_apps = Set(Tuple(::String, ::String)).new
         fastapi_app_instances.each do |app_file, app_instance|
           source = read_file_content(app_file)
-          import_modules = find_fastapi_imported_modules(fastapi_base_path_for(app_file, fastapi_base_paths), app_file, source)
-          extract_app_mount_calls(source, app_instance).each do |args|
+          base = fastapi_base_path_for(app_file, fastapi_base_paths)
+          import_modules = find_fastapi_imported_modules(base, app_file, source)
+          loop_calls = bound_route_calls(app_file, base, source, import_modules)
+          extract_app_mount_calls(source, app_instance, loop_calls).each do |args|
             next unless mount = parse_app_mount(args, source, import_modules)
             target = resolve_router_reference(app_file, source, import_modules, include_router_map, mount[1])
             next unless target && target.key != {app_file, app_instance}
@@ -524,7 +526,7 @@ module Analyzer::Python
 
         # `app.mount("/sub", subapi)` serves the sub-application's routes
         # under the mount path, like an include_router prefix.
-        extract_app_mount_calls(source, instance_name, own_lines).each do |args|
+        extract_app_mount_calls(source, instance_name, loop_calls, own_lines).each do |args|
           next unless mount = parse_app_mount(args, source, import_modules)
           mount_path = mount[0]
           if target = resolve_router_reference(file, source, import_modules, include_router_map, mount[1])
@@ -710,9 +712,9 @@ module Analyzer::Python
       extract_instance_calls(source, instance_name, "include_router", scope, loop_calls)
     end
 
-    private def extract_app_mount_calls(source : ::String, instance_name : ::String,
+    private def extract_app_mount_calls(source : ::String, instance_name : ::String, loop_calls : LoopCalls?,
                                         scope : Router::Scope? = nil) : Array(::String)
-      extract_instance_calls(source, instance_name, "mount", scope).reject(&.includes?("StaticFiles"))
+      extract_instance_calls(source, instance_name, "mount", scope, loop_calls).reject(&.includes?("StaticFiles"))
     end
 
     private def declares_own_routes?(source : ::String, instance_name : ::String) : Bool
@@ -1316,7 +1318,7 @@ module Analyzer::Python
 
     private def bound_route_calls(path : ::String, base_path : ::String, source : ::String,
                                   import_modules : Hash(::String, Tuple(::String, Int32))) : LoopCalls?
-      return unless source.includes?("for ") && (source.includes?("add_api_") || source.includes?("include_router"))
+      return unless source.includes?("for ") && (source.includes?("add_api_") || source.includes?("include_router") || source.includes?(".mount"))
       @fastapi_loop_calls[{path, base_path}] ||= Noir::TreeSitterPythonRouteExtractor.loop_bound_calls(source) do |name|
         imported_table_literal(name, import_modules)
       end

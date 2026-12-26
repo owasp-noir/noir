@@ -58,26 +58,47 @@ module Analyzer::Python
       apps = syntax.calls.compact_map { |call| call.binding if call.name.in?("Starlette", "Router") }.to_set
       local = syntax.assignments.map(&.name).to_set
       owners = {} of Int32 => ::String
+      inline_apps = {} of Int32 => ::String
       syntax.calls.each_with_index do |call, index|
         owner = call.parent.try { |parent| owners[parent]? } || "#{path}\0#{call.container}"
         case call.name
         when "Starlette", "Router"
           node = "#{path}\0#{call.binding || "@#{call.start_byte}"}"
-          owners[index] = node
-          if target = call.args.find(&.keyword.==("routes")).try(&.reference)
-            @edges << {node, "", resolve_node(path, target, local)}
+          # A Router or Starlette instance constructed in Mount's app
+          # argument is itself the mounted child. Keep middleware and
+          # other calls nested in the same Mount out of that edge.
+          if (parent = call.parent) && (target = inline_apps[parent]?) && target == source.byte_slice(call.start_byte...call.end_byte)
+            node = owner
           end
-        when "Mount", "mount"
+          owners[index] = node
+          routes = call.name == "Router" ? call.argument(0, "routes") : call.args.find(&.keyword.==("routes"))
+          if routes && routes.kind.in?("identifier", "attribute")
+            @edges << {node, "", resolve_node(path, routes.value, local)}
+          end
+        when "Mount", "mount", "asgi"
           url = call.argument(0, "path").try(&.literal) || next
-          owner = "#{path}\0#{call.receiver}" if call.name == "mount"
-          target = call.args.find(&.keyword.==("routes")) || call.argument(1, "app") || next
+          mount_index = index
+          if call.name == "asgi"
+            # In Litestar's asgi(...)(app) the two calls start at the
+            # same byte, and the outer call owns the mounted app.
+            next unless call.keyword("is_mount") == "True" && (parent = call.parent)
+            wrapper = syntax.calls[parent]
+            next unless wrapper.start_byte == call.start_byte && wrapper.args.size == 1
+            next unless syntax.imports.any? { |item| item.target == "litestar.asgi" && item.name == call.callee }
+            mount_index = parent
+            target = wrapper.args.first
+          else
+            owner = "#{path}\0#{call.receiver}" if call.name == "mount"
+            target = call.args.find(&.keyword.==("routes")) || call.argument(1, "app") || next
+          end
           if target.kind == "call" && target.reference.try(&.ends_with?("StaticFiles"))
             @registrations << Route.new(owner, path, call.row, url, nil, ["GET"], false, true)
           elsif target.kind.in?("identifier", "attribute")
             @edges << {owner, url, resolve_node(path, target.value, local)}
           else
             nested = "#{path}\0@#{call.start_byte}"
-            owners[index] = nested
+            inline_apps[mount_index] = target.value if target.kind == "call"
+            owners[mount_index] = nested
             @edges << {owner, url, nested}
           end
         when "Route", "WebSocketRoute", "add_route", "add_websocket_route"
@@ -111,7 +132,7 @@ module Analyzer::Python
         url = normalize_route_url(prefix, route.url)
         url = static_route_path(url) if route.static
         methods.each do |method|
-          params = extract_path_params(route.url)
+          params = extract_path_params(prefix + route.url)
           context = contexts[method]? || contexts[""]?
           context.try(&.first.each { |param| add_unique(params, param) })
           endpoint = Endpoint.new(url, method, params, Details.new(PathInfo.new(route.path, route.row + 1)))

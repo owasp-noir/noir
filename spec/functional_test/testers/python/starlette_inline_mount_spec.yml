@@ -1,0 +1,13 @@
+fixture: fixtures/python/starlette_inline_mount/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /orgs/{org_id}/users/{name}
+    method: GET
+    params:
+      - {name: org_id, type: path}
+      - {name: name, type: path}
+  - url: /api/v2/live
+    method: GET
+    protocol: ws
+  - url: /public/status
+    method: GET
