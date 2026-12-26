@@ -1,0 +1,196 @@
+fixture: fixtures/php/codeigniter_regex/
+counts: {techs: 2, endpoints: 48}
+endpoints:
+  - url: '/products/{p1}/{p2}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+      - {name: "p2", type: "path"}
+  - url: '/orders/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/tags/{p1}/posts'
+    method: "POST"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/codes/{p1}/{p2}'
+    method: "POST"
+    params:
+      - {name: "p1", type: "path"}
+      - {name: "p2", type: "path"}
+  - url: '/archive/{p1}/{p2}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+      - {name: "p2", type: "path"}
+  - url: '/sku/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/range/{p1}-{p2}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+      - {name: "p2", type: "path"}
+  - url: '/pages/{p1}/about'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/rest/{p1}/status'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/news'
+    method: "GET"
+  - url: '/news/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/blog'
+    method: "GET"
+  - url: '/blog/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/files/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/raw/{p1}/x'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/feed.json'
+    method: "GET"
+  - url: '/feed.xml'
+    method: "GET"
+  - url: '/users/{num}'
+    method: "GET"
+    params:
+      - {name: "num", type: "path"}
+  - url: '/teams/{num}/{p1}/{num2}'
+    method: "GET"
+    params:
+      - {name: "num", type: "path"}
+      - {name: "p1", type: "path"}
+      - {name: "num2", type: "path"}
+  - url: '/notes/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/share/{code}/{p1}'
+    method: "GET"
+    params:
+      - {name: "code", type: "path"}
+      - {name: "p1", type: "path"}
+  - url: '/region/{segment}/item/{p1}'
+    method: "GET"
+    params:
+      - {name: "segment", type: "path"}
+      - {name: "p1", type: "path"}
+  - url: '/region/{segment}/list'
+    method: "GET"
+    params:
+      - {name: "segment", type: "path"}
+  - url: '/forms/{p1}'
+    method: "POST"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/forms/{p1}'
+    method: "PUT"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/hooks/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/hooks/{p1}'
+    method: "POST"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/hooks/{p1}'
+    method: "PUT"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/hooks/{p1}'
+    method: "DELETE"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/hooks/{p1}'
+    method: "PATCH"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/hooks/{p1}'
+    method: "HEAD"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/hooks/{p1}'
+    method: "OPTIONS"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/photos/{p1}/items/{id}'
+    method: "PUT"
+    params:
+      - {name: "p1", type: "path"}
+      - {name: "id", type: "path"}
+  - url: '/photos/{p1}/items/{id}'
+    method: "PATCH"
+    params:
+      - {name: "p1", type: "path"}
+      - {name: "id", type: "path"}
+  - url: '/desk/{p1}/notes/edit/{id}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+      - {name: "id", type: "path"}
+  - url: '/find/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/{locale}/shop/{p1}'
+    method: "GET"
+    params:
+      - {name: "locale", type: "path"}
+      - {name: "p1", type: "path"}
+  - url: '/members/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/double/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/escaped/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  # Kept as written, without params
+  - url: '/log/(?P<year>\d{4})/([a-z]+)'
+    method: "PATCH"
+  - url: '/left/(\d+)|right'
+    method: "PATCH"
+  - url: '/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/legacy/{p1}/{p2}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+      - {name: "p2", type: "path"}
+  - url: '/legacy/{num}/{any}'
+    method: "GET"
+    params:
+      - {name: "num", type: "path"}
+      - {name: "any", type: "path"}
+  - url: '/legacy/page'
+    method: "GET"
+  - url: '/legacy/page/{p1}'
+    method: "GET"
+    params:
+      - {name: "p1", type: "path"}
+  - url: '/legacy/year/{year}'
+    method: "GET"
+    params:
+      - {name: "year", type: "path"}

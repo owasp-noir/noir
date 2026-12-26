@@ -1,5 +1,6 @@
 require "../../../miniparsers/php_calls"
 require "../../engines/php_engine"
+require "../../../miniparsers/codeigniter_route_pattern"
 require "./codeigniter_callbacks"
 require "./codeigniter_values"
 
@@ -19,6 +20,11 @@ module Analyzer::Php
       "hash"     => "hash",
     }
 
+    # PHP interpolation of more than a plain variable. Its brackets belong to
+    # the expression, not to the route pattern.
+    # A resolved name is already `{name}` here.
+    INTERPOLATION_RE = /\{[{$]|\$\{|(?:\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*)(?:\[|\??->)/
+
     # group()/environment() bodies nested deeper than this are not followed:
     # each level is one recursion, and a hostile depth would overflow the
     # stack and kill the process.
@@ -33,8 +39,9 @@ module Analyzer::Php
     record RouteCall, name : String, start : Int32, args : Array(Range(Int32, Int32))
 
     # What a group applies to the routes in it. `namespace` is nil when the
-    # group's options could not be read.
-    private record RouteScope, prefix : String, namespace : String?, depth : Int32
+    # group's options could not be read. Under a prefix that is itself a regex
+    # (`regex`) routes keep their path as written.
+    private record RouteScope, prefix : String, namespace : String?, depth : Int32, regex : Bool = false
 
     # CI route declarations only live in these two conventional filenames.
     # The inherited PHP engine otherwise submits every source file to this
@@ -117,8 +124,8 @@ module Analyzer::Php
       calls = split_callbacks(calls, "group", values, limit) do |call, options, inner|
         next limit.hit = true if scope.depth >= MAX_GROUP_DEPTH
         prefix = route_string(call.args[0], values)
-        inner_prefix = prefix ? build_full_path(scope.prefix, normalize_route(prefix)) : scope.prefix
-        inner_scope = RouteScope.new(inner_prefix, group_namespace(options, scope, values.routes), scope.depth + 1)
+        inner_prefix = prefix ? build_full_path(scope.prefix, rooted(prefix)) : scope.prefix
+        inner_scope = RouteScope.new(inner_prefix, group_namespace(options, scope, values.routes), scope.depth + 1, scope.regex || Noir::CodeIgniterRoutePattern.regex?(prefix || ""))
         routes = analyze_route_calls(inner, inner_scope, values, include_callee, limit)
         # Under a prefix that does not evaluate, a route keeps the path it
         # adds but is marked: the URL it is served at is not known.
@@ -160,7 +167,7 @@ module Analyzer::Php
         next unless read = resource_options(call, values)
         options, known = read
         details = route_details(values.routes.path, values.routes.code, call.start)
-        routes = call.name == "resource" ? create_resource_endpoints(path, details, options) : create_presenter_endpoints(path, details, options)
+        routes = call.name == "resource" ? create_resource_endpoints(path, details, options, scope.regex) : create_presenter_endpoints(path, details, options, scope.regex)
         # Which actions the options leave registered is not known.
         routes.map!(&.mark_resolution("registration")) unless known
         endpoints.concat(mark_detached(routes, call, values))
@@ -245,26 +252,24 @@ module Analyzer::Php
       extract_group_namespace(source.text(options)) || scope.namespace if source.array_entries(options)
     end
 
-    # The full path of the route whose path is argument `index`, or nil when
+    # The full pattern of the route whose path is argument `index`, or nil when
     # it does not evaluate: no fragment of it is a route.
     private def route_path(call : RouteCall, index : Int32, scope : RouteScope, values : RouteValues) : String?
       path = call.args[index]?.try { |arg| route_string(arg, values) }.presence
-      build_full_path(scope.prefix, normalize_route(path)) if path
+      build_full_path(scope.prefix, rooted(path)) if path
     end
 
     # One endpoint per method for a call whose path is argument `index` and
     # whose handler is the next one.
     private def route_endpoints(call : RouteCall, index : Int32, methods : Array(String), scope : RouteScope,
                                 values : RouteValues, include_callee : Bool) : Array(Endpoint)
-      return [] of Endpoint unless full_path = route_path(call, index, scope, values)
+      return [] of Endpoint unless pattern = route_path(call, index, scope, values)
       source = values.routes
-      params = extract_ci_path_params(full_path)
       details = route_details(source.path, source.code, call.start)
       handler = extract_ci4_handler(call.args[index + 1]?.try { |arg| source.text(arg) }) if include_callee
-      endpoints = methods.map do |method|
-        endpoint = Endpoint.new(full_path, method, params, details.dup)
+      endpoints = pattern_endpoints(pattern, methods, details, as_written: scope.regex)
+      endpoints.each do |endpoint|
         scope.namespace.try { |namespace| attach_route_target_callees(endpoint, handler, source.path, namespace) } if include_callee
-        endpoint
       end
       mark_detached(endpoints, call, values)
     end
@@ -401,19 +406,15 @@ module Analyzer::Php
                     ANY_ROUTE_HTTP_METHODS
                   end
 
-        normalized = normalize_route(route_path)
-        params = extract_ci_path_params(normalized)
         details = route_details(file_path, offsets, offsets.begin(match))
-        methods.each do |http_method|
-          endpoints << Endpoint.new(normalized, http_method, params, details.dup)
-        end
+        endpoints.concat(pattern_endpoints(rooted(route_path.gsub("\\\\", "\\")), methods, details, ci3: true))
       end
 
       endpoints
     end
 
     # CI4 default RESTful API resource routes
-    private def create_resource_endpoints(resource_path : String, details : Details, args : String) : Array(Endpoint)
+    private def create_resource_endpoints(resource_path : String, details : Details, args : String, as_written : Bool) : Array(Endpoint)
       base = resource_path.starts_with?("/") ? resource_path : "/#{resource_path}"
 
       resource_routes = [
@@ -426,11 +427,11 @@ module Analyzer::Php
         {"#{base}/{id}", "PATCH", "update"},
         {"#{base}/{id}", "DELETE", "delete"},
       ]
-      resource_route_endpoints(resource_routes, details, args)
+      resource_route_endpoints(resource_routes, details, args, as_written)
     end
 
     # CI4 presenter (HTML form) resource routes
-    private def create_presenter_endpoints(resource_path : String, details : Details, args : String) : Array(Endpoint)
+    private def create_presenter_endpoints(resource_path : String, details : Details, args : String, as_written : Bool) : Array(Endpoint)
       base = resource_path.starts_with?("/") ? resource_path : "/#{resource_path}"
 
       presenter_routes = [
@@ -443,13 +444,38 @@ module Analyzer::Php
         {"#{base}/remove/{id}", "GET", "remove"},
         {"#{base}/delete/{id}", "POST", "delete"},
       ]
-      resource_route_endpoints(presenter_routes, details, args)
+      resource_route_endpoints(presenter_routes, details, args, as_written)
     end
 
-    private def resource_route_endpoints(routes : Array(Tuple(String, String, String)), details : Details, args : String) : Array(Endpoint)
-      routes.compact_map do |path, method, action|
-        next unless resource_action_allowed?(args, action)
-        Endpoint.new(path, method, extract_ci_path_params(path), details.dup)
+    private def resource_route_endpoints(routes : Array(Tuple(String, String, String)), details : Details, args : String, as_written : Bool) : Array(Endpoint)
+      routes.flat_map do |pattern, method, action|
+        next [] of Endpoint unless resource_action_allowed?(args, action)
+        pattern_endpoints(pattern, [method], details, as_written: as_written)
+      end
+    end
+
+    private def rooted(path : String) : String
+      path.starts_with?("/") ? path : "/#{path}"
+    end
+
+    # A pattern that is not decoded is reported as written, with only its
+    # placeholders converted, and marked as a regex.
+    private def pattern_endpoints(pattern : String, methods : Array(String), details : Details,
+                                  as_written : Bool = false, ci3 : Bool = false) : Array(Endpoint)
+      interpolated = pattern.matches?(INTERPOLATION_RE)
+      routes = Noir::CodeIgniterRoutePattern.decode(pattern, named_groups: ci3) unless interpolated || as_written
+      methods.flat_map do |method|
+        if routes
+          routes.map { |route| Endpoint.new(route.url, method, route.params.map { |name| Param.new(name, "", "path") }, details.dup) }
+        else
+          url = normalize_route(pattern)
+          params = extract_ci_path_params(url)
+          # `{4}` in a regex is a quantifier.
+          params.reject!(&.name[0].ascii_number?) unless interpolated
+          endpoint = Endpoint.new(url, method, params, details.dup)
+          endpoint.kind = "regex" unless interpolated
+          [endpoint]
+        end
       end
     end
 
@@ -463,7 +489,7 @@ module Analyzer::Php
         name = PLACEHOLDER_MAP.fetch(token, token)
         "{#{name}}"
       end
-      normalized.starts_with?("/") ? normalized : "/#{normalized}"
+      rooted(normalized)
     end
 
     # Extract path params, deduplicating by appending positional suffixes when
