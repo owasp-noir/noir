@@ -54,7 +54,7 @@ module Noir
     record Attribute, receiver : String, name : String, scope : Int32?, row : Int32, invoked : Bool
     record Declaration, name : String, row : Int32, end_row : Int32, scope : Int32?,
       bases : Array(String), params : Array(Parameter), body : String, body_row : Int32, return_type : String
-    record Assignment, name : String, row : Int32, scope : Int32?, kind : String, value : String, targets : Array(String), receiver : String, literal : String?, strings : Array(String)?, conditional : Bool = false, choices : Tuple(String, String)? = nil
+    record Assignment, name : String, row : Int32, scope : Int32?, kind : String, value : String, targets : Array(String), receiver : String, literal : String?, strings : Array(String)?, conditional : Bool = false, choices : Tuple(String, String)? = nil, branch : Branch = Branch::Always
     record Import, name : String, target : String, row : Int32, scope : Int32?
 
     # Reads and calls occur before an assignment binds its targets. Keeping
@@ -252,7 +252,7 @@ module Noir
             end
           end
           @assignments << Assignment.new(lhs, TS.node_start_row(node), scope, value_kind, text,
-            targets, receiver_text(value, source, value_kind, text), literal, strings, conditional, choices)
+            targets, receiver_text(value, source, value_kind, text), literal, strings, conditional, choices, branch)
           assignment_index = @assignments.size - 1
         end
       when "call"

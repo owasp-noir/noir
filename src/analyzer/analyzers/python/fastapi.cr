@@ -110,12 +110,14 @@ module Analyzer::Python
           base = fastapi_base_path_for(app_file, fastapi_base_paths)
           import_modules = find_fastapi_imported_modules(base, app_file, source)
           loop_calls = bound_route_calls(app_file, base, source, import_modules)
-          extract_app_mount_calls(source, app_instance, loop_calls).each do |args, _|
+          extract_app_mount_calls(source, app_instance, loop_calls).each do |args, registration|
             next unless mount = parse_app_mount(args, source, import_modules)
-            target = resolve_router_reference(app_file, source, import_modules, include_router_map, mount[1])
-            next unless target && target.key != {app_file, app_instance}
-            next if target.key[0] != app_file && !declares_own_routes?(source, app_instance)
-            mounted_apps << target.key
+            router_bindings(source, registration, mount[1]).each do |candidate, _|
+              target = resolve_router_reference(app_file, source, import_modules, include_router_map, candidate)
+              next unless target && target.key != {app_file, app_instance}
+              next if target.key[0] != app_file && !declares_own_routes?(source, app_instance)
+              mounted_apps << target.key
+            end
           end
         end
         (fastapi_app_instances + (parameter_app_instances - fastapi_app_instances)).each do |app_file, app_instance|
@@ -552,35 +554,39 @@ module Analyzer::Python
         # with the same top-level splitter used by route decorators
         # instead of a comma split or a regex that stops at the first
         # nested `)`.
-        extract_include_router_calls(source, instance_name, loop_calls, own_lines).each do |args, guarded|
+        extract_include_router_calls(source, instance_name, loop_calls, own_lines).each do |args, registration|
           router_instance_name = extract_include_router_target(args)
           next if router_instance_name.empty?
 
           raw_value = top_level_keyword_expression(args, "prefix")
           prefix = raw_value ? router_prefix(raw_value, source, import_modules, keep_leading_literal: true) : Router.new("")
 
-          # Register router's prefix recursively, so the included router's
-          # OWN `include_router` calls are processed under the inherited
-          # prefix too.
-          # A call (`make_router("/v2")`) builds its router; a name that no
-          # router answers to may be bound to such a call.
-          factory_prefix = nil
-          target = Noir::PythonFactoryCall.parse_call(router_instance_name) ? nil : resolve_router_reference(file, source, import_modules, include_router_map, router_instance_name)
-          if target.nil? && (built = resolve_router_factory_call(file, source, import_modules, include_router_map, router_instance_name))
-            target, factory_prefix = built
-          end
-          if target
-            configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(prefix.prefix), target.key[1], visited, inherited_guess || prefix.guessed? || target.guessed, own_prefix: factory_prefix, conditional: conditional || guarded)
+          router_bindings(source, registration, router_instance_name).each do |candidate, guarded|
+            # Register router's prefix recursively, so the included router's
+            # OWN `include_router` calls are processed under the inherited
+            # prefix too.
+            # A call (`make_router("/v2")`) builds its router; a name that no
+            # router answers to may be bound to such a call.
+            factory_prefix = nil
+            target = Noir::PythonFactoryCall.parse_call(candidate) ? nil : resolve_router_reference(file, source, import_modules, include_router_map, candidate)
+            if target.nil? && (built = resolve_router_factory_call(file, source, import_modules, include_router_map, candidate))
+              target, factory_prefix = built
+            end
+            if target
+              configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(prefix.prefix), target.key[1], visited, inherited_guess || prefix.guessed? || target.guessed, own_prefix: factory_prefix, conditional: conditional || guarded)
+            end
           end
         end
 
         # `app.mount("/sub", subapi)` serves the sub-application's routes
         # under the mount path, like an include_router prefix.
-        extract_app_mount_calls(source, instance_name, loop_calls, own_lines).each do |args, guarded|
+        extract_app_mount_calls(source, instance_name, loop_calls, own_lines).each do |args, registration|
           next unless mount = parse_app_mount(args, source, import_modules)
           mount_path = mount[0]
-          if target = resolve_router_reference(file, source, import_modules, include_router_map, mount[1])
-            configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(mount_path.prefix), target.key[1], visited, inherited_guess || mount_path.guessed? || target.guessed, conditional: conditional || guarded)
+          router_bindings(source, registration, mount[1]).each do |candidate, guarded|
+            if target = resolve_router_reference(file, source, import_modules, include_router_map, candidate)
+              configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(mount_path.prefix), target.key[1], visited, inherited_guess || mount_path.guessed? || target.guessed, conditional: conditional || guarded)
+            end
           end
         end
         visited.delete(visit_key)
@@ -614,11 +620,13 @@ module Analyzer::Python
         import_modules = find_fastapi_imported_modules(base_path, file, source)
         loop_calls = bound_route_calls(file, base_path, source, import_modules)
         routers.each_key do |name|
-          extract_include_router_calls(source, name, loop_calls).each do |args, _|
+          extract_include_router_calls(source, name, loop_calls).each do |args, registration|
             target_name = extract_include_router_target(args)
             next if target_name.empty?
-            if target = resolve_router_reference(file, source, import_modules, include_router_map, target_name)
-              included << target.key
+            router_bindings(source, registration, target_name).each do |candidate, _|
+              if target = resolve_router_reference(file, source, import_modules, include_router_map, candidate)
+                included << target.key
+              end
             end
           end
         end
@@ -756,7 +764,31 @@ module Analyzer::Python
       project_roots.find { |root| Noir::PathScope.under_root?(path, root) } || python_base_path_for(path)
     end
 
-    private alias InstanceCalls = Array(Tuple(::String, Bool))
+    # Walk backwards from this registration. An alias captures the value
+    # at assignment time, so later rebindings of the source cannot change
+    # it. A runtime branch leaves both the old and new values possible.
+    private def router_bindings(source : ::String, call : Registration, name : ::String)
+      guarded = call.branch.conditional?
+      return [{name, guarded}] unless name.matches?(VAR_NAME_FULL_RE)
+      pending = Set{name}
+      targets = Set(::String).new
+      Noir::PythonSourceIndex.parse(source).assignments.reverse_each do |binding|
+        next unless binding.scope == call.scope && binding.row < call.row && pending.includes?(binding.name)
+        next if binding.branch.inactive?
+        conditional = binding.branch.conditional?
+        pending.delete(binding.name) unless conditional
+        if binding.kind.in?("identifier", "attribute")
+          guarded ||= conditional
+          pending << binding.value
+        else
+          targets << binding.name
+        end
+        break if pending.empty?
+      end
+      targets.concat(pending).map { |target| {target, guarded} }
+    end
+
+    private alias InstanceCalls = Array(Tuple(::String, Registration))
 
     # With `scope`, only the calls on those lines (a factory's own router).
     private def extract_include_router_calls(source : ::String, instance_name : ::String, loop_calls : LoopCalls?,
@@ -784,7 +816,7 @@ module Analyzer::Python
         next unless call.receiver == receiver && call.name == method
         next if call.branch.inactive?
         next if scope && scope.none?(&.includes?(call.row))
-        bound_calls(call, loop_calls).each { |bound| calls << {bound.arguments, call.branch.conditional?} }
+        bound_calls(call, loop_calls).each { |bound| calls << {bound.arguments, call} }
       end
       calls
     end
@@ -1120,7 +1152,8 @@ module Analyzer::Python
     # to an empty prefix so we never surface raw Python expressions
     # in URLs.
     def resolve_constant_value(expression : ::String,
-                               import_modules : Hash(::String, Tuple(::String, Int32)), prefix : Bool = false) : ::String?
+                               import_modules : Hash(::String, Tuple(::String, Int32)), prefix : Bool = false,
+                               source : ::String? = nil) : ::String?
       expr = expression.strip
       module_path = nil
       const_name = nil
@@ -1141,6 +1174,12 @@ module Analyzer::Python
       return unless File.exists?(module_path)
 
       module_source = read_file_content(module_path)
+      if prefix && source && attr_match
+        original = Noir::PythonSourceIndex.parse(source).imports.find do |item|
+          !item.scope && item.name == attr_match[1] && item.target.includes?('.')
+        end
+        expr = "#{original.target.split('.').last}.#{const_name}" if original
+      end
       if prefix && (value = environment_attribute(module_source, expr, module_member: true))
         return value
       end
@@ -1183,8 +1222,11 @@ module Analyzer::Python
       end
 
       if prefix
-        if value = Noir::PythonDeclarations.environment_default(expr)
+        if value = environment_call_default(source, expr)
           return "#{ENV_DEFAULT}#{value}"
+        end
+        if match = expr.match(/\A(\w+)\(\s*\)\.(\w+)\z/)
+          return settings_provider_default(source, import_modules, match[1], match[2], depth)
         end
         if (expr.includes?('.') || expr.ends_with?("()")) && (value = environment_attribute(source, expr))
           return value
@@ -1199,7 +1241,7 @@ module Analyzer::Python
         return local_attr
       end
 
-      resolve_constant_value(expr, import_modules, prefix)
+      resolve_constant_value(expr, import_modules, prefix, source)
     end
 
     private def resolve_local_factory_attribute(expression : ::String,
@@ -1233,8 +1275,13 @@ module Analyzer::Python
       return unless File.exists?(module_path)
 
       module_source = read_file_content(module_path)
-      if prefix && factory_name && (value = class_environment_attribute(module_source, factory_name, attr_name))
-        return value
+      if prefix && factory_name
+        declarations = @prefix_declarations[module_source] ||= Noir::PythonDeclarations.parse(module_source)
+        klass = declarations.settings_class(factory_name) || factory_name
+        # A same-named field on an unrelated class in this module
+        # supplies no evidence about the result of the factory.
+        return unless declarations.classes.has_key?(klass) || klass != factory_name
+        return resolve_class_attribute_from_file(module_path, module_source, klass, attr_name, depth + 1, prefix)
       end
       if value = resolve_attribute_default_in_source(module_source, attr_name)
         return value
@@ -1797,6 +1844,37 @@ module Analyzer::Python
     ENV_DEFAULT = "\u{FDD2}"
 
     @prefix_declarations = Hash(::String, Noir::PythonDeclarations::Scope).new
+
+    private def environment_call_default(source, expression) : ::String?
+      return unless expression.includes?('(')
+      call = Noir::PythonFactoryCall.parse_call(expression)
+      return Noir::PythonDeclarations.environment_default(expression) unless call
+      name = call.callee
+      return Noir::PythonDeclarations.environment_default(expression) if name.includes?('.')
+      syntax = Noir::PythonSourceIndex.parse(source)
+      return unless syntax.imports.any? { |item| !item.scope && item.name == name && item.target == "os.getenv" }
+      return if syntax.assignments.any? { |item| item.name == name } || syntax.functions.any? { |fn| fn.name == name }
+      Noir::PythonDeclarations.environment_default("os.getenv(#{call.args})")
+    end
+
+    private def settings_provider_default(source, import_modules, provider, field, depth) : ::String?
+      syntax = Noir::PythonSourceIndex.parse(source)
+      return if syntax.assignments.any? { |binding| binding.name == provider }
+      if imported = import_modules[provider]?
+        path = imported.first
+        return unless File.file?(path)
+        name = syntax.imports.find { |item| !item.scope && item.name == provider }.try(&.target.split('.').last) || provider
+        return resolve_attribute_from_file(path, field, name, depth + 1, prefix: true)
+      end
+      declarations = @prefix_declarations[source] ||= Noir::PythonDeclarations.parse(source)
+      klass = declarations.settings_class(provider) || provider
+      if imported = import_modules[klass]?
+        path = imported.first
+        return unless File.file?(path)
+        return class_environment_attribute(read_file_content(path), klass, field)
+      end
+      class_environment_attribute(source, klass, field)
+    end
 
     private def environment_attribute(source, expression, module_member = false) : ::String?
       return unless source.includes?("getenv") || source.includes?("environ") || source.includes?("BaseSettings")
