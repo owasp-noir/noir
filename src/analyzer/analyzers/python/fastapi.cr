@@ -817,7 +817,11 @@ module Analyzer::Python
         expr = join_until_python_call_closes(lines, index, lines[index]).partition('=')[2]
       end
       call = Noir::PythonFactoryCall.parse_call(expr) || return
-      factory_file, factory_name = resolve_factory_definition(file, source, call.callee) || return
+      definition = resolve_factory_definition(file, source, call.callee)
+      unless definition
+        definition, call = delegated_router_factory(file, source, call) || return
+      end
+      factory_file, factory_name = definition
       factory_source = read_file_content(factory_file)
       lines = factory_source.split("\n")
       def_line, body = Noir::PythonFactoryCall.function_span(lines, factory_name) || return
@@ -856,6 +860,49 @@ module Analyzer::Python
 
       prefix = router_prefix(substitute_factory_params(raw_prefix, bindings), factory_source, factory_modules, keep_leading_literal: true)
       {RouterReference.new({factory_file, router_name}), Router.new(prefix.prefix, prefix.guessed?, scope: scope)}
+    end
+
+    # Some packages export an instance whose methods return a call to a
+    # module-level router factory. Follow one explicit delegation, keeping
+    # the method's arguments separate from the factory's (e.g. self.db).
+    private def delegated_router_factory(file : ::String, source : ::String, call : Noir::PythonFactoryCall::Call)
+      receiver, _, name = call.callee.rpartition('.')
+      return if receiver.empty?
+      base = fastapi_base_path_for(file, @fastapi_project_roots)
+      symbols = Noir::ImportGraph::Python.find_imported_symbols(base, file, source)
+      owner, instance = symbols[receiver]? || {file, receiver}
+      return if instance.empty?
+      origin = owner == file ? source : read_file_content(owner)
+      index = Noir::PythonSourceIndex.parse(origin)
+      bindings = index.assignments.select { |item| !item.scope && item.name == instance }
+      return unless bindings.size == 1 && bindings.first.kind == "call"
+      return if bindings.first.conditional
+      constructor = index.calls.find { |item| item.binding == instance && !item.scope } || return
+      # A generic constructor such as Service[User, ID](...) names Service.
+      type = constructor.callee.partition('[')[0]
+      return unless type.matches?(VAR_NAME_FULL_RE)
+      imports = Noir::ImportGraph::Python.find_imported_symbols(base, owner, origin)
+      path, class_name = imports[type]? || {owner, type}
+      code = read_file_content(path)
+      syntax = Noir::PythonSourceIndex.parse(code)
+      klass = syntax.classes.find { |item| item.name == class_name && !item.scope } || return
+      method = syntax.methods_by_scope[klass.row]?.try(&.find { |item| item.name == name }) || return
+      # Ignore conditional or ambiguous return paths and calls in strings.
+      return unless method.body.lines.count(&.lstrip.starts_with?("return ")) == 1
+      target = syntax.calls.find do |item|
+        item.scope == method.row && !item.parent && method.body.ends_with?("return " + code.byte_slice(item.start_byte...item.end_byte))
+      end
+      return unless target
+      definition = Noir::ImportGraph::Python.find_imported_symbols(base, path, code)[target.callee]? || return
+      return if definition[1].empty?
+
+      args = Noir::PythonSourceIndex.parse("f(#{call.args})").calls.first? || return
+      forwarded = target.args.map do |arg|
+        position = method.params.index { |param| param.name == arg.value }
+        value = position && position > 0 ? args.argument(position - 1, arg.value).try(&.value) : nil
+        value ? (arg.keyword ? "#{arg.keyword}=#{value}" : value) : arg.text
+      end
+      {definition, Noir::PythonFactoryCall::Call.new(target.callee, forwarded.join(", "))}
     end
 
     # Bind the call's string arguments into a prefix expression: a bare
