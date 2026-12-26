@@ -25,7 +25,7 @@ module Analyzer::Python
     def analyze
       each_python_source do |path, base|
         source = read_file_content(path)
-        next unless source.includes?("starlette") || (source.includes?("fastapi") && source.includes?("include_router"))
+        next unless source.includes?("starlette") || (source.includes?("fastapi") && (source.includes?("include_router") || source.includes?(".mount")))
         @sources[path] = source
         @symbols[path] = Noir::ImportGraph::Python.find_imported_symbols(base, path, source)
         collect(path, source)
@@ -69,7 +69,17 @@ module Analyzer::Python
         owner = call.parent.try { |parent| owners[parent]? } || "#{path}\0#{call.container}"
         # A FastAPI-only parent file contributes inclusion edges. The
         # actual Starlette routes may be declared in an imported module.
-        next unless starlette || call.name == "include_router"
+        unless starlette
+          next unless parents.try(&.includes?(call.receiver))
+          # Only link references here. StaticFiles and inline applications
+          # in FastAPI-only modules belong to their declaring analyzer.
+          if call.name == "mount"
+            child = call.argument(1, "app") || next
+            next unless child.kind.in?("identifier", "attribute")
+          elsif call.name != "include_router"
+            next
+          end
+        end
         case call.name
         when "include_router"
           next unless parents.try(&.includes?(call.receiver))

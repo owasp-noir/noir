@@ -53,7 +53,14 @@ module Analyzer::Python
 
         isolating_file_errors(path) do
           file_content = fetch_file_content(path)
-          next unless flask_relevant_file?(path, file_content)
+          unless flask_relevant_file?(path, file_content)
+            # A pure ASGI parent may import its Flask child. Read only
+            # WSGI mounts here, never the parent's decorators.
+            if file_content.includes?("WSGIMiddleware") && file_content.includes?(".mount")
+              record_wsgi_mounts(path, Noir::PythonSourceIndex.parse(file_content), state)
+            end
+            next
+          end
           collect_flask_appbuilder_classes(path, current_base_path, file_content, fab)
           analyze_flask_source(path, current_base_path, file_content, state)
         end
@@ -111,8 +118,16 @@ module Analyzer::Python
         next unless target.kind == "call" && adapters.includes?(target.reference)
         adapter = Noir::PythonSourceIndex.parse(target.value).calls.first? || next
         child = adapter.argument(0, "app") || next
-        next unless child.kind == "identifier" && children.includes?(child.value)
-        add_registered_prefix(state.register_blueprint, path, child.value, url.rstrip('/'))
+        next unless child.kind.in?("identifier", "attribute")
+        if children.includes?(child.value)
+          owner, name = path, child.value
+        else
+          next if syntax.assignments.any? { |item| item.name == child.value.partition('.')[0] }
+          owner, name = imported_declaration(path, child.value) || next
+          child_syntax = Noir::PythonSourceIndex.parse(fetch_file_content(owner))
+          next unless child_syntax.calls.any? { |item| !item.scope && item.name == "Flask" && item.binding == name }
+        end
+        add_registered_prefix(state.register_blueprint, owner, name, url.rstrip('/'))
       end
       parents
     end

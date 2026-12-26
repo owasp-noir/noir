@@ -1,0 +1,15 @@
+fixture: fixtures/python/fastapi_imported_mounts/
+counts: {techs: 3, endpoints: 3}
+endpoints:
+  - url: /first/search
+    method: GET
+    params:
+      - {name: q, type: query}
+  - url: /second/search
+    method: GET
+    params:
+      - {name: q, type: query}
+  - url: /site/profiles/{name}
+    method: GET
+    params:
+      - {name: name, type: path}
