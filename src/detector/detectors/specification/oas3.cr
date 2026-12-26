@@ -28,15 +28,20 @@ module Detector::Specification
     # JSON gets no such structural guarantee — `"openapi": "3.0.0"` can sit
     # nested inside a wrapper document — so the JSON branch keeps parsing and
     # checking the root key, and the regex only serves as a cheap pre-gate.
-    OPENAPI3_JSON_MARKER = /"openapi"[ \t]*:[ \t]*"3\./
+    OPENAPI3_JSON_MARKER = /"openapi"\s*:\s*"3\./
+    FLOW_MAPPING         = /\A\s*\{/
+
+    private def openapi3_root?(root : JSON::Any | YAML::Any) : Bool
+      return false unless root.as_h?
+      root["openapi"]?.try(&.as_s?).try(&.starts_with?("3.")) == true
+    end
 
     def detect(filename : String, file_contents : String) : Bool
       if filename.ends_with?(".json")
         return false unless content_matches?(file_contents, OPENAPI3_JSON_MARKER)
         begin
           data = parse_json_lenient(file_contents)
-          openapi_version = data.as_h?.try(&.["openapi"]?).try(&.as_s?)
-          if openapi_version && openapi_version.starts_with?("3.")
+          if openapi3_root?(data)
             CodeLocator.instance.push(Noir::LocatorKeys::OAS3_JSON, filename)
             return true
           end
@@ -45,6 +50,21 @@ module Detector::Specification
           record_unparsable_document(filename, e)
         end
       elsif filename.ends_with?(".yaml") || filename.ends_with?(".yml")
+        # JSON is valid YAML and some specifications use a YAML extension
+        # with JSON syntax (including tabs). A flow mapping can also put
+        # a nested key at column zero, so always verify the root here.
+        if content_matches?(file_contents, FLOW_MAPPING)
+          return false unless file_contents.includes?("openapi")
+          if data = json_any?(file_contents)
+            return false unless openapi3_root?(data)
+            CodeLocator.instance.push(Noir::LocatorKeys::OAS3_JSON, filename)
+          else
+            root = yaml_any?(file_contents) || return false
+            return false unless openapi3_root?(root)
+            CodeLocator.instance.push(Noir::LocatorKeys::OAS3_YAML, filename)
+          end
+          return true
+        end
         if content_matches?(file_contents, OPENAPI3_YAML_MARKER)
           CodeLocator.instance.push(Noir::LocatorKeys::OAS3_YAML, filename)
           return true
