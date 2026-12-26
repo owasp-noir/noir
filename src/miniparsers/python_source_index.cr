@@ -70,6 +70,14 @@ module Noir
     getter methods_by_scope = {} of Int32 => Array(Declaration)
     getter function_rows = {} of Int32 => Declaration
     getter calls = [] of Call
+    @returned_calls = {} of Int32 => Int32?
+
+    # A forwarding function must have one unconditional return whose
+    # expression is itself a call. Nested functions have their own scope.
+    def returned_call(scope : Int32) : Call?
+      @returned_calls[scope]?.try { |index| @calls[index]? }
+    end
+
     getter classes = [] of Declaration
     getter functions = [] of Declaration
     getter assignments = [] of Assignment
@@ -112,9 +120,12 @@ module Noir
 
     private def visit(node : Node, source : String, scope : Int32?, parent : Int32?, decorator : Bool, container : String? = nil, conditional : Bool = false,
                       outer : Node? = nil, outer_kind : String? = nil) : Nil
-      # No indexed construct is a leaf. In particular, identifiers and
-      # string fragments need neither a type string nor a recursive visit.
-      return if LibTreeSitter.ts_node_named_child_count(node) == 0
+      # A bare return is a leaf, but still rules out a unique return
+      # value. Skip type lookups for identifiers and string fragments.
+      if LibTreeSitter.ts_node_named_child_count(node) == 0
+        @returned_calls[scope] = nil if scope && outer_kind == "block" && TS.node_type(node) == "return_statement"
+        return
+      end
       kind = TS.node_type(node)
       assignment_index = nil.as(Int32?)
       enclosing_scope = scope
@@ -183,6 +194,14 @@ module Noir
           if literal = TreeSitterPythonRouteExtractor.string_literal(key_node, source)
             @pairs << Pair.new(literal, AST.field_text(node, "value", source), scope, TS.node_start_row(node))
           end
+        end
+      when "return_statement"
+        if scope
+          value = TS.first_named_arg(node).try { |expr| TS.unwrap_expression(expr) }
+          # Calls are indexed in preorder, so the direct call is next.
+          @returned_calls[scope] = if !conditional && !@returned_calls.has_key?(scope) && value && TS.node_type(value) == "call"
+                                     @calls.size
+                                   end
         end
       when "assignment", "named_expression"
         named = kind == "named_expression"

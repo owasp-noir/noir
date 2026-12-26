@@ -126,3 +126,31 @@ describe Noir::PythonSourceIndex do
     syntax.indices.map(&.key).should eq(["1"])
   end
 end
+
+describe Noir::PythonSourceIndex do
+  it "indexes only a single unconditional returned call per function scope" do
+    syntax = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      def outer(path):
+          def inner():
+              return helper()
+          return (make(path, extra=other()))
+      def ambiguous():
+          if enabled:
+              return temporary()
+          return fallback()
+      def conditional():
+          if enabled:
+              return make("/unstable")
+      def early():
+          if disabled:
+              return
+          return make("/unstable")
+      def wrapped():
+          return make("/items").routes
+      def string():
+          return 'return fake()'
+      PYTHON
+    calls = syntax.functions.map { |fn| syntax.returned_call(fn.row).try(&.name) }
+    calls.should eq(["make", "helper", nil, nil, nil, nil, nil])
+  end
+end

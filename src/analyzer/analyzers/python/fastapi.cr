@@ -53,10 +53,13 @@ module Analyzer::Python
           import_modules = find_fastapi_imported_modules(current_base_path, path, source)
           codelines = source.split("\n")
           syntax = Noir::PythonSourceIndex.parse(source)
-          Noir::PythonRegistrationExtractor.instances(syntax, constructors, "fastapi", "FastAPI").each do |instance|
+          # Keep project-defined application classes local to their module:
+          # a class with the same name elsewhere may be unrelated.
+          subclasses = local_app_classes(syntax)
+          Noir::PythonRegistrationExtractor.instances(syntax, constructors + subclasses, "fastapi", "FastAPI").each do |instance|
             name = instance.name
             routers = include_router_map[path] ||= Hash(::String, Router).new
-            if instance.constructor == "FastAPI"
+            if instance.constructor == "FastAPI" || subclasses.includes?(instance.constructor)
               routers[name] ||= Router.new("")
               # Annotated parameters may register routes, but only constructed
               # apps anchor a project's import paths.
@@ -293,6 +296,26 @@ module Analyzer::Python
         end
       end
       uses
+    end
+
+    private def local_app_classes(syntax : Noir::PythonSourceIndex) : Array(::String)
+      bases = Set(::String).new
+      syntax.imports.each do |item|
+        next if item.scope
+        case item.target
+        when "fastapi.FastAPI", "fastapi.applications.FastAPI"
+          bases << item.name
+        when "fastapi"
+          bases << "#{item.name}.FastAPI"
+        end
+      end
+      names = [] of ::String
+      syntax.classes.each do |klass|
+        next if klass.scope || !klass.bases.any? { |base| bases.includes?(base) }
+        bases << klass.name
+        names << klass.name
+      end
+      names
     end
 
     # `APIRouter` and every project class deriving from it, directly or
@@ -817,10 +840,7 @@ module Analyzer::Python
         expr = join_until_python_call_closes(lines, index, lines[index]).partition('=')[2]
       end
       call = Noir::PythonFactoryCall.parse_call(expr) || return
-      definition = resolve_factory_definition(file, source, call.callee)
-      unless definition
-        definition, call = delegated_router_factory(file, source, call) || return
-      end
+      definition, call = router_factory_target(file, source, call) || return
       factory_file, factory_name = definition
       factory_source = read_file_content(factory_file)
       lines = factory_source.split("\n")
@@ -862,9 +882,28 @@ module Analyzer::Python
       {RouterReference.new({factory_file, router_name}), Router.new(prefix.prefix, prefix.guessed?, scope: scope)}
     end
 
-    # Some packages export an instance whose methods return a call to a
-    # module-level router factory. Follow one explicit delegation, keeping
-    # the method's arguments separate from the factory's (e.g. self.db).
+    # Follow module-level wrappers and service methods across import
+    # aliases until the function that actually builds the router.
+    private def router_factory_target(file : ::String, source : ::String, call : Noir::PythonFactoryCall::Call)
+      visited = Set(Tuple(::String, ::String)).new
+      16.times do
+        definition = resolve_factory_definition(file, source, call.callee)
+        unless definition
+          definition, call = delegated_router_factory(file, source, call) || return
+        end
+        return unless visited.add?(definition)
+        file, name = definition
+        source = read_file_content(file)
+        syntax = Noir::PythonSourceIndex.parse(source)
+        fn = syntax.functions.find { |item| item.name == name && !item.scope }
+        return {definition, call} unless fn && (target = syntax.returned_call(fn.row))
+        call = forward_factory_arguments(fn, call, target, 0)
+      end
+      nil
+    end
+
+    # A service method may supply its own arguments (e.g. self.db) before
+    # forwarding values from the caller to the imported factory.
     private def delegated_router_factory(file : ::String, source : ::String, call : Noir::PythonFactoryCall::Call)
       receiver, _, name = call.callee.rpartition('.')
       return if receiver.empty?
@@ -887,22 +926,25 @@ module Analyzer::Python
       syntax = Noir::PythonSourceIndex.parse(code)
       klass = syntax.classes.find { |item| item.name == class_name && !item.scope } || return
       method = syntax.methods_by_scope[klass.row]?.try(&.find { |item| item.name == name }) || return
-      # Ignore conditional or ambiguous return paths and calls in strings.
-      return unless method.body.lines.count(&.lstrip.starts_with?("return ")) == 1
-      target = syntax.calls.find do |item|
-        item.scope == method.row && !item.parent && method.body.ends_with?("return " + code.byte_slice(item.start_byte...item.end_byte))
-      end
-      return unless target
+      target = syntax.returned_call(method.row) || return
       definition = Noir::ImportGraph::Python.find_imported_symbols(base, path, code)[target.callee]? || return
       return if definition[1].empty?
 
-      args = Noir::PythonSourceIndex.parse("f(#{call.args})").calls.first? || return
+      {definition, forward_factory_arguments(method, call, target, 1)}
+    end
+
+    private def forward_factory_arguments(fn : Noir::PythonSourceIndex::Declaration,
+                                          call : Noir::PythonFactoryCall::Call,
+                                          target : Registration, offset : Int32) : Noir::PythonFactoryCall::Call
+      args = Noir::PythonSourceIndex.parse("f(#{call.args})").calls.first?
       forwarded = target.args.map do |arg|
-        position = method.params.index { |param| param.name == arg.value }
-        value = position && position > 0 ? args.argument(position - 1, arg.value).try(&.value) : nil
+        position = fn.params.index { |param| param.name == arg.value }
+        if args && position && position >= offset
+          value = args.argument(position - offset, arg.value).try(&.value) || fn.params[position].default.presence
+        end
         value ? (arg.keyword ? "#{arg.keyword}=#{value}" : value) : arg.text
       end
-      {definition, Noir::PythonFactoryCall::Call.new(target.callee, forwarded.join(", "))}
+      Noir::PythonFactoryCall::Call.new(target.callee, forwarded.join(", "))
     end
 
     # Bind the call's string arguments into a prefix expression: a bare
