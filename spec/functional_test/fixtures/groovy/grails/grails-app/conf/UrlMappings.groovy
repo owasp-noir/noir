@@ -6,6 +6,11 @@ class UrlMappings {
         // default GET fallback.
         "/api/users"(controller: "user", action: "create", method: "POST")
 
+        "/old/$id"(redirect: [url: "/new", permanent: true])
+        "/legacy-submit"(method: "POST", redirect : "/new")
+        "/unrelated"(note: "redirect: /decoy", options: [redirect: "/nested"])
+        // "/comment"(redirect: "/new")
+
         // REST resources shortcut.
         "/api/orders"(resources: "order")
 

@@ -82,13 +82,7 @@ module Analyzer::Groovy
     # OR-chain it replaces.
     URL_MAPPINGS_DIR_RE = Regex.union("/grails-app/conf/", "/grails-app/controllers/")
 
-    # One precompiled `Regex.union` scan (PCRE2 JIT) replaces the four OR-ed
-    # `String#includes?` scans that used to gate every verbless paren-form
-    # mapping match in process_url_mappings (runs once per match, so a
-    # UrlMappings file with many entries repeats this often). `union`
-    # auto-escapes each literal, so this is exactly equivalent to the
-    # OR-chain it replaces.
-    BODY_ARGS_KEY_RE = Regex.union("controller:", "action:", "view:", "uri:")
+    MAPPING_KEY = /\A(?:controller|action|view|uri|redirect)\s*:/
 
     def analyze
       include_callee = callees_needed?
@@ -327,16 +321,19 @@ module Analyzer::Groovy
         pattern = prefix + match[3]
         line = index.offsets.line(statement.start + match.begin(2))
         closure = statement.block.try { |pos| index.body(pos) }
-        args = match[4] == "(" ? index.body(statement.start + match.end(0) - 1) : nil
+        # A redirect exposes the source URL. Only top-level named arguments
+        # describe the mapping, not keys or strings inside its destination.
+        open = statement.start + match.end(0) - 1
+        args = index.arguments(open) if match[4] == "(" && index.pairs.has_key?(open)
         if verb = match[1]?
           emit_mapping(path, line, pattern, verb.upcase) if args || closure
-        elsif args && args.matches?(/\bresources:\s*['"]/)
+        elsif args && args.any?(&.matches?(/\Aresources\s*:\s*['"]/))
           RESOURCES_ENDPOINTS.each { |ep| emit_mapping(path, line, pattern + ep[:suffix], ep[:method]) }
-        elsif args && args.matches?(/\bresource:\s*['"]/)
+        elsif args && args.any?(&.matches?(/\Aresource\s*:\s*['"]/))
           %w[GET POST PUT PATCH DELETE].each { |method| emit_mapping(path, line, pattern, method) }
-        elsif args.try(&.matches?(BODY_ARGS_KEY_RE)) || closure.try(&.matches?(/\b(controller|action|method|view)\s*=/))
+        elsif args.try(&.any?(&.matches?(MAPPING_KEY))) || closure.try(&.matches?(/\b(controller|action|method|view)\s*=/))
           verbs = closure.try { |body| action_map_verbs(body) }
-          fallback = args.try { |body| extract_method_arg(body) } || closure.try { |body| extract_method_assignment(body) }
+          fallback = args.try(&.find_value { |arg| extract_method_arg(arg) }) || closure.try { |body| extract_method_assignment(body) }
           (verbs || [fallback || "GET"]).each { |method| emit_mapping(path, line, pattern, method) }
         end
       end
@@ -356,7 +353,7 @@ module Analyzer::Groovy
     end
 
     private def extract_method_arg(body_args : String) : String?
-      m = body_args.match(/method:\s*['"]([A-Za-z]+)['"]/)
+      m = body_args.match(/\Amethod\s*:\s*['"]([A-Za-z]+)['"]/)
       return unless m
       verb = m[1].upcase
       HTTP_METHODS.includes?(verb) ? verb : nil
