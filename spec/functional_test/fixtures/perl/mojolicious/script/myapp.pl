@@ -74,4 +74,10 @@ any [qw(GET POST)] => '/multi' => sub ($c) {
   $c->render(text => 'multi');
 };
 
+any [qw(GET POST)] => '/docs/:module' => sub ($c) {
+  my $module = $c->param('module');
+  my $lang = $c->req->query_params->param('lang');
+  my $detail = $c->req->body_params->param('detail');
+};
+
 app->start;

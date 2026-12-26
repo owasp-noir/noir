@@ -155,7 +155,7 @@ module Analyzer::Perl
         end
 
         targets.each do |target|
-          extract_params_from_line(line, target.method).each do |param|
+          extract_params_from_line(line, target).each do |param|
             target.push_param(param) unless param.name.empty?
           end
         end
@@ -542,24 +542,12 @@ module Analyzer::Perl
       verbs
     end
 
-    private def extract_params_from_line(line : String, method : String) : Array(Param)
+    private def extract_params_from_line(line : String, target : Endpoint) : Array(Param)
       params = [] of Param
       # Param accessors all go through `->…param` / header / cookie.
       return params unless line.includes?("->")
 
       expression = Expression.new(line)
-      if line.includes?("query_params")
-        expression.each_match(/->\s*req\s*->\s*query_params\s*->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          params << Param.new(m[1], "", "query")
-        end
-      end
-
-      if line.includes?("body_params")
-        expression.each_match(/->\s*req\s*->\s*body_params\s*->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          params << Param.new(m[1], "", "form")
-        end
-      end
-
       if line.includes?("header")
         expression.each_match(/->\s*req\s*->\s*headers\s*->\s*header\s*\(\s*['"]([^'"]+)['"]/) do |m|
           params << Param.new(m[1], "", "header")
@@ -573,9 +561,19 @@ module Analyzer::Perl
       end
 
       if line.includes?("param")
-        expression.each_match(/->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          param_type = (method == "GET" || method == "HEAD" || method == "OPTIONS") ? "query" : "form"
-          params << Param.new(m[1], "", param_type)
+        # Consume an explicit collection together with its accessor so it
+        # cannot also match as a generic controller param on another verb.
+        expression.each_match(/(?:->\s*(query_params|body_params)\s*)?->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
+          name = m[2]
+          param_type = case m[1]?
+                       when "query_params" then "query"
+                       when "body_params"  then "form"
+                       else
+                         # Generic param also resolves route placeholders.
+                         next if target.params.any? { |p| p.param_type == "path" && p.name == name }
+                         target.method.in?("GET", "HEAD", "OPTIONS") ? "query" : "form"
+                       end
+          params << Param.new(name, "", param_type)
         end
       end
 
