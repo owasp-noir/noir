@@ -1,0 +1,15 @@
+asyncapi: 3.0.0
+info: {title: Jobs, version: '1.0'}
+servers:
+  main: {protocol: mqtt}
+channels:
+  jobs: {address: jobs}
+operations:
+  schedule:
+    action: send
+    channel: {$ref: '#/channels/jobs'}
+    reply: {$ref: 'responses.yaml#/accepted'}
+  listen:
+    action: receive
+    channel: {$ref: '#/channels/jobs'}
+    reply: {$ref: 'responses.yaml#/dynamic'}

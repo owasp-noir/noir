@@ -99,12 +99,25 @@ module Analyzer::Specification
                else                return
                end
 
+      emit_channel(doc, fields, method, protocol, details)
+      # A reply is an operation in the opposite direction, with its own
+      # channel and message selection. A runtime reply address alone
+      # cannot supply a static channel.
+      reply = fields["reply"]? || return
+      resolved, owner = follow(doc, reply) || return
+      reply_fields = resolved.as_h? || return
+      emit_channel(owner, reply_fields, method == "SEND" ? "RECEIVE" : "SEND", protocol, details, reply: true)
+    end
+
+    private def emit_channel(doc, fields, method : String, protocol : String?, details : Details, *, reply : Bool = false)
       entry = fields["channel"]? || return
       channel, owner = follow(doc, entry) || return
       channel_h = channel.as_h? || return
       address = channel_h["address"]?.try(&.as_s?)
       channel_ref = entry.as_h?.try(&.["$ref"]?).try(&.as_s?)
-      address ||= channel_name_from_ref(channel_ref) if channel_ref
+      # A reply channel with no known address (e.g. address: null and a
+      # replyTo header) cannot be reached by sending to its component key.
+      address ||= channel_name_from_ref(channel_ref) if channel_ref && !reply
       return if address.nil? || address.empty?
 
       # A channel can select a different transport from the first server

@@ -1,0 +1,24 @@
+accepted:
+  channel: {$ref: '#/channels/result'}
+  messages:
+    - {$ref: '#/channels/result/messages/done'}
+dynamic:
+  address: {location: '$message.header#/replyTo'}
+  channel: {$ref: '#/channels/dynamic'}
+channels:
+  dynamic: {address: null}
+  result:
+    address: 'result/{job}'
+    servers: [{$ref: '#/broker'}]
+    messages:
+      done:
+        payload: {$ref: '#/payload'}
+      other:
+        payload: {properties: {unrelated: {type: string}}}
+broker: {protocol: ws}
+payload:
+  allOf:
+    - properties: {status: {type: string}}
+    - {$ref: '#/meta'}
+meta:
+  properties: {elapsed: {type: integer}}
