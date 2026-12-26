@@ -43,6 +43,8 @@ module Noir::CHttpSupport
   # Mongoose 6's `fn MG_UD_ARG(NULL)`.
   HANDLER_NAME = /\A(?:\([^()]*\)\s*)?&?\s*([A-Za-z_]\w*)/
 
+  record FunctionSpan, start : Int32, stop : Int32, open_paren : Int32
+
   # Comment-stripped source with lazily populated constants, newline offsets,
   # and single-pass free-function definition index.
   class Unit
@@ -50,7 +52,7 @@ module Noir::CHttpSupport
 
     @defines : Hash(String, String)? = nil
     @newlines : Array(Int32)? = nil
-    @function_index : Hash(String, Tuple(Int32, Int32, Int32))? = nil
+    @function_index : Hash(String, FunctionSpan)? = nil
     @statement_boundaries : Array(Int32)? = nil
     @bodies : Hash(String, Tuple(String, Int32)?)? = nil
 
@@ -79,7 +81,7 @@ module Noir::CHttpSupport
       end
     end
 
-    def function_index : Hash(String, Tuple(Int32, Int32, Int32))
+    def function_index : Hash(String, FunctionSpan)
       @function_index ||= CHttpSupport.index_functions(@source)
     end
 
@@ -174,11 +176,11 @@ module Noir::CHttpSupport
   end
 
   # Single-pass O(N) index of free/namespace function definitions in comment-
-  # stripped `source`: maps `name => {body_start, body_end, open_brace}`.
+  # stripped `source`: maps a name to its body and parameter list.
   # Skips string/char literals, preprocessor directives, and `= { ... }`
   # initializer blocks (e.g. embedded packed_fs byte arrays).
-  def index_functions(source : String) : Hash(String, Tuple(Int32, Int32, Int32))
-    index = {} of String => Tuple(Int32, Int32, Int32)
+  def index_functions(source : String) : Hash(String, FunctionSpan)
+    index = {} of String => FunctionSpan
     size = source.bytesize
     ptr = source.to_unsafe
     i = 0
@@ -278,7 +280,7 @@ module Noir::CHttpSupport
            definition_tail?(source.byte_slice(close_paren + 1, next_delim - close_paren - 1))
           body_close = CppCalleeExtractor.find_matching_delimiter(source, next_delim, '{', '}', size)
           if body_close
-            index[name] ||= {next_delim + 1, body_close, next_delim}
+            index[name] ||= FunctionSpan.new(next_delim + 1, body_close, open_paren)
             last_keyword = ""
             i = body_close + 1
             next
@@ -299,7 +301,7 @@ module Noir::CHttpSupport
   def body_of(unit : Unit, name : String) : Tuple(String, Int32)?
     unit.bodies.fetch(name) do
       unit.bodies[name] = if span = unit.function_index[name]?
-                            {unit.source.byte_slice(span[0], span[1] - span[0]), line_of(unit, span[2])}
+                            {unit.source.byte_slice(span.start, span.stop - span.start), line_of(unit, span.start - 1)}
                           end
     end
   end
@@ -449,12 +451,60 @@ module Noir::CHttpSupport
     end
   end
 
+  # A dispatcher can share setup but call different helpers for each verb.
+  # Only scope braced, positive strcmp tests joined by OR. Unknown tests
+  # stay in the common scope.
+  METHOD_TEST = /\A\s*\(?\s*(0\s*==\s*)?strcmp\s*\(\s*\w+\s*->\s*request_method\s*,\s*"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"\s*\)\s*(==\s*0)?\s*\)?\s*\z/
+
+  private def method_branches(body : String)
+    branches = [] of Tuple(Int32, Int32, Array(String))
+    each_code_match(body, /\bif\s*\(/) do |match|
+      next if branches.last?.try { |last| last[1] > match.byte_begin(0) }
+      open = match.byte_end(0) - 1
+      close = CppCalleeExtractor.find_matching_delimiter(body, open, '(', ')') || next
+      tests = body.byte_slice(open + 1, close - open - 1).split("||")
+      verbs = tests.compact_map do |test|
+        comparison = test.match(METHOD_TEST) || next
+        # Accept either order, but never a bare, nonzero strcmp.
+        comparison[2] if comparison[1]?.nil? != comparison[3]?.nil?
+      end
+      next unless verbs.size == tests.size
+      brace = close + 1
+      while brace < body.bytesize && body.byte_at(brace).unsafe_chr.ascii_whitespace?
+        brace += 1
+      end
+      next unless body.byte_at?(brace) == '{'.ord
+      finish = CppCalleeExtractor.find_matching_delimiter(body, brace, '{', '}') || next
+      branches << {brace, finish + 1, verbs}
+    end
+    branches
+  end
+
   # A route served by a whole handler (`body`, nil when unresolved): the
   # methods it compares the request method against, the params it and its
   # helpers read.
   def handler_route(unit : Unit, path : String, url : String, line : Int32, body : Tuple(String, Int32)?,
                     include_callee : Bool, methods : Array(String)? = nil) : Array(Endpoint)
     methods ||= body ? methods_in(body[0]) : [] of String
+    if body && methods.size > 1 && body[0].includes?("request_method")
+      text = body[0]
+      branches = method_branches(text)
+      unless branches.empty?
+        return methods.flat_map do |verb|
+          scoped = String.build do |io|
+            start = 0
+            branches.each do |from, to, verbs|
+              next if verbs.includes?(verb)
+              io << text.byte_slice(start, from - start) << "{}"
+              text.byte_slice(from, to - from).count('\n').times { io << '\n' }
+              start = to
+            end
+            io << text.byte_slice(start)
+          end
+          endpoints(path, url, line, [verb], with_callees(unit, scoped), {scoped, body[1]}, include_callee, unit: unit)
+        end
+      end
+    end
     scope = body ? with_callees(unit, body[0]) : ""
     endpoints(path, url, line, methods, scope, body, include_callee, unit: unit)
   end
@@ -465,6 +515,43 @@ module Noir::CHttpSupport
   end
 
   ASSIGN_OP_RE = /(?<![=!<>])=(?!=)/
+
+  # A wrapper may pass a caller-supplied JSON path to mg_json_get_*.
+  # Check both argument positions against the same-file definition so
+  # unrelated string arguments and response data don't become inputs.
+  JSON_HELPER_READ = /\bmg_json_get\w*\s*\(\s*(\w+)(\s*->\s*body)?\s*,\s*(\w+)\s*[,)]/
+  JSON_BODY_ALIAS  = /\b(\w+)\s*=\s*\w+\s*->\s*body\s*;/
+
+  private def json_helper_keys(unit : Unit, branch : String) : Array(String)
+    keys = [] of String
+    each_code_match(branch, CALL_RE) do |call|
+      name = call[1]
+      span = unit.function_index[name]? || next
+      callee = body_of(unit, name) || next
+      next unless callee[0].includes?("mg_json_get")
+      actual, _ = call_args(branch, call.byte_end(0) - 1) || next
+      formal, _ = call_args(unit.source, span.open_paren) || next
+      next unless formal.size == actual.size
+      names = formal.map { |arg| arg.strip.match(/(\w+)\z/).try(&.[1]) }
+      each_code_match(callee[0], JSON_HELPER_READ) do |read|
+        input = names.index(read[1]) || next
+        key = names.index(read[3]) || next
+        if read[2]?
+          next unless formal[input].includes?("mg_http_message")
+        else
+          arg = actual[input].strip
+          unless arg.matches?(/\A\w+\s*->\s*body\z/)
+            bound = false
+            each_code_match(branch.byte_slice(0, call.byte_begin(0)), JSON_BODY_ALIAS) { |m| bound = true if m[1] == arg }
+            next unless bound
+          end
+        end
+        literal = string_value(actual[key], unit) || next
+        literal.match(/\A\$\.([A-Za-z_][\w-]*)\z/).try { |m| keys << m[1] }
+      end
+    end
+    keys.uniq
+  end
 
   # A route found as a URI comparison inside a handler. The method comes
   # from the `if` condition, else from the branch it guards, else GET;
@@ -487,7 +574,13 @@ module Noir::CHttpSupport
     methods = methods_in(branch[0]) if methods.empty? && branch
     scope = branch ? with_callees(unit, branch[0]) : ""
     protocol = scope.includes?("mg_ws_upgrade") ? "ws" : "http"
-    endpoints(path, url, line_of(unit, call_start), methods, scope, branch, include_callee, protocol, unit: unit)
+    result = endpoints(path, url, line_of(unit, call_start), methods, scope, branch, include_callee, protocol, unit: unit)
+    if branch && branch[0].includes?("$.") && scope.includes?("mg_json_get")
+      json_helper_keys(unit, branch[0]).each do |key|
+        result.each(&.push_param(Param.new(key, "", "json")))
+      end
+    end
+    result
   end
 
   # Finds the first code occurrence (outside strings/chars/comments) of either

@@ -4,6 +4,10 @@ ws = Endpoint.new("/websocket", "GET")
 ws.protocol = "ws"
 
 expected_endpoints = [
+  Endpoint.new("/values", "GET", [
+    Param.new("version", "", "json"),
+    Param.new("item", "", "json"),
+  ]),
   # Method from the same `if` condition; params from the helper it calls.
   Endpoint.new("/api/login", "POST", [
     Param.new("Authorization", "", "header"),
