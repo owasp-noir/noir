@@ -1,21 +1,21 @@
 require "./python_source_index"
+require "./python_route_bindings"
 
 module Noir
-  # A bounded pass for registrations that depend on a numeric loop or
-  # a local helper's arguments. Keep router identity per iteration, so
-  # paths and prefixes from different iterations cannot cross-multiply.
+  # Expand bounded loops and calls with concrete router arguments. Keep
+  # router identity per instance and iteration until mounts are known.
   class PythonRouteExpansion
     alias TS = TreeSitter
     alias Node = LibTreeSitter::TSNode
     alias Index = PythonSourceIndex
     alias Call = Index::Call
     private record HandlerRef, name : String
-    alias Value = String | Int32 | Target | HandlerRef
+    alias Value = String | Int32 | Target | HandlerRef | Instance | Flag | Keywords | Array(String) | ClassName | TableName
     alias Env = Hash(String, Value)
 
     private class Target
       getter name : String
-      getter prefix : String?
+      property prefix : String?
       getter parents = [] of Tuple(Target, String)
       getter? temporary : Bool
 
@@ -27,23 +27,33 @@ module Noir
     MAX_PATH   =  4096
     MAX_STEPS  = 32768
     MAX_ROUTES =  4096
-    @steps = 0
+    # A registration keeps the file of the call and the caller's row for
+    # matching a scoped mount. Syntax nodes never cross a parse boundary.
+    record Linked, path : String, call : Call, site : Int32
+    alias Resolver = Proc(String, String, String, Tuple(String, String, String)?)
+
+    private class State
+      property steps = 0
+      property parses = 0
+      getter pending = [] of Tuple(Target, Call, String, Bool, String, Int32?)
+    end
+
+    @functions = {} of Int32 => Node
     @globals = Env.new
     @helpers = {} of String => Node
-    @pending = [] of Tuple(Target, Call, String, Bool)
     @expanded = {} of Tuple(Int32, String, String, Array(String)) => Call
     @calls : Hash(Tuple(Int32, Int32), Call)
     @inactive = Set(Int32).new
 
-    def self.registrations(source : String, index : Index) : Array(Call)
-      return index.calls unless source.includes?(":0") || source.matches?(/\brange\s*\(/) || source.includes?(".add_api_route(") || source.includes?(".add_api_websocket_route(")
+    def self.registrations(source : String, index : Index, path = "", resolver : Resolver? = nil, linked = [] of Linked) : Array(Call)
+      return index.calls unless (resolver && index.calls.any?(&.name.in?("FastAPI", "APIRouter"))) || source.includes?(":0") || source.matches?(/\brange\s*\(/) || source.includes?(".add_api_route(") || source.includes?(".add_api_websocket_route(")
       # The expansion and all borrowed syntax nodes stay inside the parse.
       calls = index.calls
-      TS.parse_python(source) { |root| calls = new(source, index).expand(root) }
+      TS.parse_python(source) { |root| calls = new(source, index, path, resolver).expand(root, linked) }
       calls
     end
 
-    def initialize(@source : String, @index : Index)
+    def initialize(@source : String, @index : Index, @path = "", @resolver : Resolver? = nil, @state = State.new)
       @calls = @index.calls.to_h { |call| { {call.start_byte, call.end_byte}, call } }
     end
 
@@ -61,18 +71,22 @@ module Noir
       @calls[{LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i}]?
     end
 
-    def expand(root : Node) : Array(Call)
-      TS.each_named_arg(root) do |statement|
-        fn = TS.field(statement, "definition") || statement
+    protected def prepare(root : Node) : Nil
+      TS.walk(root) do |fn|
         next unless TS.node_type(fn) == "function_definition"
         decl = @index.function_rows[TS.node_start_row(fn)]? || next
-        @helpers[decl.name] = fn
+        @functions[decl.row] = fn
+        @helpers[decl.name] = fn unless decl.scope
       end
+    end
+
+    def expand(root : Node, linked = [] of Linked) : Array(Call)
+      prepare(root)
       visit(root, @globals, 0, false, false)
       @helpers.each do |name, fn|
         decl = @index.function_rows[TS.node_start_row(fn)]
         # Uncalled route helpers must not register on a same-named global.
-        next unless decl.body.includes?("FastAPI(") || decl.body.includes?("APIRouter(")
+        next unless decl.body.includes?("FastAPI(") || decl.body.includes?("APIRouter(") || (decl.body.includes?(".include_router(") && @index.calls.any? { |call| call.scope == decl.row && call.binding && @helpers.has_key?(call.callee) })
         body = TS.field(fn, "body") || next
         locals = @globals.dup
         decl.params.each { |param| locals.delete(param.name) }
@@ -87,11 +101,14 @@ module Noir
           end
         end
       end
-      @pending.each { |target, call, path, guarded| emit(target, call, path, guarded, 0) }
+      @state.pending.each do |target, call, path, guarded, origin, site|
+        emit(target, call, path, guarded, 0, origin, site, linked)
+      end
       return @index.calls if @expanded.empty? && @inactive.empty?
       replaced = @expanded.keys.map(&.[0]).to_set
       @index.calls.reject { |call| replaced.includes?(call.start_byte) || @inactive.includes?(call.start_byte) } + @expanded.values
     rescue LimitExceeded
+      linked.clear
       @index.calls
     end
 
@@ -99,8 +116,8 @@ module Noir
     end
 
     private def tick
-      @steps += 1
-      raise LimitExceeded.new if @steps > MAX_STEPS
+      @state.steps += 1
+      raise LimitExceeded.new if @state.steps > MAX_STEPS
     end
 
     # Prefer the literal arguments of a factory. When callers supply a
@@ -136,9 +153,12 @@ module Noir
           expr = TS.first_named_arg(statement) || next
           case TS.node_type(expr)
           when "assignment"
-            assign(expr, env, bind)
+            assign(expr, env, bind, depth, guarded)
           when "call"
             register(expr, env, depth, bind, guarded)
+          when "await"
+            inner = TS.first_named_arg(expr) || next
+            register(inner, env, depth, bind, guarded) if TS.node_type(inner) == "call"
           end
         when "decorated_definition"
           TS.each_named_arg(statement) do |child|
@@ -146,9 +166,27 @@ module Noir
             call = TS.first_named_arg(child) || next
             register(call, env, depth, bind, guarded) if TS.node_type(call) == "call"
           end
+        when "class_definition"
+          if name = TS.field(statement, "name")
+            attributes = {} of String => String
+            @index.assignments.each do |item|
+              next unless item.scope == TS.node_start_row(statement)
+              if (literal = item.literal) && !item.conditional
+                attributes[item.name] = literal
+              else
+                attributes.delete(item.name)
+              end
+            end
+            env[text(name)] = ClassName.new(text(name), attributes)
+          end
         when "for_statement"
           expand_loop(statement, env, depth, guarded)
         when "if_statement"
+          if @index.main_guard? && TS.field(statement, "condition").try { |cond| text(cond).matches?(/\A__name__\s*==\s*(["'])__main__\1\z/) }
+            body = TS.field(statement, "consequence") || next
+            visit(body, env.dup, depth + 1, bind, true)
+            next
+          end
           alternative = selected_body(statement, env)
           visit(alternative, env, depth + 1, bind, guarded) if alternative
         when "return_statement", "raise_statement"
@@ -157,15 +195,29 @@ module Noir
       end
     end
 
-    private def assign(node, env, bind) : Nil
+    private def assign(node, env, bind, depth, guarded) : Nil
       left = TS.field(node, "left") || return
-      return unless TS.node_type(left) == "identifier"
       key = text(left)
       right = TS.field(node, "right") || return
-      if (call = call_at(right)) && call.name.in?("FastAPI", "APIRouter")
+      if key.starts_with?("self.") && (instance = env["self"]?.as?(Instance))
+        value = evaluate(right, env)
+        value ? (instance.fields[key] = value) : instance.fields.delete(key)
+        return
+      end
+      call = call_at(right)
+      if call && !bind && (factory = @helpers[call.callee]?) && (app = returned_app(factory, call, left))
+        env[app] = Target.new(app, "", false)
+        return
+      end
+      return unless TS.node_type(left) == "identifier"
+      if call && call.name.in?("FastAPI", "APIRouter")
         prefix = call.keyword("prefix")
         path = prefix ? string_value(prefix, env) : ""
         env[key] = Target.new(key, path, bind && call.name == "APIRouter")
+      elsif call && call.name == "Table" && (table = table_name(call))
+        env[key] = table
+      elsif call && (instance = construct(call, env, depth, guarded))
+        env[key] = instance
       elsif value = evaluate(right, env)
         env[key] = value
       else
@@ -260,6 +312,11 @@ module Noir
     private def test(node : Node, env : Env, depth : Int32 = 0) : Bool?
       return if depth > 12
       case TS.node_type(node)
+      when "identifier"
+        case value = env[text(node)]?
+        when Flag   then value.enabled?
+        when String then !value.empty?
+        end
       when "true"  then true
       when "false" then false
       when "comparison_operator"
@@ -289,7 +346,21 @@ module Noir
     private def evaluate(node : Node, env : Env, depth : Int32 = 0) : Value?
       return if depth > 12
       case TS.node_type(node)
-      when "identifier"                then env[text(node)]?
+      when "identifier", "attribute" then lookup(text(node), env)
+      when "true"                    then Flag::Enabled
+      when "false", "none"           then Flag::Disabled
+      when "call"
+        call = call_at(node) || return
+        case call.name
+        when "str"
+          return if call.callee != "str" || @index.visible_binding("str", call.scope, call.row)
+          evaluate(parts(TS.field(node, "arguments") || return).first? || return, env, depth + 1).as?(String) if call.args.size == 1
+        when "lower", "strip"
+          object = TS.field(TS.field(node, "function") || return, "object") || return
+          value = evaluate(object, env, depth + 1).as?(String) || return
+          return value.downcase if call.name == "lower" && call.args.empty?
+          value.strip('/') if call.name == "strip" && call.args.size == 1 && call.args.first.literal == "/"
+        end
       when "integer", "unary_operator" then text(node).to_i?
       when "string"
         TreeSitterPythonRouteExtractor.string_literal(node, @source) || string_value(text(node), env)
@@ -311,19 +382,19 @@ module Noir
     # braces represent FastAPI path parameters, not additional Python reads.
     private def string_value(expr : String, env) : String?
       return if expr.bytesize > MAX_PATH
-      if value = env[expr]?.as?(String)
+      if value = lookup(expr, env).as?(String)
         return value
       end
       match = expr.match(/\A([fF]?)(["'])([^"'\\\n]*)\2\z/) || return
       body = match[3]
       return body if match[1].empty?
       length = 0
-      body.gsub(/\{\{|\}\}|\{\w+(?::(?:0[1-9]\d?)?d?)?\}|[{}]/) do |field|
+      body.gsub(/\{\{|\}\}|\{(?:self\.)?\w+(?::(?:0[1-9]\d?)?d?)?\}|[{}]/) do |field|
         next "{" if field == "{{"
         next "}" if field == "}}"
         return if field.size < 3
         key, _, format = field[1...-1].partition(':')
-        raw = env[key]? || return
+        raw = lookup(key, env) || return
         return unless raw.is_a?(Int32) || raw.is_a?(String)
         return if !format.empty? && !raw.is_a?(Int32)
         width = format.rchop('d').to_i? || 0
@@ -340,17 +411,19 @@ module Noir
     private def register(node, env, depth, bind, guarded) : Nil
       call = call_at(node) || return
       return if call.branch.inactive?
+      return if dispatch(call, env, depth, guarded)
       if fn = @helpers[call.callee]?
         return if depth > 6
         decl = @index.function_rows[TS.node_start_row(fn)]
         binding = @index.visible_binding(call.callee, call.scope, call.row)
         return unless binding.is_a?(Index::Declaration) && binding.row == decl.row
         locals = @globals.dup
+        locals[SITE] = env[SITE] if env.has_key?(SITE)
         has_router = false
         decl.params.each_with_index do |param, i|
           arg = call.argument(i, param.name)
           expr = arg.try(&.value) || param.default
-          value = env[expr]? || string_value(expr, env) || integer(expr, env)
+          value = actual(expr, env)
           value ||= HandlerRef.new(expr) if @helpers.has_key?(expr)
           has_router ||= value.is_a?(Target)
           if value
@@ -373,10 +446,15 @@ module Noir
         methods = Index::Argument.new(%(methods=["#{call.name.upcase}"]), "methods", "", "list", nil, [call.name.upcase], nil, nil)
         call = call.copy_with(name: "add_api_route", args: [call.args.first? || return, handler, methods])
       end
-      target = env[call.receiver]?.as?(Target) || return
+      owner = lookup(call.receiver, env)
+      target = owner.as?(Target) || owner.as?(Instance).try(&.target) || return
       if call.name == "include_router"
         ref = call.argument(0, "router") || return
-        child = env[ref.value]?.as?(Target) || return
+        child_ref = env[ref.value]?
+        if ref.kind == "call" && (ctor = nested_call(call, ref))
+          child_ref = construct(ctor, env, depth, guarded)
+        end
+        child = child_ref.as?(Target) || child_ref.as?(Instance).try(&.target) || return
         prefix = call.keyword("prefix")
         mount = prefix ? (string_value(prefix, env) || return) : ""
         child.parents << {target, mount}
@@ -385,21 +463,22 @@ module Noir
       return unless call.definition_row || call.name.in?("add_api_route", "add_api_websocket_route")
       path = call.argument(0, "path") || return
       return unless bind || path.value.includes?(":0")
-      value = string_value(path.value, env) || return
-      return if value.bytesize > MAX_PATH || !value.starts_with?('/')
+      value = string_value(path.value, env) || method_path(path, call, env) || return
+      return if value.bytesize > MAX_PATH || !(value.starts_with?('/') || value.empty?)
       registration = bind_arguments(call, env) || return
-      @pending << {target, registration, value, guarded || call.branch.conditional?}
+      site = env[SITE]?.as?(Int32)
+      @state.pending << {target, registration, value, guarded || (!site && call.branch.conditional?), @path, site}
     end
 
     # Preserve the actual verb and handler passed through a helper.
     # Do not turn an unreadable method list into the default GET.
     private def bind_arguments(call, env) : Call?
-      args = call.args.map do |arg|
-        if arg.keyword == "methods" && (elements = arg.elements)
-          verbs = elements.map { |item| string_value(item, env) || return }
-          arg.copy_with(strings: verbs)
-        elsif arg.keyword == "methods" && !arg.strings && !arg.literal
+      args = unpack(call, env).map do |arg|
+        if arg.kind == "dictionary_splat" && env.has_key?(SITE) && !call.keyword("methods")
           return
+        elsif arg.keyword == "methods"
+          verbs = verbs_for(arg, env) || return
+          arg.copy_with(strings: verbs)
         elsif ref = env[arg.value]?.as?(HandlerRef)
           arg.copy_with(text: arg.keyword ? "#{arg.keyword}=#{ref.name}" : ref.name, value: ref.name)
         else
@@ -409,25 +488,30 @@ module Noir
       call.copy_with(args: args)
     end
 
-    private def emit(target : Target, call, path, guarded, depth) : Nil
+    private def emit(target : Target, call, path, guarded, depth, origin, site, linked) : Nil
       tick
       return if depth > 12 || path.bytesize > MAX_PATH
       unless target.parents.empty?
         prefix = target.prefix || return
         target.parents.each do |parent, mount|
-          emit(parent, call, mount + prefix + path, guarded, depth + 1)
+          emit(parent, call, mount + prefix + path, guarded, depth + 1, origin, site, linked)
         end
         return
       end
       return if target.temporary?
       key = {call.start_byte, target.name, path, call.methods}
-      return if @expanded.has_key?(key)
-      raise LimitExceeded.new if @expanded.size >= MAX_ROUTES
+      return if !site && @expanded.has_key?(key)
+      raise LimitExceeded.new if @expanded.size + linked.size >= MAX_ROUTES
       raw = call.argument(0, "path") || return
       literal = path.inspect
       replacement = raw.copy_with(value: literal, literal: path, text: raw.keyword ? "path=#{literal}" : literal)
       args = call.args.map { |arg| arg == raw ? replacement : arg }
-      @expanded[key] = call.copy_with(receiver: target.name, args: args, branch: guarded ? Index::Branch::Conditional : Index::Branch::Always)
+      resolved = call.copy_with(receiver: target.name, args: args, branch: guarded ? Index::Branch::Conditional : Index::Branch::Always)
+      if site
+        linked << Linked.new(origin, resolved, site)
+      else
+        @expanded[key] = resolved
+      end
     end
   end
 end

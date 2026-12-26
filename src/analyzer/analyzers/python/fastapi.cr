@@ -150,19 +150,41 @@ module Analyzer::Python
           (emit_map[path] ||= [] of Tuple(::String, Router)).concat(router_map.flat_map { |name, registered| registered.mounts.map { |router| {name, router} } })
         end
 
+        # Match scoped mounts in the caller, then resolve the handler and
+        # report the registration line in the module that actually adds it.
+        batches = Hash(::String, Array(Tuple(Router, Array(Registration)))).new
+        resolver = Noir::PythonRouteExpansion::Resolver.new do |file, code, symbol|
+          base = fastapi_base_path_for(file, fastapi_base_paths)
+          route_definition(base, file, code, symbol)
+        end
         emit_map.each do |path, instance_mounts|
+          source = read_file_content(path)
+          linked = [] of Noir::PythonRouteExpansion::Linked
+          registrations = Noir::PythonRouteExpansion.registrations(source, Noir::PythonSourceIndex.parse(source), path, resolver, linked).group_by(&.receiver)
+          instance_mounts.each do |name, router|
+            if calls = registrations[name]?
+              local = calls.select { |call| router.covers?(call.row) }
+              (batches[path] ||= [] of Tuple(Router, Array(Registration))) << {router, local} unless local.empty?
+            end
+            linked.select { |item| item.call.receiver == name && router.covers?(item.site) }.group_by(&.path).each do |origin, items|
+              (batches[origin] ||= [] of Tuple(Router, Array(Registration))) << {router, items.map(&.call)}
+            end
+          end
+        rescue e : Exception
+          logger.debug e.message
+        end
+
+        batches.each do |path, groups|
           source = read_file_content(path)
           import_base_path = fastapi_base_path_for(path, fastapi_base_paths)
           definition_base_path = python_base_path_for(path)
           import_modules = find_fastapi_imported_modules(import_base_path, path, source)
           codelines = source.split("\n")
-          registrations = Noir::PythonRouteExpansion.registrations(source, Noir::PythonSourceIndex.parse(source)).group_by(&.receiver)
           loop_calls = bound_route_calls(path, import_base_path, source, import_modules)
-          instance_mounts.each do |instance_name, router_class|
-            (registrations[instance_name]? || [] of Registration).each do |registration|
+          groups.each do |router_class, registrations|
+            registrations.each do |registration|
               next if registration.branch.inactive?
               index = registration.row
-              next unless router_class.covers?(index)
               if def_line = registration.definition_row
                 route_attr = registration.name
                 next unless ROUTE_DECORATORS.includes?(route_attr)
@@ -293,6 +315,20 @@ module Analyzer::Python
       Fiber.yield
 
       result
+    end
+
+    private def route_definition(base, file, source, symbol) : Tuple(::String, ::String, ::String)?
+      head, _, attr = symbol.partition('.')
+      path, name = Noir::ImportGraph::Python.find_imported_symbols(base, file, source)[head]? || return
+      unless attr.empty?
+        return unless name.empty?
+        name = attr
+        if File.basename(path) == "__init__.py"
+          path, name = Noir::ImportGraph::Python.find_imported_symbols(base, path, read_file_content(path))[name]? || {path, name}
+        end
+      end
+      return if name.empty? || path.empty?
+      {path, read_file_content(path), name}
     end
 
     # `{name, mounted router}` per file that decorates routes on an app or
