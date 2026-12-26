@@ -1,0 +1,25 @@
+fixture: fixtures/python/litestar_asgi_mount/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: /one/
+    method: GET
+    params:
+      - {name: X-Version, type: header}
+      - {name: site-locale, type: cookie}
+      - {name: pageSize, type: query}
+      - {name: limit, type: query}
+  - url: /api/two/
+    method: GET
+    params:
+      - {name: X-Version, type: header}
+      - {name: site-locale, type: cookie}
+      - {name: pageSize, type: query}
+      - {name: limit, type: query}
+  - url: /one/items/{item_id}
+    method: GET
+    params:
+      - {name: item_id, type: path}
+  - url: /api/two/items/{item_id}
+    method: GET
+    params:
+      - {name: item_id, type: path}

@@ -6,8 +6,9 @@ module Analyzer::Python
     analyzer_for "python_litestar"
 
     alias Syntax = Noir::PythonSourceIndex
-    DECORATORS    = %w[get post put patch delete head options route websocket websocket_listener websocket_stream]
-    REQUEST_ATTRS = {"query_params" => "query", "path_params" => "path", "headers" => "header", "cookies" => "cookie"}
+    DECORATORS        = %w[get post put patch delete head options route websocket websocket_listener websocket_stream]
+    PARAMETER_MARKERS = {"HeaderParameter" => "header", "CookieParameter" => "cookie", "QueryParameter" => "query"}
+    REQUEST_ATTRS     = {"query_params" => "query", "path_params" => "path", "headers" => "header", "cookies" => "cookie"}
 
     # `classify_param` runs once per typed handler parameter and rebuilt
     # one PCRE2 pattern per primitive type on every call.
@@ -151,7 +152,17 @@ module Analyzer::Python
       handlers = call.argument(app ? 0 : 1, "route_handlers").try(&.elements) || return
       handlers.each_with_index do |entry, index|
         if entry.includes?('(')
-          nested = Syntax.parse(entry).calls.first? || next
+          calls = Syntax.parse(entry).calls
+          nested = calls.first? || next
+          # asgi(path="/v1", is_mount=True)(subapp) wraps a child app.
+          # The inner call must be the callee, not a wrapper's argument.
+          if (factory = calls[1]?) && factory.name == "asgi" && factory.start_byte == nested.start_byte &&
+             factory.keyword("is_mount") == "True" && nested.args.size == 1
+            mount = factory.argument(0, "path").try(&.literal) || next
+            target = litestar_handler_node(path, nested.args.first.value, symbols) || next
+            edges << {node, "#{router_path}#{mount}", target}
+            next
+          end
           next unless nested.name == "Router"
           child = "#{node}/#{index}"
           record_router_node(path, child, nested, symbols, routers, edges)
@@ -277,6 +288,12 @@ module Analyzer::Python
               add_unique(params, Param.new(location.literal.to_s, "", location.keyword.to_s))
               next
             end
+          end
+          if marker = markers.find { |call| PARAMETER_MARKERS.has_key?(call.name) }
+            # The wire name is independent of the Python argument name.
+            wire_name = marker.args.find(&.keyword.==("name")).try(&.literal) || name
+            add_unique(params, Param.new(wire_name, "", PARAMETER_MARKERS[marker.name]))
+            next
           end
           param_type = classify_param(type_hint)
           next if param_type.nil?
