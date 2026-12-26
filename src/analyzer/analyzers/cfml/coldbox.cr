@@ -32,7 +32,9 @@ module Analyzer::Cfml
     RESOURCES_RE  = /(?<![\w.])resources\s*\(/i
 
     # Legacy tag-syntax registration, still present in older configs.
-    ADD_ROUTE_RE = /(?<![\w.])addRoute\s*\(/i
+    ADD_ROUTE_RE  = /(?<!\w)addRoute\s*\(/i
+    WITH_RE       = /(?<![\w.])with\s*\(/i
+    WITH_ROUTE_RE = /\G\s*\.\s*(addRoute)\s*\(/i
 
     # `group( { pattern : "/api" }, function( options ){ ... } )` prefixes
     # every route declared inside the closure, and groups nest. Ignoring
@@ -134,12 +136,33 @@ module Analyzer::Cfml
       extract_resources(content, path, prefix, locals, groups)
     end
 
+    # Legacy with(pattern=...).addRoute(...).addRoute(...).endWith()
+    # is one statement. Follow only its adjacent calls, so an unrelated
+    # object's addRoute or a later statement cannot inherit the prefix.
+    private def chained_prefixes(content : String, locals : Hash(String, String)) : Hash(Int32, String)
+      prefixes = {} of Int32 => String
+      content.scan(WITH_RE) do |start|
+        next unless statement_start?(content, start.begin(0))
+        open = start.end(0) - 1
+        close = matching_paren(content, open) || next
+        args = call_arguments(content[(open + 1)...close], locals)
+        pattern = args["pattern"]? || args["0"]? || next
+        prefix = interpolate(pattern, locals) || next
+        while call = content.match(WITH_ROUTE_RE, close + 1)
+          close = matching_paren(content, call.end(0) - 1) || break
+          prefixes[call.begin(1)] = prefix
+        end
+      end
+      prefixes
+    end
+
     private def extract_routes(content : String, path : String, prefix : String,
                                locals : Hash(String, String), groups : Array(Group))
+      chains = chained_prefixes(content, locals)
       {ROUTE_CALL_RE, ADD_ROUTE_RE}.each do |pattern|
         content.scan(pattern) do |match|
           start = match.begin(0) || 0
-          next unless statement_start?(content, start)
+          next unless chains.has_key?(start) || statement_start?(content, start)
 
           verb = match.size > 1 ? match[1].downcase : "route"
 
@@ -159,6 +182,7 @@ module Analyzer::Cfml
           scoped = scoped_prefix(prefix, groups, start)
           next unless scoped
 
+          scoped = build_url(scoped, chains[start]) if chains.has_key?(start)
           url = build_url(scoped, resolved)
           next if url.empty?
 

@@ -3,7 +3,7 @@
 # routes mount under its ModuleConfig entryPoint, and a verb-agnostic
 # `route()` takes its verbs from the target handler's allowedMethods.
 fixture: fixtures/cfml/coldbox/
-counts: {techs: 2, endpoints: 33}
+counts: {techs: 2, endpoints: 35}
 endpoints:
   # `route( "/", "main.index" )` — main has no allowedMethods, so GET.
   - url: "/"
@@ -140,3 +140,9 @@ endpoints:
     params:
       - {name: "token", type: "form"}
 # Detection still sees cfml_coldbox and cfml_pure
+  - url: "/api/hello"
+    method: "GET"
+  - url: "/api/:action"
+    method: "GET"
+    params:
+      - {name: "action", type: "path"}
