@@ -1,0 +1,9 @@
+fixture: fixtures/mobile/android_host/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: https://valid.example/book
+    method: GET
+    protocol: mobile-scheme
+  - url: custom://@string/unknown
+    method: GET
+    protocol: mobile-scheme
