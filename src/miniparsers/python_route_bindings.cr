@@ -57,7 +57,13 @@ module Noir
     private def table_name(call) : TableName?
       return unless @index.import_target(call.callee, call.scope, call.row) == "sqlalchemy.Table"
       name = call.argument(0, "name").try(&.literal) || return
-      columns = call.args.compact_map { |arg| nested_call(call, arg) }
+      columns = [] of Call
+      call.args.skip(2).each do |arg|
+        next if arg.keyword
+        column = nested_call(call, arg) || return TableName.new(name, nil)
+        return TableName.new(name, nil) unless @index.import_target(column.callee, column.scope, column.row) == "sqlalchemy.Column"
+        columns << column
+      end
       TableName.new(name, column_name(@index, columns))
     end
 
@@ -407,17 +413,22 @@ module Noir
     private def column_name(index, calls) : String?
       key = nil
       calls.each do |call|
+        target = index.import_target(call.callee, call.scope, call.row)
+        next unless target == "sqlalchemy.Column"
+        return if call.args.any?(&.kind.in?("dictionary_splat", "list_splat"))
         next unless flag = call.keyword("primary_key")
-        next unless index.import_target(call.callee, call.scope, call.row) == "sqlalchemy.Column"
         next if flag == "False"
-        return if key || flag != "True" || !call.branch.always? || call.keyword("key")
-        key = call.argument(0, "name").try(&.literal) || call.binding || return
+        return if flag != "True" || !call.branch.always? || call.keyword("key")
+        # Both supported expressions explicitly index column zero. A
+        # composite key still leaves the other columns in the input model.
+        key ||= call.argument(0, "name").try(&.literal) || call.binding || return
       end
       key
     end
 
     private def primary_key(owner) : String?
       return unless owner.decl.body.includes?("primary_key")
+      return if owner.decl.body.includes?("__table_args__")
       columns = owner.index.calls.select { |c| c.scope == owner.decl.row && c.binding }
       column_name(owner.index, columns)
     end

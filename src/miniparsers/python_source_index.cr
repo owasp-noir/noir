@@ -128,6 +128,37 @@ module Noir
       tail.empty? ? binding.target : "#{binding.target}.#{tail}"
     end
 
+    # Resolve every possible callee in a single conditional expression,
+    # including a name assigned by an earlier inline if/else. Never mix a
+    # partially resolved branch with the known branch.
+    def imported_callees(expression : String, scope : Int32?, row : Int32) : Array(String)?
+      return if expression.bytesize > 4096
+      names = [] of String
+      TS.parse_python(expression) do |root|
+        statement = TS.first_named_arg(root) || next
+        node = TS.first_named_arg(statement) || next
+        nodes = [node]
+        if TS.node_type(node) == "conditional_expression"
+          parts = [] of Node
+          TS.each_named_arg(node) { |part| parts << part }
+          next unless parts.size == 3
+          nodes = [parts.first, parts.last]
+        end
+        nodes.each do |item|
+          return unless TS.node_type(item) == "call"
+          name = AST.field_text(item, "function", expression)
+          if target = import_target(name, scope, row)
+            names << target
+          elsif (binding = visible_binding(name, scope, row)).is_a?(Assignment) && !binding.conditional && (choices = binding.choices)
+            choices.each { |choice| names << (import_target(choice, binding.scope, binding.row) || return) }
+          else
+            return
+          end
+        end
+      end
+      names.uniq! unless names.empty?
+    end
+
     # Resolve a read at its evaluation site. A later local write makes
     # the name local throughout a function, even before its first write.
     # An uncertain value blocks fallback to a different namespace.

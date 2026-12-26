@@ -11,12 +11,14 @@ module Noir
     alias Index = PythonSourceIndex
     alias Call = Index::Call
     record BodySource, path : String? = nil, model : String = "", excluded : String? = nil, ormar : Bool = false
+    # Keep the imported symbols until the adapter can interpret the wrapper.
+    record ResponseType, name : String, generic : String? = nil, option : String? = nil
     record HandlerSite, path : String, row : Int32,
       dependencies : Hash(String, Tuple(String, Int32)) = {} of String => Tuple(String, Int32),
       bodies : Hash(String, BodySource) = {} of String => BodySource,
-      wrapped_model : Tuple(String, String)? = nil
+      wrapped_model : Tuple(String, ResponseType)? = nil
     private record HandlerRef, name : String, site : HandlerSite? = nil
-    alias Value = String | Int32 | Target | HandlerRef | Instance | Flag | Keywords | Array(String) | ClassName | TableName
+    alias Value = String | Int32 | Target | HandlerRef | Instance | Flag | Keywords | Array(String) | ClassName | TableName | ResponseType
     alias Env = Hash(String, Value)
 
     private class Target

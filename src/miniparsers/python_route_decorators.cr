@@ -124,7 +124,7 @@ module Noir
     # Follow a builder returning Selected[Row], where Selected is the
     # result of a second method choosing one of its declared type fields.
     # Do not carry the default through an unknown wrapper or replacement.
-    private def selected_response_model(call, env) : String?
+    private def selected_response_model(call, env) : ResponseType?
       arg = call.args.find(&.keyword.==("response_model")) || return
       inner = nested_call(call, arg) || return
       instance = env["self"]?.as?(Instance) || return
@@ -152,14 +152,67 @@ module Noir
           return unless statements.size == 1
           assignment = TS.first_named_arg(statements.first) || return
           return unless TS.node_type(assignment) == "assignment" && text(TS.field(assignment, "left") || return) == result
-          inputs[result] = evaluate(TS.field(assignment, "right") || return, inputs).as?(ClassName) || return
+          rhs = TS.field(assignment, "right") || return
+          if TS.node_type(rhs) == "subscript"
+            previous = inputs[result]?.as?(ResponseType) || return
+            inputs[result] = wrapped_type(rhs, previous, result, method) || return
+          else
+            inputs[result] = evaluate(rhs, inputs).as?(ResponseType) || return
+          end
         when "return_statement"
-          return inputs[result]?.as?(ClassName).try(&.name)
+          return inputs[result]?.as?(ResponseType)
         else
           return
         end
       end
       nil
+    end
+
+    # Resolve Wrapper[T] through a single class subscription method.
+    # The imported module can expose a typing-only alias in the other arm.
+    private def wrapped_type(rhs, previous, result, method) : ResponseType?
+      return if previous.generic
+      args = parts(rhs)
+      return unless args.size == 2 && text(args.last) == result
+      name = text(args.first)
+      return unless @index.import_target(name, method.decl.row, TS.node_start_row(rhs))
+      _, source, symbol = @resolver.try(&.call(@path, @source, name)) || return
+      index = Index.parse(source)
+      decl = index.visible_binding(symbol, nil, Int32::MAX)
+      if decl == :unknown
+        candidates = index.classes.select { |c| !c.scope && c.name == symbol }
+        return unless candidates.size == 1
+        decl = candidates.first
+        path = index.branch_path(decl.row)
+        return unless path.size == 1 && path.first < 0
+        row = -path.first - 1
+        guard = source.lines[row]?.try(&.strip.match(/\Aif\s+([\w.]+)\s*:\z/)) || return
+        return unless index.import_target(guard[1], nil, row) == "typing.TYPE_CHECKING"
+        return unless index.visible_binding(symbol, nil, decl.end_row) == decl
+        return if index.assignments.any? { |a| !a.scope && a.name == symbol && a.row > decl.row }
+      end
+      return unless decl.is_a?(Index::Declaration) && index.class_rows.has_key?(decl.row)
+      methods = index.methods_by_scope[decl.row]?.try(&.select(&.name.==("__class_getitem__"))) || return
+      return unless methods.size == 1 && methods.first.params.size == 2
+      fn = methods.first
+      return if index.decorators[fn.row]?.try(&.any? { |d| d != "classmethod" && index.import_target(d, fn.scope, fn.row) != "functools.cache" })
+      expression = index.returned_values[fn.row]? || return
+      applied_type(expression, index, fn.row, fn.end_row, fn.params.last.name, previous)
+    end
+
+    # One imported outer type, one type argument and one modifier call.
+    # Reject additional modifiers rather than silently losing their effects.
+    private def applied_type(expression, index, scope, row, variable = nil, previous = nil) : ResponseType?
+      return if expression.bytesize > MAX_PATH
+      match = expression.match(/\A([\w.]+)\[\s*([\w.]+)\s*,\s*([\w.]+)\(\s*\w*\s*\)\s*,?\s*\]\z/) || return
+      generic = index.import_target(match[1], scope, row) || return
+      option = index.import_target(match[3], scope, row) || return
+      if previous
+        return unless match[2] == variable
+        previous.copy_with(generic: generic, option: option)
+      elsif base = index.import_target(match[2], scope, row)
+        ResponseType.new(base, generic, option)
+      end
     end
 
     private def fixture_instance(owner, name) : Instance?
@@ -191,13 +244,10 @@ module Noir
         builder.fields["self.#{key}"] = Target.new("", "", false)
       end
       return if builder.fields.empty?
-      # A default type is safe only on an uncustomized constructor.
-      if constructor.receiver.empty? && constructor.args.empty?
-        cls.index.fields.each do |field|
-          next unless field.scope == cls.decl.row && field.default.matches?(/\A\w+\z/)
-          if symbol = cls.index.import_target(field.default, field.scope, field.row)
-            builder.fields["self.#{field.name}"] = ClassName.new(symbol, {} of String => String)
-          end
+      cls.index.fields.each do |field|
+        next unless field.scope == cls.decl.row && field.default.matches?(/\A\w+\z/)
+        if symbol = cls.index.import_target(field.default, field.scope, field.row)
+          builder.fields["self.#{field.name}"] = ResponseType.new(symbol)
         end
       end
       if constructor.receiver.empty?
@@ -206,7 +256,9 @@ module Noir
         factory = method.first
         return unless factory.index.decorators[factory.decl.row]?.try(&.includes?("classmethod"))
         result = factory.index.returned_call(factory.decl.row) || return
-        return builder if result.callee == "cls" && result.args.size == 1 && metadata_keys?(result.args.last, builder)
+        return unless result.callee == "cls" && result.args.size == 1 && metadata_keys?(result.args.last, builder)
+        update_types(builder, factory, result.args.last, constructor, fn.index)
+        return builder
       end
       nil
     end
@@ -240,18 +292,29 @@ module Noir
       binding = method.index.visible_binding(result.callee, result.scope, result.row)
       return false unless binding.is_a?(Index::Import) && binding.target == "dataclasses.replace" && result.args.size == 2 &&
                           proxy.fields[result.args.first.value]? == builder && metadata_keys?(result.args.last, builder)
-      # Only discard type fields affected by this dataclass replacement.
-      # Unknown keys can change any type, but not the proven app field.
-      mask = result.args.last.value.match(/\A\*\*\{f["'](\w*)\{(\w+)\}(\w*)["']\s*:\s*(\w+)\s+for\s+\2,\s*\4\s+in\s+(\w+)\.items\(\)/)
-      if mask && method.decl.params.last?.try(&.name) == "**#{mask[5]}" && call.args.all?(&.keyword)
-        call.args.each do |arg|
-          field = "self.#{mask[1]}#{arg.keyword}#{mask[3]}"
-          builder.fields.delete(field) if builder.fields[field]?.is_a?(ClassName)
-        end
-      else
-        builder.fields.reject! { |_, v| v.is_a?(ClassName) }
-      end
+      update_types(builder, method, result.args.last, call, @index)
       true
+    end
+
+    private def update_types(builder, method, splat, call, index) : Nil
+      # A dataclass copy can change the selected response type but leave
+      # the application untouched. Only trust known keyword substitutions.
+      mask = splat.value.match(/\A\*\*\{f["'](\w*)\{(\w+)\}(\w*)["']\s*:\s*(\w+)\s+for\s+\2,\s*\4\s+in\s+(\w+)\.items\(\)(?:\s+if\s+\4 is not None)?\s*\}\z/)
+      unless mask && method.decl.params.last?.try(&.name) == "**#{mask[5]}" && call.args.all?(&.keyword)
+        builder.fields.reject! { |_, v| v.is_a?(ResponseType) }
+        return
+      end
+      call.args.each do |arg|
+        field = "self.#{mask[1]}#{arg.keyword}#{mask[3]}"
+        next unless builder.fields[field]?.is_a?(ResponseType)
+        value = case arg.kind
+                when "subscript"
+                  applied_type(arg.value, index, call.scope, call.row)
+                when "identifier", "attribute"
+                  index.import_target(arg.value, call.scope, call.row).try { |symbol| ResponseType.new(symbol) }
+                end
+        value ? (builder.fields[field] = value) : builder.fields.delete(field)
+      end
     end
   end
 end

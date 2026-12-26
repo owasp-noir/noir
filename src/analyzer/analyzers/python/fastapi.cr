@@ -49,7 +49,7 @@ module Analyzer::Python
         each_python_source do |path, current_base_path|
           source = read_file_content(path)
 
-          fixture_builders << path if Noir::PythonRouteExpansion.fixture_builder?(source)
+          fixture_builders << path if source.includes?("@pytest.fixture") && (source.includes?("APIRouter") || Noir::PythonRouteExpansion.fixture_builder?(source))
 
           # This pass only discovers FastAPI app and APIRouter instances.
           # Resolving imports for every Python module is wasted work when
@@ -170,7 +170,13 @@ module Analyzer::Python
         emit_map.each do |path, instance_mounts|
           source = read_file_content(path)
           linked = [] of Noir::PythonRouteExpansion::Linked
-          registrations = Noir::PythonRouteExpansion.registrations(source, Noir::PythonSourceIndex.parse(source), path, resolver, linked).group_by(&.receiver)
+          syntax = Noir::PythonSourceIndex.parse(source)
+          registrations = Noir::PythonRouteExpansion.registrations(source, syntax, path, resolver, linked).group_by(&.receiver)
+          if source.includes?("@pytest.fixture")
+            fixture_router_groups(syntax, registrations).each do |group|
+              (batches[path] ||= [] of RegistrationGroup) << group
+            end
+          end
           instance_mounts << {"", Router.new("")} if linked.any?(&.call.receiver.empty?)
           instance_mounts.each do |name, router|
             if !name.empty? && (calls = registrations[name]?)
@@ -217,7 +223,7 @@ module Analyzer::Python
                 # parameter of that name just like the route's own.
                 full_path = Noir::URLPath.strip_type_converters(router_class.join(http_route_path))
                 params = extract_fastapi_handler_params(codelines, def_line, full_path, source, import_modules, path, import_base_path)
-                (class_view_params(codelines, index, full_path, source, path, import_base_path) +
+                (class_view_params(codelines, registration, full_path, source, path, import_base_path) +
                   decorator_dependency_params(registration.arguments, full_path, source, path, import_base_path)).each do |param|
                   params << param unless params.any? { |known| known.name == param.name && known.param_type == param.param_type }
                 end
@@ -335,6 +341,39 @@ module Analyzer::Python
       Fiber.yield
 
       result
+    end
+
+    # A fixture parameter shadows same-named routers in other tests.
+    # Transfer only the registrations of a proven, local fixture consumer.
+    private def fixture_router_groups(syntax, registrations) : Array(RegistrationGroup)
+      groups = [] of RegistrationGroup
+      syntax.functions.each do |provider|
+        owner = provider.scope || next
+        next unless syntax.class_rows.has_key?(owner)
+        next unless syntax.decorators[provider.row]?.try(&.includes?("pytest.fixture"))
+        next unless syntax.import_target("pytest.fixture", owner, provider.row) == "pytest.fixture"
+        call = syntax.returned_call(provider.row) || next
+        next unless syntax.import_target(call.callee, provider.row, call.row).in?("fastapi.APIRouter", "fastapi.routing.APIRouter")
+        name = provider.name
+        candidates = registrations[name]? || next
+        prefix = call.args.find(&.keyword.==("prefix"))
+        next if prefix && !prefix.literal
+        methods = syntax.methods_by_scope[owner]
+        next unless methods.count(&.name.==(name)) == 1
+        methods.each do |consumer|
+          next unless consumer.params.any?(&.name.==(name))
+          next if syntax.assignments.any? { |a| a.scope == consumer.row && a.name == name }
+          selected = candidates.select do |route|
+            next false unless route.definition_row
+            scope = route.scope
+            scope == consumer.row || (scope && syntax.class_rows[scope]?.try(&.scope) == consumer.row)
+          end
+          next if selected.empty?
+          candidates.reject! { |route| selected.includes?(route) }
+          groups << {Router.new(prefix.try(&.literal) || "", registration_unknown: true), selected, nil}
+        end
+      end
+      groups
     end
 
     private def route_definition(base, file, source, symbol) : Tuple(::String, ::String, ::String)?
@@ -1683,17 +1722,17 @@ module Analyzer::Python
                                                import_modules : Hash(::String, Tuple(::String, Int32)),
                                                handler_path : ::String,
                                                base_path : ::String,
-                                               depth : Int32 = 0, factory : HandlerSite? = nil) : Array(Param)
+                                               depth : Int32 = 0, factory : HandlerSite? = nil,
+                                               signature : Array(FunctionParameter)? = nil) : Array(Param)
       params = [] of Param
-      function_definition = parse_function_def(codelines, def_line)
-      return params unless function_definition
+      signature ||= parse_function_def(codelines, def_line).try(&.params)
+      return params unless signature
 
       path_param_names = Noir::URLPath.names(route_path, Noir::URLPath::BRACE_CONVERTER).uniq!
 
       # Each body occupies one slot. Only a lone, unembedded slot can be
       # replaced with top-level fields once the whole signature is known.
       bodies = Hash(Int32, Array(Param)).new
-      signature = function_definition.params
       if factory && handler_source.includes?("__signature__") && (override = python_syntax(codelines).factory_signature(def_line))
         signature = override.map { |p| FunctionParameter.new(p.name, p.type, p.default) }
       end
@@ -2510,9 +2549,10 @@ module Analyzer::Python
     # the dependencies its class and in-project bases declare as
     # `name: T = Depends(...)` attributes, a subclass attribute shadowing a
     # base one of the same name.
-    private def class_view_params(codelines : Array(::String), index : Int32, route_path : ::String,
+    private def class_view_params(codelines : Array(::String), registration : Registration, route_path : ::String,
                                   source : ::String, path : ::String, base_path : ::String) : Array(Param)
       params = [] of Param
+      index = registration.row
       indent = codelines[index].size - codelines[index].lstrip.size
       return params if indent == 0
       class_idx = nil
@@ -2524,6 +2564,11 @@ module Analyzer::Python
         break
       end
       return params unless class_idx
+      syntax = python_syntax(codelines)
+      if signature = cbv_signature(syntax, class_idx, registration.receiver)
+        imports = find_fastapi_imported_modules(base_path, path, source)
+        params.concat(extract_fastapi_handler_params(codelines, class_idx, route_path, source, imports, path, base_path, 1, signature: signature))
+      end
       attrs = [] of Tuple(::String, ::String, ::String)
       collect_class_view_attrs(codelines, class_idx, source, path, base_path, attrs, Set(::String).new)
       attrs.each do |_, statement, file|
@@ -2534,6 +2579,34 @@ module Analyzer::Python
         end
       end
       params
+    end
+
+    # fastapi-utils builds a signature from __init__ and annotated class
+    # attributes. ClassVar and variadic arguments are excluded by _init_cbv.
+    private def cbv_signature(syntax, row, receiver) : Array(FunctionParameter)?
+      return unless syntax.decorators.has_key?(row)
+      decorator = syntax.calls.find do |call|
+        call.definition_row == row && call.argument(0, "router").try(&.value) == receiver &&
+          syntax.import_target(call.callee, call.scope, call.row) == "fastapi_utils.cbv.cbv"
+      end
+      return unless decorator
+      params = [] of FunctionParameter
+      if init = syntax.methods_by_scope[row]?.try(&.reverse_each.find(&.name.==("__init__")))
+        init.params.skip(1).each do |param|
+          next if param.name.starts_with?('*')
+          params << FunctionParameter.new(param.name, param.type, param.default)
+        end
+      end
+      syntax.fields.each do |field|
+        next unless field.scope == row && VAR_NAME_FULL_RE.matches?(field.name)
+        outer = field.type.partition('[').first.strip
+        next if outer.in?("ClassVar", "typing.ClassVar") || syntax.import_target(outer, row, field.row).in?("typing.ClassVar", "typing_extensions.ClassVar")
+        # Direct Depends/Security fields are already handled with inherited
+        # dependencies by collect_class_view_attrs.
+        next if field.default.matches?(/\A(?:Depends|Security)\s*\(/)
+        params << FunctionParameter.new(field.name, field.type, field.default)
+      end
+      params unless params.empty?
     end
 
     private def collect_class_view_attrs(lines : Array(::String), class_idx : Int32, source : ::String, path : ::String,

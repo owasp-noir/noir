@@ -1,12 +1,26 @@
 module Analyzer::Python
   class FastAPI < PythonEngine
+    PAGE_CUSTOMIZER = "fastapi_pagination.customization.CustomizedPage"
+    OPTIONAL_PARAMS = "fastapi_pagination.customization.UseOptionalParams"
+    # These options affect serialization, leaving request fields intact.
+    PAGE_OUTPUT_OPTIONS = %w[
+      fastapi_pagination.customization.UseQuotedCursor
+      fastapi_pagination.customization.UseIncludeTotal
+      fastapi_pagination.links.UseHeaderLinks
+      fastapi_pagination.links.UseLimitOffsetHeaderLinks
+      fastapi_pagination.links.UseLimitOffsetLinks
+    ]
+
     # add_pagination installs a dependency per route, selected by the
     # response model. A shared handler can have several different pages.
     private def add_pagination_params(params, registration, syntax, return_type = "", wrapped_model = nil) : Nil
       scope, row = registration.scope, registration.row
       fields = [] of Param
       if wrapped_model && wrapped_model.first.in?("fastapi_pagination.add_pagination", "fastapi_pagination.api.add_pagination")
-        standard_page_fields(fields, wrapped_model.last, "50")
+        model = wrapped_model.last
+        if !model.generic || (model.generic == PAGE_CUSTOMIZER && (model.option == OPTIONAL_PARAMS || PAGE_OUTPUT_OPTIONS.includes?(model.option)))
+          standard_page_fields(fields, model.name, "50", model.option == OPTIONAL_PARAMS)
+        end
       end
       if dependencies = registration.args.find(&.keyword.==("dependencies"))
         syntax.calls.each do |call|
@@ -59,24 +73,23 @@ module Analyzer::Python
     private def pagination_fields(fields, model, syntax, scope, row) : Nil
       name = model.partition('[').first.strip
       size = "50"
+      optional = false
       if binding = syntax.visible_binding(name, scope, row).as?(Noir::PythonSourceIndex::Assignment)
         return if binding.conditional
         scope, row = binding.scope, binding.row
         if binding.kind == "subscript"
           ctor, _, args = binding.value.partition('[')
-          return unless syntax.import_target(ctor, scope, row) == "fastapi_pagination.customization.CustomizedPage"
+          return unless syntax.import_target(ctor, scope, row) == PAGE_CUSTOMIZER
           options = split_python_top_level(args.rchop(']'), ',').map(&.strip).reject(&.empty?)
           name = options.shift?.try(&.partition('[').first.strip) || return
           options.each do |option|
-            target = syntax.import_target(option.partition('(').first, scope, row)
-            case target
-            when "fastapi_pagination.customization.UseParamsFields"
+            targets = syntax.imported_callees(option, scope, row) || return
+            next if targets.all? { |target| PAGE_OUTPUT_OPTIONS.includes?(target) }
+            if targets == [OPTIONAL_PARAMS]
+              optional = true
+            elsif targets == ["fastapi_pagination.customization.UseParamsFields"] && !optional
               match = option.match(/\A\w+\(\s*size\s*=\s*(\d+)\s*\)\z/) || return
               size = match[1]
-            when "fastapi_pagination.customization.UseIncludeTotal",
-                 "fastapi_pagination.links.UseHeaderLinks", "fastapi_pagination.links.UseLimitOffsetHeaderLinks",
-                 "fastapi_pagination.links.UseLimitOffsetLinks"
-              next
             else
               return
             end
@@ -90,26 +103,27 @@ module Analyzer::Python
         end
       end
       if target = syntax.import_target(name, scope, row)
-        standard_page_fields(fields, target, size)
+        standard_page_fields(fields, target, size, optional)
       else
         custom_pagination_fields(fields, syntax, name, scope, row)
       end
     end
 
-    private def standard_page_fields(fields, target, size) : Nil
+    private def standard_page_fields(fields, target, size, optional) : Nil
       case target
       when "fastapi_pagination.Page", "fastapi_pagination.default.Page", "fastapi_pagination.links.Page"
-        fields << pagination_query("page", "1") << pagination_query("size", size)
+        fields << pagination_query("page", "1", optional) << pagination_query("size", size, optional)
       when "fastapi_pagination.LimitOffsetPage", "fastapi_pagination.limit_offset.LimitOffsetPage", "fastapi_pagination.links.LimitOffsetPage"
-        fields << pagination_query("limit", "50") << pagination_query("offset", "0")
+        fields << pagination_query("limit", "50", optional) << pagination_query("offset", "0", optional)
       when "fastapi_pagination.cursor.CursorPage"
-        fields << pagination_query("cursor", "", "string") << pagination_query("size", size)
+        fields << pagination_query("cursor", "", optional, "string") << pagination_query("size", size, optional)
       end
     end
 
-    private def pagination_query(name, value, type = "integer") : Param
-      field = Param.new(name, value, "query")
-      field.schema = ParamSchema.new(type)
+    # UseOptionalParams replaces even page 1 and offset 0 with None.
+    private def pagination_query(name, value, optional, type = "integer") : Param
+      field = Param.new(name, optional ? "" : value, "query")
+      field.schema = ParamSchema.new(type, nullable: optional ? true : nil)
       field.required = false
       field
     end
