@@ -1,0 +1,32 @@
+{
+  "asyncapi": "3.1.0",
+  "info": {"title": "Bus", "version": "1.0.0"},
+  "servers": {
+    "broker": {"protocol": "mqtt"},
+    "stream": {"$ref": "shared/server.yaml"}
+  },
+  "channels": {
+    "updates": {
+      "address": "events/{id}",
+      "servers": [{"$ref": "#/servers/stream"}],
+      "messages": {
+        "change": {"$ref": "parts/messages.yaml#/change"},
+        "unused": {"payload": {"properties": {"wrong": {}}}}
+      }
+    },
+    "orders": {"$ref": "parts/orders.json"}
+  },
+  "operations": {
+    "send": {
+      "action": "send",
+      "channel": {"$ref": "#/channels/updates"},
+      "messages": [{"$ref": "#/channels/updates/messages/change"}]
+    },
+    "write": {
+      "action": "send",
+      "channel": {"$ref": "#/channels/orders"},
+      "messages": [{"$ref": "#/channels/orders/messages/order"}]
+    },
+    "read": {"action": "receive", "channel": {"$ref": "#/channels/orders"}}
+  }
+}

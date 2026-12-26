@@ -1,0 +1,5 @@
+change:
+  payload: {$ref: '../shared/schemas.yaml#/change'}
+  traits: [{$ref: '#/common'}]
+common:
+  headers: {$ref: '../shared/schemas.yaml#/headers'}

@@ -1,0 +1,5 @@
+{
+  "address": "orders",
+  "messages": {"order": {"payload": {"$ref": "#/definitions/order"}}},
+  "definitions": {"order": {"properties": {"quantity": {"type": "integer"}}}}
+}

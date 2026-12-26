@@ -1,0 +1,8 @@
+change:
+  properties:
+    title: {type: string}
+  allOf:
+    - {$ref: '../parts/extra.yaml#/change'}
+headers:
+  properties:
+    trace: {type: string}

@@ -1,0 +1,28 @@
+fixture: fixtures/specification/asyncapi_external/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: /events/{id}
+    method: SEND
+    protocol: ws
+    params:
+      - {name: id, type: path}
+      - {name: title, type: json}
+      - {name: version, type: json}
+      - {name: trace, type: header}
+  - url: /orders
+    method: RECEIVE
+    protocol: mqtt
+    params:
+      - {name: quantity, type: json}
+  - url: /orders
+    method: SEND
+    protocol: mqtt
+    params:
+      - {name: quantity, type: json}
+  - url: /legacy
+    method: PUBLISH
+    protocol: kafka
+    params:
+      - {name: title, type: json}
+      - {name: version, type: json}
+      - {name: trace, type: header}

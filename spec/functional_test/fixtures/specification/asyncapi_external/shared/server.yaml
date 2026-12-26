@@ -1,0 +1,2 @@
+host: events.example.com
+protocol: ws
