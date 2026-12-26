@@ -1,5 +1,5 @@
 fixture: fixtures/gleam/wisp/
-counts: {techs: 1, endpoints: 14}
+counts: {techs: 1, endpoints: 16}
 endpoints:
   # Verb resolved from `use <- wisp.require_method(req, Get)`.
   - url: "/"
@@ -27,7 +27,7 @@ endpoints:
     method: "DELETE"
     params:
       - {name: "id", type: "path"}
-      - {name: "x-api-token", type: "header"}
+      - {name: "sid", type: "cookie"}
   - url: "/search"
     method: "GET"
   # `wisp.serve_static` only serves GET.
@@ -55,3 +55,7 @@ endpoints:
     method: "GET"
     params:
       - {name: "post_id", type: "path"}
+  - url: "/bad-request"
+    method: "ANY"
+  - url: "/unavailable"
+    method: "ANY"

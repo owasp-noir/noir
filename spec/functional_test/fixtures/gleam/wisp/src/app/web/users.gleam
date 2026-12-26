@@ -4,6 +4,8 @@ import gleam/list
 import gleam/result
 import wisp.{type Request, type Response}
 
+const cookie_name = "sid"
+
 pub fn collection(req: Request) -> Response {
   case req.method {
     Get -> list_users(req)
@@ -45,6 +47,7 @@ fn show_user(req: Request, id: String) -> Response {
   wisp.ok()
 }
 
-fn delete_user(_req: Request, _id: String) -> Response {
+fn delete_user(req: Request, _id: String) -> Response {
+  let _cookie = wisp.get_cookie(req, cookie_name, wisp.Signed)
   wisp.no_content()
 }
