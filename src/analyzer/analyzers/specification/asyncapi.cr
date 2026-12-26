@@ -6,8 +6,8 @@ module Analyzer::Specification
   # Maps event-driven channels to endpoints:
   #   * 2.x — `channels.<name>.{publish,subscribe}` → one endpoint per
   #     (channel, operation). Operation becomes the method-like field
-  #     ("PUBLISH" / "SUBSCRIBE"). Message payload schema becomes the
-  #     body shape.
+  #     ("PUBLISH" / "SUBSCRIBE"). Message payloads and headers supply
+  #     body and header fields.
   #   * 3.x — `operations.<id>` with `action: send|receive` referencing
   #     a `channels.<name>` entry. Method becomes "SEND" / "RECEIVE".
   #     The channel's `address` (or the channel key as fallback) is the
@@ -20,6 +20,10 @@ module Analyzer::Specification
 
     # Operation keys on `channels` entries (2.x).
     OPERATIONS_2X = {"publish", "subscribe"}
+
+    # Include possible fields of every alternative without implying that
+    # they are all required or descending into a negated schema.
+    COMPOSITIONS = {"allOf", "oneOf", "anyOf"}
 
     def analyze
       each_spec_file_with_details(Noir::LocatorKeys::ASYNCAPI_JSON) do |path, details|
@@ -72,7 +76,7 @@ module Analyzer::Specification
             add_param(params, name, "path", required: true)
           end
           if message = op_obj["message"]?
-            collect_message_payload_json(root, message, params)
+            collect_message_json(root, message, params)
           end
           push_endpoint(channel_name.to_s, op.upcase, params, protocol, details)
         end
@@ -144,9 +148,9 @@ module Analyzer::Specification
 
     private def collect_message_list_json(root : JSON::Any, messages_node : JSON::Any, params : Array(Param))
       if messages = messages_node.as_a?
-        messages.each { |m| collect_message_payload_json(root, m, params) }
+        messages.each { |m| collect_message_json(root, m, params) }
       elsif messages = messages_node.as_h?
-        messages.each_value { |m| collect_message_payload_json(root, m, params) }
+        messages.each_value { |m| collect_message_json(root, m, params) }
       end
     end
 
@@ -167,7 +171,7 @@ module Analyzer::Specification
       collect_schema_props_json(root, query, "query", params)
     end
 
-    private def collect_message_payload_json(root : JSON::Any, message : JSON::Any, params : Array(Param), seen : Set(String) = Set(String).new)
+    private def collect_message_json(root : JSON::Any, message : JSON::Any, params : Array(Param), seen : Set(String) = Set(String).new)
       msg = message
       # `msg` may be reassigned to a $ref target that resolves to a scalar;
       # gate every subscript on as_h? so a non-object never raises "Expected Hash".
@@ -183,9 +187,19 @@ module Analyzer::Specification
       # AsyncAPI 2.x lets one operation carry several messages:
       # `message: {oneOf: [...]}`.
       if one_of = msg.as_h?.try(&.["oneOf"]?).try(&.as_a?)
-        one_of.each { |m| collect_message_payload_json(root, m, params, seen) }
-      elsif msg.as_h? && (payload = msg["payload"]?)
-        collect_schema_props_json(root, payload, "json", params)
+        one_of.each { |m| collect_message_json(root, m, params, seen) }
+      elsif fields = msg.as_h?
+        fields["payload"]?.try { |payload| collect_schema_props_json(root, payload, "json", params) }
+        fields["headers"]?.try { |headers| collect_schema_props_json(root, headers, "header", params) }
+        # Message traits can supply a shared header schema. Operation
+        # traits and example payloads do not declare message fields.
+        fields["traits"]?.try(&.as_a?).try &.each do |trait|
+          if ref = trait.as_h?.try(&.["$ref"]?).try(&.as_s?)
+            trait = resolve_ref_json(root, ref) || next
+          end
+          headers = trait.as_h?.try(&.["headers"]?) || next
+          collect_schema_props_json(root, headers, "header", params)
+        end
       end
     end
 
@@ -212,8 +226,9 @@ module Analyzer::Specification
         end
       end
 
-      if all_of = node["allOf"]?.try(&.as_a?)
-        all_of.each { |s| collect_schema_props_json(root, s, param_type, params, seen) }
+      COMPOSITIONS.each do |key|
+        next unless branches = node[key]?.try(&.as_a?)
+        branches.each { |branch| collect_schema_props_json(root, branch, param_type, params, seen) }
       end
     end
 
@@ -266,7 +281,7 @@ module Analyzer::Specification
             add_param(params, name, "path", required: true)
           end
           if message_node = op_obj[YAML::Any.new("message")]?
-            collect_message_payload_yaml(root, message_node, params)
+            collect_message_yaml(root, message_node, params)
           end
           push_endpoint(channel_name.to_s, op.upcase, params, protocol, details)
         end
@@ -341,9 +356,9 @@ module Analyzer::Specification
 
     private def collect_message_list_yaml(root : YAML::Any, messages_node : YAML::Any, params : Array(Param))
       if messages = messages_node.as_a?
-        messages.each { |m| collect_message_payload_yaml(root, m, params) }
+        messages.each { |m| collect_message_yaml(root, m, params) }
       elsif messages = messages_node.as_h?
-        messages.each_value { |m| collect_message_payload_yaml(root, m, params) }
+        messages.each_value { |m| collect_message_yaml(root, m, params) }
       end
     end
 
@@ -366,7 +381,7 @@ module Analyzer::Specification
       collect_schema_props_yaml(root, query, "query", params)
     end
 
-    private def collect_message_payload_yaml(root : YAML::Any, message : YAML::Any, params : Array(Param), seen : Set(String) = Set(String).new)
+    private def collect_message_yaml(root : YAML::Any, message : YAML::Any, params : Array(Param), seen : Set(String) = Set(String).new)
       msg = message
       # `msg` may be reassigned to a $ref target that resolves to a scalar;
       # gate every subscript on as_h? so a non-object never raises "Expected Hash".
@@ -384,9 +399,19 @@ module Analyzer::Specification
       # AsyncAPI 2.x lets one operation carry several messages:
       # `message: {oneOf: [...]}`.
       if one_of = msg.as_h?.try(&.[YAML::Any.new("oneOf")]?).try(&.as_a?)
-        one_of.each { |m| collect_message_payload_yaml(root, m, params, seen) }
-      elsif msg.as_h? && (payload_node = msg[YAML::Any.new("payload")]?)
-        collect_schema_props_yaml(root, payload_node, "json", params)
+        one_of.each { |m| collect_message_yaml(root, m, params, seen) }
+      elsif fields = msg.as_h?
+        fields[YAML::Any.new("payload")]?.try { |payload| collect_schema_props_yaml(root, payload, "json", params) }
+        fields[YAML::Any.new("headers")]?.try { |headers| collect_schema_props_yaml(root, headers, "header", params) }
+        # Message traits can supply a shared header schema. Operation
+        # traits and example payloads do not declare message fields.
+        fields[YAML::Any.new("traits")]?.try(&.as_a?).try &.each do |trait|
+          if ref = trait.as_h?.try(&.[YAML::Any.new("$ref")]?).try(&.as_s?)
+            trait = resolve_ref_yaml(root, ref) || next
+          end
+          headers = trait.as_h?.try(&.[YAML::Any.new("headers")]?) || next
+          collect_schema_props_yaml(root, headers, "header", params)
+        end
       end
     end
 
@@ -417,10 +442,9 @@ module Analyzer::Specification
         end
       end
 
-      if all_of_node = node[YAML::Any.new("allOf")]?
-        if all_of = all_of_node.as_a?
-          all_of.each { |s| collect_schema_props_yaml(root, s, param_type, params, seen) }
-        end
+      COMPOSITIONS.each do |key|
+        next unless branches = node[YAML::Any.new(key)]?.try(&.as_a?)
+        branches.each { |branch| collect_schema_props_yaml(root, branch, param_type, params, seen) }
       end
     end
 

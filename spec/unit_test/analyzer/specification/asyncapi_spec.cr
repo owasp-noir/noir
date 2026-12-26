@@ -96,3 +96,54 @@ describe "AsyncAPI Analyzer" do
     endpoints[0].params.map(&.name).should eq(["lumens", "sentAt", "reason"])
   end
 end
+
+describe "AsyncAPI Analyzer (message schemas)" do
+  it "keeps header and payload fields distinct across alternatives and cyclic references" do
+    yaml = <<-YAML
+      asyncapi: 3.1.0
+      channels:
+        events:
+          address: events
+          messages:
+            changed:
+              traits:
+                - $ref: '#/components/messageTraits/trace'
+                - headers: {properties: {locale: {type: string}}}
+                - $ref: '#/components/messageTraits/missing'
+              headers:
+                $ref: '#/components/schemas/meta'
+              payload:
+                anyOf:
+                  - $ref: '#/components/schemas/meta'
+                  - oneOf:
+                      - properties: {value: {type: string}}
+                      - properties: {status: {type: string}}
+                      - true
+                    not:
+                      properties: {ignored: {}}
+      operations:
+        update:
+          action: receive
+          channel: {$ref: '#/channels/events'}
+      components:
+        messageTraits:
+          trace:
+            headers:
+              properties: {requestId: {type: string}}
+        schemas:
+          meta:
+            properties: {id: {type: string}}
+            allOf:
+              - $ref: '#/components/schemas/meta'
+      YAML
+    [
+      analyze_asyncapi(yaml, Noir::LocatorKeys::ASYNCAPI_YAML, ".yaml"),
+      analyze_asyncapi(YAML.parse(yaml).to_json, Noir::LocatorKeys::ASYNCAPI_JSON, ".json"),
+    ].each do |endpoints|
+      endpoints.size.should eq(1)
+      endpoints.first.params.map { |p| {p.name, p.param_type} }.sort!.should eq([
+        {"id", "header"}, {"id", "json"}, {"locale", "header"}, {"requestId", "header"}, {"status", "json"}, {"value", "json"},
+      ])
+    end
+  end
+end
