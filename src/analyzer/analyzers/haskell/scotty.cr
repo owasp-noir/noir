@@ -17,8 +17,8 @@ module Analyzer::Haskell
       "head"    => "HEAD",
     }
 
-    ROUTE_LINE_REGEX    = /^([ \t]*)(?:([A-Z][A-Za-z0-9_']*)\.)?(get|post|put|patch|delete|options|head)\s+(?:\(\s*(?:[A-Z][A-Za-z0-9_']*\.)?(?:capture|literal|regex)\s+)?"((?:[^"\\]|\\.)*)"\s*\)?(.*)$/
-    ADDROUTE_LINE_REGEX = /^([ \t]*)(?:([A-Z][A-Za-z0-9_']*)\.)?addroute\s+([A-Z]+)\s+(?:\(\s*(?:[A-Z][A-Za-z0-9_']*\.)?(?:capture|literal|regex)\s+)?"((?:[^"\\]|\\.)*)"\s*\)?(.*)$/
+    ROUTE_LINE_REGEX    = /^([ \t]*)(?:([A-Z][A-Za-z0-9_']*)\.)?(get|post|put|patch|delete|options|head)\s+(?:\(\s*(?:[A-Z][A-Za-z0-9_']*\.)?(capture|literal|regex)\s+)?"((?:[^"\\]|\\.)*)"\s*\)?(.*)$/
+    ADDROUTE_LINE_REGEX = /^([ \t]*)(?:([A-Z][A-Za-z0-9_']*)\.)?addroute\s+([A-Z]+)\s+(?:\(\s*(?:[A-Z][A-Za-z0-9_']*\.)?(capture|literal|regex)\s+)?"((?:[^"\\]|\\.)*)"\s*\)?(.*)$/
 
     SCOTTY_CONTEXT_RE          = /^[ \t]*import\s+(?:qualified\s+)?Web\.Scotty(?:\.|\s|$)|\b(?:scotty|scottyApp|scottyOpts|scottyT|scottyAppT|scottyOptsT|ScottyM|ScottyT)\b/m
     SCOTTY_QUALIFIED_IMPORT_RE = /^[ \t]*import\s+qualified\s+Web\.Scotty(?:\.[A-Za-z0-9_']+)*\s+as\s+([A-Z][A-Za-z0-9_']*)\b/m
@@ -136,7 +136,7 @@ module Analyzer::Haskell
                          else
                            body_text
                          end
-          handler_params = extract_handler_params(param_source, path_params, method)
+          handler_params = extract_handler_params(param_source, path_params, method, route[:regex])
 
           all_params = path_params + handler_params
 
@@ -172,7 +172,7 @@ module Analyzer::Haskell
       cleaned_lines[start_idx..end_idx].join("\n")
     end
 
-    private def match_route(line : String, qualifiers : Set(String)) : NamedTuple(method: String, path: String, rest: String)?
+    private def match_route(line : String, qualifiers : Set(String)) : NamedTuple(method: String, path: String, rest: String, regex: Bool)?
       if m = line.match(ROUTE_LINE_REGEX)
         qualifier = m[2]?
         return if qualifier && !qualifiers.includes?(qualifier)
@@ -182,8 +182,9 @@ module Analyzer::Haskell
         return unless method
         return {
           method: method,
-          path:   m[4],
-          rest:   m[5],
+          path:   m[5],
+          rest:   m[6],
+          regex:  m[4]? == "regex",
         }
       end
 
@@ -194,8 +195,9 @@ module Analyzer::Haskell
         method = m[3].upcase
         return {
           method: method,
-          path:   m[4],
-          rest:   m[5],
+          path:   m[5],
+          rest:   m[6],
+          regex:  m[4]? == "regex",
         }
       end
 
@@ -236,17 +238,22 @@ module Analyzer::Haskell
       {url, params}
     end
 
-    private def extract_handler_params(body : String, path_params : Array(Param), method : String) : Array(Param)
+    private def extract_handler_params(body : String, path_params : Array(Param), method : String, regex : Bool) : Array(Param)
       params = [] of Param
       seen = Set(Tuple(String, String)).new
       path_names = path_params.map(&.name).to_set
 
-      body.scan(PATH_PARAM_REGEX) do |m|
-        name = m[1]
-        next if name.empty?
-        next if path_names.includes?(name)
-        next unless seen.add?({name, "path"})
-        params << Param.new(name, "", "path")
+      # Capture templates already enumerate every path key. Looking up a
+      # missing key can be an intentional error case. Regex routes instead
+      # expose captures by index, which the template does not enumerate.
+      if regex
+        body.scan(PATH_PARAM_REGEX) do |m|
+          name = m[1]
+          next if name.empty?
+          next if path_names.includes?(name)
+          next unless seen.add?({name, "path"})
+          params << Param.new(name, "", "path")
+        end
       end
 
       body.scan(QUERY_PARAM_REGEX) do |m|

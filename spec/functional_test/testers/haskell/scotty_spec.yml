@@ -1,5 +1,5 @@
 fixture: fixtures/haskell/scotty/
-counts: {techs: 1, endpoints: 10}
+counts: {techs: 1, endpoints: 12}
 endpoints:
   - url: "/"
     method: "GET"
@@ -37,3 +37,11 @@ endpoints:
     method: "GET"
     params:
       - {name: "term", type: "query"}
+  - url: "/missing"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+  - url: "/files/([a-z]+)"
+    method: "GET"
+    params:
+      - {name: "1", type: "path"}
