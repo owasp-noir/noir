@@ -11,7 +11,7 @@ module Noir
     alias Node = LibTreeSitter::TSNode
 
     record Argument, text : String, keyword : String?, value : String, kind : String,
-      literal : String?, strings : Array(String)?, reference : String?, elements : Array(String)?
+      literal : String?, strings : Array(String)?, reference : String?, elements : Array(String)?, start_byte : Int32 = 0
     record Call, callee : String, receiver : String, name : String, args : Array(Argument),
       row : Int32, end_row : Int32, start_byte : Int32, end_byte : Int32, parent : Int32?,
       binding : String?, scope : Int32?, definition_row : Int32?, column : Int32, container : String? do
@@ -43,7 +43,7 @@ module Noir
     record Attribute, receiver : String, name : String, scope : Int32?, row : Int32, invoked : Bool
     record Declaration, name : String, row : Int32, end_row : Int32, scope : Int32?,
       bases : Array(String), params : Array(Parameter), body : String, body_row : Int32, return_type : String
-    record Assignment, name : String, row : Int32, scope : Int32?, kind : String, value : String, targets : Array(String), receiver : String, literal : String?, strings : Array(String)?, conditional : Bool = false
+    record Assignment, name : String, row : Int32, scope : Int32?, kind : String, value : String, targets : Array(String), receiver : String, literal : String?, strings : Array(String)?, conditional : Bool = false, start_byte : Int32 = 0
     record Import, name : String, target : String, row : Int32, scope : Int32?
 
     # Reads and calls occur before an assignment binds its targets. Keeping
@@ -215,7 +215,7 @@ module Noir
           text = TS.node_text(value, source)
           literal = TreeSitterPythonRouteExtractor.string_literal(value, source) if value_kind.in?("string", "concatenated_string")
           @assignments << Assignment.new(lhs, TS.node_start_row(node), scope, value_kind, text,
-            targets, receiver_text(value, source, value_kind, text), literal, strings, conditional)
+            targets, receiver_text(value, source, value_kind, text), literal, strings, conditional, LibTreeSitter.ts_node_start_byte(value).to_i)
           assignment_index = @assignments.size - 1
         end
       when "call"
@@ -285,7 +285,7 @@ module Noir
                   end
       literal = TreeSitterPythonRouteExtractor.string_literal(expr, source) if expr_kind.in?("string", "concatenated_string")
       Argument.new(arg.id == expr.id ? expr_text : TS.node_text(arg, source), key, expr_text, expr_kind,
-        literal, strings, reference, elements)
+        literal, strings, reference, elements, LibTreeSitter.ts_node_start_byte(expr).to_i)
     end
 
     private def add_read(receiver : String, key : String, scope : Int32?, node : Node) : Nil
