@@ -56,7 +56,8 @@ module Analyzer::Python
           # Keep project-defined application classes local to their module:
           # a class with the same name elsewhere may be unrelated.
           subclasses = local_app_classes(syntax)
-          Noir::PythonRegistrationExtractor.instances(syntax, constructors + subclasses, "fastapi", "FastAPI").each do |instance|
+          instances_in_file = Noir::PythonRegistrationExtractor.instances(syntax, constructors + subclasses, "fastapi", "FastAPI")
+          instances_in_file.each do |instance|
             name = instance.name
             routers = include_router_map[path] ||= Hash(::String, Router).new
             if instance.constructor == "FastAPI" || subclasses.includes?(instance.constructor)
@@ -71,6 +72,10 @@ module Analyzer::Python
               prefix = instance.call.try(&.keyword("prefix"))
               routers[name] = prefix ? router_prefix(prefix, source, import_modules) : Router.new("")
             end
+          end
+
+          if routers = include_router_map[path]?
+            collect_router_choices(syntax, instances_in_file, routers)
           end
 
           # Where a function binds the name of a module-level router
@@ -105,7 +110,7 @@ module Analyzer::Python
           base = fastapi_base_path_for(app_file, fastapi_base_paths)
           import_modules = find_fastapi_imported_modules(base, app_file, source)
           loop_calls = bound_route_calls(app_file, base, source, import_modules)
-          extract_app_mount_calls(source, app_instance, loop_calls).each do |args|
+          extract_app_mount_calls(source, app_instance, loop_calls).each do |args, _|
             next unless mount = parse_app_mount(args, source, import_modules)
             target = resolve_router_reference(app_file, source, import_modules, include_router_map, mount[1])
             next unless target && target.key != {app_file, app_instance}
@@ -136,6 +141,7 @@ module Analyzer::Python
           loop_calls = bound_route_calls(path, import_base_path, source, import_modules)
           instance_mounts.each do |instance_name, router_class|
             (registrations[instance_name]? || [] of Registration).each do |registration|
+              next if registration.branch.inactive?
               index = registration.row
               next unless router_class.covers?(index)
               if def_line = registration.definition_row
@@ -174,7 +180,7 @@ module Analyzer::Python
 
                 details = Details.new(PathInfo.new(path, index + 1))
                 base_endpoint = Endpoint.new(full_path, emit_methods.first, params, details)
-                base_endpoint = mark_router_resolution(base_endpoint, router_class)
+                base_endpoint = mark_router_resolution(base_endpoint, router_class, registration)
                 base_endpoint.protocol = "ws" if websocket_route
                 base_endpoint.handler = handler_at(codelines, def_line, path)
 
@@ -214,7 +220,7 @@ module Analyzer::Python
                 if call.name == "mount"
                   next unless call.arguments.includes?("StaticFiles")
                   endpoint = Endpoint.new(static_route_path(router_class.join(prog_path)), "GET", Details.new(PathInfo.new(path, index + 1)))
-                  result << mark_router_resolution(endpoint, router_class)
+                  result << mark_router_resolution(endpoint, router_class, registration)
                   next
                 end
                 prog_tail = call.arguments
@@ -252,7 +258,7 @@ module Analyzer::Python
                 end
                 prog_methods.each do |m|
                   endpoint = Endpoint.new(prog_full, m, prog_params, prog_details)
-                  endpoint = mark_router_resolution(endpoint, router_class)
+                  endpoint = mark_router_resolution(endpoint, router_class, registration)
                   endpoint.protocol = "ws" if prog_websocket_route
                   endpoint.handler = prog_handler
                   prog_callees.each { |c| endpoint.push_callee(c) }
@@ -296,6 +302,24 @@ module Analyzer::Python
         end
       end
       uses
+    end
+
+    # FastAPI also exposes its own router. A switch between that router
+    # and a new, separately included APIRouter can serve two paths.
+    private def collect_router_choices(syntax : Noir::PythonSourceIndex,
+                                       instances : Array(Noir::PythonRegistrationExtractor::Instance),
+                                       routers : Hash(::String, Router)) : Nil
+      syntax.assignments.each do |binding|
+        choices = binding.choices || next
+        next if binding.conditional || routers.has_key?(binding.name) || !binding.name.matches?(VAR_NAME_FULL_RE)
+        next unless choices.includes?("APIRouter()")
+        direct = choices.find(&.ends_with?(".router")) || next
+        app = direct.rchop(".router")
+        next unless instances.any? { |item| item.name == app && item.constructor == "FastAPI" && item.call.try(&.scope) == binding.scope }
+        next unless syntax.assignments.count { |item| item.name == binding.name } == 1
+        routers[binding.name] = Router.new("")
+        routers[app].router_choices << binding.name
+      end
     end
 
     private def local_app_classes(syntax : Noir::PythonSourceIndex) : Array(::String)
@@ -475,7 +499,7 @@ module Analyzer::Python
                                 router_prefix : ::String = "",
                                 target_instance_name : ::String? = nil,
                                 visited : Set(::String) = Set(::String).new, guessed : Bool = false,
-                                own_prefix : Router? = nil)
+                                own_prefix : Router? = nil, conditional : Bool = false)
       return if file.empty? || !File.exists?(file)
 
       # Parse the source file for router configuration
@@ -494,7 +518,7 @@ module Analyzer::Python
         visit_key = "#{file}::#{instance_name}"
         next if visited.includes?(visit_key)
         scope = own_prefix.try(&.scope)
-        next unless visited.add?("#{visit_key}\0#{router_prefix}\0#{guessed}\0#{own_prefix.try(&.prefix)}\0#{scope}")
+        next unless visited.add?("#{visit_key}\0#{router_prefix}\0#{guessed}\0#{conditional}\0#{own_prefix.try(&.prefix)}\0#{scope}")
         visited.add(visit_key)
 
         # PREPEND the inherited prefix to the router's own. The
@@ -516,7 +540,10 @@ module Analyzer::Python
         own = own_prefix || router_class
         mounted = Router.new(combine_fastapi_router_prefixes(router_prefix, own.prefix))
         inherited_guess = guessed || own.guessed?
-        router_class.add_mount(mounted.prefix, inherited_guess, scope)
+        router_class.add_mount(mounted.prefix, inherited_guess, scope, conditional)
+        router_class.router_choices.each do |name|
+          configure_router_prefix(file, include_router_map, app_base_path, mounted.prefix, name, visited, inherited_guess, conditional: true)
+        end
         own_lines = own_prefix ? scope : router_class.module_scope
 
         # Parse `{app}.include_router(...)` calls. Real FastAPI apps
@@ -525,7 +552,7 @@ module Analyzer::Python
         # with the same top-level splitter used by route decorators
         # instead of a comma split or a regex that stops at the first
         # nested `)`.
-        extract_include_router_calls(source, instance_name, loop_calls, own_lines).each do |args|
+        extract_include_router_calls(source, instance_name, loop_calls, own_lines).each do |args, guarded|
           router_instance_name = extract_include_router_target(args)
           next if router_instance_name.empty?
 
@@ -543,17 +570,17 @@ module Analyzer::Python
             target, factory_prefix = built
           end
           if target
-            configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(prefix.prefix), target.key[1], visited, inherited_guess || prefix.guessed? || target.guessed, own_prefix: factory_prefix)
+            configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(prefix.prefix), target.key[1], visited, inherited_guess || prefix.guessed? || target.guessed, own_prefix: factory_prefix, conditional: conditional || guarded)
           end
         end
 
         # `app.mount("/sub", subapi)` serves the sub-application's routes
         # under the mount path, like an include_router prefix.
-        extract_app_mount_calls(source, instance_name, loop_calls, own_lines).each do |args|
+        extract_app_mount_calls(source, instance_name, loop_calls, own_lines).each do |args, guarded|
           next unless mount = parse_app_mount(args, source, import_modules)
           mount_path = mount[0]
           if target = resolve_router_reference(file, source, import_modules, include_router_map, mount[1])
-            configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(mount_path.prefix), target.key[1], visited, inherited_guess || mount_path.guessed? || target.guessed)
+            configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(mount_path.prefix), target.key[1], visited, inherited_guess || mount_path.guessed? || target.guessed, conditional: conditional || guarded)
           end
         end
         visited.delete(visit_key)
@@ -587,7 +614,7 @@ module Analyzer::Python
         import_modules = find_fastapi_imported_modules(base_path, file, source)
         loop_calls = bound_route_calls(file, base_path, source, import_modules)
         routers.each_key do |name|
-          extract_include_router_calls(source, name, loop_calls).each do |args|
+          extract_include_router_calls(source, name, loop_calls).each do |args, _|
             target_name = extract_include_router_target(args)
             next if target_name.empty?
             if target = resolve_router_reference(file, source, import_modules, include_router_map, target_name)
@@ -729,15 +756,17 @@ module Analyzer::Python
       project_roots.find { |root| Noir::PathScope.under_root?(path, root) } || python_base_path_for(path)
     end
 
+    private alias InstanceCalls = Array(Tuple(::String, Bool))
+
     # With `scope`, only the calls on those lines (a factory's own router).
     private def extract_include_router_calls(source : ::String, instance_name : ::String, loop_calls : LoopCalls?,
-                                             scope : Router::Scope? = nil) : Array(::String)
+                                             scope : Router::Scope? = nil) : InstanceCalls
       extract_instance_calls(source, instance_name, "include_router", scope, loop_calls)
     end
 
     private def extract_app_mount_calls(source : ::String, instance_name : ::String, loop_calls : LoopCalls?,
-                                        scope : Router::Scope? = nil) : Array(::String)
-      extract_instance_calls(source, instance_name, "mount", scope, loop_calls).reject(&.includes?("StaticFiles"))
+                                        scope : Router::Scope? = nil) : InstanceCalls
+      extract_instance_calls(source, instance_name, "mount", scope, loop_calls).reject { |args, _| args.includes?("StaticFiles") }
     end
 
     private def declares_own_routes?(source : ::String, instance_name : ::String) : Bool
@@ -748,13 +777,14 @@ module Analyzer::Python
     end
 
     private def extract_instance_calls(source : ::String, receiver : ::String, method : ::String,
-                                       scope : Router::Scope? = nil, loop_calls : LoopCalls? = nil) : Array(::String)
-      calls = [] of ::String
+                                       scope : Router::Scope? = nil, loop_calls : LoopCalls? = nil) : InstanceCalls
+      calls = InstanceCalls.new
       return calls unless source.includes?(method)
       Noir::PythonSourceIndex.parse(source).calls.each do |call|
         next unless call.receiver == receiver && call.name == method
+        next if call.branch.inactive?
         next if scope && scope.none?(&.includes?(call.row))
-        bound_calls(call, loop_calls).each { |bound| calls << bound.arguments }
+        bound_calls(call, loop_calls).each { |bound| calls << {bound.arguments, call.branch.conditional?} }
       end
       calls
     end
@@ -1834,8 +1864,8 @@ module Analyzer::Python
       !!expr.match(/^(?:[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\[[^\]]+\])?|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\()/)
     end
 
-    private def mark_router_resolution(endpoint : Endpoint, router : Router) : Endpoint
-      endpoint.mark_resolution("registration") if router.registration_unknown?
+    private def mark_router_resolution(endpoint : Endpoint, router : Router, registration : Registration) : Endpoint
+      endpoint.mark_resolution("registration") if router.registration_unknown? || registration.branch.conditional?
       if router.prefix_unresolved?
         endpoint.mark_resolution("prefix")
       elsif router.guessed?
@@ -2537,6 +2567,8 @@ module Analyzer::Python
     # file). Empty when no app includes it.
     @mounted = [] of Tuple(::String, Scope?)
 
+    getter router_choices = [] of ::String
+    @conditional_mounts = Set(Tuple(::String, Scope?)).new
     @guessed_prefixes = Set(Tuple(::String, Scope?)).new
     getter? guessed : Bool
     getter? registration_unknown : Bool
@@ -2559,12 +2591,14 @@ module Analyzer::Python
     end
 
     # An exact include establishes this path even if a second alias was guessed.
-    def add_mount(prefix : ::String, guessed : Bool, scope : Scope? = nil)
+    def add_mount(prefix : ::String, guessed : Bool, scope : Scope? = nil, conditional : Bool = false)
       key = {prefix, scope}
       unless @mounted.includes?(key)
         @mounted << key
+        @conditional_mounts << key if conditional
         @guessed_prefixes << key if guessed
       end
+      @conditional_mounts.delete(key) unless conditional
       @guessed_prefixes.delete(key) unless guessed
     end
 
@@ -2575,9 +2609,9 @@ module Analyzer::Python
       claimed = @mounted.compact_map(&.[1]).flatten
       @mounted.map do |key|
         if scope = key[1]
-          Router.new(key[0], @guessed_prefixes.includes?(key), scope: scope)
+          Router.new(key[0], @guessed_prefixes.includes?(key), @conditional_mounts.includes?(key), scope: scope)
         else
-          Router.new(key[0], @guessed_prefixes.includes?(key), excluded: claimed, module_scope: module_lines)
+          Router.new(key[0], @guessed_prefixes.includes?(key), @conditional_mounts.includes?(key), excluded: claimed, module_scope: module_lines)
         end
       end
     end

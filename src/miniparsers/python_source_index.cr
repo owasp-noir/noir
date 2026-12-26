@@ -10,11 +10,22 @@ module Noir
     alias AST = EntryPointSyntax
     alias Node = LibTreeSitter::TSNode
 
+    enum Branch
+      Always
+      Conditional
+      Inactive
+
+      def under(condition : Bool?) : Branch
+        return Inactive if inactive? || condition == false
+        condition.nil? ? Conditional : self
+      end
+    end
+
     record Argument, text : String, keyword : String?, value : String, kind : String,
       literal : String?, strings : Array(String)?, reference : String?, elements : Array(String)?
     record Call, callee : String, receiver : String, name : String, args : Array(Argument),
       row : Int32, end_row : Int32, start_byte : Int32, end_byte : Int32, parent : Int32?,
-      binding : String?, scope : Int32?, definition_row : Int32?, column : Int32, container : String? do
+      binding : String?, scope : Int32?, definition_row : Int32?, column : Int32, container : String?, branch : Branch = Branch::Always do
       def keyword(name : String) : String?
         args.find(&.keyword.==(name)).try(&.value)
       end
@@ -43,7 +54,7 @@ module Noir
     record Attribute, receiver : String, name : String, scope : Int32?, row : Int32, invoked : Bool
     record Declaration, name : String, row : Int32, end_row : Int32, scope : Int32?,
       bases : Array(String), params : Array(Parameter), body : String, body_row : Int32, return_type : String
-    record Assignment, name : String, row : Int32, scope : Int32?, kind : String, value : String, targets : Array(String), receiver : String, literal : String?, strings : Array(String)?, conditional : Bool = false
+    record Assignment, name : String, row : Int32, scope : Int32?, kind : String, value : String, targets : Array(String), receiver : String, literal : String?, strings : Array(String)?, conditional : Bool = false, choices : Tuple(String, String)? = nil
     record Import, name : String, target : String, row : Int32, scope : Int32?
 
     # Reads and calls occur before an assignment binds its targets. Keeping
@@ -119,7 +130,7 @@ module Noir
     end
 
     private def visit(node : Node, source : String, scope : Int32?, parent : Int32?, decorator : Bool, container : String? = nil, conditional : Bool = false,
-                      outer : Node? = nil, outer_kind : String? = nil) : Nil
+                      outer : Node? = nil, outer_kind : String? = nil, branch : Branch = Branch::Always) : Nil
       # A bare return is a leaf, but still rules out a unique return
       # value. Skip type lookups for identifiers and string fragments.
       if LibTreeSitter.ts_node_named_child_count(node) == 0
@@ -233,8 +244,15 @@ module Noir
           end
           text = TS.node_text(value, source)
           literal = TreeSitterPythonRouteExtractor.string_literal(value, source) if value_kind.in?("string", "concatenated_string")
+          if value_kind == "conditional_expression"
+            parts = [] of Node
+            TS.each_named_arg(value) { |part| parts << TS.unwrap_expression(part) }
+            if parts.size == 3 && literal_condition(parts[1]).nil?
+              choices = {TS.node_text(parts[0], source), TS.node_text(parts[2], source)}
+            end
+          end
           @assignments << Assignment.new(lhs, TS.node_start_row(node), scope, value_kind, text,
-            targets, receiver_text(value, source, value_kind, text), literal, strings, conditional)
+            targets, receiver_text(value, source, value_kind, text), literal, strings, conditional, choices)
           assignment_index = @assignments.size - 1
         end
       when "call"
@@ -250,7 +268,7 @@ module Noir
           end
           call = Call.new(callee, receiver, name, args, TS.node_start_row(node), TS.node_end_row(node),
             LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i,
-            parent, binding(node, source, outer, outer_kind), scope, definition_row(node, decorator), LibTreeSitter.ts_node_start_point(node).column.to_i, container)
+            parent, binding(node, source, outer, outer_kind), scope, definition_row(node, decorator), LibTreeSitter.ts_node_start_point(node).column.to_i, container, branch)
           if name.in?("get", "getlist", "getall", "getone", "pop", "setdefault", "__getitem__", "__contains__") && (literal = call.argument(0, "key").try(&.literal))
             add_read(receiver, literal, scope, node)
           end
@@ -266,18 +284,43 @@ module Noir
           # declaration is defined. Only its body introduces the new scope.
           in_body = body.try(&.id) == child.id
           visit(child, source, in_body ? scope : enclosing_scope, parent, decorator, container,
-            in_body ? conditional : enclosing_conditional, node, kind)
+            in_body ? conditional : enclosing_conditional, node, kind, branch)
+        end
+      elsif kind.in?("if_statement", "elif_clause")
+        # Each elif is a sibling, evaluated only if all earlier tests
+        # failed. Unknown flags keep both arms as possible registrations.
+        test = TS.field(node, "condition").try { |condition_node| literal_condition(condition_node) }
+        remaining = branch.under(test.try { |v| !v })
+        TS.each_named_child(node) do |child|
+          child_kind = TS.node_type(child)
+          child_branch = case child_kind
+                         when "block"                      then branch.under(test)
+                         when "elif_clause", "else_clause" then remaining
+                         else                                   branch
+                         end
+          visit(child, source, scope, parent, decorator, container, conditional, node, kind, child_branch)
+          if child_kind == "elif_clause"
+            value = TS.field(child, "condition").try { |condition_node| literal_condition(condition_node) }
+            remaining = remaining.under(value.try { |v| !v })
+          end
         end
       elsif kind == "boolean_operator"
         # The right operand can be skipped, including any := inside it.
         right_operand = TS.field(node, "right")
         TS.each_named_child(node) do |child|
-          visit(child, source, scope, parent, decorator, container, conditional || child.id == right_operand.try(&.id), node, kind)
+          visit(child, source, scope, parent, decorator, container, conditional || child.id == right_operand.try(&.id), node, kind, branch)
         end
       else
-        TS.each_named_child(node) { |child| visit(child, source, scope, parent, decorator, container, conditional, node, kind) }
+        TS.each_named_child(node) { |child| visit(child, source, scope, parent, decorator, container, conditional, node, kind, branch) }
       end
       @events << Event.new(EventKind::Assignment, assignment_index) if assignment_index
+    end
+
+    private def literal_condition(node : Node) : Bool?
+      case TS.node_type(TS.unwrap_expression(node))
+      when "true"          then true
+      when "false", "none" then false
+      end
     end
 
     private def argument(arg : Node, source : String) : Argument

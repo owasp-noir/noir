@@ -154,3 +154,25 @@ describe Noir::PythonSourceIndex do
     calls.should eq(["make", "helper", nil, nil, nil, nil, nil])
   end
 end
+
+describe Noir::PythonSourceIndex do
+  it "tracks reachable elif and else arms without leaking the guard to later calls" do
+    index = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      if False:
+          skip()
+      elif True:
+          take()
+      elif configured:
+          never()
+      else:
+          never_again()
+      if enabled:
+          if True:
+              maybe()
+      else:
+          fallback()
+      done()
+      PYTHON
+    index.calls.map(&.branch.to_s).should eq(%w[Inactive Always Inactive Inactive Conditional Conditional Always])
+  end
+end
