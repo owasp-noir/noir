@@ -113,3 +113,34 @@ describe "Kubernetes Gateway API Analyzer" do
     endpoints.flat_map { |e| tag_descriptions(e, "gateway-host") }.should eq(["shop.example.com"])
   end
 end
+
+describe "Kubernetes Gateway API gRPC matching" do
+  it "keeps metadata-only matches and regex selectors distinct from malformed methods" do
+    endpoints = analyze_gateway_api <<-YAML
+      apiVersion: gateway.networking.k8s.io/v1
+      kind: GRPCRoute
+      spec:
+        hostnames: [books.example.com]
+        rules:
+          - matches:
+              - headers: [{name: version, value: beta}]
+              - method: {type: RegularExpression, service: '^catalog$', method: '^List|Read$'}
+              - method: {type: Other, service: unknown}
+              - method: {service: a/b}
+              - method: {method: 42}
+              - method: {}
+              - method: null
+          - matches: null
+      YAML
+
+    endpoints.map(&.url).should eq(["/*/*", "/(?:catalog)/(?:List|Read)"])
+    endpoints.each do |endpoint|
+      endpoint.protocol.should eq("grpc")
+      endpoint.method.should eq("POST")
+      tag_descriptions(endpoint, "gateway-host").should eq(["books.example.com"])
+    end
+    endpoints.first.params.map { |p| {p.name, p.param_type, p.value} }.should eq([{"version", "header", "beta"}])
+    endpoints.last.kind.should eq("regex")
+    endpoints.last.params.should be_empty
+  end
+end

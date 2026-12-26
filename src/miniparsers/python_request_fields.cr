@@ -4,6 +4,10 @@ require "./python_source_index"
 module Noir::PythonRequestFields
   extend self
 
+  # Call index -> argument position -> mapping type, recorded before
+  # subsequent assignments can invalidate a request alias.
+  alias Forwarded = Hash(Int32, Hash(Int32, String))
+
   private alias Binding = (String | Array(String))?
   private alias State = Hash(String, Binding)
   private EMPTY_GETTERS = {} of String => String
@@ -21,11 +25,16 @@ module Noir::PythonRequestFields
   # indexes remain read-only and safe to share between framework analyzers.
   def extract(index : PythonSourceIndex, accessor : String, attrs : Hash(String, String),
               getters = EMPTY_GETTERS, *, attribute_methods : Set(String)? = nil,
-              json_helpers : Array(PythonSourceIndex::Call)? = nil) : Array(Tuple(String, String))
+              json_helpers : Array(PythonSourceIndex::Call)? = nil,
+              bindings : Hash(String, String)? = nil, forwarded : Forwarded? = nil) : Array(Tuple(String, String))
     result = [] of Tuple(String, String)
     check_body = attrs["json_body"]? == "json"
-    return result if index.reads.empty? && getters.empty? && !check_body && !attribute_methods && !json_helpers
+    return result if index.reads.empty? && getters.empty? && !check_body && !attribute_methods && !json_helpers && !forwarded
     states = {} of Int32? => State
+    if bindings && (function = index.functions.first?)
+      state = state_for(index, function.row, states, accessor)
+      bindings.each { |name, type| state[name] = type }
+    end
     suffix = ".#{accessor}"
     body_read = false
     index.events.each do |event|
@@ -44,12 +53,23 @@ module Noir::PythonRequestFields
         end
       when .read?
         read = index.reads[event.index]
+        # An uncalled inner function can close over the outer argument.
+        next if bindings && read.scope != index.functions.first?.try(&.row)
         state = state_for(index, read.scope, states, accessor)
         type = binding_type(read.receiver, state, accessor, suffix, attrs)
         each_type(type) { |kind| result << {read.key, kind} unless kind.in?(REQUEST, REL_URL) }
       when .call?
-        next if getters.empty? && !json_helpers
+        next if getters.empty? && !json_helpers && !forwarded
         call = index.calls[event.index]
+        if forwarded && call.receiver.empty? && !call.args.empty?
+          state = state_for(index, call.scope, states, accessor)
+          call.args.each_with_index do |arg, i|
+            kind = binding_type(arg.value, state, accessor, suffix, attrs)
+            next unless kind.is_a?(String)
+            next if kind.in?(REQUEST, REL_URL)
+            (forwarded[event.index] ||= {} of Int32 => String)[i] = kind
+          end
+        end
         # Capture the argument's binding at this call site, before a later
         # reassignment can change which mapping the helper received.
         if json_helpers && call.args[1]?.try(&.strings)

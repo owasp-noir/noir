@@ -1,5 +1,5 @@
 fixture: fixtures/clojure/compojure/
-counts: {techs: 1, endpoints: 24}
+counts: {techs: 1, endpoints: 28}
 endpoints:
   - url: "/"
     method: "GET"
@@ -90,3 +90,21 @@ endpoints:
     params:
       - {name: "id", type: "path"}
       - {name: "file", type: "form"}
+  - url: "/login"
+    method: "GET"
+    params:
+      - {name: "login_failed", type: "query"}
+      - {name: "username", type: "query"}
+      - {name: "failed-code", type: "query"}
+  - url: "/nested/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "session", type: "query"}
+  - url: "/shadow"
+    method: "GET"
+  - url: "/browse"
+    method: "GET"
+    params:
+      - {name: "from", type: "query"}
+      - {name: "page", type: "query"}

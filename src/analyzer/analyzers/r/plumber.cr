@@ -1,4 +1,5 @@
 require "../../../models/analyzer"
+require "../../../utils/c_comments"
 require "set"
 
 module Analyzer::R
@@ -33,7 +34,7 @@ module Analyzer::R
 
     # Programmatic routes:
     # pr_get("/path", handler)
-    PROGRAMMATIC_PIPELINE = /\bpr_(get|post|put|delete|patch|head|options)\s*\(\s*["']([^"']+)["']/i
+    PROGRAMMATIC_PIPELINE = /\bpr_(get|post|put|delete|patch|head|options)\s*\(\s*(?:path\s*=\s*)?["']([^"']+)["']/i
     # pr_handle(pr, "GET", "/path", handler)
     PROGRAMMATIC_HANDLE = /\bpr_handle\s*\(\s*[^,]+,\s*["'](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)["']\s*,\s*["']([^"']+)["']/i
     # r$get("/path", handler)
@@ -120,6 +121,7 @@ module Analyzer::R
       comments_block = [] of String
       comments_line_num = 0
 
+      handlers = {} of String => Array(String)
       lines.each_with_index do |line, idx|
         trimmed = line.strip
         if trimmed.starts_with?("#*")
@@ -136,7 +138,13 @@ module Analyzer::R
           end
 
           # Also check if this line contains programmatic routing
-          parse_programmatic_routes(path, line, idx + 1)
+          if binding = line.match(/\A([A-Za-z.][\w.]*)\s*(?:<-|=)\s*(.*)/)
+            handlers.delete(binding[1])
+            if declaration = binding[2].match(/\Afunction\s*\(([^)]*)\)/)
+              handlers[binding[1]] = parse_function_args(declaration[1])
+            end
+          end
+          parse_programmatic_routes(path, line, lines[idx + 1]?, idx + 1, handlers)
         end
       end
     end
@@ -178,38 +186,41 @@ module Analyzer::R
 
       routes.each do |route|
         method, raw_path = route
-        normalized_path, path_params = normalize_path(raw_path)
-
-        # Merge path parameters, function parameters, and @param annotations
-        params = [] of Param
-        seen_params = Set(String).new
-
-        # 1. Path parameters first
-        path_params.each do |p_name|
-          seen_params.add(p_name)
-          params << Param.new(p_name, "", "path")
-        end
-
-        # 2. Function/annotation parameters next. Both guards run over the
-        # merged list rather than over the formals alone: `#* @param req The
-        # request object` and `#* @param ... passed through` are documentation
-        # authors do write, and they name exactly the two things a client
-        # cannot send.
-        all_other_param_names = (func_params + param_descriptions.keys).uniq
-        all_other_param_names.each do |p_name|
-          next if INJECTED_ARGS.includes?(p_name)
-          next unless p_name.matches?(CLIENT_PARAM_NAME_RE)
-          next if seen_params.includes?(p_name)
-          seen_params.add(p_name)
-
-          # Location: body for POST/PUT/PATCH, query otherwise
-          loc = (method == "POST" || method == "PUT" || method == "PATCH") ? "body" : "query"
-          params << Param.new(p_name, "", loc)
-        end
-
-        details = Details.new(PathInfo.new(path, line_num))
-        @result << Endpoint.new(normalized_path, method, params, details)
+        emit_route(path, line_num, method, raw_path, func_params + param_descriptions.keys)
       end
+    end
+
+    private def emit_route(path, line_num, method, raw_path, names)
+      normalized_path, path_params = normalize_path(raw_path)
+
+      # Merge path parameters, function parameters, and @param annotations
+      params = [] of Param
+      seen_params = Set(String).new
+
+      # 1. Path parameters first
+      path_params.each do |p_name|
+        seen_params.add(p_name)
+        params << Param.new(p_name, "", "path")
+      end
+
+      # 2. Function/annotation parameters next. Both guards run over the
+      # merged list rather than over the formals alone: `#* @param req The
+      # request object` and `#* @param ... passed through` are documentation
+      # authors do write, and they name exactly the two things a client
+      # cannot send.
+      names.each do |p_name|
+        next if INJECTED_ARGS.includes?(p_name)
+        next unless p_name.matches?(CLIENT_PARAM_NAME_RE)
+        next if seen_params.includes?(p_name)
+        seen_params.add(p_name)
+
+        # Location: body for POST/PUT/PATCH, query otherwise
+        loc = (method == "POST" || method == "PUT" || method == "PATCH") ? "body" : "query"
+        params << Param.new(p_name, "", loc)
+      end
+
+      details = Details.new(PathInfo.new(path, line_num))
+      @result << Endpoint.new(normalized_path, method, params, details)
     end
 
     private def parse_function_args(args_str : String) : Array(String)
@@ -283,52 +294,29 @@ module Analyzer::R
       end
     end
 
-    private def parse_programmatic_routes(path : String, line : String, line_num : Int32)
-      # 1. pr_get(path, handler) / pr_post etc.
-      line.scan(PROGRAMMATIC_PIPELINE) do |m|
-        method = m[1].upcase
-        raw_path = m[2]
-        if HTTP_METHODS.includes?(method)
-          normalized, path_params = normalize_path(raw_path)
-          params = path_params.map { |name| Param.new(name, "", "path") }
-          details = Details.new(PathInfo.new(path, line_num))
-          @result << Endpoint.new(normalized, method, params, details)
-        end
-      end
+    PROGRAMMATIC_ROUTES = {PROGRAMMATIC_PIPELINE, PROGRAMMATIC_HANDLE, PROGRAMMATIC_DOLLAR, PROGRAMMATIC_DOLLAR_HANDLE}
+    HANDLER_ARG         = /\A\s*,\s*(?:handler\s*=\s*)?(?:function\s*\(([^)]*)\)|([A-Za-z.][\w.]*)\s*(?=[,)]))/
 
-      # 2. pr_handle(pr, "GET", "/path")
-      line.scan(PROGRAMMATIC_HANDLE) do |m|
-        method = m[1].upcase
-        raw_path = m[2]
-        if HTTP_METHODS.includes?(method)
-          normalized, path_params = normalize_path(raw_path)
-          params = path_params.map { |name| Param.new(name, "", "path") }
-          details = Details.new(PathInfo.new(path, line_num))
-          @result << Endpoint.new(normalized, method, params, details)
-        end
-      end
-
-      # 3. r$get("/path")
-      line.scan(PROGRAMMATIC_DOLLAR) do |m|
-        method = m[1].upcase
-        raw_path = m[2]
-        if HTTP_METHODS.includes?(method)
-          normalized, path_params = normalize_path(raw_path)
-          params = path_params.map { |name| Param.new(name, "", "path") }
-          details = Details.new(PathInfo.new(path, line_num))
-          @result << Endpoint.new(normalized, method, params, details)
-        end
-      end
-
-      # 4. r$handle("GET", "/path")
-      line.scan(PROGRAMMATIC_DOLLAR_HANDLE) do |m|
-        method = m[1].upcase
-        raw_path = m[2]
-        if HTTP_METHODS.includes?(method)
-          normalized, path_params = normalize_path(raw_path)
-          params = path_params.map { |name| Param.new(name, "", "path") }
-          details = Details.new(PathInfo.new(path, line_num))
-          @result << Endpoint.new(normalized, method, params, details)
+    private def parse_programmatic_routes(path, line, following, line_num, handlers)
+      code = nil.as(Array(Char)?)
+      PROGRAMMATIC_ROUTES.each do |pattern|
+        line.scan(pattern) do |m|
+          # Keep route literals but reject a registration inside a string.
+          mask = code ||= Noir::CComments.strip(line, mask_literals: true).chars
+          next if mask[m.begin(0)].whitespace?
+          method = m[1].upcase
+          next unless HTTP_METHODS.includes?(method)
+          rest = line.byte_slice(m.byte_end(0))
+          rest += following if following && rest.strip == ","
+          names = [] of String
+          if handler = rest.match(HANDLER_ARG)
+            if args = handler[1]?
+              names = parse_function_args(args)
+            elsif bound = handlers[handler[2]]?
+              names = bound
+            end
+          end
+          emit_route(path, line_num, method, m[2], names)
         end
       end
     end

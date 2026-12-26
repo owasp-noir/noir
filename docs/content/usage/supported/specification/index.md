@@ -25,8 +25,8 @@ Besides source code, Noir can parse API and data specification formats such as e
 | Apisix | YAML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ☑️ | ✗ |
 | App Links / Universal Links (server-side) | JSON | ☑️ | ✗ | ☑️ | ✗ | ✗ | ✗ | ✗ |
 | Appwrite (appwrite.json) | JSON | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ✗ |
-| Asyncapi | JSON | ☑️ | ☑️ | ✗ | ✗ | ☑️ | ✗ | ✗ |
-| Asyncapi | YAML | ☑️ | ☑️ | ✗ | ✗ | ☑️ | ✗ | ✗ |
+| AsyncAPI | JSON | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ✗ |
+| AsyncAPI | YAML | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ☑️ | ✗ |
 | Azure Functions | JSON | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Azure Functions | CS | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Azure Functions | PY | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
@@ -59,7 +59,7 @@ Besides source code, Noir can parse API and data specification formats such as e
 | Kamal | YAML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Kong | YAML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | KrakenD | JSON | ☑️ | ☑️ | ☑️ | ☑️ | ✗ | ☑️ | ✗ |
-| Kubernetes Gateway API (HTTPRoute) | YAML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| Kubernetes Gateway API (HTTPRoute, GRPCRoute) | YAML | ☑️ | ☑️ | ☑️ | ✗ | ✗ | ☑️ | ✗ |
 | Kubernetes Ingress | YAML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Netlify | TXT | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Netlify | TOML | ☑️ | ☑️ | ✗ | ✗ | ✗ | ✗ | ✗ |

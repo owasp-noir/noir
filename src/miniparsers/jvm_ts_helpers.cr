@@ -519,8 +519,15 @@ module Noir
     # but each keeps its own decode_string_literal for template placeholders;
     # it gets both tables so `"$CONST/x"` resolves like `CONST + "/x"`.
     module KotlinStringValues
+      # Kotlin named arguments have the label before the actual expression.
+      private def request_argument_key(arg : LibTreeSitter::TSNode, source : String) : String?
+        value = nil
+        Noir::TreeSitter.each_named_arg(arg) { |child| value = child }
+        resolve_string_value(value, source) if value
+      end
+
       # A request key with a runtime substitution has no known wire name.
-      private def request_key(node : LibTreeSitter::TSNode, source : String) : String?
+      private def literal_request_key(node : LibTreeSitter::TSNode, source : String) : String?
         Noir::TreeSitter.each_named_child(node) do |child|
           case Noir::TreeSitter.node_type(child)
           when "interpolated_identifier" then return
@@ -531,29 +538,34 @@ module Noir
         decode_string_literal(node, source)
       end
 
+      # With no constant tables we are reading a request key. Only complete
+      # literal expressions qualify, never route-style template placeholders.
       private def resolve_string_value(node : LibTreeSitter::TSNode,
                                        source : String,
-                                       string_constants : Hash(String, String),
-                                       local_string_constants : Hash(String, String),
+                                       string_constants : Hash(String, String)? = nil,
+                                       local_string_constants : Hash(String, String)? = nil,
                                        depth : Int32 = 0) : String?
         return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
         case Noir::TreeSitter.node_type(node)
         when "string_literal"
+          return literal_request_key(node, source) unless string_constants
           decode_string_literal(node, source, string_constants, local_string_constants)
         when "simple_identifier"
+          return unless local_string_constants
           KotlinStringLiteral.render(local_string_constants[Noir::TreeSitter.node_text(node, source)]?)
         when "navigation_expression"
+          return unless string_constants && local_string_constants
           text = Noir::TreeSitter.node_text(node, source)
           KotlinStringLiteral.render(local_string_constants[text]? || string_constants[text]?)
         when "parenthesized_expression"
-          Noir::TreeSitter.each_named_child(node) do |child|
+          Noir::TreeSitter.each_named_arg(node) do |child|
             return resolve_string_value(child, source, string_constants, local_string_constants, depth + 1)
           end
         when "additive_expression"
           return unless JvmTsHelpers.kotlin_string_addition?(node)
           size = 0
           parts = [] of String
-          Noir::TreeSitter.each_named_child(node) do |child|
+          Noir::TreeSitter.each_named_arg(node) do |child|
             part = resolve_string_value(child, source, string_constants, local_string_constants, depth + 1)
             return unless part
             size += part.bytesize

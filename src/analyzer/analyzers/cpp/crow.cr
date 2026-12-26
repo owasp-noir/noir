@@ -233,6 +233,35 @@ module Analyzer::Cpp
       end
     end
 
+    # Only follow a single local parse of the request body. A different
+    # JSON object in the handler (e.g. a response) cannot supply inputs.
+    CROW_JSON_LOAD = /\b(?:auto|crow::json::rvalue)\s+(\w+)\s*=\s*crow::json::load\s*\(\s*(?:req|request)\s*\.\s*body\s*\)\s*;/
+    CROW_JSON_KEY  = /(?<![.>\w])([A-Za-z_]\w*)\s*\[\s*"([^"\\]+)"\s*\](?!\s*=(?!=))/
+    LOCAL_WRITE    = /(?<![.>\w])([A-Za-z_]\w*)\s*=(?!=)/
+
+    JSON_USE = Regex.union(CROW_JSON_KEY, LOCAL_WRITE, /[{}]/)
+
+    private def parsed_body_keys(block : String) : Array(String)
+      binding = Noir::CppCalleeExtractor.code_match(block, CROW_JSON_LOAD) || return [] of String
+      name = binding[1]
+      tail = block.byte_slice(binding.byte_end(0))
+      depth = 0
+      keys = [] of String
+      Noir::CppCalleeExtractor.each_code_match(tail, JSON_USE) do |use|
+        case use[0]
+        when "{"
+          depth += 1
+        when "}"
+          break if depth == 0
+          depth -= 1
+        else
+          break if use[3]? == name
+          keys << use[2] if use[1]? == name
+        end
+      end
+      keys.uniq
+    end
+
     private def collect_params_from_block(block : String) : Array(Param)
       params = [] of Param
       Noir::CppCallParser.statements(block).each do |statement|
@@ -241,6 +270,10 @@ module Analyzer::Cpp
           next if params.any? { |existing| existing.name == param.name && existing.param_type == param.param_type }
           params << param
         end
+      end
+      if block.includes?("load") && !(keys = parsed_body_keys(block)).empty?
+        params.reject! { |param| param.param_type == "json" && param.name == "body" }
+        keys.each { |key| params << Param.new(key, "", "json") }
       end
       params
     end

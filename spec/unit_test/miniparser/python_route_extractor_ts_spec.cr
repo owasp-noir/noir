@@ -265,3 +265,18 @@ describe Noir::TreeSitterPythonRouteExtractor do
     {deco.path, deco.def_name, deco.methods, deco.keywords["allow_guest"]}.should eq({"", "ping", ["POST"], "True"})
   end
 end
+
+describe "Python route string escapes" do
+  it "decodes escaped decorators, keeps raw paths and skips comments inside adjacent literals" do
+    source = <<-'PYTHON'
+      @app.get("/\x61pi/\uD55C")
+      def first(): pass
+      @app.get(r"/raw/\x61")
+      def second(): pass
+      @app.get(("/joined"  # path
+                "/\x62"))
+      def third(): pass
+      PYTHON
+    Noir::TreeSitterPythonRouteExtractor.extract_decorations(source).map(&.path).should eq(["/api/한", "/raw/\\x61", "/joined/b"])
+  end
+end

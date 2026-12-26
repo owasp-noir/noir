@@ -2875,17 +2875,23 @@ describe "Noir::TreeSitterGoRouteExtractor string factories" do
     Noir::TreeSitterGoRouteExtractor.extract_string_method_constant(ambiguous, "Migration", "Name").should be_nil
   end
 
-  it "ties a Name call to its receiver's factory field" do
+  it "ties repeated Name calls to the same factory binding" do
     source = <<-GO
       package handler
       type Web struct { MigrationStruct func() Migrator }
       func (mw *Web) Register(g *echo.Group) {
           ms := mw.MigrationStruct()
           g.GET("/"+ms.Name()+"/auth", handler)
+          g.POST("/"+ms.Name()+"/migrate", handler)
       }
       GO
 
     Noir::TreeSitterGoRouteExtractor.router_builder_name_factory_fields(source, Set{"Register"}).should eq({"Register" => Set{"MigrationStruct"}})
+
+    rebound = source.sub("g.POST", "ms = mw.MigrationStruct()\n    g.POST")
+    Noir::TreeSitterGoRouteExtractor.router_builder_name_factory_fields(rebound, Set{"Register"}).should be_empty
+    foreign = source.sub("ms := mw.", "other := &Web{}\n    ms := other.")
+    Noir::TreeSitterGoRouteExtractor.router_builder_name_factory_fields(foreign, Set{"Register"}).should be_empty
   end
 
   it "leaves multiple Name calls unresolved when the seed would be ambiguous" do

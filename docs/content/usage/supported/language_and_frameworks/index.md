@@ -7609,9 +7609,9 @@ This is the map: every framework Noir can read, and how much of each one it unde
       <div class="tech-card-chips">
         <span class="tech-chip on">endpoint</span>
         <span class="tech-chip on">method</span>
-        <span class="tech-chip off">query</span>
+        <span class="tech-chip on">query</span>
         <span class="tech-chip on">path</span>
-        <span class="tech-chip off">body</span>
+        <span class="tech-chip on">body</span>
         <span class="tech-chip off">header</span>
         <span class="tech-chip off">cookie</span>
         <span class="tech-chip off">static</span>

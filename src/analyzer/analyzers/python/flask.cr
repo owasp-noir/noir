@@ -53,7 +53,14 @@ module Analyzer::Python
 
         isolating_file_errors(path) do
           file_content = fetch_file_content(path)
-          next unless flask_relevant_file?(path, file_content)
+          unless flask_relevant_file?(path, file_content)
+            # A pure ASGI parent may import its Flask child. Read only
+            # WSGI mounts here, never the parent's decorators.
+            if file_content.includes?("WSGIMiddleware") && file_content.includes?(".mount")
+              record_wsgi_mounts(path, Noir::PythonSourceIndex.parse(file_content), state)
+            end
+            next
+          end
           collect_flask_appbuilder_classes(path, current_base_path, file_content, fab)
           analyze_flask_source(path, current_base_path, file_content, state)
         end
@@ -91,6 +98,40 @@ module Analyzer::Python
       end
     end
 
+    # A FastAPI or Starlette parent can serve a Flask application via a
+    # WSGI adapter. Only accept a direct call to an imported adapter, and
+    # keep the parent's own decorators out of the Flask route set.
+    private def record_wsgi_mounts(path : ::String, syntax : Noir::PythonSourceIndex, state : BlueprintScanState)
+      adapters = syntax.imports.compact_map do |item|
+        item.name if item.target.in?("a2wsgi.WSGIMiddleware", "starlette.middleware.wsgi.WSGIMiddleware", "fastapi.middleware.wsgi.WSGIMiddleware")
+      end
+      return if adapters.empty?
+      constructors = syntax.imports.compact_map do |item|
+        item.name if item.target.in?("fastapi.FastAPI", "starlette.applications.Starlette")
+      end
+      parents = syntax.calls.compact_map { |call| call.binding if constructors.includes?(call.callee) }.to_set
+      children = syntax.calls.compact_map { |call| call.binding if call.name == "Flask" }.to_set
+      syntax.calls.each do |call|
+        next unless call.name == "mount" && parents.includes?(call.receiver)
+        url = call.argument(0, "path").try(&.literal) || next
+        target = call.argument(1, "app") || next
+        next unless target.kind == "call" && adapters.includes?(target.reference)
+        adapter = Noir::PythonSourceIndex.parse(target.value).calls.first? || next
+        child = adapter.argument(0, "app") || next
+        next unless child.kind.in?("identifier", "attribute")
+        if children.includes?(child.value)
+          owner, name = path, child.value
+        else
+          next if syntax.assignments.any? { |item| item.name == child.value.partition('.')[0] }
+          owner, name = imported_declaration(path, child.value) || next
+          child_syntax = Noir::PythonSourceIndex.parse(fetch_file_content(owner))
+          next unless child_syntax.calls.any? { |item| !item.scope && item.name == "Flask" && item.binding == name }
+        end
+        add_registered_prefix(state.register_blueprint, owner, name, url.rstrip('/'))
+      end
+      parents
+    end
+
     private def analyze_flask_source(path : ::String, current_base_path : ::String,
                                      file_content : ::String, state : BlueprintScanState) : Nil
       lines = fetch_file_lines(path)
@@ -109,7 +150,10 @@ module Analyzer::Python
       ts_decorations, ts_blueprints = Noir::TreeSitterPythonRouteExtractor.extract_decorations_and_blueprints(
         file_content, ["flask"], rule_wrappers: true
       )
+      syntax = python_syntax(lines)
+      asgi_apps = record_wsgi_mounts(path, syntax, state)
       ts_decorations.each do |decoration|
+        next if asgi_apps.try(&.includes?(decoration.router_name))
         next unless decoration.rule_wrapper.empty? || serves_rule_unchanged?(path, decoration.rule_wrapper)
         decoration.paths.each do |url|
           entry = DecoratedRoute.new(decoration.decorator_line, path, url, decoration.methods, decoration.def_line)
@@ -123,7 +167,6 @@ module Analyzer::Python
       end
 
       fs = SourceScan.new(path, current_base_path, file_content, lines, api_instances)
-      syntax = python_syntax(lines)
       restful = syntax.imports.any? { |item| item.target.split('.').first.in?("flask_restx", "flask_restful") }
       registrars = Set{"add_resource"}
       syntax.calls.each do |call|
@@ -1309,7 +1352,8 @@ module Analyzer::Python
       route_path : ::String,
       methods : Array(::String),
       line_index : Int32,
-      handler : ::String?
+      handler : ::String?,
+      rison : Bool
 
     # One `class Foo(Bar):` declaration that may take part in a
     # Flask-AppBuilder route chain. Collected for every class in a
@@ -1387,6 +1431,7 @@ module Analyzer::Python
       if aliases = flask_appbuilder_import_aliases(source)
         fab.aliases[path] = aliases
       end
+      rison_handlers = fab_rison_handlers(source) if source.includes?("rison") && source.includes?("@expose")
 
       lines = source.split("\n")
       docstring = Helper.docstring_line_flags(lines)
@@ -1472,11 +1517,45 @@ module Analyzer::Python
         expose_call = python_paren_delta(line) > 0 ? join_until_python_call_closes(lines, index, line) : line
         next unless expose = parse_flask_appbuilder_expose_call(expose_call)
 
-        handler = find_def_line(lines, index).try { |def_index| lines[def_index].match(/def\s+([A-Za-z_]\w*)/).try(&.[1]) }
-        exposes << FabExpose.new(expose[0], expose[1], index, handler)
+        def_index = find_def_line(lines, index)
+        handler = def_index.try { |row| lines[row].match(/def\s+([A-Za-z_]\w*)/).try(&.[1]) }
+        rison = def_index && rison_handlers.try(&.includes?(def_index))
+        exposes << FabExpose.new(expose[0], expose[1], index, handler, !!rison)
       end
 
       flush.call
+    end
+
+    # Flask-AppBuilder's @rison(schema) reads request.args["q"]. Match
+    # actual decorator calls on the definition, including a multiline
+    # import or an alias, before inherited exposes are expanded.
+    private def fab_rison_handlers(source : ::String) : Set(Int32)
+      syntax = Noir::PythonSourceIndex.parse(source)
+      names = Hash(::String, Int32).new
+      syntax.imports.each do |item|
+        next if item.scope
+        case item.target
+        when "flask_appbuilder.api.rison" then names[item.name] = item.row
+        when "flask_appbuilder.api"       then names["#{item.name}.rison"] = item.row
+        when "flask_appbuilder"           then names["#{item.name}.api.rison"] = item.row
+        end
+      end
+      rows = Set(Int32).new
+      return rows if names.empty?
+      # Do not follow an import past a rebinding at module scope.
+      bindings = Hash(::String, Array(Int32)).new { |hash, name| hash[name] = [] of Int32 }
+      syntax.imports.each { |item| bindings[item.name] << item.row unless item.scope }
+      syntax.functions.each { |fn| bindings[fn.name] << fn.row unless fn.scope }
+      syntax.assignments.each { |item| bindings[item.name] << item.row unless item.scope }
+      syntax.calls.each do |call|
+        row = call.definition_row || next
+        imported = names[call.callee]? || next
+        next unless imported < call.row
+        head = call.callee.partition('.')[0]
+        next if bindings[head].any? { |bound| imported < bound < call.row }
+        rows << row
+      end
+      rows
     end
 
     private def flask_appbuilder_import_aliases(source : ::String) : Hash(::String, ::String)?
@@ -1742,6 +1821,8 @@ module Analyzer::Python
             normalized_path, path_params = Noir::URLPath.rewrite_params(Helper.normalized_join(base, suffix), Noir::URLPath::ANGLE_CONVERTER_FIRST, unique: true)
             endpoint = Endpoint.new(normalized_path, method, path_params,
               Details.new(PathInfo.new(decl.path, decl.line_index + 1)))
+            # These three built-in handlers carry @rison in ModelRestApi.
+            endpoint.push_param(Param.new("q", "", "query")) if handler.in?("get_list", "get", "info")
             # Flask-AppBuilder stacks `@protect()` on each of these: a
             # permission check that admits anonymous callers only when the
             # Public role holds the permission.
@@ -1765,10 +1846,17 @@ module Analyzer::Python
           codeblock = def_line.try { |index| parse_code_block(lines[index..]) }
           expose.methods.each do |method|
             params = path_params.dup
-            params.concat(handler_request_params(codeblock.lines, method)) if codeblock
+            if codeblock
+              scoped = scoped_handler_lines(codeblock.lines, method)
+              syntax = Noir::PythonSourceIndex.parse(scoped.join('\n'))
+              fields = fab_request_params(syntax, owner.path, method, owner)
+              params.concat(get_filtered_params(method, fields))
+              delegated = model_rest && fab_delegates_rison?(syntax, chain, owner)
+            end
 
             endpoint = Endpoint.new(normalized_path, method, params,
               Details.new(PathInfo.new(owner.path, expose.line_index + 1)))
+            endpoint.push_param(Param.new("q", "", "query")) if expose.rison || delegated
             if def_line
               endpoint.handler = handler_at(lines, def_line, owner.path)
               if codeblock
@@ -1781,6 +1869,89 @@ module Analyzer::Python
           end
         end
       end
+    end
+
+    # An override can delegate to the decorated ModelRestApi implementation.
+    # Each intervening mixin must also delegate to the same method.
+    private def fab_delegates_rison?(syntax, chain, owner) : Bool
+      handler = syntax.functions.first? || return false
+      return false unless handler.name.in?("get_list", "get", "info")
+      return false unless syntax.calls.any? { |call| call.scope == handler.row && call.receiver == "super()" && call.name == handler.name }
+      start = chain.index(owner) || return false
+      chain.each_with_index do |link, index|
+        next if index <= start
+        if link.is_a?(FabClassDecl)
+          source = python_syntax(fetch_file_lines(link.path))
+          methods = source.methods_by_scope[link.line_index]?
+          override = methods.try(&.find { |decl| decl.name == handler.name }) || next
+          return false unless source.calls.any? { |call| call.scope == override.row && call.receiver == "super()" && call.name == handler.name }
+        elsif link == "ModelRestApi"
+          return true
+        end
+      end
+      false
+    end
+
+    # A local import in a different handler may bind the same name to a
+    # different parser. Resolve only imports visible at this call site.
+    private def fab_mapping_function(syntax, path, call)
+      source = python_syntax(fetch_file_lines(path))
+      local = syntax.imports.reverse_each.find { |item| item.scope == call.scope && item.name == call.name && item.row <= call.row }
+      imported = local || source.imports.reverse_each.find { |item| item.scope.nil? && item.name == call.name }
+      if imported
+        mod, _, name = imported.target.rpartition('.')
+        return if mod.empty?
+        statement = "from #{mod} import #{name}"
+        symbols = Noir::ImportGraph::Python.find_imported_symbols(python_package_root(path), path, statement)
+        path, name = symbols[name]? || return
+        source = python_syntax(fetch_file_lines(path))
+      else
+        name = call.name
+      end
+      helper = source.functions.find { |decl| decl.scope.nil? && decl.name == name } || return
+      {path, helper}
+    end
+
+    # FAB handlers commonly delegate to a method on the view, or pass a
+    # mapping through a module-level wrapper to a parser. Follow at most
+    # two calls, binding only arguments known to hold request mappings.
+    private def fab_request_params(syntax : Noir::PythonSourceIndex, path : ::String, method : ::String,
+                                   owner : FabClassDecl?, bindings = nil, depth : Int32 = 0) : Array(Param)
+      forwarded = Noir::PythonRequestFields::Forwarded.new if depth < 2
+      fields = Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
+        bindings: bindings, forwarded: forwarded).map { |key, type| Param.new(key, "", type) }
+      return fields unless forwarded && (function = syntax.functions.first?)
+      syntax.calls.each_with_index do |call, index|
+        next unless call.scope == function.row
+        if owner && call.receiver == "self" && function.params.first?.try(&.name) == "self"
+          methods = python_syntax(fetch_file_lines(path)).methods_by_scope[owner.line_index]?
+          helper = methods.try(&.find { |decl| decl.name == call.name }) || next
+          next if helper.name == function.name
+          file = path
+          inputs = nil
+        elsif args = forwarded[index]?
+          next if function.params.any? { |param| param.name == call.name }
+          next if syntax.assignments.any? { |item| item.scope == call.scope && item.name == call.name }
+          next if syntax.functions.any? { |decl| decl.scope == call.scope && decl.name == call.name }
+          file, helper = fab_mapping_function(syntax, path, call) || next
+          inputs = {} of ::String => ::String
+          args.each do |position, kind|
+            arg = call.args[position]
+            next if !arg.keyword && call.args.any?(&.kind.==("list_splat"))
+            name = arg.keyword || helper.params[position]?.try(&.name) || next
+            next unless helper.params.any? { |param| param.name == name && !name.starts_with?('*') }
+            inputs[name] = kind
+          end
+          next if inputs.empty?
+        else
+          next
+        end
+        lines = fetch_file_lines(file)[helper.row..helper.end_row]
+        scoped = Noir::PythonMethodGuard.lines_for(lines, method)
+        target = Noir::PythonSourceIndex.parse(scoped.join('\n'))
+        fields.concat(fab_request_params(target, file, method, nil, inputs, depth + 1))
+      end
+      fields
     end
 
     # FAB registers a method only if `include_route_methods` (when set)

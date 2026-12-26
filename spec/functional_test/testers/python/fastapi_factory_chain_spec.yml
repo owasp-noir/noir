@@ -1,0 +1,15 @@
+fixture: fixtures/python/fastapi_factory_chain/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /api/books/{item}
+    method: GET
+    params:
+      - {name: item, type: path}
+  - url: /v2/games/{item}
+    method: GET
+    params:
+      - {name: item, type: path}
+  - url: /default/all/{item}
+    method: GET
+    params:
+      - {name: item, type: path}

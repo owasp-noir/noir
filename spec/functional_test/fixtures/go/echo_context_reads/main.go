@@ -26,6 +26,16 @@ c.Request().Header.Get("X-Ghost")`
 		}
 		return c.String(200, result)
 	})
+	local := func(c echo.Context) error {
+		_ = c.QueryParam("own")
+		return nil
+	}
+	r.GET("/local", local)
+	unused := func(c echo.Context) error {
+		_ = c.QueryParam("ghost")
+		return nil
+	}
+	_ = unused
 	return r
 }
 

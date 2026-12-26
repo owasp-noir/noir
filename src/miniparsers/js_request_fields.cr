@@ -22,25 +22,28 @@ module Noir
 
     # Only the first parameter of a handler can stand for the request.
     # A call like res.json({query: ...}) is not a parameter list.
-    SIGNATURE = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
-    ARROW     = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
-    TARGET    = /\G\s*(\{|[A-Za-z_$][\w$]*)/
-    HONO      = /\G\s*\??\.\s*req\s*\??\.\s*(queries|query|header|param)(?![\w$])/
-    COOKIE    = /\G\s*\(\s*[\w$]+\s*,/
-    ASSIGN    = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
-    SOURCE    = /\G(request|req|(?:this\s*\??\.\s*)?ctx(?:\s*\??\.\s*request)?)(?:\s*\??\.\s*(body|query|headers|cookies|params))?(?![\w$]|\s*(?:[.\[(]|\?\.))/
-    READER    = /\G(?:[\w$]+\s*\.\s*req\s*\.\s*(?:(json|parseBody)\s*(?:<[^()]*?>\s*)?\([^()]*\)|(query)\s*\(\s*\))|ctx\.request\.body\.json\s*\(\s*\))(?!\s*(?:[.\[(]|\?\.))/
-    LOCAL     = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
-    WRITE     = /\G\s*=(?![=>])/
-    KEY       = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\])])/
-    BINDING   = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
-    RENAMED   = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
+    SIGNATURE    = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
+    ARROW        = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
+    TARGET       = /\G\s*(\{|[A-Za-z_$][\w$]*)/
+    HONO         = /\G\s*\??\.\s*req\s*\??\.\s*(queries|query|header|param)(?![\w$])/
+    COOKIE       = /\G\s*\(\s*[\w$]+\s*,/
+    ASSIGN       = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
+    SOURCE       = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
+    CONTINUATION = /\G\s*(?:[.\[(]|\?\.)/
+    READER       = /\G(?:[\w$]+\s*\.\s*req\s*\.\s*(?:(json|parseBody)\s*(?:<[^()]*?>\s*)?\([^()]*\)|(query)\s*\(\s*\))|ctx\.request\.body\.json\s*\(\s*\))(?!\s*(?:[.\[(]|\?\.))/
+    LOCAL        = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
+    WRITE        = /\G\s*=(?![=>])/
+    KEY          = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\])])/
+    BINDING      = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
+    RENAMED      = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
     @pattern_end = 0
     @aliases : Hash(String, String)?
     @options : Regex::MatchOptions
 
     def initialize(@source : String)
-      # Mask once, leaving the original literal keys addressable by byte.
+      # Both views must use the same offsets, including around non-ASCII
+      # comments between a bracket and its literal key.
+      @source = JSLiteralScanner.blank_comments(@source) if @source.includes?("/*") || @source.includes?("//")
       @code = @source.matches?(/['"\x60\/]/) ? JSLiteralScanner.blank_literals(@source, preserve_template_expressions: true) : @source
       @options = @source.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       signature if @code.includes?('{')
@@ -126,17 +129,34 @@ module Noir
       destructure(@source.byte_slice(open + 1, last - open - 1), nil)
     end
 
+    # An alias must point to a whole container, never to a field below it.
+    private def request_source(rhs)
+      root = SOURCE.match_at_byte_index(@code, rhs, @options) || return
+      context = root[1].ends_with?("ctx")
+      pos = root.byte_end(0)
+      property = property_at(pos)
+      if context && property && property[0] == "request"
+        context = false
+        pos = property[1]
+        property = property_at(pos)
+      end
+      if property
+        name, pos = property
+        return if context && name == "body"
+        name = "headers" if context && name == "header"
+        type = TYPES[name]? || return
+      end
+      return if CONTINUATION.match_at_byte_index(@code, pos, @options)
+      {type, context && !type}
+    end
+
     private def declaration(target, pos)
       object = target == "{"
       last = object ? (JSLiteralScanner.find_matching_brace_at_byte(@code, pos - 1) || return) : pos - 1
       assignment = ASSIGN.match_at_byte_index(@code, last + 1, @options) || return
       rhs = assignment.byte_end(0)
-      if source = SOURCE.match_at_byte_index(@code, rhs, @options)
-        # Both ctx.body and Egg's this.ctx.body are response data.
-        context = source[1].ends_with?("ctx")
-        return if context && source[2]? == "body"
-        type = TYPES[source[2]?]?
-        response_body = context && !type
+      if source = request_source(rhs)
+        type, response_body = source
       elsif reader = READER.match_at_byte_index(@source, rhs, @options)
         type = reader[2]? ? "query" : (reader[1]? == "parseBody" ? "form" : "json")
       elsif (aliases = @aliases) && (local = LOCAL.match_at_byte_index(@code, rhs, @options))
@@ -188,9 +208,19 @@ module Noir
     private def property_at(pos)
       bytes = @code.to_slice
       pos = skip_space(pos)
-      pos += 1 if bytes[pos]? == '?'.ord
-      return unless bytes[pos]? == '.'.ord
-      start = skip_space(pos + 1)
+      if bytes[pos]? == '?'.ord && bytes[pos + 1]? == '.'.ord
+        pos = skip_space(pos + 2)
+      elsif bytes[pos]? == '.'.ord
+        pos = skip_space(pos + 1)
+      elsif bytes[pos]? != '['.ord
+        return
+      end
+      if bytes[pos]? == '['.ord
+        match = KEY.match_at_byte_index(@source, pos + 1, @options) || return
+        return if match[5] != "]" || match[4]? || match[3]?.try &.includes?("${")
+        return {match[1]? || match[2]? || match[3], match.byte_end(0)}
+      end
+      start = pos
       pos = identifier_end(start)
       return if start == pos
       {@code.byte_slice(start, pos - start), pos}
@@ -260,7 +290,8 @@ module Noir
         end
         return if name == "length" && type == "json"
         add Field.new(name, type)
-      elsif bracket = opening(pos, '[')
+      elsif type.in?("header", "cookie") && (bracket = opening(pos, '['))
+        # Symbolic header/cookie keys are retained as unresolved.
         key(bracket, type, call: false)
       end
     end
@@ -282,7 +313,7 @@ module Noir
     private def key(pos, type, call)
       match = KEY.match_at_byte_index(@source, pos, @options) || return
       return unless match[5] == (call ? ")" : "]")
-      return if !call && WRITE.match_at_byte_index(@code, match.byte_end(0), @options)
+      return if !call && (WRITE.match_at_byte_index(@code, match.byte_end(0), @options) || opening(match.byte_end(0), '('))
       return if match[3]?.try &.includes?("${")
       unresolved = !match[4]?.nil?
       return if unresolved && !type.in?("cookie", "header")

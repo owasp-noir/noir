@@ -150,3 +150,24 @@ describe Noir::JSRequestFields do
       .should eq([{"json", "username"}, {"header", "authorization"}])
   end
 end
+
+describe Noir::JSRequestFields do
+  it "reads static bracket containers and aliases with comments and optional chaining" do
+    js_reads(<<-JS).should eq([{"query", "page"}, {"header", "x-id"}, {"cookie", "sid"}, {"query", "sort"}, {"query", "term"}])
+      const { page } = req[/* 검색 */ 'query'];
+      const h = request?.[`headers`];
+      h?.[/* trace */ 'x-id']; req['cookies'].sid;
+      req.query[/* order */ 'sort' /* asc */]; req?.['query']?.term;
+      JS
+  end
+
+  it "keeps bracket calls and writes out of fields and rejects partial or dynamic sources" do
+    js_reads(<<-JS).should eq([{"query", "real"}, {"query", "nested"}, {"header", "x-token"}])
+      req.query['hasOwnProperty']('name'); req['body']['map']?.(fn); req.query['temp'] = 1;
+      req.query['real'] === 1;
+      const { fake } = req['query'].nested;
+      const { wrong } = req[dynamic]; req[`qu${suffix}`].missing;
+      ctx['body'].out; ctx['headers']['get']('x-token');
+      JS
+  end
+end

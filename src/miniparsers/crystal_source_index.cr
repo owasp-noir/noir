@@ -89,7 +89,11 @@ module Noir
         opener = nil
       end
       block = text.scan(DO).find { |m| CrystalLexer.code_position?(text, m.byte_begin(0)) }
-      closer = text.scan(END_TOKEN).find { |m| CrystalLexer.code_position?(text, m.byte_begin(0)) } if block || opener
+      if block || opener
+        # A folded expression can contain an earlier, unrelated `end`.
+        start = block.try(&.byte_end(0)) || 0
+        closer = text.scan(END_TOKEN).find { |m| m.byte_begin(0) >= start && CrystalLexer.code_position?(text, m.byte_begin(0)) }
+      end
       depth = @stack.size
       depth -= 1 if depth > 0 && BRANCH.matches?(text)
       if block

@@ -1,0 +1,12 @@
+fixture: fixtures/specification/asyncapi_reply/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - {url: /jobs, method: SEND, protocol: mqtt}
+  - {url: /jobs, method: RECEIVE, protocol: mqtt}
+  - url: /result/{job}
+    method: RECEIVE
+    protocol: ws
+    params:
+      - {name: job, type: path}
+      - {name: status, type: json}
+      - {name: elapsed, type: json}

@@ -35,11 +35,6 @@ module Analyzer::Go
       package_paths = file_contents.keys.group_by { |file| File.dirname(file) }
       router_fields = package_router_fields(file_contents, ROUTER_TYPES, named_scope.import_dirs, package_groups)
       each_framework_route_file(file_contents, framework_dirs, ["Add", "Match", "Static", "File"]) do |path, content, dir|
-        lines = GoEngine.strip_comments(content).lines
-        last_endpoints = [] of Endpoint
-
-        # Tree-sitter pre-pass: every Echo verb route
-        # (`e.GET`, `g.POST`, …) with its group prefix applied.
         receivers, cross_file_groups = file_router_receivers(router_fields, path, content, ts_groups_for_directory(package_groups, dir))
         ts_routes = Noir::TreeSitterGoRouteExtractor.extract_routes(
           content,
@@ -67,11 +62,6 @@ module Analyzer::Go
         expand_builders = router_builder_expansions(content, BUILDER_TYPE, builder_prefixes_by_dir[dir]?, cross_file_groups)
         suppress_ranges = expand_builders.map { |_, rb, _| rb.start_row..rb.end_row }
         take_static_mounts(ts_routes, path, public_dirs, suppress_ranges)
-        routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
-        ts_routes.each do |r|
-          routes_by_line[r.line] ||= [] of Noir::TreeSitterGoRouteExtractor::Route
-          routes_by_line[r.line] << r
-        end
 
         # Echo takes `GET(path, h, m...)`: the handler comes first.
         named = go_named_handler(content, path, ts_routes, named_scope, handler_first: true)
@@ -94,44 +84,30 @@ module Analyzer::Go
           imported_methods: import_path_method_bodies
         )
 
-        # The lines credited to `last_endpoints` since their route, read as
-        # one body when the next route starts (or the file ends).
-        segment = [] of String
-        each_route_line(lines, routes_by_line) do |line, index, ts_hits|
-          # Expanded router-builder bodies are emitted below with their
-          # call-site prefix.
-          next if suppress_ranges.any?(&.includes?(index))
-          next if named.claim?(index, line)
-
-          if ts_hits
-            add_echo_body_params(segment, path, last_endpoints, resolver)
-            segment = [] of String
-            last_endpoints = [] of Endpoint
-            ts_hits.each do |route|
-              details = go_route_details(route, path, content)
-              # Echo's `e.Any` registers a route for every HTTP
-              # method — fan out so downstream formats see a real
-              # verb per endpoint instead of "ANY".
-              Noir::TreeSitterGoRouteExtractor.fan_out_verbs(route.verb).each do |verb|
-                new_endpoint = Endpoint.new(route.path, verb, details)
-                if entries = callees_by_route[route.offset]?
-                  entries.each do |entry|
-                    name, callee_path, callee_line = entry
-                    new_endpoint.push_callee(Callee.new(name, path: callee_path, line: callee_line))
-                  end
+        each_context_registration(content, ts_routes, named, suppress_ranges) do |group, body|
+          endpoints = [] of Endpoint
+          group.each do |route|
+            details = go_route_details(route, path, content)
+            # Echo's `e.Any` registers a route for every HTTP
+            # method — fan out so downstream formats see a real
+            # verb per endpoint instead of "ANY".
+            Noir::TreeSitterGoRouteExtractor.fan_out_verbs(route.verb).each do |verb|
+              new_endpoint = Endpoint.new(route.path, verb, details)
+              if entries = callees_by_route[route.offset]?
+                entries.each do |entry|
+                  name, callee_path, callee_line = entry
+                  new_endpoint.push_callee(Callee.new(name, path: callee_path, line: callee_line))
                 end
-                new_endpoint.handler = named.handler_for(route)
-                new_endpoint.resolution = named.resolution_for(route)
-                result << new_endpoint
-                named.bind(route, new_endpoint)
-                last_endpoints << new_endpoint
               end
+              new_endpoint.handler = named.handler_for(route)
+              new_endpoint.resolution = named.resolution_for(route)
+              result << new_endpoint
+              named.bind(route, new_endpoint)
+              endpoints << new_endpoint
             end
           end
-
-          segment << line
+          add_echo_body_params(body, path, endpoints, resolver)
         end
-        add_echo_body_params(segment, path, last_endpoints, resolver)
 
         builder_bodies = Hash(UInt64, Tuple(Endpoint, Array(String))).new
         expand_router_builders(content, path, expand_builders, callees_by_route, named, "Add", string_seed: string_seed, literal_join: true,

@@ -17,6 +17,19 @@ defmodule AppWeb.Api.Items do
     json(conn, App.Items.list(conn.assigns.api_key, conn.query_params))
   end
 
+  operation :update,
+    summary: "Update an item ]",
+    parameters: [
+      Operation.parameter(:locale, :header, :string, "Locale"),
+      # ignored: [in: :query]
+      notify: [description: "With [brackets], commas", in: :query, type: :boolean],
+      metadata: [schema: [in: :query]]
+    ]
+
+  @doc """
+  Example from a different API:
+  operation(:index, parameters: [ghost: [in: :query]])
+  """
   def update(
         %Plug.Conn{
           assigns: %{api_key: key}
@@ -24,5 +37,9 @@ defmodule AppWeb.Api.Items do
         %{"name" => name}
       ) do
     json(conn, App.Items.rename(key, name))
+  end
+
+  defmodule Internal do
+    operation(:index, parameters: [unrelated: [in: :query]])
   end
 end

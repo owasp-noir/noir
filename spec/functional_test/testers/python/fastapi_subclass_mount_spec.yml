@@ -1,0 +1,8 @@
+fixture: fixtures/python/fastapi_subclass_mount/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - {url: /, method: GET}
+  - url: /library/books/{isbn}
+    method: GET
+    params:
+      - {name: isbn, type: path}

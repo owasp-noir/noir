@@ -47,3 +47,16 @@ struct UserController {
     func signup(_ request: Request, context: AppRequestContext) async throws -> User { User() }
     func profile(_ request: Request, context: AppRequestContext) async throws -> User { User() }
 }
+
+struct NoteController {
+    var endpoints: RouteCollection<AppRequestContext> {
+        return RouteCollection(context: AppRequestContext.self)
+            .get(":id", use: self.show)
+            .post(use: self.create)
+            .delete(use: self.removeAll)
+    }
+
+    func show(_ request: Request, context: AppRequestContext) async throws -> String { "note" }
+    func create(_ request: Request, context: AppRequestContext) async throws -> String { "created" }
+    func removeAll(_ request: Request, context: AppRequestContext) async throws -> String { "ok" }
+}

@@ -853,7 +853,9 @@ module Analyzer::Rust
         end
         return
       end
-      if !RUST_PATH_ROOTS.includes?(parts[0]) && (full = imports.names[parts[0]]?)
+      # In `mod search; pub use search::search;` the function and module
+      # coexist. A path prefix still names the module, even on re-export.
+      if !RUST_PATH_ROOTS.includes?(parts[0]) && !imports.mods.includes?(parts[0]) && (full = imports.names[parts[0]]?)
         parts = full.split("::") + parts[1..]
       end
       resolve_rust_path(parts, from, kind, visited)

@@ -1,0 +1,12 @@
+fixture: fixtures/python/fastapi_starlette_mount/
+counts: {techs: 2, endpoints: 2}
+endpoints:
+  - url: /org/{org}/library/books/{item}
+    method: GET
+    params:
+      - {name: org, type: path}
+      - {name: item, type: path}
+  - url: /public/books/{item}
+    method: GET
+    params:
+      - {name: item, type: path}

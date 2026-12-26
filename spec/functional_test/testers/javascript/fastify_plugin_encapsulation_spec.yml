@@ -6,7 +6,7 @@
 # apply; the enclosing plugin's prefix and its children's prefixes still
 # do. `encapsulate: true`, a plain plugin and unread options keep the prefix.
 fixture: fixtures/javascript/fastify_plugin_encapsulation/
-counts: {techs: 1, endpoints: 17}
+counts: {techs: 1, endpoints: 22}
 endpoints:
   - url: "/api/accounts/:id/actions"
     method: "GET"
@@ -17,7 +17,17 @@ endpoints:
     params:
       - {name: "org", type: "path"}
       - {name: "team", type: "path"}
+  - url: "/api/orgs/:org/teams/:team"
+    method: "GET"
+    params:
+      - {name: "org", type: "path"}
+      - {name: "team", type: "path"}
   - url: "/api/mix/:lat-:lng/"
+    method: "GET"
+    params:
+      - {name: "lat", type: "path"}
+      - {name: "lng", type: "path"}
+  - url: "/api/mix/:lat-:lng"
     method: "GET"
     params:
       - {name: "lat", type: "path"}
@@ -26,11 +36,21 @@ endpoints:
     method: "GET"
     params:
       - {name: "tenant", type: "path"}
+  - url: "/api/:tenant"
+    method: "GET"
+    params:
+      - {name: "tenant", type: "path"}
   - url: "/api/odd/a:b/"
     method: "GET"
     params:
       - {name: "b", type: "path"}
+  - url: "/api/odd/a:b"
+    method: "GET"
+    params:
+      - {name: "b", type: "path"}
   - url: "/v2/_lit/"
+    method: "GET"
+  - url: "/v2/_lit"
     method: "GET"
   - url: "/ping"
     method: "GET"

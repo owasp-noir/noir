@@ -65,7 +65,7 @@ module Analyzer::VB
               mvc_templates[scope] ||= template
             end
           else
-            emit(file, line, "GET", render(template, "", "", nil), [] of {String, String?})
+            @result << build_endpoint(file, line, "GET", render(template, "", "", nil), [] of {String, String?})
           end
         end
       end
@@ -88,9 +88,14 @@ module Analyzer::VB
       !CSharp::Common.csharp_test_path?(base_relative_path(path))
     end
 
+    # Consume quoted VB strings before trying a request expression so
+    # embedded examples cannot supply a field.
+    REQUEST_FIELD = /"(?:""|[^"])*"|(?<![\w.])Request\s*\.\s*(Form|QueryString|Headers)\s*(?:\.\s*(?:Get|Item)\s*)?\(\s*"([^"]+)"\s*\)/i
+
     private def analyze_controllers(file : String, stmts : Array({String, Int32}), api_template : String, mvc_template : String)
       scopes = [] of ControllerScope?
       pending = [] of String
+      active = [] of Endpoint
 
       stmts.each do |text, line|
         while m = LEADING_ATTR.match(text)
@@ -101,6 +106,20 @@ module Analyzer::VB
         attrs = pending.join(", ")
         pending.clear
 
+        if text.matches?(/\AEnd\s+(?:Function|Sub|Class)\b/i) || text.matches?(METHOD_RE)
+          active.clear
+        elsif !active.empty?
+          text.scan(REQUEST_FIELD) do |read|
+            next unless collection = read[1]?
+            kind = case collection.downcase
+                   when "form"    then "form"
+                   when "headers" then "header"
+                   else                "query"
+                   end
+            active.each(&.push_param(Param.new(read[2], "", kind)))
+          end
+        end
+
         if m = CLASS_RE.match(text)
           name = m[1]
           scopes << (name.downcase.ends_with?("controller") ? classify(name, attrs, text, stmts, line) : nil)
@@ -110,7 +129,10 @@ module Analyzer::VB
           next if m[1].matches?(NON_PUBLIC_RE) || m[2].compare("New", case_insensitive: true) == 0
           next if attrs.matches?(/\bNonAction\b/i)
           action = attrs.match(ACTION_NAME_RE).try(&.[1]) || m[2]
-          emit_action(file, line, scope, action, text, attrs, scope.webapi ? api_template : mvc_template)
+          emit_action(file, line, scope, action, text, attrs, scope.webapi ? api_template : mvc_template) do |endpoint|
+            active << endpoint
+            @result << endpoint
+          end
         end
       end
     end
@@ -126,7 +148,7 @@ module Analyzer::VB
       ControllerScope.new(name, attrs, base.matches?(/ApiController\z/i))
     end
 
-    private def emit_action(file, line, scope, action, text, attrs, template)
+    private def emit_action(file, line, scope, action, text, attrs, template, &)
       controller = scope.name.sub(/controller\z/i, "")
       params = parse_params(text)
       prefix = scope.attrs.match(ROUTE_ATTR_RE).try(&.[1])
@@ -154,12 +176,12 @@ module Analyzer::VB
                 else
                   render(template, controller, action, params.map(&.[0].downcase).to_set)
                 end
-          emit(file, line, verb, url, params)
+          yield build_endpoint(file, line, verb, url, params)
         end
       end
     end
 
-    private def emit(file, line, verb, url, params : Array({String, String?}))
+    private def build_endpoint(file, line, verb, url, params : Array({String, String?}))
       path_params = url.scan(PLACEHOLDER_RE).map(&.[1].downcase).to_set
       endpoint = Endpoint.new(url, verb, Details.new(PathInfo.new(file, line)))
       params.each do |name, binding|
@@ -171,7 +193,7 @@ module Analyzer::VB
         next if params.any? { |p| p[0].downcase == name }
         endpoint.params << Param.new(name, "", "path")
       end
-      @result << endpoint
+      endpoint
     end
 
     # `{name, binding}` per bindable parameter of the signature.

@@ -70,15 +70,16 @@ module Noir
       @mutex.synchronize { @modules[path] = parsed }
     end
 
-    private def expand(path : String, name : String, active : Set(Symbol), memo : Hash(Symbol, Array(String))) : Array(String)?
+    private def expand(path : String, name : String, active : Set(Symbol), memo : Hash(Symbol, Array(String)), factory : Bool = false) : Array(String)?
       file, local = local_symbol(path, name, Set(Symbol).new) || return
-      key = {file, local}
+      key = {file, factory ? "#{local}()" : local}
       if cached = memo[key]?
         return cached
       end
       return if active.size >= 64 || !active.add?(key)
       begin
-        shape = read_module(file).declarations[local]? || return
+        table = read_module(file)
+        shape = (factory ? table.factories : table.declarations)[local]? || return
         fields = fields_for_shape(shape, file, active, memo) || return
         memo[key] = fields
       ensure
@@ -93,7 +94,11 @@ module Noir
       end
       fields = shape.fields.dup
       shape.bases.each do |base|
-        inherited = expand(file, base.name, active, memo) || return
+        inherited = expand(file, base.name, active, memo, base.factory)
+        if !inherited && (fallback = base.fallback)
+          inherited = fields_for_shape(fallback, file, active, memo)
+        end
+        return unless inherited
         if pick = base.pick
           inherited &= pick
         end
@@ -104,7 +109,7 @@ module Noir
 
     private def local_symbol(path : String, name : String, visited : Set(Symbol)) : Symbol?
       table = read_module(path)
-      return {path, name} if table.declarations.has_key?(name) || table.wrappers.has_key?(name) || table.enums.has_key?(name)
+      return {path, name} if table.declarations.has_key?(name) || table.factories.has_key?(name) || table.wrappers.has_key?(name) || table.enums.has_key?(name)
       root, _, member = name.partition('.')
       binding = table.imports[root]? || return
       target = binding.source.try { |src| JSHandlerResolver.resolve_specifier(path, src) } || return

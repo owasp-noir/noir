@@ -34,6 +34,17 @@ module Analyzer::Apex
     WEBSERVICE_RE      = /\bwebservice\b/i
     WITHOUT_SHARING_RE = /\bwithout\s+sharing\b/i
 
+    REQUEST_ALIAS = /\bRestRequest\s+(\w+)\s*=\s*RestContext\s*\.\s*request\s*;/i
+    BODY_READ     = /(?<![\w.])(RestContext\s*\.\s*request|\w+)\s*\.\s*requestBody\b(?!\s*=(?!=))/i
+
+    # Apex binds named arguments automatically, but a no-argument action
+    # can also consume the entire payload as a Blob.
+    private def reads_body?(body : String) : Bool
+      code = Noir::CComments.strip(body, quotes: "'", mask_literals: true)
+      aliases = code.scan(REQUEST_ALIAS).map(&.[1].downcase)
+      code.scan(BODY_READ).any? { |read| read[1].includes?('.') || aliases.includes?(read[1].downcase) }
+    end
+
     def analyze
       ordered_scan_files(get_files_by_extension(".cls")) { |path| analyze_file(path) }.each { |endpoints| @result.concat(endpoints) }
       @result
@@ -57,6 +68,9 @@ module Analyzer::Apex
 
         if rest_base && (verb = member.annotations.compact_map { |a| REST_VERBS[a]? }.first?)
           params = BODYLESS.includes?(verb) ? [] of Param : member.args.map { |arg| Param.new(arg, "", "json") }
+          if params.empty? && !BODYLESS.includes?(verb) && reads_body?(member.body)
+            params << Param.new("body", "", "body")
+          end
           member.body.scan(QUERY_READ_RE) { |m| params << Param.new(m[1], "", "query") }
           member.body.scan(HEADER_READ_RE) { |m| params << Param.new(m[1], "", "header") }
           endpoints << Endpoint.new(rest_base, verb, unique_params(params), details)

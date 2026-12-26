@@ -1,0 +1,41 @@
+fixture: fixtures/ruby/rails_canonical_actions/
+counts: {techs: 1, endpoints: 9}
+endpoints:
+  - url: "/groups/:group_id/members"
+    method: "GET"
+    params:
+      - {name: "group_id", type: "path"}
+  - url: "/groups/:group_id/members"
+    method: "POST"
+    params:
+      - {name: "group_id", type: "path"}
+  - url: "/groups/:group_id/members"
+    method: "DELETE"
+    params:
+      - {name: "group_id", type: "path"}
+  - url: "/groups/:group_id/members"
+    method: "PATCH"
+    params:
+      - {name: "group_id", type: "path"}
+      - {name: "roles", type: "form"}
+  - url: "/groups/:group_id/members/search"
+    method: "GET"
+    params:
+      - {name: "group_id", type: "path"}
+  - url: "/groups/:group_id/members/:id"
+    method: "GET"
+    params:
+      - {name: "group_id", type: "path"}
+      - {name: "id", type: "path"}
+  - url: "/groups/:group_id/members/:id/replace"
+    method: "PUT"
+    params:
+      - {name: "group_id", type: "path"}
+      - {name: "id", type: "path"}
+      - {name: "roles", type: "form"}
+  - url: "/groups/:group_id/members/destroy"
+    method: "DELETE"
+    params:
+      - {name: "group_id", type: "path"}
+  - url: "/profile"
+    method: "PATCH"

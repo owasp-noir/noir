@@ -86,11 +86,14 @@ module Analyzer::Python
     end
 
     private def handler_request_params(lines : Array(::String), method : ::String, path : ::String? = nil) : Array(Param)
+      get_filtered_params(method, extract_request_params(scoped_handler_lines(lines, method), method, path))
+    end
+
+    private def scoped_handler_lines(lines : Array(::String), method : ::String) : Array(::String)
       code_lines = lines.map do |line|
         line.includes?('#') ? strip_python_comment(line) : line
       end
-      scoped = Noir::PythonMethodGuard.lines_for(code_lines, method)
-      get_filtered_params(method, extract_request_params(scoped, method, path))
+      Noir::PythonMethodGuard.lines_for(code_lines, method)
     end
 
     private def extract_request_params(lines : Array(::String), method : ::String, path : ::String?) : Array(Param)

@@ -207,3 +207,50 @@ describe Noir::TreeSitterElysiaExtractor do
     ].sort)
   end
 end
+
+describe "Elysia handler request bindings" do
+  it "only reads members of the handler context and ignores shadowed parameters" do
+    source = <<-TS
+      new Elysia().get('/lookup', (ctx: Context) => {
+        const other = {query: {fake: 1}, body: 'no'};
+        const read = (ctx: Other) => ctx.query.shadow;
+        const saved = () => ctx['headers']?.['x-id'];
+        return [other.query.fake, other.body, ctx.query?.real, ctx.query.user.name, saved()];
+      });
+      TS
+    route = Noir::TreeSitterElysiaExtractor.extract_routes(source, path: "app.ts").first
+    route.query_params.should eq(["real", "user"])
+    route.header_params.should eq(["x-id"])
+    route.has_body?.should be_false
+  end
+
+  it "follows renamed and nested destructuring and stops after reassignment" do
+    source = <<-JS
+      new Elysia().post('/alias', ({query: q, cookie: {session: s}, body: data}) => {
+        let fields = q;
+        const page = fields.page;
+        fields = other;
+        return [data, s.value, q['term'], fields.fake, query.unrelated];
+      });
+      JS
+    route = Noir::TreeSitterElysiaExtractor.extract_routes(source).first
+    route.query_params.should eq(["page", "term"])
+    route.cookie_params.should eq(["session"])
+    route.has_body?.should be_true
+  end
+
+  it "keeps reads in defaults and computed keys while ignoring shadowed catch parameters" do
+    source = <<-JS
+      new Elysia().get('/fallback', ctx => {
+        const fields = ctx.query ?? {};
+        const { limit = ctx.headers['x-limit'], ['sort']: order } = fields;
+        for (const ctx of list) log(ctx.query.unrelated);
+        try { return ctx.query[ctx.headers['x-field']]; }
+        catch (ctx) { return ctx.query.fake; }
+      });
+      JS
+    route = Noir::TreeSitterElysiaExtractor.extract_routes(source).first
+    route.query_params.should eq(["limit", "sort"])
+    route.header_params.should eq(["x-limit", "x-field"])
+  end
+end

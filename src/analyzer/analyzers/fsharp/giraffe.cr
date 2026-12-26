@@ -26,12 +26,14 @@ module Analyzer::Fsharp
 
     # Keep the shared route-handler stop matcher precompiled; it is probed
     # for every source line while finding handler bodies.
-    ROUTE_COMBINATOR      = /(?:route(?:Bind|Ci[fx]?|xp?|f)?|subRoute(?:Ci|f)?)\b/
+    ROUTE_COMBINATOR      = /(?:route(?:f?WithExtensions|Bind|Ci[fx]?|xp?|f)?|subRoute(?:Ci|f)?)\b/
     ROUTE_HANDLER_STOP_RE = /\A(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b.*\b#{ROUTE_COMBINATOR}|#{ROUTE_COMBINATOR})/
     # Combinator matchers for the main scan loop below. `\G` (rather than
     # `\A`) anchors each match to the exact byte offset passed to
     # `Regex#match_at_byte_index`, mirroring what `\A` did against a
     # freshly sliced `cleaned[i..]` remainder -- but without the slice.
+    EXTENSIONS_RE            = /\G(routef?WithExtensions)\s+(\(|[A-Za-z_][A-Za-z_0-9'.]*)/
+    EXTENSIONS_PATH_RE       = /\G\s+@?"((?:\\.|[^"\\]|"")+)"/
     SUB_ROUTE_RE             = /\G(subRoute(?:Ci|f)?)\s+@?"((?:\\.|[^"\\]|"")+)"\s*([\(\[])/
     SUB_ROUTE_CHAIN_RE       = /\G(subRoute(?:Ci|f)?)\s+@?"((?:\\.|[^"\\]|"")+)"\s*>=>\s*choose\s*\[/
     SUB_ROUTE_CONST_RE       = /\G(subRoute(?:Ci|f)?)\s+([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*([\(\[])/
@@ -312,6 +314,17 @@ module Analyzer::Fsharp
               i = match_end
               next
             end
+          end
+        end
+
+        # EndpointRouting takes the configuration function before the path.
+        # Skip its entire expression, including any nested calls and strings.
+        if first_char == 'r' && (ext = EXTENSIONS_RE.match_at_byte_index(cleaned, byte_i, options: NO_UTF_CHECK)) && token_boundary?(cleaned, i)
+          after = ext[2] == "(" ? find_matching_paren(cleaned_chars, ext.begin(2)).try(&.+(1)) : ext.end(2)
+          if after && (literal = EXTENSIONS_PATH_RE.match_at_byte_index(cleaned, byte_offsets[after], options: NO_UTF_CHECK))
+            emit_route(path, content, cleaned, method_text, cleaned_chars, i, scope_stack, literal[1], routef: ext[1] == "routefWithExtensions", include_callee: include_callee, newline_offsets: newline_offsets)
+            i = literal.end(0)
+            next
           end
         end
 

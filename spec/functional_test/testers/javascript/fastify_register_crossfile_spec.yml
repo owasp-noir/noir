@@ -8,7 +8,7 @@
 # Only same-file plugins had their prefix applied; every route in a plugin
 # file was reported at its bare path (`/:id` instead of `/api/users/:id`).
 fixture: fixtures/javascript/fastify_register_crossfile/
-counts: {techs: 1, endpoints: 6}
+counts: {techs: 1, endpoints: 15}
 endpoints:
   - url: "/api/status"
     method: "GET"
@@ -18,9 +18,28 @@ endpoints:
       - {name: "id", type: "path"}
   - url: "/api/users/"
     method: "POST"
+  - url: "/api/users"
+    method: "POST"
   - url: "/admin/stats"
     method: "GET"
   - url: "/health"
     method: "GET"
   - url: "/api/auth/config"
     method: "GET"
+  # Only prefixed root routes default to both spellings.
+  - url: "/"
+    method: "GET"
+  - url: "/api/users"
+    method: "GET"
+  - url: "/api/users/"
+    method: "GET"
+  - url: "/api/users/recent/"
+    method: "GET"
+  - url: "/api/users"
+    method: "PUT"
+  - url: "/api/users/"
+    method: "PATCH"
+  - url: "/api/users/"
+    method: "HEAD"
+  - url: "/api/users"
+    method: "DELETE"

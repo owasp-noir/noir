@@ -1,0 +1,9 @@
+asyncapi: 2.6.0
+info: {title: Legacy, version: '1.0'}
+servers:
+  main: {protocol: kafka}
+channels:
+  legacy:
+    publish:
+      message:
+        $ref: parts/messages.yaml#/change

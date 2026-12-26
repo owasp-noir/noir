@@ -25,6 +25,7 @@ async fn main() {
 
     // An inline prefix over inline alternatives.
     let v2 = warp::path("v2").and(
+        /* alternatives */
         warp::path("items").and(warp::get()).map(|| "items")
             .or(warp::path("tags").and(warp::delete()).map(|| "tags")),
     );

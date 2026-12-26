@@ -33,6 +33,8 @@ expected_endpoints = [
   ]),
   Endpoint.new("/loose", "POST", [Param.new("kind", "", "json"), Param.new("body", "", "json")]),
   Endpoint.new("/generic", "POST", [Param.new("body", "", "json")]),
+  Endpoint.new("/lookup", "GET", [Param.new("term", "", "query")]),
+  Endpoint.new("/preview", "GET", [Param.new("term", "", "query")]),
   Endpoint.new("/capabilities", "GET"),
 ]
 
@@ -46,6 +48,9 @@ it "resolves cross-crate handlers and reads extractor types by their definition"
   base = "./spec/functional_test/fixtures/rust/axum_crossfile_handler"
   by_key = tester.app.endpoints.to_h { |ep| {"#{ep.method} #{ep.url}", ep} }
   by_key["GET /capabilities"].handler.should eq(Handler.new("get", "#{base}/domain/src/caps/axum.rs", 3))
+  # The re-exported function `lookup` shares its name with its module.
+  by_key["GET /lookup"].handler.should eq(Handler.new("lookup", "#{base}/domain/src/lookup.rs", 8))
+  by_key["GET /preview"].handler.should eq(Handler.new("preview", "#{base}/domain/src/lookup.rs", 9))
   login = Handler.new("login", "#{base}/server/src/handlers.rs", 18)
   by_key["POST /login"].handler.should eq(login)
   by_key["POST /signin"].handler.should eq(login)

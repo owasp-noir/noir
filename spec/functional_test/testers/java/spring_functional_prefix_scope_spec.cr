@@ -9,6 +9,11 @@ require "../../func_spec.cr"
 # keeps the route unprefixed and marks it unresolved; a pattern-less verb
 # under it, or under no prefix at all, is not reported.
 expected_endpoints = [
+  Endpoint.new("/local/한글", "GET", [Param.new("term", "", "query")]),
+  Endpoint.new("/local/one", "GET", [Param.new("first", "", "query")]),
+  Endpoint.new("/local/two", "GET", [Param.new("second", "", "query")]),
+  Endpoint.new("/documented", "GET"),
+  Endpoint.new("/documented", "POST"),
   Endpoint.new("/catalog/{sku}", "GET", [Param.new("sku", "", "path")]),
   Endpoint.new("/catalog", "GET"),
   Endpoint.new("/catalog", "POST"),
@@ -53,6 +58,16 @@ tester = FunctionalTester.new("fixtures/java/spring_functional_prefix_scope/", {
 tester.perform_tests
 
 describe "spring functional prefix scopes", tags: "functional" do
+  it "binds this::handler to the declaring router after predicates and multibyte text" do
+    routes = tester.app.endpoints.to_h { |ep| {ep.url, ep} }
+    routes["/local/한글"].handler.try(&.name).should eq("LocalRoutes.search")
+    routes["/local/one"].handler.try(&.name).should eq("LocalRoutes.show")
+    routes["/local/two"].handler.try(&.name).should eq("SecondRoutes.show")
+    routes["/local/two"].handler.try(&.line).should eq(36)
+    documented = tester.app.endpoints.select(&.url.==("/documented")).to_h { |ep| {ep.method, ep.handler.try(&.name)} }
+    documented.should eq({"GET" => "DocumentedRoutes.list", "POST" => "DocumentedRoutes.add"})
+  end
+
   it "reports no unprefixed or catch-all route" do
     urls = tester.endpoints.map { |ep| "#{ep.method} #{ep.url}" }
     ["GET /", "POST /", "PUT /", "GET /{slug}", "GET /stores/{store}", "GET /racks/{rack}",

@@ -447,6 +447,108 @@ describe "Ruby route gaps" do
     find_ep(endpoints, "GET", "/challenge/:id").handler.try(&.path).to_s.should end_with("extra/app/controllers/domains_controller.rb")
   end
 
+  it "keeps callback path evidence when the action reads the same key and skips unreachable fallbacks" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"          => RAILS_GEMFILE,
+      "config/routes.rb" => <<-RUBY,
+        Rails.application.routes.draw do
+          get 'sites/:id', to: 'sites#show'
+          get 'manage', to: 'sites#edit'
+          get 'reports/:site_id', to: 'reports#show'
+        end
+        RUBY
+      "app/controllers/sites_controller.rb" => <<-RUBY,
+        class SitesController < ApplicationController
+          before_action :set_site
+
+          def show
+            render_site(params[:id])
+          end
+
+          def edit; end
+
+          private
+
+          def set_site
+            @site = Site.find(params[:id] || params[:site_id] || current_site)
+            @label = params[:id] || params[:label]
+            log(params[:label])
+          end
+        end
+        RUBY
+    })
+
+    show = find_ep(endpoints, "GET", "/sites/:id")
+    param_names(show, "path").should eq(%w[id])
+    param_names(show, "query").should eq(%w[label])
+    param_names(find_ep(endpoints, "GET", "/manage"), "query").should eq(%w[label site_id])
+    endpoints.each { |endpoint| endpoint.params.each(&.tags.should(be_empty)) }
+  end
+
+  it "limits short-circuited callback reads to the named action while retaining independent reads" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"          => RAILS_GEMFILE,
+      "config/routes.rb" => <<-RUBY,
+        Rails.application.routes.draw do
+          get 'posts', to: 'posts#index'
+          get 'search', to: 'posts#search'
+        end
+        RUBY
+      "app/controllers/posts_controller.rb" => <<-RUBY,
+        class PostsController < ApplicationController
+          before_action :paginate
+
+          def index; end
+          def search; end
+
+          def paginate
+            if action_name == 'index' && params[:author].present? && params[:state] == 'all' && params[:limit].blank?
+              return
+            end
+            log(params[:limit])
+            action_name == selected_action && log(params[:fallback])
+          end
+        end
+        RUBY
+    })
+
+    param_names(find_ep(endpoints, "GET", "/posts"), "query").should eq(%w[author fallback limit state])
+    param_names(find_ep(endpoints, "GET", "/search"), "query").should eq(%w[fallback limit])
+  end
+
+  it "uses the routed controller's JSON format for callback params from a concern" do
+    endpoints = scan_ruby_tree({
+      "Gemfile"          => RAILS_GEMFILE,
+      "config/routes.rb" => <<-RUBY,
+        Rails.application.routes.draw do
+          post 'messages', to: 'messages#create'
+          get 'teams/:team_id', to: 'teams#show'
+        end
+        RUBY
+      "app/controllers/concerns/assignment.rb" => <<-RUBY,
+        module Assignment
+          def check_team
+            Team.find(params[:team_id])
+          end
+        end
+        RUBY
+      "app/controllers/messages_controller.rb" => <<-RUBY,
+        class MessagesController < ApplicationController
+          include Assignment
+          before_action :check_team
+
+          def create
+            render json: Message.create!(text: params[:text])
+          end
+        end
+        RUBY
+    })
+
+    create = find_ep(endpoints, "POST", "/messages")
+    param_names(create, "json").should eq(%w[team_id text])
+    param_names(create, "form").should be_empty
+  end
+
   it "attributes Rails params to the methods an action really calls, and callback reads to the routes they serve" do
     endpoints = scan_ruby_tree({
       "Gemfile"          => RAILS_GEMFILE,
@@ -461,6 +563,7 @@ describe "Ruby route gaps" do
             resources :notes, only: [:create, :show]
           end
           get 'pages', to: 'pages#index'
+          get 'themes/:theme', to: 'themes#show'
         end
         RUBY
       "app/controllers/profiles_controller.rb" => <<-RUBY,

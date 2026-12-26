@@ -57,6 +57,7 @@ module Analyzer::Aspnet
 
     CS_REQUEST_ALIAS_RE       = /\b(?:var|[\w.<>?\[\]]+)\s+(\w+)\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|\r?\n|\z)/
     VB_REQUEST_ALIAS_RE       = /\b(?:Dim|Private|Public|Friend)\s+(\w+)(?:\s+As\s+[\w.]+)?\s*=\s*(?:[\w.]+\s*\.\s*)*Request\b[ \t]*(?=;|:|\r?\n|\z)/i
+    QUERY_ATTRIBUTE_RE        = /\[\s*(?:System\.Web\.ModelBinding\.)?QueryString(?:Attribute)?\s*\(\s*"([^"]+)"\s*\)\s*\]/
     REQUEST_READ_CANDIDATE_RE = /\b(?:QueryString|Form|ServerVariables|Params|Cookies|Headers)\s*[\(\[]|\bRequest\s*[\(\[]/i
 
     # `Params` / `Cookies` / `Headers` are ordinary member names — mail
@@ -349,10 +350,19 @@ module Analyzer::Aspnet
       content = content.gsub(VB_REM_LINE_RE, " ") if vb_source
       offsets = Noir::CharOffsets.new(content) if csharp_source || vb_source
       vb_spans = vb_string_spans(content, offsets) if vb_source && offsets
-      csharp_lexer = if csharp_source && content.matches?(REQUEST_READ_CANDIDATE_RE)
+      csharp_lexer = if csharp_source && (content.matches?(REQUEST_READ_CANDIDATE_RE) || content.includes?("QueryString"))
                        Noir::CSharpLexer.new(content)
                      end
       aliases = request_aliases(scan_path, content, csharp_lexer, offsets, vb_spans)
+
+      # WebForms model binding can name a query key on a method
+      # parameter without any explicit Request.QueryString access.
+      if csharp_source
+        content.scan(QUERY_ATTRIBUTE_RE) do |match|
+          next unless source_match?(csharp_lexer, offsets, vb_spans, match)
+          record_collection_read("querystring", match[1], buckets) unless skip_field?(match[1])
+        end
+      end
 
       content.scan(ALIASED_COLLECTION_RE) do |match|
         next unless source_match?(csharp_lexer, offsets, vb_spans, match)

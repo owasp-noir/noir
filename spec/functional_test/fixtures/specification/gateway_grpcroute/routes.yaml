@@ -1,0 +1,20 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: "GRPCRoute"
+metadata: {name: books}
+spec:
+  hostnames: [books.example.com]
+  rules:
+    - matches:
+        - method: {service: books.v1.Library, method: Read}
+          headers: [{name: x-version, value: canary}]
+        - method: {service: books.v1.Index}
+        - method: {method: List}
+      backendRefs: [{name: books, port: 50051}]
+    - backendRefs: [{name: fallback, port: 50051}]
+---
+apiVersion: other.example/v1
+kind: GRPCRoute
+spec:
+  rules:
+    - matches:
+        - method: {service: wrong.Group, method: Ignore}

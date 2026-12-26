@@ -1,5 +1,5 @@
 fixture: fixtures/r/plumber/
-counts: {techs: 1, endpoints: 9}
+counts: {techs: 1, endpoints: 11}
 endpoints:
   # roxygen `@param <name> <description>` — the trailing text is the
   # parameter's description, not a default value.
@@ -29,6 +29,7 @@ endpoints:
     method: "POST"
     params:
       - {name: "key", type: "path"}
+      - {name: "value", type: "body"}
   - url: "/direct"
     method: "GET"
   - url: "/resource/:resource_id"
@@ -41,3 +42,12 @@ endpoints:
     method: "GET"
     params:
       - {name: "term", type: "query"}
+  - url: "/total"
+    method: "GET"
+    params:
+      - {name: "num", type: "query"}
+  - url: "/notes/:id"
+    method: "POST"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "text", type: "body"}

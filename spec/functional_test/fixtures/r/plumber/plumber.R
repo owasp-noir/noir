@@ -35,6 +35,12 @@ pr() %>%
   })
 
 r <- pr()
+example <- 'pr_get(path = "/example", handler = function(fake) {})'
+total <- function(num, req, res, ...) sum(num)
+r$handle("GET", "/total", total)
+pr_post(path = "/notes/<id>",
+        handler = function(id, text, res) { text })
+
 r$get("/direct", function() {
   "Direct GET"
 })

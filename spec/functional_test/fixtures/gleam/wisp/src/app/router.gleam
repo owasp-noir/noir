@@ -26,6 +26,9 @@ pub fn handle_request(req: Request) -> Response {
 
     ["static", ..] -> wisp.serve_static(req, under: "/static", from: "priv")
 
+    ["bad-request"] -> wisp.bad_request()
+    ["unavailable"] -> wisp.internal_server_error()
+    ["hidden", ..] -> wisp.bad_request()
     _ -> wisp.not_found()
   }
 }

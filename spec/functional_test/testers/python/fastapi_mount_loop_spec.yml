@@ -1,0 +1,13 @@
+fixture: fixtures/python/fastapi_mount_loop/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /v1/titles/{isbn}
+    method: GET
+    params:
+      - {name: isbn, type: path}
+  - url: /v2/titles/{isbn}
+    method: GET
+    params:
+      - {name: isbn, type: path}
+  - url: /events/feed
+    method: GET

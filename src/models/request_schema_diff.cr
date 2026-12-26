@@ -14,6 +14,8 @@ module Noir::RequestSchemaDiff
 
     getter required : Bool?
     getter data_type : String?
+    getter nullable : Bool?
+    getter types : Array(String)?
     @[JSON::Field(key: "enum")]
     @[YAML::Field(key: "enum")]
     getter enum_values : Array(ParamSchema::Scalar)?
@@ -21,6 +23,8 @@ module Noir::RequestSchemaDiff
     def initialize(@required : Bool?, schema : ParamSchema?)
       @data_type = schema.try(&.data_type)
       @enum_values = schema.try(&.enum_values)
+      @nullable = schema.try(&.nullable)
+      @types = schema.try(&.types)
     end
   end
 
@@ -133,7 +137,8 @@ module Noir::RequestSchemaDiff
   # A known restriction wins over missing information on another axis.
   private def classify(before : Constraints, after : Constraints) : String?
     required_changed = before.required != after.required
-    type_changed = before.data_type != after.data_type
+    type_changed = before.data_type != after.data_type || before.types != after.types
+    null_changed = (before.nullable == true) != (after.nullable == true)
     old = before.enum_values
     current = after.enum_values
     enum_changed = old != current
@@ -141,13 +146,14 @@ module Noir::RequestSchemaDiff
       return "breaking" unless (old - current).empty?
       enum_changed = !(current - old).empty?
     end
-    return unless required_changed || type_changed || enum_changed
+    return unless required_changed || type_changed || enum_changed || null_changed
+    return "breaking" if null_changed && before.nullable && after.data_type && after.data_type != "null"
 
     return "breaking" if before.required == false && after.required == true
     if type_changed && before.data_type && after.data_type
       return "breaking" unless accepts_old_type?(before, after)
     end
-    if current && !old && before.data_type
+    if current && !old && before.data_type && before.data_type != "null"
       # Adding an enum limits a known type, except when it still covers
       # every possible boolean value.
       return "breaking" unless before.data_type == "boolean" && current.includes?(true) && current.includes?(false)
@@ -158,6 +164,14 @@ module Noir::RequestSchemaDiff
   end
 
   private def accepts_old_type?(before : Constraints, after : Constraints) : Bool
+    # Null-only schemas have no non-null alternatives to check.
+    return after.nullable == true if before.data_type == "null"
+    if before.types || after.types
+      accepted = after.types || [after.data_type]
+      return (before.types || [before.data_type]).all? do |type|
+        accepted.includes?(type) || (type == "integer" && accepted.includes?("number"))
+      end
+    end
     # Integer values remain valid numbers. Narrowing a number to integer
     # also preserves an existing enum made up entirely of whole numbers.
     return true if before.data_type == "integer" && after.data_type == "number"

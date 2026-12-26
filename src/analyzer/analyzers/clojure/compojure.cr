@@ -374,15 +374,22 @@ module Analyzer::Clojure
         endpoint.push_param(Param.new(name, "", "path"))
       end
 
+      body_start = route_body_start(source, path_end + 1, form_end)
       if binding = extract_binding(source, path_end + 1, form_end)
-        extract_query_param_names(binding, path_param_names).each do |name|
+        names = if binding.starts_with?('{')
+                  extract_keys_from_map(binding, source, body_start, form_end)
+                else
+                  extract_query_param_names(binding)
+                end
+        names.each do |name|
+          next if path_param_names.includes?(name)
           endpoint.push_param(Param.new(name, "", "query"))
         end
       end
 
       # compojure-api routes declare typed params via `:query-params`/etc.
       # directives in the body rather than the binding vector.
-      extract_restructuring_params(source, route_body_start(source, path_end + 1, form_end), form_end, endpoint)
+      extract_restructuring_params(source, body_start, form_end, endpoint)
 
       attach_route_callees(endpoint, source, path_end + 1, form_end, path, line_index) if include_callee
 
@@ -656,13 +663,10 @@ module Analyzer::Clojure
       route_path.gsub(/(:[A-Za-z_][\w\-]*)\{[^{}]*\}/, "\\1")
     end
 
-    private def extract_query_param_names(binding : String, path_param_names : Array(String)) : Array(String)
-      # `{:keys [...]}` style request-map destructuring — extract keys directly.
-      return extract_keys_from_map(binding, path_param_names) if binding.starts_with?('{')
+    private def extract_query_param_names(binding : String) : Array(String)
       return [] of String if !binding.starts_with?('[')
 
       names = [] of String
-      path_param_set = path_param_names.to_set
       inner = binding[1...binding.size - 1]
 
       # `:as`/`:or` followed by a `{...}` block bind/default the whole
@@ -708,7 +712,6 @@ module Analyzer::Clojure
           next
         end
 
-        next if path_param_set.includes?(token)
         next if names.includes?(token)
         names << token
       end
@@ -722,7 +725,6 @@ module Analyzer::Clojure
       end
 
       embedded_keys.each do |key|
-        next if path_param_set.includes?(key)
         next if names.includes?(key)
         names << key
       end
@@ -730,13 +732,59 @@ module Analyzer::Clojure
       names
     end
 
-    private def extract_keys_from_map(binding : String, path_param_names : Array(String)) : Array(String)
+    RING_KEYS = Set{"params", "flash", "session", "headers", "cookies", "query-params", "form-params",
+                    "route-params", "multipart-params", "request-method", "uri", "query-string", "scheme",
+                    "server-name", "server-port", "remote-addr", "content-type", "content-length"}
+
+    # The outer map destructures the Ring request. Only filter metadata
+    # there: {{:keys [session]} :params} really does bind a field named session.
+    private def extract_keys_from_map(binding : String, source : String, body_start : Int32, form_end : Int32) : Array(String)
       names = [] of String
-      path_param_set = path_param_names.to_set
-      extract_destructured_keys(binding).each do |key|
-        next if path_param_set.includes?(key)
-        next if names.includes?(key)
-        names << key
+      binding = Noir::ClojureScanner.mask_code(binding)
+      limit = binding.bytesize - 1
+      i = 1
+      while i < limit
+        key, after_key = Noir::ClojureScanner.read_form_token(binding, i, limit)
+        break if key.empty?
+        value, i = Noir::ClojureScanner.read_form_token(binding, after_key, limit)
+        break if value.empty?
+        if key.starts_with?('{')
+          if value.in?(":params", ":query-params", ":form-params", ":route-params")
+            names.concat(extract_destructured_keys(key))
+          end
+        elsif value.starts_with?('[')
+          keys = extract_destructured_keys("#{key} #{value}")
+          if key == ":keys"
+            if keys.includes?("params") && body_start < form_end
+              body = Noir::ClojureScanner.mask_code(source.byte_slice(body_start, form_end - body_start))
+              names.concat(read_params_keys(body))
+            end
+            keys.reject! { |name| RING_KEYS.includes?(name) }
+          end
+          names.concat(keys)
+        end
+      end
+      names.uniq
+    end
+
+    private def read_params_keys(body : String) : Array(String)
+      names = [] of String
+      # Avoid following a locally rebound params symbol.
+      return names if body.matches?(/\((?:let|fn|loop)\s+\[\s*params\b/)
+      body.scan(/\(\s*:([A-Za-z_][\w\-!?*]*)\s+params\s*\)/) { |m| names << m[1] }
+      body.scan(/\(\s*let\s+\[\s*(\{[^{}]*\})\s+params(?=[\s,\]])/) do |m|
+        names.concat(extract_destructured_keys(m[1]))
+      end
+      # In (-> params (update :page parse) ...), each update reads
+      # its key. Stop at the first step that could replace the map.
+      body.scan(/\(\s*->\s+params(?=[\s,(])/) do |m|
+        i = m.byte_end(0)
+        loop do
+          step, i = Noir::ClojureScanner.read_form_token(body, i, body.bytesize)
+          update = step.match(/\A\(\s*update\s+:([A-Za-z_][\w\-!?*]*)[\s,]/)
+          break unless update
+          names << update[1]
+        end
       end
       names
     end

@@ -40,6 +40,15 @@ main = scotty 3000 $ do
 
   get "/search" listMatches
 
+  get "/missing" $ do
+    _ <- pathParam "undeclared" :: ActionM Int
+    term <- queryParam "term"
+    json term
+
+  get (regex "/files/([a-z]+)") $ do
+    name <- captureParam "1"
+    text name
+
 listMatches :: ActionM ()
 listMatches = do
   term <- queryParam "term"

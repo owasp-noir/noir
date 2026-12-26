@@ -2,6 +2,7 @@ require "../models/endpoint"
 require "../utils/c_comments"
 require "../utils/top_level_split"
 require "./go_callee_extractor"
+require "./go_handler_closures"
 require "./go_route_extractor_ts"
 require "./go_struct_fields"
 
@@ -173,7 +174,8 @@ class Noir::GoNamedHandler
 
   # `handler_first`: the handler is the first argument after the path and
   # middleware follows it (Echo's `GET(path, h, m...)`), not the last.
-  def initialize(@content : String, @path : String, routes : Array(Noir::TreeSitterGoRouteExtractor::Route), scope : Scope? = nil, @handler_first : Bool = false, middleware_index : Noir::TreeSitterGoRouteExtractor::MiddlewareIndex? = nil)
+  def initialize(@content : String, @path : String, routes : Array(Noir::TreeSitterGoRouteExtractor::Route), scope : Scope? = nil, @handler_first : Bool = false, middleware_index : Noir::TreeSitterGoRouteExtractor::MiddlewareIndex? = nil,
+                 @closures : Noir::GoHandlerClosures::Index? = nil)
     content = @content
     path = @path
     return if routes.empty?
@@ -735,7 +737,11 @@ class Noir::GoNamedHandler
   def handler_for(route : Noir::TreeSitterGoRouteExtractor::Route) : Handler?
     name = primary_arg(route) || return
     route_key = {route.offset, name}
-    if bound = @bound[{route.offset, name}]?
+    if closure = @closures.try(&.[route_key]?)
+      @heuristic_routes << route_key
+      return Handler.new(name, @path, closure.row + 1)
+    end
+    if bound = @bound[route_key]?
       name = bound
     end
     if name.matches?(CLOSURE_HANDLER)
@@ -753,7 +759,7 @@ class Noir::GoNamedHandler
       end
       return Handler.new(@handler_names[name]? || name, key[0], (@closure_rows[name]? || key[1]) + 1)
     end
-    if name.matches?(/\A[A-Za-z_]\w*\z/) && (row = local_closure_row(name, route.line))
+    if !@closures && name.matches?(/\A[A-Za-z_]\w*\z/) && (row = local_closure_row(name, route.line))
       @heuristic_routes << route_key
       Handler.new(name, @path, row + 1)
     end
@@ -838,9 +844,15 @@ class Noir::GoNamedHandler
     end
   end
 
+  def registration_args(route : Noir::TreeSitterGoRouteExtractor::Route) : Array(String)
+    closures = @closures
+    return route.handler_args if !closures || closures.empty?
+    route.handler_args.map { |arg| closures[{route.offset, arg}]?.try(&.source) || arg }
+  end
+
   # The route's handler args behind the middleware it runs after.
   private def handler_args(route : Noir::TreeSitterGoRouteExtractor::Route) : Array(String)
-    args = route.handler_args.map { |arg| @bound[{route.offset, arg.strip}]? || arg }
+    args = registration_args(route).map { |arg| @bound[{route.offset, arg.strip}]? || arg }
     mw = @middleware[{route.line, route.router_name}]?
     mw ? mw + args : args
   end
@@ -853,6 +865,7 @@ class Noir::GoNamedHandler
   private def mark_middleware_keys(routes : Array(Noir::TreeSitterGoRouteExtractor::Route))
     routes.each do |route|
       primary = primary_arg(route).try(&.strip)
+      primary = @closures.try(&.[{route.offset, primary}]?).try(&.source) || primary if primary
       handler_args(route).each do |arg|
         text = arg.strip
         next if text == primary

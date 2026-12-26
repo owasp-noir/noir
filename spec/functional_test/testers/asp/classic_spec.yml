@@ -28,6 +28,7 @@ endpoints:
   - url: "/login.asp"
     method: "POST"
     params:
+      - {name: "remember", type: "form"}
       - {name: "username", type: "form"}
       - {name: "password", type: "form"}
       - {name: "session", type: "cookie"}

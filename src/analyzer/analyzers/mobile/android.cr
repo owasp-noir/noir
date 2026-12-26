@@ -272,6 +272,8 @@ module Analyzer::Mobile
       hosts = Set(String).new
       paths = Set(String).new
       has_mime_type = false
+      invalid_host = false
+      wildcard_host = false
 
       data_nodes.each do |data|
         has_mime_type = true unless attr(data, "mimeType").nil?
@@ -286,12 +288,22 @@ module Analyzer::Mobile
           # port with no host is ignored), so it is part of the authority.
           port = resolve(attr(data, "port"), strings, placeholders)
           host = "#{host}:#{port}" if port && !port.empty? && !host.empty? && host != "*"
-          hosts << host unless host.empty? || host == "*"
+          if host == "*"
+            wildcard_host = true
+          elsif host.matches?(/[\/?#]/) && !host.matches?(UNRESOLVED_URL_RE)
+            # An authority containing a path/query/fragment delimiter cannot
+            # match a URI host. Never turn the delimiter into part of a URL.
+            invalid_host = true
+          elsif !host.empty?
+            hosts << host
+          end
         end
         norm = normalize_path(data, strings, placeholders)
         paths << norm unless norm.empty?
       end
       return if schemes.empty?
+      # An invalid authority must not widen a custom scheme to every host.
+      return if invalid_host && hosts.empty? && !wildcard_host
 
       data_filter_combos(schemes, hosts, paths, has_mime_type).each do |scheme, host, norm_path|
         web = scheme == "http" || scheme == "https"

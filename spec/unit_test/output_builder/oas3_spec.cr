@@ -606,3 +606,32 @@ describe "OutputBuilderOas3" do
     end
   end
 end
+
+describe "OpenAPI nullable request schemas" do
+  it "uses nullable in 3.0 and JSON Schema type arrays in 3.2" do
+    field = Param.new("measurement", "", "json")
+    field.schema = ParamSchema.new("number", nullable: true, types: %w[number string])
+    child = Param.new("value", "", "json")
+    child.schema = ParamSchema.new("integer")
+    child.required = true
+    meta = Param.new("meta", "", "json")
+    meta.schema = ParamSchema.new("object", properties: [child], nullable: true)
+    %w[POST QUERY].each do |method|
+      builder = OutputBuilderOas3.new(create_test_options)
+      builder.io = IO::Memory.new
+      builder.print([Endpoint.new("/test", method, [field, meta])])
+      doc = JSON.parse(builder.io.to_s)
+      props = doc["paths"]["/test"][method.downcase]["requestBody"]["content"]["application/json"]["schema"]["properties"]
+      props["meta"]["required"].as_a.map(&.as_s).should eq(["value"])
+      if method == "QUERY"
+        props["meta"]["type"].as_a.map(&.as_s).should eq(%w[object null])
+        props["measurement"]["type"].as_a.map(&.as_s).should eq(%w[number string null])
+      else
+        props["meta"]["nullable"].as_bool.should be_true
+        choices = props["measurement"]["anyOf"].as_a
+        choices.map(&.["type"].as_s).should eq(%w[number string])
+        choices.first["nullable"].as_bool.should be_true
+      end
+    end
+  end
+end

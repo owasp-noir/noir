@@ -1,0 +1,163 @@
+require "./js_ts_ast_helpers"
+
+module Noir
+  # Hapi and Elysia expose input containers on the first handler argument.
+  # Follow that binding in the existing tree. A field read ends the chain:
+  # ctx.query.user.name contributes "user" only.
+  class JSHandlerRequestFields
+    include JSTSAstHelpers
+
+    alias TS = TreeSitter
+    alias Node = LibTreeSitter::TSNode
+
+    getter query_params = [] of String
+    getter header_params = [] of String
+    getter cookie_params = [] of String
+    getter? has_body = false
+
+    @bindings = {} of String => Symbol
+
+    def initialize(@source : String, @groups : Hash(String, Symbol), handler : Node?)
+      return unless handler
+      function(handler, :request)
+      @query_params.uniq!
+      @header_params.uniq!
+      @cookie_params.uniq!
+    end
+
+    private def function(node, first = nil) : Nil
+      if single = TS.field(node, "parameter")
+        bind(single, first)
+      elsif params = TS.field(node, "parameters")
+        TS.each_named_arg(params) do |param|
+          bind(param, first)
+          first = nil
+        end
+      end
+      TS.field(node, "body").try { |body| visit(body) }
+    end
+
+    private def text(node)
+      TS.node_text(node, @source)
+    end
+
+    private def literal_key(node) : String?
+      node = TS.unwrap_expression(node)
+      case TS.node_type(node)
+      when "property_identifier", "shorthand_property_identifier_pattern"
+        text(node)
+      when "string", "template_string"
+        TS.each_named_child(node) { |child| return if TS.node_type(child) == "template_substitution" }
+        decode_string(node, @source)
+      end
+    end
+
+    private def member(receiver, key) : Symbol?
+      return unless receiver && key
+      case receiver
+      when :request
+        kind = @groups[key]?
+        return kind unless kind == :body
+        @has_body = true
+      when :query  then @query_params << key
+      when :header then @header_params << key
+      when :cookie then @cookie_params << key
+      end
+      nil
+    end
+
+    # A nil value shadows any outer binding of the same name, including
+    # parameters of callbacks nested inside the handler.
+    private def bind(pattern, value) : Nil
+      TS.descend do
+        case TS.node_type(pattern)
+        when "required_parameter", "optional_parameter", "assignment_pattern", "object_assignment_pattern"
+          inner = TS.field(pattern, "pattern") || TS.field(pattern, "left")
+          default = TS.field(pattern, "right") || TS.field(pattern, "value")
+          visit(default) if default
+          bind(inner, value) if inner
+        when "identifier", "shorthand_property_identifier_pattern"
+          name = text(pattern)
+          if value
+            @bindings[name] = value
+          else
+            @bindings.delete(name)
+          end
+        when "object_pattern"
+          TS.each_named_arg(pattern) do |entry|
+            key = TS.field(entry, "key") || TS.field(entry, "left") || entry
+            if TS.node_type(key) == "computed_property_name"
+              key = TS.first_named_arg(key) || next
+              visit(key)
+            end
+            target = TS.field(entry, "value") || entry
+            bind(target, member(value, literal_key(key)))
+          end
+        when "array_pattern", "rest_pattern"
+          TS.each_named_arg(pattern) { |item| bind(item, nil) }
+        end
+      end
+    end
+
+    private def scoped(&)
+      outer = @bindings
+      begin
+        @bindings = outer.dup
+        yield
+      ensure
+        @bindings = outer
+      end
+    end
+
+    private def visit(node : Node, skip_key = false) : Symbol?
+      TS.descend { read(TS.unwrap_expression(node), skip_key) }
+    end
+
+    private def read(node, skip_key) : Symbol?
+      case TS.node_type(node)
+      when "identifier"
+        return @bindings[text(node)]?
+      when "member_expression", "subscript_expression"
+        receiver = TS.field(node, "object").try { |obj| visit(obj) }
+        property = TS.field(node, "property") || TS.field(node, "index") || return
+        key = literal_key(property)
+        visit(property) unless key
+        return member(receiver, key) unless skip_key
+      when "variable_declarator", "assignment_expression"
+        target = TS.field(node, "name") || TS.field(node, "left") || return
+        value = (TS.field(node, "value") || TS.field(node, "right")).try { |rhs| visit(rhs) }
+        if TS.node_type(target).in?("member_expression", "subscript_expression")
+          visit(target, skip_key: true)
+        else
+          bind(target, value)
+        end
+      when "binary_expression"
+        left = TS.field(node, "left").try { |lhs| visit(lhs) }
+        TS.field(node, "right").try { |rhs| visit(rhs) }
+        return left if TS.field(node, "operator").try { |op| text(op) }.in?("??", "||")
+      when "call_expression"
+        TS.field(node, "function").try { |callee| visit(callee, skip_key: true) }
+        TS.field(node, "arguments").try { |args| visit(args) }
+      when "unary_expression"
+        deleting = TS.field(node, "operator").try { |op| text(op) } == "delete"
+        TS.field(node, "argument").try { |arg| visit(arg, skip_key: deleting) }
+      when "arrow_function", "function_expression", "function_declaration",
+           "generator_function", "generator_function_declaration", "method_definition"
+        scoped { function(node) }
+      when "catch_clause"
+        scoped { function(node) }
+      when "for_in_statement"
+        TS.field(node, "right").try { |rhs| visit(rhs) }
+        scoped do
+          TS.field(node, "left").try { |lhs| bind(lhs, nil) }
+          TS.field(node, "body").try { |body| visit(body) }
+        end
+      when "statement_block"
+        scoped { TS.each_named_child(node) { |child| visit(child) } }
+      else
+        TS.each_named_child(node) { |child| visit(child) }
+      end
+      nil
+    end
+  end
+end

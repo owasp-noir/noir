@@ -64,7 +64,9 @@ module Analyzer::Gleam
     # `_ -> wisp.method_not_allowed([Get, Post])` and
     # `_, _ -> wisp.not_found()` are the fallthrough arms every wisp
     # router ends with. They match a path but serve no endpoint.
-    NON_ROUTE_BODY = /\A\s*(?:wisp\.)?(?:method_not_allowed|not_found|bad_request|unprocessable_entity|internal_server_error|handle_request\s*\(\s*\))/
+    NON_ROUTE_BODY = /\A\s*(?:wisp\.)?(?:method_not_allowed|not_found|handle_request\s*\(\s*\))/
+
+    ERROR_RESPONSE = /\A\s*(?:wisp\.)?(?:bad_request|unprocessable_entity|internal_server_error|entity_too_large)\s*\(/
 
     HTTP_METHODS = {
       "Get"     => "GET",
@@ -82,7 +84,8 @@ module Analyzer::Gleam
     FORM_REGEX   = /wisp\.require_form\s*\(/
     JSON_REGEX   = /wisp\.require_json\s*\(/
     STRING_BODY  = /wisp\.require_(?:string|bit_array)_body\s*\(/
-    COOKIE_REGEX = /wisp\.get_cookie\s*\(\s*[^,]+,\s*"([^"]+)"/
+    COOKIE_REGEX = /wisp\.get_cookie\s*\(\s*[^,]+,\s*(?:"([^"]+)"|([a-z_]\w*))\s*(?=[,)])/
+    COOKIE_CONST = /\A\s*(?:pub\s+)?const\s+([a-z_]\w*)\s*(?::\s*String\s*)?=\s*"([^"]+)"\s*\z/
     # 2-arg `request.get_header(req, "accept")` and the piped 1-arg
     # `|> request.get_header("accept")` are both idiomatic.
     HEADER_REGEX = /\bget_header\s*\(\s*(?:[^,"()]+,\s*)?"([^"]+)"/
@@ -108,6 +111,7 @@ module Analyzer::Gleam
     @module_index = {} of Tuple(String, String) => String
     @functions = {} of String => Hash(String, String)
     @imports = {} of String => Hash(String, String)
+    @constants = {} of String => Hash(String, String)
     @contents = {} of String => String
 
     def analyze
@@ -430,8 +434,7 @@ module Analyzer::Gleam
                          subject : NamedTuple(path: Int32, method: Int32?))
       return if body.strip.matches?(NON_ROUTE_BODY)
 
-      # The handler chain is the same for every alternative of this arm,
-      # and its params are needed either way, so resolve it once.
+      # Resolve the shared handler chain before narrowing multi-verb cases.
       resolved = resolve_handler(body, path, 0)
 
       # `["a"] | ["b"] -> …` is one arm serving two paths.
@@ -443,6 +446,11 @@ module Analyzer::Gleam
         segments = list_pattern_segments(path_pattern)
         next unless segments
 
+        # A fixed path can deliberately serve a 400/413/422/500 response.
+        # Keep ignoring error fallbacks for unconstrained paths.
+        if body.matches?(ERROR_RESPONSE) && !segments.all?(&.strip.starts_with?('"'))
+          next
+        end
         url, path_params = Helper.parse_segments(segments)
 
         methods = [] of String
@@ -466,9 +474,13 @@ module Analyzer::Gleam
 
         methods = ["ANY"] if methods.empty?
 
-        handler_params = resolved.params
-
         methods.each do |method|
+          # Only a multi-verb dispatch needs a second, verb-specific walk.
+          handler_params = if resolved.methods.size > 1
+                             resolve_handler(body, path, 0, only_method: method).params
+                           else
+                             resolved.params
+                           end
           params = path_params.dup
           seen = params.map(&.name).to_set
           handler_params.each do |param|
@@ -494,12 +506,34 @@ module Analyzer::Gleam
       Helper.split_pattern_segments(text[1...-1])
     end
 
+    # Retain shared middleware before/after the case, but follow only
+    # the matching verb's arm when tracing reads in delegate functions.
+    private def method_body(body : String, method : String) : String
+      return body unless body.matches?(METHOD_CASE)
+      lines = body.lines
+      lines.each_with_index do |line, start|
+        next unless line.matches?(METHOD_CASE)
+        finish = block_end_line(lines, start) || next
+        each_arm(lines, start, finish - 1) do |pattern, arm, _|
+          Helper.split_alternatives(pattern).each do |part|
+            token = part.match(METHOD_TOKEN) || next
+            if HTTP_METHODS[token[1]]? == method
+              return (lines[0...start] + [arm] + lines[(finish + 1)..]).join("\n")
+            end
+          end
+        end
+      end
+      body
+    end
+
     private def resolve_handler(body : String,
                                 path : String,
                                 depth : Int32,
-                                visited : Set(Tuple(String, String)) = Set(Tuple(String, String)).new) : Resolved
+                                visited : Set(Tuple(String, String)) = Set(Tuple(String, String)).new,
+                                only_method : String? = nil) : Resolved
       methods = [] of String
-      params = extract_params(body)
+      body = method_body(body, only_method) if only_method
+      params = extract_params(body, path)
       seen = Set(String).new
       mount = false
 
@@ -516,7 +550,7 @@ module Analyzer::Gleam
 
           next unless visited.add?({target_path, target_name})
 
-          nested = resolve_handler(target_body, target_path, depth + 1, visited)
+          nested = resolve_handler(target_body, target_path, depth + 1, visited, only_method)
           # Verbs come from the shallowest handler that names any, so a
           # sibling call can't contribute a verb this route never serves.
           # Params keep accumulating, because the field reads sit one
@@ -616,7 +650,19 @@ module Analyzer::Gleam
       end
     end
 
-    private def extract_params(body : String) : Array(Param)
+    private def cookie_constants(path : String) : Hash(String, String)
+      @constants[path] ||= begin
+        table = {} of String => String
+        file_content(path).each_line do |line|
+          if declaration = line.match(COOKIE_CONST)
+            table[declaration[1]] = declaration[2]
+          end
+        end
+        table
+      end
+    end
+
+    private def extract_params(body : String, path : String) : Array(Param)
       params = [] of Param
 
       # `wisp.require_form` / `require_json` say a body is read but not
@@ -636,7 +682,13 @@ module Analyzer::Gleam
       end
 
       body.scan(HEADER_REGEX) { |m| params << Param.new(m[1], "", "header") }
-      body.scan(COOKIE_REGEX) { |m| params << Param.new(m[1], "", "cookie") }
+      body.scan(COOKIE_REGEX) do |m|
+        key = m[1]? || begin
+          next if body.matches?(/\blet\s+#{Regex.escape(m[2])}\b/)
+          cookie_constants(path)[m[2]]?
+        end
+        params << Param.new(key, "", "cookie") if key
+      end
 
       params
     end

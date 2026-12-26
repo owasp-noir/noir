@@ -21,11 +21,23 @@ module Noir::PythonDeclarations
         (PythonDeclarations.settings_default(rhs) if klass.bases.matches?(/\bBaseSettings\b/))
     end
 
+    # Settings providers commonly return a cached instance, or just
+    # construct the class directly without a return annotation.
+    def settings_class(provider : String) : String?
+      method = methods[provider]? || return
+      if annotated = method.match(/\Adef\s+\w+\s*\(\s*\)\s*->\s*(\w+)\s*:/)
+        return annotated[1]
+      end
+      values = PythonDeclarations.reachable_values(method, ->(_guard : String) { nil.as(Bool?) })
+      return unless values.size == 1
+      values.first.match(/\A(\w+)\(\s*\)\z/).try(&.[1])
+    end
+
     def environment_attribute(expression : String, module_member : Bool) : String?
       owner, _, field = expression.rpartition('.')
       if constructor = attributes[owner]?
         klass = constructor.match(/\A(\w+)\(\s*\)\z/) || return
-        return class_environment_default(klass[1], field)
+        return class_environment_default(settings_class(klass[1]) || klass[1], field)
       end
       return unless owner.empty? || module_member
       rhs = attributes[field]? || field

@@ -6,17 +6,12 @@ def civetweb_ws(url)
   endpoint
 end
 
-resource_params = [
-  Param.new("limit", "", "query"),
-  Param.new("Content-Type", "", "header"),
-]
-
 expected_endpoints = [
   # One C handler dispatching on request_method: one endpoint per method.
-  Endpoint.new("/res/*/*", "GET", resource_params),
-  Endpoint.new("/res/*/*", "PUT", resource_params),
-  Endpoint.new("/res/*/*", "POST", resource_params),
-  Endpoint.new("/res/*/*", "DELETE", resource_params),
+  Endpoint.new("/res/*/*", "GET", [Param.new("limit", "", "query")]),
+  Endpoint.new("/res/*/*", "PUT", [Param.new("Content-Type", "", "header")]),
+  Endpoint.new("/res/*/*", "POST", [Param.new("Content-Type", "", "header")]),
+  Endpoint.new("/res/*/*", "DELETE"),
   Endpoint.new("/exit", "GET"),
   # `$` end anchor dropped.
   Endpoint.new("/cookie", "GET", [

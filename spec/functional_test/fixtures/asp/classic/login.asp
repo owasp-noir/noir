@@ -1,3 +1,4 @@
+<!-- #include file="includes/panel.inc" -->
 <%
 If Request.ServerVariables("REQUEST_METHOD") = "POST" Then
     dim user : user = Request.Form("username")

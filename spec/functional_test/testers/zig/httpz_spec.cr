@@ -11,11 +11,17 @@ id_param = [Param.new("id", "", "path")]
 expected_endpoints = [] of Endpoint
 
 expected_endpoints << httpz_endpoint("/", "GET", [] of Param, [Callee.new("res.write")])
-expected_endpoints << httpz_endpoint("/users/:id", "GET", id_param, [
+expected_endpoints << httpz_endpoint("/users/:id", "GET", id_param + [Param.new("lang", "", "query")], [
+  Callee.new("req.query"),
+  Callee.new("query.get"),
   Callee.new("req.param"),
   Callee.new("res.json"),
 ])
-expected_endpoints << httpz_endpoint("/users", "POST", [] of Param, [Callee.new("userStore.insert")])
+expected_endpoints << httpz_endpoint("/users", "POST", [Param.new("files", "", "form")], [
+  Callee.new("req.multiFormData"),
+  Callee.new("parts.getAll"),
+  Callee.new("userStore.insert"),
+])
 expected_endpoints << httpz_endpoint("/users/:id", "DELETE", id_param, [Callee.new("userStore.remove")])
 # `router.all(...)` accepts every HTTP method.
 expected_endpoints << httpz_endpoint("/health", "ANY", [] of Param, [Callee.new("res.write")])

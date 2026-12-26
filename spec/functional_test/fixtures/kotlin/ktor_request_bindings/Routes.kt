@@ -14,12 +14,12 @@ fun Route.inputs() {
         params = Parameters.Empty
         params["ghost"]
     }
-    get("/inputs") {
+    get("/" + /* route */ "inputs") {
         val request = call.request
         val params = (request.queryParameters)
-        params["page"]
+        params[("pa" + "ge")]
         request.cookies["sid"]
-        request.header("X-Token")
+        request.header(("X-" + "Token"))
         val other = call.request.headers
         listOf(emptyMap<String, String>()).forEach { other -> other["X-Ghost"] }
         other["X-Live"]

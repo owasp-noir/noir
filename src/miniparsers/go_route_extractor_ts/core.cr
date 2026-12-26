@@ -357,6 +357,7 @@ module Noir
     end
 
     private def collect_handler_arg_texts(arg : LibTreeSitter::TSNode, source : String, sink : Array(String))
+      arg = Noir::TreeSitter.unwrap_expression(arg)
       case Noir::TreeSitter.node_type(arg)
       when "variadic_argument"
         Noir::TreeSitter.each_named_child(arg) { |child| collect_handler_arg_texts(child, source, sink) }
@@ -1678,7 +1679,11 @@ module Noir
           name = Noir::TreeSitter.field(declaration, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || next
           next unless builders.includes?(name)
           body = Noir::TreeSitter.field(declaration, "body") || next
+          receiver_list = Noir::TreeSitter.field(declaration, "receiver") || next
+          owner = Noir::TreeSitter.first_named_arg(receiver_list) || next
           name_calls = 0
+          resolved_calls = 0
+          factory_offset = nil.as(UInt32?)
           fields = Set(String).new
           Noir::TreeSitter.walk(body) do |call|
             next unless Noir::TreeSitter.node_type(call) == "call_expression"
@@ -1696,12 +1701,19 @@ module Noir
             next unless Noir::TreeSitter.node_type(value) == "call_expression"
             factory = Noir::TreeSitter.field(value, "function") || next
             next unless Noir::TreeSitter.node_type(factory) == "selector_expression"
+            operand = Noir::GoBinding.node_field(factory, "operand", source)
+            binding = Noir::GoBinding.local(operand, value, source) || next
+            next unless binding.parameter && binding.declaration.id == owner.id
             field = Noir::TreeSitter.field(factory, "field").try { |f| Noir::TreeSitter.node_text(f, source) } || next
+            offset = LibTreeSitter.ts_node_start_byte(value)
+            factory_offset ||= offset
+            next unless offset == factory_offset
+            resolved_calls += 1
             fields << field
           end
-          # The current route seed is keyed by method name, so it is only
-          # precise when this builder has one zero-argument Name() call.
-          result[name] = fields if name_calls == 1 && fields.size == 1
+          # The seed applies to every Name() in the builder. Repeated reads
+          # are safe only when they all trace to the same factory call.
+          result[name] = fields if resolved_calls == name_calls && fields.size == 1
         end
       end
       result

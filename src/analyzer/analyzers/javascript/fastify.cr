@@ -49,14 +49,15 @@ module Analyzer::Javascript
         next if Noir::JSRouteExtractor.other_shared_extractor_framework?(content, :fastify)
         facts = fastify_file_facts(path, content, include_callee)
         autoload_prefixes = autoload_prefixes_for(path, autoload_roots, content)
+        root_sites = Hash(Int32, Int32).new
         parser_endpoints = Noir::JSRouteExtractor.extract_routes(path, content, @is_debug,
-          include_callees: include_callee)
+          include_callees: include_callee, comments_stripped: true, root_sites: root_sites)
         # "METHOD url" this file already emitted, for the auxiliary passes'
         # de-duplication (a Set: scanning the whole result per route was
         # quadratic).
         recorded = Set(String).new
         schema_by_line = facts.schema_params_by_line
-        parser_endpoints.each do |parsed|
+        parser_endpoints.each_with_index do |parsed, index|
           # The shared JS parser emits `.query(` shorthand for any receiver
           # and without the addHttpMethod('QUERY') gate or plugin prefixes.
           # The Fastify-specific pass below owns all QUERY emission (gated
@@ -91,7 +92,8 @@ module Analyzer::Javascript
               endpoint.push_param(param)
             end
 
-            result << endpoint
+            mode = root_sites[index]?.try { |at| facts.root_modes[at]? || "both" }
+            emit_route(result, endpoint, mode)
             recorded << "#{endpoint.method} #{endpoint.url}"
           end
         end
@@ -159,7 +161,8 @@ module Analyzer::Javascript
       handler : Tuple(String, Int32)?,
       # The module declaring the config, when another file registers it.
       file : String? = nil,
-      location_file : String? = nil
+      location_file : String? = nil,
+      root_mode : String = "both"
 
     record FastifyQueryCall,
       receiver : String,
@@ -181,7 +184,8 @@ module Analyzer::Javascript
       # Top-level functions by name with their byte range: a plugin another
       # file registers by name (`register(usersRouter, { prefix })`) carries
       # its prefix on that name.
-      function_ranges : Array(Tuple(String, Int32, Int32))
+      function_ranges : Array(Tuple(String, Int32, Int32)),
+      root_modes : Hash(Int32, String)
 
     @@memo = Hash(UInt64, FastifyFileFacts).new
     @@memo_mutex = Mutex.new
@@ -206,6 +210,7 @@ module Analyzer::Javascript
       query_calls = [] of FastifyQueryCall
       schema_params_by_line = Hash(Int32, Array(Param)).new
       function_ranges = [] of Tuple(String, Int32, Int32)
+      root_modes = Hash(Int32, String).new
 
       Noir::TreeSitter.parse_js_family(source, path) do |root|
         declarations = Hash(String, LibTreeSitter::TSNode).new
@@ -314,6 +319,7 @@ module Analyzer::Javascript
               line = Noir::TreeSitter.node_start_row(node) + 1
               if config = route_config(config_node, recv_name, call_start, line, source, path, declarations, include_callees, schema_params_by_line)
                 route_configs << config
+                root_modes[call_start] = config.root_mode if config.url == "/"
               elsif !recv_name.empty? && (lookup = contract_syntax.lookup(config_node))
                 if config = route_config(config_node, recv_name, call_start, line, source, path, declarations, include_callees, schema_params_by_line, contract: true)
                   contract_configs << {lookup, config}
@@ -368,6 +374,7 @@ module Analyzer::Javascript
                       end
                     end
 
+                    root_modes[call_start] = root_mode(args[1], source) if raw_url == "/" && args.size >= 3
                     query_calls << FastifyQueryCall.new(recv_name, raw_url, call_start, line, body_params, callees)
                   end
                 end
@@ -384,6 +391,9 @@ module Analyzer::Javascript
               end
 
               if options_node
+                if decode_string(args[0], source) == "/"
+                  root_modes[LibTreeSitter.ts_node_start_byte(node).to_i] = root_mode(resolve_decl_or_expr(options_node, declarations, source), source)
+                end
                 if s_val = extract_prop_value(options_node, "schema", source)
                   s_params = extract_schema_params_from_node(s_val, declarations, source, path)
                   line = Noir::TreeSitter.node_start_row(node) + 1
@@ -396,7 +406,7 @@ module Analyzer::Javascript
       end
 
       autoload_roots.sort_by! { |r| -r.path.size }
-      FastifyFileFacts.new(autoload_roots, plugin_ranges, route_configs, route_refs, contract_configs, query_calls, schema_params_by_line, function_ranges)
+      FastifyFileFacts.new(autoload_roots, plugin_ranges, route_configs, route_refs, contract_configs, query_calls, schema_params_by_line, function_ranges, root_modes)
     end
 
     # One `route({ method, url, handler })` config, or nil when it is not
@@ -450,6 +460,7 @@ module Analyzer::Javascript
         end
 
         if contract || (!methods.empty? && !url.empty?)
+          return if source.includes?("405") && Contract::Syntax.new(source).method_rejection?(config_node)
           handler_node = nil.as(LibTreeSitter::TSNode?)
           if h_val = extract_prop_child(config_node, "handler", source) || extract_prop_child(config_node, "wsHandler", source)
             if Noir::TreeSitter.node_type(h_val) == "method_definition"
@@ -493,7 +504,13 @@ module Analyzer::Javascript
           handler_step = Noir::JSRouteExtractor.options_handler(config_text).try do |step, at|
             {step, Noir::TreeSitter.node_start_row(config_node) + 1 + config_text[0, at].count('\n')}
           end
-          return FastifyRouteConfig.new(methods, url, line, call_start, body_params, callees, handler_step, file)
+          # A leading slash from '/' + dynamic is only a partial path.
+          mode = if contract || (url == "/" && u_val && decode_string(u_val, source) == "/")
+                   root_mode(config_node, source)
+                 else
+                   "slash"
+                 end
+          return FastifyRouteConfig.new(methods, url, line, call_start, body_params, callees, handler_step, file, root_mode: mode)
         end
       end
       nil
@@ -899,7 +916,7 @@ module Analyzer::Javascript
           end
           attach_js_callees(endpoint, qc.callees)
 
-          result << endpoint
+          emit_route(result, endpoint, qc.raw_url == "/" ? (ffacts.root_modes[qc.call_start]? || "both") : nil)
         end
       end
     end
@@ -945,10 +962,32 @@ module Analyzer::Javascript
               Noir::JSRouteExtractor.apply_handler_facts(endpoint, facts)
             end
 
-            result << endpoint
+            emit_route(result, endpoint, rc.url == "/" ? rc.root_mode : nil)
           end
         end
       end
+    end
+
+    private def root_mode(options : LibTreeSitter::TSNode, source : String) : String
+      return "slash" unless Noir::TreeSitter.node_type(options) == "object"
+      value = extract_prop_value(options, "prefixTrailingSlash", source) || return "both"
+      # An unresolved option must not invent another spelling.
+      decode_string(value, source) || "slash"
+    end
+
+    # Fastify registers a prefixed '/' both with and without the final
+    # slash by default. Explicit HEAD and non-root paths are unchanged.
+    private def emit_route(result : Array(Endpoint), endpoint : Endpoint, mode : String?)
+      if mode.in?("both", "no-slash") && endpoint.method != "HEAD" && endpoint.url != "/" && endpoint.url.ends_with?('/')
+        if mode == "both"
+          result << endpoint
+          endpoint.params = endpoint.params.dup
+          endpoint.tags = endpoint.tags.dup
+          endpoint.callees = endpoint.callees.dup
+        end
+        endpoint.url = endpoint.url.rchop('/')
+      end
+      result << endpoint
     end
 
     # A route's `schema` is its declared input, validated by Fastify itself.

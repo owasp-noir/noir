@@ -20,7 +20,9 @@ module Noir
     }
     MAX_DEPTH = 6
 
-    record Result, verb : String?, template : String?
+    # A parameterless verb is valid. A supplied but unreadable template
+    # must instead mark the fallback route as unresolved.
+    record Result, verb : String?, template : String?, unresolved : Bool = false
     record Ctor, params : Array(Tuple(String, String?)), base_args : Array(CSharpDecl::Arg)?
     record Decl, base : String?, ctors : Array(Ctor), template : String?, verb : String?, consts : Hash(String, String), scope : String, provider : Bool
 
@@ -102,10 +104,12 @@ module Noir
 
     private def resolve_values(name : String, args : Array(String?), named : Hash(String, String?), depth : Int32, scope : String) : Result?
       key = name.rchop("Attribute")
-      if verb = BUILTIN_VERBS[key]?
-        return Result.new(verb, args.first?)
+      verb = BUILTIN_VERBS[key]?
+      if verb || key == "Route"
+        template = args.empty? ? named["template"]? : args.first
+        supplied = !args.empty? || named.has_key?("template")
+        return Result.new(verb, template, supplied && template.nil?)
       end
-      return Result.new(nil, args.first?) if key == "Route"
       return if depth > MAX_DEPTH
       decl = lookup(key, scope) || return
       resolve_decl(decl, args, named, depth)
@@ -156,7 +160,8 @@ module Noir
       template = own ? string_value(own, env, decl) : inherited.try(&.template)
       verb = decl.verb || inherited.try(&.verb)
       return if verb.nil? && template.nil? && inherited.nil? && own.nil?
-      Result.new(verb, template)
+      unresolved = template.nil? && (!own.nil? || !!inherited.try(&.unresolved))
+      Result.new(verb, template, unresolved)
     end
 
     # The text of a string expression: a literal, an interpolation over bound
@@ -170,6 +175,8 @@ module Noir
         literal
       elsif m = expr.match(/\A\$@?"(.*)"\z/m)
         interpolate(m[1], env, decl, depth)
+      elsif trim = expr.match(/\A([A-Za-z_]\w*)\.TrimStart\(\s*'\/'\s*\)\z/)
+        env[trim[1]]?.try(&.lstrip('/'))
       elsif expr.matches?(/\A[A-Za-z_]\w*\z/)
         if env.has_key?(expr)
           env[expr]
@@ -181,9 +188,13 @@ module Noir
 
     private def interpolate(body : String, env : Hash(String, String?), decl : Decl?, depth : Int32) : String?
       failed = false
-      value = body.gsub(/\{\{|\}\}|\{([A-Za-z_]\w*)(?::[^}]*)?\}/) do |hole, match|
+      # Double braces are literal ASP.NET slots. Consume every other
+      # brace so an unsupported C# expression cannot become a path param.
+      return if body.includes?('"')
+      value = body.gsub(/\{\{|\}\}|\{([^{}]+)\}|[{}]/) do |hole, match|
         next hole[0].to_s if hole == "{{" || hole == "}}"
-        resolved = string_value(match[1], env, decl, depth + 1)
+        expr = match[1]? || return
+        resolved = string_value(expr, env, decl, depth + 1)
         failed = true if resolved.nil?
         resolved || ""
       end

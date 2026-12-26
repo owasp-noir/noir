@@ -7,6 +7,12 @@ component {
 		// Verb-agnostic: the handler's allowedMethods decides.
 		route( "/", "main.index" );
 
+        with(pattern="/api", handler="rest.")
+            .addRoute(pattern="/hello", handler="contacts", action="hello")
+            .addRoute(pattern="/:action", handler="contacts")
+            .endWith();
+        unrelated.addRoute(pattern="/decoy");
+
 		// Explicit verbs
 		get( "/whoami", "auth.whoami" );
 		post( "/login", "auth.login" );

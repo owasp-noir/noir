@@ -1,0 +1,9 @@
+fixture: fixtures/python/starlette_asgi_mount/
+counts: {techs: 2, endpoints: 2}
+endpoints:
+  - url: /sites/{site}/hello
+    method: GET
+    params:
+      - {name: site, type: path}
+  - url: /public/status
+    method: GET

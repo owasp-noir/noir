@@ -71,6 +71,24 @@ describe Noir::PythonRegistrationExtractor do
     instances.map(&.module_level).should eq([true, false, false])
   end
 
+  it "recognizes FastAPI defining modules and aliases without accepting lookalike modules" do
+    index = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      from fastapi.routing import APIRouter as Routes
+      from fastapi.applications import FastAPI as App
+      import fastapi.routing as routing
+      from fastapi.other import APIRouter as Other
+      app = App()
+      api = Routes(prefix="/api")
+      files = routing.APIRouter()
+      other = Other()
+      unrelated = vendor.routing.APIRouter()
+      def setup(server: App): pass
+      PYTHON
+    instances = Noir::PythonRegistrationExtractor.instances(index, %w[FastAPI APIRouter], "fastapi", "FastAPI")
+    instances.map(&.name).should eq(%w[app api files server])
+    instances.map(&.constructor).should eq(%w[FastAPI APIRouter APIRouter FastAPI])
+  end
+
   it "resolves Django aliases and leaves nested inline URL lists for their own pass" do
     source = "from django.urls import path as route"
     fragment = "[route('a/', include([route('inner/', nested)])), route('b/', other)]"
@@ -106,5 +124,55 @@ describe Noir::PythonSourceIndex do
     syntax.main_guard?.should be_true
     syntax.calls.first.args.first.elements.should eq(%w[parent other])
     syntax.indices.map(&.key).should eq(["1"])
+  end
+end
+
+describe Noir::PythonSourceIndex do
+  it "indexes only a single unconditional returned call per function scope" do
+    syntax = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      def outer(path):
+          def inner():
+              return helper()
+          return (make(path, extra=other()))
+      def ambiguous():
+          if enabled:
+              return temporary()
+          return fallback()
+      def conditional():
+          if enabled:
+              return make("/unstable")
+      def early():
+          if disabled:
+              return
+          return make("/unstable")
+      def wrapped():
+          return make("/items").routes
+      def string():
+          return 'return fake()'
+      PYTHON
+    calls = syntax.functions.map { |fn| syntax.returned_call(fn.row).try(&.name) }
+    calls.should eq(["make", "helper", nil, nil, nil, nil, nil])
+  end
+end
+
+describe Noir::PythonSourceIndex do
+  it "tracks reachable elif and else arms without leaking the guard to later calls" do
+    index = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      if False:
+          skip()
+      elif True:
+          take()
+      elif configured:
+          never()
+      else:
+          never_again()
+      if enabled:
+          if True:
+              maybe()
+      else:
+          fallback()
+      done()
+      PYTHON
+    index.calls.map(&.branch.to_s).should eq(%w[Inactive Always Inactive Inactive Conditional Conditional Always])
   end
 end

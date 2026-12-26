@@ -148,6 +148,15 @@
       "required": ["data_type"],
       "properties": {
         "data_type": { "type": "string" },
+        "nullable": {
+          "description": "Whether null is an accepted value, independent of field presence.",
+          "type": "boolean"
+        },
+        "types": {
+          "description": "Non-null type alternatives, including the representative data_type.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "enum": {
           "type": "array",
           "items": { "type": ["string", "boolean", "integer", "number"] }

@@ -48,139 +48,326 @@ module Analyzer::Specification
       end
     end
 
-    # Walks an OAS3 schema, emitting one Param per top-level property.
-    # Follows `$ref` and flattens `allOf` so referenced/composed schemas
-    # surface their members.
-    private def collect_schema_props_json(doc : SpecDoc(JSON::Any), schema : JSON::Any, param_type : String, params : Array(Param), seen : Set(String) = Set(String).new, schema_ref : String? = nil)
-      # JSON Schema allows boolean `items` etc.; a scalar node makes the
-      # `["..."]?` subscripts below raise "Expected Hash".
-      return unless schema.as_h?
-      if ref = schema["$ref"]?.try(&.as_s?)
-        follow_schema_ref_json(doc, ref, param_type, params, seen)
-        return
-      end
+    # A recursive property keeps its name and required flag, but does
+    # not repeat the ancestor's fields. A sibling can use the same model
+    # independently. Cached shapes must respect the same ancestor path.
+    @json_schema_types = false
+    @active_schema_refs = Set(String).new
 
-      if items = schema["items"]?
-        collect_schema_props_json(doc, items, param_type, params, seen)
-      end
-
-      if props = schema["properties"]?.try(&.as_h?)
-        required_names = string_set(schema["required"]?)
-        props.each do |name, prop|
-          next if read_only_property?(prop)
-          add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),
-            required: required_names.includes?(name.to_s))
-        end
-      end
-
-      if all_of = schema["allOf"]?.try(&.as_a?)
-        all_of.each { |s| collect_schema_props_json(doc, s, param_type, params, seen) }
-      end
-
-      if one_of = schema["oneOf"]?.try(&.as_a?)
-        one_of.each { |s| collect_schema_props_json(doc, s, param_type, params, seen) }
-      end
-
-      if any_of = schema["anyOf"]?.try(&.as_a?)
-        any_of.each { |s| collect_schema_props_json(doc, s, param_type, params, seen) }
-      end
-
-      collect_discriminator_subtypes_json(doc, schema, param_type, params, seen, schema_ref)
+    protected def request_schema_cache_key(doc : SpecDoc, ref : String, location : String, depth : Int32) : String
+      "#{@json_schema_types}\u0000#{location}\u0000#{depth}\u0000#{@active_schema_refs.join('\u0001')}"
     end
 
-    private def collect_schema_props_yaml(doc : SpecDoc(YAML::Any), schema : YAML::Any, param_type : String, params : Array(Param), seen : Set(String) = Set(String).new, schema_ref : String? = nil)
-      # JSON Schema allows boolean `items` etc.; a scalar node makes the
-      # `[...]?` subscripts below raise "Expected Hash".
-      return unless schema.as_h?
-      if ref_node = schema[YAML::Any.new("$ref")]?
-        if ref = ref_node.as_s?
-          follow_schema_ref_yaml(doc, ref, param_type, params, seen)
+    # Nested objects and array elements use the same composition rules as
+    # the request root. Keep their fields on their own ParamSchema and
+    # retain the normal scalar/array handling for non-object alternatives.
+    protected def request_schema(doc : SpecDoc(T), schema : T, location : String, depth : Int32 = 0) : ParamSchema? forall T
+      return if depth > 8 || schema.as_h?.nil?
+      if ref = schema["$ref"]?.try(&.as_s?)
+        key = schema_ref_key(doc, ref)
+        return unless @active_schema_refs.add?(key)
+        begin
+          target = super(doc, schema, location, depth)
+          # A 3.1 reference can have adjacent constraints. Never narrow
+          # the shared cached schema itself.
+          return target && @json_schema_types ? constrain_values(target, schema) : target
+        ensure
+          @active_schema_refs.delete(key)
         end
-        return
+      end
+      nullable = !@json_schema_types && schema["nullable"]?.try(&.as_bool?) == true
+      if types = request_type_list(schema)
+        return if types.empty?
+        nullable = !!types.delete("null")
+        return constrain_values(ParamSchema.new("null"), schema) if types.empty?
+        types.delete("integer") if types.includes?("number")
+        types.sort!
+        primary = types.find(&.in?("array", "object")) || types.first
+        result = typed_request_schema(doc, schema, location, depth, primary)
+        union = types if types.size > 1
       end
 
-      if items_node = schema[YAML::Any.new("items")]?
-        collect_schema_props_yaml(doc, items_node, param_type, params, seen)
-      end
-
-      if props_node = schema[YAML::Any.new("properties")]?
-        if props = props_node.as_h?
-          required_names = string_set(schema[YAML::Any.new("required")]?)
-          props.each do |name, prop|
-            next if read_only_property?(prop)
-            add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type),
-              required: required_names.includes?(name.to_s))
+      if {"allOf", "oneOf", "anyOf"}.any? { |keyword| schema[keyword]?.try(&.as_a?) }
+        if @json_schema_types
+          alternatives = schema["anyOf"]?.try(&.as_a?) || schema["oneOf"]?.try(&.as_a?)
+          if alternatives && alternatives.any? { |branch| null_branch?(branch) }
+            nullable = true unless schema["type"]?
+            concrete = alternatives.reject { |branch| null_branch?(branch) }
+            if concrete.size == 1 && !schema["properties"]? && !schema["allOf"]? && !schema["type"]?
+              result = request_schema(doc, concrete.first, location, depth + 1)
+              return unless result
+              # With oneOf a null matching both branches is invalid.
+              nullable = !(schema["oneOf"]? && result.nullable)
+              return constrain_values(result, schema, nullable)
+            end
           end
         end
+        children = [] of Param
+        collect_body_fields(doc, schema, location, children, depth + 1)
+        result = ParamSchema.new("object", properties: children) unless children.empty?
       end
-
-      if all_of_node = schema[YAML::Any.new("allOf")]?
-        if all_of = all_of_node.as_a?
-          all_of.each { |s| collect_schema_props_yaml(doc, s, param_type, params, seen) }
-        end
+      result ||= super(doc, schema, location, depth)
+      if !result && @json_schema_types && (constant = schema["const"]?)
+        result = scalar_type(constant.raw).try { |type| ParamSchema.new(type) }
       end
-
-      if one_of_node = schema[YAML::Any.new("oneOf")]?
-        if one_of = one_of_node.as_a?
-          one_of.each { |s| collect_schema_props_yaml(doc, s, param_type, params, seen) }
-        end
-      end
-
-      if any_of_node = schema[YAML::Any.new("anyOf")]?
-        if any_of = any_of_node.as_a?
-          any_of.each { |s| collect_schema_props_yaml(doc, s, param_type, params, seen) }
-        end
-      end
-
-      collect_discriminator_subtypes_yaml(doc, schema, param_type, params, seen, schema_ref)
+      return unless result
+      constrain_values(result, schema, nullable, union)
     end
 
-    # `seen` is the same set `$ref` walks already use. A mapping target that
-    # `allOf`s back to this schema, or a mapping that names a schema the
-    # implicit scan would also find, stops on the second visit.
-    private def follow_schema_ref_json(doc : SpecDoc(JSON::Any), ref : String, param_type : String, params : Array(Param), seen : Set(String)) : Nil
-      return unless seen.add?(ref_key(doc, ref))
-      return unless resolved = resolve_ref_json(doc, ref)
-      node, ref_doc = resolved
-      collect_schema_props_json(ref_doc, node, param_type, params, seen, ref)
+    private def scalar_type(value) : String?
+      case value
+      when String  then "string"
+      when Int64   then "integer"
+      when Float64 then "number"
+      when Bool    then "boolean"
+      when Nil     then "null"
+      end
     end
 
-    private def follow_schema_ref_yaml(doc : SpecDoc(YAML::Any), ref : String, param_type : String, params : Array(Param), seen : Set(String)) : Nil
-      return unless seen.add?(ref_key(doc, ref))
-      return unless resolved = resolve_ref_yaml(doc, ref)
-      node, ref_doc = resolved
-      collect_schema_props_yaml(ref_doc, node, param_type, params, seen, ref)
+    private def accepts_scalar?(type, value) : Bool
+      return true if type == "number" && value.is_a?(Int64)
+      return true if type == "integer" && value.is_a?(Float64) && value == value.floor
+      scalar_type(value) == type
     end
 
-    private def collect_discriminator_subtypes_json(doc : SpecDoc(JSON::Any), schema : JSON::Any, param_type : String, params : Array(Param), seen : Set(String), schema_ref : String?) : Nil
+    # Apply only exclusions we can evaluate completely. For example,
+    # not: {type: string, enum: [x, null]} does not exclude null.
+    private def excludes_value?(rule, value) : Bool
+      fields = rule.as_h? || return false
+      return false if fields.empty? || !fields.keys.all?(&.to_s.in?("type", "enum", "const"))
+      if type = rule["type"]?
+        names = type.as_a? || [type]
+        return false unless names.any? { |name| accepts_scalar?(name.as_s?, value) }
+      end
+      if list = rule["enum"]?
+        return false unless list.as_a?.try(&.any? { |item| item.raw == value })
+      end
+      if constant = rule["const"]?
+        return false unless @json_schema_types && constant.raw == value
+      end
+      true
+    end
+
+    private def constrain_values(shape : ParamSchema, schema, nullable = shape.nullable == true, union = shape.types) : ParamSchema?
+      if !schema["enum"]? && !schema["not"]? && !schema["const"]? && union == shape.types && nullable == (shape.nullable == true)
+        return shape
+      end
+      values = shape.enum_values
+      allowed = union || [shape.data_type]
+      nullable ||= shape.data_type == "null"
+      if list = schema["enum"]?.try(&.as_a?)
+        nullable &&= list.any?(&.raw.nil?)
+        if list.all? { |item| item.raw.nil? || item.raw.is_a?(ParamSchema::Scalar) }
+          choices = list.compact_map { |item| item.raw.as?(ParamSchema::Scalar) }
+          values = values ? values & choices : choices
+        end
+      end
+      if @json_schema_types && (constant = schema["const"]?)
+        value = constant.raw
+        if value.nil?
+          return if schema["not"]?.try { |rule| excludes_value?(rule, nil) }
+          return nullable ? ParamSchema.new("null") : nil
+        elsif value.is_a?(ParamSchema::Scalar)
+          nullable = false
+          return if values && !values.includes?(value)
+          values = [value] of ParamSchema::Scalar
+        end
+      end
+      if exclusion = schema["not"]?
+        nullable = false if excludes_value?(exclusion, nil)
+        values = values.try &.reject { |item| excludes_value?(exclusion, item) }
+      end
+      if values
+        values = values.select { |item| allowed.any? { |type| accepts_scalar?(type, item) } }
+        return nullable ? ParamSchema.new("null") : nil if values.empty?
+      end
+      return nullable ? shape : nil if shape.data_type == "null"
+      return shape if values == shape.enum_values && nullable == (shape.nullable == true) && union == shape.types
+      ParamSchema.new(shape.data_type, enum_values: values, properties: shape.properties, items: shape.items,
+        nullable: nullable ? true : nil, types: union)
+    end
+
+    # OpenAPI 3.0 has no type lists. Its equivalent anyOf of simple
+    # scalar types also occurs when reading a 3.0 export back in.
+    private def request_type_list(schema) : Array(String)?
+      if @json_schema_types && (list = schema["type"]?.try(&.as_a?))
+        types = list.compact_map(&.as_s?)
+        return [] of String unless types.size == list.size && types.all?(&.in?("object", "array", "string", "number", "integer", "boolean", "null"))
+        return types.uniq!
+      end
+      return if schema["type"]? || schema["properties"]? || schema["allOf"]? || schema["oneOf"]?
+      if @json_schema_types && !schema["anyOf"]? && (list = schema["enum"]?.try(&.as_a?))
+        inferred = list.compact_map { |item| scalar_type(item.raw) }
+        return inferred.uniq! if inferred.size == list.size
+      end
+      branches = schema["anyOf"]?.try(&.as_a?) || return
+      return if branches.size < 2
+      types = [] of String
+      branches.each do |branch|
+        fields = branch.as_h? || return
+        return unless fields.keys.all?(&.to_s.in?("type", "nullable"))
+        type = branch["type"]?.try(&.as_s?) || return
+        return unless type.in?("string", "number", "integer", "boolean", "null")
+        types << type
+        types << "null" if !@json_schema_types && branch["nullable"]?.try(&.as_bool?) == true
+      end
+      types.uniq!
+    end
+
+    private def null_branch?(branch) : Bool
+      !!branch.as_h? && branch["type"]?.try(&.as_s?) == "null"
+    end
+
+    private def nullable_schema(shape : ParamSchema) : ParamSchema
+      ParamSchema.new(shape.data_type, enum_values: shape.enum_values, properties: shape.properties,
+        items: shape.items, nullable: true, types: shape.types)
+    end
+
+    # Properties are possible inputs across every branch. A field is
+    # required by an alternative only if every choice requires it.
+    private def collect_body_fields(doc : SpecDoc(T), schema : T, param_type : String, params : Array(Param), depth : Int32 = 0) : Nil forall T
+      start = params.size
+      required = collect_schema_props(doc, schema, param_type, params, {} of String => Set(String), depth)
+      (start...params.size).each do |index|
+        param = params[index]
+        param.required = required.includes?(param.name)
+        params[index] = param
+      end
+    end
+
+    private def collect_schema_props(doc : SpecDoc(T), schema : T, param_type : String, params : Array(Param),
+                                     refs : Hash(String, Set(String)), depth : Int32, schema_ref : String? = nil,
+                                     previous : Range(Int32, Int32)? = nil) : Set(String) forall T
+      return Set(String).new unless schema.as_h?
+      if ref = schema["$ref"]?.try(&.as_s?)
+        return follow_schema_ref(doc, ref, param_type, params, refs, depth, previous)
+      end
+
+      required = string_set(schema["required"]?)
+      if depth == 0 && (items = schema["items"]?)
+        required.concat(collect_schema_props(doc, items, param_type, params, refs, depth, previous: previous))
+      end
+      schema["properties"]?.try(&.as_h?).try &.each do |name, prop|
+        next if read_only_property?(prop)
+        child = request_schema(doc, prop, param_type, depth)
+        if previous && (index = previous.find { |i| params[i].name == name.to_s })
+          param = params[index]
+          param.schema = choice_schema(param.schema, child)
+          params[index] = param
+        else
+          add_param(params, name.to_s, param_type, schema: child)
+        end
+      end
+      schema["allOf"]?.try(&.as_a?).try &.each do |branch|
+        required.concat(collect_schema_props(doc, branch, param_type, params, refs, depth, previous: previous))
+      end
+      {"oneOf", "anyOf"}.each do |key|
+        next unless branches = schema[key]?.try(&.as_a?)
+        common = nil
+        start = params.size
+        branches.each do |branch|
+          # A null value has no fields and does not make fields optional
+          # when the value is an object.
+          next if @json_schema_types && null_branch?(branch)
+          choices = start...params.size
+          names = collect_schema_props(doc, branch, param_type, params, refs, depth, previous: choices)
+          common = common ? common & names : names
+        end
+        required.concat(common) if common
+      end
+      collect_discriminator_subtypes(doc, schema, param_type, params, refs, schema_ref) if depth == 0
+      required
+    end
+
+    # Keep only constraints valid for both alternatives. ParamSchema
+    # describes one type, so incompatible types leave the field untyped.
+    # Never mutate a shared component while combining alternatives.
+    private def choice_schema(left : ParamSchema?, right : ParamSchema?) : ParamSchema?
+      return unless left && right
+      return left if left.same?(right)
+      return nullable_schema(right) if left.data_type == "null"
+      return nullable_schema(left) if right.data_type == "null"
+      return unless left.types == right.types
+      type = left.data_type
+      if type != right.data_type
+        return unless type.in?("number", "integer") && right.data_type.in?("number", "integer")
+        type = "number"
+      end
+      if (a = left.enum_values) && (b = right.enum_values)
+        values = a | b
+      end
+      items = choice_schema(left.items, right.items) if type == "array"
+      if type == "object" && (left.properties || right.properties)
+        fields = choice_fields(left.properties || [] of Param, right.properties || [] of Param)
+      end
+      ParamSchema.new(type, enum_values: values, properties: fields, items: items,
+        nullable: left.nullable || right.nullable, types: left.types)
+    end
+
+    private def choice_fields(left : Array(Param), right : Array(Param)) : Array(Param)
+      remaining = right.to_h { |field| {field.name, field} }
+      fields = left.map do |field|
+        other = remaining.delete(field.name)
+        field.required = field.required == true && other.try(&.required) == true
+        field.schema = choice_schema(field.schema, other.schema) if other
+        field
+      end
+      remaining.each_value do |field|
+        field.required = false
+        fields << field
+      end
+      fields
+    end
+
+    # Cache the constraints as well as the visit. Two alternatives can
+    # inherit the same required properties through a shared reference.
+    private def follow_schema_ref(doc : SpecDoc(T), ref : String, param_type : String, params : Array(Param),
+                                  refs : Hash(String, Set(String)), depth : Int32 = 0,
+                                  previous : Range(Int32, Int32)? = nil) : Set(String) forall T
+      key = schema_ref_key(doc, ref)
+      return refs[key] if refs.has_key?(key)
+      refs[key] = Set(String).new
+      return refs[key] unless @active_schema_refs.add?(key)
+      begin
+        if resolved = resolve_request_schema(doc, ref)
+          node, ref_doc = resolved
+          refs[key] = collect_schema_props(ref_doc, node, param_type, params, refs, depth, ref, previous)
+        end
+      ensure
+        @active_schema_refs.delete(key)
+      end
+      refs[key]
+    end
+
+    private def collect_discriminator_subtypes(doc : SpecDoc(JSON::Any), schema : JSON::Any, param_type : String, params : Array(Param), refs : Hash(String, Set(String)), schema_ref : String?) : Nil
       return unless disc = schema["discriminator"]?.try(&.as_h?)
       mapped = [] of String
       if mapping = disc["mapping"]?.try(&.as_h?)
         mapping.each_value do |target|
           next unless ref = target.as_s?
           mapped << ref
-          follow_schema_ref_json(doc, ref, param_type, params, seen)
+          follow_schema_ref(doc, ref, param_type, params, refs)
         end
       end
       return unless base = schema_ref
       implicit_subtype_refs_json(doc, base, mapped).each do |ref|
-        follow_schema_ref_json(doc, ref, param_type, params, seen)
+        follow_schema_ref(doc, ref, param_type, params, refs)
       end
     end
 
-    private def collect_discriminator_subtypes_yaml(doc : SpecDoc(YAML::Any), schema : YAML::Any, param_type : String, params : Array(Param), seen : Set(String), schema_ref : String?) : Nil
+    private def collect_discriminator_subtypes(doc : SpecDoc(YAML::Any), schema : YAML::Any, param_type : String, params : Array(Param), refs : Hash(String, Set(String)), schema_ref : String?) : Nil
       return unless disc = schema[YAML::Any.new("discriminator")]?.try(&.as_h?)
       mapped = [] of String
       if mapping = disc[YAML::Any.new("mapping")]?.try(&.as_h?)
         mapping.each_value do |target|
           next unless ref = target.as_s?
           mapped << ref
-          follow_schema_ref_yaml(doc, ref, param_type, params, seen)
+          follow_schema_ref(doc, ref, param_type, params, refs)
         end
       end
       return unless base = schema_ref
       implicit_subtype_refs_yaml(doc, base, mapped).each do |ref|
-        follow_schema_ref_yaml(doc, ref, param_type, params, seen)
+        follow_schema_ref(doc, ref, param_type, params, refs)
       end
     end
 
@@ -493,7 +680,7 @@ module Analyzer::Specification
         # `application/json:` left empty declares the media type, no schema.
         next unless content_obj.as_h?
         if schema = content_obj["schema"]?
-          collect_schema_props_json(doc, schema, param_type, params)
+          collect_body_fields(doc, schema, param_type, params)
         end
       end
     end
@@ -517,7 +704,7 @@ module Analyzer::Specification
         # `application/json:` left empty declares the media type, no schema.
         next unless content_obj.as_h?
         if schema_node = content_obj[YAML::Any.new("schema")]?
-          collect_schema_props_yaml(doc, schema_node, param_type, params)
+          collect_body_fields(doc, schema_node, param_type, params)
         end
       end
     end
@@ -535,11 +722,13 @@ module Analyzer::Specification
     end
 
     private def process_document(path, content, root : JSON::Any)
+      @json_schema_types = root["openapi"]?.try(&.as_s?).try(&.starts_with?("3.0.")) == false
       process_paths_json(SpecDoc.new(root, path), document_base(root, path), Details.new(PathInfo.new(path)),
         Noir::SpecLineIndex.json(content, "paths"))
     end
 
     private def process_document(path, content, root : YAML::Any)
+      @json_schema_types = root["openapi"]?.try(&.as_s?).try(&.starts_with?("3.0.")) == false
       process_paths_yaml(SpecDoc.new(root, path), document_base(root, path), Details.new(PathInfo.new(path)),
         Noir::SpecLineIndex.yaml(content, "paths"))
     end

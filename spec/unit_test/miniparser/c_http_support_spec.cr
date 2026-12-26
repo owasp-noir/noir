@@ -139,6 +139,25 @@ describe Noir::CHttpSupport do
     end
   end
 
+  it "keeps shared headers and scopes helper calls to positive method guards" do
+    unit = Noir::CHttpSupport.unit(<<-C)
+      static int read_item(void *conn) { return mg_get_header(conn, "Read-Only"); }
+      static int dispatch(void *conn) {
+        mg_get_header(conn, "Common");
+        if (strcmp(ri->request_method, "GET") == 0) {
+          return read_item(conn);
+        }
+        if (0 == strcmp(ri->request_method, "POST")) {
+          return mg_get_header(conn, "Write-Only");
+        }
+      }
+      C
+    body = Noir::CHttpSupport.body_of(unit, "dispatch")
+    routes = Noir::CHttpSupport.handler_route(unit, "example.c", "/item", 1, body, true)
+    by_verb = routes.to_h { |route| {route.method, route.params.map(&.name).sort!} }
+    by_verb.should eq({"GET" => ["Common", "Read-Only"], "POST" => ["Common", "Write-Only"]})
+  end
+
   describe ".methods_in" do
     it "extracts methods from C comparisons, MHD macros, and C++ equality" do
       Noir::CHttpSupport.methods_in(%(if (mg_match(hm->method, mg_str_s("PATCH"), NULL)))).should eq(["PATCH"])

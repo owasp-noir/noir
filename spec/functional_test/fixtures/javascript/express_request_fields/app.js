@@ -19,7 +19,7 @@ app.post('/bindings', (req, res) => {
 });
 
 app.get('/alias', (req, res) => {
-  const q = req.query ?? {};
+  const q = req?.['query'] ?? {};
   const { nested } = q.filters;
   q.internal = 'ok';
   delete q.temporary;
@@ -30,5 +30,5 @@ app.get('/writes', (req, res) => {
   req.query['derived'] = 'ok';
   delete req.query?.['removed'];
   req.query.page ||= '1';
-  res.json([req.query.hasOwnProperty('page'), req.query.size === 's', req.query?.[`sort-order`]]);
+  res.json([req.query['hasOwnProperty']('page'), req.query.size === 's', req.query?.[`sort-order`]]);
 });

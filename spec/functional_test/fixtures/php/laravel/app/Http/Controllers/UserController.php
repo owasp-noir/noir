@@ -18,6 +18,7 @@ class UserController extends BaseController
         return view('dashboard');
     }
 
+    // 이전 코드: public function index(Request $request) { return 'old'; }
     public function index(Request $request)
     {
         $search = $request->input('search');
@@ -27,6 +28,8 @@ class UserController extends BaseController
         $theme = $request->cookie('theme');
         return response()->json(['users' => []]);
     }
+
+    private const EXAMPLE = 'public function store($request) { return false; }';
 
     public function store(Request $request)
     {

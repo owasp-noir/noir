@@ -54,11 +54,16 @@ fn index(_: *httpz.Request, res: *httpz.Response) !void {
 }
 
 fn getUser(req: *httpz.Request, res: *httpz.Response) !void {
+    const query = try req.query();
+    _ = query.get("lang");
+    // query.get("ignored");
     const id = req.param("id").?;
     try res.json(.{ .id = id }, .{});
 }
 
 fn createUser(req: *httpz.Request, res: *httpz.Response) !void {
+    const parts = try req.multiFormData();
+    _ = parts.getAll("files");
     try userStore.insert(req.body);
 }
 

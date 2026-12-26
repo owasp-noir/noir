@@ -58,7 +58,7 @@ describe "Phoenix handler / plug-definition auth / helper params", tags: "functi
     params.call(index).should eq(["cursor:query", "limit:query"])
 
     update = find.call("PATCH", "/api/v1/items/:id")
-    update.handler.try(&.line).should eq(20)
-    params.call(update).should eq(["id:path", "name:form"])
+    update.handler.try(&.line).should eq(33)
+    params.call(update).should eq(["id:path", "locale:header", "name:form", "notify:query"])
   end
 end

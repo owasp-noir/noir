@@ -108,6 +108,24 @@
     :form-params [file :- s/Str]
     (ok id))
 
+  (GET "/login" {:as request :keys [flash params session headers]}
+    (let [{:keys [login_failed username]} params]
+      ; (:comment params)
+      (render username login_failed (:failed-code params) "(:decoy params)")))
+
+  (GET "/nested/:id" {{:keys [id session]} :params {:keys [hidden]} :session}
+    (render session))
+
+  (GET "/browse" {:keys [params]}
+    (-> params
+        (update :from (partial check "from"))
+        (update :page parse)
+        (transform)
+        (update :internal str)))
+
+  (GET "/shadow" {:keys [params]}
+    (let [params {}] (:internal params)))
+
   (routes
     (GET "/health" []
       "ok")))

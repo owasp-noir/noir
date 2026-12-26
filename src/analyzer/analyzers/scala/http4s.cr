@@ -104,6 +104,7 @@ module Analyzer::Scala
             body_text = body ? content.byte_slice(body.start, clause.stop - body.start) : ""
             i = clause.row
             body_type : String? = nil
+            form_keys = body && binding_name && body_text.includes?("UrlForm") ? url_form_keys(body, binding_name) : [] of String
             if binding_name
               body_as_regex = @body_as_regexes[binding_name] ||= /#{Regex.escape(binding_name)}\s*\.\s*as\s*\[\s*([^\]\s]+)\s*\]/
               if body_match = body_text.match(body_as_regex)
@@ -122,6 +123,8 @@ module Analyzer::Scala
                 endpoint.push_param(Param.new(name, "", "query"))
               end
 
+              form_keys.each { |key| endpoint.push_param(Param.new(key, "", "form")) }
+
               if body_type
                 endpoint.push_param(Param.new("body", body_type, "json"))
               end
@@ -137,6 +140,28 @@ module Analyzer::Scala
         end
       end
       endpoints
+    end
+
+    # req.decode[UrlForm] { form => form.values.get("field") }
+    # Bind both the request and the decoded value to their own scopes.
+    private def url_form_keys(body : Noir::ScalaSyntax, request : String) : Array(String)
+      keys = [] of String
+      body.each_call do |decode|
+        next unless decode.name == "decode" && decode.function.field("value").try(&.text) == request
+        generic = decode.field("function") || next
+        next unless generic.kind == "generic_function" && generic.children.last?.try(&.text) == "[UrlForm]"
+        param = decode.lambda_params.first? || next
+        block = decode.body || next
+        block.each_call do |read|
+          next unless read.name == "get"
+          receiver = read.function.field("value") || next
+          next unless receiver.field("field").try(&.text) == "values" && receiver.field("value").try(&.text) == param
+          lambda = read.ancestor("lambda_expression") || next
+          next unless lambda.start == block.children.first?.try(&.start)
+          read.args.first?.try(&.string_value).try { |key| keys << key }
+        end
+      end
+      keys.uniq
     end
 
     # Parse a joined case header like:

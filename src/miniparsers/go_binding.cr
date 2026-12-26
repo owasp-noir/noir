@@ -392,6 +392,12 @@ module Noir::GoBinding
               tags << {"query", "query", false} if {"GET", "HEAD", "DELETE"}.includes?(method)
               tags.concat([{"json", "json", true}, {"form", "form", false}]) unless {"GET", "HEAD"}.includes?(method)
               tags
+            when "fiber_body"   then [{"json", "json", true}, {"form", "form", false}]
+            when "fiber_form"   then [{"form", "form", true}]
+            when "fiber_query"  then [{"query", "query", true}]
+            when "fiber_header" then [{"header", "header", true}]
+            when "fiber_cookie" then [{"cookie", "cookie", true}]
+            when "fiber_uri"    then [{"uri", "path", true}]
             when "gin"
               method == "GET" ? [{"form", "query", true}] : [{"json", "json", true}, {"form", "form", true}]
             when "query"            then [{"form", "query", true}]

@@ -352,6 +352,14 @@ module Noir::LuaCalleeExtractor
     !!prefix.match(/\bfunction\s+$/)
   end
 
+  # The index already masks comments and strings. Return only code in the
+  # callback's own scope, even if more callbacks follow in the same call.
+  def callback_code(mask : Array(Char), function_index : Int32, body_start : Int32, limit : Int32) : String?
+    finish = matching_function_end(mask, function_index, limit)
+    return unless finish && finish >= body_start
+    strip_nested_function_bodies(mask[body_start...finish])
+  end
+
   private def strip_nested_function_bodies(chars : Array(Char)) : String
     stripped = String::Builder.new
     index = 0

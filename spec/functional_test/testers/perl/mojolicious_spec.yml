@@ -1,5 +1,5 @@
 fixture: fixtures/perl/mojolicious/
-counts: {techs: 1, endpoints: 30}
+counts: {techs: 1, endpoints: 32}
 endpoints:
   # script/myapp.pl (Mojolicious::Lite)
   - url: "/hello"
@@ -109,3 +109,15 @@ endpoints:
     method: "DELETE"
     params:
       - {name: "jobid", type: "path"}
+  - url: "/docs/:module"
+    method: "GET"
+    params:
+      - {name: "module", type: "path"}
+      - {name: "lang", type: "query"}
+      - {name: "detail", type: "form"}
+  - url: "/docs/:module"
+    method: "POST"
+    params:
+      - {name: "module", type: "path"}
+      - {name: "lang", type: "query"}
+      - {name: "detail", type: "form"}

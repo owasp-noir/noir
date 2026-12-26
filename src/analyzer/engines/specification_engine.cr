@@ -980,6 +980,11 @@ module Analyzer::Specification
       properties = schema["properties"]?.try(&.as_h?)
       type = schema["type"]?.try(&.as_s?) || ("object" if properties)
       return unless type && type.in?("object", "array", "boolean", "integer", "number", "string", "null")
+      typed_request_schema(doc, schema, location, depth, type)
+    end
+
+    protected def typed_request_schema(doc : SpecDoc(T), schema : T, location : String, depth : Int32, type : String) : ParamSchema forall T
+      properties = schema["properties"]?.try(&.as_h?)
       items = schema["items"]?.try { |item| request_schema(doc, item, location, depth + 1) }
       values = schema["enum"]?.try(&.as_a?).try &.compact_map do |value|
         raw = value.raw
@@ -997,18 +1002,22 @@ module Analyzer::Specification
       ParamSchema.new(type, enum_values: values, properties: children, items: items)
     end
 
+    protected def request_schema_cache_key(doc : SpecDoc, ref : String, location : String, depth : Int32) : String
+      "#{File.expand_path(doc.path)}\u0000#{ref}\u0000#{location}\u0000#{depth}"
+    end
+
     # Reused component schemas are common across operations. Memoize only
     # `$ref` roots, leaving inline schemas cheap and avoiding repeated tree
     # construction for shared request models.
     private def request_schema_ref(doc : SpecDoc(JSON::Any), ref : String, location : String, depth : Int32) : ParamSchema?
-      key = "#{File.expand_path(doc.path)}\u0000#{ref}\u0000#{location}\u0000#{depth}"
+      key = request_schema_cache_key(doc, ref, location, depth)
       return @request_schema_json_cache[key] if @request_schema_json_cache.has_key?(key)
       resolved = resolve_request_schema(doc, ref)
       @request_schema_json_cache[key] = resolved ? request_schema(resolved[1], resolved[0], location, depth + 1) : nil
     end
 
     private def request_schema_ref(doc : SpecDoc(YAML::Any), ref : String, location : String, depth : Int32) : ParamSchema?
-      key = "#{File.expand_path(doc.path)}\u0000#{ref}\u0000#{location}\u0000#{depth}"
+      key = request_schema_cache_key(doc, ref, location, depth)
       return @request_schema_yaml_cache[key] if @request_schema_yaml_cache.has_key?(key)
       resolved = resolve_request_schema(doc, ref)
       @request_schema_yaml_cache[key] = resolved ? request_schema(resolved[1], resolved[0], location, depth + 1) : nil

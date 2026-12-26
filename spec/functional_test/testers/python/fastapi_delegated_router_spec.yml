@@ -1,0 +1,11 @@
+fixture: fixtures/python/fastapi_delegated_router/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /api/books/{item}
+    method: GET
+    params:
+      - {name: item, type: path}
+  - url: /v2/toys/{item}
+    method: GET
+    params:
+      - {name: item, type: path}

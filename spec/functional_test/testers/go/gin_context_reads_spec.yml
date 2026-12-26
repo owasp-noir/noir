@@ -1,5 +1,5 @@
 fixture: fixtures/go/gin_context_reads/
-counts: {techs: 1, endpoints: 3}
+counts: {techs: 1, endpoints: 4}
 endpoints:
   - url: "/inline"
     method: "GET"
@@ -28,3 +28,7 @@ endpoints:
       - {name: "second", type: "cookie"}
       - {name: "flag", type: "query"}
       - {name: "ids", type: "query"}
+  - url: "/local"
+    method: "GET"
+    params:
+      - {name: "own", type: "query"}

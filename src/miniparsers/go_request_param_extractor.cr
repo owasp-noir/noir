@@ -324,7 +324,7 @@ module Noir::GoRequestParamExtractor
   Noir::ExtractionResultCache.register_clearer { @@helper_index_mutex.synchronize { @@helper_indexes.clear } }
 
   def binding_helpers(files : Hash(String, String)) : Set(String)?
-    # Gin and Echo can analyze the same inventory. Membership and contents
+    # Gin, Echo and Fiber can analyze the same inventory. Membership and contents
     # determine reachability, independently of the adapter and import map.
     @@helper_index_mutex.synchronize do
       @@helper_indexes.put_if_absent(files.hash) { build_binding_helpers(files) }
@@ -336,7 +336,7 @@ module Noir::GoRequestParamExtractor
     candidates = [] of Tuple(String, String)
     files.each do |path, source|
       next if path.ends_with?("_test.go")
-      next unless source.matches?(FRAMEWORK_CONTEXT) || source.matches?(REQUEST_PARAM)
+      next unless source.matches?(FRAMEWORK_CONTEXT) || source.matches?(FIBER_CONTEXT) || source.matches?(REQUEST_PARAM)
       functions, methods = Noir::GoCalleeExtractor.collect_top_level_bodies(source, path)
       functions.each { |name, fn| index_binding_helper(name, fn, reachable, candidates) }
       methods.each { |name, bodies| bodies.each { |fn| index_binding_helper(name, fn, reachable, candidates) } }
@@ -364,7 +364,7 @@ module Noir::GoRequestParamExtractor
 
   private def index_binding_helper(name, fn, reachable, candidates)
     signature = fn.source.match(HELPER_PARAMS) || return
-    return unless request_helper?(signature[1], framework: true)
+    return unless request_helper?(signature[1], framework: true, fiber: true)
     if fn.source.matches?(BINDING_READ)
       reachable << name
     else
@@ -654,8 +654,8 @@ module Noir::GoRequestParamExtractor
 
       next if depth >= MAX_HELPER_DEPTH
       if fn = helper_function_body_for_call(node, source, external_functions, external_methods, ctx)
-        if ctx.resolver.try(&.framework)
-          next unless request_helper?(fn.source.match(HELPER_PARAMS).try(&.[1]) || "", framework: true)
+        if framework = ctx.resolver.try(&.framework)
+          next unless request_helper?(fn.source.match(HELPER_PARAMS).try(&.[1]) || "", framework: true, fiber: framework == "fiber")
         end
         append_function_params(fn, http_method, external_functions, external_methods, cache, visiting, sink, depth + 1,
           ctx.resolver, helper_bindings(fn, node, source, ctx), destination_arguments(fn, node, source, ctx), consumed, ctx.route_path)
@@ -793,20 +793,22 @@ module Noir::GoRequestParamExtractor
     # A helper that is not handed the request (an outbound client, `client.
     # Fetch(ctx, url)`) reads none of it.
     params = fn.source.match(HELPER_PARAMS).try(&.[1]) || return
-    fn if request_helper?(params, !resolver.framework.nil?)
+    fn if request_helper?(params, !resolver.framework.nil?, fiber: resolver.framework == "fiber")
   end
 
   FRAMEWORK_CONTEXT = /\b(?!context\.)\w+\.Context\b/
+  FIBER_CONTEXT     = /\b\w+\.Ctx\b/
 
-  private def request_helper?(params : String, framework : Bool) : Bool
-    (params.matches?(REQUEST_PARAM) || (framework && params.matches?(FRAMEWORK_CONTEXT))) && !params.includes?("http.ResponseWriter")
+  private def request_helper?(params : String, framework : Bool, fiber : Bool) : Bool
+    return false if params.includes?("http.ResponseWriter")
+    params.matches?(REQUEST_PARAM) || (framework && params.matches?(FRAMEWORK_CONTEXT)) || (fiber && params.matches?(FIBER_CONTEXT))
   end
 
   private def destination_arguments(fn, call, source, ctx) : GoBinding::Arguments
     result = GoBinding::Arguments.new
     file = ctx.file || return result
     list = fn.source.match(HELPER_PARAMS).try(&.[1]) || return result
-    return result unless list.matches?(REQUEST_PARAM) || request_helper?(list, !ctx.resolver.try(&.framework).nil?)
+    return result unless list.matches?(REQUEST_PARAM) || request_helper?(list, !ctx.resolver.try(&.framework).nil?, fiber: ctx.resolver.try(&.framework) == "fiber")
     names = list.split(',').map(&.strip.split(/\s+/).first?)
     args = Noir::TreeSitter.field(call, "arguments") || return result
     i = 0
@@ -866,7 +868,7 @@ module Noir::GoRequestParamExtractor
       Noir::TreeSitter.walk(body) do |node|
         next unless complete && Noir::TreeSitter.node_type(node) == "call_expression"
         name = call_function_leaf(node, source)
-        if name.includes?("Bind") && (binding = binding_target(node, source, ctx))
+        if (name.includes?("Bind") || (resolver.framework == "fiber" && FIBER_KINDS.has_key?(name))) && (binding = binding_target(node, source, ctx))
           if binding.is_a?(Tuple) && (read = forwarded_parameter(binding, node, source, ctx, fn.file_path))
             reads << read
           else
@@ -899,18 +901,36 @@ module Noir::GoRequestParamExtractor
     end
   end
 
+  # Fiber v3 reads through a binder. The outer call names the source,
+  # while the inner zero-argument Bind identifies the request context.
+  FIBER_KINDS = {
+    "Body" => "fiber_body", "JSON" => "json", "Query" => "fiber_query",
+    "Form" => "fiber_form", "Header" => "fiber_header", "Cookie" => "fiber_cookie", "URI" => "fiber_uri",
+  }
+
+  private def fiber_binding?(recv, call, source, ctx) : Bool
+    match = recv.match(/\A(\w+)\.\s*Bind\(\s*\)\z/) || return false
+    local = GoBinding.local(match[1], call, source) || return false
+    qualifier, _, type = local.type.lchop('*').rpartition('.')
+    return false unless type == "Ctx"
+    file = ctx.file || return false
+    path = ctx.resolver.try(&.aliases(file)[qualifier]?)
+    path ? path == "github.com/gofiber/fiber/v3" : qualifier == "fiber"
+  end
+
   def binding_target(call, source, ctx) : (Tuple(String, String) | Param)?
     function = Noir::TreeSitter.field(call, "function") || return
     return unless Noir::TreeSitter.node_type(function) == "selector_expression"
     name = GoBinding.node_field(function, "field", source)
-    return unless name.includes?("Bind") || {"Decode", "DecodeJSON", "Unmarshal"}.includes?(name)
+    framework = ctx.resolver.try(&.framework)
+    fiber_kind = FIBER_KINDS[name]? if framework == "fiber"
+    return unless fiber_kind || name.includes?("Bind") || {"Decode", "DecodeJSON", "Unmarshal"}.includes?(name)
     recv = GoBinding.node_field(function, "operand", source)
     args = [] of String
     Noir::TreeSitter.field(call, "arguments").try do |list|
       Noir::TreeSitter.each_named_arg(list) { |arg| args << Noir::TreeSitter.node_text(arg, source) }
     end
     target = args.first? || return
-    framework = ctx.resolver.try(&.framework)
     package = ctx.file.try { |file| ctx.resolver.try(&.aliases(file)[recv]?) }
     if package == "github.com/oapi-codegen/runtime" && {"BindQueryParameter", "BindQueryParameterWithOptions"}.includes?(name)
       if (literal = args[3]?.try(&.match(/\A["`]([^"`]+)["`]\z/))) && args[4]?.try(&.matches?(/\A\w+\.URL\.Query\(\)\z/))
@@ -932,6 +952,8 @@ module Noir::GoRequestParamExtractor
              return unless json_package?(recv, ctx) && request_bytes?(target, call, source, ctx)
              target = args[1]? || return
              "json"
+           when fiber_kind && args.size == 1 && fiber_binding?(recv, call, source, ctx)
+             fiber_kind
            when framework == "gin" && !package && (m = name.match(GIN_BIND)) && context_receiver?(recv, call, source, ctx)
              suffix = m[1]?
              suffix = args[1]?.try(&.split('.').last) if {"With", "BodyWith"}.includes?(suffix)

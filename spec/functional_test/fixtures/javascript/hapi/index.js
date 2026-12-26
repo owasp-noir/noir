@@ -11,10 +11,7 @@ const init = async () => {
     server.route({
         method: 'GET',
         path: '/users',
-        handler: (request, h) => {
-            const filter = request.query.filter;
-            return [];
-        }
+        handler: /* search */ ({ query: { filter } }, h) => h.response({ filter })
     });
 
     server.route({
@@ -51,7 +48,7 @@ const init = async () => {
             handler: (request, h) => h.response().code(204)
         },
         {
-            method: ['PATCH', 'OPTIONS'],
+            method: /* shared */ ['PATCH', 'OPTIONS'],
             path: '/users/{id}',
             handler: (request, h) => {
                 const data = request.payload;

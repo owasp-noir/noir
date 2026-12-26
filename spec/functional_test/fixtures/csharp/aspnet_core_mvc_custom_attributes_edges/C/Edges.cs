@@ -25,6 +25,33 @@ namespace Fx.C
         }
     }
 
+    public class BackOfficeRouteAttribute : RouteAttribute
+    {
+        public BackOfficeRouteAttribute(string template)
+            : base($"[{Config.Token}]/" + template.TrimStart('/')) { }
+    }
+
+    public class VersionedRouteAttribute : BackOfficeRouteAttribute
+    {
+        public VersionedRouteAttribute(string template)
+            : base($"v{{version:apiVersion}}/{template.TrimStart('/')}") { }
+    }
+
+    [VersionedRoute("culture")]
+    public abstract class CultureControllerBase : Controller;
+
+    public class CultureController : CultureControllerBase
+    {
+        [HttpGet("cultures")]
+        public IActionResult List() => Ok();
+
+        [HttpPost("")]
+        public IActionResult Create() => Ok();
+
+        [HttpGet("~/absolute")]
+        public IActionResult Other() => Ok();
+    }
+
     public static class Routes
     {
         public const string Item = "item";

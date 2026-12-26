@@ -1,5 +1,5 @@
 fixture: fixtures/groovy/grails/
-counts: {techs: 1, endpoints: 46}
+counts: {techs: 1, endpoints: 48}
 endpoints:
   - url: "/archive/daily"
     method: "POST"
@@ -115,3 +115,9 @@ endpoints:
   # Plugin-style `<Name>UrlMappings.groovy` is also processed.
   - url: "/plugin/status"
     method: "GET"
+  - url: "/old/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/legacy-submit"
+    method: "POST"

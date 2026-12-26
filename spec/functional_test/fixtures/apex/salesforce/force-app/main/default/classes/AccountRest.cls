@@ -17,6 +17,18 @@ global with sharing class AccountRest {
         return a.Id;
     }
 
+    @HttpPatch
+    global static void patchAccount() {
+        RestRequest incoming = RestContext.request;
+        String raw = incoming.requestBody.toString();
+    }
+
+    @HttpPut
+    global static void putAccount() {
+        String sample = 'RestContext.request.requestBody';
+        // RestContext.request.requestBody.toString();
+    }
+
     @HttpDelete
     global static void doDelete() {
         String id = RestContext.request.requestURI.substringAfterLast('/');

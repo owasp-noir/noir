@@ -1,5 +1,5 @@
 fixture: fixtures/cpp/crow/
-counts: {techs: 1, endpoints: 5}
+counts: {techs: 1, endpoints: 7}
 endpoints:
   - url: "/"
     method: "GET"
@@ -22,3 +22,12 @@ endpoints:
     method: "POST"
     params:
       - {name: "v", type: "query"}
+  - url: "/combine"
+    method: "POST"
+    params:
+      - {name: "left", type: "json"}
+      - {name: "right", type: "json"}
+  - url: "/opaque"
+    method: "POST"
+    params:
+      - {name: "body", type: "json"}
