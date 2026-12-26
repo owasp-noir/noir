@@ -79,6 +79,7 @@ module Analyzer::Erlang
     PARSE_COOKIES_ASSIGN = /([A-Z_][A-Za-z0-9_]*)\s*=\s*cowboy_req:parse_cookies\s*\(/
     PROPLIST_LOOKUP_RE   = /(?:proplists:get_value\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")\s*,\s*([A-Z_][A-Za-z0-9_]*)|lists:keyfind\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")\s*,\s*1\s*,\s*([A-Z_][A-Za-z0-9_]*))/
     HEADER_REGEX         = /cowboy_req:(?:header|parse_header)\s*\(\s*(?:<<\s*"([^"]+)"\s*>>|~[bB]?"([^"]+)")/
+    FORM_RESULT          = /\{\s*ok\s*,\s*([A-Z_]\w*|\[\s*\{\s*<<\s*"[^"]+"\s*>>\s*,\s*\w+\s*\}\s*\])\s*,\s*\w+\s*\}\s*=\s*cowboy_req:read_urlencoded_body\s*\(/
     URLENCODED_REGEX     = /cowboy_req:read_urlencoded_body\s*\(/
     READ_BODY_REGEX      = /cowboy_req:read_(?:body|part(?:_body)?)\s*\(/
     # A match_qs field is either a bare atom (`id`) or a constraint tuple
@@ -372,7 +373,7 @@ module Analyzer::Erlang
           seen = params.map(&.name).to_set
           info.params.each do |param|
             next if param.param_type == "path" && seen.includes?(param.name)
-            next if param.param_type == "body" && !BODY_VERBS.includes?(method)
+            next if param.param_type.in?("body", "form") && !BODY_VERBS.includes?(method)
             params << param
           end
         end
@@ -505,13 +506,26 @@ module Analyzer::Erlang
       cookie_vars = Set(String).new
       content.scan(PARSE_COOKIES_ASSIGN) { |m| cookie_vars.add(m[1]) }
 
-      if !qs_vars.empty? || !cookie_vars.empty?
+      # read_urlencoded_body returns {ok, Pairs, Req}. Cowboy handlers
+      # either match a single pair directly or look up a key in Pairs.
+      form_vars = Set(String).new
+      content.scan(FORM_RESULT) do |m|
+        if name = m[1].match(/"([^"]+)"/).try(&.[1])
+          params << Param.new(name, "", "form") if seen.add?({name, "form"})
+        elsif m[1] != "_"
+          form_vars << m[1]
+        end
+      end
+
+      if !qs_vars.empty? || !cookie_vars.empty? || !form_vars.empty?
         content.scan(PROPLIST_LOOKUP_RE) do |m|
           key = m[1]? || m[2]? || m[4]? || m[5]?
           var = m[3]? || m[6]?
           next unless key && var
           if qs_vars.includes?(var)
             params << Param.new(key, "", "query") if seen.add?({key, "query"})
+          elsif form_vars.includes?(var)
+            params << Param.new(key, "", "form") if seen.add?({key, "form"})
           elsif cookie_vars.includes?(var)
             params << Param.new(key, "", "cookie") if seen.add?({key, "cookie"})
           end
@@ -524,7 +538,7 @@ module Analyzer::Erlang
       end
 
       if content.matches?(URLENCODED_REGEX)
-        params << Param.new("body", "Form", "body") if seen.add?({"body", "body"})
+        params << Param.new("body", "Form", "body") unless params.any? { |param| param.param_type == "form" }
       elsif content.matches?(READ_BODY_REGEX)
         params << Param.new("body", "", "body") if seen.add?({"body", "body"})
       end

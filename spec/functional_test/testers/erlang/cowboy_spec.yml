@@ -18,7 +18,7 @@ endpoints:
     params:
       - {name: "page", type: "query"}
       - {name: "per_page", type: "query"}
-      - {name: "body", type: "body", value: "Form"}
+      - {name: "name", type: "form"}
   # Verbs resolved from the REST handler's allowed_methods/2.
   - url: "/users/:id"
     method: "GET"

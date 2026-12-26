@@ -16,6 +16,7 @@ handle(<<"GET">>, Req0) ->
     cowboy_req:reply(200, #{}, jsx:encode(#{page => Page, per_page => PerPage}), Req0);
 handle(<<"POST">>, Req0) ->
     {ok, KeyValues, Req} = cowboy_req:read_urlencoded_body(Req0),
+    Name = proplists:get_value(<<"name">>, KeyValues),
     cowboy_req:reply(201, #{}, jsx:encode(KeyValues), Req);
 handle(_, Req0) ->
     cowboy_req:reply(405, Req0).
