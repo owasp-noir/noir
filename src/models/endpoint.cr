@@ -317,14 +317,21 @@ class ParamSchema
   getter enum_values : Array(Scalar)?
   getter properties : Array(Param)?
   getter items : ParamSchema?
+  # Nullable values and optional fields are independent. For a type
+  # union, types holds all non-null choices and data_type supplies a
+  # stable representative for consumers that generate a single example.
+  getter nullable : Bool?
+  getter types : Array(String)?
 
   def initialize(@data_type : String, *, @enum_values : Array(Scalar)? = nil,
-                 @properties : Array(Param)? = nil, @items : ParamSchema? = nil)
+                 @properties : Array(Param)? = nil, @items : ParamSchema? = nil,
+                 @nullable : Bool? = nil, @types : Array(String)? = nil)
   end
 
   def detached_copy : ParamSchema
     ParamSchema.new(@data_type, enum_values: @enum_values.try(&.dup),
-      properties: @properties.try(&.map(&.detached_copy)), items: @items.try(&.detached_copy))
+      properties: @properties.try(&.map(&.detached_copy)), items: @items.try(&.detached_copy),
+      nullable: @nullable, types: @types.try(&.dup))
   end
 end
 

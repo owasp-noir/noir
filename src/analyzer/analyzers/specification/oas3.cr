@@ -51,10 +51,11 @@ module Analyzer::Specification
     # A recursive property keeps its name and required flag, but does
     # not repeat the ancestor's fields. A sibling can use the same model
     # independently. Cached shapes must respect the same ancestor path.
+    @json_schema_types = false
     @active_schema_refs = Set(String).new
 
     protected def request_schema_cache_key(doc : SpecDoc, ref : String, location : String, depth : Int32) : String
-      "#{location}\u0000#{depth}\u0000#{@active_schema_refs.join('\u0001')}"
+      "#{@json_schema_types}\u0000#{location}\u0000#{depth}\u0000#{@active_schema_refs.join('\u0001')}"
     end
 
     # Nested objects and array elements use the same composition rules as
@@ -71,17 +72,86 @@ module Analyzer::Specification
           @active_schema_refs.delete(key)
         end
       end
+      nullable = !@json_schema_types && schema["nullable"]?.try(&.as_bool?) == true
+      if types = request_type_list(schema)
+        return if types.empty?
+        nullable = !!types.delete("null")
+        return ParamSchema.new("null") if types.empty?
+        types.delete("integer") if types.includes?("number")
+        types.sort!
+        primary = types.find(&.in?("array", "object")) || types.first
+        result = typed_request_schema(doc, schema, location, depth, primary)
+        union = types if types.size > 1
+      end
+
       if {"allOf", "oneOf", "anyOf"}.any? { |keyword| schema[keyword]?.try(&.as_a?) }
+        if @json_schema_types
+          alternatives = schema["anyOf"]?.try(&.as_a?) || schema["oneOf"]?.try(&.as_a?)
+          if alternatives && alternatives.any? { |branch| null_branch?(branch) }
+            nullable = true
+            concrete = alternatives.reject { |branch| null_branch?(branch) }
+            if concrete.size == 1 && !schema["properties"]? && !schema["allOf"]? && !schema["type"]?
+              result = request_schema(doc, concrete.first, location, depth + 1)
+              return result.try { |shape| nullable_schema(shape) }
+            end
+          end
+        end
         children = [] of Param
         collect_body_fields(doc, schema, location, children, depth + 1)
-        return ParamSchema.new("object", properties: children) unless children.empty?
+        result = ParamSchema.new("object", properties: children) unless children.empty?
       end
-      result = super(doc, schema, location, depth)
-      if result && !result.enum_values && result.data_type.in?("string", "number", "integer", "boolean")
-        value = schema["const"]?.try(&.raw)
-        return ParamSchema.new(result.data_type, enum_values: [value] of ParamSchema::Scalar) if value.is_a?(ParamSchema::Scalar)
+      result ||= super(doc, schema, location, depth)
+      if @json_schema_types && (constant = schema["const"]?)
+        value = constant.raw
+        type = case value
+               when String  then "string"
+               when Int64   then "integer"
+               when Float64 then "number"
+               when Bool    then "boolean"
+               end
+        if type && value.is_a?(ParamSchema::Scalar)
+          return ParamSchema.new(result.try(&.data_type) || type, enum_values: [value] of ParamSchema::Scalar)
+        end
       end
-      result
+      return unless result
+      if nullable && (values = schema["enum"]?.try(&.as_a?))
+        nullable = values.any?(&.raw.nil?)
+      end
+      return result unless nullable || union
+      ParamSchema.new(result.data_type, enum_values: result.enum_values, properties: result.properties, items: result.items,
+        nullable: nullable ? true : nil, types: union)
+    end
+
+    # OpenAPI 3.0 has no type lists. Its equivalent anyOf of simple
+    # scalar types also occurs when reading a 3.0 export back in.
+    private def request_type_list(schema) : Array(String)?
+      if @json_schema_types && (list = schema["type"]?.try(&.as_a?))
+        types = list.compact_map(&.as_s?)
+        return [] of String unless types.size == list.size && types.all?(&.in?("object", "array", "string", "number", "integer", "boolean", "null"))
+        return types.uniq!
+      end
+      return if schema["type"]? || schema["properties"]? || schema["allOf"]? || schema["oneOf"]?
+      branches = schema["anyOf"]?.try(&.as_a?) || return
+      return if branches.size < 2
+      types = [] of String
+      branches.each do |branch|
+        fields = branch.as_h? || return
+        return unless fields.keys.all?(&.to_s.in?("type", "nullable"))
+        type = branch["type"]?.try(&.as_s?) || return
+        return unless type.in?("string", "number", "integer", "boolean", "null")
+        types << type
+        types << "null" if !@json_schema_types && branch["nullable"]?.try(&.as_bool?) == true
+      end
+      types.uniq!
+    end
+
+    private def null_branch?(branch) : Bool
+      !!branch.as_h? && branch["type"]?.try(&.as_s?) == "null"
+    end
+
+    private def nullable_schema(shape : ParamSchema) : ParamSchema
+      ParamSchema.new(shape.data_type, enum_values: shape.enum_values, properties: shape.properties,
+        items: shape.items, nullable: true, types: shape.types)
     end
 
     # Properties are possible inputs across every branch. A field is
@@ -127,6 +197,9 @@ module Analyzer::Specification
         common = nil
         start = params.size
         branches.each do |branch|
+          # A null value has no fields and does not make fields optional
+          # when the value is an object.
+          next if @json_schema_types && null_branch?(branch)
           choices = start...params.size
           names = collect_schema_props(doc, branch, param_type, params, refs, depth, previous: choices)
           common = common ? common & names : names
@@ -143,6 +216,9 @@ module Analyzer::Specification
     private def choice_schema(left : ParamSchema?, right : ParamSchema?) : ParamSchema?
       return unless left && right
       return left if left.same?(right)
+      return nullable_schema(right) if left.data_type == "null"
+      return nullable_schema(left) if right.data_type == "null"
+      return unless left.types == right.types
       type = left.data_type
       if type != right.data_type
         return unless type.in?("number", "integer") && right.data_type.in?("number", "integer")
@@ -155,7 +231,8 @@ module Analyzer::Specification
       if type == "object" && (left.properties || right.properties)
         fields = choice_fields(left.properties || [] of Param, right.properties || [] of Param)
       end
-      ParamSchema.new(type, enum_values: values, properties: fields, items: items)
+      ParamSchema.new(type, enum_values: values, properties: fields, items: items,
+        nullable: left.nullable || right.nullable, types: left.types)
     end
 
     private def choice_fields(left : Array(Param), right : Array(Param)) : Array(Param)
@@ -576,11 +653,13 @@ module Analyzer::Specification
     end
 
     private def process_document(path, content, root : JSON::Any)
+      @json_schema_types = root["openapi"]?.try(&.as_s?).try(&.starts_with?("3.0.")) == false
       process_paths_json(SpecDoc.new(root, path), document_base(root, path), Details.new(PathInfo.new(path)),
         Noir::SpecLineIndex.json(content, "paths"))
     end
 
     private def process_document(path, content, root : YAML::Any)
+      @json_schema_types = root["openapi"]?.try(&.as_s?).try(&.starts_with?("3.0.")) == false
       process_paths_yaml(SpecDoc.new(root, path), document_base(root, path), Details.new(PathInfo.new(path)),
         Noir::SpecLineIndex.yaml(content, "paths"))
     end

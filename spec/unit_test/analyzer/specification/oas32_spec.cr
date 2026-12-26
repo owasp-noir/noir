@@ -360,3 +360,74 @@ describe "OAS recursive request fields" do
     end
   end
 end
+
+describe "OAS request type lists and nullability" do
+  it "keeps presence independent from nullability, including inner requirements and item types" do
+    json = <<-JSON
+      {
+        "openapi":"3.1.0",
+        "info":{"title":"Measurements","version":"1"},
+        "paths":{"/measurements":{"post":{"requestBody":{"content":{"application/json":{"schema":{
+          "type":"object","required":["reading","label"],
+          "properties":{
+            "reading":{"type":["null","string","number"]},
+            "alternate":{"type":["number","string","null"]},
+            "label":{"oneOf":[{"type":"null"},{"const":"sensor"}]},
+            "values":{"type":["array","null"],"items":{"type":["integer","null"]}},
+            "child":{"anyOf":[{"type":"null"},{"$ref":"#/components/schemas/Child"}]},
+            "plain":{"$ref":"#/components/schemas/Child"},
+            "legacy":{"type":"string","nullable":true}
+          }
+        }}}}}}},
+        "components":{"schemas":{"Child":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}}}
+      }
+      JSON
+    [{"types.json", json}, {"types.yaml", YAML.parse(json).to_yaml}].each do |file, content|
+      params = analyze_oas3(file, content).first.params.to_h { |p| {p.name, p} }
+      params["reading"].required.should be_true
+      params["alternate"].required.should be_false
+      %w[reading alternate].each do |name|
+        schema = params[name].schema.not_nil!
+        schema.types.should eq(%w[number string])
+        schema.nullable.should be_true
+        schema.detached_copy.types.should eq(schema.types)
+      end
+      label = params["label"].schema.not_nil!
+      label.nullable.should be_true
+      label.enum_values.should eq(["sensor"])
+      values = params["values"].schema.not_nil!
+      values.data_type.should eq("array")
+      values.nullable.should be_true
+      values.items.not_nil!.nullable.should be_true
+      child = params["child"].schema.not_nil!
+      child.nullable.should be_true
+      child.properties.not_nil!.first.required.should be_true
+      params["plain"].schema.not_nil!.nullable.should be_nil
+      params["legacy"].schema.not_nil!.nullable.should be_nil
+    end
+  end
+
+  it "preserves nullable required references in OpenAPI 3.0" do
+    spec = <<-YAML
+      openapi: 3.0.3
+      info: {title: Pet, version: '1'}
+      paths:
+        /pet:
+          patch:
+            requestBody:
+              content:
+                application/json:
+                  schema:
+                    type: object
+                    required: [age]
+                    properties:
+                      age: {$ref: '#/components/schemas/Age'}
+      components:
+        schemas:
+          Age: {type: integer, nullable: true}
+      YAML
+    field = analyze_oas3("pet.yaml", spec).first.params.first
+    field.required.should be_true
+    field.schema.not_nil!.nullable.should be_true
+  end
+end

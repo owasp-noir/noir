@@ -7,6 +7,12 @@ require "json"
 class OutputBuilderOas3 < OutputBuilder
   include OutputBuilderOasCommon
 
+  @schema_dialect = :openapi
+
+  private def schema_dialect : Symbol
+    @schema_dialect
+  end
+
   def print(endpoints : Array(Endpoint))
     paths = {} of String => Hash(String, JSON::Any)
     # Template shape (`/users/{}`) => the `paths` key that shape resolved to.
@@ -15,7 +21,10 @@ class OutputBuilderOas3 < OutputBuilder
     # Only a document that actually carries a `query` operation needs to
     # declare 3.2 — every other document stays on 3.0.3, the version every
     # other operation key here has always been valid against.
-    query_operation_emitted = false
+    query_operation_emitted = endpoints.any? do |endpoint|
+      endpoint.method.downcase == "query" && !endpoint.non_http? && !endpoint.regex_path?
+    end
+    @schema_dialect = query_operation_emitted ? :json_schema : :openapi
 
     endpoints.each do |endpoint|
       next if endpoint.non_http? || endpoint.regex_path? # deep links, CLI commands and regex routes are not OAS paths
@@ -141,8 +150,7 @@ class OutputBuilderOas3 < OutputBuilder
       add_noir_ai_context_extension(operation, endpoint)
       add_noir_project_extension(operation, endpoint)
 
-      methods = register_operation(paths, oas_path, path_variant, endpoint.method, operation)
-      query_operation_emitted = true if methods.includes?("query")
+      register_operation(paths, oas_path, path_variant, endpoint.method, operation)
     end
 
     resolve_project_collisions(paths)

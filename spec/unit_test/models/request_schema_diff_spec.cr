@@ -124,3 +124,17 @@ describe Noir::RequestSchemaDiff do
     Noir::RequestSchemaDiff.compare([old], [current]).changes.first.name.should eq("reports[]")
   end
 end
+
+describe Noir::RequestSchemaDiff do
+  it "distinguishes removing null or a type from widening a request field" do
+    plain = request_field(type: "number")
+    nullable = request_field
+    nullable.schema = ParamSchema.new("number", nullable: true)
+    union = request_field
+    union.schema = ParamSchema.new("number", nullable: true, types: %w[number string])
+    Noir::RequestSchemaDiff.compare([plain], [nullable]).changes.first.classification.should eq("compatible")
+    Noir::RequestSchemaDiff.compare([nullable], [plain]).changes.first.breaking?.should be_true
+    Noir::RequestSchemaDiff.compare([nullable], [union]).changes.first.classification.should eq("compatible")
+    Noir::RequestSchemaDiff.compare([union], [nullable]).changes.first.breaking?.should be_true
+  end
+end

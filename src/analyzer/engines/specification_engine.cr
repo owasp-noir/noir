@@ -980,6 +980,11 @@ module Analyzer::Specification
       properties = schema["properties"]?.try(&.as_h?)
       type = schema["type"]?.try(&.as_s?) || ("object" if properties)
       return unless type && type.in?("object", "array", "boolean", "integer", "number", "string", "null")
+      typed_request_schema(doc, schema, location, depth, type)
+    end
+
+    protected def typed_request_schema(doc : SpecDoc(T), schema : T, location : String, depth : Int32, type : String) : ParamSchema forall T
+      properties = schema["properties"]?.try(&.as_h?)
       items = schema["items"]?.try { |item| request_schema(doc, item, location, depth + 1) }
       values = schema["enum"]?.try(&.as_a?).try &.compact_map do |value|
         raw = value.raw

@@ -707,21 +707,44 @@ module OutputBuilderOasCommon
     methods
   end
 
+  private def schema_dialect : Symbol
+    :swagger
+  end
+
   private def param_schema(shape : ParamSchema?) : JSON::Any
     return json_any({"type" => "string"}) unless shape
 
-    schema = {"type" => JSON::Any.new(shape.data_type)}
-    if values = shape.enum_values
-      schema["enum"] = json_any(values) unless values.empty?
-    end
-    case shape.data_type
-    when "array"
-      schema["items"] = shape.items ? param_schema(shape.items) : json_any({} of String => String)
-    when "object"
-      if properties = shape.properties
-        return object_schema(properties.to_h { |field| {field.name, param_schema(field.schema)} },
-          properties.select(&.required).map(&.name))
+    schema = {} of String => JSON::Any
+    types = shape.types || [shape.data_type]
+    case schema_dialect
+    when :json_schema
+      allowed = shape.nullable ? types + ["null"] : types
+      schema["type"] = allowed.size == 1 ? JSON::Any.new(allowed.first) : json_any(allowed)
+    when :openapi
+      if types.size > 1
+        schema["anyOf"] = JSON::Any.new(types.map_with_index do |type, index|
+          member = {"type" => JSON::Any.new(type)}
+          member["nullable"] = JSON::Any.new(true) if shape.nullable && index == 0
+          JSON::Any.new(member)
+        end)
+      else
+        schema["type"] = JSON::Any.new(shape.data_type)
+        schema["nullable"] = JSON::Any.new(true) if shape.nullable
       end
+    else
+      schema["type"] = JSON::Any.new(shape.data_type)
+      schema["x-nullable"] = JSON::Any.new(true) if shape.nullable
+    end
+    if (values = shape.enum_values) && !values.empty?
+      schema["enum"] = json_any(shape.nullable ? values + [nil] : values)
+    end
+    if types.includes?("array")
+      schema["items"] = shape.items ? param_schema(shape.items) : json_any({} of String => String)
+    end
+    if types.includes?("object") && (properties = shape.properties)
+      schema["properties"] = JSON::Any.new(properties.to_h { |field| {field.name, param_schema(field.schema)} })
+      required = properties.select(&.required).map(&.name)
+      schema["required"] = json_any(required) unless required.empty?
     end
     JSON::Any.new(schema)
   end
