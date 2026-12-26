@@ -202,3 +202,59 @@ describe "OAS composed request properties" do
     end
   end
 end
+
+describe "OAS nested composition" do
+  it "keeps common requirements on array elements and does not flatten them into the parent" do
+    spec = <<-JSON
+      {
+        "openapi": "3.1.0",
+        "info": {"title":"Trip","version":"1"},
+        "paths": {
+          "/trips": {
+            "post": {
+              "requestBody": {
+                "content": {
+                  "application/json": {
+                    "schema": {
+                      "type":"object",
+                      "properties":{"filters":{"type":"array","items":{"$ref":"#/components/schemas/Filter"}}}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "components":{"schemas":{
+          "Filter":{
+            "required":["kind"],
+            "oneOf":[
+              {"allOf":[{"$ref":"#/components/schemas/Base"},{"properties":{"price":{"type":"number"},"unit":{"type":"string","enum":["USD"]}},"required":["price"]}]},
+              {"allOf":[{"$ref":"#/components/schemas/Base"},{"properties":{"hours":{"type":"integer"},"unit":{"type":"string","const":"h"}},"required":["hours"]}]}
+            ]
+          },
+          "Base":{
+            "required":["group","internal"],
+            "properties":{
+              "kind":{"type":"string"},
+              "group":{"type":"integer"},
+              "internal":{"type":"boolean","readOnly":true},
+              "details":{"anyOf":[{"properties":{"key":{"type":"string"}},"required":["key"]},{"properties":{"key":{"type":"string"},"label":{}},"required":["key","label"]}]}
+            }
+          }
+        }}
+      }
+      JSON
+    {"trip.json", "trip.yaml"}.each do |file|
+      params = analyze_oas3(file, spec).first.params
+      params.map(&.name).should eq(["filters"])
+      params.first.required.should be_false
+      fields = params.first.schema.not_nil!.items.not_nil!.properties.not_nil!
+      fields.select { |p| p.required == true }.map(&.name).sort!.should eq(%w[group kind])
+      fields.select { |p| p.required == false }.map(&.name).sort!.should eq(%w[details hours price unit])
+      fields.find! { |p| p.name == "unit" }.schema.not_nil!.enum_values.should eq(%w[USD h])
+      details = fields.find! { |p| p.name == "details" }.schema.not_nil!.properties.not_nil!
+      details.map { |p| {p.name, p.required} }.should eq([{"key", true}, {"label", false}])
+    end
+  end
+end

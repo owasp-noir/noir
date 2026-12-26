@@ -48,11 +48,29 @@ module Analyzer::Specification
       end
     end
 
+    # Nested objects and array elements use the same composition rules as
+    # the request root. Keep their fields on their own ParamSchema and
+    # retain the normal scalar/array handling for non-object alternatives.
+    protected def request_schema(doc : SpecDoc(T), schema : T, location : String, depth : Int32 = 0) : ParamSchema? forall T
+      return if depth > 8 || schema.as_h?.nil?
+      if {"allOf", "oneOf", "anyOf"}.any? { |key| schema[key]?.try(&.as_a?) }
+        children = [] of Param
+        collect_body_fields(doc, schema, location, children, depth + 1)
+        return ParamSchema.new("object", properties: children) unless children.empty?
+      end
+      result = super(doc, schema, location, depth)
+      if result && !result.enum_values && result.data_type.in?("string", "number", "integer", "boolean")
+        value = schema["const"]?.try(&.raw)
+        return ParamSchema.new(result.data_type, enum_values: [value] of ParamSchema::Scalar) if value.is_a?(ParamSchema::Scalar)
+      end
+      result
+    end
+
     # Properties are possible inputs across every branch. A field is
     # required by an alternative only if every choice requires it.
-    private def collect_body_fields(doc : SpecDoc(T), schema : T, param_type : String, params : Array(Param)) : Nil forall T
+    private def collect_body_fields(doc : SpecDoc(T), schema : T, param_type : String, params : Array(Param), depth : Int32 = 0) : Nil forall T
       start = params.size
-      required = collect_schema_props(doc, schema, param_type, params, {} of String => Set(String))
+      required = collect_schema_props(doc, schema, param_type, params, {} of String => Set(String), depth)
       (start...params.size).each do |index|
         param = params[index]
         param.required = required.includes?(param.name)
@@ -61,46 +79,71 @@ module Analyzer::Specification
     end
 
     private def collect_schema_props(doc : SpecDoc(T), schema : T, param_type : String, params : Array(Param),
-                                     refs : Hash(String, Set(String)), schema_ref : String? = nil) : Set(String) forall T
+                                     refs : Hash(String, Set(String)), depth : Int32, schema_ref : String? = nil,
+                                     previous : Range(Int32, Int32)? = nil) : Set(String) forall T
       return Set(String).new unless schema.as_h?
       if ref = schema["$ref"]?.try(&.as_s?)
-        return follow_schema_ref(doc, ref, param_type, params, refs)
+        return follow_schema_ref(doc, ref, param_type, params, refs, depth, previous)
       end
 
       required = string_set(schema["required"]?)
-      if items = schema["items"]?
-        required.concat(collect_schema_props(doc, items, param_type, params, refs))
+      if depth == 0 && (items = schema["items"]?)
+        required.concat(collect_schema_props(doc, items, param_type, params, refs, depth, previous: previous))
       end
       schema["properties"]?.try(&.as_h?).try &.each do |name, prop|
         next if read_only_property?(prop)
-        add_param(params, name.to_s, param_type, schema: request_schema(doc, prop, param_type))
+        child = request_schema(doc, prop, param_type, depth)
+        if previous && (index = previous.find { |i| params[i].name == name.to_s })
+          merge_choice_values(params, index, child)
+        else
+          add_param(params, name.to_s, param_type, schema: child)
+        end
       end
       schema["allOf"]?.try(&.as_a?).try &.each do |branch|
-        required.concat(collect_schema_props(doc, branch, param_type, params, refs))
+        required.concat(collect_schema_props(doc, branch, param_type, params, refs, depth, previous: previous))
       end
       {"oneOf", "anyOf"}.each do |key|
         next unless branches = schema[key]?.try(&.as_a?)
         common = nil
+        start = params.size
         branches.each do |branch|
-          names = collect_schema_props(doc, branch, param_type, params, refs)
+          choices = (start...params.size) if depth > 0
+          names = collect_schema_props(doc, branch, param_type, params, refs, depth, previous: choices)
           common = common ? common & names : names
         end
         required.concat(common) if common
       end
-      collect_discriminator_subtypes(doc, schema, param_type, params, refs, schema_ref)
+      collect_discriminator_subtypes(doc, schema, param_type, params, refs, schema_ref) if depth == 0
       required
+    end
+
+    # A discriminator shared by variants accepts the union of their
+    # values. An unconstrained variant makes the union unconstrained.
+    # Replace the schema rather than changing a cached component in place.
+    private def merge_choice_values(params : Array(Param), index : Int32, child : ParamSchema?) : Nil
+      param = params[index]
+      first = param.schema
+      if first && (values = first.enum_values)
+        other = child.try(&.enum_values)
+        merged = values | other if other && child.try(&.data_type) == first.data_type
+        param.schema = ParamSchema.new(first.data_type, enum_values: merged, properties: first.properties, items: first.items)
+      elsif !first && child && !child.enum_values
+        param.schema = child
+      end
+      params[index] = param
     end
 
     # Cache the constraints as well as the visit. Two alternatives can
     # inherit the same required properties through a shared reference.
     private def follow_schema_ref(doc : SpecDoc(T), ref : String, param_type : String, params : Array(Param),
-                                  refs : Hash(String, Set(String))) : Set(String) forall T
+                                  refs : Hash(String, Set(String)), depth : Int32 = 0,
+                                  previous : Range(Int32, Int32)? = nil) : Set(String) forall T
       key = ref_key(doc, ref)
       return refs[key] if refs.has_key?(key)
       refs[key] = Set(String).new
       if resolved = resolve_request_schema(doc, ref)
         node, ref_doc = resolved
-        refs[key] = collect_schema_props(ref_doc, node, param_type, params, refs, ref)
+        refs[key] = collect_schema_props(ref_doc, node, param_type, params, refs, depth, ref, previous)
       end
       refs[key]
     end
