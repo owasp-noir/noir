@@ -2,6 +2,11 @@ Public Class HomeController
     Inherits System.Web.Mvc.Controller
 
     Function Index() As ActionResult
+        Dim count = Request.Form.Get("NumMedia")
+        Dim lang = Request.QueryString("lang")
+        Dim sample = "Request.Form.Get(""unused"")"
+        Dim dynamic = Request.Form.Get($"Media{count}")
+        ' Request.Headers("ignored")
         Return View()
     End Function
 

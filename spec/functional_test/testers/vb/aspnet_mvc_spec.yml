@@ -9,6 +9,9 @@ endpoints:
   # MVC 5 conventional routing.
   - url: "/Home/Index"
     method: "GET"
+    params:
+      - {name: "NumMedia", type: "form"}
+      - {name: "lang", type: "query"}
   - url: "/Home/Details/{id}"
     method: "GET"
     params:
