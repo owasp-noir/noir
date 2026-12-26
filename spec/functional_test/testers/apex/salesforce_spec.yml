@@ -1,5 +1,5 @@
 fixture: fixtures/apex/salesforce/
-counts: {techs: 1, endpoints: 6}
+counts: {techs: 1, endpoints: 8}
 endpoints:
   - url: "/services/apexrest/Account/*"
     method: "GET"
@@ -32,3 +32,9 @@ endpoints:
       - {name: "Content-Type", type: "header", value: "text/xml; charset=utf-8"}
       - {name: "lastName", type: "json"}
       - {name: "company", type: "json"}
+  - url: "/services/apexrest/Account/*"
+    method: "PATCH"
+    params:
+      - {name: "body", type: "body"}
+  - url: "/services/apexrest/Account/*"
+    method: "PUT"
