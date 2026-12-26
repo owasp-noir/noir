@@ -18,6 +18,8 @@ module Analyzer::Python
     HANDLER_REF_RE         = /^#{PYTHON_VAR_NAME_REGEX}(?:\.#{PYTHON_VAR_NAME_REGEX})?$/
 
     alias Registration = Noir::PythonSourceIndex::Call
+    private alias HandlerSite = Noir::PythonRouteExpansion::HandlerSite
+    private alias RegistrationGroup = Tuple(Router, Array(Registration), HandlerSite?)
     ROUTE_DECORATORS = %w[get post put patch delete head options trace query route api_route websocket]
     ROUTE_CALLS      = %w[add_api_route add_api_websocket_route]
 
@@ -32,6 +34,7 @@ module Analyzer::Python
       include_router_map = Hash(::String, Hash(::String, Router)).new
       fastapi_app_instances = [] of Tuple(::String, ::String)
       parameter_app_instances = [] of Tuple(::String, ::String)
+      fixture_builders = [] of ::String
       module_level_routers = Set(Tuple(::String, ::String)).new
 
       begin
@@ -43,6 +46,8 @@ module Analyzer::Python
         constructors = router_names + ["FastAPI"]
         each_python_source do |path, current_base_path|
           source = read_file_content(path)
+
+          fixture_builders << path if Noir::PythonRouteExpansion.fixture_builder?(source)
 
           # This pass only discovers FastAPI app and APIRouter instances.
           # Resolving imports for every Python module is wasted work when
@@ -152,22 +157,26 @@ module Analyzer::Python
 
         # Match scoped mounts in the caller, then resolve the handler and
         # report the registration line in the module that actually adds it.
-        batches = Hash(::String, Array(Tuple(Router, Array(Registration)))).new
+        batches = Hash(::String, Array(RegistrationGroup)).new
         resolver = Noir::PythonRouteExpansion::Resolver.new do |file, code, symbol|
           base = fastapi_base_path_for(file, fastapi_base_paths)
           route_definition(base, file, code, symbol)
         end
+        # An app created by a dataclass default factory has no top-level
+        # binding. Only consider source files admitted by the engine.
+        fixture_builders.each { |file| emit_map[file] ||= [] of Tuple(::String, Router) }
         emit_map.each do |path, instance_mounts|
           source = read_file_content(path)
           linked = [] of Noir::PythonRouteExpansion::Linked
           registrations = Noir::PythonRouteExpansion.registrations(source, Noir::PythonSourceIndex.parse(source), path, resolver, linked).group_by(&.receiver)
+          instance_mounts << {"", Router.new("")} if linked.any?(&.call.receiver.empty?)
           instance_mounts.each do |name, router|
-            if calls = registrations[name]?
+            if !name.empty? && (calls = registrations[name]?)
               local = calls.select { |call| router.covers?(call.row) }
-              (batches[path] ||= [] of Tuple(Router, Array(Registration))) << {router, local} unless local.empty?
+              (batches[path] ||= [] of RegistrationGroup) << {router, local, nil} unless local.empty?
             end
-            linked.select { |item| item.call.receiver == name && router.covers?(item.site) }.group_by(&.path).each do |origin, items|
-              (batches[origin] ||= [] of Tuple(Router, Array(Registration))) << {router, items.map(&.call)}
+            linked.select { |item| item.call.receiver == name && router.covers?(item.site) }.group_by { |item| {item.path, item.handler} }.each do |(origin, handler_site), items|
+              (batches[origin] ||= [] of RegistrationGroup) << {router, items.map(&.call), handler_site}
             end
           end
         rescue e : Exception
@@ -181,7 +190,7 @@ module Analyzer::Python
           import_modules = find_fastapi_imported_modules(import_base_path, path, source)
           codelines = source.split("\n")
           loop_calls = bound_route_calls(path, import_base_path, source, import_modules)
-          groups.each do |router_class, registrations|
+          groups.each do |router_class, registrations, handler_site|
             registrations.each do |registration|
               next if registration.branch.inactive?
               index = registration.row
@@ -278,14 +287,17 @@ module Analyzer::Python
                     prog_callees << Callee.new(handler_callee, path, index + 1)
                   end
                 end
-                if handler = resolve_programmatic_handler(prog_tail, path, source, import_modules)
+                # Factory closures often all have the same name. Use the
+                # exact returned declaration before any name-based lookup.
+                handler = handler_site ? {handler_site.path, ""} : resolve_programmatic_handler(prog_tail, path, source, import_modules)
+                if handler
                   handler_path, handler_name = handler
                   handler_source = handler_path == path ? source : read_file_content(handler_path)
                   handler_lines = handler_source.split("\n")
                   handler_imports = handler_path == path ? import_modules : find_fastapi_imported_modules(import_base_path, handler_path, handler_source)
-                  if handler_def_line = find_function_def_line(handler_lines, handler_name)
+                  if handler_def_line = handler_site.try(&.row) || find_function_def_line(handler_lines, handler_name)
                     prog_handler = handler_at(handler_lines, handler_def_line, handler_path)
-                    prog_params = extract_fastapi_handler_params(handler_lines, handler_def_line, prog_full, handler_source, handler_imports, handler_path, import_base_path)
+                    prog_params = extract_fastapi_handler_params(handler_lines, handler_def_line, prog_full, handler_source, handler_imports, handler_path, import_base_path, factory: handler_site)
                     if handler_codeblock = parse_code_block(handler_lines[handler_def_line..])
                       prog_callees.concat(build_callees_from(
                         handler_codeblock,
@@ -1663,7 +1675,7 @@ module Analyzer::Python
                                                import_modules : Hash(::String, Tuple(::String, Int32)),
                                                handler_path : ::String,
                                                base_path : ::String,
-                                               depth : Int32 = 0) : Array(Param)
+                                               depth : Int32 = 0, factory : HandlerSite? = nil) : Array(Param)
       params = [] of Param
       function_definition = parse_function_def(codelines, def_line)
       return params unless function_definition
@@ -1674,9 +1686,35 @@ module Analyzer::Python
       # replaced with top-level fields once the whole signature is known.
       bodies = Hash(Int32, Array(Param)).new
       function_definition.params.each do |param|
+        # A variadic placeholder on a returned closure is not a literal
+        # query key. The factory can supply its signature at runtime.
+        next if factory && param.name.starts_with?('*')
         next if param.name == "*" || path_param_names.includes?(param.name)
         next if param.name.in?(%w[self cls])
         next if param.type == "WebSocket"
+        if body = factory.try(&.bodies[param.name]?)
+          fields = [] of Param
+          if file = body.path
+            fields = find_base_model_params(read_file_content(file), body.model, param.name, path: file, base_path: base_path)
+            if excluded = body.excluded
+              fields.reject!(&.name.==(excluded))
+              fields.each do |field|
+                field.required = true
+                field.value = ""
+              end
+            end
+          end
+          bodies[params.size] = fields.empty? ? [opaque_model_body(param.type)] : fields
+          params << Param.new(param.name, "", "json")
+          next
+        end
+        if dependency = factory.try(&.dependencies[param.name]?)
+          file, row = dependency
+          code = read_file_content(file)
+          imports = find_fastapi_imported_modules(base_path, file, code)
+          params.concat(extract_fastapi_handler_params(code.split("\n"), row, route_path, code, imports, file, base_path, depth + 1))
+          next
+        end
         source, path = handler_source, handler_path
         expanded_annotation = false
         receiver, _, attribute = param.type.rpartition('.')

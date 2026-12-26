@@ -1,5 +1,6 @@
 require "./python_source_index"
 require "./python_route_bindings"
+require "./python_route_decorators"
 
 module Noir
   # Expand bounded loops and calls with concrete router arguments. Keep
@@ -9,7 +10,11 @@ module Noir
     alias Node = LibTreeSitter::TSNode
     alias Index = PythonSourceIndex
     alias Call = Index::Call
-    private record HandlerRef, name : String
+    record BodySource, path : String? = nil, model : String = "", excluded : String? = nil
+    record HandlerSite, path : String, row : Int32,
+      dependencies : Hash(String, Tuple(String, Int32)) = {} of String => Tuple(String, Int32),
+      bodies : Hash(String, BodySource) = {} of String => BodySource
+    private record HandlerRef, name : String, site : HandlerSite? = nil
     alias Value = String | Int32 | Target | HandlerRef | Instance | Flag | Keywords | Array(String) | ClassName | TableName
     alias Env = Hash(String, Value)
 
@@ -29,15 +34,16 @@ module Noir
     MAX_ROUTES =  4096
     # A registration keeps the file of the call and the caller's row for
     # matching a scoped mount. Syntax nodes never cross a parse boundary.
-    record Linked, path : String, call : Call, site : Int32
+    record Linked, path : String, call : Call, site : Int32, handler : HandlerSite? = nil
     alias Resolver = Proc(String, String, String, Tuple(String, String, String)?)
 
     private class State
       property steps = 0
       property parses = 0
-      getter pending = [] of Tuple(Target, Call, String, Bool, String, Int32?)
+      getter pending = [] of Tuple(Target, Call, String, Bool, String, Int32?, HandlerSite?)
     end
 
+    @dictionaries = {} of Int32 => Node
     @functions = {} of Int32 => Node
     @globals = Env.new
     @helpers = {} of String => Node
@@ -46,7 +52,7 @@ module Noir
     @inactive = Set(Int32).new
 
     def self.registrations(source : String, index : Index, path = "", resolver : Resolver? = nil, linked = [] of Linked) : Array(Call)
-      return index.calls unless (resolver && index.calls.any?(&.name.in?("FastAPI", "APIRouter"))) || source.includes?(":0") || source.matches?(/\brange\s*\(/) || source.includes?(".add_api_route(") || source.includes?(".add_api_websocket_route(")
+      return index.calls unless (resolver && (index.calls.any?(&.name.in?("FastAPI", "APIRouter")) || fixture_builder?(source))) || source.includes?(":0") || source.matches?(/\brange\s*\(/) || source.includes?(".add_api_route(") || source.includes?(".add_api_websocket_route(")
       # The expansion and all borrowed syntax nodes stay inside the parse.
       calls = index.calls
       TS.parse_python(source) { |root| calls = new(source, index, path, resolver).expand(root, linked) }
@@ -73,6 +79,10 @@ module Noir
 
     protected def prepare(root : Node) : Nil
       TS.walk(root) do |fn|
+        if TS.node_type(fn) == "dictionary"
+          @dictionaries[LibTreeSitter.ts_node_start_byte(fn).to_i] = fn
+          next
+        end
         next unless TS.node_type(fn) == "function_definition"
         decl = @index.function_rows[TS.node_start_row(fn)]? || next
         @functions[decl.row] = fn
@@ -83,6 +93,7 @@ module Noir
     def expand(root : Node, linked = [] of Linked) : Array(Call)
       prepare(root)
       visit(root, @globals, 0, false, false)
+      visit_builder_fixtures if @resolver && PythonRouteExpansion.fixture_builder?(@source)
       @helpers.each do |name, fn|
         decl = @index.function_rows[TS.node_start_row(fn)]
         # Uncalled route helpers must not register on a same-named global.
@@ -90,6 +101,17 @@ module Noir
         body = TS.field(fn, "body") || next
         locals = @globals.dup
         decl.params.each { |param| locals.delete(param.name) }
+        if decl.params.any?(&.name.starts_with?("**"))
+          inputs = factory_inputs(decl)
+          unless inputs.empty?
+            inputs.each do |call|
+              bound = arguments(Definition.new(@path, @source, @index, decl), call, @globals, nil, 0)
+              bound.delete(SITE)
+              visit(body, locals.merge(bound), 0, false, call.branch.conditional?)
+            end
+            next
+          end
+        end
         choices = selector_values(name, decl, body)
         if choices.empty?
           visit(body, locals, 0, false, false)
@@ -101,8 +123,24 @@ module Noir
           end
         end
       end
-      @state.pending.each do |target, call, path, guarded, origin, site|
-        emit(target, call, path, guarded, 0, origin, site, linked)
+      @state.pending.each do |target, call, path, guarded, origin, site, handler|
+        emit(target, call, path, guarded, 0, origin, site, handler, linked)
+      end
+      # A direct registration can also use an imported factory. Preserve
+      # its original path expression and let the adapter handle its mount.
+      if @resolver
+        expanded_sites = @expanded.keys.map(&.first).to_set
+        @index.calls.each do |call|
+          next unless call.name.in?("add_api_route", "add_api_websocket_route")
+          next if call.branch.inactive? || @inactive.includes?(call.start_byte)
+          endpoint = call.argument(1, "endpoint") || next
+          next if endpoint.kind != "call" || call.receiver.empty?
+          next if expanded_sites.includes?(call.start_byte)
+          site = returned_handler(endpoint, call, Env.new).try(&.site) || next
+          raise LimitExceeded.new if linked.size >= MAX_ROUTES
+          linked << Linked.new(@path, call, call.row, site)
+          @inactive << call.start_byte
+        end
       end
       return @index.calls if @expanded.empty? && @inactive.empty?
       replaced = @expanded.keys.map(&.[0]).to_set
@@ -164,6 +202,7 @@ module Noir
           TS.each_named_arg(statement) do |child|
             next unless TS.node_type(child) == "decorator"
             call = TS.first_named_arg(child) || next
+            next if apply_decorator(statement, call, env, depth, guarded)
             register(call, env, depth, bind, guarded) if TS.node_type(call) == "call"
           end
         when "class_definition"
@@ -177,7 +216,11 @@ module Noir
                 attributes.delete(item.name)
               end
             end
-            env[text(name)] = ClassName.new(text(name), attributes)
+            decl = @index.class_rows[TS.node_start_row(statement)]?
+            model = if decl && decl.bases.any? { |base| pydantic_base?(base, decl) }
+                      BodySource.new(@path, decl.name)
+                    end
+            env[text(name)] = ClassName.new(text(name), attributes, model)
           end
         when "for_statement"
           expand_loop(statement, env, depth, guarded)
@@ -199,12 +242,38 @@ module Noir
       left = TS.field(node, "left") || return
       key = text(left)
       right = TS.field(node, "right") || return
+      return assign_option(left, right, env) if TS.node_type(left) == "subscript"
       if key.starts_with?("self.") && (instance = env["self"]?.as?(Instance))
+        right = TS.unwrap_expression(right)
+        if TS.node_type(right) == "conditional_expression"
+          choices = parts(right)
+          if choices.size == 3
+            enabled = test(choices[1], env)
+            if enabled.nil? && text(choices.first) == key && (probe = call_at(choices[1])) &&
+               probe.callee == "hasattr" && probe.args.size == 2 && probe.args.first.value == "self" &&
+               probe.args.last.literal == key.lchop("self.") && instance.target
+              enabled = instance.fields.has_key?(key) || instance.assigned.includes?(key)
+            end
+            right = enabled ? choices.first : choices.last unless enabled.nil?
+          end
+        end
         value = evaluate(right, env)
+        instance.assigned << key
+        instance.dependencies.delete(key)
+        instance.bodies.delete(key)
+        if model = value.as?(ClassName).try(&.model)
+          instance.bodies[key] = model
+        elsif (creation = call_at(right)) && (body = generated_body(creation, env))
+          instance.bodies[key] = body
+        end
+        if (factory = call_at(right)) && (dependency = returned_dependency(factory))
+          instance.dependencies[key] = dependency
+        end
         value ? (instance.fields[key] = value) : instance.fields.delete(key)
         return
       end
       call = call_at(right)
+      update_options(call, env) if call
       if call && !bind && (factory = @helpers[call.callee]?) && (app = returned_app(factory, call, left))
         env[app] = Target.new(app, "", false)
         return
@@ -214,6 +283,9 @@ module Noir
         prefix = call.keyword("prefix")
         path = prefix ? string_value(prefix, env) : ""
         env[key] = Target.new(key, path, bind && call.name == "APIRouter")
+      elsif call && (builder = env[key]?.as?(Instance)) && keeps_builder?(builder, key, call)
+        # This copy still owns a statically known application.
+        env[key] = builder
       elsif call && call.name == "Table" && (table = table_name(call))
         env[key] = table
       elsif call && (instance = construct(call, env, depth, guarded))
@@ -230,7 +302,11 @@ module Noir
       return unless TS.node_type(target) == "identifier"
       iterable = TS.field(loop_node, "right") || return
       body = TS.field(loop_node, "body") || return
-      values = iterations(iterable, env) || return
+      # A callable decorator can iterate over the literal selections
+      # stored on its own immutable dataclass instance.
+      selections = lookup(text(iterable), env).as?(Array(String)) if env.has_key?(SITE) && text(iterable).starts_with?("self.")
+      values = selections || iterations(iterable, env) || return
+      return if values.size > MAX_RANGE || (selections && selections.empty?)
       if values.empty?
         # A literal route in an empty loop would otherwise survive the
         # ordinary registration pass. A separate non-empty expansion of
@@ -303,8 +379,21 @@ module Noir
     # Retaining that literal would manufacture routes after the branch.
     private def forget_conditional_writes(node, env) : Nil
       TS.walk(node) do |child|
+        if (call = call_at(child)) && env[call.receiver]?.is_a?(Keywords) && call.name.in?("pop", "update", "clear", "setdefault", "popitem")
+          env.delete(call.receiver)
+        end
         if TS.node_type(child) == "assignment" && (lhs = TS.field(child, "left"))
-          env.delete(text(lhs))
+          key = text(lhs)
+          if TS.node_type(lhs) == "subscript" && (object = TS.field(lhs, "value")) && env[text(object)]?.is_a?(Keywords)
+            env.delete(text(object))
+          end
+          env.delete(key)
+          if key.starts_with?("self.") && (instance = env["self"]?.as?(Instance))
+            instance.assigned << key
+            instance.fields.delete(key)
+            instance.dependencies.delete(key)
+            instance.bodies.delete(key)
+          end
         end
       end
     end
@@ -314,8 +403,9 @@ module Noir
       case TS.node_type(node)
       when "identifier"
         case value = env[text(node)]?
-        when Flag   then value.enabled?
-        when String then !value.empty?
+        when ClassName then true
+        when Flag      then value.enabled?
+        when String    then !value.empty?
         end
       when "true"  then true
       when "false" then false
@@ -411,6 +501,7 @@ module Noir
     private def register(node, env, depth, bind, guarded) : Nil
       call = call_at(node) || return
       return if call.branch.inactive?
+      update_options(call, env)
       return if dispatch(call, env, depth, guarded)
       if fn = @helpers[call.callee]?
         return if depth > 6
@@ -418,18 +509,17 @@ module Noir
         binding = @index.visible_binding(call.callee, call.scope, call.row)
         return unless binding.is_a?(Index::Declaration) && binding.row == decl.row
         locals = @globals.dup
+        bound = arguments(Definition.new(@path, @source, @index, decl), call, env, nil, 0)
         locals[SITE] = env[SITE] if env.has_key?(SITE)
         has_router = false
-        decl.params.each_with_index do |param, i|
-          arg = call.argument(i, param.name)
-          expr = arg.try(&.value) || param.default
-          value = actual(expr, env)
-          value ||= HandlerRef.new(expr) if @helpers.has_key?(expr)
+        decl.params.each do |param|
+          key = param.name.lstrip('*')
+          value = bound[key]?
           has_router ||= value.is_a?(Target)
           if value
-            locals[param.name] = value
+            locals[key] = value
           else
-            locals.delete(param.name)
+            locals.delete(key)
           end
         end
         if has_router && (body = TS.field(fn, "body"))
@@ -467,14 +557,16 @@ module Noir
       return if value.bytesize > MAX_PATH || !(value.starts_with?('/') || value.empty?)
       registration = bind_arguments(call, env) || return
       site = env[SITE]?.as?(Int32)
-      @state.pending << {target, registration, value, guarded || (!site && call.branch.conditional?), @path, site}
+      endpoint = call.argument(1, "endpoint")
+      handler = endpoint.try { |arg| env[arg.value]?.as?(HandlerRef).try(&.site) || returned_handler(arg, call, env).try(&.site) }
+      @state.pending << {target, registration, value, guarded || (!site && call.branch.conditional?), @path, site, handler}
     end
 
     # Preserve the actual verb and handler passed through a helper.
     # Do not turn an unreadable method list into the default GET.
     private def bind_arguments(call, env) : Call?
       args = unpack(call, env).map do |arg|
-        if arg.kind == "dictionary_splat" && env.has_key?(SITE) && !call.keyword("methods")
+        if arg.kind == "dictionary_splat" && !call.keyword("methods")
           return
         elsif arg.keyword == "methods"
           verbs = verbs_for(arg, env) || return
@@ -488,13 +580,13 @@ module Noir
       call.copy_with(args: args)
     end
 
-    private def emit(target : Target, call, path, guarded, depth, origin, site, linked) : Nil
+    private def emit(target : Target, call, path, guarded, depth, origin, site, handler, linked) : Nil
       tick
       return if depth > 12 || path.bytesize > MAX_PATH
       unless target.parents.empty?
         prefix = target.prefix || return
         target.parents.each do |parent, mount|
-          emit(parent, call, mount + prefix + path, guarded, depth + 1, origin, site, linked)
+          emit(parent, call, mount + prefix + path, guarded, depth + 1, origin, site, handler, linked)
         end
         return
       end
@@ -508,7 +600,7 @@ module Noir
       args = call.args.map { |arg| arg == raw ? replacement : arg }
       resolved = call.copy_with(receiver: target.name, args: args, branch: guarded ? Index::Branch::Conditional : Index::Branch::Always)
       if site
-        linked << Linked.new(origin, resolved, site)
+        linked << Linked.new(origin, resolved, site, handler)
       else
         @expanded[key] = resolved
       end

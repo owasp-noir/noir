@@ -9,13 +9,16 @@ module Noir
       Disabled
     end
 
-    private record ClassName, name : String, attributes : Hash(String, String)
+    private record ClassName, name : String, attributes : Hash(String, String), model : BodySource? = nil
     private record TableName, name : String
     private record Keywords, args : Array(Index::Argument)
     private record Definition, file : String, source : String, index : Index, decl : Index::Declaration
 
     private class Instance
       getter fields = Env.new
+      getter assigned = Set(String).new
+      getter bodies = {} of String => BodySource
+      getter dependencies = {} of String => Tuple(String, Int32)
       getter chain = [] of Definition
       property target : Target?
 
@@ -75,10 +78,10 @@ module Noir
     end
 
     private def nested_call(call, arg) : Call?
-      @index.calls.find do |other|
-        other.start_byte > call.start_byte && other.end_byte < call.end_byte &&
-          other.callee == arg.reference && @source.byte_slice(other.start_byte, other.end_byte - other.start_byte) == arg.value
-      end
+      start = arg.start_byte
+      finish = start + arg.value.bytesize
+      return unless start > call.start_byte && finish < call.end_byte
+      @calls[{start, finish}]?.try { |nested| nested if nested.callee == arg.reference }
     end
 
     # Resolve only visible declarations and explicit imports. In particular
@@ -185,10 +188,110 @@ module Noir
       false
     end
 
+    # Expand a factory once per visible call, keeping exclusions and
+    # prefixes paired. An unknown mapping must not activate all defaults.
+    private def factory_inputs(decl) : Array(Call)
+      calls = [] of Call
+      @index.calls.each do |call|
+        next if call.callee != decl.name || call.branch.inactive? || call.scope == decl.row
+        binding = @index.visible_binding(call.callee, call.scope, call.row)
+        next unless binding.is_a?(Index::Declaration) && binding.row == decl.row
+        args = unpack(call, Env.new).map do |arg|
+          # Capture the caller's value before entering the factory. A
+          # shadowed flag must not be read from its globals on forwarding.
+          next arg unless arg.kind == "identifier" && arg.keyword
+          value = @index.visible_binding(arg.value, call.scope, call.row)
+          if value.is_a?(Index::Assignment) && value.kind.in?("true", "false", "none", "integer", "string") && !value.conditional
+            arg.copy_with(kind: value.kind, value: value.value, literal: value.literal)
+          elsif value.is_a?(Index::Declaration) || value.is_a?(Index::Import)
+            arg
+          else
+            arg.copy_with(value: "")
+          end
+        end
+        keys = args.compact_map(&.keyword)
+        next if keys.uniq.size != keys.size
+        calls << call.copy_with(args: args)
+        break if calls.size >= 32
+      end
+      calls
+    end
+
+    private def literal_keywords(arg, call) : Array(Index::Argument)?
+      name = arg.value.lchop("**").strip
+      if name.starts_with?('{')
+        dict = @dictionaries[arg.start_byte + (arg.value.byte_index('{') || return)]? || return
+      else
+        binding = @index.visible_binding(name, call.scope, call.row)
+        return unless binding.is_a?(Index::Assignment) && binding.kind == "dictionary"
+        return if binding.conditional || binding.scope != call.scope
+        return if @index.attributes.any? { |a| a.scope == call.scope && a.receiver == name && binding.row <= a.row <= call.row }
+        return if @index.assignments.any? { |a| a.scope == call.scope && binding.row <= a.row <= call.row && (a.name.starts_with?("#{name}[") || a.value == name) }
+        return if @index.calls.any? { |c| c.scope == call.scope && binding.row <= c.row < call.row && c.args.any?(&.value.==(name)) }
+        dict = @dictionaries[binding.start_byte]? || return
+      end
+      args = [] of Index::Argument
+      TS.each_named_arg(dict) do |pair|
+        return unless TS.node_type(pair) == "pair" && args.size < 64
+        key = TreeSitterPythonRouteExtractor.string_literal(TS.field(pair, "key") || return, @source) || return
+        value = TS.field(pair, "value") || return
+        args << (literal_option(key, value) || return)
+      end
+      args
+    end
+
+    private def literal_option(key, value) : Index::Argument?
+      kind = TS.node_type(value)
+      return unless kind.in?("true", "false", "none", "integer", "string")
+      literal = TreeSitterPythonRouteExtractor.string_literal(value, @source) if kind == "string"
+      return if kind == "string" && !literal
+      Index::Argument.new("#{key}=#{text(value)}", key, text(value), kind, literal, nil, nil, nil)
+    end
+
+    # **options is a fresh mapping on every call. Replace entries on
+    # writes, whereas duplicate keywords at the call site are invalid.
+    private def update_options(call, env) : Nil
+      name = call.receiver
+      options = env[name]?.as?(Keywords) || return
+      case call.name
+      when "pop"
+        key = call.args.first?.try(&.literal)
+        if key
+          env[name] = Keywords.new(options.args.reject(&.keyword.==(key)))
+        else
+          env.delete(name)
+        end
+      when "update"
+        additions = unpack(call, env)
+        if additions.all?(&.keyword) && options.args.size + additions.size <= 64
+          keys = additions.map(&.keyword)
+          env[name] = Keywords.new(options.args.reject { |arg| keys.includes?(arg.keyword) } + additions)
+        else
+          env.delete(name)
+        end
+      when "clear"
+        env[name] = Keywords.new([] of Index::Argument)
+      when "setdefault", "popitem", "__setitem__", "__delitem__"
+        env.delete(name)
+      end
+    end
+
+    private def assign_option(left, right, env) : Nil
+      name = text(TS.field(left, "value") || return)
+      options = env[name]?.as?(Keywords) || return
+      key = TS.field(left, "subscript").try { |node| TreeSitterPythonRouteExtractor.string_literal(node, @source) }
+      if key && (arg = literal_option(key, right)) && options.args.size < 64
+        env[name] = Keywords.new(options.args.reject(&.keyword.==(key)) + [arg])
+      else
+        env.delete(name)
+      end
+    end
+
     private def unpack(call, env) : Array(Index::Argument)
       call.args.flat_map do |arg|
-        if arg.kind == "dictionary_splat" && (kw = env[arg.value.lchop("**")]?.as?(Keywords))
-          kw.args
+        if arg.kind == "dictionary_splat"
+          kw = env[arg.value.lchop("**").strip]?.as?(Keywords)
+          kw.try(&.args) || literal_keywords(arg, call) || [arg]
         else
           [arg]
         end
@@ -224,6 +327,89 @@ module Noir
       end
     end
 
+    private def nested_function(factory : Definition, name : String) : Index::Declaration?
+      methods = factory.index.methods_by_scope[factory.decl.row]? || return
+      matching = methods.select(&.name.==(name))
+      return unless matching.size == 1
+      return if factory.index.assignments.any? { |a| a.scope == factory.decl.row && a.name == name }
+      return if factory.index.decorators.has_key?(matching.first.row)
+      matching.first
+    end
+
+    private def returned_handler(arg, call, env) : HandlerRef?
+      return unless arg.kind == "call"
+      inner = nested_call(call, arg) || return
+      factory = if instance = lookup(inner.receiver, env).as?(Instance)
+                  instance.method(inner.name).try(&.first)
+                else
+                  definition(@path, @source, @index, inner.callee, call.scope, call.row)
+                end
+      return unless factory && factory.index.function_rows.has_key?(factory.decl.row)
+      name = factory.index.returned_values[factory.decl.row]? || return
+      handler = nested_function(factory, name) || return
+      site = HandlerSite.new(factory.file, handler.row)
+      if instance
+        handler.params.each do |param|
+          if model = instance.bodies[param.type]?
+            site.bodies[param.name] = model
+          end
+          if dependency = instance.dependencies[param.default]?
+            site.dependencies[param.name] = dependency
+          end
+        end
+      end
+      HandlerRef.new(name, site)
+    end
+
+    private def pydantic_base?(base, decl) : Bool
+      name, _, attr = base.partition('.')
+      binding = @index.visible_binding(name, decl.scope, decl.row)
+      binding.is_a?(Index::Import) && ((binding.target == "pydantic" && attr == "BaseModel") ||
+        (binding.target == "pydantic.BaseModel" && attr.empty?))
+    end
+
+    # Only project fields for the simple Pydantic comprehension that
+    # copies every required field except one named key. Other create_model
+    # calls still establish a body, but not its individual fields.
+    private def generated_body(call, env) : BodySource?
+      return if call.callee.starts_with?("self.")
+      factory = definition(@path, @source, @index, call.callee, call.scope, call.row) || return
+      index = factory.index
+      scope = factory.decl.row
+      constructor = index.returned_call(scope)
+      unless constructor
+        result = index.returned_values[scope]? || return
+        assignments = index.assignments.select { |a| a.scope == scope && a.name == result }
+        return if assignments.size != 1 || assignments.first.conditional
+        constructor = index.calls.find { |c| c.scope == scope && c.binding == result } || return
+      end
+      binding = index.visible_binding(constructor.callee, scope, constructor.row)
+      return unless binding.is_a?(Index::Import) && binding.target == "pydantic.create_model"
+      opaque = BodySource.new
+      args = constructor.args.reject(&.keyword.==("__model_name"))
+      return opaque unless args.size == 1 && args.first.kind == "dictionary_splat"
+      mapping = index.visible_binding(args.first.value.lchop("**"), scope, constructor.row)
+      return opaque unless mapping.is_a?(Index::Assignment) && mapping.kind == "dictionary_comprehension"
+      parts = mapping.value.match(/\A\{\s*(\w+)\.name\s*:\s*\(\1\.type_,\s*\.\.\.\)\s+for\s+\1\s+in\s+(\w+)\.__fields__\.values\(\)\s+if\s+\1\.name\s*!=\s*(\w+)\s*\}\z/) || return opaque
+      model_arg = factory.decl.params.index(&.name.==(parts[2])) || return opaque
+      key_arg = factory.decl.params.index(&.name.==(parts[3])) || return opaque
+      input = call.argument(model_arg, parts[2]) || return opaque
+      model = lookup(input.value, env).as?(ClassName).try(&.model) || return opaque
+      key = call.argument(key_arg, parts[3]) || return opaque
+      excluded = key.literal || lookup(key.value, env).as?(String) || return opaque
+      model.copy_with(excluded: excluded)
+    end
+
+    private def returned_dependency(call) : Tuple(String, Int32)?
+      factory = definition(@path, @source, @index, call.callee, call.scope, call.row) || return
+      wrapper = factory.index.returned_call(factory.decl.row) || return
+      marker = factory.index.visible_binding(wrapper.callee, wrapper.scope, wrapper.row)
+      return unless marker.is_a?(Index::Import) && marker.target == "fastapi.Depends"
+      name = wrapper.argument(0, "dependency").try(&.reference) || return
+      dependency = nested_function(factory, name) || return
+      {factory.file, dependency.row}
+    end
+
     private def arguments(fn, call, env, instance, owner) : Env
       locals = Env.new
       locals[SITE] = env[SITE]? || call.row
@@ -249,7 +435,13 @@ module Noir
         if !arg && (expr.starts_with?('(') || expr.starts_with?('['))
           value ||= Index.parse("f(#{expr})").calls.first?.try(&.args.first?).try { |a| verbs_for(a, env) }
         end
-        value ||= HandlerRef.new(expr) if arg && @helpers.has_key?(expr)
+        value ||= returned_handler(arg, call, env) if arg && arg.kind == "call"
+        if !value && arg && (helper = @helpers[expr]?)
+          binding = @index.visible_binding(expr, call.scope, call.row)
+          if binding.is_a?(Index::Declaration) && binding.row == TS.node_start_row(helper)
+            value = HandlerRef.new(expr, HandlerSite.new(@path, binding.row))
+          end
+        end
         locals[param.name] = value if value
       end
       locals
@@ -259,6 +451,11 @@ module Noir
       return if depth > 6
       locals = arguments(fn, call, env, instance, owner)
       conditional = guarded || (!env.has_key?(SITE) && call.branch.conditional?)
+      execute(fn, locals, depth, conditional)
+    end
+
+    private def execute(fn : Definition, locals : Env, depth : Int32, conditional : Bool) : Nil
+      return if depth > 6
       if fn.file == @path
         run_method(fn.decl, locals, depth, conditional)
       elsif @state.parses < 32

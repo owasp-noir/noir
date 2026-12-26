@@ -81,6 +81,9 @@ module Noir
     getter methods_by_scope = {} of Int32 => Array(Declaration)
     getter function_rows = {} of Int32 => Declaration
     getter calls = [] of Call
+    # A single, unconditional return can identify the nested function
+    # produced by a factory even when many factories use the same name.
+    getter returned_values = {} of Int32 => String
     @returned_calls = {} of Int32 => Int32?
 
     # A forwarding function must have one unconditional return whose
@@ -175,7 +178,10 @@ module Noir
       # A bare return is a leaf, but still rules out a unique return
       # value. Skip type lookups for identifiers and string fragments.
       if LibTreeSitter.ts_node_named_child_count(node) == 0
-        @returned_calls[scope] = nil if scope && outer_kind == "block" && TS.node_type(node) == "return_statement"
+        if scope && outer_kind == "block" && TS.node_type(node) == "return_statement"
+          @returned_values.delete(scope)
+          @returned_calls[scope] = nil
+        end
         return
       end
       kind = TS.node_type(node)
@@ -250,6 +256,11 @@ module Noir
       when "return_statement"
         if scope
           value = TS.first_named_arg(node).try { |expr| TS.unwrap_expression(expr) }
+          if !conditional && !@returned_calls.has_key?(scope) && value && TS.node_type(value).in?("identifier", "set", "attribute")
+            @returned_values[scope] = TS.node_text(value, source)
+          else
+            @returned_values.delete(scope)
+          end
           # Calls are indexed in preorder, so the direct call is next.
           @returned_calls[scope] = if !conditional && !@returned_calls.has_key?(scope) && value && TS.node_type(value) == "call"
                                      @calls.size
