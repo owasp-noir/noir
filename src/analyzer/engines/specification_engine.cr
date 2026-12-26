@@ -997,18 +997,22 @@ module Analyzer::Specification
       ParamSchema.new(type, enum_values: values, properties: children, items: items)
     end
 
+    protected def request_schema_cache_key(doc : SpecDoc, ref : String, location : String, depth : Int32) : String
+      "#{File.expand_path(doc.path)}\u0000#{ref}\u0000#{location}\u0000#{depth}"
+    end
+
     # Reused component schemas are common across operations. Memoize only
     # `$ref` roots, leaving inline schemas cheap and avoiding repeated tree
     # construction for shared request models.
     private def request_schema_ref(doc : SpecDoc(JSON::Any), ref : String, location : String, depth : Int32) : ParamSchema?
-      key = "#{File.expand_path(doc.path)}\u0000#{ref}\u0000#{location}\u0000#{depth}"
+      key = request_schema_cache_key(doc, ref, location, depth)
       return @request_schema_json_cache[key] if @request_schema_json_cache.has_key?(key)
       resolved = resolve_request_schema(doc, ref)
       @request_schema_json_cache[key] = resolved ? request_schema(resolved[1], resolved[0], location, depth + 1) : nil
     end
 
     private def request_schema_ref(doc : SpecDoc(YAML::Any), ref : String, location : String, depth : Int32) : ParamSchema?
-      key = "#{File.expand_path(doc.path)}\u0000#{ref}\u0000#{location}\u0000#{depth}"
+      key = request_schema_cache_key(doc, ref, location, depth)
       return @request_schema_yaml_cache[key] if @request_schema_yaml_cache.has_key?(key)
       resolved = resolve_request_schema(doc, ref)
       @request_schema_yaml_cache[key] = resolved ? request_schema(resolved[1], resolved[0], location, depth + 1) : nil

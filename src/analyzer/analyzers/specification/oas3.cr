@@ -48,12 +48,30 @@ module Analyzer::Specification
       end
     end
 
+    # A recursive property keeps its name and required flag, but does
+    # not repeat the ancestor's fields. A sibling can use the same model
+    # independently. Cached shapes must respect the same ancestor path.
+    @active_schema_refs = Set(String).new
+
+    protected def request_schema_cache_key(doc : SpecDoc, ref : String, location : String, depth : Int32) : String
+      "#{location}\u0000#{depth}\u0000#{@active_schema_refs.join('\u0001')}"
+    end
+
     # Nested objects and array elements use the same composition rules as
     # the request root. Keep their fields on their own ParamSchema and
     # retain the normal scalar/array handling for non-object alternatives.
     protected def request_schema(doc : SpecDoc(T), schema : T, location : String, depth : Int32 = 0) : ParamSchema? forall T
       return if depth > 8 || schema.as_h?.nil?
-      if {"allOf", "oneOf", "anyOf"}.any? { |key| schema[key]?.try(&.as_a?) }
+      if ref = schema["$ref"]?.try(&.as_s?)
+        key = schema_ref_key(doc, ref)
+        return unless @active_schema_refs.add?(key)
+        begin
+          return super(doc, schema, location, depth)
+        ensure
+          @active_schema_refs.delete(key)
+        end
+      end
+      if {"allOf", "oneOf", "anyOf"}.any? { |keyword| schema[keyword]?.try(&.as_a?) }
         children = [] of Param
         collect_body_fields(doc, schema, location, children, depth + 1)
         return ParamSchema.new("object", properties: children) unless children.empty?
@@ -94,7 +112,9 @@ module Analyzer::Specification
         next if read_only_property?(prop)
         child = request_schema(doc, prop, param_type, depth)
         if previous && (index = previous.find { |i| params[i].name == name.to_s })
-          merge_choice_values(params, index, child)
+          param = params[index]
+          param.schema = choice_schema(param.schema, child)
+          params[index] = param
         else
           add_param(params, name.to_s, param_type, schema: child)
         end
@@ -107,7 +127,7 @@ module Analyzer::Specification
         common = nil
         start = params.size
         branches.each do |branch|
-          choices = (start...params.size) if depth > 0
+          choices = start...params.size
           names = collect_schema_props(doc, branch, param_type, params, refs, depth, previous: choices)
           common = common ? common & names : names
         end
@@ -117,20 +137,40 @@ module Analyzer::Specification
       required
     end
 
-    # A discriminator shared by variants accepts the union of their
-    # values. An unconstrained variant makes the union unconstrained.
-    # Replace the schema rather than changing a cached component in place.
-    private def merge_choice_values(params : Array(Param), index : Int32, child : ParamSchema?) : Nil
-      param = params[index]
-      first = param.schema
-      if first && (values = first.enum_values)
-        other = child.try(&.enum_values)
-        merged = values | other if other && child.try(&.data_type) == first.data_type
-        param.schema = ParamSchema.new(first.data_type, enum_values: merged, properties: first.properties, items: first.items)
-      elsif !first && child && !child.enum_values
-        param.schema = child
+    # Keep only constraints valid for both alternatives. ParamSchema
+    # describes one type, so incompatible types leave the field untyped.
+    # Never mutate a shared component while combining alternatives.
+    private def choice_schema(left : ParamSchema?, right : ParamSchema?) : ParamSchema?
+      return unless left && right
+      return left if left.same?(right)
+      type = left.data_type
+      if type != right.data_type
+        return unless type.in?("number", "integer") && right.data_type.in?("number", "integer")
+        type = "number"
       end
-      params[index] = param
+      if (a = left.enum_values) && (b = right.enum_values)
+        values = a | b
+      end
+      items = choice_schema(left.items, right.items) if type == "array"
+      if type == "object" && (left.properties || right.properties)
+        fields = choice_fields(left.properties || [] of Param, right.properties || [] of Param)
+      end
+      ParamSchema.new(type, enum_values: values, properties: fields, items: items)
+    end
+
+    private def choice_fields(left : Array(Param), right : Array(Param)) : Array(Param)
+      remaining = right.to_h { |field| {field.name, field} }
+      fields = left.map do |field|
+        other = remaining.delete(field.name)
+        field.required = field.required == true && other.try(&.required) == true
+        field.schema = choice_schema(field.schema, other.schema) if other
+        field
+      end
+      remaining.each_value do |field|
+        field.required = false
+        fields << field
+      end
+      fields
     end
 
     # Cache the constraints as well as the visit. Two alternatives can
@@ -138,12 +178,17 @@ module Analyzer::Specification
     private def follow_schema_ref(doc : SpecDoc(T), ref : String, param_type : String, params : Array(Param),
                                   refs : Hash(String, Set(String)), depth : Int32 = 0,
                                   previous : Range(Int32, Int32)? = nil) : Set(String) forall T
-      key = ref_key(doc, ref)
+      key = schema_ref_key(doc, ref)
       return refs[key] if refs.has_key?(key)
       refs[key] = Set(String).new
-      if resolved = resolve_request_schema(doc, ref)
-        node, ref_doc = resolved
-        refs[key] = collect_schema_props(ref_doc, node, param_type, params, refs, depth, ref, previous)
+      return refs[key] unless @active_schema_refs.add?(key)
+      begin
+        if resolved = resolve_request_schema(doc, ref)
+          node, ref_doc = resolved
+          refs[key] = collect_schema_props(ref_doc, node, param_type, params, refs, depth, ref, previous)
+        end
+      ensure
+        @active_schema_refs.delete(key)
       end
       refs[key]
     end

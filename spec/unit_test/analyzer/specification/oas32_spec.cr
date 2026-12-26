@@ -258,3 +258,105 @@ describe "OAS nested composition" do
     end
   end
 end
+
+describe "OAS recursive request fields" do
+  it "cuts only ancestor references and does not reuse a truncated sibling schema" do
+    json = <<-JSON
+      {
+        "openapi": "3.1.0",
+        "info": {"title":"Graph","version":"1"},
+        "paths": {"/nodes":{"post":{"requestBody":{"content":{"application/json":{
+          "schema":{"$ref":"#/components/schemas/Node"}
+        }}}}}},
+        "components":{"schemas":{
+          "Node":{"type":"object","required":["self"],"properties":{
+            "self":{"$ref":"#/components/schemas/Node"},
+            "left":{"$ref":"#/components/schemas/A"},
+            "right":{"$ref":"#/components/schemas/B"},
+            "again":{"$ref":"#/components/schemas/A"}
+          }},
+          "A":{"type":"object","properties":{"child":{"$ref":"#/components/schemas/Link"}}},
+          "B":{"type":"object","properties":{"child":{"$ref":"#/components/schemas/Link"}}},
+          "Link":{"oneOf":[{"properties":{"parent":{"$ref":"#/components/schemas/A"}}},{"properties":{"label":{"type":"string"}}}]}
+        }}
+      }
+      JSON
+    [{"graph.json", json}, {"graph.yaml", YAML.parse(json).to_yaml}].each do |file, content|
+      params = analyze_oas3(file, content).first.params
+      params.map(&.name).should eq(%w[self left right again])
+      params.first.required.should be_true
+      params.first.schema.should be_nil
+      params[1..].each do |side|
+        child = side.schema.not_nil!.properties.not_nil!.first
+        fields = child.schema.not_nil!.properties.not_nil!
+        fields.map(&.name).should eq(%w[parent label])
+        if side.name == "right"
+          fields.first.schema.not_nil!.properties.not_nil!.first.schema.should be_nil
+        else
+          fields.first.schema.should be_nil
+        end
+      end
+    end
+  end
+
+  it "also joins nested objects when the choices are on the request root" do
+    input = <<-YAML
+      openapi: 3.1.0
+      info: {title: Schedule, version: '1'}
+      paths:
+        /schedule:
+          post:
+            requestBody:
+              content:
+                application/json:
+                  schema:
+                    oneOf:
+                      - properties:
+                          meta:
+                            required: [day, week]
+                            properties: {day: {type: string}, week: {type: integer}}
+                      - properties:
+                          meta:
+                            required: [day, month]
+                            properties: {day: {type: integer}, month: {type: integer}}
+      YAML
+    fields = analyze_oas3("root.yaml", input).first.params.first.schema.not_nil!.properties.not_nil!
+    fields.map { |p| {p.name, p.required} }.should eq([{"day", true}, {"week", false}, {"month", false}])
+    fields.first.schema.should be_nil
+  end
+
+  it "joins numeric types and preserves shared nested fields without narrowing conflicting alternatives" do
+    json = <<-JSON
+      {
+        "openapi":"3.1.0",
+        "info":{"title":"Choices","version":"1"},
+        "paths":{"/example":{"post":{"requestBody":{"content":{"application/json":{"schema":{
+          "properties":{"choice":{"anyOf":[
+            {"properties":{
+              "amount":{"type":"integer"},"day":{"type":"string","enum":["sun"]},
+              "values":{"type":"array","items":{"type":"integer"}},
+              "meta":{"type":"object","required":["id","name"],"properties":{"id":{"type":"integer"},"name":{"type":"string"}}}
+            },"required":["amount","day"]},
+            {"properties":{
+              "amount":{"type":"number"},"day":{"type":"integer"},
+              "values":{"type":"array","items":{"type":"string"}},
+              "meta":{"type":"object","required":["id","code"],"properties":{"id":{"type":"integer"},"code":{"type":"string"}}}
+            },"required":["amount","day"]},
+            {"properties":{"day":{"type":"integer"}},"required":["day"]}
+          ]}}
+        }}}}}}}
+      }
+      JSON
+    [{"choices.json", json}, {"choices.yml", YAML.parse(json).to_yaml}].each do |file, content|
+      choice = analyze_oas3(file, content).first.params.first
+      fields = choice.schema.not_nil!.properties.not_nil!
+      fields.find! { |p| p.name == "amount" }.schema.not_nil!.data_type.should eq("number")
+      day = fields.find! { |p| p.name == "day" }
+      day.required.should be_true
+      day.schema.should be_nil
+      fields.find! { |p| p.name == "values" }.schema.not_nil!.items.should be_nil
+      meta = fields.find! { |p| p.name == "meta" }.schema.not_nil!.properties.not_nil!
+      meta.map { |p| {p.name, p.required} }.should eq([{"id", true}, {"name", false}, {"code", false}])
+    end
+  end
+end
