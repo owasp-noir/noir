@@ -1,5 +1,3 @@
-require "../utils/line_comment"
-
 module Noir::CrystalLexer
   extend self
 
@@ -124,6 +122,12 @@ module Noir::CrystalLexer
       elsif multiline && byte == '#'.ord
         offset = content.byte_index('\n', offset) || byte_offset
         next
+      elsif byte == '/'.ord && regex_opener?(content, offset)
+        # Slash-delimited regexes can contain interpolation, parentheses
+        # and comment markers. Reuse the non-nesting %r/.../ state.
+        percent_start = offset
+        percent_close = byte
+        percent_depth = 1
       elsif byte == '%'.ord
         delimiter_offset = offset + 1
         if delimiter_offset < byte_offset && content.byte_at(delimiter_offset).in?('q'.ord, 'Q'.ord, 'w'.ord, 'i'.ord, 'r'.ord, 'x'.ord)
@@ -171,7 +175,21 @@ module Noir::CrystalLexer
     rest.empty? || !(rest[0].alphanumeric? || rest[0] == '_')
   end
 
+  private def regex_opener?(source : String, offset : Int32) : Bool
+    previous = offset - 1
+    while previous >= 0 && source.byte_at(previous).in?(' '.ord, '\t'.ord)
+      previous -= 1
+    end
+    return false unless previous < 0 || source.byte_at(previous).in?('('.ord, ','.ord, '='.ord, '~'.ord, '['.ord, '\n'.ord)
+    following = source.byte_at?(offset + 1)
+    !!(following && !following.unsafe_chr.ascii_whitespace? && following != '/'.ord)
+  end
+
   def strip_comment(line : String) : String
-    Noir::LineComment.strip(line, '#')
+    return line unless line.includes?('#')
+    walk_code(line, line.bytesize) do |offset, byte|
+      return line.byte_slice(0, offset) if byte == '#'.ord
+    end
+    line
   end
 end

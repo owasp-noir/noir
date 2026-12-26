@@ -2,6 +2,21 @@ require "spec"
 require "../../../src/miniparsers/crystal_source_index"
 
 describe Noir::CrystalSourceIndex do
+  it "keeps regex interpolation separate from trailing comments before later blocks" do
+    index = Noir::CrystalSourceIndex.new(<<-'SOURCE')
+      if key.match(/#{prefix}/) # trailing
+        puts key
+      end
+      get "/next" do |env|
+        show()
+      end
+      SOURCE
+    index.lines[0].should eq %q(if key.match(/#{prefix}/))
+    index.rows.should eq [1, 2, 3, 4, 5, 6]
+    index.open_count.should eq 0
+    index.body(3, true).should eq({"  show()", 5})
+  end
+
   it "bounds nested blocks without indentation and retains physical line numbers" do
     index = Noir::CrystalSourceIndex.new(<<-SOURCE)
       namespace "/api" do
