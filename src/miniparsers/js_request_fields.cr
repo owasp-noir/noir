@@ -44,6 +44,7 @@ module Noir
     KEY          = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\]),])/
     BINDING      = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
     RENAMED      = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
+    REST         = /\A\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\z/
     @pattern_end = 0
     @aliases : Hash(String, String)?
     @options : Regex::MatchOptions
@@ -265,6 +266,10 @@ module Noir
     # a rest binding names a new local and supplies no input key of its own.
     private def destructure(pattern : String, type : String?, skip_body = false, koa = false) : Nil
       TopLevelSplit.split(pattern, ',', TopLevelSplit::Rules::JS_POSITIONAL_ARGS).each do |part|
+        if type && (rest = part.match(REST))
+          bind(rest[1], type)
+          next
+        end
         match = part.match(BINDING) || next
         name = match[1]? || match[2]? || match[3]? || match[4]? || match[5]
         next if skip_body && name == "body"

@@ -99,4 +99,13 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "token"}, {"header", "accept"}, {"json", "name"}])
   end
+
+  it "follows rest copies of input maps but not the entire request" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const {omit, ...q} = req.query; q.page;
+      const {headers: {ignored, ...h}, ...rest} = req;
+      h.token; rest.fake; rest.headers.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "omit"}, {"query", "page"}, {"header", "ignored"}, {"header", "token"}])
+  end
 end
