@@ -223,18 +223,21 @@ module Analyzer::Javascript
 
         contract_syntax = Contract::Syntax.new(source)
         Noir::TreeSitter.walk(root) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "call_expression"
+          # The grammar owns this null-terminated name. Avoid allocating a
+          # Crystal string for each non-call node in the tree.
+          next unless LibC.strcmp(LibTreeSitter.ts_node_type(node), "call_expression") == 0
 
           callee = Noir::TreeSitter.field(node, "function") || next
           callee = Noir::TreeSitter.unwrap_expression(callee)
 
           method_name = ""
           recv_name = ""
-          if Noir::TreeSitter.node_type(callee) == "member_expression"
+          case Noir::TreeSitter.node_type(callee)
+          when "member_expression"
             if prop = Noir::TreeSitter.field(callee, "property")
               method_name = Noir::TreeSitter.node_text(prop, source)
             end
-          elsif Noir::TreeSitter.node_type(callee) == "identifier"
+          when "identifier"
             method_name = Noir::TreeSitter.node_text(callee, source)
           end
 
