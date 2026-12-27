@@ -1,0 +1,11 @@
+fixture: fixtures/python/tornado_module_overrides/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/plain"
+    method: "GET"
+  - url: "/{conf.BASE}/dotted-f"
+    method: "GET"
+    params:
+      - {name: "conf.BASE", type: "path"}
+  - url: "/user/kept-f"
+    method: "GET"
