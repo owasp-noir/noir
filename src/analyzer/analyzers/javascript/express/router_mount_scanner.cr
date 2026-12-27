@@ -41,6 +41,10 @@ module Analyzer::Javascript
        /(\w+)\.#{c}\s*\(\s*\[([^\]]+)\]\s*,\s*/m}
     end
 
+    USE_CALL   = /([\w$]+)\s*\.\s*use\s*\(/
+    ROUTE_CALL = /([\w$]+)\s*\.\s*route\s*\(/
+    @forwarder_calls = {} of String => Regex
+
     MOUNT_RES = MOUNT_CALL_NAMES.map { |c| {c, mount_call_res(c)} }.to_h
 
     # Project-local methods that forward their first parameter to `.use(…)`
@@ -781,7 +785,7 @@ module Analyzer::Javascript
       # Scan for .use(router) patterns where prefix is omitted (defaults to '/')
       # The negative lookahead `(?!\s*['"])` prevents matching calls that have a
       # string literal as the first argument, avoiding double processing with the above scan.
-      use_call = @framework == :express ? /([\w$]+)\s*\.\s*use\s*\(/ : /(\w+)\.use\s*\(/
+      use_call = @framework == :express ? USE_CALL : /(\w+)\.use\s*\(/
       code.scan(use_call) do |m|
         next unless m.size >= 2
 
@@ -964,7 +968,12 @@ module Analyzer::Javascript
       prefix_constants : Hash(String, String),
     )
       if (@framework == :express && call_name != "route") || (@framework == :hono && call_name == "route")
-        code.scan(/([\w$]+)\s*\.\s*#{Regex.escape(call_name)}\s*\(/) do |m|
+        pattern = case call_name
+                  when "use"   then USE_CALL
+                  when "route" then ROUTE_CALL
+                  else              @forwarder_calls[call_name] ||= /([\w$]+)\s*\.\s*#{Regex.escape(call_name)}\s*\(/
+                  end
+        code.scan(pattern) do |m|
           args = extract_use_call_args(content, m.byte_end(0))
           first = first_top_level_argument(args)
           next unless @framework == :hono ? first.bytesize < args.bytesize : explicit_mount_prefix_args?(args, prefix_constants)
@@ -981,7 +990,7 @@ module Analyzer::Javascript
 
       string_re, backtick_re, ident_re, array_re = MOUNT_RES[call_name]? || @forwarder_res[call_name]
       content.scan(string_re) do |m|
-        next if code.byte_at(m.byte_begin(0)) == 32
+        next if code.byte_at(m.byte_begin(0)) == ' '.ord
         next unless m.size >= 3
 
         caller = m[1]
@@ -993,7 +1002,7 @@ module Analyzer::Javascript
       end
 
       content.scan(backtick_re) do |m|
-        next if code.byte_at(m.byte_begin(0)) == 32
+        next if code.byte_at(m.byte_begin(0)) == ' '.ord
         next unless m.size >= 3
 
         caller = m[1]
@@ -1008,7 +1017,7 @@ module Analyzer::Javascript
       end
 
       content.scan(ident_re) do |m|
-        next if code.byte_at(m.byte_begin(0)) == 32
+        next if code.byte_at(m.byte_begin(0)) == ' '.ord
         next unless m.size >= 3
 
         prefix = prefix_constants[m[2]]?
@@ -1022,7 +1031,7 @@ module Analyzer::Javascript
       end
 
       content.scan(array_re) do |m|
-        next if code.byte_at(m.byte_begin(0)) == 32
+        next if code.byte_at(m.byte_begin(0)) == ' '.ord
         next unless m.size >= 3
 
         caller = m[1]
